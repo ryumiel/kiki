@@ -263,7 +263,7 @@ func TestTrainingDisconnectSeparatesVoicePauseFromDrillRetirement(t *testing.T) 
 				s.end()
 				return
 			}
-			if s.training.state != nil || ctx.Err() == nil || s.activities.selection.kind != activityFlightTraining {
+			if s.training.state != nil || ctx.Err() == nil || s.activities.selection.id != LegacyTrainingActivity {
 				t.Fatal("retired drill retained scene authority or discarded its activity")
 			}
 			s.config.openRole = func(ctx context.Context) (trainingRoleVoice, error) {

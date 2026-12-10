@@ -22,6 +22,16 @@ import (
 type providerServer func(context.Context, net.Listener, string) error
 type standaloneLauncher func(context.Context, lifecycle.Config, string, func(string)) error
 
+type launchMode struct {
+	requiredActivity string
+	provider         string
+}
+
+var launchModes = map[string]launchMode{
+	"general":  {},
+	"training": {requiredActivity: voice.LegacyTrainingActivity, provider: "openai"},
+}
+
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, lookup func(string) string, openAI, grok providerServer, standalone standaloneLauncher) error {
 	command := ""
 	if len(args) != 0 {
@@ -68,11 +78,13 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if flags.NArg() != 0 && (command != "" || !*isolated) {
 		return errors.New("unexpected arguments")
 	}
-	if *mode != "general" && *mode != "training" {
+	launch, knownMode := launchModes[*mode]
+	if !knownMode {
 		return errors.New("supported modes: general, training")
 	}
-	if *mode == "training" && (*provider != "openai" || usesCore) {
-		return errors.New("training mode requires openai provider without DCS")
+	requiredActivity := launch.requiredActivity
+	if requiredActivity != "" && (*provider != launch.provider || usesCore) {
+		return fmt.Errorf("%s mode requires %s provider without DCS", *mode, launch.provider)
 	}
 	var serve providerServer
 	var setting string
@@ -92,11 +104,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if !net.ParseIP(host).IsLoopback() {
 		return errors.New("listen address must use a loopback IP")
 	}
-	if *frontend && (command != "" || *isolated || usesCore || *mode != "general" ||
+	if *frontend && (command != "" || *isolated || usesCore || requiredActivity != "" ||
 		*pairingProfile != "" || serve == nil || *address != "127.0.0.1:0") {
 		return errors.New("supervised Frontend Rio requires a General provider on a private ephemeral loopback listener")
 	}
-	if supervisedRelay && (*connectCore || *frontend || command != "" || *isolated || *mode != "general" ||
+	if supervisedRelay && (*connectCore || *frontend || command != "" || *isolated || requiredActivity != "" ||
 		*pairingProfile != "" || serve == nil || *address != "127.0.0.1:0") {
 		return errors.New("supervised Integration Rio requires DCS on a private ephemeral loopback listener")
 	}
@@ -111,10 +123,6 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return errors.New("DCS mode requires -provider openai or -provider grok")
 	}
 	managed := command != "" || *provider == "deterministic" || *pairingProfile != ""
-	requiredActivity := ""
-	if *mode == "training" {
-		requiredActivity = "flight_training"
-	}
 	if managed && (usesCore || (requiredActivity != "" && (command != "" || *pairingProfile == ""))) {
 		return errors.New("managed Rio requires General mode without DCS")
 	}
@@ -150,7 +158,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return voice.ServeSupervisedRelayOpenAI(ctx, ln, credential, diagnostics)
 		})
 	}
-	if *provider == "openai" && *mode == "general" && serveCore == nil {
+	if *provider == "openai" && requiredActivity == "" && serveCore == nil {
 		if filename := lookup(memoryConfigSetting); filename != "" {
 			config, err := externalmemory.LoadConfig(filename)
 			if err != nil {

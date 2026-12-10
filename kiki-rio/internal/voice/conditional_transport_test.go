@@ -27,13 +27,13 @@ func alertFixture() object {
 func TestConditionalTransportUsesOnlySelectedCore(t *testing.T) {
 	op := &voiceOperation{ctx: context.Background()}
 	relay := &attachedCoreRelay{payload: integrationRelayPayload,
-		binding: activityCoreBinding{logicalID: "core"},
+		binding: activityCoreBinding{logicalID: "core", enrollment: make(chan struct{})},
 		state:   &coreRelayState{provider: "00000000000000000000000000000001", current: coreRelayPublication{id: 1}},
 		mission: object{"core_instance_id": "core", "mission_id": "one", "generation": float64(1), "player_revision": float64(1)},
 	}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
-	s.activities.selection = activitySelection{kind: activityDCS, core: relay.binding}
+	s.activities.selection = activitySelection{id: legacyCoreActivity, core: relay.binding}
 	peer := &voiceAttachment{coreRelay: relay}
 	message := object{"type": coreRelayAlertObservation, "provider_id": relay.state.provider,
 		"publication_id": "00000000000000000000000000000001", "observation": alertFixture()}
@@ -59,7 +59,7 @@ func TestConditionalTransportUsesOnlySelectedCore(t *testing.T) {
 	if op.fixtureApplication().pilot.LastConditional == nil || len(op.fixtureApplication().pilot.LastConditional.Destinations) != 1 || *op.fixtureApplication().pilot.LastConditional.Destinations[0].ETASeconds != 300 {
 		t.Fatalf("missing selected observation: %+v", op.fixtureApplication().pilot.LastConditional)
 	}
-	s.activities.selection.kind = activityNone
+	s.activities.selection = activitySelection{}
 	op.fixtureApplication().pilot.LastConditional = nil
 	if err := s.handleCoreRelay(peer, cmd); err != nil {
 		t.Fatal(err)
@@ -72,13 +72,13 @@ func TestConditionalTransportUsesOnlySelectedCore(t *testing.T) {
 func TestSharedNoteProjectionCarriesLandingObservation(t *testing.T) {
 	op := &voiceOperation{}
 	relay := &attachedCoreRelay{payload: integrationRelayPayload,
-		binding: activityCoreBinding{logicalID: "core"},
+		binding: activityCoreBinding{logicalID: "core", enrollment: make(chan struct{})},
 		state:   &coreRelayState{provider: "00000000000000000000000000000001", current: coreRelayPublication{id: 1}},
 		mission: object{"core_instance_id": "core", "mission_id": "one", "generation": float64(1), "player_revision": float64(1)},
 	}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
-	s.activities.selection = activitySelection{kind: activityDCS, core: relay.binding}
+	s.activities.selection = activitySelection{id: legacyCoreActivity, core: relay.binding}
 	peer := &voiceAttachment{coreRelay: relay}
 	observation := alertFixture()
 	observation["note_observation"] = object{
@@ -312,7 +312,7 @@ func TestNotePublicationInvalidatesOnMissionChangeDuringOutage(t *testing.T) {
 func TestQuietLandingNoteIgnoresRetiredRelayPublication(t *testing.T) {
 	op := &voiceOperation{}
 	relay := &attachedCoreRelay{payload: integrationRelayPayload,
-		binding: activityCoreBinding{logicalID: "fixture"},
+		binding: activityCoreBinding{logicalID: "fixture", enrollment: make(chan struct{})},
 		state: &coreRelayState{
 			provider: "00000000000000000000000000000001",
 			current:  coreRelayPublication{id: 1},
@@ -321,7 +321,7 @@ func TestQuietLandingNoteIgnoresRetiredRelayPublication(t *testing.T) {
 	}
 	s := &voiceService{operation: op}
 	op.fixtureApplication().store = coremodule.FlightNoteStore{Dir: t.TempDir()}
-	s.activities.selection = activitySelection{kind: activityDCS, core: relay.binding}
+	s.activities.selection = activitySelection{id: legacyCoreActivity, core: relay.binding}
 	peer := &voiceAttachment{coreRelay: relay}
 	flight := object{"sortie_id": "sample", "elapsed_seconds": 10.0, "altitude_ft": nil, "fuel_lb": nil, "airborne": true, "landing": nil}
 	observation := alertFixture()

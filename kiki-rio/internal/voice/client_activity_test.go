@@ -298,9 +298,9 @@ func TestClientActivityRevocationFencesQueuedCapabilityAtWriter(t *testing.T) {
 			case "owner":
 				close(providerRevoked)
 			case "replacement":
-				s := &voiceService{activities: sharedActivities{client: a, selection: activitySelection{kind: activityClient}}}
+				s := &voiceService{activities: sharedActivities{client: a, selection: activitySelection{id: a.definition.id}}}
 				s.retireClientActivityOwner(p, true)
-				if s.activities.selection.kind != activityNone {
+				if s.activities.selection.id != "" {
 					t.Fatal("replacement retained the original selection")
 				}
 			}
@@ -357,7 +357,7 @@ func testClientActivityBackpressure(t *testing.T, operation string) {
 		operation: &voiceOperation{ctx: ctx, cancel: cancel},
 		fences:    make(map[*deliveryEpoch]*voiceAttachment),
 		retiring:  make(map[*voiceAttachment]struct{}),
-		activities: sharedActivities{selection: activitySelection{kind: activityClient}, client: a,
+		activities: sharedActivities{selection: activitySelection{id: a.definition.id}, client: a,
 			selectionRevision: 1, broadcastSelectionRevision: 1, stateRevision: 1},
 	}
 	request := object{"request_id": float64(1), "op": operation, "conversation_id": s.shared.id,
@@ -418,7 +418,7 @@ func TestClientActivityPublicationReplacementSettlesOriginalWrites(t *testing.T)
 	turn := &clientActivityTurn{activity: a, ctx: ctx}
 	s := &voiceService{
 		peers: map[*voiceAttachment]struct{}{p: {}}, shared: sharedConversation{id: newConversationID()},
-		activities:      sharedActivities{selection: activitySelection{kind: activityClient}, client: a},
+		activities:      sharedActivities{selection: activitySelection{id: a.definition.id}, client: a},
 		capabilityCalls: make(map[string]*capabilityCall),
 	}
 	results := make(map[string]string)

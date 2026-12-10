@@ -44,7 +44,7 @@ func (relay *attachedCoreRelay) flightBinding() *coreBinding {
 }
 
 func (s *voiceService) selectedFlightBinding() *coreBinding {
-	if s.activities.selection.kind == activityDCS {
+	if s.activities.selection.hasCore() {
 		for peer := range s.peers {
 			if peer.relayAccess() && peer.coreRelay.binding == s.activities.selection.core {
 				return peer.coreRelay.flightBinding()
@@ -58,7 +58,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 	if !p.shared || s.operation.hostedTraining != nil || s.operationMode() != "general" {
 		return nil
 	}
-	catalog := &publicationTurn{generalActivity: s.activities.selection.kind != activityDCS, revision: s.activities.selectionRevision, byName: make(map[string]*publishedTool), tools: []object{}}
+	catalog := &publicationTurn{generalActivity: !s.activities.selection.hasCore(), revision: s.activities.selectionRevision, byName: make(map[string]*publishedTool), tools: []object{}}
 	used := map[string]bool{endConversationToolName: true, savedProgramToolName: true, deviceClockCapability: true}
 	for _, tool := range slices.Concat(realTimerTools, conditionalAlertTools, flightNoteTools) {
 		used[tool["name"].(string)] = true
@@ -79,7 +79,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 		return name
 	}
 	prompts := s.state.prompts
-	if s.activities.selection.kind == activityDCS {
+	if s.activities.selection.hasCore() {
 		if retained, ok := s.shared.promptSets["dcs"].(object); ok {
 			prompts = retained
 		}
@@ -143,7 +143,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 			}
 		}
 	}
-	if s.activities.selection.kind != activityDCS && len(catalog.tools) == 0 && !s.config.respondsOnCommit {
+	if !s.activities.selection.hasCore() && len(catalog.tools) == 0 && !s.config.respondsOnCommit {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(s.operation.ctx)

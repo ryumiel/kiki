@@ -2,11 +2,9 @@ package voice
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -70,7 +68,7 @@ func (c *trainingCredentials) open(ctx context.Context, config object) (*websock
 	if token == "" || ctx.Err() != nil {
 		return nil, errPersonalSetup
 	}
-	return c.setup.openTrainingText(ctx, token, config)
+	return c.setup.openActivityText(ctx, token, config)
 }
 func (c *trainingCredentials) openAssessor(ctx context.Context) (*websocket.Conn, error) {
 	return c.open(ctx, trainingAssessorConfig())
@@ -120,7 +118,7 @@ func (s personalSetup) connectTrainingWithCapabilities(ctx context.Context) (map
 		}
 		sockets[role.name] = conn
 		selected := resp.Header.Values("Sec-WebSocket-Protocol")
-		if len(selected) != 1 || (selected[0] != protocols[0] && selected[0] != protocols[1]) || configureTrainingSession(ctx, conn, role.config) != nil {
+		if len(selected) != 1 || (selected[0] != protocols[0] && selected[0] != protocols[1]) || configureActivitySession(ctx, conn, role.config) != nil {
 			return nil, nil, errPersonalSetup
 		}
 	}
@@ -131,77 +129,9 @@ func (s personalSetup) connectTrainingWithCapabilities(ctx context.Context) (map
 	return sockets, &trainingCredentials{access: access, setup: s, director: director}, nil
 }
 
-func (s personalSetup) openTrainingText(ctx context.Context, access string, config object) (*websocket.Conn, error) {
-	ctx, cancel := context.WithTimeout(ctx, realtimeSetupTimeout)
-	defer cancel()
-	credential, err := s.mint(ctx, access)
-	if err != nil || setupExpiredAt(ctx, time.Now()) || !credential.eligible(s.now()) {
-		return nil, errPersonalSetup
-	}
-	protocols := []string{"realtime", "openai-insecure-api-key." + credential.Value}
-	conn, resp, err := websocket.Dial(ctx, personalRealtimeURL, &websocket.DialOptions{HTTPClient: s.client, Subprotocols: protocols, CompressionMode: websocket.CompressionDisabled})
-	if err != nil {
-		return nil, errPersonalSetup
-	}
-	selected := resp.Header.Values("Sec-WebSocket-Protocol")
-	if len(selected) != 1 || (selected[0] != protocols[0] && selected[0] != protocols[1]) || configureTrainingSession(ctx, conn, config) != nil {
-		conn.CloseNow()
-		return nil, errPersonalSetup
-	}
-	return conn, nil
-}
-
 func trainingAssessorConfig() object {
 	format := object{"type": "audio/pcm", "rate": personalRate}
 	instructions := kikiapp.TrainingAssessmentInstructions(trainingPromptFacts(), trainingLessonPolicy)
 	tool := trainingAssessorToolDefinition()
 	return object{"type": "realtime", "model": personalModel, "instructions": instructions, "tools": []object{tool}, "reasoning": object{"effort": "minimal"}, "output_modalities": []string{"text"}, "audio": object{"input": object{"format": format, "transcription": nil, "turn_detection": nil}, "output": object{"format": format, "voice": personalVoice}}}
-}
-
-func configureTrainingSession(ctx context.Context, conn *websocket.Conn, expected object) error {
-	conn.SetReadLimit(maxLine)
-	update, err := json.Marshal(object{"type": "session.update", "session": expected})
-	if err != nil || setupExpiredAt(ctx, time.Now()) || conn.Write(ctx, websocket.MessageText, update) != nil {
-		return errPersonalSetup
-	}
-	for !setupExpiredAt(ctx, time.Now()) {
-		typ, raw, e := conn.Read(ctx)
-		if e != nil || typ != websocket.MessageText || !utf8.Valid(raw) {
-			return errPersonalSetup
-		}
-		var event struct {
-			Type    string          `json:"type"`
-			Session json.RawMessage `json:"session"`
-		}
-		if json.Unmarshal(raw, &event) != nil {
-			return errPersonalSetup
-		}
-		if event.Type == "session.created" {
-			continue
-		}
-		var actual, want object
-		encoded, _ := json.Marshal(expected)
-		if event.Type == "session.updated" && json.Unmarshal(event.Session, &actual) == nil && json.Unmarshal(encoded, &want) == nil && matchesTrainingSessionFields(actual, want) && !setupExpiredAt(ctx, time.Now()) {
-			return nil
-		}
-		return errPersonalSetup
-	}
-	return errPersonalSetup
-}
-
-func matchesTrainingSessionFields(actual, want object) bool {
-	if want["type"] == "transcription" && actual["type"] == "transcription" {
-		transcription := func(session object) object {
-			audio, _ := session["audio"].(object)
-			input, _ := audio["input"].(object)
-			fields, _ := input["transcription"].(object)
-			return fields
-		}
-		if _, echoed := transcription(actual)["delay"]; !echoed {
-			// The transcription ACK can omit the requested delay. Keep the
-			// comparison strict when it is present, including a null value.
-			delete(transcription(want), "delay")
-		}
-	}
-	return matchesSessionFields(actual, want)
 }

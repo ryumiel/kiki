@@ -63,8 +63,7 @@ func validClientActivityRequest(m object) bool {
 	if !operation(m["conversation_id"]) {
 		return false
 	}
-	if !isCapabilityID(m["activity_id"]) || !operation(m["definition_revision"]) ||
-		m["activity_id"] == "dcs" || (m["activity_id"] == "flight_training" && m["op"] == "register" && m["driven"] != true) {
+	if !isCapabilityID(m["activity_id"]) || !operation(m["definition_revision"]) || !legacyAllowsClientActivity(m) {
 		return false
 	}
 	switch m["op"] {
@@ -123,7 +122,8 @@ func (s *voiceService) handleClientActivity(p *voiceAttachment, m object) error 
 }
 
 func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object) string {
-	if required := s.config.requiredActivity; required != "" && m["activity_id"] != required {
+	id, _ := m["activity_id"].(string)
+	if !s.allowsActivity(id) {
 		return "unavailable"
 	}
 	if m["op"] == "register" {
@@ -134,7 +134,7 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 			if relayWireID(revision) != s.activities.selectionRevision {
 				return "stale"
 			}
-			if s.activities.selection.kind != activityNone {
+			if s.activities.selection.id != "" {
 				return "already_selected"
 			}
 		}
@@ -166,12 +166,12 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 	}
 	switch m["op"] {
 	case "select":
-		if s.activities.selection.kind != activityNone {
+		if s.activities.selection.id != "" {
 			return "already_selected"
 		}
 		s.activities.unavailableClient = ""
 		s.activities.client = &clientActivity{definition: definition}
-		s.activities.selection = activitySelection{kind: activityClient}
+		s.activities.selection.start(definition.id, activityCoreBinding{})
 		s.activitySelectionChanged()
 		s.broadcastActivity()
 		return "ok"
@@ -187,7 +187,7 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 		reply["incarnation"] = a.incarnation
 		s.activitySelectionChanged()
 		if s.operation != nil {
-			s.retireHostedVoice()
+			s.retireActivityVoice()
 		}
 		s.broadcastActivity()
 		return "ok"
@@ -198,7 +198,7 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 		s.retireClientActivityOwner(p, false)
 		return "ok"
 	}
-	if a == nil || a.definition != definition || a.incarnation != m["incarnation"] {
+	if a == nil || a.definition != definition || a.incarnation == "" || a.incarnation != m["incarnation"] || !a.ownerAuthorized() {
 		return "stale"
 	}
 	switch m["op"] {
@@ -217,7 +217,7 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 		a.scopeRevision, a.detail = revision, detail
 		a.mu.Unlock()
 		if s.hasClientActivityMedia(a) {
-			s.retireHostedVoice()
+			s.retireActivityVoice()
 		}
 		return "ok"
 	case "model", "speak", "preview", "finalize", "fault":
@@ -267,7 +267,7 @@ func makeClientActivityDefinition(p *voiceAttachment, m object) *clientActivityD
 }
 
 func (s *voiceService) retireFailedDrivenActivity() {
-	if a := s.activities.client; a != nil && a.definition.driven && a.incarnation != "" {
+	if a := s.drivenActivity(); a != nil {
 		s.retireClientActivityOwner(a.definition.publication.peer, true)
 	}
 }
@@ -292,7 +292,7 @@ func (s *voiceService) retireClientActivityOwner(p *voiceAttachment, lost bool) 
 	// Retire the provider operation and its media epoch so an old turn or
 	// already queued audio cannot escape after End or owner replacement.
 	if a.incarnation != "" && s.operation != nil {
-		s.retireHostedVoice()
+		s.retireActivityVoice()
 	}
 	s.broadcastActivity()
 }
@@ -311,7 +311,14 @@ type clientActivityTurn struct {
 
 func (s *voiceService) clientActivityTurn(p *voiceAttachment) *clientActivityTurn {
 	a := s.activities.client
-	if a == nil || a.ctx == nil || !a.ownerAuthorized() || (!a.definition.driven && !p.clientActivityAccess()) {
+	if a == nil || a.ctx == nil || !a.ownerAuthorized() {
+		return nil
+	}
+	if a.definition.driven {
+		if s.operation == nil || s.operation.activityOwner != a {
+			return nil
+		}
+	} else if !p.clientActivityAccess() {
 		return nil
 	}
 	owner := a.definition.publication.peer

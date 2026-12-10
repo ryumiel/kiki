@@ -138,14 +138,14 @@ func TestMissionTimerSharedResultAssociates(t *testing.T) {
 func TestSharedTimerEventRequiresSelectedPublishedCore(t *testing.T) {
 	op := &voiceOperation{application: &integrationOperation{timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"timer": ""}}}}
 	relay := &attachedCoreRelay{payload: integrationRelayPayload,
-		binding: activityCoreBinding{logicalID: "core"},
+		binding: activityCoreBinding{logicalID: "core", enrollment: make(chan struct{})},
 		state:   &coreRelayState{provider: "00000000000000000000000000000001", current: coreRelayPublication{id: 1}},
 		mission: object{"mission": "one"},
 	}
 	peer := &voiceAttachment{coreRelay: relay}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
-	s.activities.selection = activitySelection{kind: activityDCS, core: relay.binding}
+	s.activities.selection = activitySelection{id: legacyCoreActivity, core: relay.binding}
 	data := object{"type": coreRelayTimerElapsed, "provider_id": relay.state.provider, "publication_id": "00000000000000000000000000000001", "timer_id": "timer"}
 	raw, err := json.Marshal(data)
 	if err != nil {

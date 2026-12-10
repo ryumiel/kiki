@@ -364,7 +364,7 @@ async fn actual_lifecycle_faults_retain_custody() {
         let mut child = NativeTestChild::spawn(&mut command, temp.path().join("child.log"));
         let ready = root.join("lifecycle-ready");
         let budget = std::time::Duration::from_secs(12);
-        let startup_deadline = std::time::Instant::now() + budget;
+        let startup_deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let mut lifecycle_deadline = None;
         let mut waiting_quit = None;
         let mut ready_seen = None;

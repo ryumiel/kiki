@@ -1,14 +1,5 @@
 package voice
 
-type activityKind uint8
-
-const (
-	activityNone activityKind = iota
-	activityDCS
-	activityFlightTraining
-	activityClient
-)
-
 type activityStartResult uint8
 
 const (
@@ -56,45 +47,41 @@ type activityCoreAvailability struct {
 // The voice event loop must serialize mutations and provide the current Core
 // snapshot. Media ownership is independent of this selection.
 type activitySelection struct {
-	kind activityKind
-	core activityCoreBinding
+	id     string
+	core   activityCoreBinding
+	hosted bool
 }
 
-func (s *activitySelection) startDCS(target string, inputDevice [16]byte, candidates []activityCoreCandidate) activityStartResult {
-	if s.kind != activityNone {
+func (s *activitySelection) start(id string, core activityCoreBinding) activityStartResult {
+	if s.id != "" {
 		return activityAlreadySelected
 	}
-	core, result := chooseActivityCore(target, inputDevice, candidates)
-	if result == activityStarted {
-		*s = activitySelection{kind: activityDCS, core: core}
-	}
-	return result
-}
-
-func (s *activitySelection) startFlightTraining() activityStartResult {
-	if s.kind != activityNone {
-		return activityAlreadySelected
-	}
-	*s = activitySelection{kind: activityFlightTraining}
+	*s = activitySelection{id: id, core: core}
 	return activityStarted
 }
 
-func (s *activitySelection) end(kind activityKind) bool {
-	if s.kind == activityNone || s.kind != kind {
+func (s *activitySelection) end(id string) bool {
+	if id == "" || s.id != id {
 		return false
 	}
 	*s = activitySelection{}
 	return true
 }
 
+func (s activitySelection) isHosted() bool { return s.hosted }
+
+func (s activitySelection) hasCore() bool {
+	return s.core.enrollment != nil
+}
+
 func (s *activitySelection) revokeEnrollment(enrollment <-chan struct{}) {
-	if s.kind == activityDCS && s.core.enrollment == enrollment {
+	if enrollment != nil && s.core.enrollment == enrollment {
 		*s = activitySelection{}
 	}
 }
 
 func (s activitySelection) coreAvailability(candidates []activityCoreCandidate) activityCoreAvailability {
-	if s.kind != activityDCS {
+	if !s.hasCore() {
 		return activityCoreAvailability{}
 	}
 	var availability activityCoreAvailability

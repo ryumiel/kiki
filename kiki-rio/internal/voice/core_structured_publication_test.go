@@ -101,7 +101,7 @@ func TestSharedRelayForwardsStructuredSelectors(t *testing.T) {
 	if reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
-	service.activities.selection = activitySelection{kind: activityDCS, core: peer.coreRelay.binding}
+	service.activities.selection = activitySelection{id: legacyCoreActivity, core: peer.coreRelay.binding}
 	arguments := object{"select": object{"controls": []any{object{"id": "PLT_GEAR_LEVER", "output_index": float64(0)}}}}
 	if !service.invokeSelectedCore(peer.coreRelay, relayPublicationID(reply["publication_id"]), "query_cockpit", arguments, true, func(string, object) {}) {
 		t.Fatal("structured Core invocation rejected")

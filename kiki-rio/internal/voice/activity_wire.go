@@ -77,11 +77,12 @@ func validActivityRequest(m object) bool {
 	if m["op"] != "start" && m["op"] != "end" || !validVoiceRevision(m["activity_revision"]) {
 		return false
 	}
-	if m["activity"] != "dcs" && m["activity"] != "flight_training" {
+	policy, ok := legacyActivity(m["activity"])
+	if !ok {
 		return false
 	}
 	const mutation = required + " activity_revision activity"
-	if m["op"] == "start" && m["activity"] == "dcs" {
+	if m["op"] == "start" && policy.core {
 		_, byRef := m["target_core_ref"]
 		_, byName := m["target_name"]
 		return fields(m, mutation, "target_core_ref target_name") && !(byRef && byName) &&
@@ -102,7 +103,7 @@ func (d relayPayloadPolicy) validCoreRelayPublication(m object) bool {
 	if value, present := m["activity_definition"]; present {
 		definition, ok := value.(object)
 		metadata, valid := decodeActivityDefinition(definition)
-		if !ok || !valid || metadata.id != "dcs" || !fields(definition, "activity_id definition_revision instructions", "") {
+		if !ok || !valid || !legacyCoreActivityID(metadata.id) || !fields(definition, "activity_id definition_revision instructions", "") {
 			return false
 		}
 	}

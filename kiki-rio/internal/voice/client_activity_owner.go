@@ -86,13 +86,21 @@ func (s *voiceService) ownerFact(a *clientActivity, fact object) {
 	}
 }
 
-func (s *voiceService) syncClientActivityMedia() {
+func (s *voiceService) drivenActivity() *clientActivity {
 	a := s.activities.client
-	if a == nil || !a.definition.driven || a.incarnation == "" {
+	if a != nil && a.definition.driven && a.incarnation != "" {
+		return a
+	}
+	return nil
+}
+
+func (s *voiceService) syncClientActivityMedia() {
+	a := s.drivenActivity()
+	if a == nil {
 		return
 	}
 	var next clientActivityMedia
-	if p, op := s.current, s.operation; p != nil && op != nil && p.ready &&
+	if p, op := s.current, s.operation; p != nil && op != nil && op.activityOwner == a && p.ready &&
 		p.mediaOwner && !p.epoch.revoked.Load() && op.provider != nil {
 		next.op, next.peer, next.epoch = op, p, p.epoch
 	}

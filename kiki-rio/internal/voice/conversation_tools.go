@@ -62,9 +62,10 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 			activity, _ := args["activity"].(string)
 			target, hasTarget := args["target_name"]
 			start := call.Name == "start_rio_activity"
-			if (activity == "dcs" || activity == "flight_training") &&
+			policy, known := legacyActivity(activity)
+			if known &&
 				fields(args, "activity", "target_name") &&
-				(!hasTarget || start && activity == "dcs" && activityText(target)) {
+				(!hasTarget || start && policy.core && activityText(target)) {
 				if g.activityRevision != s.activities.selectionRevision {
 					result["result"] = "stale"
 				} else {
@@ -105,7 +106,7 @@ func (s *voiceService) replyRioConversationTool(g *generation, call *dcsToolCall
 		rioResult:        &realtimeToolReply{callID: call.CallID, output: result},
 	}
 	// After End DCS the follow-up uses the normal General instructions.
-	if s.activities.selection.kind == activityDCS {
+	if s.activities.selection.hasCore() {
 		reply.route = g.dcs.providerRoute()
 	}
 	op.writes <- reply

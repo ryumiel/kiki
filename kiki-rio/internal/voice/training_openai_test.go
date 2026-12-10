@@ -370,8 +370,8 @@ func TestTrainingSessionAcknowledgmentDelay(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer ws.CloseNow()
-			if err := configureTrainingSession(ctx, ws, expected); (err == nil) != tc.wantOK {
-				t.Fatalf("configureTrainingSession() = %v, want success %t", err, tc.wantOK)
+			if err := configureActivitySession(ctx, ws, expected); (err == nil) != tc.wantOK {
+				t.Fatalf("configureActivitySession() = %v, want success %t", err, tc.wantOK)
 			}
 		})
 	}
