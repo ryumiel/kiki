@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
 )
 
 const (
@@ -45,19 +47,9 @@ func readLine(r *bufio.Reader) ([]byte, error) {
 }
 
 func fields(m object, required, optional string) bool {
-	for _, k := range strings.Fields(required) {
-		if _, ok := m[k]; !ok {
-			return false
-		}
-	}
-	allowed := strings.Fields(required + " " + optional)
-	for key := range m {
-		if !slices.Contains(allowed, key) {
-			return false
-		}
-	}
-	return true
+	return voiceruntime.Fields(m, required, optional)
 }
+
 func integer(v any, min, max int) bool {
 	n, ok := v.(float64)
 	return ok && n == math.Trunc(n) && n >= float64(min) && n <= float64(max)

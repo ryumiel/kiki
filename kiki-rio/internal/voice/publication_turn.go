@@ -8,7 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 // The owner builds the catalog before committing input. Provider readers and
@@ -107,12 +108,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 					continue
 				}
 				// Older Integration peers supply role markers instead of activity instructions.
-				switch d["purpose"] {
-				case "mission_time":
-					catalog.instructions += "\nUse " + name + " for mission time and unspecified time in this mission."
-				case "flight_status":
-					catalog.instructions += "\nUse " + name + " for flight status and unspecified status in this mission."
-				}
+				catalog.instructions += coremodule.LegacyPublicationHint(d["purpose"], name)
 			}
 			break
 		}
@@ -156,22 +152,6 @@ func (t *publicationTurn) bind(call *dcsToolCall) bool {
 	}
 	call.publicationTool = t.byName[call.Name]
 	return call.publicationTool != nil
-}
-
-func publishedClockOutput(output object) object {
-	switch output["status"] {
-	case "current":
-		display, ok := output["display"].(string)
-		if parsed, err := time.Parse("15:04:05", display); ok && len(output) == 2 && err == nil && parsed.Format("15:04:05") == display {
-			return output
-		}
-
-	case "stale", "unavailable":
-		if len(output) == 1 {
-			return output
-		}
-	}
-	return object{"status": "unavailable"}
 }
 
 func (s *voiceService) deviceReadDestination(g *generation, publication *capabilityPublication) bool {

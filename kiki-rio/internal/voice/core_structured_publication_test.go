@@ -6,13 +6,12 @@ import (
 	"os"
 	"reflect"
 	"testing"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 func TestCoreStructuredPublicationPreservesDeviceBoundary(t *testing.T) {
-	var tools []object
-	if err := json.Unmarshal(dcsQueryToolJSON, &tools); err != nil {
-		t.Fatal(err)
-	}
+	tools := coremodule.ReadToolDescriptors[1:]
 	for _, tool := range tools {
 		name := tool["name"].(string)
 		descriptor := object{"id": name, "readOnly": true, "tool": tool}
@@ -23,7 +22,7 @@ func TestCoreStructuredPublicationPreservesDeviceBoundary(t *testing.T) {
 			t.Errorf("device query %s accepted", name)
 		}
 	}
-	for _, tool := range dcsActions {
+	for _, tool := range coremodule.ActionToolDescriptors {
 		name := tool["name"].(string)
 		descriptor := object{"id": name, "readOnly": false, "tool": tool}
 		if _, ok := publicationDescriptors([]any{descriptor}, true); !ok {
@@ -86,10 +85,7 @@ func TestSharedRelayForwardsStructuredSelectors(t *testing.T) {
 	service.peers[peer] = struct{}{}
 	service.admitCoreRelay(peer)
 	peer.hello = true
-	var tools []object
-	if err := json.Unmarshal(dcsQueryToolJSON, &tools); err != nil {
-		t.Fatal(err)
-	}
+	tools := coremodule.ReadToolDescriptors[1:]
 	descriptors := []any{object{"id": "query_cockpit", "readOnly": true, "tool": tools[0]}}
 	message := object{
 		"type": coreRelayPublish, "context": object{}, "request_id": 1, "core_instance_id": "fixture",

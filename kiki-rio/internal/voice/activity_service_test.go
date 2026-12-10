@@ -16,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testing.T) {
@@ -244,7 +246,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			"required": []string{"intent", "action"}, "additionalProperties": false}}
 	capabilities := []object{{"id": "execute_checklist", "readOnly": false, "tool": checklist}}
 	if stage != "" && tool == "query_flight_state" {
-		capabilities = append(capabilities, object{"id": "query_flight_state", "readOnly": true, "tool": corePublicationFlightTool})
+		capabilities = append(capabilities, object{"id": "query_flight_state", "readOnly": true, "tool": coremodule.CorePublicationFlightTool})
 	}
 	binding := object{"core_instance_id": "local-runtime", "mission_id": "local-mission", "generation": 1, "player_revision": 1}
 	if clockRead {

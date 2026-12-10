@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"sync/atomic"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 type coreRelayGrant struct{ coreRef, name, host string }
@@ -174,8 +176,8 @@ func (s *voiceService) admitCoreRelay(p *voiceAttachment) {
 func (s *voiceService) detachCoreRelay(p *voiceAttachment) {
 	if relay := p.coreRelay; relay != nil {
 		if s.operation != nil && s.activities.selection.kind == activityDCS && s.activities.selection.core == relay.binding {
-			s.onConditionalObservation(conditionalObservation{operation: s.operation, unavailable: true})
-			s.onNoteObservation(noteObservation{operation: s.operation, unavailable: true})
+			s.reconcileConditionalPublication(s.operation, nil, true)
+			s.reconcileNotePublication(s.operation, nil, true)
 		}
 		p.coreRelay = nil
 		s.retireCoreRelayReadSpeech(relay, relay.state.current.id)
@@ -236,24 +238,13 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			s.activities.selection.core != relay.binding || relay.mission == nil || relay.missionUnavailable {
 			return nil
 		}
-		rawBinding, err := json.Marshal(relay.mission)
-		if err != nil {
-			return err
-		}
-		var binding coreBinding
-		if err := json.Unmarshal(rawBinding, &binding); err != nil || !binding.Matches(binding) {
+		binding, ok := coremodule.DecodeBinding(relay.mission)
+		if !ok {
 			return errWire
 		}
-		rawObservation, err := json.Marshal(m["observation"])
-		if err != nil {
-			return err
-		}
-		var observation pilotAlertObservation
-		if err := json.Unmarshal(rawObservation, &observation); err != nil {
+		if err := s.operation.corePolicy.AcceptPilotObservation(s.noteStore, binding, m["observation"], s.operation); err != nil {
 			return errWire
 		}
-		s.onConditionalObservation(projectPilotAlert(&observation, s.operation, binding))
-		s.onNoteObservation(projectCoreNote(observation.NoteObservation, s.operation, binding))
 		return nil
 	case coreRelayTimerElapsed:
 		if relay.state.current.id == relayPublicationID(m["publication_id"]) &&
@@ -523,21 +514,8 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 					output = data
 				}
 			}
-			if output != nil && call.publicationTool != nil && call.publicationTool.device == nil && !call.readOnly() {
-				// Relay admission can succeed even when Core queues or blocks
-				// the requested simulator operation. Preserve both outcomes.
-				if domain, ok := output["outcome"].(string); ok && (domain == "blocked" || domain == "queued" || domain == "executed") {
-					wire["outcome"] = domain
-					if reason, ok := output["blocked_reason"].(string); ok {
-						wire["reason"] = reason
-					}
-					if id, ok := output["trace_id"].(string); ok && id != "" {
-						wire["trace_id"] = id
-					}
-				}
-			}
-			if output != nil && call.publicationTool != nil && call.publicationTool.descriptor["purpose"] == "mission_time" {
-				output = publishedClockOutput(output)
+			if output != nil && call.publicationTool != nil && call.publicationTool.device == nil {
+				output = coremodule.ProjectRelayResult(call.publicationTool.descriptor, wire, output)
 			}
 			if output != nil {
 				wire["data"] = output

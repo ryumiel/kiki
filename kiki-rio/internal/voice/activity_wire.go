@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 const (
@@ -58,7 +60,7 @@ func decodeActivityCommand(line []byte, m object, kind string, shared bool) (com
 			relayPublicationID(m["publication_id"]) != 0 && validRelayObservationValidity(m["observation_validity"])
 	case coreRelayAlertObservation:
 		valid = fields(m, "type provider_id publication_id observation", "") && operation(m["provider_id"]) &&
-			relayPublicationID(m["publication_id"]) != 0 && validPilotAlertObservation(m["observation"])
+			relayPublicationID(m["publication_id"]) != 0 && coremodule.ValidPilotAlertObservation(m["observation"])
 	}
 	if !valid {
 		return command{}, errWire

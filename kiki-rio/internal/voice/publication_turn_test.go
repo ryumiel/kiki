@@ -3,11 +3,13 @@ package voice
 import (
 	"context"
 	"encoding/json"
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"net"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
@@ -48,19 +50,19 @@ func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
 func TestSharedFlightTransitionsPreserveOnlyCurrentMissionTimers(t *testing.T) {
 	mission := "Elvis54"
 	flight := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
-	op := voiceOperation{missionTimers: map[string]string{"first": "engine check"}}
+	op := voiceOperation{coreTimers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"first": "engine check"}}}
 	op.observeSharedFlight(&flight)
 	rejoined := flight
 	rejoined.Revision++
 	op.observeSharedFlight(&rejoined)
 	op.observeSharedFlight(&rejoined)
-	if op.dcsMissionVersion != 1 || len(op.missionTimers) != 1 {
+	if op.dcsMissionVersion != 1 || len(op.coreTimers.Reminders) != 1 {
 		t.Fatal("seat change or repeated snapshot retired the mission timer")
 	}
 	next := rejoined
 	next.Sequence++
 	op.observeSharedFlight(&next)
-	if op.dcsMissionVersion != 2 || len(op.missionTimers) != 0 {
+	if op.dcsMissionVersion != 2 || len(op.coreTimers.Reminders) != 0 {
 		t.Fatal("same-slot restart did not establish a new flight")
 	}
 }

@@ -17,10 +17,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory"
-	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
-
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
 )
 
 const (
@@ -397,20 +397,12 @@ type pilotTurn struct {
 }
 
 type voiceOperation struct {
-	activityOwner          *clientActivity
-	lastNoteObservation    *noteObservation
-	noteBinding            coreBinding
-	noteSortieID           string
-	rememberedFlight       *noteRecord
-	pendingLandingNote     *pendingLandingNote
-	conditionalAlerts      map[string]*conditionalAlert
-	conditionalBinding     coreBinding
-	lastConditional        *conditionalObservation
-	realTimers             map[string]*time.Timer
-	pendingTimerSpeech     []timerExpired
-	missionTimers          map[string]string
-	earlyMissionTimers     map[string]bool
-	pendingTimerStarts     map[*dcsToolCall]bool
+	activityOwner      *clientActivity
+	corePolicy         coremodule.PilotPolicy
+	realTimers         map[string]*time.Timer
+	pendingTimerSpeech []timerExpired
+
+	coreTimers             coremodule.MissionTimers[*dcsToolCall]
 	hostedTraining         *hostedTraining
 	briefing               *hostedBriefingStart
 	sharedID               string
@@ -3754,11 +3746,8 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
 	if reserved {
 		s.pendingOutcomes++
 	}
-	if call.timerName() == "start_mission_timer" {
-		if op.pendingTimerStarts == nil {
-			op.pendingTimerStarts = make(map[*dcsToolCall]bool)
-		}
-		op.pendingTimerStarts[call] = true
+	if call.timerName() == coremodule.StartMissionTimer {
+		op.coreTimers.Start(call)
 	}
 	if g.activityBound {
 		s.dispatchPublishedTool(g, op, call, reserved)

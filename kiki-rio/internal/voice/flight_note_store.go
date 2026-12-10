@@ -10,25 +10,13 @@ import (
 	"sort"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 	bolt "go.etcd.io/bbolt"
 )
 
 // Only explicit retention requests reach the store. Conversational memory is
 // scoped to the voice operation and never opens this database.
-type noteRecord struct {
-	ID                string   `json:"id"`
-	SortieID          string   `json:"sortie_id"`
-	MissionID         string   `json:"mission_id"`
-	Kind              string   `json:"kind"`
-	Text              string   `json:"text,omitempty"`
-	LandingEventID    string   `json:"landing_event_id,omitempty"`
-	LandingTimeBasis  string   `json:"landing_time_basis,omitempty"`
-	AtMissionSeconds  *float64 `json:"mission_seconds,omitempty"`
-	FuelLB            *float64 `json:"fuel_lb,omitempty"`
-	FuelOffsetSeconds *float64 `json:"fuel_offset_seconds,omitempty"`
-	AltitudeFT        *float64 `json:"altitude_ft,omitempty"`
-	AltitudeReference string   `json:"altitude_reference,omitempty"`
-}
+type noteRecord = coremodule.NoteRecord
 
 type flightNoteStore struct{ dir string }
 

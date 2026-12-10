@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 func TestMissionTransitionPreservesConversationAndRetiresMissionTimers(t *testing.T) {
@@ -14,7 +16,7 @@ func TestMissionTransitionPreservesConversationAndRetiresMissionTimers(t *testin
 	next.Lifecycle.Status = "active"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	op := &voiceOperation{ctx: ctx, dcsLast: old, dcsCurrent: old, dcsConfirmed: old, missionTimers: map[string]string{"mission-timer": "fuel"},
+	op := &voiceOperation{ctx: ctx, dcsLast: old, dcsCurrent: old, dcsConfirmed: old, coreTimers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"mission-timer": "fuel"}},
 		pendingTimerSpeech: []timerExpired{{kind: "mission", timerID: "mission-timer"}, {kind: "real", timerID: "real-timer"}}}
 	s := &voiceService{operation: op}
 
@@ -25,14 +27,14 @@ func TestMissionTransitionPreservesConversationAndRetiresMissionTimers(t *testin
 	unknown := &coreContext{Observation: "unknown", Binding: coreBinding{Instance: "core", Sequence: 2}}
 	unknown.Lifecycle.Status = "unknown"
 	s.updateDCSContext(op, unknown)
-	if op.dcsMissionVersion != 0 || op.missionTimers["mission-timer"] != "fuel" {
+	if op.dcsMissionVersion != 0 || op.coreTimers.Reminders["mission-timer"] != "fuel" {
 		t.Fatal("unknown observation treated as a confirmed mission transition")
 	}
 	s.updateDCSContext(op, next)
 	if s.operation != op || op.dcsCurrent != next || op.dcsMissionVersion != 1 {
 		t.Fatal("mission replacement did not update the existing conversation")
 	}
-	if len(op.missionTimers) != 0 || len(op.pendingTimerSpeech) != 1 || op.pendingTimerSpeech[0].kind != "real" {
+	if len(op.coreTimers.Reminders) != 0 || len(op.pendingTimerSpeech) != 1 || op.pendingTimerSpeech[0].kind != "real" {
 		t.Fatal("mission timer survived or a real timer was removed")
 	}
 	turn := &dcsTurn{missionVersion: op.dcsMissionVersion}
@@ -47,10 +49,10 @@ func TestSeatChangePreservesMissionTimer(t *testing.T) {
 	old.Lifecycle.Status = "active"
 	next := *old
 	next.Binding.Revision = 2
-	op := &voiceOperation{dcsLast: old, dcsCurrent: old, missionTimers: map[string]string{"timer": "fuel"}}
+	op := &voiceOperation{dcsLast: old, dcsCurrent: old, coreTimers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"timer": "fuel"}}}
 	s := &voiceService{operation: op}
 	s.updateDCSContext(op, &next)
-	if op.dcsMissionVersion != 1 || op.missionTimers["timer"] != "fuel" {
+	if op.dcsMissionVersion != 1 || op.coreTimers.Reminders["timer"] != "fuel" {
 		t.Fatal("seat transition did not retain mission timers or update conversation context")
 	}
 }
@@ -91,17 +93,17 @@ func TestTimerResultUsesTurnVersionForSharedAndDirect(t *testing.T) {
 			if shared {
 				call.publicationTool = &publishedTool{descriptor: object{"id": "start_mission_timer"}}
 			}
-			op := &voiceOperation{dcsMissionVersion: 1, pendingTimerStarts: map[*dcsToolCall]bool{call: true}}
+			op := &voiceOperation{dcsMissionVersion: 1, coreTimers: coremodule.MissionTimers[*dcsToolCall]{PendingStarts: map[*dcsToolCall]bool{call: true}}}
 			g := &generation{retired: true, dcs: &dcsTurn{missionVersion: 0}}
 			s := &voiceService{operation: op}
 			s.onDCSToolResult(dcsToolResult{operation: op, generation: g, call: call, result: object{"outcome": "executed", "timer_id": "new"}})
-			if op.missionTimers["new"] != "fuel" {
+			if op.coreTimers.Reminders["new"] != "fuel" {
 				t.Fatal("current mission timer result was lost after seat transition")
 			}
-			op.pendingTimerStarts[call] = true
+			op.coreTimers.PendingStarts[call] = true
 			op.changeMission()
 			s.onDCSToolResult(dcsToolResult{operation: op, generation: g, call: call, result: object{"outcome": "executed", "timer_id": "old"}})
-			if len(op.missionTimers) != 0 {
+			if len(op.coreTimers.Reminders) != 0 {
 				t.Fatal("old mission timer was restored after transition")
 			}
 		})

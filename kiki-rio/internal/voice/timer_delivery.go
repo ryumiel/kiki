@@ -1,8 +1,9 @@
 package voice
 
 import (
-	"encoding/json"
 	"strings"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 // timerExpired reaches the service's serialized event loop. The originating
@@ -30,19 +31,11 @@ func (s *voiceService) onTimerExpired(e timerExpired) {
 		if e.instance != "" && (op.dcsCurrent == nil || op.dcsCurrent.Binding.Instance != e.instance) {
 			return
 		}
-		reminder, registered := op.missionTimers[e.timerID]
+		reminder, registered := op.coreTimers.Expire(e.timerID)
 		if !registered {
-			// A completion can arrive before the tool reply carrying its ID.
-			if len(op.pendingTimerStarts) != 0 && len(op.earlyMissionTimers) < 128 {
-				if op.earlyMissionTimers == nil {
-					op.earlyMissionTimers = make(map[string]bool)
-				}
-				op.earlyMissionTimers[e.timerID] = true
-			}
 			return
 		}
 		e.reminder = reminder
-		delete(op.missionTimers, e.timerID)
 	default:
 		return
 	}
@@ -61,43 +54,15 @@ func (call *dcsToolCall) timerName() string {
 }
 
 func (op *voiceOperation) finishMissionTimerStart(call *dcsToolCall) {
-	delete(op.pendingTimerStarts, call)
-	if len(op.pendingTimerStarts) == 0 {
-		clear(op.earlyMissionTimers)
-	}
+	op.coreTimers.Finish(call)
 }
 
 func (s *voiceService) recordMissionTimerResult(op *voiceOperation, call *dcsToolCall, result object) {
-	if call == nil || result["outcome"] != "executed" {
+	if call == nil {
 		return
 	}
-	payload := result
-	if nested, ok := result["data"].(object); ok {
-		payload = nested
-	} else if nested, ok := result["data"].(map[string]any); ok {
-		payload = object(nested)
-	}
-	id, ok := payload["timer_id"].(string)
-	if !ok || id == "" {
-		return
-	}
-	switch call.timerName() {
-	case "start_mission_timer":
-		if op.missionTimers == nil {
-			op.missionTimers = make(map[string]string)
-		}
-		var args struct {
-			Reminder string `json:"reminder"`
-		}
-		_ = json.Unmarshal([]byte(call.Arguments), &args)
-		op.missionTimers[id] = args.Reminder
-		if op.earlyMissionTimers[id] {
-			delete(op.earlyMissionTimers, id)
-			s.onTimerExpired(timerExpired{operation: op, timerID: id, kind: "mission"})
-		}
-	case "cancel_mission_timer":
-		delete(op.missionTimers, id)
-		delete(op.earlyMissionTimers, id)
+	if id := op.coreTimers.AcceptResult(call.timerName(), call.Arguments, result); id != "" {
+		s.onTimerExpired(timerExpired{operation: op, timerID: id, kind: coremodule.MissionTimerNotice})
 	}
 }
 
@@ -117,19 +82,18 @@ func (s *voiceService) advanceTimerSpeech() {
 	}
 	e := op.pendingTimerSpeech[0]
 	op.pendingTimerSpeech = op.pendingTimerSpeech[1:]
-	if alert := op.conditionalAlerts[e.timerID]; e.kind == "condition" && alert != nil && alert.kind == "completed" {
-		delete(op.conditionalAlerts, e.timerID)
+	op.corePolicy.NoticeDelivered(e.kind, e.timerID)
+	text := e.reminder
+	switch e.kind {
+	case "real":
+		text = "Your timer is complete."
+		if reminder := strings.TrimSpace(e.reminder); reminder != "" {
+			text += " " + reminder
+		}
+	case coremodule.MissionTimerNotice:
+		text = coremodule.MissionTimerAnnouncement(e.reminder)
 	}
-	text := "Your timer is complete."
-	if e.kind == "condition" || e.kind == "note" {
-		text = e.reminder
-	}
-	if e.kind == "mission" {
-		text = "Your mission timer is complete."
-	}
-	if reminder := strings.TrimSpace(e.reminder); e.kind != "condition" && e.kind != "note" && reminder != "" {
-		text += " " + reminder
-	}
+
 	s.nextToken++
 	g := s.reserveGeneration(s.nextToken, p)
 	if g.createDispatch == nil {
@@ -139,4 +103,18 @@ func (s *voiceService) advanceTimerSpeech() {
 		providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 		dispatch:         g.createDispatch, programSpeech: text,
 	}
+}
+
+func (op *voiceOperation) QueueNotice(n coremodule.Notice) {
+	op.pendingTimerSpeech = append(op.pendingTimerSpeech, timerExpired{operation: op, timerID: n.ID, kind: n.Group, reminder: n.Text})
+}
+
+func (op *voiceOperation) DiscardNotices(group, id string) {
+	pending := op.pendingTimerSpeech[:0]
+	for _, event := range op.pendingTimerSpeech {
+		if event.kind != group || (id != "" && event.timerID != id) {
+			pending = append(pending, event)
+		}
+	}
+	op.pendingTimerSpeech = pending
 }

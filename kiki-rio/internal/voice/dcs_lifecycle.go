@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 // Context snapshots and events share the Core-owned observation. A gap or
@@ -177,25 +179,19 @@ func (s *voiceService) updateDCSContext(op *voiceOperation, current *coreContext
 		}
 	}
 	op.dcsCurrent = current
-	if current == nil || current.Lifecycle.Status == "unknown" {
-		s.onConditionalObservation(conditionalObservation{operation: op, unavailable: true})
-		s.onNoteObservation(noteObservation{operation: op, unavailable: true})
-	} else if !current.Usable() {
-		s.onConditionalObservation(conditionalObservation{operation: op})
-		s.onNoteObservation(noteObservation{operation: op})
-	} else if op.lastConditional != nil && !op.lastConditional.binding.Matches(current.Binding) {
-		s.onConditionalObservation(conditionalObservation{operation: op})
+	var policyBinding coreBinding
+	unavailable := current == nil || current.Lifecycle.Status == "unknown"
+	if current != nil && current.Usable() {
+		policyBinding = current.Binding
 	}
-	if current != nil && current.Usable() && op.noteBinding.Matches(op.noteBinding) && !op.noteBinding.Matches(current.Binding) {
-		s.onNoteObservation(noteObservation{operation: op})
-	}
+	op.corePolicy.ReconcileCondition(policyBinding, unavailable, false, op)
+	op.corePolicy.ReconcileNote(s.noteStore, policyBinding, unavailable, op)
 	if current != nil && current.Usable() {
 		for _, id := range current.MissionTimerCompletions {
 			s.onTimerExpired(timerExpired{operation: op, timerID: id, kind: "mission", instance: current.Binding.Instance})
 		}
 		if current.PilotAlertObservation != nil {
-			s.onConditionalObservation(projectPilotAlert(current.PilotAlertObservation, op, current.Binding))
-			s.onNoteObservation(projectCoreNote(current.PilotAlertObservation.NoteObservation, op, current.Binding))
+			op.corePolicy.ApplyPilotObservation(s.noteStore, current.Binding, current.PilotAlertObservation, op)
 		}
 	}
 	if p := s.current; p != nil && previous != nil && previous.Usable() {
@@ -223,16 +219,8 @@ func (s *voiceService) updateDCSContext(op *voiceOperation, current *coreContext
 func (op *voiceOperation) changeMission() {
 	op.dcsMissionVersion++
 	op.dcsMissionEpoch++
-	clear(op.missionTimers)
-	clear(op.earlyMissionTimers)
-	clear(op.pendingTimerStarts)
-	pending := op.pendingTimerSpeech[:0]
-	for _, event := range op.pendingTimerSpeech {
-		if event.kind != "mission" {
-			pending = append(pending, event)
-		}
-	}
-	op.pendingTimerSpeech = pending
+	op.coreTimers.Reset()
+	op.DiscardNotices(coremodule.MissionTimerNotice, "")
 }
 
 func (s *voiceService) dcsObservationWithdrawn(p *voiceAttachment, current coreContext) bool {
@@ -349,7 +337,7 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 	if s.operation != op || g.dcs.actionAuthorityRevoked() {
 		return
 	}
-	if g.dcs.missionEpoch == op.dcsMissionEpoch && (event.call == nil || event.call.timerName() != "start_mission_timer" || op.pendingTimerStarts[event.call]) {
+	if g.dcs.missionEpoch == op.dcsMissionEpoch && (event.call == nil || event.call.timerName() != coremodule.StartMissionTimer || op.coreTimers.PendingStarts[event.call]) {
 		s.recordMissionTimerResult(op, event.call, event.result)
 	}
 

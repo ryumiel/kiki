@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 const (
@@ -315,38 +317,13 @@ func validCapabilityArguments(definition, args object) bool {
 
 // Core descriptors use the known DCS schemas. Device publications continue to
 // use the primitive capabilityDescriptor contract above.
+// The module checks the pinned schemas. The shared boundary still validates
+// identifiers before considering the Integration-specific fallback.
 func coreDCSDescriptor(value object) (object, bool) {
-	if !fields(value, "id readOnly tool", "") || !isCapabilityID(value["id"]) {
+	if !isCapabilityID(value["id"]) {
 		return nil, false
 	}
-	tool, ok := value["tool"].(object)
-	if !ok || !fields(tool, "type name description parameters", "") || tool["type"] != "function" || tool["name"] != value["id"] {
-		return nil, false
-	}
-	description, ok := tool["description"].(string)
-	if !ok || description == "" || utf8.RuneCountInString(description) > 512 {
-		return nil, false
-	}
-	known := ownedDCSReadTools
-	expectedReadOnly := true
-	if value["readOnly"] == false {
-		known = dcsActions
-		expectedReadOnly = false
-	}
-	if value["readOnly"] != expectedReadOnly {
-		return nil, false
-	}
-	for _, expected := range known {
-		if expected["name"] != tool["name"] || tool["name"] == "query_flight_state" {
-			continue
-		}
-		want, err := json.Marshal(expected["parameters"])
-		got, marshalErr := json.Marshal(tool["parameters"])
-		if err == nil && marshalErr == nil && bytes.Equal(want, got) {
-			return value, true
-		}
-	}
-	return nil, false
+	return coremodule.StructuredRelayDescriptor(value)
 }
 
 // Core revalidates argument types and nested selectors against its own
@@ -421,10 +398,11 @@ func publicationDescriptors(raw []any, core bool) ([]object, bool) {
 				return nil, false
 			}
 			if purpose, exists := definition["purpose"]; exists {
-				if (purpose != "mission_time" && purpose != "flight_status") || definition["readOnly"] != true {
+				purpose, valid := coremodule.LegacyPublicationPurpose(purpose)
+				if !valid || definition["readOnly"] != true {
 					return nil, false
 				}
-				marker := "purpose:" + purpose.(string)
+				marker := "purpose:" + purpose
 				if seen[marker] {
 					return nil, false
 				}
