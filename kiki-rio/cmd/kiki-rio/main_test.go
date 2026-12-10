@@ -124,10 +124,15 @@ func TestCommandExplicitOpenAISelection(t *testing.T) {
 	output := make(launchAnnouncement, 1)
 	err := runTest(context.Background(), []string{"-provider", "openai"}, output, io.Discard, func(key string) string {
 		lookups++
-		if key != "RIO_CODEX_AUTH_PATH" {
-			t.Error("unexpected process setting lookup")
+		switch key {
+		case "RIO_CODEX_AUTH_PATH":
+			return fixturePath
+		case memoryConfigSetting:
+			return ""
+		default:
+			t.Fatalf("unexpected process setting lookup: %s", key)
+			return ""
 		}
-		return fixturePath
 	}, func(_ context.Context, listener net.Listener, path string) error {
 		calls++
 		if !listener.Addr().(*net.TCPAddr).IP.IsLoopback() || path != fixturePath {
@@ -135,7 +140,7 @@ func TestCommandExplicitOpenAISelection(t *testing.T) {
 		}
 		return nil
 	}, nil)
-	if err != nil || lookups != 1 || calls != 1 {
+	if err != nil || lookups != 2 || calls != 1 {
 		t.Fatalf("explicit selection dispatch: lookups=%d calls=%d err=%v", lookups, calls, err)
 	}
 	if strings.Contains(<-output, fixturePath) {

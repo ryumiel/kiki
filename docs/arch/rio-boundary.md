@@ -86,6 +86,24 @@ Rio can query radio history through the shared Core query path. The
 owns pilot-visible behavior and the [IPC protocol](../ipc/core-rio.md#captured-radio-history-and-replay)
 owns replay and coverage limits.
 
+## External Markdown memory
+
+The configured branch and literal Markdown path supply a typed reply
+preference under the
+[external memory decision](../adr/external-markdown-memory-authority.md).
+Foreground OpenAI General snapshots the selected entry with its source path
+and full revision when it admits input. An accepted refresh can change the
+next eligible turn. It leaves prior turns scoped to the revision they
+observed and has no path to speech, provider invocation or tool dispatch.
+
+The worker persists the last usable snapshot and private candidates in the
+operator's local state. It conditionally publishes a one-path correction
+with a receipt in the same commit, then reconciles an uncertain push against
+accepted history before attempting publication again. Any intervening
+revision holds a stale proposal for reconsideration. Scope, authentication
+and operator commands are documented in the
+[Rio setup guide](../../kiki-rio/README.md#external-markdown-memory).
+
 ## Conversation and media providers
 
 The Go service separates orchestration from provider wire payloads,

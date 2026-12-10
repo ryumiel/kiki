@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/lifecycle"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
@@ -25,6 +26,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	command := ""
 	if len(args) != 0 {
 		switch args[0] {
+		case "memory":
+			return runMemory(args[1:], stdout, stderr, lookup(memoryConfigSetting))
 		case "status", "stop", "pair-code", "pair-list", "pair-revoke", "pair-core-grant", "pair-core-revoke", "lan-status", "lan-enable", "lan-disable", "command-confirmation-default":
 			return runManagement(ctx, args, stdin, stdout)
 		case "start", "_serve":
@@ -145,6 +148,24 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			}
 			return voice.ServeDCSOpenAI(ctx, ln, credential, route, diagnostics)
 		})
+	}
+	if *provider == "openai" && *mode == "general" && route == nil {
+		if filename := lookup(memoryConfigSetting); filename != "" {
+			config, err := externalmemory.LoadConfig(filename)
+			if err != nil {
+				return err
+			}
+			memory, err := externalmemory.New(config)
+			if err != nil {
+				return err
+			}
+			stop, err := memory.Start(ctx)
+			if err != nil {
+				return err
+			}
+			defer stop()
+			ctx = voice.WithExternalMemory(ctx, memory)
+		}
 	}
 	ln, err := net.Listen("tcp", *address)
 	if err != nil {

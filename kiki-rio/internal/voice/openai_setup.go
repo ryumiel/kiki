@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
+	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory"
 )
 
 const (
@@ -81,6 +82,9 @@ func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, route *D
 	setup := newPersonalSetup(authPath, readPlatformPersonalSource, transport, time.Now)
 	config := setup.serviceConfig(route, lifecycle)
 	config.credentialDiagnostics = credentialDiagnostics
+	if route == nil && lifecycle == nil {
+		config.memory, _ = ctx.Value(externalMemoryKey{}).(*externalmemory.Runtime)
+	}
 	return serveVoice(ctx, ln, config)
 }
 

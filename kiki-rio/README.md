@@ -175,6 +175,77 @@ transcripts and the final Rio transcript for the second turn. The test drained
 output into a software sink. Device playback is a separate client
 qualification item.
 
+### External Markdown memory
+
+Foreground OpenAI General can read a reply-detail preference from a dedicated
+Git repository. Set `KIKI_RIO_MEMORY_CONFIG` to a private JSON configuration
+file. Use a SHA-1 repository with a non-rewriting branch, a regular UTF-8
+Markdown file of at most 16 KiB, and a state file in a directory accessible
+only to the Rio operator.
+
+```json
+{
+  "repository": "ssh://git@rio-memory/owner/rio-memory.git",
+  "branch": "main",
+  "path": "preferences/replies.md",
+  "state_file": "/absolute/private/rio-memory.db"
+}
+```
+
+Use an absolute Windows path in JSON with forward slashes, for example
+`C:/Users/operator/private/rio-memory.db`. Configure the OpenSSH alias with
+a dedicated identity, `IdentitiesOnly yes`, and a verified host key. Git
+uses SSH in batch mode with strict host-key checking. A local absolute
+repository path is supported for synthetic fixtures.
+
+Add one `Reply detail: brief` or `Reply detail: detailed` line to the
+configured Markdown file. Rio uses the selected value as a first-response
+style preference for later ordinary General turns. Other Markdown stays in
+Git. Use the usual foreground launch from this directory.
+
+```sh
+go run ./cmd/kiki-rio -provider openai
+```
+
+In a separate terminal with the same configuration, inspect the accepted
+revision, refresh state and snapshot age. Capture a proposal with a stable
+ID, the revision observed during the usage problem, a local source
+reference and its development issue URL. Set `OBSERVED_COMMIT` to the full
+revision you recorded for that interaction.
+
+```sh
+go run ./cmd/kiki-rio memory status
+go run ./cmd/kiki-rio memory submit -id reply-detail-1 -base "$OBSERVED_COMMIT" -source fixture-turn-1 -issue https://github.com/example/synthetic/issues/1 -detail detailed
+go run ./cmd/kiki-rio memory status reply-detail-1
+```
+
+The default holds proposals locally while refresh continues. To enable
+automatic publication, add a `publisher` object with `name` and `email`
+to the configuration and restart Rio. These fields label commits. Server
+authentication uses the dedicated SSH identity. The repository owner must
+restrict that identity to the accepted branch and enforce writes to the
+configured Markdown path. Give the worker no write credential for read-only
+deployment. Keep the state file and its worker lock in the same private
+directory across restarts.
+
+A single worker retains up to 32 pending candidates and updates the
+snapshot about every ten seconds when Git is available. A failed refresh
+preserves the last accepted revision and its age since last confirmation.
+The worker holds stale proposals and keeps the human revision. The status
+includes a published commit or the current revision associated with a
+held proposal. After three failed attempts and a final reconciliation,
+`unavailable` waits for operator action. Use
+`go run ./cmd/kiki-rio memory retry reply-detail-1` to authorize another
+bounded attempt with the same ID and base. Reconsider a stale proposal from
+the new revision before submitting a fresh ID.
+
+The fixture uses a dedicated local repository and a mock Realtime peer.
+These commands print the synthetic revisions and candidate outcomes.
+
+```sh
+go test -v ./internal/externalmemory ./internal/voice -run '^TestExternalMemory'
+```
+
 ### Grok Realtime Voice
 
 Select `-provider grok` with an xAI API key supplied privately in the
