@@ -43,6 +43,7 @@ func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 		t.Fatal(err)
 	}
 	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	var synchronizedRevisions []uint64
 	read := func(kind string, request int) object {
 		t.Helper()
 		for {
@@ -54,6 +55,13 @@ func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 			if err := json.Unmarshal(b, &m); err != nil {
 				t.Fatal(err)
 			}
+			if m["type"] == "activity_state" {
+				revision, state := relayWireID(m["activity_revision"]), relayWireID(m["state_revision"])
+				if revision > state {
+					t.Fatalf("invalid legacy activity revision in %v", m)
+				}
+				synchronizedRevisions = append(synchronizedRevisions, revision)
+			}
 			if m["type"] == kind && (request == 0 || m["request_id"] == float64(request)) {
 				return m
 			}
@@ -63,10 +71,10 @@ func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 		}
 	}
 	p.send(object{"type": "hello", "request_id": 1, "version": 3,
-		"optional_features": []string{capabilityFeature, clientActivityFeature}})
+		"optional_features": []string{capabilityFeature, clientActivityFeature, activityFeature}})
 	hello := p.read("hello_reply")
 	features, _ := hello["optional_features"].([]any)
-	if len(features) != 2 {
+	if len(features) != 3 {
 		t.Fatalf("activity negotiation failed: %v", hello)
 	}
 	conversation := read("conversation_ready", 0)["conversation_id"]
@@ -93,6 +101,9 @@ func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 		"instructions": "Use the published workspace status.", "capability_ids": []string{"workspace-status"}})
 	selected := request(4, "select", object{"activity_revision": register["activity_revision"]})
 	started := request(5, "start", object{"activity_revision": selected["activity_revision"]})
+	if len(synchronizedRevisions) != 3 || synchronizedRevisions[1] != 1 || synchronizedRevisions[2] != 2 {
+		t.Fatalf("legacy client missed external selection changes: %v", synchronizedRevisions)
+	}
 	p.send(object{"type": "media_ready", "request_id": 6, "ready": true})
 	read("reply", 6)
 	p.send(object{"type": "start", "request_id": 7})
@@ -155,8 +166,8 @@ func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 		"publication_id": call["publication_id"], "call_id": call["call_id"], "result": "executed", "output": object{"clean": true}})
 	if grok {
 		update := f.wsCommand("session.update")["session"].(object)
-		if len(update["tools"].([]any)) != 0 {
-			t.Fatal("continuation granted another tool call", update)
+		if len(update["tools"].([]any)) != 0 || !strings.Contains(update["instructions"].(string), "clean fixture") {
+			t.Fatal("continuation changed the captured context or restored tool authority", update)
 		}
 	}
 	item := f.wsCommand("conversation.item.create")["item"].(object)
@@ -171,7 +182,11 @@ func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 		f.provider(object{"type": "response.created", "response": object{"id": continuationID}})
 		grokAudio(f, continuationID, 0)
 	} else {
-		metadata := continuation["response"].(object)["metadata"]
+		response := continuation["response"].(object)
+		if !strings.Contains(response["instructions"].(string), "clean fixture") || len(response["tools"].([]any)) != 0 {
+			t.Fatal("continuation changed the captured context or restored tool authority", response)
+		}
+		metadata := response["metadata"]
 		f.provider(object{"type": "response.created", "response": object{"id": continuationID, "metadata": metadata}})
 		f.provider(responsePCM(continuationID, pcm))
 		f.provider(responsePartDone(continuationID))

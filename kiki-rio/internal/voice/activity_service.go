@@ -9,12 +9,13 @@ import (
 )
 
 type sharedActivities struct {
-	client            *clientActivity
-	selection         activitySelection
-	selectionRevision uint64
-	stateRevision     uint64
-	view              object
-	stopWatching      chan struct{}
+	client                     *clientActivity
+	selection                  activitySelection
+	selectionRevision          uint64
+	broadcastSelectionRevision uint64
+	stateRevision              uint64
+	view                       object
+	stopWatching               chan struct{}
 }
 
 type activityEnrollmentRevoked struct{ enrollment <-chan struct{} }
@@ -301,10 +302,11 @@ func (s *voiceService) activityView() object {
 
 func (s *voiceService) broadcastActivity() {
 	view := s.activityView()
-	if reflect.DeepEqual(view, s.activities.view) {
+	if s.activities.broadcastSelectionRevision == s.activities.selectionRevision && reflect.DeepEqual(view, s.activities.view) {
 		return
 	}
 	s.activities.view = view
+	s.activities.broadcastSelectionRevision = s.activities.selectionRevision
 	s.activities.stateRevision++
 	frame := s.activitySnapshot()
 	var failed []*voiceAttachment

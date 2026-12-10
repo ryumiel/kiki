@@ -127,6 +127,7 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 		s.activities.client = &clientActivity{definition: definition}
 		s.activities.selection = activitySelection{kind: activityClient}
 		s.activitySelectionChanged()
+		s.broadcastActivity()
 		return "ok"
 	case "start":
 		if a == nil || a.definition != definition {
@@ -142,6 +143,7 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 		if s.operation != nil {
 			s.retireHostedVoice()
 		}
+		s.broadcastActivity()
 		return "ok"
 	case "release":
 		if a == nil || a.definition != definition || a.incarnation != "" {
@@ -228,6 +230,7 @@ func (s *voiceService) retireClientActivityOwner(p *voiceAttachment) {
 	if a.incarnation != "" && s.operation != nil {
 		s.retireHostedVoice()
 	}
+	s.broadcastActivity()
 }
 
 type clientActivityTurn struct {
@@ -312,10 +315,11 @@ func (t *clientActivityTurn) observationCurrent() bool {
 	return t.claim(func() bool { return true })
 }
 func (t *clientActivityTurn) interactionContext(first, followup, _ bool) *kikiapp.TurnContext {
+	tools := t.tools
 	if followup {
-		return &kikiapp.TurnContext{Instructions: t.activity.definition.instructions, Tools: []object{}}
+		tools = []object{}
 	}
-	return &kikiapp.TurnContext{First: first, Instructions: t.instructions, Tools: t.tools}
+	return &kikiapp.TurnContext{First: first, Instructions: t.instructions, Tools: tools}
 }
 
 type clientActivityCall struct {
