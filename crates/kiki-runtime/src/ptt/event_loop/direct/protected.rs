@@ -1712,7 +1712,8 @@ mod tests {
         assert!(instructions.chars().count() <= 2048);
         assert!(instructions.contains("Use a current Core query"));
         assert!(instructions.contains("An earlier instruction does not authorize an action"));
-        assert!(instructions.contains("Use the simulator clock for mission or unspecified time."));
+        assert!(instructions.contains("Use an offered simulator clock"));
+        assert!(instructions.contains("without a mission source, use device time or app status"));
         let call = json!({"type":"core_relay_invoke","conversation_id":CONVERSATION,"publication_id":"p1",
             "provider_id":"provider","capability_id":"flight_state","read_only":true,"arguments":{},"call_id":"1"});
         assert_eq!(

@@ -57,8 +57,12 @@ func TestRegisteredIntegrationActivityUsesCorePublication(t *testing.T) {
 	testSelectedActivityTool(t, "registered_mission_clock")
 }
 
-func TestCoreDefinitionWithdrawalPreservesDeviceOffers(t *testing.T) {
-	testSelectedActivityTool(t, "registered_mission_clock", "registered_withdrawal")
+func TestUnavailableCoreDefinitionPreservesDeviceOffers(t *testing.T) {
+	for _, state := range []string{"registered_withdrawal", "registered_no_mission"} {
+		t.Run(state, func(t *testing.T) {
+			testSelectedActivityTool(t, "registered_mission_clock", state)
+		})
+	}
 }
 
 // The Core ingress test verifies these same frames at the publication boundary.
@@ -311,20 +315,45 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	p.status(op, false, false)
 	expectSharedEvent(p, "conversation_event", initial, "1", "state")
 	f.watch(f.peers)
-	if stage == "registered_withdrawal" {
+	switch stage {
+	case "registered_withdrawal":
 		p.send(object{"type": coreRelayWithdraw, "request_id": 31,
 			"provider_id": publication["provider_id"], "publication_id": publication["publication_id"]})
 		p.read("activity_state")
 		if reply := p.read("core_relay_withdraw_reply"); reply["result"] != "settled" {
 			t.Fatal(reply)
 		}
+	case "registered_no_mission":
+		publish["request_id"] = 31
+		publish["previous_publication_id"] = publication["publication_id"]
+		publish["mission_state"] = object{"status": "no_mission"}
+		publish["context"] = object{}
+		publish["capabilities"] = []object{}
+		delete(publish, "observation_validity")
+		p.send(publish)
+		if reply := p.read("core_relay_publish_reply"); reply["result"] != "ok" {
+			t.Fatal(reply)
+		}
+		p.read("activity_state")
 	}
 	pcm := testPCM(12, 9)
 	sendTurn(p, op, 6, 1, pcm)
-	f.commit(pcm)
+	if stage == "registered_no_mission" {
+		f.wsCommand("input_audio_buffer.append")
+		update := f.wsCommand("conversation.item.create")["item"].(object)
+		text := update["content"].([]any)[0].(object)["text"]
+		if text != "Activity context transitions (data): 1" {
+			t.Fatal("expected a transition observation", update)
+		}
+		if commit := f.wsCommand("input_audio_buffer.commit"); !bytes.Equal(pcm, commit["captured_pcm"].([]byte)) {
+			t.Fatal("committed PCM differs from input")
+		}
+	} else {
+		f.commit(pcm)
+	}
 	f.provider(f.committed("checklist-pilot"))
 	response := f.wsCommand("response.create")["response"].(object)
-	if stage == "registered_withdrawal" {
+	if stage == "registered_withdrawal" || stage == "registered_no_mission" {
 		instructions := response["instructions"].(string)
 		tools := response["tools"].([]any)
 		offers := func(name string) bool {

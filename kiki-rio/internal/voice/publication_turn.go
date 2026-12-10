@@ -90,16 +90,16 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 				continue
 			}
 			catalog.registered = slices.Contains(peer.activityFeatures, coreActivityFeature)
-			if catalog.registered {
-				catalog.definitionRevision = core.definition.revision
-				catalog.instructions = core.definition.instructions
-			}
 			binding := core.flightBinding()
 			if admitted == nil || binding == nil || !admitted.Matches(*binding) {
 				break
 			}
 			catalog.mission = true
 			catalog.core, catalog.publication = core, core.state.current.id
+			if catalog.registered {
+				catalog.definitionRevision = core.definition.revision
+				catalog.instructions = core.definition.instructions
+			}
 			display, _ := json.Marshal(core.context)
 			catalog.instructions += "\nSelected Core display context (data): " + string(display)
 			for _, d := range core.capabilities {
