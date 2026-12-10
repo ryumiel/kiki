@@ -17,8 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory"
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
 )
 
@@ -42,11 +41,11 @@ type serviceConfig struct {
 	beforeActivityDispatch    func()
 	beforeActivityPCM         func()
 
-	memory                   *externalmemory.Runtime
+	turnPolicy               interaction.Policy
 	noteStoreDir             string
 	credentialDiagnostics    bool
 	mode                     string
-	personalInstructions     func(object) string
+	generalInstructions      bool
 	generalEndTool           bool
 	truncateAnyPart          bool
 	respondsOnCommit         bool
@@ -359,7 +358,7 @@ type providerWriteFailure struct {
 
 type inputLease struct {
 	clientTurn      *clientActivityTurn
-	memory          externalmemory.Snapshot
+	preference      interaction.Preference
 	token           uint64
 	utterance       int
 	origin          *voiceAttachment
@@ -400,6 +399,7 @@ type pilotTurn struct {
 }
 
 type voiceOperation struct {
+	legacyTraining     *trainingOperationState
 	activityOwner      *clientActivity
 	application        operationApplicationPolicy
 	realTimers         map[string]*time.Timer
@@ -498,7 +498,7 @@ func (s *voiceService) startTrainingPreview(event *trainingStreamEvent) {
 	if op == nil || op != in.Operation || p == nil || p != in.Peer || p.epoch != in.Epoch || in.Epoch.revoked.Load() || op.draft == nil || op.draft.fence != in.DraftFence || op.draft.fence.Load() || op.draft.preview != nil || op.roleBusy || op.role == nil {
 		return
 	}
-	if state := s.training.current(op); state == nil || !state.preview(in, event.direction) {
+	if state := op.currentTraining(); state == nil || !state.preview(in, event.direction) {
 		return
 	}
 	if event.phrase == "" || !strings.HasPrefix(event.direction.Dialogue, event.phrase) {
@@ -581,7 +581,7 @@ func (s *voiceService) startTrainingEarly(op *voiceOperation, draft *trainingDra
 	if s.operation != op || p == nil || p != in.Peer || p.epoch != in.Epoch || in.Epoch.revoked.Load() || g == nil || g.token != in.Turn || g.epoch != in.Epoch || s.pilot == nil || s.pilot.item != in.Item || !s.pilot.published {
 		return
 	}
-	state := s.training.current(op)
+	state := op.currentTraining()
 	if state == nil {
 		return
 	}
@@ -751,33 +751,33 @@ type generation struct {
 }
 
 type voiceService struct {
-	workers            sync.WaitGroup
-	ctx                context.Context
-	config             serviceConfig
-	events             chan any
-	state              conversation
-	current            *voiceAttachment
-	peers              map[*voiceAttachment]struct{}
-	shared             sharedConversation
-	voiceRevision      uint64
-	voicePaused        bool
-	deviceLabels       map[[16]byte]string
-	capabilityCalls    map[string]*capabilityCall
-	nextCapabilityCall uint64
-	refreshID          int
-	refresh            *savedCatalogRefresh
-	activities         sharedActivities
-	training           trainingApplication
-	operation          *voiceOperation
-	generation         *generation
-	input              *inputLease
-	pilot              *pilotTurn
-	programRequest     *savedProgramRequest
-	nextToken          uint64
-	outcomes           []dcsOutcomeRecord
-	pendingOutcomes    int
-	closeMu            sync.Mutex
-	connectionCloseErr error
+	workers                sync.WaitGroup
+	ctx                    context.Context
+	config                 serviceConfig
+	events                 chan any
+	state                  conversation
+	current                *voiceAttachment
+	peers                  map[*voiceAttachment]struct{}
+	shared                 sharedConversation
+	voiceRevision          uint64
+	voicePaused            bool
+	deviceLabels           map[[16]byte]string
+	capabilityCalls        map[string]*capabilityCall
+	nextCapabilityCall     uint64
+	refreshID              int
+	refresh                *savedCatalogRefresh
+	activities             sharedActivities
+	selectedTrainingWriter trainingWriterFactory
+	operation              *voiceOperation
+	generation             *generation
+	input                  *inputLease
+	pilot                  *pilotTurn
+	programRequest         *savedProgramRequest
+	nextToken              uint64
+	outcomes               []dcsOutcomeRecord
+	pendingOutcomes        int
+	closeMu                sync.Mutex
+	connectionCloseErr     error
 	// Only actual writer completion removes a retired peer or epoch.
 	retiring map[*voiceAttachment]struct{}
 	fences   map[*deliveryEpoch]*voiceAttachment
@@ -1374,7 +1374,7 @@ func (s *voiceService) attach(conn net.Conn) bool {
 				}
 			}
 			err := s.revoke(p, ending)
-			if err == nil && ending && s.training.current(s.operation) != nil {
+			if err == nil && ending && s.operation.currentTraining() != nil {
 				p.rememberEndedPlayback()
 			}
 			return err
@@ -1701,7 +1701,7 @@ func (s *voiceService) detachMedia(p *voiceAttachment) {
 	op := s.operation
 	retireOperation := op != nil && (op.pendingRoleLeaseFor(p) || op.briefing != nil ||
 		!s.voicePaused && (s.operationMode() == "training" || s.config.foreground != nil))
-	if state := s.training.current(op); state != nil && !retireOperation {
+	if state := op.currentTraining(); state != nil && !retireOperation {
 		s.rememberTrainingInterruption(p, p.delivery, p.played, false)
 		if draft := op.draft; draft != nil && draft.epoch == p.epoch {
 			if draft.result == nil {
@@ -1839,7 +1839,7 @@ func (s *voiceService) revokeDeliveryForTransition(p *voiceAttachment, ending bo
 		return errTrainingDirector
 	}
 	if op := s.operation; op != nil {
-		if state := s.training.current(op); state != nil && state.retireEpoch() {
+		if state := op.currentTraining(); state != nil && state.retireEpoch() {
 			old.trainingFence = &trainingEpochFence{op: op, peer: p, next: p.epochID + 2}
 		}
 	}
@@ -1884,7 +1884,7 @@ func (s *voiceService) retireTrainingDelivery(p *voiceAttachment) {
 }
 
 func (s *voiceService) rememberTrainingInterruption(p *voiceAttachment, d *deliveryState, samples int, positionKnown bool) {
-	state := s.training.current(s.operation)
+	state := s.operation.currentTraining()
 	if state == nil || p.output == 0 || d == nil || d.roleEpoch != p.epoch || d.trainingReservation == nil ||
 		d.trainingReservation.ID.Operation != s.operation.state.id {
 		return
@@ -1905,7 +1905,7 @@ func (s *voiceService) settleTrainingEpoch(epoch *deliveryEpoch) {
 	if fence == nil || s.operation != fence.op || s.current != fence.peer {
 		return
 	}
-	state := s.training.current(fence.op)
+	state := fence.op.currentTraining()
 	if state == nil || !state.advanceEpoch(fence) {
 		s.lose()
 	}
@@ -1985,8 +1985,10 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		return p.replyAndStatus(c, "ok", "operation_started")
 	}
 	if s.operationMode() == "training" {
-		s.training.selectActivity(s.config.trainingWriter)
-		s.training.start(op)
+		if !s.startLegacyTraining(op) {
+			s.end()
+			return p.replyAndStatus(c, "not_ready", "activity_owner_required")
+		}
 		op.roleSetup = true
 		op.pendingRoleStart = true
 		openRole := s.config.openRole
@@ -2353,10 +2355,7 @@ func (s *voiceService) end() {
 		p.retireAfterBusy = nil
 		p.delivery = nil
 	}
-	s.training.retire(op)
-	if !s.activities.selection.isHosted() {
-		s.training.activity = nil
-	}
+	op.retireLegacyTraining()
 	s.operation = nil
 	s.state = conversation{}
 	if op == nil {
@@ -2453,8 +2452,8 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) {
 	s.nextToken++
 	routing, _ := c.data["context"].(map[string]any)
 	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch, routing: routing}
-	if s.operationMode() == "general" {
-		s.input.memory = s.config.memory.Snapshot()
+	if capture := s.config.turnPolicy.Capture; capture != nil && s.operationMode() == "general" {
+		s.input.preference = capture()
 	}
 	waiting := s.operation.interrupt.waiting
 	if waiting != nil && waiting.origin == p && waiting.command.num("request_id") == c.num("request_id") {
@@ -2949,22 +2948,15 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 			mode := s.operationMode()
 			action.timerTools = mode == "general" || mode == "dcs"
 		}
-		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && p.activityAccess() &&
+		if offers := s.config.turnPolicy.ConversationTools; offers != nil && p.activityAccess() &&
 			p.capabilityEnrollment.active() && s.operationMode() == "general" {
-			action.rioTools = rioModuleConversationTools
-			if s.config.hostedTraining != nil {
-				action.rioTools = rioConversationTools
-			}
-			if action.route == nil {
-				action.instructions = kikiapp.WithPersonalPreferences(kikiapp.PersonalInstructions, s.state.prompts)
+			if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok {
+				action.rioTools = offers(s.config.hostedTraining != nil)
 			}
 		}
-		if action.route == nil && in.memory.Revision != "" {
-			if action.instructions == "" {
-				action.instructions = kikiapp.WithPersonalPreferences(kikiapp.PersonalInstructions, s.state.prompts)
-			}
-			action.instructions += externalReplyDetail(in.memory.Detail)
-			s.config.memory.Observe(in.memory)
+		if action.route == nil && in.preference.Observe != nil {
+			action.preference = in.preference
+			in.preference.Observe()
 		}
 		op.writes <- action
 	}
@@ -3209,7 +3201,7 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 			return
 		}
 		if training {
-			state := s.training.current(op)
+			state := op.currentTraining()
 			if state == nil {
 				s.lose()
 				return
@@ -3297,7 +3289,7 @@ func (s *voiceService) receivePilotPartial(f providerFact) {
 	op.draft = &trainingDraftState{turn: in.token, item: in.partialItem, text: in.partialText, epoch: in.epoch, fence: &atomic.Bool{}}
 	var accepted bool
 	if training {
-		if state := s.training.current(op); state != nil {
+		if state := op.currentTraining(); state != nil {
 			draft := state.input(op, in.origin, in.epoch, in.token, in.partialItem, in.partialText)
 			draft.Draft, draft.DraftFence = true, op.draft.fence
 			accepted = provider.acceptTrainingInput(draft)
@@ -3351,7 +3343,7 @@ func (s *voiceService) trainingDirection(result *trainingDirectorResult) {
 		op.deferredDirection = &copy
 		return
 	}
-	state := s.training.current(op)
+	state := op.currentTraining()
 	if state == nil {
 		return
 	}
@@ -3858,7 +3850,7 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 			p.delivery.activityOutput = g.activityOutput
 		}
 		if g.trainingReservation != nil {
-			state := s.training.current(s.operation)
+			state := s.operation.currentTraining()
 			if state == nil {
 				return errWire
 			}
@@ -3986,7 +3978,7 @@ func (s *voiceService) positiveDrain(p *voiceAttachment) {
 		if d.trainingReservation != nil {
 			r := *d.trainingReservation
 			evidence := voiceruntime.Playback{Complete: true, Verified: d.itemVerified, Samples: p.played, ExpectedSamples: sent}
-			if !s.training.played(s.operation, p, d.roleEpoch, r, evidence, d.trainingText) {
+			if !s.operation.legacyTrainingPlayed(p, d.roleEpoch, r, evidence, d.trainingText) {
 				s.lose()
 				return
 			}

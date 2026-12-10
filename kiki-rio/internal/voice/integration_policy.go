@@ -5,6 +5,7 @@ import (
 	"net"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
 // These remain the compatibility defaults for the existing provider definitions.
@@ -25,6 +26,9 @@ var integrationRelayPayload = relayPayloadPolicy{
 // adapter handles manual snapshots and authenticated paired or supervised Core
 // publications. Installing it grants no attachment or invocation authority.
 func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
+	if cfg.turnPolicy.Define == nil {
+		cfg.turnPolicy = interaction.PolicyFrom(ctx)
+	}
 	cfg.relayPayload = integrationRelayPayload
 	store := coremodule.FlightNoteStore{Dir: cfg.noteStoreDir}
 	cfg.application = func(op *voiceOperation) operationApplicationPolicy {

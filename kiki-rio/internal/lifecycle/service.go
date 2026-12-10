@@ -361,7 +361,7 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.WithoutCancel(signal))
 	defer cancel()
 	random := make([]byte, 16)
 	if _, err := rand.Read(random); err != nil {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
 // PrepareStandaloneCore validates the manual Core endpoints before the CLI
@@ -81,7 +82,11 @@ func (s *voiceService) composeVoiceTurn(in *inputLease) *dcsTurn {
 	}
 	if provider, ok := op.provider.(*realtimeProvider); ok && provider.grok {
 		ctx, cancel := context.WithCancel(op.ctx)
-		return &dcsTurn{ctx: ctx, cancelCtx: cancel, prompts: s.state.prompts, commonOnly: true, catalog: &publicationTurn{
+		var instructions string
+		if compose := s.config.turnPolicy.Compatibility; compose != nil {
+			instructions = compose(interaction.CompatibilityTurn{Preferences: s.state.prompts})
+		}
+		return &dcsTurn{ctx: ctx, cancelCtx: cancel, commonOnly: true, commonInstructions: instructions, catalog: &publicationTurn{
 			byName: make(map[string]*publishedTool), generalActivity: true,
 		}, relayTools: []object{}}
 	}

@@ -15,7 +15,10 @@ import (
 	"syscall"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory"
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"github.com/ryumiel/kiki/kiki-rio/internal/lifecycle"
+	"github.com/ryumiel/kiki/kiki-rio/internal/riocomposition"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
@@ -135,6 +138,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return err
 		}
 	}
+	if serve != nil && requiredActivity == "" {
+		ctx = interaction.WithPolicy(ctx, kikiapp.GeneralPolicy())
+	}
 	if managed {
 		config := lifecycle.Config{Listen: *address, Provider: *provider, ListenExplicit: listenExplicit, PairingProfile: *pairingProfile, RequiredActivity: requiredActivity}
 		return standalone(ctx, config, command, func(addr string) {
@@ -173,7 +179,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 				return err
 			}
 			defer stop()
-			ctx = voice.WithExternalMemory(ctx, memory)
+			ctx = interaction.WithPolicy(ctx, riocomposition.MemoryPolicy(memory))
 		}
 	}
 	ln, err := net.Listen("tcp", *address)

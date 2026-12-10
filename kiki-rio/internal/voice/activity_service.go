@@ -148,10 +148,10 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 		if s.operationMode() == "training" {
 			s.retireActivityVoice()
 		}
-		s.training.activity = nil
+		s.selectedTrainingWriter = nil
 	}
 	if selection.isHosted() {
-		s.training.selectActivity(s.config.trainingWriter)
+		s.selectedTrainingWriter = s.config.trainingWriter
 	}
 	if before.hasCore() {
 		for peer := range s.peers {

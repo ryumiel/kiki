@@ -31,12 +31,6 @@ type trainingWriter interface {
 
 type trainingWriterFactory func() trainingWriter
 
-type trainingApplication struct {
-	activity trainingWriterFactory
-	op       *voiceOperation
-	state    *trainingOperationState
-}
-
 type trainingOperationState struct {
 	scene             trainingWriter
 	interrupted       object
@@ -47,32 +41,30 @@ type trainingOperationState struct {
 	cancelAssessment  context.CancelFunc
 }
 
-func (a *trainingApplication) selectActivity(factory trainingWriterFactory) {
-	if a.activity == nil {
-		if factory == nil {
-			factory = func() trainingWriter { return newTrainingScene() }
-		}
-		a.activity = factory
-	}
-}
-
-func (a *trainingApplication) start(op *voiceOperation) {
-	a.op = op
-	a.state = &trainingOperationState{scene: a.activity()}
-}
-
-func (a *trainingApplication) retire(op *voiceOperation) {
-	if state := a.current(op); state != nil {
-		state.stopAssessment()
-		a.op, a.state = nil, nil
-	}
-}
-
-func (a *trainingApplication) current(op *voiceOperation) *trainingOperationState {
-	if op == nil || op != a.op {
+func (op *voiceOperation) currentTraining() *trainingOperationState {
+	if op == nil {
 		return nil
 	}
-	return a.state
+	return op.legacyTraining
+}
+
+func (op *voiceOperation) retireLegacyTraining() {
+	if state := op.currentTraining(); state != nil {
+		state.stopAssessment()
+		op.legacyTraining = nil
+	}
+}
+
+func (s *voiceService) startLegacyTraining(op *voiceOperation) bool {
+	writer := s.selectedTrainingWriter
+	if writer == nil {
+		writer = s.config.trainingWriter
+	}
+	if writer == nil {
+		return false
+	}
+	op.legacyTraining = &trainingOperationState{scene: writer()}
+	return true
 }
 
 func (t *trainingOperationState) input(op *voiceOperation, p *voiceAttachment, epoch *deliveryEpoch, turn uint64, item, words string) trainingInput {
@@ -136,8 +128,8 @@ func trainingDeliveryAuthority(r trainingReservation, p *voiceAttachment, epoch 
 		r.ID.Peer == fmt.Sprintf("%p", p) && r.ID.Epoch == p.epochID+1
 }
 
-func (a *trainingApplication) played(op *voiceOperation, p *voiceAttachment, epoch *deliveryEpoch, r trainingReservation, evidence voiceruntime.Playback, words string) bool {
-	t := a.current(op)
+func (op *voiceOperation) legacyTrainingPlayed(p *voiceAttachment, epoch *deliveryEpoch, r trainingReservation, evidence voiceruntime.Playback, words string) bool {
+	t := op.currentTraining()
 	return t != nil && r.ID.Operation == op.state.id && trainingDeliveryAuthority(r, p, epoch) &&
 		evidence.FullyPlayed() && t.scene.delivered(r, trainingDelivery{ID: r.ID, Output: strconv.Itoa(p.output),
 		Complete: evidence.Complete, Validated: evidence.Verified, Samples: evidence.Samples,

@@ -10,6 +10,7 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory/testfixture"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+	"github.com/ryumiel/kiki/kiki-rio/internal/riocomposition"
 )
 
 func TestExternalMemoryRefreshAppliesToNextGeneralTurn(t *testing.T) {
@@ -47,7 +48,7 @@ func TestExternalMemoryRefreshAppliesToNextGeneralTurn(t *testing.T) {
 	waitRevision(initial)
 
 	f := newRealtimeTransportFixture(t, nil, nil, func(config *serviceConfig) {
-		config.memory = memory
+		config.turnPolicy = riocomposition.MemoryPolicy(memory)
 	}, realtimeTestTransport{timeout: 32 * time.Second})
 	p := realPeer(t, f.ln)
 	if err := p.c.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {

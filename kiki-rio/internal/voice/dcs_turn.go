@@ -4,30 +4,33 @@ import (
 	"context"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
 )
 
 type dcsTurn struct {
-	missionVersion  uint64
-	missionEpoch    uint64
-	commonOnly      bool
-	deferDirectBind bool
-	relayTools      []object
-	catalog         *publicationTurn
-	actions         bool
-	attachment      *integrationDCSConn
-	manualAuthority context.Context
-	route           coreRoute
-	ctx             context.Context
-	cancelCtx       context.CancelFunc
-	dispatch        providerDispatch
-	resultDispatch  providerDispatch
-	prompts         object
-	routing         object
-	admitted        *coreContext
-	observeContext  func(*coreContext)
-	core            coremodule.Turn
+	missionVersion     uint64
+	missionEpoch       uint64
+	commonOnly         bool
+	commonInstructions string
+	compatibility      func(interaction.CompatibilityTurn) string
+	deferDirectBind    bool
+	relayTools         []object
+	catalog            *publicationTurn
+	actions            bool
+	attachment         *integrationDCSConn
+	manualAuthority    context.Context
+	route              coreRoute
+	ctx                context.Context
+	cancelCtx          context.CancelFunc
+	dispatch           providerDispatch
+	resultDispatch     providerDispatch
+	prompts            object
+	routing            object
+	admitted           *coreContext
+	observeContext     func(*coreContext)
+	core               coremodule.Turn
 }
 
 type dcsToolCall struct {
@@ -90,11 +93,22 @@ func (t *dcsTurn) retire() {
 }
 
 func (t *dcsTurn) instructions() string {
+	if t.commonOnly {
+		return t.commonInstructions
+	}
 	if t.relayTools == nil {
 		return t.core.Instructions(t.prompts, t.routing, t.actions)
 	}
+	if !t.catalog.mission {
+		if t.compatibility == nil {
+			return t.catalog.instructions
+		}
+		return t.compatibility(interaction.CompatibilityTurn{
+			Preferences: t.prompts, Actions: t.actions, Routing: t.routing, Publication: t.catalog.instructions,
+		})
+	}
 	return kikiapp.DCSInstructions(kikiapp.DCSContext{
-		Personal: !t.catalog.mission, Preferences: t.prompts, Actions: t.actions, Routing: t.routing,
+		Preferences: t.prompts, Actions: t.actions, Routing: t.routing,
 		Publication: &t.catalog.instructions,
 	})
 }

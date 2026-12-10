@@ -63,8 +63,10 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 	for _, tool := range slices.Concat(realTimerTools, conditionalAlertTools, flightNoteTools) {
 		used[tool["name"].(string)] = true
 	}
-	for _, tool := range rioConversationTools {
-		used[tool["name"].(string)] = true
+	if offers := s.config.turnPolicy.ConversationTools; offers != nil {
+		for _, tool := range offers(s.config.hostedTraining != nil) {
+			used[tool["name"].(string)] = true
+		}
 	}
 	add := func(d object, device *capabilityPublication) string {
 		tool := maps.Clone(d["tool"].(object))
@@ -147,7 +149,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 		return nil
 	}
 	ctx, cancel := context.WithCancel(s.operation.ctx)
-	return &dcsTurn{ctx: ctx, cancelCtx: cancel, prompts: prompts, catalog: catalog, relayTools: catalog.tools}
+	return &dcsTurn{compatibility: s.config.turnPolicy.Compatibility, ctx: ctx, cancelCtx: cancel, prompts: prompts, catalog: catalog, relayTools: catalog.tools}
 }
 
 func (t *publicationTurn) bind(call *dcsToolCall) bool {

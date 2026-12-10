@@ -18,9 +18,9 @@ import (
 )
 
 func startTestTrainingOwner(service *voiceService, scene trainingWriter) *trainingOperationState {
-	service.training.selectActivity(func() trainingWriter { return scene })
-	service.training.start(service.operation)
-	return service.training.state
+	state := &trainingOperationState{scene: scene}
+	service.operation.legacyTraining = state
+	return state
 }
 
 // Instrumented implementations identify the writer that actually commits.
@@ -42,7 +42,7 @@ func TestTrainingWriterCutoverAndRollbackAtActivityBoundary(t *testing.T) {
 				if got := s.applyActivity(p, object{"op": action, "activity": "flight_training"}); got != "ok" {
 					t.Fatalf("%s activity returned %s", action, got)
 				}
-				if s.training.state != nil {
+				if s.operation.currentTraining() != nil {
 					t.Fatal("activity transition retained or created a drill scene")
 				}
 			}
@@ -53,8 +53,10 @@ func TestTrainingWriterCutoverAndRollbackAtActivityBoundary(t *testing.T) {
 				t.Cleanup(cancel)
 				op := &voiceOperation{state: conversation{id: id}, ctx: ctx, cancel: cancel}
 				s.operation = op
-				s.training.start(op)
-				return op, s.training.current(op)
+				if !s.startLegacyTraining(op) {
+					t.Fatal("fixture has no Training writer")
+				}
+				return op, op.currentTraining()
 			}
 			bind := func(state *trainingOperationState, r trainingReservation, output int) trainingReservation {
 				t.Helper()
@@ -68,7 +70,7 @@ func TestTrainingWriterCutoverAndRollbackAtActivityBoundary(t *testing.T) {
 			playBrief := func(op *voiceOperation, state *trainingOperationState) {
 				t.Helper()
 				r, ok := state.brief(op, p, 1, trainingDirection{Action: trainingBrief, Speaker: trainingInstructor})
-				if !ok || !s.training.played(op, p, p.epoch, bind(state, r, 1), verified, "") {
+				if !ok || !op.legacyTrainingPlayed(p, p.epoch, bind(state, r, 1), verified, "") {
 					t.Fatal("briefing did not commit")
 				}
 			}
@@ -117,7 +119,7 @@ func TestTrainingWriterCutoverAndRollbackAtActivityBoundary(t *testing.T) {
 			if record := current.latestAssessment; record == nil || record.Summary != "current result" {
 				t.Fatal("current result did not reach the current attempt")
 			}
-			if s.training.played(op, p, p.epoch, oldReceipt, verified, "") {
+			if op.legacyTrainingPlayed(p, p.epoch, oldReceipt, verified, "") {
 				t.Fatal("accepted a retired reservation on the same peer and output")
 			}
 			for _, bad := range []voiceruntime.Playback{
@@ -125,12 +127,12 @@ func TestTrainingWriterCutoverAndRollbackAtActivityBoundary(t *testing.T) {
 				{Complete: true, Samples: 2, ExpectedSamples: 2},
 				{Complete: true, Verified: true, Samples: 1, ExpectedSamples: 2},
 			} {
-				if s.training.played(op, p, p.epoch, receipt, bad, "") {
+				if op.legacyTrainingPlayed(p, p.epoch, receipt, bad, "") {
 					t.Fatalf("accepted invalid playback: %+v", bad)
 				}
 			}
 			p.output++
-			if s.training.played(op, p, p.epoch, receipt, verified, "") {
+			if op.legacyTrainingPlayed(p, p.epoch, receipt, verified, "") {
 				t.Fatal("accepted playback for the wrong output")
 			}
 			p.output--
@@ -138,8 +140,8 @@ func TestTrainingWriterCutoverAndRollbackAtActivityBoundary(t *testing.T) {
 				!slices.Equal(commits, []string{order[0], order[0], order[1]}) {
 				t.Fatalf("invalid playback committed progression: %v", commits)
 			}
-			if !s.training.played(op, p, p.epoch, receipt, verified, "") ||
-				s.training.played(op, p, p.epoch, receipt, verified, "") ||
+			if !op.legacyTrainingPlayed(p, p.epoch, receipt, verified, "") ||
+				op.legacyTrainingPlayed(p, p.epoch, receipt, verified, "") ||
 				current.scene.context().Stage != trainingReadback ||
 				!slices.Equal(commits, []string{order[0], order[0], order[1], order[1]}) {
 				t.Fatalf("expected one progression commit by the current writer: %v", commits)
@@ -179,7 +181,7 @@ func TestTrainingDisconnectSeparatesVoicePauseFromDrillRetirement(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			serviceCtx, stopService := context.WithCancel(context.Background())
 			defer stopService()
-			s := &voiceService{ctx: serviceCtx, config: serviceConfig{mode: "training"},
+			s := &voiceService{ctx: serviceCtx, config: serviceConfig{mode: "training", trainingWriter: fixtureTrainingWriter},
 				peers: make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{}), events: make(chan any)}
 			s.shared.open()
 			makePeer := func(handoff bool) *voiceAttachment {
@@ -194,8 +196,8 @@ func TestTrainingDisconnectSeparatesVoicePauseFromDrillRetirement(t *testing.T) 
 			voice, observer := makePeer(tc.handoff), makePeer(tc.handoff)
 			s.current = voice
 			if tc.handoff {
-				if got := s.applyActivity(voice, object{"op": "start", "activity": "flight_training"}); got != "ok" || s.training.state != nil {
-					t.Fatalf("Enable result=%s scene=%v", got, s.training.state)
+				if got := s.applyActivity(voice, object{"op": "start", "activity": "flight_training"}); got != "ok" || s.operation.currentTraining() != nil {
+					t.Fatalf("Enable result=%s scene=%v", got, s.operation.currentTraining())
 				}
 			}
 			ctx, cancel := context.WithCancel(s.ctx)
@@ -228,7 +230,7 @@ func TestTrainingDisconnectSeparatesVoicePauseFromDrillRetirement(t *testing.T) 
 			op.stopRoleDeadline = func() { deadlineStopped = true }
 			if tc.dropObserver {
 				s.detach(observer)
-				if s.current != voice || s.voicePaused || s.training.current(op) != state || voice.epoch.revoked.Load() || deadlineStopped {
+				if s.current != voice || s.voicePaused || op.currentTraining() != state || voice.epoch.revoked.Load() || deadlineStopped {
 					t.Fatal("non-voice disconnect changed the live drill")
 				}
 				s.end()
@@ -242,11 +244,11 @@ func TestTrainingDisconnectSeparatesVoicePauseFromDrillRetirement(t *testing.T) 
 				t.Fatalf("after detach: voice=%v paused=%v retired=%v", s.current, s.voicePaused, s.operation == nil)
 			}
 			evidence := voiceruntime.Playback{Complete: true, Verified: true, Samples: 1, ExpectedSamples: 1}
-			if s.training.played(op, voice, voice.epoch, receipt, evidence, "") {
+			if op.legacyTrainingPlayed(voice, voice.epoch, receipt, evidence, "") {
 				t.Fatal("departed peer committed its output")
 			}
 			if !tc.handoff {
-				if s.training.state != nil || s.training.activity != nil {
+				if s.operation.currentTraining() != nil || s.selectedTrainingWriter != nil {
 					t.Fatal("standalone disconnect retained Training authority")
 				}
 				return
@@ -257,13 +259,13 @@ func TestTrainingDisconnectSeparatesVoicePauseFromDrillRetirement(t *testing.T) 
 				t.Fatalf("explicit selection after pause failed: %v", err)
 			}
 			if !tc.retire {
-				if s.training.current(op) != state || original.owner.Peer == receipt.ID.Peer {
+				if op.currentTraining() != state || original.owner.Peer == receipt.ID.Peer {
 					t.Fatal("recoverable pause failed to preserve and transfer the scene")
 				}
 				s.end()
 				return
 			}
-			if s.training.state != nil || ctx.Err() == nil || s.activities.selection.id != LegacyTrainingActivity {
+			if s.operation.currentTraining() != nil || ctx.Err() == nil || s.activities.selection.id != LegacyTrainingActivity {
 				t.Fatal("retired drill retained scene authority or discarded its activity")
 			}
 			s.config.openRole = func(ctx context.Context) (trainingRoleVoice, error) {
@@ -273,7 +275,7 @@ func TestTrainingDisconnectSeparatesVoicePauseFromDrillRetirement(t *testing.T) 
 			if err := s.beginVoiceOperation(observer, command{}, conversation{id: "fresh-op"}, nil); err != nil {
 				t.Fatal(err)
 			}
-			fresh := s.training.current(s.operation)
+			fresh := s.operation.currentTraining()
 			if fresh == nil || fresh == state || fresh.scene.context().Pending != trainingBrief {
 				t.Fatal("fresh Start did not allocate a new scene under the same selection")
 			}
@@ -358,7 +360,7 @@ func testTrainingVoiceDisconnectDirector(t *testing.T, draft, settled, submit, r
 
 	s.detach(voice)
 	if (len(provider.directorRecovery) != 0) != recover || s.generation != nil ||
-		s.training.current(op) != state || !s.voicePaused || op.directorRecovering != recover || op.draft != nil {
+		op.currentTraining() != state || !s.voicePaused || op.directorRecovering != recover || op.draft != nil {
 		t.Fatal("disconnect failed to preserve the drill and cancel only outstanding work")
 	}
 	delete(s.retiring, voice)
@@ -371,7 +373,7 @@ func testTrainingVoiceDisconnectDirector(t *testing.T, draft, settled, submit, r
 	}
 	if err := s.selectVoice(next, command{data: object{"request_id": float64(1),
 		"conversation_id": s.shared.id, "voice_revision": strconv.FormatUint(s.voiceRevision, 10)}}); err != nil ||
-		s.current != next || s.training.current(op) != state {
+		s.current != next || op.currentTraining() != state {
 		t.Fatalf("successor did not resume the same Training scene: %v", err)
 	}
 }

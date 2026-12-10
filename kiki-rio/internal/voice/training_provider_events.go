@@ -48,7 +48,7 @@ func (r *trainingStreamEvent) apply(service *voiceService) {
 }
 
 func (r *trainingAssessmentResult) apply(service *voiceService) {
-	if state := service.training.current(service.operation); state != nil {
+	if state := service.operation.currentTraining(); state != nil {
 		state.receiveAssessment(service.operation, service.current, r)
 	}
 }

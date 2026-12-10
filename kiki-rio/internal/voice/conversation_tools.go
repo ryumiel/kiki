@@ -4,27 +4,6 @@ import (
 	"encoding/json"
 )
 
-var rioConversationTools = []object{
-	dcsTool("list_rio_activities", "Show the selected Rio activity and available DCS Cores.", object{}),
-	dcsTool("start_rio_activity", "Select DCS or enable Flight Training without beginning the drill. An optional target is a named DCS Core or host.", object{
-		"activity": enum("dcs", "flight_training"), "target_name": object{"type": "string"},
-	}, "activity"),
-	dcsTool("start_fallon_drill", "Begin the Fallon briefing when the pilot explicitly says Start Flight Training or Start the Fallon drill. Use start_rio_activity to only enable Flight Training.", object{}),
-	dcsTool("end_rio_activity", "End the selected Rio activity only on explicit request. Ending DCS returns the shared conversation to General and leaves the simulator and local controls running.", object{
-		"activity": enum("dcs", "flight_training"),
-	}, "activity"),
-	dcsTool("get_kiki_status", "Report Kiki connection, voice operation and Rio activity status. Do not use this for aircraft readings.", object{}),
-}
-
-var rioModuleConversationTools = []object{
-	rioConversationTools[0],
-	dcsTool("start_rio_activity", "Select DCS. An optional target is a named Core or host.", object{
-		"activity": enum("dcs"), "target_name": object{"type": "string"},
-	}, "activity"),
-	rioConversationTools[3],
-	rioConversationTools[4],
-}
-
 func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolCall) {
 	var args object
 	result := object{"result": "invalid"}
