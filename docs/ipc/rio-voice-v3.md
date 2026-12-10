@@ -482,7 +482,9 @@ A paired General peer can negotiate `client-activity-owner/1` on top of
 `client-activity/1` when Rio provides private model and speech adapters.
 Register with `driven: true` to own the activity's response decisions.
 Other clients can still act as the selected media device. This path uses the
-same register, select, Start and End admission as a read-only module.
+same register, select, Start and End admission as a read-only module. An owner
+that only hosts the activity can also negotiate `client-activity-observer/1`.
+An observer using this feature is ineligible to acquire the media slot.
 
 Rio sends `client_activity_fact` to the bound owner in connection order.
 A `media` fact names the current `operation_id` and `media_epoch`, or omits
@@ -492,6 +494,9 @@ incarnation, operation, media epoch and turn. Turn `0` allows opening speech
 before the first user turn. Rio admits one private model request in each lane
 (`primary` and `advisory`) concurrently and returns bounded JSON privately.
 Speech uses Rio's output writer and returns the assigned `output_id`.
+
+Required speech synthesis failure retires the active incarnation and reports
+owner unavailability. An interrupted or stale response earns no playback credit.
 
 Only a `played` fact credits a reservation. Rio sends it once after the
 matching output terminal is written and all samples have been played in the

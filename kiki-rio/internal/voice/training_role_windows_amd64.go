@@ -24,6 +24,8 @@ type cudaRoleVoice struct {
 	closeOnce sync.Once
 }
 
+const windowsTrainingVoiceBuilt = true
+
 func openWindowsTrainingRoleVoice(ctx context.Context, lookup func(string) string) (trainingRoleVoice, error) {
 	return newCUDARoleVoice(ctx, lookup("RIO_TRAINING_CUDA_DIR"), openNativeCUDABackend)
 }

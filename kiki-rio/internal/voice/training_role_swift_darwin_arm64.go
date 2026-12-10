@@ -67,6 +67,8 @@ type nativeSwiftSpeech struct {
 	api *C.kokoro_api
 }
 
+const swiftTrainingVoiceBuilt = true
+
 func openSwiftRoleVoice(ctx context.Context) (trainingRoleVoice, error) {
 	return newSwiftRoleVoice(ctx, func() (swiftSpeechSession, error) {
 		root := os.Getenv("RIO_TRAINING_SWIFT_DIR")

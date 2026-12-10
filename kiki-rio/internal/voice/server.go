@@ -39,6 +39,8 @@ type serviceConfig struct {
 	activityModel             clientActivityModel
 	activitySpeech            clientActivitySpeech
 	activityFixtureTranscript func([]byte) string
+	beforeActivityDispatch    func()
+	beforeActivityPCM         func()
 
 	memory                   *externalmemory.Runtime
 	noteStoreDir             string
@@ -161,6 +163,7 @@ type roleResult struct {
 type deliveryState struct {
 	clientActivity      *clientActivity
 	activityOutput      *clientActivityOutput
+	activityPlayed      bool
 	programReadBack     *savedProgramRequest
 	instructor          bool
 	trainingReservation *trainingReservation
@@ -241,6 +244,7 @@ type voiceAttachment struct {
 	demotedVoice             bool
 	capabilityProvider       string
 	lastOwnerTask            int
+	activityObserver         bool
 	publication              *capabilityPublication
 	clientActivity           *clientActivityDefinition
 	coreRelay                *attachedCoreRelay
@@ -1098,6 +1102,9 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 	if p.shared && cmd.kind == "hello" && !p.hello {
 		if cmd.data["version"] == float64(wireVersion) {
 			s.negotiateVoiceHandoff(p, cmd)
+			features, _ := cmd.data["optional_features"].([]any)
+			p.activityObserver = p.capabilityEnrollment.active() && s.supportsClientActivityOwner() &&
+				slices.Contains(features, clientActivityOwnerFeature) && slices.Contains(features, clientActivityObserverFeature)
 		}
 		s.admitSharedHello(p)
 		if cmd.data["version"] == float64(wireVersion) {
@@ -1415,7 +1422,7 @@ func (s *voiceService) admitSharedHello(p *voiceAttachment) {
 		s.detach(s.current)
 	}
 	s.shared.open()
-	if !s.voicePaused && s.current == nil && len(s.retiring) < maxRetiringWriters {
+	if !p.activityObserver && !s.voicePaused && s.current == nil && len(s.retiring) < maxRetiringWriters {
 		s.claimMediaOwner(p)
 	}
 }
@@ -1532,6 +1539,9 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			}
 		}
 		if item.pcm != nil {
+			if before := s.config.beforeActivityPCM; item.pcm.state.activityOutput != nil && before != nil {
+				before()
+			}
 			if err := writeAudio(p.conn, item.epoch, item.pcm); err != nil {
 				return err
 			}

@@ -45,6 +45,9 @@ func (s *voiceService) negotiateActivities(p *voiceAttachment, c command) {
 		p.activityFeatures = append(p.activityFeatures, clientActivityFeature)
 		if s.supportsClientActivityOwner() && slices.Contains(features, clientActivityOwnerFeature) {
 			p.activityFeatures = append(p.activityFeatures, clientActivityOwnerFeature)
+			if p.activityObserver {
+				p.activityFeatures = append(p.activityFeatures, clientActivityObserverFeature)
+			}
 		}
 	}
 	if slices.Contains(features, activityFeature) {

@@ -8,6 +8,7 @@ mod scene;
 use scene::{Action, Advisory, Position, Scene, Stage, Turn};
 
 pub(super) const FEATURE: &str = "client-activity-owner/1";
+pub(super) const OBSERVER_FEATURE: &str = "client-activity-observer/1";
 const ID: &str = "flight_training";
 const REVISION: &str = "747261696e696e670000000000000001";
 
@@ -64,6 +65,12 @@ impl Training {
             && hello["optional_features"]
                 .as_array()
                 .is_some_and(|features| features.iter().any(|feature| feature == FEATURE));
+    }
+
+    pub(super) fn observe_availability(&mut self, unavailable: Option<&str>) {
+        if self.incarnation.is_some() && unavailable == Some(ID) {
+            self.reset(false);
+        }
     }
 
     pub(super) fn reset(&mut self, disconnected: bool) {
@@ -181,6 +188,12 @@ impl Training {
                 ) {
                     return None;
                 }
+                if let Some(attempt) = self.scene.attempt.as_ref().filter(|attempt| {
+                    attempt.turn == input.turn && attempt.advisory == Advisory::Pending
+                }) {
+                    self.waiting.push_front(Request::Assessor(input.turn,
+                        json!({"stage":stage(attempt.stage),"transcript":attempt.text,"policy":ACCEPTANCE}).to_string()));
+                }
                 frame["text"] = json!(words);
                 frame["slow"] = json!(slow);
                 "speak"
@@ -269,18 +282,12 @@ impl Training {
                     output["summary"].as_str().unwrap_or_default().to_owned(),
                 );
             }
-            Request::Speak(input, _, _, _) => {
+            Request::Speak(..) => {
                 let bound = value["result"] == "executed"
                     && integer(&output["output_id"])
                         .is_some_and(|output| self.scene.bind(id, output));
                 if !bound {
                     self.scene.retire_output(id);
-                }
-                if let Some(attempt) = self.scene.attempt.as_ref().filter(|attempt| {
-                    attempt.turn == input.turn && attempt.advisory == Advisory::Pending
-                }) {
-                    self.waiting.push_back(Request::Assessor(input.turn,
-                        json!({"stage":stage(attempt.stage),"transcript":attempt.text,"policy":ACCEPTANCE}).to_string()));
                 }
             }
             _ => {}
@@ -481,18 +488,19 @@ mod tests {
                 training.next(CONVERSATION, Some(PUBLICATION), id).unwrap()["op"],
                 "speak"
             );
-            training.reply(id, reply(id, 20 + turn as i32));
-            let mut played = fact("played", 1, turn);
-            played["request_id"] = json!(id);
-            played["output_id"] = json!(20 + turn);
-            played["samples"] = json!(12);
-            training.fact(&played);
-            assert_eq!(training.scene.position().stage, stage);
+            let speech = id;
             id += 1;
             assert_eq!(
                 training.next(CONVERSATION, Some(PUBLICATION), id).unwrap()["lane"],
                 "advisory"
             );
+            training.reply(speech, reply(speech, 20 + turn as i32));
+            let mut played = fact("played", 1, turn);
+            played["request_id"] = json!(speech);
+            played["output_id"] = json!(20 + turn);
+            played["samples"] = json!(12);
+            training.fact(&played);
+            assert_eq!(training.scene.position().stage, stage);
             training.reply(id, json!({"result":"unavailable"}));
             assert_eq!(training.scene.position().stage, stage);
         }

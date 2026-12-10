@@ -1312,6 +1312,12 @@ impl Worker {
                 device_capabilities::SAVED_PROGRAMS,
                 device_capabilities::SAVED_SHORTCUTS
             ]);
+            if self.endpoint.observes_training() {
+                fields["optional_features"]
+                    .as_array_mut()
+                    .expect("feature array")
+                    .push(json!(client_training::OBSERVER_FEATURE));
+            }
         }
         #[cfg(windows)]
         if let Some(features) = fields
@@ -2579,6 +2585,11 @@ impl Worker {
                 }
                 SnapshotEffect::Applied => {
                     let activity = self.activities.snapshot().cloned();
+                    self.training.observe_availability(
+                        activity
+                            .as_ref()
+                            .and_then(|state| state.unavailable_client_activity.as_deref()),
+                    );
                     update_snapshot(&self.snapshot, |snapshot| {
                         snapshot.shared_activity = activity
                     });
@@ -3822,6 +3833,19 @@ impl Worker {
             self.activities = ActivityClient::from_hello(self.shared_stream, &value);
             self.client_activity.negotiate(self.shared_stream, &value);
             self.training.negotiate(self.shared_stream, &value);
+            if self.endpoint.observes_training()
+                && !value["optional_features"]
+                    .as_array()
+                    .is_some_and(|features| {
+                        features
+                            .iter()
+                            .any(|feature| feature == client_training::OBSERVER_FEATURE)
+                    })
+            {
+                self.stopped.store(true, Ordering::Release);
+                self.disconnect("Rio does not support the Integration Training observer");
+                return;
+            }
             self.confirmation_available = self.shared_stream
                 && value["optional_features"]
                     .as_array()
@@ -4074,6 +4098,9 @@ impl Worker {
     }
 
     fn prepare_media(&mut self, #[cfg(target_os = "ios")] attachment: Option<String>) {
+        if self.endpoint.observes_training() {
+            return;
+        }
         #[cfg(target_os = "ios")]
         let authority: Option<crate::native_media::PreparationAuthority> =
             match (self.endpoint.is_v3(), self.foreground, attachment.clone()) {
@@ -5907,6 +5934,73 @@ mod managed_windows_tests {
                     .filter(|frame| frame["type"] == kind)
             })
             .collect()
+    }
+
+    #[test]
+    fn frontend_and_integration_observer_use_the_same_training_commands() {
+        for integration in [false, true] {
+            let mut worker = shared_settings_fixture(None);
+            let _observation = crate::client_state::Observation::new(&worker.snapshot);
+            if integration {
+                worker.endpoint = Endpoint::TrainingObserver(
+                    "127.0.0.1:1".parse().unwrap(),
+                    PathBuf::from("observer fixture"),
+                );
+                worker.prepare_media();
+                assert!(worker.media.is_none());
+            }
+            let features = json!({"optional_features":[device_capabilities::FEATURE,
+                client_activity_transport::FEATURE, client_training::FEATURE,
+                client_training::OBSERVER_FEATURE]});
+            worker.training.negotiate(true, &features);
+            worker.device_capabilities.negotiate(true, &features);
+            worker.receive(
+                json!({"type":"conversation_snapshot","conversation_id":SHARED_CONVERSATION,
+                "seq":"0","state":{"operation_id":null,"activity":null},"history_truncated":false}),
+            );
+            worker.receive(json!({"type":"conversation_ready","conversation_id":SHARED_CONVERSATION,"seq":"0"}));
+            let publication = frames(&worker, "capability_publish_v2").pop().unwrap();
+            worker.receive(
+                json!({"type":"capability_publish_reply","request_id":publication["request_id"],
+                "result":"ok","provider_id":"22222222222222222222222222222222",
+                "publication_id":"33333333333333333333333333333333"}),
+            );
+            let (reply, mut started) = oneshot::channel();
+            worker.command(Command::ClientActivity(
+                worker.snapshot.attachment_epoch(),
+                SHARED_CONVERSATION.into(),
+                client_activity_transport::Operation::TrainingStart,
+                reply,
+            ));
+            for (op, revision) in [("register", "0"), ("select", "1"), ("start", "2")] {
+                worker.pump_client_training();
+                let request = frames(&worker, client_activity_transport::REQUEST)
+                    .pop()
+                    .unwrap_or_else(|| panic!("missing Training {op} on observer={integration}"));
+                assert_eq!(request["op"], op);
+                worker.receive(json!({"type":"client_activity_reply","request_id":request["request_id"],
+                    "conversation_id":SHARED_CONVERSATION,"activity_revision":revision,"result":"ok",
+                    "incarnation":"44444444444444444444444444444444"}));
+            }
+            assert_eq!(started.try_recv().unwrap().unwrap()["result"], "ok");
+            let (reply, mut ended) = oneshot::channel();
+            worker.command(Command::ClientActivity(
+                worker.snapshot.attachment_epoch(),
+                SHARED_CONVERSATION.into(),
+                client_activity_transport::Operation::TrainingEnd,
+                reply,
+            ));
+            worker.pump_client_training();
+            let request = frames(&worker, client_activity_transport::REQUEST)
+                .pop()
+                .unwrap();
+            assert_eq!(request["op"], "end");
+            worker.receive(
+                json!({"type":"client_activity_reply","request_id":request["request_id"],
+                "conversation_id":SHARED_CONVERSATION,"activity_revision":"3","result":"ok"}),
+            );
+            assert_eq!(ended.try_recv().unwrap().unwrap()["result"], "ok");
+        }
     }
 
     #[test]

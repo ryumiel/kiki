@@ -79,10 +79,24 @@ holds voice. A replacement must select and Start a fresh drill. No live
 scene is copied between the client-owned and hosted implementations.
 
 For the staged desktop path, start the client with `KIKI_CLIENT_TRAINING=1`,
-connect to a compatible paired General Rio, and select Flight Training. Start
-voice separately and request the briefing. The existing hosted route
-remains available during qualification. Compare the client-backed playback and
-progression against the hosted baseline before changing the default.
+connect Frontend to a compatible paired General Rio, and select Flight Training.
+For Integration, enable the same option, launch with its existing `--protected-rio`
+target, and select **Start Flight Training** or **End Flight Training** from its
+native menu. Integration's additional protected client is an observer and never
+claims media. Select voice through the existing voice controls and request the
+briefing. A failure to synthesize speech makes the owner unavailable and requires
+a fresh Start. The staged path is offered by OpenAI General Rio builds that include
+the platform Training speech adapter.
+
+The hosted path remains the default. The controlled
+[timing comparison](../../kiki-rio/internal/voice/client_training_timing_test.go)
+shows that the hosted path can send its first PCM before Director completion.
+The staged path sends its first PCM after Director completion and synthesis. Both
+admit the next capture while the Director terminal is held and suppress old
+speech after interruption. The stage comparison uses fixture PCM, and verifies
+event ordering rather than wall-clock or hardware timing. Incremental output,
+cancellation parity, and combined qualification are required before default
+cutover in [#1080](https://github.com/ryumiel/kiki/issues/1080).
 
 ## Rationale
 

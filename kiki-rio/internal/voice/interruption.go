@@ -308,7 +308,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 		origin: p, epoch: p.epoch, delivery: delivery, output: p.output,
 		report: report,
 	}
-	if delivery.itemVerified {
+	if delivery.itemVerified && delivery.activityOutput == nil {
 		correction.part = delivery.part
 	}
 	state.current = correction
@@ -405,7 +405,7 @@ func (s *voiceService) interruptionFenced(epoch *deliveryEpoch) {
 		now = time.Now
 	}
 	c.fenced = true
-	if c.delivery.role {
+	if c.delivery.role || c.delivery.activityOutput != nil {
 		s.resolveCorrection(c, true)
 		if c.origin.status("playback_progress") != nil {
 			s.detach(c.origin)

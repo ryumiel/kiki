@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -19,7 +20,7 @@ type ownerFixturePeer struct {
 	next         int
 }
 
-func attachOwnerFixture(t *testing.T, ln net.Listener) *ownerFixturePeer {
+func attachOwnerFixture(t *testing.T, ln net.Listener, observer bool) *ownerFixturePeer {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
 	if err != nil {
@@ -30,8 +31,11 @@ func attachOwnerFixture(t *testing.T, ln net.Listener) *ownerFixturePeer {
 		t.Fatal(err)
 	}
 	p := &ownerFixturePeer{peer: peer{t, conn, bufio.NewReaderSize(conn, maxLine)}, next: 3}
-	p.send(object{"type": "hello", "request_id": 1, "version": 3,
-		"optional_features": []string{capabilityFeature, voiceHandoffFeature, activityFeature, clientActivityFeature, clientActivityOwnerFeature}})
+	features := []string{capabilityFeature, voiceHandoffFeature, activityFeature, clientActivityFeature, clientActivityOwnerFeature}
+	if observer {
+		features = append(features, clientActivityObserverFeature)
+	}
+	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": features})
 	hello := p.read("hello_reply")
 	if !slices.Contains(hello["optional_features"].([]any), any(clientActivityOwnerFeature)) {
 		t.Fatal("owner support not negotiated", hello)
@@ -44,6 +48,10 @@ func attachOwnerFixture(t *testing.T, ln net.Listener) *ownerFixturePeer {
 }
 
 func (p *ownerFixturePeer) until(kind string, fields object) object {
+	return p.untilWithout(kind, fields)
+}
+
+func (p *ownerFixturePeer) untilWithout(kind string, fields object, forbidden ...string) object {
 	p.t.Helper()
 	for {
 		line, err := readLine(p.r)
@@ -53,6 +61,9 @@ func (p *ownerFixturePeer) until(kind string, fields object) object {
 		var m object
 		if err := json.Unmarshal(line, &m); err != nil {
 			p.t.Fatal(err)
+		}
+		if slices.Contains(forbidden, m["type"].(string)) {
+			p.t.Fatal("retired frame reached the peer", m)
 		}
 		matches := m["type"] == kind
 		for k, v := range fields {
@@ -149,8 +160,8 @@ func TestClientActivityOwnerWireReceiptsAndReplacement(t *testing.T) {
 		},
 	}
 	go func() { _ = serveVoice(ctx, &capabilityFixtureListener{Listener: ln}, service) }()
-	owner := attachOwnerFixture(t, ln)
-	mediaPeer := attachOwnerFixture(t, ln)
+	owner := attachOwnerFixture(t, ln, false)
+	mediaPeer := attachOwnerFixture(t, ln, false)
 	start := owner.admission()
 	owner.startVoice()
 	media := owner.until("client_activity_fact", object{"event": "media", "incarnation": start["incarnation"]})
@@ -249,5 +260,164 @@ func TestClientActivityOwnerWireReceiptsAndReplacement(t *testing.T) {
 	next := mediaPeer.admission()
 	if next["incarnation"] == restarted["incarnation"] {
 		t.Fatal("replacement inherited the old drill")
+	}
+}
+
+func activityOwnerFixtureConfig() serviceConfig {
+	return serviceConfig{
+		mode: "general",
+		immediate: &responderProvider{respond: func(context.Context, []byte) ([]byte, error) {
+			return nil, errors.New("unexpected public provider")
+		}, slot: make(chan struct{}, 1)},
+		activityFixtureTranscript: func([]byte) string { return "synthetic request" },
+		activityModel: func(context.Context, int, string, string, object) (object, error) {
+			return object{"result": "fixture"}, nil
+		},
+		activitySpeech: func(context.Context, string, bool) ([]byte, error) {
+			return testPCM(48, 11), nil
+		},
+	}
+}
+
+func startActivityOwnerFixture(t *testing.T, cfg serviceConfig) net.Listener {
+	t.Helper()
+	socket, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { socket.Close() })
+	ln := &capabilityFixtureListener{Listener: socket}
+	t.Cleanup(startTestVoice(t, t.Context(), func(ctx context.Context) error { return serveVoice(ctx, ln, cfg) }))
+	return ln
+}
+
+func TestClientActivityOwnerEndFencesQueuedWork(t *testing.T) {
+	for _, point := range []string{"model adapter claim", "speech adapter claim", "pcm writer"} {
+		t.Run(point, func(t *testing.T) {
+			ready := make(chan struct{}, 1)
+			release := make(chan struct{})
+			hold := func() {
+				select {
+				case ready <- struct{}{}:
+				default:
+				}
+				select {
+				case <-release:
+				case <-t.Context().Done():
+				}
+			}
+			cfg := activityOwnerFixtureConfig()
+			var calls atomic.Int32
+			cfg.activityModel = func(context.Context, int, string, string, object) (object, error) {
+				calls.Add(1)
+				return object{"fixture": true}, nil
+			}
+			cfg.activitySpeech = func(context.Context, string, bool) ([]byte, error) {
+				calls.Add(1)
+				return testPCM(48, 11), nil
+			}
+			if point != "pcm writer" {
+				cfg.beforeActivityDispatch = hold
+			} else {
+				cfg.beforeActivityPCM = hold
+			}
+			ln := startActivityOwnerFixture(t, cfg)
+			defer func() {
+				select {
+				case <-release:
+				default:
+					close(release)
+				}
+			}()
+			owner := attachOwnerFixture(t, ln, true)
+			if owner.voiceState["role"] != "paused" {
+				t.Fatal("owner observer claimed the media slot", owner.voiceState)
+			}
+			media := attachOwnerFixture(t, ln, false)
+			if media.voiceState["role"] != "owner" {
+				t.Fatal("independent media peer was not admitted", media.voiceState)
+			}
+			started := owner.admission()
+			media.startVoice()
+			turn := owner.until("client_activity_fact", object{"event": "media", "incarnation": started["incarnation"]})
+			var request int
+			if point == "model adapter claim" {
+				media.send(object{"type": "utterance_start", "request_id": 102, "operation_id": turn["operation_id"], "utterance_id": 1,
+					"interruption": object{"kind": "none"}})
+				media.until("reply", object{"request_id": float64(102), "result": "ok"})
+				pcm := testPCM(48, 11)
+				sendInputFrame(media.peer, turn["operation_id"], 1, 0, pcm)
+				endInput(media.peer, turn["operation_id"], 103, 1, len(pcm)/2)
+				final := owner.until("client_activity_fact", object{"event": "turn"})
+				request = owner.request("model", object{"incarnation": turn["incarnation"], "operation_id": turn["operation_id"], "media_epoch": turn["media_epoch"],
+					"turn": final["turn"], "lane": "primary", "instructions": "fixture", "input": final["text"], "schema": object{"type": "object", "properties": object{}}})
+			} else {
+				request = owner.request("speak", ownerMediaTask(turn, "0", "queued fixture speech"))
+			}
+			select {
+			case <-ready:
+			case <-time.After(time.Second):
+				t.Fatal("job did not reach designated dispatch gate")
+			}
+			if point == "pcm writer" {
+				owner.answer(request, "executed")
+			}
+			owner.answer(owner.request("end", object{"incarnation": started["incarnation"]}), "ok")
+			replacement := owner.admission()
+			if replacement["incarnation"] == started["incarnation"] {
+				t.Fatal("End reused original incarnation")
+			}
+			close(release)
+			if point != "pcm writer" {
+				owner.answer(request, "stale")
+				if calls.Load() != 0 {
+					t.Fatal("old adapter work dispatched")
+				}
+			}
+			media.send(object{"type": "heartbeat"})
+			media.untilWithout("heartbeat", nil, "output_audio", "output_done")
+		})
+	}
+}
+
+func TestClientActivityOwnerFailedSpeechRetiresDrill(t *testing.T) {
+	cfg := activityOwnerFixtureConfig()
+	cfg.activitySpeech = func(context.Context, string, bool) ([]byte, error) {
+		return nil, errors.New("synthesis unavailable in fixture")
+	}
+	p := attachOwnerFixture(t, startActivityOwnerFixture(t, cfg), false)
+	initial := p.admission()
+	p.startVoice()
+	media := p.until("client_activity_fact", object{"event": "media"})
+	p.answer(p.request("speak", ownerMediaTask(media, "0", "fixture")), "unavailable")
+	p.untilWithout("activity_state", object{"selection": nil, "unavailable_client_activity": "flight_training"}, "output_audio", "output_done")
+	fresh := p.admission()
+	if initial["incarnation"] == fresh["incarnation"] {
+		t.Fatal("a new Start inherited the failed drill")
+	}
+}
+
+func TestClientActivityOwnerOpenAIInterruptionSkipsProviderHistory(t *testing.T) {
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &capabilityFixtureListener{Listener: ln}
+	}, nil, func(cfg *serviceConfig) {
+		owner := activityOwnerFixtureConfig()
+		cfg.activityModel, cfg.activitySpeech = owner.activityModel, owner.activitySpeech
+	})
+	p := attachOwnerFixture(t, f.ln, false)
+	p.admission()
+	p.startVoice()
+	f.watch(f.peers)
+	media := p.until("client_activity_fact", object{"event": "media"})
+	id := p.request("speak", ownerMediaTask(media, "0", "local fixture"))
+	output := p.until("output_audio", nil)
+	p.answer(id, "executed")
+	op := media["operation_id"]
+	stopAndStart(p.peer, op, 104, 1, estimatedStop(output["output_id"], 1))
+	p.untilWithout("reply", object{"request_id": float64(104), "result": "ok"}, "output_audio")
+	select {
+	case command := <-f.commands:
+		t.Fatalf("local speech interrupted through provider history: %v", command)
+	default:
 	}
 }

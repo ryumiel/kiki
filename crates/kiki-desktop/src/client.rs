@@ -62,7 +62,25 @@ impl SelectedAttachment {
     }
 }
 
+pub(crate) fn training_opted_in() -> bool {
+    std::env::var_os("KIKI_CLIENT_TRAINING").as_deref() == Some(std::ffi::OsStr::new("1"))
+}
+
 impl ClientState {
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn training_observer(
+        address: std::net::SocketAddr,
+        folder: PathBuf,
+    ) -> Result<Self, DesktopCommandError> {
+        let endpoint = Endpoint::TrainingObserver(address, folder);
+        let state = Self::with_inventory(endpoint.label(), vec![], vec![]);
+        state.inner.set_target(state.target_id(&endpoint));
+        let transport = ClientTransport::try_spawn(endpoint, Arc::clone(&state.inner), None)
+            .map_err(|_| denied("Cannot start the Integration Training client"))?;
+        *state.transport.lock() = Some(Arc::new(transport));
+        Ok(state)
+    }
+
     /// Submit a module operation on the currently attached native client.
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub async fn client_module_activity(
@@ -1385,7 +1403,7 @@ pub async fn client_activity(
     }
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     {
-        if std::env::var_os("KIKI_CLIENT_TRAINING").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        if training_opted_in() {
             use kiki_desktop_contracts::activity::{Activity, Operation};
             let training = match &operation {
                 Operation::Start {

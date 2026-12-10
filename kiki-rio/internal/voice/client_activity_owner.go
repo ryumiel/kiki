@@ -9,7 +9,10 @@ import (
 	"time"
 )
 
-const clientActivityOwnerFeature = "client-activity-owner/1"
+const (
+	clientActivityOwnerFeature    = "client-activity-owner/1"
+	clientActivityObserverFeature = "client-activity-observer/1"
+)
 
 // The service event loop owns this binding. Jobs receive only an immutable
 // media identity and post their outcome back to the loop.
@@ -179,7 +182,7 @@ func (s *voiceService) beginClientActivityJob(a *clientActivity, m, reply object
 		s.launch(func() {
 			ctx, cancel := context.WithTimeout(media.ctx, 30*time.Second)
 			defer cancel()
-			if job.claim(ctx) {
+			if s.claimClientActivityJob(ctx, job) {
 				job.result, job.err = s.config.activityModel(ctx, job.modelLane, instructions, input, schema)
 			}
 			s.post(s.ctx, job)
@@ -203,7 +206,7 @@ func (s *voiceService) beginClientActivityJob(a *clientActivity, m, reply object
 		s.launch(func() {
 			ctx, cancel := context.WithTimeout(media.ctx, 30*time.Second)
 			defer cancel()
-			if job.claim(ctx) {
+			if s.claimClientActivityJob(ctx, job) {
 				job.audio, job.err = s.config.activitySpeech(ctx, job.text, slow)
 			}
 			s.post(s.ctx, job)
@@ -214,7 +217,10 @@ func (s *voiceService) beginClientActivityJob(a *clientActivity, m, reply object
 
 // Claim the adapter dispatch against both owner retirement and media revocation.
 // The adapter uses the canceled job context if retirement follows the claim.
-func (job clientActivityJob) claim(ctx context.Context) bool {
+func (s *voiceService) claimClientActivityJob(ctx context.Context, job clientActivityJob) bool {
+	if before := s.config.beforeActivityDispatch; before != nil {
+		before()
+	}
 	a := job.activity
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -244,6 +250,7 @@ func (s *voiceService) finishClientActivityJob(job clientActivityJob) {
 	reply := job.reply
 	reply["activity_revision"] = s.activitySnapshot()["activity_revision"]
 	reply["result"] = "stale"
+	failedSpeech := false
 	if reply["conversation_id"] != s.shared.id {
 		return
 	}
@@ -269,17 +276,20 @@ func (s *voiceService) finishClientActivityJob(job clientActivityJob) {
 				}
 			} else {
 				s.finishGeneration()
+				failedSpeech = true
 			}
 		}
 	}
 	if err := p.send(reply); err != nil {
 		s.detach(p)
+	} else if failedSpeech {
+		s.retireClientActivityOwner(p, true)
 	}
 }
 
 func (s *voiceService) clientActivityDrained(p *voiceAttachment) {
 	d := p.delivery
-	if d == nil || d.activityOutput == nil || !d.complete.Load() || !d.itemVerified || p.output == 0 {
+	if d == nil || d.activityOutput == nil || d.activityPlayed || !d.complete.Load() || !d.itemVerified || p.output == 0 {
 		return
 	}
 	o := d.activityOutput
@@ -292,7 +302,7 @@ func (s *voiceService) clientActivityDrained(p *voiceAttachment) {
 	if sent <= 0 || sent != p.played || sent != p.outputSamples {
 		return
 	}
-	d.activityOutput = nil
+	d.activityPlayed = true
 	p.rememberEndedPlayback()
 	o.media.op.interrupt.rememberRetiredPlayback(p.output)
 	s.ownerFact(o.activity, object{

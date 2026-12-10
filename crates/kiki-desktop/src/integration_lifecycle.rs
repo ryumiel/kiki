@@ -109,6 +109,12 @@ impl IntegrationLifecycle {
             commands: Mutex::new(None),
         });
         app.manage(PreviewProcess(Mutex::new(None)));
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(target) = protected_rio.filter(|_| crate::client::training_opted_in()) {
+            let folder = crate::desktop_rio_profile::folder(app.handle())
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            app.manage(crate::client::ClientState::training_observer(target.address, folder)?);
+        }
         #[cfg(windows)]
         app.manage(integration_rio::MenuControl::new(protected_rio));
         #[cfg(all(test, windows))]
@@ -167,8 +173,12 @@ impl IntegrationLifecycle {
                         super::integration_protected_rio::RESTART,
                         "Restart conversation",
                     )
-                    .text(super::integration_protected_rio::SELECT_VOICE, "Use voice here")
-                    .build()?;
+                    .text(super::integration_protected_rio::SELECT_VOICE, "Use voice here");
+                let rio = if app.try_state::<crate::client::ClientState>().is_some() {
+                    rio.text(super::integration_protected_rio::TRAINING_START, "Start Flight Training")
+                        .text(super::integration_protected_rio::TRAINING_END, "End Flight Training")
+                } else { rio };
+                let rio = rio.build()?;
                 if let Some(menu) = app.menu() {
                     menu.append(&rio)?;
                 } else {
@@ -394,6 +404,10 @@ fn setup_integration_menu(app: &AppHandle) -> tauri::Result<()> {
     } else {
         integration
     };
+    let integration = if app.try_state::<crate::client::ClientState>().is_some() {
+        integration.text(super::integration_protected_rio::TRAINING_START, "Start Flight Training")
+            .text(super::integration_protected_rio::TRAINING_END, "End Flight Training")
+    } else { integration };
     let integration = integration.separator().text("quit", quit).build()?;
     let menu = MenuBuilder::new(app).item(&integration).build()?;
     app.set_menu(menu)?;

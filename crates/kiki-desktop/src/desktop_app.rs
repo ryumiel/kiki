@@ -226,6 +226,9 @@ fn handle_presentation_menu(app: &AppHandle, event: tauri::menu::MenuEvent) {
         #[cfg(any(windows, target_os = "macos"))]
         integration_protected_rio::RESTART => integration_protected_rio::control_from_menu(app, false),
         integration_protected_rio::SELECT_VOICE => integration_protected_rio::control_from_menu(app, true),
+        #[cfg(any(windows, target_os = "macos"))]
+        id @ (integration_protected_rio::TRAINING_START | integration_protected_rio::TRAINING_END) =>
+            integration_protected_rio::training_from_menu(app, id == integration_protected_rio::TRAINING_START),
         #[cfg(windows)]
         id @ (integration_rio::START | integration_rio::STOP) => integration_rio::dispatch(app, id),
         _ => {}

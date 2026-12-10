@@ -79,7 +79,7 @@ func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, route *D
 func (s personalSetup) serviceConfig(route *DCSRoute, lifecycle *Lifecycle) serviceConfig {
 	config := personalRealtimeServiceConfig(s.connect, route)
 	config.lifecycle = lifecycle
-	if route == nil {
+	if route == nil && (swiftTrainingVoiceBuilt || windowsTrainingVoiceBuilt) {
 		// A stalled platform credential read in the advisory lane must
 		// not consume the primary lane's native read slot.
 		lanes := [2]personalSetup{s, s}
