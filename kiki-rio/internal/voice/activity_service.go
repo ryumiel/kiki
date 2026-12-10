@@ -1,7 +1,6 @@
 package voice
 
 import (
-	"context"
 	"maps"
 	"net"
 	"reflect"
@@ -21,19 +20,6 @@ type sharedActivities struct {
 }
 
 type activityEnrollmentRevoked struct{ enrollment <-chan struct{} }
-
-type hostedTraining struct {
-	setup    func(context.Context, object) (streamingProvider, error)
-	openRole func(context.Context) (trainingRoleVoice, error)
-	waitRole func(context.Context) (func(), error)
-}
-
-func (s *voiceService) operationMode() string {
-	if s.operation != nil && s.operation.hostedTraining != nil {
-		return "training"
-	}
-	return s.config.mode
-}
 
 func (p *voiceAttachment) activityAccess() bool {
 	return p.attachment != nil && p.hello && slices.Contains(p.activityFeatures, activityFeature) && !pairingRevoked(p.conn)
@@ -136,23 +122,13 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 			if result != activityStarted {
 				return activityStartStatus(result)
 			}
-		} else if !s.config.legacyHostedActivity() {
+		} else {
 			return "unavailable"
 		}
 		selection.start(id, binding)
-		selection.hosted = !policy.core
 	}
 	s.activities.unavailableClient = ""
 	s.activitySelectionChanged()
-	if before.isHosted() {
-		if s.operationMode() == "training" {
-			s.retireActivityVoice()
-		}
-		s.selectedTrainingWriter = nil
-	}
-	if selection.isHosted() {
-		s.selectedTrainingWriter = s.config.trainingWriter
-	}
 	if before.hasCore() {
 		for peer := range s.peers {
 			if relay := peer.coreRelay; relay != nil && relay.binding == before.core {
@@ -187,7 +163,7 @@ func (s *voiceService) retireActivityVoice() {
 		return
 	}
 	if p := s.current; p != nil {
-		p.rememberHostedInput()
+		p.rememberActivityCapture()
 		if err := s.revoke(p, true); err != nil {
 			s.detach(p)
 		} else {

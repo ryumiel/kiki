@@ -82,7 +82,7 @@ func (s *voiceService) publishSharedState() {
 		return
 	}
 	state := sharedState{operation: s.state.id}
-	if mode := s.operationMode(); state.operation != "" && mode != "general" {
+	if mode := s.config.mode; state.operation != "" && mode != "general" {
 		state.activity = mode
 	}
 	if state != c.state {

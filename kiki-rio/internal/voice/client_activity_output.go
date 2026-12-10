@@ -79,7 +79,7 @@ func (s *voiceService) finishClientActivityPreview(job clientActivityJob) {
 		}
 		return
 	}
-	if s.roleTimedOut() || job.err != nil || !validClientActivityPCM(job.audio) {
+	if s.activityPlaybackTimedOut() || job.err != nil || !validClientActivityPCM(job.audio) {
 		if preview.final != nil {
 			final := *preview.final
 			final.err = errTrainingVoice

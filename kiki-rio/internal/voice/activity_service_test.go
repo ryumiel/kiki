@@ -392,7 +392,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		testCoreRelayReadSpeechRetirement(t, stage, f, p, op, publication, capabilities, response, writerEntered, releaseWriter, retired, completion, lateTerminal)
 		return
 	}
-	wantTools := 2 + len(kikiapp.ConversationTools(false))
+	wantTools := 2 + len(kikiapp.GeneralPolicy().ConversationTools)
 	if tool == savedProgramToolName {
 		wantTools++
 	}
@@ -400,7 +400,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		wantTools++
 	}
 	if observed {
-		wantTools = len(publish["capabilities"].([]any)) + 1 + len(kikiapp.ConversationTools(false))
+		wantTools = len(publish["capabilities"].([]any)) + 1 + len(kikiapp.GeneralPolicy().ConversationTools)
 		if !strings.Contains(response["instructions"].(string), "F-14B") {
 			t.Fatal(response)
 		}
@@ -433,7 +433,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		if receipt := f.wsCommand("conversation.item.create")["item"].(object); receipt["call_id"] != "program-call" {
 			t.Fatal(receipt)
 		}
-		invoke := hostedRead(executor, "capability_invoke", nil)
+		invoke := fixtureReadUntil(executor, "capability_invoke", nil)
 		if invoke["capability_id"] != "flight_log" || invoke["conversation_id"] != initial["conversation_id"] {
 			t.Fatal(invoke)
 		}
@@ -545,7 +545,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			f.provider(responsePCM("clock-speech", []byte{1, 2}))
 			f.provider(responsePartDone("clock-speech"))
 			f.provider(assistantTerminalText("clock-speech", "The mission time is "+display+"."))
-			hostedPlayback(p, op)
+			fixturePlayback(p, op)
 			end := object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 22, "previous_publication_id": publication["publication_id"],
 				"core_instance_id": "local-runtime", "capabilities": []object{}, "mission_state": object{"status": "no_mission"}}
 			if live {
@@ -559,7 +559,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 				end["activity_definition"] = definition
 			}
 			p.send(end)
-			reply := hostedRead(p, "core_relay_publish_reply", nil)
+			reply := fixtureReadUntil(p, "core_relay_publish_reply", nil)
 			if reply["result"] != "ok" {
 				t.Fatal(reply)
 			}
@@ -639,12 +639,12 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 func assertSupervisedOutcomeAfterEnd(t *testing.T, p peer, operation any, expected string) {
 	t.Helper()
 	p.send(object{"type": "end", "request_id": 80, "operation_id": operation})
-	end := hostedRead(p, "reply", func(m object) bool { return m["request_id"] == float64(80) })
+	end := fixtureReadUntil(p, "reply", func(m object) bool { return m["request_id"] == float64(80) })
 	if end["result"] != "ok" || end["operation_id"] != nil {
 		t.Fatal(end)
 	}
 	p.send(object{"type": "outcomes", "request_id": 81, "operation_id": operation})
-	snapshot := hostedRead(p, "outcomes_snapshot", nil)
+	snapshot := fixtureReadUntil(p, "outcomes_snapshot", nil)
 	records := snapshot["records"].([]any)
 	if snapshot["request_id"] != float64(81) || snapshot["operation_id"] != operation || snapshot["retention"] != "retained" || len(records) != 1 {
 		t.Fatal(snapshot)
@@ -685,23 +685,23 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 		if stage == "mission_end_with_queued_audio" {
 			waitSignal(t, f.ctx, writerEntered)
 		} else {
-			output = hostedRead(p, "output_audio", nil)
-			hostedRead(p, "output_done", nil)
+			output = fixtureReadUntil(p, "output_audio", nil)
+			fixtureReadUntil(p, "output_done", nil)
 			p.send(object{"type": "playback", "operation_id": op, "output_id": output["output_id"], "state": "playing", "played_samples": 24})
-			hostedRead(p, "status", func(m object) bool { return m["reason"] == "playback_progress" })
+			fixtureReadUntil(p, "status", func(m object) bool { return m["reason"] == "playback_progress" })
 		}
 	}
 	if stage == "owner_detach_during_playback" {
 		observer, _ := savedProgramPeer(t, f.ln, false, activityFeature, voiceHandoffFeature)
 		p.c.Close()
-		paused := hostedRead(observer, voiceStateType, func(m object) bool { return m["role"] == "paused" })
+		paused := fixtureReadUntil(observer, voiceStateType, func(m object) bool { return m["role"] == "paused" })
 		endRelayReadActivity(t, observer, call["conversation_id"])
 		observer.send(object{"type": voiceSelect, "request_id": 30, "conversation_id": call["conversation_id"], "voice_revision": paused["voice_revision"]})
-		if reply := hostedRead(observer, voiceSelectReply, nil); reply["result"] != "ok" {
+		if reply := fixtureReadUntil(observer, voiceSelectReply, nil); reply["result"] != "ok" {
 			t.Fatal(reply)
 		}
 		observer.send(object{"type": "media_ready", "request_id": 31, "ready": true})
-		if reply := hostedRead(observer, "reply", func(m object) bool { return m["request_id"] == float64(31) }); reply["result"] != "ok" {
+		if reply := fixtureReadUntil(observer, "reply", func(m object) bool { return m["request_id"] == float64(31) }); reply["result"] != "ok" {
 			t.Fatal(reply)
 		}
 		verifyVoiceAfterRetiredRelayRead(t, f, observer, op, 3, item["id"])
@@ -716,7 +716,7 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 		}
 		p.send(object{"type": coreRelayObservationValidity, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "observation_validity": object{"test": "v2", "unrelated": "v2"}})
 		waitSignal(t, f.ctx, retired)
-		abort := hostedRead(p, "output_abort", nil)
+		abort := fixtureReadUntil(p, "output_abort", nil)
 		if abort["output_id"] != output["output_id"] || abort["reason"] != "context_changed" {
 			t.Fatal(abort)
 		}
@@ -777,7 +777,7 @@ func endRelayReadActivity(t *testing.T, p peer, conversationID any) {
 	t.Helper()
 	p.send(object{"type": activityRequest, "request_id": 23, "conversation_id": conversationID, "op": "end",
 		"activity": "dcs", "activity_revision": "1"})
-	if reply := hostedRead(p, "activity_reply", nil); reply["result"] != "ok" {
+	if reply := fixtureReadUntil(p, "activity_reply", nil); reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
 }
@@ -785,7 +785,7 @@ func endRelayReadActivity(t *testing.T, p peer, conversationID any) {
 func verifyVoiceAfterRetiredRelayRead(t *testing.T, f *realtimeFixture, p peer, op any, utterance int, resultItem any) {
 	t.Helper()
 	p.send(object{"type": "utterance_start", "request_id": 24, "operation_id": op, "utterance_id": utterance, "interruption": object{"kind": "none"}})
-	if reply := hostedRead(p, "reply", func(m object) bool { return m["request_id"] == float64(24) }); reply["result"] != "ok" {
+	if reply := fixtureReadUntil(p, "reply", func(m object) bool { return m["request_id"] == float64(24) }); reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
 	pcm := testPCM(12, 9)
@@ -811,7 +811,7 @@ func verifyVoiceAfterRetiredRelayRead(t *testing.T, f *realtimeFixture, p peer, 
 					t.Fatal("obsolete Core reading preceded the next provider turn")
 				}
 				f.provider(f.committed("general-after-observation"))
-				reply := hostedRead(p, "reply", func(m object) bool { return m["request_id"] == float64(25) })
+				reply := fixtureReadUntil(p, "reply", func(m object) bool { return m["request_id"] == float64(25) })
 				if reply["result"] != "ok" || reply["operation_id"] != op {
 					t.Fatal(reply)
 				}
@@ -837,7 +837,7 @@ func verifyConfirmedRelayWrite(t *testing.T, f *realtimeFixture, p peer, op any,
 	result := object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"],
 		"call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{"executed": true}}
 	p.send(result)
-	event := hostedRead(p, "conversation_event", func(m object) bool {
+	event := fixtureReadUntil(p, "conversation_event", func(m object) bool {
 		return m["event"].(object)["type"] == "outcome"
 	})["event"].(object)
 	if record := event["record"].(object); record["result"] != "executed" || record["intent_id"] != "execute_checklist" {
@@ -849,13 +849,13 @@ func verifyConfirmedRelayWrite(t *testing.T, f *realtimeFixture, p peer, op any,
 	f.provider(object{"type": "response.created", "response": object{"id": answer, "metadata": followup["metadata"]}})
 	p.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 22, "previous_publication_id": publication["publication_id"],
 		"core_instance_id": "local-runtime", "capabilities": []object{}, "mission_state": object{"status": "unavailable"}})
-	if reply := hostedRead(p, "core_relay_publish_reply", nil); reply["result"] != "ok" {
+	if reply := fixtureReadUntil(p, "core_relay_publish_reply", nil); reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
 	f.provider(responsePCM(answer, []byte{1, 2}))
 	f.provider(responsePartDone(answer))
 	f.provider(assistantTerminalText(answer, "Checklist started."))
-	hostedPlayback(p, op)
+	fixturePlayback(p, op)
 	p.send(result)
 	p.send(object{"type": "heartbeat"})
 	for {

@@ -18,22 +18,9 @@ outcome. Dispatch requires both activity permission and a current authorized
 provider. Voice ownership and the process that started Rio confer neither.
 
 General Conversation and Flight Training operate independently of Core and have
-no DCS execution authority. Rio hosts Training, whose domain owns the fixed
-scenario and lifecycle. Its Scenario Director
-provides startup and per-turn context, coordinates speakers, generates role
-dialogue through a text model, and chooses scenario actions and progression.
-The Flight Instructor provides private semantic assessment and natural requested
-coaching through Realtime. Instructor assessment and deterministic grading remain
-private advisory evidence and do not gate the Director's decisions. Rio accepts
-the Director's identified structured actions, including drill completion,
-subject to stage and measured-playback prerequisites; arbitrary dialogue cannot
-mutate state or replace fixed lesson facts.
-
-The Role Voice Provider speaks simulated radio roles; MLX Audio is its initial
-Mac-local implementation. The Flight Instructor speaks through Realtime. Rio
-arbitrates these outputs, hides private routing and grading, and records whether
-speech actually finished playback. End/loss discards both model conversations and
-pending synthesis. Rio keeps training state on the host.
+no DCS execution authority. The
+[Training state ownership decision](standalone-training-state-ownership.md)
+defines the authoring attachment, generic task execution, and playback credit.
 
 A client-provided read-only activity has a client-owned definition, context
 and executor. Rio owns the shared selection and each started incarnation.
@@ -154,11 +141,10 @@ without persistence or resume machinery.
 
 ## Consequences
 
-The current Go Rio DCS path defines tools in Rio and dispatches over a
-configured authenticated same-host route. The shared authorization model still
-requires Core publications, Integration relay, and shared selection and recovery
-support. The existing route can serve local deployments where its authority is
-established. OpenAI and Grok use the same activity and provider checks. Wire
+The [Rio boundary](../arch/rio-boundary.md) describes how the CLI composes
+Core policy into the authenticated manual, paired, and supervised routes.
+Each route keeps its own authority checks. OpenAI and Grok use the same
+activity and provider checks. Wire
 definitions and verification belong with their implementing changes. The
 [training specification](../specs/radio-training.md) owns drill acceptance
 criteria. The [Training state ownership decision](standalone-training-state-ownership.md)

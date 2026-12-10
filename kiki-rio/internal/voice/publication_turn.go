@@ -55,12 +55,12 @@ func (s *voiceService) selectedFlightBinding() *coreBinding {
 }
 
 func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *coreBinding) *dcsTurn {
-	if !p.shared || s.operation.hostedTraining != nil || s.operationMode() != "general" {
+	if !p.shared || s.config.mode != "general" {
 		return nil
 	}
 	catalog := &publicationTurn{generalActivity: !s.activities.selection.hasCore(), revision: s.activities.selectionRevision, byName: make(map[string]*publishedTool), tools: []object{}}
 	used := map[string]bool{endConversationToolName: true, savedProgramToolName: true, deviceClockCapability: true}
-	for _, tool := range slices.Concat(realTimerTools, conditionalAlertTools, flightNoteTools) {
+	for _, tool := range slices.Concat(realTimerTools, s.config.integration.Conditions, s.config.integration.Notes) {
 		used[tool["name"].(string)] = true
 	}
 	for _, name := range s.config.turnPolicy.ReservedToolNames {
@@ -110,7 +110,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 					continue
 				}
 				// Older Integration peers supply role markers instead of activity instructions.
-				if hint := core.payload.hint; hint != nil {
+				if hint := core.payload.Hint; hint != nil {
 					catalog.instructions += hint(d["purpose"], name)
 				}
 			}
@@ -147,7 +147,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 		return nil
 	}
 	ctx, cancel := context.WithCancel(s.operation.ctx)
-	return &dcsTurn{compatibility: s.config.turnPolicy.Compatibility, ctx: ctx, cancelCtx: cancel, prompts: prompts, catalog: catalog, relayTools: catalog.tools}
+	return &dcsTurn{compatibility: s.config.turnPolicy.Compatibility, integration: s.config.integration, ctx: ctx, cancelCtx: cancel, prompts: prompts, catalog: catalog, relayTools: catalog.tools}
 }
 
 func (t *publicationTurn) bind(call *dcsToolCall) bool {

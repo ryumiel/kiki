@@ -183,17 +183,17 @@ func (s *voiceService) updateDCSContext(op *voiceOperation, current *coreContext
 		}
 	}
 	if op.application != nil {
-		op.application.observeSnapshot(current)
+		op.application.ObserveSnapshot(current)
 	}
 	if p := s.current; p != nil && previous != nil && previous.Usable() {
 		if current == nil || !current.Usable() || !previous.Binding.Matches(current.Binding) || s.dcsObservationWithdrawn(p, *current) {
 			if in := s.input; in != nil && in.origin == p && in.dcs != nil {
 				in.dcs.dispatch.cancel()
-				in.dcs.core.Baseline.Store(nil)
+				in.dcs.withdrawBaseline()
 			}
 			if g := s.generation; g != nil && g.origin == p && g.dcs != nil {
 				g.dcs.dispatch.cancel()
-				g.dcs.core.Baseline.Store(nil)
+				g.dcs.withdrawBaseline()
 			}
 			observation := current
 			if observation == nil {
@@ -211,13 +211,13 @@ func (op *voiceOperation) changeMission() {
 	op.dcsMissionVersion++
 	op.dcsMissionEpoch++
 	if op.application != nil {
-		op.application.resetMission()
+		op.application.ResetMission()
 	}
 }
 
 func (s *voiceService) dcsObservationWithdrawn(p *voiceAttachment, current coreContext) bool {
 	if g := s.generation; g != nil && g.dcs != nil && g.origin == p && g.epoch == p.epoch {
-		if observation := g.dcs.core.Observed.Load(); observation != nil && !observation.Matches(current) {
+		if observation := g.dcs.currentObservation(); observation != nil && !observation.Matches(current) {
 			return true
 		}
 	}
@@ -230,7 +230,7 @@ func (s *voiceService) dcsObservationWithdrawn(p *voiceAttachment, current coreC
 	if s.operation != nil {
 		if correction := s.operation.interrupt.current; correction != nil && correction.origin == p && correction.delivery != nil && !correction.consumed {
 			if g := s.generation; g != nil && g.dcs != nil && g.origin == p && g.epoch == correction.epoch && g.token == correction.delivery.token {
-				if observation := g.dcs.core.Observed.Load(); observation != nil && !observation.Matches(current) {
+				if observation := g.dcs.currentObservation(); observation != nil && !observation.Matches(current) {
 					return true
 				}
 			}
@@ -329,14 +329,14 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 	if s.operation != op || g.dcs.actionAuthorityRevoked() {
 		return
 	}
-	if g.dcs.missionEpoch == op.dcsMissionEpoch && op.application != nil && op.application.acceptsToolResult(event.call) {
-		op.application.applyToolResult(event.call, event.result)
+	if g.dcs.missionEpoch == op.dcsMissionEpoch && op.application != nil && op.application.AcceptsToolResult(event.call) {
+		op.application.ApplyToolResult(event.call, event.result)
 	}
 
 	if event.result["reason"] == "context_changed" {
 		// A sent action can settle after its speech was retired. Its
 		// rejection still fences that exact authority, never a newer one.
-		if baseline := g.dcs.core.Baseline.Load(); baseline != nil {
+		if baseline := g.dcs.baselineSnapshot(); baseline != nil {
 			s.fenceDCSBinding(op, baseline.Binding)
 		}
 		if s.generation == g && s.current == g.origin && !g.retired {

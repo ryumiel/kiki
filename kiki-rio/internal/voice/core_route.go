@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 
 	"github.com/coder/websocket"
-	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+	"github.com/ryumiel/kiki/kiki-rio/internal/corewire"
 )
 
 // coreRoute supplies the Core activity with state, control readiness, and
@@ -22,5 +22,5 @@ type coreRoute interface {
 }
 
 func readCoreContext(ctx context.Context, route coreRoute) (coreContext, error) {
-	return coremodule.ReadSnapshot(ctx, route.readJSON)
+	return corewire.ReadSnapshot(ctx, route.readJSON)
 }

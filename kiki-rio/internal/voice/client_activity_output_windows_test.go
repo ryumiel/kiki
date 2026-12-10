@@ -85,7 +85,7 @@ func TestNativeClientActivityIncrementalOutput(t *testing.T) {
 			return testPCM(phraseSamples, 9), nil
 		},
 	}
-	stop := startTestVoice(t, ctx, func(ctx context.Context) error { return serveVoice(ctx, protected, config) })
+	stop := startTestVoice(t, ctx, func(ctx context.Context) error { return serveTestVoice(ctx, protected, config) })
 	defer stop()
 
 	root := filepath.Join(t.TempDir(), "A")

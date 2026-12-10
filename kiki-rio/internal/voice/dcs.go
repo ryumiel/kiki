@@ -6,13 +6,13 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+	"github.com/ryumiel/kiki/kiki-rio/internal/corewire"
 )
 
 type coreAttachmentContextKey struct{}
 
-type coreBinding = coremodule.Binding
-type coreContext = coremodule.Snapshot
+type coreBinding = corewire.Binding
+type coreContext = corewire.Snapshot
 
 func coreStatus(route coreRoute) string {
 	stamp := route.coreReadyAt().Load()

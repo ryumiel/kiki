@@ -3,18 +3,20 @@ package voice
 import (
 	"context"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+	"github.com/ryumiel/kiki/kiki-rio/internal/corewire"
 )
 
-type ownedCoreCatalog = coremodule.Catalog
-type observationProof = coremodule.Proof
-type dcsObservation = coremodule.Observation
+type observationProof = corewire.Proof
+type dcsObservation = corewire.Observation
 
 func decodeObservationProof(value any) (observationProof, bool) {
-	return coremodule.DecodeProof(value)
+	return corewire.DecodeProof(value)
 }
 
 func (t *dcsTurn) bindCoreDescriptor(call *dcsToolCall) bool {
+	if t.core == nil {
+		return true
+	}
 	descriptor, allowed := t.core.Bind(call.Name)
 	if descriptor != nil {
 		call.coreDescriptor = descriptor
@@ -35,8 +37,8 @@ func (t *dcsTurn) actionAuthorityRevoked() bool {
 	return lifetime != nil && lifetime.Err() != nil
 }
 
-func (t *dcsTurn) writePermit(settlement context.Context) coremodule.WritePermit {
-	permit := coremodule.WritePermit{Granted: t.actions, Authority: t.actionLifetime(), Claim: t.dispatch.start}
+func (t *dcsTurn) writePermit(settlement context.Context) corewire.WritePermit {
+	permit := corewire.WritePermit{Granted: t.actions, Authority: t.actionLifetime(), Claim: t.dispatch.start}
 	if t.attachment != nil {
 		permit.Settlement = func() (context.Context, context.CancelFunc) {
 			ctx := context.WithValue(settlement, coreAttachmentContextKey{}, t.attachment)
@@ -53,7 +55,7 @@ func (t *dcsTurn) writePermit(settlement context.Context) coremodule.WritePermit
 
 func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
 	t.bindCoreDescriptor(&call)
-	var reader coremodule.Reader
+	var reader corewire.Reader
 	if t.route != nil {
 		reader = t.route.readJSON
 	}
@@ -69,17 +71,20 @@ func (t *dcsTurn) currentResult(call dcsToolCall, result object) object {
 }
 
 func (t *dcsTurn) hasOwnedRead(call dcsToolCall) bool {
+	if t.core == nil {
+		return false
+	}
 	t.bindCoreDescriptor(&call)
 	return t.core.HasRead(call.invocation())
 }
 
-func (c dcsToolCall) invocation() coremodule.Invocation {
-	return coremodule.Invocation{Name: c.Name, ID: c.CallID, Arguments: c.Arguments, ReadOnly: c.readOnly()}
+func (c dcsToolCall) invocation() corewire.Invocation {
+	return corewire.Invocation{Name: c.Name, ID: c.CallID, Arguments: c.Arguments, ReadOnly: c.readOnly()}
 }
 
-func (c dcsToolCall) reservesOutcome() bool {
+func (c dcsToolCall) reservesOutcome(t *dcsTurn) bool {
 	if c.publicationTool != nil {
 		return !c.readOnly()
 	}
-	return coremodule.RetainsOutcome(c.Name)
+	return t != nil && t.core != nil && t.core.RetainsOutcome(c.Name)
 }

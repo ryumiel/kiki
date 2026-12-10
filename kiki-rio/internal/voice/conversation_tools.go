@@ -12,7 +12,7 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 		return
 	}
 	arguments := []byte(call.Arguments)
-	applicationTool := op.application != nil && op.application.ownsLocalTool(call.Name)
+	applicationTool := op.application != nil && op.application.OwnsLocalTool(call.Name)
 	if (applicationTool || isRealTimerTool(call.Name) || p.capabilityEnrollment.active()) && uniqueVoiceFields(arguments) &&
 		json.Unmarshal(arguments, &args) == nil && args != nil {
 		switch {
@@ -20,7 +20,7 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 			result = s.handleRealTimer(op, call.Name, args)
 		case applicationTool:
 			if op.ctx.Err() == nil {
-				result = op.application.localTool(call.Name, args)
+				result = op.application.LocalTool(call.Name, args)
 			} else {
 				result = object{"result": "unavailable"}
 			}
@@ -32,10 +32,6 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 		case call.Name == "list_rio_activities":
 			if len(args) == 0 {
 				result = object{"result": "ok", "activities": s.activitySnapshot()}
-			}
-		case call.Name == "start_fallon_drill":
-			if len(args) == 0 {
-				result["result"] = s.requestHostedBriefing(g)
 			}
 		case call.Name == "start_rio_activity" || call.Name == "end_rio_activity":
 			activity, _ := args["activity"].(string)

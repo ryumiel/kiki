@@ -302,7 +302,7 @@ func (s *voiceService) reserveClientActivitySpeech(job *clientActivityJob, reque
 	g.stop()
 	g.deadline, g.stop = s.deadline(32 * time.Second)
 	g.activityOutput = &clientActivityOutput{a, media, turn, request}
-	s.startTrainingDeadline(g, media.op)
+	s.startActivityPlaybackDeadline(media.op)
 	return true
 }
 
@@ -313,7 +313,7 @@ func (s *voiceService) admitClientActivitySpeech(job clientActivityJob) {
 
 func (s *voiceService) launchClientActivitySpeech(job clientActivityJob, text string, slow bool) {
 	ctx, cancel := context.WithTimeout(job.media.ctx, 30*time.Second)
-	job.audioGen.cancelRole = cancel
+	job.audioGen.cancelActivitySpeech = cancel
 	s.launch(func() {
 		defer cancel()
 		if s.claimClientActivityJob(ctx, job) {
@@ -384,8 +384,8 @@ func (s *voiceService) finishClientActivityJob(job clientActivityJob) {
 				}
 			}
 		} else if s.generation == job.audioGen {
-			if s.roleTimedOut() {
-				s.loseTrainingTimeout()
+			if s.activityPlaybackTimedOut() {
+				s.loseReason(s.operation.activityPlaybackFailureReason())
 			} else if job.err == nil && validClientActivityOutput(job) {
 				g := job.audioGen
 				part := clientActivityPart
@@ -445,7 +445,7 @@ func (s *voiceService) clientActivityDrained(p *voiceAttachment) {
 		return
 	}
 	d.activityPlayed = true
-	s.stopRoleTimer(o.media.op)
+	s.stopActivityPlaybackTimer(o.media.op)
 	p.rememberEndedPlayback()
 	o.media.op.interrupt.rememberRetiredPlayback(p.output)
 	s.ownerFact(o.activity, object{

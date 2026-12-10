@@ -11,9 +11,9 @@ import (
 )
 
 func TestOwnedDCSContinuationAdmitsReadsOnly(t *testing.T) {
-	turn := &dcsTurn{attachment: &integrationDCSConn{}, route: &DCSRoute{}}
-	turn.core.Baseline.Store(&coreContext{})
-	turn.core.Catalog.Store(&ownedCoreCatalog{Tools: []object{
+	turn := &dcsTurn{core: &fixtureDirectTurn{}, attachment: &integrationDCSConn{}, route: &DCSRoute{}}
+	fixtureCoreTurn(turn).Baseline.Store(&coreContext{})
+	fixtureCoreTurn(turn).Catalog.Store(&ownedCoreCatalog{Tools: []object{
 		{"id": "query_navigation", "readOnly": true, "tool": dcsTool("query_navigation", "Read navigation", object{})},
 		{"id": "execute_comm", "readOnly": false, "tool": dcsTool("execute_comm", "Send command", object{})},
 	}})
@@ -92,13 +92,13 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
 	newTurn := func() *dcsTurn {
-		turn := &dcsTurn{route: route, ctx: ctx, attachment: &integrationDCSConn{}}
-		turn.core.Baseline.Store(&snapshot)
+		turn := &dcsTurn{core: &fixtureDirectTurn{}, route: route, ctx: ctx, attachment: &integrationDCSConn{}}
+		fixtureCoreTurn(turn).Baseline.Store(&snapshot)
 		catalog := &ownedCoreCatalog{Binding: object{"instance": "fixture", "mission": object{"mission": "fixture-mission", "generation": float64(3), "player_revision": float64(2)}}}
 		for _, name := range []string{"query_cockpit", "query_navigation", "query_radio_history", "query_mission"} {
 			catalog.Tools = append(catalog.Tools, object{"id": name, "readOnly": true, "tool": dcsTool(name, "Read Core data", object{})})
 		}
-		turn.core.Catalog.Store(catalog)
+		fixtureCoreTurn(turn).Catalog.Store(catalog)
 		return turn
 	}
 	for _, tt := range []struct{ name, args, kind string }{

@@ -1,6 +1,13 @@
 package voice
 
-import "github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+import (
+	"context"
+	"net"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+)
 
 func decode(line []byte) (command, error) {
 	return (relayPayloadPolicy{}).decodeShared(line, false)
@@ -26,11 +33,50 @@ func coreDCSDescriptor(d object) (object, bool) {
 	return integrationRelayPayload.structured(d)
 }
 
+func fixtureIntegrationPolicy() IntegrationPolicy {
+	return IntegrationPolicy{
+		Relay: RelayPayloadPolicy{
+			ValidObservation:     coremodule.ValidPilotAlertObservation,
+			Purpose:              coremodule.LegacyPublicationPurpose,
+			StructuredDescriptor: coremodule.StructuredRelayDescriptor,
+			Hint:                 coremodule.LegacyPublicationHint,
+			Result:               coremodule.ProjectRelayResult,
+		},
+		Conditions: coremodule.ConditionalAlertTools,
+		Notes:      coremodule.FlightNoteTools,
+		Instructions: func(turn interaction.CompatibilityTurn) string {
+			return kikiapp.DCSInstructions(kikiapp.DCSContext{
+				Preferences: turn.Preferences, Actions: turn.Actions, Routing: turn.Routing, Publication: &turn.Publication,
+			})
+		},
+		Preferences:       kikiapp.WithPersonalPreferences,
+		ContextTransition: kikiapp.MissionTransition,
+		ContinueRead:      kikiapp.AllowReadContinuation,
+		NewOperation: func(effects OperationEffects, store string) OperationApplication {
+			return &coremodule.Operation[*ApplicationCall]{
+				Effects: coremodule.OperationEffects(effects),
+				Store:   coremodule.FlightNoteStore{Dir: store},
+			}
+		},
+	}
+}
+
+var fixtureIntegration = fixtureIntegrationPolicy()
+var integrationRelayPayload = fixtureIntegration.Relay
+var conditionalAlertTools = fixtureIntegration.Conditions
+var flightNoteTools = fixtureIntegration.Notes
+
+type integrationOperation = coremodule.Operation[*dcsToolCall]
+
+func serveTestVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
+	return serveVoice(WithIntegrationPolicy(ctx, fixtureIntegration), ln, cfg)
+}
+
 func (op *voiceOperation) fixtureApplication() *integrationOperation {
 	if op.application == nil {
-		op.application = newIntegrationOperation(op, coremodule.FlightNoteStore{})
+		op.application = &integrationOperation{}
 	}
 	app := op.application.(*integrationOperation)
-	app.operation = op
+	app.Effects = coremodule.OperationEffects(op.applicationEffects())
 	return app
 }

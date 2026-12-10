@@ -20,7 +20,7 @@ func (b closeGateTestBackend) Synthesize(context.Context, string, bool) ([]int16
 }
 func (b closeGateTestBackend) Close() { b.close() }
 
-func TestWindowsTrainingStartWaitsForRetiredVoice(t *testing.T) {
+func TestCUDAActivitySpeechWaitsForRetiringVoice(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	root := t.TempDir()

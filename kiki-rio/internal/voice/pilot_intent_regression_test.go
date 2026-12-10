@@ -23,8 +23,8 @@ func TestPilotSteeringReadContinuationAcrossRioPaths(t *testing.T) {
 	}
 	tools := []object{descriptors[0]["tool"].(object), descriptors[1]["tool"].(object)}
 	owned := &dcsTurn{attachment: &integrationDCSConn{ctx: t.Context()}, actions: true}
-	owned.core.Catalog.Store(&ownedCoreCatalog{Tools: descriptors})
-	owned.core.Baseline.Store(&coreContext{})
+	fixtureCoreTurn(owned).Catalog.Store(&ownedCoreCatalog{Tools: descriptors})
+	fixtureCoreTurn(owned).Baseline.Store(&coreContext{})
 	shared := &dcsTurn{relayTools: tools, catalog: &publicationTurn{byName: map[string]*publishedTool{
 		"query_f14_navigation_status": {descriptor: descriptors[0]},
 		"execute_jester":              {descriptor: descriptors[1]},
@@ -53,7 +53,7 @@ func TestPilotSteeringReadContinuationAcrossRioPaths(t *testing.T) {
 // an unrequested simulator action. An explicit initial action remains valid.
 func TestPilotSteeringReadDoesNotAuthorizeMutation(t *testing.T) {
 	turn := &dcsTurn{attachment: &integrationDCSConn{}}
-	turn.core.Baseline.Store(&coreContext{})
+	fixtureCoreTurn(turn).Baseline.Store(&coreContext{})
 	provider := &realtimeProvider{}
 	settlement := &realtimeDCSSettlement{}
 	seen := make(map[string]struct{})
@@ -71,7 +71,7 @@ func TestPilotSteeringReadDoesNotAuthorizeMutation(t *testing.T) {
 // A continuation cannot turn a narration request into a checklist mutation.
 func TestPilotChecklistNarrationHasNoCoreAction(t *testing.T) {
 	turn := &dcsTurn{attachment: &integrationDCSConn{}}
-	turn.core.Baseline.Store(&coreContext{})
+	fixtureCoreTurn(turn).Baseline.Store(&coreContext{})
 	provider := &realtimeProvider{}
 	continuation := realtimeCreate{route: turn, followup: true, readFollowup: true}
 	proposal := &providerFact{tool: &dcsToolCall{Name: "execute_checklist", CallID: "advance"}}
@@ -86,7 +86,7 @@ func finishPilotSpeech(f *realtimeFixture, p peer, op any, create object, respon
 	f.provider(assistantItem(response, "assistant-"+response))
 	f.provider(responsePCM(response, testPCM(4, 3)))
 	if shared {
-		hostedRead(p, "status", func(m object) bool { return m["operation_id"] == op && m["output_active"] == true })
+		fixtureReadUntil(p, "status", func(m object) bool { return m["operation_id"] == op && m["output_active"] == true })
 	} else {
 		p.status(op, false, true)
 	}
@@ -118,7 +118,7 @@ func finishPilotSpeech(f *realtimeFixture, p peer, op any, create object, respon
 	}
 	p.send(object{"type": "playback", "state": "complete", "operation_id": op, "output_id": audio["output_id"], "played_samples": 4})
 	if shared {
-		hostedRead(p, "status", func(m object) bool { return m["operation_id"] == op && m["output_active"] == false })
+		fixtureReadUntil(p, "status", func(m object) bool { return m["operation_id"] == op && m["output_active"] == false })
 	} else {
 		p.status(op, false, false)
 	}
@@ -210,7 +210,7 @@ func pilotSharedSteering(t *testing.T, scenario string) {
 	}
 	if scenario == "current" {
 		proposeDCSTool(f, token, "current", "query_f14_navigation_status", `{}`)
-		read := hostedRead(p, "core_relay_invoke", nil)
+		read := fixtureReadUntil(p, "core_relay_invoke", nil)
 		if read["capability_id"] != "query_f14_navigation_status" || read["read_only"] != true {
 			t.Fatalf("steering question sent a mutation: %v", read)
 		}
@@ -249,7 +249,7 @@ func pilotSharedSteering(t *testing.T, scenario string) {
 	}
 	f.provider(object{"type": "response.created", "response": object{"id": "first-read", "metadata": follow["metadata"]}})
 	f.provider(dcsToolTerminal("read", "query_f14_navigation_status", `{}`))
-	read := hostedRead(p, "core_relay_invoke", nil)
+	read := fixtureReadUntil(p, "core_relay_invoke", nil)
 	if read["capability_id"] != "query_f14_navigation_status" || read["read_only"] != true {
 		t.Fatalf("the post-action read was not sent independently: %v", read)
 	}

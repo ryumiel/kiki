@@ -496,3 +496,19 @@ func (s *voiceService) submitDeterministicActivity(op *voiceOperation, g *genera
 		s.submitDeterministicReply(op, g, pcm)
 	}
 }
+
+type retiredActivityCapture struct {
+	operation string
+	utterance int
+}
+
+func (p *voiceAttachment) rememberActivityCapture() {
+	if p.session.id != "" && p.input != 0 {
+		p.retiredActivityCapture = &retiredActivityCapture{operation: p.session.id, utterance: p.input}
+	}
+}
+
+func (p *voiceAttachment) matchesRetiredActivityCapture(c command) bool {
+	r := p.retiredActivityCapture
+	return r != nil && c.kind == "input_audio" && c.data["operation_id"] == r.operation && c.num("utterance_id") == r.utterance
+}

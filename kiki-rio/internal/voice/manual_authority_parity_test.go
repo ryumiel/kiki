@@ -278,8 +278,8 @@ func TestManualCoreAuthorityDoesNotReplayUnknownOrStaleMutation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			turn := &dcsTurn{ctx: ctx, route: route, actions: true, manualAuthority: ctx}
-			turn.core.Baseline.Store(&baseline)
+			turn := &dcsTurn{core: &fixtureDirectTurn{}, ctx: ctx, route: route, actions: true, manualAuthority: ctx}
+			fixtureCoreTurn(turn).Baseline.Store(&baseline)
 			if err := turn.loadCoreCatalog(ctx, baseline); err != nil {
 				t.Fatal(err)
 			}
@@ -312,8 +312,8 @@ func TestManualCoreAuthorityDoesNotReplayUnknownOrStaleMutation(t *testing.T) {
 				t.Fatalf("duplicate provider call was not rejected: %v", repeated)
 			}
 			// A separate attachment has no inherited proof or mutation grant.
-			untrusted := &dcsTurn{ctx: ctx, route: route, actions: false}
-			untrusted.core.Baseline.Store(&baseline)
+			untrusted := &dcsTurn{core: &fixtureDirectTurn{}, ctx: ctx, route: route, actions: false}
+			fixtureCoreTurn(untrusted).Baseline.Store(&baseline)
 			if err := untrusted.loadCoreCatalog(ctx, baseline); err != nil {
 				t.Fatal(err)
 			}

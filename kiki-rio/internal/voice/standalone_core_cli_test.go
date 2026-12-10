@@ -168,11 +168,11 @@ func TestStandaloneCoreThroughCLI(t *testing.T) {
 	// Drop the live context stream without ending the authenticated operation.
 	core.offline.Store(true)
 	stream.stop()
-	hostedRead(p, "status", func(m object) bool { return m["operation_id"] == op && m["core"] == "unavailable" })
+	fixtureReadUntil(p, "status", func(m object) bool { return m["operation_id"] == op && m["core"] == "unavailable" })
 	core.instance.Store("reconnected-core")
 	core.offline.Store(false)
 	core.nextStream(t, f.ctx, "reconnected-core")
-	hostedRead(p, "status", func(m object) bool { return m["operation_id"] == op && m["core"] == "ready" })
+	fixtureReadUntil(p, "status", func(m object) bool { return m["operation_id"] == op && m["core"] == "ready" })
 	turn(f, p, op, 54, 2, "fixture_read", "{}", true)
 	if output := result(f, 2); output["value"] != "scoped fixture read" || core.reads.Load() != 3 ||
 		core.writes.Load() != int32(len(results)) {

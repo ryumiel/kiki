@@ -39,7 +39,7 @@ func testFrontendService(t *testing.T, owns func(net.Conn) bool, cfg serviceConf
 		ln.Close()
 	})
 	result := make(chan error, 1)
-	go func() { result <- serveVoice(ctx, ln, cfg) }()
+	go func() { result <- serveTestVoice(ctx, ln, cfg) }()
 	return ctx, ln, writer, result
 }
 

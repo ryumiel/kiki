@@ -283,29 +283,21 @@ func TestDCSCallIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"general", "training"} {
-		t.Run(mode, func(t *testing.T) {
-			f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) {
-				c.mode, c.dcs = mode, core
-				if mode == "training" {
-					c.openRole = func(context.Context) (trainingRoleVoice, error) {
-						return &closingTrainingRole{closed: make(chan struct{})}, nil
-					}
-				}
-			})
-			p := realPeer(t, f.ln)
-			op := beginOperation(p)
-			f.watch(f.peers)
-			response := dcsTestTurn(f, p, op, 4, 1, nil)
-			if tools, ok := response["tools"].([]any); ok && len(withoutRealTimerTools(tools)) != 0 {
-				t.Fatalf("%s advertised DCS tools", mode)
-			}
-			proposeDCSTool(f, response["metadata"].(object)["turn"].(string), "injected", "execute_comm", `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`)
-			p.status(nil, false, false)
-			if touches.Load() != 0 {
-				t.Fatal("isolated mode reached Core")
-			}
-		})
+	f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) {
+		c.mode, c.dcs = "general", core
+
+	})
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	response := dcsTestTurn(f, p, op, 4, 1, nil)
+	if tools, ok := response["tools"].([]any); ok && len(withoutRealTimerTools(tools)) != 0 {
+		t.Fatal("General advertised DCS tools")
+	}
+	proposeDCSTool(f, response["metadata"].(object)["turn"].(string), "injected", "execute_comm", `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`)
+	p.status(nil, false, false)
+	if touches.Load() != 0 {
+		t.Fatal("isolated mode reached Core")
 	}
 }
 
@@ -404,8 +396,8 @@ func TestDCSAlreadySentSettlesAfterTurnRetirement(t *testing.T) {
 		seat, revokeSeat := context.WithCancel(context.Background())
 		attachment := &integrationDCSConn{ctx: seat, token: fixtureToken, client: route.client}
 		ctx, retire := context.WithCancel(context.Background())
-		turn := &dcsTurn{route: route, attachment: attachment, actions: true, ctx: ctx}
-		turn.core.Catalog.Store(&ownedCoreCatalog{Binding: object{"instance": "fixture"}, Tools: []object{{"id": "execute_comm", "readOnly": false}}})
+		turn := &dcsTurn{core: &fixtureDirectTurn{}, route: route, attachment: attachment, actions: true, ctx: ctx}
+		fixtureCoreTurn(turn).Catalog.Store(&ownedCoreCatalog{Binding: object{"instance": "fixture"}, Tools: []object{{"id": "execute_comm", "readOnly": false}}})
 		result := make(chan object, 1)
 		go func() {
 			result <- turn.callCoreTool(ctx, context.Background(), dcsToolCall{Name: "execute_comm"}, object{"intent": "COMMS.GROUND_POWER_ON"}, coreContext{}, nil)

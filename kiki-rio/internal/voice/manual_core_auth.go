@@ -6,10 +6,10 @@ import (
 	"net"
 	"time"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+	"github.com/ryumiel/kiki/kiki-rio/internal/corewire"
 )
 
-const manualCoreAuthDomain = coremodule.ManualAuthDomain
+const manualCoreAuthDomain = corewire.ManualAuthDomain
 const manualCoreChallengeLifetime = 30 * time.Second
 
 // Manual authority is available only on a direct local TCP connection to a

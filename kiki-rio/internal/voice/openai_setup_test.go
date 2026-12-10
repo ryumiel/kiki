@@ -244,7 +244,7 @@ func newSetupFixture(t *testing.T, options setupFixtureOptions) *setupFixture {
 		if options.configure != nil {
 			options.configure(&cfg)
 		}
-		return serveVoice(ctx, ln, cfg)
+		return serveTestVoice(ctx, ln, cfg)
 	}))
 	t.Cleanup(f.stop)
 	return f

@@ -64,19 +64,19 @@ func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
 func TestSharedFlightTransitionsPreserveOnlyCurrentMissionTimers(t *testing.T) {
 	mission := "Elvis54"
 	flight := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
-	op := voiceOperation{application: &integrationOperation{timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"first": "engine check"}}}}
+	op := voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"first": "engine check"}}}}
 	op.observeSharedFlight(&flight)
 	rejoined := flight
 	rejoined.Revision++
 	op.observeSharedFlight(&rejoined)
 	op.observeSharedFlight(&rejoined)
-	if op.dcsMissionVersion != 1 || len(op.fixtureApplication().timers.Reminders) != 1 {
+	if op.dcsMissionVersion != 1 || len(op.fixtureApplication().Timers.Reminders) != 1 {
 		t.Fatal("seat change or repeated snapshot retired the mission timer")
 	}
 	next := rejoined
 	next.Sequence++
 	op.observeSharedFlight(&next)
-	if op.dcsMissionVersion != 2 || len(op.fixtureApplication().timers.Reminders) != 0 {
+	if op.dcsMissionVersion != 2 || len(op.fixtureApplication().Timers.Reminders) != 0 {
 		t.Fatal("same-slot restart did not establish a new flight")
 	}
 }
@@ -159,7 +159,7 @@ func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
 				f.provider(responseCreated("end", offered["metadata"].(object)["turn"].(string)))
 				p.reply(7)
 				f.provider(endConversationResponse("end"))
-				if status := hostedRead(p, "status", nil); status["operation_id"] != nil || status["reason"] != "operation_ended" {
+				if status := fixtureReadUntil(p, "status", nil); status["operation_id"] != nil || status["reason"] != "operation_ended" {
 					t.Fatal(status)
 				}
 				return
@@ -180,7 +180,7 @@ func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
 				f.provider(object{"type": "response.done", "response": object{"id": response, "status": "completed", "output": []object{{"id": "fixture-item", "type": "function_call", "status": "completed", "call_id": callID, "name": "read_fixture", "arguments": args}}}})
 			}
 			f.provider(savedProgramFinal("fixture-input", "Read the fixture.", -0.1))
-			call := hostedRead(p, "capability_invoke", nil)
+			call := fixtureReadUntil(p, "capability_invoke", nil)
 			if call["publication_id"] != publication["publication_id"] || call["capability_id"] != "fixture-reading" || call["read_only"] != true || call["arguments"].(object)["scaled"] != true {
 				t.Fatal(call)
 			}

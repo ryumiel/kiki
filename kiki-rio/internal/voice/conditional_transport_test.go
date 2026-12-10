@@ -49,22 +49,22 @@ func TestConditionalTransportUsesOnlySelectedCore(t *testing.T) {
 	if err := s.handleCoreRelay(peer, cmd); err != nil {
 		t.Fatal(err)
 	}
-	if op.fixtureApplication().pilot.LastConditional != nil {
+	if op.fixtureApplication().Pilot.LastConditional != nil {
 		t.Fatal("stale publisher supplied an observation")
 	}
 	message["publication_id"] = "00000000000000000000000000000001"
 	if err := s.handleCoreRelay(peer, cmd); err != nil {
 		t.Fatal(err)
 	}
-	if op.fixtureApplication().pilot.LastConditional == nil || len(op.fixtureApplication().pilot.LastConditional.Destinations) != 1 || *op.fixtureApplication().pilot.LastConditional.Destinations[0].ETASeconds != 300 {
-		t.Fatalf("missing selected observation: %+v", op.fixtureApplication().pilot.LastConditional)
+	if op.fixtureApplication().Pilot.LastConditional == nil || len(op.fixtureApplication().Pilot.LastConditional.Destinations) != 1 || *op.fixtureApplication().Pilot.LastConditional.Destinations[0].ETASeconds != 300 {
+		t.Fatalf("missing selected observation: %+v", op.fixtureApplication().Pilot.LastConditional)
 	}
 	s.activities.selection = activitySelection{}
-	op.fixtureApplication().pilot.LastConditional = nil
+	op.fixtureApplication().Pilot.LastConditional = nil
 	if err := s.handleCoreRelay(peer, cmd); err != nil {
 		t.Fatal(err)
 	}
-	if op.fixtureApplication().pilot.LastConditional != nil {
+	if op.fixtureApplication().Pilot.LastConditional != nil {
 		t.Fatal("unselected core supplied observation")
 	}
 }
@@ -100,7 +100,7 @@ func TestSharedNoteProjectionCarriesLandingObservation(t *testing.T) {
 	if err := s.handleCoreRelay(peer, cmd); err != nil {
 		t.Fatal(err)
 	}
-	got := op.fixtureApplication().pilot.LastNoteObservation
+	got := op.fixtureApplication().Pilot.LastNoteObservation
 	if got == nil || got.SortieID != "sortie-one" || got.FuelLB == nil || *got.FuelLB != 6000 ||
 		got.Landing == nil || got.Landing.FuelLB == nil || *got.Landing.FuelLB != 6100 ||
 		got.Landing.TimeBasis != "first_post_wow_sample" {
@@ -134,13 +134,13 @@ func TestConditionalTransportDirectAndRecovery(t *testing.T) {
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
 	s.updateDCSContext(op, current)
-	if op.fixtureApplication().pilot.LastConditional == nil || len(op.fixtureApplication().pilot.LastConditional.Destinations) != 1 {
+	if op.fixtureApplication().Pilot.LastConditional == nil || len(op.fixtureApplication().Pilot.LastConditional.Destinations) != 1 {
 		t.Fatal("missing direct projection")
 	}
 	intermediate := *current
 	intermediate.PilotAlertObservation = nil
 	s.updateDCSContext(op, &intermediate)
-	if op.fixtureApplication().pilot.LastConditional == nil || len(op.fixtureApplication().pilot.LastConditional.Destinations) != 1 {
+	if op.fixtureApplication().Pilot.LastConditional == nil || len(op.fixtureApplication().Pilot.LastConditional.Destinations) != 1 {
 		t.Fatal("omitted intermediate projection discarded current readings")
 	}
 	result := s.handleConditionalAlert(op, "set_condition_alert", object{
@@ -151,17 +151,17 @@ func TestConditionalTransportDirectAndRecovery(t *testing.T) {
 	}
 	intermediate.Binding.Revision++
 	s.updateDCSContext(op, &intermediate)
-	if op.fixtureApplication().pilot.LastConditional != nil || len(op.fixtureApplication().pilot.ConditionalAlerts) != 0 {
+	if op.fixtureApplication().Pilot.LastConditional != nil || len(op.fixtureApplication().Pilot.ConditionalAlerts) != 0 {
 		t.Fatal("changed player retained old observation or alert")
 	}
 	current.Binding.Revision++
 	s.updateDCSContext(op, current)
 	s.updateDCSContext(op, nil)
-	if op.fixtureApplication().pilot.LastConditional != nil {
+	if op.fixtureApplication().Pilot.LastConditional != nil {
 		t.Fatal("stale projection retained after stream loss")
 	}
 	s.updateDCSContext(op, current)
-	if op.fixtureApplication().pilot.LastConditional == nil {
+	if op.fixtureApplication().Pilot.LastConditional == nil {
 		t.Fatal("projection did not recover")
 	}
 }
@@ -211,24 +211,24 @@ func TestConditionalPublicationInvalidatesBeforeNextObservation(t *testing.T) {
 			oldMission := "one"
 			oldBinding := coreBinding{Instance: "core", Mission: &oldMission, Sequence: 1, Revision: 1}
 			op := &voiceOperation{
-				application:        &integrationOperation{pilot: coremodule.PilotPolicy{LastConditional: &coremodule.ConditionalObservation{Binding: oldBinding}, ConditionalAlerts: map[string]*coremodule.ConditionalAlert{"a": {ID: "a", Binding: oldBinding, Kind: "completed"}}}},
+				application:        &integrationOperation{Pilot: coremodule.PilotPolicy{LastConditional: &coremodule.ConditionalObservation{Binding: oldBinding}, ConditionalAlerts: map[string]*coremodule.ConditionalAlert{"a": {ID: "a", Binding: oldBinding, Kind: "completed"}}}},
 				pendingTimerSpeech: []timerExpired{{kind: "condition", timerID: "a", reminder: "old alert"}},
 			}
 			op.fixtureApplication()
 			if scenario.unavailableFirst {
 				op.reconcileApplication(nil, true)
-				if len(op.fixtureApplication().pilot.ConditionalAlerts) != 1 || len(op.pendingTimerSpeech) != 1 || op.fixtureApplication().pilot.LastConditional != nil {
+				if len(op.fixtureApplication().Pilot.ConditionalAlerts) != 1 || len(op.pendingTimerSpeech) != 1 || op.fixtureApplication().Pilot.LastConditional != nil {
 					t.Fatal("temporary outage discarded alert")
 				}
 			}
 			mission := object{"core_instance_id": "core", "mission_id": scenario.mission,
 				"generation": 1, "player_revision": scenario.revision}
 			op.reconcileApplication(mission, false)
-			retained := len(op.fixtureApplication().pilot.ConditionalAlerts) == 1 && len(op.pendingTimerSpeech) == 1
+			retained := len(op.fixtureApplication().Pilot.ConditionalAlerts) == 1 && len(op.pendingTimerSpeech) == 1
 			if retained != scenario.wantRetained {
 				t.Fatalf("retained=%v, want %v", retained, scenario.wantRetained)
 			}
-			if !scenario.wantRetained && op.fixtureApplication().pilot.LastConditional != nil {
+			if !scenario.wantRetained && op.fixtureApplication().Pilot.LastConditional != nil {
 				t.Fatal("stale observation retained")
 			}
 		})
@@ -277,7 +277,7 @@ func TestDirectNoteProjectionKeepsLandingObservation(t *testing.T) {
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
 	s.updateDCSContext(op, current)
-	if op.fixtureApplication().pilot.LastNoteObservation == nil || op.fixtureApplication().pilot.LastNoteObservation.SortieID != "sortie-one" {
+	if op.fixtureApplication().Pilot.LastNoteObservation == nil || op.fixtureApplication().Pilot.LastNoteObservation.SortieID != "sortie-one" {
 		t.Fatal("note observation missing from direct context update")
 	}
 }
@@ -292,19 +292,19 @@ func TestNotePublicationInvalidatesOnMissionChangeDuringOutage(t *testing.T) {
 	mission := "one"
 	binding := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
 	op := &voiceOperation{
-		application: &integrationOperation{pilot: coremodule.PilotPolicy{NoteBinding: binding, NoteSortieID: "sortie-one", LastNoteObservation: &coremodule.FlightNoteObservation{Binding: binding, SortieID: "sortie-one"}, PendingLandingNote: &coremodule.PendingLandingNote{SortieID: "sortie-one"}}},
+		application: &integrationOperation{Pilot: coremodule.PilotPolicy{NoteBinding: binding, NoteSortieID: "sortie-one", LastNoteObservation: &coremodule.FlightNoteObservation{Binding: binding, SortieID: "sortie-one"}, PendingLandingNote: &coremodule.PendingLandingNote{SortieID: "sortie-one"}}},
 	}
 	op.fixtureApplication()
 	op.reconcileApplication(nil, true)
-	if op.fixtureApplication().pilot.LastNoteObservation != nil || op.fixtureApplication().pilot.PendingLandingNote == nil {
+	if op.fixtureApplication().Pilot.LastNoteObservation != nil || op.fixtureApplication().Pilot.PendingLandingNote == nil {
 		t.Fatal("outage retired pending landing note")
 	}
 	op.reconcileApplication(object{"core_instance_id": "core", "mission_id": "one", "generation": 1, "player_revision": 1}, false)
-	if op.fixtureApplication().pilot.PendingLandingNote == nil {
+	if op.fixtureApplication().Pilot.PendingLandingNote == nil {
 		t.Fatal("same mission retired pending note")
 	}
 	op.reconcileApplication(object{"core_instance_id": "core", "mission_id": "two", "generation": 2, "player_revision": 1}, false)
-	if op.fixtureApplication().pilot.PendingLandingNote != nil {
+	if op.fixtureApplication().Pilot.PendingLandingNote != nil {
 		t.Fatal("changed mission retained pending note")
 	}
 }
@@ -320,7 +320,7 @@ func TestQuietLandingNoteIgnoresRetiredRelayPublication(t *testing.T) {
 		mission: object{"core_instance_id": "fixture", "mission_id": "example", "generation": 1, "player_revision": 1},
 	}
 	s := &voiceService{operation: op}
-	op.fixtureApplication().store = coremodule.FlightNoteStore{Dir: t.TempDir()}
+	op.fixtureApplication().Store = coremodule.FlightNoteStore{Dir: t.TempDir()}
 	s.activities.selection = activitySelection{id: legacyCoreActivity, core: relay.binding}
 	peer := &voiceAttachment{coreRelay: relay}
 	flight := object{"sortie_id": "sample", "elapsed_seconds": 10.0, "altitude_ft": nil, "fuel_lb": nil, "airborne": true, "landing": nil}
@@ -344,7 +344,7 @@ func TestQuietLandingNoteIgnoresRetiredRelayPublication(t *testing.T) {
 	}
 	verifyNotes := func(want int) {
 		t.Helper()
-		records, err := op.fixtureApplication().store.Query("sample")
+		records, err := op.fixtureApplication().Store.Query("sample")
 		if err != nil || len(records) != want || len(op.pendingTimerSpeech) != 0 || s.generation != nil {
 			t.Fatalf("notes=%v, pending announcements=%d, generation=%v, err=%v", records, len(op.pendingTimerSpeech), s.generation, err)
 		}
@@ -352,7 +352,7 @@ func TestQuietLandingNoteIgnoresRetiredRelayPublication(t *testing.T) {
 	const first = "00000000000000000000000000000001"
 	const second = "00000000000000000000000000000002"
 	send(first)
-	result := op.fixtureApplication().pilot.HandleTool("record_landing_note", object{"quiet": true}, func() string { return "fixture-note" }, op.fixtureApplication().store, op.fixtureApplication())
+	result := op.fixtureApplication().Pilot.HandleTool("record_landing_note", object{"quiet": true}, func() string { return "fixture-note" }, op.fixtureApplication().Store, op.fixtureApplication())
 	if result["result"] != "pending" {
 		t.Fatalf("record request returned %v", result)
 	}
@@ -367,7 +367,7 @@ func TestQuietLandingNoteIgnoresRetiredRelayPublication(t *testing.T) {
 	if err := s.handleCoreRelay(peer, withdraw); !errors.Is(err, net.ErrClosed) || relay.state.current.id != 0 {
 		t.Fatalf("withdrawal left current publication %d, err=%v", relay.state.current.id, err)
 	}
-	if got := op.application.localTool("save_flight_note", object{"kind": "note"}); got["result"] != "unavailable" {
+	if got := op.application.LocalTool("save_flight_note", object{"kind": "note"}); got["result"] != "unavailable" {
 		t.Fatalf("withdrawn observation available to a pending tool: %v", got)
 	}
 	flight["airborne"] = false
@@ -395,8 +395,8 @@ func TestManualRebindClearsNoticeWithoutAlertProjection(t *testing.T) {
 	s := &voiceService{operation: op}
 	s.updateDCSContext(op, previous)
 	fuel := 1.0
-	app.pilot.ObserveCondition(coremodule.ConditionalObservation{Binding: previous.Binding, FuelLB: &fuel}, app)
-	result := app.localTool("set_condition_alert", object{"kind": "fuel", "threshold": 2.0})
+	app.Pilot.ObserveCondition(coremodule.ConditionalObservation{Binding: previous.Binding, FuelLB: &fuel}, app)
+	result := app.LocalTool("set_condition_alert", object{"kind": "fuel", "threshold": 2.0})
 	if result["result"] != "ok" || len(op.pendingTimerSpeech) != 1 {
 		t.Fatalf("fixture didn't queue an alert: result=%v pending=%v", result, op.pendingTimerSpeech)
 	}

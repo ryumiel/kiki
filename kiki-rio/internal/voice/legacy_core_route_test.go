@@ -254,19 +254,30 @@ func (l *integrationDCSListener) authorize(conn net.Conn) *integrationDCSConn {
 	return &integrationDCSConn{Conn: conn, token: token, client: l.route.client, ctx: lifetime, cancel: retire}
 }
 func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall, args object, baseline coreContext, pending **dcsObservation) object {
-	return t.core.Call(ctx, t.route.readJSON, t.writePermit(settlement), call.invocation(), args, baseline, pending)
+	return fixtureCoreTurn(t).Call(ctx, t.route.readJSON, t.writePermit(settlement), call.invocation(), args, baseline, pending)
 }
 
 func (t *dcsTurn) qualifyResult(ctx context.Context, call dcsToolCall, result object, pending *dcsObservation) object {
 	if !call.readOnly() || pending == nil {
 		return result
 	}
-	return t.core.QualifyResult(ctx, t.route.readJSON, result, pending)
+	return fixtureCoreTurn(t).QualifyResult(ctx, t.route.readJSON, result, pending)
 }
 
 func (d *DCSRoute) composeTurn(input coreTurnInput) *dcsTurn {
-	return composeCoreTurn(d, input)
+	return composeCoreTurn(d, input, &coremodule.Turn{})
 }
 func (t *dcsTurn) loadCoreCatalog(ctx context.Context, baseline coreContext) error {
-	return t.core.LoadCatalog(ctx, t.route.readJSON, baseline)
+	return fixtureCoreTurn(t).LoadCatalog(ctx, t.route.readJSON, baseline)
 }
+
+type ownedCoreCatalog = coremodule.Catalog
+
+func fixtureCoreTurn(t *dcsTurn) *coremodule.Turn {
+	if t.core == nil {
+		t.core = &coremodule.Turn{}
+	}
+	return t.core.(*coremodule.Turn)
+}
+
+type fixtureDirectTurn = coremodule.Turn

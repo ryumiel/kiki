@@ -387,10 +387,10 @@ func (d relayPayloadPolicy) descriptors(raw []any, core bool) ([]object, bool) {
 				return nil, false
 			}
 			if purpose, exists := definition["purpose"]; exists {
-				if d.purpose == nil {
+				if d.Purpose == nil {
 					return nil, false
 				}
-				purpose, valid := d.purpose(purpose)
+				purpose, valid := d.Purpose(purpose)
 				if !valid || definition["readOnly"] != true {
 					return nil, false
 				}

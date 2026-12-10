@@ -132,8 +132,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if managed && *provider == "grok" && *pairingProfile == "" {
 		return errors.New("managed Grok General requires a pairing profile")
 	}
+	ctx = voice.WithIntegrationPolicy(ctx, integrationPolicy())
 	if *connectCore {
-		serveCore, err = voice.PrepareStandaloneCore(*provider, lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"), lookup("KIKI_IPC_TOKEN"))
+		serveCore, err = prepareStandaloneCore(*provider, lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"), lookup("KIKI_IPC_TOKEN"))
 		if err != nil {
 			return err
 		}

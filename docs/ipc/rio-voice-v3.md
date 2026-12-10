@@ -654,16 +654,6 @@ closes the attachment if a partial frame makes retirement unsafe or Rio's
 settlement receipt fails to arrive. Recovery then authenticates and negotiates
 on a new connection.
 
-In hosted compatibility mode, a spoken Fallon Start selects the activity
-if needed and retires
-the current provider operation. Rio keeps the protected attachment,
-conversation, and voice owner. Once the hosted provider is ready, Rio starts
-one instructor briefing bound to that owner's voice revision. Rio uses the
-existing qualified playback boundary to advance the lesson. Setup and
-playback failures leave the briefing unfinished. A spoken End inside hosted
-Flight Training clears its selection and returns the same voice owner to
-General use.
-
 ### Saved programs
 
 Protected General peers may also negotiate `saved-programs/1` with

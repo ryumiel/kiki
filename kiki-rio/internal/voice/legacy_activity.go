@@ -8,13 +8,14 @@ const (
 )
 
 type legacyActivityPolicy struct {
-	core   bool
-	driven bool
+	core            bool
+	driven          bool
+	playbackFailure string
 }
 
 var legacyActivityPolicies = map[string]legacyActivityPolicy{
 	legacyCoreActivity:     {core: true},
-	LegacyTrainingActivity: {driven: true},
+	LegacyTrainingActivity: {driven: true, playbackFailure: "training_voice_unavailable"},
 }
 
 func legacyActivity(value any) (legacyActivityPolicy, bool) {
@@ -33,6 +34,12 @@ func legacyAllowsClientActivity(m object) bool {
 	return !reserved || !policy.core && (!policy.driven || m["op"] != "register" || m["driven"] == true)
 }
 
-func (c serviceConfig) legacyHostedActivity() bool {
-	return c.hostedTraining != nil || c.mode == "training" && c.requiredActivity == ""
+// Only legacy Training clients consume a product-specific playback reason.
+func (op *voiceOperation) activityPlaybackFailureReason() string {
+	if op != nil && op.activityOwner != nil {
+		if reason := legacyActivityPolicies[op.activityOwner.definition.id].playbackFailure; reason != "" {
+			return reason
+		}
+	}
+	return "provider_lost"
 }

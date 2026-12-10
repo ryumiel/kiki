@@ -237,7 +237,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			return nil
 		}
 		if s.operation.application != nil {
-			if err := s.operation.application.observePublication(relay.mission, m["observation"]); err != nil {
+			if err := s.operation.application.ObservePublication(relay.mission, m["observation"]); err != nil {
 				return errWire
 			}
 		}
@@ -362,7 +362,7 @@ func (s *voiceService) retirePublishedReadSpeech(key coreRelayReadSpeech) {
 	g, d := s.generation, p.delivery
 	generating := g != nil && !g.retired && g.origin == p && g.epoch == p.epoch && g.coreRelaySpeech == key
 	// The provider can finish the generation before client playback drains.
-	playing := p.output != 0 && d != nil && d.roleEpoch == p.epoch && d.coreRelaySpeech == key
+	playing := p.output != 0 && d != nil && d.mediaEpoch == p.epoch && d.coreRelaySpeech == key
 	if generating || playing {
 		s.withdrawDCSOutput(p)
 	}
@@ -513,7 +513,7 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 				}
 			}
 			if output != nil && call.publicationTool != nil && call.publicationTool.device == nil && g.activityCore != nil {
-				if project := g.activityCore.payload.result; project != nil {
+				if project := g.activityCore.payload.Result; project != nil {
 					output = project(call.publicationTool.descriptor, wire, output)
 				}
 			}

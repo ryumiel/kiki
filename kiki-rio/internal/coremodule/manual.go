@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/corewire"
 )
 
-const ManualAuthDomain = "kiki-rio/manual-core-auth/v1\x00"
+const ManualAuthDomain = corewire.ManualAuthDomain
 
 // Manual owns the configured loopback Core endpoints and the credential.
 // It authenticates legacy voice peers and never hands the secret to them.

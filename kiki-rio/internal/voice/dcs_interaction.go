@@ -5,7 +5,6 @@ import (
 	"strconv"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 func (t *dcsTurn) providerRoute() realtimeTurnRoute {
@@ -22,7 +21,10 @@ func (t *dcsTurn) turnContext() context.Context {
 func (t *dcsTurn) interactionContext(first, followup, readFollowup bool) *interaction.TurnContext {
 	tools := t.availableTools(followup, readFollowup)
 	if t.catalog != nil && t.catalog.registered {
-		instructions := kikiapp.WithPersonalPreferences(t.catalog.instructions, t.prompts)
+		instructions := t.catalog.instructions
+		if preferences := t.integration.Preferences; preferences != nil {
+			instructions = preferences(instructions, t.prompts)
+		}
 		return &interaction.TurnContext{
 			Registered: true, AllowApplicationOffers: true,
 			Definition: interaction.Definition{Revision: t.catalog.definitionRevision, Instructions: instructions, Tools: tools},
@@ -43,6 +45,12 @@ func (t *dcsTurn) contextUpdate(previous uint64) (uint64, string) {
 		}
 		return t.missionVersion, "Activity context transitions (data): " + strconv.FormatUint(t.missionVersion-previous, 10)
 	}
+	if t.core == nil {
+		if t.missionVersion <= previous || t.integration.ContextTransition == nil {
+			return previous, ""
+		}
+		return t.missionVersion, t.integration.ContextTransition(t.missionVersion - previous)
+	}
 	return t.core.ContextUpdate(t.missionVersion, previous)
 }
 
@@ -61,7 +69,7 @@ func (t *dcsTurn) prepareWrite() error {
 	// Verification can revoke release-time authority. A later observation
 	// with the same binding cannot replace it.
 	if current == nil {
-		t.core.Baseline.Store(nil)
+		t.withdrawBaseline()
 	}
 	return nil
 }
@@ -77,7 +85,10 @@ func (t *dcsTurn) resultScope(call dcsToolCall) turnResultScope {
 }
 
 func (t *dcsTurn) canContinue(result object, sequence uint8) bool {
-	return kikiapp.AllowReadContinuation(result["reason"], sequence, maxOwnedReadProposals)
+	if allowed := t.integration.ContinueRead; allowed != nil {
+		return allowed(result["reason"], sequence, maxOwnedReadProposals)
+	}
+	return result["reason"] != "read_budget_exceeded" && sequence < maxOwnedReadProposals
 }
 
 func (t *dcsTurn) prepareResult(call dcsToolCall, result object) (object, error) {

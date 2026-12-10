@@ -129,11 +129,14 @@ offers authorized at that stage.
 | General conversation and application tools | The [Kiki interaction policy](../../kiki-rio/internal/kikiapp/interaction.go) supplies General preferences and service-owned offers where the application enables them. OpenAI General retains its end tool. |
 | Standalone Core compatibility | The [DCS route](../../kiki-rio/internal/voice/dcs_interaction.go) supplies the admitted definition, verifies authority and qualifies observations against Core. |
 | Pilot alerts, flight notes and mission reminders | The [Core module policy](../../kiki-rio/internal/coremodule/pilot_policy.go) owns operation-scoped application state and returns tool results or announcements. Rio owns the output slot and schedules announcements with the same input and playback rules as other conversation output. |
-| Training composition | Frontend and Integration use the same [native Training owner](../../crates/kiki-desktop/src/client_training.rs) for role inputs, scene and progression. Rio runs generic model tasks, speech synthesis and playback receipt validation. Standalone Training requires the protected owner before voice Start. The old Go scene writer is a test fixture. |
+| Training composition | Frontend and Integration use the same [native Training owner](../../crates/kiki-desktop/src/client_training.rs) for role inputs, scene and progression. Rio runs generic model tasks, speech synthesis and playback receipt validation. Standalone Training requires the protected owner before voice Start. |
 | Provider encoding and settlement | The OpenAI and Grok codecs own event shape, correlation and history edits. The client activity model task forwards correlated argument deltas only for opted-in public output. Rio owns cancellation and settles already dispatched effects under their original authority. |
 
-The CLI composes the [manual Core activity](../../kiki-rio/internal/voice/dcs_composition.go)
-when launched with `--connect-core`. The
+The [CLI composition](../../kiki-rio/cmd/kiki-rio/integration.go) installs
+Core policy for the manual, paired, and supervised paths. Rio's voice
+package uses Core transport data and a turn interface from
+[Core wire](../../kiki-rio/internal/corewire/turn.go).
+The manual Core path requires the explicit `--connect-core` launch option. The
 [Core module](../../kiki-rio/internal/coremodule/manual.go) owns the standalone
 loopback endpoints, peer credential proof, and Core transport. The
 [module turn](../../kiki-rio/internal/coremodule/turn.go) validates the

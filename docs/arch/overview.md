@@ -33,8 +33,9 @@ The system follows a **domain crates + runtime wrappers** architecture with a se
 On Windows, `kiki-runtime` bootstraps a typed overlay broadcast, the desktop app subscribes to it, and `kiki-vr` provides a Send+Sync `VrOverlayHandle` that renders overlay payloads on a dedicated thread. `kiki-vr` translates `kiki-core` overlay contracts into atlas updates via `kiki-vr-compositor` and publishes them to named shared memory for the OpenXR API layer (`openxr-layer/`).
 
 The iOS entry in `kiki-desktop` initializes only Rio client commands and shared
-presentation. The Rust worker connects to the Host over TCP; native Swift owns
-iOS permissions and foreground audio. Rio retains providers and Training state;
+presentation. The Rust worker connects to the Host over TCP. Native Swift owns
+iOS permissions and foreground audio. Rio manages provider sessions, and the
+protected native Training module owns the drill on its authoring attachment.
 Core remains a Host-side DCS boundary. See the [Rio boundary](rio-boundary.md)
 and [remote setup and qualification](../ipc/remote-client.md).
 
