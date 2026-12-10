@@ -124,7 +124,7 @@
 - Where does Rio read external reply preferences? → [setup and verification](kiki-rio/README.md#external-markdown-memory), [runtime boundary](docs/arch/rio-boundary.md#external-markdown-memory), and [Git adapter and worker](kiki-rio/internal/externalmemory/worker.go)
 - Where is captured radio traffic specified? → [radio behavior](docs/specs/interaction-model.md#relevant-captured-traffic)
 - Where is intended Kiki desktop client-mode voice behavior documented? → [docs/specs/native-client-voice-session.md](docs/specs/native-client-voice-session.md)
-- Where is the local Fallon Training runtime? → [Training setup](kiki-rio/README.md#fallon-training), [macOS voice installation](kiki-rio/README.md#install-and-qualify-macos-training-synthesis), [scene](kiki-rio/internal/voice/training_scene.go), and [provider composition](kiki-rio/internal/voice/training.go)
+- Where is the local Fallon Training runtime? → [Training setup](kiki-rio/README.md#fallon-training), [macOS voice installation](kiki-rio/README.md#install-and-qualify-macos-training-synthesis), [native activity owner](crates/kiki-desktop/src/client_training.rs), and [Rio provider setup](kiki-rio/internal/voice/openai_setup.go)
 - Where is DCS-free general voice chat specified? → [docs/specs/general-voice-chat.md](docs/specs/general-voice-chat.md)
 
 ## Codegen
