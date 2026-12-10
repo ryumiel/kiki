@@ -507,12 +507,16 @@ func TestTrainingLateStopCannotAdmitInput(t *testing.T) {
 	p.read("transcript")
 	p.read("output_done")
 	<-finalWritten
+	// The hook signals inside writerFinal, before the actor checks its role
+	// deadline. Wait for the next actor command before advancing the clock.
+	p.send(object{"type": "heartbeat"})
+	p.read("heartbeat")
 	clock.nanos.Add(int64(60 * time.Second))
 	stopAndStart(p, op, 4, 1, estimatedStop(frame["output_id"], 1))
-	if m := p.read("status"); m["reason"] != "training_voice_unavailable" {
+	if m := p.read("status"); m["reason"] != "training_voice_unavailable" || m["input_active"] != false {
 		t.Fatal(m)
 	}
-	if m := p.read("reply"); m["result"] != "not_ready" {
+	if m := p.read("reply"); m["request_id"] != float64(4) || m["result"] != "not_ready" {
 		t.Fatal(m)
 	}
 }
