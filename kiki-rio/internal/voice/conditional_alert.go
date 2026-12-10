@@ -1,10 +1,10 @@
 package voice
 
 import (
-	"fmt"
 	"math"
-	"slices"
 	"strings"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 type conditionalDestination struct {
@@ -192,25 +192,17 @@ func (s *voiceService) evaluateConditionalAlert(op *voiceOperation, alert *condi
 	switch alert.kind {
 	case "eta":
 		for _, destination := range event.destinations {
-			if destination.id == alert.destination && destination.etaSeconds != nil && *destination.etaSeconds <= alert.threshold && *destination.etaSeconds >= 0 && !math.IsNaN(*destination.etaSeconds) {
-				label := destination.label
-				if label == "" {
-					label = destination.id
+			if destination.id == alert.destination {
+				message = kikiapp.ETAAnnouncement(destination.id, destination.label, destination.etaSeconds, alert.threshold)
+				if message != "" {
+					break
 				}
-				message = fmt.Sprintf("Estimated time to %s is about %.1f minutes.", label, *destination.etaSeconds/60)
-				break
 			}
 		}
 	case "fuel":
-		if event.fuelLB != nil && *event.fuelLB <= alert.threshold && *event.fuelLB >= 0 && !math.IsNaN(*event.fuelLB) {
-			message = fmt.Sprintf("Fuel is %.0f pounds, at or below your requested threshold.", *event.fuelLB)
-		}
+		message = kikiapp.FuelAnnouncement(event.fuelLB, alert.threshold)
 	case "warning":
-		added := alert.updateWarningContext(event.warningStates)
-		if len(added) != 0 {
-			slices.Sort(added)
-			message = "New warning: " + strings.Join(added, ", ") + "."
-		}
+		message = kikiapp.WarningAnnouncement(&alert.knownWarnings, event.warningStates)
 	}
 	if message == "" {
 		return
@@ -220,26 +212,6 @@ func (s *voiceService) evaluateConditionalAlert(op *voiceOperation, alert *condi
 		// Keep the completed alert until speech is delivered or explicitly canceled.
 		alert.kind = "completed"
 	}
-}
-
-// updateWarningContext applies a partial observation to this alert's baseline.
-// A warning becomes eligible only when a known inactive value turns active.
-func (alert *conditionalAlert) updateWarningContext(states map[string]bool) []string {
-	if len(states) == 0 {
-		return nil
-	}
-	if alert.knownWarnings == nil {
-		alert.knownWarnings = make(map[string]bool)
-	}
-	var activated []string
-	for warning, active := range states {
-		previous, known := alert.knownWarnings[warning]
-		if known && !previous && active {
-			activated = append(activated, warning)
-		}
-		alert.knownWarnings[warning] = active
-	}
-	return activated
 }
 
 func (t *dcsTurn) offersConditionAlerts() bool {

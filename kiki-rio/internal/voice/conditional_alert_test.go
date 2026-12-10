@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -229,7 +230,7 @@ func checkConditionalAlertVoicePath(t *testing.T, provider, kind string) {
 		t.Fatal(err)
 	}
 	if provider == "grok" {
-		f := newGrokFixtureWithListener(t, generalInstructions, func(c *serviceConfig) {
+		f := newGrokFixtureWithListener(t, kikiapp.GeneralInstructions, func(c *serviceConfig) {
 			c.mode, c.dcs = "dcs", route
 		}, nil, nil, nil)
 		p := realPeer(t, f.ln)

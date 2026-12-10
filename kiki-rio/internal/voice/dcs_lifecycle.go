@@ -429,7 +429,7 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 		}
 		op.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
-			dispatch:         g.createDispatch, dcs: g.dcs, tool: event.call, toolResult: event.result,
+			dispatch:         g.createDispatch, route: g.dcs.providerRoute(), tool: event.call, toolResult: event.result,
 			dcsResultSequence: g.dcsToolCount,
 		}
 	}

@@ -24,7 +24,7 @@ func TestOwnedDCSContinuationAdmitsReadsOnly(t *testing.T) {
 			t.Fatalf("continuation offered action %s", name)
 		}
 	}
-	create := realtimeCreate{dcs: turn, followup: true, readFollowup: true, sequence: 2}
+	create := realtimeCreate{route: turn, followup: true, readFollowup: true, sequence: 2}
 	provider := &realtimeProvider{}
 	seen := make(map[string]struct{})
 	settlement := &realtimeDCSSettlement{}

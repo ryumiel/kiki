@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"net"
 	"strconv"
 	"strings"
@@ -91,7 +92,7 @@ func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
 			wrap := func(l net.Listener) net.Listener { return &capabilityFixtureListener{Listener: l} }
 			var f *realtimeFixture
 			if adapter == "Grok" {
-				f = newGrokFixtureWithListener(t, generalInstructions, nil, nil, wrap, nil)
+				f = newGrokFixtureWithListener(t, kikiapp.GeneralInstructions, nil, nil, wrap, nil)
 			} else if adapter == "OpenAI end" {
 				f = newRealtimeFixtureWithConfig(t, wrap, nil, func(cfg *serviceConfig) {
 					setup := cfg.setup
@@ -196,7 +197,7 @@ func TestPublicationReplacementUpdatesProviderToolSets(t *testing.T) {
 			wrap := func(l net.Listener) net.Listener { return &capabilityFixtureListener{Listener: l} }
 			var f *realtimeFixture
 			if adapter == "Grok" {
-				f = newGrokFixtureWithListener(t, generalInstructions, nil, nil, wrap, nil)
+				f = newGrokFixtureWithListener(t, kikiapp.GeneralInstructions, nil, nil, wrap, nil)
 			} else {
 				f = newRealtimeFixture(t, wrap)
 			}

@@ -17,6 +17,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 const maxRealtimeID = 128
@@ -80,7 +82,7 @@ type realtimeProvider struct {
 	generalEndTool      bool
 	trainingInput       bool
 	beforeResultHistory func()
-	missionVersion      uint64
+	contextRevision     uint64
 
 	expected                atomic.Pointer[realtimeCreate]
 	dcsHistoryMu            sync.Mutex
@@ -94,21 +96,19 @@ type realtimeProvider struct {
 }
 
 type realtimeCreate struct {
-	dcs              *dcsTurn
-	token            uint64
-	dcsFirst         bool
-	followup         bool
-	readFollowup     bool
-	sequence         uint8
-	endTool          bool
-	clockTool        bool
-	clockResult      bool
-	rioTools         bool
-	timerTools       bool
-	conditionalTools bool
-	rioResult        bool
-	programTool      bool
-	announcement     bool
+	route          realtimeTurnRoute
+	token          uint64
+	dcsFirst       bool
+	followup       bool
+	readFollowup   bool
+	sequence       uint8
+	endTool        bool
+	clockTool      bool
+	clockResult    bool
+	localProposals map[string]kikiapp.ProposalCategory
+	rioResult      bool
+	programTool    bool
+	announcement   bool
 }
 
 func (c realtimeCreate) eventID() string {
@@ -186,9 +186,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		}
 		return p.writeToolReply(ctx, &realtimeToolReply{callID: a.programReceipt, output: object{"result": "proposal_only"}})
 	}
+	route := a.route
 	m := object{"event_id": inputEventID(a.providerActionID)}
-	create := realtimeCreate{dcs: a.dcs, token: a.turn,
-		dcsFirst: a.dcs != nil && a.tool == nil && a.clockResult == nil && a.rioResult == nil, followup: a.tool != nil}
+	create := realtimeCreate{route: route, token: a.turn,
+		dcsFirst: route != nil && a.tool == nil && a.clockResult == nil && a.rioResult == nil, followup: a.tool != nil}
 	if a.clockResult != nil {
 		create.clockResult = true
 		create.sequence = 2
@@ -197,12 +198,13 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		create.rioResult = true
 		create.sequence = 2
 	}
-	coreResult := create.followup && a.dcs != nil && (a.dcs.route != nil ||
-		(a.tool.publicationTool != nil && a.tool.publicationTool.device == nil))
-	coreReadResult := coreResult && a.tool.readOnly()
-	if coreResult {
-		create.sequence = a.dcsResultSequence
-		create.readFollowup = a.toolResult["reason"] != "read_budget_exceeded" && create.sequence < maxOwnedReadProposals
+	resultScope := unscopedResult
+	if create.followup && route != nil {
+		resultScope = route.resultScope(*a.tool)
+		if resultScope != unscopedResult {
+			create.sequence = a.dcsResultSequence
+			create.readFollowup = route.canContinue(a.toolResult, create.sequence)
+		}
 	}
 	switch a.kind {
 	case providerAppend:
@@ -217,8 +219,8 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			if a.programSpeech != "" {
 				create.announcement = true
 				m = object{"type": "response.create", "event_id": create.eventID(),
-					"response": object{"instructions": announcementInstructions(a.programSpeech), "tools": []object{}, "tool_choice": "none"}}
-			} else if a.rioResult != nil || (a.dcs != nil && a.tool != nil) {
+					"response": object{"instructions": kikiapp.AnnouncementInstructions(a.programSpeech), "tools": []object{}, "tool_choice": "none"}}
+			} else if a.rioResult != nil || (route != nil && a.tool != nil) {
 				m = object{"type": "response.create", "event_id": create.eventID()}
 			} else {
 				return errRealtime
@@ -231,7 +233,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		if a.programSpeech != "" {
 			response["conversation"] = "none"
 			response["input"] = []object{}
-			response["instructions"] = announcementInstructions(a.programSpeech)
+			response["instructions"] = kikiapp.AnnouncementInstructions(a.programSpeech)
 			response["tool_choice"] = "none"
 		} else if a.programClarify {
 			response["conversation"] = "none"
@@ -247,13 +249,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			metadata["rio_tool_result"] = "true"
 			response["tool_choice"] = "none"
 		}
-		if a.dcs != nil {
-			current, err := a.dcs.verifyBinding()
-			if err != nil {
-				return dcsWriterContextChange{current: current}
-			}
-			if current == nil {
-				a.dcs.baseline.Store(nil)
+		if route != nil {
+			if err := route.prepareWrite(); err != nil {
+				return err
 			}
 			if create.followup {
 				metadata["dcs_tool_result"] = "true"
@@ -262,15 +260,15 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				}
 			}
 		}
-		if a.dcs != nil || (a.programSpeech == "" && !a.programClarify) {
+		if route != nil || (a.programSpeech == "" && !a.programClarify) {
 			definition := defineInteraction(a, &create, p.generalEndTool)
-			if definition.instructions != "" {
-				response["instructions"] = definition.instructions
+			if definition.Instructions != "" {
+				response["instructions"] = definition.Instructions
 			}
-			if a.dcs != nil || len(definition.tools) != 0 {
-				response["tools"] = definition.tools
+			if route != nil || len(definition.Tools) != 0 {
+				response["tools"] = definition.Tools
 				response["tool_choice"] = "none"
-				if len(definition.tools) != 0 {
+				if len(definition.Tools) != 0 {
 					response["tool_choice"] = "auto"
 				}
 			}
@@ -300,41 +298,34 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		return err
 	}
 	var toolResult object
-	if a.dcs != nil && a.dcs.ctx.Err() != nil {
+	if route != nil && route.turnContext().Err() != nil {
 		return nil
 	}
 	if a.kind == providerCommit {
 		// Relay readings are turn-local, including when the next input
 		// comes from another owner or after a return to General.
-		if relayRead := p.relayReadHistoryPending.Swap(false); relayRead || a.dcs != nil {
+		if relayRead := p.relayReadHistoryPending.Swap(false); relayRead || route != nil {
 			if err := p.clearDCSHistory(ctx); err != nil {
 				p.close()
 				return err
 			}
 		}
 	}
-	if a.dcs != nil {
+	if route != nil {
 		if a.kind == providerCommit {
-			if a.dcs.missionVersion > p.missionVersion {
-				changes := a.dcs.missionVersion - p.missionVersion
-				message := fmt.Sprintf("DCS flight context update: %d mission or player transition(s) occurred since the previous conversation turn. Earlier flight observations and action results refer to earlier flight contexts. Use fresh Core queries and current pilot instructions for the current context.", changes)
+			revision, message := route.contextUpdate(p.contextRevision)
+			if message != "" {
 				if err := writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.create", "item": object{
 					"type": "message", "role": "system", "content": []object{{"type": "input_text", "text": message}},
 				}}); err != nil {
 					return err
 				}
-				p.missionVersion = a.dcs.missionVersion
+				p.contextRevision = revision
 			}
-			current, err := a.dcs.verifyBinding()
-			if err != nil {
-				return dcsWriterContextChange{current: current}
+			if err := route.prepareWrite(); err != nil {
+				return err
 			}
-			// Verification can revoke release-time authority. A later
-			// observation with the same Binding cannot replace it.
-			if current == nil {
-				a.dcs.baseline.Store(nil)
-			}
-			if a.dcs.ctx.Err() != nil {
+			if route.turnContext().Err() != nil {
 				return nil
 			}
 			eventID := "rio-dcs-context-" + strconv.FormatUint(a.turn, 10)
@@ -343,9 +334,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				definition := defineInteraction(a, &create, false)
 				updateErr = p.configureGrokTurn(ctx, eventID, definition)
 			} else {
-				if a.dcs.catalog == nil {
+				if instructions, ok := route.sessionInstructions(); ok {
 					updateErr = writeJSONMessage(ctx, p.conn, object{"type": "session.update", "event_id": eventID,
-						"session": object{"type": "realtime", "instructions": a.dcs.instructions()}})
+						"session": object{"type": "realtime", "instructions": instructions}})
 				}
 			}
 			if updateErr != nil {
@@ -360,18 +351,16 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 					return err
 				}
 			}
-			toolResult = a.dcs.currentResult(*a.tool, a.toolResult)
-			if toolResult["reason"] == "context_changed" {
-				return dcsWriterContextChange{}
+			var err error
+			toolResult, err = route.prepareResult(*a.tool, a.toolResult)
+			if err != nil {
+				return err
 			}
-			if toolResult["reason"] == "observation_withdrawn" {
-				return dcsWriterContextChange{withdrawn: true}
-			}
-			if coreReadResult {
-				stop := context.AfterFunc(a.dcs.ctx, cancel)
+			if resultScope == scopedReadResult {
+				stop := context.AfterFunc(route.turnContext(), cancel)
 				defer stop()
 			}
-			if a.dcs.ctx.Err() != nil || (!coreReadResult && !a.dcs.resultDispatch.start()) {
+			if route.turnContext().Err() != nil || (resultScope != scopedReadResult && !route.claimResult()) {
 				return nil
 			}
 			result, err := json.Marshal(toolResult)
@@ -388,9 +377,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			if p.beforeResultHistory != nil {
 				p.beforeResultHistory()
 			}
-			p.settleDCSResultHistory(a.dcs.ctx, *a.tool, outputID, a.dcs.dispatch.started())
+			p.settleResultHistory(route, *a.tool, outputID)
 		}
-		if a.dcs.ctx.Err() != nil {
+		if route.turnContext().Err() != nil {
 			return nil
 		}
 	}
@@ -418,7 +407,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		if p.grok && a.kind == providerCommit {
 			p.expected.Store(&create)
 		}
-		p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID, dcs: a.dcs != nil})
+		p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID, dcs: route != nil})
 	}
 	return p.conn.Write(ctx, websocket.MessageText, raw)
 }
@@ -439,12 +428,12 @@ func (p *realtimeProvider) rememberDCSHistoryLocked(edit historyEdit) {
 	}
 }
 
-func (p *realtimeProvider) settleDCSResultHistory(ctx context.Context, tool dcsToolCall, outputID string, actionSent bool) {
+func (p *realtimeProvider) settleResultHistory(route realtimeTurnRoute, tool dcsToolCall, outputID string) {
 	p.dcsHistoryMu.Lock()
 	defer p.dcsHistoryMu.Unlock()
 	// Retirement cancels the turn before it queues exact edits. Keep that
 	// decision and this update atomic so those edits cannot be forgotten.
-	if tool.readOnly() || tool.publicationTool == nil && !actionSent && ctx.Err() != nil {
+	if route.discardResultHistory(tool) {
 		p.rememberDCSHistoryLocked(historyEdit{kind: providerDelete, part: assistantPart{item: outputID}})
 		return
 	}
@@ -955,11 +944,11 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 		var create realtimeCreate
 		if pending := p.expected.Load(); pending != nil {
 			create = *pending
-			if create.dcs != nil && settlement.create != pending {
+			if create.route != nil && settlement.create != pending {
 				settlement = realtimeDCSSettlement{create: pending}
 			}
 		}
-		dcs := create.dcs != nil
+		dcs := create.route != nil
 		expected := create.token
 		if p.grok {
 			expected = grokCommittedTurn
@@ -1159,7 +1148,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			fact = providerFact{token: token, response: response}
 			if p.grok {
 				if (h.Type == "response.done" || h.Type == "response.output_audio.delta" || h.Type == "response.audio.delta") &&
-					!checkRealtimeDCSObservation(create, fact, emit) {
+					!checkRealtimeObservation(create, fact, emit) {
 					return ctx.Err()
 				}
 				if dcs && h.Type == "response.done" && !settlement.terminal {
@@ -1167,10 +1156,10 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 						!rememberGrokDCSTerminal(dcsItems, inputHistory.items, &fact) {
 						fact.kind = factInvalid
 					} else if fact.kind == factDCSTool {
-						isTimer := (create.timerTools && isRealTimerTool(fact.tool.Name) || create.conditionalTools && (isConditionalTool(fact.tool.Name) || isFlightNoteTool(fact.tool.Name)))
-						if (!isTimer && !create.dcs.catalog.bind(fact.tool)) || !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
+						local := create.localProposals[fact.tool.Name] != 0
+						if (!local && !create.route.bindCall(fact.tool)) || !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
 							fact.kind = factInvalid
-						} else if isTimer {
+						} else if local {
 							fact.kind = factRioConversationTool
 						}
 					}
@@ -1184,7 +1173,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			if h.Type == "response.done" && clockTerminalAccepted {
 				continue
 			}
-			if h.Type == "response.done" && (create.rioTools || create.timerTools) && decodeRioConversationTool(raw, &fact) && ((create.timerTools && isRealTimerTool(fact.tool.Name) || create.conditionalTools && (isConditionalTool(fact.tool.Name) || isFlightNoteTool(fact.tool.Name))) || (create.rioTools && !isRioLocalTool(fact.tool.Name))) {
+			if h.Type == "response.done" && len(create.localProposals) != 0 && decodeLocalProposal(raw, &fact, create.localProposals) {
 				if dcs {
 					ids, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items)
 					if err != nil || settlement.terminal || !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
@@ -1244,7 +1233,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				settlement.lateAudio = assistantPart{}
 			}
 			if (lateAudio || h.Type == "response.done" || h.Type == "response.output_audio.delta") &&
-				!checkRealtimeDCSObservation(create, fact, emit) {
+				!checkRealtimeObservation(create, fact, emit) {
 				return ctx.Err()
 			}
 			if lateAudio {
@@ -1257,7 +1246,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				break
 			}
 			if dcsTerminal && (create.dcsFirst || create.readFollowup) && terminalStatus != "cancelled" {
-				call, err := publishedResponseCall(raw, &fact, create.dcs.catalog, create.dcs)
+				call, err := decodeRealtimeCall(raw, &fact, create.route.bindCall)
 				if err != nil {
 					fact.kind = factInvalid
 					break
@@ -1419,10 +1408,7 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 }
 
 // A completed tool can stand alone or accompany one assistant audio item.
-func dcsResponseCall(raw []byte, fact *providerFact) (*dcsToolCall, error) {
-	return publishedResponseCall(raw, fact, nil, nil)
-}
-func publishedResponseCall(raw []byte, fact *providerFact, catalog *publicationTurn, turn *dcsTurn) (*dcsToolCall, error) {
+func decodeRealtimeCall(raw []byte, fact *providerFact, admit func(*dcsToolCall) bool) (*dcsToolCall, error) {
 	var event struct {
 		Response struct {
 			Status string `json:"status"`
@@ -1444,10 +1430,7 @@ func publishedResponseCall(raw []byte, fact *providerFact, catalog *publicationT
 			!validRealtimeID(item.ItemID) || !validRealtimeID(item.CallID) || !validRealtimeID(item.Name) || len(item.Arguments) > 2048 {
 			return nil, errRealtime
 		}
-		if !catalog.bind(&item.dcsToolCall) {
-			return nil, errRealtime
-		}
-		if turn != nil && catalog == nil && !turn.bindCoreDescriptor(&item.dcsToolCall) {
+		if admit != nil && !admit(&item.dcsToolCall) {
 			return nil, errRealtime
 		}
 		switch len(event.Response.Output) {
@@ -1471,6 +1454,21 @@ func publishedResponseCall(raw []byte, fact *providerFact, catalog *publicationT
 		}
 	}
 	return nil, nil
+}
+
+func decodeLocalProposal(raw []byte, fact *providerFact, proposals map[string]kikiapp.ProposalCategory) bool {
+	if !endConversationIdentityIsUnambiguous(raw, fact.response) {
+		return false
+	}
+	candidate := *fact
+	call, err := decodeRealtimeCall(raw, &candidate, nil)
+	if err != nil || call == nil || candidate.part.item != "" || proposals[call.Name] == 0 {
+		return false
+	}
+	candidate.tool = call
+	candidate.kind = factRioConversationTool
+	*fact = candidate
+	return true
 }
 
 func decodeRealtimeMedia(raw []byte, f *providerFact) error {

@@ -6,6 +6,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 const providerIOTimeout = 5 * time.Second
@@ -104,7 +106,7 @@ type providerAction struct {
 	edit              historyEdit
 	probeUntil        time.Time
 	probeNow          func() time.Time
-	dcs               *dcsTurn
+	route             realtimeTurnRoute
 	tool              *dcsToolCall
 	toolResult        object
 	dcsResultSequence uint8
@@ -190,6 +192,35 @@ func (d *providerDispatch) started() bool {
 	defer d.mu.Unlock()
 	return d.state == dispatchStarted
 }
+
+// realtimeTurnRoute supplies application decisions to the adapter at the
+// original verification, continuation and settlement boundaries.
+type realtimeTurnRoute interface {
+	turnContext() context.Context
+	interactionContext(first, followup, readFollowup bool) *kikiapp.TurnContext
+	contextUpdate(previous uint64) (uint64, string)
+	sessionInstructions() (string, bool)
+	prepareWrite() error
+	resultScope(dcsToolCall) turnResultScope
+	canContinue(result object, sequence uint8) bool
+	prepareResult(dcsToolCall, object) (object, error)
+	claimResult() bool
+	discardResultHistory(dcsToolCall) bool
+	bindCall(*dcsToolCall) bool
+	classifyCall(*dcsToolCall)
+	allowsFollowupRead(*dcsToolCall) bool
+	hasOwnedRead(dcsToolCall) bool
+	isTurnLocalRead(*dcsToolCall) bool
+	observationCurrent() bool
+}
+
+type turnResultScope uint8
+
+const (
+	unscopedResult turnResultScope = iota
+	scopedActionResult
+	scopedReadResult
+)
 
 type streamingProvider interface {
 	voiceProvider

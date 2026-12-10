@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -20,7 +21,7 @@ import (
 
 func newGrokFixture(t *testing.T, configure func(*serviceConfig), changeSession func(object), prelude ...string) *realtimeFixture {
 	t.Helper()
-	return newGrokFixtureWithInstructions(t, generalInstructions, configure, changeSession, prelude...)
+	return newGrokFixtureWithInstructions(t, kikiapp.GeneralInstructions, configure, changeSession, prelude...)
 }
 
 func newGrokFixtureWithInstructions(t *testing.T, instructions string, configure func(*serviceConfig), changeSession func(object), prelude ...string) *realtimeFixture {
@@ -214,7 +215,7 @@ func TestSavedDCSGrokOptionsReachExplicitStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := newGrokFixtureWithOptions(t, options, generalInstructions, nil, nil, nil, nil)
+	f := newGrokFixtureWithOptions(t, options, kikiapp.GeneralInstructions, nil, nil, nil, nil)
 	p := realPeer(t, f.ln)
 	readyPeer(p, nil)
 	select {

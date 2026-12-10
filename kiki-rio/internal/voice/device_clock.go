@@ -138,7 +138,7 @@ func (s *voiceService) dispatchDeviceClock(g *generation, callID string) {
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 			dispatch:         g.createDispatch,
 			clockResult:      &realtimeToolReply{callID: callID, output: response, turnLocalID: dcsResultItemID(g.token)},
-			dcs:              g.dcs,
+			route:            g.dcs.providerRoute(),
 		}
 	}
 	if !s.invokeCapability(g.clock, s.shared.id, s.state.id, object{}, answer) {

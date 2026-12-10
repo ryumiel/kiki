@@ -108,21 +108,27 @@ and operator commands are documented in the
 
 ## Conversation and media providers
 
-The Go service owns the instructions and allowed tools for each turn. The
-OpenAI and Grok adapters serialize that definition at their respective response
-and session boundaries. Current activity and device publications determine the
-available effects, and Rio checks the selected publication again before
-dispatch. Published device context is data in the instructions and carries no
-execution authority.
+The voice service supplies current activity, authorized publications and
+provider capabilities to the [Kiki application definition](../../kiki-rio/internal/kikiapp/interaction.go).
+The definition returns instructions, tool descriptors and proposal categories
+to both adapters. OpenAI encodes these on explicit response requests. Grok
+encodes them in session updates before committing audio and before tool
+continuations. Device context is data in the instructions. The service still
+checks the selected publication before dispatch.
 
-Grok starts generation when audio is committed, so Rio configures its tools
-before commit and updates them for tool continuations. OpenAI requests a response
-explicitly and uses that request for response-scoped tools and private
-clarification. Some options remain route-specific, including the OpenAI
-General end tool and shared activity controls. The DCS route still supplies its
-own observation and action rules, and hosted Training still uses separate
-OpenAI Director and Assessor sessions. Their application-specific composition
-remains follow-up work under [the agent runtime initiative](https://github.com/ryumiel/kiki/issues/1056).
+| Policy | Owner and source |
+| --- | --- |
+| General and Personal instructions, local tool offers and announcement instructions | [Kiki interaction definition](../../kiki-rio/internal/kikiapp/interaction.go). The voice service supplies the available tools and preferences for each route. OpenAI General retains its end tool. |
+| DCS observations and continuations | The [DCS application policy](../../kiki-rio/internal/kikiapp/dcs.go) supplies mission and cockpit instructions and read continuation eligibility. The [DCS route](../../kiki-rio/internal/voice/dcs_interaction.go) supplies available descriptors, verifies authority and qualifies observations against Core. It returns context updates and write or withdrawal decisions to the adapter. |
+| Pilot alerts | The [Kiki alert policy](../../kiki-rio/internal/kikiapp/alerts.go) evaluates threshold announcements and warning transitions. The voice service applies Core binding changes, retains alert state for the operation and gates speech through the current output slot. |
+| Training composition | The [Training application](../../kiki-rio/internal/voice/training_application.go) supplies the Director, Instructor and Assessor with role inputs and owns the admitted writer. [Kiki role instructions](../../kiki-rio/internal/kikiapp/training.go) define model guidance. The hosted and standalone voice compositions admit and retire the writer and pass qualified playback receipts. |
+| Provider encoding and settlement | The OpenAI and Grok codecs own event shape, correlation and history edits. OpenAI Training codecs encode private Director and Assessor calls and decode typed proposals. The neutral runtime supplies task and receipt mechanics. Rio owns cancellation and settles already dispatched effects under their original authority. |
+
+The application definition depends only on the Go standard library. The
+voice service projects route state into its inputs, and the codecs consume
+its outputs at their wire boundaries. Core remains the authority for
+execution and observation validity. Foreground standalone OpenAI General
+continues to be the route that applies external reply preferences.
 
 Offline adapter fixtures verify neutral device context, intent arguments,
 publication replacement, and suppression of replayed timer calls. Live model

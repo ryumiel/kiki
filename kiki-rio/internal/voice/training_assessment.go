@@ -67,12 +67,7 @@ func (p *trainingProvider) assessorRequest(input trainingInput, request string) 
 	if !validRealtimeID(request) || input.Turn == 0 || !utf8.ValidString(input.Text) || strings.TrimSpace(input.Text) == "" {
 		return nil, errTrainingAssessment
 	}
-	var pending any
-	if input.Scene.Pending != "" {
-		pending = input.Scene.Pending
-	}
-	context := object{"phase": "released", "scene": object{"stage": input.Scene.Stage, "pending": pending}, "finalTranscript": object{"text": input.Text, "unclear": false}, "lesson": object{"initial": trainingLessonInitial, "readback": trainingLessonReadback}, "policy": trainingLessonPolicy, "reference": trainingReference(input)}
-	encoded, err := marshalTrainingContext(context)
+	encoded, err := marshalTrainingContext(trainingAssessmentContext(input))
 	if err != nil {
 		return nil, errTrainingAssessment
 	}
