@@ -127,11 +127,11 @@ func TestContextChangeCancelsUnsentDispatchWithoutEndingConversation(t *testing.
 	op := &voiceOperation{dcsLast: old, dcsConfirmed: old, dcsCurrent: old}
 	p := &voiceAttachment{attachment: &attachment{}}
 	turn := &dcsTurn{ctx: context.Background()}
-	turn.baseline.Store(old)
+	turn.core.Baseline.Store(old)
 	g := &generation{origin: p, dcs: turn}
 	s := &voiceService{operation: op, current: p, generation: g}
 	s.updateDCSContext(op, next)
-	if s.operation != op || turn.baseline.Load() != nil || turn.dispatch.start() {
+	if s.operation != op || turn.core.Baseline.Load() != nil || turn.dispatch.start() {
 		t.Fatal("old flight still had unsent dispatch authority or lost its conversation")
 	}
 }
@@ -196,7 +196,7 @@ func TestWaitingPTTKeepsContextFromRequestUntilAdmission(t *testing.T) {
 	w.sharedFlightStart = &oldFlight
 	op.interrupt.waiting = w
 	s.admitInput(p, c)
-	if s.input.sharedFlightStart == nil || !s.input.sharedFlightStart.matches(oldFlight) {
+	if s.input.sharedFlightStart == nil || !s.input.sharedFlightStart.Matches(oldFlight) {
 		t.Fatal("delayed shared PTT lost its captured flight")
 	}
 }

@@ -85,7 +85,7 @@ type waitingUtterance struct {
 
 func (s *voiceService) waitingInput(p *voiceAttachment, c command, correction *outputCorrection) *waitingUtterance {
 	w := &waitingUtterance{origin: p, epoch: p.epoch, command: c, correction: correction}
-	if current := s.operation.dcsCurrent; current != nil && current.usable() {
+	if current := s.operation.dcsCurrent; current != nil && current.Usable() {
 		w.dcsStart = current
 	}
 	if p.shared {

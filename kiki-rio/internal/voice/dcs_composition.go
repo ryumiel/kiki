@@ -5,32 +5,109 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
+
+	"github.com/coder/websocket"
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
-// ServeDCSOpenAI composes the local Integration operation with the OpenAI
-// transport. The unpaired route has no protected activity owner.
-func ServeDCSOpenAI(ctx context.Context, ln net.Listener, authPath string, route *DCSRoute, credentialDiagnostics bool) error {
-	if route == nil {
-		return errors.New("missing DCS route")
+// PrepareStandaloneCore validates the manual Core endpoints before the CLI
+// binds. The returned service composes the independently configured Core
+// activity with the requested provider after the listener is announced.
+func PrepareStandaloneCore(provider, control, state, token string) (func(context.Context, net.Listener, string, bool) error, error) {
+	client, err := coremodule.NewManual(control, state, token, providerIOTimeout)
+	if err != nil {
+		return nil, err
 	}
-	return serveOpenAI(ctx, ln, authPath, func(setup personalSetup) serviceConfig {
-		config := realtimeConfig(setup.connect, nil, false, false)
-		config.mode, config.dcs = "dcs", route
-		config.credentialDiagnostics = credentialDiagnostics
-		return config
-	})
+	route := &standaloneCoreRoute{client: client, gate: make(chan struct{}, 1)}
+	if provider == "grok" {
+		return func(ctx context.Context, ln net.Listener, credential string, diagnostics bool) error {
+			return serveCoreGrok(ctx, ln, credential, route, diagnostics)
+		}, nil
+	}
+	return func(ctx context.Context, ln net.Listener, credential string, diagnostics bool) error {
+		return serveOpenAI(ctx, ln, credential, func(setup personalSetup) serviceConfig {
+			config := realtimeConfig(setup.connect, nil, false, false)
+			config.mode, config.dcs = "dcs", route
+			config.credentialDiagnostics = diagnostics
+			return config
+		})
+	}, nil
 }
 
-// ServeDCSGrok composes the same Integration route with the Grok transport.
-func ServeDCSGrok(ctx context.Context, ln net.Listener, key string, route *DCSRoute, credentialDiagnostics bool) error {
-	if route == nil {
-		return errGrokSetup
+type standaloneCoreRoute struct {
+	client  *coremodule.Manual
+	gate    chan struct{}
+	readyAt atomic.Int64
+}
+
+func (r *standaloneCoreRoute) composeTurn(input coreTurnInput) *dcsTurn {
+	return composeCoreTurn(r, input)
+}
+
+func (s *voiceService) composeVoiceTurn(in *inputLease) *dcsTurn {
+	op := s.operation
+	if in.origin.shared && in.clientTurn == nil {
+		if turn := s.publicationTurnForFlight(in.origin, in.sharedFlightStart); turn != nil {
+			turn.missionVersion = op.dcsMissionVersion
+			turn.missionEpoch = op.dcsMissionEpoch
+			return turn
+		}
+	} else if route := s.config.dcs; route != nil && op.hostedTraining == nil {
+		attachment, _ := in.origin.conn.(*integrationDCSConn)
+		var authority context.Context
+		if in.origin.manualAuthenticated && op.origin == in.origin {
+			authority = in.origin.manualAuthority
+		}
+		return route.composeTurn(coreTurnInput{
+			operation: op.ctx, prompts: s.state.prompts, routing: in.routing,
+			permit: op.dcsActions && in.origin.dcsActions, manualAuthority: authority, attachment: attachment,
+			// Commit-driven turns settle unsupported proposals through the configured route.
+			deferBinding: s.config.respondsOnCommit,
+			baseline:     in.dcsStart, current: op.dcsCurrent, missionVersion: op.dcsMissionVersion, missionEpoch: op.dcsMissionEpoch,
+			observe: func(current *coreContext) {
+				s.post(op.ctx, dcsContextUpdate{operation: op, current: current})
+			},
+		})
 	}
+	if in.clientTurn != nil || s.operationMode() != "general" {
+		return nil
+	}
+	if provider, ok := op.provider.(*realtimeProvider); ok && provider.grok {
+		ctx, cancel := context.WithCancel(op.ctx)
+		return &dcsTurn{ctx: ctx, cancelCtx: cancel, prompts: s.state.prompts, commonOnly: true, catalog: &publicationTurn{
+			byName: make(map[string]*publishedTool), generalActivity: true,
+		}, relayTools: []object{}}
+	}
+	return nil
+}
+
+func (r *standaloneCoreRoute) readJSON(ctx context.Context, path string, request object, limit int64, result any) error {
+	return r.client.ReadJSON(ctx, path, request, limit, result)
+}
+
+func (r *standaloneCoreRoute) openContextStream(ctx context.Context) (*http.Response, error) {
+	return r.client.OpenContextStream(ctx)
+}
+
+func (r *standaloneCoreRoute) connect(ctx context.Context, attachment *integrationDCSConn) (*websocket.Conn, error) {
+	if attachment != nil {
+		return nil, errors.New("manual Core route cannot use supervised authority")
+	}
+	return r.client.Connect(ctx, maxLine)
+}
+
+func (r *standaloneCoreRoute) coreReadyAt() *atomic.Int64             { return &r.readyAt }
+func (r *standaloneCoreRoute) coreControlGate() chan struct{}         { return r.gate }
+func (r *standaloneCoreRoute) manualProof() func([]byte, string) bool { return r.client.VerifyProof }
+
+func serveCoreGrok(ctx context.Context, ln net.Listener, key string, route coreRoute, credentialDiagnostics bool) error {
 	options, err := dcsGrokOptions(runtime.GOOS, os.Getenv)
 	if err != nil {
 		return err
@@ -92,4 +169,17 @@ func readDCSGrokOptions(root string) (grokOptions, error) {
 		}
 	}
 	return options, nil
+}
+
+// ServeSupervisedRelayGrok preserves the foreground provider options.
+func ServeSupervisedRelayGrok(ctx context.Context, ln net.Listener, key string, diagnostics bool) error {
+	options, err := dcsGrokOptions(runtime.GOOS, os.Getenv)
+	if err != nil {
+		return err
+	}
+	return serveGrok(ctx, ln, key, options, func(setup grokSetup) serviceConfig {
+		config := setup.serviceConfig(nil)
+		config.credentialDiagnostics = diagnostics
+		return config
+	})
 }

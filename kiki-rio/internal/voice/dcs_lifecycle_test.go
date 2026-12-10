@@ -51,7 +51,7 @@ func newLifecycleFixture(t *testing.T, counters ...*atomic.Int32) *lifecycleFixt
 		t.Fatal(err)
 	}
 	second, err := b.readContext(context.Background())
-	if err != nil || first.Binding.sameMission(second.Binding) {
+	if err != nil || first.Binding.SameMission(second.Binding) {
 		t.Fatalf("expected distinct native Core instances: %v", err)
 	}
 	fixture := &lifecycleFixture{first: first.Binding, replacement: second.Binding, streams: make(chan context.CancelFunc, 4), fixtureSnapshots: make(chan object, 1), referenceRevision: first.ReferenceRevision}
@@ -518,7 +518,7 @@ func checkContextRecovery(t *testing.T, mode, fault string) {
 	}
 	observations := make(chan *coreContext, 8)
 	initial := make(chan struct{})
-	go route.watchContext(ctx, initial, func(c *coreContext) bool {
+	go watchCoreContext(ctx, route, initial, func(c *coreContext) bool {
 		select {
 		case observations <- c:
 			return true
@@ -678,7 +678,7 @@ func TestDCSWriterKeepsReleaseObservation(t *testing.T) {
 	}
 	core.laterObservation.Store(true)
 	snapshot, err := core.route.readContext(f.ctx)
-	if err != nil || snapshot.Observation != "writer-observation-after-release" || !snapshot.Binding.matches(core.first) {
+	if err != nil || snapshot.Observation != "writer-observation-after-release" || !snapshot.Binding.Matches(core.first) {
 		t.Fatalf("missing newer same-Binding observation: %v %v", snapshot, err)
 	}
 	close(release)
@@ -704,12 +704,12 @@ func TestDCSLateRejectionFencesLastBindingAcrossGap(t *testing.T) {
 	service := &voiceService{ctx: ctx, operation: op, config: serviceConfig{dcs: route}, events: make(chan any, 2)}
 	defer func() { cancel(); service.workers.Wait() }()
 	turn := &dcsTurn{}
-	turn.baseline.Store(&old)
+	turn.core.Baseline.Store(&old)
 	g := &generation{dcs: turn, retired: true, origin: &voiceAttachment{}}
 	result := object{"outcome": "blocked", "reason": "context_changed", "trace_id": "one", "intent": "COMMS.TANKER_REQUEST_REFUEL"}
 	service.onDCSToolResult(dcsToolResult{operation: op, generation: g, result: result})
 	service.updateDCSContext(op, &old)
-	if op.dcsCurrent != nil || op.dcsFenced == nil || !old.Binding.matches(*op.dcsFenced) {
+	if op.dcsCurrent != nil || op.dcsFenced == nil || !old.Binding.Matches(*op.dcsFenced) {
 		t.Fatal("same Binding reclaimed authority after gap-first Core rejection")
 	}
 	if len(service.outcomes) != 1 || service.outcomes[0].wire["trace_id"] != "one" {
@@ -2118,7 +2118,7 @@ func TestDCSStaleSnapshotRevokesQueuedNativeFinal(t *testing.T) {
 
 		c.observeOutputCompletion = func(state *deliveryState) { completions <- state }
 		c.afterDCSContextUpdate = func(snapshot *coreContext) {
-			if snapshot != nil && !snapshot.fresh("vaicom_state") {
+			if snapshot != nil && !snapshot.Fresh("vaicom_state") {
 				staleApplied <- struct{}{}
 			}
 		}

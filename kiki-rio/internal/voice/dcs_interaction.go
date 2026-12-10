@@ -26,10 +26,7 @@ func (t *dcsTurn) interactionContext(first, followup, readFollowup bool) *kikiap
 }
 
 func (t *dcsTurn) contextUpdate(previous uint64) (uint64, string) {
-	if t.missionVersion <= previous {
-		return previous, ""
-	}
-	return t.missionVersion, kikiapp.MissionTransition(t.missionVersion - previous)
+	return t.core.ContextUpdate(t.missionVersion, previous)
 }
 
 func (t *dcsTurn) sessionInstructions() (string, bool) {
@@ -47,7 +44,7 @@ func (t *dcsTurn) prepareWrite() error {
 	// Verification can revoke release-time authority. A later observation
 	// with the same binding cannot replace it.
 	if current == nil {
-		t.baseline.Store(nil)
+		t.core.Baseline.Store(nil)
 	}
 	return nil
 }
@@ -108,7 +105,7 @@ func (t *dcsTurn) allowsFollowupRead(call *dcsToolCall) bool {
 		entry := t.catalog.byName[call.Name]
 		return entry != nil && entry == call.publicationTool && entry.device == nil
 	}
-	return t.route != nil && t.coreTools.Load() != nil
+	return t.route != nil && t.core.AllowsFollowupRead()
 }
 
 func (t *dcsTurn) availableTools(followup, readFollowup bool) []object {
@@ -129,17 +126,5 @@ func (t *dcsTurn) availableTools(followup, readFollowup bool) []object {
 		}
 		return t.relayTools
 	}
-	if t.baseline.Load() == nil {
-		return []object{}
-	}
-	if followup {
-		if readFollowup && t.canOfferMoreReads() {
-			if t.coreTools.Load() != nil {
-				return t.coreCatalogTools(true)
-			}
-			return []object{}
-		}
-		return []object{}
-	}
-	return t.coreCatalogTools(false)
+	return t.core.Tools(followup, readFollowup, t.writePermit(nil))
 }

@@ -126,6 +126,17 @@ checks the selected publication before dispatch.
 | Training composition | Frontend and Integration use the same [native Training owner](../../crates/kiki-desktop/src/client_training.rs) for role inputs, scene and progression. Rio runs generic model tasks, speech synthesis and playback receipt validation. Standalone Training requires the protected owner before voice Start. |
 | Provider encoding and settlement | The OpenAI and Grok codecs own event shape, correlation and history edits. The client activity model task forwards correlated argument deltas only for opted-in public output. Rio owns cancellation and settles already dispatched effects under their original authority. |
 
+The CLI composes the [manual Core activity](../../kiki-rio/internal/voice/dcs_composition.go)
+when launched with `--connect-core`. The
+[Core module](../../kiki-rio/internal/coremodule/manual.go) owns the standalone
+loopback endpoints, peer credential proof, and Core transport. The
+[module turn](../../kiki-rio/internal/coremodule/turn.go) validates the
+binding, supplies instructions and authorized tool descriptors, verifies
+scoped observations, and settles dispatched Core calls. The voice service
+owns the peer and playback lifetimes and passes the composed turn to either
+provider. Supervised Integration obtains its Core
+publication through the verified supervisor attachment.
+
 The application definition depends only on the Go standard library. The
 voice service projects route state into its inputs, and the codecs consume
 its outputs at their wire boundaries. Core remains the authority for

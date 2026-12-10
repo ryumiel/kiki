@@ -36,7 +36,7 @@ func (relay *attachedCoreRelay) flightBinding() *coreBinding {
 	}
 	raw, err := json.Marshal(relay.mission)
 	var binding coreBinding
-	if err != nil || json.Unmarshal(raw, &binding) != nil || !binding.matches(binding) {
+	if err != nil || json.Unmarshal(raw, &binding) != nil || !binding.Matches(binding) {
 		return nil
 	}
 	return &binding
@@ -88,7 +88,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 				continue
 			}
 			binding := core.flightBinding()
-			if admitted == nil || binding == nil || !admitted.matches(*binding) {
+			if admitted == nil || binding == nil || !admitted.Matches(*binding) {
 				continue
 			}
 			catalog.mission = true

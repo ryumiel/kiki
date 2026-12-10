@@ -106,7 +106,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 		return serveIsolated(ctx, *address, stdout)
 	}
-	var route *voice.DCSRoute
+	var serveCore func(context.Context, net.Listener, string, bool) error
 	if usesCore && *provider == "deterministic" {
 		return errors.New("DCS mode requires -provider openai or -provider grok")
 	}
@@ -122,7 +122,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return errors.New("managed Grok General requires a pairing profile")
 	}
 	if *connectCore {
-		route, err = voice.NewDCSRoute(lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"), lookup("KIKI_IPC_TOKEN"))
+		serveCore, err = voice.PrepareStandaloneCore(*provider, lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"), lookup("KIKI_IPC_TOKEN"))
 		if err != nil {
 			return err
 		}
@@ -150,7 +150,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return voice.ServeSupervisedRelayOpenAI(ctx, ln, credential, diagnostics)
 		})
 	}
-	if *provider == "openai" && *mode == "general" && route == nil {
+	if *provider == "openai" && *mode == "general" && serveCore == nil {
 		if filename := lookup(memoryConfigSetting); filename != "" {
 			config, err := externalmemory.LoadConfig(filename)
 			if err != nil {
@@ -177,13 +177,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if requiredActivity != "" {
 		return voice.ServeOwnerRequired(ctx, ln, *mode, requiredActivity)
 	}
-	if route != nil {
+	if serveCore != nil {
 		// This is a launch option for diagnostics, never proof of peer authority.
-		credentialDiagnostics := lookup("KIKI_RIO_OWNED_DCS") == "1"
-		if *provider == "grok" {
-			return voice.ServeDCSGrok(ctx, ln, credential, route, credentialDiagnostics)
-		}
-		return voice.ServeDCSOpenAI(ctx, ln, credential, route, credentialDiagnostics)
+		return serveCore(ctx, ln, credential, lookup("KIKI_RIO_OWNED_DCS") == "1")
 	}
 	return serve(ctx, ln, credential)
 }

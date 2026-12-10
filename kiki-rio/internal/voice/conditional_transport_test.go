@@ -109,7 +109,7 @@ func TestConditionalTransportPreservesUnknownETAs(t *testing.T) {
 		t.Fatal(err)
 	}
 	o.Destinations[0].ETAMinutes = nil
-	result := o.conditional(&voiceOperation{}, coreBinding{})
+	result := projectPilotAlert(&o, &voiceOperation{}, coreBinding{})
 	if len(result.destinations) != 1 || result.destinations[0].etaSeconds != nil {
 		t.Fatalf("unknown ETA discarded destination: %+v", result.destinations)
 	}
@@ -245,7 +245,7 @@ func TestNoteProjectionKeepsLandingFuelSeparateFromCurrent(t *testing.T) {
 	if err := json.Unmarshal(raw, &note); err != nil {
 		t.Fatal(err)
 	}
-	got := note.note(&voiceOperation{}, coreBinding{})
+	got := projectCoreNote(&note, &voiceOperation{}, coreBinding{})
 	if got.fuelLB == nil || *got.fuelLB != 6000 || got.landing == nil || got.landing.fuelLB != nil {
 		t.Fatalf("landing fuel was confused with current fuel: %+v", got)
 	}
@@ -255,7 +255,7 @@ func TestNoteProjectionKeepsLandingFuelSeparateFromCurrent(t *testing.T) {
 	if err := json.Unmarshal(raw, &note); err != nil {
 		t.Fatal(err)
 	}
-	got = note.note(&voiceOperation{}, coreBinding{})
+	got = projectCoreNote(&note, &voiceOperation{}, coreBinding{})
 	if got.landing.fuelLB == nil || *got.landing.fuelLB != 6100 || got.landing.fuelSampleElapsedSeconds == nil || *got.landing.fuelSampleElapsedSeconds != 639.8 {
 		t.Fatalf("landing sample was not preserved: %+v", got.landing)
 	}

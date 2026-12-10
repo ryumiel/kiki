@@ -74,7 +74,7 @@ func (s *voiceService) handleConditionalAlert(op *voiceOperation, name string, a
 	if _, supplied := args["alert_id"]; supplied && (!hasID || id == "" || len(id) > 128) {
 		return object{"result": "invalid"}
 	}
-	if op.lastConditional == nil || !op.lastConditional.binding.matches(op.lastConditional.binding) {
+	if op.lastConditional == nil || !op.lastConditional.binding.Matches(op.lastConditional.binding) {
 		return object{"result": "unavailable"}
 	}
 	destination, hasDestination := args["destination_id"].(string)
@@ -161,7 +161,7 @@ func (s *voiceService) onConditionalObservation(event conditionalObservation) {
 		op.lastConditional = nil
 		return
 	}
-	if !event.binding.matches(event.binding) {
+	if !event.binding.Matches(event.binding) {
 		for id := range op.conditionalAlerts {
 			op.discardConditionalSpeech(id)
 		}
@@ -170,7 +170,7 @@ func (s *voiceService) onConditionalObservation(event conditionalObservation) {
 		op.conditionalBinding = coreBinding{}
 		return
 	}
-	if op.conditionalBinding.Instance != "" && !op.conditionalBinding.matches(event.binding) {
+	if op.conditionalBinding.Instance != "" && !op.conditionalBinding.Matches(event.binding) {
 		for id := range op.conditionalAlerts {
 			op.discardConditionalSpeech(id)
 		}
@@ -185,7 +185,7 @@ func (s *voiceService) onConditionalObservation(event conditionalObservation) {
 }
 
 func (s *voiceService) evaluateConditionalAlert(op *voiceOperation, alert *conditionalAlert, event conditionalObservation) {
-	if !alert.binding.matches(event.binding) {
+	if !alert.binding.Matches(event.binding) {
 		return
 	}
 	message := ""
@@ -221,6 +221,5 @@ func (t *dcsTurn) offersConditionAlerts() bool {
 	if t.catalog != nil {
 		return t.catalog.mission
 	}
-	baseline := t.baseline.Load()
-	return baseline != nil && baseline.usable()
+	return t.core.AllowsQualifiedTools()
 }
