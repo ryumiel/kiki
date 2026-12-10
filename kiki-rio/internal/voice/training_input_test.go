@@ -639,9 +639,18 @@ func (*heldTrainingRole) Close() {}
 func TestTrainingInterruptedDeliveryProjectsClarificationAndCompletion(t *testing.T) {
 	for _, action := range []trainingAction{trainingClarify, trainingFinish} {
 		provider := &trainingProvider{}
-		s := &voiceService{operation: &voiceOperation{provider: provider}}
+		p := &voiceAttachment{attachment: &attachment{output: 1}, epoch: &deliveryEpoch{}}
+		s := &voiceService{operation: &voiceOperation{provider: provider, state: conversation{id: "current"}}}
 		state := startTestTrainingOwner(s, newTrainingScene())
-		s.rememberTrainingInterruption(&deliveryState{trainingReservation: &trainingReservation{Action: action}, trainingText: "Complete intended wording."}, 12, true)
+		reservation := trainingReservation{ID: trainingTurnID{Operation: "current"}, Action: action}
+		s.rememberTrainingInterruption(p, &deliveryState{
+			roleEpoch: p.epoch, trainingReservation: &reservation, trainingText: "Complete intended wording.",
+		}, 12, true)
+		retired := &deliveryState{roleEpoch: &deliveryEpoch{}, trainingReservation: &reservation, trainingText: "Retired words."}
+		s.rememberTrainingInterruption(p, retired, 30, true)
+		reservation.ID.Operation = "retired"
+		retired.roleEpoch = p.epoch
+		s.rememberTrainingInterruption(p, retired, 30, true)
 		raw, err := provider.directorRequest(trainingInput{Turn: 1, Item: "item", Text: "repeat", Interrupted: state.interrupted}, "request")
 		if err != nil {
 			t.Fatal(err)

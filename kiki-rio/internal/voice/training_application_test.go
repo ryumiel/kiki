@@ -3,10 +3,15 @@ package voice
 import (
 	"context"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
 )
@@ -275,5 +280,58 @@ func TestTrainingDisconnectSeparatesVoicePauseFromDrillRetirement(t *testing.T) 
 			stopService()
 			s.workers.Wait()
 		})
+	}
+}
+
+func TestTrainingVoiceDisconnectRecoversPendingDirector(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	director := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err == nil {
+			defer conn.CloseNow()
+			conn.Read(ctx)
+		}
+	}))
+	defer director.Close()
+	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(director.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	provider := &trainingProvider{director: conn, directorRecovery: make(chan struct{}, 1)}
+	provider.installDirectorRecovery(func(context.Context) (*websocket.Conn, error) {
+		return nil, nil // Dispatch the recovery completion below.
+	})
+	s := &voiceService{ctx: ctx, config: serviceConfig{mode: "training"},
+		peers: make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{})}
+	s.shared.open()
+	host, client := net.Pipe()
+	defer client.Close()
+	voice := &voiceAttachment{conn: host, epoch: &deliveryEpoch{}, out: make(chan deliveryItem, 4),
+		attachment: &attachment{shared: true, voiceHandoff: true, hello: true, send: func(object) error { return nil }}}
+	next := &voiceAttachment{epoch: &deliveryEpoch{}, out: make(chan deliveryItem, 4),
+		attachment: &attachment{shared: true, voiceHandoff: true, hello: true, send: func(object) error { return nil }}}
+	s.peers[voice], s.peers[next] = struct{}{}, struct{}{}
+	op := &voiceOperation{state: conversation{id: "active-drill"}, ctx: ctx, cancel: cancel, origin: voice, provider: provider}
+	s.current, s.operation = voice, op
+	state := startTestTrainingOwner(s, newTrainingScene())
+	s.reserveGeneration(1, voice)
+
+	s.detach(voice)
+	select {
+	case <-provider.directorRecovery:
+	default:
+		t.Fatal("detach did not cancel and schedule recovery of the departed peer's Director request")
+	}
+	if s.generation != nil || s.training.current(op) != state || !s.voicePaused || !op.directorRecovering {
+		t.Fatal("Director cancellation failed to preserve the paused operation")
+	}
+	delete(s.retiring, voice)
+	s.onProvider(providerFact{kind: factTrainingRecovered})
+	if err := s.selectVoice(next, command{data: object{"request_id": float64(1),
+		"conversation_id": s.shared.id, "voice_revision": strconv.FormatUint(s.voiceRevision, 10)}}); err != nil ||
+		s.current != next || s.training.current(op) != state {
+		t.Fatalf("successor did not resume the same Training scene: %v", err)
 	}
 }

@@ -198,7 +198,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 						return true, err
 					}
 				}
-				s.rememberTrainingInterruption(d, 0, true)
+				s.rememberTrainingInterruption(p, d, 0, true)
 				p.output, p.outputSamples, p.played, p.delivery = 0, 0, 0, nil
 			}
 			if err := s.revokeDelivery(p); err != nil {
@@ -315,7 +315,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	state.current = correction
 	s.observeCorrection(correction)
 	s.prepareDCSExplicitCorrection(correction)
-	s.rememberTrainingInterruption(delivery, report.samples, !report.delete)
+	s.rememberTrainingInterruption(p, delivery, report.samples, !report.delete)
 	p.output, p.outputSamples, p.played, p.delivery = 0, 0, 0, nil
 	s.retirePilot()
 	if err := s.revokeDelivery(p); err != nil {

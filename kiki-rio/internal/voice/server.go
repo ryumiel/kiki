@@ -1646,14 +1646,22 @@ func (s *voiceService) detachMedia(p *voiceAttachment) {
 	}
 	p.rejectedHealthRequests = nil
 	p.retireAfterBusy = nil
-	s.retireEpoch(p.epoch)
-	s.retireTrainingDelivery(p)
-	if state := s.training.current(s.operation); state != nil {
-		s.rememberTrainingInterruption(p.delivery, p.played, false)
+	op := s.operation
+	retireOperation := op != nil && (op.pendingRoleLeaseFor(p) || op.briefing != nil ||
+		!s.voicePaused && (s.operationMode() == "training" || s.config.foreground != nil))
+	if state := s.training.current(op); state != nil && !retireOperation {
+		s.rememberTrainingInterruption(p, p.delivery, p.played, false)
+		if op.draft != nil && op.draft.epoch == p.epoch {
+			retireOperation = !s.retireTrainingDraft(op)
+		}
+		if !retireOperation {
+			retireOperation = !s.cancelTrainingDirection(op, p.epoch)
+		}
 		state.retireEpoch()
 	}
-	if s.operation != nil && (s.operation.pendingRoleLeaseFor(p) || s.operation.briefing != nil ||
-		!s.voicePaused && (s.operationMode() == "training" || s.config.foreground != nil)) {
+	s.retireEpoch(p.epoch)
+	s.retireTrainingDelivery(p)
+	if retireOperation {
 		s.end()
 	}
 	s.retireInput(p, false)
@@ -1759,7 +1767,7 @@ func (s *voiceService) revokeDeliveryForTransition(p *voiceAttachment, ending bo
 		s.programRequest = nil
 	}
 	if p.delivery != nil {
-		s.rememberTrainingInterruption(p.delivery, p.played, false)
+		s.rememberTrainingInterruption(p, p.delivery, p.played, false)
 	}
 	if op := s.operation; op != nil && op.draft != nil && op.draft.epoch == old {
 		if ending {
@@ -1768,13 +1776,8 @@ func (s *voiceService) revokeDeliveryForTransition(p *voiceAttachment, ending bo
 			return errTrainingDirector
 		}
 	}
-	if op := s.operation; op != nil && !ending && !op.directorRecovering {
-		if provider, ok := op.provider.(*trainingProvider); ok && s.generation != nil && !s.generation.role && !s.generation.instructor && s.generation.epoch == old {
-			op.directorRecovering = true
-			if !provider.cancelDirector() {
-				return errTrainingDirector
-			}
-		}
+	if op := s.operation; op != nil && !ending && !s.cancelTrainingDirection(op, old) {
+		return errTrainingDirector
 	}
 	if op := s.operation; op != nil {
 		if state := s.training.current(op); state != nil && state.retireEpoch() {
@@ -1796,17 +1799,30 @@ func (s *voiceService) revokeDeliveryForTransition(p *voiceAttachment, ending bo
 	return p.enqueue(deliveryItem{fence: old})
 }
 
+// An outstanding Director read can cause provider loss even after its turn
+// is fenced. Recover the Director while the drill still owns the provider.
+func (s *voiceService) cancelTrainingDirection(op *voiceOperation, epoch *deliveryEpoch) bool {
+	g := s.generation
+	provider, training := op.provider.(*trainingProvider)
+	if !training || op.directorRecovering || g == nil || g.role || g.instructor || g.epoch != epoch {
+		return true
+	}
+	op.directorRecovering = true
+	return provider.cancelDirector()
+}
+
 func (s *voiceService) retireTrainingDelivery(p *voiceAttachment) {
-	if s.operation != nil && p.delivery != nil && (p.delivery.role || p.delivery.instructor) {
+	if s.operation != nil && p.delivery != nil && p.delivery.roleEpoch == p.epoch && (p.delivery.role || p.delivery.instructor) {
 		// The delivery can outlive its generation while awaiting playback.
 		s.stopRoleTimer(s.operation)
 		s.operation.pendingRole = nil
 	}
 }
 
-func (s *voiceService) rememberTrainingInterruption(d *deliveryState, samples int, positionKnown bool) {
+func (s *voiceService) rememberTrainingInterruption(p *voiceAttachment, d *deliveryState, samples int, positionKnown bool) {
 	state := s.training.current(s.operation)
-	if state == nil || d == nil || d.trainingReservation == nil {
+	if state == nil || p.output == 0 || d == nil || d.roleEpoch != p.epoch || d.trainingReservation == nil ||
+		d.trainingReservation.ID.Operation != s.operation.state.id {
 		return
 	}
 	speaker := "tower"
