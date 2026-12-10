@@ -825,3 +825,59 @@ func TestTrainingRetiredClaimedPlaybackReport(t *testing.T) {
 		})
 	}
 }
+
+func TestTrainingEndAllowsRetiredReceiptDuringFreshOutput(t *testing.T) {
+	cues := make(chan roleCue)
+	drained := make(chan *deliveryState, 2)
+	f := newTrainingRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) {
+		cfg.roleCues = cues
+		cfg.openRole = func(context.Context) (trainingRoleVoice, error) {
+			return &closingTrainingRole{closed: make(chan struct{})}, nil
+		}
+		cfg.roleDrained = func(d *deliveryState) { drained <- d }
+	})
+	p := realPeer(t, f.ln)
+	readyPeer(p, nil)
+	startOutput := func(id int, epoch uint64) (any, any) {
+		t.Helper()
+		p.send(object{"type": "start", "request_id": id})
+		select {
+		case wire := <-f.peers:
+			t.Cleanup(func() { wire.CloseNow() })
+		case <-f.ctx.Done():
+			t.Fatal("provider did not connect")
+		}
+		op := p.reply(id)["operation_id"]
+		p.status(op, false, false)
+		cues <- roleCue{operationID: op.(string), epoch: epoch, phrase: "Tower, ready"}
+		p.status(op, false, true)
+		frame := p.read("output_audio")
+		p.read("transcript")
+		p.read("output_done")
+		return op, frame["output_id"]
+	}
+	oldOp, oldOutput := startOutput(3, 0)
+	p.send(object{"type": "end", "request_id": 4, "operation_id": oldOp})
+	p.reply(4)
+	p.status(nil, false, false)
+
+	op, output := startOutput(5, 1)
+	if oldOp == op || oldOutput != output {
+		t.Fatal("fixture must reuse the output number in a fresh operation")
+	}
+	p.send(object{"type": "playback", "operation_id": oldOp, "output_id": oldOutput, "played_samples": 1, "state": "complete"})
+	heartbeat(p)
+	select {
+	case <-drained:
+		t.Fatal("old receipt drained the new output")
+	default:
+	}
+
+	p.send(object{"type": "playback", "operation_id": op, "output_id": output, "played_samples": 1, "state": "complete"})
+	p.status(op, false, false)
+	select {
+	case <-drained:
+	case <-f.ctx.Done():
+		t.Fatal("current receipt did not drain the fresh output")
+	}
+}

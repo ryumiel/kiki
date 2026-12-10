@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
 )
@@ -213,15 +214,24 @@ func TestTrainingDisconnectSeparatesVoicePauseFromDrillRetirement(t *testing.T) 
 			if !ok {
 				t.Fatal("could not bind the departing peer's output")
 			}
+			// The generation has finished, while transport still awaits playback.
+			voice.delivery = &deliveryState{role: true, roleEpoch: voice.epoch, trainingReservation: &receipt}
+			voice.delivery.complete.Store(true)
+			op.roleDeadline = make(chan time.Time, 1)
+			deadlineStopped := false
+			op.stopRoleDeadline = func() { deadlineStopped = true }
 			if tc.dropObserver {
 				s.detach(observer)
-				if s.current != voice || s.voicePaused || s.training.current(op) != state || voice.epoch.revoked.Load() {
+				if s.current != voice || s.voicePaused || s.training.current(op) != state || voice.epoch.revoked.Load() || deadlineStopped {
 					t.Fatal("non-voice disconnect changed the live drill")
 				}
 				s.end()
 				return
 			}
 			s.detach(voice)
+			if op.roleDeadline != nil || !deadlineStopped {
+				t.Fatal("departed voice retained a qualified-playback deadline")
+			}
 			if s.current != nil || s.voicePaused != tc.handoff || (s.operation == nil) != tc.retire {
 				t.Fatalf("after detach: voice=%v paused=%v retired=%v", s.current, s.voicePaused, s.operation == nil)
 			}

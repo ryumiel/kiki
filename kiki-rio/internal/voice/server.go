@@ -1334,7 +1334,11 @@ func (s *voiceService) attach(conn net.Conn) {
 					}
 				}
 			}
-			return s.revoke(p, ending)
+			err := s.revoke(p, ending)
+			if err == nil && ending && s.training.current(s.operation) != nil {
+				p.rememberEndedPlayback()
+			}
+			return err
 		},
 		submit: func(c command, pcm []byte) error { return s.submit(p, c, pcm) },
 	}
@@ -1643,6 +1647,7 @@ func (s *voiceService) detachMedia(p *voiceAttachment) {
 	p.rejectedHealthRequests = nil
 	p.retireAfterBusy = nil
 	s.retireEpoch(p.epoch)
+	s.retireTrainingDelivery(p)
 	if state := s.training.current(s.operation); state != nil {
 		s.rememberTrainingInterruption(p.delivery, p.played, false)
 		state.retireEpoch()
@@ -1776,10 +1781,7 @@ func (s *voiceService) revokeDeliveryForTransition(p *voiceAttachment, ending bo
 			old.trainingFence = &trainingEpochFence{op: op, peer: p, next: p.epochID + 2}
 		}
 	}
-	if s.operation != nil && p.delivery != nil && (p.delivery.role || p.delivery.instructor) {
-		s.stopRoleTimer(s.operation)
-		s.operation.pendingRole = nil
-	}
+	s.retireTrainingDelivery(p)
 	if g := s.generation; g != nil && g.epoch == old && g.reply != nil {
 		reply := *g.reply
 		g.reply = nil
@@ -1792,6 +1794,14 @@ func (s *voiceService) revokeDeliveryForTransition(p *voiceAttachment, ending bo
 	p.epochID++
 	s.fences[old] = p
 	return p.enqueue(deliveryItem{fence: old})
+}
+
+func (s *voiceService) retireTrainingDelivery(p *voiceAttachment) {
+	if s.operation != nil && p.delivery != nil && (p.delivery.role || p.delivery.instructor) {
+		// The delivery can outlive its generation while awaiting playback.
+		s.stopRoleTimer(s.operation)
+		s.operation.pendingRole = nil
+	}
 }
 
 func (s *voiceService) rememberTrainingInterruption(d *deliveryState, samples int, positionKnown bool) {
