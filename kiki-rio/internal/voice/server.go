@@ -2431,7 +2431,12 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	} else if kind == providerCommit && s.config.dcs != nil && s.operation.hostedTraining == nil {
 		ctx, cancel := context.WithCancel(s.operation.ctx)
 		attachment, _ := in.origin.conn.(*integrationDCSConn)
-		dcs = &dcsTurn{route: s.config.dcs, ctx: ctx, cancelCtx: cancel, routing: in.routing, prompts: s.state.prompts, actions: s.operation.dcsActions && in.origin.dcsActions, attachment: attachment}
+		dcs = &dcsTurn{
+			route: s.config.dcs, ctx: ctx, cancelCtx: cancel, routing: in.routing, prompts: s.state.prompts,
+			actions: s.operation.dcsActions && in.origin.dcsActions, attachment: attachment,
+			// Commit-driven direct turns settle unsupported proposals through the Core catalog handler.
+			deferDirectBind: s.config.respondsOnCommit,
+		}
 		op := s.operation
 		dcs.observeContext = func(current *coreContext) {
 			s.post(op.ctx, dcsContextUpdate{operation: op, current: current})

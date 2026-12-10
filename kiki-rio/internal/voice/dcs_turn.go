@@ -14,6 +14,7 @@ type dcsTurn struct {
 	missionVersion  uint64
 	missionEpoch    uint64
 	commonOnly      bool
+	deferDirectBind bool
 	relayTools      []object
 	catalog         *publicationTurn
 	actions         bool

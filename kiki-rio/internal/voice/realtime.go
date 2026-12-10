@@ -1156,8 +1156,8 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 						!rememberGrokDCSTerminal(dcsItems, inputHistory.items, &fact) {
 						fact.kind = factInvalid
 					} else if fact.kind == factDCSTool {
-						local := create.localProposals[fact.tool.Name] == kikiapp.OperationalProposal
-						if (!local && !create.route.bindCall(fact.tool, false)) || !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
+						local := create.localProposals[fact.tool.Name] != 0
+						if (!local && !create.route.bindCall(fact.tool)) || !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
 							fact.kind = factInvalid
 						} else if local {
 							fact.kind = factRioConversationTool
@@ -1246,7 +1246,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				break
 			}
 			if dcsTerminal && (create.dcsFirst || create.readFollowup) && terminalStatus != "cancelled" {
-				call, err := decodeRealtimeCall(raw, &fact, create.route)
+				call, err := decodeRealtimeCall(raw, &fact, create.route.bindCall)
 				if err != nil {
 					fact.kind = factInvalid
 					break
@@ -1408,7 +1408,7 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 }
 
 // A completed tool can stand alone or accompany one assistant audio item.
-func decodeRealtimeCall(raw []byte, fact *providerFact, route realtimeTurnRoute) (*dcsToolCall, error) {
+func decodeRealtimeCall(raw []byte, fact *providerFact, admit func(*dcsToolCall) bool) (*dcsToolCall, error) {
 	var event struct {
 		Response struct {
 			Status string `json:"status"`
@@ -1430,7 +1430,7 @@ func decodeRealtimeCall(raw []byte, fact *providerFact, route realtimeTurnRoute)
 			!validRealtimeID(item.ItemID) || !validRealtimeID(item.CallID) || !validRealtimeID(item.Name) || len(item.Arguments) > 2048 {
 			return nil, errRealtime
 		}
-		if route != nil && !route.bindCall(&item.dcsToolCall, true) {
+		if admit != nil && !admit(&item.dcsToolCall) {
 			return nil, errRealtime
 		}
 		switch len(event.Response.Output) {

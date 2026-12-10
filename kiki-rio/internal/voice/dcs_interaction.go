@@ -85,11 +85,11 @@ func (t *dcsTurn) discardResultHistory(call dcsToolCall) bool {
 	return call.readOnly() || call.publicationTool == nil && !t.dispatch.started() && t.ctx.Err() != nil
 }
 
-func (t *dcsTurn) bindCall(call *dcsToolCall, includeDirectCatalog bool) bool {
-	if t.catalog != nil || !includeDirectCatalog {
+func (t *dcsTurn) bindCall(call *dcsToolCall) bool {
+	if t.catalog != nil {
 		return t.catalog.bind(call)
 	}
-	return t.bindCoreDescriptor(call)
+	return t.deferDirectBind || t.bindCoreDescriptor(call)
 }
 
 func (t *dcsTurn) classifyCall(call *dcsToolCall) {

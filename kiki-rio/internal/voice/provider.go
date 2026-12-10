@@ -206,7 +206,7 @@ type realtimeTurnRoute interface {
 	prepareResult(dcsToolCall, object) (object, error)
 	claimResult() bool
 	discardResultHistory(dcsToolCall) bool
-	bindCall(call *dcsToolCall, includeDirectCatalog bool) bool
+	bindCall(*dcsToolCall) bool
 	classifyCall(*dcsToolCall)
 	allowsFollowupRead(*dcsToolCall) bool
 	hasOwnedRead(dcsToolCall) bool
