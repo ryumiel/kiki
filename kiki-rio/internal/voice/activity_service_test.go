@@ -1125,7 +1125,7 @@ func testActivityRelayReceipt(t *testing.T, supervised bool) {
 		return reply["publication_id"].(string)
 	}
 	p1 := publish("original", "")
-	s.activities.selection = activitySelection{kind: activityDCS, core: p.coreRelay.binding}
+	s.activities.selection = activitySelection{id: legacyCoreActivity, core: p.coreRelay.binding}
 	var outcomes []string
 	finish := func(result string, _ object) { outcomes = append(outcomes, result) }
 	if s.invokeSelectedCore(p.coreRelay, relayPublicationID(p1), "fixture_read", object{}, false, func(string, object) { t.Fatal("mismatched invocation settled") }) {

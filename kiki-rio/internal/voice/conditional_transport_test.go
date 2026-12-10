@@ -23,12 +23,12 @@ func alertFixture() object {
 func TestConditionalTransportUsesOnlySelectedCore(t *testing.T) {
 	op := &voiceOperation{ctx: context.Background()}
 	relay := &attachedCoreRelay{
-		binding: activityCoreBinding{logicalID: "core"},
+		binding: activityCoreBinding{logicalID: "core", enrollment: make(chan struct{})},
 		state:   &coreRelayState{provider: "00000000000000000000000000000001", current: coreRelayPublication{id: 1}},
 		mission: object{"core_instance_id": "core", "mission_id": "one", "generation": float64(1), "player_revision": float64(1)},
 	}
 	s := &voiceService{operation: op}
-	s.activities.selection = activitySelection{kind: activityDCS, core: relay.binding}
+	s.activities.selection = activitySelection{id: legacyCoreActivity, core: relay.binding}
 	peer := &voiceAttachment{coreRelay: relay}
 	message := object{"type": coreRelayAlertObservation, "provider_id": relay.state.provider,
 		"publication_id": "00000000000000000000000000000001", "observation": alertFixture()}
@@ -54,7 +54,7 @@ func TestConditionalTransportUsesOnlySelectedCore(t *testing.T) {
 	if op.lastConditional == nil || len(op.lastConditional.destinations) != 1 || *op.lastConditional.destinations[0].etaSeconds != 300 {
 		t.Fatalf("missing selected observation: %+v", op.lastConditional)
 	}
-	s.activities.selection.kind = activityNone
+	s.activities.selection = activitySelection{}
 	op.lastConditional = nil
 	if err := s.handleCoreRelay(peer, cmd); err != nil {
 		t.Fatal(err)
@@ -67,12 +67,12 @@ func TestConditionalTransportUsesOnlySelectedCore(t *testing.T) {
 func TestSharedNoteProjectionCarriesLandingObservation(t *testing.T) {
 	op := &voiceOperation{}
 	relay := &attachedCoreRelay{
-		binding: activityCoreBinding{logicalID: "core"},
+		binding: activityCoreBinding{logicalID: "core", enrollment: make(chan struct{})},
 		state:   &coreRelayState{provider: "00000000000000000000000000000001", current: coreRelayPublication{id: 1}},
 		mission: object{"core_instance_id": "core", "mission_id": "one", "generation": float64(1), "player_revision": float64(1)},
 	}
 	s := &voiceService{operation: op}
-	s.activities.selection = activitySelection{kind: activityDCS, core: relay.binding}
+	s.activities.selection = activitySelection{id: legacyCoreActivity, core: relay.binding}
 	peer := &voiceAttachment{coreRelay: relay}
 	observation := alertFixture()
 	observation["note_observation"] = object{

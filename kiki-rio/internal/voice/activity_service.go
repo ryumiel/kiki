@@ -108,28 +108,52 @@ func (s *voiceService) handleActivityRequest(p *voiceAttachment, m object) error
 }
 
 func (s *voiceService) applyActivity(p *voiceAttachment, request object) string {
-	before := s.activities.selection
-	if a := s.activities.client; before.kind == activityClient && a != nil && a.incarnation != "" &&
-		a.definition.id == "flight_training" && request["activity"] == a.definition.id && request["op"] == "end" {
-		s.retireClientActivityOwner(a.definition.publication.peer, false)
-		return "ok"
+	id, _ := request["activity"].(string)
+	policy, known := legacyActivity(id)
+	if !known || !s.allowsActivity(id) {
+		return "unavailable"
 	}
-	result := s.changeActivity(p, request)
-	if s.activities.selection == before {
-		return result
+	selection := &s.activities.selection
+	before := *selection
+	if request["op"] == "end" {
+		if a := s.activities.client; policy.driven && a != nil && a.definition.id == id && a.incarnation != "" {
+			s.retireClientActivityOwner(a.definition.publication.peer, false)
+			return "ok"
+		}
+		// Legacy End acts on visible selections only. An owner releases
+		// an unstarted client selection with its own publication and revision.
+		if s.activities.client != nil || !selection.end(id) {
+			return "not_selected"
+		}
+	} else {
+		if selection.id != "" {
+			return "already_selected"
+		}
+		var binding activityCoreBinding
+		if policy.core {
+			var result activityStartResult
+			binding, result = s.resolveActivityCore(p, request)
+			if result != activityStarted {
+				return activityStartStatus(result)
+			}
+		} else if !s.config.legacyHostedActivity() {
+			return "unavailable"
+		}
+		selection.start(id, binding)
+		selection.hosted = !policy.core
 	}
 	s.activities.unavailableClient = ""
 	s.activitySelectionChanged()
-	if before.kind == activityFlightTraining {
+	if before.isHosted() {
 		if s.operationMode() == "training" {
-			s.retireHostedVoice()
+			s.retireActivityVoice()
 		}
 		s.training.activity = nil
 	}
-	if s.activities.selection.kind == activityFlightTraining {
+	if selection.isHosted() {
 		s.training.selectActivity(s.config.trainingWriter)
 	}
-	if before.kind == activityDCS {
+	if before.hasCore() {
 		for peer := range s.peers {
 			if relay := peer.coreRelay; relay != nil && relay.binding == before.core {
 				s.retireCoreRelayReadSpeech(relay, relay.state.current.id)
@@ -138,30 +162,14 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 		}
 	}
 	s.broadcastActivity()
-	return result
+	return "ok"
 }
 
-func (s *voiceService) changeActivity(p *voiceAttachment, m object) string {
-	if required := s.config.requiredActivity; required != "" && m["activity"] != required {
-		return "unavailable"
-	}
-	selection := &s.activities.selection
-	kind := activityDCS
-	if m["activity"] == "flight_training" {
-		kind = activityFlightTraining
-	}
-	if m["op"] == "end" {
-		if !selection.end(kind) {
-			return "not_selected"
-		}
-		return "ok"
-	}
-	if kind == activityFlightTraining {
-		if selection.kind == activityNone && s.config.mode != "training" && s.config.hostedTraining == nil {
-			return "unavailable"
-		}
-		return activityStartStatus(selection.startFlightTraining())
-	}
+func (s *voiceService) allowsActivity(id string) bool {
+	return s.config.requiredActivity == "" || s.config.requiredActivity == id
+}
+
+func (s *voiceService) resolveActivityCore(p *voiceAttachment, m object) (activityCoreBinding, activityStartResult) {
 	candidates := s.activityCandidates()
 	target, _ := m["target_name"].(string)
 	if ref, byRef := m["target_core_ref"].(string); byRef {
@@ -170,10 +178,10 @@ func (s *voiceService) changeActivity(p *voiceAttachment, m object) string {
 		}
 		target = ref
 	}
-	return activityStartStatus(selection.startDCS(target, p.capabilityEnrollment.device, candidates))
+	return chooseActivityCore(target, p.capabilityEnrollment.device, candidates)
 }
 
-func (s *voiceService) retireHostedVoice() {
+func (s *voiceService) retireActivityVoice() {
 	op := s.operation
 	if op == nil {
 		return
@@ -321,19 +329,16 @@ func (s *voiceService) activityView() object {
 			"availability": activityAvailability(activityCoreAvailability{ready: true, missionReady: candidate.missionReady})})
 	}
 	var selected any
-	switch selection.kind {
-	case activityFlightTraining:
-		selected = object{"activity": "flight_training"}
-	case activityClient:
-		if a := s.activities.client; a.definition.id == "flight_training" && a.incarnation != "" {
-			selected = object{"activity": "flight_training"}
+	if policy, visible := legacyActivity(selection.id); visible {
+		if selection.hasCore() {
+			selected = object{"activity": selection.id, "core_ref": selection.core.logicalID,
+				"availability": activityAvailability(selection.coreAvailability(candidates))}
+		} else if a := s.activities.client; policy.driven && (a == nil || a.incarnation != "") {
+			selected = object{"activity": selection.id}
 		}
-	case activityDCS:
-		selected = object{"activity": "dcs", "core_ref": selection.core.logicalID,
-			"availability": activityAvailability(selection.coreAvailability(candidates))}
 	}
 	view := object{"selection": selected, "cores": cores}
-	if selection.kind == activityNone && s.activities.unavailableClient != "" {
+	if selection.id == "" && s.activities.unavailableClient != "" {
 		view["unavailable_client_activity"] = s.activities.unavailableClient
 	}
 	return view

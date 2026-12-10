@@ -86,9 +86,17 @@ func (s *voiceService) ownerFact(a *clientActivity, fact object) {
 	}
 }
 
-func (s *voiceService) syncClientActivityMedia() {
+func (s *voiceService) drivenActivity() *clientActivity {
 	a := s.activities.client
-	if a == nil || !a.definition.driven || a.incarnation == "" {
+	if a != nil && a.definition.driven && a.incarnation != "" {
+		return a
+	}
+	return nil
+}
+
+func (s *voiceService) syncClientActivityMedia() {
+	a := s.drivenActivity()
+	if a == nil {
 		return
 	}
 	var next clientActivityMedia

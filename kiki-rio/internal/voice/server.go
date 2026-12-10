@@ -1203,7 +1203,7 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 	if op := s.operation; op != nil && op.briefing != nil && cmd.data["operation_id"] == op.state.id {
 		switch {
 		case p.abortsHostedBriefing(cmd):
-			s.retireHostedVoice()
+			s.retireActivityVoice()
 			return
 		case cmd.kind == "utterance_start":
 			if err := p.reply(cmd, "busy", "media_active"); err != nil {
@@ -1802,7 +1802,7 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 
 func (s *voiceService) revoke(p *voiceAttachment, ending bool) error {
 	if !ending && s.operation != nil && s.operation.briefing != nil {
-		s.retireHostedVoice()
+		s.retireActivityVoice()
 		if s.current != p {
 			return net.ErrClosed
 		}
@@ -1940,20 +1940,22 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 	}
 	if _, supervised := p.conn.(*supervisedRelayConn); supervised {
 		selection := s.activities.selection
-		if !p.corePublicationReady() || selection.kind != activityDCS || selection.core != p.coreRelay.binding {
+		if !p.corePublicationReady() || !selection.hasCore() || selection.core != p.coreRelay.binding {
 			return p.replyAndStatus(c, "not_ready", "context_changed")
 		}
 	}
 	var activityOwner *clientActivity
-	if required := s.config.requiredActivity; required != "" {
-		a := s.activities.client
-		if !p.shared || a == nil || a.definition.id != required || a.incarnation == "" || !a.definition.driven || !a.ownerAuthorized() {
+	if p.shared {
+		activityOwner = s.drivenActivity()
+		if activityOwner != nil && !activityOwner.ownerAuthorized() {
 			return p.replyAndStatus(c, "not_ready", "activity_owner_required")
 		}
-		activityOwner = a
+	}
+	if required := s.config.requiredActivity; required != "" && (activityOwner == nil || activityOwner.definition.id != required) {
+		return p.replyAndStatus(c, "not_ready", "activity_owner_required")
 	}
 	var hosted *hostedTraining
-	if p.shared && s.activities.selection.kind == activityFlightTraining {
+	if p.shared && s.activities.selection.isHosted() {
 		hosted = s.config.hostedTraining
 	}
 	if p.shared && hosted == nil && (s.config.mode == "general" || s.config.mode == "dcs") {
@@ -1970,11 +1972,11 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 	}
 	p.rejectedHealthRequests = nil
 	lifetime := s.ctx
-	if attachment := supervisedVoiceOwner(p.conn); attachment != nil && hosted == nil {
-		lifetime = context.WithValue(attachment.ctx, coreAttachmentContextKey{}, attachment)
-	}
 	if activityOwner != nil {
 		lifetime = activityOwner.ctx
+	}
+	if attachment := supervisedVoiceOwner(p.conn); attachment != nil && hosted == nil {
+		lifetime = context.WithValue(attachment.ctx, coreAttachmentContextKey{}, attachment)
 	}
 	ctx, cancel := context.WithCancel(lifetime)
 	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel, dcsActions: hosted == nil && p.dcsActions,
@@ -2359,7 +2361,7 @@ func (s *voiceService) end() {
 		p.delivery = nil
 	}
 	s.training.retire(op)
-	if s.activities.selection.kind != activityFlightTraining {
+	if !s.activities.selection.isHosted() {
 		s.training.activity = nil
 	}
 	s.operation = nil

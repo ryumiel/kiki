@@ -107,7 +107,8 @@ func TestConditionalWarningContextAndActivityEnd(t *testing.T) {
 	op := &voiceOperation{ctx: ctx, provider: &realtimeProvider{}, writes: make(chan providerAction, 2)}
 	p := &voiceAttachment{attachment: &attachment{ready: true}}
 	s := &voiceService{operation: op, current: p}
-	s.activities.selection.kind = activityDCS
+	s.activities.selection = activitySelection{id: legacyCoreActivity,
+		core: activityCoreBinding{logicalID: "core", enrollment: make(chan struct{})}}
 	binding := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
 	observation := conditionalObservation{operation: op, binding: binding}
 	s.onConditionalObservation(observation)

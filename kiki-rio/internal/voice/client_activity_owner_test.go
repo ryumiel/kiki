@@ -19,6 +19,7 @@ type ownerFixturePeer struct {
 	publication  any
 	voiceState   object
 	next         int
+	activityID   string
 }
 
 func attachOwnerFixture(t *testing.T, ln net.Listener, observer bool) *ownerFixturePeer {
@@ -36,7 +37,7 @@ func attachActivityFixture(t *testing.T, ln net.Listener, observer, tasks bool) 
 	if err := conn.SetDeadline(time.Now().Add(6 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	p := &ownerFixturePeer{peer: peer{t, conn, bufio.NewReaderSize(conn, maxLine)}, next: 3}
+	p := &ownerFixturePeer{peer: peer{t, conn, bufio.NewReaderSize(conn, maxLine)}, next: 3, activityID: LegacyTrainingActivity}
 	features := []string{capabilityFeature, voiceHandoffFeature, activityFeature, clientActivityFeature, clientActivityOwnerFeature, clientActivityOutputFeature}
 	if observer {
 		features = append(features, clientActivityObserverFeature)
@@ -88,7 +89,7 @@ func (p *ownerFixturePeer) request(op string, extra object) int {
 	id := p.next
 	p.next++
 	m := object{"type": clientActivityRequest, "request_id": id, "op": op,
-		"conversation_id": p.conversation, "activity_id": "flight_training", "definition_revision": "747261696e696e670000000000000001"}
+		"conversation_id": p.conversation, "activity_id": p.activityID, "definition_revision": "747261696e696e670000000000000001"}
 	for k, v := range extra {
 		m[k] = v
 	}
@@ -365,7 +366,6 @@ func TestClientActivityOwnerRevocationFencesAdmittedProviderWrite(t *testing.T) 
 			enrollment: &capabilityEnrollment{device: [16]byte{1}, revoked: revoked}}
 	}, nil, func(cfg *serviceConfig) {
 		fixture := activityOwnerFixtureConfig()
-		cfg.requiredActivity = "flight_training"
 		cfg.activityModel, cfg.activitySpeech = fixture.activityModel, fixture.activitySpeech
 		cfg.beforeProviderWrite = func(ctx context.Context, id providerActionID) bool {
 			if id.kind == providerAppend {
@@ -387,6 +387,7 @@ func TestClientActivityOwnerRevocationFencesAdmittedProviderWrite(t *testing.T) 
 	})
 	voice := attachOwnerFixture(t, f.ln, false)
 	owner := attachOwnerFixture(t, f.ln, true)
+	owner.activityID = "workspace_review"
 	owner.admission()
 	voice.startVoice()
 	f.watch(f.peers)
@@ -415,7 +416,7 @@ func TestClientActivityOwnerRevocationFencesAdmittedProviderWrite(t *testing.T) 
 	case <-time.After(100 * time.Millisecond):
 	}
 	resumeActor <- struct{}{}
-	voice.until("activity_state", object{"selection": nil, "unavailable_client_activity": "flight_training"})
+	voice.until("activity_state", object{"selection": nil, "unavailable_client_activity": owner.activityID})
 }
 
 func TestClientActivityOwnerRevocationFencesTransportClaim(t *testing.T) {

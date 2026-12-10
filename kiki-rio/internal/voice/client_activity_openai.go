@@ -21,7 +21,7 @@ func (s personalSetup) runClientActivityModel(ctx context.Context, instructions,
 			"output": object{"format": format, "voice": personalVoice},
 		},
 	}
-	conn, err := s.openTrainingText(ctx, access, session)
+	conn, err := s.openActivityText(ctx, access, session)
 	if err != nil {
 		return nil, err
 	}

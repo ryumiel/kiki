@@ -173,7 +173,7 @@ func (s *voiceService) admitCoreRelay(p *voiceAttachment) {
 
 func (s *voiceService) detachCoreRelay(p *voiceAttachment) {
 	if relay := p.coreRelay; relay != nil {
-		if s.operation != nil && s.activities.selection.kind == activityDCS && s.activities.selection.core == relay.binding {
+		if s.operation != nil && s.activities.selection.hasCore() && s.activities.selection.core == relay.binding {
 			s.onConditionalObservation(conditionalObservation{operation: s.operation, unavailable: true})
 			s.onNoteObservation(noteObservation{operation: s.operation, unavailable: true})
 		}
@@ -232,7 +232,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		return nil
 	case coreRelayAlertObservation:
 		if s.operation == nil || relay.state.current.id != relayPublicationID(m["publication_id"]) ||
-			relay.state.provider != m["provider_id"] || s.activities.selection.kind != activityDCS ||
+			relay.state.provider != m["provider_id"] || !s.activities.selection.hasCore() ||
 			s.activities.selection.core != relay.binding || relay.mission == nil || relay.missionUnavailable {
 			return nil
 		}
@@ -258,7 +258,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 	case coreRelayTimerElapsed:
 		if relay.state.current.id == relayPublicationID(m["publication_id"]) &&
 			relay.state.provider == m["provider_id"] &&
-			s.activities.selection.kind == activityDCS &&
+			s.activities.selection.hasCore() &&
 			s.activities.selection.core == relay.binding && relay.mission != nil {
 			s.onTimerExpired(timerExpired{operation: s.operation, timerID: m["timer_id"].(string), kind: "mission"})
 		}
@@ -297,7 +297,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			relay.mission, _ = missionState["binding"].(object)
 			relay.missionUnavailable = missionUnavailable
 			relay.validity = relayObservationValidity(m["observation_validity"])
-			selected := s.operation != nil && s.activities.selection.kind == activityDCS && s.activities.selection.core == relay.binding
+			selected := s.operation != nil && s.activities.selection.hasCore() && s.activities.selection.core == relay.binding
 			if selected {
 				if !missionUnavailable {
 					s.operation.observeSharedFlight(relay.flightBinding())
@@ -456,7 +456,7 @@ func (relay *attachedCoreRelay) retireConversation(id string) {
 // forward a call, and selecting a Core never exposes a separate Rio credential.
 func (s *voiceService) invokeSelectedCore(bound *attachedCoreRelay, publication uint64, name string, args object, readOnly bool, finish func(string, object)) bool {
 	selection := s.activities.selection
-	if selection.kind != activityDCS || args == nil {
+	if !selection.hasCore() || args == nil {
 		return false
 	}
 	for p := range s.peers {
@@ -481,7 +481,7 @@ func (s *voiceService) bindActivityGeneration(g *generation, p *voiceAttachment)
 	}
 	g.activityBound = true
 	g.activityRevision = s.activities.selectionRevision
-	if s.activities.selection.kind != activityDCS {
+	if !s.activities.selection.hasCore() {
 		return
 	}
 	for peer := range s.peers {

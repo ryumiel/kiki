@@ -52,27 +52,27 @@ func (b *hostedBriefingStart) current(s *voiceService) bool {
 	return attached && s.current == b.peer && b.peer.ready && b.peer.activityAccess() &&
 		b.peer.capabilityEnrollment.active() && b.peer.epoch == b.epoch && !b.epoch.revoked.Load() &&
 		s.shared.id == b.conversation && s.voiceRevision == b.voiceRevision &&
-		s.activities.selection.kind == activityFlightTraining && s.activities.selectionRevision == b.activityRevision
+		s.activities.selection.isHosted() && s.activities.selectionRevision == b.activityRevision
 }
 
 func (s *voiceService) requestHostedBriefing(g *generation) string {
 	p := g.origin
 	if s.config.hostedTraining == nil || !p.voiceHandoff || !p.activityAccess() || !p.ready ||
-		s.operationMode() != "general" || s.activities.selection.kind == activityDCS {
+		s.operationMode() != "general" || s.activities.selection.hasCore() {
 		return "unavailable"
 	}
 	if g.activityRevision != s.activities.selectionRevision {
 		return "stale"
 	}
 	conversationID, voiceRevision := s.shared.id, s.voiceRevision
-	result := s.applyActivity(p, object{"op": "start", "activity": "flight_training"})
+	result := s.applyActivity(p, object{"op": "start", "activity": LegacyTrainingActivity})
 	if result != "ok" && result != "already_selected" {
 		return result
 	}
 	if _, attached := s.peers[p]; !attached || s.current != p {
 		return "unavailable"
 	}
-	s.retireHostedVoice()
+	s.retireActivityVoice()
 	if s.current != p || !p.ready || s.operation != nil {
 		return "unavailable"
 	}
@@ -115,11 +115,11 @@ func (s *voiceService) beginHostedBriefing(op *voiceOperation) {
 
 func (s *voiceService) endHostedTrainingByVoice(op *voiceOperation, p *voiceAttachment, text string) bool {
 	if op.hostedTraining == nil || s.current != p || !p.ready || !p.voiceHandoff || !p.activityAccess() ||
-		!p.capabilityEnrollment.active() || s.activities.selection.kind != activityFlightTraining ||
+		!p.capabilityEnrollment.active() || !s.activities.selection.isHosted() ||
 		!strings.EqualFold(strings.TrimRight(strings.TrimSpace(text), ".!?"), "end flight training") {
 		return false
 	}
-	s.applyActivity(p, object{"op": "end", "activity": "flight_training"})
+	s.applyActivity(p, object{"op": "end", "activity": LegacyTrainingActivity})
 	return true
 }
 

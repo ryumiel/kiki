@@ -472,7 +472,10 @@ OpenAI and Grok consume the same activity tool definitions through their
 existing realtime adapters. Version 1 supports one response continuation for
 a read-only tool. The deterministic provider can exercise one zero-argument
 tool and return fixture PCM after settlement. Its PCM does not depend on the
-result content. Existing clients can continue using `activity-selection/1`
+result content. Rio associates voice work for a driven activity with its active owner
+incarnation, including on a General listener. The registered owner publication,
+current operation and media epoch must still authorize dispatch. Existing clients
+can continue using `activity-selection/1`
 without negotiating the module protocol. The shared conversation schema
 defines the request, reply and invocation frames.
 

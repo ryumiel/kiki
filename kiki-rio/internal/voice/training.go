@@ -565,21 +565,6 @@ func (p *trainingProvider) recoverDirector(ctx context.Context) error {
 	return nil
 }
 
-func newTrainingProvider(sockets map[string]*websocket.Conn) (*trainingProvider, error) {
-	trans, director, instructor := sockets["transcription"], sockets["director"], sockets["instructor"]
-	if trans == nil || director == nil || instructor == nil || trans == director || trans == instructor || director == instructor {
-		for _, socket := range sockets {
-			if socket != nil {
-				socket.CloseNow()
-			}
-		}
-		return nil, errPersonalSetup
-	}
-	transcription := newRealtimeProvider(trans)
-	transcription.trainingInput = true
-	return &trainingProvider{transcription: transcription, director: director, directorRecovery: make(chan struct{}, 1), instructor: newRealtimeProvider(instructor), inputs: make(chan trainingInput, 1)}, nil
-}
-
 func (p *trainingProvider) acceptTrainingInput(input trainingInput) bool {
 	select {
 	case p.inputs <- input:
@@ -747,20 +732,4 @@ func (p *trainingProvider) close() {
 		}
 		p.instructor.close()
 	})
-}
-
-func (s personalSetup) connectTrainingProvider(ctx context.Context, _ object) (streamingProvider, error) {
-	sockets, credential, err := s.connectTrainingWithCapabilities(ctx)
-	if err != nil {
-		return nil, err
-	}
-	p, err := newTrainingProvider(sockets)
-	if err != nil {
-		credential.close()
-		return nil, err
-	}
-	p.installAssessor(credential.openAssessor)
-	p.installDirectorRecovery(credential.openDirector)
-	p.credentialsClose = credential.close
-	return p, nil
 }

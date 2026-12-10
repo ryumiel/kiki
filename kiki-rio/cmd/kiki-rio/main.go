@@ -113,7 +113,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	managed := command != "" || *provider == "deterministic" || *pairingProfile != ""
 	requiredActivity := ""
 	if *mode == "training" {
-		requiredActivity = "flight_training"
+		requiredActivity = voice.LegacyTrainingActivity
 	}
 	if managed && (usesCore || (requiredActivity != "" && (command != "" || *pairingProfile == ""))) {
 		return errors.New("managed Rio requires General mode without DCS")

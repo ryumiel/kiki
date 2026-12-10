@@ -16,6 +16,7 @@ func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
 		capabilityEnrollment: capabilityEnrollment{device: [16]byte{1}, revoked: make(chan struct{})},
 	}
 	relay := &attachedCoreRelay{
+		binding:      activityCoreBinding{logicalID: "core", enrollment: peer.capabilityEnrollment.revoked},
 		state:        newCoreRelayState("core", nil),
 		mission:      object{"core_instance_id": "core", "mission_id": "Elvis54", "generation": 1, "player_revision": 1},
 		capabilities: []object{{"id": "checklist", "readOnly": true, "tool": dcsTool("query_checklist_status", "Read checklist", object{})}},
@@ -23,7 +24,7 @@ func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
 	peer.coreRelay = relay
 	s := &voiceService{operation: &voiceOperation{ctx: context.Background()}, peers: map[*voiceAttachment]struct{}{peer: {}}}
 	s.config.mode = "general"
-	s.activities.selection = activitySelection{kind: activityDCS, core: relay.binding}
+	s.activities.selection = activitySelection{id: legacyCoreActivity, core: relay.binding}
 	before := s.selectedFlightBinding()
 	relay.mission["generation"] = 2
 	for _, tc := range []struct {
