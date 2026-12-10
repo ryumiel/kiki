@@ -13,7 +13,6 @@ import (
 
 type frontendPeer interface {
 	owns(net.Conn) bool
-	ownsCore(net.Conn) bool
 	close()
 }
 
@@ -32,12 +31,6 @@ func frontendLifetime(stdin io.Reader) (*os.File, error) {
 func serveFrontend(ctx context.Context, address, credential string, stdin io.Reader, stdout io.Writer, serve providerServer) error {
 	return serveSupervised(ctx, address, stdin, stdout, func(ctx context.Context, ln net.Listener, _ frontendPeer) error {
 		return serve(ctx, ln, credential)
-	})
-}
-
-func serveIntegrationDCS(ctx context.Context, address string, stdin io.Reader, stdout io.Writer, route *voice.DCSRoute, serve func(context.Context, net.Listener) error) error {
-	return serveSupervised(ctx, address, stdin, stdout, func(ctx context.Context, ln net.Listener, parent frontendPeer) error {
-		return serve(ctx, voice.IntegrationDCSListener(ctx, ln, route, parent.owns, parent.ownsCore))
 	})
 }
 

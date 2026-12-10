@@ -2198,7 +2198,7 @@ impl RuntimeWiring {
                                     .protected
                                     .as_ref()
                                     .map(|(connector, _)| connector.clone()),
-                                core_relay: inputs.protected.as_ref().map(|_| {
+                                core_relay: (inputs.protected.is_some() || inputs.uses_owned_foreground()).then(|| {
                                     let instance = self.runtime_instance_id.clone();
                                     let runtime = self.core_runtime.clone();
                                     let world = self.world_model.clone();

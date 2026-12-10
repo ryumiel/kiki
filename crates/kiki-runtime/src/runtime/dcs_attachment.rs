@@ -126,7 +126,7 @@ pub(crate) struct DcsAttachmentIssuer {
     not(all(any(windows, target_os = "macos"), feature = "audio-hardware")),
     allow(dead_code)
 )]
-pub(super) enum OwnedDcsEvent {
+pub(crate) enum OwnedDcsEvent {
     Ready(Arc<DcsAttachmentGrant>),
     Transcript {
         grant: Arc<DcsAttachmentGrant>,
@@ -154,7 +154,7 @@ pub(crate) enum CoreDcsEndpoint {
 }
 
 impl DcsAttachmentIssuer {
-    pub(super) fn set_event_sink(&self, sink: tokio::sync::mpsc::Sender<OwnedDcsEvent>) {
+    pub(crate) fn set_event_sink(&self, sink: tokio::sync::mpsc::Sender<OwnedDcsEvent>) {
         let _ = self.events.set(sink);
     }
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
@@ -319,10 +319,6 @@ pub(crate) struct DcsAttachmentLease(Arc<DcsAttachmentGrant>);
 
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 impl DcsAttachmentLease {
-    pub(crate) fn token(&self) -> &str {
-        &self.0.token
-    }
-
     pub(crate) fn weak_grant(&self) -> std::sync::Weak<DcsAttachmentGrant> {
         Arc::downgrade(&self.0)
     }
@@ -338,258 +334,5 @@ impl Drop for DcsAttachmentLease {
             .launch
             .publish_voice_state(crate::supervisor::VoiceStatusUpdate::ClearReady);
         self.0.active.send_replace(false);
-    }
-}
-
-#[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
-mod tests {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::Duration;
-
-    use futures_util::{SinkExt, StreamExt};
-    use kiki_core::config_registry::NetworkConfig;
-    use kiki_desktop_contracts::rio_voice::RioProvider;
-    use serde_json::json;
-    use tokio::{
-        io::{AsyncReadExt, AsyncWriteExt, BufWriter},
-        net::{TcpListener, TcpStream},
-        sync::{broadcast, mpsc, oneshot, RwLock},
-        time::timeout,
-    };
-    use tokio_tungstenite::tungstenite::Message;
-
-    use super::*;
-    use crate::{
-        configuration::ConfigurationOwner,
-        runtime::{CoreRuntime, WorldModel},
-        supervisor::{ProcessManager, RioPreferences},
-    };
-
-    #[tokio::test]
-    #[ignore = "requires an isolated KIKI_DATA_DIR and explicitly staged native Go Rio"]
-    async fn supervised_dcs_authorizes_the_same_socket_and_revokes_on_reconnect_and_stop() {
-        timeout(Duration::from_secs(20), async {
-            let profile = std::path::PathBuf::from(std::env::var_os("KIKI_DATA_DIR").unwrap());
-            assert!(profile.is_dir());
-            let binary = std::env::var_os("KIKI_TEST_OWNED_RIO_EXE").unwrap();
-            let workspace = tempfile::tempdir().unwrap();
-            let dir = workspace.path().join("kiki-rio");
-            std::fs::create_dir(&dir).unwrap();
-            std::fs::copy(
-                binary,
-                ProcessManager::foreground_executable_beside(&dir.join("unused")),
-            )
-            .unwrap();
-            assert!(!ProcessManager::foreground_executable_beside(
-                &std::env::current_exe().unwrap()
-            )
-            .exists());
-
-            let ip = std::env::var("KIKI_TEST_DCS_LOCAL_IPV4").unwrap_or_else(|_| "127.0.0.1".into());
-            let ip = ip.parse::<std::net::Ipv4Addr>().unwrap();
-            assert!(!ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast());
-            let listener = TcpListener::bind((ip, 0)).await.unwrap();
-            let state_listener = TcpListener::bind((ip, 0)).await.unwrap();
-            let address = listener.local_addr().unwrap();
-            let network = NetworkConfig {
-                bind_host: address.ip().to_string(),
-                ws_port: address.port(),
-                http_port: state_listener.local_addr().unwrap().port(),
-                ..NetworkConfig::default()
-            };
-            let (commands, mut command_rx) = mpsc::channel(1);
-            let (overlay, _) = broadcast::channel(4);
-            let core = CoreRuntime::new(commands, false, overlay.clone(), None, None, None);
-            let issuer = core.dcs_attachments.clone();
-            let core = Arc::new(RwLock::new(core));
-            let world = Arc::new(RwLock::new(WorldModel::default()));
-            let manager = ProcessManager::new(workspace.path().into(), network.clone()).unwrap();
-            let core_token: Arc<str> = "fixture-general-ipc-token".into();
-            manager.set_integration_dcs_issuer(issuer.clone());
-            #[cfg(windows)]
-            manager.select_integration_rio_path(crate::supervisor::IntegrationRioPath::Foreground);
-            let (shutdown, rx) = broadcast::channel(1);
-            let (bound, audio_ready) = oneshot::channel();
-            bound.send(()).unwrap();
-            let connected = Arc::new(AtomicBool::new(false));
-            let (transcripts, mut transcript_rx) = broadcast::channel(4);
-            let scoped_reads = Arc::new(AtomicUsize::new(0));
-            let reads = scoped_reads.clone();
-            let verify = issuer.scoped_http_reads();
-            let http_policy: Arc<kiki_api::server::ScopedRioReadPolicy> = Arc::new(move |token, local, peer| {
-                let grant = verify(token, local, peer);
-                if grant.is_some() {
-                    reads.fetch_add(1, Ordering::Relaxed);
-                }
-                grant
-            });
-            let streams = kiki_api::StreamBroadcaster::new(
-                Box::new(kiki_dcs::dcs_bios::DcsBiosParser::new()),
-                "fixture-core".into(),
-                Box::new(kiki_dcs::dcs_bios::DcsControlCatalog::new(Default::default())),
-            );
-            let http_server = tokio::spawn(kiki_api::server::serve_http_listener_with_scoped_reads(
-                state_listener, core.clone(), world.clone(), streams, connected.clone(),
-                shutdown.subscribe(), Some(core_token.clone()), Some(http_policy),
-            ));
-            let server = crate::runtime::ws_task::serve_ws_listener(
-                listener,
-                core,
-                world,
-                rx,
-                overlay,
-                transcripts,
-                broadcast::channel(4).0,
-                connected.clone(),
-                Some(core_token.clone()),
-                Arc::new(AtomicBool::new(false)),
-                audio_ready,
-                Arc::new(network),
-            );
-            let configuration = ConfigurationOwner::fixture();
-            configuration
-                .replace_rio_preferences(
-                    &serde_json::to_vec(&RioPreferences {
-                        provider: RioProvider::OpenAi,
-                        openai_auth_path: Some(profile.join("absent-openai.json")),
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
-            let err = manager.start_integration_rio(&configuration).unwrap_err();
-            assert!(matches!(
-                err,
-                crate::error::RuntimeError::Process(crate::error::ProcessError::ProcessSpawn { source })
-                    if source.kind() == io::ErrorKind::PermissionDenied
-            ));
-            manager.set_core_ipc_token(core_token);
-            manager.start_integration_rio(&configuration).unwrap();
-            // Issue the grant before registering Core's voice event sink.
-            let connection = manager.connect_integration_foreground_rio().await.unwrap();
-            let server = tokio::spawn(server);
-            let (mut voice, generation) = hello_connected(connection).await;
-            let (grant, token) = {
-                let lock = issuer.current.lock().unwrap();
-                let grant = lock.as_ref().unwrap().clone();
-                (grant.clone(), grant.token.clone())
-            };
-            assert!(grant.admit(|| ()).is_ok());
-            assert!(!connected.load(std::sync::atomic::Ordering::Acquire));
-            assert_foreign_control_rejected(address, &token).await;
-            voice
-                .send(&json!({"type":"media_ready", "request_id":2, "ready":true}))
-                .await
-                .unwrap();
-            loop {
-                let response = voice.read().await.unwrap();
-                if response["type"] == "reply" && response["request_id"] == 2 {
-                    assert_eq!(response["result"], "ok");
-                    grant.report_voice_message(&response, None).unwrap();
-                    break;
-                }
-            }
-            while !connected.load(std::sync::atomic::Ordering::Acquire) {
-                tokio::task::yield_now().await;
-            }
-            let transcript = json!({"type":"transcript", "operation_id":"fixture-operation", "speaker":"pilot", "final":true, "text":"fixture transcript"});
-            grant.report_voice_message(&transcript, Some("previous")).unwrap();
-            grant.report_voice_message(&transcript, Some("fixture-operation")).unwrap();
-            assert_eq!(transcript_rx.recv().await.unwrap().text, "fixture transcript");
-            assert!(transcript_rx.try_recv().is_err());
-            voice
-                .send(&json!({"type":"start", "request_id":3}))
-                .await
-                .unwrap();
-            loop {
-                let response = voice.read().await.unwrap();
-                if response["type"] == "reply" && response["request_id"] == 3 {
-                    assert_eq!(response["reason"], "openai_auth_required");
-                    assert_ne!(scoped_reads.load(Ordering::Relaxed), 0);
-                    break;
-                }
-            }
-            // Exercise the shared TCP fence with bytes buffered before
-            // retirement and a flush attempted afterwards.
-            let pair = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let client = TcpStream::connect(pair.local_addr().unwrap()).await.unwrap();
-            let (mut opposite, _) = pair.accept().await.unwrap();
-            let (_scope, scope) = tokio::sync::watch::channel(Some(grant.clone()));
-            let mut buffered = BufWriter::new(crate::runtime::ws_connection::CoreControlStream::new(client, scope));
-            buffered.write_all(b"queued fixture result").await.unwrap();
-            grant.launch.publish_voice_state(crate::supervisor::VoiceStatusUpdate::Report(
-                kiki_desktop_contracts::rio_voice::RioVoiceState::Ready,
-            )).unwrap();
-            assert_eq!(manager.get_status()[0].rio_voice.as_ref().unwrap().state,
-                kiki_desktop_contracts::rio_voice::RioVoiceState::Ready);
-            drop(voice);
-            assert!(manager.get_status()[0].rio_voice.is_none());
-            assert!(grant.admit(|| ()).is_err());
-            assert!(grant.report_voice_message(&transcript, Some("fixture-operation")).is_err());
-            assert!(matches!(grant.poll_active::<()>(|| panic!("retired response polled")), std::task::Poll::Ready(None)));
-            assert_eq!(buffered.flush().await.unwrap_err().kind(), io::ErrorKind::NotConnected);
-            drop(buffered);
-            let mut bytes = Vec::new();
-            opposite.read_to_end(&mut bytes).await.unwrap();
-            assert!(bytes.is_empty());
-            while connected.load(std::sync::atomic::Ordering::Acquire) {
-                tokio::task::yield_now().await;
-            }
-            let (replacement, same_generation) = hello(&manager).await;
-            assert_eq!(generation, same_generation);
-            let replacement_grant = issuer.current.lock().unwrap().as_ref().unwrap().clone();
-            assert_ne!(replacement_grant.token, token);
-            assert_foreign_control_rejected(address, &token).await;
-            assert!(replacement_grant.admit(|| ()).is_ok());
-            manager.stop_rio().unwrap();
-            assert!(replacement_grant.admit(|| ()).is_err());
-            assert!(grant.admit(|| ()).is_err());
-            drop(replacement);
-            assert!(command_rx.try_recv().is_err());
-            shutdown.send(()).unwrap();
-            server.await.unwrap();
-            http_server.await.unwrap();
-        })
-        .await
-        .unwrap();
-    }
-
-    async fn hello(
-        manager: &ProcessManager,
-    ) -> (crate::runtime::rio_v3_attachment::Framed, String) {
-        hello_connected(manager.connect_integration_foreground_rio().await.unwrap()).await
-    }
-
-    async fn hello_connected(
-        connection: crate::supervisor::OwnedRioConnection,
-    ) -> (crate::runtime::rio_v3_attachment::Framed, String) {
-        let (stream, generation, retirement) = connection.into_parts();
-        let mut framed =
-            crate::runtime::rio_v3_attachment::Framed::from_owned_stream(stream, retirement);
-        framed
-            .send(&json!({"type":"hello", "request_id":1, "version":3}))
-            .await
-            .unwrap();
-        let reply = framed.read().await.unwrap();
-        assert_eq!(reply["type"], "hello_reply");
-        assert_eq!(reply["result"], "ok");
-        assert_eq!(reply["mode"], "dcs");
-        (framed, generation)
-    }
-
-    async fn assert_foreign_control_rejected(address: SocketAddr, token: &str) {
-        let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
-            .await
-            .unwrap();
-        assert!(socket.next().await.unwrap().is_ok());
-        socket
-            .send(Message::Text(
-                json!({"type":"handshake", "role":"rio", "version":"0.1.0", "auth_token":token})
-                    .to_string(),
-            ))
-            .await
-            .unwrap();
-        let reply = socket.next().await.unwrap().unwrap();
-        let reply: serde_json::Value = serde_json::from_str(reply.to_text().unwrap()).unwrap();
-        assert_eq!(reply["type"], "shutdown");
     }
 }

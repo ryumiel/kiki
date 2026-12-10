@@ -31,6 +31,28 @@ func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testi
 	t.Run("end with a writing call keeps General voice", func(t *testing.T) { testSelectedActivityTool(t, "end_while_writing") })
 }
 
+func TestSupervisedRelayRetainsOriginalOperationOutcomes(t *testing.T) {
+	t.Run("confirmed", func(t *testing.T) {
+		testSelectedActivityTool(t, "execute_checklist", "supervised_receipt")
+	})
+	t.Run("unknown", func(t *testing.T) {
+		testSelectedActivityTool(t, "end_while_writing", "supervised_receipt")
+	})
+}
+
+type supervisedRelayFixtureListener struct {
+	net.Listener
+	ctx context.Context
+}
+
+func (l supervisedRelayFixtureListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return newSupervisedRelayConn(l.ctx, conn), nil
+}
+
 func TestRegisteredIntegrationActivityUsesCorePublication(t *testing.T) {
 	testSelectedActivityTool(t, "registered_mission_clock")
 }
@@ -132,6 +154,10 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	if len(readRetirement) != 0 {
 		stage = readRetirement[0]
 	}
+	supervisedReceipt := stage == "supervised_receipt"
+	if supervisedReceipt {
+		stage = ""
+	}
 	writerEntered, writerRelease := make(chan struct{}), make(chan struct{})
 	releaseWriter := sync.OnceFunc(func() { close(writerRelease) })
 	t.Cleanup(releaseWriter)
@@ -142,6 +168,9 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 				match: func(frame []byte) bool {
 					return bytes.Contains(frame, []byte(`"type":"status"`)) && bytes.Contains(frame, []byte(`"reason":"output_active"`))
 				}}
+		}
+		if supervisedReceipt {
+			return supervisedRelayFixtureListener{Listener: ln, ctx: t.Context()}
 		}
 		capabilities := &capabilityFixtureListener{Listener: ln}
 		if tool == savedProgramToolName {
@@ -159,8 +188,10 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 				}
 			}
 		}
-		c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
-			return coreRelayGrant{coreRef: fixtureCoreRef, name: "Isolated Core"}, e.device == ([16]byte{1})
+		if !supervisedReceipt {
+			c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
+				return coreRelayGrant{coreRef: fixtureCoreRef, name: "Isolated Core"}, e.device == ([16]byte{1})
+			}
 		}
 	})
 	conn, err := net.DialTimeout("tcp", f.ln.Addr().String(), time.Second)
@@ -521,6 +552,10 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		}
 		p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"],
 			"call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{}})
+		if supervisedReceipt {
+			assertSupervisedOutcomeAfterEnd(t, p, op, "unknown")
+			return
+		}
 		sendTurn(p, op, 9, 2, pcm)
 		f.commit(pcm)
 		f.provider(f.committed("general-pilot"))
@@ -536,6 +571,28 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	var result object
 	if item["call_id"] != "checklist-call" || json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result["outcome"] != "executed" {
 		t.Fatal(item)
+	}
+	if supervisedReceipt {
+		assertSupervisedOutcomeAfterEnd(t, p, op, "executed")
+	}
+}
+
+func assertSupervisedOutcomeAfterEnd(t *testing.T, p peer, operation any, expected string) {
+	t.Helper()
+	p.send(object{"type": "end", "request_id": 80, "operation_id": operation})
+	end := hostedRead(p, "reply", func(m object) bool { return m["request_id"] == float64(80) })
+	if end["result"] != "ok" || end["operation_id"] != nil {
+		t.Fatal(end)
+	}
+	p.send(object{"type": "outcomes", "request_id": 81, "operation_id": operation})
+	snapshot := hostedRead(p, "outcomes_snapshot", nil)
+	records := snapshot["records"].([]any)
+	if snapshot["request_id"] != float64(81) || snapshot["operation_id"] != operation || snapshot["retention"] != "retained" || len(records) != 1 {
+		t.Fatal(snapshot)
+	}
+	record := records[0].(object)
+	if record["operation_id"] != operation || record["result"] != expected || record["trace_id"] == "" {
+		t.Fatal(record)
 	}
 }
 
@@ -1004,16 +1061,31 @@ func testActivityAndRelayNegotiation(t *testing.T, registered bool) {
 }
 
 func TestActivityRelayReceiptSettlesOlderWritingRevision(t *testing.T) {
+	t.Run("protected", func(t *testing.T) { testActivityRelayReceipt(t, false) })
+	t.Run("verified supervisor", func(t *testing.T) { testActivityRelayReceipt(t, true) })
+}
+
+func testActivityRelayReceipt(t *testing.T, supervised bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &voiceService{ctx: ctx, peers: make(map[*voiceAttachment]struct{})}
 	t.Cleanup(func() { cancel(); s.workers.Wait() })
 	s.shared.open()
 	enrollment := make(chan struct{})
-	s.config.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
-		return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture Core"}, e.revoked == enrollment
-	}
 	var providerFrames []object
-	p := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{device: [16]byte{1}, revoked: enrollment}, out: make(chan deliveryItem, 8)}
+	p := &voiceAttachment{out: make(chan deliveryItem, 8)}
+	if supervised {
+		local, remote := net.Pipe()
+		t.Cleanup(func() { _ = remote.Close() })
+		owner := newSupervisedRelayConn(ctx, local)
+		t.Cleanup(func() { _ = owner.Close() })
+		p.conn = owner
+		p.capabilityEnrollment.device, p.capabilityEnrollment.revoked = owner.PairingCapabilityEnrollment()
+	} else {
+		s.config.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
+			return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture Core"}, e.revoked == enrollment
+		}
+		p.capabilityEnrollment = capabilityEnrollment{device: [16]byte{1}, revoked: enrollment}
+	}
 	p.attachment = &attachment{shared: true, send: func(frame object) error { providerFrames = append(providerFrames, frame); return nil }}
 	s.peers[p] = struct{}{}
 	s.admitCoreRelay(p)
@@ -1127,5 +1199,20 @@ func TestActivityRelayReceiptSettlesOlderWritingRevision(t *testing.T) {
 	settle(unconfirmed, p1)
 	if !reflect.DeepEqual(outcomes, []string{"executed", "unknown"}) || len(p.out) != 0 {
 		t.Fatal(outcomes)
+	}
+	if supervised {
+		current := publish("replacement", p3)
+		if !s.invokeSelectedCore(p.coreRelay, relayPublicationID(current), "fixture_effect", object{}, false, finish) {
+			t.Fatal("replacement effect was not queued")
+		}
+		queued := (<-p.out).coreRelay
+		_ = p.conn.Close()
+		if queued.beginWrite() {
+			t.Fatal("queued dispatch crossed socket retirement")
+		}
+		s.detachCoreRelay(p)
+		if !reflect.DeepEqual(outcomes, []string{"executed", "unknown", "rejected"}) {
+			t.Fatal(outcomes)
+		}
 	}
 }

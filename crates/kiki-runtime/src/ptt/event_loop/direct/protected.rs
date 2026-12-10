@@ -13,11 +13,14 @@ use kiki_desktop_contracts::shared_conversation::{Cursor, FrameKind};
 use kiki_desktop_contracts::voice_handoff::{self, VoiceRole, VoiceState};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncRead, BufReader, ReadBuf};
+use tokio::net::TcpStream;
+
+use crate::supervisor::RioLaunchRetirement;
 
 use crate::audio::DesktopAdmission;
 use crate::protected_rio_transport::{
     ActivityRequest, ConversationRef, ConversationRestart, FrameStep, ProtectedRioAlpn,
-    ProtectedRioFrame, ProtectedRioStream, RestartRequest,
+    ProtectedRioFrame, ProtectedRioIo, ProtectedRioStream, RestartRequest,
 };
 use crate::runtime::rio_v3_attachment::{Attachment, Framed};
 
@@ -68,15 +71,35 @@ impl PeerSocket {
         Self::Protected(Box::new(ProtectedFramed::new(stream)))
     }
 
-    pub(super) fn retirement(&self) -> Option<crate::supervisor::RioLaunchRetirement> {
+    pub(super) fn new_supervised(
+        stream: TcpStream,
+        launch: RioLaunchRetirement,
+    ) -> io::Result<Self> {
+        let mut framed = ProtectedFramed::new(Box::new(SupervisedSharedStream {
+            socket: Some(stream),
+            launch: launch.clone(),
+            pending: Vec::new(),
+            contract: supervised_shared_contract()?,
+        }));
+        framed.launch = Some(launch);
+        Ok(Self::Protected(Box::new(framed)))
+    }
+
+    pub(super) fn retirement(&self) -> Option<RioLaunchRetirement> {
         match self {
             Self::Tcp(socket) => socket.retirement(),
-            Self::Protected(_) => None,
+            Self::Protected(socket) => socket.launch.clone(),
         }
     }
 
     pub(super) fn is_retired(&self) -> bool {
-        matches!(self, Self::Tcp(socket) if socket.is_retired())
+        match self {
+            Self::Tcp(socket) => socket.is_retired(),
+            Self::Protected(socket) => socket
+                .launch
+                .as_ref()
+                .is_some_and(|launch| launch.while_active(|| Ok(())).is_err()),
+        }
     }
 
     pub(super) fn try_write_tcp(&self, bytes: &[u8]) -> io::Result<usize> {
@@ -178,6 +201,94 @@ impl ProtectedFramed {
     }
 }
 
+/// Shared framing over the TCP socket verified by the native supervisor.
+struct SupervisedSharedStream {
+    socket: Option<TcpStream>,
+    launch: RioLaunchRetirement,
+    pending: Vec<u8>,
+    contract: &'static jsonschema::JSONSchema,
+}
+
+fn supervised_shared_contract() -> io::Result<&'static jsonschema::JSONSchema> {
+    const SHARED: &str =
+        include_str!("../../../../../../contracts/rio-shared-conversation-v1.schema.json");
+    const VOICE: &str = include_str!("../../../../../../contracts/rio-voice-v3.schema.json");
+    static CONTRACT: std::sync::OnceLock<Option<jsonschema::JSONSchema>> =
+        std::sync::OnceLock::new();
+    CONTRACT
+        .get_or_init(|| {
+            let mut server: Value = serde_json::from_str(SHARED).ok()?;
+            let voice: Value = serde_json::from_str(VOICE).ok()?;
+            server["$ref"] = Value::from("#/definitions/server");
+            jsonschema::JSONSchema::options()
+                .with_document(voice["$id"].as_str()?.to_owned(), voice)
+                .compile(&server)
+                .ok()
+        })
+        .as_ref()
+        .ok_or_else(|| io::Error::other("cannot load Rio shared server contract"))
+}
+
+impl ProtectedRioIo for SupervisedSharedStream {
+    fn alpn(&self) -> ProtectedRioAlpn {
+        ProtectedRioAlpn::SharedConversation
+    }
+
+    fn validate_shared_server_frame(&self, frame: &Value) -> io::Result<()> {
+        if self.contract.is_valid(frame) {
+            Ok(())
+        } else {
+            Err(io::Error::from(io::ErrorKind::InvalidData))
+        }
+    }
+
+    fn poll_read_plain(
+        &mut self,
+        cx: &mut Context<'_>,
+        dst: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let socket = self.socket.as_mut().ok_or(io::ErrorKind::NotConnected)?;
+        self.launch
+            .while_active(|| Ok(Pin::new(socket).poll_read(cx, dst)))?
+    }
+
+    fn poll_write_ready(&self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let socket = self.socket.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        self.launch
+            .while_active(|| Ok(socket.poll_write_ready(cx)))?
+    }
+
+    fn try_queue_plain(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let count = bytes.len().min(4096);
+        self.pending.extend_from_slice(&bytes[..count]);
+        Ok(count)
+    }
+
+    fn try_flush_tls(&mut self) -> io::Result<()> {
+        let socket = self.socket.as_ref().ok_or(io::ErrorKind::NotConnected)?;
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let count = self
+            .launch
+            .while_active(|| socket.try_write(&self.pending))?;
+        if count == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        self.pending.drain(..count);
+        if self.pending.is_empty() {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::WouldBlock.into())
+        }
+    }
+
+    fn abort(&mut self) {
+        self.pending.clear();
+        self.socket.take();
+    }
+}
+
 struct PlainReader(ProtectedRioStream);
 
 impl AsyncRead for PlainReader {
@@ -191,6 +302,7 @@ impl AsyncRead for PlainReader {
 }
 
 pub(super) struct ProtectedFramed {
+    pub(super) launch: Option<RioLaunchRetirement>,
     reader: BufReader<PlainReader>,
     incoming: Vec<u8>,
     shared: Option<SharedCatchup>,
@@ -205,6 +317,7 @@ pub(super) struct ProtectedFramed {
     activities: ActivityClient,
     activity_epoch: String,
     pending_activity: Option<(u32, ActivityRequest)>,
+    supervised_activity: Option<u32>,
     activity_list: Option<ActivityList>,
     voice_state: Option<VoiceState>,
     pending_voice: Option<(u32, RestartRequest)>,
@@ -264,6 +377,7 @@ impl ProtectedFramed {
             .as_ref()
             .and_then(|_| stream.take_verified_core_relay());
         Self {
+            launch: None,
             reader: BufReader::new(PlainReader(stream)),
             incoming: Vec::new(),
             shared,
@@ -278,6 +392,7 @@ impl ProtectedFramed {
             activities: ActivityClient::default(),
             activity_epoch: uuid::Uuid::new_v4().simple().to_string(),
             pending_activity: None,
+            supervised_activity: None,
             activity_list: None,
             voice_state: None,
             pending_voice: None,
@@ -407,7 +522,35 @@ impl ProtectedFramed {
                 .is_some_and(|(conversation, _)| message["conversation_id"] == conversation)
     }
 
-    pub(super) fn activity_write_is_current(&self, message: &Value) -> bool {
+    pub(super) fn queue_supervised_activity(&mut self, attachment: &mut Attachment) {
+        if self.launch.is_none() || self.supervised_activity.is_some() {
+            return;
+        }
+        let frame = self.core_relay.as_ref().and_then(|relay| {
+            let id = attachment.reserve_capability_request()?;
+            relay
+                .select_supervised_activity(&self.activities, id)
+                .map(|frame| (id, frame))
+        });
+        if let Some((id, frame)) = frame {
+            self.supervised_activity = Some(id);
+            attachment.queue_activity(frame);
+        }
+    }
+
+    pub(super) fn activity_write_is_current(&mut self, message: &Value) -> bool {
+        if self
+            .supervised_activity
+            .is_some_and(|id| message["request_id"] == id)
+        {
+            let current = message["activity_revision"]
+                .as_str()
+                .is_some_and(|revision| self.activities.owns_revision(revision));
+            if !current {
+                self.supervised_activity = None;
+            }
+            return current;
+        }
         self.matches_activity_mutation(message) || self.matches_activity_list(message)
     }
 
@@ -484,6 +627,13 @@ impl ProtectedFramed {
     }
 
     fn finish_activity(&mut self, message: &Value) -> io::Result<()> {
+        if self
+            .supervised_activity
+            .is_some_and(|id| message["request_id"] == id)
+        {
+            self.supervised_activity = None;
+            return Ok(());
+        }
         if self.matches_activity_list(message) {
             if message["result"] != "ok" {
                 return Err(io::Error::other("Rio rejected activity list recovery"));
@@ -1048,6 +1198,11 @@ impl ProtectedFramed {
             }
             _ => Ok(false),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn shared_cursor(&self) -> Option<(&str, u64)> {
+        self.shared.as_ref()?.cursor.ready()
     }
 
     fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<Value>> {

@@ -63,7 +63,7 @@ func (s *voiceService) settleDCSOutcome(event dcsToolResult) {
 		return
 	}
 	if origin := event.operation.origin; origin != nil {
-		if owned, ok := origin.conn.(*integrationDCSConn); ok && owned.ctx.Err() != nil {
+		if owned := supervisedVoiceOwner(origin.conn); owned != nil && owned.ctx.Err() != nil {
 			return
 		}
 	}

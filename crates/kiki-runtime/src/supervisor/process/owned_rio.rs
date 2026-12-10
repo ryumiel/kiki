@@ -13,6 +13,7 @@ pub(super) fn command(
     Ok(command)
 }
 
+#[cfg(test)]
 pub(super) fn dcs_command(
     executable: &Path,
     preferences: &RioPreferences,
@@ -35,15 +36,17 @@ pub(super) fn dcs_command(
     Ok(command)
 }
 
-pub(super) fn supervised_dcs_command(
+pub(super) fn supervised_relay_command(
     executable: &Path,
     preferences: &RioPreferences,
     grok_key: Option<&str>,
 ) -> Command {
     let mut command = provider_command(executable, preferences, grok_key);
     command
-        .arg("--integration-supervised-dcs")
-        .env("KIKI_RIO_OWNED_DCS", "1");
+        .arg("--integration-supervised-relay")
+        .env("KIKI_RIO_OWNED_DCS", "1")
+        .env_remove("CORE_WS_URL")
+        .env_remove("CORE_HTTP_URL");
     command
 }
 
@@ -94,58 +97,14 @@ pub(super) fn parse_listener(line: &str) -> Option<SocketAddr> {
         .filter(|address| address.ip().is_loopback() && address.port() != 0)
 }
 
-#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-pub(super) fn core_socket_matches_config(
-    local: SocketAddr,
-    peer: SocketAddr,
-    configured: SocketAddr,
-) -> bool {
-    let (SocketAddr::V4(local), SocketAddr::V4(peer), SocketAddr::V4(configured)) =
-        (local, peer, configured)
-    else {
-        return false;
-    };
-    let ip = configured.ip();
-    local == configured
-        && configured.port() != 0
-        && peer.port() != 0
-        && peer.port() != configured.port()
-        && !ip.is_unspecified()
-        && !ip.is_broadcast()
-        && !ip.is_multicast()
-        && (peer.ip() == ip || (ip.is_loopback() && peer.ip().is_loopback()))
-}
-
-#[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
-#[test]
-fn supervised_core_tuple_requires_same_local_ipv4_and_configured_port() {
-    let local = "192.0.2.3:7201".parse().unwrap();
-    assert!(core_socket_matches_config(
-        local,
-        "192.0.2.3:52341".parse().unwrap(),
-        local
-    ));
-    assert!(!core_socket_matches_config(
-        local,
-        "192.0.2.4:52341".parse().unwrap(),
-        local
-    ));
-    assert!(!core_socket_matches_config(local, local, local));
-    assert!(!core_socket_matches_config(
-        local,
-        "192.0.2.3:52341".parse().unwrap(),
-        "192.0.2.3:7202".parse().unwrap()
-    ));
-    assert!(core_socket_matches_config(
-        "127.0.0.2:7201".parse().unwrap(),
-        "127.0.0.1:52341".parse().unwrap(),
-        "127.0.0.2:7201".parse().unwrap()
-    ));
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ForegroundRoute {
+    Voice,
+    SharedRelay,
 }
 
 pub(super) struct ForegroundLaunch {
-    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-    pub(super) core_bound_dcs: bool,
+    pub(super) route: ForegroundRoute,
     endpoint: watch::Sender<Endpoint>,
     instance: String,
     voice: Option<RioVoiceLaunch>,
@@ -160,13 +119,10 @@ impl Drop for ForegroundLaunch {
 }
 
 impl ForegroundLaunch {
-    pub(super) fn new(provider: Option<RioProvider>, core_bound_dcs: bool) -> Arc<Self> {
-        #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
-        let _ = core_bound_dcs;
+    pub(super) fn new(provider: Option<RioProvider>, route: ForegroundRoute) -> Arc<Self> {
         let instance = uuid::Uuid::new_v4().simple().to_string();
         Arc::new(Self {
-            #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-            core_bound_dcs,
+            route,
             endpoint: watch::Sender::new(Endpoint::Starting),
             voice: provider.map(|provider| RioVoiceLaunch::new(instance.clone(), provider)),
             instance,
@@ -236,6 +192,7 @@ impl ForegroundLaunch {
         let retirement = RioLaunchRetirement {
             endpoint: self.endpoint.subscribe(),
             active: self.active.clone(),
+            route: self.route,
             #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
             dcs_lease: None,
             #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
@@ -278,39 +235,13 @@ impl OwnedRioConnection {
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-    pub(super) fn socket_addrs(&self) -> io::Result<(SocketAddr, SocketAddr)> {
-        Ok((self.stream.local_addr()?, self.stream.peer_addr()?))
-    }
-
-    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-    pub(super) async fn bind_dcs(
+    pub(super) fn register_local_voice(
         mut self,
         issuer: &crate::runtime::dcs_attachment::DcsAttachmentIssuer,
-        verify_peer: impl Fn(SocketAddr, SocketAddr, crate::runtime::dcs_attachment::CoreDcsEndpoint) -> bool
-            + Send
-            + Sync
-            + 'static,
     ) -> io::Result<Self> {
-        let lease = issuer.issue(self.retirement.clone(), verify_peer)?;
-        let preface = format!("{}\n", lease.token());
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            let mut remaining = preface.as_bytes();
-            while !remaining.is_empty() {
-                self.stream.writable().await?;
-                match self
-                    .retirement
-                    .while_active(|| self.stream.try_write(remaining))
-                {
-                    Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                    Ok(count) => remaining = &remaining[count..],
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                    Err(error) => return Err(error),
-                }
-            }
-            Ok(())
-        })
-        .await
-        .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        // The socket can publish voice events to the existing Core sink.
+        // Core tool submission is in-process through the module's writer.
+        let lease = issuer.issue(self.retirement.clone(), |_, _, _| false)?;
         self.retirement.dcs_voice = Some(lease.weak_grant());
         self.retirement.dcs_lease = Some(lease);
         Ok(self)
@@ -321,6 +252,7 @@ impl OwnedRioConnection {
 pub struct RioLaunchRetirement {
     endpoint: watch::Receiver<Endpoint>,
     active: Arc<std::sync::atomic::AtomicBool>,
+    route: ForegroundRoute,
     // Only the stream owner holds the lease. Watches used by capture and
     // playback cannot keep the attachment authorized after socket teardown.
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
@@ -336,6 +268,7 @@ impl Clone for RioLaunchRetirement {
         Self {
             endpoint: self.endpoint.clone(),
             active: self.active.clone(),
+            route: self.route,
             #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
             dcs_lease: None,
             #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
@@ -347,6 +280,11 @@ impl Clone for RioLaunchRetirement {
 }
 
 impl RioLaunchRetirement {
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn uses_shared_relay(&self) -> bool {
+        self.route == ForegroundRoute::SharedRelay
+    }
+
     pub fn active_signal(&self) -> Arc<std::sync::atomic::AtomicBool> {
         self.active.clone()
     }
@@ -402,7 +340,7 @@ pub(super) fn retired() -> io::Error {
 #[cfg(test)]
 #[tokio::test]
 async fn retirement_fences_a_previously_read_address() {
-    let launch = ForegroundLaunch::new(None, false);
+    let launch = ForegroundLaunch::new(None, ForegroundRoute::Voice);
     launch.observe_stdout("Kiki Rio v3 listening on 127.0.0.1:7202");
     let address = launch.address().await.unwrap();
     assert!(launch.while_listening(address, || ()).is_ok());
@@ -459,7 +397,7 @@ fn general_command_selects_provider_and_its_credentials() {
 #[cfg(test)]
 #[tokio::test]
 async fn retired_verified_connection_rejects_old_effect() {
-    let launch = ForegroundLaunch::new(Some(RioProvider::OpenAi), false);
+    let launch = ForegroundLaunch::new(Some(RioProvider::OpenAi), ForegroundRoute::Voice);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = listener.local_addr().unwrap();
     launch.observe_stdout(&format!("Kiki Rio v3 listening on {endpoint}"));
@@ -490,7 +428,7 @@ fn retirement_drops_lifetime_once_and_rejects_late_writer() {
         }
     }
     let dropped = Arc::new(AtomicUsize::new(0));
-    let launch = ForegroundLaunch::new(None, false);
+    let launch = ForegroundLaunch::new(None, ForegroundRoute::Voice);
     launch.set_lifetime(Writer(dropped.clone()));
     assert_eq!(dropped.load(Ordering::SeqCst), 0);
     launch.retire();
@@ -542,7 +480,7 @@ async fn owned_dcs_reports_local_credentials_on_its_verified_start_reply() {
         launch.env("CORE_WS_URL", format!("ws://{address}"));
         launch.env("CORE_HTTP_URL", format!("http://{address}"));
         manager
-            .start_foreground_locked(launch, Some(provider), false)
+            .start_foreground_locked(launch, Some(provider), ForegroundRoute::Voice)
             .unwrap();
         let result = tokio::time::timeout(Duration::from_secs(10), async {
             let (stream, _, retirement) = manager
@@ -625,12 +563,17 @@ async fn integration_grok_reads_its_profile_while_unmarked_dcs_uses_defaults() {
             .connect_integration_foreground_rio()
             .await?
             .into_parts();
+        let mode = if retirement.uses_shared_relay() {
+            "general"
+        } else {
+            "dcs"
+        };
         let mut peer = Framed::from_owned_stream(socket, retirement);
         peer.send(&json!({"type":"hello","request_id":1,"version":3}))
             .await?;
         let response = peer.read().await?;
         assert_eq!(response["type"], "hello_reply");
-        assert_eq!(response["mode"], "dcs");
+        assert_eq!(response["mode"], mode);
         assert_eq!(response["result"], "ok");
         Ok(peer)
     }
@@ -669,7 +612,7 @@ async fn integration_grok_reads_its_profile_while_unmarked_dcs_uses_defaults() {
         .env_remove("KIKI_RIO_DCS_PROFILE_OPTIONS")
         .env_remove("KIKI_RIO_OWNED_DCS");
     manager
-        .start_foreground_locked(direct, Some(RioProvider::Grok), false)
+        .start_foreground_locked(direct, Some(RioProvider::Grok), ForegroundRoute::Voice)
         .unwrap();
     tokio::time::timeout(wait, hello(&manager))
         .await

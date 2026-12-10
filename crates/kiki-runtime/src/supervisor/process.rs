@@ -41,7 +41,7 @@ mod macos_rio_peer;
 
 #[path = "process/owned_rio.rs"]
 mod owned_rio;
-use owned_rio::ForegroundLaunch;
+use owned_rio::{ForegroundLaunch, ForegroundRoute};
 pub use owned_rio::{OwnedRioConnection, RioLaunchRetirement};
 
 #[cfg(windows)]
@@ -475,6 +475,7 @@ impl ProcessManager {
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn set_integration_dcs_issuer(
         &self,
         issuer: Arc<crate::runtime::dcs_attachment::DcsAttachmentIssuer>,
@@ -567,11 +568,7 @@ impl ProcessManager {
         } else {
             (None, false)
         };
-        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-        let core_bound_dcs = integration && self.integration_dcs_issuer.get().is_some();
-        #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
-        let core_bound_dcs = false;
-        if core_bound_dcs && self.core_ipc_token.get().is_none() {
+        if integration && self.core_ipc_token.get().is_none() {
             return Err(ProcessError::ProcessSpawn {
                 source: std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
@@ -580,33 +577,28 @@ impl ProcessManager {
             }
             .into());
         }
-        let mut command = if core_bound_dcs {
-            Ok(owned_rio::supervised_dcs_command(
+        let mut command = if integration {
+            Ok(owned_rio::supervised_relay_command(
                 &executable,
                 preferences,
                 grok_key.as_deref(),
             ))
-        } else if integration {
-            owned_rio::dcs_command(
-                &executable,
-                preferences,
-                grok_key.as_deref(),
-                self.core_ipc_token.get().map(AsRef::as_ref),
-            )
         } else {
             owned_rio::command(&executable, preferences, grok_key.as_deref())
         }
         .map_err(|source| ProcessError::ProcessSpawn { source })?;
         command.env("KIKI_DATA_DIR", &app_paths.root);
         configure_grok_dcs_profile(&mut command, integration, preferences.provider);
-        if integration {
-            // The existing diagnostic opt-in only applies to definite absence.
-            if grok_key_read_failed {
-                command.env_remove("KIKI_RIO_OWNED_DCS");
-            }
-            inject_core_network_env(&mut command, &self.network);
+        if integration && grok_key_read_failed {
+            // The diagnostic applies only to definite absence.
+            command.env_remove("KIKI_RIO_OWNED_DCS");
         }
-        self.start_foreground_locked(command, Some(preferences.provider), core_bound_dcs)
+        let route = if integration {
+            ForegroundRoute::SharedRelay
+        } else {
+            ForegroundRoute::Voice
+        };
+        self.start_foreground_locked(command, Some(preferences.provider), route)
     }
 
     fn foreground_executable(&self) -> std::io::Result<PathBuf> {
@@ -634,7 +626,7 @@ impl ProcessManager {
         &self,
         mut command: Command,
         provider: Option<rio_voice::RioProvider>,
-        core_bound_dcs: bool,
+        route: ForegroundRoute,
     ) -> Result<(), RuntimeError> {
         let prior_child_exited = {
             let mut process = Self::recover_cleanup_lock(&self.rio_process, "rio process");
@@ -657,13 +649,17 @@ impl ProcessManager {
         #[cfg(windows)]
         command.stdin(std::process::Stdio::null());
         self.admit_rio_start()?;
-        let launch = ForegroundLaunch::new(provider, core_bound_dcs);
+        let launch = ForegroundLaunch::new(provider, route);
         self.spawn_owned_child(command, false, launch.voice(), false, Some(launch))
     }
 
     #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn start_voice_test_fixture(&self, command: Command) -> Result<(), RuntimeError> {
-        self.start_foreground_locked(command, Some(rio_voice::RioProvider::OpenAi), false)
+        self.start_foreground_locked(
+            command,
+            Some(rio_voice::RioProvider::OpenAi),
+            ForegroundRoute::Voice,
+        )
     }
 
     #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
@@ -708,70 +704,13 @@ impl ProcessManager {
         let connection = self
             .connect_foreground_rio(&RioForegroundHandle(launch.clone()))
             .await?;
-        match self
-            .integration_dcs_issuer
-            .get()
-            .filter(|_| launch.core_bound_dcs)
-        {
-            Some(issuer) => {
-                let process = Arc::downgrade(&self.rio_process);
-                let launch = Arc::downgrade(&launch);
-                let voice = connection.socket_addrs()?;
-                let ip = self
-                    .network
-                    .dial_host()
-                    .parse::<std::net::Ipv4Addr>()
-                    .map_err(io::Error::other)?;
-                let control = std::net::SocketAddr::from((ip, self.network.ws_port));
-                let state = std::net::SocketAddr::from((ip, self.network.http_port));
-                connection
-                    .bind_dcs(issuer, move |local, peer, endpoint| {
-                        use crate::runtime::dcs_attachment::CoreDcsEndpoint;
-                        let core = match endpoint {
-                            CoreDcsEndpoint::Control => control,
-                            CoreDcsEndpoint::State => state,
-                        };
-                        if !owned_rio::core_socket_matches_config(local, peer, core) {
-                            return false;
-                        }
-                        let (Some(process), Some(launch)) = (process.upgrade(), launch.upgrade())
-                        else {
-                            return false;
-                        };
-                        let mut process = Self::recover_cleanup_lock(&process, "rio process");
-                        let Some(child) = process.as_mut().filter(|child| {
-                            child
-                                .foreground
-                                .as_ref()
-                                .is_some_and(|current| Arc::ptr_eq(current, &launch))
-                        }) else {
-                            return false;
-                        };
-                        #[cfg(windows)]
-                        {
-                            let process = child.child.process_handle();
-                            windows_rio_peer::verify_owned_tcp_tuple(process, local, peer).is_ok()
-                                && windows_rio_peer::verify_windows_rio_tuple(
-                                    process, voice.0, voice.1,
-                                )
-                                .is_ok()
-                        }
-                        #[cfg(target_os = "macos")]
-                        {
-                            macos_rio_peer::verify_owned_tcp_tuple(&mut child.child, local, peer)
-                                .unwrap_or(false)
-                                && macos_rio_peer::verify_macos_rio_tuple(
-                                    &mut child.child,
-                                    voice.0,
-                                    voice.1,
-                                )
-                                .unwrap_or(false)
-                        }
-                    })
-                    .await
-            }
-            None => Ok(connection),
+        if launch.route == ForegroundRoute::SharedRelay {
+            return match self.integration_dcs_issuer.get() {
+                Some(issuer) => connection.register_local_voice(issuer),
+                None => Ok(connection),
+            };
         }
+        Ok(connection)
     }
 
     pub async fn connect_foreground_rio(
@@ -1651,6 +1590,7 @@ fn configure_grok_dcs_profile(
 /// for issue #138) uses the same helper because `axum::serve` binds via
 /// `TcpListener::bind("{host}:{port}")` with no scheme-dependent routing —
 /// the HTTP and WS listeners share the same bind/dial semantics.
+#[cfg(test)]
 fn inject_core_network_env(cmd: &mut Command, network: &NetworkConfig) {
     cmd.env("CORE_BIND_ADDR", &network.bind_host);
     let dial_host = network.dial_host();

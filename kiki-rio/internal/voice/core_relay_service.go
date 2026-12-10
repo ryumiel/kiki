@@ -107,6 +107,10 @@ func (p *voiceAttachment) relayAccess() bool {
 	return p.attachment != nil && p.hello && p.coreRelay != nil && !relayRevoked(p.coreRelay.revoked) && p.capabilityEnrollment.active() && !pairingRevoked(p.conn)
 }
 
+func (p *voiceAttachment) corePublicationReady() bool {
+	return p.relayAccess() && p.coreRelay.state.current.id != 0 && !p.coreRelay.missionUnavailable
+}
+
 func (s *voiceService) admitCoreRelay(p *voiceAttachment) {
 	if !p.capabilityEnrollment.active() {
 		return

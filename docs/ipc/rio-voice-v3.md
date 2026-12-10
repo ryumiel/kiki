@@ -923,22 +923,23 @@ the pilot explicitly names becomes the requested recipient. For a request
 relative to the current radio, Core uses its own active-radio and recipient
 state when deciding admission.
 
-On Windows and macOS, an Integration-supervised DCS child uses the same
-verified voice socket throughout the attachment. Integration counts the child
-as connected after v3 media readiness. Core authorizes DCS actions for that
-attachment and launch only, and checks the action scope and mission binding on
-every request. Disconnect or launch retirement revokes the authorization. A
-new attachment to the same child receives fresh authorization after peer
-verification. On a concrete LAN IPv4 Core bind, both endpoints of an owned
-Core connection must be on the same local IPv4 address and the destination
-must match the configured Core endpoint. Ordinary DCS keeps its loopback
-boundary. The supervised child verifies the Integration peer before sending
-the attachment proof on each Core connection. Core admits the proof only on
-the current child's control connection or to its state snapshot, context
-snapshot, query, and context event stream over HTTP. Retirement ends the
-event stream and removes read and action authority. The supervisor requires
-Core IPC authentication to initialize before starting the DCS child. The
-child receives only the attachment proof.
+On Windows and macOS, Integration launches its private Rio child with an
+inherited lifetime pipe and one verified loopback voice connection. The
+launcher and the child each verify the opposite process owns the socket.
+The child negotiates shared activity and Core relay frames on that same
+connection. Integration counts the child as connected after v3 media
+readiness and publishes the activity definition, observations and capabilities
+from its local Core.
+
+Core retains action validation and checks the current instance and mission
+binding when it accepts an invocation. Integration submits scoped Core calls
+in process. The child has no Core IPC credential or separate Core connection.
+A socket or launcher loss retires its publication and pending work. A replacement
+attachment has a fresh provider identity and needs a new Start to select the
+activity. A Start before the selection is ready returns `context_changed`.
+Once the current activity is available, the user can issue a fresh Start.
+The supervisor still requires Core IPC authentication to initialize
+before starting the child.
 
 Both manual and supervised DCS connections use the current Core catalog for
 cockpit, navigation, captured radio history, and paged mission reference

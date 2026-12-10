@@ -802,6 +802,10 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 		cfg.dcs = nil
 	}
 	cfg.foreground, _ = ctx.Value(frontendLifetimeKey{}).(*frontendLifetime)
+	supervisedRelay, _ := ctx.Value(supervisedRelayKey{}).(bool)
+	if supervisedRelay && cfg.foreground == nil {
+		return errors.New("supervised relay requires a verified launcher")
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	s := &voiceService{
 		noteStore: flightNoteStore{dir: cfg.noteStoreDir},
@@ -819,8 +823,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 	}
 	attach := func(conn net.Conn) {
 		if !cfg.foreground.whileActive(func() {
-			s.attach(conn)
-			if cfg.foreground != nil && s.current != nil && s.current.conn == conn {
+			if s.attach(conn) && cfg.foreground != nil {
 				cfg.foreground.connection = conn
 			}
 		}) {
@@ -856,6 +859,9 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 			if cfg.foreground != nil && (cfg.foreground.owns == nil || !cfg.foreground.owns(conn)) {
 				s.closeConnection(conn)
 				continue
+			}
+			if supervisedRelay {
+				conn = newSupervisedRelayConn(ctx, conn)
 			}
 			if !s.post(ctx, acceptedPeer{conn}) {
 				s.closeConnection(conn)
@@ -921,7 +927,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 		case item := <-s.events:
 			switch e := item.(type) {
 			case acceptedPeer:
-				if cfg.foreground != nil && (s.current != nil || len(s.retiring) != 0) {
+				if cfg.foreground != nil && (len(s.peers) != 0 || len(s.retiring) != 0) {
 					// Recover can finish connecting before the old socket's EOF has
 					// reached the service. Keep only the latest verified attempt and
 					// give its predecessor time to finish without displacing it.
@@ -981,7 +987,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				if s.config.writerSettled != nil {
 					s.config.writerSettled(e.peer.conn)
 				}
-				if pendingFrontend != nil && s.current == nil && len(s.retiring) == 0 {
+				if pendingFrontend != nil && len(s.peers) == 0 && len(s.retiring) == 0 {
 					conn := pendingFrontend
 					pendingFrontend, pendingDeadline = nil, nil
 					attach(conn)
@@ -1286,7 +1292,7 @@ func pairingRevoked(conn net.Conn) bool {
 	return ok && protected.PairingRevoked()
 }
 
-func (s *voiceService) attach(conn net.Conn) {
+func (s *voiceService) attach(conn net.Conn) bool {
 	if s.current != nil && pairingRevoked(s.current.conn) {
 		s.detach(s.current)
 	}
@@ -1296,11 +1302,11 @@ func (s *voiceService) attach(conn net.Conn) {
 	mediaOwner := !shared && !s.voicePaused && s.current == nil && len(s.retiring) < maxRetiringWriters
 	if (!mediaOwner && !shared) || len(s.peers) >= MaxVoiceAttachments {
 		s.closeConnection(conn)
-		return
+		return false
 	}
 	if paired && !protected.ClaimPairingAttachment() {
 		s.closeConnection(conn)
-		return
+		return false
 	}
 	if paired && !shared {
 		s.shared.open()
@@ -1319,6 +1325,13 @@ func (s *voiceService) attach(conn net.Conn) {
 			p.capabilityEnrollment.device, p.capabilityEnrollment.revoked = paired.PairingCapabilityEnrollment()
 		}
 	}
+	var outcomes func(command) object
+	_, ownedRelay := conn.(*supervisedRelayConn)
+	if s.config.dcs != nil || ownedRelay {
+		outcomes = func(c command) object {
+			return s.outcomeSnapshot(c, p.manualAuthenticated && p.manualAuthority != nil && p.manualAuthority.Err() == nil)
+		}
+	}
 	p.attachment = &attachment{
 		settingsAdvertised: p.commandConfirmation != nil,
 		session:            &s.state,
@@ -1326,15 +1339,13 @@ func (s *voiceService) attach(conn net.Conn) {
 		dcs:                s.config.dcs,
 		dcsActions:         s.config.dcs != nil && ownedDCS != nil,
 		coreStatus:         s.dcsHealth,
-		outcomes: func(c command) object {
-			return s.outcomeSnapshot(c, p.manualAuthenticated && p.manualAuthority != nil && p.manualAuthority.Err() == nil)
-		},
-		mode:       s.config.mode,
-		send:       func(m object) error { return p.enqueue(deliveryItem{message: m}) },
-		start:      func(c command, state conversation) error { return s.start(p, c, state) },
-		end:        s.end,
-		statusHeld: func() bool { return s.operation != nil && s.operation.provider == nil },
-		busy:       s.admissionBlocked,
+		outcomes:           outcomes,
+		mode:               s.config.mode,
+		send:               func(m object) error { return p.enqueue(deliveryItem{message: m}) },
+		start:              func(c command, state conversation) error { return s.start(p, c, state) },
+		end:                s.end,
+		statusHeld:         func() bool { return s.operation != nil && s.operation.provider == nil },
+		busy:               s.admissionBlocked,
 		completing: func() bool {
 			g := s.generation
 			return g != nil && (!g.hasPendingTool() || !g.terminal || g.donePart != g.terminalPart)
@@ -1399,6 +1410,7 @@ func (s *voiceService) attach(conn net.Conn) {
 		s.writeDelivery(p)
 		s.post(s.ctx, writerEnd{p})
 	})
+	return true
 }
 
 func (s *voiceService) readAttachment(p *voiceAttachment, shared bool) {
@@ -1423,7 +1435,7 @@ func (s *voiceService) readAttachment(p *voiceAttachment, shared bool) {
 		// service processes readEnd so no retired output reaches that peer.
 		s.closeConnection(p.conn)
 	}
-	if _, ok := p.conn.(*integrationDCSConn); ok {
+	if supervisedVoiceOwner(p.conn) != nil {
 		// The service may still have earlier events to process. Revoke
 		// provider work as soon as this verified socket stops receiving.
 		s.closeConnection(p.conn)
@@ -1620,7 +1632,7 @@ func (s *voiceService) writeDeliveryMessage(p *voiceAttachment, message object) 
 }
 
 func (s *voiceService) closeConnection(conn net.Conn) {
-	if owned, ok := conn.(*integrationDCSConn); ok {
+	if owned := supervisedVoiceOwner(conn); owned != nil {
 		provider, _ := owned.revokeAndCloseVoice()
 		if provider != nil {
 			// The transport gate is already closed. TLS teardown need
@@ -1926,6 +1938,12 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 	if s.operation != nil {
 		return p.reply(c, "busy", "operation_active")
 	}
+	if _, supervised := p.conn.(*supervisedRelayConn); supervised {
+		selection := s.activities.selection
+		if !p.corePublicationReady() || selection.kind != activityDCS || selection.core != p.coreRelay.binding {
+			return p.replyAndStatus(c, "not_ready", "context_changed")
+		}
+	}
 	var activityOwner *clientActivity
 	if required := s.config.requiredActivity; required != "" {
 		a := s.activities.client
@@ -1952,7 +1970,7 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 	}
 	p.rejectedHealthRequests = nil
 	lifetime := s.ctx
-	if attachment, ok := p.conn.(*integrationDCSConn); ok && hosted == nil {
+	if attachment := supervisedVoiceOwner(p.conn); attachment != nil && hosted == nil {
 		lifetime = context.WithValue(attachment.ctx, coreAttachmentContextKey{}, attachment)
 	}
 	if activityOwner != nil {
@@ -2260,7 +2278,9 @@ func (s *voiceService) setupFailed(op *voiceOperation, cause error) {
 	defer s.retireFailedDrivenActivity()
 	p := s.current
 	reason := ""
-	if s.config.credentialDiagnostics && s.operationMode() == "dcs" && s.config.dcs != nil && s.config.lifecycle == nil &&
+	_, ownedRelay := op.origin.conn.(*supervisedRelayConn)
+	legacyDCS := s.operationMode() == "dcs" && s.config.dcs != nil
+	if s.config.credentialDiagnostics && (ownedRelay || legacyDCS) && s.config.lifecycle == nil &&
 		p != nil && p == op.origin && p.hello && !setupExpiredAt(op.setupCtx, time.Now()) {
 		switch {
 		case errors.Is(cause, errOpenAIAuthRequired):

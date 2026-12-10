@@ -266,7 +266,7 @@ func (s *voiceService) resetActivities() {
 func (s *voiceService) activityCandidates() []activityCoreCandidate {
 	var candidates []activityCoreCandidate
 	for p := range s.peers {
-		if relay := p.coreRelay; p.relayAccess() && relay.state.current.id != 0 && !relay.missionUnavailable {
+		if relay := p.coreRelay; p.corePublicationReady() {
 			candidates = append(candidates, activityCoreCandidate{binding: relay.binding, device: p.capabilityEnrollment.device,
 				name: relay.grant.name, host: relay.grant.host, ready: true, missionReady: relay.mission != nil})
 		}
