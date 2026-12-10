@@ -7,6 +7,7 @@
     "client": {
       "oneOf": [
         { "$ref": "#/definitions/activity_request" },
+        { "$ref": "#/definitions/client_activity_request" },
         { "$ref": "#/definitions/core_relay_publish_v2" },
         { "$ref": "#/definitions/saved_catalog_refresh_reply" },
         { "$ref": "#/definitions/core_relay_withdraw" },
@@ -95,6 +96,7 @@
     "server": {
       "oneOf": [
         { "$ref": "#/definitions/activity_reply" },
+        { "$ref": "#/definitions/client_activity_reply" },
         { "$ref": "#/definitions/activity_state" },
         { "$ref": "#/definitions/core_relay_publish_reply" },
         { "$ref": "#/definitions/saved_catalog_refresh" },
@@ -370,6 +372,289 @@
         "user_profile": { "type": "string", "format": "kiki-prompt-utf8" },
         "ai_persona": { "type": "string", "format": "kiki-prompt-utf8" }
       },
+      "additionalProperties": false
+    },
+    "client_activity_request": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "client_activity_request" },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "conversation_id": { "$ref": "#/definitions/conversation_id" },
+            "activity_id": {
+              "allOf": [
+                { "$ref": "#/definitions/capability_identifier" },
+                { "not": { "enum": ["dcs", "flight_training"] } }
+              ]
+            },
+            "definition_revision": { "$ref": "#/definitions/conversation_id" },
+            "op": { "const": "register" },
+            "publication_id": { "$ref": "#/definitions/conversation_id" },
+            "instructions": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048
+            },
+            "capability_ids": {
+              "type": "array",
+              "maxItems": 16,
+              "uniqueItems": true,
+              "items": { "$ref": "#/definitions/capability_identifier" }
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "conversation_id",
+            "activity_id",
+            "definition_revision",
+            "op",
+            "publication_id",
+            "instructions",
+            "capability_ids"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "client_activity_request" },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "conversation_id": { "$ref": "#/definitions/conversation_id" },
+            "activity_id": {
+              "allOf": [
+                { "$ref": "#/definitions/capability_identifier" },
+                { "not": { "enum": ["dcs", "flight_training"] } }
+              ]
+            },
+            "definition_revision": { "$ref": "#/definitions/conversation_id" },
+            "op": { "const": "select" },
+            "activity_revision": { "$ref": "#/definitions/sequence" }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "conversation_id",
+            "activity_id",
+            "definition_revision",
+            "op",
+            "activity_revision"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "client_activity_request" },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "conversation_id": { "$ref": "#/definitions/conversation_id" },
+            "activity_id": {
+              "allOf": [
+                { "$ref": "#/definitions/capability_identifier" },
+                { "not": { "enum": ["dcs", "flight_training"] } }
+              ]
+            },
+            "definition_revision": { "$ref": "#/definitions/conversation_id" },
+            "op": { "const": "start" },
+            "activity_revision": { "$ref": "#/definitions/sequence" }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "conversation_id",
+            "activity_id",
+            "definition_revision",
+            "op",
+            "activity_revision"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "client_activity_request" },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "conversation_id": { "$ref": "#/definitions/conversation_id" },
+            "activity_id": {
+              "allOf": [
+                { "$ref": "#/definitions/capability_identifier" },
+                { "not": { "enum": ["dcs", "flight_training"] } }
+              ]
+            },
+            "definition_revision": { "$ref": "#/definitions/conversation_id" },
+            "op": { "const": "release" },
+            "activity_revision": { "$ref": "#/definitions/sequence" }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "conversation_id",
+            "activity_id",
+            "definition_revision",
+            "op",
+            "activity_revision"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "client_activity_request" },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "conversation_id": { "$ref": "#/definitions/conversation_id" },
+            "activity_id": {
+              "allOf": [
+                { "$ref": "#/definitions/capability_identifier" },
+                { "not": { "enum": ["dcs", "flight_training"] } }
+              ]
+            },
+            "definition_revision": { "$ref": "#/definitions/conversation_id" },
+            "op": { "const": "end" },
+            "incarnation": { "$ref": "#/definitions/conversation_id" }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "conversation_id",
+            "activity_id",
+            "definition_revision",
+            "op",
+            "incarnation"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "client_activity_request" },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "conversation_id": { "$ref": "#/definitions/conversation_id" },
+            "activity_id": {
+              "allOf": [
+                { "$ref": "#/definitions/capability_identifier" },
+                { "not": { "enum": ["dcs", "flight_training"] } }
+              ]
+            },
+            "definition_revision": { "$ref": "#/definitions/conversation_id" },
+            "op": { "const": "context" },
+            "incarnation": { "$ref": "#/definitions/conversation_id" },
+            "scope_revision": {
+              "type": "string",
+              "allOf": [
+                { "$ref": "#/definitions/sequence" },
+                { "not": { "const": "0" } }
+              ]
+            },
+            "detail": { "type": "string", "maxLength": 2048 }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "conversation_id",
+            "activity_id",
+            "definition_revision",
+            "op",
+            "incarnation",
+            "scope_revision",
+            "detail"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": { "const": "client_activity_request" },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "conversation_id": { "$ref": "#/definitions/conversation_id" },
+            "activity_id": {
+              "allOf": [
+                { "$ref": "#/definitions/capability_identifier" },
+                { "not": { "enum": ["dcs", "flight_training"] } }
+              ]
+            },
+            "definition_revision": { "$ref": "#/definitions/conversation_id" },
+            "op": { "const": "private_task" },
+            "incarnation": { "$ref": "#/definitions/conversation_id" },
+            "capability_id": { "$ref": "#/definitions/capability_identifier" },
+            "arguments": { "type": "object" }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "conversation_id",
+            "activity_id",
+            "definition_revision",
+            "op",
+            "incarnation",
+            "capability_id",
+            "arguments"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "client_activity_reply": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "client_activity_reply" },
+        "request_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "conversation_id": { "$ref": "#/definitions/conversation_id" },
+        "activity_revision": { "$ref": "#/definitions/sequence" },
+        "result": {
+          "enum": [
+            "ok",
+            "stale",
+            "unavailable",
+            "already_selected",
+            "already_started",
+            "executed",
+            "rejected",
+            "unknown"
+          ]
+        },
+        "incarnation": { "$ref": "#/definitions/conversation_id" },
+        "output": { "type": "object" }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "conversation_id",
+        "activity_revision",
+        "result"
+      ],
       "additionalProperties": false
     },
     "activity_request": {
@@ -1522,6 +1807,7 @@
         "readOnly": {
           "type": "boolean"
         },
+        "activity_scoped": { "const": true },
         "saved_program": { "$ref": "#/definitions/saved_program_policy" },
         "tool": { "$ref": "#/definitions/publication_tool" }
       },
@@ -1561,6 +1847,24 @@
           }
         }
       },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "activity_scoped": {} },
+            "required": ["activity_scoped"]
+          },
+          "then": {
+            "properties": {
+              "readOnly": { "const": true },
+              "id": { "not": { "const": "read_device_clock" } }
+            },
+            "not": {
+              "properties": { "saved_program": {} },
+              "required": ["saved_program"]
+            }
+          }
+        }
+      ],
       "additionalProperties": false
     },
     "capability_publish_v2": {
@@ -1826,6 +2130,9 @@
             ]
           }
         },
+        "scope_revision": { "$ref": "#/definitions/sequence" },
+        "activity_incarnation": { "$ref": "#/definitions/conversation_id" },
+        "definition_revision": { "$ref": "#/definitions/conversation_id" },
         "read_only": {
           "type": "boolean"
         }
@@ -1840,6 +2147,32 @@
         "arguments",
         "read_only"
       ],
+      "if": {
+        "properties": { "activity_incarnation": {} },
+        "required": ["activity_incarnation"]
+      },
+      "then": {
+        "required": ["definition_revision", "scope_revision"],
+        "properties": {
+          "definition_revision": {},
+          "scope_revision": {},
+          "read_only": { "const": true }
+        }
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "properties": { "definition_revision": {} },
+              "required": ["definition_revision"]
+            },
+            {
+              "properties": { "scope_revision": {} },
+              "required": ["scope_revision"]
+            }
+          ]
+        }
+      },
       "additionalProperties": false
     },
     "capability_call_id": {

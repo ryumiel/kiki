@@ -9,6 +9,7 @@ import (
 )
 
 type sharedActivities struct {
+	client            *clientActivity
 	selection         activitySelection
 	selectionRevision uint64
 	stateRevision     uint64
@@ -37,6 +38,9 @@ func (p *voiceAttachment) activityAccess() bool {
 
 func (s *voiceService) negotiateActivities(p *voiceAttachment, c command) {
 	features, _ := c.data["optional_features"].([]any)
+	if p.capabilityNegotiated && s.config.mode == "general" && slices.Contains(features, clientActivityFeature) {
+		p.activityFeatures = append(p.activityFeatures, clientActivityFeature)
+	}
 	if slices.Contains(features, activityFeature) {
 		p.activityFeatures = append(p.activityFeatures, activityFeature)
 	}
@@ -46,6 +50,9 @@ func (s *voiceService) negotiateActivities(p *voiceAttachment, c command) {
 }
 
 func (s *voiceService) handleActivityCommand(p *voiceAttachment, c command) error {
+	if c.kind == clientActivityRequest {
+		return s.handleClientActivity(p, c.data)
+	}
 	if c.kind == activityRequest {
 		if !p.activityAccess() {
 			return errWire
@@ -213,9 +220,15 @@ func (s *voiceService) revokeActivityEnrollment(enrollment <-chan struct{}) {
 }
 
 func (s *voiceService) resetActivities() {
+	if a := s.activities.client; a != nil && a.cancel != nil {
+		a.mu.Lock()
+		a.cancel()
+		a.mu.Unlock()
+	}
 	s.activities.selection = activitySelection{}
 	s.activities.selectionRevision++
 	for peer := range s.peers {
+		peer.clientActivity = nil
 		if relay := peer.coreRelay; relay != nil {
 			relay.retireConversation(s.shared.id)
 		}

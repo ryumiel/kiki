@@ -60,6 +60,11 @@ fn file_audio_frontend_driver() {
 
     for line in lines {
         let operation = line.expect("read Frontend command");
+        if operation.starts_with("workspace ") {
+            let result = workspace_request(&worker, &snapshot, &operation);
+            emit(json!({"event":"workspace", "ok":result.is_ok(), "result":result.ok()}));
+            continue;
+        }
         if let Some(payload) = operation.strip_prefix("activity ") {
             let requested =
                 serde_json::from_str(payload).expect("valid Frontend activity operation");
@@ -138,4 +143,81 @@ fn file_audio_frontend_driver() {
         }));
     }
     drop(worker);
+}
+
+fn workspace_request(
+    worker: &ClientTransport,
+    snapshot: &SnapshotSource,
+    command: &str,
+) -> Result<Value, DesktopCommandError> {
+    use client_activity_transport::{Module, Operation};
+    let (_, operation) = command.split_once(' ').expect("workspace operation");
+    let module = operation.strip_prefix("install ").map(|id| {
+        let (calls, inbox) = mpsc::sync_channel::<client_activity_transport::Invocation>(2);
+        thread::spawn(move || {
+            for call in inbox {
+                assert_eq!(call.capability_id, "workspace-status");
+                assert_eq!(call.arguments, json!({}));
+                call.result.send(Some(json!({"status":"clean fixture"}))).ok();
+                emit(json!({"event": "workspace-invocation", "tool": "workspace-status"}));
+            }
+        });
+        Module {
+            id: id.to_owned(),
+            revision: "1234567890abcdef1234567890abcdef".to_owned(),
+            instructions: "Report the published workspace status.".to_owned(),
+            capabilities: vec![json!({
+                "id":"workspace-status", "readOnly":true,
+                "tool":{"type":"function", "name":"workspace_status", "description":"Read the workspace fixture status.",
+                     "parameters":{"type":"object", "properties":{}, "required":[], "additionalProperties":false}}
+            })],
+            calls,
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(7);
+    let mut module = module;
+    loop {
+        let value = match operation {
+            "register" => Operation::Register,
+            "select" => Operation::Select,
+            "start" => Operation::Start,
+            "context" => Operation::Context {
+                revision: 1,
+                detail: "clean fixture".to_owned(),
+            },
+            "end" => Operation::End,
+            _ => Operation::Install(module.take().expect("valid workspace command")),
+        };
+        let conversation = snapshot
+            .lock()
+            .shared_conversation_id
+            .clone()
+            .expect("shared conversation");
+        let (reply, mut receive) = oneshot::channel();
+        worker.send(Command::ClientActivity(
+            snapshot.attachment_epoch(),
+            conversation,
+            value,
+            reply,
+        ))?;
+        let reply = loop {
+            match receive.try_recv() {
+                Ok(result) => break result,
+                Err(oneshot::error::TryRecvError::Closed) => {
+                    panic!("Frontend workspace command closed")
+                }
+                Err(oneshot::error::TryRecvError::Empty) => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "Frontend workspace command timed out"
+                    );
+                    thread::sleep(TICK);
+                }
+            }
+        };
+        if !(operation == "register" && reply.is_err() && Instant::now() < deadline) {
+            return reply;
+        }
+        thread::sleep(TICK);
+    }
 }

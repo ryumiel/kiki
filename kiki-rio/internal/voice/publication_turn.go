@@ -121,7 +121,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 		for _, peer := range devices {
 			var names []string
 			for _, d := range peer.publication.descriptors {
-				if d["readOnly"] != true || (d["id"] == deviceClockCapability && (!s.config.respondsOnCommit || p != peer || p.deviceClock().publication == nil)) {
+				if d["readOnly"] != true || d["activity_scoped"] == true || (d["id"] == deviceClockCapability && (!s.config.respondsOnCommit || p != peer || p.deviceClock().publication == nil)) {
 					continue
 				}
 				name := add(d, peer.publication)

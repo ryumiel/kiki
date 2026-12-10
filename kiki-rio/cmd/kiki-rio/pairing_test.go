@@ -540,6 +540,21 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	reenrolled, newWrite, newRead := connectCore(profile)
 	negotiateCore(newWrite, newRead, false)
 	_ = reenrolled.Close()
+	t.Run("ClientActivity", func(t *testing.T) { runClientActivityJourney(t, ctx, profile) })
+	if frontend := os.Getenv("KIKI_TEST_CLIENT_ACTIVITY_FRONTEND"); frontend != "" {
+		t.Run("NativeClientActivity", func(t *testing.T) {
+			if os.Getenv("KIKI_TEST_RIO_PRODUCT") == "" {
+				t.Fatal("native activity qualification requires the built Rio product")
+			}
+			var invitation lifecycle.Invitation
+			raw, err := command("rio", "pair-code").Output()
+			if err != nil || json.Unmarshal(raw, &invitation) != nil {
+				t.Fatal("could not issue Native Frontend fixture invitation")
+			}
+			defer clear(raw)
+			runNativeClientActivityJourney(t, frontend, invitation)
+		})
+	}
 	stop(afterRevoke)
 }
 

@@ -432,6 +432,49 @@ See the [shared conversation schema](../../contracts/rio-shared-conversation-v1.
 for the frame shapes and the [product spec](../specs/shared-rio-conversation.md)
 for selection and simulator readiness rules.
 
+### Client-provided activity
+
+A protected General attachment can negotiate `client-activity/1` with
+`device-capabilities/2`. The owner publishes read-only descriptors with
+`activity_scoped: true`. Rio excludes these descriptors from the general
+device tool catalog and capability availability. Module registration binds an
+activity ID, definition revision, instructions and allowlisted capability IDs
+to the owner's acknowledged publication. It grants no execution authority.
+
+The owner sends `client_activity_request` to **register**, **select**, then
+**start**. Selection claims the shared activity slot. Start returns a new
+incarnation and retires any earlier media operation. Start the voice operation
+separately to use the active definition. **Release** clears an unstarted
+selection. **End** retires the incarnation and its media operation. Publication
+replacement, owner disconnection and conversation restart also retire the
+incarnation. Explicit selection and Start are required after owner replacement.
+
+The **context** operation updates one activity scope using increasing revisions.
+An empty detail withdraws the scope. Rio captures the revision when admitting
+a turn. The update never requests provider generation or playback. If the
+superseded scope is in use, Rio retires the old media operation and queued
+output. **Private task** invokes an allowed read-only module capability and
+returns its result to the requester without a public outcome or provider turn.
+The protocol does not expose private model generation.
+
+Rio checks the active incarnation, publication and captured scope before
+admitting and sending a tool call. The invocation carries the incarnation,
+definition revision and captured scope revision. The owner returns the
+existing correlated `capability_result` using the original call identity.
+Already dispatched calls can settle under that identity. Retired results cannot
+resume a provider turn or publish a private result into the conversation. The
+native worker sends invocations to the module through a bounded channel so the
+shared media loop can continue. The module owns cancellation of work it has
+already accepted.
+
+OpenAI and Grok consume the same activity tool definitions through their
+existing realtime adapters. Version 1 supports one response continuation for
+a read-only tool. The deterministic provider can exercise one zero-argument
+tool and return fixture PCM after settlement. Its PCM does not depend on the
+result content. Existing clients can continue using `activity-selection/1`
+without negotiating the module protocol. The shared conversation schema
+defines the request, reply and invocation frames.
+
 ### DCS Core relay
 
 `dcs-core-relay/2` is negotiated independently of activity selection. Rio

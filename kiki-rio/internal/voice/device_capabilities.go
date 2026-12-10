@@ -144,6 +144,7 @@ type capabilityCall struct {
 	timer         *time.Timer
 	settle        func(string, string, object)
 	authorization *capabilityAuthorization
+	activity      *clientActivityCall
 }
 
 type capabilityAuthorization struct {
@@ -158,6 +159,9 @@ func (call *capabilityCall) claimWriting(provider *voiceAttachment) bool {
 	claim := func() bool {
 		return provider.capabilityEnrollment.active() && !pairingRevoked(provider.conn) &&
 			call.state.CompareAndSwap(capabilityQueued, capabilityWriting)
+	}
+	if call.activity != nil {
+		return call.activity.claim(claim)
 	}
 	if authorization := call.authorization; authorization != nil {
 		origin := authorization.origin
@@ -205,10 +209,14 @@ const (
 
 func capabilityDescriptor(value any) (object, bool) {
 	descriptor, ok := value.(object)
-	if !ok || !fields(descriptor, "id readOnly tool", "saved_program") || !isCapabilityID(descriptor["id"]) {
+	if !ok || !fields(descriptor, "id readOnly tool", "saved_program activity_scoped") || !isCapabilityID(descriptor["id"]) {
 		return nil, false
 	}
 	if _, ok := descriptor["readOnly"].(bool); !ok {
+		return nil, false
+	}
+	if scoped, exists := descriptor["activity_scoped"]; exists &&
+		(scoped != true || descriptor["readOnly"] != true || descriptor["saved_program"] != nil || descriptor["id"] == deviceClockCapability) {
 		return nil, false
 	}
 	if value, exists := descriptor["saved_program"]; exists {
@@ -452,7 +460,7 @@ func (s *voiceService) publishCapabilities(p *voiceAttachment, cmd command) erro
 	}
 	items, ok := capabilityDescriptors(cmd.data["capabilities"].([]any))
 	if !ok || slices.ContainsFunc(items, func(d object) bool {
-		return !capabilityVisible(d, p.savedPrograms, p.savedShortcuts)
+		return !capabilityVisible(d, p.savedPrograms, p.savedShortcuts) || d["activity_scoped"] == true && !p.clientActivityAccess()
 	}) {
 		return p.send(reply)
 	}
@@ -469,6 +477,11 @@ func (s *voiceService) publishCapabilities(p *voiceAttachment, cmd command) erro
 	}
 	previous := p.publication
 	p.publication = next
+	p.clientActivity = nil
+	s.retireClientActivityOwner(p)
+	if _, attached := s.peers[p]; !attached {
+		return net.ErrClosed
+	}
 	label, _ := next.context["device"].(string)
 	if name := savedProgramWords(label); name != "" {
 		if s.deviceLabels == nil {
@@ -508,7 +521,7 @@ func (s *voiceService) capabilityAvailability(replace *voiceAttachment, next *ca
 		if !p.capabilityAccess() || publication == nil || len(publication.descriptors) == 0 {
 			continue
 		}
-		items := publication.descriptors
+		items := slices.DeleteFunc(slices.Clone(publication.descriptors), func(d object) bool { return d["activity_scoped"] == true })
 		if !shortcuts {
 			items = slices.DeleteFunc(slices.Clone(items), func(d object) bool {
 				return !capabilityVisible(d, programs, false)
@@ -562,7 +575,7 @@ func (s *voiceService) selectCapability(id string, input, target *[16]byte, loca
 			continue
 		}
 		for _, definition := range p.publication.descriptors {
-			if definition["id"] != id || definition["readOnly"] != true {
+			if definition["id"] != id || definition["readOnly"] != true || definition["activity_scoped"] == true {
 				continue
 			}
 			selected := capabilitySelection{p.publication, definition}
@@ -595,6 +608,10 @@ func (s *voiceService) invokeCapability(selected capabilitySelection, conversati
 }
 
 func (s *voiceService) invokeDeviceCapability(selected capabilitySelection, conversation, operationID string, args object, settle func(string, string, object), authorization *capabilityAuthorization) bool {
+	return s.invokeCapabilityCall(selected, conversation, operationID, args, settle, authorization, nil)
+}
+
+func (s *voiceService) invokeCapabilityCall(selected capabilitySelection, conversation, operationID string, args object, settle func(string, string, object), authorization *capabilityAuthorization, activity *clientActivityCall) bool {
 	publication := selected.publication
 	readOnly := selected.definition["readOnly"] == true
 	if publication == nil || conversation == "" || conversation != s.shared.id ||
@@ -607,16 +624,24 @@ func (s *voiceService) invokeDeviceCapability(selected capabilitySelection, conv
 	if _, attached := s.peers[p]; !attached || !p.capabilityAccess() || p.publication != publication {
 		return false
 	}
+	if (selected.definition["activity_scoped"] == true) != (activity != nil) {
+		return false
+	}
 	if isSavedShortcut(selected.definition) &&
 		(!p.savedShortcuts || authorization == nil || authorization.origin == nil || !authorization.origin.savedShortcuts) {
 		return false
 	}
 	s.nextCapabilityCall++
 	id := strconv.FormatUint(s.nextCapabilityCall, 10)
-	call := &capabilityCall{selection: selected, conversation: conversation, operation: operationID, id: id, settle: settle, authorization: authorization}
+	call := &capabilityCall{selection: selected, conversation: conversation, operation: operationID, id: id, settle: settle, authorization: authorization, activity: activity}
 	call.frame = object{
 		"type": "capability_invoke", "conversation_id": conversation, "call_id": id, "provider_id": p.capabilityProvider,
 		"publication_id": publication.revision, "capability_id": selected.definition["id"], "arguments": args, "read_only": readOnly,
+	}
+	if activity != nil {
+		call.frame["activity_incarnation"] = activity.turn.activity.incarnation
+		call.frame["definition_revision"] = activity.turn.activity.definition.revision
+		call.frame["scope_revision"] = strconv.FormatUint(activity.turn.serial, 10)
 	}
 	encoded, err := json.Marshal(call.frame)
 	if err != nil || len(encoded)+1 > maxLine || p.enqueue(deliveryItem{capability: call}) != nil {
@@ -644,7 +669,11 @@ func (s *voiceService) receiveCapabilityResult(p *voiceAttachment, cmd command) 
 		s.settleSavedProgramCapability(call, policy, m)
 		return
 	}
-	if m["result"] == "unknown" || m["reason"] != nil {
+	if call.activity != nil && m["result"] == "unknown" {
+		s.finishCapability(call, "unknown", "capability_result_unknown", nil, true)
+		return
+	}
+	if call.activity == nil && (m["result"] == "unknown" || m["reason"] != nil) {
 		return
 	}
 	if m["result"] == "rejected" {
@@ -671,7 +700,7 @@ func (s *voiceService) finishCapability(call *capabilityCall, result, reason str
 	call.state.Store(capabilityRetired)
 	call.timer.Stop()
 	delete(s.capabilityCalls, call.id)
-	if publish && call.conversation == s.shared.id {
+	if publish && call.conversation == s.shared.id && (call.activity == nil || !call.activity.private) {
 		s.publishSharedRecord(object{"type": "outcome", "record": object{
 			"operation_id": call.operation, "trace_id": "capability-" + call.id, "intent_id": call.selection.definition["id"],
 			"result": result, "reason": reason,
@@ -686,6 +715,8 @@ func (s *voiceService) detachCapabilities(p *voiceAttachment) {
 	wasPublished := p.publication != nil && len(p.publication.descriptors) != 0
 	previous := p.publication
 	p.publication = nil
+	p.clientActivity = nil
+	s.retireClientActivityOwner(p)
 	if previous != nil {
 		s.retirePublishedReadSpeech(coreRelayReadSpeech{device: previous})
 	}
