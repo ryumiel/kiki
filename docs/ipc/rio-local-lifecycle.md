@@ -99,11 +99,11 @@ selector. Desktop clients limited to unpaired loopback reject protected
 profiles at launch and attachment. The CLI controls all supported protected
 profiles through the same-user management channel.
 
-Ready status for the protected standalone Training launch also includes
-`"owner":"required"`. This configuration uses OpenAI and a pairing profile.
-Start or reuse distinguishes it from an ordinary General launch even when the
-provider, profile and address match. The protected voice service becomes ready
-before admitting an activity or initializing its provider operation.
+Standalone Training uses OpenAI and a pairing profile. Current Rio launchers
+distinguish this mode from General even when the provider, profile and address
+match. The same-account management channel uses the standard v1 status and
+Stop protocol. Voice service readiness precedes activity admission and
+provider setup.
 
 On Windows, launch Integration with the protected listener's fixed loopback
 address and host profile. For a new Rio, choose an unused port such as the one in

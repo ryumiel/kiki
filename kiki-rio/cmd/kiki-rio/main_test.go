@@ -203,7 +203,7 @@ func TestCommandProtectedProviderDispatch(t *testing.T) {
 			}, nil, nil, func(_ context.Context, config lifecycle.Config, _ string, _ func(string)) error {
 				calls++
 				if config.PairingProfile != "fixture" || config.Provider != tc.wantProvider || config.Listen != "127.0.0.1:0" ||
-					config.ActivityOwnerRequired != (tc.name == "protected Training") {
+					(config.RequiredActivity == "flight_training") != (tc.name == "protected Training") {
 					t.Errorf("unexpected managed configuration: %#v", config)
 				}
 				return nil

@@ -583,8 +583,15 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 				}
 				time.Sleep(25 * time.Millisecond)
 			}
-			if ready.PairingProfile != hostA || ready.ActivityOwner != "required" {
-				t.Fatal("standalone Training did not become ready with owner admission required")
+			if ready.PairingProfile != hostA || ready.Provider != "openai" {
+				t.Fatal("standalone Training did not report protected OpenAI readiness")
+			}
+			if legacy := os.Getenv("KIKI_TEST_RIO_LEGACY_PRODUCT"); legacy != "" {
+				raw, err := exec.CommandContext(ctx, legacy, "status").Output()
+				var status lifecycle.Status
+				if err != nil || json.Unmarshal(raw, &status) != nil || status.Instance != ready.Instance {
+					t.Fatalf("legacy CLI could not identify the Training instance: %v", err)
+				}
 			}
 			general := command("rio", "-provider", "openai", "-pairing-profile", hostA, "-listen", ready.Address)
 			general.Stderr = nil

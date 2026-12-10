@@ -48,7 +48,6 @@ type Status struct {
 	Listen         string    `json:"listen,omitempty"`
 	Provider       string    `json:"provider,omitempty"`
 	PairingProfile string    `json:"profile,omitempty"`
-	ActivityOwner  string    `json:"owner,omitempty"`
 	Roster         string    `json:"roster"`
 	Revision       string    `json:"revision,omitempty"`
 	Clients        *[]Client `json:"clients,omitempty"`
@@ -157,12 +156,6 @@ func readStatus(r *bufio.Reader) (Status, error) {
 			count++
 			if !pairing.ValidProfile(s.PairingProfile) {
 				return Status{}, errors.New("invalid protected Rio profile")
-			}
-		}
-		if _, present := fields["owner"]; present {
-			count++
-			if s.ActivityOwner != "required" || s.PairingProfile == "" || s.Provider != "openai" {
-				return Status{}, errors.New("invalid activity owner requirement")
 			}
 		}
 		if len(fields) != count || !validTextLength(s.Address, maxAddressLength) ||

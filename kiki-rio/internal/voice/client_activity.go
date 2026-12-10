@@ -123,6 +123,9 @@ func (s *voiceService) handleClientActivity(p *voiceAttachment, m object) error 
 }
 
 func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object) string {
+	if required := s.config.requiredActivity; required != "" && m["activity_id"] != required {
+		return "unavailable"
+	}
 	if m["op"] == "register" {
 		if revision, guarded := m["activity_revision"]; guarded {
 			if !slices.Contains(p.activityFeatures, clientActivityOutputFeature) {
@@ -308,7 +311,7 @@ type clientActivityTurn struct {
 
 func (s *voiceService) clientActivityTurn(p *voiceAttachment) *clientActivityTurn {
 	a := s.activities.client
-	if a == nil || a.ctx == nil || (!a.definition.driven && !p.clientActivityAccess()) {
+	if a == nil || a.ctx == nil || !a.ownerAuthorized() || (!a.definition.driven && !p.clientActivityAccess()) {
 		return nil
 	}
 	owner := a.definition.publication.peer

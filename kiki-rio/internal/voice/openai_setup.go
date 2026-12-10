@@ -56,10 +56,10 @@ func ServeManagedOpenAI(ctx context.Context, ln net.Listener, authPath string, l
 	return serveOpenAIGeneral(ctx, ln, authPath, &lifecycle)
 }
 
-func ServeManagedOpenAIOwnerRequired(ctx context.Context, ln net.Listener, authPath string, lifecycle Lifecycle) error {
+func ServeManagedOpenAIOwnerRequired(ctx context.Context, ln net.Listener, authPath, requiredActivity string, lifecycle Lifecycle) error {
 	return serveOpenAI(ctx, ln, authPath, func(setup personalSetup) serviceConfig {
 		config := setup.serviceConfig(&lifecycle)
-		config.requireActivityOwner = true
+		config.requiredActivity = requiredActivity
 		return config
 	})
 }

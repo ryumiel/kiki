@@ -21,6 +21,7 @@ var ErrOpenAICredential = errors.New("managed OpenAI General requires a readable
 const (
 	EnclosingJobExitCode     = 3
 	OpenAICredentialExitCode = 4
+	activityOwnerLock        = "activity-owner"
 )
 
 func Run(ctx context.Context, config Config, detached, child bool, executable string, onReady func(string)) error {
@@ -33,7 +34,7 @@ func Run(ctx context.Context, config Config, detached, child bool, executable st
 	if !validManagedProvider(config.Provider, config.PairingProfile) {
 		return errors.New("unsupported managed General provider or pairing profile")
 	}
-	if config.ActivityOwnerRequired && (detached || child || config.Provider != "openai" || config.PairingProfile == "") {
+	if config.RequiredActivity != "" && (detached || child || config.Provider != "openai" || config.PairingProfile == "") {
 		return errors.New("activity-owner service requires foreground OpenAI and a pairing profile")
 	}
 	if config.Provider == "openai" && config.PairingProfile == "" && runtime.GOOS != "windows" {
@@ -159,8 +160,12 @@ func run(ctx context.Context, n native, config Config, detached, child bool, spa
 		s, err := inspect(startCtx, n)
 		switch {
 		case err == nil && s.State == "ready":
+			ownerReused, err := n.activityOwnerMode()
+			if err != nil {
+				return err
+			}
 			if s.Provider != config.Provider || s.PairingProfile != config.PairingProfile ||
-				(s.ActivityOwner == "required") != config.ActivityOwnerRequired || (config.ListenExplicit && s.Listen != config.Listen) {
+				ownerReused != (config.RequiredActivity != "") || (config.ListenExplicit && s.Listen != config.Listen) {
 				return errors.New("running Rio has a conflicting configuration")
 			}
 			onReady(s.Address)
@@ -226,6 +231,19 @@ func run(ctx context.Context, n native, config Config, detached, child bool, spa
 			return fmt.Errorf("local Rio readiness unconfirmed: %w", err)
 		}
 	}
+}
+
+// Start holds the startup reservation when checking the serving instance's
+// mode. Older management clients can still read v1 status and control it.
+func (n native) activityOwnerMode() (bool, error) {
+	lock, err := n.lock(activityOwnerLock)
+	if errors.Is(err, errBusy) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return false, lock.Close()
 }
 
 func waitProbe(ctx context.Context) error {

@@ -36,7 +36,7 @@ const (
 )
 
 type serviceConfig struct {
-	requireActivityOwner      bool
+	requiredActivity          string
 	activityModel             clientActivityModel
 	activitySpeech            clientActivitySpeech
 	activityFixtureTranscript func([]byte) string
@@ -98,8 +98,8 @@ func Serve(ctx context.Context, ln net.Listener, respond Responder) error {
 
 // ServeOwnerRequired keeps the legacy listener reachable for status and
 // reports why an unprotected client cannot start an owner-driven operation.
-func ServeOwnerRequired(ctx context.Context, ln net.Listener, mode string) error {
-	return serveVoice(ctx, ln, serviceConfig{mode: mode, requireActivityOwner: true})
+func ServeOwnerRequired(ctx context.Context, ln net.Listener, mode, requiredActivity string) error {
+	return serveVoice(ctx, ln, serviceConfig{mode: mode, requiredActivity: requiredActivity})
 }
 
 func ServeManaged(ctx context.Context, ln net.Listener, respond Responder, lifecycle Lifecycle) error {
@@ -397,6 +397,7 @@ type pilotTurn struct {
 }
 
 type voiceOperation struct {
+	activityOwner          *clientActivity
 	lastNoteObservation    *noteObservation
 	noteBinding            coreBinding
 	noteSortieID           string
@@ -1050,7 +1051,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 			case dcsToolResult:
 				s.onDCSToolResult(e)
 			case providerUpdate:
-				if s.operation == e.operation {
+				if s.operation == e.operation && e.operation.activityAuthorized() {
 					s.onProvider(e.fact)
 					if observe := s.config.afterProviderFact; observe != nil {
 						observe(e.fact)
@@ -1914,18 +1915,24 @@ func (s *voiceService) start(p *voiceAttachment, c command, state conversation) 
 }
 
 func (s *voiceService) startActive(p *voiceAttachment, c command, state conversation) error {
-	if s.config.requireActivityOwner {
-		a := s.activities.client
-		if !p.shared || a == nil || a.incarnation == "" || !a.definition.driven || !a.ownerAuthorized() {
-			return p.replyAndStatus(c, "not_ready", "activity_owner_required")
-		}
-	}
 	return s.beginVoiceOperation(p, c, state, nil)
+}
+
+func (op *voiceOperation) activityAuthorized() bool {
+	return op.activityOwner == nil || op.activityOwner.ownerAuthorized()
 }
 
 func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state conversation, briefing *hostedBriefingStart) error {
 	if s.operation != nil {
 		return p.reply(c, "busy", "operation_active")
+	}
+	var activityOwner *clientActivity
+	if required := s.config.requiredActivity; required != "" {
+		a := s.activities.client
+		if !p.shared || a == nil || a.definition.id != required || a.incarnation == "" || !a.definition.driven || !a.ownerAuthorized() {
+			return p.replyAndStatus(c, "not_ready", "activity_owner_required")
+		}
+		activityOwner = a
 	}
 	var hosted *hostedTraining
 	if p.shared && s.activities.selection.kind == activityFlightTraining {
@@ -1948,9 +1955,12 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 	if attachment, ok := p.conn.(*integrationDCSConn); ok && hosted == nil {
 		lifetime = context.WithValue(attachment.ctx, coreAttachmentContextKey{}, attachment)
 	}
+	if activityOwner != nil {
+		lifetime = activityOwner.ctx
+	}
 	ctx, cancel := context.WithCancel(lifetime)
 	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel, dcsActions: hosted == nil && p.dcsActions,
-		sharedID: s.shared.id, hostedTraining: hosted, briefing: briefing}
+		sharedID: s.shared.id, hostedTraining: hosted, briefing: briefing, activityOwner: activityOwner}
 	s.operation = op
 	if p.shared {
 		op.lastSharedFlight = s.selectedFlightBinding()
@@ -2121,6 +2131,10 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 		if setupCtx.Err() != nil {
 			return
 		}
+		if !op.activityAuthorized() {
+			s.post(s.ctx, setupResult{operation: op, err: context.Canceled})
+			return
+		}
 		providerContext := setupCtx
 		var admission context.Context
 		if attachment != nil {
@@ -2204,6 +2218,9 @@ func (s *voiceService) setupFinished(e setupResult) {
 	}
 	if e.admission != nil && e.admission.Err() != nil {
 		e.err = e.admission.Err()
+	}
+	if !op.activityAuthorized() {
+		e.err = context.Canceled
 	}
 
 	if e.err != nil || e.provider == nil || setupExpiredAt(op.setupCtx, time.Now()) {
@@ -2496,6 +2513,10 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	var dcs *dcsTurn
 	if kind == providerCommit {
 		in.clientTurn = s.clientActivityTurn(in.origin)
+		if owner := s.operation.activityOwner; owner != nil && (in.clientTurn == nil || in.clientTurn.activity != owner) {
+			s.loseReason("activity_owner_required")
+			return
+		}
 	}
 	if kind == providerCommit && in.origin.shared && in.clientTurn == nil {
 		dcs = s.publicationTurnForFlight(in.origin, in.sharedFlightStart)
@@ -2697,6 +2718,11 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 					s.post(op.ctx, providerWriteFailure{op, id, true})
 				}
 				continue
+			}
+			if !op.activityAuthorized() {
+				action.dispatch.cancel()
+				s.post(s.ctx, providerFailure{operation: op})
+				return
 			}
 			dcs, _ := action.route.(*dcsTurn)
 			if action.tool != nil && dcs != nil && dcs.actionAuthorityRevoked() {

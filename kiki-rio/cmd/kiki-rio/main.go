@@ -111,8 +111,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return errors.New("DCS mode requires -provider openai or -provider grok")
 	}
 	managed := command != "" || *provider == "deterministic" || *pairingProfile != ""
-	requiresOwner := *mode == "training"
-	if managed && (usesCore || (requiresOwner && (command != "" || *pairingProfile == ""))) {
+	requiredActivity := ""
+	if *mode == "training" {
+		requiredActivity = "flight_training"
+	}
+	if managed && (usesCore || (requiredActivity != "" && (command != "" || *pairingProfile == ""))) {
 		return errors.New("managed Rio requires General mode without DCS")
 	}
 	if managed && *provider == "grok" && *pairingProfile == "" {
@@ -129,7 +132,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	if managed {
-		config := lifecycle.Config{Listen: *address, Provider: *provider, ListenExplicit: listenExplicit, PairingProfile: *pairingProfile, ActivityOwnerRequired: requiresOwner}
+		config := lifecycle.Config{Listen: *address, Provider: *provider, ListenExplicit: listenExplicit, PairingProfile: *pairingProfile, RequiredActivity: requiredActivity}
 		return standalone(ctx, config, command, func(addr string) {
 			fmt.Fprintf(stdout, "Kiki Rio v3 listening on %s\n", addr)
 		})
@@ -174,8 +177,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	defer ln.Close()
 	fmt.Fprintf(stdout, "Kiki Rio v3 listening on %s\n", ln.Addr())
-	if requiresOwner {
-		return voice.ServeOwnerRequired(ctx, ln, *mode)
+	if requiredActivity != "" {
+		return voice.ServeOwnerRequired(ctx, ln, *mode, requiredActivity)
 	}
 	if route != nil {
 		// This is a launch option for diagnostics, never proof of peer authority.
