@@ -13,12 +13,16 @@ reach the same application owner as the provider and media code are separated.
 ## Decision
 
 The Go Rio process hosts the Kiki application. The Kiki Training domain owns
-Training state in that application. Compose the owner once per live Rio
-service and activate one scene per selected Training activity. Standalone Training enters through
-the same owner using its local operation lifecycle. Desktop and headless
-deployments reach the owner through the Rio instance they use. A supervisor can
-start and stop that process. The owner has the lifetime of that process and
-requires neither Core nor a simulator.
+Training state in that application. Compose the owner once per live Rio service.
+Keep one implementation selected for the life of each Training activity. Enable
+selects the activity. An admitted Start creates a scene for that drill operation.
+Retiring the operation discards its scene, and a later Start creates a fresh
+scene even if the activity stayed selected.
+
+Standalone Training enters through the same owner using its local operation
+lifecycle. Desktop and headless deployments reach the owner through the Rio
+instance they use. A supervisor can start and stop that process. The owner has
+the lifetime of that process and requires neither Core nor a simulator.
 
 The Kiki application composes the Training owner with the provider-neutral
 Rio runtime. Kiki supplies domain behavior and consumes neutral task results
@@ -41,9 +45,12 @@ still reconcile history under the existing rules.
 
 An admitted voice handoff preserves the activity and scene in the same Rio
 instance. It revokes the old delivery epoch and pending private results before
-the new peer can act. A device disconnect pauses shared voice and follows the
-Training recovery rules for loss of a required connection. An explicit
-conversation restart retires the old activity and opens fresh General state.
+the new peer can act. A non-voice peer's disconnect leaves the active voice
+operation in place. When selected-peer loss allows shared voice to pause, Rio
+retires the old delivery epoch and preserves the live scene for explicit voice
+selection. If the loss ends the drill under the Training recovery rules, retire
+the scene and require a fresh Start. An explicit conversation restart retires
+the old activity and opens fresh General state.
 A Rio process restart also starts fresh. No client or replacement process
 inherits a live scene.
 
@@ -105,10 +112,13 @@ to verify the successor with deterministic fixtures:
 3. Send a valid playback receipt, then exercise duplicate, partial, unverified,
    wrong-output, wrong-sample-count and retired-peer receipts. Verify exactly
    one progression commit and preserve the eligible late-history case.
-4. Exercise a busy handoff rejection and an admitted handoff with pending
-   work. Verify that the new peer can continue the activity, the old peer
-   loses authority and disconnect follows the existing recovery rules. Verify
-   that conversation restart clears Training while preserving selected voice,
+4. Confirm Enable leaves the scene absent and Start creates it. Exercise a busy
+   handoff rejection and an admitted handoff with pending work. Confirm that a
+   non-voice peer can leave without affecting the scene and that a recoverable
+   selected-peer disconnect fences the old epoch while preserving the scene for
+   explicit voice selection. Exercise a loss that retires the drill and verify
+   that the next Start creates a fresh scene under the same selection. Verify
+   that conversation restart clears Training while preserving selected voice
    and that process restart opens a fresh conversation.
 5. Hold a live activity across a cutover or rollback request, then end it and
    start a fresh one. Deliver stale results on both sides of the boundary.
