@@ -50,6 +50,13 @@ func (r *Runtime) Start(ctx context.Context) (func(), error) {
 	if err != nil {
 		return nil, errors.New("cannot lock external memory state for its worker")
 	}
+	// The previous worker can confirm a newer revision between New and Start.
+	status, err := r.config.Status("")
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	r.accepted.Store(status.Snapshot)
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {

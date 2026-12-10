@@ -119,18 +119,18 @@ func (c Config) Observations() ([]Observation, error) {
 	return result, err
 }
 
-func verifyObservedBase(tx *bolt.Tx, candidate Candidate) error {
+func observedSourceTurn(tx *bolt.Tx, candidate Candidate) (Observation, error) {
 	key := observationKey(observationSequence(candidate.Source))
 	data := tx.Bucket(observationBucket).Get(key)
 	if data == nil {
-		return errors.New("candidate source must identify a retained Rio turn")
+		return Observation{}, errors.New("candidate source must identify a retained Rio turn")
 	}
 	var observation Observation
 	if err := json.Unmarshal(data, &observation); err != nil {
-		return err
+		return Observation{}, err
 	}
 	if observation.Revision != candidate.Base {
-		return errors.New("candidate base does not match the source turn's observed revision")
+		return Observation{}, errors.New("candidate base does not match the source turn's observed revision")
 	}
-	return nil
+	return observation, nil
 }

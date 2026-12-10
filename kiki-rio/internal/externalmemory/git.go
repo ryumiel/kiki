@@ -15,9 +15,12 @@ import (
 )
 
 const (
-	maxMarkdown = 16 * 1024
-	acceptedRef = "refs/kiki/accepted"
-	gitDeadline = 8 * time.Second
+	maxMarkdown   = 16 * 1024
+	acceptedRef   = "refs/kiki/accepted"
+	gitDeadline   = 8 * time.Second
+	gitSSHCommand = "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes" +
+		" -o ControlMaster=no -o ControlPath=none -o ForwardAgent=no -o ClearAllForwardings=yes" +
+		" -o ConnectTimeout=5 -o ServerAliveInterval=3 -o ServerAliveCountMax=2"
 )
 
 var (
@@ -79,7 +82,7 @@ func (r *gitRepository) run(ctx context.Context, input string, env []string, arg
 		"GIT_CONFIG_GLOBAL="+filepath.Join(r.directory, "no-global-config"),
 		"GIT_ALLOW_PROTOCOL=file:ssh",
 		"GIT_TERMINAL_PROMPT=0",
-		"GIT_SSH_COMMAND=ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes -o ConnectTimeout=5 -o ServerAliveInterval=3 -o ServerAliveCountMax=2",
+		"GIT_SSH_COMMAND="+gitSSHCommand,
 		"LC_ALL=C",
 	)
 	command.Env = append(command.Env, env...)

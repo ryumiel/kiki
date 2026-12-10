@@ -49,9 +49,10 @@ func (c Candidate) validate() error {
 
 type record struct {
 	Candidate
-	State    string `json:"state"`
-	Attempts int    `json:"attempts"`
-	Revision string `json:"revision,omitempty"`
+	ObservedTurn Observation `json:"observed_turn"`
+	State        string      `json:"state"`
+	Attempts     int         `json:"attempts"`
+	Revision     string      `json:"revision,omitempty"`
 }
 
 const (
@@ -121,10 +122,11 @@ func (c Config) Submit(candidate Candidate) error {
 			}
 			return nil
 		}
-		if err := verifyObservedBase(tx, candidate); err != nil {
+		turn, err := observedSourceTurn(tx, candidate)
+		if err != nil {
 			return err
 		}
-		return enqueue(tx, record{Candidate: candidate, State: queued})
+		return enqueue(tx, record{Candidate: candidate, ObservedTurn: turn, State: queued})
 	})
 }
 

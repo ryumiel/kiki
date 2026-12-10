@@ -195,8 +195,9 @@ only to the Rio operator.
 Use an absolute Windows path in JSON with forward slashes, for example
 `C:/Users/operator/private/rio-memory.db`. Configure the OpenSSH alias with
 a dedicated identity, `IdentitiesOnly yes`, and a verified host key. Git
-uses SSH in batch mode with strict host-key checking. A local absolute
-repository path is supported for synthetic fixtures.
+opens a dedicated SSH connection in batch mode with strict host-key
+checking. A local absolute repository path is supported for synthetic
+fixtures.
 
 Add one `Reply detail: brief` or `Reply detail: detailed` line to the
 configured Markdown file. Rio uses the selected value as a first-response
