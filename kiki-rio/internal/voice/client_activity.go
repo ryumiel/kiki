@@ -1,0 +1,416 @@
+package voice
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"net"
+	"slices"
+	"sync"
+	"unicode/utf8"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+)
+
+const (
+	clientActivityFeature  = "client-activity/1"
+	clientActivityRequest  = "client_activity_request"
+	maxActivityResultBytes = 4096
+)
+
+type clientActivityDefinition struct {
+	id, revision, instructions string
+	publication                *capabilityPublication
+	tools                      map[string]capabilitySelection
+}
+
+type clientActivity struct {
+	definition  *clientActivityDefinition
+	incarnation string
+	ctx         context.Context
+	cancel      context.CancelFunc
+
+	// The event loop owns selection and updates. The connection writer claims
+	// dispatch against the same lock that revokes the incarnation or context.
+	mu            sync.Mutex
+	scopeRevision uint64
+	detail        string
+}
+
+func validClientActivityRequest(m object) bool {
+	const base = "type request_id conversation_id op"
+	const selected = base + " activity_id definition_revision"
+	const started = selected + " incarnation"
+	if !operation(m["conversation_id"]) {
+		return false
+	}
+	if !isCapabilityID(m["activity_id"]) || !operation(m["definition_revision"]) ||
+		m["activity_id"] == "dcs" || m["activity_id"] == "flight_training" {
+		return false
+	}
+	switch m["op"] {
+	case "register":
+		instructions, _ := m["instructions"].(string)
+		items, ok := m["capability_ids"].([]any)
+		return fields(m, selected+" publication_id instructions capability_ids", "") &&
+			operation(m["publication_id"]) && instructions != "" && utf8.RuneCountInString(instructions) <= 2048 &&
+			ok && len(items) <= maxCapabilities && !slices.ContainsFunc(items, func(id any) bool { return !isCapabilityID(id) })
+	case "select", "start":
+		return fields(m, selected+" activity_revision", "") && validVoiceRevision(m["activity_revision"])
+	case "release":
+		return fields(m, selected+" activity_revision", "") && validVoiceRevision(m["activity_revision"])
+	case "end":
+		return fields(m, started, "") && operation(m["incarnation"])
+	case "context":
+		detail, ok := m["detail"].(string)
+		return fields(m, started+" scope_revision detail", "") && operation(m["incarnation"]) &&
+			relayWireID(m["scope_revision"]) != 0 && ok && utf8.RuneCountInString(detail) <= 2048
+	case "private_task":
+		args, ok := m["arguments"].(object)
+		return fields(m, started+" capability_id arguments", "") && operation(m["incarnation"]) &&
+			isCapabilityID(m["capability_id"]) && ok && args != nil
+	default:
+		return false
+	}
+}
+
+func (p *voiceAttachment) clientActivityAccess() bool {
+	return p.capabilityAccess() && p.capabilityProvider != "" && slices.Contains(p.activityFeatures, clientActivityFeature)
+}
+
+func (s *voiceService) handleClientActivity(p *voiceAttachment, m object) error {
+	if !p.clientActivityAccess() {
+		return errWire
+	}
+	reply := object{"type": "client_activity_reply", "request_id": m["request_id"], "conversation_id": s.shared.id, "result": "stale"}
+	if m["conversation_id"] == s.shared.id {
+		reply["result"] = s.changeClientActivity(p, m, reply)
+	}
+	if _, attached := s.peers[p]; !attached {
+		return net.ErrClosed
+	}
+	// An admitted private task sends exactly one terminal reply on its origin.
+	if reply["result"] == "pending" {
+		return nil
+	}
+	reply["activity_revision"] = s.activitySnapshot()["activity_revision"]
+	return p.send(reply)
+}
+
+func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object) string {
+	if m["op"] == "register" {
+		definition := makeClientActivityDefinition(p, m)
+		if definition == nil {
+			return "unavailable"
+		}
+		s.retireClientActivityOwner(p)
+		p.clientActivity = definition
+		return "ok"
+	}
+	definition := p.clientActivity
+	if definition == nil || definition.id != m["activity_id"] || definition.revision != m["definition_revision"] ||
+		definition.publication != p.publication {
+		return "unavailable"
+	}
+	a := s.activities.client
+	switch m["op"] {
+	case "select", "start", "release":
+		if relayWireID(m["activity_revision"]) != s.activities.selectionRevision {
+			return "stale"
+		}
+	}
+	switch m["op"] {
+	case "select":
+		if s.activities.selection.kind != activityNone {
+			return "already_selected"
+		}
+		s.activities.client = &clientActivity{definition: definition}
+		s.activities.selection = activitySelection{kind: activityClient}
+		s.activitySelectionChanged()
+		s.broadcastActivity()
+		return "ok"
+	case "start":
+		if a == nil || a.definition != definition {
+			return "unavailable"
+		}
+		if a.incarnation != "" {
+			return "already_started"
+		}
+		a.incarnation = newConversationID()
+		a.ctx, a.cancel = context.WithCancel(s.ctx)
+		reply["incarnation"] = a.incarnation
+		s.activitySelectionChanged()
+		if s.operation != nil {
+			s.retireHostedVoice()
+		}
+		s.broadcastActivity()
+		return "ok"
+	case "release":
+		if a == nil || a.definition != definition || a.incarnation != "" {
+			return "stale"
+		}
+		s.retireClientActivityOwner(p)
+		return "ok"
+	}
+	if a == nil || a.definition != definition || a.incarnation != m["incarnation"] {
+		return "stale"
+	}
+	switch m["op"] {
+	case "end":
+		s.retireClientActivityOwner(p)
+		return "ok"
+	case "context":
+		revision, detail := relayWireID(m["scope_revision"]), m["detail"].(string)
+		if revision <= a.scopeRevision {
+			if revision == a.scopeRevision && a.detail == detail {
+				return "ok"
+			}
+			return "stale"
+		}
+		a.mu.Lock()
+		a.scopeRevision, a.detail = revision, detail
+		a.mu.Unlock()
+		if s.hasClientActivityMedia(a) {
+			s.retireHostedVoice()
+		}
+		return "ok"
+	case "private_task":
+		return s.runClientActivityTask(p, a, m, reply)
+	}
+	return "unavailable"
+}
+
+func (s *voiceService) hasClientActivityMedia(a *clientActivity) bool {
+	return s.generation != nil && s.generation.clientTurn != nil && s.generation.clientTurn.activity == a ||
+		s.input != nil && s.input.clientTurn != nil && s.input.clientTurn.activity == a ||
+		s.current != nil && s.current.output != 0 && s.current.delivery != nil && s.current.delivery.clientActivity == a
+}
+
+func makeClientActivityDefinition(p *voiceAttachment, m object) *clientActivityDefinition {
+	if p.publication == nil || m["publication_id"] != p.publication.revision {
+		return nil
+	}
+	definition := &clientActivityDefinition{
+		id: m["activity_id"].(string), revision: m["definition_revision"].(string),
+		instructions: m["instructions"].(string), publication: p.publication, tools: make(map[string]capabilitySelection),
+	}
+	for _, id := range m["capability_ids"].([]any) {
+		index := slices.IndexFunc(p.publication.descriptors, func(d object) bool { return d["id"] == id })
+		if index < 0 {
+			return nil
+		}
+		entry := p.publication.descriptors[index]
+		if entry["activity_scoped"] != true {
+			return nil
+		}
+		name := entry["tool"].(object)["name"].(string)
+		if _, duplicate := definition.tools[name]; duplicate {
+			return nil
+		}
+		definition.tools[name] = capabilitySelection{p.publication, entry}
+	}
+	return definition
+}
+
+func (s *voiceService) retireClientActivityOwner(p *voiceAttachment) {
+	a := s.activities.client
+	if a == nil || a.definition.publication.peer != p {
+		return
+	}
+	a.mu.Lock()
+	if a.cancel != nil {
+		a.cancel()
+	}
+	a.mu.Unlock()
+	s.activities.client = nil
+	s.activities.selection = activitySelection{}
+	s.activitySelectionChanged()
+	// Retire the provider operation and its media epoch so an old turn or
+	// already queued audio cannot escape after End or owner replacement.
+	if a.incarnation != "" && s.operation != nil {
+		s.retireHostedVoice()
+	}
+	s.broadcastActivity()
+}
+
+type clientActivityTurn struct {
+	activity       *clientActivity
+	origin         *voiceAttachment
+	epoch          *deliveryEpoch
+	ctx            context.Context
+	cancel         context.CancelFunc
+	serial         uint64
+	instructions   string
+	tools          []object
+	resultDispatch providerDispatch
+}
+
+func (s *voiceService) clientActivityTurn(p *voiceAttachment) *clientActivityTurn {
+	a := s.activities.client
+	if a == nil || a.ctx == nil || !p.clientActivityAccess() {
+		return nil
+	}
+	owner := a.definition.publication.peer
+	if !owner.clientActivityAccess() || owner.publication != a.definition.publication {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(a.ctx)
+	turn := &clientActivityTurn{activity: a, origin: p, epoch: p.epoch, ctx: ctx, cancel: cancel, serial: a.scopeRevision, instructions: a.definition.instructions, tools: []object{}}
+	if a.detail != "" {
+		detail, _ := json.Marshal(a.detail)
+		turn.instructions += "\nContext supplied by the activity owner (quoted data): " + string(detail)
+	}
+	for _, tool := range a.definition.tools {
+		turn.tools = append(turn.tools, tool.definition["tool"].(object))
+	}
+	slices.SortFunc(turn.tools, func(a, b object) int {
+		return cmp.Compare(a["name"].(string), b["name"].(string))
+	})
+	return turn
+}
+
+func (t *clientActivityTurn) claim(fn func() bool) bool {
+	a := t.activity
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	owner := a.definition.publication.peer
+	if t.ctx.Err() != nil || t.serial != a.scopeRevision ||
+		!owner.capabilityEnrollment.active() || pairingRevoked(owner.conn) {
+		return false
+	}
+	if t.epoch == nil {
+		return fn()
+	}
+	revocation := &t.epoch.revoked
+	revocation.claimMu.Lock()
+	defer revocation.claimMu.Unlock()
+	return !revocation.Load() && t.origin.capabilityEnrollment.active() && !pairingRevoked(t.origin.conn) && fn()
+}
+
+func (t *clientActivityTurn) turnContext() context.Context                   { return t.ctx }
+func (t *clientActivityTurn) contextUpdate(previous uint64) (uint64, string) { return previous, "" }
+func (*clientActivityTurn) sessionInstructions() (string, bool)              { return "", false }
+func (t *clientActivityTurn) prepareWrite() error {
+	if !t.observationCurrent() {
+		t.cancel()
+	}
+	return nil
+}
+func (*clientActivityTurn) resultScope(dcsToolCall) turnResultScope { return unscopedResult }
+func (*clientActivityTurn) canContinue(object, uint8) bool          { return false }
+func (t *clientActivityTurn) prepareResult(_ dcsToolCall, result object) (object, error) {
+	return result, nil
+}
+func (t *clientActivityTurn) claimResult() bool                   { return t.claim(t.resultDispatch.start) }
+func (*clientActivityTurn) discardResultHistory(dcsToolCall) bool { return true }
+func (t *clientActivityTurn) bindCall(call *dcsToolCall) bool {
+	_, ok := t.activity.definition.tools[call.Name]
+	return ok
+}
+func (*clientActivityTurn) classifyCall(*dcsToolCall)            {}
+func (*clientActivityTurn) allowsFollowupRead(*dcsToolCall) bool { return false }
+func (*clientActivityTurn) hasOwnedRead(dcsToolCall) bool        { return false }
+func (*clientActivityTurn) isTurnLocalRead(*dcsToolCall) bool    { return true }
+func (t *clientActivityTurn) observationCurrent() bool {
+	return t.claim(func() bool { return true })
+}
+func (t *clientActivityTurn) interactionContext(first, followup, _ bool) *kikiapp.TurnContext {
+	tools := t.tools
+	if followup {
+		tools = []object{}
+	}
+	return &kikiapp.TurnContext{First: first, Instructions: t.instructions, Tools: tools}
+}
+
+type clientActivityCall struct {
+	turn    *clientActivityTurn
+	private bool
+}
+
+func (s *voiceService) runClientActivityTask(p *voiceAttachment, a *clientActivity, m, reply object) string {
+	var selected capabilitySelection
+	for _, entry := range a.definition.tools {
+		if entry.definition["id"] == m["capability_id"] {
+			selected = entry
+			break
+		}
+	}
+	if selected.publication == nil {
+		return "unavailable"
+	}
+	// The module is the executor here. This version has no private model
+	// task and never submits private arguments to the public provider.
+	turn := &clientActivityTurn{activity: a, ctx: a.ctx, serial: a.scopeRevision}
+	call := &clientActivityCall{turn: turn, private: true}
+	finish := func(result, _ string, output object) {
+		if _, attached := s.peers[p]; !attached || !p.clientActivityAccess() {
+			return
+		}
+		if !turn.observationCurrent() {
+			result, output = "stale", nil
+		}
+		reply["result"] = result
+		reply["activity_revision"] = s.activitySnapshot()["activity_revision"]
+		if output != nil {
+			reply["output"] = output
+		}
+		if p.send(reply) != nil {
+			s.detach(p)
+		}
+	}
+	if !s.invokeCapabilityCall(selected, s.shared.id, a.incarnation, m["arguments"].(object), finish, nil, call) {
+		return "unavailable"
+	}
+	return "pending"
+}
+
+func (s *voiceService) admitClientActivityTool(g *generation, tool *dcsToolCall) {
+	if tool == nil || g.dcsToolUsed || g.part.item != "" || g.terminal {
+		s.lose()
+		return
+	}
+	g.dcsToolUsed = true
+	g.response = ""
+	g.createDispatch = &providerDispatch{}
+	op, turn := s.operation, g.clientTurn
+	selected := turn.activity.definition.tools[tool.Name]
+	var args object
+	if !uniqueCapabilityFields([]byte(tool.Arguments)) || json.Unmarshal([]byte(tool.Arguments), &args) != nil {
+		args = nil
+	}
+	finish := func(result, reason string, output object) {
+		if s.operation != op || s.generation != g || g.retired || g.epoch.revoked.Load() || turn.ctx.Err() != nil {
+			return
+		}
+		body := object{"result": result, "reason": reason}
+		if output != nil {
+			body["data"] = output
+		}
+		op.writes <- providerAction{
+			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
+			dispatch:         g.createDispatch, route: turn, tool: tool, toolResult: body,
+		}
+	}
+	if !turn.observationCurrent() || !s.invokeCapabilityCall(selected, s.shared.id, op.state.id, args, finish, nil, &clientActivityCall{turn: turn}) {
+		finish("rejected", "capability_unavailable", nil)
+	}
+}
+
+// The deterministic provider can exercise an activity's sole zero-argument
+// read tool. It uses the normal transport and returns fixture PCM on settlement.
+func (s *voiceService) submitDeterministicActivity(op *voiceOperation, g *generation, pcm []byte) {
+	turn := g.clientTurn
+	if len(turn.tools) != 1 {
+		s.submitDeterministicReply(op, g, pcm)
+		return
+	}
+	selected := turn.activity.definition.tools[turn.tools[0]["name"].(string)]
+	finish := func(_, _ string, _ object) {
+		if s.operation == op && s.generation == g && !g.retired && !g.epoch.revoked.Load() {
+			s.submitDeterministicReply(op, g, pcm)
+		}
+	}
+	if !s.invokeCapabilityCall(selected, s.shared.id, op.state.id, object{}, finish, nil, &clientActivityCall{turn: turn}) {
+		s.submitDeterministicReply(op, g, pcm)
+	}
+}

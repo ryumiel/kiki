@@ -20,7 +20,7 @@ const (
 
 func isActivityCommand(kind string) bool {
 	switch kind {
-	case activityRequest, coreRelayPublish, coreRelayWithdraw, coreRelayResult, coreRelayTimerElapsed, coreRelayAlertObservation, coreRelayObservationValidity:
+	case clientActivityRequest, activityRequest, coreRelayPublish, coreRelayWithdraw, coreRelayResult, coreRelayTimerElapsed, coreRelayAlertObservation, coreRelayObservationValidity:
 		return true
 	}
 	return false
@@ -41,6 +41,8 @@ func decodeActivityCommand(line []byte, m object, kind string, shared bool) (com
 	}
 	valid := false
 	switch kind {
+	case clientActivityRequest:
+		valid = validClientActivityRequest(m)
 	case activityRequest:
 		valid = validActivityRequest(m)
 	case coreRelayWithdraw:

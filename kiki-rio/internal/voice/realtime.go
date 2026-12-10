@@ -344,13 +344,6 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				return updateErr
 			}
 		} else if a.tool != nil {
-			if p.grok {
-				eventID := "rio-dcs-continuation-" + dcsTurnSequenceID(a.turn, create.sequence)
-				if err := p.configureGrokTurn(ctx, eventID, defineInteraction(a, &create, false)); err != nil {
-					p.close()
-					return err
-				}
-			}
 			var err error
 			toolResult, err = route.prepareResult(*a.tool, a.toolResult)
 			if err != nil {
@@ -362,6 +355,13 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			}
 			if route.turnContext().Err() != nil || (resultScope != scopedReadResult && !route.claimResult()) {
 				return nil
+			}
+			if p.grok {
+				eventID := "rio-dcs-continuation-" + dcsTurnSequenceID(a.turn, create.sequence)
+				if err := p.configureGrokTurn(ctx, eventID, defineInteraction(a, &create, false)); err != nil {
+					p.close()
+					return err
+				}
 			}
 			result, err := json.Marshal(toolResult)
 			if err != nil {
@@ -383,7 +383,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			return nil
 		}
 	}
-	if started, err := a.dispatch.claimBefore(a.cutoff); !started {
+	if started, err := claimRealtimeResponse(a, create.followup); !started {
 		return err
 	}
 	if a.clockResult != nil {
@@ -410,6 +410,22 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID, dcs: route != nil})
 	}
 	return p.conn.Write(ctx, websocket.MessageText, raw)
+}
+
+// Publishing the tool result and requesting continuation are independent writes.
+// Revocation after the first claim must still fence a pending response.
+func claimRealtimeResponse(a providerAction, followup bool) (bool, error) {
+	turn, activity := a.route.(*clientActivityTurn)
+	if !activity || !followup {
+		return a.dispatch.claimBefore(a.cutoff)
+	}
+	var err error
+	claimed := turn.claim(func() bool {
+		var started bool
+		started, err = a.dispatch.claimBefore(a.cutoff)
+		return started
+	})
+	return claimed, err
 }
 
 func (p *realtimeProvider) rememberDCSHistory(item string) {

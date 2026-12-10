@@ -11,6 +11,11 @@ mod audio_status;
 #[cfg(target_os = "ios")]
 mod client;
 #[cfg(target_os = "ios")]
+pub use client::{
+    ClientActivityInvocation, ClientActivityModule, ClientActivityOperation, ClientState,
+};
+
+#[cfg(target_os = "ios")]
 mod client_state;
 #[cfg(target_os = "ios")]
 mod client_transport;

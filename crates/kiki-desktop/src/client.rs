@@ -3,6 +3,11 @@
 use crate::bootstrap::ApplicationRole;
 use crate::client_state::{Observation, SnapshotSource};
 #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+pub use crate::client_transport::client_activity_transport::{
+    Invocation as ClientActivityInvocation, Module as ClientActivityModule,
+    Operation as ClientActivityOperation,
+};
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 use crate::client_transport::{ClientTransport, Command, Endpoint, OwnedEffectKind};
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
@@ -58,6 +63,36 @@ impl SelectedAttachment {
 }
 
 impl ClientState {
+    /// Submit a module operation on the currently attached native client.
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    pub async fn client_module_activity(
+        &self,
+        operation: ClientActivityOperation,
+    ) -> Result<serde_json::Value, DesktopCommandError> {
+        let transport = self
+            .transport
+            .lock()
+            .clone()
+            .ok_or_else(|| denied("Connect to a shared Rio conversation"))?;
+        let epoch = self.inner.attachment_epoch();
+        let conversation = self
+            .inner
+            .lock()
+            .shared_conversation_id
+            .clone()
+            .ok_or_else(|| denied("Connect to a shared Rio conversation"))?;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        transport.send(Command::ClientActivity(
+            epoch,
+            conversation,
+            operation,
+            send,
+        ))?;
+        receive
+            .await
+            .map_err(|_| denied("Rio did not confirm the activity"))?
+    }
+
     pub(crate) async fn retire_stale(&self, gate: &crate::client_state::DocumentGate) {
         self.observation.retire_stale(gate).await;
     }

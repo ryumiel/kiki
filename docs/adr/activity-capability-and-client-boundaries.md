@@ -35,6 +35,13 @@ arbitrates these outputs, hides private routing and grading, and records whether
 speech actually finished playback. End/loss discards both model conversations and
 pending synthesis. Rio keeps training state on the host.
 
+A client-provided read-only activity has a client-owned definition, context
+and executor. Rio owns the shared selection and each started incarnation.
+Registration supplies the definition and scopes its tools to the incarnation
+created by explicit Start. A successor attachment can register a definition
+again and start a fresh incarnation. See the
+[client activity protocol](../ipc/rio-voice-v3.md#client-provided-activity).
+
 ### Provider authority
 
 Core publishes DCS queries and cockpit or radio actions and remains the authority

@@ -9,11 +9,13 @@ import (
 )
 
 type sharedActivities struct {
-	selection         activitySelection
-	selectionRevision uint64
-	stateRevision     uint64
-	view              object
-	stopWatching      chan struct{}
+	client                     *clientActivity
+	selection                  activitySelection
+	selectionRevision          uint64
+	broadcastSelectionRevision uint64
+	stateRevision              uint64
+	view                       object
+	stopWatching               chan struct{}
 }
 
 type activityEnrollmentRevoked struct{ enrollment <-chan struct{} }
@@ -37,6 +39,9 @@ func (p *voiceAttachment) activityAccess() bool {
 
 func (s *voiceService) negotiateActivities(p *voiceAttachment, c command) {
 	features, _ := c.data["optional_features"].([]any)
+	if p.capabilityNegotiated && s.config.mode == "general" && slices.Contains(features, clientActivityFeature) {
+		p.activityFeatures = append(p.activityFeatures, clientActivityFeature)
+	}
 	if slices.Contains(features, activityFeature) {
 		p.activityFeatures = append(p.activityFeatures, activityFeature)
 	}
@@ -46,6 +51,9 @@ func (s *voiceService) negotiateActivities(p *voiceAttachment, c command) {
 }
 
 func (s *voiceService) handleActivityCommand(p *voiceAttachment, c command) error {
+	if c.kind == clientActivityRequest {
+		return s.handleClientActivity(p, c.data)
+	}
 	if c.kind == activityRequest {
 		if !p.activityAccess() {
 			return errWire
@@ -213,9 +221,15 @@ func (s *voiceService) revokeActivityEnrollment(enrollment <-chan struct{}) {
 }
 
 func (s *voiceService) resetActivities() {
+	if a := s.activities.client; a != nil && a.cancel != nil {
+		a.mu.Lock()
+		a.cancel()
+		a.mu.Unlock()
+	}
 	s.activities.selection = activitySelection{}
 	s.activities.selectionRevision++
 	for peer := range s.peers {
+		peer.clientActivity = nil
 		if relay := peer.coreRelay; relay != nil {
 			relay.retireConversation(s.shared.id)
 		}
@@ -288,11 +302,12 @@ func (s *voiceService) activityView() object {
 
 func (s *voiceService) broadcastActivity() {
 	view := s.activityView()
-	if reflect.DeepEqual(view, s.activities.view) {
+	if s.activities.broadcastSelectionRevision == s.activities.selectionRevision && reflect.DeepEqual(view, s.activities.view) {
 		return
 	}
 	s.activities.view = view
-	s.activities.stateRevision++
+	s.activities.broadcastSelectionRevision = s.activities.selectionRevision
+	s.activities.stateRevision = max(s.activities.stateRevision+1, s.activities.selectionRevision)
 	frame := s.activitySnapshot()
 	var failed []*voiceAttachment
 	for p := range s.peers {

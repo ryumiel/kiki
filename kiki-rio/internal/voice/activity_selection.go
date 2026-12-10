@@ -6,6 +6,7 @@ const (
 	activityNone activityKind = iota
 	activityDCS
 	activityFlightTraining
+	activityClient
 )
 
 type activityStartResult uint8

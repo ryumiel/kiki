@@ -118,6 +118,12 @@ impl DeviceCapabilities {
             && self.attempted_revision != Some(self.local_revision)
     }
 
+    pub fn activity_publication(&self) -> Option<(&str, &str)> {
+        let publication = self.publication.as_ref()?;
+        (publication.local_revision == self.local_revision && self.pending.is_none())
+            .then_some((&publication.provider, &publication.revision))
+    }
+
     pub fn accepted_revision(&self) -> Option<&str> {
         self.publication
             .as_ref()
