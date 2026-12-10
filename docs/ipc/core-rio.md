@@ -669,25 +669,6 @@ qualifies omitted earlier history. A different Core instance forces cold attach
 with restart and replay-gap coverage. Deduplicate replay/live overlap by record
 ID; after draining replay, apply buffered captures above H. Consumer buffering
 is bounded to 100 records/256 KiB; overflow requires a new handoff with a gap.
-Rio implements this handoff in its
-[bounded radio consumer](../../rio/src/core/radio-context.ts), with separate
-100-record/256-KiB mirror and pending-live bounds. Overflow aborts the in-flight
-handoff and starts cold recovery with a replay-gap qualification. It accounts
-for both snapshot and radio publications in the shared event sequence; a true
-gap forces state resnapshot and radio resynchronization. Mission/Core changes
-discard obsolete replay work and anchors; seat changes keep mission history.
-An HTTP replay response can reveal a replacement before its stream snapshot arrives.
-Rio uses that binding only as an invalidation barrier: a changed mission/Core
-withdraws compact records and suspends replay on the superseded binding until
-authoritative synchronization. A newer player revision withdraws old-pilot
-relevance while retaining flight traffic and mission history. Neither response
-adopts a current player or mission binding on behalf of the state stream.
-For model history reads, a response with a different player also fences the
-obsolete conversation continuation through the session's existing rejected-context
-barrier. Later submissions cannot consume old compact context while waiting for
-the synchronized binding; cached old state cannot release that barrier. The
-mission mirror and Core ledger remain retained across a seat-only change.
-
 A captured radio record may carry `received_at_unix_ms`, the Core receipt
 time in Unix milliseconds, and `game_time`, the producer's capture-time
 observation. Its `elapsed_s` counts seconds in the mission. Optional
@@ -695,26 +676,9 @@ observation. Its `elapsed_s` counts seconds in the mission. Optional
 Older records may omit both fields. Paused simulation time can repeat across
 records. The capture sequence and record ID still identify each transmission.
 
-For each accepted page Rio records local monotonic request-start time T0. At T,
-selection age is `evaluated_mono_ms - captured_mono_ms + (T - T0)`, without
-comparing host clocks. This conservatively includes response transit time.
-Unanchored live records cannot enter compact context. Every received live
-capture coalesces a sync within 250 ms while connected, with one request chain
-in flight. Captures above its pinned watermark schedule another sync; failures
-retain newer-omission/gap qualifications and retry no faster than once per
-second. Neither synchronization nor turn submission spends a model query.
-
-The [radio tool mapping](../../rio/src/conversation/read-only-tools.ts) exposes
-only the existing query filters and newest-first cursor order. It defaults
-omitted filters to current mission and null selectors; callers repeat their
-filters when following a cursor. It uses the shared turn's three-call budget,
-five-second deadline, cancellation and first-result cache. Rio adds historical,
-audience and native-origin qualifications before caching. If those qualifications
-would exceed the envelope bound, whole records are omitted with an explicit
-count and narrowing advice; the cursor still belongs to Core's original page.
 The [interaction model](../specs/interaction-model.md#relevant-captured-traffic)
-owns compact selection and user-visible meaning. This protocol never causes
-speech on capture.
+owns selection and user-visible meaning. This protocol never causes speech on
+capture.
 
 Malformed radio reads return HTTP 400, changed binding 409, expired/evicted
 cursor 410, and unsupported protocol 426. Error envelopes have null data and no
@@ -1014,8 +978,7 @@ a client-fault shutdown reason. Rio reconnects and treats pending execution as u
 does not replay the request.
 
 Forward compatibility: Rio treats any unknown reason string as **transient**
-(safe default). New reasons MUST be added to both this table and the
-`handleShutdownEnvelope` switch in `rio/src/coordinator/coordinator.ts`.
+(safe default). Update this table and affected consumers when adding reasons.
 
 **Pre-authentication envelope vocabulary is frozen.** Rio MUST NOT send any
 envelope type other than `handshake` before the Core handshake round-trip
@@ -1067,10 +1030,6 @@ Injected vars:
   `core.enable-capability-stream`, emitted as `"true"` or `"false"`. Rio's
   reader accepts the permissive truthy set.
 
-Standalone `npm run dev` (e.g. for Rio e2e tests) does **not** go through
-the supervisor and continues to require explicit env setup, as documented
-in `rio/tests/e2e/README.md`.
-
 ## Invariants & Edge Cases
 
 - **Ports**: The Rust Core listens on a control WS port (default `7200`, JSON-only; override via `core.ws-port` / `CORE_WS_PORT`), an HTTP/SSE port (default `7201`; override via `core.http-port` / `CORE_HTTP_PORT`), and an audio WS port (default `7202`, owned binary operations and JSON notifications; override via `core.audio-ws-port` / `CORE_AUDIO_WS_PORT`). All three ports are resolved once at bootstrap into a single `NetworkConfig` snapshot.
@@ -1083,33 +1042,17 @@ For field-level validation, always defer to schemas in [contracts/](../../contra
 
 ## Offline two-process preparation
 
-The explicit headless simulation reuses these command and HTTP/SSE state contracts. See
-[the startup and verification commands](../../rio/README.md#offline-macos-two-process-simulation).
-It requires an explicit fixture IPC token, loopback listeners and one control peer; it does
-not launch DCS transports, device services or a competing Rio supervisor.
+The explicit headless simulation uses the same control and HTTP/SSE contracts
+with a fixture IPC token and loopback listeners. The Windows
+[IPC smoke test](../ci/pipeline-architecture.md#isolated-ipc-smoke-qualification)
+exercises authenticated state and control against a test peer.
 
-Rio waits for a compatible Core handshake plus a correlated `health_ack` after its authenticated
-handshake before accepting control readiness. Every new state stream fetches an authoritative
-snapshot; tool dispatch remains unavailable until synchronization completes. Health probes and
-bounded request/snapshot deadlines detect stalled connections. Explicitly paired tokens are
-not replaced by credentials discovered on disk during reconnect.
-
-The simulated executor records completed actions and caches trace fingerprints in memory
-(up to 1,024 per Core process). Matching duplicate traces return the original response;
-conflicting requests with the same trace reject. This is a simulation-specific duplicate scope,
-not a new durable idempotency promise for the existing live DCS adapters. Rio also suppresses
-provider call duplicates within a session and never replays uncertain executions. Timeout or
-connection loss after dispatch means the outcome is unknown, including when simulation already
-applied the action. Speech cancellation does not undo execution. See
-[session limits and ownership](../../rio/architecture.md#lifecycle-and-recovery).
-
-The local fixture token authorizes the peer; it does not encrypt transport. Cross-host use
-requires an operator-managed authenticated encrypted tunnel for both existing endpoints,
-verified remote-host identity and a privately paired IPC token. Keep the listeners on loopback.
-OpenAI credentials and media stay outside this control path. Portable loopback tests establish
-local process/protocol behavior only. Windows offline IPC smoke and the stronger manual
-qualification are described in [CI smoke coverage](../ci/pipeline-architecture.md#isolated-ipc-smoke-qualification);
-they do not qualify normal app/CLI bootstrap, devices, LAN, firewall, or real-network use.
+The simulated executor retains completed action trace fingerprints in memory
+for the Core process lifetime, up to 1,024 entries. A duplicate trace with the
+same request returns the prior result; a conflicting request is rejected. This
+bound applies to simulation and does not establish durable idempotency for live
+DCS adapters. A timeout or connection loss after dispatch leaves the outcome
+unknown. Speech cancellation does not undo execution.
 
 ## Qualified read-only cockpit catalog
 

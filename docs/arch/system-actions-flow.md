@@ -45,10 +45,6 @@ Implemented action paths:
 - `SYS.RESET_SEAT_POSITION` sends a hardcoded `VK_F12` press and release on Windows
 - `SYS.TOGGLE_PERF_OVERLAY` currently logs a placeholder path and returns success without desktop IPC
 
-## Rio Recognition Surface
-
-`rio` does not expose system actions. Its only advertised conversation tool is `execute_comm` (`rio/src/conversation/tools.ts`), so no voice path reaches `SYS.*` today; the callers in the diagram above are the only entry points.
-
 ## Platform Notes
 
 - `SYS.RESET_SEAT_POSITION` currently maps to a Windows keypress path.

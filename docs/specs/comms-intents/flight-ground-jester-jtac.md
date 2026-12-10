@@ -58,7 +58,7 @@ Evidence pointers: the installed Heatblur F-14 manual's **JESTER set commands**
 section (`UI/Manual/dcs/jester_set_commands_ab.html`) and
 `Cockpit/proxy_device.lua` establish the external semantics by source inspection.
 The [runtime journey tests](../../../crates/kiki-runtime/src/runtime/journey_tests.rs)
-and [Rio tool tests](../../../rio/src/conversation/tools.test.ts) provide
+and [historical Rio tool tests](https://github.com/ryumiel/kiki/blob/13d9c8026c0ac7c19279d824a5d889c29000d86e/rio/src/conversation/tools.test.ts) provide
 repeatable encoding, validation and admission checks. The runtime and Rio
 modules own maintenance of those checks.
 
@@ -107,5 +107,5 @@ were checked for DCS 2.9.30.28738. Repeatable verification belongs to the
 [shared encoder tests](../../../crates/kiki-dcs/src/vaicom/jester/tuning.rs),
 [CLI tests](../../../crates/kiki-cli/src/vaicom.rs),
 [runtime journey tests](../../../crates/kiki-runtime/src/runtime/journey_tests.rs)
-and [Rio tool tests](../../../rio/src/conversation/tools.test.ts). The runtime,
+and [historical Rio tool tests](https://github.com/ryumiel/kiki/blob/13d9c8026c0ac7c19279d824a5d889c29000d86e/rio/src/conversation/tools.test.ts). The runtime,
 tools and Rio modules own ongoing conformance; live DCS acceptance is separate.

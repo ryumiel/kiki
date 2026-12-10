@@ -2710,15 +2710,9 @@ fn spawn_service(
 pub(crate) use tests::{event_bus_test_wiring, wired_vr_retirement_fixture};
 
 fn find_workspace_root(start: &Path) -> Option<&Path> {
-    // Preserve the checkout selected by existing profiles before trying the Go marker.
     start
         .ancestors()
-        .find(|dir| dir.join("rio").is_dir())
-        .or_else(|| {
-            start.ancestors().find(|dir| {
-                dir.join("Cargo.toml").is_file() && dir.join("kiki-rio/go.mod").is_file()
-            })
-        })
+        .find(|dir| dir.join("Cargo.toml").is_file() && dir.join("kiki-rio/go.mod").is_file())
 }
 
 #[cfg(test)]
@@ -3736,7 +3730,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_root_preserves_legacy_selection_and_recognizes_go_checkouts() {
+    fn workspace_root_selects_nearest_complete_go_checkout() {
         let fixture = tempfile::tempdir().unwrap();
         let outer = fixture.path();
         let checkout = outer.join("checkout");
@@ -3750,9 +3744,9 @@ mod tests {
         std::fs::write(checkout.join("Cargo.toml"), "").unwrap();
         assert_eq!(find_workspace_root(&member), Some(checkout.as_path()));
 
-        std::fs::create_dir(outer.join("rio")).unwrap();
-        assert_eq!(find_workspace_root(&member), Some(outer));
-        std::fs::create_dir(checkout.join("rio")).unwrap();
+        std::fs::create_dir(outer.join("kiki-rio")).unwrap();
+        std::fs::write(outer.join("kiki-rio/go.mod"), "").unwrap();
+        std::fs::write(outer.join("Cargo.toml"), "").unwrap();
         assert_eq!(find_workspace_root(&member), Some(checkout.as_path()));
     }
 

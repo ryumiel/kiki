@@ -356,7 +356,7 @@ test("ordinary native coverage stays required while heavy qualification is separ
   for (const path of [
     "crates/kiki-desktop/ios/DeviceMedia.swift",
     "crates/kiki-runtime/src/lib.rs",
-    "rio/tests/sim/native-client.ts",
+    "scripts/native-build.ts",
     "Cargo.toml",
     "Cargo.lock",
     "package-lock.json",

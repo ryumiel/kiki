@@ -9,8 +9,7 @@ Two codegen pipelines coexist:
 
 1. **JSON-Schema → TypeScript** — schemas in `contracts/*.schema.json`
    are compiled by `scripts/codegen/generate-types.js` (json-schema-to-
-   typescript) into `desktop/src/contracts/generated-types.ts` and
-   `rio/src/contracts/generated-types.ts`. Authoritative for shapes
+   typescript) into `desktop/src/contracts/generated-types.ts`. Authoritative for shapes
    that originate as data or are shared with the SSE / HTTP API
    surface (intents, checklists, telemetry frames, unified state).
 2. **Rust `#[derive(TS)]` → TypeScript** — ts-rs emits one `.ts` file

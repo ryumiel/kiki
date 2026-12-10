@@ -1,8 +1,8 @@
 # Binary Wire Contract Fixtures
 
-This directory contains shared binary fixture files consumed by both the Rust and TypeScript test suites to verify byte-for-byte wire format agreement between the two codec implementations.
+This directory contains binary fixture files for the Rust codec and contract validator.
 
-The directory also holds JSON instance fixtures (`capabilities-catalog.json`, the `capability-*.json` set, the `stream-frame-*.json` set, and `unified-state-full.json`); `scripts/contracts/validate-contracts.js` pairs each with its schema. `unified-state-full.json` is a generated, ignored fixture: the Rust producer creates it locally, and CI transfers the current-run artifact to Rio's artifact-mode consumers. The [contract registry](../README.md#generated-verification-artifacts) owns its authority, retention, and consumer rules. The rest of this document covers the binary audio fixtures only.
+The directory also holds JSON instance fixtures (`capabilities-catalog.json`, the `capability-*.json` set, the `stream-frame-*.json` set, and `unified-state-full.json`); `scripts/contracts/validate-contracts.js` pairs each with its schema. `unified-state-full.json` is a generated, ignored fixture: the Rust producer creates it locally, and CI transfers the current-run artifact to artifact-mode consumers. The [contract registry](../README.md#generated-verification-artifacts) owns its authority, retention, and consumer rules. The rest of this document covers the binary audio fixtures only.
 
 `native-client.json` contains positive and negative directional message fixtures
 for the intended native-client contract, including codec canonicality and action
@@ -12,12 +12,9 @@ coverage, not an implemented runtime or Rust/TypeScript transport conformance.
 
 ## What These Fixtures Are
 
-The Rust `RioAudioSender` sends binary WebSocket frames to the TypeScript rio service. Both sides have independent codec implementations:
-
-- **Rust**: `crates/kiki-dcs/src/transport/binary_audio.rs` — `encode()` / `decode()`
-- **TS**: `rio/src/transport/binary-audio.ts` — `encodeBinaryAudioFrame()` / `decodeBinaryAudioFrame()`
-
-These fixtures ensure that the two codecs agree on the exact byte layout of every frame type. Any drift in encoding (byte order, flag positions, header size) will cause a test failure in whichever side diverged.
+The Rust `RioAudioSender` sends binary WebSocket frames. The
+`crates/kiki-dcs/src/transport/binary_audio.rs` codec and the contract
+validator check the byte layout against the shared fixtures.
 
 ## Wire Format
 
@@ -50,28 +47,21 @@ If the wire protocol changes intentionally, regenerate the fixtures by running t
 powershell -ExecutionPolicy Bypass -File contracts/fixtures/gen_fixtures.ps1
 ```
 
-After regeneration, run both test suites to confirm both sides agree on the new format:
+After regeneration, run the codec tests and contract validation:
 
 ```bash
 cargo test -p kiki-dcs binary_audio
-npm exec -- vitest run --dir rio/src/transport binary-audio.contract.test.ts
 npm run validate:contracts
 ```
 
 Commit the regenerated `.bin` and `.json` files.
 
-## How Both Sides Consume Fixtures
+## How Checks Consume Fixtures
 
 **Rust** (`crates/kiki-dcs/src/transport/binary_audio.rs`):
 - Tests use `env!("CARGO_MANIFEST_DIR")` to locate `contracts/fixtures/`
 - Each test reads a `.bin` file, calls `decode()`, asserts all fields match `manifest.json`
 - Also re-encodes from expected values and asserts byte-for-byte equality
-
-**TypeScript** (`rio/src/transport/binary-audio.contract.test.ts`):
-- Tests use `__dirname` + `../../../contracts/fixtures/` to locate fixtures
-- Manifest-driven loop decodes and validates every fixture entry
-- Focused per-fixture tests with explicit sample value assertions
-- Re-encode roundtrip asserts byte-for-byte equality
 
 **validate-contracts.js** (`scripts/contracts/validate-contracts.js`):
 - Runs via `npm run validate:contracts`
@@ -81,15 +71,14 @@ Commit the regenerated `.bin` and `.json` files.
 
 ## What to Do When the Wire Protocol Changes
 
-1. Update the Rust `encode()` / `decode()` implementation
-2. Update the TS `encodeBinaryAudioFrame()` / `decodeBinaryAudioFrame()` implementation
-3. Regenerate fixtures (see above)
-4. Update `manifest.json` with new expected field values if needed
-5. Run both test suites and `validate:contracts` to confirm agreement
-6. Commit the updated fixture files alongside the codec changes
+1. Update the Rust codec.
+2. Regenerate fixtures and update `manifest.json` as needed.
+3. Run the Rust tests and `validate:contracts`.
+4. Commit the updated fixtures alongside the codec changes.
 
 ## dispatch Safety
 
-The TS receiver's `isJsonBuffer()` function at `audio-ws.ts` routes frames whose first byte is `0x7B` (`{`) or `0x5B` (`[`) to the JSON parser. `MSG_TYPE_AUDIO_CAPTURE = 0x02` intentionally avoids both values. Both the Rust and TS test suites assert this invariant explicitly. The `dispatch_safe_first_bytes_must_not_be` field in `manifest.json` documents the forbidden values.
+The `dispatch_safe_first_bytes_must_not_be` field in `manifest.json`
+records bytes reserved by JSON framing.
 
-The `owned_output` manifest section lists generated identified-output frames, including single-dimension invalid cases. The [binary profile](../rio-audio-output-v1.json) owns their layout. Run `gen_fixtures.ps1` to regenerate them; both codec suites decode every case and round-trip valid bytes. Ordering and endpoint state are outside these fixtures.
+The `owned_output` manifest section lists generated identified-output frames, including single-dimension invalid cases. The [binary profile](../rio-audio-output-v1.json) owns their layout. Run `gen_fixtures.ps1` to regenerate them; the codec tests decode the cases and round-trip valid bytes. Ordering and endpoint state are outside these fixtures.

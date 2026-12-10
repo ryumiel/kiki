@@ -147,7 +147,6 @@ The PTT press-hold-release cycle drives the xAI buffer lifecycle:
   cumulative — accumulate until `.done`.
 - xAI-native session config: `audio.input.format: {type: "audio/pcm", rate: 24000}`,
   `turn_detection: {type: null}` (disables VAD for PTT mode). Voice: `"Sal"`.
-- Historical TypeScript adapter: `rio/src/realtime/xai-realtime.ts`. See the [Go Rio voice protocol](../ipc/rio-voice-v3.md) for current behavior.
 
 ### 5. Writer-Actor Pattern for BridgeClient
 

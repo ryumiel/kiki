@@ -44,8 +44,6 @@ export const PORTABLE_FEATURE_ARGS = Object.freeze([
   "--features",
   "kiki-tools/scenario-yaml",
 ]);
-export const FALLBACK_INTEGRATION =
-  "rio_audio_sender::tests::fallback_authenticated_sender_reaches_real_rio_transport";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 const targetKey = (p, t) => `${p}/${[...t.kind].sort().join("+")}/${t.name}`;
@@ -434,41 +432,6 @@ export async function collectToolsYamlDisabled(run, metadata, target) {
   };
 }
 
-// Keep the existing exact fallback command bound to its primary executable.
-async function collectFallbackIntegration(run, runtime, checkout, cwd) {
-  const fallbackSha256 = sha256(readFileSync(runtime.executable));
-  assert.equal(
-    fallbackSha256,
-    runtime.executableSha256,
-    "Runtime changed before fallback",
-  );
-  const integration = parseOutcomes(
-    await run(
-      "fallback-integration",
-      runtime.executable,
-      [FALLBACK_INTEGRATION, "--ignored", "--exact", "--format", "pretty"],
-      90_000,
-      cwd,
-    ),
-    [FALLBACK_INTEGRATION],
-  );
-  assert.equal(integration[FALLBACK_INTEGRATION], "ok");
-  assert.equal(
-    sha256(readFileSync(runtime.executable)),
-    fallbackSha256,
-    "Runtime changed during fallback",
-  );
-  return {
-    checkout,
-    cargoTarget: runtime.cargoTarget,
-    executable: runtime.executable,
-    executableSha256: fallbackSha256,
-    compilerFeatures: runtime.compiler.features,
-    test: FALLBACK_INTEGRATION,
-    outcomes: integration,
-  };
-}
-
 // Current-run intake only: metadata/compiler discovery, independent raw lists,
 // actual outcomes and byte identity. No archived names or target counts.
 function validatePortableCollectedExecution(
@@ -533,47 +496,15 @@ function validatePortableCollectedExecution(
       h.classification,
       inventory.length ? "test-execution" : "compile-only-no-test-credit",
     );
-    for (const [name, outcome] of Object.entries(outcomes))
-      assert.equal(
-        outcome,
-        name === FALLBACK_INTEGRATION && h.package === "kiki-runtime"
-          ? "ignored"
-          : "ok",
-        "Unexpected ignored current test",
-      );
+    for (const outcome of Object.values(outcomes))
+      assert.equal(outcome, "ok", "Unexpected ignored current test");
     if (inventory.length) suites++;
   }
-  const runtime = report.harnesses.find(
-    (h) => h.package === "kiki-runtime" && h.cargoTarget.kind.includes("lib"),
-  );
-  assert.equal(
-    runtime?.outcomes[FALLBACK_INTEGRATION],
-    "ignored",
-    "Required primary fallback missing",
-  );
-  const fallback = report.explicitFallbackIntegration;
-  assert(fallback, "Separate runtime fallback pass required");
-  assert.equal(fallback.checkout, checkout);
-  assert.equal(fallback.test, FALLBACK_INTEGRATION);
-  assert.equal(fallback.executable, runtime.executable);
-  assert.equal(fallback.executableSha256, runtime.executableSha256);
-  assert.deepEqual(fallback.cargoTarget, runtime.cargoTarget);
-  assert.deepEqual(fallback.compilerFeatures, runtime.compiler.features);
-  const actualFallback = parseOutcomes(
-    readFileSync(join(output, "fallback-integration.stdout.log"), "utf8"),
-    [FALLBACK_INTEGRATION],
-  );
-  assert.equal(actualFallback[FALLBACK_INTEGRATION], "ok");
-  assert.deepEqual(
-    Object.entries(fallback.outcomes),
-    Object.entries(actualFallback),
-  );
   return {
     execution: "validated",
     laneQualified: false,
     suites,
     primary: { execution: "valid", laneQualified: false },
-    fallback: { execution: "valid", laneQualified: false },
   };
 }
 
@@ -930,19 +861,6 @@ export async function collectLinuxPortable(workspace = root) {
       report.target,
     );
     save();
-    const runtime = report.harnesses.find(
-      (h) => h.package === "kiki-runtime" && h.cargoTarget.kind.includes("lib"),
-    );
-    assert(
-      runtime?.inventory.includes(FALLBACK_INTEGRATION),
-      "Required Rust/Rio fallback integration disappeared",
-    );
-    report.explicitFallbackIntegration = await collectFallbackIntegration(
-      run,
-      runtime,
-      checkout,
-      packageDirectories.get(runtime.compiler.package_id),
-    );
     const docPackages = PORTABLE_PACKAGES.filter((name) =>
       context.metadata.packages
         .find((p) => p.name === name)
@@ -1025,7 +943,6 @@ export async function collectLinuxPortable(workspace = root) {
       ["scripts/portable-lifecycle.mjs", output],
       90_000,
     );
-    await run("simulation", "npm", ["run", "test:legacy-simulation"], 180_000);
     assert.equal(
       execFileSync("git", ["rev-parse", "HEAD"], {
         cwd: workspace,

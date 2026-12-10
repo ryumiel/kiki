@@ -47,7 +47,7 @@ const resolveMode = (env) => {
 const generatorFailure = (reason) =>
   new Error(
     `Failed to generate unified-state fixture at ${unifiedStateFixturePath}: ` +
-      `${reason}. Run the Rio state-client integration test from ${repositoryRoot}.`,
+      `${reason}. Retry fixture generation from ${repositoryRoot}.`,
   );
 
 const prepareUnifiedStateFixture = ({

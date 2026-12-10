@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const scopes = [
   "desktop/src/contracts",
-  "rio/src/contracts",
+  "tests/fixtures/contracts",
   "crates/kiki-core/src/contracts",
 ];
 const banners = {
@@ -43,7 +43,7 @@ function allowed(file, kind) {
   if (kind === "tsrs")
     return file.startsWith("desktop/src/contracts/") && file.endsWith(".ts");
   return file.startsWith("desktop/src/contracts/") ||
-    file.startsWith("rio/src/contracts/")
+    file.startsWith("tests/fixtures/contracts/")
     ? file.endsWith(".ts")
     : file.startsWith("crates/kiki-core/src/contracts/") &&
         file.endsWith(".rs") &&

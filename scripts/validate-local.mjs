@@ -255,7 +255,7 @@ try {
           { stdio: "inherit", env: stageEnv },
         );
         if (fixture && result.status === 0) {
-          // The workspace Rust test produced this run input for both consumers.
+          // Contract validation reuses the fixture emitted by this workspace test run.
           const digest = createHash("sha256")
             .update(readFileSync(fixture))
             .digest("hex");

@@ -107,7 +107,7 @@
 - Where is the runtime services crate documented? → [crates/kiki-runtime/README.md](crates/kiki-runtime/README.md)
 - Where is the common local Integration adapter and macOS process proof? → [local administration](docs/ipc/integration-admin.md#common-adapter-and-reproducible-macos-proof) and [kiki-api](crates/kiki-api/README.md).
 - Where is the HTTP API layer documented? → [crates/kiki-api/README.md](crates/kiki-api/README.md)
-- Where are the offline macOS simulation and provider lifecycle? → [rio/README.md](rio/README.md), [rio/architecture.md](rio/architecture.md), [rio/src/conversation/](rio/src/conversation/), and [crates/kiki-runtime/src/runtime/simulation.rs](crates/kiki-runtime/src/runtime/simulation.rs)
+- Where are Rio setup and provider lifecycle documented? → [Go Rio guide](kiki-rio/README.md) and [Rio boundary](docs/arch/rio-boundary.md)
 - Where is the headless runtime wrapper documented? → [crates/kiki-headless/README.md](crates/kiki-headless/README.md)
 - Where is the VR runtime wrapper documented? → [crates/kiki-vr/README.md](crates/kiki-vr/README.md)
 - Where is the desktop frontend documented? → [desktop/README.md](desktop/README.md)
@@ -118,10 +118,10 @@
 - Where is the VR compositor documented? → [crates/kiki-vr-compositor/README.md](crates/kiki-vr-compositor/README.md)
 - Where is the Runtime-backed CLI documented? → [crates/kiki-cli/README.md](crates/kiki-cli/README.md)
 - Where are Rust ops tools documented? → [crates/kiki-tools/README.md](crates/kiki-tools/README.md)
-- Where is Rio documented? → [rio/README.md](rio/README.md)
-- Where does Rio select captured traffic and synchronize radio history? → [radio consumer architecture](rio/architecture.md#captured-radio-consumer) and [radio behavior](docs/specs/interaction-model.md#relevant-captured-traffic)
+- Where is Rio documented? → [kiki-rio/README.md](kiki-rio/README.md)
+- Where is captured radio traffic specified? → [radio behavior](docs/specs/interaction-model.md#relevant-captured-traffic)
 - Where is intended Kiki desktop client-mode voice behavior documented? → [docs/specs/native-client-voice-session.md](docs/specs/native-client-voice-session.md)
-- Where is the local Fallon Training runtime? → [Go v3 Training](kiki-rio/README.md#fallon-training), [macOS voice installation](kiki-rio/README.md#install-and-qualify-macos-training-synthesis), its [scene](kiki-rio/internal/voice/training_scene.go) and [provider composition](kiki-rio/internal/voice/training.go); v2 [Training adapter](rio/src/conversation/training-directed.ts), [Scenario Director](rio/src/conversation/scenario-director.ts), [Role Voice Provider](rio/src/conversation/role-voice.ts), [advisory evaluator](rio/src/conversation/training-drill.ts), and [drill lifecycle](rio/src/conversation/training-scene.ts)
+- Where is the local Fallon Training runtime? → [Training setup](kiki-rio/README.md#fallon-training), [macOS voice installation](kiki-rio/README.md#install-and-qualify-macos-training-synthesis), [scene](kiki-rio/internal/voice/training_scene.go), and [provider composition](kiki-rio/internal/voice/training.go)
 - Where is DCS-free general voice chat specified? → [docs/specs/general-voice-chat.md](docs/specs/general-voice-chat.md)
 
 ## Codegen
@@ -133,7 +133,6 @@
 - Where is the JSTS schema-to-TypeScript type generation module? → [scripts/codegen/generate-types.js](scripts/codegen/generate-types.js)
 - Where is the post-codegen ts-rs import injector? → [scripts/codegen/inject-tsrs-imports.js](scripts/codegen/inject-tsrs-imports.js) (runs in private staging via the ts-rs runner; manual entry via `npm run codegen:tsrs-imports`; standalone check via `npm run codegen:tsrs-imports -- --check`)
 - Where are the focused ts-rs import injector tests? → [scripts/codegen/inject-tsrs-imports.test.mjs](scripts/codegen/inject-tsrs-imports.test.mjs) (run via `npm run test:codegen:tsrs-imports`)
-- Where are the generated TypeScript state types for rio? → [rio/src/contracts/generated-types.ts](rio/src/contracts/generated-types.ts) (auto-generated from `contracts/` schemas; do not edit by hand)
 - Where are the generated TypeScript state types for desktop? → [desktop/src/contracts/generated-types.ts](desktop/src/contracts/generated-types.ts) (auto-generated from `contracts/` schemas; do not edit by hand)
 
 ## CI and Infrastructure

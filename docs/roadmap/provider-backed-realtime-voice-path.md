@@ -44,8 +44,8 @@ a corroborated simulated Core action, End/fresh Start and ordinary GUI quit leav
 external Rio/Core alive. The bounded live adapter exchange also passed with
 synthetic input/result and discarded audio.
 
-Durable behavior and commands are owned by [Rio architecture](../../rio/architecture.md),
-[Rio README](../../rio/README.md) and [Core-Rio IPC](../ipc/core-rio.md).
+Durable behavior and commands are owned by [Rio boundary](../arch/rio-boundary.md),
+[Go Rio guide](../../kiki-rio/README.md) and [Core-Rio IPC](../ipc/core-rio.md).
 The [native-client spec's qualification record](../specs/native-client-voice-session.md#qualification-record-2026-10-05)
 owns physical observations and limits. Scoped success does not establish complete
 NC-01–NC-08 qualification. Protected Mac↔Windows Core/DCS operation, real DCS effects,
@@ -81,9 +81,8 @@ General or Training deliveries:
 4. Expand the realtime tool catalog only with verified handlers and correlated results;
    full COMMS/Jester parity is outside the initial native-client scope.
 
-The [local client contract](../ipc/native-client.md) fixes a private same-Mac
-connection and bounded v2 behavior. Preserve the initial profile owned by
-[Rio policy](../../rio/src/conversation/policy.ts); no model migration is implied.
+The [v3 voice contract](../ipc/rio-voice-v3.md) owns current client
+connections and bounded behavior.
 Do not add LAN client discovery, dynamic negotiation, durable history or a native
 worker without a demonstrated requirement. Native WebRTC remains an alternative
 triggered by concrete compatibility or media evidence. Broader headset/echo and
@@ -105,7 +104,7 @@ baseline; they are not prerequisites to recognizing that scoped delivery.
 
 ## Dependencies
 
-- [../../rio/README.md](../../rio/README.md)
+- [Go Rio guide](../../kiki-rio/README.md)
 - [../ipc/desktop-rio-audio.md](../ipc/desktop-rio-audio.md)
 - [../ipc/core-rio.md](../ipc/core-rio.md)
 - [../arch/rio-boundary.md](../arch/rio-boundary.md)
@@ -139,7 +138,7 @@ these remain explicit non-gating limitations rather than new closeout requiremen
 ## Closeout Rule
 
 When this roadmap item is complete, move durable behavior and operating guidance into
-[../../rio/README.md](../../rio/README.md), [../ipc/desktop-rio-audio.md](../ipc/desktop-rio-audio.md),
+[Go Rio guide](../../kiki-rio/README.md), [../ipc/desktop-rio-audio.md](../ipc/desktop-rio-audio.md),
 [../specs/native-client-voice-session.md](../specs/native-client-voice-session.md),
 and [../arch/rio-boundary.md](../arch/rio-boundary.md), then delete or reduce
 this file so it only reflects any still-open provider follow-up work.

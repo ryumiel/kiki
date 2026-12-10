@@ -27,7 +27,7 @@ fn response(
 }
 
 #[test]
-#[ignore = "run only as an owned child of rio/tests/sim/native-client.ts"]
+#[ignore = "run as the Frontend worker in the Go Rio qualification journey"]
 fn offline_native_peer_driver() {
     let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
     let endpoint = std::env::var("KIKI_NATIVE_ENDPOINT").expect("explicit private endpoint");

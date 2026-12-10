@@ -199,10 +199,6 @@ Adding a new intent requires:
   different types and cannot be mixed in a single array literal. Coerce to `&[u8]` first.
   Example: `let seq: &[u8] = &[1, 2, 3];` before building a tuple array.
 
-- **Intent naming collision in TypeScript**: `JesterIntent` exists both as an interface in
-  `rio/src/coordinator/jester.ts` and as a type in `rio/src/contracts/index.ts`. Use import aliases
-  when both are needed in the same file.
-
 ## Related Docs
 
 - [VAICOM Adapter](../../crates/kiki-dcs/src/vaicom/README.md)

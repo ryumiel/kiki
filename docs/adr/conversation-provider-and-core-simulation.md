@@ -34,7 +34,7 @@ client mode it connects to Rio without starting a local Core/runtime or a compet
 Rio process. It opens no provider connection and receives no provider credentials.
 Core remains authoritative for cockpit state,
 validation, eligibility and execution. [Rio boundaries](../arch/rio-boundary.md)
-owns the topology; [Rio architecture](../../rio/architecture.md) separates the
+owns the topology; [Rio boundary](../arch/rio-boundary.md) separates the
 implemented baseline from the accepted transition.
 
 Client-to-Rio and Rio-to-provider transports are independent choices, owned by
@@ -67,7 +67,7 @@ native-free preparation opts out explicitly.
 Exercise Rio and Core in separate authenticated loopback processes using existing
 control/state contracts. Media and provider credentials stay outside that control
 path. Deployment protection and qualification limits are owned by
-[Core-Rio IPC](../ipc/core-rio.md) and the [runbook](../../rio/README.md).
+[Core-Rio IPC](../ipc/core-rio.md) and the [Go Rio guide](../../kiki-rio/README.md).
 
 ## Rationale
 
@@ -141,7 +141,7 @@ The Rio native session seam now owns operation admission, playback accounting an
 bounded observed outcomes. A direct OpenAI adapter uses the explicit personal
 credential source and has local fake HTTP/WebSocket qualification plus a bounded
 live compatibility pass for the selected route, profile and source revision in
-the [Rio probe record](../../rio/README.md#live-openai-compatibility-probe).
+the [historical Rio probe record](https://github.com/ryumiel/kiki/blob/13d9c8026c0ac7c19279d824a5d889c29000d86e/rio/README.md#live-openai-compatibility-probe).
 That synthetic adapter exchange does not qualify other routes or profiles,
 Core execution or physical playback. The Rio private gateway is implemented alongside the Rust client
 transport and device/media software. The local client contract is registered.

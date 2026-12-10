@@ -20,9 +20,6 @@ The `env_logger` backend is initialized once per binary entry point via
 `kiki_core::logging::init_logging()`, which formats output as
 `TIMESTAMP [LEVEL] [module::path] message`.
 
-TypeScript code in `rio/` follows the same convention through `pino` via a
-single facade module at `rio/src/logging.ts`. See that module for API details.
-
 ### Tracing policy
 
 If any crate requires `tracing` structured fields (e.g., for span context or
@@ -64,4 +61,3 @@ does not infer any.
   should be superseded.
 - Manual bracket prefixes like `[HTTP]`, `[WS]`, `[VAICOM]` are redundant once
   the log format includes module paths, and should be removed during migration.
-- TypeScript migration to structured logging is complete for `rio/`.

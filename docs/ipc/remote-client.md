@@ -2,8 +2,8 @@
 
 ## Scope and authority
 
-The macOS and iOS Rust/Tauri clients can attach to Rio over a TCP byte stream carrying the
-unchanged native-client v2 NDJSON protocol. This guide owns network setup and
+The macOS and iOS Rust/Tauri clients support the Go Rio v3 protocol. The
+client retains the native-client v2 NDJSON contract. This guide owns network setup and
 access, including the [protected iPhone v3 route](#iphone-v3-on-a-paired-rio-host).
 The [message schema](../../contracts/native-client.schema.json) owns v2
 messages; the [shared profile](../../contracts/native-client-v2.json) owns version,
@@ -16,7 +16,7 @@ owns behavior and remaining physical qualification.
 
 ## Access and configuration
 
-The v2 TCP route uses plaintext without peer authentication or encryption. A configured
+The retained v2 TCP contract uses plaintext without peer authentication or encryption. A configured
 address identifies a destination, not an authenticated Host. Matching version
 and mode prove compatibility only. Unix filesystem ownership, permissions and
 ACL checks do not apply to TCP. Use trusted loopback, or explicitly opt into a
@@ -24,30 +24,10 @@ specific address on an operator-managed trusted LAN. No public-network
 hardening, discovery, pairing, account, certificate or managed VPN service is
 provided. Users manage any VPN/Tailscale access themselves; it is unqualified.
 
-The complete selector rules live in Rio's
-[endpoint selector](../../rio/src/transport/remote-endpoint.ts) and
-[composition selector](../../rio/src/transport/native-source.ts); the client's
-[endpoint parser](../../crates/kiki-desktop/src/client_endpoint.rs) owns destination
-syntax. This setup uses the following subset:
-
-- Rio accepts `RIO_CLIENT_TRANSPORT=unix|tcp`; absence preserves Unix.
-  Explicit transport settings require `RIO_CLOUD_SOURCE=kiki_frontend`.
-- TCP defaults to `RIO_REMOTE_LISTEN=127.0.0.1:7202`. Use numeric IPv4 or bracketed
-  IPv6 with a nonzero port. A specific nonloopback bind additionally requires
-  `RIO_REMOTE_ALLOW_LAN=1`; this opt-in does not authenticate LAN peers.
-- Rio rejects empty/unknown transport, DNS names, malformed/zero ports, wildcard
-  binds (even with opt-in), remote settings with Unix, and invalid opt-in values.
-  These checks precede provider or endpoint allocation. Occupied binds fail.
-- The legacy qualification worker uses Unix when `KIKI_RIO_CLIENT_ENDPOINT` is absent.
-  The macOS Frontend default checks for a verified managed Rio. For the explicit TCP fixture, set a numeric destination
-  such as `tcp://127.0.0.1:7202` or `tcp://[::1]:7202`. Empty values, DNS,
-  credentials, paths, queries and fragments are invalid. Failed TCP never falls
-  back to Unix. Connection attempts are bounded by the client endpoint owner.
-
-Select exactly one listener per Rio process. TCP does not also expose or modify
-the Unix socket. Both transports feed the same gateway/session and admit one
-owning client; a competing client receives busy without displacing that owner.
-Rio selects DCS, General or Training at startup. Client controls cannot change it.
+For the supported Go service, use the
+[protected v3 connection](#iphone-v3-on-a-paired-rio-host). The client
+[endpoint parser](../../crates/kiki-desktop/src/client_endpoint.rs) owns
+destination syntax.
 
 ## iOS platform and audio configuration
 
@@ -234,9 +214,7 @@ Select the emitted `.xctestrun` as `KIKI_UI_XCTESTRUN`. For a physical runner, u
 `-destination 'generic/platform=iOS'` and external
 `DEVELOPMENT_TEAM="$KIKI_TEST_TEAM"` instead of disabling signing. Provisioning,
 installation and physical execution belong to the operator; no team or device
-identifier is committed. The existing connected cases exercise the legacy v2
-route. Set `KIKI_UI_ENDPOINT` to the numeric `tcp://` address and port of the
-legacy test fixture, then run one explicitly selected case.
+identifier is committed. Set `KIKI_UI_ENDPOINT` for the selected test route and run one explicitly selected case.
 [Current protected product route](#dcs-and-fallon-on-a-paired-rio-host)
 
 ```bash
@@ -282,46 +260,10 @@ marker as current readiness. Logs omit speech and PCM. Route, volume, mute and
 graph flags distinguish reported state; they do not measure intelligibility,
 DSP quality or acoustic audibility.
 
-### Deterministic production Rio gateway for iOS
+### Deterministic Rio for iOS
 
-This fixture reproduces the legacy v2 media and lifecycle checks. For
-credential-free General testing on the protected route, use a test-owned Go
-Rio profile with the deterministic provider. [Protected deterministic Rio](../../kiki-rio/README.md#protected-deterministic-rio)
-
-Start the legacy test-owned fixture with:
-
-```bash
-npm run test:legacy-ios-host
-```
-
-The [fixture Host implementation](../../rio/tests/sim/ios-host.ts) owns its
-options, observations and cleanup; its
-[automated companion](../../rio/tests/e2e/ios-host.test.ts) owns the assertions.
-It prints an ephemeral loopback TCP endpoint for the Simulator and uses the
-production gateway/session with a deterministic provider. It returns fixture
-text and a tone, not speech recognition or a real General/Fallon conversation.
-Input-energy observations distinguish digital silence from nonzero signal,
-not intelligibility or acoustic source identity.
-
-To reproduce the legacy fixture on a physical phone, use a free port and a
-numeric LAN address owned by the Mac. For example, with `FIXTURE_PORT` set to an
-unused nonzero port:
-
-```bash
-RIO_REMOTE_LISTEN="192.168.1.20:${FIXTURE_PORT}" RIO_REMOTE_ALLOW_LAN=1 \
-  npm run test:legacy-ios-host -- --lan --lose-capture
-```
-
-This is a representative invocation; the source linked above defines all
-options. The explicit LAN opt-in prevents inherited settings from exposing a
-loopback fixture accidentally. Use a separate test-owned listener, never replace
-a user's Rio service, and stop only processes started for the test.
-
-For a controlled loss check, require the Host's media-boundary observation and
-client retirement, then start a fresh normal fixture and explicitly Recover/Start.
-A timed process shutdown alone does not establish overlap with capture/playback.
-Actual-phone fixture runs can establish the observed LAN and native-media
-boundary, but not cloud dialogue, Training recovery or arbitrary Wi-Fi failures.
+For credential-free General testing, use a test-owned Go Rio profile with the
+deterministic provider. Follow the [protected deterministic Rio guide](../../kiki-rio/README.md#protected-deterministic-rio).
 
 ## Run v3 on one Mac
 
@@ -374,73 +316,6 @@ which modes retain their operation across detachment.
 
 For the supported service, see [Run v3 on one Mac](#run-v3-on-one-mac).
 
-## Exchange examples and rejection evidence
-
-These are compact examples against the shared schema, not a second wire definition.
-Each line is an LF-terminated JSON object. A normal loopback TCP client begins:
-
-```json
-{"type":"hello","request_id":1,"version":2}
-```
-
-Rio's dedicated response binds its selected mode before device admission:
-
-```json
-{"type":"hello_reply","request_id":1,"version":2,"result":"ok","mode":"general","reason":"version_accepted"}
-```
-
-Only after the real device owner establishes readiness does the client send and
-await the successful acknowledgement of:
-
-```json
-{"type":"media_ready","request_id":2,"ready":true}
-```
-
-An explicit user Start sends:
-
-```json
-{"type":"start","request_id":3}
-```
-
-The successful reply supplies the operation ID. Use that returned ID for
-[PTT press, contiguous input, exact release and measured playback](native-client.md#payload-examples-and-sequence).
-PTT press must succeed before audio; playback completion requires actual device
-drain. Finally, for an illustrative returned operation ID:
-
-```json
-{"type":"end","request_id":6,"operation_id":"0123456789abcdef0123456789abcdef"}
-```
-
-The [shared fixtures](../../contracts/fixtures/native-client.json) and codecs
-validate these message families. The Rust TCP worker test
-`tcp_worker_orders_hello_start_capture_release_playback_and_end` in
-[client_transport.rs](../../crates/kiki-desktop/src/client_transport.rs) exercises
-the ordered positive family for the historical wire protocol. The current
-[Go qualification runbook](../../rio/README.md#offline-native-client-qualification)
-describes local and protected Frontend attachment and digital media verification.
-
-Each rejected family below changes one named dimension of an otherwise valid
-configuration or exchange. State-dependent failures use the shared lifecycle;
-schema-valid does not imply admitted.
-
-| Changed dimension | Rejected example or condition | Source-owned evidence |
-| --- | --- | --- |
-| Version | Hello `version: 1` instead of `2` | [TCP/Unix gateway tests](../../rio/src/transport/native-gateway.test.ts), Rust `tcp_incompatible_version_never_prepares_media_and_explains_update` |
-| Destination syntax | Empty endpoint, or numeric destination replaced by `localhost` | [Client endpoint tests](../../crates/kiki-desktop/src/client_endpoint.rs) |
-| Bind opt-in | Specific LAN address without `RIO_REMOTE_ALLOW_LAN=1` | [Remote endpoint tests](../../rio/src/transport/remote-endpoint.test.ts) |
-| Bind address | Replace numeric loopback with `0.0.0.0:7202`, even with opt-in | Remote endpoint tests, including production startup rejection |
-| Selector | Replace `tcp` with `udp`, or add remote settings to Unix | Remote endpoint tests |
-| Operation identity | Replace current operation ID with a retired ID | TCP/Unix gateway tests and actual-peer runner stale-input/recovery cases |
-| Input continuity | Change only the next `start_sample` to a discontinuous position | TCP/Unix gateway tests and [session tests](../../rio/src/conversation/native-session.test.ts) |
-| Wire shape/size | Add an unknown field; separately exceed the line cap | [Codec tests](../../rio/src/transport/native-client.test.ts) and TCP/Unix gateway tests |
-| Peer progress | Stop peer traffic while attachment remains open | TCP/Unix gateway timeout cases and Rust transport tests |
-| Queue capacity | Saturate the bounded writer/consumer | [Writer tests](../../rio/src/transport/native-writer.test.ts), TCP/Unix gateway tests, actual-peer pressure/End cases |
-
-Finite line, media and queue bounds prevent unbounded retention; reserved control
-capacity preserves End, and deadlines revoke stalled ownership. The
-[shared bounds owner](native-client.md#framing-and-bounded-delivery) supplies exact
-budgets and cleanup semantics; TCP introduces no new media limits.
-
 ## Verification and qualification
 
 On Apple Silicon macOS, after repository setup and Git LFS assets are available:
@@ -453,67 +328,8 @@ npm run validate:docs
 
 Both commands exercise the Rust Frontend with Go Rio on loopback. The protected
 journey pairs a disposable identity and reconnects with the saved pin before
-exercising the voice session. The [offline runbook](../../rio/README.md#offline-native-client-qualification)
-describes the software media and simulated Core coverage.
-
-### Shared shell on macOS and iOS
-
-Use the repository-pinned toolchain and install the root and desktop
-dependencies. Run the software preparation checks and record their result for
-the candidate. The native scenarios also require an unlocked Mac session, an
-owned Simulator and a debug app built from the candidate under test.
-
-```bash
-npm run validate:macos-preparation
-cargo build --locked -p kiki-desktop --bin kiki-desktop
-bash scripts/apple-shell-probe/run.sh "$PWD/target/debug/kiki-desktop"
-```
-
-Pass the executable from your actual target directory if Cargo uses an override.
-The [macOS probe](../../scripts/apple-shell-probe/run.sh) owns its Rio gateway,
-local frontend server, app and data directory. It runs the normal shell in
-WKWebView and inserts its timing hook in Vite's test-only transform around the
-real IPC call. It holds a read **reply at the consumer** while the gateway
-publishes two later revisions. Compare the hold timestamps in `web.log` with
-the transcript sends in `host.log`. The final marker and exact large transcript
-must render on the original subscription, and only one read may be in flight.
-The probe records that the idle Rio Client requests neither an operation nor
-PTT before explicit Start. It checks cancellation before Begin and explicit
-recovery. macOS audio status does not expose allocation metadata. The
-[Integration role coverage](../../desktop/src/__tests__/deploymentComposition.test.tsx)
-checks the passive Integration surface separately. The Reserve and Begin
-times are observations in milliseconds under the existing command budgets.
-
-The legacy iOS connected lifecycle probe uses its own v2 loopback TCP fixture.
-Install the candidate's packaged Simulator app on an owned, booted Simulator
-with microphone access. [Connected lifecycle probe](../../scripts/apple-shell-probe/ios-run.sh)
-
-```bash
-bash scripts/apple-shell-probe/ios-run.sh "$KIKI_UI_SIMULATOR"
-```
-
-The probe uses LLDB to submit Connect and click Start in the shipped WebView.
-It then switches to Settings and back using Simulator app activation.
-Expect the same PID, a disconnected and inactive shell, and no additional
-TCP connection, `hello`, `start`, `ptt_press` or `ptt_release` at the fixture
-Host. An End can appear as the existing attachment retires. The probe terminates its
-app instances, stops the Host, and reports the output directory. Shut down
-the owned Simulator. Retain the commit, build hashes, OS/runtime, toolchain,
-commands, outputs and teardown with the qualification record.
-
-On candidate `906f7894`, macOS WKWebView rendered 19-byte and 12,170-byte
-fixture replies and converged to the final marker under one subscription.
-The iPhone 17 Simulator (iOS 26.5, Xcode 27.1) kept the same PID across an
-OS background/foreground transition while a General operation was active.
-The Host recorded retirement and no new handshake, Start or PTT.
-
-The [#565](https://github.com/ryumiel/kiki/issues/565) Simulator run verified
-passive hydration on cold launch, foreground return, and document reload with
-the WebView visible and unfocused. Reload replaced the native document ID
-and the successor rejected reads using the retired subscription. Simulator
-coverage is limited to software and fixture behavior. [The desktop transition](https://github.com/ryumiel/kiki/issues/519) tracks
-which post-B iPhone routes the existing physical results cover. Future client
-changes qualify affected routes on their own candidate builds.
+exercising the voice session. The [Go qualification runner](../../scripts/qualify-rio-v3.cjs) describes
+the software media and simulated Core coverage.
 
 ### iOS software verification
 

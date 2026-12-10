@@ -77,7 +77,7 @@ check emitted availability, using a mapped carrier call as a positive control.
 check recognition, explicit catalog disposition and voice/CLI rejection without
 queue admission. [VAICOM adapter tests](../../../crates/kiki-dcs/src/vaicom/intents.rs)
 check direct and ordinary rejection without a UDP packet and retain mapping
-completeness/parity regressions. [Provider tests](../../../rio/src/conversation/tools.test.ts)
+completeness/parity regressions. [historical Provider tests](https://github.com/ryumiel/kiki/blob/13d9c8026c0ac7c19279d824a5d889c29000d86e/rio/src/conversation/tools.test.ts)
 check advertisement and rejection before dispatch.
 
 Live verification, when requested, checks a real DCS connection and safe

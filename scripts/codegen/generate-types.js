@@ -418,14 +418,9 @@ export async function generateTypes(rootDir, outputRoot = rootDir) {
   const output = `${banner}\n\n${combined.trim()}\n`;
 
   // ---------------------------------------------------------------------------
-  // 6. Write output (rio + desktop)
+  // 6. Write desktop output
   // ---------------------------------------------------------------------------
-  const outputTargets = [
-    path.join(outputRoot, "rio", "src", "contracts"),
-    path.join(outputRoot, "desktop", "src", "contracts"),
-  ];
-  for (const outDir of outputTargets) {
-    fs.mkdirSync(outDir, { recursive: true });
-    fs.writeFileSync(path.join(outDir, "generated-types.ts"), output);
-  }
+  const outDir = path.join(outputRoot, "desktop", "src", "contracts");
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.writeFileSync(path.join(outDir, "generated-types.ts"), output);
 }

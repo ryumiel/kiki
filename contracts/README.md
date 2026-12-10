@@ -135,7 +135,7 @@ semantics. Core adds the result provenance/revision and performs
 [source and geometry qualification](../docs/ipc/core-rio.md#fixed-references-and-relative-geometry).
 Schema/codec tests register the context schema when validating producer references.
 
-Authoritative artifact: the JSON Schema or data file in this directory. Members: every `*.schema.json` at this level, every schema under `schemas/`, the intent catalog and grammar data under `intents/` other than the `_example.json` template (see [intents/README.md](intents/README.md)), per-aircraft definitions under `aircraft/`, terrain data under `terrain/`, and the data files `checklists.json`, `blocked-reasons.json`, `intent-export-metadata.json`, `intent-ux.json`, `tool-contract.json`, and `rio-audio-output-v1.json`. Where a schema and a data file are paired (`checklists`, `intent-ux`, `fallback-audio`), the schema is authoritative for the shape and the data file for the content; Rio's `validate:contracts` checks each pair. Generated Rust and TypeScript enums and types come from `scripts/codegen/` and are build outputs. Where a Rust type also implements one of these shapes, the schema is the contract and the Rust type conforms to it.
+Authoritative artifact: the JSON Schema or data file in this directory. Members: every `*.schema.json` at this level, every schema under `schemas/`, the intent catalog and grammar data under `intents/` other than the `_example.json` template (see [intents/README.md](intents/README.md)), per-aircraft definitions under `aircraft/`, terrain data under `terrain/`, and the data files `checklists.json`, `blocked-reasons.json`, `intent-export-metadata.json`, `intent-ux.json`, `tool-contract.json`, and `rio-audio-output-v1.json`. Where a schema and a data file are paired (`checklists`, `intent-ux`, `fallback-audio`), the schema is authoritative for the shape and the data file for the content; the root `validate:contracts` command checks each pair. Generated Rust and TypeScript enums and types come from `scripts/codegen/` and are build outputs. Where a Rust type also implements one of these shapes, the schema is the contract and the Rust type conforms to it.
 
 Generated control and state wire versions have four independent owners: [`tool-contract.json`](tool-contract.json)
 `version` for handshake and tool envelopes,
@@ -145,7 +145,7 @@ for outer SSE frames,
 `properties.version.default` for nested DCS-BIOS deltas, and
 [`unified-state.schema.json`](unified-state.schema.json)
 `properties.version.default` for unified state. `scripts/codegen/generate-enums.js`
-translates those owner values into the generated Core and Rio constants. These
+translates those owner values into the generated Core and fixture constants. These
 wire values are independent of application and package versions.
 
 [`rio-audio-output-v1.json`](rio-audio-output-v1.json) owns the independent
@@ -156,7 +156,9 @@ JSON envelopes. The existing handshake version remains owned by
 codecs; Rio contract validation checks the schema. Endpoint ordering and
 lifecycle remain runtime responsibilities.
 
-`intent-ux.json` is the recognition data, not the intent catalog. It holds the curated utterances (triggers and gold lines) that the surviving transcript simulation (`rio/tests/sim/transcript.ts`) loads through `loadIntentDefinitions`, and that the intent tests (`rio/src/coordinator/intent.test.ts`) consume through `recognizeIntent`; retain it as consumer-facing data while those verification consumers use it, and review a change as a change to their recognition behavior. `intents/` is authoritative for intent ids: `scripts/validate-intent-contracts.mjs` cross-checks this file's ids and triggers against the catalog, the subset has no one-to-one relationship with Rio's supported comms set, and changing the catalog does not require changing this file unless an entry stops resolving.
+`intent-ux.json` holds curated utterances. `intents/` is authoritative for intent
+ids. `scripts/validate-intent-contracts.mjs` checks that the ids and triggers in
+this file resolve against the catalog.
 
 The [Core HTTP tool schema](core-tools-http.schema.json) owns the catalog
 response and invocation request for the [local Core tool endpoints](../docs/ipc/core-rio.md#local-core-tool-discovery-and-invocation).
@@ -205,9 +207,8 @@ The [local client IPC guide](../docs/ipc/native-client.md) owns ordering and lif
 semantics and the required codec/allowlist formats. The existing
 `npm run validate:contracts` command compiles this schema, exercises
 [`fixtures/native-client.json`](fixtures/native-client.json) and checks the profile
-wire bounds. Codec tests beside `rio/src/transport/native-client.ts` and
-`crates/kiki-desktop/src/native_client.rs` run the shared fixtures through both
-actual receive and send APIs. Runtime consumers own admission checks and behavioral tests.
+wire bounds. Codec tests beside `crates/kiki-desktop/src/native_client.rs` run the shared
+fixtures through the client receive and send APIs. Runtime consumers own admission checks and behavioral tests.
 
 The F-14 [gauge reconstruction profile](aircraft/f-14/gauge-reconstruction.json)
 is consumer-facing data for `kiki-dcs::dcs_bios::reconstruction`. Its Rust loader
@@ -244,7 +245,7 @@ wire contract. Endpoint and continuation semantics live in
 
 ### Generated verification artifacts
 
-Authoritative artifact: the generator or the schema the artifact instantiates. `fixtures/` holds the binary wire fixtures and the fallback metadata frame that `fixtures/gen_fixtures.ps1` writes from the wire format recorded in [fixtures/README.md](fixtures/README.md) and `fixtures/manifest.json`; neither codec writes them, and the Rust and TypeScript codec tests read them to prove byte-for-byte agreement, so a wire-format change updates the script, the fixtures, and both codecs in one PR. The same folder holds the sample JSON payloads (`capabilities-catalog.json`, `capability-*.json`, `stream-frame-*.json`) that Rio's `validate:contracts` checks against their schemas, and `unified-state-full.json`, which the Rust test in `crates/kiki-api/src/server.rs` generates and Rio's state-client integration test and AJV consumer `scripts/contracts/validate-contracts.js` (`npm run validate:contracts`) read. The independent CI `unified-state-fixture` job delivers the current-run payload and its provenance to `typescript-tests` and `contract-validation`; see [CI artifact custody](../docs/ci/pipeline-architecture.md#job-topology). Missing or mismatched artifacts fail consumption without Linux regeneration. `fallback-audio-example.json` at the top level is a hand-maintained instance of `fallback-audio.schema.json` checked the same way. These verify agreement between implementations and are never edited to make a test pass.
+Authoritative artifact: the generator or the schema the artifact instantiates. `fixtures/` holds the binary wire fixtures and the fallback metadata frame that `fixtures/gen_fixtures.ps1` writes from the wire format recorded in [fixtures/README.md](fixtures/README.md) and `fixtures/manifest.json`. Rust codec tests and the JavaScript contract validator check the committed wire bytes. The same folder holds sample JSON payloads (`capabilities-catalog.json`, `capability-*.json`, `stream-frame-*.json`) and `unified-state-full.json`, produced by the Rust test in `crates/kiki-api/src/server.rs`. Run `npm run validate:contracts` to verify these payloads against the schemas. The independent CI `unified-state-fixture` job delivers the current-run payload and its provenance to `typescript-tests` and `contract-validation`; see [CI artifact custody](../docs/ci/pipeline-architecture.md#job-topology). Missing or mismatched artifacts fail consumption without Linux regeneration. `fallback-audio-example.json` at the top level is a hand-maintained instance of `fallback-audio.schema.json` checked the same way. These verify agreement between implementations and are never edited to make a test pass.
 
 `fixtures/unified-state-provenance.json` is ignored generated verification
 metadata owned by the producer and validator in

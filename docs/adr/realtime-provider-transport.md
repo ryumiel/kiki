@@ -5,7 +5,7 @@
 Rio owns the provider session and credentials under
 [ADR-021](conversation-provider-and-core-simulation.md). The first direct OpenAI
 adapter needs a transport without moving conversation control into the desktop.
-Node/TypeScript Rio already uses a WebSocket dependency.
+The original TypeScript Rio host already used a WebSocket dependency.
 
 ## Decision
 
@@ -20,7 +20,7 @@ framework. The client-to-Rio transport is independent.
 Reusing Rio's existing dependency minimizes new transport infrastructure. It is
 not a claim that WebSocket is faster or more reliable than WebRTC. Direct access
 through the intended personal authentication route is accepted as feasible. The
-[Rio connection recipe](../../rio/README.md#personal-route-credential-recipe)
+[Go Rio personal route](../../kiki-rio/README.md#openai-personal-route)
 has local fake integration evidence; live qualification remains separate.
 
 ## Rejected alternatives
@@ -37,7 +37,7 @@ has local fake integration evidence; live qualification remains separate.
 The direct adapter has local fake HTTP/WebSocket and private-file qualification
 plus a bounded live compatibility pass for the selected `openai-personal` route
 and `gpt-realtime-2.1` / `marin` / `en` / `ptt` profile. The
-[Rio probe record](../../rio/README.md#live-openai-compatibility-probe) owns the
+[historical Rio probe record](https://github.com/ryumiel/kiki/blob/13d9c8026c0ac7c19279d824a5d889c29000d86e/rio/README.md#live-openai-compatibility-probe) owns the
 tested source revision and evidence for synthetic tool/result continuation,
 discarded audio, cancellation, reconciliation and disconnect. That result does
 not qualify other revisions, profiles or credential routes, physical playback,
@@ -47,4 +47,4 @@ owns the separate device observations and remaining unqualified scenarios.
 
 Changing provider transport does not require changing the client wire contract
 or Core authority. Provider-specific behavior remains owned by
-[Rio architecture](../../rio/architecture.md).
+[Rio boundary](../arch/rio-boundary.md).

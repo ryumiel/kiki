@@ -7,7 +7,7 @@ can add an explicit LAN listener and admit
 verification provider. It needs no credentials and returns fixed PCM for each
 completed General Conversation input. Select a live provider explicitly.
 A manual Core connection provides flight and mission reads. Authenticated manual peers and supervised Integration peers can also request Core actions.
-Desktop builds bundle this Go service. The root fixture suite retains TypeScript compatibility peers for offline verification.
+Desktop builds bundle this Go service.
 
 ## Build and run
 
@@ -149,8 +149,8 @@ running instance. To change providers, stop the running service first.
 ### OpenAI personal route
 
 Select `-provider openai` and set `RIO_CODEX_AUTH_PATH` to the absolute path
-of a private credential source. Follow the
-[Rio personal-route recipe](../rio/README.md#personal-route-credential-recipe).
+of a private JSON credential source with a `tokens.access_token` value. The
+source must be accessible only to the current user.
 The executable reads the source when it admits a new voice Start. Wait for
 Start to report readiness before sending audio. In General Conversation, the
 same operation retains its provider session across client reconnects. End
@@ -429,7 +429,6 @@ terminal running Rio.
   resources together from the same build. Relaunch the
   [foreground Training listener](#fallon-training), reconnect and select Start.
 
-The legacy TypeScript service has its own [MLX setup](../rio/README.md#mlx-role-voice-setup).
 
 Native calls run one at a time. A canceled caller can leave immediately while
 an active GPU call finishes. Rio discards canceled audio and keeps the native

@@ -54,13 +54,9 @@ as not applicable; it must not present absent Core as a fault.
 
 General accepts ordinary conversation without requiring aviation phraseology,
 cockpit context, or an F-14 role. The initial live qualification target is the
-existing native OpenAI route and its current English profile, owned by
-[service composition](../../rio/src/transport/native-source.ts) and
-[conversation configuration](../../rio/src/conversation/policy.ts). The
-deterministic adapter supplies offline test fixtures, not live qualification.
-This delivery reuses the existing media path; new providers, model selection UI,
-voice selection UI, and language configuration are not required. Qualification
-of this route does not establish other-provider or multilingual support.
+native OpenAI route and its current English profile. The deterministic adapter
+supplies offline fixtures. Qualification of one route does not establish other
+provider or multilingual support.
 
 General advertises no tools for Core, DCS, or external actions. Unexpected
 provider tool proposals are rejected before domain dispatch, including proposals
@@ -132,22 +128,12 @@ required physical result.
 
 ## Qualification boundary
 
-The [actual-peer runner](../../rio/tests/sim/native-client.ts) has a Core-free
-General phase using the production Rust transport/device worker, production Rio
-gateway/session and deterministic native provider. Its production startup case
-counts attempted Core control/state/audio connections without implementing Core
-or simulator behavior. The separate DCS regression phase starts simulated Core
-only after General finishes. The [Rio runbook](../../rio/README.md#offline-native-client-qualification)
-owns commands and fixture limits.
-
-| Requirement | Reproducible software evidence |
-| --- | --- |
-| GV-01 | [Composition fixtures](../../rio/src/transport/native-source.test.ts), [startup fixtures](../../rio/src/index.test.ts), and the actual-peer General mode/readiness assertions; [Rust transport fixtures](../../crates/kiki-desktop/src/client_transport.rs) and [desktop presentation fixtures](../../desktop/src/__tests__/deploymentComposition.test.tsx) cover peer/version and display boundaries. |
-| GV-02 | Production General startup admits the Rust client with no Core token, process or connection attempts; Core actions are reported not applicable. |
-| GV-03 | Actual-peer General configuration advertises no tools and rejects DCS/unknown proposals with zero domain dispatch; [native session fixtures](../../rio/src/conversation/native-session.test.ts) and [provider configuration](../../rio/src/conversation/config.ts) own route/policy checks. |
-| GV-04 | Actual-peer PTT commits, fixture playback progress, interruption, End/fresh Start and retired callback rejection; shared lifecycle fixtures retain bounded-resource cases. |
-| GV-05 | Actual-peer provider loss and Rio absence stop capture; local media loss revokes readiness and denies fresh Start. Corrected provider/Rio readiness or an explicit client restart remains idle until Start, with no uncommitted speech replay. |
-| DCS regression | The runner's distinct DCS journey retains authenticated Core validation/action outcomes; the root full local gate retains existing Rust, Rio, desktop and contract checks. |
+The [Go Rio qualification runner](../../scripts/qualify-rio-v3.cjs) exercises
+the Rust Frontend with Go Rio using local and protected routes. It includes an
+authenticated simulated Core journey. The Go [service tests](../../kiki-rio/internal/voice/server_test.go)
+cover operation and provider behavior. The [Rust transport tests](../../crates/kiki-desktop/src/client_transport.rs)
+and [desktop presentation tests](../../desktop/src/__tests__/deploymentComposition.test.tsx)
+cover client behavior. Physical media qualification remains separate.
 
 These software fixtures activate neither a real microphone nor audible speaker
 playback. A separately observed same-Mac journey with native OpenAI and the current
@@ -179,14 +165,5 @@ sequencing. This specification owns General behavior only.
   implement v2 authoritative mode reporting and applicable Core readiness.
   Their schema/profile and matching-peer/version-mismatch fixtures own those
   choices; this specification does not redefine wire fields or compatibility.
-- [Rio composition](https://github.com/ryumiel/kiki/blob/de4c4df59ae8e894c4ae7d4b8466cb3c50bc88fa/rio/src/index.ts),
-  [conversation policy](../../rio/src/conversation/policy.ts), and
-  [session](../../rio/src/conversation/session.ts) provide source evidence of
-  Core composition and fixed DCS policy/tool configuration at baseline commit
-  `3bdce3ccb15aaa95d817def50106580eb8667997`. Inspection establishes the gap;
-  current Rio composition separates General policy/tools and Core resources.
-  Component tests do not establish desktop or physical General qualification.
-- [Rio architecture](../../rio/architecture.md) owns session/provider composition;
-  [desktop documentation](../../desktop/README.md) owns client deployment and
-  controls. Their current implementation descriptions remain distinct from
-  this intended behavior.
+- [Rio boundary](../arch/rio-boundary.md) owns service composition.
+  [Desktop documentation](../../desktop/README.md) owns client deployment and controls.

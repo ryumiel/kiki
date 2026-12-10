@@ -58,7 +58,7 @@ The [native-client schema](../../contracts/native-client.schema.json) and
 [v2 profile](../../contracts/native-client-v2.json) implement mode reporting and
 single-version admission. The [IPC owner](../ipc/native-client.md#conversation-mode-reporting)
 defines attachment mode custody and loss behavior.
-[Rio composition](../../rio/architecture.md#minimal-native-composition) owns
+[Rio boundary](../arch/rio-boundary.md) owns
 v2 startup selection and provider integration. That service defaults to DCS and
 supports explicitly selected native General startup. The
 [desktop client](../../desktop/README.md#rio-client-mode) presents Rio's

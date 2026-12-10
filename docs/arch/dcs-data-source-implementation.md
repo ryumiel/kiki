@@ -186,7 +186,6 @@ Detailed DCS Lua surface coverage, return shapes, capability gates, and cockpit/
 - `crates/kiki-dcs/src/dcs_lua/protocol.rs` — extended TelemetryPayload
 - `crates/kiki-api/src/stream.rs` — serde-derived v2 SSE emission
 - `scripts/dcs/KikiExport.lua` — wall-clock throttle + engine/kinematics/identity groups
-- `rio/src/core/state-client.ts` — v2 typed interfaces
 - `contracts/unified-state.schema.json` — v2 schema
 
 ## Test Commands

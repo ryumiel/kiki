@@ -44,7 +44,7 @@ General and Radio Training compositions do not require Core.
 
 - Core owns simulation adapters, world-model semantics, deterministic intent validation, and command execution.
 - Rio owns conversational UX, transcription/orchestration, and tool-selection logic.
-- Rio is not allowed to bypass Core contracts or recreate simulation semantics inside `rio/`.
+- Rio is not allowed to bypass Core contracts or recreate simulation semantics inside Rio.
 
 Core's local cockpit voice fast path uses Vosk to recognize configured phrases.
 Its grammar and recognition thresholds govern that local route. When a request
@@ -80,21 +80,16 @@ Rio query client and turn object serve both ordinary and native conversations,
 separately from action dispatch. Additional query families reuse those bounds
 and cancellation semantics instead of creating independent admission owners.
 
-Captured traffic uses that same client/turn path for model history queries.
-Rio's [radio consumer](../../rio/src/core/radio-context.ts) keeps only a bounded
-live mirror, synchronizes it using Core's replay/monotonic anchors and selects
-qualified relevant text for a submitted turn. Core remains the only history,
-mission association and cursor authority. Rio never resolves uncertain audience
-from newer cockpit data or treats captured text as heard audio, clearance or
-moving-world state. Sync work is independent of the model query budget and
-cannot cause speech. The [interaction model](../specs/interaction-model.md#relevant-captured-traffic)
-owns behavior and the [IPC protocol](../ipc/core-rio.md#captured-radio-history-and-replay)
-owns replay/coverage limits.
+Core owns radio history, mission association, cursor authority and coverage.
+Rio can query radio history through the shared Core query path. The
+[interaction model](../specs/interaction-model.md#relevant-captured-traffic)
+owns pilot-visible behavior and the [IPC protocol](../ipc/core-rio.md#captured-radio-history-and-replay)
+owns replay and coverage limits.
 
 ## Conversation and media providers
 
-The [TypeScript conversation provider boundary](../../rio/src/conversation/provider.ts)
-separates orchestration from provider wire payloads, authentication and media.
+The Go service separates orchestration from provider wire payloads,
+authentication and media.
 OpenAI serves the explicitly selected native client composition, and
 deterministic adapters support offline tests.
 
@@ -142,65 +137,10 @@ original identity and are never replayed.
 
 ### Deployment and resource matrix
 
-Current deployments use the [Go Rio service](../../kiki-rio/README.md). The matrix below records
-the retired TypeScript host and the semantics used by compatibility fixtures. The
-[process composition source](../../rio/src/transport/native-source.ts) owns the
-complete selector set and accepted combinations. Omitted mode preserves DCS;
-General and Training require explicit selection and Kiki Frontend voice.
-
-| Composition | Selectors | Rio resources | Retained consumers |
-|-------------|-----------|---------------|--------------------|
-| DCS / Kiki Integration voice | `RIO_CLOUD_SOURCE=kiki_integration` (default), `RIO_PROVIDER=grok` (default), `openai` or `deterministic` | PCM listener/output and Core control/state/audio | Local-runtime desktop and Windows Integration |
-| DCS / Kiki Frontend voice | `RIO_CLOUD_SOURCE=kiki_frontend`, `RIO_PROVIDER=openai` or `deterministic` | Selected Unix/TCP gateway and Core control/state; no Integration PCM listener/output or Core audio socket | Rust/Tauri client; deterministic native adapter for offline verification |
-| General / Kiki Frontend voice | `RIO_CONVERSATION_MODE=general`, `RIO_CLOUD_SOURCE=kiki_frontend`, `RIO_PROVIDER=openai` or `deterministic` | Selected Unix/TCP gateway, neutral policy, no tools or Core resources/token access | Same-Mac client and deterministic component fixtures; physical General qualification remains separate |
-| Training / Kiki Frontend voice | `RIO_CONVERSATION_MODE=training`, `RIO_CLOUD_SOURCE=kiki_frontend`, `RIO_PROVIDER=openai` or test-only `deterministic` | Selected Unix/TCP gateway, Scenario Director context and role dialogue, persistent Realtime Flight Instructor, private advisory grading, and MLX-backed Role Voice Provider; no Core resources/token access | Same-Mac client; actual-peer fixtures and physical qualification have separate evidence |
-| Offline text/tool simulation | Explicit simulation CLI | Core control/state; no client media listener | Device-free deterministic simulation |
-
-Mode, source and provider names and combinations are validated before provider construction,
-credential access, directory creation or endpoint allocation. Unsupported settings
-fail startup explicitly with supported-route guidance; no fallback selects another
-provider or composition. Missing Grok credentials retain local-only availability.
-With Kiki Integration voice, Integration owns microphone capture, PTT and
-physical playback on the Windows DCS PC. With OpenAI, Rio owns the provider
-session, credential and conversation history. Core retains simulation authority.
-With Kiki Frontend voice, a supported client acquires media ownership on explicit
-Start. Passive DCS observation never takes over voice devices. The [current Windows setup guide](../getting-started.md#running-the-system) covers Go Rio startup.
-Kiki Frontend voice ignores inherited `AUDIO_WS_PORT` and `CORE_AUDIO_WS_URL`, including
-handshake discovery and reconnect. These historical TypeScript Frontend compositions used the native v2 contract.
-
-```mermaid
-flowchart LR
-    A[Kiki Rust and Tauri client] <-->|Client control and media| R[Rio session service]
-    R <-->|Rio-owned provider adapter| O[OpenAI Realtime]
-    R <-->|Protected Core control and state| C[Core runtime]
-    C <--> D[DCS adapters]
-    C <--> W[Windows local speech and VR]
-```
-
-The diagram shows DCS Frontend voice ownership; General/Training omit the Core hop; Training arbitrates Flight Instructor and Role Voice Provider output through native playback. The first client hop carries the shared
-[native v2 protocol](../ipc/native-client.md) over private Unix or explicitly selected
-[TCP](../ipc/remote-client.md); the provider hop is direct
-WebSocket from Node/TypeScript Rio. Native WebRTC remains a future alternative
-when evidence requires it, not a worker implementation prerequisite. The Rust
-desktop owns physical devices and is not a provider worker.
-The [native v2 behavior spec](../specs/native-client-voice-session.md) owns Start,
-End, PTT, ownership, playback, reconnect and observed action outcomes for
-this TypeScript path.
-
-The delivered first native target uses the Kiki desktop client, Rio and a separately
-launched simulated Core on one Mac. The distributed DCS target leaves Core/DCS on Windows and puts Rio
-and the Kiki desktop client on the Mac, using protected
-existing Core control/state interfaces. Raw DCS relay, moving WorldModel to macOS,
-and a general extension platform are unnecessary for this topology. Windows
-Integration uses its own proof of provider and endpoint behavior.
-
-Desktop client mode must attach to Rio without requiring local Core, binding its
-ports, starting DCS services or supervising Rio implicitly. The existing desktop
-local-runtime mode remains a separate composition; client shutdown closes only
-its attachment and device resources, never remote Core/Rio processes. Mode changes
-require ending the old operation and releasing its resources before new admission.
-The [desktop module](../../desktop/README.md) selects client mode before local
-Core preflight and RuntimeWiring; local-runtime mode retains its bootstrap.
+The [Go Rio service](../../kiki-rio/README.md) provides deterministic and
+live provider routes. The [v3 voice protocol](../ipc/rio-voice-v3.md) defines
+client attachment and media lifecycle. Core owns DCS execution and observations.
+Frontend and Integration own their local devices and UI.
 
 Deployment must select one Rio owner: local runtime supervision or an external
 service, never both. Simulation already omits supervision. An external-owner path
@@ -230,21 +170,6 @@ the OpenAI auth file path with the provider choice and passes it to the existing
 adapter when launching OpenAI.
 Integration Settings and the supervisor handle only the path. The credential stays under
 the existing Rio adapter's ownership.
-
-Client, Rio, provider and Core synchronization health remain separately
-observable. Client access selects one private Unix or TCP listener for the same
-gateway/session. Unix uses filesystem trust; TCP is
-plaintext, unauthenticated and restricted by operator configuration to trusted
-loopback or explicit LAN opt-in. Provider authentication and Core peer
-authorization remain separate. Future cross-host Core links require
-explicit protection under the Core–Rio owner. Client contracts are registered in
-[the contract registry](../../contracts/README.md); native-worker protocol design
-is deferred until a demonstrated need selects that option.
-
-The shared validated tool path, lifecycle owners, supported subset and retry limits are
-specified in [Rio architecture](../../rio/architecture.md) and [Rio README](../../rio/README.md).
-The explicit macOS simulation uses real Core validation and a simulated execution boundary.
-It changes no canonical Core schemas and grants Rio no simulation authority.
 
 ## Intended Activity and Capability transition
 

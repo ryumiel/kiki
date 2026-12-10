@@ -25,8 +25,7 @@ connection/trust section applies only to Unix. The
 [remote guide](remote-client.md) owns TCP binding, access, setup and its separate
 qualification record; local filesystem trust does not authenticate TCP peers.
 [Behavior](../specs/native-client-voice-session.md)
-owns pilot-visible requirements; [Rio architecture](../../rio/architecture.md)
-owns provider/tool responsibilities. The schema and codec tests establish wire
+owns pilot-visible requirements; [Rio boundary](../arch/rio-boundary.md) owns provider/tool responsibilities. The schema and codec tests establish wire
 compatibility; they do not establish runtime interaction behavior.
 
 Runtime validation belongs to the code that admits a connection, command, audio
@@ -99,12 +98,8 @@ for recovery and revision rules.
 The [native transport decision](../adr/native-client-transport.md) requires one
 supported version shared by Rio and the client. The schema/profile implement v2
 mode reporting for the [General requirements](../specs/general-voice-chat.md#gv-01--explicit-general-configuration).
-The [Rio composition](../../rio/src/transport/native-source.ts) selects DCS by
-default and supports explicit General or Training startup. The
-[desktop client](../../desktop/README.md#rio-client-mode) projects the accepted
-mode, marks General/Training Core actions not applicable, and preserves explicit voice
-recovery. Protocol peer fixtures establish this client behavior; joined General
-integration and physical qualification remain separate.
+The client projects the accepted mode and preserves explicit voice recovery.
+The [v3 voice protocol](rio-voice-v3.md) defines current Go Rio behavior.
 
 Rio alone selects mode. A successful dedicated `hello_reply` binds that mode to
 the attachment before service authorization or device preparation. Each status
@@ -122,20 +117,8 @@ profile version and valid mode; an ordinary reply cannot complete hello. Invalid
 wire or incompatible handshake closes with guidance to update both peers. No
 old-version support, negotiation, or fallback decoder is provided.
 
-Training extends the v2 mode enum without changing media framing or profile
-version. Existing v2 clients reject its unknown mode before device/media admission;
-updated clients retain DCS/General v2 interoperability. Update both peers to use
-Training. Its [behavior spec](../specs/radio-training.md) owns the drill and timing.
-Rio's [Training adapter](../../rio/src/conversation/training-directed.ts) uses
-provider-owned identities for Flight Instructor output and Host-local identities
-for Role Voice Provider output, with the existing native playback lifecycle.
-The Scenario Director provides startup/per-turn context and role dialogue; private
-routing and grading are withheld from public speech and transcripts. One speaker
-plays at a time. Measured client completion, not generation/tool completion, marks
-a prompt heard. PTT cancels pending Director/synthesis work and active speech.
-Provider history truncation applies only to Instructor output; local role items
-are reconciled in Host state and never sent as provider item IDs. End/loss discards
-both model conversations and pending role output.
+The [Training behavior spec](../specs/radio-training.md) owns drill and timing
+requirements. Current Go Rio uses the [v3 protocol](rio-voice-v3.md).
 
 ## Local connection and trust
 
@@ -522,9 +505,8 @@ A General contract representation instead binds General in hello and status:
 {"type":"status","mode":"general","provider":"unavailable","core":"not_applicable","operation_id":null,"input_active":false,"output_active":false,"reason":"connected"}
 ```
 
-These examples describe the contract. Explicit General startup is owned by
-[Rio composition](../../rio/src/transport/native-source.ts); they do not establish
-desktop or physical General qualification.
+These examples describe the v2 contract. The current service uses
+[v3](rio-voice-v3.md).
 
 ### Complete input
 
@@ -575,20 +557,10 @@ fixture serialized as compact UTF-8 JSON plus LF must fit it. Maximum-payload an
 allocation enforcement tests belong to the production codecs. It does not validate scheduling, lifecycle correctness or security
 of a running service.
 
-The production wire codecs are `rio/src/transport/native-client.ts` and
-`crates/kiki-desktop/src/native_client.rs`. Each accepts a receiving direction,
-incremental bytes and a per-message callback, and exposes a separate directional
-serializer. Decoder failure is terminal; callers create a new decoder for a new
-attachment. `finish` rejects an unterminated line. The codecs retain at most one
-bounded partial line, validate before callback delivery, and return either one
-complete bounded LF-terminated line or an error from serialization. They load
-the committed schema and profile and check required formats; neither codec
-opens a connection or maintains session state.
-
-Run `npm run test:shared-fixtures -- rio/src/transport/native-client.test.ts` and
-`cargo test -p kiki-desktop native_client::tests` for actual codec fixture,
-framing and serialization checks. These tests qualify wire behavior only;
-admission, provider and device behavior belongs to the runtime consumers.
+The Rust client codec lives in `crates/kiki-desktop/src/native_client.rs`.
+Run `cargo test -p kiki-desktop native_client::tests` for codec fixture,
+framing and serialization checks. These tests qualify wire behavior; admission,
+provider and device behavior belongs to runtime consumers.
 
 Implementation tests belong beside the production boundary they exercise:
 
@@ -623,5 +595,6 @@ qualification exercises those consumers together; it must not substitute a
 second implementation of their state machine. Runtime-dependent wire changes
 must update this guide, schema and affected consumers together.
 
-On Apple Silicon, the [offline qualification runbook](../../rio/README.md#offline-native-client-qualification)
-covers the Rust Frontend with Go Rio and the separate authenticated Core simulation.
+On Apple Silicon, `npm run test:v3-offline-local` and
+`npm run test:v3-offline-protected` exercise the Rust Frontend with Go Rio and
+a separate authenticated Core simulation.
