@@ -47,6 +47,8 @@ type serviceConfig struct {
 	noteStoreDir             string
 	credentialDiagnostics    bool
 	mode                     string
+	personalInstructions     func(object) string
+	generalEndTool           bool
 	truncateAnyPart          bool
 	respondsOnCommit         bool
 	openRole                 func(context.Context) (trainingRoleVoice, error)
@@ -2714,6 +2716,9 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 			dcs, _ := action.route.(*dcsTurn)
 			if action.tool != nil && dcs != nil && dcs.actionAuthorityRevoked() {
 				return
+			}
+			if action.kind == providerCreate || action.kind == providerCommit {
+				action = s.providerInteraction(op, action)
 			}
 			err := stream.writeAction(op.ctx, action)
 			if !op.activityAuthorized() {

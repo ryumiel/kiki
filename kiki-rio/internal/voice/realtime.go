@@ -18,7 +18,7 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
 const maxRealtimeID = 128
@@ -52,6 +52,7 @@ func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, 
 		respondsOnCommit: grok,
 		deadline:         deadline,
 		setupTimeout:     realtimeSetupTimeout,
+		generalEndTool:   generalEndTool,
 		setup: func(ctx context.Context, prompts object) (streamingProvider, error) {
 			conn, err := connect(ctx, prompts)
 			if err != nil {
@@ -68,7 +69,6 @@ func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, 
 				conn.SetReadLimit(grokStreamReadLimit)
 			}
 			provider.grok = grok
-			provider.generalEndTool = generalEndTool
 			return provider, nil
 		},
 	}
@@ -79,7 +79,6 @@ func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, 
 type realtimeProvider struct {
 	conn                *websocket.Conn
 	grok                bool
-	generalEndTool      bool
 	trainingInput       bool
 	beforeResultHistory func()
 	contextRevision     uint64
@@ -96,19 +95,45 @@ type realtimeProvider struct {
 }
 
 type realtimeCreate struct {
-	route          realtimeTurnRoute
-	token          uint64
-	dcsFirst       bool
-	followup       bool
-	readFollowup   bool
-	sequence       uint8
-	endTool        bool
-	clockTool      bool
-	clockResult    bool
-	localProposals map[string]kikiapp.ProposalCategory
-	rioResult      bool
-	programTool    bool
-	announcement   bool
+	route                realtimeTurnRoute
+	token                uint64
+	dcsFirst             bool
+	followup             bool
+	readFollowup         bool
+	sequence             uint8
+	endTool              bool
+	clockTool            bool
+	clockResult          bool
+	localProposals       map[string]interaction.ProposalCategory
+	registeredDefinition *interaction.Definition
+	rioResult            bool
+	programTool          bool
+	announcement         bool
+}
+
+func (c *realtimeCreate) definition(action providerAction) interaction.Definition {
+	var admitted *interaction.TurnContext
+	if c.route != nil {
+		admitted = c.route.interactionContext(c.dcsFirst, c.followup, c.readFollowup)
+	}
+	definition := interaction.Definition{Instructions: action.instructions}
+	if admitted != nil && admitted.Registered {
+		definition = admitted.Definition
+		switch {
+		case definition.Revision == "" && !admitted.AllowApplicationOffers:
+			// A withdrawn definition cannot offer its old tools.
+			definition = interaction.Definition{Tools: []object{}}
+		case admitted.AllowApplicationOffers && action.legacyInteraction != nil:
+			definition = action.legacyInteraction(admitted)
+		}
+		c.registeredDefinition = &definition
+	} else if action.legacyInteraction != nil {
+		definition = action.legacyInteraction(admitted)
+	}
+	c.endTool, c.clockTool = definition.End, definition.Clock
+	c.programTool = c.programTool || definition.Program
+	c.localProposals = definition.LocalProposals
+	return definition
 }
 
 func (c realtimeCreate) eventID() string {
@@ -216,10 +241,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		m["type"] = "input_audio_buffer.clear"
 	case providerCreate:
 		if p.grok {
-			if a.programSpeech != "" {
+			if a.announcement {
 				create.announcement = true
 				m = object{"type": "response.create", "event_id": create.eventID(),
-					"response": object{"instructions": kikiapp.AnnouncementInstructions(a.programSpeech), "tools": []object{}, "tool_choice": "none"}}
+					"response": object{"instructions": a.instructions, "tools": []object{}, "tool_choice": "none"}}
 			} else if a.rioResult != nil || (route != nil && a.tool != nil) {
 				m = object{"type": "response.create", "event_id": create.eventID()}
 			} else {
@@ -230,10 +255,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		id := strconv.FormatUint(a.turn, 10)
 		metadata := object{"turn": id}
 		response := object{"metadata": metadata}
-		if a.programSpeech != "" {
+		if a.announcement {
 			response["conversation"] = "none"
 			response["input"] = []object{}
-			response["instructions"] = kikiapp.AnnouncementInstructions(a.programSpeech)
+			response["instructions"] = a.instructions
 			response["tool_choice"] = "none"
 		} else if a.programClarify {
 			response["conversation"] = "none"
@@ -260,9 +285,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				}
 			}
 		}
-		if route != nil || (a.programSpeech == "" && !a.programClarify) {
-			definition := defineInteraction(a, &create, p.generalEndTool)
-			if definition.Instructions != "" {
+		if route != nil || (!a.announcement && !a.programClarify) {
+			definition := create.definition(a)
+			if definition.Instructions != "" || route != nil {
 				response["instructions"] = definition.Instructions
 			}
 			if route != nil || len(definition.Tools) != 0 {
@@ -272,7 +297,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 					response["tool_choice"] = "auto"
 				}
 			}
-		} else if a.instructions != "" {
+		} else if !a.announcement && a.instructions != "" {
 			response["instructions"] = a.instructions
 		}
 		m = object{"type": "response.create", "event_id": create.eventID(), "response": response}
@@ -331,7 +356,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			eventID := "rio-dcs-context-" + strconv.FormatUint(a.turn, 10)
 			var updateErr error
 			if p.grok {
-				definition := defineInteraction(a, &create, false)
+				definition := create.definition(a)
 				updateErr = p.configureGrokTurn(ctx, eventID, definition)
 			} else {
 				if instructions, ok := route.sessionInstructions(); ok {
@@ -358,7 +383,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			}
 			if p.grok {
 				eventID := "rio-dcs-continuation-" + dcsTurnSequenceID(a.turn, create.sequence)
-				if err := p.configureGrokTurn(ctx, eventID, defineInteraction(a, &create, false)); err != nil {
+				if err := p.configureGrokTurn(ctx, eventID, create.definition(a)); err != nil {
 					p.close()
 					return err
 				}
@@ -1472,7 +1497,7 @@ func decodeRealtimeCall(raw []byte, fact *providerFact, admit func(*dcsToolCall)
 	return nil, nil
 }
 
-func decodeLocalProposal(raw []byte, fact *providerFact, proposals map[string]kikiapp.ProposalCategory) bool {
+func decodeLocalProposal(raw []byte, fact *providerFact, proposals map[string]interaction.ProposalCategory) bool {
 	if !endConversationIdentityIsUnambiguous(raw, fact.response) {
 		return false
 	}
