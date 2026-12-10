@@ -88,10 +88,26 @@ owns replay and coverage limits.
 
 ## Conversation and media providers
 
-The Go service separates orchestration from provider wire payloads,
-authentication and media.
-OpenAI serves the explicitly selected native client composition, and
-deterministic adapters support offline tests.
+The Go service owns the instructions and allowed tools for each turn. The
+OpenAI and Grok adapters serialize that definition at their respective response
+and session boundaries. Current activity and device publications determine the
+available effects, and Rio checks the selected publication again before
+dispatch. Published device context is data in the instructions and carries no
+execution authority.
+
+Grok starts generation when audio is committed, so Rio configures its tools
+before commit and updates them for tool continuations. OpenAI requests a response
+explicitly and uses that request for response-scoped tools and private
+clarification. Some options remain route-specific, including the OpenAI
+General end tool and shared activity controls. The DCS route still supplies its
+own observation and action rules, and hosted Training still uses separate
+OpenAI Director and Assessor sessions. Their application-specific composition
+remains follow-up work under [the agent runtime initiative](https://github.com/ryumiel/kiki/issues/1056).
+
+Offline adapter fixtures verify neutral device context, intent arguments,
+publication replacement, and suppression of replayed timer calls. Live model
+behavior, provider feature parity and physical playback require separate
+qualification.
 
 [ADR-021](../adr/conversation-provider-and-core-simulation.md) assigns the
 OpenAI Realtime session directly to Rio. Rust owns devices, capture/playback,

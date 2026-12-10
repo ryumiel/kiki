@@ -6,10 +6,10 @@ import (
 	"slices"
 )
 
-func (p *realtimeProvider) configureGrokDCSTurn(ctx context.Context, eventID, instructions string, tools []object) error {
+func (p *realtimeProvider) configureGrokTurn(ctx context.Context, eventID string, definition interactionDefinition) error {
 	return writeJSONMessage(ctx, p.conn, object{
 		"type": "session.update", "event_id": eventID,
-		"session": object{"instructions": instructions, "tools": tools},
+		"session": object{"instructions": definition.instructions, "tools": definition.tools},
 	})
 }
 

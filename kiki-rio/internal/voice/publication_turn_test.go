@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -109,7 +110,7 @@ func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
 			expectSharedFrame(p, "conversation_ready", initial, "0")
 			p.read("capability_availability")
 			definition := object{"id": "fixture-reading", "readOnly": true, "tool": dcsTool("read_fixture", "Return a fixture reading.", object{"zone": object{"type": "string"}, "scaled": object{"type": "boolean"}}, "zone")}
-			p.send(object{"type": capabilityPublish, "request_id": 2, "context": object{"device": "Desk"}, "capabilities": []object{definition}})
+			p.send(object{"type": capabilityPublish, "request_id": 2, "context": object{"device": "Desk", "reading": "Overcast"}, "capabilities": []object{definition}})
 			publication := p.read("capability_publish_reply")
 			if publication["result"] != "ok" {
 				t.Fatal(publication)
@@ -133,6 +134,11 @@ func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
 			f.provider(f.committed("fixture-input"))
 			if adapter != "Grok" {
 				offered = f.wsCommand("response.create")["response"].(object)
+			}
+			instructions, _ := offered["instructions"].(string)
+			if !strings.Contains(instructions, "Device registration (data):") ||
+				!strings.Contains(instructions, `"context":{"device":"Desk","reading":"Overcast"}`) {
+				t.Fatalf("missing device observation in %s instructions: %s", adapter, instructions)
 			}
 			list := offered["tools"].([]any)
 			list = withoutRealTimerTools(list)

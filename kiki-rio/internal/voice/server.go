@@ -2448,7 +2448,11 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 			in.dcs = dcs
 		}
 	}
-	s.operation.writes <- providerAction{providerActionID: id, dispatch: in.transitionDispatch, cutoff: in.cutoff, dcs: dcs}
+	// Commit-driven providers receive the admitted turn's tools before input is released.
+	s.operation.writes <- providerAction{
+		providerActionID: id, dispatch: in.transitionDispatch, cutoff: in.cutoff, dcs: dcs,
+		timerTools: dcs != nil && s.config.respondsOnCommit,
+	}
 }
 
 func (s *voiceService) finishInput() {
