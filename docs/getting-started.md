@@ -652,7 +652,7 @@ cd kiki-rio
 go run ./cmd/kiki-rio -provider deterministic
 ```
 
-The process prints its bound address. See the [Rio service guide](../kiki-rio/README.md#build-and-run) for provider and listener settings.
+The process prints its bound address. See the [Rio service guide](../kiki-rio/README.md#build-and-run) for provider and listener settings. Foreground OpenAI General can also use an [external Markdown reply preference](../kiki-rio/README.md#external-markdown-memory).
 
 ---
 

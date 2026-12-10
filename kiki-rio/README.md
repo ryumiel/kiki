@@ -175,6 +175,89 @@ transcripts and the final Rio transcript for the second turn. The test drained
 output into a software sink. Device playback is a separate client
 qualification item.
 
+### External Markdown memory
+
+Foreground OpenAI General can read a reply-detail preference from a dedicated
+Git repository. Set `KIKI_RIO_MEMORY_CONFIG` to a private JSON configuration
+file. Use a SHA-1 repository with a non-rewriting branch, a regular UTF-8
+Markdown file of at most 16 KiB, and a state file in a directory accessible
+only to the Rio operator.
+
+```json
+{
+  "repository": "ssh://git@memory.example.net/owner/rio-memory.git",
+  "branch": "main",
+  "path": "preferences/replies.md",
+  "state_file": "/absolute/private/rio-memory.db",
+  "ssh": {
+    "identity_file": "/absolute/private/rio-memory-key",
+    "known_hosts_file": "/absolute/private/rio-memory-known-hosts"
+  }
+}
+```
+
+Use absolute Windows paths in JSON with forward slashes, for example
+`C:/Users/operator/private/rio-memory.db`. For SSH, use the server's
+hostname and provide one dedicated key and a known-hosts file containing
+the server's verified host key. Rio opens a dedicated connection in batch
+mode using those files and strict host-key checking. For a synthetic local
+fixture, use an absolute repository path and omit `ssh`.
+
+Add one `Reply detail: brief` or `Reply detail: detailed` line to the
+configured Markdown file. Rio uses the selected value as a first-response
+style preference for later ordinary General turns. Other Markdown stays in
+Git. Use the usual foreground launch from this directory.
+
+```sh
+go run ./cmd/kiki-rio -provider openai
+```
+
+In a separate terminal with the same configuration, inspect the accepted
+revision, refresh state and snapshot age. List recent turn observations to
+find the source turn and the exact revision it used. Set `SOURCE_TURN` and
+`OBSERVED_COMMIT` to the ID and revision from that observation. Capture the
+correction with a stable candidate ID and its development issue URL.
+
+```sh
+go run ./cmd/kiki-rio memory status
+go run ./cmd/kiki-rio memory observations
+go run ./cmd/kiki-rio memory submit -id reply-detail-1 -base "$OBSERVED_COMMIT" -source "$SOURCE_TURN" -issue https://github.com/example/synthetic/issues/1 -detail detailed
+go run ./cmd/kiki-rio memory status reply-detail-1
+```
+
+The default holds proposals locally while refresh continues. To enable
+automatic publication, add a `publisher` object with `name` and `email`
+to the configuration and restart Rio. These fields label commits. Server
+authentication uses the dedicated SSH identity. The repository owner must
+restrict that identity to the accepted branch and enforce writes to the
+configured Markdown path. Give the worker no write credential for read-only
+deployment. Keep the state file and its worker lock in the same private
+directory across restarts.
+
+Rio keeps up to 64 recent turn observations in private state. Each contains
+the local turn ID, time, source path, accepted revision and selected value.
+The observation queue can drop entries under sustained load. Submit checks
+the base against the retained turn, and submitted candidates retain their
+provenance after the observation ages out. A single worker retains up to 32
+pending candidates and updates the snapshot about every ten seconds when
+Git is available. A failed refresh
+preserves the last accepted revision and its age since last confirmation.
+The worker holds stale proposals and keeps the human revision. The status
+includes a published commit or the current revision associated with a
+held proposal. After three failed attempts and a final reconciliation,
+`unavailable` waits for operator action. Use
+`go run ./cmd/kiki-rio memory retry reply-detail-1` to authorize another
+bounded attempt with the same ID and base. Status retains the unconfirmed revision of an
+inconclusive push through outages, restart and operator retry. Reconsider
+a stale proposal from the new revision before submitting a fresh ID.
+
+The fixture uses a dedicated local repository and a mock Realtime peer.
+These commands print the synthetic revisions and candidate outcomes.
+
+```sh
+go test -v ./internal/externalmemory ./internal/voice -run '^TestExternalMemory'
+```
+
 ### Grok Realtime Voice
 
 Select `-provider grok` with an xAI API key supplied privately in the

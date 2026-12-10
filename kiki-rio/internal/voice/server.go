@@ -18,6 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory"
 )
 
 const (
@@ -33,6 +35,7 @@ const (
 )
 
 type serviceConfig struct {
+	memory                   *externalmemory.Runtime
 	noteStoreDir             string
 	credentialDiagnostics    bool
 	mode                     string
@@ -332,6 +335,7 @@ type providerWriteFailure struct {
 }
 
 type inputLease struct {
+	memory          externalmemory.Snapshot
 	token           uint64
 	utterance       int
 	origin          *voiceAttachment
@@ -2348,6 +2352,9 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) {
 	s.nextToken++
 	routing, _ := c.data["context"].(map[string]any)
 	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch, routing: routing}
+	if s.operationMode() == "general" {
+		s.input.memory = s.config.memory.Snapshot()
+	}
 	waiting := s.operation.interrupt.waiting
 	if waiting != nil && waiting.origin == p && waiting.command.num("request_id") == c.num("request_id") {
 		s.input.dcsStart = waiting.dcsStart
@@ -2827,6 +2834,13 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 			if action.dcs == nil {
 				action.instructions = withPersonalPreferences(personalInstructions, s.state.prompts)
 			}
+		}
+		if action.dcs == nil && in.memory.Revision != "" {
+			if action.instructions == "" {
+				action.instructions = withPersonalPreferences(personalInstructions, s.state.prompts)
+			}
+			action.instructions += externalReplyDetail(in.memory.Detail)
+			s.config.memory.Observe(in.memory)
 		}
 		op.writes <- action
 	}
