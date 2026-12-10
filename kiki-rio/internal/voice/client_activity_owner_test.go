@@ -418,6 +418,33 @@ func TestClientActivityOwnerRevocationFencesAdmittedProviderWrite(t *testing.T) 
 	voice.until("activity_state", object{"selection": nil, "unavailable_client_activity": "flight_training"})
 }
 
+func TestClientActivityOwnerRevocationFencesTransportClaim(t *testing.T) {
+	revoked := make(chan struct{})
+	p := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{device: [16]byte{1}, revoked: revoked}}
+	op := voiceOperation{activityOwner: &clientActivity{ctx: t.Context(),
+		definition: &clientActivityDefinition{publication: &capabilityPublication{peer: p}}}}
+	dispatch := &providerDispatch{}
+	if !op.activityAuthorized() {
+		t.Fatal("fixture owner not authorized before provider frame preparation")
+	}
+	dispatch.requireAuthorization(op.activityAuthorized)
+	now := time.Now()
+	action := providerAction{
+		providerActionID: providerActionID{kind: providerCommit},
+		dispatch:         dispatch,
+		cutoff: inputCutoff{at: now.Add(time.Second), now: func() time.Time {
+			close(revoked)
+			return now
+		}},
+	}
+	if started, err := claimRealtimeResponse(action, false); started || !errors.Is(err, context.Canceled) {
+		t.Fatalf("revoked owner reached the transport claim: started=%t err=%v", started, err)
+	}
+	if dispatch.started() || dispatch.start() {
+		t.Fatal("revoked dispatch became claimable")
+	}
+}
+
 func TestClientActivityOwnerInterruptedFirstFrameClaimsLateProgress(t *testing.T) {
 	claimed, send, written, settle := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 	allowSend, allowSettle := sync.OnceFunc(func() { close(send) }), sync.OnceFunc(func() { close(settle) })

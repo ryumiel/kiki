@@ -146,8 +146,9 @@ func (c inputCutoff) expired() bool {
 }
 
 type providerDispatch struct {
-	mu    sync.Mutex
-	state uint8
+	mu        sync.Mutex
+	state     uint8
+	authorize func() bool
 }
 
 const (
@@ -175,8 +176,18 @@ func (d *providerDispatch) claimBefore(cutoff inputCutoff) (bool, error) {
 	if cutoff.expired() {
 		return false, context.DeadlineExceeded
 	}
+	if d.authorize != nil && !d.authorize() {
+		d.state = dispatchCanceled
+		return false, context.Canceled
+	}
 	d.state = dispatchStarted
 	return true, nil
+}
+
+func (d *providerDispatch) requireAuthorization(authorize func() bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.authorize = authorize
 }
 
 func (d *providerDispatch) cancel() bool {

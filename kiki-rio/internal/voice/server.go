@@ -2724,11 +2724,18 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				s.post(s.ctx, providerFailure{operation: op})
 				return
 			}
+			if op.activityOwner != nil {
+				action.dispatch.requireAuthorization(op.activityAuthorized)
+			}
 			dcs, _ := action.route.(*dcsTurn)
 			if action.tool != nil && dcs != nil && dcs.actionAuthorityRevoked() {
 				return
 			}
 			err := stream.writeAction(op.ctx, action)
+			if !op.activityAuthorized() {
+				s.post(s.ctx, providerFailure{operation: op})
+				return
+			}
 			var withdrawal dcsWriterContextChange
 			if errors.As(err, &withdrawal) {
 				var rejected *coreBinding

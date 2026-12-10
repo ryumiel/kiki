@@ -1,6 +1,7 @@
 # Radio Training
 
-**Status:** First local Fallon drill delivered; physical Training qualification complete.
+**Status:** First local Fallon drill delivered. Physical qualification for
+the protected native-owner composition is pending.
 
 ## Purpose and scope
 
@@ -392,13 +393,14 @@ or complete Training delivery.
 
 ### Release qualification
 
-**Result: passed.** The release owner completed the required physical Mac journey.
+**Historical result:** The original hosted composition passed the physical Mac journey.
 GitHub [physical qualification evidence](https://github.com/ryumiel/kiki/issues/351#issuecomment-6331023186)
 records the configuration and accepted observations;
 [implementation and automated/live evidence](https://github.com/ryumiel/kiki/pull/352)
 cover the accompanying runtime requirements. The native-client UI follow-through
 is tracked separately in [#353](https://github.com/ryumiel/kiki/issues/353) and does
-not reopen this qualification gate.
+not alter that historical result. The protected native-owner composition
+requires its own physical release qualification.
 
 Before any release that offers Training, the release owner must qualify one
 physical Mac journey with the authenticated Flight Instructor,
@@ -424,9 +426,12 @@ physical qualification remain necessary before claiming delivery.
 ## Evidence and agent context
 
 GitHub [General qualification evidence](https://github.com/ryumiel/kiki/pull/347)
-supports reuse of the same-Mac media baseline, not Training acceptance. The [Go Training runtime](../../kiki-rio/internal/voice/training.go) owns the
-provider composition. The [scene implementation](../../kiki-rio/internal/voice/training_scene.go)
-owns scenario state. Live and physical qualification remain separate.
+supports reuse of the same-Mac media baseline. The
+[native Training module](../../crates/kiki-desktop/src/client_training.rs)
+owns role inputs and uses the
+[native scene](../../crates/kiki-desktop/src/client_training_scene.rs)
+for scenario state. Rio runs provider tasks and validates playback facts.
+Live and physical qualification remain separate.
 
 ### Maintainer source evidence
 
