@@ -71,14 +71,16 @@ impl ClientState {
     pub(crate) fn training_observer(
         address: std::net::SocketAddr,
         folder: PathBuf,
-    ) -> Result<Self, DesktopCommandError> {
+    ) -> Result<(Self, tokio::sync::watch::Receiver<u64>), DesktopCommandError> {
         let endpoint = Endpoint::TrainingObserver(address, folder);
         let state = Self::with_inventory(endpoint.label(), vec![], vec![]);
         state.inner.set_target(state.target_id(&endpoint));
-        let transport = ClientTransport::try_spawn(endpoint, Arc::clone(&state.inner), None)
-            .map_err(|_| denied("Cannot start the Integration Training client"))?;
+        let (notice, losses) = tokio::sync::watch::channel(0);
+        let transport =
+            ClientTransport::spawn_training_observer(endpoint, Arc::clone(&state.inner), notice)
+                .map_err(|_| denied("Cannot start the Integration Training client"))?;
         *state.transport.lock() = Some(Arc::new(transport));
-        Ok(state)
+        Ok((state, losses))
     }
 
     /// Submit a module operation on the currently attached native client.

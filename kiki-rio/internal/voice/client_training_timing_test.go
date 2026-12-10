@@ -31,7 +31,9 @@ func TestTrainingOwnerTimingComparison(t *testing.T) {
 
 func testStagedTrainingTiming(t *testing.T, interrupt bool) {
 	t.Helper()
+	const briefing = "Synthetic training briefing"
 	partial := make(chan struct{})
+	primaryCanceled := make(chan struct{})
 	directorDone := make(chan struct{})
 	synthesis := make(chan struct{})
 	synthesisDone := make(chan struct{})
@@ -85,7 +87,13 @@ func testStagedTrainingTiming(t *testing.T, interrupt bool) {
 			if err != nil {
 				return nil, err
 			}
-			args, err := exchangePrivateTextTask(ctx, conn, raw, "fixture-request", "activity_result")
+			// Keep the fixture transport alive after lease cancellation to deliver
+			// a terminal result that crossed cancellation at the provider.
+			stopNotice := context.AfterFunc(ctx, func() { close(primaryCanceled) })
+			defer stopNotice()
+			fixtureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
+			defer cancel()
+			args, err := exchangePrivateTextTask(fixtureCtx, conn, raw, "fixture-request", "activity_result")
 			if err != nil {
 				return nil, err
 			}
@@ -94,6 +102,9 @@ func testStagedTrainingTiming(t *testing.T, interrupt bool) {
 			return output, err
 		}
 		cfg.activitySpeech = func(ctx context.Context, words string, _ bool) ([]byte, error) {
+			if words == briefing {
+				return testPCM(48, 7), nil
+			}
 			if words != trainingLessonClearance {
 				return nil, errTrainingVoice
 			}
@@ -112,6 +123,13 @@ func testStagedTrainingTiming(t *testing.T, interrupt bool) {
 	f.watch(f.peers)
 	media := p.until("client_activity_fact", object{"event": "media"})
 	op := media["operation_id"]
+	brief := p.request("speak", ownerMediaTask(media, "0", briefing))
+	p.until("client_activity_fact", object{"event": "speech_admitted", "request_id": float64(brief)})
+	briefDone := p.until("output_done", nil)
+	p.answer(brief, "executed")
+	p.send(object{"type": "playback", "operation_id": op, "output_id": briefDone["output_id"],
+		"state": "complete", "played_samples": briefDone["final_samples"]})
+	p.until("client_activity_fact", object{"event": "played", "request_id": float64(brief)})
 	p.send(object{"type": "utterance_start", "request_id": 102, "operation_id": op, "utterance_id": 1,
 		"interruption": object{"kind": "none"}})
 	p.until("reply", object{"request_id": float64(102), "result": "ok"})
@@ -140,10 +158,17 @@ func testStagedTrainingTiming(t *testing.T, interrupt bool) {
 		p.send(object{"type": "utterance_start", "request_id": 104, "operation_id": op,
 			"utterance_id": 2, "interruption": object{"kind": "none"}})
 		p.until("reply", object{"request_id": float64(104), "result": "ok"})
+		p.send(object{"type": "input_abort", "request_id": 105, "operation_id": op, "utterance_id": 2})
+		p.until("reply", object{"request_id": float64(105), "result": "ok"})
+		select {
+		case <-primaryCanceled:
+		case <-f.ctx.Done():
+			t.Fatal("next capture did not cancel the old primary lease")
+		}
 		close(directorDone)
-		p.answer(model, "executed")
+		p.answer(model, "stale")
 		old := p.request("speak", ownerMediaTask(media, turn["turn"].(string), trainingLessonClearance))
-		p.answer(old, "unavailable")
+		p.answer(old, "stale")
 		p.send(object{"type": "heartbeat"})
 		p.untilWithout("heartbeat", nil, "output_audio", "output_done")
 		select {
@@ -151,7 +176,7 @@ func testStagedTrainingTiming(t *testing.T, interrupt bool) {
 			t.Fatal("late speech entered synthesis after interruption")
 		default:
 		}
-		t.Log("native: next input was admitted while Director completion was held; late private result could settle but no speech escaped")
+		t.Log("native: capture canceled the old primary lease while Director completion was held; aborting capture still left late terminal and Speak stale")
 		return
 	}
 	close(directorDone)

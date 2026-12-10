@@ -34,6 +34,7 @@ enum Request {
     Release,
     Director(Input, String),
     Assessor(Turn, String),
+    Fault(Turn),
     Speak(Input, Action, String, bool),
 }
 
@@ -49,6 +50,8 @@ impl Request {
 #[derive(Default)]
 pub(super) struct Training {
     enabled: bool,
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(super) loss_notice: Option<tokio::sync::watch::Sender<u64>>,
     owner_reply: Option<OwnedReply<Value>>,
     revision: Option<String>,
     incarnation: Option<String>,
@@ -69,12 +72,23 @@ impl Training {
 
     pub(super) fn observe_availability(&mut self, unavailable: Option<&str>) {
         if self.incarnation.is_some() && unavailable == Some(ID) {
+            self.notify_loss();
             self.reset(false);
+        }
+    }
+
+    fn notify_loss(&self) {
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(notice) = &self.loss_notice {
+            notice.send_modify(|revision| *revision += 1);
         }
     }
 
     pub(super) fn reset(&mut self, disconnected: bool) {
         if disconnected {
+            if self.incarnation.is_some() && self.owner_reply.is_none() {
+                self.notify_loss();
+            }
             self.enabled = false;
         }
         self.finish(Err(unavailable("Training owner is unavailable")));
@@ -176,6 +190,10 @@ impl Training {
                     "summary":{"type":"string"}}});
                 "model"
             }
+            Request::Fault(turn) => {
+                self.bind_media(&mut frame, *turn)?;
+                "fault"
+            }
             Request::Speak(input, action, words, slow) => {
                 self.bind_media(&mut frame, input.turn)?;
                 if !self.scene.reserve(
@@ -187,12 +205,6 @@ impl Training {
                     id,
                 ) {
                     return None;
-                }
-                if let Some(attempt) = self.scene.attempt.as_ref().filter(|attempt| {
-                    attempt.turn == input.turn && attempt.advisory == Advisory::Pending
-                }) {
-                    self.waiting.push_front(Request::Assessor(input.turn,
-                        json!({"stage":stage(attempt.stage),"transcript":attempt.text,"policy":ACCEPTANCE}).to_string()));
                 }
                 frame["text"] = json!(words);
                 frame["slow"] = json!(slow);
@@ -224,7 +236,10 @@ impl Training {
             self.finish(Err(unavailable("Could not queue the Training request")));
             return matches!(request, Request::Start | Request::End | Request::Release);
         }
-        false
+        matches!(
+            request,
+            Request::Director(..) | Request::Speak(..) | Request::Fault(..)
+        )
     }
 
     pub(super) fn reply(&mut self, id: i32, value: Value) {
@@ -264,10 +279,22 @@ impl Training {
         }
         let output = &value["output"];
         match request {
-            Request::Director(input, _) if value["result"] == "executed" => {
-                if let Some((action, words, slow)) = direction(output, input.position.stage) {
-                    self.waiting
-                        .push_back(Request::Speak(input, action, words, slow));
+            Request::Director(input, _) if self.scene.current(input.turn, input.position) => {
+                match direction(output, input.position.stage) {
+                    Some((action, words, slow))
+                        if value["result"] == "executed"
+                            && self.scene.allows(
+                                input.turn,
+                                input.position,
+                                action,
+                                &input.text,
+                            ) =>
+                    {
+                        self.waiting
+                            .push_back(Request::Speak(input, action, words, slow));
+                    }
+                    _ if matches!(value["result"].as_str(), Some("busy" | "stale")) => {}
+                    _ => self.waiting.push_back(Request::Fault(input.turn)),
                 }
             }
             Request::Assessor(turn, _) => {
@@ -282,12 +309,17 @@ impl Training {
                     output["summary"].as_str().unwrap_or_default().to_owned(),
                 );
             }
-            Request::Speak(..) => {
+            Request::Speak(input, ..) => {
                 let bound = value["result"] == "executed"
                     && integer(&output["output_id"])
                         .is_some_and(|output| self.scene.bind(id, output));
                 if !bound {
                     self.scene.retire_output(id);
+                    if value["result"] == "unavailable"
+                        && self.scene.current(input.turn, input.position)
+                    {
+                        self.waiting.push_back(Request::Fault(input.turn));
+                    }
                 }
             }
             _ => {}
@@ -345,6 +377,19 @@ impl Training {
                     context,
                 ));
             }
+        } else if value["event"] == "speech_admitted" {
+            if let Some(request) = integer(&value["request_id"]) {
+                if self.scene.accept(turn, request) {
+                    if let Some(attempt) = self.scene.attempt.as_ref().filter(|attempt| {
+                        attempt.turn == turn && attempt.advisory == Advisory::Pending
+                    }) {
+                        let context = json!({"stage":stage(attempt.stage),
+                            "transcript":attempt.text,"policy":ACCEPTANCE})
+                        .to_string();
+                        self.waiting.push_front(Request::Assessor(turn, context));
+                    }
+                }
+            }
         } else if value["event"] == "played" {
             if let (Some(request), Some(output), Some(samples)) = (
                 integer(&value["request_id"]),
@@ -394,12 +439,13 @@ fn brief(stage: Stage) -> &'static str {
 }
 
 fn direction(value: &Value, stage: Stage) -> Option<(Action, String, bool)> {
+    let text = value["text"].as_str()?;
     let (action, words) = match value["action"].as_str()? {
         "brief" => (Action::Brief, brief(stage)),
         "clearance" => (Action::Clearance, CLEARANCE),
         "complete" => (Action::Complete, "Readback correct. Drill complete."),
-        "clarify" => (Action::Clarify, value["text"].as_str()?),
-        "instructor" => (Action::Instructor, value["text"].as_str()?),
+        "clarify" => (Action::Clarify, text),
+        "instructor" => (Action::Instructor, text),
         _ => return None,
     };
     if words.trim().is_empty() || words.chars().count() > 1600 {
@@ -424,6 +470,41 @@ mod tests {
         json!({"type":"client_activity_fact","event":event,
             "conversation_id":CONVERSATION,"incarnation":INCARNATION,"operation_id":OPERATION,
             "media_epoch":epoch.to_string(),"turn":turn.to_string()})
+    }
+
+    #[test]
+    fn current_director_failure_requests_retirement_and_owner_loss_is_visible() {
+        for result in [
+            json!({"result":"unavailable"}),
+            json!({"result":"executed","output":{"action":"brief","slow":false}}),
+            json!({"result":"executed","output":{"action":"clearance","text":"fixture","slow":false}}),
+        ] {
+            let mut training = Training {
+                enabled: true,
+                incarnation: Some(INCARNATION.into()),
+                ..Training::default()
+            };
+            #[cfg(any(windows, target_os = "macos"))]
+            let (notice, losses) = tokio::sync::watch::channel(0);
+            #[cfg(any(windows, target_os = "macos"))]
+            {
+                training.loss_notice = Some(notice);
+            }
+            training.fact(&fact("media", 1, 0));
+            let mut input = fact("turn", 1, 1);
+            input["text"] = json!("synthetic input");
+            training.fact(&input);
+            assert_eq!(training.next(CONVERSATION, None, 1).unwrap()["op"], "model");
+            training.reply(1, result);
+            let fault = training.next(CONVERSATION, None, 2).unwrap();
+            assert_eq!(fault["op"], "fault");
+            assert_eq!(fault["turn"], "1");
+            training.observe_availability(Some(ID));
+            training.observe_availability(Some(ID));
+            assert!(training.incarnation.is_none());
+            #[cfg(any(windows, target_os = "macos"))]
+            assert_eq!(*losses.borrow(), 1);
+        }
     }
 
     #[test]
@@ -463,6 +544,9 @@ mod tests {
         let frame = training.next(CONVERSATION, Some(PUBLICATION), id).unwrap();
         assert_eq!(frame["op"], "speak");
         assert_eq!(frame["turn"], "1");
+        let mut admitted = fact("speech_admitted", 1, 1);
+        admitted["request_id"] = json!(id);
+        training.fact(&admitted);
         training.reply(id, reply(id, 20));
         let mut played = fact("played", 1, 1);
         played["request_id"] = json!(id);
@@ -489,6 +573,9 @@ mod tests {
                 "speak"
             );
             let speech = id;
+            let mut admitted = fact("speech_admitted", 1, turn);
+            admitted["request_id"] = json!(speech);
+            training.fact(&admitted);
             id += 1;
             assert_eq!(
                 training.next(CONVERSATION, Some(PUBLICATION), id).unwrap()["lane"],

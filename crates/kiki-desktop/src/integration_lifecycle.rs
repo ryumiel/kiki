@@ -113,7 +113,9 @@ impl IntegrationLifecycle {
         if let Some(target) = protected_rio.filter(|_| crate::client::training_opted_in()) {
             let folder = crate::desktop_rio_profile::folder(app.handle())
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
-            app.manage(crate::client::ClientState::training_observer(target.address, folder)?);
+            let (client, losses) = crate::client::ClientState::training_observer(target.address, folder)?;
+            app.manage(client);
+            super::integration_protected_rio::observe_training_loss(app.handle(), losses);
         }
         #[cfg(windows)]
         app.manage(integration_rio::MenuControl::new(protected_rio));

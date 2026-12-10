@@ -107,9 +107,15 @@ fn offline_native_peer_driver() {
     }));
     // SelectVoice binds to the Frontend's selected, authorized snapshot source.
     let _observation = crate::client_state::Observation::new(&snapshot);
-    let worker =
-        ClientTransport::spawn_with_socket(selected, Arc::clone(&snapshot), None, None, socket)
-            .expect("start qualification worker");
+    let worker = ClientTransport::spawn_with_socket(
+        selected,
+        Arc::clone(&snapshot),
+        None,
+        None,
+        socket,
+        None,
+    )
+    .expect("start qualification worker");
     let deadline = Instant::now() + Duration::from_secs(7);
     if std::env::var_os("KIKI_APPLE_SELECT_PAUSED_VOICE").is_some() {
         // A departing protected owner leaves the shared voice slot paused.

@@ -38,7 +38,8 @@ type clientActivity struct {
 	detail                             string
 	media                              clientActivityMedia
 	ownerTurn, spokenTurn, spokenMedia uint64
-	modelJobs                          [2]int
+	ownerCapture                       bool
+	modelJobs                          [2]*clientActivityModelLease
 }
 
 func validClientActivityRequest(m object) bool {
@@ -70,7 +71,7 @@ func validClientActivityRequest(m object) bool {
 		detail, ok := m["detail"].(string)
 		return fields(m, started+" scope_revision detail", "") && operation(m["incarnation"]) &&
 			relayWireID(m["scope_revision"]) != 0 && ok && utf8.RuneCountInString(detail) <= 2048
-	case "model", "speak":
+	case "model", "speak", "fault":
 		return validActivityOwnerTask(m, started)
 	case "private_task":
 		args, ok := m["arguments"].(object)
@@ -185,7 +186,7 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 			s.retireHostedVoice()
 		}
 		return "ok"
-	case "model", "speak":
+	case "model", "speak", "fault":
 		return s.beginClientActivityJob(a, m, reply)
 	case "private_task":
 		return s.runClientActivityTask(p, a, m, reply)

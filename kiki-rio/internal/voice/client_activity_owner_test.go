@@ -22,6 +22,11 @@ type ownerFixturePeer struct {
 
 func attachOwnerFixture(t *testing.T, ln net.Listener, observer bool) *ownerFixturePeer {
 	t.Helper()
+	return attachActivityFixture(t, ln, observer, true)
+}
+
+func attachActivityFixture(t *testing.T, ln net.Listener, observer, tasks bool) *ownerFixturePeer {
+	t.Helper()
 	conn, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -37,8 +42,10 @@ func attachOwnerFixture(t *testing.T, ln net.Listener, observer bool) *ownerFixt
 	}
 	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": features})
 	hello := p.read("hello_reply")
-	if !slices.Contains(hello["optional_features"].([]any), any(clientActivityOwnerFeature)) {
-		t.Fatal("owner support not negotiated", hello)
+	negotiated := hello["optional_features"].([]any)
+	if slices.Contains(negotiated, any(clientActivityOwnerFeature)) != tasks ||
+		slices.Contains(negotiated, any(clientActivityObserverFeature)) != observer {
+		t.Fatal("unexpected owner task or observer support", hello)
 	}
 	p.conversation = p.until("conversation_ready", nil)["conversation_id"]
 	p.send(object{"type": capabilityPublish, "context": object{}, "request_id": 2, "capabilities": []object{}})
@@ -378,6 +385,38 @@ func TestClientActivityOwnerEndFencesQueuedWork(t *testing.T) {
 			media.untilWithout("heartbeat", nil, "output_audio", "output_done")
 		})
 	}
+}
+
+func TestClientActivityObserverWithoutAdaptersCannotClaimMedia(t *testing.T) {
+	cfg := activityOwnerFixtureConfig()
+	cfg.activityModel = nil
+	ln := startActivityOwnerFixture(t, cfg)
+	observer := attachActivityFixture(t, ln, true, false)
+	if observer.voiceState["role"] != "paused" {
+		t.Fatal("unsupported observer claimed the media slot", observer.voiceState)
+	}
+	observer.answer(observer.request("register", object{"publication_id": observer.publication,
+		"capability_ids": []string{}, "instructions": "Benign fixture", "driven": true}), "unavailable")
+	observer.c.Close()
+	media := attachActivityFixture(t, ln, false, false)
+	if media.voiceState["role"] != "owner" {
+		t.Fatal("observer prevented ordinary media admission", media.voiceState)
+	}
+}
+
+func TestClientActivityOwnerReportedFaultRetiresMatchingTurn(t *testing.T) {
+	p := attachOwnerFixture(t, startActivityOwnerFixture(t, activityOwnerFixtureConfig()), false)
+	p.admission()
+	p.startVoice()
+	media := p.until("client_activity_fact", object{"event": "media"})
+	fault := object{"incarnation": media["incarnation"], "operation_id": media["operation_id"],
+		"media_epoch": media["media_epoch"], "turn": "1"}
+	p.answer(p.request("fault", fault), "stale")
+	fault["turn"] = "0"
+	id := p.request("fault", fault)
+	p.untilWithout("activity_state", object{"selection": nil, "unavailable_client_activity": "flight_training"}, "output_audio", "output_done")
+	p.answer(id, "ok")
+	p.admission()
 }
 
 func TestClientActivityOwnerFailedSpeechRetiresDrill(t *testing.T) {

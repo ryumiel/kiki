@@ -50,6 +50,9 @@ pub struct Attempt {
 struct Reservation {
     turn: Turn,
     action: Action,
+    position: Position,
+    transcript: String,
+    admitted: bool,
     request: i32,
     output: Option<i32>,
     words: String,
@@ -118,8 +121,12 @@ impl Scene {
         true
     }
 
+    pub fn current(&self, turn: Turn, position: Position) -> bool {
+        self.turn == Some(turn) && self.position == position
+    }
+
     pub fn allows(&self, turn: Turn, position: Position, action: Action, text: &str) -> bool {
-        if self.turn != Some(turn) || self.position != position || self.reservation.is_some() {
+        if !self.current(turn, position) || self.reservation.is_some() {
             return false;
         }
         let Position { stage, pending } = position;
@@ -156,6 +163,32 @@ impl Scene {
         {
             return false;
         }
+        self.reservation = Some(Reservation {
+            turn,
+            action,
+            position: expected,
+            transcript: transcript.to_owned(),
+            admitted: false,
+            request,
+            output: None,
+            words,
+        });
+        true
+    }
+
+    pub fn accept(&mut self, turn: Turn, request: i32) -> bool {
+        let Some(reservation) = self.reservation.as_mut().filter(|reservation| {
+            self.turn == Some(turn)
+                && reservation.turn == turn
+                && reservation.request == request
+                && !reservation.admitted
+        }) else {
+            return false;
+        };
+        reservation.admitted = true;
+        let expected = reservation.position;
+        let action = reservation.action;
+        let transcript = &reservation.transcript;
         if expected.pending.is_none()
             && expected.stage != Stage::Complete
             && (matches!(action, Action::Clarify | Action::Complete)
@@ -186,19 +219,16 @@ impl Scene {
             }
             _ => {}
         }
-        self.reservation = Some(Reservation {
-            turn,
-            action,
-            request,
-            output: None,
-            words,
-        });
         true
     }
 
     pub fn bind(&mut self, request: i32, output: i32) -> bool {
         let Some(reservation) = self.reservation.as_mut().filter(|r| {
-            self.turn == Some(r.turn) && r.request == request && r.output.is_none() && output > 0
+            self.turn == Some(r.turn)
+                && r.request == request
+                && r.admitted
+                && r.output.is_none()
+                && output > 0
         }) else {
             return false;
         };
@@ -283,6 +313,7 @@ mod tests {
             "reply".into(),
             request
         ));
+        assert!(scene.accept(turn, request));
     }
 
     #[test]
@@ -326,6 +357,13 @@ mod tests {
         let expected = scene.position();
         assert!(scene.assess(attempt, Advisory::Unavailable, String::new()));
         assert!(scene.reserve(next, expected, Action::Clearance, "test", "reply".into(), 3));
+        assert_eq!(scene.position(), expected);
+        assert_eq!(scene.attempt.as_ref().unwrap().turn, attempt);
+        scene.retire_output(3);
+        assert!(!scene.accept(next, 3));
+        assert_eq!(scene.position(), expected);
+        assert!(scene.reserve(next, expected, Action::Clearance, "test", "reply".into(), 4));
+        assert!(scene.accept(next, 4));
         assert!(!scene.assess(attempt, Advisory::Assessed, "old".into()));
     }
 }

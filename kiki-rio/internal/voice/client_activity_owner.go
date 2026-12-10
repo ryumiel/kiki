@@ -25,17 +25,23 @@ type clientActivityMedia struct {
 	stop  context.CancelFunc
 }
 
+type clientActivityModelLease struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
 type clientActivityJob struct {
-	activity  *clientActivity
-	media     clientActivityMedia
-	turn      uint64
-	reply     object
-	result    object
-	audio     []byte
-	text      string
-	audioGen  *generation
-	modelLane int
-	err       error
+	activity   *clientActivity
+	media      clientActivityMedia
+	turn       uint64
+	reply      object
+	result     object
+	audio      []byte
+	text       string
+	audioGen   *generation
+	modelLane  int
+	modelLease *clientActivityModelLease
+	err        error
 }
 
 type clientActivityOutput struct {
@@ -87,12 +93,25 @@ func (s *voiceService) syncClientActivityMedia() {
 	if next.op != nil {
 		next.ctx, next.stop = context.WithCancel(a.ctx)
 	}
-	a.media, a.ownerTurn = next, 0
+	a.media, a.ownerTurn, a.ownerCapture = next, 0, false
+	a.modelJobs = [2]*clientActivityModelLease{}
 	fact := object{"event": "media", "media_epoch": strconv.FormatUint(next.id, 10)}
 	if next.op != nil {
 		fact["operation_id"] = next.op.state.id
 	}
 	s.ownerFact(a, fact)
+}
+
+func (s *voiceService) fenceClientActivityCapture(p *voiceAttachment) {
+	a := s.activities.client
+	if a == nil || !a.definition.driven || a.media.peer != p || a.media.epoch != p.epoch {
+		return
+	}
+	a.ownerCapture = true
+	if primary := a.modelJobs[0]; primary != nil {
+		primary.cancel()
+		a.modelJobs[0] = nil
+	}
 }
 
 func (s *voiceService) ownerTurnFinal(g *generation, text string) bool {
@@ -105,7 +124,7 @@ func (s *voiceService) ownerTurnFinal(g *generation, text string) bool {
 		s.finishGeneration()
 		return true
 	}
-	a.ownerTurn = g.token
+	a.ownerTurn, a.ownerCapture = g.token, false
 	s.finishGeneration()
 	s.ownerFact(a, object{
 		"event": "turn", "media_epoch": strconv.FormatUint(a.media.id, 10),
@@ -135,6 +154,8 @@ func validActivityOwnerTask(m object, started string) bool {
 		return fields(m, base+" lane instructions input schema", "") &&
 			(m["lane"] == "primary" || m["lane"] == "advisory") && activityTaskText(m["instructions"], 8000) && activityTaskText(m["input"], 16000) &&
 			ok && validActivityTaskSchema(tool)
+	case "fault":
+		return fields(m, base, "")
 	case "speak":
 		_, slow := m["slow"].(bool)
 		return fields(m, base+" text slow", "") && slow && activityTaskText(m["text"], 6400)
@@ -156,7 +177,7 @@ func (s *voiceService) beginClientActivityJob(a *clientActivity, m, reply object
 	media := a.media
 	turn := relayWireID(m["turn"])
 	if !a.definition.driven || media.op == nil || m["operation_id"] != media.op.state.id ||
-		relayWireID(m["media_epoch"]) != media.id || a.ownerTurn != turn ||
+		relayWireID(m["media_epoch"]) != media.id || a.ownerCapture || a.ownerTurn != turn ||
 		media.peer != s.current || media.epoch != s.current.epoch || media.epoch.revoked.Load() {
 		return "stale"
 	}
@@ -168,19 +189,25 @@ func (s *voiceService) beginClientActivityJob(a *clientActivity, m, reply object
 		return "stale"
 	}
 	owner.lastOwnerTask = request
+	if m["op"] == "fault" {
+		s.retireClientActivityOwner(owner, true)
+		return "ok"
+	}
 	job := clientActivityJob{activity: a, media: media, turn: turn, reply: reply}
 	switch m["op"] {
 	case "model":
 		if m["lane"] == "advisory" {
 			job.modelLane = 1
 		}
-		if turn == 0 || a.modelJobs[job.modelLane] >= 1 {
+		if turn == 0 || a.modelJobs[job.modelLane] != nil {
 			return "unavailable"
 		}
-		a.modelJobs[job.modelLane]++
+		leaseCtx, cancel := context.WithCancel(media.ctx)
+		job.modelLease = &clientActivityModelLease{ctx: leaseCtx, cancel: cancel}
+		a.modelJobs[job.modelLane] = job.modelLease
 		input, instructions, schema := m["input"].(string), m["instructions"].(string), m["schema"].(object)
 		s.launch(func() {
-			ctx, cancel := context.WithTimeout(media.ctx, 30*time.Second)
+			ctx, cancel := context.WithTimeout(job.modelLease.ctx, 30*time.Second)
 			defer cancel()
 			if s.claimClientActivityJob(ctx, job) {
 				job.result, job.err = s.config.activityModel(ctx, job.modelLane, instructions, input, schema)
@@ -201,10 +228,13 @@ func (s *voiceService) beginClientActivityJob(a *clientActivity, m, reply object
 		job.audioGen.stop()
 		job.audioGen.deadline, job.audioGen.stop = s.deadline(32 * time.Second)
 		job.audioGen.activityOutput = &clientActivityOutput{a, media, turn, request}
+		s.ownerFact(a, object{"event": "speech_admitted", "media_epoch": strconv.FormatUint(media.id, 10),
+			"operation_id": media.op.state.id, "turn": strconv.FormatUint(turn, 10), "request_id": request})
 		job.text = m["text"].(string)
 		slow := m["slow"].(bool)
+		ctx, cancel := context.WithTimeout(media.ctx, 30*time.Second)
+		job.audioGen.cancelRole = cancel
 		s.launch(func() {
-			ctx, cancel := context.WithTimeout(media.ctx, 30*time.Second)
 			defer cancel()
 			if s.claimClientActivityJob(ctx, job) {
 				job.audio, job.err = s.config.activitySpeech(ctx, job.text, slow)
@@ -234,14 +264,16 @@ func (s *voiceService) claimClientActivityJob(ctx context.Context, job clientAct
 func (s *voiceService) currentClientActivityJob(a *clientActivity, m clientActivityMedia, turn uint64, exactTurn bool) bool {
 	return s.activities.client == a && m.op != nil && m.op == s.operation &&
 		m.peer == s.current && m.epoch == m.peer.epoch && !m.epoch.revoked.Load() &&
-		a.media.id == m.id && (!exactTurn || a.ownerTurn == turn) &&
+		a.media.id == m.id && (!exactTurn || (!a.ownerCapture && a.ownerTurn == turn)) &&
 		a.ctx.Err() == nil
 }
 
 func (s *voiceService) finishClientActivityJob(job clientActivityJob) {
 	a := job.activity
-	if job.audioGen == nil {
-		a.modelJobs[job.modelLane]--
+	modelCurrent := job.modelLease == nil || a.modelJobs[job.modelLane] == job.modelLease
+	if job.modelLease != nil && modelCurrent {
+		a.modelJobs[job.modelLane] = nil
+		job.modelLease.cancel()
 	}
 	p := a.definition.publication.peer
 	if _, attached := s.peers[p]; !attached || !p.clientActivityAccess() {
@@ -254,7 +286,7 @@ func (s *voiceService) finishClientActivityJob(job clientActivityJob) {
 	if reply["conversation_id"] != s.shared.id {
 		return
 	}
-	if s.currentClientActivityJob(a, job.media, job.turn, job.audioGen != nil) {
+	if modelCurrent && s.currentClientActivityJob(a, job.media, job.turn, job.audioGen != nil) {
 		reply["result"] = "unavailable"
 		if job.audioGen == nil {
 			raw, err := json.Marshal(job.result)

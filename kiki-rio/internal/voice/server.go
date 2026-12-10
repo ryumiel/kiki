@@ -1103,7 +1103,7 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		if cmd.data["version"] == float64(wireVersion) {
 			s.negotiateVoiceHandoff(p, cmd)
 			features, _ := cmd.data["optional_features"].([]any)
-			p.activityObserver = p.capabilityEnrollment.active() && s.supportsClientActivityOwner() &&
+			p.activityObserver = p.capabilityEnrollment.active() &&
 				slices.Contains(features, clientActivityOwnerFeature) && slices.Contains(features, clientActivityObserverFeature)
 		}
 		s.admitSharedHello(p)
@@ -1367,11 +1367,14 @@ func (s *voiceService) attach(conn net.Conn) {
 		},
 		submit: func(c command, pcm []byte) error { return s.submit(p, c, pcm) },
 	}
-	if s.config.immediate == nil {
-		p.admit = func(c command) {
+	p.admit = func(c command) {
+		s.fenceClientActivityCapture(p)
+		if s.config.immediate == nil {
 			p.rejectedHealthRequests = nil
 			s.admitInput(p, c)
 		}
+	}
+	if s.config.immediate == nil {
 		p.stage = s.stageInput
 		p.discard = func() { s.retireInput(p, false) }
 		p.interrupt = func(c command) (bool, error) { return s.handleInterruption(p, c) }

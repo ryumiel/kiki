@@ -84,17 +84,22 @@ For Integration, enable the same option, launch with its existing `--protected-r
 target, and select **Start Flight Training** or **End Flight Training** from its
 native menu. Integration's additional protected client is an observer and never
 claims media. Select voice through the existing voice controls and request the
-briefing. A failure to synthesize speech makes the owner unavailable and requires
-a fresh Start. The staged path is offered by OpenAI General Rio builds that include
+briefing. A required Director or speech failure makes the owner unavailable and requires
+a fresh Start. Integration shows a native notice for an interrupted drill. The staged
+path is offered by OpenAI General Rio builds that include
 the platform Training speech adapter.
 
 The hosted path remains the default. The controlled
 [timing comparison](../../kiki-rio/internal/voice/client_training_timing_test.go)
 shows that the hosted path can send its first PCM before Director completion.
 The staged path sends its first PCM after Director completion and synthesis. Both
-admit the next capture while the Director terminal is held and suppress old
-speech after interruption. The stage comparison uses fixture PCM, and verifies
-event ordering rather than wall-clock or hardware timing. Incremental output,
+admit the next capture while the Director terminal is held. Hosted interruption
+retires the audible prefix without playback credit. Staged capture admission
+cancels the old primary lease, and aborting the new capture still leaves the late
+terminal and speech request stale. The wire comparison starts after a synthetic
+briefing earns playback credit. Native scene progression is exercised independently
+by the Rust backend tests. These fixtures measure event order using PCM at the
+media peer. Incremental output,
 cancellation parity, and combined qualification are required before default
 cutover in [#1080](https://github.com/ryumiel/kiki/issues/1080).
 

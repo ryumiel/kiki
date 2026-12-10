@@ -301,9 +301,20 @@ impl ClientTransport {
             expected_instance,
             #[cfg(any(windows, target_os = "macos"))]
             None,
+            #[cfg(any(windows, target_os = "macos"))]
+            None,
             #[cfg(target_os = "ios")]
             foreground,
         )
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn spawn_training_observer(
+        path: Endpoint,
+        snapshot: Arc<SnapshotSource>,
+        loss_notice: tokio::sync::watch::Sender<u64>,
+    ) -> std::io::Result<Self> {
+        Self::spawn_with_socket(path, snapshot, None, None, None, Some(loss_notice))
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -323,6 +334,7 @@ impl ClientTransport {
             prompt_source,
             None,
             Some(ClientStream::OwnedGeneral(socket, retirement)),
+            None,
         )
     }
 
@@ -332,6 +344,9 @@ impl ClientTransport {
         prompt_source: Option<PromptSource>,
         #[cfg(any(windows, target_os = "macos"))] expected_instance: Option<String>,
         #[cfg(any(windows, target_os = "macos"))] initial_general: Option<ClientStream>,
+        #[cfg(any(windows, target_os = "macos"))] loss_notice: Option<
+            tokio::sync::watch::Sender<u64>,
+        >,
         #[cfg(target_os = "ios")] foreground: Option<crate::ios_rio_profile::ForegroundActivity>,
     ) -> std::io::Result<Self> {
         let v3 = path.is_v3();
@@ -370,6 +385,7 @@ impl ClientTransport {
                 #[cfg(any(windows, target_os = "macos"))]
                 {
                     worker.initial_general = initial_general;
+                    worker.training.loss_notice = loss_notice;
                 }
                 #[cfg(target_os = "ios")]
                 {
@@ -2480,7 +2496,7 @@ impl Worker {
                 .is_err()
                 && self.training.send_failed(id)
             {
-                self.disconnect("Training owner could not close its activity");
+                self.disconnect("Could not queue a required Training activity request");
             }
         }
     }
@@ -3840,6 +3856,9 @@ impl Worker {
                         features
                             .iter()
                             .any(|feature| feature == client_training::OBSERVER_FEATURE)
+                            && features
+                                .iter()
+                                .any(|feature| feature == client_training::FEATURE)
                     })
             {
                 self.stopped.store(true, Ordering::Release);

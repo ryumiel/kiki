@@ -47,6 +47,19 @@ pub(super) fn training_from_menu(app: &tauri::AppHandle, start: bool) {
     });
 }
 
+pub(super) fn observe_training_loss(app: &tauri::AppHandle, mut losses: tokio::sync::watch::Receiver<u64>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while losses.changed().await.is_ok() {
+            let message = "Training became unavailable. Start a new drill from the Integration menu.".to_owned();
+            #[cfg(windows)]
+            super::integration_rio::restart_notice(&app, message).await;
+            #[cfg(target_os = "macos")]
+            super::frontend_rio::restart_notice(&app, message).await;
+        }
+    });
+}
+
 pub(super) fn control_from_menu(app: &tauri::AppHandle, select_voice: bool) {
     use tauri::Manager;
     let Some(control) =

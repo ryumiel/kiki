@@ -124,7 +124,23 @@ func testTrainingStreamPreview(t *testing.T, releaseFinal, contradict, mismatch,
 		}
 		cfg.trainingWriter = func() trainingWriter {
 			scene := newTrainingScene()
-			scene.pending = ""
+			// Seed the post-brief checkpoint through the real reducer before the
+			// fixture attaches its own media identity.
+			id := trainingTurnID{Operation: "briefing", Peer: "briefing", Epoch: 1, Turn: 1}
+			if err := scene.beginTurn(id); err != nil {
+				t.Error(err)
+				return scene
+			}
+			r, err := scene.direct(id, trainingDirection{Action: trainingBrief, Speaker: trainingInstructor}, false)
+			if err != nil {
+				t.Error(err)
+				return scene
+			}
+			bound, ok := scene.bindOutput(r, "briefing")
+			if !ok || !scene.delivered(bound, trainingDelivery{ID: id, Output: "briefing", Complete: true, Validated: true, Samples: 48, ExpectedSamples: 48}) {
+				t.Error("could not earn the fixture briefing")
+			}
+			scene.owner, scene.lastTurn = trainingTurnID{}, 0
 			return scene
 		}
 		cfg.roleDrained = func(*deliveryState) { drained <- struct{}{} }

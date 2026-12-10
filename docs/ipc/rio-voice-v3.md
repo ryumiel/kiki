@@ -484,7 +484,8 @@ Register with `driven: true` to own the activity's response decisions.
 Other clients can still act as the selected media device. This path uses the
 same register, select, Start and End admission as a read-only module. An owner
 that only hosts the activity can also negotiate `client-activity-observer/1`.
-An observer using this feature is ineligible to acquire the media slot.
+An authenticated observer is ineligible to acquire the media slot even when
+private model or speech adapters are unavailable.
 
 Rio sends `client_activity_fact` to the bound owner in connection order.
 A `media` fact names the current `operation_id` and `media_epoch`, or omits
@@ -493,10 +494,15 @@ text and turn number. The owner sends `model` or `speak` with the current
 incarnation, operation, media epoch and turn. Turn `0` allows opening speech
 before the first user turn. Rio admits one private model request in each lane
 (`primary` and `advisory`) concurrently and returns bounded JSON privately.
-Speech uses Rio's output writer and returns the assigned `output_id`.
+A `speech_admitted` fact confirms the reservation before synthesis begins.
+Speech uses Rio's output writer and returns the assigned `output_id`. Admitting
+a newer capture revokes the previous turn's speech authority and cancels its
+primary lease, including when the new capture is aborted.
 
-Required speech synthesis failure retires the active incarnation and reports
-owner unavailability. An interrupted or stale response earns no playback credit.
+An owner can report a required model or result failure with `fault`, bound to
+the same incarnation, operation, epoch and turn. A current fault or required
+speech synthesis failure retires the incarnation and reports owner unavailability.
+An interrupted or stale response earns no playback credit.
 
 Only a `played` fact credits a reservation. Rio sends it once after the
 matching output terminal is written and all samples have been played in the
