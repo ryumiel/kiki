@@ -206,20 +206,7 @@ func (s *voiceService) evaluateConditionalAlert(op *voiceOperation, alert *condi
 			message = fmt.Sprintf("Fuel is %.0f pounds, at or below your requested threshold.", *event.fuelLB)
 		}
 	case "warning":
-		if event.warningStates == nil {
-			return
-		}
-		if alert.knownWarnings == nil {
-			alert.knownWarnings = make(map[string]bool)
-		}
-		var added []string
-		for warning, active := range event.warningStates {
-			previous, known := alert.knownWarnings[warning]
-			if known && !previous && active {
-				added = append(added, warning)
-			}
-			alert.knownWarnings[warning] = active
-		}
+		added := alert.updateWarningContext(event.warningStates)
 		if len(added) != 0 {
 			slices.Sort(added)
 			message = "New warning: " + strings.Join(added, ", ") + "."
@@ -233,6 +220,26 @@ func (s *voiceService) evaluateConditionalAlert(op *voiceOperation, alert *condi
 		// Keep the completed alert until speech is delivered or explicitly canceled.
 		alert.kind = "completed"
 	}
+}
+
+// updateWarningContext applies a partial observation to this alert's baseline.
+// A warning becomes eligible only when a known inactive value turns active.
+func (alert *conditionalAlert) updateWarningContext(states map[string]bool) []string {
+	if len(states) == 0 {
+		return nil
+	}
+	if alert.knownWarnings == nil {
+		alert.knownWarnings = make(map[string]bool)
+	}
+	var activated []string
+	for warning, active := range states {
+		previous, known := alert.knownWarnings[warning]
+		if known && !previous && active {
+			activated = append(activated, warning)
+		}
+		alert.knownWarnings[warning] = active
+	}
+	return activated
 }
 
 func (t *dcsTurn) offersConditionAlerts() bool {

@@ -9,6 +9,8 @@ import (
 	"testing"
 )
 
+const testLowFuelWarning = "PLT_WARN_LFUELLOW"
+
 func floatRef(value float64) *float64 { return &value }
 func stringRef(value string) *string  { return &value }
 
@@ -97,6 +99,54 @@ func TestConditionalWarningBaselineAndRecurrence(t *testing.T) {
 		t.Fatal("warning recurrence not reported")
 	}
 }
+
+func TestConditionalWarningContextAndActivityEnd(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	op := &voiceOperation{ctx: ctx, provider: &realtimeProvider{}, writes: make(chan providerAction, 2)}
+	p := &voiceAttachment{attachment: &attachment{ready: true}}
+	s := &voiceService{operation: op, current: p}
+	s.activities.selection.kind = activityDCS
+	binding := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
+	observation := conditionalObservation{operation: op, binding: binding}
+	s.onConditionalObservation(observation)
+	registration := s.handleConditionalAlert(op, "set_condition_alert", object{"kind": "warning"})
+	id, ok := registration["alert_id"].(string)
+	if registration["result"] != "ok" || !ok {
+		t.Fatal(registration)
+	}
+	observation.warningStates = map[string]bool{testLowFuelWarning: false}
+	s.onConditionalObservation(observation)
+	s.advanceTimerSpeech()
+	if active, known := op.conditionalAlerts[id].knownWarnings[testLowFuelWarning]; !known || active {
+		t.Fatal("the baseline did not record the inactive warning")
+	}
+	if len(op.writes) != 0 || len(op.pendingTimerSpeech) != 0 || s.generation != nil {
+		t.Fatal("the baseline generated output")
+	}
+
+	s.input = &inputLease{}
+	observation.warningStates = map[string]bool{testLowFuelWarning: true}
+	s.onConditionalObservation(observation)
+	s.onConditionalObservation(observation)
+	s.advanceTimerSpeech()
+	if len(op.writes) != 0 || len(op.pendingTimerSpeech) != 1 {
+		t.Fatalf("expected one deferred announcement: %v", op.pendingTimerSpeech)
+	}
+	queued := op.pendingTimerSpeech[0]
+	if queued.operation != op || queued.timerID != id || queued.kind != "condition" || queued.reminder != "New warning: "+testLowFuelWarning+"." {
+		t.Fatalf("wrong alert attribution: %+v", queued)
+	}
+	if result := s.applyActivity(p, object{"op": "end", "activity": "dcs"}); result != "ok" {
+		t.Fatal(result)
+	}
+	s.input = nil
+	s.advanceTimerSpeech()
+	if len(op.writes) != 0 || len(op.pendingTimerSpeech) != 0 || len(op.conditionalAlerts) != 0 {
+		t.Fatal("activity end retained warning authority or output")
+	}
+}
+
 func TestConditionalDestinationIdentityAndGating(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -134,30 +184,32 @@ func TestConditionalDestinationIdentityAndGating(t *testing.T) {
 }
 func TestConditionalAlertVoicePath(t *testing.T) {
 	for _, provider := range []string{"openai", "grok"} {
-		t.Run(provider, func(t *testing.T) { checkConditionalAlertVoicePath(t, provider) })
+		t.Run(provider, func(t *testing.T) { checkConditionalAlertVoicePath(t, provider, "eta") })
 	}
+	t.Run("warning", func(t *testing.T) { checkConditionalAlertVoicePath(t, "openai", "warning") })
 }
 
-func checkConditionalAlertVoicePath(t *testing.T, provider string) {
+func checkConditionalAlertVoicePath(t *testing.T, provider, kind string) {
 	updates := make(chan object, 4)
-	projection := func(eta float64) object {
-		return object{"current_destination_id": "waypoint-1", "omitted_count": 0,
+	snapshot := func(eta float64, fuelWarning bool) object {
+		projection := object{"current_destination_id": "waypoint-1", "omitted_count": 0,
 			"destinations": []object{{"id": "waypoint-1", "label": "WAY PT 1", "eta_minutes": eta}},
 			"fuel_lb":      nil, "warning_states": nil, "note_observation": nil}
-	}
-	snapshot := func(eta float64) object {
+		if kind == "warning" {
+			projection["warning_states"] = object{testLowFuelWarning: fuelWarning}
+		}
 		return object{"observation_id": "obs", "binding": object{"core_instance_id": "core", "mission_id": "mission", "generation": 1, "player_revision": 1},
-			"lifecycle": object{"status": "active"}, "pilot_alert_observation": projection(eta)}
+			"lifecycle": object{"status": "active"}, "pilot_alert_observation": projection}
 	}
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/context/snapshot":
-			_ = json.NewEncoder(w).Encode(snapshot(6))
+			_ = json.NewEncoder(w).Encode(snapshot(6, false))
 		case "/v1/tools":
 			_ = json.NewEncoder(w).Encode(object{"binding": object{"instance": "core", "mission": object{"mission": "mission", "generation": 1, "player_revision": 1}}, "tools": []object{}})
 		case "/v1/stream":
 			w.Header().Set("Content-Type", "text/event-stream")
-			writeTestContextEvent(w, snapshot(6), 1)
+			writeTestContextEvent(w, snapshot(6, false), 1)
 			for sequence := 2; ; sequence++ {
 				select {
 				case next := <-updates:
@@ -211,7 +263,7 @@ func checkConditionalAlertVoicePath(t *testing.T, provider string) {
 		f.provider(object{"type": "response.created", "response": object{"id": "grok-ack"}})
 		f.provider(object{"type": "response.done", "response_id": "grok-ack", "response": object{"status": "completed", "output": []object{}}})
 		p.read("status")
-		updates <- snapshot(4.9)
+		updates <- snapshot(4.9, false)
 		notice := f.wsCommand("response.create")["response"].(object)
 		if !strings.Contains(notice["instructions"].(string), "WAY PT 1") {
 			t.Fatalf("wrong alert: %v", notice)
@@ -232,8 +284,12 @@ func checkConditionalAlertVoicePath(t *testing.T, provider string) {
 	}
 	turn := response["metadata"].(object)["turn"].(string)
 	f.provider(responseCreated("alert-response", turn))
+	args := `{"kind":"eta","threshold":300}`
+	if kind == "warning" {
+		args = `{"kind":"warning"}`
+	}
 	f.provider(object{"type": "response.done", "response": object{"id": "alert-response", "status": "completed", "output": []object{{
-		"type": "function_call", "status": "completed", "id": "alert-item", "call_id": "alert-call", "name": "set_condition_alert", "arguments": `{"kind":"eta","threshold":300}`,
+		"type": "function_call", "status": "completed", "id": "alert-item", "call_id": "alert-call", "name": "set_condition_alert", "arguments": args,
 	}}}})
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	result := object{}
@@ -244,8 +300,32 @@ func checkConditionalAlertVoicePath(t *testing.T, provider string) {
 	f.provider(object{"type": "response.created", "response": object{"id": "alert-ack", "metadata": followup["metadata"]}})
 	f.provider(object{"type": "response.done", "response": object{"id": "alert-ack", "status": "completed", "output": []object{}}})
 	p.read("status")
-	updates <- snapshot(4.9)
+	updates <- snapshot(4.9, true)
 	notice := f.wsCommand("response.create")["response"].(object)
+	if kind == "warning" {
+		if !strings.Contains(notice["instructions"].(string), "New warning: "+testLowFuelWarning+".") {
+			t.Fatalf("wrong warning: %v", notice)
+		}
+		const responseID = "warning-announcement"
+		pcm := testPCM(16, 3)
+		f.provider(object{"type": "response.created", "response": object{"id": responseID, "metadata": notice["metadata"]}})
+		f.provider(responsePCM(responseID, pcm))
+		p.status(op, false, true)
+		audio := p.read("output_audio")
+		f.provider(responsePartDone(responseID))
+		f.provider(responseTerminal(responseID))
+		done := p.read("output_done")
+		if audio["operation_id"] != op || done["operation_id"] != op || audio["output_id"] != done["output_id"] {
+			t.Fatalf("warning output identity changed: audio %v, done %v", audio, done)
+		}
+		p.send(object{"type": "utterance_start", "request_id": 6, "operation_id": op, "utterance_id": 2, "interruption": object{"kind": "none"}})
+		if reply := p.read("reply"); reply["request_id"] != float64(6) || reply["result"] != "busy" {
+			t.Fatalf("generated warning audio was treated as delivered: %v", reply)
+		}
+		p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"], "state": "complete", "played_samples": len(pcm) / 2})
+		p.status(op, false, false)
+		return
+	}
 	if !strings.Contains(notice["instructions"].(string), "WAY PT 1") {
 		t.Fatalf("wrong alert: %v", notice)
 	}
@@ -263,7 +343,7 @@ func TestWarningPartialSamplesDoNotImplyClearOrNewInitialState(t *testing.T) {
 	s.onConditionalObservation(o)
 	o.warningStates = map[string]bool{"gear": true, "fuel": true, "hydraulic": true}
 	s.onConditionalObservation(o)
-	if len(op.pendingTimerSpeech) != 1 || !strings.Contains(op.pendingTimerSpeech[0].reminder, "fuel") {
+	if len(op.pendingTimerSpeech) != 1 || op.pendingTimerSpeech[0].reminder != "New warning: fuel." {
 		t.Fatalf("partial observation invented transition: %v", op.pendingTimerSpeech)
 	}
 	o.warningStates = map[string]bool{"gear": false}
