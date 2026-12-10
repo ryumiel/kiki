@@ -63,11 +63,6 @@ impl SelectedAttachment {
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
-pub(crate) fn client_training_allowed() -> bool {
-    std::env::var_os("KIKI_CLIENT_TRAINING").as_deref() != Some(std::ffi::OsStr::new("0"))
-}
-
-#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 pub(crate) fn requested_training_change(
     owner: crate::client_state::TrainingOwner,
     operation: &kiki_desktop_contracts::activity::Operation,

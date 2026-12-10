@@ -90,7 +90,7 @@ func TestTrainingProviderEmitsAssociatedDirectorFact(t *testing.T) {
 	}
 	select {
 	case fact := <-facts:
-		if fact.kind != factTrainingStream || fact.stream == nil || fact.stream.input.Operation != op || fact.stream.input.Epoch != epoch || fact.stream.phrase != "Repeat the full call," {
+		if stream, ok := fact.module.(*trainingStreamEvent); !ok || stream.input.Operation != op || stream.input.Epoch != epoch || stream.phrase != "Repeat the full call," {
 			t.Fatal("missing streamed header event")
 		}
 	case err := <-done:
@@ -100,7 +100,7 @@ func TestTrainingProviderEmitsAssociatedDirectorFact(t *testing.T) {
 	}
 	select {
 	case fact := <-facts:
-		if fact.kind != factTrainingDirection || fact.direction == nil || fact.direction.input.Operation != op || fact.direction.input.Peer != peer || fact.direction.input.Epoch != epoch || fact.direction.input.Turn != 9 || fact.direction.direction.Action != trainingClarify {
+		if result, ok := fact.module.(*trainingDirectorResult); !ok || result.input.Operation != op || result.input.Peer != peer || result.input.Epoch != epoch || result.input.Turn != 9 || result.direction.Action != trainingClarify {
 			t.Fatal("missing typed associated direction")
 		}
 	case err := <-done:

@@ -82,8 +82,9 @@ func TestTrainingRetiredAssessmentCancelsWorkerAndSkipsQueuedJob(t *testing.T) {
 	}
 	select {
 	case fact := <-facts:
-		if fact.assessment.job.input.Turn != 3 || fact.assessment.result != "correct" || accepted.Load() != 2 {
-			t.Fatalf("turn=%d result=%s assessor_connections=%d", fact.assessment.job.input.Turn, fact.assessment.result, accepted.Load())
+		result := fact.module.(*trainingAssessmentResult)
+		if result.job.input.Turn != 3 || result.result != "correct" || accepted.Load() != 2 {
+			t.Fatalf("turn=%d result=%s assessor_connections=%d", result.job.input.Turn, result.result, accepted.Load())
 		}
 	case <-ctx.Done():
 		t.Fatal("retired work blocked successor")
@@ -226,14 +227,14 @@ func TestTrainingLateAssessmentDoesNotReplaceNewerAttempt(t *testing.T) {
 	if scene.begin(old, "old attempt", true) != nil || scene.begin(newer, "new attempt", true) != nil {
 		t.Fatal("scene setup")
 	}
-	service.onProvider(providerFact{kind: factTrainingAssessment, assessment: &trainingAssessmentResult{job: trainingAssessmentJob{input: input, id: old}, summary: "old result", result: "correct"}})
+	service.onProvider(providerFact{module: &trainingAssessmentResult{job: trainingAssessmentJob{input: input, id: old}, summary: "old result", result: "correct"}})
 	if scene.attempt.ID != newer || scene.attempt.State != trainingPending || owner.latestAssessment != nil {
 		t.Fatal("late assessment replaced the latest attempt")
 	}
 	if !owner.recordAssessment(newer, "new result", "needs_practice") {
 		t.Fatal("new assessment rejected")
 	}
-	service.onProvider(providerFact{kind: factTrainingAssessment, assessment: &trainingAssessmentResult{job: trainingAssessmentJob{input: input, id: old}, summary: "old result", result: "correct"}})
+	service.onProvider(providerFact{module: &trainingAssessmentResult{job: trainingAssessmentJob{input: input, id: old}, summary: "old result", result: "correct"}})
 	if owner.latestAssessment == nil || owner.latestAssessment.Summary != "new result" {
 		t.Fatal("late assessment replaced latest result")
 	}
@@ -459,10 +460,11 @@ func TestTrainingAssessorWorkerReturnsPrivateAssociatedResult(t *testing.T) {
 	}
 	select {
 	case fact := <-facts:
-		if fact.kind != factTrainingAssessment || fact.assessment == nil || fact.assessment.job.id != id || fact.assessment.result != "needs_practice" {
+		result, ok := fact.module.(*trainingAssessmentResult)
+		if !ok || result.job.id != id || result.result != "needs_practice" {
 			t.Fatal(fact)
 		}
-		if !owner.recordAssessment(id, fact.assessment.summary, fact.assessment.result) {
+		if !owner.recordAssessment(id, result.summary, result.result) {
 			t.Fatal("current assessment rejected")
 		}
 	case <-ctx.Done():

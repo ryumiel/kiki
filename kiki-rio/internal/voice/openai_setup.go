@@ -7,7 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -32,15 +31,7 @@ var errPersonalSetup = errors.New("openai personal setup failed")
 // ServeOpenAI reads the selected source only for a new operation that the
 // common standalone service owner admits.
 func ServeOpenAI(ctx context.Context, ln net.Listener, authPath string) error {
-	return serveOpenAI(ctx, ln, authPath, nil, nil, false)
-}
-
-// ServeDCSOpenAI serves the explicitly configured DCS mode on the same provider.
-func ServeDCSOpenAI(ctx context.Context, ln net.Listener, authPath string, route *DCSRoute, credentialDiagnostics bool) error {
-	if route == nil {
-		return errors.New("missing DCS route")
-	}
-	return serveOpenAI(ctx, ln, authPath, route, nil, credentialDiagnostics)
+	return serveOpenAIGeneral(ctx, ln, authPath, nil)
 }
 
 // Share the slot across managed starts. A native read may outlive its caller.
@@ -62,28 +53,38 @@ func (source personalSource) checkCredential(ctx context.Context, authPath strin
 }
 
 func ServeManagedOpenAI(ctx context.Context, ln net.Listener, authPath string, lifecycle Lifecycle) error {
-	return serveOpenAI(ctx, ln, authPath, nil, &lifecycle, false)
+	return serveOpenAIGeneral(ctx, ln, authPath, &lifecycle)
 }
 
-func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, route *DCSRoute, lifecycle *Lifecycle, credentialDiagnostics bool) error {
+func ServeManagedOpenAIOwnerRequired(ctx context.Context, ln net.Listener, authPath, requiredActivity string, lifecycle Lifecycle) error {
+	return serveOpenAI(ctx, ln, authPath, func(setup personalSetup) serviceConfig {
+		config := setup.serviceConfig(&lifecycle)
+		config.requiredActivity = requiredActivity
+		return config
+	})
+}
+
+func serveOpenAIGeneral(ctx context.Context, ln net.Listener, authPath string, lifecycle *Lifecycle) error {
+	return serveOpenAI(ctx, ln, authPath, func(setup personalSetup) serviceConfig {
+		config := setup.serviceConfig(lifecycle)
+		if lifecycle == nil {
+			config.memory, _ = ctx.Value(externalMemoryKey{}).(*externalmemory.Runtime)
+		}
+		return config
+	})
+}
+
+func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, compose func(personalSetup) serviceConfig) error {
 	transport := personalHTTPTransport()
 	defer transport.CloseIdleConnections()
 	setup := newPersonalSetup(authPath, readPlatformPersonalSource, transport, time.Now)
-	config := setup.serviceConfig(route, lifecycle)
-	config.credentialDiagnostics = credentialDiagnostics
-	if route != nil || os.Getenv("KIKI_CLIENT_TRAINING") == "0" {
-		config.hostedTraining = setup.hostedTrainingCompatibility()
-	}
-	if route == nil && lifecycle == nil {
-		config.memory, _ = ctx.Value(externalMemoryKey{}).(*externalmemory.Runtime)
-	}
-	return serveVoice(ctx, ln, config)
+	return serveVoice(ctx, ln, compose(setup))
 }
 
-func (s personalSetup) serviceConfig(route *DCSRoute, lifecycle *Lifecycle) serviceConfig {
-	config := personalRealtimeServiceConfig(s.connect, route)
+func (s personalSetup) serviceConfig(lifecycle *Lifecycle) serviceConfig {
+	config := realtimeConfig(s.connect, nil, false, true)
 	config.lifecycle = lifecycle
-	if route == nil && (swiftTrainingVoiceBuilt || windowsTrainingVoiceBuilt) {
+	if swiftTrainingVoiceBuilt || windowsTrainingVoiceBuilt {
 		// A stalled platform credential read in the advisory lane must
 		// not consume the primary lane's native read slot.
 		lanes := [2]personalSetup{s, s}
@@ -94,15 +95,6 @@ func (s personalSetup) serviceConfig(route *DCSRoute, lifecycle *Lifecycle) serv
 			return lanes[lane].runClientActivityModel(ctx, instructions, input, schema, preview)
 		}
 		config.activitySpeech = synthesizeClientActivity
-	}
-	return config
-}
-
-func personalRealtimeServiceConfig(connect realtimeConnect, route *DCSRoute) serviceConfig {
-	config := realtimeConfig(connect, nil, false, route == nil)
-	if route != nil {
-		config.mode = "dcs"
-		config.dcs = route
 	}
 	return config
 }

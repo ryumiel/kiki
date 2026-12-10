@@ -191,7 +191,8 @@ func TestCommandProtectedProviderDispatch(t *testing.T) {
 		{"empty managed profile", []string{"start", "-provider", "openai", "-pairing-profile="}, "", "pairing profile must not be empty"},
 		{"managed grok without pairing", []string{"start", "-provider", "grok"}, "", "managed Grok General requires a pairing profile"},
 		{"protected DCS", []string{"-provider", "grok", "--connect-core", "-pairing-profile", "fixture"}, "", "managed Rio requires General mode without DCS"},
-		{"protected Training", []string{"-provider", "openai", "-mode", "training", "-pairing-profile", "fixture"}, "", "managed Rio requires General mode without DCS"},
+		{"protected Training", []string{"-provider", "openai", "-mode", "training", "-pairing-profile", "fixture"}, "openai", ""},
+		{"detached Training", []string{"start", "-provider", "openai", "-mode", "training", "-pairing-profile", "fixture"}, "", "managed Rio requires General mode without DCS"},
 		{"protected wildcard", []string{"-provider", "openai", "-listen", "0.0.0.0:0", "-pairing-profile", "fixture"}, "", "listen address must use a loopback IP"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -201,7 +202,8 @@ func TestCommandProtectedProviderDispatch(t *testing.T) {
 				return ""
 			}, nil, nil, func(_ context.Context, config lifecycle.Config, _ string, _ func(string)) error {
 				calls++
-				if config.PairingProfile != "fixture" || config.Provider != tc.wantProvider || config.Listen != "127.0.0.1:0" {
+				if config.PairingProfile != "fixture" || config.Provider != tc.wantProvider || config.Listen != "127.0.0.1:0" ||
+					(config.RequiredActivity == "flight_training") != (tc.name == "protected Training") {
 					t.Errorf("unexpected managed configuration: %#v", config)
 				}
 				return nil

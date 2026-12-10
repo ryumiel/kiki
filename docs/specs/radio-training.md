@@ -1,6 +1,7 @@
 # Radio Training
 
-**Status:** First local Fallon drill delivered; physical Training qualification complete.
+**Status:** First local Fallon drill delivered. Physical qualification for
+the protected native-owner composition is pending.
 
 ## Purpose and scope
 
@@ -39,7 +40,7 @@ required items. Never change the clearance to match a learner's answer.
 
 Select Training explicitly through a paired General connection. The
 [Training ownership decision](../adr/standalone-training-state-ownership.md)
-defines the paired and compatibility compositions.
+defines the paired and standalone compositions.
 Use the following responsibilities for one active drill:
 
 | Component | Responsibility |
@@ -273,11 +274,12 @@ as well as Instructor speech. Recheck turn authority after every asynchronous
 result. Late audio, text, or interpretations
   cannot restore it. Recovery waits for explicit Start and a new PTT brief
   request, with no saved attempts or completion.
-- On Apple Silicon, accept one Start while the previous local synthesis is
-  draining. Report busy for additional Starts. End or attachment loss cancels
-  the waiting Start. Bound the drain wait separately so the successor retains
-  its full setup budget. If the wait expires, return to idle and report the
-  voice failure to the client. See the [macOS recovery instructions](../../kiki-rio/README.md#fallon-training).
+- On Apple Silicon, a fresh owner admission does not wait for the previous
+  synthesis. The successor waits for the role lease when it requests output,
+  within the current output deadline. End or owner loss cancels the new
+  request. If required role speech fails or misses its deadline, retire the
+  drill and report the failure. See the
+  [Training setup](../../kiki-rio/README.md#fallon-training).
 
 Keep attempt findings and progress only for the active drill. Do not add stored
 recordings, learner profiles, or persistent training history.
@@ -287,7 +289,7 @@ recordings, learner profiles, or persistent training history.
 | Requirement | Current gap and ownership |
 | --- | --- |
 | Run without Core or DCS | Rio must avoid Core resources, authentication, token lookup, and reconnect attempts. Provider authentication is still required; its failure cannot fall back to Core. |
-| Identify Training accurately | The [native-client schema](../../contracts/native-client.schema.json) and [native IPC guide](../ipc/native-client.md) report Training explicitly, with Core not applicable. Unknown modes and incompatible peers fail before media. |
+| Identify Training accurately | A protected connection displays the selected Flight Training activity. An unpaired standalone Training connection reports Core as not applicable and requires a protected owner for Start. Unknown modes and incompatible peers fail before media. |
 | Interpret the current response reliably | The provider boundary carries committed operation/utterance/authority identity. The Training adapter must prove exact input-item and response association; fixture proof does not qualify the live service. |
 | Deliver associated coaching | Verify structured model decisions, lifecycle guards, fixed lesson data, streaming response identity and interruption history. Evaluate spoken semantics with live cases; do not claim a deterministic semantic guarantee. |
 | Remain isolated | DCS tools must be unavailable and unexpected proposals rejected before dispatch, even with Core running. Preserve General/DCS behavior and native peer compatibility checks. |
@@ -369,8 +371,9 @@ requests. Model quality results are observations, not deterministic guarantees.
 
 ### Merge acceptance
 
-For the standalone Rio v3 Fallon port, drive representative exchanges with prepared
-PCM over a real v3 CLI connection. On the client clock, measure from sending
+For standalone Rio v3 qualification, use the protected profile and a native
+Training owner. Drive representative exchanges with prepared PCM over the real
+CLI listener. On the client clock, measure from sending
 `utterance_end` to receiving the first reply `output_audio` PCM. Report first PCM
 receipt separately from desktop playback.
 
@@ -390,13 +393,14 @@ or complete Training delivery.
 
 ### Release qualification
 
-**Result: passed.** The release owner completed the required physical Mac journey.
+**Historical result:** The original hosted composition passed the physical Mac journey.
 GitHub [physical qualification evidence](https://github.com/ryumiel/kiki/issues/351#issuecomment-6331023186)
 records the configuration and accepted observations;
 [implementation and automated/live evidence](https://github.com/ryumiel/kiki/pull/352)
 cover the accompanying runtime requirements. The native-client UI follow-through
 is tracked separately in [#353](https://github.com/ryumiel/kiki/issues/353) and does
-not reopen this qualification gate.
+not alter that historical result. The protected native-owner composition
+requires its own physical release qualification.
 
 Before any release that offers Training, the release owner must qualify one
 physical Mac journey with the authenticated Flight Instructor,
@@ -422,9 +426,12 @@ physical qualification remain necessary before claiming delivery.
 ## Evidence and agent context
 
 GitHub [General qualification evidence](https://github.com/ryumiel/kiki/pull/347)
-supports reuse of the same-Mac media baseline, not Training acceptance. The [Go Training runtime](../../kiki-rio/internal/voice/training.go) owns the
-provider composition. The [scene implementation](../../kiki-rio/internal/voice/training_scene.go)
-owns scenario state. Live and physical qualification remain separate.
+supports reuse of the same-Mac media baseline. The
+[native Training module](../../crates/kiki-desktop/src/client_training.rs)
+owns role inputs and uses the
+[native scene](../../crates/kiki-desktop/src/client_training_scene.rs)
+for scenario state. Rio runs provider tasks and validates playback facts.
+Live and physical qualification remain separate.
 
 ### Maintainer source evidence
 

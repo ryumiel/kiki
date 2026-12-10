@@ -123,7 +123,7 @@ checks the selected publication before dispatch.
 | General and Personal instructions, local tool offers and announcement instructions | [Kiki interaction definition](../../kiki-rio/internal/kikiapp/interaction.go). The voice service supplies the available tools and preferences for each route. OpenAI General retains its end tool. |
 | DCS observations and continuations | The [DCS application policy](../../kiki-rio/internal/kikiapp/dcs.go) supplies mission and cockpit instructions and read continuation eligibility. The [DCS route](../../kiki-rio/internal/voice/dcs_interaction.go) supplies available descriptors, verifies authority and qualifies observations against Core. It returns context updates and write or withdrawal decisions to the adapter. |
 | Pilot alerts | The [Kiki alert policy](../../kiki-rio/internal/kikiapp/alerts.go) evaluates threshold announcements and warning transitions. The voice service applies Core binding changes, retains alert state for the operation and gates speech through the current output slot. |
-| Paired Training composition | Frontend and Integration use the same [native Training owner](../../crates/kiki-desktop/src/client_training.rs) for role inputs, scene and progression. Rio runs generic model tasks, speech synthesis and playback receipt validation. Explicit compatibility compositions use the Go Training owner. |
+| Training composition | Frontend and Integration use the same [native Training owner](../../crates/kiki-desktop/src/client_training.rs) for role inputs, scene and progression. Rio runs generic model tasks, speech synthesis and playback receipt validation. Standalone Training requires the protected owner before voice Start. |
 | Provider encoding and settlement | The OpenAI and Grok codecs own event shape, correlation and history edits. The client activity model task forwards correlated argument deltas only for opted-in public output. Rio owns cancellation and settles already dispatched effects under their original authority. |
 
 The application definition depends only on the Go standard library. The
@@ -283,12 +283,11 @@ The owner advances the drill on a verified receipt for its current
 reservation. Private assessment failure marks evidence unavailable and leaves
 tower playback available. See the
 [Training state ownership decision](../adr/standalone-training-state-ownership.md)
-for the owner lifetime and supported rollback.
+for the owner lifetime.
 
-The explicit standalone
-[Fallon Training route](../../kiki-rio/README.md#fallon-training) enters the
-[Go Training owner](../../kiki-rio/internal/voice/training_application.go)
-and uses a host-local operation and role voice.
+The standalone [Fallon Training route](../../kiki-rio/README.md#fallon-training)
+uses the same native owner through a protected profile. Listener readiness
+is independent of drill admission and provider setup.
 
 The training spec defines the first drill, implemented through the directed
 adapter and native client. Runtime support does not establish completion of its

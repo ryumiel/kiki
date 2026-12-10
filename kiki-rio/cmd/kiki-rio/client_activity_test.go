@@ -155,10 +155,13 @@ func runClientActivityJourney(t *testing.T, ctx context.Context, profile pairing
 	}
 }
 
-func runNativeClientActivityJourney(t *testing.T, frontend string, invitation lifecycle.Invitation) {
+func runNativeClientActivityJourney(t *testing.T, frontend string, invitation lifecycle.Invitation, trainingProfile string) string {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "A")
-	if err := os.Mkdir(root, 0700); err != nil {
+	if trainingProfile != "" {
+		root = trainingProfile
+	}
+	if err := os.MkdirAll(root, 0700); err != nil {
 		t.Fatal(err)
 	}
 	for name, content := range map[string][]byte{"file-audio-profile": []byte("activity-fixture"), "input.wav": activityInputWAV()} {
@@ -167,6 +170,7 @@ func runNativeClientActivityJourney(t *testing.T, frontend string, invitation li
 		}
 	}
 	sink := filepath.Join(root, "output.pcm")
+	defer os.Remove(sink)
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, frontend, "--exact",
@@ -234,9 +238,10 @@ func runNativeClientActivityJourney(t *testing.T, frontend string, invitation li
 		}
 		return reply
 	}
-	event("profile")
-	write(invitation.Code)
-	event("enrolled")
+	if event("profile")["reuse"] != true {
+		write(invitation.Code)
+		event("enrolled")
+	}
 	waitFor := func(predicate func(map[string]any) bool) {
 		t.Helper()
 		for ctx.Err() == nil {
@@ -249,9 +254,25 @@ func runNativeClientActivityJourney(t *testing.T, frontend string, invitation li
 	}
 	waitFor(func(frame map[string]any) bool {
 		view := frame["snapshot"].(map[string]any)
+		if trainingProfile != "" {
+			return view["shared_activity"] != nil && view["shared_conversation_id"] != nil
+		}
 		return view["shared_voice_role"] == "owner" && view["input_ready"] == true && view["output_ready"] == true
 	})
-	for i, activity := range []string{"workspace-native-a", "workspace-native-b"} {
+	var incarnation string
+	if trainingProfile != "" {
+		result := request("workspace training-start", "workspace")["result"].(map[string]any)
+		incarnation, _ = result["incarnation"].(string)
+		if incarnation == "" {
+			t.Fatal("native Training Start omitted its incarnation")
+		}
+		t.Log("authenticated native Training owner admitted a drill")
+	}
+	activities := []string{"workspace-native-a", "workspace-native-b"}
+	if trainingProfile != "" {
+		activities = nil
+	}
+	for i, activity := range activities {
 		for _, operation := range []string{"install " + activity, "register", "select", "start", "context"} {
 			reply := request("workspace "+operation, "workspace")["result"].(map[string]any)
 			if reply["result"] != "ok" && reply["result"] != "installed" {
@@ -291,6 +312,7 @@ func runNativeClientActivityJourney(t *testing.T, frontend string, invitation li
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("Native Frontend fixture exit: %v", err)
 	}
+	return incarnation
 }
 
 func activityInputWAV() []byte {

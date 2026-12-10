@@ -263,8 +263,8 @@ func testTrainingProductionJourney(t *testing.T, holdAssessor, reconnectAssessor
 	})
 	cfg.roleCues = cues
 	cfg.afterProviderFact = func(f providerFact) {
-		if f.kind == factTrainingAssessment {
-			assessments <- f.assessment.job.input.Text
+		if result, ok := f.module.(*trainingAssessmentResult); ok {
+			assessments <- result.job.input.Text
 		}
 	}
 	stop := startTestVoice(t, ctx, func(ctx context.Context) error { return serveVoice(ctx, ln, cfg) })

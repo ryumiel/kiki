@@ -642,7 +642,7 @@ func (p *trainingProvider) run(ctx context.Context, emit func(providerFact) bool
 			}
 			events, stopPump = directorReadPump(ctx, conn)
 			retired = make(map[string]struct{})
-			if !emit(providerFact{kind: factTrainingRecovered}) {
+			if !emit(providerFact{module: trainingDirectorRecovered{}}) {
 				return ctx.Err()
 			}
 			return nil
@@ -684,7 +684,7 @@ func (p *trainingProvider) run(ctx context.Context, emit func(providerFact) bool
 					if input.Epoch.revoked.Load() || input.Operation.ctx.Err() != nil || (input.DraftFence != nil && input.DraftFence.Load()) {
 						return true
 					}
-					return emit(providerFact{kind: factTrainingStream, stream: &trainingStreamEvent{input: input, direction: direction, phrase: phrase}})
+					return emit(providerFact{module: &trainingStreamEvent{input: input, direction: direction, phrase: phrase}})
 				})
 				if err != nil {
 					if ctx.Err() == nil {
@@ -704,11 +704,12 @@ func (p *trainingProvider) run(ctx context.Context, emit func(providerFact) bool
 				if input.Epoch.revoked.Load() || input.Operation.ctx.Err() != nil || (input.DraftFence != nil && input.DraftFence.Load()) {
 					continue
 				}
-				kind := factTrainingDirection
+				result := &trainingDirectorResult{input: input, direction: direction}
+				var event moduleProviderEvent = result
 				if input.Draft {
-					kind = factTrainingDraft
+					event = (*trainingDraftResult)(result)
 				}
-				if !emit(providerFact{kind: kind, direction: &trainingDirectorResult{input: input, direction: direction}}) {
+				if !emit(providerFact{module: event}) {
 					errs <- ctx.Err()
 					return
 				}
@@ -716,7 +717,7 @@ func (p *trainingProvider) run(ctx context.Context, emit func(providerFact) bool
 		}
 	}()
 	go func() {
-		errs <- p.instructor.run(ctx, func(f providerFact) bool { f.instructor = true; return emit(f) })
+		errs <- p.instructor.run(ctx, func(f providerFact) bool { f.auxiliary = true; return emit(f) })
 	}()
 	select {
 	case err := <-errs:

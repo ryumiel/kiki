@@ -50,7 +50,7 @@ func TestGenericInteractionDefinitionAcrossAdapters(t *testing.T) {
 			name, tool string
 			want       providerFactKind
 		}{
-			{"offered", offeredName, factDCSTool},
+			{"offered", offeredName, factScopedTool},
 			{"unoffered", "unknown_capability", factInvalid},
 		} {
 			t.Run(provider.name+"/"+proposal.name, func(t *testing.T) {
@@ -125,7 +125,7 @@ func TestGenericInteractionDefinitionAcrossAdapters(t *testing.T) {
 				select {
 				case result := <-done:
 					fact := result.fact
-					if fact.kind != proposal.want || fact.kind == factDCSTool && (fact.tool == nil || fact.tool.Name != proposal.tool) {
+					if fact.kind != proposal.want || fact.kind == factScopedTool && (fact.tool == nil || fact.tool.Name != proposal.tool) {
 						t.Fatalf("proposal %q produced fact %+v and error %v, want kind %v", proposal.tool, fact, result.err, proposal.want)
 					}
 				case err := <-serverErrors:

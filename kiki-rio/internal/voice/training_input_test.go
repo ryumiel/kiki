@@ -181,10 +181,10 @@ func testTrainingDraftDecision(t *testing.T, mismatch, holdDraft, wrongItem, cor
 			if shortDiscard && f.kind == factCleared {
 				cleared <- struct{}{}
 			}
-			if f.kind == factTrainingRecovered {
+			if _, ok := f.module.(trainingDirectorRecovered); ok {
 				recovered <- struct{}{}
 			}
-			if f.kind == factTrainingDraft {
+			if _, ok := f.module.(*trainingDraftResult); ok {
 				drafts <- struct{}{}
 			}
 		}
@@ -780,8 +780,8 @@ func testTrainingClearanceDelivery(t *testing.T, interrupt, held bool, cutoff *c
 		}
 		cfg.roleDrained = func(*deliveryState) { drained <- observedScene.context() }
 		cfg.afterProviderFact = func(f providerFact) {
-			if f.kind == factTrainingDirection {
-				directions <- f.direction
+			if result, ok := f.module.(*trainingDirectorResult); ok {
+				directions <- result
 				beforeDrain <- observedScene.context()
 			}
 		}
@@ -1179,7 +1179,7 @@ func testTrainingDirectorRecovery(t *testing.T, mode string) {
 	defer server.Close()
 	f := newTrainingRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) {
 		cfg.afterProviderFact = func(f providerFact) {
-			if f.kind == factTrainingRecovered {
+			if _, ok := f.module.(trainingDirectorRecovered); ok {
 				recovered <- struct{}{}
 			}
 		}
@@ -1543,10 +1543,10 @@ func testTrainingInstructorDelivery(t *testing.T, action string) {
 			}
 		}
 		cfg.afterProviderFact = func(f providerFact) {
-			if f.instructor && f.kind == factPilotFinal {
+			if f.auxiliary && f.kind == factPilotFinal {
 				foreignObserved <- struct{}{}
 			}
-			if f.kind == factTrainingDirection {
+			if _, ok := f.module.(*trainingDirectorResult); ok {
 				beforeDrain <- observedScene.context()
 			}
 		}

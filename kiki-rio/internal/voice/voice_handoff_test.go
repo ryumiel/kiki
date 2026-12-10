@@ -474,7 +474,7 @@ func TestSharedVoiceHandoffContinuesTrainingAndFencesAssessment(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			state.assessmentFinal, state.assessmentCtx, state.cancelAssessment = &in, ctx, cancel
-			assessment := providerFact{kind: factTrainingAssessment, assessment: &trainingAssessmentResult{
+			assessment := providerFact{module: &trainingAssessmentResult{
 				job: trainingAssessmentJob{input: in, id: attempt}, result: "correct",
 			}}
 

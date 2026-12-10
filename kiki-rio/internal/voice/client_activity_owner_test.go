@@ -317,6 +317,134 @@ func TestClientActivityOwnerGuardedRegistrationAndRemoteEnd(t *testing.T) {
 	}
 }
 
+func TestClientActivityOwnerRequiredForVoiceStart(t *testing.T) {
+	config := activityOwnerFixtureConfig()
+	config.requiredActivity = "flight_training"
+	listener := startActivityOwnerFixture(t, config)
+	voice := attachOwnerFixture(t, listener, false)
+	owner := attachOwnerFixture(t, listener, true)
+
+	assertDenied := func(id int) {
+		t.Helper()
+		voice.send(object{"type": "media_ready", "request_id": id, "ready": true})
+		voice.until("reply", object{"request_id": float64(id), "result": "ok"})
+		voice.send(object{"type": "start", "request_id": id + 1})
+		voice.until("reply", object{"request_id": float64(id + 1), "result": "not_ready",
+			"reason": "activity_owner_required", "operation_id": nil})
+	}
+	assertDenied(30)
+	owner.answer(owner.request("register", object{"publication_id": owner.publication,
+		"capability_ids": []string{}, "instructions": "Unrelated fixture", "driven": true,
+		"activity_id": "unrelated-activity"}), "unavailable")
+	started := owner.admission()
+	voice.startVoice()
+	owner.until("client_activity_fact", object{"event": "media", "incarnation": started["incarnation"]})
+
+	if err := owner.c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	voice.until("activity_state", object{"selection": nil, "unavailable_client_activity": "flight_training"})
+	assertDenied(32)
+
+	replacement := attachOwnerFixture(t, listener, true)
+	fresh := replacement.admission()
+	if fresh["incarnation"] == started["incarnation"] {
+		t.Fatal("replacement inherited the retired drill")
+	}
+	voice.startVoice()
+}
+
+func TestClientActivityOwnerRevocationFencesAdmittedProviderWrite(t *testing.T) {
+	revoked := make(chan struct{})
+	writeEntered, resumeWrite := make(chan struct{}), make(chan struct{})
+	actorHeld, resumeActor := make(chan struct{}), make(chan struct{})
+	defer close(resumeActor)
+	defer close(resumeWrite)
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &capabilityFixtureListener{Listener: ln,
+			enrollment: &capabilityEnrollment{device: [16]byte{1}, revoked: revoked}}
+	}, nil, func(cfg *serviceConfig) {
+		fixture := activityOwnerFixtureConfig()
+		cfg.requiredActivity = "flight_training"
+		cfg.activityModel, cfg.activitySpeech = fixture.activityModel, fixture.activitySpeech
+		cfg.beforeProviderWrite = func(ctx context.Context, id providerActionID) bool {
+			if id.kind == providerAppend {
+				close(writeEntered)
+				select {
+				case <-ctx.Done():
+					return false
+				case <-resumeWrite:
+				}
+			}
+			return true
+		}
+		cfg.afterVoiceCommand = func(command command) {
+			if command.kind == "heartbeat" {
+				close(actorHeld)
+				<-resumeActor
+			}
+		}
+	})
+	voice := attachOwnerFixture(t, f.ln, false)
+	owner := attachOwnerFixture(t, f.ln, true)
+	owner.admission()
+	voice.startVoice()
+	f.watch(f.peers)
+	status := voice.until("status", object{"provider": "ready"})
+	op := status["operation_id"]
+	voice.send(object{"type": "utterance_start", "request_id": 102, "operation_id": op,
+		"utterance_id": 1, "interruption": object{"kind": "none"}})
+	voice.until("reply", object{"request_id": float64(102), "result": "ok"})
+	sendInputFrame(voice.peer, op, 1, 0, testPCM(48, 11))
+	select {
+	case <-writeEntered:
+	case <-f.ctx.Done():
+		t.Fatal("append never reached the provider writer")
+	}
+	voice.send(object{"type": "heartbeat"})
+	select {
+	case <-actorHeld:
+	case <-f.ctx.Done():
+		t.Fatal("voice actor did not reach the fixture barrier")
+	}
+	close(revoked)
+	resumeWrite <- struct{}{}
+	select {
+	case command := <-f.commands:
+		t.Fatalf("provider reached before owner revocation was applied by the actor: %v", command)
+	case <-time.After(100 * time.Millisecond):
+	}
+	resumeActor <- struct{}{}
+	voice.until("activity_state", object{"selection": nil, "unavailable_client_activity": "flight_training"})
+}
+
+func TestClientActivityOwnerRevocationFencesTransportClaim(t *testing.T) {
+	revoked := make(chan struct{})
+	p := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{device: [16]byte{1}, revoked: revoked}}
+	op := voiceOperation{activityOwner: &clientActivity{ctx: t.Context(),
+		definition: &clientActivityDefinition{publication: &capabilityPublication{peer: p}}}}
+	dispatch := &providerDispatch{}
+	if !op.activityAuthorized() {
+		t.Fatal("fixture owner not authorized before provider frame preparation")
+	}
+	dispatch.requireAuthorization(op.activityAuthorized)
+	now := time.Now()
+	action := providerAction{
+		providerActionID: providerActionID{kind: providerCommit},
+		dispatch:         dispatch,
+		cutoff: inputCutoff{at: now.Add(time.Second), now: func() time.Time {
+			close(revoked)
+			return now
+		}},
+	}
+	if started, err := claimRealtimeResponse(action, false); started || !errors.Is(err, context.Canceled) {
+		t.Fatalf("revoked owner reached the transport claim: started=%t err=%v", started, err)
+	}
+	if dispatch.started() || dispatch.start() {
+		t.Fatal("revoked dispatch became claimable")
+	}
+}
+
 func TestClientActivityOwnerInterruptedFirstFrameClaimsLateProgress(t *testing.T) {
 	claimed, send, written, settle := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
 	allowSend, allowSettle := sync.OnceFunc(func() { close(send) }), sync.OnceFunc(func() { close(settle) })

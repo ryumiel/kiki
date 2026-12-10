@@ -62,7 +62,11 @@ fn file_audio_frontend_driver() {
         let operation = line.expect("read Frontend command");
         if operation.starts_with("workspace ") {
             let result = workspace_request(&worker, &snapshot, &operation);
-            emit(json!({"event":"workspace", "ok":result.is_ok(), "result":result.ok()}));
+            emit(json!({
+                "event": "workspace", "ok": result.is_ok(),
+                "error": result.as_ref().err().map(|error| &error.message),
+                "result": result.ok(),
+            }));
             continue;
         }
         if let Some(payload) = operation.strip_prefix("activity ") {
@@ -239,7 +243,13 @@ fn workspace_request(
                 }
             }
         };
-        if !(operation == "register" && reply.is_err() && Instant::now() < deadline) {
+        let awaiting_publication = operation == "training-start"
+            && reply.as_ref().is_err_and(|error| {
+                error.message == "Rio has not confirmed this client's publication"
+            });
+        if !(Instant::now() < deadline
+            && (awaiting_publication || (operation == "register" && reply.is_err())))
+        {
             return reply;
         }
         thread::sleep(TICK);

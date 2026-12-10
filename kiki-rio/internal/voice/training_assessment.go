@@ -45,7 +45,7 @@ func (p *trainingProvider) startAssessor(ctx context.Context, emit func(provider
 		if err != nil {
 			verdict = trainingAssessmentVerdict{result: "unavailable"}
 		}
-		return emit(providerFact{kind: factTrainingAssessment, assessment: &trainingAssessmentResult{
+		return emit(providerFact{module: &trainingAssessmentResult{
 			job: job, summary: verdict.summary, result: verdict.result,
 		}})
 	})

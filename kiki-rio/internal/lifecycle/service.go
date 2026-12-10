@@ -55,10 +55,11 @@ type native struct {
 }
 
 type Config struct {
-	Listen         string
-	Provider       string
-	ListenExplicit bool
-	PairingProfile string
+	Listen           string
+	Provider         string
+	ListenExplicit   bool
+	PairingProfile   string
+	RequiredActivity string
 }
 
 type service struct {
@@ -331,6 +332,14 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 	}
 	defer func() { result = errors.Join(result, lease.Close()) }()
 
+	if config.RequiredActivity != "" {
+		ownerLock, err := n.lock(activityOwnerLock)
+		if err != nil {
+			return err
+		}
+		defer func() { result = errors.Join(result, ownerLock.Close()) }()
+	}
+
 	runVoice, err := managedGeneralVoice(signal, config)
 	if err != nil {
 		return err
@@ -431,6 +440,11 @@ func managedGeneralVoice(ctx context.Context, config Config) (func(context.Conte
 		// The same-user child inherits the source selector. The startup check
 		// neither contacts OpenAI nor retains the token.
 		path := os.Getenv("RIO_CODEX_AUTH_PATH")
+		if config.RequiredActivity != "" {
+			return func(ctx context.Context, listener net.Listener, lifecycle voice.Lifecycle) error {
+				return voice.ServeManagedOpenAIOwnerRequired(ctx, listener, path, config.RequiredActivity, lifecycle)
+			}, nil
+		}
 		if err := voice.CheckOpenAICredential(ctx, path); err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()

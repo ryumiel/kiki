@@ -142,6 +142,9 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 }
 
 func (s *voiceService) changeActivity(p *voiceAttachment, m object) string {
+	if required := s.config.requiredActivity; required != "" && m["activity"] != required {
+		return "unavailable"
+	}
 	selection := &s.activities.selection
 	kind := activityDCS
 	if m["activity"] == "flight_training" {

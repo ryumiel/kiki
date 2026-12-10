@@ -960,34 +960,16 @@ continues to own local recognition and cockpit fast-path handling.
 
 ## Training
 
-The standalone Training route uses the fixed Fallon lesson and ignores client
-prompt overrides. Start is silent. Ask for the briefing to begin the drill; help
-or review can leave that brief pending. The Director selects one public speaker
-from the current final input. Rio sends
-the existing final transcripts and output media, with the speaker role on Rio's
-transcript. Private assessment is not sent to the client. See the
+Standalone Training uses the protected
+[activity owner protocol](#activity-owner-tasks-and-playback-facts). A
+client without an admitted owner receives `not_ready` with the reason
+`activity_owner_required` on voice Start. The native owner selects and
+starts the drill before voice Start and uses the fixed Fallon lesson.
+It receives playback facts for its current reservation, retains an
+interrupted prompt for repetition, and applies exact completed playback once.
+Owner detachment retires the old incarnation and reconnecting requires a new
+Training Start. See the
 [Training setup and verification](../../kiki-rio/README.md#fallon-training).
-
-The client reports exact completed playback before a prompt can advance the
-scene. On interruption, the client fences old audio and reports its device
-position using the existing interruption messages. Tower speech is local and
-does not edit cloud Instructor history; interrupted Instructor speech follows
-the provider correction path. An interrupted brief or clearance remains
-pending, and an interrupted completion needs a fresh decision. End, loss of a
-required service, or attachment loss ends Training. A reconnect sees idle and
-requires a new Start; Training history is host-local to the ended operation.
-
-When End cancels a pending macOS Training Start, Rio first replies to the
-Start request with `not_ready` and reason `operation_ended`, then confirms
-the End request. Each reply carries its own request ID.
-
-The native client allows 42 seconds for a standalone Training Start or a
-shared Start. Rio can route a shared Start to Flight Training before the
-requesting client sees the activity selection. The deadline covers both
-retirement and setup, with three seconds for transport. Using the full wait
-requires updating Desktop and Rio together for this Training restart. An
-older Desktop closes the connection at its 12-second Start deadline, which
-cancels the pending Start. An older Rio applies its original setup deadline.
 
 ## Provider and client migration requirements
 

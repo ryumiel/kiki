@@ -36,6 +36,7 @@ const (
 )
 
 type serviceConfig struct {
+	requiredActivity          string
 	activityModel             clientActivityModel
 	activitySpeech            clientActivitySpeech
 	activityFixtureTranscript func([]byte) string
@@ -93,6 +94,12 @@ type Lifecycle struct {
 // operation owners as an internally configured streaming provider.
 func Serve(ctx context.Context, ln net.Listener, respond Responder) error {
 	return serveVoice(ctx, ln, serviceConfig{immediate: &responderProvider{respond: respond, slot: make(chan struct{}, 1)}})
+}
+
+// ServeOwnerRequired keeps the legacy listener reachable for status and
+// reports why an unprotected client cannot start an owner-driven operation.
+func ServeOwnerRequired(ctx context.Context, ln net.Listener, mode, requiredActivity string) error {
+	return serveVoice(ctx, ln, serviceConfig{mode: mode, requiredActivity: requiredActivity})
 }
 
 func ServeManaged(ctx context.Context, ln net.Listener, respond Responder, lifecycle Lifecycle) error {
@@ -390,6 +397,7 @@ type pilotTurn struct {
 }
 
 type voiceOperation struct {
+	activityOwner          *clientActivity
 	lastNoteObservation    *noteObservation
 	noteBinding            coreBinding
 	noteSortieID           string
@@ -1043,7 +1051,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 			case dcsToolResult:
 				s.onDCSToolResult(e)
 			case providerUpdate:
-				if s.operation == e.operation {
+				if s.operation == e.operation && e.operation.activityAuthorized() {
 					s.onProvider(e.fact)
 					if observe := s.config.afterProviderFact; observe != nil {
 						observe(e.fact)
@@ -1910,9 +1918,21 @@ func (s *voiceService) startActive(p *voiceAttachment, c command, state conversa
 	return s.beginVoiceOperation(p, c, state, nil)
 }
 
+func (op *voiceOperation) activityAuthorized() bool {
+	return op.activityOwner == nil || op.activityOwner.ownerAuthorized()
+}
+
 func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state conversation, briefing *hostedBriefingStart) error {
 	if s.operation != nil {
 		return p.reply(c, "busy", "operation_active")
+	}
+	var activityOwner *clientActivity
+	if required := s.config.requiredActivity; required != "" {
+		a := s.activities.client
+		if !p.shared || a == nil || a.definition.id != required || a.incarnation == "" || !a.definition.driven || !a.ownerAuthorized() {
+			return p.replyAndStatus(c, "not_ready", "activity_owner_required")
+		}
+		activityOwner = a
 	}
 	var hosted *hostedTraining
 	if p.shared && s.activities.selection.kind == activityFlightTraining {
@@ -1935,9 +1955,12 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 	if attachment, ok := p.conn.(*integrationDCSConn); ok && hosted == nil {
 		lifetime = context.WithValue(attachment.ctx, coreAttachmentContextKey{}, attachment)
 	}
+	if activityOwner != nil {
+		lifetime = activityOwner.ctx
+	}
 	ctx, cancel := context.WithCancel(lifetime)
 	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel, dcsActions: hosted == nil && p.dcsActions,
-		sharedID: s.shared.id, hostedTraining: hosted, briefing: briefing}
+		sharedID: s.shared.id, hostedTraining: hosted, briefing: briefing, activityOwner: activityOwner}
 	s.operation = op
 	if p.shared {
 		op.lastSharedFlight = s.selectedFlightBinding()
@@ -2108,6 +2131,10 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 		if setupCtx.Err() != nil {
 			return
 		}
+		if !op.activityAuthorized() {
+			s.post(s.ctx, setupResult{operation: op, err: context.Canceled})
+			return
+		}
 		providerContext := setupCtx
 		var admission context.Context
 		if attachment != nil {
@@ -2191,6 +2218,9 @@ func (s *voiceService) setupFinished(e setupResult) {
 	}
 	if e.admission != nil && e.admission.Err() != nil {
 		e.err = e.admission.Err()
+	}
+	if !op.activityAuthorized() {
+		e.err = context.Canceled
 	}
 
 	if e.err != nil || e.provider == nil || setupExpiredAt(op.setupCtx, time.Now()) {
@@ -2483,6 +2513,10 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	var dcs *dcsTurn
 	if kind == providerCommit {
 		in.clientTurn = s.clientActivityTurn(in.origin)
+		if owner := s.operation.activityOwner; owner != nil && (in.clientTurn == nil || in.clientTurn.activity != owner) {
+			s.loseReason("activity_owner_required")
+			return
+		}
 	}
 	if kind == providerCommit && in.origin.shared && in.clientTurn == nil {
 		dcs = s.publicationTurnForFlight(in.origin, in.sharedFlightStart)
@@ -2685,11 +2719,23 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				}
 				continue
 			}
+			if !op.activityAuthorized() {
+				action.dispatch.cancel()
+				s.post(s.ctx, providerFailure{operation: op})
+				return
+			}
+			if op.activityOwner != nil {
+				action.dispatch.requireAuthorization(op.activityAuthorized)
+			}
 			dcs, _ := action.route.(*dcsTurn)
 			if action.tool != nil && dcs != nil && dcs.actionAuthorityRevoked() {
 				return
 			}
 			err := stream.writeAction(op.ctx, action)
+			if !op.activityAuthorized() {
+				s.post(s.ctx, providerFailure{operation: op})
+				return
+			}
 			var withdrawal dcsWriterContextChange
 			if errors.As(err, &withdrawal) {
 				var rejected *coreBinding
@@ -3427,62 +3473,16 @@ func (s *voiceService) loseReason(reason string) {
 }
 
 func (s *voiceService) onProvider(f providerFact) {
-	if s.operation != nil {
-		if _, training := s.operation.provider.(*trainingProvider); training {
-			if f.instructor {
-				switch f.kind {
-				case factCommitted, factCleared, factInputError, factPilotFinal, factPilotPartial:
-					return
-				}
-			}
-			switch f.kind {
-			case factCreated, factPCM, factPartDone, factTerminal, factInvalid, factAssistantItem, factHistoryEdited, factHistoryRejected:
-				if !f.instructor && (s.generation == nil || !s.generation.role) {
-					return
-				}
-				if f.instructor && f.kind != factHistoryEdited && f.kind != factHistoryRejected && (s.generation == nil || !s.generation.instructor) {
-					return
-				}
-			}
+	if op := s.operation; op != nil {
+		if gate, ok := op.provider.(providerFactGate); ok && !gate.acceptFact(s.generation, f) {
+			return
 		}
 	}
+	if f.module != nil {
+		f.module.apply(s)
+		return
+	}
 	switch f.kind {
-	case factTrainingDirection:
-		s.trainingDirection(f.direction)
-		return
-	case factTrainingRecovered:
-		if op := s.operation; op != nil {
-			op.directorRecovering = false
-			if final := op.pendingFinal; final != nil {
-				op.pendingFinal = nil
-				if s.current == final.Peer && final.Peer.epoch == final.Epoch && s.generation != nil && s.generation.token == final.Turn {
-					if provider, ok := op.provider.(*trainingProvider); ok {
-						s.sendTrainingInput(provider, *final)
-					} else {
-						s.lose()
-					}
-				}
-			}
-		}
-		return
-	case factTrainingDraft:
-		if result := f.direction; result != nil && s.operation != nil {
-			op := s.operation
-			draft := op.draft
-			if draft != nil && !draft.fence.Load() && result.input.DraftFence == draft.fence && result.input.Operation == op && result.input.Turn == draft.turn && result.input.Epoch == draft.epoch && result.input.Item == draft.item {
-				draft.result = result
-				s.finishTrainingDraft(op)
-			}
-		}
-		return
-	case factTrainingStream:
-		s.startTrainingPreview(f.stream)
-		return
-	case factTrainingAssessment:
-		if state := s.training.current(s.operation); state != nil {
-			state.receiveAssessment(s.operation, s.current, f.assessment)
-		}
-		return
 	case factCommitted, factCleared:
 		s.acknowledgeInput(f)
 		return
@@ -3555,7 +3555,7 @@ func (s *voiceService) onProvider(f providerFact) {
 			s.finishGeneration()
 			return
 		}
-		if f.kind == factTerminal || f.kind == factDCSTool || f.kind == factDeviceClock || f.kind == factSavedProgram {
+		if f.kind == factTerminal || f.kind == factScopedTool || f.kind == factDeviceClock || f.kind == factSavedProgram {
 			if g.part.item != "" && g.part != f.part && (!f.cancelled || f.part.item != "") {
 				s.lose()
 			} else {
@@ -3605,7 +3605,7 @@ func (s *voiceService) onProvider(f providerFact) {
 			s.detach(p)
 		}
 		return
-	case factDCSObservationWithdrawn:
+	case factObservationWithdrawn:
 		s.withdrawDCSOutput(p)
 	case factPCM:
 		if g.instructor {
@@ -3637,8 +3637,8 @@ func (s *voiceService) onProvider(f providerFact) {
 		}
 		s.dispatchRioConversationTool(g, f.tool)
 		return
-	case factDeviceClock, factDCSTool:
-		if f.kind == factDCSTool && g.clientTurn != nil {
+	case factDeviceClock, factScopedTool:
+		if f.kind == factScopedTool && g.clientTurn != nil {
 			s.admitClientActivityTool(g, f.tool)
 			return
 		}
@@ -4030,20 +4030,6 @@ func (s *voiceService) positiveDrain(p *voiceAttachment) {
 	}
 }
 
-// ServeOpenAITraining selects the dedicated Training composer.
-func ServeOpenAITraining(ctx context.Context, ln net.Listener, authPath string) error {
-	transport := personalHTTPTransport()
-	defer transport.CloseIdleConnections()
-	setup := newPersonalSetup(authPath, readPlatformPersonalSource, transport, time.Now)
-	config := setup.trainingService(openTrainingRoleVoice)
-	config.waitRole = trainingRoleDrainWait()
-	return serveVoice(ctx, ln, config)
-}
-
-func (s personalSetup) trainingService(open func(context.Context) (trainingRoleVoice, error)) serviceConfig {
-	return trainingServiceConfig(s.connectTrainingProvider, open)
-}
-
 func (s *voiceService) roleNow() time.Time {
 	if s.config.roleNow != nil {
 		return s.config.roleNow()
@@ -4066,9 +4052,6 @@ func (s *voiceService) trainingTimeoutReason() string {
 	return "training_voice_unavailable"
 }
 
-func trainingServiceConfig(setup func(context.Context, object) (streamingProvider, error), open func(context.Context) (trainingRoleVoice, error)) serviceConfig {
-	return serviceConfig{mode: "training", setupTimeout: realtimeSetupTimeout, setup: setup, openRole: open}
-}
 func (s *voiceService) roleTimedOut() bool {
 	op := s.operation
 	if op == nil || op.roleDeadline == nil {
