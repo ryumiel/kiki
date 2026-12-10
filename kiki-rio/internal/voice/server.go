@@ -58,7 +58,7 @@ type serviceConfig struct {
 	roleTimer                func(time.Duration) (<-chan time.Time, func())
 	roleNow                  func() time.Time
 	immediate                *responderProvider
-	dcs                      *DCSRoute
+	dcs                      coreRoute
 	setup                    func(context.Context, object) (streamingProvider, error)
 	setupTimeout             time.Duration
 	deadline                 func() (<-chan time.Time, func())
@@ -2118,7 +2118,7 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 	if dcs != nil {
 		contextDone = make(chan struct{})
 		s.launch(func() {
-			dcs.watchContext(op.ctx, contextDone, func(snapshot *coreContext) bool {
+			watchCoreContext(op.ctx, dcs, contextDone, func(snapshot *coreContext) bool {
 				return s.post(op.ctx, dcsContextUpdate{operation: op, current: snapshot})
 			}, func(instance, id string) bool {
 				return s.post(op.ctx, timerExpired{operation: op, timerID: id, kind: "mission", instance: instance})
@@ -2127,7 +2127,7 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 		probeDone = make(chan struct{})
 		s.launch(func() {
 			if attachment == nil {
-				dcs.probe(setupCtx, nil)
+				probeCore(setupCtx, dcs, nil)
 			}
 			close(probeDone)
 			ticker := time.NewTicker(2 * time.Second)
@@ -2137,7 +2137,7 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 				case <-op.ctx.Done():
 					return
 				case <-ticker.C:
-					dcs.probe(op.ctx, attachment)
+					probeCore(op.ctx, dcs, attachment)
 					if !s.post(op.ctx, dcsHealthUpdate{operation: op}) {
 						return
 					}
@@ -2185,7 +2185,7 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 				control.CloseNow()
 				<-finished
 			}()
-			dcs.readyAt.Store(time.Now().UnixNano())
+			dcs.coreReadyAt().Store(time.Now().UnixNano())
 			// The initial snapshot can report an unavailable context. Let
 			// that bounded read settle while the admission socket is live.
 			select {
@@ -2546,27 +2546,7 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 		}
 		in.dcs = dcs
 	} else if kind == providerCommit && s.config.dcs != nil && s.operation.hostedTraining == nil {
-		ctx, cancel := context.WithCancel(s.operation.ctx)
-		attachment, _ := in.origin.conn.(*integrationDCSConn)
-		dcs = &dcsTurn{
-			route: s.config.dcs, ctx: ctx, cancelCtx: cancel, routing: in.routing, prompts: s.state.prompts,
-			actions: s.operation.dcsActions && in.origin.dcsActions, attachment: attachment,
-			// Commit-driven direct turns settle unsupported proposals through the Core catalog handler.
-			deferDirectBind: s.config.respondsOnCommit,
-		}
-		op := s.operation
-		dcs.observeContext = func(current *coreContext) {
-			s.post(op.ctx, dcsContextUpdate{operation: op, current: current})
-		}
-		if in.origin.manualAuthenticated && s.operation.origin == in.origin {
-			dcs.manualAuthority = in.origin.manualAuthority
-		}
-		if current := s.operation.dcsCurrent; in.dcsStart != nil && current != nil && current.usable() && in.dcsStart.Binding.matches(current.Binding) {
-			dcs.baseline.Store(in.dcsStart)
-			dcs.admitted = in.dcsStart
-		}
-		dcs.missionVersion = s.operation.dcsMissionVersion
-		dcs.missionEpoch = s.operation.dcsMissionEpoch
+		dcs = s.directCoreTurn(in)
 		in.dcs = dcs
 	}
 	if kind == providerCommit && dcs == nil && in.clientTurn == nil {

@@ -42,7 +42,7 @@ type attachment struct {
 	revoke                        func(bool) error
 	submit                        func(command, []byte) error
 	admit                         func(command)
-	dcs                           *DCSRoute
+	dcs                           coreRoute
 	dcsActions                    bool
 	coreStatus                    func() string
 	reportedCore                  string

@@ -37,11 +37,11 @@ func validDCSContext(c coreContext) bool {
 	return c.Binding.Instance != "" && c.Observation != "" && c.Lifecycle.Status != ""
 }
 
-func (d *DCSRoute) watchContext(ctx context.Context, initialized chan<- struct{}, emit func(*coreContext) bool, timer ...func(string, string) bool) {
+func watchCoreContext(ctx context.Context, route coreRoute, initialized chan<- struct{}, emit func(*coreContext) bool, timer ...func(string, string) bool) {
 	first := true
 	for ctx.Err() == nil {
 		initial, stop := context.WithTimeout(ctx, time.Second)
-		snapshot, err := d.readContext(initial)
+		snapshot, err := readCoreContext(initial, route)
 		stop()
 		ok := true
 		if err == nil && validDCSContext(snapshot) {
@@ -54,7 +54,7 @@ func (d *DCSRoute) watchContext(ctx context.Context, initialized chan<- struct{}
 		if !ok || ctx.Err() != nil {
 			break
 		}
-		d.contextEvents(ctx, emit, timer...)
+		streamCoreContext(ctx, route, emit, timer...)
 		if ctx.Err() != nil || !emit(nil) {
 			break
 		}
@@ -70,18 +70,8 @@ func (d *DCSRoute) watchContext(ctx context.Context, initialized chan<- struct{}
 	}
 }
 
-func (d *DCSRoute) contextEvents(ctx context.Context, emit func(*coreContext) bool, timer ...func(string, string) bool) {
-	credential, err := d.readCredential(ctx)
-	if err != nil {
-		return
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.state+"/v1/stream?subscribe=context", nil)
-	if err != nil {
-		return
-	}
-	req.Header.Set("Authorization", "Bearer "+credential)
-	req.Header.Set("Accept", "text/event-stream")
-	response, err := d.streamClient.Do(req)
+func streamCoreContext(ctx context.Context, route coreRoute, emit func(*coreContext) bool, timer ...func(string, string) bool) {
+	response, err := route.openContextStream(ctx)
 	if err != nil {
 		return
 	}
@@ -159,7 +149,7 @@ func (t *dcsTurn) verifyBinding() (*coreContext, error) {
 	}
 	ctx, cancel := context.WithTimeout(t.ctx, time.Second)
 	defer cancel()
-	current, err := t.route.readContext(ctx)
+	current, err := readCoreContext(ctx, t.route)
 	if err != nil || !validDCSContext(current) {
 		return nil, nil
 	}
@@ -369,7 +359,7 @@ func (s *voiceService) fenceDCSBinding(op *voiceOperation, rejected coreBinding)
 	s.launch(func() {
 		ctx, cancel := context.WithTimeout(op.ctx, time.Second)
 		defer cancel()
-		if current, err := s.config.dcs.readContext(ctx); err == nil && validDCSContext(current) {
+		if current, err := readCoreContext(ctx, s.config.dcs); err == nil && validDCSContext(current) {
 			s.post(op.ctx, dcsContextUpdate{operation: op, current: &current, onlyIfMissing: true})
 		}
 	})
@@ -382,7 +372,7 @@ func (s *voiceService) dcsHealth() string {
 		s.operation.dcsCurrent == nil || !s.operation.dcsCurrent.usable() {
 		return "unavailable"
 	}
-	return s.config.dcs.coreStatus()
+	return coreStatus(s.config.dcs)
 }
 
 func (s *voiceService) publishDCSHealth() {

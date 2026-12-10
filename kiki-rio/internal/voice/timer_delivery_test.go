@@ -46,7 +46,7 @@ func TestMissionTimerCompletionUsesContextSequence(t *testing.T) {
 				t.Fatal(err)
 			}
 			var got string
-			route.contextEvents(ctx, func(*coreContext) bool { return true }, func(instance, id string) bool {
+			streamCoreContext(ctx, route, func(*coreContext) bool { return true }, func(instance, id string) bool {
 				got = instance + "/" + id
 				return true
 			})
@@ -260,7 +260,7 @@ func TestMissionTimerRecoveryAcrossStreamDisconnect(t *testing.T) {
 			s := &voiceService{operation: op}
 			found := make(chan int, 1)
 			initial := make(chan struct{})
-			go route.watchContext(ctx, initial, func(snapshot *coreContext) bool {
+			go watchCoreContext(ctx, route, initial, func(snapshot *coreContext) bool {
 				s.updateDCSContext(op, snapshot)
 				if len(op.pendingTimerSpeech) != 0 {
 					found <- len(op.pendingTimerSpeech)

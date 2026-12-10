@@ -5,32 +5,68 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
+	"sync/atomic"
+
+	"github.com/coder/websocket"
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
-// ServeDCSOpenAI composes the local Integration operation with the OpenAI
-// transport. The unpaired route has no protected activity owner.
-func ServeDCSOpenAI(ctx context.Context, ln net.Listener, authPath string, route *DCSRoute, credentialDiagnostics bool) error {
-	if route == nil {
-		return errors.New("missing DCS route")
+// PrepareStandaloneCore validates the manual Core endpoints before the CLI
+// binds. The returned service composes the independently configured Core
+// activity with the requested provider after the listener is announced.
+func PrepareStandaloneCore(provider, control, state, token string) (func(context.Context, net.Listener, string, bool) error, error) {
+	client, err := coremodule.NewManual(control, state, token, providerIOTimeout)
+	if err != nil {
+		return nil, err
 	}
-	return serveOpenAI(ctx, ln, authPath, func(setup personalSetup) serviceConfig {
-		config := realtimeConfig(setup.connect, nil, false, false)
-		config.mode, config.dcs = "dcs", route
-		config.credentialDiagnostics = credentialDiagnostics
-		return config
-	})
+	route := &standaloneCoreRoute{client: client, gate: make(chan struct{}, 1)}
+	if provider == "grok" {
+		return func(ctx context.Context, ln net.Listener, credential string, diagnostics bool) error {
+			return serveCoreGrok(ctx, ln, credential, route, diagnostics)
+		}, nil
+	}
+	return func(ctx context.Context, ln net.Listener, credential string, diagnostics bool) error {
+		return serveOpenAI(ctx, ln, credential, func(setup personalSetup) serviceConfig {
+			config := realtimeConfig(setup.connect, nil, false, false)
+			config.mode, config.dcs = "dcs", route
+			config.credentialDiagnostics = diagnostics
+			return config
+		})
+	}, nil
 }
 
-// ServeDCSGrok composes the same Integration route with the Grok transport.
-func ServeDCSGrok(ctx context.Context, ln net.Listener, key string, route *DCSRoute, credentialDiagnostics bool) error {
-	if route == nil {
-		return errGrokSetup
+type standaloneCoreRoute struct {
+	client  *coremodule.Manual
+	gate    chan struct{}
+	readyAt atomic.Int64
+}
+
+func (r *standaloneCoreRoute) readJSON(ctx context.Context, path string, request object, limit int64, result any) error {
+	return r.client.ReadJSON(ctx, path, request, limit, result)
+}
+
+func (r *standaloneCoreRoute) openContextStream(ctx context.Context) (*http.Response, error) {
+	return r.client.OpenContextStream(ctx)
+}
+
+func (r *standaloneCoreRoute) connect(ctx context.Context, attachment *integrationDCSConn) (*websocket.Conn, error) {
+	if attachment != nil {
+		return nil, errors.New("manual Core route cannot use supervised authority")
 	}
+	return r.client.Connect(ctx, maxLine)
+}
+
+func (r *standaloneCoreRoute) coreReadyAt() *atomic.Int64             { return &r.readyAt }
+func (r *standaloneCoreRoute) coreControlGate() chan struct{}         { return r.gate }
+func (r *standaloneCoreRoute) manualProof() func([]byte, string) bool { return r.client.VerifyProof }
+
+func serveCoreGrok(ctx context.Context, ln net.Listener, key string, route coreRoute, credentialDiagnostics bool) error {
 	options, err := dcsGrokOptions(runtime.GOOS, os.Getenv)
 	if err != nil {
 		return err

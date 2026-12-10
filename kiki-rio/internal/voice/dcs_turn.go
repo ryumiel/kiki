@@ -20,7 +20,7 @@ type dcsTurn struct {
 	actions         bool
 	attachment      *integrationDCSConn
 	manualAuthority context.Context
-	route           *DCSRoute
+	route           coreRoute
 	ctx             context.Context
 	cancelCtx       context.CancelFunc
 	dispatch        providerDispatch
@@ -115,6 +115,32 @@ var dcsActions = []object{
 	dcsTool("cancel_mission_timer", "Cancel a mission timer.", object{
 		"timer_id": object{"type": "string", "minLength": 1, "maxLength": 128},
 	}, "timer_id"),
+}
+
+// directCoreTurn captures the bound observation and peer authority at Commit.
+func (s *voiceService) directCoreTurn(in *inputLease) *dcsTurn {
+	ctx, cancel := context.WithCancel(s.operation.ctx)
+	attachment, _ := in.origin.conn.(*integrationDCSConn)
+	dcs := &dcsTurn{
+		route: s.config.dcs, ctx: ctx, cancelCtx: cancel, routing: in.routing, prompts: s.state.prompts,
+		actions: s.operation.dcsActions && in.origin.dcsActions, attachment: attachment,
+		// Commit-driven direct turns settle unsupported proposals through the Core catalog handler.
+		deferDirectBind: s.config.respondsOnCommit,
+	}
+	op := s.operation
+	dcs.observeContext = func(current *coreContext) {
+		s.post(op.ctx, dcsContextUpdate{operation: op, current: current})
+	}
+	if in.origin.manualAuthenticated && s.operation.origin == in.origin {
+		dcs.manualAuthority = in.origin.manualAuthority
+	}
+	if current := s.operation.dcsCurrent; in.dcsStart != nil && current != nil && current.usable() && in.dcsStart.Binding.matches(current.Binding) {
+		dcs.baseline.Store(in.dcsStart)
+		dcs.admitted = in.dcsStart
+	}
+	dcs.missionVersion = s.operation.dcsMissionVersion
+	dcs.missionEpoch = s.operation.dcsMissionEpoch
+	return dcs
 }
 
 func (t *dcsTurn) retire() {
@@ -244,7 +270,7 @@ func (t *dcsTurn) qualifyResult(ctx context.Context, call dcsToolCall, result ob
 	if t.baseline.Load() == nil {
 		return dcsOutcome("unavailable", "observation_withdrawn")
 	}
-	current, err := t.route.readContext(ctx)
+	current, err := readCoreContext(ctx, t.route)
 	if err != nil {
 		if t.observed.Load() != nil {
 			return dcsOutcome("unavailable", "observation_withdrawn")
@@ -347,7 +373,7 @@ func (t *dcsTurn) observationCurrent() bool {
 	}
 	ctx, cancel := context.WithTimeout(t.ctx, time.Second)
 	defer cancel()
-	fresh, err := t.route.readContext(ctx)
+	fresh, err := readCoreContext(ctx, t.route)
 	return err == nil && observation.matches(fresh)
 }
 

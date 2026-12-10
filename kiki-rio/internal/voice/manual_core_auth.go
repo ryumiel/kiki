@@ -1,23 +1,22 @@
 package voice
 
 import (
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"net"
-	"strings"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
-const manualCoreAuthDomain = "kiki-rio/manual-core-auth/v1\x00"
+const manualCoreAuthDomain = coremodule.ManualAuthDomain
 const manualCoreChallengeLifetime = 30 * time.Second
 
 // Manual authority is available only on a direct local TCP connection to a
 // manually configured loopback Core. Shared and supervised routes use their
 // existing independently authenticated transports.
-func manualCoreEligible(route *DCSRoute, conn net.Conn, shared bool) bool {
-	if route == nil || route.supervised || shared || strings.TrimSpace(route.token) == "" {
+func manualCoreEligible(route coreRoute, conn net.Conn, shared bool) bool {
+	if route == nil || shared || route.manualProof() == nil {
 		return false
 	}
 	if _, protected := conn.(protectedAttachment); protected {
@@ -49,11 +48,8 @@ func (s *voiceService) handleManualCoreAuth(p *voiceAttachment, c command) error
 	}
 	validChallenge := p.manualChallengeIssued && time.Now().Before(p.manualChallengeDeadline)
 	p.manualChallengeIssued = false
-	proof, err := hex.DecodeString(c.data["proof"].(string))
-	mac := hmac.New(sha256.New, []byte(s.config.dcs.token))
-	_, _ = mac.Write([]byte(manualCoreAuthDomain))
-	_, _ = mac.Write(p.manualChallenge[:])
-	valid := validChallenge && err == nil && hmac.Equal(proof, mac.Sum(nil))
+	verify := s.config.dcs.manualProof()
+	valid := validChallenge && verify != nil && verify(p.manualChallenge[:], c.data["proof"].(string))
 	clear(p.manualChallenge[:])
 	if !valid {
 		return p.reply(c, "invalid", "manual_auth_failed")

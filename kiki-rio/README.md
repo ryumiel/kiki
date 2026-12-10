@@ -352,6 +352,19 @@ Rio waits for streamed audio to finish playback before dispatching the call
 through its usual validation path. Retiring the turn during playback discards
 the pending call. The tool result continues in the same voice operation.
 
+### Verify the standalone command with inert fixtures
+
+Set `KIKI_TEST_STANDALONE_CORE_CLI=1` and run from `kiki-rio/`:
+
+```sh
+go test -count=1 -v ./internal/voice -run '^TestStandaloneCoreThroughCLI$'
+```
+
+The test builds and launches the CLI with `-provider grok --connect-core`.
+A Go build overlay points the Grok adapter at a loopback fixture. The inert
+Core fixture checks scoped reads, peer credential proof, confirmed and
+rejected requests, and lost-reply settlement across a replacement Core.
+
 ### Verify with the native Core fixture
 
 Build the fixture from the repository root:

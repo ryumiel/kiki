@@ -518,7 +518,7 @@ func checkContextRecovery(t *testing.T, mode, fault string) {
 	}
 	observations := make(chan *coreContext, 8)
 	initial := make(chan struct{})
-	go route.watchContext(ctx, initial, func(c *coreContext) bool {
+	go watchCoreContext(ctx, route, initial, func(c *coreContext) bool {
 		select {
 		case observations <- c:
 			return true

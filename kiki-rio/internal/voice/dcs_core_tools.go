@@ -2,52 +2,18 @@ package voice
 
 import (
 	"context"
-	"errors"
-	"net/http"
-	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
-// The binding is returned verbatim to Core. No value supplied by a provider
-// participates in the selection of the current mission or player.
-type ownedCoreCatalog struct {
-	Binding object   `json:"binding"`
-	Tools   []object `json:"tools"`
-}
+type ownedCoreCatalog = coremodule.Catalog
 
 func (t *dcsTurn) loadCoreCatalog(ctx context.Context, baseline coreContext) error {
-	var catalog ownedCoreCatalog
-	for attempt := 0; ; attempt++ {
-		err := t.route.readJSON(ctx, "/v1/tools", nil, 128<<10, &catalog)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, coreHTTPStatus(http.StatusServiceUnavailable)) || attempt == 2 {
-			return err
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(10 * time.Millisecond):
-		}
+	catalog, err := coremodule.LoadCatalog(ctx, t.route.readJSON, coremodule.Binding(baseline.Binding))
+	if err != nil {
+		return err
 	}
-	mission, ok := catalog.Binding["mission"].(map[string]any)
-	if !ok || catalog.Binding["instance"] != baseline.Binding.Instance ||
-		baseline.Binding.Mission == nil || mission["mission"] != *baseline.Binding.Mission ||
-		mission["generation"] != float64(baseline.Binding.Sequence) ||
-		mission["player_revision"] != float64(baseline.Binding.Revision) {
-		return errors.New("Core tool catalog binding changed")
-	}
-	names := make(map[string]bool, len(catalog.Tools))
-	for _, entry := range catalog.Tools {
-		name, valid := entry["id"].(string)
-		_, readOnly := entry["readOnly"].(bool)
-		tool, hasTool := entry["tool"].(map[string]any)
-		if !valid || name == "" || !readOnly || !hasTool || tool["name"] != name || names[name] {
-			return errors.New("invalid Core tool catalog")
-		}
-		names[name] = true
-	}
-	t.coreTools.Store(&catalog)
+	t.coreTools.Store(catalog)
 	return nil
 }
 
@@ -56,16 +22,10 @@ func (t *dcsTurn) bindCoreDescriptor(call *dcsToolCall) bool {
 	if catalog == nil {
 		return true
 	}
-	for _, entry := range catalog.Tools {
-		if entry["id"] == call.Name {
-			call.coreDescriptor = entry
-			return true
-		}
-	}
-	return false
+	call.coreDescriptor = catalog.Descriptor(call.Name)
+	return call.coreDescriptor != nil
 }
 
-// actionLifetime belongs to the peer that proved authority for this turn.
 func (t *dcsTurn) actionLifetime() context.Context {
 	if t.attachment != nil {
 		return t.attachment.ctx
@@ -80,32 +40,17 @@ func (t *dcsTurn) actionAuthorityRevoked() bool {
 
 func (t *dcsTurn) coreCatalogTools(readOnly bool) []object {
 	catalog := t.coreTools.Load()
-	tools := []object{}
 	if catalog == nil {
-		return tools
+		return []object{}
 	}
 	authority := t.actionLifetime()
 	allowActions := t.actions && authority != nil && authority.Err() == nil
-	for _, entry := range catalog.Tools {
-		isRead := entry["readOnly"] == true
-		if (readOnly || !allowActions) && !isRead {
-			continue
-		}
-		tool, _ := entry["tool"].(map[string]any)
-		tools = append(tools, object(tool))
-	}
-	return tools
+	return catalog.AvailableTools(readOnly || !allowActions)
 }
 
 func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall, args object, baseline coreContext, pending **dcsObservation) object {
 	catalog := t.coreTools.Load()
-	var definition object
-	for _, entry := range catalog.Tools {
-		if entry["id"] == call.Name {
-			definition = entry
-			break
-		}
-	}
+	definition := catalog.Descriptor(call.Name)
 	if definition == nil || definition["readOnly"] != call.readOnly() {
 		return dcsOutcome("rejected", "unsupported_tool")
 	}
@@ -162,20 +107,8 @@ func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall
 		}
 		return result
 	}
-	if errors.Is(err, coreHTTPStatus(http.StatusConflict)) {
-		var response coreHTTPError
-		if errors.As(err, &response) && response.code == "TOOL_REJECTED" {
-			return rejected("tool_rejected")
-		}
-		return rejected("context_changed")
-	}
-	if errors.Is(err, coreHTTPStatus(http.StatusBadRequest)) {
-		return rejected("invalid_arguments")
-	}
-	if errors.Is(err, coreHTTPStatus(http.StatusUnauthorized)) ||
-		errors.Is(err, coreHTTPStatus(http.StatusForbidden)) ||
-		errors.Is(err, coreHTTPStatus(http.StatusNotFound)) {
-		return rejected("core_authority_unavailable")
+	if reason := coremodule.Rejection(err); reason != "" {
+		return rejected(reason)
 	}
 	if err != nil {
 		if !call.readOnly() {
