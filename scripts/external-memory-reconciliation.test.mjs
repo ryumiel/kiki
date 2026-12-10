@@ -12,17 +12,25 @@ const memory = "preference.md";
 const workerEmail = "worker@example.invalid";
 const lettaCli = process.env.KIKI_LETTA_CLI;
 
+function isolatedGitEnvironment(cwd) {
+  // A Git hook or shell may set repository paths, config, or an index.
+  const environment = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)),
+  );
+  return {
+    ...environment,
+    LC_ALL: "C",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: join(cwd, ".fixture-no-global-config"),
+  };
+}
+
 function git(cwd, args, { input, env, allowFailure = false } = {}) {
   const result = spawnSync("git", args, {
     cwd,
     input,
     encoding: "utf8",
-    env: {
-      ...process.env,
-      GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: join(cwd, ".fixture-no-global-config"),
-      ...env,
-    },
+    env: { ...isolatedGitEnvironment(cwd), ...env },
   });
   if (!allowFailure || result.status === null) {
     assert.equal(result.status, 0, result.error?.message ?? result.stderr);
@@ -68,7 +76,7 @@ function version(cwd, revision, file = memory) {
 
 // This fixture worker can propose replacement text for one Markdown file.
 // Its caller supplies an authorized source event and the revision it observed.
-function publish(cwd, candidate, { beforePush, loseAck = false } = {}) {
+function publish(cwd, candidate, { racingCheckout, loseAck = false } = {}) {
   assert.match(candidate.id, /^[a-z0-9-]+$/);
   assert.ok(candidate.source, "candidate source is required");
   assert.equal(candidate.path, memory);
@@ -122,7 +130,6 @@ function publish(cwd, candidate, { beforePush, loseAck = false } = {}) {
     "-m",
     `Apply synthetic memory edit\n\nMemory-Candidate: ${receipt}`,
   ]);
-  beforePush?.();
   const pushed = git(
     cwd,
     [
@@ -131,11 +138,19 @@ function publish(cwd, candidate, { beforePush, loseAck = false } = {}) {
       "origin",
       `${revision}:${accepted}`,
     ],
-    { allowFailure: true },
+    {
+      allowFailure: true,
+      env: {
+        KIKI_MEMORY_RACING_CHECKOUT: racingCheckout ?? "",
+        KIKI_MEMORY_RACING_BASE: head,
+      },
+    },
   );
   // Once a push was attempted, both errors and a missing response require a
   // fresh read of accepted history before settling or retrying.
-  if (pushed.status !== 0 || loseAck) return { status: "unknown" };
+  if (pushed.status !== 0)
+    return { status: "unknown", diagnostic: pushed.stderr };
+  if (loseAck) return { status: "unknown" };
   return { status: "published", revision };
 }
 
@@ -183,12 +198,10 @@ function startLetta(root, origin, human, initial) {
       encoding: "utf8",
       timeout: 30_000,
       env: {
-        ...process.env,
+        ...isolatedGitEnvironment(root),
         LETTA_LOCAL_BACKEND_DIR: backend,
         LETTA_CONFIG_DIR: join(root, "letta-config"),
         LETTA_DISABLE_MODS: "1",
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: join(root, ".fixture-no-global-config"),
       },
     });
   assert.match(run("--version"), /^0\.34\.98\b/);
@@ -339,20 +352,39 @@ test("external Markdown memory reconciliation", (t) => {
     acceptedCorrection,
     "Use medium print and light mode.",
   );
-  let concurrentEdit;
-  assert.deepEqual(
-    publish(recovered, afterCorrection, {
-      beforePush() {
-        concurrentEdit = commit(
-          human,
-          memory,
-          markdown("Use medium print, dark mode, and wide spacing."),
-          "Direct edit during publish",
-        );
-        git(human, ["push"]);
-      },
-    }),
-    { status: "unknown" },
+  const concurrentEdit = commit(
+    human,
+    memory,
+    markdown("Use medium print, dark mode, and wide spacing."),
+    "Direct edit during publish",
+  );
+  // Git supplies the advertised remote ref to pre-push before sending the
+  // update. Publish the human commit in that window and let the receiver reject
+  // the worker's now-stale expected revision.
+  writeFileSync(
+    join(recovered, ".git", "hooks", "pre-push"),
+    [
+      "#!/bin/sh",
+      "set -eu",
+      'test -n "$KIKI_MEMORY_RACING_CHECKOUT" || exit 0',
+      "read -r local_ref local_oid remote_ref remote_oid",
+      'test "$remote_ref" = refs/heads/main',
+      'test "$remote_oid" = "$KIKI_MEMORY_RACING_BASE"',
+      'git -C "$KIKI_MEMORY_RACING_CHECKOUT" push --quiet',
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const raced = publish(recovered, afterCorrection, { racingCheckout: human });
+  assert.equal(raced.status, "unknown");
+  assert.match(
+    raced.diagnostic,
+    /\[remote rejected\].*\(failed to update ref\)/,
+  );
+  assert.ok(
+    raced.diagnostic.includes(
+      `is at ${concurrentEdit} but expected ${acceptedCorrection}`,
+    ),
   );
   assert.deepEqual(publish(recovered, afterCorrection), {
     status: "stale",

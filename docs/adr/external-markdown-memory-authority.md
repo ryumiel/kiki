@@ -37,7 +37,7 @@ commit metadata as a fixture stand-in for authenticated write access.
 | --- | --- |
 | Direct external edit | Fetch exposes the full new revision and edited text. The original snapshot remains readable. |
 | User correction and lost acknowledgement | A write from the observed base preserves the existing dark-mode preference and corrects print size. A fresh clone finds the candidate ID and returns the original accepted revision after the success response is suppressed. Reuse of that ID with different input is rejected. |
-| Same-base proposals and intervening write | The competing proposal is held. When a new human commit lands between fetch and push, Git rejects the expected-head update. Re-reading leaves the unrelated human change intact. |
+| Same-base proposals and intervening write | The competing proposal is held. When a human commit lands after Git advertises the old ref, the receiver rejects the expected-head update. Re-reading leaves the unrelated human change intact. |
 | Scope and reconnect | The receive hook rejects the worker's out-of-scope edit. When the remote is unavailable, the last snapshot remains readable and publication fails. After recovery, a fresh fetch returns the authoritative head and the retry still resolves to its original accepted revision. |
 
 Reproduce from the repository root with the declared Node toolchain and Git.
