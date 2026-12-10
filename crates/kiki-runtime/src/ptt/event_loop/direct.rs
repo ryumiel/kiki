@@ -1890,7 +1890,11 @@ impl Peer {
                 .protected()
                 .is_some_and(|socket| socket.offers_core_relay())
             {
-                features.push(verified_core_relay::FEATURE);
+                features.extend([
+                    verified_core_relay::FEATURE,
+                    kiki_desktop_contracts::activity::MODULE_FEATURE,
+                    verified_core_relay::ACTIVITY_FEATURE,
+                ]);
             }
             hello["optional_features"] = json!(features);
         }

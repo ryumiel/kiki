@@ -532,6 +532,8 @@ impl ProtectedFramed {
         }
         if !negotiated {
             self.core_relay = None;
+        } else if let Some(relay) = self.core_relay.as_mut() {
+            relay.negotiate_activity_definition(hello);
         }
         Ok(())
     }
@@ -936,7 +938,9 @@ mod tests {
         use crate::protected_rio_transport::verified_core_relay::{relay_fixture, FEATURE};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let hello = json!({"optional_features":[FEATURE]});
+        use kiki_desktop_contracts::activity::MODULE_FEATURE;
+
+        let hello = json!({"optional_features":[FEATURE, MODULE_FEATURE, crate::protected_rio_transport::verified_core_relay::ACTIVITY_FEATURE]});
         let mut ungranted = ProtectedFramed::new(Box::new(EnvelopeFixture::default()));
         assert!(!ungranted.offers_core_relay());
         assert!(ungranted.confirm_core_relay(&hello).is_err());
@@ -954,10 +958,9 @@ mod tests {
             peer.accept_shared(&json!({"type":kind,"conversation_id":CONVERSATION,"seq":"0"}))
                 .unwrap();
         }
-        assert_eq!(
-            peer.refresh_core_relay(|| Some(4)).unwrap().unwrap()["core_instance_id"],
-            "original"
-        );
+        let publication = peer.refresh_core_relay(|| Some(4)).unwrap().unwrap();
+        assert_eq!(publication["core_instance_id"], "original");
+        assert_eq!(publication["activity_definition"]["activity_id"], "dcs");
         let call = json!({"type":"core_relay_invoke","conversation_id":CONVERSATION,"publication_id":"p1",
             "provider_id":"provider","capability_id":"flight_state","read_only":true,"arguments":{},"call_id":"1"});
         assert_eq!(

@@ -646,6 +646,42 @@
       }
     },
     {
+      "id": "relay_publish_registered_activity",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "context": {},
+        "request_id": 21,
+        "core_instance_id": "local-core-1",
+        "capabilities": [],
+        "mission_state": { "status": "no_mission" },
+        "activity_definition": {
+          "activity_id": "dcs",
+          "definition_revision": "00000000000000000000000000000001",
+          "instructions": "Fixture guidance."
+        }
+      }
+    },
+    {
+      "id": "relay_publish_invalid_activity_definition",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "context": {},
+        "request_id": 21,
+        "core_instance_id": "local-core-1",
+        "capabilities": [],
+        "mission_state": { "status": "no_mission" },
+        "activity_definition": {
+          "activity_id": "flight_training",
+          "definition_revision": "00000000000000000000000000000001",
+          "instructions": "Fixture guidance."
+        }
+      }
+    },
+    {
       "id": "relay_publish_observation_unavailable",
       "direction": "client",
       "valid": true,

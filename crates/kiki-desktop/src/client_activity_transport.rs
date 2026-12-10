@@ -2,7 +2,7 @@
 use super::*;
 use std::collections::BTreeMap;
 
-pub const FEATURE: &str = "client-activity/1";
+pub use kiki_desktop_contracts::activity::MODULE_FEATURE as FEATURE;
 pub(super) const REQUEST: &str = "client_activity_request";
 const MAX_CALLS: usize = 16;
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);

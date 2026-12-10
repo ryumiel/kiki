@@ -31,6 +31,10 @@ func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testi
 	t.Run("end with a writing call keeps General voice", func(t *testing.T) { testSelectedActivityTool(t, "end_while_writing") })
 }
 
+func TestRegisteredIntegrationActivityUsesCorePublication(t *testing.T) {
+	testSelectedActivityTool(t, "registered_mission_clock")
+}
+
 // The Core ingress test verifies these same frames at the publication boundary.
 func TestObservedCoreClockReplay(t *testing.T) {
 	testSelectedActivityTool(t, "current_mission_clock", "observed_core")
@@ -119,6 +123,10 @@ func TestCoreRelayConfirmedWriteSurvivesObservationLoss(t *testing.T) {
 }
 
 func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...string) {
+	registered := tool == "registered_mission_clock"
+	if registered {
+		tool = "current_mission_clock"
+	}
 	clockRead := tool == "current_mission_clock" || tool == "replaced_core_clock" || tool == "stale_mission_clock"
 	stage := ""
 	if len(readRetirement) != 0 {
@@ -166,12 +174,18 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	}
 	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
 	features := []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature}
+	if registered {
+		features = append(features, clientActivityFeature, coreActivityFeature)
+	}
 	if tool == savedProgramToolName {
 		features = append(features, savedProgramsFeature)
 	}
 	p.send(object{"type": "hello", "request_id": 1, "version": 3,
 		"optional_features": features})
-	p.read("hello_reply")
+	hello := p.read("hello_reply")
+	if registered && !slices.Contains(hello["optional_features"].([]any), coreActivityFeature) {
+		t.Fatal(hello)
+	}
 	p.read("status")
 	initial := p.read("conversation_snapshot")
 	p.read("conversation_ready")
@@ -225,6 +239,16 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		publish = replay.Publication
 		publish["request_id"] = 2
 	}
+	definition := object{"activity_id": "dcs", "definition_revision": fixtureCoreRef, "instructions": "Use the registered fixture clock."}
+	if registered {
+		p.send(publish)
+		if reply := p.read("core_relay_publish_reply"); reply["result"] != "invalid" {
+			t.Fatal("missing negotiated activity definition accepted", reply)
+		}
+		publish["request_id"] = 30
+		publish["activity_definition"] = definition
+		publish["context"] = object{"aircraft": "Fixture Plane"}
+	}
 	p.send(publish)
 	publication := p.read("core_relay_publish_reply")
 	if publication["result"] != "ok" {
@@ -256,6 +280,14 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	f.commit(pcm)
 	f.provider(f.committed("checklist-pilot"))
 	response := f.wsCommand("response.create")["response"].(object)
+	if registered {
+		instructions := response["instructions"].(string)
+		if !strings.Contains(instructions, definition["instructions"].(string)) ||
+			!strings.Contains(instructions, "Fixture Plane") ||
+			strings.Contains(instructions, "Use read_simulator_clock for mission time") {
+			t.Fatal(instructions)
+		}
+	}
 	tools, _ := response["tools"].([]any)
 	tools = withoutRioReminders(tools)
 	if stage == "confirmed_write_survives_outage" {
@@ -427,6 +459,9 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 				end = replay.Ended
 				end["request_id"] = 22
 				end["previous_publication_id"] = publication["publication_id"]
+			}
+			if registered {
+				end["activity_definition"] = definition
 			}
 			p.send(end)
 			reply := hostedRead(p, "core_relay_publish_reply", nil)
@@ -752,6 +787,11 @@ func TestCoreWithdrawalDoesNotReplyAfterActivityBroadcastDetachesProvider(t *tes
 }
 
 func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
+	t.Run("legacy relay", func(t *testing.T) { testActivityAndRelayNegotiation(t, false) })
+	t.Run("registered activity", func(t *testing.T) { testActivityAndRelayNegotiation(t, true) })
+}
+
+func testActivityAndRelayNegotiation(t *testing.T, registered bool) {
 	// Only the first protected installation receives the fixture's explicit grant.
 	var granted <-chan struct{}
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
@@ -789,9 +829,25 @@ func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 		p.read("status")
 		initial := p.read("conversation_snapshot")
 		p.read("conversation_ready")
+		if slices.Contains(want, capabilityFeature) {
+			p.read("capability_availability")
+		}
 		return p, initial
 	}
-	core, _ := join([]string{coreRelayFeature}, []string{coreRelayFeature})
+	offers, want := []string{coreRelayFeature}, []string{coreRelayFeature}
+	if registered {
+		offers = append(offers, capabilityFeature, clientActivityFeature, coreActivityFeature)
+		want = []string{capabilityFeature, clientActivityFeature, coreRelayFeature, coreActivityFeature}
+	}
+	core, _ := join(offers, want)
+	sendPublication := func(frame object) {
+		if registered {
+			frame["activity_definition"] = object{
+				"activity_id": "dcs", "definition_revision": fixtureCoreRef, "instructions": "Fixture guidance.",
+			}
+		}
+		core.send(frame)
+	}
 	app, initial := join([]string{coreRelayFeature, activityFeature}, []string{activityFeature})
 	if state := app.read("activity_state"); state["selection"] != nil {
 		t.Fatal(state)
@@ -803,7 +859,7 @@ func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 	legacy.send(object{"type": "heartbeat"})
 	legacy.read("heartbeat")
 
-	core.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 2, "core_instance_id": "core-one", "capabilities": []object{}, "mission_state": object{"status": "no_mission"}})
+	sendPublication(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 2, "core_instance_id": "core-one", "capabilities": []object{}, "mission_state": object{"status": "no_mission"}})
 	publication := core.read("core_relay_publish_reply")
 	if publication["result"] != "ok" {
 		t.Fatal(publication)
@@ -812,7 +868,7 @@ func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 	if state["activity_revision"] != "0" || len(state["cores"].([]any)) != 1 {
 		t.Fatal(state)
 	}
-	core.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 15, "core_instance_id": "core-one",
+	sendPublication(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 15, "core_instance_id": "core-one",
 		"previous_publication_id": publication["publication_id"], "capabilities": []object{},
 		"mission_state": object{"status": "current", "binding": object{"core_instance_id": "wrong-instance"}}})
 	if reply := core.read("core_relay_publish_reply"); reply["result"] != "invalid" || reply["request_id"] != float64(15) {
@@ -834,7 +890,7 @@ func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 	if reply := app.read("activity_reply"); reply["activity_revision"] != "1" || reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
-	core.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 19, "core_instance_id": "core-one",
+	sendPublication(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 19, "core_instance_id": "core-one",
 		"previous_publication_id": publication["publication_id"], "mission_state": object{"status": "unavailable"},
 		"capabilities": []object{{"id": "query_flight_state", "readOnly": true, "tool": object{
 			"type": "function", "name": "query_flight_state", "description": "Fixture state",
@@ -846,7 +902,7 @@ func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 	for i, step := range []struct{ mission, availability string }{
 		{"unavailable", "offline"}, {"no_mission", "ready_no_mission"},
 	} {
-		core.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 16 + i, "core_instance_id": "core-one",
+		sendPublication(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 16 + i, "core_instance_id": "core-one",
 			"previous_publication_id": publication["publication_id"], "capabilities": []object{},
 			"mission_state": object{"status": step.mission}})
 		reply := core.read("core_relay_publish_reply")
@@ -876,7 +932,7 @@ func TestActivityAndRelayNegotiateIndependently(t *testing.T) {
 	if reply := app.read("activity_reply"); reply["activity_revision"] != "2" || reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
-	core.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 4, "core_instance_id": "core-two", "capabilities": []object{},
+	sendPublication(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 4, "core_instance_id": "core-two", "capabilities": []object{},
 		"previous_publication_id": publication["publication_id"], "mission_state": object{"status": "no_mission"}})
 	if reply := core.read("core_relay_publish_reply"); reply["result"] != "ok" || reply["publication_id"] == publication["publication_id"] {
 		t.Fatal(reply)
@@ -910,7 +966,12 @@ func TestActivityRelayReceiptSettlesOlderWritingRevision(t *testing.T) {
 	s.peers[p] = struct{}{}
 	s.admitCoreRelay(p)
 	p.hello = true
-	tools := []any{object{"id": "query_flight_state", "readOnly": true, "tool": object{"type": "function", "name": "query_flight_state", "description": "Fixture", "parameters": object{"type": "object", "properties": object{}, "required": []any{}, "additionalProperties": false}}}}
+	p.activityFeatures = append(p.activityFeatures, clientActivityFeature, coreActivityFeature)
+	tools := []any{
+		object{"id": "fixture_read", "readOnly": true, "tool": dcsTool("fixture_read", "Read a fixture value.", object{})},
+		object{"id": "fixture_effect", "readOnly": false, "tool": dcsTool("fixture_effect", "Record an inert fixture marker.", object{})},
+	}
+	definition := object{"activity_id": "dcs", "definition_revision": fixtureCoreRef, "instructions": "Fixture guidance."}
 	publish := func(instance, previous string) string {
 		t.Helper()
 		generation := float64(1)
@@ -918,11 +979,19 @@ func TestActivityRelayReceiptSettlesOlderWritingRevision(t *testing.T) {
 			generation++
 		}
 		m := object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 1, "core_instance_id": instance, "capabilities": tools,
-			"mission_state": object{"status": "current", "binding": object{"core_instance_id": instance, "mission_id": "fixture-mission", "generation": generation, "player_revision": float64(0)}}}
+			"activity_definition": definition, "mission_state": object{"status": "current", "binding": object{"core_instance_id": instance, "mission_id": "fixture-mission", "generation": generation, "player_revision": float64(0)}}}
 		if previous != "" {
 			m["previous_publication_id"] = previous
 		}
-		if err := s.handleCoreRelay(p, command{kind: coreRelayPublish, data: m}); err != nil {
+		line, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		command, err := decodeActivityCommand(line, m, coreRelayPublish, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = s.handleCoreRelay(p, command); err != nil {
 			t.Fatal(err)
 		}
 		reply := providerFrames[len(providerFrames)-1]
@@ -934,25 +1003,50 @@ func TestActivityRelayReceiptSettlesOlderWritingRevision(t *testing.T) {
 	p1 := publish("original", "")
 	s.activities.selection = activitySelection{kind: activityDCS, core: p.coreRelay.binding}
 	var outcomes []string
-	if s.invokeSelectedCore(p.coreRelay, relayPublicationID(p1), "query_flight_state", object{}, false, func(string, object) { t.Fatal("mismatched invocation settled") }) {
+	finish := func(result string, _ object) { outcomes = append(outcomes, result) }
+	if s.invokeSelectedCore(p.coreRelay, relayPublicationID(p1), "fixture_read", object{}, false, func(string, object) { t.Fatal("mismatched invocation settled") }) {
 		t.Fatal("read-only definition accepted a write invocation")
 	}
-	if !s.invokeSelectedCore(p.coreRelay, relayPublicationID(p1), "query_flight_state", object{}, true, func(result string, _ object) { outcomes = append(outcomes, result) }) {
-		t.Fatal("call was not queued")
+	startEffect := func() *coreRelayDelivery {
+		t.Helper()
+		if !s.invokeSelectedCore(p.coreRelay, relayPublicationID(p1), "fixture_effect", object{}, false, finish) {
+			t.Fatal("inert effect was not queued")
+		}
+		item := (<-p.out).coreRelay
+		if !item.beginWrite() {
+			t.Fatal("writer claim failed")
+		}
+		return item
 	}
-	item := (<-p.out).coreRelay
-	if !item.call.beginWrite() {
-		t.Fatal("writer claim failed")
-	}
+	confirmed := startEffect()
+	unconfirmed := startEffect()
 	p2 := publish("original", p1)
+	settle := func(item *coreRelayDelivery, publication string) {
+		t.Helper()
+		ref := item.call.ref
+		result := object{"provider_id": ref.provider, "conversation_id": ref.conversation,
+			"publication_id": publication, "call_id": item.frame["call_id"], "result": "executed", "output": object{}}
+		if err := s.handleCoreRelay(p, command{kind: coreRelayResult, data: result}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settle(confirmed, p2)
+	if len(outcomes) != 0 {
+		t.Fatal("a later publication settled the original effect", outcomes)
+	}
+	settle(confirmed, p1)
+	settle(confirmed, p1)
+	if !reflect.DeepEqual(outcomes, []string{"executed"}) {
+		t.Fatal("original result did not settle exactly once", outcomes)
+	}
 	if err := s.handleCoreRelay(p, command{kind: coreRelayWithdraw, data: object{"request_id": 2, "provider_id": p.coreRelay.state.provider, "publication_id": p2}}); err != nil {
 		t.Fatal(err)
 	}
 	receipt := (<-p.out).coreReceipt
-	if reply := receipt.frame; reply["result"] != "settled" || !reflect.DeepEqual(outcomes, []string{"unknown"}) {
+	if reply := receipt.frame; reply["result"] != "settled" || !reflect.DeepEqual(outcomes, []string{"executed", "unknown"}) {
 		t.Fatal(reply, outcomes)
 	}
-	if err := s.handleCoreRelay(p, command{kind: coreRelayPublish, data: object{"request_id": 3, "core_instance_id": "replacement", "previous_publication_id": p2}}); err != nil {
+	if err := s.handleCoreRelay(p, command{kind: coreRelayPublish, data: object{"request_id": 3, "core_instance_id": "replacement", "previous_publication_id": p2, "activity_definition": definition}}); err != nil {
 		t.Fatal(err)
 	}
 	if reply := providerFrames[len(providerFrames)-1]; reply["result"] != "withdraw_required" {
@@ -961,7 +1055,7 @@ func TestActivityRelayReceiptSettlesOlderWritingRevision(t *testing.T) {
 	receipt.delivery.Store(coreReceiptWriting)
 	before := len(providerFrames)
 	if err := s.handleCoreRelay(p, command{kind: coreRelayPublish, data: object{"request_id": 4,
-		"core_instance_id": "replacement", "previous_publication_id": p2, "capabilities": tools,
+		"core_instance_id": "replacement", "previous_publication_id": p2, "capabilities": []any{}, "activity_definition": definition,
 		"mission_state": object{"status": "no_mission"}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -975,14 +1069,11 @@ func TestActivityRelayReceiptSettlesOlderWritingRevision(t *testing.T) {
 		t.Fatal(reply)
 	}
 	p3 := reply["publication_id"].(string)
-	if p3 == p2 || s.invokeSelectedCore(p.coreRelay, relayPublicationID(p1), "query_flight_state", object{}, true, func(string, object) { t.Fatal("old call replayed") }) {
+	if p3 == p2 || s.invokeSelectedCore(p.coreRelay, relayPublicationID(p1), "fixture_effect", object{}, false, func(string, object) { t.Fatal("old call replayed") }) {
 		t.Fatal("replacement inherited old dispatch")
 	}
-	ref := item.call.ref
-	if err := s.handleCoreRelay(p, command{kind: coreRelayResult, data: object{"provider_id": ref.provider, "conversation_id": ref.conversation, "publication_id": p1, "call_id": item.frame["call_id"], "result": "executed", "output": object{}}}); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(outcomes, []string{"unknown"}) || len(p.out) != 0 {
+	settle(unconfirmed, p1)
+	if !reflect.DeepEqual(outcomes, []string{"executed", "unknown"}) || len(p.out) != 0 {
 		t.Fatal(outcomes)
 	}
 }
