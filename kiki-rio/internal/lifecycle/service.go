@@ -361,7 +361,7 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := managedVoiceContext(signal)
 	defer cancel()
 	random := make([]byte, 16)
 	if _, err := rand.Read(random); err != nil {
@@ -428,6 +428,12 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 		err = finishStop(requester, s.instance, err)
 	}
 	return err
+}
+
+// managedVoiceContext retains application composition while the service retires
+// its admission state before observing the launcher signal as cancellation.
+func managedVoiceContext(signal context.Context) (context.Context, context.CancelFunc) {
+	return context.WithCancel(context.WithoutCancel(signal))
 }
 
 func managedGeneralVoice(ctx context.Context, config Config) (func(context.Context, net.Listener, voice.Lifecycle) error, error) {

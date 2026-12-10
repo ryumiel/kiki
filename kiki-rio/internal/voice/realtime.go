@@ -123,12 +123,12 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 		case definition.Revision == "" && !admitted.AllowApplicationOffers:
 			// A withdrawn definition cannot offer its old tools.
 			definition = interaction.Definition{Tools: []object{}}
-		case admitted.AllowApplicationOffers && action.legacyInteraction != nil:
-			definition = action.legacyInteraction(admitted)
+		case admitted.AllowApplicationOffers && action.defineInteraction != nil:
+			definition = action.defineInteraction(admitted)
 		}
 		c.registeredDefinition = &definition
-	} else if action.legacyInteraction != nil {
-		definition = action.legacyInteraction(admitted)
+	} else if action.defineInteraction != nil {
+		definition = action.defineInteraction(admitted)
 	}
 	c.endTool, c.clockTool = definition.End, definition.Clock
 	c.programTool = c.programTool || definition.Program

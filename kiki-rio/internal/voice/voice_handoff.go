@@ -116,7 +116,7 @@ func (s *voiceService) selectVoice(p *voiceAttachment, c command) error {
 	p.resetMedia()
 	s.programRequest = nil
 	s.current, s.voicePaused = p, false
-	if state := s.training.current(s.operation); state != nil {
+	if state := s.operation.currentTraining(); state != nil {
 		state.transfer(p)
 	}
 	s.voiceRevision++

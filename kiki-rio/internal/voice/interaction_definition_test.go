@@ -13,6 +13,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 type genericInteractionRoute struct {
@@ -175,4 +176,73 @@ func writeGenericProposal(ctx context.Context, ws *websocket.Conn, grok bool, na
 		}
 	}
 	return nil
+}
+
+func TestOrdinaryGeneralDefinitionThroughProvider(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		grok   bool
+		policy interaction.Policy
+		want   string
+	}{
+		{name: "OpenAI/application", policy: kikiapp.GeneralPolicy(), want: kikiapp.PersonalInstructions},
+		{name: "OpenAI/neutral"},
+		{name: "Grok/application", grok: true, policy: kikiapp.GeneralPolicy(), want: kikiapp.PersonalInstructions},
+		{name: "Grok/neutral", grok: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configure := func(config *serviceConfig) {
+				config.turnPolicy = tc.policy
+				config.generalInstructions = true
+			}
+			var f *realtimeFixture
+			if tc.grok {
+				f = newGrokFixture(t, configure, nil)
+			} else {
+				f = newRealtimeFixtureWithConfig(t, nil, nil, configure)
+			}
+			p := realPeer(t, f.ln)
+			op := beginOperation(p)
+			f.watch(f.peers)
+			f.wsBarrier()
+			heartbeat(p)
+			select {
+			case command := <-f.commands:
+				t.Fatalf("startup wrote a turn before input: %v", command)
+			default:
+			}
+			pcm := testPCM(480, 3)
+			sendTurn(p, op, 4, 1, pcm)
+			if tc.grok {
+				f.wsCommand("input_audio_buffer.append")
+				session := f.wsCommand("session.update")["session"].(object)
+				want := tc.want
+				if want != "" {
+					want += "\nUse the capture device for unspecified device requests. Use a different device only when explicitly named. Clarify ambiguous requests."
+				}
+				tools := session["tools"].([]any)
+				if session["instructions"] != want || len(tools) != len(realTimerTools) || len(withoutRealTimerTools(tools)) != 0 {
+					t.Fatalf("unexpected compatibility definition: %v", session)
+				}
+				f.wsCommand("input_audio_buffer.commit")
+				f.provider(f.committed("general"))
+				if reply := p.reply(5); reply["operation_id"] != op {
+					t.Fatalf("commit lost its operation: %v", reply)
+				}
+				return
+			}
+			f.commit(pcm)
+			f.provider(f.committed("general"))
+			p.reply(5)
+			response := f.wsCommand("response.create")["response"].(object)
+			if got, _ := response["instructions"].(string); got != tc.want {
+				t.Fatalf("instructions: %q", got)
+			}
+			turn := response["metadata"].(object)["turn"].(string)
+			if turn == "" {
+				t.Fatal("missing response turn correlation")
+			}
+			finishEmptyResponse(f, p, op, "general-response", turn)
+		})
+	}
 }

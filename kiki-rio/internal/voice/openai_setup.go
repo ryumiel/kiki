@@ -12,7 +12,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
-	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory"
 )
 
 const (
@@ -55,7 +54,7 @@ func (source personalSource) checkCredential(ctx context.Context, authPath strin
 func ServeSupervisedRelayOpenAI(ctx context.Context, ln net.Listener, authPath string, diagnostics bool) error {
 	return serveOpenAI(ctx, ln, authPath, func(setup personalSetup) serviceConfig {
 		config := realtimeConfig(setup.connect, nil, false, false)
-		config.personalInstructions = legacyPersonalInstructions
+		config.generalInstructions = true
 		config.credentialDiagnostics = diagnostics
 		return config
 	})
@@ -75,11 +74,7 @@ func ServeManagedOpenAIOwnerRequired(ctx context.Context, ln net.Listener, authP
 
 func serveOpenAIGeneral(ctx context.Context, ln net.Listener, authPath string, lifecycle *Lifecycle) error {
 	return serveOpenAI(ctx, ln, authPath, func(setup personalSetup) serviceConfig {
-		config := setup.serviceConfig(lifecycle)
-		if lifecycle == nil {
-			config.memory, _ = ctx.Value(externalMemoryKey{}).(*externalmemory.Runtime)
-		}
-		return config
+		return setup.serviceConfig(lifecycle)
 	})
 }
 
@@ -93,7 +88,7 @@ func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, compose 
 func (s personalSetup) serviceConfig(lifecycle *Lifecycle) serviceConfig {
 	config := realtimeConfig(s.connect, nil, false, true)
 	config.lifecycle = lifecycle
-	config.personalInstructions = legacyPersonalInstructions
+	config.generalInstructions = true
 	if swiftTrainingVoiceBuilt || windowsTrainingVoiceBuilt {
 		// A stalled platform credential read in the advisory lane must
 		// not consume the primary lane's native read slot.

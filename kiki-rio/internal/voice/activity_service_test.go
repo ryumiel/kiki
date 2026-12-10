@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
@@ -390,7 +392,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		testCoreRelayReadSpeechRetirement(t, stage, f, p, op, publication, capabilities, response, writerEntered, releaseWriter, retired, completion, lateTerminal)
 		return
 	}
-	wantTools := 2 + len(rioModuleConversationTools)
+	wantTools := 2 + len(kikiapp.ConversationTools(false))
 	if tool == savedProgramToolName {
 		wantTools++
 	}
@@ -398,7 +400,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		wantTools++
 	}
 	if observed {
-		wantTools = len(publish["capabilities"].([]any)) + 1 + len(rioModuleConversationTools)
+		wantTools = len(publish["capabilities"].([]any)) + 1 + len(kikiapp.ConversationTools(false))
 		if !strings.Contains(response["instructions"].(string), "F-14B") {
 			t.Fatal(response)
 		}

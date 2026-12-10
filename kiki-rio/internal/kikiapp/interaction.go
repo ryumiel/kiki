@@ -3,7 +3,6 @@ package kikiapp
 
 import (
 	"encoding/json"
-	"slices"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
@@ -30,72 +29,44 @@ func WithPersonalPreferences(instructions string, prompts map[string]any) string
 
 const rioConversationRouting = "\nUse get_kiki_status for explicit Kiki status or an unspecified status without a current mission. Use the capturing device clock for real-world time or unspecified time without a mission. When a requested source is missing, report it unavailable. Change activities only on an explicit request. Send a single tool call before speaking."
 
-// Turn contains the application inputs available when a provider request is
-// written. The route supplies already authorized descriptors and context.
-type Turn struct {
-	Instructions                                      string
-	Context                                           *interaction.TurnContext
-	ClockResult, LocalResult                          bool
-	EndTool, ClockTool, ProgramTool                   map[string]any
-	TimerTools, LocalTools, ConditionTools, NoteTools []map[string]any
-}
-
-func offerLocal(d *interaction.Definition, category interaction.ProposalCategory, groups ...[]map[string]any) {
-	if d.LocalProposals == nil {
-		d.LocalProposals = make(map[string]interaction.ProposalCategory)
+// DefineInteraction applies Kiki's General instructions to the neutral
+// definition. Owner-supplied registered definitions retain their instructions.
+func DefineInteraction(turn interaction.Turn) interaction.Definition {
+	d := interaction.Define(turn)
+	if turn.Context == nil {
+		if d.Instructions == "" && turn.UseGeneralInstructions {
+			d.Instructions = WithPersonalPreferences(PersonalInstructions, turn.Preferences)
+		}
+		d.Instructions += turn.Preference.Instructions
+	} else if turn.ClockResult && !turn.Context.Registered {
+		d.Instructions += "\nUse the supplied clock result and identify it as the capturing device's real-world clock."
 	}
-	d.Tools = slices.Concat(append([][]map[string]any{d.Tools}, groups...)...)
-	for _, tools := range groups {
-		for _, tool := range tools {
-			name, _ := tool["name"].(string)
-			d.LocalProposals[name] = category
+	if len(turn.LocalTools) != 0 && ((turn.Context == nil && !turn.ClockResult && !turn.LocalResult) ||
+		(turn.Context != nil && turn.Context.First && !turn.Context.Registered)) {
+		if d.Instructions == "" {
+			d.Instructions = PersonalInstructions
 		}
+		d.Instructions += rioConversationRouting
 	}
-}
-
-func DefineInteraction(turn Turn) interaction.Definition {
-	d := interaction.Definition{Instructions: turn.Instructions}
-	if route := turn.Context; route != nil {
-		d = route.Definition
-		if turn.ClockResult && !route.Registered {
-			d.Instructions += "\nUse the supplied clock result and identify it as the capturing device's real-world clock."
-		}
-		if turn.ClockResult || turn.LocalResult {
-			d.Tools = []map[string]any{}
-		}
-	}
-
-	if turn.Context == nil && !turn.ClockResult && !turn.LocalResult || turn.Context != nil && turn.Context.First {
-		if turn.EndTool != nil && (turn.Context == nil || turn.Context.AllowEnd) {
-			d.End = true
-			d.Tools = slices.Concat(d.Tools, []map[string]any{turn.EndTool})
-		}
-		if turn.ClockTool != nil {
-			d.Clock = true
-			d.Tools = slices.Concat(d.Tools, []map[string]any{turn.ClockTool})
-		}
-		if turn.TimerTools != nil {
-			offerLocal(&d, interaction.OperationalProposal, turn.TimerTools)
-			if turn.Context != nil && turn.Context.AllowConditions {
-				offerLocal(&d, interaction.OperationalProposal, turn.ConditionTools, turn.NoteTools)
-			}
-		}
-		if turn.LocalTools != nil {
-			offerLocal(&d, interaction.ConversationProposal, turn.LocalTools)
-			if turn.Context == nil || !turn.Context.Registered {
-				if d.Instructions == "" {
-					d.Instructions = PersonalInstructions
-				}
-				d.Instructions += rioConversationRouting
-			}
-		}
-		if turn.ProgramTool != nil && (turn.Context == nil || turn.Context.AllowProgram) {
-			d.Program = true
-			d.Tools = slices.Concat(d.Tools, []map[string]any{turn.ProgramTool})
-		}
-	}
-
 	return d
+}
+
+func GeneralPolicy() interaction.Policy {
+	reservedTools := make([]string, 0, len(rioConversationTools))
+	for _, tool := range rioConversationTools {
+		reservedTools = append(reservedTools, tool["name"].(string))
+	}
+	return interaction.Policy{
+		ReservedToolNames: reservedTools,
+		Define:            DefineInteraction,
+		ConversationTools: ConversationTools,
+		Compatibility: func(turn interaction.CompatibilityTurn) string {
+			return DCSInstructions(DCSContext{
+				Personal: true, Preferences: turn.Preferences, Publication: &turn.Publication,
+				Actions: turn.Actions, Routing: turn.Routing,
+			})
+		},
+	}
 }
 
 func AnnouncementInstructions(speech string) string {

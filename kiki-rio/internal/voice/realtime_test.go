@@ -17,6 +17,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 type realtimeFixture struct {
@@ -111,15 +114,20 @@ func newRealtimeTransportFixture(t *testing.T, wrap func(net.Listener) net.Liste
 	}
 	stop := startTestVoice(t, ctx, func(ctx context.Context) error {
 		deadline := func() (<-chan time.Time, func()) { return f.deadline, func() {} }
-		if configure == nil {
-			return serveRealtime(ctx, ln, connect, deadline)
-		}
 		cfg := realtimeServiceConfig(connect, deadline)
 		if transport.training {
 			cfg = trainingServiceConfig(cfg.setup, nil)
 			cfg.deadline = deadline
 		}
-		configure(&cfg)
+		cfg.turnPolicy = kikiapp.GeneralPolicy()
+		if configure != nil {
+			configure(&cfg)
+		}
+		if cfg.trainingWriter == nil && cfg.legacyHostedActivity() {
+			cfg.trainingWriter = fixtureTrainingWriter
+		}
+		ctx = interaction.WithPolicy(ctx, cfg.turnPolicy)
+		cfg.turnPolicy = interaction.Policy{}
 		return serveVoice(ctx, ln, cfg)
 	})
 	t.Cleanup(stop)

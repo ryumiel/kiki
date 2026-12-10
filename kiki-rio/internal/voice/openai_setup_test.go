@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 const fixtureAuthPath = "synthetic-source-location-816"
@@ -238,6 +240,7 @@ func newSetupFixture(t *testing.T, options setupFixtureOptions) *setupFixture {
 		if options.timeout > 0 {
 			cfg.setupTimeout = options.timeout
 		}
+		cfg.turnPolicy = kikiapp.GeneralPolicy()
 		if options.configure != nil {
 			options.configure(&cfg)
 		}

@@ -93,7 +93,8 @@ owns replay and coverage limits.
 The configured branch and literal Markdown path supply a typed reply
 preference under the
 [external memory decision](../adr/external-markdown-memory-authority.md).
-Foreground OpenAI General snapshots the selected entry with its source path
+The [foreground OpenAI composition](../../kiki-rio/internal/riocomposition/external_memory.go)
+snapshots the selected entry with its source path
 and full revision when it admits input. An accepted refresh can change the
 next eligible turn. It leaves prior turns scoped to the revision they
 observed and has no path to speech, provider invocation or tool dispatch.
@@ -111,8 +112,11 @@ and operator commands are documented in the
 ## Conversation and media providers
 
 Voice setup establishes provider transport and audio settings with empty
-instructions and offers. At turn admission, the selected module supplies the
-instruction text, definition revision, and the catalog for that interaction.
+instructions and offers. Rio can accept connections and activity definitions
+before an application supplies a conversation policy. The Kiki launcher
+installs the General definition and authorized conversation offers for its
+realtime General paths. For registered activities, the selected module
+supplies the instruction text, definition revision, and catalog.
 The service adds authorized context as data and checks the captured publication
 again before execution. OpenAI encodes the definition on its response request.
 Grok installs the same definition before committing audio and before a tool
@@ -125,7 +129,7 @@ offers authorized at that stage.
 | General conversation and application tools | The [Kiki interaction policy](../../kiki-rio/internal/kikiapp/interaction.go) supplies General preferences and service-owned offers where the application enables them. OpenAI General retains its end tool. |
 | Standalone Core compatibility | The [DCS route](../../kiki-rio/internal/voice/dcs_interaction.go) supplies the admitted definition, verifies authority and qualifies observations against Core. |
 | Pilot alerts, flight notes and mission reminders | The [Core module policy](../../kiki-rio/internal/coremodule/pilot_policy.go) owns operation-scoped application state and returns tool results or announcements. Rio owns the output slot and schedules announcements with the same input and playback rules as other conversation output. |
-| Training composition | Frontend and Integration use the same [native Training owner](../../crates/kiki-desktop/src/client_training.rs) for role inputs, scene and progression. Rio runs generic model tasks, speech synthesis and playback receipt validation. Standalone Training requires the protected owner before voice Start. |
+| Training composition | Frontend and Integration use the same [native Training owner](../../crates/kiki-desktop/src/client_training.rs) for role inputs, scene and progression. Rio runs generic model tasks, speech synthesis and playback receipt validation. Standalone Training requires the protected owner before voice Start. The old Go scene writer is a test fixture. |
 | Provider encoding and settlement | The OpenAI and Grok codecs own event shape, correlation and history edits. The client activity model task forwards correlated argument deltas only for opted-in public output. Rio owns cancellation and settles already dispatched effects under their original authority. |
 
 The CLI composes the [manual Core activity](../../kiki-rio/internal/voice/dcs_composition.go)

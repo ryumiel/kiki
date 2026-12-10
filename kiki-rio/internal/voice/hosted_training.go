@@ -93,7 +93,7 @@ func (s *voiceService) beginHostedBriefing(op *voiceOperation) {
 	if s.operation != op || op.briefing == nil || !op.briefing.current(s) {
 		return
 	}
-	state := s.training.current(op)
+	state := op.currentTraining()
 	if state == nil {
 		s.loseReason("training_voice_unavailable")
 		return

@@ -105,7 +105,8 @@ type providerAction struct {
 	providerActionID
 	pcm               []byte
 	instructions      string
-	legacyInteraction func(*interaction.TurnContext) interaction.Definition
+	preference        interaction.Preference
+	defineInteraction func(*interaction.TurnContext) interaction.Definition
 	dispatch          *providerDispatch
 	cutoff            inputCutoff
 	response          string
