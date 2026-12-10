@@ -12,7 +12,7 @@ During client migration, the initiating app sends its configured prompt pair
 once at Start. In a shared conversation, the selected voice client supplies both
 prompt sets with its first voice request. See the [delivery sequence](../roadmap/kiki-rio.md).
 
-The current same-host DCS path uses [Rio-defined tools](../../kiki-rio/internal/voice/dcs_turn.go)
+The current same-host DCS path uses [Core module tool definitions](../../kiki-rio/internal/coremodule/relay_catalog.go)
 and a [configured, authenticated route to Core](../../kiki-rio/internal/voice/dcs.go).
 Core already owns simulator state, validation, and execution. Provider publication,
 Integration relay, and the shared activity and routing rules below describe the

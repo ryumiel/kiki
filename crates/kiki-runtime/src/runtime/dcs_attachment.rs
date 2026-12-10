@@ -76,7 +76,7 @@ pub(crate) fn rejection_reason(
 #[cfg(test)]
 #[test]
 fn scoped_intents_match_the_existing_go_action_surface() {
-    let source = include_str!("../../../../kiki-rio/internal/voice/dcs_turn.go");
+    let source = include_str!("../../../../kiki-rio/internal/coremodule/relay_catalog.go");
     let mut advertised = Vec::new();
     for name in ["dcsComms", "dcsChecklists", "dcsJester"] {
         let declaration = format!("var {name} = []string{{");
