@@ -109,6 +109,11 @@ func (s *voiceService) handleActivityRequest(p *voiceAttachment, m object) error
 
 func (s *voiceService) applyActivity(p *voiceAttachment, request object) string {
 	before := s.activities.selection
+	if a := s.activities.client; before.kind == activityClient && a != nil && a.incarnation != "" &&
+		a.definition.id == "flight_training" && request["activity"] == a.definition.id && request["op"] == "end" {
+		s.retireClientActivityOwner(a.definition.publication.peer, false)
+		return "ok"
+	}
 	result := s.changeActivity(p, request)
 	if s.activities.selection == before {
 		return result

@@ -456,6 +456,7 @@
             "driven": {
               "const": true
             },
+            "activity_revision": { "$ref": "#/definitions/sequence" },
             "publication_id": {
               "$ref": "#/definitions/conversation_id"
             },
@@ -1077,7 +1078,7 @@
               "$ref": "#/definitions/conversation_id"
             },
             "event": {
-              "const": "played"
+              "enum": ["played", "interrupted"]
             },
             "media_epoch": {
               "allOf": [
@@ -1109,7 +1110,7 @@
             },
             "samples": {
               "type": "integer",
-              "minimum": 1,
+              "minimum": 0,
               "maximum": 2147483647
             }
           },
@@ -1125,6 +1126,10 @@
             "output_id",
             "samples"
           ],
+          "if": { "properties": { "event": { "const": "played" } } },
+          "then": {
+            "properties": { "samples": { "type": "integer", "minimum": 1 } }
+          },
           "additionalProperties": false
         },
         {

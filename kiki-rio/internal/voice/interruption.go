@@ -60,9 +60,9 @@ func (p *pendingPlaybackPublication) written() bool {
 	return p.delivery.sent > 0
 }
 
-// A claimed role frame may already be visible to the peer even though the
+// A claimed frame may already be visible to the peer even though the
 // writer has not yet recorded the result. This is not publication evidence.
-func (p *pendingPlaybackPublication) roleClaimedOrWritten() bool {
+func (p *pendingPlaybackPublication) claimedOrWritten() bool {
 	p.delivery.frames.Lock()
 	defer p.delivery.frames.Unlock()
 	return p.delivery.sent > 0 || p.delivery.inFlightEnd > 0
@@ -126,8 +126,8 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 		for epoch, peer := range s.fences {
 			pending := epoch.retiredPlayback
 			if peer == p && pending != nil && pending.operation == op && pending.output == output {
-				if pending.delivery.role {
-					return pending.roleClaimedOrWritten(), nil
+				if pending.delivery.role || pending.delivery.activityOutput != nil {
+					return pending.claimedOrWritten(), nil
 				}
 				return pending.written(), nil
 			}
@@ -316,6 +316,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	s.observeCorrection(correction)
 	s.prepareDCSExplicitCorrection(correction)
 	s.rememberTrainingInterruption(p, delivery, report.samples, !report.delete)
+	s.reportClientActivityInterruption(delivery, report.samples)
 	p.output, p.outputSamples, p.played, p.delivery = 0, 0, 0, nil
 	s.retirePilot()
 	if err := s.revokeDelivery(p); err != nil {

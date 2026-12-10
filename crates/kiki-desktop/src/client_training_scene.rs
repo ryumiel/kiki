@@ -125,6 +125,24 @@ impl Scene {
         self.turn == Some(turn) && self.position == position
     }
 
+    pub fn reserved(&self, turn: Turn, request: i32) -> bool {
+        self.turn == Some(turn)
+            && self.reservation.as_ref().is_some_and(|reservation| {
+                reservation.turn == turn && reservation.request == request
+            })
+    }
+
+    pub fn finalize_preview(&mut self, turn: Turn, request: i32, words: String) -> bool {
+        if !self.reserved(turn, request) {
+            return false;
+        }
+        self.reservation
+            .as_mut()
+            .expect("matched reservation")
+            .words = words;
+        true
+    }
+
     pub fn allows(&self, turn: Turn, position: Position, action: Action, text: &str) -> bool {
         if !self.current(turn, position) || self.reservation.is_some() {
             return false;
@@ -246,6 +264,18 @@ impl Scene {
         }
     }
 
+    pub fn interrupted(&mut self, turn: Turn, request: i32, samples: u32) {
+        if !self.reserved(turn, request) {
+            return;
+        }
+        self.retire_output(request);
+        self.remember(if samples == 0 {
+            "Playback interrupted without a verified position.".to_owned()
+        } else {
+            format!("Playback interrupted after {samples} samples. No complete receipt.")
+        });
+    }
+
     pub fn played(&mut self, turn: Turn, request: i32, output: i32, samples: u32) -> bool {
         if !self.reservation.as_ref().is_some_and(|r| {
             self.turn == Some(turn)
@@ -267,12 +297,15 @@ impl Scene {
             Action::Complete => self.position.stage = Stage::Complete,
             _ => {}
         }
-        self.recent
-            .push(reservation.words.chars().take(400).collect());
+        self.remember(reservation.words.chars().take(400).collect());
+        true
+    }
+
+    fn remember(&mut self, text: String) {
+        self.recent.push(text);
         if self.recent.len() > 2 {
             self.recent.remove(0);
         }
-        true
     }
 
     pub fn assess(&mut self, turn: Turn, advisory: Advisory, summary: String) -> bool {
@@ -301,6 +334,32 @@ mod tests {
             media_epoch: epoch,
             number,
         }
+    }
+
+    #[test]
+    fn interrupted_preview_retains_pending_repeat_without_advancing() {
+        let mut scene = Scene::default();
+        scene.media(1);
+        let briefing = turn(1, 1);
+        reserve(&mut scene, briefing, Action::Brief, 11);
+        assert!(scene.accept(briefing, 11));
+        assert!(scene.bind(11, 21));
+        assert!(scene.played(briefing, 11, 21, 12));
+
+        let preview = turn(1, 2);
+        reserve(&mut scene, preview, Action::Clearance, 12);
+        assert!(scene.accept(preview, 12));
+        scene.interrupted(preview, 12, 3);
+        assert!(scene.media(2));
+        assert!(scene.begin(turn(2, 1)));
+        assert_eq!(scene.position().pending, Some(Action::Clearance));
+        assert_eq!(scene.position().stage, Stage::Initial);
+        assert!(scene
+            .recent
+            .last()
+            .unwrap()
+            .contains("interrupted after 3 samples"));
+        assert!(!scene.played(preview, 12, 22, 3));
     }
 
     fn reserve(scene: &mut Scene, turn: Turn, action: Action, request: i32) {

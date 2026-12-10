@@ -277,25 +277,18 @@ speech uses a separate persistent Realtime voice session so private assessment
 cannot occupy or delay the tower's playback entitlement. Director and Instructor
 use minimal reasoning where configured, without a cloud latency guarantee.
 
-The [Kiki Training application owner](../../kiki-rio/internal/voice/training_application.go)
-runs on Go Rio's serialized dispatch. It selects a writer for each activity and
-creates the drill scene at Start. Both the standalone listener and the Rio
-instance used by desktop or headless enter through this owner. Provider workers
-receive snapshots and return associated decisions and private results. The
-[voice runtime](../../kiki-rio/internal/voiceruntime/playback.go) supplies
-provider-neutral task execution and playback evidence. The owner uses verified
-playback matched to the current reservation to advance the drill.
+The native Training attachment keeps the paired scene across a media pause
+or handoff. Rio fences retired operations and validates playback receipts.
+The owner advances the drill on a verified receipt for its current
+reservation. Private assessment failure marks evidence unavailable and leaves
+tower playback available. See the
+[Training state ownership decision](../adr/standalone-training-state-ownership.md)
+for the owner lifetime and supported rollback.
 
-A recoverable shared voice pause or successful handoff preserves the scene.
-Retiring the operation clears it and invalidates late results and progression
-receipts. See the [Training state ownership decision](../adr/standalone-training-state-ownership.md)
-for the retirement rules. Private assessment failure marks evidence unavailable
-without blocking tower behavior. Native and remote clients use the same single supported
-v2 application protocol; mismatches fail without old-peer fallback.
-The standalone Go v3 service also offers an explicit, Core-free
-[Fallon Training route](../../kiki-rio/README.md#fallon-training) with its own
-host-local operation and local tower voice. Its availability does not migrate
-the desktop client or establish live or physical qualification.
+The explicit standalone
+[Fallon Training route](../../kiki-rio/README.md#fallon-training) enters the
+[Go Training owner](../../kiki-rio/internal/voice/training_application.go)
+and uses a host-local operation and role voice.
 
 The training spec defines the first drill, implemented through the directed
 adapter and native client. Runtime support does not establish completion of its

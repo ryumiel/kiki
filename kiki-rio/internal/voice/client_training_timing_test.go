@@ -25,7 +25,7 @@ func TestTrainingOwnerTimingComparison(t *testing.T) {
 		testTrainingStreamPreview(t, true, false, false, true, false, false)
 		t.Log("hosted: interruption admitted the next input while Director completion was held; releasing the old terminal yielded no further synthesis, PCM, completion or playback credit")
 	})
-	for _, mode := range []string{"onset", "partial", "synthesis"} {
+	for _, mode := range []string{"onset", "partial", "synthesis", "failed-terminal", "failed-synthesis"} {
 		t.Run("native/"+mode, func(t *testing.T) { testIncrementalTrainingTiming(t, mode) })
 	}
 }
@@ -73,7 +73,11 @@ func testIncrementalTrainingTiming(t *testing.T, mode string) {
 		case <-ctx.Done():
 			return
 		}
-		args, _ := json.Marshal(object{"action": "clearance", "text": trainingLessonClearance, "slow": false})
+		action := "clearance"
+		if mode == "failed-terminal" {
+			action = "clarify"
+		}
+		args, _ := json.Marshal(object{"action": action, "text": trainingLessonClearance, "slow": false})
 		write(object{"type": "response.done", "response": object{"id": response, "status": "completed",
 			"metadata": object{"request": request}, "output": []object{
 				{"type": "function_call", "id": item, "name": tool, "arguments": string(args)},
@@ -136,6 +140,9 @@ func testIncrementalTrainingTiming(t *testing.T, mode string) {
 			close(synthesis)
 			select {
 			case <-synthesisDone:
+				if mode == "failed-synthesis" {
+					return nil, errTrainingVoice
+				}
 				return testPCM(48, 13), nil
 			case <-ctx.Done():
 				close(synthesisCanceled)
@@ -188,12 +195,41 @@ func testIncrementalTrainingTiming(t *testing.T, mode string) {
 	}
 	speechTask := ownerMediaTask(media, turn["turn"].(string), prefix)
 	speechTask["model_request_id"] = model
+	if mode == "failed-terminal" {
+		close(directorDone)
+		p.answer(model, "unavailable")
+		p.answer(p.request("preview", speechTask), "stale")
+		p.send(object{"type": "heartbeat"})
+		p.untilWithout("heartbeat", nil, "output_audio", "output_done")
+		select {
+		case <-synthesis:
+			t.Fatal("a preview entered synthesis after a contradictory terminal")
+		default:
+		}
+		return
+	}
 	preview := p.request("preview", speechTask)
 	p.answer(preview, "ok")
 	awaitActivityTiming(t, f.ctx, synthesis, "synthesis dispatch")
+	if mode == "failed-synthesis" {
+		close(directorDone)
+		result := p.answer(model, "executed")
+		final := ownerMediaTask(media, turn["turn"].(string), result["output"].(object)["text"].(string))
+		delete(final, "slow")
+		final["preview_request_id"] = preview
+		finalID := p.request("finalize", final)
+		wait := p.request("preview", speechTask)
+		p.answer(wait, "unavailable")
+		close(synthesisDone)
+		p.answer(finalID, "unavailable")
+		p.untilWithout("activity_state", object{"unavailable_client_activity": "flight_training"}, "output_audio", "output_done")
+		p.admission()
+		return
+	}
 	var first object
 	if mode != "synthesis" {
 		close(synthesisDone)
+		p.until("client_activity_fact", object{"event": "speech_admitted", "request_id": float64(preview)})
 		first = p.untilWithout("output_audio", nil, "output_done")
 		if first["start_sample"] != float64(0) {
 			t.Fatal(first)
@@ -206,6 +242,7 @@ func testIncrementalTrainingTiming(t *testing.T, mode string) {
 				"utterance_id": 2, "interruption": object{"kind": "none"}})
 		} else {
 			stopAndStart(p.peer, op, 104, 2, estimatedStop(first["output_id"], 1))
+			p.until("client_activity_fact", object{"event": "interrupted", "request_id": float64(preview), "samples": float64(1)})
 		}
 		p.untilWithout("reply", object{"request_id": float64(104), "result": "ok"}, "output_audio", "output_done")
 		awaitActivityTiming(t, f.ctx, primaryCanceled, "cancellation of the Director lease")
@@ -238,7 +275,6 @@ func testIncrementalTrainingTiming(t *testing.T, mode string) {
 	delete(final, "slow")
 	final["preview_request_id"] = preview
 	complete := p.request("finalize", final)
-	p.until("client_activity_fact", object{"event": "speech_admitted", "request_id": float64(preview)})
 	tail := p.until("output_audio", nil)
 	done := p.until("output_done", nil)
 	output := p.answer(complete, "executed")["output"].(object)

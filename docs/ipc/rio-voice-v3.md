@@ -506,13 +506,17 @@ With **client-activity-output/1**, a primary model request can opt in using
 to the activity owner. The owner may validate a complete phrase and send
 **preview** with the originating model request ID. Rio synthesizes the
 phrase and can deliver PCM before the model completes. The advisory lane
-continues to return only its private terminal result.
+continues to return only its private terminal result. For driven registration,
+Rio can require the displayed activity revision and an idle selection before
+changing the registration.
 
 After a matching successful model terminal, the owner may send **finalize**
 with the preview request ID and full approved text. The text must start
 with the played prefix. Rio synthesizes the remaining text into the same
 output and completes it. The **speech_admitted** and **played** facts identify
-the preview request. A preview alone cannot complete playback or earn
+the preview request. An **interrupted** fact identifies the same request and
+its accepted playback position when the current delivery stops. A preview
+alone cannot complete playback or earn
 credit. A mismatched terminal retires the preview. Interruption, End or
 media loss fence both the model and synthesis and discard their late output.
 
@@ -647,7 +651,8 @@ closes the attachment if a partial frame makes retirement unsafe or Rio's
 settlement receipt fails to arrive. Recovery then authenticates and negotiates
 on a new connection.
 
-An explicit spoken Fallon Start selects the activity if needed and retires
+In hosted compatibility mode, a spoken Fallon Start selects the activity
+if needed and retires
 the current provider operation. Rio keeps the protected attachment,
 conversation, and voice owner. Once the hosted provider is ready, Rio starts
 one instructor briefing bound to that owner's voice revision. Rio uses the

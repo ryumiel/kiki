@@ -54,6 +54,17 @@ type clientActivityOutput struct {
 	request  int
 }
 
+// The actor cancels the activity context when its publication retires.
+// Enrollment can also be revoked externally before the actor sees the closure.
+func (o *clientActivityOutput) authorized() bool {
+	return o.activity.ownerAuthorized()
+}
+
+func (a *clientActivity) ownerAuthorized() bool {
+	owner := a.definition.publication.peer
+	return a.ctx.Err() == nil && owner.capabilityEnrollment.active() && !pairingRevoked(owner.conn)
+}
+
 type clientActivityModel func(context.Context, int, string, string, object, func(string) bool) (object, error)
 type clientActivitySpeech func(context.Context, string, bool) ([]byte, error)
 
@@ -324,7 +335,7 @@ func (s *voiceService) currentClientActivityJob(a *clientActivity, m clientActiv
 	return s.activities.client == a && m.op != nil && m.op == s.operation &&
 		m.peer == s.current && m.epoch == m.peer.epoch && !m.epoch.revoked.Load() &&
 		a.media.id == m.id && (!exactTurn || (!a.ownerCapture && a.ownerTurn == turn)) &&
-		a.ctx.Err() == nil
+		a.ownerAuthorized()
 }
 
 func (s *voiceService) finishClientActivityJob(job clientActivityJob) {
@@ -358,8 +369,11 @@ func (s *voiceService) finishClientActivityJob(job clientActivityJob) {
 			}
 			if job.publicModel != 0 && a.publicModel == job.publicModel {
 				a.publicModelComplete = reply["result"] == "executed"
-				failedSpeech = !a.publicModelComplete && s.generation != nil &&
-					s.generation.activityPreview != nil && s.generation.activityPreview.model == job.publicModel
+				if !a.publicModelComplete {
+					a.publicModel = 0
+					failedSpeech = s.generation != nil && s.generation.activityPreview != nil &&
+						s.generation.activityPreview.model == job.publicModel
+				}
 			}
 		} else if s.generation == job.audioGen {
 			if s.roleTimedOut() {

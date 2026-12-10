@@ -71,8 +71,10 @@ func validClientActivityRequest(m object) bool {
 	case "register":
 		_, validDefinition := decodeActivityDefinition(m)
 		_, drivenPresent := m["driven"]
+		revision, revisionPresent := m["activity_revision"]
 		items, ok := m["capability_ids"].([]any)
-		return fields(m, selected+" publication_id instructions capability_ids", "driven") && (!drivenPresent || m["driven"] == true) &&
+		return fields(m, selected+" publication_id instructions capability_ids", "driven activity_revision") &&
+			(!drivenPresent || m["driven"] == true) && (!revisionPresent || m["driven"] == true && validVoiceRevision(revision)) &&
 			operation(m["publication_id"]) && validDefinition && ok && len(items) <= maxCapabilities && !slices.ContainsFunc(items, func(id any) bool { return !isCapabilityID(id) })
 	case "select", "start":
 		return fields(m, selected+" activity_revision", "") && validVoiceRevision(m["activity_revision"])
@@ -120,6 +122,17 @@ func (s *voiceService) handleClientActivity(p *voiceAttachment, m object) error 
 
 func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object) string {
 	if m["op"] == "register" {
+		if revision, guarded := m["activity_revision"]; guarded {
+			if !slices.Contains(p.activityFeatures, clientActivityOutputFeature) {
+				return "unavailable"
+			}
+			if relayWireID(revision) != s.activities.selectionRevision {
+				return "stale"
+			}
+			if s.activities.selection.kind != activityNone {
+				return "already_selected"
+			}
+		}
 		if p.activityObserver && m["driven"] != true {
 			return "unavailable"
 		}

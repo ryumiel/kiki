@@ -1,9 +1,23 @@
 package voice
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 )
+
+func (s *voiceService) reportClientActivityInterruption(delivery *deliveryState, samples int) {
+	output := delivery.activityOutput
+	if output == nil || output.activity != s.activities.client || delivery.activityPlayed ||
+		!slices.Contains(output.activity.definition.publication.peer.activityFeatures, clientActivityOutputFeature) {
+		return
+	}
+	s.ownerFact(output.activity, object{
+		"event": "interrupted", "media_epoch": strconv.FormatUint(output.media.id, 10),
+		"operation_id": output.media.op.state.id, "turn": strconv.FormatUint(output.turn, 10),
+		"request_id": output.request, "output_id": output.media.peer.output, "samples": samples,
+	})
+}
 
 type clientActivityModelDelta struct {
 	job  clientActivityJob
@@ -50,7 +64,6 @@ func (s *voiceService) finalizeClientActivityPreview(job clientActivityJob, prev
 	}
 	job.audioGen, job.text = g, text
 	preview.final = &job
-	s.admitClientActivitySpeech(job)
 	if preview.ready {
 		s.launchClientActivityTail(job, preview)
 	}
@@ -66,16 +79,19 @@ func (s *voiceService) finishClientActivityPreview(job clientActivityJob) {
 		}
 		return
 	}
-	if s.roleTimedOut() {
-		s.loseTrainingTimeout()
-		return
-	}
-	if job.err != nil || !validClientActivityPCM(job.audio) {
-		s.retireClientActivityOwner(job.activity.definition.publication.peer, true)
+	if s.roleTimedOut() || job.err != nil || !validClientActivityPCM(job.audio) {
+		if preview.final != nil {
+			final := *preview.final
+			final.err = errTrainingVoice
+			s.finishClientActivityJob(final)
+		} else {
+			s.retireClientActivityOwner(job.activity.definition.publication.peer, true)
+		}
 		return
 	}
 	part := clientActivityPart
 	s.onProvider(providerFact{kind: factCreated, token: g.token, response: part.item})
+	s.admitClientActivitySpeech(job)
 	s.onProvider(providerFact{kind: factPCM, token: g.token, response: part.item, part: part, pcm: job.audio})
 	if s.generation == g {
 		preview.ready = true

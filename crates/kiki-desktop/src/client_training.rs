@@ -38,7 +38,7 @@ enum Request {
     Fault(Turn),
     Speak(Input, Action, String, bool),
     Preview(Input, i32, Preview),
-    Finalize(Input, Action, String, i32),
+    Finalize(Input, String, i32),
 }
 
 #[derive(Clone)]
@@ -87,12 +87,8 @@ impl Training {
 
     fn project_owner(&self) {
         if let Some(source) = &self.source {
-            let setting = std::env::var_os("KIKI_CLIENT_TRAINING");
-            let staged = setting.as_deref() == Some(std::ffi::OsStr::new("1"));
             source.set_training_owner(crate::client_state::TrainingOwner {
-                ready: crate::client::client_training_allowed()
-                    && self.enabled
-                    && (self.incremental || staged),
+                ready: crate::client::client_training_allowed() && self.incremental,
                 active: self.incarnation.is_some(),
             });
         }
@@ -113,6 +109,15 @@ impl Training {
     pub(super) fn observe_availability(&mut self, unavailable: Option<&str>) {
         if self.incarnation.is_some() && unavailable == Some(ID) {
             self.notify_loss();
+            self.reset(false);
+        }
+    }
+
+    pub(super) fn observe_selection(&mut self, selection: Option<&activity::Selection>) {
+        if self.incarnation.is_some()
+            && self.owner_reply.is_none()
+            && !matches!(selection, Some(activity::Selection::FlightTraining))
+        {
             self.reset(false);
         }
     }
@@ -200,6 +205,11 @@ impl Training {
                 frame["instructions"] = json!("Client-owned radio training");
                 frame["capability_ids"] = json!([]);
                 frame["driven"] = json!(true);
+                if self.incremental {
+                    if let Some(revision) = &self.expected_revision {
+                        frame["activity_revision"] = json!(revision);
+                    }
+                }
                 "register"
             }
             Request::Select | Request::Start | Request::Release => {
@@ -264,10 +274,14 @@ impl Training {
             }
             Request::Preview(input, model, preview) => {
                 self.bind_media(&mut frame, input.turn)?;
-                if !self
-                    .scene
-                    .allows(input.turn, input.position, preview.action, &input.text)
-                {
+                if !self.scene.reserve(
+                    input.turn,
+                    input.position,
+                    preview.action,
+                    &input.text,
+                    preview.phrase.clone(),
+                    id,
+                ) {
                     return None;
                 }
                 frame["model_request_id"] = json!(model);
@@ -276,16 +290,12 @@ impl Training {
                 self.preview = Some((id, preview.clone()));
                 "preview"
             }
-            Request::Finalize(input, action, words, preview) => {
+            Request::Finalize(input, words, preview) => {
                 self.bind_media(&mut frame, input.turn)?;
-                if !self.scene.reserve(
-                    input.turn,
-                    input.position,
-                    *action,
-                    &input.text,
-                    words.clone(),
-                    *preview,
-                ) {
+                if !self
+                    .scene
+                    .finalize_preview(input.turn, *preview, words.clone())
+                {
                     return None;
                 }
                 frame["preview_request_id"] = json!(preview);
@@ -313,7 +323,7 @@ impl Training {
         let Some(request) = self.sent.remove(&id) else {
             return false;
         };
-        if let Request::Finalize(_, _, _, preview) = &request {
+        if let Request::Finalize(_, _, preview) = &request {
             self.scene.retire_output(*preview);
         } else {
             self.scene.retire_output(id);
@@ -382,7 +392,13 @@ impl Training {
         }
         let output = &value["output"];
         match request {
-            Request::Director(input, _) if self.scene.current(input.turn, input.position) => {
+            Request::Director(input, _)
+                if self.scene.current(input.turn, input.position)
+                    || self
+                        .preview
+                        .as_ref()
+                        .is_some_and(|(id, _)| self.scene.reserved(input.turn, *id)) =>
+            {
                 self.waiting
                     .retain(|request| !matches!(request, Request::Preview(..)));
                 self.arguments.clear();
@@ -390,12 +406,13 @@ impl Training {
                 match direction(output, input.position.stage) {
                     Some((action, words, slow))
                         if value["result"] == "executed"
-                            && self.scene.allows(
-                                input.turn,
-                                input.position,
-                                action,
-                                &input.text,
-                            ) =>
+                            && (preview.is_some()
+                                || self.scene.allows(
+                                    input.turn,
+                                    input.position,
+                                    action,
+                                    &input.text,
+                                )) =>
                     {
                         let next = match preview {
                             Some((id, preview))
@@ -403,7 +420,7 @@ impl Training {
                                     && slow == preview.slow
                                     && words.starts_with(&preview.phrase) =>
                             {
-                                Request::Finalize(input, action, words, id)
+                                Request::Finalize(input, words, id)
                             }
                             Some(_) => Request::Fault(input.turn),
                             None => Request::Speak(input, action, words, slow),
@@ -427,6 +444,7 @@ impl Training {
                 );
             }
             Request::Preview(input, ..) if value["result"] != "ok" => {
+                self.scene.retire_output(id);
                 if self
                     .preview
                     .as_ref()
@@ -435,7 +453,7 @@ impl Training {
                     self.preview = None;
                 }
                 self.waiting.retain(|request| {
-                    !matches!(request, Request::Finalize(_, _, _, preview) if *preview == id)
+                    !matches!(request, Request::Finalize(_, _, preview) if *preview == id)
                 });
                 if value["result"] == "unavailable"
                     && self.scene.current(input.turn, input.position)
@@ -444,7 +462,7 @@ impl Training {
                 }
             }
             Request::Speak(input, ..) => self.speech_reply(input, id, &value),
-            Request::Finalize(input, _, _, preview) => self.speech_reply(input, preview, &value),
+            Request::Finalize(input, _, preview) => self.speech_reply(input, preview, &value),
             _ => {}
         }
     }
@@ -531,7 +549,7 @@ impl Training {
                     }
                 }
             }
-        } else if value["event"] == "played" {
+        } else if matches!(value["event"].as_str(), Some("played" | "interrupted")) {
             if let (Some(request), Some(output), Some(samples)) = (
                 integer(&value["request_id"]),
                 integer(&value["output_id"]),
@@ -539,7 +557,11 @@ impl Training {
                     .as_u64()
                     .and_then(|n| u32::try_from(n).ok()),
             ) {
-                self.scene.played(turn, request, output, samples);
+                if value["event"] == "played" {
+                    self.scene.played(turn, request, output, samples);
+                } else {
+                    self.scene.interrupted(turn, request, samples);
+                }
             }
         }
     }

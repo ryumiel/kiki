@@ -159,7 +159,7 @@ to all clients. To move between activities, the user must end the current one an
 a separate request to start the next.
 
 - **DCS.** **DCS 활동 종료** ends the selected Rio activity and withdraws its DCS lookups and commands. The shared conversation continues in General. DCS World, the current mission, Core, Integration, local PTT, and shortcuts continue. Preserve the configured fallback to Rio after local recognition fails and the system-agent channel’s direct route to Rio. A paired Frontend observer can end the activity from Conversation while another client keeps voice.
-- **Flight Training.** Rio hosts the existing Fallon departure drill. “Enable Flight Training” selects the activity and waits. With DCS inactive, “Start Flight Training” or “Start the Fallon drill” begins the briefing. The pilot makes the departure call, hears the clearance, reads it back, and can retry. After completing the drill, Flight Training stays selected so the pilot can ask for a review of the latest attempt. “End Flight Training” ends the activity. [Fallon lesson card](../specs/radio-training-fallon-departure.md) · [Radio Training qualification](../specs/radio-training.md)
+- **Flight Training.** The native client that starts the Fallon drill owns its scene. Select Flight Training through the shared activity controls, then request the briefing from the active voice device. After completion, Training stays selected for a review of the latest attempt. Any paired client can end the current drill from the shared activity controls. Hosted compatibility also accepts spoken Enable, Start and End. [Fallon lesson card](radio-training-fallon-departure.md) · [Training state ownership](../adr/standalone-training-state-ownership.md)
 
 ### Choosing the DCS simulator
 

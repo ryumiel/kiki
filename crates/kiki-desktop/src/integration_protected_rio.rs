@@ -34,12 +34,14 @@ pub(super) fn training_from_menu(app: &tauri::AppHandle, start: bool) {
     tauri::async_runtime::spawn(async move {
         let Some(client) = app.try_state::<ClientState>() else { return; };
         let owner = client.training_owner();
+        let expected_revision = client.snapshot().shared_activity.as_ref()
+            .map(|view| view.activity_revision.to_string());
         let (available, operation) = if start {
-            (owner.ready, ClientActivityOperation::TrainingStart { expected_revision: None })
+            (owner.ready, ClientActivityOperation::TrainingStart { expected_revision: expected_revision.clone() })
         } else {
-            (owner.active, ClientActivityOperation::TrainingEnd)
+            (owner.active, ClientActivityOperation::TrainingEnd { expected_revision: expected_revision.clone() })
         };
-        if !available {
+        if !available || expected_revision.is_none() {
             let message = "The connected Rio has no available client-owned Training activity".to_owned();
             #[cfg(windows)]
             super::integration_rio::restart_notice(&app, message).await;

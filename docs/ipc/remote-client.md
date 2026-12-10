@@ -152,7 +152,7 @@ and the host's role voice provider. The Go guide covers
 [Apple Silicon role voice setup](../../kiki-rio/README.md#fallon-training) and
 [Windows role voice qualification](../../kiki-rio/README.md#qualify-windows-training-synthesis).
 Keep the host in General mode. In Frontend, select **Flight Training**.
-In Integration, use **Start Flight Training** from the native menu.
+In Integration, use the shared activity controls or the native menu.
 Select the voice device and ask for the briefing when voice is ready.
 The selected device can change during an active drill. The native client
 that started Training keeps the scene for the lifetime of its authoring

@@ -87,7 +87,12 @@ pub(crate) fn requested_training_change(
         Operation::End {
             activity: Activity::FlightTraining,
             activity_revision,
-        } if owner.active => Some((ClientActivityOperation::TrainingEnd, activity_revision)),
+        } if owner.active => Some((
+            ClientActivityOperation::TrainingEnd {
+                expected_revision: Some(activity_revision.clone()),
+            },
+            activity_revision,
+        )),
         _ => None,
     }
 }

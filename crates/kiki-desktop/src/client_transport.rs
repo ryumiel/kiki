@@ -2086,7 +2086,7 @@ impl Worker {
                 // Go can wait up to ten seconds for the provider commit.
                 "ptt_release" if self.endpoint.is_v3() => Duration::from_secs(12),
                 client_activity_transport::REQUEST
-                    if matches!(value["op"].as_str(), Some("speak" | "model")) =>
+                    if matches!(value["op"].as_str(), Some("speak" | "model" | "finalize")) =>
                 {
                     Duration::from_secs(33)
                 }
@@ -2426,7 +2426,14 @@ impl Worker {
                 self.training.start(expected_revision, reply);
                 return;
             }
-            client_activity_transport::Operation::TrainingEnd => {
+            client_activity_transport::Operation::TrainingEnd { expected_revision } => {
+                if expected_revision
+                    .as_ref()
+                    .is_some_and(|revision| !self.activities.owns_revision(revision))
+                {
+                    let _ = reply.send(Err(unavailable("The displayed Rio activity changed")));
+                    return;
+                }
                 self.training.end(reply);
                 return;
             }
@@ -2612,6 +2619,9 @@ impl Worker {
                             .as_ref()
                             .and_then(|state| state.unavailable_client_activity.as_deref()),
                     );
+                    if let Some(state) = &activity {
+                        self.training.observe_selection(state.selection.as_ref());
+                    }
                     update_snapshot(&self.snapshot, |snapshot| {
                         snapshot.shared_activity = activity
                     });
@@ -5982,9 +5992,10 @@ mod managed_windows_tests {
             }
             let features = json!({"optional_features":[device_capabilities::FEATURE,
                 client_activity_transport::FEATURE, client_training::FEATURE,
-                client_training::OBSERVER_FEATURE]});
+                client_training::OBSERVER_FEATURE, activity::FEATURE]});
             worker.training.negotiate(true, &features);
             worker.device_capabilities.negotiate(true, &features);
+            worker.activities = ActivityClient::from_hello(true, &features);
             worker.receive(
                 json!({"type":"conversation_snapshot","conversation_id":SHARED_CONVERSATION,
                 "seq":"0","state":{"operation_id":null,"activity":null},"history_truncated":false}),
@@ -6020,11 +6031,30 @@ mod managed_windows_tests {
                     "incarnation":"44444444444444444444444444444444"}));
             }
             assert_eq!(started.try_recv().unwrap().unwrap()["result"], "ok");
+            worker.receive(
+                json!({"type":"activity_state","conversation_id":SHARED_CONVERSATION,
+                "activity_revision":"2","state_revision":"2","cores":[],
+                "selection":{"activity":"flight_training"}}),
+            );
+            let (reply, mut stale_end) = oneshot::channel();
+            worker.command(Command::ClientActivity(
+                worker.snapshot.attachment_epoch(),
+                SHARED_CONVERSATION.into(),
+                client_activity_transport::Operation::TrainingEnd {
+                    expected_revision: Some("1".into()),
+                },
+                reply,
+            ));
+            assert!(stale_end.try_recv().unwrap().is_err());
+            worker.pump_client_training();
+            assert!(frames(&worker, client_activity_transport::REQUEST).is_empty());
             let (reply, mut ended) = oneshot::channel();
             worker.command(Command::ClientActivity(
                 worker.snapshot.attachment_epoch(),
                 SHARED_CONVERSATION.into(),
-                client_activity_transport::Operation::TrainingEnd,
+                client_activity_transport::Operation::TrainingEnd {
+                    expected_revision: Some("2".into()),
+                },
                 reply,
             ));
             worker.pump_client_training();
@@ -6038,6 +6068,25 @@ mod managed_windows_tests {
             );
             assert_eq!(ended.try_recv().unwrap().unwrap()["result"], "ok");
         }
+    }
+
+    #[test]
+    fn finalize_waits_for_the_rio_output_deadline() {
+        let mut worker = shared_settings_fixture(None);
+        let now = Instant::now();
+        let id = worker
+            .issue(
+                client_activity_transport::REQUEST,
+                json!({
+                    "op":"finalize", "conversation_id":SHARED_CONVERSATION,
+                    "activity_id":"fixture", "definition_revision":SHARED_CONVERSATION,
+                    "incarnation":SHARED_CONVERSATION, "operation_id":SHARED_CONVERSATION, "media_epoch":"1", "turn":"1",
+                    "text":"Synthetic completion.", "preview_request_id":17
+                }),
+                None,
+            )
+            .unwrap();
+        assert!(worker.pending[&id].deadline >= now + Duration::from_secs(33));
     }
 
     #[test]
