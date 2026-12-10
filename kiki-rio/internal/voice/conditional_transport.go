@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"math"
 	"unicode/utf8"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 // A new publication takes effect before its first observation. Retire alerts
@@ -15,16 +17,16 @@ func (s *voiceService) reconcileConditionalPublication(op *voiceOperation, missi
 	}
 	raw, err := json.Marshal(mission)
 	var binding coreBinding
-	if err != nil || json.Unmarshal(raw, &binding) != nil || !binding.matches(binding) {
+	if err != nil || json.Unmarshal(raw, &binding) != nil || !binding.Matches(binding) {
 		s.onConditionalObservation(conditionalObservation{operation: op})
 		return
 	}
-	if op.lastConditional != nil && !op.lastConditional.binding.matches(binding) {
+	if op.lastConditional != nil && !op.lastConditional.binding.Matches(binding) {
 		s.onConditionalObservation(conditionalObservation{operation: op})
 		return
 	}
 	for _, alert := range op.conditionalAlerts {
-		if !alert.binding.matches(binding) {
+		if !alert.binding.Matches(binding) {
 			s.onConditionalObservation(conditionalObservation{operation: op})
 			return
 		}
@@ -38,42 +40,16 @@ func (s *voiceService) reconcileNotePublication(op *voiceOperation, mission obje
 	}
 	raw, err := json.Marshal(mission)
 	var binding coreBinding
-	if err != nil || json.Unmarshal(raw, &binding) != nil || !binding.matches(binding) ||
-		(op.noteBinding.matches(op.noteBinding) && !op.noteBinding.matches(binding)) {
+	if err != nil || json.Unmarshal(raw, &binding) != nil || !binding.Matches(binding) ||
+		(op.noteBinding.Matches(op.noteBinding) && !op.noteBinding.Matches(binding)) {
 		s.onNoteObservation(noteObservation{operation: op})
 	}
 }
 
-// pilotAlertObservation is a Core-produced, mission-bound observation.
-type pilotAlertObservation struct {
-	NoteObservation      *coreNoteObservation `json:"note_observation"`
-	CurrentDestinationID *string              `json:"current_destination_id"`
-	OmittedCount         int                  `json:"omitted_count"`
-	Destinations         []struct {
-		ID         string   `json:"id"`
-		Label      string   `json:"label"`
-		ETAMinutes *float64 `json:"eta_minutes"`
-	} `json:"destinations"`
-	FuelLB        *float64        `json:"fuel_lb"`
-	WarningStates map[string]bool `json:"warning_states"`
-}
+type pilotAlertObservation = coremodule.PilotAlertObservation
+type coreNoteObservation = coremodule.NoteObservation
 
-type coreNoteObservation struct {
-	SortieID       string   `json:"sortie_id"`
-	ElapsedSeconds *float64 `json:"elapsed_seconds"`
-	AltitudeFT     *float64 `json:"altitude_ft"`
-	FuelLB         *float64 `json:"fuel_lb"`
-	Airborne       *bool    `json:"airborne"`
-	Landing        *struct {
-		EventID                  string   `json:"event_id"`
-		TimeBasis                string   `json:"time_basis"`
-		ElapsedSeconds           *float64 `json:"elapsed_seconds"`
-		FuelLB                   *float64 `json:"fuel_lb"`
-		FuelSampleElapsedSeconds *float64 `json:"fuel_sample_elapsed_seconds"`
-	} `json:"landing"`
-}
-
-func (o *coreNoteObservation) note(op *voiceOperation, binding coreBinding) noteObservation {
+func projectCoreNote(o *coreNoteObservation, op *voiceOperation, binding coreBinding) noteObservation {
 	result := noteObservation{operation: op, binding: binding}
 	if o == nil {
 		result.unavailable = true
@@ -126,7 +102,7 @@ func validCoreNoteObservation(value any) bool {
 		optionalFiniteNonnegative(landing["fuel_lb"]) && optionalFiniteNonnegative(landing["fuel_sample_elapsed_seconds"])
 }
 
-func (o *pilotAlertObservation) conditional(op *voiceOperation, binding coreBinding) conditionalObservation {
+func projectPilotAlert(o *pilotAlertObservation, op *voiceOperation, binding coreBinding) conditionalObservation {
 	result := conditionalObservation{operation: op, binding: binding}
 	if o == nil {
 		return result

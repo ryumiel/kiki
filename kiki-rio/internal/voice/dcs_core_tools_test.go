@@ -75,7 +75,7 @@ func TestOwnedDCSUsesCoreCatalogAndCallsOnce(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	turn := &dcsTurn{ctx: ctx, route: route, attachment: &integrationDCSConn{ctx: ctx}, actions: true}
-	turn.baseline.Store(&baseline)
+	turn.core.Baseline.Store(&baseline)
 	if err := turn.loadCoreCatalog(ctx, baseline); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestCoreObservationProofControlsReadDelivery(t *testing.T) {
 		{"missing snapshot", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := proof.matches(binding, tc.validity); got != tc.want {
+			if got := proof.Matches(binding, tc.validity); got != tc.want {
 				t.Fatalf("matches = %t, want %t", got, tc.want)
 			}
 		})
@@ -159,8 +159,8 @@ func TestCoreReadRequiresValidObservationAndKeepsUnavailableData(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			turn := &dcsTurn{route: route, ctx: ctx}
-			turn.baseline.Store(&baseline)
-			turn.coreTools.Store(&ownedCoreCatalog{Tools: []object{{"id": "query_flight_state", "readOnly": true}}})
+			turn.core.Baseline.Store(&baseline)
+			turn.core.Catalog.Store(&ownedCoreCatalog{Tools: []object{{"id": "query_flight_state", "readOnly": true}}})
 			call := dcsToolCall{Name: "query_flight_state", Arguments: "{}", CallID: "read"}
 			result := turn.currentResult(call, turn.handle(ctx, call))
 			if tc.want == "" {
@@ -206,8 +206,8 @@ func TestFailedProofDoesNotFenceNextTurn(t *testing.T) {
 	defer cancel()
 	newTurn := func() *dcsTurn {
 		turn := &dcsTurn{route: route, ctx: ctx}
-		turn.baseline.Store(&baseline)
-		turn.coreTools.Store(&ownedCoreCatalog{Tools: []object{{"id": "query_flight_state", "readOnly": true}}})
+		turn.core.Baseline.Store(&baseline)
+		turn.core.Catalog.Store(&ownedCoreCatalog{Tools: []object{{"id": "query_flight_state", "readOnly": true}}})
 		return turn
 	}
 	call := dcsToolCall{Name: "query_flight_state", Arguments: "{}", CallID: "read"}
@@ -243,9 +243,9 @@ func TestWithdrawnProofRetiresTurnWithoutFencingFlight(t *testing.T) {
 		t.Fatal(err)
 	}
 	turn := &dcsTurn{route: route, ctx: context.Background()}
-	turn.baseline.Store(current)
+	turn.core.Baseline.Store(current)
 	call := dcsToolCall{Name: "query_flight_state", coreDescriptor: object{"readOnly": true}}
-	pending := &dcsObservation{proof: observationProof{Binding: binding, Scopes: map[string]string{"source": "v1"}}}
+	pending := &dcsObservation{Proof: observationProof{Binding: binding, Scopes: map[string]string{"source": "v1"}}}
 	if result := turn.qualifyResult(context.Background(), call, object{"status": "current"}, pending); result["reason"] != "observation_withdrawn" {
 		t.Fatalf("changed token was not withdrawn: %v", result)
 	}
@@ -258,8 +258,8 @@ func TestWithdrawnProofRetiresTurnWithoutFencingFlight(t *testing.T) {
 	}
 	// An SSE gap revokes this turn even if a later HTTP snapshot happens
 	// to contain the same binding and token.
-	turn.baseline.Store(nil)
-	pending.proof.Scopes["source"] = "v2"
+	turn.core.Baseline.Store(nil)
+	pending.Proof.Scopes["source"] = "v2"
 	if result := turn.qualifyResult(context.Background(), call, object{"status": "current"}, pending); result["reason"] != "observation_withdrawn" {
 		t.Fatalf("pre-gap reading survived reconnection: %v", result)
 	}
@@ -277,7 +277,7 @@ func TestOwnedCoreCatalogRejectsDifferentPlayer(t *testing.T) {
 		t.Fatal(err)
 	}
 	turn := &dcsTurn{route: route}
-	if err := turn.loadCoreCatalog(context.Background(), baseline); err == nil || turn.coreTools.Load() != nil {
+	if err := turn.loadCoreCatalog(context.Background(), baseline); err == nil || turn.core.Catalog.Load() != nil {
 		t.Fatal("accepted a different player's catalog")
 	}
 }
@@ -331,7 +331,7 @@ func TestOwnedCoreMutationLostReplyIsUnknownAndNotRetried(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	turn := &dcsTurn{ctx: ctx, route: route, attachment: &integrationDCSConn{ctx: ctx}, actions: true}
-	turn.baseline.Store(&baseline)
+	turn.core.Baseline.Store(&baseline)
 	if err := turn.loadCoreCatalog(ctx, baseline); err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +349,7 @@ func TestSupervisedMissingCatalogNeverFallsBack(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	turn := &dcsTurn{ctx: ctx, route: &DCSRoute{supervised: true}, attachment: &integrationDCSConn{ctx: ctx}, actions: true}
-	turn.baseline.Store(&baseline)
+	turn.core.Baseline.Store(&baseline)
 	call := dcsToolCall{Name: "execute_jester", Arguments: `{"intent":"JESTER.NAV_WPT_NEXT"}`, CallID: "action"}
 	if tools := turn.availableTools(false, false); len(tools) != 0 {
 		t.Fatalf("offered legacy tools without a Core catalog: %v", tools)
@@ -376,11 +376,11 @@ func TestOwnedCoreNativeCatalogPublishesMissionTime(t *testing.T) {
 	ctx := context.WithValue(base, coreAttachmentContextKey{}, attachment)
 	route.supervised = true
 	baseline, err := route.readContext(ctx)
-	if err != nil || !baseline.usable() {
+	if err != nil || !baseline.Usable() {
 		t.Fatalf("native Core baseline unavailable: %v", err)
 	}
 	turn := &dcsTurn{ctx: ctx, route: route, attachment: attachment}
-	turn.baseline.Store(&baseline)
+	turn.core.Baseline.Store(&baseline)
 	current, err := turn.verifyBinding()
 	if err != nil || current == nil {
 		t.Fatalf("native catalog admission failed: %v", err)
@@ -452,7 +452,7 @@ func TestCoreToolConflictPreservesRejectionReason(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			turn := &dcsTurn{ctx: ctx, route: route, attachment: &integrationDCSConn{ctx: ctx}, actions: true}
-			turn.baseline.Store(&baseline)
+			turn.core.Baseline.Store(&baseline)
 			if err := turn.loadCoreCatalog(ctx, baseline); err != nil {
 				t.Fatal(err)
 			}

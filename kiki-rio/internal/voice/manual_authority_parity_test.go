@@ -277,7 +277,7 @@ func TestManualCoreAuthorityDoesNotReplayUnknownOrStaleMutation(t *testing.T) {
 				t.Fatal(err)
 			}
 			turn := &dcsTurn{ctx: ctx, route: route, actions: true, manualAuthority: ctx}
-			turn.baseline.Store(&baseline)
+			turn.core.Baseline.Store(&baseline)
 			if err := turn.loadCoreCatalog(ctx, baseline); err != nil {
 				t.Fatal(err)
 			}
@@ -311,7 +311,7 @@ func TestManualCoreAuthorityDoesNotReplayUnknownOrStaleMutation(t *testing.T) {
 			}
 			// A separate attachment has no inherited proof or mutation grant.
 			untrusted := &dcsTurn{ctx: ctx, route: route, actions: false}
-			untrusted.baseline.Store(&baseline)
+			untrusted.core.Baseline.Store(&baseline)
 			if err := untrusted.loadCoreCatalog(ctx, baseline); err != nil {
 				t.Fatal(err)
 			}

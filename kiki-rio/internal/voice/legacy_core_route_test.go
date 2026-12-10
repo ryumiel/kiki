@@ -253,3 +253,20 @@ func (l *integrationDCSListener) authorize(conn net.Conn) *integrationDCSConn {
 	lifetime, retire := context.WithCancel(l.ctx)
 	return &integrationDCSConn{Conn: conn, token: token, client: l.route.client, ctx: lifetime, cancel: retire}
 }
+func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall, args object, baseline coreContext, pending **dcsObservation) object {
+	return t.core.Call(ctx, t.route.readJSON, t.writePermit(settlement), call.invocation(), args, baseline, pending)
+}
+
+func (t *dcsTurn) qualifyResult(ctx context.Context, call dcsToolCall, result object, pending *dcsObservation) object {
+	if !call.readOnly() || pending == nil {
+		return result
+	}
+	return t.core.QualifyResult(ctx, t.route.readJSON, result, pending)
+}
+
+func (d *DCSRoute) composeTurn(input coreTurnInput) *dcsTurn {
+	return composeCoreTurn(d, input)
+}
+func (t *dcsTurn) loadCoreCatalog(ctx context.Context, baseline coreContext) error {
+	return t.core.LoadCatalog(ctx, t.route.readJSON, baseline)
+}

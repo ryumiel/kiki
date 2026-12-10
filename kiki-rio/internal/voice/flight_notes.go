@@ -87,7 +87,7 @@ func (s *voiceService) handleFlightNote(op *voiceOperation, name string, args ob
 		return result
 	}
 	obs := op.lastNoteObservation
-	if obs == nil || obs.sortieID == "" || !obs.binding.matches(obs.binding) {
+	if obs == nil || obs.sortieID == "" || !obs.binding.Matches(obs.binding) {
 		return object{"result": "unavailable"}
 	}
 	switch name {
@@ -207,7 +207,7 @@ func (s *voiceService) onNoteObservation(event noteObservation) {
 		op.lastNoteObservation = nil
 		return
 	}
-	if !event.binding.matches(event.binding) || event.sortieID == "" {
+	if !event.binding.Matches(event.binding) || event.sortieID == "" {
 		op.discardNoteSpeech()
 		op.noteBinding = coreBinding{}
 		op.lastNoteObservation = nil

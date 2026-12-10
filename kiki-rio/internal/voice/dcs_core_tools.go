@@ -7,25 +7,22 @@ import (
 )
 
 type ownedCoreCatalog = coremodule.Catalog
+type observationProof = coremodule.Proof
+type dcsObservation = coremodule.Observation
 
-func (t *dcsTurn) loadCoreCatalog(ctx context.Context, baseline coreContext) error {
-	catalog, err := coremodule.LoadCatalog(ctx, t.route.readJSON, coremodule.Binding(baseline.Binding))
-	if err != nil {
-		return err
-	}
-	t.coreTools.Store(catalog)
-	return nil
+func decodeObservationProof(value any) (observationProof, bool) {
+	return coremodule.DecodeProof(value)
 }
 
 func (t *dcsTurn) bindCoreDescriptor(call *dcsToolCall) bool {
-	catalog := t.coreTools.Load()
-	if catalog == nil {
-		return true
+	descriptor, allowed := t.core.Bind(call.Name)
+	if descriptor != nil {
+		call.coreDescriptor = descriptor
 	}
-	call.coreDescriptor = catalog.Descriptor(call.Name)
-	return call.coreDescriptor != nil
+	return allowed
 }
 
+// actionLifetime belongs to the peer that proved authority for this turn.
 func (t *dcsTurn) actionLifetime() context.Context {
 	if t.attachment != nil {
 		return t.attachment.ctx
@@ -38,105 +35,51 @@ func (t *dcsTurn) actionAuthorityRevoked() bool {
 	return lifetime != nil && lifetime.Err() != nil
 }
 
-func (t *dcsTurn) coreCatalogTools(readOnly bool) []object {
-	catalog := t.coreTools.Load()
-	if catalog == nil {
-		return []object{}
+func (t *dcsTurn) writePermit(settlement context.Context) coremodule.WritePermit {
+	permit := coremodule.WritePermit{Granted: t.actions, Authority: t.actionLifetime(), Claim: t.dispatch.start}
+	if t.attachment != nil {
+		permit.Settlement = func() (context.Context, context.CancelFunc) {
+			ctx := context.WithValue(settlement, coreAttachmentContextKey{}, t.attachment)
+			ctx, cancel := context.WithCancel(ctx)
+			stop := context.AfterFunc(t.attachment.ctx, cancel)
+			return ctx, func() {
+				stop()
+				cancel()
+			}
+		}
 	}
-	authority := t.actionLifetime()
-	allowActions := t.actions && authority != nil && authority.Err() == nil
-	return catalog.AvailableTools(readOnly || !allowActions)
+	return permit
 }
 
-func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall, args object, baseline coreContext, pending **dcsObservation) object {
-	catalog := t.coreTools.Load()
-	definition := catalog.Descriptor(call.Name)
-	if definition == nil || definition["readOnly"] != call.readOnly() {
-		return dcsOutcome("rejected", "unsupported_tool")
+func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
+	t.bindCoreDescriptor(&call)
+	var reader coremodule.Reader
+	if t.route != nil {
+		reader = t.route.readJSON
 	}
-	authority := t.actionLifetime()
-	if !call.readOnly() && (!t.actions || authority == nil) {
-		return dcsOutcome("rejected", "client_action_unavailable")
-	}
-	var trace string
-	if !call.readOnly() {
-		var err error
-		trace, err = coreTrace()
-		if err != nil {
-			return dcsOutcome("rejected", "request_not_sent")
-		}
-		if authority.Err() != nil || ctx.Err() != nil || !t.dispatch.start() {
-			return dcsOutcome("rejected", "request_not_sent")
-		}
-		if t.attachment == nil {
-			// The manual grant is a child of the service context. It outlives
-			// turn retirement but is synchronously revoked on peer disconnect.
-			settlement = authority
-		} else {
-			var cancel context.CancelFunc
-			settlement = context.WithValue(settlement, coreAttachmentContextKey{}, t.attachment)
-			settlement, cancel = context.WithCancel(settlement)
-			defer cancel()
-			stop := context.AfterFunc(authority, cancel)
-			defer stop()
-		}
-		deadline, hasDeadline := ctx.Deadline()
-		if hasDeadline {
-			var stopDeadline context.CancelFunc
-			ctx, stopDeadline = context.WithDeadline(settlement, deadline)
-			defer stopDeadline()
-		} else {
-			ctx = settlement
-		}
-	}
-	request := object{
-		"name": call.Name, "arguments": args, "binding": catalog.Binding,
-	}
-	if trace != "" {
-		request["trace_id"] = trace
-	}
-	if call.readOnly() {
-		request["include_observation"] = true
-	}
-	var result object
-	err := t.route.readJSON(ctx, "/v1/tools/call", request, 128<<10, &result)
-	rejected := func(reason string) object {
-		result := dcsOutcome("rejected", reason)
-		if trace != "" {
-			result["trace_id"] = trace
-		}
+	return t.core.Invoke(t.ctx, reader, providerIOTimeout, t.writePermit(settlement), call.invocation())
+}
+
+func (t *dcsTurn) currentResult(call dcsToolCall, result object) object {
+	if t.route == nil {
 		return result
 	}
-	if reason := coremodule.Rejection(err); reason != "" {
-		return rejected(reason)
-	}
-	if err != nil {
-		if !call.readOnly() {
-			return object{"outcome": "unknown", "reason": "core_response_unconfirmed", "trace_id": trace}
-		}
-		return dcsOutcome("unavailable", "core_query_unavailable")
-	}
-	if !call.readOnly() {
-		executed, valid := result["executed"].(bool)
-		outcome, _ := result["outcome"].(string)
-		if result["trace_id"] != trace || !valid ||
-			(outcome != "blocked" && outcome != "queued" && outcome != "executed") ||
-			(outcome == "blocked" && executed) || (outcome != "blocked" && !executed) {
-			return object{"outcome": "unknown", "reason": "core_response_unconfirmed", "trace_id": trace}
-		}
-	}
+	t.bindCoreDescriptor(&call)
+	return t.core.CurrentResult(t.ctx, t.route.readJSON, call.invocation(), result)
+}
 
-	if call.readOnly() {
-		proof, proofOK := decodeObservationProof(result["observation"])
-		data, dataOK := result["data"].(map[string]any)
-		if !proofOK || !dataOK {
-			return dcsOutcome("unavailable", "core_observation_unavailable")
-		}
-		if !proof.Binding.matches(baseline.Binding) {
-			return dcsOutcome("unavailable", "context_changed")
-		}
-		*pending = &dcsObservation{proof: proof}
-		return object(data)
+func (t *dcsTurn) hasOwnedRead(call dcsToolCall) bool {
+	t.bindCoreDescriptor(&call)
+	return t.core.HasRead(call.invocation())
+}
+
+func (c dcsToolCall) invocation() coremodule.Invocation {
+	return coremodule.Invocation{Name: c.Name, ID: c.CallID, Arguments: c.Arguments, ReadOnly: c.readOnly()}
+}
+
+func (c dcsToolCall) reservesOutcome() bool {
+	if c.publicationTool != nil {
+		return !c.readOnly()
 	}
-	return result
+	return coremodule.RetainsOutcome(c.Name)
 }

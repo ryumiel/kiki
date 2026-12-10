@@ -129,11 +129,12 @@ checks the selected publication before dispatch.
 The CLI composes the [manual Core activity](../../kiki-rio/internal/voice/dcs_composition.go)
 when launched with `--connect-core`. The
 [Core module](../../kiki-rio/internal/coremodule/manual.go) owns the standalone
-loopback endpoints, peer credential proof, and Core transport. Its
-[catalog policy](../../kiki-rio/internal/coremodule/catalog.go) validates the
-binding, projects authorized tool descriptors, and classifies explicit Core
-refusals. The voice service owns the peer lifetime and presents the bound
-turn to either provider. Supervised Integration obtains its Core
+loopback endpoints, peer credential proof, and Core transport. The
+[module turn](../../kiki-rio/internal/coremodule/turn.go) validates the
+binding, supplies instructions and authorized tool descriptors, verifies
+scoped observations, and settles dispatched Core calls. The voice service
+owns the peer and playback lifetimes and passes the composed turn to either
+provider. Supervised Integration obtains its Core
 publication through the verified supervisor attachment.
 
 The application definition depends only on the Go standard library. The

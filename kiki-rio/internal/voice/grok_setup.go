@@ -7,8 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
-	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -42,19 +40,6 @@ func defaultGrokOptions() grokOptions {
 // ServeGrok configures one provider session per admitted Start.
 func ServeGrok(ctx context.Context, ln net.Listener, key string) error {
 	return serveGrokGeneral(ctx, ln, key, nil)
-}
-
-// ServeSupervisedRelayGrok preserves the foreground provider options.
-func ServeSupervisedRelayGrok(ctx context.Context, ln net.Listener, key string, diagnostics bool) error {
-	options, err := dcsGrokOptions(runtime.GOOS, os.Getenv)
-	if err != nil {
-		return err
-	}
-	return serveGrok(ctx, ln, key, options, func(setup grokSetup) serviceConfig {
-		config := setup.serviceConfig(nil)
-		config.credentialDiagnostics = diagnostics
-		return config
-	})
 }
 
 func ServeManagedGrok(ctx context.Context, ln net.Listener, key string, lifecycle Lifecycle) error {

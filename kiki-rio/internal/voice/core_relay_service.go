@@ -25,7 +25,7 @@ type relayProofNode struct {
 
 func (proof *relayProofNode) matches(binding coreBinding, validity map[string]string) bool {
 	for current := proof; current != nil; current = current.previous {
-		if !current.proof.matches(binding, validity) {
+		if !current.proof.Matches(binding, validity) {
 			return false
 		}
 	}
@@ -199,9 +199,9 @@ func (s *voiceService) detachCoreRelay(p *voiceAttachment) {
 
 func (op *voiceOperation) observeSharedFlight(current *coreBinding) {
 	if prior := op.lastSharedFlight; prior != nil {
-		if current == nil || !prior.sameMission(*current) {
+		if current == nil || !prior.SameMission(*current) {
 			op.changeMission()
-		} else if !prior.matches(*current) {
+		} else if !prior.Matches(*current) {
 			op.dcsMissionVersion++
 		}
 	}
@@ -241,7 +241,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			return err
 		}
 		var binding coreBinding
-		if err := json.Unmarshal(rawBinding, &binding); err != nil || !binding.matches(binding) {
+		if err := json.Unmarshal(rawBinding, &binding); err != nil || !binding.Matches(binding) {
 			return errWire
 		}
 		rawObservation, err := json.Marshal(m["observation"])
@@ -252,8 +252,8 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		if err := json.Unmarshal(rawObservation, &observation); err != nil {
 			return errWire
 		}
-		s.onConditionalObservation(observation.conditional(s.operation, binding))
-		s.onNoteObservation(observation.NoteObservation.note(s.operation, binding))
+		s.onConditionalObservation(projectPilotAlert(&observation, s.operation, binding))
+		s.onNoteObservation(projectCoreNote(observation.NoteObservation, s.operation, binding))
 		return nil
 	case coreRelayTimerElapsed:
 		if relay.state.current.id == relayPublicationID(m["publication_id"]) &&
@@ -515,7 +515,7 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 				}
 				data, valid := output["data"].(object)
 				if !validProof || binding == nil || !valid ||
-					!proof.matches(*binding, g.activityCore.validity) ||
+					!proof.Matches(*binding, g.activityCore.validity) ||
 					g.relayProofs != nil && !g.relayProofs.matches(*binding, g.activityCore.validity) {
 					result, wire, output = "unavailable", dcsOutcome("unavailable", "context_changed"), nil
 				} else {

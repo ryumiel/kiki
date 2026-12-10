@@ -88,7 +88,7 @@ func TestManualCoreCatalogReadsAndWithdrawal(t *testing.T) {
 	defer cancel()
 	// This deliberately uses the non-supervised route without an attachment.
 	turn := &dcsTurn{ctx: ctx, route: route, actions: false}
-	turn.baseline.Store(&baseline)
+	turn.core.Baseline.Store(&baseline)
 	if err := turn.loadCoreCatalog(ctx, baseline); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestManualCoreCatalogMissingFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	turn := &dcsTurn{ctx: ctx, route: route, actions: false}
-	turn.baseline.Store(&baseline)
+	turn.core.Baseline.Store(&baseline)
 	if err := turn.loadCoreCatalog(ctx, baseline); err == nil {
 		t.Fatal("unavailable catalog accepted")
 	}
@@ -163,15 +163,15 @@ func TestManualNativeCoreReadsMatchActualResults(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	baseline, err := route.readContext(ctx)
-	if err != nil || !baseline.usable() {
+	if err != nil || !baseline.Usable() {
 		t.Fatalf("baseline: %v", err)
 	}
 	turn := &dcsTurn{ctx: ctx, route: route, actions: false}
-	turn.baseline.Store(&baseline)
+	turn.core.Baseline.Store(&baseline)
 	if _, err = turn.verifyBinding(); err != nil {
 		t.Fatalf("catalog: %v", err)
 	}
-	if turn.coreTools.Load() == nil {
+	if turn.core.Catalog.Load() == nil {
 		t.Fatal("manual route did not retain Core catalog")
 	}
 	for _, c := range []struct {
@@ -185,7 +185,7 @@ func TestManualNativeCoreReadsMatchActualResults(t *testing.T) {
 			call := dcsToolCall{Name: c.name, Arguments: c.args, CallID: c.name}
 			got := turn.currentResult(call, turn.handle(ctx, call))
 			var expected object
-			err := route.readJSON(ctx, "/v1/tools/call", object{"name": c.name, "arguments": c.arguments, "binding": turn.coreTools.Load().Binding}, 128<<10, &expected)
+			err := route.readJSON(ctx, "/v1/tools/call", object{"name": c.name, "arguments": c.arguments, "binding": turn.core.Catalog.Load().Binding}, 128<<10, &expected)
 			if err != nil {
 				t.Fatal(err)
 			}

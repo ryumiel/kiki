@@ -2466,7 +2466,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) {
 		s.input.dcsStart = waiting.dcsStart
 		s.input.sharedFlightStart = waiting.sharedFlightStart
 	} else {
-		if current := s.operation.dcsCurrent; current != nil && current.usable() {
+		if current := s.operation.dcsCurrent; current != nil && current.Usable() {
 			s.input.dcsStart = current
 		}
 		if p.shared {
@@ -2538,25 +2538,9 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 			return
 		}
 	}
-	if kind == providerCommit && in.origin.shared && in.clientTurn == nil {
-		dcs = s.publicationTurnForFlight(in.origin, in.sharedFlightStart)
-		if dcs != nil {
-			dcs.missionVersion = s.operation.dcsMissionVersion
-			dcs.missionEpoch = s.operation.dcsMissionEpoch
-		}
+	if kind == providerCommit {
+		dcs = s.composeVoiceTurn(in)
 		in.dcs = dcs
-	} else if kind == providerCommit && s.config.dcs != nil && s.operation.hostedTraining == nil {
-		dcs = s.directCoreTurn(in)
-		in.dcs = dcs
-	}
-	if kind == providerCommit && dcs == nil && in.clientTurn == nil {
-		if provider, ok := s.operation.provider.(*realtimeProvider); ok && provider.grok && s.operationMode() == "general" {
-			ctx, cancel := context.WithCancel(s.operation.ctx)
-			dcs = &dcsTurn{ctx: ctx, cancelCtx: cancel, prompts: s.state.prompts, commonOnly: true, catalog: &publicationTurn{
-				byName: make(map[string]*publishedTool), generalActivity: true,
-			}, relayTools: []object{}}
-			in.dcs = dcs
-		}
 	}
 	route := dcs.providerRoute()
 	if in.clientTurn != nil {
@@ -3008,7 +2992,7 @@ func (g *generation) outputHistory(op *voiceOperation, items []string) *dcsOutpu
 		items = slices.Concat(items, []string{g.dcsActionItem, dcsResultItemID(g.token)})
 	}
 	return &dcsOutputHistory{owner: owner, pilotItem: g.dcsInputItem, items: items, part: g.part,
-		observation: g.dcs.observed.Load(), actionSent: actionSent}
+		observation: g.dcs.core.Observed.Load(), actionSent: actionSent}
 }
 
 func (s *voiceService) finishDCSRetirement(g *generation, items []string) {
@@ -3758,11 +3742,7 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
 	g.response = ""
 	g.createDispatch = &providerDispatch{}
 	op := s.operation
-	reserved := call.Name == "execute_comm" || call.Name == "execute_checklist" || call.Name == "execute_jester" ||
-		call.Name == "start_mission_timer" || call.Name == "cancel_mission_timer"
-	if call.publicationTool != nil {
-		reserved = !call.readOnly()
-	}
+	reserved := call.reservesOutcome()
 	s.expireOutcomes(time.Now())
 	if reserved && s.pendingOutcomes+len(s.outcomes) >= maxDCSOutcomes {
 		s.operation.writes <- providerAction{

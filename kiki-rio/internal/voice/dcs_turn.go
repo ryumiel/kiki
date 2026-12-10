@@ -2,11 +2,8 @@ package voice
 
 import (
 	"context"
-	"encoding/json"
-	"sync"
-	"sync/atomic"
-	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
@@ -27,22 +24,9 @@ type dcsTurn struct {
 	resultDispatch  providerDispatch
 	prompts         object
 	routing         object
-	baseline        atomic.Pointer[coreContext]
 	admitted        *coreContext
 	observeContext  func(*coreContext)
-	observed        atomic.Pointer[dcsObservation]
-	reads           sync.Mutex
-	readResults     map[string]ownedDCSRead
-	coreTools       atomic.Pointer[ownedCoreCatalog]
-}
-
-const ownedDCSReadLimit = 3
-
-type ownedDCSRead struct {
-	result, delivered object
-	deadline          time.Time
-	name, arguments   string
-	observation       *dcsObservation
+	core            coremodule.Turn
 }
 
 type dcsToolCall struct {
@@ -117,30 +101,32 @@ var dcsActions = []object{
 	}, "timer_id"),
 }
 
-// directCoreTurn captures the bound observation and peer authority at Commit.
-func (s *voiceService) directCoreTurn(in *inputLease) *dcsTurn {
-	ctx, cancel := context.WithCancel(s.operation.ctx)
-	attachment, _ := in.origin.conn.(*integrationDCSConn)
-	dcs := &dcsTurn{
-		route: s.config.dcs, ctx: ctx, cancelCtx: cancel, routing: in.routing, prompts: s.state.prompts,
-		actions: s.operation.dcsActions && in.origin.dcsActions, attachment: attachment,
-		// Commit-driven direct turns settle unsupported proposals through the Core catalog handler.
-		deferDirectBind: s.config.respondsOnCommit,
+type coreTurnInput struct {
+	operation                    context.Context
+	prompts, routing             object
+	permit                       bool
+	manualAuthority              context.Context
+	attachment                   *integrationDCSConn
+	deferBinding                 bool
+	baseline, current            *coreContext
+	missionVersion, missionEpoch uint64
+	observe                      func(*coreContext)
+}
+
+// composeCoreTurn adapts the module turn to the service's existing output and
+// provider correlation. Only the configured route can install a direct turn.
+func composeCoreTurn(route coreRoute, input coreTurnInput) *dcsTurn {
+	ctx, cancel := context.WithCancel(input.operation)
+	turn := &dcsTurn{
+		route: route, ctx: ctx, cancelCtx: cancel, routing: input.routing, prompts: input.prompts,
+		actions: input.permit, attachment: input.attachment, deferDirectBind: input.deferBinding,
+		manualAuthority: input.manualAuthority, observeContext: input.observe,
+		missionVersion: input.missionVersion, missionEpoch: input.missionEpoch,
 	}
-	op := s.operation
-	dcs.observeContext = func(current *coreContext) {
-		s.post(op.ctx, dcsContextUpdate{operation: op, current: current})
+	if turn.core.Admit(input.baseline, input.current) {
+		turn.admitted = input.baseline
 	}
-	if in.origin.manualAuthenticated && s.operation.origin == in.origin {
-		dcs.manualAuthority = in.origin.manualAuthority
-	}
-	if current := s.operation.dcsCurrent; in.dcsStart != nil && current != nil && current.usable() && in.dcsStart.Binding.matches(current.Binding) {
-		dcs.baseline.Store(in.dcsStart)
-		dcs.admitted = in.dcsStart
-	}
-	dcs.missionVersion = s.operation.dcsMissionVersion
-	dcs.missionEpoch = s.operation.dcsMissionEpoch
-	return dcs
+	return turn
 }
 
 func (t *dcsTurn) retire() {
@@ -150,236 +136,18 @@ func (t *dcsTurn) retire() {
 }
 
 func (t *dcsTurn) instructions() string {
-	turn := kikiapp.DCSContext{
-		Personal:    t.catalog != nil && !t.catalog.mission,
-		Preferences: t.prompts, Actions: t.actions, Routing: t.routing,
+	if t.relayTools == nil {
+		return t.core.Instructions(t.prompts, t.routing, t.actions)
 	}
-	if t.relayTools != nil {
-		turn.Publication = &t.catalog.instructions
-	} else if baseline := t.baseline.Load(); baseline != nil {
-		turn.CockpitIdentity = object{"binding": baseline.Binding, "observation_id": baseline.Observation}
-	}
-	return kikiapp.DCSInstructions(turn)
-}
-
-func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
-	if !t.bindCoreDescriptor(&call) {
-		return dcsOutcome("rejected", "unsupported_tool")
-	}
-	if !call.readOnly() {
-		ctx, cancel := context.WithTimeout(t.ctx, providerIOTimeout)
-		defer cancel()
-		return t.handleUncached(ctx, settlement, call, nil)
-	}
-	t.reads.Lock()
-	defer t.reads.Unlock()
-	if read, ok := t.readResults[call.CallID]; ok {
-		if !read.matches(call) {
-			return dcsOutcome("rejected", "invalid_arguments")
-		}
-		return read.result
-	}
-	if len(t.readResults) >= ownedDCSReadLimit {
-		return dcsOutcome("rejected", "read_budget_exceeded")
-	}
-	if t.readResults == nil {
-		t.readResults = make(map[string]ownedDCSRead, ownedDCSReadLimit)
-	}
-	deadline := time.Now().Add(providerIOTimeout)
-	ctx, cancel := context.WithDeadline(t.ctx, deadline)
-	defer cancel()
-	read := ownedDCSRead{deadline: deadline, name: call.Name, arguments: normalizedDCSArguments(call.Arguments)}
-	read.result = t.handleUncached(ctx, settlement, call, &read.observation)
-	t.readResults[call.CallID] = read
-	return read.result
-}
-
-func (r ownedDCSRead) matches(call dcsToolCall) bool {
-	return r.name == call.Name && r.arguments == normalizedDCSArguments(call.Arguments)
-}
-
-func normalizedDCSArguments(raw string) string {
-	var arguments any
-	if json.Unmarshal([]byte(raw), &arguments) == nil {
-		if normalized, err := json.Marshal(arguments); err == nil {
-			return string(normalized)
-		}
-	}
-	return raw
-}
-
-func (t *dcsTurn) hasOwnedRead(call dcsToolCall) bool {
-	t.bindCoreDescriptor(&call)
-	if !call.readOnly() {
-		return false
-	}
-	t.reads.Lock()
-	defer t.reads.Unlock()
-	_, known := t.readResults[call.CallID]
-	return known
-}
-
-func (t *dcsTurn) canOfferMoreReads() bool {
-	t.reads.Lock()
-	defer t.reads.Unlock()
-	return len(t.readResults) < ownedDCSReadLimit
-}
-
-func (t *dcsTurn) handleUncached(ctx, settlement context.Context, call dcsToolCall, observation **dcsObservation) object {
-	var args object
-	if json.Unmarshal([]byte(call.Arguments), &args) != nil || args == nil {
-		return dcsOutcome("rejected", "invalid_arguments")
-	}
-	baseline := t.baseline.Load()
-	if baseline == nil || !baseline.usable() {
-		return dcsOutcome("unavailable", "core_context_unavailable")
-	}
-	if t.coreTools.Load() == nil {
-		return dcsOutcome("unavailable", "core_catalog_unavailable")
-	}
-	return t.callCoreTool(ctx, settlement, call, args, *baseline, observation)
-}
-
-func (t *dcsTurn) currentResult(call dcsToolCall, result object) object {
-	t.bindCoreDescriptor(&call)
-	if !call.readOnly() {
-		ctx, cancel := context.WithTimeout(t.ctx, providerIOTimeout)
-		defer cancel()
-		return t.qualifyResult(ctx, call, result, nil)
-	}
-	t.reads.Lock()
-	defer t.reads.Unlock()
-	read, counted := t.readResults[call.CallID]
-	if !counted || !read.matches(call) {
-		return result
-	}
-	if read.delivered != nil {
-		return read.delivered
-	}
-	ctx, cancel := context.WithDeadline(t.ctx, read.deadline)
-	defer cancel()
-	read.delivered = t.qualifyResult(ctx, call, result, read.observation)
-	t.readResults[call.CallID] = read
-	return read.delivered
-}
-
-func (t *dcsTurn) qualifyResult(ctx context.Context, call dcsToolCall, result object, pending *dcsObservation) object {
-	if !call.readOnly() || pending == nil {
-		return result
-	}
-	if t.baseline.Load() == nil {
-		return dcsOutcome("unavailable", "observation_withdrawn")
-	}
-	current, err := readCoreContext(ctx, t.route)
-	if err != nil {
-		if t.observed.Load() != nil {
-			return dcsOutcome("unavailable", "observation_withdrawn")
-		}
-		return dcsOutcome("unavailable", "core_observation_unavailable")
-	}
-	if t.baseline.Load() == nil {
-		return dcsOutcome("unavailable", "observation_withdrawn")
-	}
-	if !pending.proof.Binding.matches(current.Binding) || current.Lifecycle.Status != "active" {
-		return dcsOutcome("unavailable", "context_changed")
-	}
-	if !pending.matches(current) || !t.matchesObservations(current) {
-		return dcsOutcome("unavailable", "observation_withdrawn")
-	}
-	t.rememberObservation(pending)
-	// Publish the proof before checking the turn again. A context update
-	// racing with publication either sees the proof or clears the baseline.
-	if t.baseline.Load() == nil {
-		return dcsOutcome("unavailable", "observation_withdrawn")
-	}
-	return result
-}
-
-// observationProof is issued by Core together with a read. Each scope token
-// remains valid until Core publishes a different token for that scope.
-type observationProof struct {
-	Binding coreBinding       `json:"binding"`
-	Scopes  map[string]string `json:"scopes"`
-}
-
-func decodeObservationProof(value any) (observationProof, bool) {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return observationProof{}, false
-	}
-	var wire struct {
-		Binding map[string]json.RawMessage `json:"binding"`
-		Scopes  map[string]string          `json:"scopes"`
-	}
-	if json.Unmarshal(raw, &wire) != nil || wire.Binding == nil || len(wire.Scopes) == 0 {
-		return observationProof{}, false
-	}
-	for _, name := range []string{"core_instance_id", "mission_id", "generation", "player_revision"} {
-		if field, ok := wire.Binding[name]; !ok || string(field) == "null" {
-			return observationProof{}, false
-		}
-	}
-	var proof observationProof
-	if json.Unmarshal(raw, &proof) != nil || !proof.validFor(proof.Binding) {
-		return observationProof{}, false
-	}
-	return proof, true
-}
-
-func (p observationProof) validFor(binding coreBinding) bool {
-	if !p.Binding.matches(binding) || len(p.Scopes) == 0 {
-		return false
-	}
-	for scope, token := range p.Scopes {
-		if scope == "" || token == "" {
-			return false
-		}
-	}
-	return true
-}
-
-func (p observationProof) matches(binding coreBinding, validity map[string]string) bool {
-	if !p.validFor(binding) || validity == nil {
-		return false
-	}
-	for scope, token := range p.Scopes {
-		if scope == "" || token == "" || validity[scope] != token {
-			return false
-		}
-	}
-	return true
-}
-
-type dcsObservation struct {
-	proof    observationProof
-	previous *dcsObservation
-}
-
-func (t *dcsTurn) rememberObservation(observation *dcsObservation) {
-	// Reads are serialized by the owner, and this link is immutable after publication.
-	observation.previous = t.observed.Load()
-	t.observed.Store(observation)
-}
-
-func (t *dcsTurn) matchesObservations(fresh coreContext) bool {
-	observation := t.observed.Load()
-	return observation == nil || observation.matches(fresh)
+	return kikiapp.DCSInstructions(kikiapp.DCSContext{
+		Personal: !t.catalog.mission, Preferences: t.prompts, Actions: t.actions, Routing: t.routing,
+		Publication: &t.catalog.instructions,
+	})
 }
 
 func (t *dcsTurn) observationCurrent() bool {
-	observation := t.observed.Load()
-	if observation == nil {
+	if t.route == nil {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(t.ctx, time.Second)
-	defer cancel()
-	fresh, err := readCoreContext(ctx, t.route)
-	return err == nil && observation.matches(fresh)
-}
-
-func (o *dcsObservation) matches(fresh coreContext) bool {
-	if o.previous != nil && !o.previous.matches(fresh) {
-		return false
-	}
-	return fresh.Lifecycle.Status == "active" && o.proof.matches(fresh.Binding, fresh.ObservationValidity)
+	return t.core.ObservationCurrent(t.ctx, t.route.readJSON)
 }

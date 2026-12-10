@@ -47,6 +47,47 @@ type standaloneCoreRoute struct {
 	readyAt atomic.Int64
 }
 
+func (r *standaloneCoreRoute) composeTurn(input coreTurnInput) *dcsTurn {
+	return composeCoreTurn(r, input)
+}
+
+func (s *voiceService) composeVoiceTurn(in *inputLease) *dcsTurn {
+	op := s.operation
+	if in.origin.shared && in.clientTurn == nil {
+		if turn := s.publicationTurnForFlight(in.origin, in.sharedFlightStart); turn != nil {
+			turn.missionVersion = op.dcsMissionVersion
+			turn.missionEpoch = op.dcsMissionEpoch
+			return turn
+		}
+	} else if route := s.config.dcs; route != nil && op.hostedTraining == nil {
+		attachment, _ := in.origin.conn.(*integrationDCSConn)
+		var authority context.Context
+		if in.origin.manualAuthenticated && op.origin == in.origin {
+			authority = in.origin.manualAuthority
+		}
+		return route.composeTurn(coreTurnInput{
+			operation: op.ctx, prompts: s.state.prompts, routing: in.routing,
+			permit: op.dcsActions && in.origin.dcsActions, manualAuthority: authority, attachment: attachment,
+			// Commit-driven turns settle unsupported proposals through the configured route.
+			deferBinding: s.config.respondsOnCommit,
+			baseline:     in.dcsStart, current: op.dcsCurrent, missionVersion: op.dcsMissionVersion, missionEpoch: op.dcsMissionEpoch,
+			observe: func(current *coreContext) {
+				s.post(op.ctx, dcsContextUpdate{operation: op, current: current})
+			},
+		})
+	}
+	if in.clientTurn != nil || s.operationMode() != "general" {
+		return nil
+	}
+	if provider, ok := op.provider.(*realtimeProvider); ok && provider.grok {
+		ctx, cancel := context.WithCancel(op.ctx)
+		return &dcsTurn{ctx: ctx, cancelCtx: cancel, prompts: s.state.prompts, commonOnly: true, catalog: &publicationTurn{
+			byName: make(map[string]*publishedTool), generalActivity: true,
+		}, relayTools: []object{}}
+	}
+	return nil
+}
+
 func (r *standaloneCoreRoute) readJSON(ctx context.Context, path string, request object, limit int64, result any) error {
 	return r.client.ReadJSON(ctx, path, request, limit, result)
 }
@@ -128,4 +169,17 @@ func readDCSGrokOptions(root string) (grokOptions, error) {
 		}
 	}
 	return options, nil
+}
+
+// ServeSupervisedRelayGrok preserves the foreground provider options.
+func ServeSupervisedRelayGrok(ctx context.Context, ln net.Listener, key string, diagnostics bool) error {
+	options, err := dcsGrokOptions(runtime.GOOS, os.Getenv)
+	if err != nil {
+		return err
+	}
+	return serveGrok(ctx, ln, key, options, func(setup grokSetup) serviceConfig {
+		config := setup.serviceConfig(nil)
+		config.credentialDiagnostics = diagnostics
+		return config
+	})
 }
