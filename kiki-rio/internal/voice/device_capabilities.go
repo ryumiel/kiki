@@ -683,6 +683,13 @@ func (s *voiceService) receiveCapabilityResult(p *voiceAttachment, cmd command) 
 		return
 	}
 	output := m["output"].(object)
+	if call.activity != nil {
+		encoded, err := json.Marshal(output)
+		if err != nil || len(encoded) > maxActivityResultBytes {
+			s.finishCapability(call, "unknown", "capability_result_unknown", nil, true)
+			return
+		}
+	}
 	if call.selection.definition["id"] == deviceClockCapability && !validDeviceClockResult(output) {
 		s.finishCapability(call, "rejected", "capability_invalid_result", nil, true)
 		return

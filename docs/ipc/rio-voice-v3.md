@@ -461,7 +461,8 @@ Rio checks the active incarnation, publication and captured scope before
 admitting and sending a tool call. The invocation carries the incarnation,
 definition revision and captured scope revision. The owner returns the
 existing correlated `capability_result` using the original call identity.
-Already dispatched calls can settle under that identity. Retired results cannot
+Rio limits encoded activity result objects to 4 KiB. A larger result settles
+as unknown. Already dispatched calls can settle under the original identity. Retired results cannot
 resume a provider turn or publish a private result into the conversation. The
 native worker sends invocations to the module through a bounded channel so the
 shared media loop can continue. The module owns cancellation of work it has

@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	clientActivityFeature = "client-activity/1"
-	clientActivityRequest = "client_activity_request"
+	clientActivityFeature  = "client-activity/1"
+	clientActivityRequest  = "client_activity_request"
+	maxActivityResultBytes = 4096
 )
 
 type clientActivityDefinition struct {

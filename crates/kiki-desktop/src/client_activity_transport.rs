@@ -6,6 +6,7 @@ pub const FEATURE: &str = "client-activity/1";
 pub(super) const REQUEST: &str = "client_activity_request";
 const MAX_CALLS: usize = 16;
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_RESULT_BYTES: usize = 4096;
 
 pub struct Module {
     pub id: String,
@@ -57,7 +58,7 @@ struct Request {
 }
 
 struct Call {
-    result: oneshot::Receiver<Option<Value>>,
+    result: Option<oneshot::Receiver<Option<Value>>>,
     frame: Value,
     deadline: Instant,
 }
@@ -68,6 +69,7 @@ pub(super) struct Owner {
     negotiated: bool,
     incarnation: Option<String>,
     activity_revision: Option<String>,
+    publication: Option<String>,
     last_call: u64,
     scope_revision: u64,
     replies: BTreeMap<i32, Request>,
@@ -95,6 +97,7 @@ impl Owner {
 
     pub(super) fn disconnected(&mut self) {
         self.negotiated = false;
+        self.publication = None;
         self.reset_conversation();
         self.last_call = 0;
     }
@@ -108,6 +111,15 @@ impl Owner {
             let _ = request
                 .reply
                 .send(Err(unavailable("Rio activity connection changed")));
+        }
+    }
+
+    pub(super) fn acknowledge_publication(&mut self, id: &str) {
+        if self.publication.as_deref() != Some(id) {
+            self.publication = Some(id.to_owned());
+            self.incarnation = None;
+            self.scope_revision = 0;
+            self.activity_revision = None;
         }
     }
 
@@ -285,7 +297,7 @@ impl Owner {
         self.calls.insert(
             id,
             Call {
-                result,
+                result: Some(result),
                 frame: rejected,
                 deadline: Instant::now() + CALL_TIMEOUT,
             },
@@ -293,26 +305,37 @@ impl Owner {
         None
     }
 
-    pub(super) fn settled(&mut self) -> Vec<Value> {
-        let mut frames = Vec::new();
+    // Keep a ready result until the shared writer accepts it. A full control
+    // queue must not disconnect media or discard the original call identity.
+    pub(super) fn next_result(&mut self) -> Option<(u64, Value)> {
         let now = Instant::now();
-        self.calls.retain(|_, call| {
-            match call.result.try_recv() {
-                Err(oneshot::error::TryRecvError::Empty) if now < call.deadline => return true,
-                Err(_) => {
-                    call.frame["result"] = json!("unknown");
-                    call.frame["reason"] = json!("completion_unconfirmed");
+        for (&id, call) in &mut self.calls {
+            if let Some(reply) = &mut call.result {
+                match reply.try_recv() {
+                    Err(oneshot::error::TryRecvError::Empty) if now < call.deadline => continue,
+                    Ok(Some(output))
+                        if output.is_object()
+                            && serde_json::to_vec(&output)
+                                .is_ok_and(|bytes| bytes.len() <= MAX_RESULT_BYTES) =>
+                    {
+                        call.frame["result"] = json!("executed");
+                        call.frame["output"] = output;
+                    }
+                    Ok(None) => {}
+                    _ => {
+                        call.frame["result"] = json!("unknown");
+                        call.frame["reason"] = json!("completion_unconfirmed");
+                    }
                 }
-                Ok(Some(output)) if output.is_object() => {
-                    call.frame["result"] = json!("executed");
-                    call.frame["output"] = output;
-                }
-                _ => {}
+                call.result = None;
             }
-            frames.push(std::mem::take(&mut call.frame));
-            false
-        });
-        frames
+            return Some((id, call.frame.clone()));
+        }
+        None
+    }
+
+    pub(super) fn result_queued(&mut self, id: u64) {
+        self.calls.remove(&id);
     }
 }
 
@@ -383,14 +406,37 @@ mod tests {
             call(&mut owner, MAX_CALLS + 1).unwrap()["result"],
             "rejected"
         );
-        assert!(owner.settled().is_empty());
+        assert!(owner.next_result().is_none());
         for call in owner.calls.values_mut() {
             call.deadline = Instant::now();
         }
-        let expired = owner.settled();
-        assert_eq!(expired.len(), MAX_CALLS);
-        assert!(expired.iter().all(|reply| reply["result"] == "unknown"));
+        for _ in 0..MAX_CALLS {
+            let (id, expired) = owner.next_result().unwrap();
+            assert_eq!(expired["result"], "unknown");
+            owner.result_queued(id);
+        }
+        assert!(owner.next_result().is_none());
         assert!(call(&mut owner, MAX_CALLS + 2).is_none());
         assert_eq!(held.len(), MAX_CALLS);
+    }
+    #[test]
+    fn replacement_retires_the_incarnation_but_keeps_admitted_result_identity() {
+        let (mut owner, receiver) = started_owner();
+        owner.publication = Some("publication".into());
+        assert!(call(&mut owner, 1).is_none());
+        let invocation = receiver.try_recv().unwrap();
+        owner.acknowledge_publication("successor");
+        assert!(owner.incarnation.is_none());
+        assert!(call(&mut owner, 2).is_some());
+        invocation
+            .result
+            .send(Some(json!({"detail": "x".repeat(MAX_RESULT_BYTES)})))
+            .unwrap();
+        let (id, result) = owner.next_result().unwrap();
+        assert_eq!(result["result"], "unknown");
+        assert_eq!(result["publication_id"], "publication");
+        assert_eq!(owner.next_result().unwrap(), (id, result));
+        owner.result_queued(id);
+        assert!(owner.next_result().is_none());
     }
 }

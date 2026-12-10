@@ -206,6 +206,10 @@ func TestClientActivityRevocationFencesQueuedCapabilityAtWriter(t *testing.T) {
 			if !writing.claimWriting(p) {
 				t.Fatal("live call was not dispatched")
 			}
+			resultTurn := &clientActivityTurn{activity: a, ctx: ctx, serial: 1, origin: p, epoch: epoch}
+			if !resultTurn.claimResult() {
+				t.Fatal("live result could not reach the provider")
+			}
 			switch revoke {
 			case "scope":
 				a.scopeRevision++
@@ -224,6 +228,10 @@ func TestClientActivityRevocationFencesQueuedCapabilityAtWriter(t *testing.T) {
 			}
 			if turn.claimResult() || call.claimWriting(p) || call.state.Load() != capabilityQueued || writing.state.Load() != capabilityWriting {
 				t.Fatal("revocation lost the ordering between queued and dispatched calls")
+			}
+			action := providerAction{route: resultTurn, dispatch: &providerDispatch{}}
+			if started, err := claimRealtimeResponse(action, true); started || err != nil {
+				t.Fatal("a previously written result resumed a retired activity")
 			}
 		})
 	}

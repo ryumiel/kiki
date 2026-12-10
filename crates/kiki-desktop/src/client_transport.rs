@@ -1015,11 +1015,11 @@ impl Worker {
             self.process_owned_cleanup();
             self.poll_media();
             self.refresh_device_clock();
-            for frame in self.client_activity.settled() {
+            while let Some((id, frame)) = self.client_activity.next_result() {
                 if self.queue(frame, false).is_err() {
-                    self.disconnect("Could not send the activity result");
                     break;
                 }
+                self.client_activity.result_queued(id);
             }
             #[cfg(windows)]
             {
@@ -3028,15 +3028,18 @@ impl Worker {
                 .client_activity
                 .invoke(frame, conversation, publication)
             {
-                if self.queue(reply, false).is_err() {
-                    self.disconnect("Could not reject the Rio activity invocation");
-                }
+                let _ = self.queue(reply, false);
             }
             return;
         }
         if frame["type"] == "capability_publish_reply"
             && self.device_capabilities.expects_publication_reply(frame)
         {
+            if frame["result"] == "ok" {
+                if let Some(publication) = frame["publication_id"].as_str() {
+                    self.client_activity.acknowledge_publication(publication);
+                }
+            }
             if let Some(id) = frame["request_id"]
                 .as_i64()
                 .and_then(|id| i32::try_from(id).ok())
