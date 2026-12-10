@@ -5,8 +5,6 @@ package voice
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -106,7 +104,7 @@ func TestSwiftTrainingConcurrentShutdown(t *testing.T) {
 	call := func(ctx context.Context) <-chan result {
 		ch := make(chan result, 1)
 		go func() {
-			pcm, err := voice.Synthesize(ctx, trainingLessonClearance, false)
+			pcm, err := voice.Synthesize(ctx, fixtureTrainingClearance, false)
 			ch <- result{pcm, err}
 		}()
 		return ch
@@ -177,7 +175,7 @@ func TestSwiftTrainingSimultaneousSpeeds(t *testing.T) {
 	for i, slow := range []bool{false, true} {
 		calls.Go(func() {
 			<-start
-			pcm, err := voice.Synthesize(ctx, trainingLessonClearance, slow)
+			pcm, err := voice.Synthesize(ctx, fixtureTrainingClearance, slow)
 			if err != nil {
 				t.Errorf("slow=%t: %v", slow, err)
 			}
@@ -202,11 +200,11 @@ func TestSwiftTrainingLongDialogue(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer voice.Close()
-	single, err := voice.Synthesize(t.Context(), trainingLessonClearance, false)
+	single, err := voice.Synthesize(t.Context(), fixtureTrainingClearance, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	long := strings.Join([]string{trainingLessonClearance, trainingLessonClearance, trainingLessonClearance}, " ")
+	long := strings.Join([]string{fixtureTrainingClearance, fixtureTrainingClearance, fixtureTrainingClearance}, " ")
 	full, err := voice.Synthesize(t.Context(), long, false)
 	if err != nil {
 		t.Fatal(err)
@@ -218,137 +216,4 @@ func TestSwiftTrainingLongDialogue(t *testing.T) {
 		t.Fatalf("three clearances: got %d samples, one clearance: %d", len(full)/2, len(single)/2)
 	}
 	t.Logf("three consecutive clearances: %d samples, %.3fs at 24 kHz", len(full)/2, float64(len(full))/48000)
-}
-
-func TestSwiftTrainingEndStart(t *testing.T) {
-	openObserved, probe := qualifyingSwiftOpener(t)
-	// Hold the retiring worker until the successor reaches the production
-	// retirement wait, retaining the native model and discarding old audio.
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	releaseWorker := func() { releaseOnce.Do(func() { close(release) }) }
-	defer releaseWorker()
-	probe.hold = release
-	cues := make(chan roleCue)
-	pendingWait := make(chan struct{})
-	var waitCount atomic.Int32
-	first := true
-	f := newRealtimeTransportFixture(t, nil, nil, func(cfg *serviceConfig) {
-		cfg.roleCues = cues
-		waitRole := trainingRoleDrainWait()
-		if waitRole == nil {
-			t.Fatal("production Training service did not enable Swift retirement waiting")
-		}
-		cfg.waitRole = func(ctx context.Context) (func(), error) {
-			if waitCount.Add(1) == 2 {
-				close(pendingWait)
-			}
-			return waitRole(ctx)
-		}
-		cfg.openRole = func(ctx context.Context) (trainingRoleVoice, error) {
-			if first {
-				first = false
-				return openObserved(ctx)
-			}
-			return openTrainingRoleVoice(ctx)
-		}
-	}, realtimeTestTransport{training: true, timeout: 2 * time.Minute})
-	p := realPeer(t, f.ln)
-	deadline, _ := f.ctx.Deadline()
-	if err := p.c.SetDeadline(deadline); err != nil {
-		t.Fatal(err)
-	}
-	op := beginOperation(p)
-	// Transcription is the fixture's loopback socket. Tower generation and
-	// ordered publication use the same Training service as the Rio listener.
-	firstWire := <-f.peers
-	defer firstWire.CloseNow()
-	cues <- roleCue{operationID: op.(string), phrase: trainingLessonClearance}
-	awaitSwiftCall(t, f.ctx, probe)
-	endAt := time.Now()
-	p.send(object{"type": "end", "request_id": 4, "operation_id": op})
-	p.send(object{"type": "start", "request_id": 5})
-	p.reply(4)
-	p.status(nil, false, false)
-	select {
-	case <-pendingWait:
-	case <-f.ctx.Done():
-		t.Fatal("successor did not reach the Swift retirement wait")
-	}
-	select {
-	case <-probe.returned:
-		t.Fatal("retired Swift worker returned before the wait was released")
-	default:
-	}
-	controlledHold := time.Since(endAt)
-	releaseWorker()
-	fresh := p.reply(5)["operation_id"]
-	if fresh == nil || fresh == op {
-		t.Fatal("Start did not allocate a fresh operation")
-	}
-	p.status(fresh, false, false)
-	secondWire := <-f.peers
-	defer secondWire.CloseNow()
-	t.Logf("native inference %v; controlled hold after End %v; fresh operation after End %v", time.Duration(probe.nativeDuration.Load()), controlledHold, time.Since(endAt))
-	var counts [2]int
-	for i, slow := range []bool{false, true} {
-		start := time.Now()
-		cues <- roleCue{operationID: fresh.(string), epoch: 1, phrase: trainingLessonClearance, slow: slow}
-		p.status(fresh, false, true)
-		samples, output := readSwiftClearance(t, p, fresh)
-		counts[i] = samples
-		t.Logf("Fallon clearance slow=%t: %d samples (%.3fs at 24 kHz), %v to TCP output_done", slow, samples, float64(samples)/24000, time.Since(start))
-		p.send(object{"type": "playback", "operation_id": fresh, "output_id": output, "played_samples": samples, "state": "complete"})
-		p.status(fresh, false, false)
-	}
-	if counts[1] <= counts[0] {
-		t.Fatalf("slow repeat has %d samples, normal has %d", counts[1], counts[0])
-	}
-	p.send(object{"type": "end", "request_id": 6, "operation_id": fresh})
-	p.reply(6)
-	p.status(nil, false, false)
-}
-
-func readSwiftClearance(t *testing.T, p peer, operation any) (int, any) {
-	t.Helper()
-	var samples int
-	var nonzero, transcript bool
-	var output any
-	for {
-		line, err := readLine(p.r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var event object
-		if err := json.Unmarshal(line, &event); err != nil {
-			t.Fatal(err)
-		}
-		if event["operation_id"] != operation {
-			t.Fatalf("stale %v for operation %v", event["type"], event["operation_id"])
-		}
-		switch event["type"] {
-		case "output_audio":
-			if output == nil {
-				output = event["output_id"]
-			}
-			pcm, err := base64.StdEncoding.Strict().DecodeString(event["pcm_base64"].(string))
-			if err != nil || len(pcm) == 0 || len(pcm)%2 != 0 || event["start_sample"] != float64(samples) || event["output_id"] != output {
-				t.Fatalf("invalid PCM frame at sample %d", samples)
-			}
-			nonzero = nonzero || len(bytes.Trim(pcm, "\x00")) > 0
-			samples += len(pcm) / 2
-		case "transcript":
-			if transcript || event["role"] != "tower" || event["text"] != trainingLessonClearance {
-				t.Fatal("unexpected Training transcript")
-			}
-			transcript = true
-		case "output_done":
-			if !nonzero || !transcript || event["output_id"] != output || event["final_samples"] != float64(samples) {
-				t.Fatalf("incomplete tower output at %d samples", samples)
-			}
-			return samples, output
-		default:
-			t.Fatalf("unexpected %v during tower output", event["type"])
-		}
-	}
 }

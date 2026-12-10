@@ -46,12 +46,7 @@ func newRealtimeFixtureWithConfig(t *testing.T, wrap func(net.Listener) net.List
 	return newRealtimeTransportFixture(t, wrap, afterDial, configure, realtimeTestTransport{})
 }
 
-func newTrainingRealtimeFixtureWithConfig(t *testing.T, wrap func(net.Listener) net.Listener, afterDial func(), configure func(*serviceConfig)) *realtimeFixture {
-	return newRealtimeTransportFixture(t, wrap, afterDial, configure, realtimeTestTransport{training: true})
-}
-
 type realtimeTestTransport struct {
-	training   bool
 	tls        bool
 	timeout    time.Duration
 	wrapSocket func(net.Conn) net.Conn
@@ -115,16 +110,9 @@ func newRealtimeTransportFixture(t *testing.T, wrap func(net.Listener) net.Liste
 	stop := startTestVoice(t, ctx, func(ctx context.Context) error {
 		deadline := func() (<-chan time.Time, func()) { return f.deadline, func() {} }
 		cfg := realtimeServiceConfig(connect, deadline)
-		if transport.training {
-			cfg = trainingServiceConfig(cfg.setup, nil)
-			cfg.deadline = deadline
-		}
 		cfg.turnPolicy = kikiapp.GeneralPolicy()
 		if configure != nil {
 			configure(&cfg)
-		}
-		if cfg.trainingWriter == nil && cfg.legacyHostedActivity() {
-			cfg.trainingWriter = fixtureTrainingWriter
 		}
 		ctx = interaction.WithPolicy(ctx, cfg.turnPolicy)
 		cfg.turnPolicy = interaction.Policy{}

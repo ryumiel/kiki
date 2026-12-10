@@ -32,7 +32,3 @@ func legacyAllowsClientActivity(m object) bool {
 	policy, reserved := legacyActivity(m["activity_id"])
 	return !reserved || !policy.core && (!policy.driven || m["op"] != "register" || m["driven"] == true)
 }
-
-func (c serviceConfig) legacyHostedActivity() bool {
-	return c.hostedTraining != nil || c.mode == "training" && c.requiredActivity == ""
-}

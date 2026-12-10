@@ -79,7 +79,6 @@ func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, 
 type realtimeProvider struct {
 	conn                *websocket.Conn
 	grok                bool
-	trainingInput       bool
 	beforeResultHistory func()
 	contextRevision     uint64
 
@@ -424,10 +423,6 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	switch a.kind {
 	case providerCreate:
 		p.expected.Store(&create)
-	case providerAppend:
-		if p.trainingInput {
-			p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID})
-		}
 	case providerCommit, providerClear:
 		if p.grok && a.kind == providerCommit {
 			p.expected.Store(&create)

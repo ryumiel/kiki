@@ -47,9 +47,8 @@ type activityCoreAvailability struct {
 // The voice event loop must serialize mutations and provide the current Core
 // snapshot. Media ownership is independent of this selection.
 type activitySelection struct {
-	id     string
-	core   activityCoreBinding
-	hosted bool
+	id   string
+	core activityCoreBinding
 }
 
 func (s *activitySelection) start(id string, core activityCoreBinding) activityStartResult {
@@ -67,8 +66,6 @@ func (s *activitySelection) end(id string) bool {
 	*s = activitySelection{}
 	return true
 }
-
-func (s activitySelection) isHosted() bool { return s.hosted }
 
 func (s activitySelection) hasCore() bool {
 	return s.core.enrollment != nil

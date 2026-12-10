@@ -2661,7 +2661,7 @@ func (s *voiceService) programReadBackDrained(p *voiceAttachment) {
 	d.frames.Lock()
 	sent := d.sent
 	d.frames.Unlock()
-	if d.complete.Load() && p.epoch == d.roleEpoch && p.output != 0 && p.played == p.outputSamples && sent == p.played && r.originCurrent(s) {
+	if d.complete.Load() && p.epoch == d.mediaEpoch && p.output != 0 && p.played == p.outputSamples && sent == p.played && r.originCurrent(s) {
 		r.armed = true
 	}
 }

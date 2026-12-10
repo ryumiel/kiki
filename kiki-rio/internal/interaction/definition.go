@@ -46,7 +46,7 @@ type Policy struct {
 	Define            func(Turn) Definition
 	Capture           func() Preference
 	Compatibility     func(CompatibilityTurn) string
-	ConversationTools func(hostedCompatibility bool) []map[string]any
+	ConversationTools []map[string]any
 	ReservedToolNames []string
 }
 

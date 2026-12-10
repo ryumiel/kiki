@@ -2,7 +2,6 @@ package voice
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -11,14 +10,11 @@ import (
 	"log"
 	"net"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
-	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
 )
 
 const (
@@ -49,14 +45,8 @@ type serviceConfig struct {
 	generalEndTool           bool
 	truncateAnyPart          bool
 	respondsOnCommit         bool
-	openRole                 func(context.Context) (trainingRoleVoice, error)
-	waitRole                 func(context.Context) (func(), error)
-	hostedTraining           *hostedTraining
-	trainingWriter           trainingWriterFactory
-	roleCues                 <-chan roleCue
-	roleDrained              func(*deliveryState)
-	roleTimer                func(time.Duration) (<-chan time.Time, func())
-	roleNow                  func() time.Time
+	activityPlaybackTimer    func(time.Duration) (<-chan time.Time, func())
+	activityPlaybackNow      func() time.Time
 	immediate                *responderProvider
 	dcs                      coreRoute
 	setup                    func(context.Context, object) (streamingProvider, error)
@@ -116,7 +106,6 @@ type deliveryEpoch struct {
 	revoked         epochRevocation
 	retiredPlayback *pendingPlaybackPublication // service owner only
 	dcsRetirement   *dcsOutputRetirement        // service owner only
-	trainingFence   *trainingEpochFence
 }
 
 // A saved-program writer claims its call under the same lock that retires
@@ -132,12 +121,6 @@ func (r *epochRevocation) Store(value bool) {
 	r.claimMu.Lock()
 	r.value.Store(value)
 	r.claimMu.Unlock()
-}
-
-type trainingEpochFence struct {
-	op   *voiceOperation
-	peer *voiceAttachment
-	next uint64
 }
 
 type deliveryItem struct {
@@ -157,29 +140,12 @@ type deliveryItem struct {
 	retireAfterBusy *voiceOperation
 }
 
-type roleCue struct {
-	operationID string
-	epoch       uint64
-	phrase      string
-	slow        bool
-}
-type roleResult struct {
-	op         *voiceOperation
-	generation *generation
-	pcm        []byte
-	err        error
-}
-
 type deliveryState struct {
 	clientActivity      *clientActivity
 	activityOutput      *clientActivityOutput
 	activityPlayed      bool
 	programReadBack     *savedProgramRequest
-	instructor          bool
-	trainingReservation *trainingReservation
-	trainingText        string
-	roleEpoch           *deliveryEpoch
-	role                bool
+	mediaEpoch          *deliveryEpoch
 	published, complete atomic.Bool
 	drainPending        bool // serialized service owner only
 	token               uint64
@@ -191,7 +157,6 @@ type deliveryState struct {
 	dcsHistory          *dcsOutputHistory // service owner only
 	coreRelaySpeech     coreRelayReadSpeech
 	relayProofs         *relayProofNode
-	terminalClaimed     bool // frames guards the writer claim and deadline retirement
 }
 type playbackReceipt struct {
 	operation       string
@@ -258,9 +223,8 @@ type voiceAttachment struct {
 	publication              *capabilityPublication
 	clientActivity           *clientActivityDefinition
 	coreRelay                *attachedCoreRelay
-	timedOutInstructor       *playbackReceipt
 	endedPlayback            *playbackReceipt
-	retiredHostedCapture     *retiredHostedCapture
+	retiredActivityCapture   *retiredActivityCapture
 	manualAuthority          context.Context
 	cancelManualAuthority    context.CancelFunc
 	manualAuthenticated      bool
@@ -291,31 +255,6 @@ type writerFinal struct {
 	peer  *voiceAttachment
 	state *deliveryState
 }
-type roleAcquired struct {
-	op   *voiceOperation
-	role trainingRoleVoice
-	err  error
-}
-type roleDrainFinished struct {
-	op       *voiceOperation
-	err      error
-	release  func()
-	openRole func(context.Context) (trainingRoleVoice, error)
-}
-
-type reservedRoleVoice struct {
-	trainingRoleVoice
-	release func()
-	once    sync.Once
-}
-
-func (v *reservedRoleVoice) Close() {
-	v.once.Do(func() {
-		v.trainingRoleVoice.Close()
-		v.release()
-	})
-}
-
 type setupResult struct {
 	operation *voiceOperation
 	provider  streamingProvider
@@ -358,20 +297,17 @@ type providerWriteFailure struct {
 }
 
 type inputLease struct {
-	clientTurn      *clientActivityTurn
-	preference      interaction.Preference
-	token           uint64
-	utterance       int
-	origin          *voiceAttachment
-	epoch           *deliveryEpoch
-	queuedAppends   int
-	startedAppends  int
-	transition      providerActionKind
-	trainingBytes   int
-	trainingAudible bool
-	partialItem     string
-	partialText     string
-	draftStarted    bool
+	clientTurn     *clientActivityTurn
+	preference     interaction.Preference
+	token          uint64
+	utterance      int
+	origin         *voiceAttachment
+	epoch          *deliveryEpoch
+	queuedAppends  int
+	startedAppends int
+	transition     providerActionKind
+	captureBytes   int
+	captureAudible bool
 
 	appendDispatch     *providerDispatch
 	transitionDispatch *providerDispatch
@@ -400,299 +336,40 @@ type pilotTurn struct {
 }
 
 type voiceOperation struct {
-	legacyTraining     *trainingOperationState
 	activityOwner      *clientActivity
 	application        OperationApplication
 	realTimers         map[string]*time.Timer
 	pendingTimerSpeech []timerExpired
 
-	hostedTraining         *hostedTraining
-	briefing               *hostedBriefingStart
-	sharedID               string
-	programASR             bool // The provider session was set up to request ASR evidence.
-	programRetired         atomic.Bool
-	handoffPilotFinals     map[string]bool // false until the final is recorded for display
-	dcsLast, dcsCurrent    *coreContext
-	dcsConfirmed           *coreContext
-	dcsRetiredInstances    map[string]bool
-	dcsMissionVersion      uint64
-	dcsMissionEpoch        uint64
-	lastSharedFlight       *coreBinding
-	dcsFenced              *coreBinding
-	dcsActions             bool
-	directorRecovering     bool
-	draft                  *trainingDraftState
-	pendingFinal           *trainingInput
-	deferredDirection      *trainingDirectorResult
-	state                  conversation
-	origin                 *voiceAttachment
-	start                  command
-	ctx                    context.Context
-	cancel                 context.CancelFunc
-	setupCtx               context.Context
-	stopSetup              context.CancelFunc
-	provider               voiceProvider
-	role                   trainingRoleVoice
-	roleSetup              bool
-	roleWaiting            bool
-	pendingRoleStart       bool // Held through admission of the originating Start reply.
-	roleBusy               bool
-	pendingRole            *roleCue
-	pendingEpoch           *deliveryEpoch
-	roleDeadline           <-chan time.Time
-	roleDeadlineInstructor bool
-	stopRoleDeadline       func()
-	roleCutoff             time.Time
-	writes                 chan providerAction
-	interrupt              interruptionState
-}
-
-func (op *voiceOperation) pendingRoleLeaseFor(p *voiceAttachment) bool {
-	return op != nil && op.pendingRoleStart && op.origin == p
-}
-
-type trainingDraftState struct {
-	turn       uint64
-	item, text string
-	epoch      *deliveryEpoch
-	fence      *atomic.Bool
-	result     *trainingDirectorResult
-	final      *trainingInput
-	preview    *trainingPreview
-	early      *generation
-}
-
-type trainingPreview struct {
-	op        *voiceOperation
-	draft     *trainingDraftState
-	direction trainingDirection
-	phrase    string
-	cancel    context.CancelFunc
-	pcm       []byte
-	err       error
-	done      bool
-}
-type trainingPreviewResult struct {
-	preview *trainingPreview
-	pcm     []byte
-	err     error
-}
-type trainingTailResult struct {
-	op         *voiceOperation
-	draft      *trainingDraftState
-	generation *generation
-	text       string
-	pcm        []byte
-	err        error
-}
-
-func normalizedTrainingDraft(text string) string {
-	return strings.ToLower(strings.Join(strings.Fields(text), " "))
-}
-
-func (s *voiceService) startTrainingPreview(event *trainingStreamEvent) {
-	if event == nil || !event.input.Draft {
-		return
-	}
-	in := event.input
-	op, p := s.operation, s.current
-	if op == nil || op != in.Operation || p == nil || p != in.Peer || p.epoch != in.Epoch || in.Epoch.revoked.Load() || op.draft == nil || op.draft.fence != in.DraftFence || op.draft.fence.Load() || op.draft.preview != nil || op.roleBusy || op.role == nil {
-		return
-	}
-	if state := op.currentTraining(); state == nil || !state.preview(in, event.direction) {
-		return
-	}
-	if event.phrase == "" || !strings.HasPrefix(event.direction.Dialogue, event.phrase) {
-		return
-	}
-	ctx, cancel := context.WithCancel(op.ctx)
-	preview := &trainingPreview{op: op, draft: op.draft, direction: event.direction, phrase: event.phrase, cancel: cancel}
-	op.draft.preview = preview
-	op.roleBusy = true
-	s.launch(func() {
-		pcm, err := op.role.Synthesize(ctx, event.phrase, event.direction.Slow)
-		if len(pcm) == 0 || len(pcm)%2 != 0 || len(pcm) > maxRolePCM {
-			pcm = nil
-			err = errTrainingVoice
-		} else {
-			pcm = bytes.Clone(pcm)
-		}
-		s.post(s.ctx, trainingPreviewResult{preview: preview, pcm: pcm, err: err})
-	})
-}
-
-func (s *voiceService) trainingPreviewFinished(result trainingPreviewResult) {
-	preview := result.preview
-	if preview == nil {
-		return
-	}
-	op := preview.op
-	op.roleBusy = false
-	preview.cancel()
-	preview.done = true
-	if s.operation == op && op.draft == preview.draft && !preview.draft.fence.Load() && s.current != nil && s.current.epoch == preview.draft.epoch && !preview.draft.epoch.revoked.Load() {
-		preview.pcm, preview.err = result.pcm, result.err
-		s.finishTrainingDraft(op)
-	}
-	s.resumeDeferredTrainingDirection(op)
-}
-
-func (s *voiceService) resumeDeferredTrainingDirection(op *voiceOperation) {
-	if s.operation == op && op.deferredDirection != nil {
-		direction := op.deferredDirection
-		op.deferredDirection = nil
-		s.trainingDirection(direction)
-	}
-}
-
-func (s *voiceService) finishTrainingDraft(op *voiceOperation) {
-	if op == nil || op.draft == nil {
-		return
-	}
-	draft := op.draft
-	if draft.final == nil || (draft.preview != nil && !draft.preview.done) {
-		return
-	}
-	if draft.preview != nil && draft.preview.err != nil {
-		s.loseReason("training_voice_unavailable")
-		return
-	}
-	if draft.result == nil {
-		if draft.preview != nil && draft.early == nil {
-			s.startTrainingEarly(op, draft)
-		}
-		return
-	}
-	if draft.early != nil {
-		s.finishTrainingEarly(op, draft)
-		return
-	}
-	approved := *draft.result
-	approved.input = *draft.final
-	op.draft = nil
-	s.trainingDirection(&approved)
-}
-
-func (s *voiceService) startTrainingEarly(op *voiceOperation, draft *trainingDraftState) {
-	if op == nil || draft == nil || draft.final == nil || draft.preview == nil || !draft.preview.done || draft.fence.Load() {
-		return
-	}
-	in := *draft.final
-	p, g := s.current, s.generation
-	if s.operation != op || p == nil || p != in.Peer || p.epoch != in.Epoch || in.Epoch.revoked.Load() || g == nil || g.token != in.Turn || g.epoch != in.Epoch || s.pilot == nil || s.pilot.item != in.Item || !s.pilot.published {
-		return
-	}
-	state := op.currentTraining()
-	if state == nil {
-		return
-	}
-	reservation, ok := state.direct(in, draft.preview.direction)
-	if !ok {
-		s.lose()
-		return
-	}
-	g.role = true
-	g.trainingReservation = &reservation
-	s.startTrainingDeadline(g, op)
-	draft.early = g
-	part := assistantPart{item: "training-role"}
-	s.onProvider(providerFact{kind: factCreated, token: g.token, response: "training-role"})
-	s.onProvider(providerFact{kind: factPCM, token: g.token, response: "training-role", part: part, pcm: draft.preview.pcm})
-}
-
-func (s *voiceService) finishTrainingEarly(op *voiceOperation, draft *trainingDraftState) {
-	if op == nil || draft == nil || draft.result == nil || draft.early == nil || draft.preview == nil {
-		return
-	}
-	g := draft.early
-	d := draft.result.direction
-	if s.operation != op || s.generation != g || g.epoch.revoked.Load() || draft.fence.Load() {
-		return
-	}
-	if d.Action != draft.preview.direction.Action || d.Speaker != trainingTower || d.Slow != draft.preview.direction.Slow || !strings.HasPrefix(d.Dialogue, draft.preview.direction.Dialogue) || !strings.HasPrefix(d.Dialogue, draft.preview.phrase) {
-		s.lose()
-		return
-	}
-	tail := strings.TrimSpace(strings.TrimPrefix(d.Dialogue, draft.preview.phrase))
-	if tail == "" {
-		s.trainingTailFinished(trainingTailResult{op: op, draft: draft, generation: g, text: d.Dialogue})
-		return
-	}
-	if op.roleBusy {
-		return
-	}
-	op.roleBusy = true
-	ctx, cancel := context.WithCancel(op.ctx)
-	g.cancelRole = cancel
-	s.launch(func() {
-		pcm, err := op.role.Synthesize(ctx, tail, d.Slow)
-		if len(pcm) == 0 || len(pcm)%2 != 0 || len(pcm) > maxRolePCM-len(draft.preview.pcm) {
-			pcm = nil
-			err = errTrainingVoice
-		} else {
-			pcm = bytes.Clone(pcm)
-		}
-		s.post(s.ctx, trainingTailResult{op: op, draft: draft, generation: g, text: d.Dialogue, pcm: pcm, err: err})
-	})
-}
-
-func (s *voiceService) trainingTailFinished(result trainingTailResult) {
-	op, g, draft := result.op, result.generation, result.draft
-	if op == nil || g == nil || draft == nil {
-		return
-	}
-	op.roleBusy = false
-	if s.operation != op || s.generation != g || op.draft != draft || draft.fence.Load() || g.epoch.revoked.Load() {
-		s.resumeDeferredTrainingDirection(op)
-		return
-	}
-	if result.err != nil || s.roleTimedOut() {
-		s.loseReason("training_voice_unavailable")
-		return
-	}
-	part := assistantPart{item: "training-role"}
-	if len(result.pcm) > 0 {
-		s.onProvider(providerFact{kind: factPCM, token: g.token, response: "training-role", part: part, pcm: result.pcm})
-	}
-	if s.operation != op || s.generation != g {
-		return
-	}
-	g.roleText = result.text
-	if g.origin.delivery != nil {
-		g.origin.delivery.trainingText = result.text
-	}
-	op.draft = nil
-	s.onProvider(providerFact{kind: factPartDone, token: g.token, response: "training-role", part: part})
-	s.onProvider(providerFact{kind: factTerminal, token: g.token, response: "training-role", part: part, text: result.text})
-}
-
-func (s *voiceService) retireTrainingDraft(op *voiceOperation) bool {
-	if op == nil || op.draft == nil {
-		return true
-	}
-	provider, training := op.provider.(*trainingProvider)
-	if training && !op.directorRecovering {
-		op.directorRecovering = true
-		if !provider.cancelDirector() {
-			s.loseReason("provider_unavailable")
-			return false
-		}
-	}
-	op.discardTrainingDraft()
-	return true
-}
-
-func (op *voiceOperation) discardTrainingDraft() {
-	if draft := op.draft; draft != nil {
-		draft.fence.Store(true)
-		if draft.preview != nil {
-			draft.preview.cancel()
-		}
-		op.draft = nil
-	}
+	sharedID                     string
+	programASR                   bool // The provider session was set up to request ASR evidence.
+	programRetired               atomic.Bool
+	handoffPilotFinals           map[string]bool // false until the final is recorded for display
+	dcsLast, dcsCurrent          *coreContext
+	dcsConfirmed                 *coreContext
+	dcsRetiredInstances          map[string]bool
+	dcsMissionVersion            uint64
+	dcsMissionEpoch              uint64
+	lastSharedFlight             *coreBinding
+	dcsFenced                    *coreBinding
+	dcsActions                   bool
+	state                        conversation
+	origin                       *voiceAttachment
+	start                        command
+	ctx                          context.Context
+	cancel                       context.CancelFunc
+	setupCtx                     context.Context
+	stopSetup                    context.CancelFunc
+	provider                     voiceProvider
+	activityPlaybackDeadline     <-chan time.Time
+	stopActivityPlaybackDeadline func()
+	activityPlaybackCutoff       time.Time
+	writes                       chan providerAction
+	interrupt                    interruptionState
 }
 
 type generation struct {
+	cancelActivitySpeech   context.CancelFunc
 	clientTurn             *clientActivityTurn
 	activityOutput         *clientActivityOutput
 	activityPreview        *clientActivityPreview
@@ -725,13 +402,6 @@ type generation struct {
 	programProposal        *savedProgramProposal
 	programReplaced        bool
 
-	instructor                   bool
-	trainingDirectorPending      bool
-	trainingReservation          *trainingReservation
-	trainingAudible              bool
-	roleText                     string
-	role                         bool
-	cancelRole                   context.CancelFunc
 	reply                        *command
 	token                        uint64
 	origin                       *voiceAttachment
@@ -752,33 +422,32 @@ type generation struct {
 }
 
 type voiceService struct {
-	workers                sync.WaitGroup
-	ctx                    context.Context
-	config                 serviceConfig
-	events                 chan any
-	state                  conversation
-	current                *voiceAttachment
-	peers                  map[*voiceAttachment]struct{}
-	shared                 sharedConversation
-	voiceRevision          uint64
-	voicePaused            bool
-	deviceLabels           map[[16]byte]string
-	capabilityCalls        map[string]*capabilityCall
-	nextCapabilityCall     uint64
-	refreshID              int
-	refresh                *savedCatalogRefresh
-	activities             sharedActivities
-	selectedTrainingWriter trainingWriterFactory
-	operation              *voiceOperation
-	generation             *generation
-	input                  *inputLease
-	pilot                  *pilotTurn
-	programRequest         *savedProgramRequest
-	nextToken              uint64
-	outcomes               []dcsOutcomeRecord
-	pendingOutcomes        int
-	closeMu                sync.Mutex
-	connectionCloseErr     error
+	workers            sync.WaitGroup
+	ctx                context.Context
+	config             serviceConfig
+	events             chan any
+	state              conversation
+	current            *voiceAttachment
+	peers              map[*voiceAttachment]struct{}
+	shared             sharedConversation
+	voiceRevision      uint64
+	voicePaused        bool
+	deviceLabels       map[[16]byte]string
+	capabilityCalls    map[string]*capabilityCall
+	nextCapabilityCall uint64
+	refreshID          int
+	refresh            *savedCatalogRefresh
+	activities         sharedActivities
+	operation          *voiceOperation
+	generation         *generation
+	input              *inputLease
+	pilot              *pilotTurn
+	programRequest     *savedProgramRequest
+	nextToken          uint64
+	outcomes           []dcsOutcomeRecord
+	pendingOutcomes    int
+	closeMu            sync.Mutex
+	connectionCloseErr error
 	// Only actual writer completion removes a retired peer or epoch.
 	retiring map[*voiceAttachment]struct{}
 	fences   map[*deliveryEpoch]*voiceAttachment
@@ -871,9 +540,9 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		if s.input != nil {
 			inputExpired = s.input.deadline
 		}
-		var roleExpired <-chan time.Time
+		var playbackExpired <-chan time.Time
 		if s.operation != nil {
-			roleExpired = s.operation.roleDeadline
+			playbackExpired = s.operation.activityPlaybackDeadline
 		}
 		var setupExpired <-chan struct{}
 		var correctionExpired <-chan time.Time
@@ -888,20 +557,14 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 			return nil
 		case <-pendingDeadline:
 			clearPendingFrontend()
-		case cue := <-cfg.roleCues:
-			s.startRole(cue)
 		case <-inputExpired:
 			s.expireInput()
 		case <-correctionExpired:
 			s.expireCorrection(s.operation.interrupt.current)
-		case <-roleExpired:
-			s.loseTrainingTimeout()
+		case <-playbackExpired:
+			s.loseReason("training_voice_unavailable")
 		case <-setupExpired:
-			if s.operation.roleSetup {
-				s.roleSetupFailed(s.operation)
-			} else {
-				s.setupFailed(s.operation, nil)
-			}
+			s.setupFailed(s.operation, nil)
 		case <-expired:
 			if g := s.generation; g != nil && g.programReply != nil && !g.retired {
 				if g.programReply.clarification != nil {
@@ -912,7 +575,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 			} else if g != nil && g.programProposal != nil && !g.retired {
 				s.finishGeneration()
 				s.programFailure(g.origin, g.programProposal.command, "request_not_explicit")
-			} else if s.generation != nil && (s.generation.role || s.generation.activityOutput != nil) {
+			} else if s.generation != nil && s.generation.activityOutput != nil {
 				s.loseReason("training_voice_unavailable")
 			} else {
 				s.lose()
@@ -990,7 +653,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				delete(s.fences, e.epoch)
 				s.settleDCSWriterFence(peer, e.epoch)
 				s.settlePlaybackPublication(peer, e.epoch)
-				s.settleTrainingEpoch(e.epoch)
+
 				s.interruptionFenced(e.epoch)
 			case writerBusySent:
 				if s.current == e.peer && s.operation == e.op && e.peer.retireAfterBusy == e.op {
@@ -1000,12 +663,12 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				if s.config.afterWriterFinal != nil {
 					s.config.afterWriterFinal(e.state)
 				}
-				if s.roleTimedOut() {
-					s.loseTrainingTimeout()
+				if s.activityPlaybackTimedOut() {
+					s.loseReason("training_voice_unavailable")
 					break
 				}
 				if p := s.current; p == e.peer && p.delivery == e.state && p.output != 0 && e.state.drainPending {
-					if e.state.role || e.state.instructor || e.state.programReadBack != nil || e.state.activityOutput != nil {
+					if e.state.programReadBack != nil || e.state.activityOutput != nil {
 						e.state.frames.Lock()
 						sent := e.state.sent
 						e.state.frames.Unlock()
@@ -1018,16 +681,6 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 						s.detach(p)
 					}
 				}
-			case roleAcquired:
-				s.roleAcquired(e)
-			case roleDrainFinished:
-				s.roleDrainFinished(e)
-			case roleResult:
-				s.roleFinished(e)
-			case trainingPreviewResult:
-				s.trainingPreviewFinished(e)
-			case trainingTailResult:
-				s.trainingTailFinished(e)
 			case setupResult:
 				if !cfg.foreground.whileActive(func() { s.setupFinished(e) }) && e.provider != nil {
 					s.launch(e.provider.close)
@@ -1083,7 +736,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 			}
 		}
 		s.advanceInterruption()
-		s.advancePendingRole()
+
 		s.advanceTimerSpeech()
 		s.syncClientActivityMedia()
 		s.publishSharedState()
@@ -1183,41 +836,20 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		}
 		return
 	}
-	if p.ignoresRestartedMedia(cmd) || p.matchesRetiredHostedInput(cmd) {
+	if p.ignoresRestartedMedia(cmd) || p.matchesRetiredActivityCapture(cmd) {
 		return
 	}
 	observe := s.config.afterVoiceCommand
-	if p.consumeTimedOutInstructor(cmd) || p.matchesEndedPlayback(cmd) {
+	if p.matchesEndedPlayback(cmd) {
 		if observe != nil {
 			observe(cmd)
 		}
 		return
 	}
-	if op := s.operation; op != nil && op.briefing != nil && cmd.data["operation_id"] == op.state.id {
-		switch {
-		case p.abortsHostedBriefing(cmd):
-			s.retireActivityVoice()
-			return
-		case cmd.kind == "utterance_start":
-			if err := p.reply(cmd, "busy", "media_active"); err != nil {
-				s.detach(p)
-			}
-			return
-		}
-	}
-	if (cmd.kind == "playback" || cmd.kind == "utterance_start") && s.roleTimedOut() {
-		reason := s.trainingTimeoutReason()
-		instructor := s.operation != nil && s.operation.roleDeadlineInstructor
-		s.loseTrainingTimeout()
-		if cmd.kind == "utterance_start" {
-			if p.reply(cmd, "not_ready", reason) != nil {
-				s.detach(p)
-			}
-		} else if p.consumeTimedOutInstructor(cmd) {
-			if observe != nil {
-				observe(cmd)
-			}
-		} else if instructor && s.current == p && p.handle(cmd) != nil {
+	if (cmd.kind == "playback" || cmd.kind == "utterance_start") && s.activityPlaybackTimedOut() {
+		const reason = "training_voice_unavailable"
+		s.loseReason(reason)
+		if cmd.kind == "utterance_start" && p.reply(cmd, "not_ready", reason) != nil {
 			s.detach(p)
 		}
 		return
@@ -1271,7 +903,7 @@ func (s *voiceService) admissionBlocked() bool {
 	// A retired writer and a provider input transition settle independently.
 	// A clear ACK releases the input gate even if a writer is still retiring.
 	settlingInput := s.input != nil && s.input.transition != 0
-	return settlingInput || s.generation != nil || len(s.retiring) > 0 || len(s.fences) > 0 || (s.operation != nil && s.operation.directorRecovering)
+	return settlingInput || s.generation != nil || len(s.retiring) > 0 || len(s.fences) > 0
 }
 
 type protectedAttachment interface {
@@ -1344,7 +976,6 @@ func (s *voiceService) attach(conn net.Conn) bool {
 			return g != nil && (!g.hasPendingTool() || !g.terminal || g.donePart != g.terminalPart)
 		},
 		onDrain: func() {
-			s.positiveDrain(p)
 			s.clientActivityDrained(p)
 			s.programReadBackDrained(p)
 			s.resumeToolAfterAudio(p)
@@ -1352,7 +983,7 @@ func (s *voiceService) attach(conn net.Conn) bool {
 		afterDrain: s.refreshSavedProgramIfChanged,
 		validateDrain: func(n int) bool {
 			d := p.delivery
-			if d == nil || (!d.role && !d.instructor && d.programReadBack == nil && d.activityOutput == nil) {
+			if d == nil || (d.programReadBack == nil && d.activityOutput == nil) {
 				return true
 			}
 			d.frames.Lock()
@@ -1366,20 +997,7 @@ func (s *voiceService) attach(conn net.Conn) bool {
 			p.delivery.drainPending = true
 			return true
 		},
-		revoke: func(ending bool) error {
-			if ending {
-				if op := s.operation; op.pendingRoleLeaseFor(p) && op.briefing == nil {
-					if err := p.reply(op.start, "not_ready", "operation_ended"); err != nil {
-						return err
-					}
-				}
-			}
-			err := s.revoke(p, ending)
-			if err == nil && ending && s.operation.currentTraining() != nil {
-				p.rememberEndedPlayback()
-			}
-			return err
-		},
+		revoke: func(ending bool) error { return s.revoke(p, ending) },
 		submit: func(c command, pcm []byte) error { return s.submit(p, c, pcm) },
 	}
 	p.admit = func(c command) {
@@ -1571,15 +1189,6 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 				return err
 			}
 		} else {
-			if d := item.completed; d != nil && d.instructor {
-				d.frames.Lock()
-				if item.epoch.revoked.Load() {
-					d.frames.Unlock()
-					continue
-				}
-				d.terminalClaimed = true
-				d.frames.Unlock()
-			}
 			if err := s.writeDeliveryMessage(p, item.message); err != nil {
 				return err
 			}
@@ -1692,32 +1301,16 @@ func (s *voiceService) detachMedia(p *voiceAttachment) {
 		s.end()
 	}
 	s.current = nil
-	p.timedOutInstructor = nil
+
 	s.dropInterruption(p, "")
 	if s.operation != nil {
 		s.operation.interrupt.retiredPlayback = nil
 	}
 	p.rejectedHealthRequests = nil
 	p.retireAfterBusy = nil
-	op := s.operation
-	retireOperation := op != nil && (op.pendingRoleLeaseFor(p) || op.briefing != nil ||
-		!s.voicePaused && (s.operationMode() == "training" || s.config.foreground != nil))
-	if state := op.currentTraining(); state != nil && !retireOperation {
-		s.rememberTrainingInterruption(p, p.delivery, p.played, false)
-		if draft := op.draft; draft != nil && draft.epoch == p.epoch {
-			if draft.result == nil {
-				retireOperation = !s.retireTrainingDraft(op)
-			} else {
-				op.discardTrainingDraft()
-			}
-		}
-		if !retireOperation {
-			retireOperation = !s.cancelTrainingDirection(op, p.epoch)
-		}
-		state.retireEpoch()
-	}
+	retireOperation := s.operation != nil && !s.voicePaused && s.config.foreground != nil
 	s.retireEpoch(p.epoch)
-	s.retireTrainingDelivery(p)
+	s.retireActivityDelivery(p)
 	if retireOperation {
 		s.end()
 	}
@@ -1758,13 +1351,9 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 	if g == nil || g.epoch != epoch {
 		return
 	}
-	if g.instructor && s.operation != nil {
-		s.stopRoleTimer(s.operation)
-	}
-	if g.role || g.activityOutput != nil {
+	if g.activityOutput != nil {
 		if s.operation != nil {
-			s.stopRoleTimer(s.operation)
-			s.operation.pendingRole = nil
+			s.stopActivityPlaybackTimer(s.operation)
 		}
 		s.finishGeneration()
 		return
@@ -1794,13 +1383,6 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 }
 
 func (s *voiceService) revoke(p *voiceAttachment, ending bool) error {
-	if !ending && s.operation != nil && s.operation.briefing != nil {
-		s.retireActivityVoice()
-		if s.current != p {
-			return net.ErrClosed
-		}
-		return nil
-	}
 	if ending {
 		s.settleInputReply("not_ready", "operation_ended")
 		s.dropInterruption(p, "operation_ended")
@@ -1826,25 +1408,7 @@ func (s *voiceService) revokeDeliveryForTransition(p *voiceAttachment, ending bo
 	if r := s.programRequest; r != nil && r.origin == p {
 		s.programRequest = nil
 	}
-	if p.delivery != nil {
-		s.rememberTrainingInterruption(p, p.delivery, p.played, false)
-	}
-	if op := s.operation; op != nil && op.draft != nil && op.draft.epoch == old {
-		if ending {
-			op.discardTrainingDraft()
-		} else if !s.retireTrainingDraft(op) {
-			return errTrainingDirector
-		}
-	}
-	if op := s.operation; op != nil && !ending && !s.cancelTrainingDirection(op, old) {
-		return errTrainingDirector
-	}
-	if op := s.operation; op != nil {
-		if state := op.currentTraining(); state != nil && state.retireEpoch() {
-			old.trainingFence = &trainingEpochFence{op: op, peer: p, next: p.epochID + 2}
-		}
-	}
-	s.retireTrainingDelivery(p)
+	s.retireActivityDelivery(p)
 	if g := s.generation; g != nil && g.epoch == old && g.reply != nil {
 		reply := *g.reply
 		g.reply = nil
@@ -1859,56 +1423,14 @@ func (s *voiceService) revokeDeliveryForTransition(p *voiceAttachment, ending bo
 	return p.enqueue(deliveryItem{fence: old})
 }
 
-// An outstanding Director read can cause provider loss even after its turn
-// is fenced. Recover the Director while the drill still owns the provider.
-func (s *voiceService) cancelTrainingDirection(op *voiceOperation, epoch *deliveryEpoch) bool {
-	g := s.generation
-	provider, training := op.provider.(*trainingProvider)
-	if !training || op.directorRecovering || g == nil || !g.trainingDirectorPending || g.epoch != epoch {
-		return true
-	}
-	op.directorRecovering = true
-	return provider.cancelDirector()
-}
-
-func (s *voiceService) retireTrainingDelivery(p *voiceAttachment) {
+func (s *voiceService) retireActivityDelivery(p *voiceAttachment) {
 	op, delivery := s.operation, p.delivery
 	if op == nil || delivery == nil {
 		return
 	}
-	if delivery.roleEpoch == p.epoch && (delivery.role || delivery.instructor) ||
-		delivery.activityOutput != nil && delivery.activityOutput.media.epoch == p.epoch {
+	if delivery.activityOutput != nil && delivery.activityOutput.media.epoch == p.epoch {
 		// The delivery can outlive its generation while awaiting playback.
-		s.stopRoleTimer(op)
-		op.pendingRole = nil
-	}
-}
-
-func (s *voiceService) rememberTrainingInterruption(p *voiceAttachment, d *deliveryState, samples int, positionKnown bool) {
-	state := s.operation.currentTraining()
-	if state == nil || p.output == 0 || d == nil || d.roleEpoch != p.epoch || d.trainingReservation == nil ||
-		d.trainingReservation.ID.Operation != s.operation.state.id {
-		return
-	}
-	speaker := "tower"
-	if d.instructor {
-		speaker = "instructor"
-	}
-	state.interrupted = object{"action": d.trainingReservation.Action, "speaker": speaker, "fullyHeard": false, "positionKnown": positionKnown, "playedSamples": samples}
-	if d.trainingText != "" {
-		state.interrupted["intendedText"] = boundedTraining(d.trainingText, 1600)
-	}
-}
-
-func (s *voiceService) settleTrainingEpoch(epoch *deliveryEpoch) {
-	fence := epoch.trainingFence
-	epoch.trainingFence = nil
-	if fence == nil || s.operation != fence.op || s.current != fence.peer {
-		return
-	}
-	state := fence.op.currentTraining()
-	if state == nil || !state.advanceEpoch(fence) {
-		s.lose()
+		s.stopActivityPlaybackTimer(op)
 	}
 }
 
@@ -1920,14 +1442,14 @@ func (s *voiceService) start(p *voiceAttachment, c command, state conversation) 
 }
 
 func (s *voiceService) startActive(p *voiceAttachment, c command, state conversation) error {
-	return s.beginVoiceOperation(p, c, state, nil)
+	return s.beginVoiceOperation(p, c, state)
 }
 
 func (op *voiceOperation) activityAuthorized() bool {
 	return op.activityOwner == nil || op.activityOwner.ownerAuthorized()
 }
 
-func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state conversation, briefing *hostedBriefingStart) error {
+func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state conversation) error {
 	if s.operation != nil {
 		return p.reply(c, "busy", "operation_active")
 	}
@@ -1945,11 +1467,7 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		(!p.shared || activityOwner == nil || activityOwner.definition.id != required) {
 		return p.replyAndStatus(c, "not_ready", "activity_owner_required")
 	}
-	var hosted *hostedTraining
-	if p.shared && s.activities.selection.isHosted() {
-		hosted = s.config.hostedTraining
-	}
-	if p.shared && hosted == nil && (s.config.mode == "general" || s.config.mode == "dcs") {
+	if p.shared && (s.config.mode == "general" || s.config.mode == "dcs") {
 		if s.shared.promptSets == nil {
 			if sets, ok := c.data["prompt_sets"].(object); ok {
 				s.shared.promptSets = sets
@@ -1966,12 +1484,12 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 	if activityOwner != nil {
 		lifetime = activityOwner.ctx
 	}
-	if attachment := supervisedVoiceOwner(p.conn); attachment != nil && hosted == nil {
+	if attachment := supervisedVoiceOwner(p.conn); attachment != nil {
 		lifetime = context.WithValue(attachment.ctx, coreAttachmentContextKey{}, attachment)
 	}
 	ctx, cancel := context.WithCancel(lifetime)
-	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel, dcsActions: hosted == nil && p.dcsActions,
-		sharedID: s.shared.id, hostedTraining: hosted, briefing: briefing, activityOwner: activityOwner}
+	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel, dcsActions: p.dcsActions,
+		sharedID: s.shared.id, activityOwner: activityOwner}
 	if s.config.application != nil && (p.shared || s.config.dcs != nil) {
 		op.application = s.config.application(op)
 	}
@@ -1979,124 +1497,17 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 	if p.shared {
 		op.lastSharedFlight = s.selectedFlightBinding()
 	}
-	if s.config.immediate != nil && hosted == nil {
+	if s.config.immediate != nil {
 		op.provider = s.config.immediate
 		s.state = state
-		p.timedOutInstructor = nil
+
 		return p.replyAndStatus(c, "ok", "operation_started")
 	}
-	if s.operationMode() == "training" {
-		if !s.startLegacyTraining(op) {
-			s.end()
-			return p.replyAndStatus(c, "not_ready", "activity_owner_required")
-		}
-		op.roleSetup = true
-		op.pendingRoleStart = true
-		openRole := s.config.openRole
-		waitRole := s.config.waitRole
-		if hosted != nil {
-			openRole = hosted.openRole
-			waitRole = hosted.waitRole
-		}
-		if waitRole != nil {
-			op.roleWaiting = true
-			op.setupCtx, op.stopSetup = context.WithTimeout(ctx, trainingRoleDrainTimeout)
-			drainCtx := op.setupCtx
-			s.launch(func() { s.waitForRoleDrain(op, drainCtx, waitRole, openRole) })
-			return nil
-		}
-		op.setupCtx, op.stopSetup = context.WithTimeout(ctx, s.config.setupTimeout)
-		s.startRoleSetup(op, op.setupCtx, openRole, nil)
-	} else {
-		op.setupCtx, op.stopSetup = context.WithTimeout(ctx, s.config.setupTimeout)
-		s.startProviderSetup(op)
-	}
+	op.setupCtx, op.stopSetup = context.WithTimeout(ctx, s.config.setupTimeout)
+	s.startProviderSetup(op)
 	return nil
 }
 
-func (s *voiceService) waitForRoleDrain(op *voiceOperation, drainCtx context.Context, waitRole func(context.Context) (func(), error), openRole func(context.Context) (trainingRoleVoice, error)) {
-	release, err := waitRole(drainCtx)
-	if err == nil && release == nil {
-		err = errTrainingVoice
-	}
-	if !s.post(op.ctx, roleDrainFinished{op: op, err: err, release: release, openRole: openRole}) && release != nil {
-		release()
-	}
-}
-
-func (s *voiceService) roleDrainFinished(e roleDrainFinished) {
-	op := e.op
-	if s.operation != op {
-		if e.release != nil {
-			e.release()
-		}
-		return
-	}
-	if e.err != nil || setupExpiredAt(op.setupCtx, time.Now()) {
-		s.roleSetupFailed(op)
-		if e.release != nil {
-			e.release()
-		}
-		return
-	}
-	op.roleWaiting = false
-	op.stopSetup()
-	op.setupCtx, op.stopSetup = context.WithTimeout(op.ctx, s.config.setupTimeout)
-	s.startRoleSetup(op, op.setupCtx, e.openRole, e.release)
-}
-
-func (s *voiceService) startRoleSetup(op *voiceOperation, setupCtx context.Context, openRole func(context.Context) (trainingRoleVoice, error), release func()) {
-	if release != nil {
-		setupCtx = context.WithValue(setupCtx, reservedRoleLease{}, true)
-	}
-	s.launch(func() {
-		var role trainingRoleVoice
-		var err error
-		if openRole == nil {
-			err = errTrainingVoice
-		} else {
-			role, err = openRole(setupCtx)
-		}
-		if release != nil {
-			if role == nil {
-				release()
-			} else {
-				role = &reservedRoleVoice{trainingRoleVoice: role, release: release}
-			}
-		}
-		if !s.post(s.ctx, roleAcquired{op, role, err}) && role != nil {
-			role.Close()
-		}
-	})
-}
-
-func (s *voiceService) roleSetupFailed(op *voiceOperation) {
-	if op.roleWaiting && setupExpiredAt(op.setupCtx, time.Now()) {
-		log.Print("Training role voice retirement exceeded its deadline; restart Rio if the previous synthesis remains stalled")
-	}
-	s.end()
-	s.setupStatus(op, s.current, "not_ready", "training_voice_unavailable")
-}
-
-func (s *voiceService) roleAcquired(e roleAcquired) {
-	op := e.op
-	if s.operation != op {
-		if e.role != nil {
-			s.launch(e.role.Close)
-		}
-		return
-	}
-	if e.err != nil || e.role == nil || setupExpiredAt(op.setupCtx, time.Now()) {
-		if e.role != nil {
-			s.launch(e.role.Close)
-		}
-		s.roleSetupFailed(op)
-		return
-	}
-	op.role = e.role
-	op.roleSetup = false
-	s.startProviderSetup(op)
-}
 func (s *voiceService) startProviderSetup(op *voiceOperation) {
 	setupCtx := op.setupCtx
 	op.programASR = s.config.mode == "general" && op.origin.savedPrograms
@@ -2106,12 +1517,6 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 	attachment, _ := op.origin.conn.(*integrationDCSConn)
 	prompts := op.state.prompts
 	setup, dcs := s.config.setup, s.config.dcs
-	if op.hostedTraining != nil {
-		setup, dcs, attachment = op.hostedTraining.setup, nil, nil
-	}
-	if s.operationMode() == "training" {
-		prompts = nil
-	}
 	var probeDone, contextDone chan struct{}
 	if dcs != nil {
 		contextDone = make(chan struct{})
@@ -2227,11 +1632,6 @@ func (s *voiceService) setupFinished(e setupResult) {
 		return
 	}
 	op := e.operation
-	if op.briefing != nil && !op.briefing.current(s) {
-		op.provider = e.provider
-		s.end()
-		return
-	}
 	if e.admission != nil && e.admission.Err() != nil {
 		e.err = e.admission.Err()
 	}
@@ -2248,9 +1648,6 @@ func (s *voiceService) setupFinished(e setupResult) {
 	op.setupCtx, op.stopSetup = nil, nil
 	op.provider = e.provider
 	s.state = op.state
-	if s.current == op.origin {
-		op.origin.timedOutInstructor = nil
-	}
 	op.writes = make(chan providerAction, providerQueueSize)
 	s.launch(func() { s.writeProvider(op, e.provider) })
 	s.launch(func() {
@@ -2259,12 +1656,7 @@ func (s *voiceService) setupFinished(e setupResult) {
 			s.post(op.ctx, providerFailure{operation: op})
 		}
 	})
-	if op.briefing != nil {
-		s.setupStatus(op, s.current, "ok", "connected")
-		s.beginHostedBriefing(op)
-	} else {
-		s.setupStatus(op, s.current, "ok", "operation_started")
-	}
+	s.setupStatus(op, s.current, "ok", "operation_started")
 }
 
 func setupExpiredAt(ctx context.Context, now time.Time) bool {
@@ -2277,7 +1669,7 @@ func (s *voiceService) setupFailed(op *voiceOperation, cause error) {
 	p := s.current
 	reason := ""
 	_, ownedRelay := op.origin.conn.(*supervisedRelayConn)
-	legacyDCS := s.operationMode() == "dcs" && s.config.dcs != nil
+	legacyDCS := s.config.mode == "dcs" && s.config.dcs != nil
 	if s.config.credentialDiagnostics && (ownedRelay || legacyDCS) && s.config.lifecycle == nil &&
 		p != nil && p == op.origin && p.hello && !setupExpiredAt(op.setupCtx, time.Now()) {
 		switch {
@@ -2304,18 +1696,9 @@ func (s *voiceService) setupStatus(op *voiceOperation, p *voiceAttachment, resul
 		return
 	}
 	var err error
-	if op.briefing != nil {
-		if p != op.origin {
-			return
-		}
-		err = p.status(reason)
-		if err == nil {
-			op.pendingRoleStart = false
-		}
-	} else if p == op.origin {
+	if p == op.origin {
 		err = p.reply(op.start, result, reason)
 		if err == nil {
-			op.pendingRoleStart = false
 			err = p.status(reason)
 		}
 	} else {
@@ -2356,17 +1739,17 @@ func (s *voiceService) end() {
 		p.retireAfterBusy = nil
 		p.delivery = nil
 	}
-	op.retireLegacyTraining()
+
 	s.operation = nil
 	s.state = conversation{}
 	if op == nil {
 		return
 	}
-	op.discardTrainingDraft()
+
 	if c := op.interrupt.current; c != nil && c.stopTimer != nil {
 		c.stopTimer()
 	}
-	s.stopRoleTimer(op)
+	s.stopActivityPlaybackTimer(op)
 	if op.stopSetup != nil {
 		op.stopSetup()
 	}
@@ -2378,9 +1761,7 @@ func (s *voiceService) end() {
 	if op.provider != nil {
 		s.launch(op.provider.close)
 	}
-	if op.role != nil {
-		s.launch(op.role.Close)
-	}
+
 }
 
 func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
@@ -2393,7 +1774,7 @@ func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
 		return p.replyAndStatus(c, "capacity", "output_capacity")
 	}
 	if op.writes != nil {
-		if s.trainingCapture(op) && (!s.input.trainingAudible || s.input.trainingBytes < 4800) {
+		if s.requiresActivityCaptureEvidence() && (!s.input.captureAudible || s.input.captureBytes < 4800) {
 			if err := p.reply(c, "not_ready", "provider_input_failed"); err != nil {
 				return err
 			}
@@ -2433,11 +1814,7 @@ func (s *voiceService) deadline(duration time.Duration) (<-chan time.Time, func(
 }
 
 func (s *voiceService) reserveGeneration(token uint64, p *voiceAttachment) *generation {
-	timeout := generationTimeout
-	if s.operationMode() == "training" {
-		timeout = 60 * time.Second
-	}
-	done, stop := s.deadline(timeout)
+	done, stop := s.deadline(generationTimeout)
 	g := &generation{token: token, origin: p, epoch: p.epoch, deadline: done, stop: stop}
 	s.bindActivityGeneration(g, p)
 	if s.config.immediate == nil && !s.config.respondsOnCommit {
@@ -2453,7 +1830,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) {
 	s.nextToken++
 	routing, _ := c.data["context"].(map[string]any)
 	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch, routing: routing}
-	if capture := s.config.turnPolicy.Capture; capture != nil && s.operationMode() == "general" {
+	if capture := s.config.turnPolicy.Capture; capture != nil && s.config.mode == "general" {
 		s.input.preference = capture()
 	}
 	waiting := s.operation.interrupt.waiting
@@ -2482,19 +1859,19 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) {
 	}
 }
 
-func (s *voiceService) trainingCapture(op *voiceOperation) bool {
+func (s *voiceService) requiresActivityCaptureEvidence() bool {
 	a := s.activities.client
-	return usesTrainingInput(op.provider) || a != nil && a.definition.driven && a.incarnation != ""
+	return a != nil && a.definition.driven && a.incarnation != ""
 }
 
 func (s *voiceService) stageInput(pcm []byte) {
 	in := s.input
-	if s.trainingCapture(s.operation) {
-		in.trainingBytes += len(pcm)
+	if s.requiresActivityCaptureEvidence() {
+		in.captureBytes += len(pcm)
 		for i := 0; i+1 < len(pcm); i += 2 {
 			sample := int16(binary.LittleEndian.Uint16(pcm[i:]))
 			if sample > 32 || sample < -32 {
-				in.trainingAudible = true
+				in.captureAudible = true
 				break
 			}
 		}
@@ -2573,11 +1950,6 @@ func (s *voiceService) discardStaging(in *inputLease) {
 	if s.input != in || in.transition == providerClear {
 		return
 	}
-	if op := s.operation; op != nil && op.draft != nil && op.draft.turn == in.token {
-		if !s.retireTrainingDraft(op) {
-			return
-		}
-	}
 	in.origin.retiredInput = in.utterance
 	if in.appendDispatch != nil && in.appendDispatch.cancel() {
 		in.startedAppends--
@@ -2607,11 +1979,6 @@ func (s *voiceService) retireInput(p *voiceAttachment, replying bool) {
 	in := s.input
 	if in == nil || in.origin != p {
 		return
-	}
-	if op := s.operation; op != nil && op.draft != nil && op.draft.turn == in.token {
-		if !s.retireTrainingDraft(op) {
-			return
-		}
 	}
 	p.retiredInput = in.utterance
 	if replying {
@@ -2914,7 +2281,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	if text, ok := in.provisional[f.item]; ok {
 		s.receivePilotFinal(providerFact{item: f.item, text: text, reliableASR: in.provisionalASR[f.item]})
 	}
-	// A queued final can detach the peer and end its Training operation.
+	// A queued final can detach the peer and retire its operation.
 	if op == nil || s.operation != op || s.current != p || p.epoch != in.epoch ||
 		s.generation != g || g.retired || s.pilot != pilot || g.createDispatch == nil {
 		return
@@ -2922,45 +2289,43 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	if g.clientTurn != nil && g.clientTurn.activity.definition.driven {
 		return // The owner handles the committed turn after the final transcript.
 	}
-	if !usesTrainingInput(op.provider) {
-		if in.programReply != nil {
-			return // Confirmation turns never request a model response.
-		}
-		action := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: in.token}, dispatch: g.createDispatch, route: g.dcs.providerRoute()}
-		if g.clientTurn != nil {
-			action.route = g.clientTurn
-			op.writes <- action
-			return
-		}
-		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && s.operationMode() == "general" && p.capabilityAccess() {
-			g.clock = p.deviceClock()
-			if g.clock.publication != nil {
-				action.clockTool = deviceClockTool
-				if p.activityAccess() && (g.activityCore == nil || g.activityCore.mission == nil) {
-					action.clockTool = deviceClockFallbackTool
-				}
-			}
-			if p.programAccess() {
-				g.refreshProviders = s.refreshProviders()
-				action.programTool, g.programChoices = s.programTool()
-			}
-		}
-		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok {
-			mode := s.operationMode()
-			action.timerTools = mode == "general" || mode == "dcs"
-		}
-		if offers := s.config.turnPolicy.ConversationTools; offers != nil && p.activityAccess() &&
-			p.capabilityEnrollment.active() && s.operationMode() == "general" {
-			if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok {
-				action.rioTools = offers(s.config.hostedTraining != nil)
-			}
-		}
-		if action.route == nil && in.preference.Observe != nil {
-			action.preference = in.preference
-			in.preference.Observe()
-		}
-		op.writes <- action
+	if in.programReply != nil {
+		return // Confirmation turns never request a model response.
 	}
+	action := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: in.token}, dispatch: g.createDispatch, route: g.dcs.providerRoute()}
+	if g.clientTurn != nil {
+		action.route = g.clientTurn
+		op.writes <- action
+		return
+	}
+	if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && s.config.mode == "general" && p.capabilityAccess() {
+		g.clock = p.deviceClock()
+		if g.clock.publication != nil {
+			action.clockTool = deviceClockTool
+			if p.activityAccess() && (g.activityCore == nil || g.activityCore.mission == nil) {
+				action.clockTool = deviceClockFallbackTool
+			}
+		}
+		if p.programAccess() {
+			g.refreshProviders = s.refreshProviders()
+			action.programTool, g.programChoices = s.programTool()
+		}
+	}
+	if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok {
+		mode := s.config.mode
+		action.timerTools = mode == "general" || mode == "dcs"
+	}
+	if offers := s.config.turnPolicy.ConversationTools; offers != nil && p.activityAccess() &&
+		p.capabilityEnrollment.active() && s.config.mode == "general" {
+		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok {
+			action.rioTools = offers
+		}
+	}
+	if action.route == nil && in.preference.Observe != nil {
+		action.preference = in.preference
+		in.preference.Observe()
+	}
+	op.writes <- action
 }
 
 func (s *voiceService) rememberRetiredDCSItem(item string) {
@@ -3100,9 +2465,6 @@ func (s *voiceService) retirePilot() {
 
 func (s *voiceService) receivePilotFinal(f providerFact) {
 	if op := s.operation; op != nil {
-		if usesTrainingInput(op.provider) && strings.TrimSpace(f.text) == "" {
-			return
-		}
 		if published, retained := op.handoffPilotFinals[f.item]; retained {
 			if !published && op.sharedID == s.shared.id {
 				op.handoffPilotFinals[f.item] = true
@@ -3189,119 +2551,8 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	if s.ownerTurnFinal(s.generation, f.text) {
 		return
 	}
-	receiver, receivesFinal := s.operation.provider.(trainingFinalReceiver)
-	provider, training := s.operation.provider.(*trainingProvider)
-	if training || receivesFinal {
-		op := s.operation
-		g := s.generation
-		if g == nil {
-			s.lose()
-			return
-		}
-		if g.epoch == pilot.epoch && !g.retired && s.endHostedTrainingByVoice(op, pilot.origin, f.text) {
-			return
-		}
-		if training {
-			state := op.currentTraining()
-			if state == nil {
-				s.lose()
-				return
-			}
-			final := state.input(op, pilot.origin, pilot.epoch, g.token, f.item, f.text)
-			state.startAssessment(provider, final)
-			if op.directorRecovering {
-				op.pendingFinal = &final
-				return
-			}
-			if draft := op.draft; draft != nil {
-				if draft.turn == g.token && draft.epoch == pilot.epoch && draft.item == f.item && normalizedTrainingDraft(draft.text) == normalizedTrainingDraft(f.text) {
-					draft.final = &final
-					s.finishTrainingDraft(op)
-					return
-				}
-				op.pendingFinal = &final
-				s.retireTrainingDraft(op)
-				return
-			}
-			s.sendTrainingInput(provider, final)
-			return
-		}
-		if !receiver.acceptTrainingFinal(op, pilot.origin, pilot.epoch, g.token, f.item, f.text) {
-			s.lose()
-		}
-	}
 }
 
-func (s *voiceService) sendTrainingInput(provider *trainingProvider, input trainingInput) {
-	if !provider.acceptTrainingInput(input) {
-		s.lose()
-		return
-	}
-	s.generation.trainingDirectorPending = true
-}
-
-type trainingDraftReceiver interface {
-	acceptTrainingDraft(*voiceOperation, *voiceAttachment, *deliveryEpoch, uint64, string, string) bool
-}
-
-func completeTrainingPartial(text string) bool {
-	normalized := strings.ToLower(strings.Join(strings.Fields(text), " "))
-	if normalized == "begin the drill" || normalized == "start the drill" || normalized == "begin drill" || normalized == "start drill" {
-		return true
-	}
-	return len(strings.Fields(normalized)) >= 5 && (strings.HasSuffix(normalized, ".") || strings.HasSuffix(normalized, "?") || strings.HasSuffix(normalized, "!") || strings.HasSuffix(normalized, "ready for departure") || strings.HasSuffix(normalized, "ready for takeoff") || strings.HasSuffix(normalized, "ready to depart"))
-}
-
-func (s *voiceService) receivePilotPartial(f providerFact) {
-	in := s.input
-	op := s.operation
-	if in == nil || op == nil || in.transition != 0 || !in.trainingAudible || f.action.kind != providerAppend || f.action.turn != in.token || s.current != in.origin || in.origin.epoch != in.epoch || !in.origin.ready || !validRealtimeID(f.item) {
-		return
-	}
-	if in.partialItem != "" && in.partialItem != f.item {
-		return
-	}
-	if len(in.partialText)+len(f.text) > 16000 {
-		if op.draft != nil && op.draft.turn == in.token {
-			if !s.retireTrainingDraft(op) {
-				return
-			}
-		}
-		in.partialItem = ""
-		in.partialText = ""
-		in.draftStarted = true
-		return
-	}
-	in.partialItem = f.item
-	in.partialText += f.text
-	if in.draftStarted && op.draft != nil && op.draft.turn == in.token && normalizedTrainingDraft(in.partialText) != normalizedTrainingDraft(op.draft.text) {
-		s.retireTrainingDraft(op)
-		return
-	}
-	if in.draftStarted || !completeTrainingPartial(in.partialText) {
-		return
-	}
-	receiver, receivesDraft := op.provider.(trainingDraftReceiver)
-	provider, training := op.provider.(*trainingProvider)
-	if !training && !receivesDraft {
-		return
-	}
-	in.draftStarted = true
-	op.draft = &trainingDraftState{turn: in.token, item: in.partialItem, text: in.partialText, epoch: in.epoch, fence: &atomic.Bool{}}
-	var accepted bool
-	if training {
-		if state := op.currentTraining(); state != nil {
-			draft := state.input(op, in.origin, in.epoch, in.token, in.partialItem, in.partialText)
-			draft.Draft, draft.DraftFence = true, op.draft.fence
-			accepted = provider.acceptTrainingInput(draft)
-		}
-	} else {
-		accepted = receiver.acceptTrainingDraft(op, in.origin, in.epoch, in.token, in.partialItem, in.partialText)
-	}
-	if !accepted {
-		op.draft = nil
-	}
-}
 func (s *voiceService) finishGeneration() {
 	if s.generation != nil {
 		if s.generation.clientTurn != nil {
@@ -3313,8 +2564,8 @@ func (s *voiceService) finishGeneration() {
 		if s.generation.deviceReadTimer != nil {
 			s.generation.deviceReadTimer.Stop()
 		}
-		if s.generation.cancelRole != nil {
-			s.generation.cancelRole()
+		if s.generation.cancelActivitySpeech != nil {
+			s.generation.cancelActivitySpeech()
 		}
 		if s.generation.createDispatch != nil {
 			s.generation.createDispatch.cancel()
@@ -3329,71 +2580,6 @@ func (s *voiceService) finishGeneration() {
 
 func (s *voiceService) lose() { s.loseReason("provider_lost") }
 
-func (s *voiceService) trainingDirection(result *trainingDirectorResult) {
-	if result == nil {
-		return
-	}
-	in := result.input
-	op, p, g := s.operation, s.current, s.generation
-	if op == nil || op != in.Operation || p == nil || p != in.Peer || p.epoch != in.Epoch || in.Epoch.revoked.Load() || g == nil || g.origin != p || g.epoch != in.Epoch || g.token != in.Turn || s.pilot == nil || s.pilot.item != in.Item || !s.pilot.published {
-		return
-	}
-	g.trainingDirectorPending = false
-	if op.roleBusy {
-		copy := *result
-		op.deferredDirection = &copy
-		return
-	}
-	state := op.currentTraining()
-	if state == nil {
-		return
-	}
-	d := result.direction
-	reservation, ok := state.direct(in, d)
-	if !ok {
-		s.lose()
-		return
-	}
-	if d.Speaker == trainingInstructor {
-		s.sendTrainingInstructor(op, g, state, reservation, d, in.Text)
-		return
-	}
-	s.finishGeneration()
-	s.startRole(roleCue{operationID: op.state.id, epoch: p.epochID, phrase: d.Dialogue, slow: d.Slow})
-	if s.generation == nil || !s.generation.role {
-		s.lose()
-		return
-	}
-	s.generation.trainingReservation = &reservation
-}
-
-func (p *voiceAttachment) consumeTimedOutInstructor(c command) bool {
-	r := p.timedOutInstructor
-	if r == nil || c.kind != "playback" || c.data["operation_id"] != r.operation || c.data["state"] != "complete" || c.num("output_id") != r.output || c.num("played_samples") != r.samples {
-		return false
-	}
-	p.timedOutInstructor = nil
-	return true
-}
-
-func (s *voiceService) loseTrainingTimeout() {
-	s.rememberTimedOutInstructor()
-	s.loseReason(s.trainingTimeoutReason())
-}
-
-func (s *voiceService) rememberTimedOutInstructor() {
-	if p, op := s.current, s.operation; p != nil && op != nil && op.roleDeadlineInstructor && p.delivery != nil && p.delivery.instructor && p.output != 0 {
-		d := p.delivery
-		d.frames.Lock()
-		if d.terminalClaimed || d.complete.Load() {
-			p.timedOutInstructor = &playbackReceipt{operation: op.state.id, output: p.output, samples: p.outputSamples}
-		}
-		// Serialize retirement against the terminal writer claim.
-		p.epoch.revoked.Store(true)
-		d.frames.Unlock()
-	}
-}
-
 func (s *voiceService) loseWithReason(reason string) { s.loseReason(reason) }
 
 func (s *voiceService) loseReason(reason string) {
@@ -3405,10 +2591,6 @@ func (s *voiceService) loseReason(reason string) {
 		s.end()
 		s.setupStatus(op, p, "not_ready", reason)
 		return
-	}
-	initialBriefing := s.operation != nil && s.operation.briefing != nil
-	if op := s.operation; op != nil {
-		op.discardTrainingDraft()
 	}
 	if in := s.input; in != nil {
 		if in.transition == 0 {
@@ -3429,7 +2611,7 @@ func (s *voiceService) loseReason(reason string) {
 	}
 	if p != nil && p.output != 0 && p.delivery != nil {
 		staged := p.delivery.activityOutput != nil
-		if initialBriefing || staged {
+		if staged {
 			p.rememberEndedPlayback()
 		}
 		abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": reason}
@@ -3448,15 +2630,6 @@ func (s *voiceService) loseReason(reason string) {
 }
 
 func (s *voiceService) onProvider(f providerFact) {
-	if op := s.operation; op != nil {
-		if gate, ok := op.provider.(providerFactGate); ok && !gate.acceptFact(s.generation, f) {
-			return
-		}
-	}
-	if f.module != nil {
-		f.module.apply(s)
-		return
-	}
 	switch f.kind {
 	case factCommitted, factCleared:
 		s.acknowledgeInput(f)
@@ -3466,9 +2639,6 @@ func (s *voiceService) onProvider(f providerFact) {
 		return
 	case factPilotFinal:
 		s.receivePilotFinal(f)
-		return
-	case factPilotPartial:
-		s.receivePilotPartial(f)
 		return
 	case factAssistantItem:
 		s.verifyAssistantItem(f)
@@ -3583,20 +2753,11 @@ func (s *voiceService) onProvider(f providerFact) {
 	case factObservationWithdrawn:
 		s.withdrawDCSOutput(p)
 	case factPCM:
-		if g.instructor {
-			if _, ok := g.assistantItems[f.part.item]; !ok {
-				s.lose()
-				return
-			}
-		}
 		if g.terminal || g.donePart.item != "" || (g.part.item != "" && g.part != f.part) || len(f.pcm)/2 > maxID-p.outputSamples {
 			s.lose()
 			return
 		}
 		g.part = f.part
-		if g.trainingReservation != nil && !g.trainingAudible {
-			g.trainingAudible = slices.ContainsFunc(f.pcm, func(b byte) bool { return b != 0 })
-		}
 		if err := s.outputPCM(p, g, f.pcm); err != nil {
 			s.detach(p)
 		}
@@ -3648,10 +2809,6 @@ func (s *voiceService) onProvider(f providerFact) {
 		if g.terminal {
 			return
 		}
-		if g.instructor && strings.TrimSpace(f.text) == "" {
-			s.lose()
-			return
-		}
 		if f.cancelled || g.part != f.part {
 			s.lose()
 			return
@@ -3675,19 +2832,13 @@ func (s *voiceService) onProvider(f providerFact) {
 					s.programRequest = nil
 				}
 			}
-			if g.instructor {
-				p.delivery.trainingText = f.text
-			}
+
 		}
 		g.terminal, g.terminalPart = true, f.part
 		g.dcsTerminalItems = f.terminalIDs
 		g.finalTranscript = f.text
 	}
 	if s.current == p && g.terminal && !g.completionSent && g.donePart == g.terminalPart {
-		if g.trainingReservation != nil && !g.trainingAudible {
-			s.loseReason(s.trainingTimeoutReason())
-			return
-		}
 		g.completionSent = true
 		if g.dcs != nil && p.delivery != nil {
 			p.delivery.dcsHistory = g.outputHistory(s.operation, g.dcsTerminalItems)
@@ -3700,11 +2851,7 @@ func (s *voiceService) onProvider(f providerFact) {
 			d != nil && d.token == g.token && d.response == g.response && d.part == g.terminalPart {
 			completion.transcript = object{"type": "transcript", "operation_id": p.id(),
 				"speaker": "rio", "text": g.finalTranscript, "final": true}
-			if g.role {
-				completion.transcript["role"] = "tower"
-			} else if g.instructor {
-				completion.transcript["role"] = "instructor"
-			}
+
 		}
 		// Shared peers display the ordered record, while the existing media
 		// queue still delivers completion independently.
@@ -3844,23 +2991,11 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 		s.state.lastOutput++
 		p.output = s.state.lastOutput
 		_, verified := g.assistantItems[g.part.item]
-		p.delivery = &deliveryState{role: g.role, instructor: g.instructor, roleEpoch: g.epoch, token: g.token,
+		p.delivery = &deliveryState{mediaEpoch: g.epoch, token: g.token,
 			response: g.response, part: g.part, itemVerified: verified, coreRelaySpeech: g.coreRelaySpeech, relayProofs: g.relayProofs}
 		if g.clientTurn != nil {
 			p.delivery.clientActivity = g.clientTurn.activity
 			p.delivery.activityOutput = g.activityOutput
-		}
-		if g.trainingReservation != nil {
-			state := s.operation.currentTraining()
-			if state == nil {
-				return errWire
-			}
-			r, ok := state.bind(*g.trainingReservation, p, g.epoch)
-			if !ok {
-				return errWire
-			}
-			p.delivery.trainingReservation = &r
-			p.delivery.trainingText = g.roleText
 		}
 		if err := p.status("output_active"); err != nil {
 			return err
@@ -3884,173 +3019,47 @@ func writeMessage(conn net.Conn, message object, timeout time.Duration) error {
 
 // startRole accepts a caller-authorized cue on the serialized service owner.
 // The caller owns current-turn authorization; this checks operation and epoch.
-func (s *voiceService) startRole(cue roleCue) {
-	op, p := s.operation, s.current
-	if !utf8.ValidString(cue.phrase) || strings.TrimSpace(cue.phrase) == "" || utf8.RuneCountInString(cue.phrase) > 1600 {
-		return
-	}
-	if op == nil || cue.operationID != op.state.id || p == nil || cue.epoch != p.epochID || op.role == nil || op.provider == nil || !p.ready {
-		return
-	}
-	if op.roleBusy {
-		if op.pendingRole == nil {
-			op.pendingRole = &cue
-			op.pendingEpoch = p.epoch
-		}
-		return
-	}
-	if p.output != 0 || p.input != 0 || s.input != nil || s.admissionBlocked() {
-		return
-	}
-	s.nextToken++
-	g := s.reserveGeneration(s.nextToken, p)
-	g.role = true
-	g.roleText = cue.phrase
-	s.startTrainingDeadline(g, op)
-	op.roleBusy = true
-	ctx, cancel := context.WithCancel(op.ctx)
-	g.cancelRole = cancel
-	s.launch(func() {
-		pcm, err := op.role.Synthesize(ctx, cue.phrase, cue.slow)
-		if len(pcm) == 0 || len(pcm)%2 != 0 || len(pcm) > maxRolePCM {
-			pcm = nil
-			err = errTrainingVoice
-		} else {
-			pcm = bytes.Clone(pcm)
-		}
-		s.post(s.ctx, roleResult{op: op, generation: g, pcm: pcm, err: err})
-	})
-}
-
-func (s *voiceService) startTrainingDeadline(g *generation, op *voiceOperation) {
-	op.roleDeadlineInstructor = g.instructor
+func (s *voiceService) startActivityPlaybackDeadline(op *voiceOperation) {
 	now := time.Now
-	if s.config.roleNow != nil {
-		now = s.config.roleNow
+	if s.config.activityPlaybackNow != nil {
+		now = s.config.activityPlaybackNow
 	}
-	op.roleCutoff = now().Add(60 * time.Second)
-	if s.config.roleTimer != nil {
-		op.roleDeadline, op.stopRoleDeadline = s.config.roleTimer(60 * time.Second)
+	op.activityPlaybackCutoff = now().Add(60 * time.Second)
+	if s.config.activityPlaybackTimer != nil {
+		op.activityPlaybackDeadline, op.stopActivityPlaybackDeadline = s.config.activityPlaybackTimer(60 * time.Second)
 	} else {
 		timer := time.NewTimer(60 * time.Second)
-		op.roleDeadline, op.stopRoleDeadline = timer.C, func() { timer.Stop() }
+		op.activityPlaybackDeadline, op.stopActivityPlaybackDeadline = timer.C, func() { timer.Stop() }
 	}
 }
 
-func (s *voiceService) roleFinished(result roleResult) {
-	g := result.generation
-	op := result.op
-	op.roleBusy = false
-
-	if s.operation != result.op || s.generation != g || g.epoch.revoked.Load() {
-		s.resumeDeferredTrainingDirection(op)
-		return
-	}
-	if s.roleTimedOut() {
-		s.loseReason("training_voice_unavailable")
-		return
-	}
-	if result.err != nil || len(result.pcm) == 0 || len(result.pcm)%2 != 0 || len(result.pcm) > maxRolePCM {
-		s.loseReason("training_voice_unavailable")
-		return
-	}
-	part := assistantPart{item: "training-role"}
-	for _, fact := range []providerFact{
-		{kind: factCreated, token: g.token, response: "training-role"},
-		{kind: factPCM, token: g.token, response: "training-role", part: part, pcm: result.pcm},
-		{kind: factPartDone, token: g.token, response: "training-role", part: part},
-		{kind: factTerminal, token: g.token, response: "training-role", part: part, text: g.roleText},
-	} {
-		s.onProvider(fact)
-	}
-}
-
-func (s *voiceService) positiveDrain(p *voiceAttachment) {
-	d := p.delivery
-	// The read or writer-final owner event checks the deadline before committing
-	// either scene credit or transport completion.
-	if p != s.current || d == nil || (!d.role && !d.instructor) || !d.complete.Load() || p.output == 0 || p.played != p.outputSamples || p.epoch != d.roleEpoch || p.epoch.revoked.Load() {
-		return
-	}
-	d.frames.Lock()
-	sent := d.sent
-	d.frames.Unlock()
-	if sent == p.outputSamples {
-		if d.trainingReservation != nil {
-			r := *d.trainingReservation
-			evidence := voiceruntime.Playback{Complete: true, Verified: d.itemVerified, Samples: p.played, ExpectedSamples: sent}
-			if !s.operation.legacyTrainingPlayed(p, d.roleEpoch, r, evidence, d.trainingText) {
-				s.lose()
-				return
-			}
-			d.trainingReservation = nil
-			if op := s.operation; op != nil && op.briefing != nil && r.Action == trainingBrief &&
-				op.briefing.turn == r.ID.Turn && op.briefing.current(s) {
-				op.briefing = nil
-			}
-		}
-		if s.operation != nil {
-			s.stopRoleTimer(s.operation)
-		}
-		if s.config.roleDrained != nil {
-			s.config.roleDrained(d)
-		}
-	}
-}
-
-func (s *voiceService) roleNow() time.Time {
-	if s.config.roleNow != nil {
-		return s.config.roleNow()
+func (s *voiceService) activityPlaybackNow() time.Time {
+	if s.config.activityPlaybackNow != nil {
+		return s.config.activityPlaybackNow()
 	}
 	return time.Now()
 }
-func (s *voiceService) stopRoleTimer(op *voiceOperation) {
-	if op.stopRoleDeadline != nil {
-		op.stopRoleDeadline()
-		op.stopRoleDeadline = nil
+func (s *voiceService) stopActivityPlaybackTimer(op *voiceOperation) {
+	if op.stopActivityPlaybackDeadline != nil {
+		op.stopActivityPlaybackDeadline()
+		op.stopActivityPlaybackDeadline = nil
 	}
-	op.roleDeadline = nil
-	op.roleDeadlineInstructor = false
+	op.activityPlaybackDeadline = nil
+
 }
 
-func (s *voiceService) trainingTimeoutReason() string {
-	if s.operation != nil && s.operation.roleDeadlineInstructor {
-		return "provider_lost"
-	}
-	return "training_voice_unavailable"
-}
-
-func (s *voiceService) roleTimedOut() bool {
+func (s *voiceService) activityPlaybackTimedOut() bool {
 	op := s.operation
-	if op == nil || op.roleDeadline == nil {
+	if op == nil || op.activityPlaybackDeadline == nil {
 		return false
 	}
-	if !s.roleNow().Before(op.roleCutoff) {
+	if !s.activityPlaybackNow().Before(op.activityPlaybackCutoff) {
 		return true
 	}
 	select {
-	case <-op.roleDeadline:
+	case <-op.activityPlaybackDeadline:
 		return true
 	default:
 		return false
 	}
-}
-
-func (s *voiceService) advancePendingRole() {
-	op, p := s.operation, s.current
-	if op == nil || op.pendingRole == nil || op.roleBusy {
-		return
-	}
-	if p == nil || p.epoch != op.pendingEpoch || !p.ready {
-		op.pendingRole = nil
-		op.pendingEpoch = nil
-		return
-	}
-	if p.output != 0 || p.input != 0 || s.input != nil || s.admissionBlocked() {
-		return
-	}
-	cue := *op.pendingRole
-	op.pendingRole = nil
-	op.pendingEpoch = nil
-	s.startRole(cue)
 }

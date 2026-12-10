@@ -747,8 +747,8 @@ func TestClientActivityOwnerFailedSpeechRetiresDrill(t *testing.T) {
 func TestClientActivityOwnerPlaybackDeadlineRetiresIncompleteDrill(t *testing.T) {
 	cfg := activityOwnerFixtureConfig()
 	clock := newInterruptionClock()
-	cfg.roleNow = clock.now
-	cfg.roleTimer = func(duration time.Duration) (<-chan time.Time, func()) {
+	cfg.activityPlaybackNow = clock.now
+	cfg.activityPlaybackTimer = func(duration time.Duration) (<-chan time.Time, func()) {
 		if duration != 60*time.Second {
 			t.Error("incorrect Training delivery deadline", duration)
 		}
@@ -831,7 +831,7 @@ func TestClientActivityOwnerRejectsDigitalSilenceBeforeProviderCommit(t *testing
 	p.untilWithout("reply", object{"request_id": float64(103), "result": "not_ready"}, "client_activity_fact")
 	f.wsCommand("input_audio_buffer.clear")
 	f.provider(f.cleared())
-	f.provider(pilotFinal("unowned-silence", trainingLessonInitial))
+	f.provider(pilotFinal("unowned-silence", fixtureTrainingInitial))
 	f.wsBarrier()
 	p.send(object{"type": "heartbeat"})
 	p.untilWithout("heartbeat", nil, "client_activity_fact", "output_audio", "output_done")

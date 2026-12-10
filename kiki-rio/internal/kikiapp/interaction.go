@@ -50,14 +50,15 @@ func DefineInteraction(turn interaction.Turn) interaction.Definition {
 }
 
 func GeneralPolicy() interaction.Policy {
-	reservedTools := make([]string, 0, len(rioConversationTools))
-	for _, tool := range rioConversationTools {
+	// Keep the old drill name reserved when aliasing external capabilities.
+	reservedTools := []string{"start_fallon_drill"}
+	for _, tool := range conversationTools {
 		reservedTools = append(reservedTools, tool["name"].(string))
 	}
 	return interaction.Policy{
 		ReservedToolNames: reservedTools,
 		Define:            DefineInteraction,
-		ConversationTools: ConversationTools,
+		ConversationTools: conversationTools,
 		Compatibility: func(turn interaction.CompatibilityTurn) string {
 			return DCSInstructions(DCSContext{
 				Personal: true, Preferences: turn.Preferences, Publication: &turn.Publication,

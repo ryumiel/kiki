@@ -330,9 +330,9 @@ func TestSharedFanoutOffersCurrentSequenceBeforeDetachingSlowCapabilityProvider(
 func TestSharedRestartRetiresActiveDrill(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	role := &closingTrainingRole{closed: make(chan struct{})}
+	speechCanceled := false
 	s := &voiceService{
-		ctx: ctx, config: serviceConfig{mode: "training"},
+		ctx: ctx, config: serviceConfig{mode: "general"},
 		peers: make(map[*voiceAttachment]struct{}), fences: make(map[*deliveryEpoch]*voiceAttachment),
 	}
 	s.shared.open()
@@ -348,18 +348,16 @@ func TestSharedRestartRetiresActiveDrill(t *testing.T) {
 	s.current = p
 	opCtx, cancelOperation := context.WithCancel(ctx)
 	defer cancelOperation()
-	s.operation = &voiceOperation{ctx: opCtx, cancel: cancelOperation, role: role, state: s.state, sharedID: old, provider: &trainingCommitFixtureProvider{}}
+	s.operation = &voiceOperation{ctx: opCtx, cancel: cancelOperation, state: s.state, sharedID: old, provider: &responderProvider{}}
 	oldEpoch := p.epoch
 	timerStopped := false
-	s.generation = &generation{origin: p, epoch: oldEpoch, role: true, stop: func() { timerStopped = true }}
+	s.generation = &generation{origin: p, epoch: oldEpoch, activityOutput: &clientActivityOutput{}, cancelActivitySpeech: func() { speechCanceled = true }, stop: func() { timerStopped = true }}
 	if err := s.restartShared(p, command{kind: "conversation_restart", data: restartRequest(1, object{"conversation_id": old})}); err != nil {
 		t.Fatal(err)
 	}
 	s.workers.Wait()
-	select {
-	case <-role.closed:
-	default:
-		t.Fatal("restart did not close the drill role")
+	if !speechCanceled {
+		t.Fatal("restart did not cancel the activity speech task")
 	}
 	if !timerStopped || opCtx.Err() == nil || !oldEpoch.revoked.Load() || s.generation != nil || s.operation != nil {
 		t.Fatal("restart left old drill work active")

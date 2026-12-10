@@ -65,7 +65,7 @@ func (s *voiceService) composeVoiceTurn(in *inputLease) *dcsTurn {
 			turn.missionEpoch = op.dcsMissionEpoch
 			return turn
 		}
-	} else if route := s.config.dcs; route != nil && op.hostedTraining == nil {
+	} else if route := s.config.dcs; route != nil {
 		attachment, _ := in.origin.conn.(*integrationDCSConn)
 		var authority context.Context
 		if in.origin.manualAuthenticated && op.origin == in.origin {
@@ -84,7 +84,7 @@ func (s *voiceService) composeVoiceTurn(in *inputLease) *dcsTurn {
 		turn.integration = s.config.integration
 		return turn
 	}
-	if in.clientTurn != nil || s.operationMode() != "general" {
+	if in.clientTurn != nil || s.config.mode != "general" {
 		return nil
 	}
 	if provider, ok := op.provider.(*realtimeProvider); ok && provider.grok {

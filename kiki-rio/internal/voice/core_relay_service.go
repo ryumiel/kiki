@@ -362,7 +362,7 @@ func (s *voiceService) retirePublishedReadSpeech(key coreRelayReadSpeech) {
 	g, d := s.generation, p.delivery
 	generating := g != nil && !g.retired && g.origin == p && g.epoch == p.epoch && g.coreRelaySpeech == key
 	// The provider can finish the generation before client playback drains.
-	playing := p.output != 0 && d != nil && d.roleEpoch == p.epoch && d.coreRelaySpeech == key
+	playing := p.output != 0 && d != nil && d.mediaEpoch == p.epoch && d.coreRelaySpeech == key
 	if generating || playing {
 		s.withdrawDCSOutput(p)
 	}

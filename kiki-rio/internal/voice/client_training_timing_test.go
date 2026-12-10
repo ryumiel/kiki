@@ -13,18 +13,8 @@ import (
 	"github.com/coder/websocket"
 )
 
-// The hosted and staged paths use the same accepted initial-call fixture.
-// Channel gates measure causal order without treating scheduler time as
-// provider latency or making a physical playback claim.
-func TestTrainingOwnerTimingComparison(t *testing.T) {
-	t.Run("hosted/onset", func(t *testing.T) {
-		testTrainingStreamPreview(t, true, false, false, false, false, false)
-		t.Log("hosted: prefix PCM reached the media peer while Director completion was held")
-	})
-	t.Run("hosted/interruption", func(t *testing.T) {
-		testTrainingStreamPreview(t, true, false, false, true, false, false)
-		t.Log("hosted: interruption admitted the next input while Director completion was held; releasing the old terminal yielded no further synthesis, PCM, completion or playback credit")
-	})
+// Channel gates verify native output ordering independently of scheduler time.
+func TestTrainingOwnerTiming(t *testing.T) {
 	for _, mode := range []string{"onset", "complete-prefix", "partial", "synthesis", "failed-terminal", "failed-synthesis"} {
 		t.Run("native/"+mode, func(t *testing.T) { testIncrementalTrainingTiming(t, mode) })
 	}
@@ -77,7 +67,7 @@ func testIncrementalTrainingTiming(t *testing.T, mode string) {
 		if mode == "failed-terminal" {
 			action = "clarify"
 		}
-		words := trainingLessonClearance
+		words := fixtureTrainingClearance
 		if mode == "complete-prefix" {
 			words = prefix
 		}
@@ -104,7 +94,7 @@ func testIncrementalTrainingTiming(t *testing.T, mode string) {
 					return nil, ctx.Err()
 				}
 			}
-			if input != trainingLessonInitial {
+			if input != fixtureTrainingInitial {
 				return nil, errPrivateTextTask
 			}
 			conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
@@ -134,7 +124,7 @@ func testIncrementalTrainingTiming(t *testing.T, mode string) {
 			if words == briefing {
 				return testPCM(48, 7), nil
 			}
-			if words == strings.TrimSpace(strings.TrimPrefix(trainingLessonClearance, prefix)) {
+			if words == strings.TrimSpace(strings.TrimPrefix(fixtureTrainingClearance, prefix)) {
 				return testPCM(48, 19), nil
 			}
 			if words != prefix {
@@ -183,8 +173,8 @@ func testIncrementalTrainingTiming(t *testing.T, mode string) {
 	endInput(p.peer, op, 103, 1, len(pcm)/2)
 	f.commit(pcm)
 	f.provider(f.committed("pilot-1"))
-	f.provider(pilotFinal("pilot-1", trainingLessonInitial))
-	turn := p.until("client_activity_fact", object{"event": "turn", "text": trainingLessonInitial})
+	f.provider(pilotFinal("pilot-1", fixtureTrainingInitial))
+	turn := p.until("client_activity_fact", object{"event": "turn", "text": fixtureTrainingInitial})
 	task := object{"incarnation": media["incarnation"], "operation_id": op,
 		"media_epoch": media["media_epoch"], "turn": turn["turn"], "lane": "advisory",
 		"instructions": "Fixture advisory", "input": turn["text"], "schema": object{"type": "object", "properties": object{}}}
@@ -259,7 +249,7 @@ func testIncrementalTrainingTiming(t *testing.T, mode string) {
 		p.answer(model, "stale")
 		p.send(object{"type": "input_abort", "request_id": 105, "operation_id": op, "utterance_id": 2})
 		p.untilWithout("reply", object{"request_id": float64(105), "result": "ok"}, "output_audio", "output_done")
-		final := ownerMediaTask(media, turn["turn"].(string), trainingLessonClearance)
+		final := ownerMediaTask(media, turn["turn"].(string), fixtureTrainingClearance)
 		delete(final, "slow")
 		final["preview_request_id"] = preview
 		p.answer(p.request("finalize", final), "stale")

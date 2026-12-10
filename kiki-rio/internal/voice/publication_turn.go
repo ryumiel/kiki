@@ -55,7 +55,7 @@ func (s *voiceService) selectedFlightBinding() *coreBinding {
 }
 
 func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *coreBinding) *dcsTurn {
-	if !p.shared || s.operation.hostedTraining != nil || s.operationMode() != "general" {
+	if !p.shared || s.config.mode != "general" {
 		return nil
 	}
 	catalog := &publicationTurn{generalActivity: !s.activities.selection.hasCore(), revision: s.activities.selectionRevision, byName: make(map[string]*publishedTool), tools: []object{}}

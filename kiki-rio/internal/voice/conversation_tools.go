@@ -33,10 +33,6 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 			if len(args) == 0 {
 				result = object{"result": "ok", "activities": s.activitySnapshot()}
 			}
-		case call.Name == "start_fallon_drill":
-			if len(args) == 0 {
-				result["result"] = s.requestHostedBriefing(g)
-			}
 		case call.Name == "start_rio_activity" || call.Name == "end_rio_activity":
 			activity, _ := args["activity"].(string)
 			target, hasTarget := args["target_name"]

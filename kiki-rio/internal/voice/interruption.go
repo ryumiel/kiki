@@ -126,7 +126,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 		for epoch, peer := range s.fences {
 			pending := epoch.retiredPlayback
 			if peer == p && pending != nil && pending.operation == op && pending.output == output {
-				if pending.delivery.role || pending.delivery.activityOutput != nil {
+				if pending.delivery.activityOutput != nil {
 					return pending.claimedOrWritten(), nil
 				}
 				return pending.written(), nil
@@ -137,35 +137,8 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	m := c.data["interruption"].(map[string]any)
 	if start && m["kind"] == "none" && !state.blocksInput() {
 		g := s.generation
-		if _, training := op.provider.(*trainingProvider); training && g != nil && !g.role && !g.instructor && g.origin == p && p.output == 0 {
-			if !p.ready || p.input != 0 || s.input != nil || c.data["context"] != nil {
-				return true, p.reply(c, "not_ready", "media_not_ready")
-			}
-			id := c.num("utterance_id")
-			if id < s.state.nextInput {
-				return true, p.reply(c, "stale", "utterance_stale")
-			}
-			if id == maxID {
-				return true, p.reply(c, "capacity", "utterance_capacity")
-			}
-			if !s.cancelTrainingDirection(op, p.epoch) {
-				if err := p.reply(c, "not_ready", "provider_unavailable"); err != nil {
-					return true, err
-				}
-				s.loseReason("provider_unavailable")
-				return true, nil
-			}
-			op.pendingFinal = nil
-			s.finishGeneration()
-			s.retirePilot()
-			if err := s.revokeDelivery(p); err != nil {
-				return true, err
-			}
-			state.waiting = s.waitingInput(p, c, nil)
-			return true, nil
-		}
-		candidate := (g != nil && (g.role || g.activityOutput != nil) && p.output == 0 && g.origin == p) ||
-			(p.output != 0 && p.delivery != nil && (p.delivery.role || p.delivery.activityOutput != nil))
+		candidate := (g != nil && g.activityOutput != nil && p.output == 0 && g.origin == p) ||
+			(p.output != 0 && p.delivery != nil && p.delivery.activityOutput != nil)
 		if candidate {
 			if !p.ready || p.input != 0 || s.input != nil || c.data["context"] != nil {
 				return true, p.reply(c, "not_ready", "media_not_ready")
@@ -189,8 +162,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 				if claimed {
 					p.epoch.retiredPlayback = &pendingPlaybackPublication{operation: op, delivery: d, output: p.output}
 				}
-				s.stopRoleTimer(op)
-				op.pendingRole = nil
+				s.stopActivityPlaybackTimer(op)
 				d.frames.Unlock()
 				if claimed {
 					abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": "interrupted"}
@@ -198,7 +170,6 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 						return true, err
 					}
 				}
-				s.rememberTrainingInterruption(p, d, 0, true)
 				p.output, p.outputSamples, p.played, p.delivery = 0, 0, 0, nil
 			}
 			if err := s.revokeDelivery(p); err != nil {
@@ -289,11 +260,8 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	}
 	// The writer cannot claim the next queued PCM frame after this report wins.
 	p.epoch.revoked.Store(true)
-	if delivery.role || delivery.instructor || delivery.activityOutput != nil {
-		s.stopRoleTimer(op)
-	}
-	if delivery.role {
-		op.pendingRole = nil
+	if delivery.activityOutput != nil {
+		s.stopActivityPlaybackTimer(op)
 	}
 	published := delivery.sent > 0
 	inFlight := delivery.inFlightEnd > 0
@@ -315,7 +283,6 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	state.current = correction
 	s.observeCorrection(correction)
 	s.prepareDCSExplicitCorrection(correction)
-	s.rememberTrainingInterruption(p, delivery, report.samples, !report.delete)
 	s.reportClientActivityInterruption(delivery, report.samples)
 	p.output, p.outputSamples, p.played, p.delivery = 0, 0, 0, nil
 	s.retirePilot()
@@ -407,7 +374,7 @@ func (s *voiceService) interruptionFenced(epoch *deliveryEpoch) {
 		now = time.Now
 	}
 	c.fenced = true
-	if c.delivery.role || c.delivery.activityOutput != nil {
+	if c.delivery.activityOutput != nil {
 		s.resolveCorrection(c, true)
 		if c.origin.status("playback_progress") != nil {
 			s.detach(c.origin)

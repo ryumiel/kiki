@@ -159,7 +159,7 @@ func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
 				f.provider(responseCreated("end", offered["metadata"].(object)["turn"].(string)))
 				p.reply(7)
 				f.provider(endConversationResponse("end"))
-				if status := hostedRead(p, "status", nil); status["operation_id"] != nil || status["reason"] != "operation_ended" {
+				if status := fixtureReadUntil(p, "status", nil); status["operation_id"] != nil || status["reason"] != "operation_ended" {
 					t.Fatal(status)
 				}
 				return
@@ -180,7 +180,7 @@ func TestPublishedDeviceReadAtRealtimeBoundary(t *testing.T) {
 				f.provider(object{"type": "response.done", "response": object{"id": response, "status": "completed", "output": []object{{"id": "fixture-item", "type": "function_call", "status": "completed", "call_id": callID, "name": "read_fixture", "arguments": args}}}})
 			}
 			f.provider(savedProgramFinal("fixture-input", "Read the fixture.", -0.1))
-			call := hostedRead(p, "capability_invoke", nil)
+			call := fixtureReadUntil(p, "capability_invoke", nil)
 			if call["publication_id"] != publication["publication_id"] || call["capability_id"] != "fixture-reading" || call["read_only"] != true || call["arguments"].(object)["scaled"] != true {
 				t.Fatal(call)
 			}

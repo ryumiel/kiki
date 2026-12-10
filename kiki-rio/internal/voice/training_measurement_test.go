@@ -12,15 +12,11 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/coder/websocket"
 )
 
 var measurementEnabled = flag.Bool("training-measure", false, "enable the loopback Training PCM arrival measurement")
@@ -454,125 +450,6 @@ func TestTrainingMeasurementAudibilityThreshold(t *testing.T) {
 		binary.LittleEndian.PutUint16(pcm, uint16(sample))
 		if got := trainingMeasurementAudible(pcm); got != (sample < -32 || sample > 32) {
 			t.Fatalf("sample %d: %v", sample, got)
-		}
-	}
-}
-
-func TestTrainingMeasurementLongInputUsesStreamingOwner(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer c.CloseNow()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if r.URL.RawQuery == "instructor" {
-			c.Read(ctx)
-			return
-		}
-		_, raw, err := c.Read(ctx)
-		if err != nil {
-			return
-		}
-		var request object
-		if json.Unmarshal(raw, &request) != nil {
-			return
-		}
-		id := request["response"].(map[string]any)["metadata"].(map[string]any)["request"]
-		for _, event := range []object{
-			{"type": "response.created", "response": object{"id": "director-response", "metadata": object{"request": id}}},
-			{"type": "conversation.item.done", "item": object{"type": "function_call", "id": "director-call", "name": "radio_scene"}},
-			{"type": "response.done", "response": object{"id": "director-response", "status": "completed", "metadata": object{"request": id}, "output": []object{{"type": "function_call", "id": "director-call", "name": "radio_scene", "arguments": `{"action":"clarify","speaker":"tower","slow":false,"context":"","dialogue":"Repeat the call."}`}}}},
-		} {
-			b, _ := json.Marshal(event)
-			if c.Write(ctx, websocket.MessageText, b) != nil {
-				return
-			}
-		}
-		c.Read(ctx)
-	}))
-	defer server.Close()
-	f := newTrainingRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) {
-		setup := cfg.setup
-		cfg.setup = func(ctx context.Context, prompts object) (streamingProvider, error) {
-			base, err := setup(ctx, prompts)
-			if err != nil {
-				return nil, err
-			}
-			sockets := map[string]*websocket.Conn{"transcription": base.(*realtimeProvider).conn}
-			for _, role := range []string{"director", "instructor"} {
-				c, _, e := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http")+"?"+role, nil)
-				if e != nil {
-					for _, socket := range sockets {
-						socket.CloseNow()
-					}
-					return nil, e
-				}
-				sockets[role] = c
-			}
-			return newTrainingProvider(sockets)
-		}
-		cfg.openRole = func(context.Context) (trainingRoleVoice, error) {
-			return &closingTrainingRole{closed: make(chan struct{})}, nil
-		}
-	})
-	pcm := testPCM(64*maxFrame+120, 13)
-	path := t.TempDir() + string(os.PathSeparator) + "long.pcm"
-	if err := os.WriteFile(path, pcm, 0600); err != nil {
-		t.Fatal(err)
-	}
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.CommandContext(f.ctx, exe, "-test.run=^TestTrainingMeasureCLI$", "-training-measure", "-training-target="+f.ln.Addr().String(), "-training-pcm="+path)
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	started := time.Now()
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	waited := false
-	wait := func() error {
-		waited = true
-		return cmd.Wait()
-	}
-	defer func() {
-		if !waited {
-			_ = cmd.Process.Kill()
-			_ = wait()
-		}
-	}()
-	f.watch(f.peers)
-	frames := 0
-	for {
-		select {
-		case m, ok := <-f.commands:
-			if !ok {
-				t.Fatal("streaming provider closed before commit")
-			}
-			switch m["type"] {
-			case "input_audio_buffer.append":
-				frames++
-			case "input_audio_buffer.commit":
-				if frames <= 62 || !bytes.Equal(m["captured_pcm"].([]byte), pcm) {
-					t.Fatalf("frames=%d or PCM mismatch", frames)
-				}
-				f.provider(f.committed("pilot-long"))
-				f.provider(pilotFinal("pilot-long", "repeat the call"))
-				if err := wait(); err != nil || !strings.Contains(output.String(), "first reply PCM arrival") {
-					t.Fatalf("compiled CLI: %v %s", err, output.String())
-				}
-				if time.Since(started) < time.Duration(len(pcm)/2)*time.Second/24000 {
-					t.Fatal("input arrived faster than audio duration")
-				}
-				return
-			}
-		case <-f.ctx.Done():
-			err := wait()
-			t.Fatalf("streaming owner did not commit: %v %s", err, output.String())
 		}
 	}
 }
