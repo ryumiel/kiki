@@ -476,6 +476,32 @@ result content. Existing clients can continue using `activity-selection/1`
 without negotiating the module protocol. The shared conversation schema
 defines the request, reply and invocation frames.
 
+#### Activity owner tasks and playback facts
+
+A paired General peer can negotiate `client-activity-owner/1` on top of
+`client-activity/1` when Rio provides private model and speech adapters.
+Register with `driven: true` to own the activity's response decisions.
+Other clients can still act as the selected media device. This path uses the
+same register, select, Start and End admission as a read-only module.
+
+Rio sends `client_activity_fact` to the bound owner in connection order.
+A `media` fact names the current `operation_id` and `media_epoch`, or omits
+`operation_id` while media is unavailable. A `turn` supplies the finalized
+text and turn number. The owner sends `model` or `speak` with the current
+incarnation, operation, media epoch and turn. Turn `0` allows opening speech
+before the first user turn. Rio admits one private model request in each lane
+(`primary` and `advisory`) concurrently and returns bounded JSON privately.
+Speech uses Rio's output writer and returns the assigned `output_id`.
+
+Only a `played` fact credits a reservation. Rio sends it once after the
+matching output terminal is written and all samples have been played in the
+current media epoch. The fact carries both `request_id` and `output_id` and
+the verified sample count. Partial or retired playback cannot create this
+fact. End and replacement revoke queued work as well as result delivery into
+the current drill. A negotiated `activity_state` can carry
+`unavailable_client_activity` after the selected owner is lost. Explicit
+selection and Start are required to start a new drill.
+
 ### DCS Core relay
 
 `dcs-core-relay/2` is negotiated independently of activity selection. Rio

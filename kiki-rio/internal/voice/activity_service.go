@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"maps"
 	"net"
 	"reflect"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 type sharedActivities struct {
 	client                     *clientActivity
+	unavailableClient          string
 	selection                  activitySelection
 	selectionRevision          uint64
 	broadcastSelectionRevision uint64
@@ -41,6 +43,9 @@ func (s *voiceService) negotiateActivities(p *voiceAttachment, c command) {
 	features, _ := c.data["optional_features"].([]any)
 	if p.capabilityNegotiated && s.config.mode == "general" && slices.Contains(features, clientActivityFeature) {
 		p.activityFeatures = append(p.activityFeatures, clientActivityFeature)
+		if s.supportsClientActivityOwner() && slices.Contains(features, clientActivityOwnerFeature) {
+			p.activityFeatures = append(p.activityFeatures, clientActivityOwnerFeature)
+		}
 	}
 	if slices.Contains(features, activityFeature) {
 		p.activityFeatures = append(p.activityFeatures, activityFeature)
@@ -88,7 +93,7 @@ func (s *voiceService) handleActivityRequest(p *voiceAttachment, m object) error
 	err := p.send(object{"type": "activity_reply", "request_id": m["request_id"], "conversation_id": s.shared.id,
 		"activity_revision": strconv.FormatUint(s.activities.selectionRevision, 10), "state_revision": strconv.FormatUint(s.activities.stateRevision, 10), "result": result})
 	if err == nil && op == "list" && result == "ok" {
-		return p.send(s.activitySnapshot())
+		return p.send(s.activitySnapshotFor(p))
 	}
 	return err
 }
@@ -99,6 +104,7 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 	if s.activities.selection == before {
 		return result
 	}
+	s.activities.unavailableClient = ""
 	s.activitySelectionChanged()
 	if before.kind == activityFlightTraining {
 		if s.operationMode() == "training" {
@@ -265,11 +271,19 @@ func (s *voiceService) activitySnapshot() object {
 	if s.activities.view == nil {
 		s.activities.view = s.activityView()
 	}
-	view := object{"selection": s.activities.view["selection"], "cores": s.activities.view["cores"]}
+	view := maps.Clone(s.activities.view)
 	view["type"], view["conversation_id"] = "activity_state", s.shared.id
 	view["activity_revision"] = strconv.FormatUint(s.activities.selectionRevision, 10)
 	view["state_revision"] = strconv.FormatUint(s.activities.stateRevision, 10)
 	return view
+}
+
+func (s *voiceService) activitySnapshotFor(p *voiceAttachment) object {
+	frame := s.activitySnapshot()
+	if !slices.Contains(p.activityFeatures, clientActivityOwnerFeature) {
+		delete(frame, "unavailable_client_activity")
+	}
+	return frame
 }
 
 func (s *voiceService) activityView() object {
@@ -293,11 +307,19 @@ func (s *voiceService) activityView() object {
 	switch selection.kind {
 	case activityFlightTraining:
 		selected = object{"activity": "flight_training"}
+	case activityClient:
+		if a := s.activities.client; a.definition.id == "flight_training" && a.incarnation != "" {
+			selected = object{"activity": "flight_training"}
+		}
 	case activityDCS:
 		selected = object{"activity": "dcs", "core_ref": selection.core.logicalID,
 			"availability": activityAvailability(selection.coreAvailability(candidates))}
 	}
-	return object{"selection": selected, "cores": cores}
+	view := object{"selection": selected, "cores": cores}
+	if selection.kind == activityNone && s.activities.unavailableClient != "" {
+		view["unavailable_client_activity"] = s.activities.unavailableClient
+	}
+	return view
 }
 
 func (s *voiceService) broadcastActivity() {
@@ -308,10 +330,9 @@ func (s *voiceService) broadcastActivity() {
 	s.activities.view = view
 	s.activities.broadcastSelectionRevision = s.activities.selectionRevision
 	s.activities.stateRevision = max(s.activities.stateRevision+1, s.activities.selectionRevision)
-	frame := s.activitySnapshot()
 	var failed []*voiceAttachment
 	for p := range s.peers {
-		if p.activityAccess() && p.send(frame) != nil {
+		if p.activityAccess() && p.send(s.activitySnapshotFor(p)) != nil {
 			failed = append(failed, p)
 		}
 	}

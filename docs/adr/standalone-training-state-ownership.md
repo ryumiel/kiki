@@ -67,6 +67,23 @@ retirement. Never copy a live reservation or apply a worker result or receipt
 from the other owner. Both implementations may exist during migration, with
 one writer for each activity and operation.
 
+## Client-owned migration path
+
+The native [Training backend](../../crates/kiki-desktop/src/client_training.rs)
+can own an explicitly selected radio drill through the
+[activity owner extension](../ipc/rio-voice-v3.md#activity-owner-tasks-and-playback-facts).
+Its scene lives with the authenticated native attachment. Window visibility and
+media handoff leave that attachment and scene in place. Losing the authoring
+attachment or its publication retires the drill even if another peer still
+holds voice. A replacement must select and Start a fresh drill. No live
+scene is copied between the client-owned and hosted implementations.
+
+For the staged desktop path, start the client with `KIKI_CLIENT_TRAINING=1`,
+connect to a compatible paired General Rio, and select Flight Training. Start
+voice separately and request the briefing. The existing hosted route
+remains available during qualification. Compare the client-backed playback and
+progression against the hosted baseline before changing the default.
+
 ## Rationale
 
 | Host candidate | Startup and lifetime evidence | Consequence for Training |

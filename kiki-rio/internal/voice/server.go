@@ -36,6 +36,10 @@ const (
 )
 
 type serviceConfig struct {
+	activityModel             clientActivityModel
+	activitySpeech            clientActivitySpeech
+	activityFixtureTranscript func([]byte) string
+
 	memory                   *externalmemory.Runtime
 	noteStoreDir             string
 	credentialDiagnostics    bool
@@ -156,6 +160,7 @@ type roleResult struct {
 
 type deliveryState struct {
 	clientActivity      *clientActivity
+	activityOutput      *clientActivityOutput
 	programReadBack     *savedProgramRequest
 	instructor          bool
 	trainingReservation *trainingReservation
@@ -235,6 +240,7 @@ type voiceAttachment struct {
 	lastVoiceSelection       int
 	demotedVoice             bool
 	capabilityProvider       string
+	lastOwnerTask            int
 	publication              *capabilityPublication
 	clientActivity           *clientActivityDefinition
 	coreRelay                *attachedCoreRelay
@@ -681,6 +687,7 @@ func (op *voiceOperation) discardTrainingDraft() {
 
 type generation struct {
 	clientTurn             *clientActivityTurn
+	activityOutput         *clientActivityOutput
 	coreRelaySpeech        coreRelayReadSpeech
 	relayProofs            *relayProofNode
 	publishedActionSettled bool
@@ -923,6 +930,8 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				}
 			case *savedCatalogRefresh:
 				s.finishSavedRefresh(e, false)
+			case clientActivityJob:
+				s.finishClientActivityJob(e)
 			case capabilityExpired:
 				if call := s.capabilityCalls[e.id]; call != nil {
 					s.retireCapability(call, true)
@@ -982,7 +991,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 					break
 				}
 				if p := s.current; p == e.peer && p.delivery == e.state && p.output != 0 && e.state.drainPending {
-					if e.state.role || e.state.instructor || e.state.programReadBack != nil {
+					if e.state.role || e.state.instructor || e.state.programReadBack != nil || e.state.activityOutput != nil {
 						e.state.frames.Lock()
 						sent := e.state.sent
 						e.state.frames.Unlock()
@@ -1062,6 +1071,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 		s.advanceInterruption()
 		s.advancePendingRole()
 		s.advanceTimerSpeech()
+		s.syncClientActivityMedia()
 		s.publishSharedState()
 	}
 }
@@ -1313,13 +1323,14 @@ func (s *voiceService) attach(conn net.Conn) {
 		},
 		onDrain: func() {
 			s.positiveDrain(p)
+			s.clientActivityDrained(p)
 			s.programReadBackDrained(p)
 			s.resumeToolAfterAudio(p)
 		},
 		afterDrain: s.refreshSavedProgramIfChanged,
 		validateDrain: func(n int) bool {
 			d := p.delivery
-			if d == nil || (!d.role && !d.instructor && d.programReadBack == nil) {
+			if d == nil || (!d.role && !d.instructor && d.programReadBack == nil && d.activityOutput == nil) {
 				return true
 			}
 			d.frames.Lock()
@@ -2847,6 +2858,9 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		s.generation != g || g.retired || s.pilot != pilot || g.createDispatch == nil {
 		return
 	}
+	if g.clientTurn != nil && g.clientTurn.activity.definition.driven {
+		return // The owner handles the committed turn after the final transcript.
+	}
 	if !usesTrainingInput(op.provider) {
 		if in.programReply != nil {
 			return // Confirmation turns never request a model response.
@@ -3113,6 +3127,9 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	}
 	if g := s.generation; g != nil && g.programProposal != nil {
 		s.proposeSavedProgram(g, g.programProposal)
+		return
+	}
+	if s.ownerTurnFinal(s.generation, f.text) {
 		return
 	}
 	receiver, receivesFinal := s.operation.provider.(trainingFinalReceiver)
@@ -3823,6 +3840,7 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 			response: g.response, part: g.part, itemVerified: verified, coreRelaySpeech: g.coreRelaySpeech, relayProofs: g.relayProofs}
 		if g.clientTurn != nil {
 			p.delivery.clientActivity = g.clientTurn.activity
+			p.delivery.activityOutput = g.activityOutput
 		}
 		if g.trainingReservation != nil {
 			state := s.training.current(s.operation)

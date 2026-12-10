@@ -76,6 +76,9 @@ pub struct Snapshot {
     pub state_revision: u64,
     #[cfg_attr(feature = "typegen", ts(inline))]
     pub selection: Option<Selection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub unavailable_client_activity: Option<String>,
     #[cfg_attr(feature = "typegen", ts(inline))]
     pub cores: Vec<Core>,
 }
@@ -96,6 +99,7 @@ struct WireSnapshot {
     activity_revision: String,
     state_revision: String,
     selection: Value,
+    unavailable_client_activity: Option<String>,
     cores: Vec<Core>,
 }
 
@@ -340,6 +344,7 @@ fn decode_snapshot(frame: &Value, conversation: &str) -> Option<Snapshot> {
         activity_revision,
         state_revision,
         selection,
+        unavailable_client_activity: wire.unavailable_client_activity,
         cores: wire.cores,
     })
 }

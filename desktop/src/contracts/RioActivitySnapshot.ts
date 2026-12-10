@@ -11,6 +11,7 @@ export type RioActivitySnapshot = {
         availability: "offline" | "ready_no_mission" | "ready_with_mission";
       }
     | null;
+  unavailable_client_activity?: string;
   cores: Array<{
     core_ref: string;
     name: string;

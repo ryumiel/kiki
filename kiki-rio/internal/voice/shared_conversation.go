@@ -48,7 +48,7 @@ func (s *voiceService) subscribeShared(peer *voiceAttachment) error {
 		recovery.voiceState = s.voiceState(peer)
 	}
 	if peer.activityAccess() {
-		recovery.activityState = s.activitySnapshot()
+		recovery.activityState = s.activitySnapshotFor(peer)
 	}
 	return peer.enqueue(deliveryItem{recovery: recovery})
 }

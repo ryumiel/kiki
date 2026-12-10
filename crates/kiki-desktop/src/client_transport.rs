@@ -12,6 +12,8 @@ use kiki_desktop_contracts::activity::{self, ActivityClient, SnapshotEffect};
 use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
 #[path = "client_activity_transport.rs"]
 pub(crate) mod client_activity_transport;
+#[path = "client_training.rs"]
+mod client_training;
 #[cfg(windows)]
 #[path = "../../kiki-desktop-app/src/saved_program_catalog.rs"]
 mod saved_program_catalog;
@@ -802,6 +804,7 @@ struct Worker {
     voice_selection: Option<(i32, String, u64)>,
     confirmation_available: bool,
     client_activity: client_activity_transport::Owner,
+    training: client_training::Training,
     device_capabilities: DeviceCapabilities,
     clock_source: fn() -> Option<chrono::DateTime<chrono::FixedOffset>>,
     clock_offset: Option<Option<i32>>,
@@ -937,6 +940,7 @@ impl Worker {
             voice_selection: None,
             confirmation_available: false,
             client_activity: client_activity_transport::Owner::default(),
+            training: client_training::Training::default(),
             device_capabilities: DeviceCapabilities::default(),
             clock_source: || Some(chrono::Local::now().fixed_offset()),
             clock_offset: None,
@@ -1014,6 +1018,7 @@ impl Worker {
             self.check_deadlines();
             self.process_owned_cleanup();
             self.poll_media();
+            self.pump_client_training();
             self.refresh_device_clock();
             while let Some((id, frame)) = self.client_activity.next_result() {
                 if self.queue(frame, false).is_err() {
@@ -1301,6 +1306,7 @@ impl Worker {
                 native_client::CONFIRMATION_FEATURE,
                 device_capabilities::FEATURE,
                 client_activity_transport::FEATURE,
+                client_training::FEATURE,
                 voice_handoff::FEATURE,
                 activity::FEATURE,
                 device_capabilities::SAVED_PROGRAMS,
@@ -2051,6 +2057,11 @@ impl Worker {
                 "start" | "ptt_press" => Duration::from_secs(12),
                 // Go can wait up to ten seconds for the provider commit.
                 "ptt_release" if self.endpoint.is_v3() => Duration::from_secs(12),
+                client_activity_transport::REQUEST
+                    if matches!(value["op"].as_str(), Some("speak" | "model")) =>
+                {
+                    Duration::from_secs(33)
+                }
                 "end" | client_activity_transport::REQUEST => Duration::from_secs(7),
                 _ => Duration::from_secs(2),
             };
@@ -2383,6 +2394,14 @@ impl Worker {
             return;
         }
         let operation = match operation {
+            client_activity_transport::Operation::TrainingStart => {
+                self.training.start(reply);
+                return;
+            }
+            client_activity_transport::Operation::TrainingEnd => {
+                self.training.end(reply);
+                return;
+            }
             client_activity_transport::Operation::Install(module) => {
                 let result =
                     if self.client_activity.install(module) && self.publish_device_capabilities() {
@@ -2428,7 +2447,35 @@ impl Worker {
         {
             self.pending.remove(&id);
             let conversation = self.shared_cursor.ready().map(|(id, _)| id);
-            self.client_activity.receive(id, frame, conversation);
+            if self.training.owns(id) {
+                if conversation.is_some() && frame["conversation_id"].as_str() == conversation {
+                    self.training.reply(id, frame);
+                }
+            } else {
+                self.client_activity.receive(id, frame, conversation);
+            }
+        }
+    }
+
+    fn pump_client_training(&mut self) {
+        let Some((conversation, _)) = self.shared_cursor.ready() else {
+            return;
+        };
+        let Some(id) = self.next_request.checked_add(1) else {
+            return;
+        };
+        let publication = self
+            .device_capabilities
+            .activity_publication()
+            .map(|(_, id)| id);
+        if let Some(request) = self.training.next(conversation, publication, id) {
+            if self
+                .issue(client_activity_transport::REQUEST, request, None)
+                .is_err()
+                && self.training.send_failed(id)
+            {
+                self.disconnect("Training owner could not close its activity");
+            }
         }
     }
 
@@ -2843,6 +2890,7 @@ impl Worker {
             }
             FrameKind::Restart => {
                 self.client_activity.reset_conversation();
+                self.training.reset(false);
                 self.pending
                     .retain(|_, request| request.kind != client_activity_transport::REQUEST);
                 self.finish_activity(Err(unavailable("The Rio conversation restarted")));
@@ -3037,6 +3085,14 @@ impl Worker {
         {
             if frame["result"] == "ok" {
                 if let Some(publication) = frame["publication_id"].as_str() {
+                    if self
+                        .device_capabilities
+                        .activity_publication()
+                        .map(|(_, id)| id)
+                        != Some(publication)
+                    {
+                        self.training.reset(false);
+                    }
                     self.client_activity.acknowledge_publication(publication);
                 }
             }
@@ -3435,6 +3491,15 @@ impl Worker {
             kind if DeviceCapabilities::is_frame(kind) => self.receive_device_capability(&value),
             "activity_state" | "activity_reply" => self.receive_activity(&value),
             "client_activity_reply" => self.receive_client_activity(value),
+            "client_activity_fact" => {
+                if self
+                    .shared_cursor
+                    .ready()
+                    .is_some_and(|(id, _)| value["conversation_id"] == id)
+                {
+                    self.training.fact(&value);
+                }
+            }
             voice_handoff::STATE if self.voice_handoff_negotiated => {
                 if !self.receive_voice_state(&value) {
                     self.disconnect("Rio sent an invalid voice role");
@@ -3756,6 +3821,7 @@ impl Worker {
             self.voice_handoff_negotiated = voice_handoff::negotiated(self.shared_stream, &value);
             self.activities = ActivityClient::from_hello(self.shared_stream, &value);
             self.client_activity.negotiate(self.shared_stream, &value);
+            self.training.negotiate(self.shared_stream, &value);
             self.confirmation_available = self.shared_stream
                 && value["optional_features"]
                     .as_array()
@@ -5454,6 +5520,7 @@ impl Worker {
         self.confirmation_available = false;
         self.device_capabilities = DeviceCapabilities::default();
         self.client_activity.disconnected();
+        self.training.reset(true);
         self.catalog_refresh = None;
         self.clock_offset = None;
         self.activities = ActivityClient::default();

@@ -69,16 +69,27 @@ impl ClientState {
         &self,
         operation: ClientActivityOperation,
     ) -> Result<serde_json::Value, DesktopCommandError> {
-        let transport = self
-            .transport
-            .lock()
-            .clone()
-            .ok_or_else(|| denied("Connect to a shared Rio conversation"))?;
         let epoch = self.inner.attachment_epoch();
         let conversation = self
             .inner
             .lock()
             .shared_conversation_id
+            .clone()
+            .ok_or_else(|| denied("Connect to a shared Rio conversation"))?;
+        self.module_activity_for(epoch, conversation, operation)
+            .await
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    async fn module_activity_for(
+        &self,
+        epoch: String,
+        conversation: String,
+        operation: ClientActivityOperation,
+    ) -> Result<serde_json::Value, DesktopCommandError> {
+        let transport = self
+            .transport
+            .lock()
             .clone()
             .ok_or_else(|| denied("Connect to a shared Rio conversation"))?;
         let (send, receive) = tokio::sync::oneshot::channel();
@@ -1374,6 +1385,40 @@ pub async fn client_activity(
     }
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     {
+        if std::env::var_os("KIKI_CLIENT_TRAINING").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            use kiki_desktop_contracts::activity::{Activity, Operation};
+            let training = match &operation {
+                Operation::Start {
+                    activity: Activity::FlightTraining,
+                    target: None,
+                    activity_revision,
+                } => Some((ClientActivityOperation::TrainingStart, activity_revision)),
+                Operation::End {
+                    activity: Activity::FlightTraining,
+                    activity_revision,
+                } => Some((ClientActivityOperation::TrainingEnd, activity_revision)),
+                _ => None,
+            };
+            if let Some((change, revision)) = training {
+                let snapshot = state.snapshot();
+                if !state.inner.owns_authorized_attachment(&epoch)
+                    || snapshot.shared_conversation_id.as_deref() != Some(conversation_id.as_str())
+                    || !snapshot
+                        .shared_activity
+                        .as_ref()
+                        .is_some_and(|activity| activity.activity_revision.to_string() == *revision)
+                {
+                    return Err(denied("The displayed Rio activity changed"));
+                }
+                state
+                    .module_activity_for(epoch, conversation_id, change)
+                    .await?;
+                return state
+                    .snapshot()
+                    .shared_activity
+                    .ok_or_else(|| denied("Rio did not confirm the Training activity"));
+            }
+        }
         let transport = state.transport.lock().clone();
         if let Some(transport) = transport {
             let (send, receive) = tokio::sync::oneshot::channel();

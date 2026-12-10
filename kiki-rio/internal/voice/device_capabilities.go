@@ -480,7 +480,7 @@ func (s *voiceService) publishCapabilities(p *voiceAttachment, cmd command) erro
 	previous := p.publication
 	p.publication = next
 	p.clientActivity = nil
-	s.retireClientActivityOwner(p)
+	s.retireClientActivityOwner(p, true)
 	if _, attached := s.peers[p]; !attached {
 		return net.ErrClosed
 	}
@@ -725,7 +725,7 @@ func (s *voiceService) detachCapabilities(p *voiceAttachment) {
 	previous := p.publication
 	p.publication = nil
 	p.clientActivity = nil
-	s.retireClientActivityOwner(p)
+	s.retireClientActivityOwner(p, true)
 	if previous != nil {
 		s.retirePublishedReadSpeech(coreRelayReadSpeech{device: previous})
 	}

@@ -79,6 +79,18 @@ func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, route *D
 func (s personalSetup) serviceConfig(route *DCSRoute, lifecycle *Lifecycle) serviceConfig {
 	config := personalRealtimeServiceConfig(s.connect, route)
 	config.lifecycle = lifecycle
+	if route == nil {
+		// A stalled platform credential read in the advisory lane must
+		// not consume the primary lane's native read slot.
+		lanes := [2]personalSetup{s, s}
+		for i := range lanes {
+			lanes[i].source.slot = make(chan struct{}, 1)
+		}
+		config.activityModel = func(ctx context.Context, lane int, instructions, input string, schema object) (object, error) {
+			return lanes[lane].runClientActivityModel(ctx, instructions, input, schema)
+		}
+		config.activitySpeech = synthesizeClientActivity
+	}
 	config.hostedTraining = &hostedTraining{setup: s.connectTrainingProvider, openRole: openTrainingRoleVoice, waitRole: trainingRoleDrainWait()}
 	return config
 }
