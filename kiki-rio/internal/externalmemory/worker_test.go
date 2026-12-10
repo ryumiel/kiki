@@ -32,8 +32,19 @@ func TestExternalMemoryReconciliation(t *testing.T) {
 		t.Cleanup(cleanup)
 		return runtime, repo
 	}
+	observe := func(base string) string {
+		t.Helper()
+		if err := config.saveObservations([]Observation{{Snapshot: Snapshot{Path: config.Path, Revision: base}}}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := config.Observations()
+		if err != nil || len(got) == 0 {
+			t.Fatalf("read turn provenance: %+v, %v", got, err)
+		}
+		return got[0].ID
+	}
 	candidate := func(id, base string, detail Detail) Candidate {
-		return Candidate{ID: id, Base: base, Detail: detail, Source: "fixture-turn-1",
+		return Candidate{ID: id, Base: base, Detail: detail, Source: observe(base),
 			Issue: "https://github.com/example/synthetic/issues/1"}
 	}
 	run := func(runtime *Runtime, repo *gitRepository, push func(context.Context, string, string) error) {
@@ -100,6 +111,19 @@ func TestExternalMemoryReconciliation(t *testing.T) {
 		t.Fatalf("uncertain candidate = %+v", got)
 	}
 
+	// The human can fast-forward to a merge with the accepted correction as its
+	// second parent. Mentioning the marker in prose does not create a receipt.
+	fixture.Write("notes.md", "# Notes from another checkout\n")
+	fixture.Git(fixture.Human, "add", "notes.md")
+	fixture.Git(fixture.Human, "commit", "-m", "Quote Memory-Candidate: "+proposal.ID+" in human prose")
+	fixture.Git(fixture.Human, "fetch", fixture.Origin, "main")
+	fixture.Git(fixture.Human, "merge", "--no-ff", "--no-edit", "FETCH_HEAD")
+	fixture.Git(fixture.Human, "push", fixture.Origin, "HEAD:refs/heads/main")
+	merged := fixture.Head()
+	if fixture.Git(fixture.Human, "rev-parse", "HEAD^2") != accepted {
+		t.Fatal("fixture did not preserve the accepted correction as the merge's second parent")
+	}
+
 	runtime, repo = open()
 	run(runtime, repo, noPush)
 	got := status(proposal.ID).Candidate
@@ -120,12 +144,12 @@ func TestExternalMemoryReconciliation(t *testing.T) {
 	}
 	submit(proposal) // A repeated submission is idempotent across restart.
 	mismatch := proposal
-	mismatch.Source = "different-source"
+	mismatch.Source = observe(edited)
 	if err := config.Submit(mismatch); err == nil {
 		t.Fatal("reused candidate ID with changed source")
 	}
 	run(runtime, repo, noPush)
-	if got := status("second-same-base").Candidate; got.State != heldStale || got.Revision != accepted {
+	if got := status("second-same-base").Candidate; got.State != heldStale || got.Revision != merged {
 		t.Fatalf("same-base conflict = %+v", got)
 	}
 	t.Logf("candidate %s reconciled to original revision %s", proposal.ID, accepted)
@@ -133,15 +157,17 @@ func TestExternalMemoryReconciliation(t *testing.T) {
 	primary := config.StateFile
 	config.StateFile = filepath.Join(t.TempDir(), "new-custody.db")
 	independent, independentGit := open()
+	_ = observe(edited)
+	mismatch.Source = observe(edited)
 	submit(mismatch)
 	run(independent, independentGit, noPush)
-	if got := status(proposal.ID).Candidate; got.State != heldIDConflict || fixture.Head() != accepted {
+	if got := status(proposal.ID).Candidate; got.State != heldIDConflict || fixture.Head() != merged {
 		t.Fatalf("accepted candidate ID bound to different input = %+v", got)
 	}
 	config.StateFile = primary
 
 	fixture.Git(fixture.Human, "pull", "--ff-only", fixture.Origin, "main")
-	racing := candidate("racing-correction", accepted, Detailed)
+	racing := candidate("racing-correction", merged, Detailed)
 	submit(racing)
 	var human string
 	run(runtime, repo, func(ctx context.Context, base, revision string) error {

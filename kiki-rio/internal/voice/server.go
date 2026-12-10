@@ -2836,6 +2836,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 				action.instructions = withPersonalPreferences(personalInstructions, s.state.prompts)
 			}
 			action.instructions += externalReplyDetail(in.memory.Detail)
+			s.config.memory.Observe(in.memory)
 		}
 		op.writes <- action
 	}

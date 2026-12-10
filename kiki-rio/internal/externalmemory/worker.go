@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -18,8 +19,9 @@ const (
 // Runtime exposes an immutable snapshot to the voice owner. The configured
 // control command shares custody through the local database, outside voice.
 type Runtime struct {
-	config   Config
-	accepted atomic.Pointer[Snapshot]
+	config       Config
+	accepted     atomic.Pointer[Snapshot]
+	observations chan Observation
 }
 
 func New(config Config) (*Runtime, error) {
@@ -27,7 +29,7 @@ func New(config Config) (*Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
-	r := &Runtime{config: config}
+	r := &Runtime{config: config, observations: make(chan Observation, recentTurnLimit)}
 	r.accepted.Store(status.Snapshot)
 	return r, nil
 }
@@ -53,7 +55,10 @@ func (r *Runtime) Start(ctx context.Context) (func(), error) {
 	go func() {
 		defer close(done)
 		defer lock.Close()
+		var workers sync.WaitGroup
+		workers.Go(func() { r.recordObservations(ctx) })
 		r.run(ctx)
+		workers.Wait()
 	}()
 	return func() {
 		cancel()
@@ -174,6 +179,9 @@ func (r *Runtime) reconcile(ctx context.Context, repo *gitRepository, c record, 
 		return finish(unavailable, "")
 	}
 	revision, err = repo.commitCandidate(ctx, c.Candidate, markdown, detail)
+	if errors.Is(err, errInvalidMemory) {
+		return finish(heldInvalid, head)
+	}
 	if err != nil {
 		return retry()
 	}

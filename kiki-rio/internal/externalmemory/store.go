@@ -41,22 +41,10 @@ type Candidate struct {
 
 func (c Candidate) validate() error {
 	if !candidateIDPattern.MatchString(c.ID) || !revisionPattern.MatchString(c.Base) ||
-		!issuePattern.MatchString(c.Issue) || !c.Detail.valid() || !validSource(c.Source) {
-		return errors.New("candidate requires a stable ID, full base revision, source reference, GitHub issue URL and reply detail")
+		!issuePattern.MatchString(c.Issue) || !c.Detail.valid() || observationSequence(c.Source) == 0 {
+		return errors.New("candidate requires a stable ID, full base revision, Rio turn ID, GitHub issue URL and reply detail")
 	}
 	return nil
-}
-
-func validSource(source string) bool {
-	if len(source) == 0 || len(source) > 160 {
-		return false
-	}
-	for _, char := range source {
-		if char < '!' || char > '~' {
-			return false
-		}
-	}
-	return true
 }
 
 type record struct {
@@ -132,6 +120,9 @@ func (c Config) Submit(candidate Candidate) error {
 				return errors.New("candidate ID already binds different input")
 			}
 			return nil
+		}
+		if err := verifyObservedBase(tx, candidate); err != nil {
+			return err
 		}
 		return enqueue(tx, record{Candidate: candidate, State: queued})
 	})
@@ -232,7 +223,7 @@ func (c Config) update(apply func(*bolt.Tx) error) error {
 	defer db.Close()
 	scope := fingerprint([]string{c.Repository, c.Branch, c.Path})
 	return db.Update(func(tx *bolt.Tx) error {
-		for _, bucket := range [][]byte{metadataBucket, candidateBucket, queueBucket} {
+		for _, bucket := range [][]byte{metadataBucket, candidateBucket, queueBucket, observationBucket} {
 			if _, err := tx.CreateBucketIfNotExists(bucket); err != nil {
 				return err
 			}

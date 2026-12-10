@@ -13,7 +13,7 @@ const memoryConfigSetting = "KIKI_RIO_MEMORY_CONFIG"
 
 func runMemory(args []string, stdout, stderr io.Writer, filename string) error {
 	if len(args) == 0 {
-		return errors.New("usage: kiki-rio memory status [ID] | submit [flags] | retry ID")
+		return errors.New("usage: kiki-rio memory status [ID] | observations | submit [flags] | retry ID")
 	}
 	if filename == "" {
 		return errors.New("set KIKI_RIO_MEMORY_CONFIG to the private external memory configuration")
@@ -36,13 +36,22 @@ func runMemory(args []string, stdout, stderr io.Writer, filename string) error {
 			return err
 		}
 		return json.NewEncoder(stdout).Encode(status)
+	case "observations":
+		if len(args) != 1 {
+			return errors.New("usage: kiki-rio memory observations")
+		}
+		observations, err := config.Observations()
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(observations)
 	case "submit":
 		var candidate externalmemory.Candidate
 		flags := flag.NewFlagSet("kiki-rio memory submit", flag.ContinueOnError)
 		flags.SetOutput(stderr)
 		flags.StringVar(&candidate.ID, "id", "", "stable candidate ID")
 		flags.StringVar(&candidate.Base, "base", "", "full observed Git commit")
-		flags.StringVar(&candidate.Source, "source", "", "local reference identifying the usage problem")
+		flags.StringVar(&candidate.Source, "source", "", "local Rio turn ID from memory observations")
 		flags.StringVar(&candidate.Issue, "issue", "", "development GitHub issue URL")
 		detail := flags.String("detail", "", "reply detail (brief or detailed)")
 		if err := flags.Parse(args[1:]); err != nil {
@@ -59,6 +68,6 @@ func runMemory(args []string, stdout, stderr io.Writer, filename string) error {
 		}
 		return config.Retry(args[1])
 	default:
-		return errors.New("supported memory commands: status, submit, retry")
+		return errors.New("supported memory commands: status, observations, submit, retry")
 	}
 }

@@ -208,14 +208,15 @@ go run ./cmd/kiki-rio -provider openai
 ```
 
 In a separate terminal with the same configuration, inspect the accepted
-revision, refresh state and snapshot age. Capture a proposal with a stable
-ID, the revision observed during the usage problem, a local source
-reference and its development issue URL. Set `OBSERVED_COMMIT` to the full
-revision you recorded for that interaction.
+revision, refresh state and snapshot age. List recent turn observations to
+find the source turn and the exact revision it used. Set `SOURCE_TURN` and
+`OBSERVED_COMMIT` to the ID and revision from that observation. Capture the
+correction with a stable candidate ID and its development issue URL.
 
 ```sh
 go run ./cmd/kiki-rio memory status
-go run ./cmd/kiki-rio memory submit -id reply-detail-1 -base "$OBSERVED_COMMIT" -source fixture-turn-1 -issue https://github.com/example/synthetic/issues/1 -detail detailed
+go run ./cmd/kiki-rio memory observations
+go run ./cmd/kiki-rio memory submit -id reply-detail-1 -base "$OBSERVED_COMMIT" -source "$SOURCE_TURN" -issue https://github.com/example/synthetic/issues/1 -detail detailed
 go run ./cmd/kiki-rio memory status reply-detail-1
 ```
 
@@ -228,8 +229,13 @@ configured Markdown path. Give the worker no write credential for read-only
 deployment. Keep the state file and its worker lock in the same private
 directory across restarts.
 
-A single worker retains up to 32 pending candidates and updates the
-snapshot about every ten seconds when Git is available. A failed refresh
+Rio keeps up to 64 recent turn observations in private state. Each contains
+the local turn ID, time, source path, accepted revision and selected value.
+The observation queue can drop entries under sustained load. Submit checks
+the base against the retained turn, and submitted candidates retain their
+provenance after the observation ages out. A single worker retains up to 32
+pending candidates and updates the snapshot about every ten seconds when
+Git is available. A failed refresh
 preserves the last accepted revision and its age since last confirmation.
 The worker holds stale proposals and keeps the human revision. The status
 includes a published commit or the current revision associated with a

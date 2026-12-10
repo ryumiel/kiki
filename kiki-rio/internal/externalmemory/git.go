@@ -67,7 +67,10 @@ func (r *gitRepository) run(ctx context.Context, input string, env []string, arg
 	command.WaitDelay = time.Second
 	for _, item := range os.Environ() {
 		name, _, _ := strings.Cut(item, "=")
-		if !strings.HasPrefix(strings.ToUpper(name), "GIT_") {
+		switch strings.ToUpper(name) {
+		case "PATH", "PATHEXT", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+			"LOCALAPPDATA", "APPDATA", "TMP", "TEMP", "TMPDIR", "SYSTEMROOT", "WINDIR",
+			"COMSPEC", "MSYSTEM", "SSH_AUTH_SOCK", "SSH_AGENT_PID":
 			command.Env = append(command.Env, item)
 		}
 	}
@@ -82,7 +85,7 @@ func (r *gitRepository) run(ctx context.Context, input string, env []string, arg
 	command.Env = append(command.Env, env...)
 	var stdout boundedOutput
 	command.Stdout = &stdout
-	if err := command.Run(); err != nil {
+	if err := runGitProcess(command); err != nil {
 		// Git diagnostics may contain private repository details and credentials.
 		return "", fmt.Errorf("external memory Git %s failed: %w", args[0], err)
 	}
@@ -137,7 +140,7 @@ func (r *gitRepository) readMarkdown(ctx context.Context, revision string) (stri
 	return markdown, nil
 }
 
-func replaceDetail(markdown string, old, desired Detail) string {
+func replaceDetail(markdown string, old, desired Detail) (string, error) {
 	before := "Reply detail: " + string(old)
 	after := "Reply detail: " + string(desired)
 	lines := strings.Split(markdown, "\n")
@@ -149,7 +152,11 @@ func replaceDetail(markdown string, old, desired Detail) string {
 			}
 		}
 	}
-	return strings.Join(lines, "\n")
+	updated := strings.Join(lines, "\n")
+	if len(updated) > maxMarkdown {
+		return "", errInvalidMemory
+	}
+	return updated, nil
 }
 
 func (r *gitRepository) replacementTree(ctx context.Context, base, markdown string) (string, error) {
@@ -177,19 +184,30 @@ func (r *gitRepository) candidateMessage(c Candidate, markdown string) string {
 
 func (r *gitRepository) findReceipt(ctx context.Context, head string, c Candidate) (string, error) {
 	marker := "Memory-Candidate: " + c.ID + " "
-	history, err := r.run(ctx, "", nil, "log", "--first-parent", "--max-count=2", "--format=%H",
+	history, err := r.run(ctx, "", nil, "log", "-z",
+		"--format=%H%x09%(trailers:key=Memory-Candidate,valueonly,unfold=true,separator=%x09)",
 		"--fixed-strings", "--grep="+marker, head, "--")
 	if err != nil {
 		return "", err
 	}
-	history = strings.TrimSpace(history)
-	if history == "" {
+	var accepted string
+	for entry := range strings.SplitSeq(history, "\x00") {
+		revision, values, _ := strings.Cut(entry, "\t")
+		for value := range strings.SplitSeq(values, "\t") {
+			id, _, _ := strings.Cut(strings.TrimSpace(value), " ")
+			if id != c.ID {
+				continue
+			}
+			if accepted != "" || !revisionPattern.MatchString(revision) {
+				return "", errInvalidReceipt
+			}
+			accepted = revision
+		}
+	}
+	if accepted == "" {
 		return "", nil
 	}
-	if !revisionPattern.MatchString(history) {
-		return "", errInvalidReceipt
-	}
-	commit, err := r.run(ctx, "", nil, "show", "-s", "--format=%P%n%T%n%B", history)
+	commit, err := r.run(ctx, "", nil, "show", "-s", "--format=%P%n%T%n%B", accepted)
 	if err != nil {
 		return "", err
 	}
@@ -205,8 +223,8 @@ func (r *gitRepository) findReceipt(ctx context.Context, head string, c Candidat
 	if err != nil || old == c.Detail {
 		return "", errInvalidReceipt
 	}
-	markdown := replaceDetail(base, old, c.Detail)
-	if strings.TrimSpace(fields[2]) != r.candidateMessage(c, markdown) {
+	markdown, err := replaceDetail(base, old, c.Detail)
+	if err != nil || strings.TrimSpace(fields[2]) != r.candidateMessage(c, markdown) {
 		return "", errInvalidReceipt
 	}
 	tree, err := r.replacementTree(ctx, c.Base, markdown)
@@ -216,11 +234,14 @@ func (r *gitRepository) findReceipt(ctx context.Context, head string, c Candidat
 	if tree != fields[1] {
 		return "", errInvalidReceipt
 	}
-	return history, nil
+	return accepted, nil
 }
 
 func (r *gitRepository) commitCandidate(ctx context.Context, c Candidate, base string, old Detail) (string, error) {
-	markdown := replaceDetail(base, old, c.Detail)
+	markdown, err := replaceDetail(base, old, c.Detail)
+	if err != nil {
+		return "", err
+	}
 	tree, err := r.replacementTree(ctx, c.Base, markdown)
 	if err != nil {
 		return "", err
