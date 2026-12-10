@@ -26,8 +26,12 @@ pub struct Invocation {
 }
 
 pub enum Operation {
-    TrainingStart,
-    TrainingEnd,
+    TrainingStart {
+        expected_revision: Option<String>,
+    },
+    TrainingEnd {
+        expected_revision: Option<String>,
+    },
     Install(Module),
     Register,
     Select,
@@ -164,9 +168,9 @@ impl Owner {
             "definition_revision": module.revision,
         });
         let (op, effect) = match operation {
-            Operation::Install(_) | Operation::TrainingStart | Operation::TrainingEnd => {
-                return None
-            }
+            Operation::Install(_)
+            | Operation::TrainingStart { .. }
+            | Operation::TrainingEnd { .. } => return None,
             Operation::Register => {
                 fields["publication_id"] = json!(publication?);
                 fields["instructions"] = json!(module.instructions);

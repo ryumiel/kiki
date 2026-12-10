@@ -4,6 +4,10 @@ import (
 	"strings"
 )
 
+func (s personalSetup) hostedTrainingCompatibility() *hostedTraining {
+	return &hostedTraining{setup: s.connectTrainingProvider, openRole: openTrainingRoleVoice, waitRole: trainingRoleDrainWait()}
+}
+
 // A briefing is an actor-owned request, never a replayed microphone turn.
 type hostedBriefingStart struct {
 	peer                            *voiceAttachment

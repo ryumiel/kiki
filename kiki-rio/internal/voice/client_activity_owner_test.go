@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func attachActivityFixture(t *testing.T, ln net.Listener, observer, tasks bool) 
 		t.Fatal(err)
 	}
 	p := &ownerFixturePeer{peer: peer{t, conn, bufio.NewReaderSize(conn, maxLine)}, next: 3}
-	features := []string{capabilityFeature, voiceHandoffFeature, activityFeature, clientActivityFeature, clientActivityOwnerFeature}
+	features := []string{capabilityFeature, voiceHandoffFeature, activityFeature, clientActivityFeature, clientActivityOwnerFeature, clientActivityOutputFeature}
 	if observer {
 		features = append(features, clientActivityObserverFeature)
 	}
@@ -44,6 +45,7 @@ func attachActivityFixture(t *testing.T, ln net.Listener, observer, tasks bool) 
 	hello := p.read("hello_reply")
 	negotiated := hello["optional_features"].([]any)
 	if slices.Contains(negotiated, any(clientActivityOwnerFeature)) != tasks ||
+		slices.Contains(negotiated, any(clientActivityOutputFeature)) != tasks ||
 		slices.Contains(negotiated, any(clientActivityObserverFeature)) != observer {
 		t.Fatal("unexpected owner task or observer support", hello)
 	}
@@ -147,7 +149,7 @@ func TestClientActivityOwnerWireReceiptsAndReplacement(t *testing.T) {
 			return nil, errors.New("unexpected public provider")
 		}, slot: make(chan struct{}, 1)},
 		activityFixtureTranscript: func([]byte) string { return "synthetic request" },
-		activityModel: func(ctx context.Context, _ int, instructions, _ string, _ object) (object, error) {
+		activityModel: func(ctx context.Context, _ int, instructions, _ string, _ object, _ func(string) bool) (object, error) {
 			if instructions == "delay advisory" {
 				close(advisoryStarted)
 				select {
@@ -277,7 +279,7 @@ func activityOwnerFixtureConfig() serviceConfig {
 			return nil, errors.New("unexpected public provider")
 		}, slot: make(chan struct{}, 1)},
 		activityFixtureTranscript: func([]byte) string { return "synthetic request" },
-		activityModel: func(context.Context, int, string, string, object) (object, error) {
+		activityModel: func(context.Context, int, string, string, object, func(string) bool) (object, error) {
 			return object{"result": "fixture"}, nil
 		},
 		activitySpeech: func(context.Context, string, bool) ([]byte, error) {
@@ -289,6 +291,94 @@ func activityOwnerFixtureConfig() serviceConfig {
 func startActivityOwnerFixture(t *testing.T, cfg serviceConfig) net.Listener {
 	t.Helper()
 	return startActivityOwnerFixtureOnEnrollment(t, cfg, nil)
+}
+
+func TestClientActivityOwnerGuardedRegistrationAndRemoteEnd(t *testing.T) {
+	listener := startActivityOwnerFixture(t, activityOwnerFixtureConfig())
+	owner := attachOwnerFixture(t, listener, false)
+	media := attachOwnerFixture(t, listener, false)
+	start := owner.admission()
+	for _, check := range []struct{ revision, result string }{
+		{"0", "stale"},
+		{start["activity_revision"].(string), "already_selected"},
+	} {
+		request := owner.request("register", object{"publication_id": owner.publication, "driven": true,
+			"capability_ids": []string{}, "instructions": "Synthetic replacement", "activity_revision": check.revision,
+			"activity_id": "synthetic-module"})
+		owner.answer(request, check.result)
+	}
+	media.send(object{"type": activityRequest, "request_id": 91, "op": "end",
+		"conversation_id": media.conversation, "activity_revision": start["activity_revision"], "activity": "flight_training"})
+	media.until("activity_reply", object{"request_id": float64(91), "result": "ok"})
+	owner.until("activity_state", object{"selection": nil, "activity_revision": "3"})
+	fresh := owner.admission()
+	if fresh["incarnation"] == start["incarnation"] {
+		t.Fatal("remote End did not retire the original activity")
+	}
+}
+
+func TestClientActivityOwnerInterruptedFirstFrameClaimsLateProgress(t *testing.T) {
+	claimed, send, written, settle := make(chan struct{}), make(chan struct{}), make(chan struct{}), make(chan struct{})
+	allowSend, allowSettle := sync.OnceFunc(func() { close(send) }), sync.OnceFunc(func() { close(settle) })
+	defer allowSend()
+	defer allowSettle()
+	pressed, playing := make(chan struct{}, 1), make(chan struct{}, 1)
+	fixture := newRealtimeFixtureWithConfig(t, func(listener net.Listener) net.Listener {
+		return &capabilityFixtureListener{Listener: &reproClaimedPCMListener{
+			Listener: listener, claimed: claimed, send: send, written: written, settle: settle,
+		}}
+	}, nil, func(cfg *serviceConfig) {
+		base := activityOwnerFixtureConfig()
+		cfg.activityModel, cfg.activitySpeech = base.activityModel, base.activitySpeech
+		cfg.afterVoiceCommand = func(command command) {
+			switch command.kind {
+			case "utterance_start":
+				pressed <- struct{}{}
+			case "playback":
+				playing <- struct{}{}
+			}
+		}
+	})
+	owner := attachOwnerFixture(t, fixture.ln, false)
+	owner.admission()
+	owner.startVoice()
+	fixture.watch(fixture.peers)
+	media := owner.until("client_activity_fact", object{"event": "media"})
+	op := media["operation_id"]
+	owner.request("speak", ownerMediaTask(media, "0", "Synthetic first phrase"))
+	awaitActivityTiming(t, fixture.ctx, claimed, "the first PCM writer claim")
+	stopAndStart(owner.peer, op, 103, 1, noStopReport())
+	awaitActivityTiming(t, fixture.ctx, pressed, "stop before first PCM publication")
+	allowSend()
+	first := owner.until("output_audio", nil)
+	awaitActivityTiming(t, fixture.ctx, written, "PCM write before accounting")
+	owner.send(object{"type": "playback", "operation_id": op, "output_id": first["output_id"],
+		"state": "playing", "played_samples": 1})
+	awaitActivityTiming(t, fixture.ctx, playing, "late progress before writer accounting")
+	allowSettle()
+	owner.until("reply", object{"request_id": float64(103), "result": "ok"})
+	owner.send(object{"type": "heartbeat"})
+	owner.untilWithout("heartbeat", nil, "output_audio", "output_done")
+}
+
+type unauthorizedActivityPCMConn struct{ net.Conn }
+
+func (unauthorizedActivityPCMConn) SetWriteDeadline(time.Time) error {
+	return errors.New("revoked owner attempted a queued PCM write")
+}
+
+func TestClientActivityOwnerRevocationFencesQueuedPCM(t *testing.T) {
+	revoked := make(chan struct{})
+	owner := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{revoked: revoked}}
+	activity := &clientActivity{ctx: t.Context(), definition: &clientActivityDefinition{
+		publication: &capabilityPublication{peer: owner},
+	}}
+	output := &clientActivityOutput{activity: activity}
+	audio := &deliveryPCM{pcm: testPCM(48, 11), state: &deliveryState{activityOutput: output}}
+	close(revoked)
+	if err := writeAudio(unauthorizedActivityPCMConn{}, &deliveryEpoch{}, audio); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func startActivityOwnerFixtureOnEnrollment(t *testing.T, cfg serviceConfig, enrollment *capabilityEnrollment) net.Listener {
@@ -320,7 +410,7 @@ func TestClientActivityOwnerEndFencesQueuedWork(t *testing.T) {
 			}
 			cfg := activityOwnerFixtureConfig()
 			var calls atomic.Int32
-			cfg.activityModel = func(context.Context, int, string, string, object) (object, error) {
+			cfg.activityModel = func(context.Context, int, string, string, object, func(string) bool) (object, error) {
 				calls.Add(1)
 				return object{"fixture": true}, nil
 			}

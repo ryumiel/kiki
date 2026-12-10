@@ -119,6 +119,61 @@
       }
     },
     {
+      "id": "public_activity_model_delta",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "client_activity_fact",
+        "conversation_id": "00000000000000000000000000000001",
+        "incarnation": "00000000000000000000000000000003",
+        "operation_id": "00000000000000000000000000000004",
+        "media_epoch": "2",
+        "turn": "3",
+        "event": "model_delta",
+        "request_id": 41,
+        "delta": "The demonstration is ready,"
+      }
+    },
+    {
+      "id": "public_activity_preview",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "client_activity_request",
+        "conversation_id": "00000000000000000000000000000001",
+        "activity_id": "workspace-status",
+        "definition_revision": "00000000000000000000000000000002",
+        "incarnation": "00000000000000000000000000000003",
+        "operation_id": "00000000000000000000000000000004",
+        "media_epoch": "2",
+        "turn": "3",
+        "request_id": 42,
+        "op": "preview",
+        "model_request_id": 41,
+        "text": "The demonstration is ready,",
+        "slow": false
+      }
+    },
+    {
+      "id": "public_activity_finalize",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "client_activity_request",
+        "conversation_id": "00000000000000000000000000000001",
+        "activity_id": "workspace-status",
+        "definition_revision": "00000000000000000000000000000002",
+        "incarnation": "00000000000000000000000000000003",
+        "operation_id": "00000000000000000000000000000004",
+        "media_epoch": "2",
+        "turn": "3",
+        "request_id": 43,
+        "op": "finalize",
+        "preview_request_id": 42,
+        "text": "The demonstration is ready, and the room is open."
+      }
+    },
+    {
       "id": "driven_activity_speech_admitted",
       "direction": "server",
       "valid": true,

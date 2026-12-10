@@ -52,6 +52,8 @@ type clientActivity struct {
 	ownerTurn, spokenTurn, spokenMedia uint64
 	ownerCapture                       bool
 	modelJobs                          [2]*clientActivityModelLease
+	publicModel                        int
+	publicModelComplete                bool
 }
 
 func validClientActivityRequest(m object) bool {
@@ -69,8 +71,10 @@ func validClientActivityRequest(m object) bool {
 	case "register":
 		_, validDefinition := decodeActivityDefinition(m)
 		_, drivenPresent := m["driven"]
+		revision, revisionPresent := m["activity_revision"]
 		items, ok := m["capability_ids"].([]any)
-		return fields(m, selected+" publication_id instructions capability_ids", "driven") && (!drivenPresent || m["driven"] == true) &&
+		return fields(m, selected+" publication_id instructions capability_ids", "driven activity_revision") &&
+			(!drivenPresent || m["driven"] == true) && (!revisionPresent || m["driven"] == true && validVoiceRevision(revision)) &&
 			operation(m["publication_id"]) && validDefinition && ok && len(items) <= maxCapabilities && !slices.ContainsFunc(items, func(id any) bool { return !isCapabilityID(id) })
 	case "select", "start":
 		return fields(m, selected+" activity_revision", "") && validVoiceRevision(m["activity_revision"])
@@ -82,7 +86,7 @@ func validClientActivityRequest(m object) bool {
 		detail, ok := m["detail"].(string)
 		return fields(m, started+" scope_revision detail", "") && operation(m["incarnation"]) &&
 			relayWireID(m["scope_revision"]) != 0 && ok && utf8.RuneCountInString(detail) <= 2048
-	case "model", "speak", "fault":
+	case "model", "speak", "preview", "finalize", "fault":
 		return validActivityOwnerTask(m, started)
 	case "private_task":
 		args, ok := m["arguments"].(object)
@@ -102,22 +106,35 @@ func (s *voiceService) handleClientActivity(p *voiceAttachment, m object) error 
 		return errWire
 	}
 	reply := object{"type": "client_activity_reply", "request_id": m["request_id"], "conversation_id": s.shared.id, "result": "stale"}
+	result := "stale"
 	if m["conversation_id"] == s.shared.id {
-		reply["result"] = s.changeClientActivity(p, m, reply)
+		result = s.changeClientActivity(p, m, reply)
 	}
 	if _, attached := s.peers[p]; !attached {
 		return net.ErrClosed
 	}
 	// An admitted private task sends exactly one terminal reply on its origin.
-	if reply["result"] == "pending" {
+	if result == "pending" {
 		return nil
 	}
+	reply["result"] = result
 	reply["activity_revision"] = s.activitySnapshot()["activity_revision"]
 	return p.send(reply)
 }
 
 func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object) string {
 	if m["op"] == "register" {
+		if revision, guarded := m["activity_revision"]; guarded {
+			if !slices.Contains(p.activityFeatures, clientActivityOutputFeature) {
+				return "unavailable"
+			}
+			if relayWireID(revision) != s.activities.selectionRevision {
+				return "stale"
+			}
+			if s.activities.selection.kind != activityNone {
+				return "already_selected"
+			}
+		}
 		if p.activityObserver && m["driven"] != true {
 			return "unavailable"
 		}
@@ -200,7 +217,7 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 			s.retireHostedVoice()
 		}
 		return "ok"
-	case "model", "speak", "fault":
+	case "model", "speak", "preview", "finalize", "fault":
 		return s.beginClientActivityJob(a, m, reply)
 	case "private_task":
 		return s.runClientActivityTask(p, a, m, reply)

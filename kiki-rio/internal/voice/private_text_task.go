@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -35,6 +36,12 @@ func privateTextTaskRequest(request, tool, input string) ([]byte, error) {
 // exchangePrivateTextTask reads an isolated Realtime response. Arguments become
 // available only after the request, response and observed tool item agree.
 func exchangePrivateTextTask(ctx context.Context, conn *websocket.Conn, raw []byte, request, tool string) (string, error) {
+	return exchangeTextTask(ctx, conn, raw, request, tool, nil)
+}
+
+// When requested by a public task, publish bounded argument deltas from
+// one tool item. A snapshot is provisional until the matching terminal arrives.
+func exchangeTextTask(ctx context.Context, conn *websocket.Conn, raw []byte, request, tool string, preview func(string) bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if conn == nil || ctx.Err() != nil {
@@ -44,15 +51,18 @@ func exchangePrivateTextTask(ctx context.Context, conn *websocket.Conn, raw []by
 	if conn.Write(ctx, websocket.MessageText, raw) != nil {
 		return "", errPrivateTextTask
 	}
-	response, completedItem := "", ""
+	response, completedItem, previewItem := "", "", ""
+	var arguments strings.Builder
 	for ctx.Err() == nil {
 		kind, frame, e := conn.Read(ctx)
 		if e != nil || kind != websocket.MessageText || !utf8.Valid(frame) {
 			return "", errPrivateTextTask
 		}
 		var header struct {
-			Type       string `json:"type"`
-			ResponseID string `json:"response_id"`
+			Type       string             `json:"type"`
+			ResponseID string             `json:"response_id"`
+			ItemID     string             `json:"item_id"`
+			Delta      realtimeTranscript `json:"delta"`
 			Response   struct {
 				ID       string            `json:"id"`
 				Metadata map[string]string `json:"metadata"`
@@ -74,7 +84,17 @@ func exchangePrivateTextTask(ctx context.Context, conn *websocket.Conn, raw []by
 			if response == "" {
 				return "", errPrivateTextTask
 			}
-			return privateTextTaskTerminal(frame, request, response, completedItem, tool)
+			if previewItem != "" {
+				if completedItem != "" && completedItem != previewItem {
+					return "", errPrivateTextTask
+				}
+				completedItem = previewItem
+			}
+			result, err := privateTextTaskTerminal(frame, request, response, completedItem, tool)
+			if err == nil && !strings.HasPrefix(result, arguments.String()) {
+				return "", errPrivateTextTask
+			}
+			return result, err
 		case "conversation.item.done":
 			id := realtimeToolItemID(frame, tool)
 			if response == "" || id == "" || (completedItem != "" && completedItem != id) {
@@ -84,6 +104,31 @@ func exchangePrivateTextTask(ctx context.Context, conn *websocket.Conn, raw []by
 		case "response.output_item.added", "response.output_item.done", "response.function_call_arguments.delta", "response.function_call_arguments.done":
 			if response == "" || header.ResponseID != response {
 				return "", errPrivateTextTask
+			}
+			if preview == nil {
+				continue
+			}
+			switch header.Type {
+			case "response.output_item.added":
+				id := realtimeToolItemID(frame, tool)
+				if id == "" || previewItem != "" {
+					return "", errPrivateTextTask
+				}
+				previewItem = id
+			case "response.output_item.done":
+				if id := realtimeToolItemID(frame, tool); id == "" || (previewItem != "" && id != previewItem) {
+					return "", errPrivateTextTask
+				}
+			case "response.function_call_arguments.delta":
+				delta, valid := header.Delta.decodedText()
+				if !valid || previewItem == "" || previewItem != header.ItemID ||
+					(completedItem != "" && completedItem != header.ItemID) || len(delta) > maxActivityResultBytes-arguments.Len() {
+					return "", errPrivateTextTask
+				}
+				arguments.WriteString(delta)
+				if delta != "" && !preview(delta) {
+					return "", errPrivateTextTask
+				}
 			}
 		default:
 			return "", errPrivateTextTask

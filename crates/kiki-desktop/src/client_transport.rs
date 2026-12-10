@@ -912,6 +912,7 @@ impl Worker {
         let prepare_media_on_attach = !(cfg!(target_os = "ios") && endpoint.is_v3());
         Self {
             endpoint,
+            training: client_training::Training::on_source(Arc::clone(&snapshot)),
             snapshot,
             attempt_id,
             rx,
@@ -956,7 +957,6 @@ impl Worker {
             voice_selection: None,
             confirmation_available: false,
             client_activity: client_activity_transport::Owner::default(),
-            training: client_training::Training::default(),
             device_capabilities: DeviceCapabilities::default(),
             clock_source: || Some(chrono::Local::now().fixed_offset()),
             clock_offset: None,
@@ -1322,6 +1322,7 @@ impl Worker {
                 device_capabilities::FEATURE,
                 client_activity_transport::FEATURE,
                 client_training::FEATURE,
+                client_training::OUTPUT_FEATURE,
                 client_training::OBSERVER_FEATURE,
                 voice_handoff::FEATURE,
                 activity::FEATURE
@@ -1332,6 +1333,7 @@ impl Worker {
                 device_capabilities::FEATURE,
                 client_activity_transport::FEATURE,
                 client_training::FEATURE,
+                client_training::OUTPUT_FEATURE,
                 voice_handoff::FEATURE,
                 activity::FEATURE,
                 device_capabilities::SAVED_PROGRAMS,
@@ -2084,7 +2086,7 @@ impl Worker {
                 // Go can wait up to ten seconds for the provider commit.
                 "ptt_release" if self.endpoint.is_v3() => Duration::from_secs(12),
                 client_activity_transport::REQUEST
-                    if matches!(value["op"].as_str(), Some("speak" | "model")) =>
+                    if matches!(value["op"].as_str(), Some("speak" | "model" | "finalize")) =>
                 {
                     Duration::from_secs(33)
                 }
@@ -2420,11 +2422,18 @@ impl Worker {
             return;
         }
         let operation = match operation {
-            client_activity_transport::Operation::TrainingStart => {
-                self.training.start(reply);
+            client_activity_transport::Operation::TrainingStart { expected_revision } => {
+                self.training.start(expected_revision, reply);
                 return;
             }
-            client_activity_transport::Operation::TrainingEnd => {
+            client_activity_transport::Operation::TrainingEnd { expected_revision } => {
+                if expected_revision
+                    .as_ref()
+                    .is_some_and(|revision| !self.activities.owns_revision(revision))
+                {
+                    let _ = reply.send(Err(unavailable("The displayed Rio activity changed")));
+                    return;
+                }
                 self.training.end(reply);
                 return;
             }
@@ -2604,15 +2613,18 @@ impl Worker {
                     return;
                 }
                 SnapshotEffect::Applied => {
-                    let activity = self.activities.snapshot().cloned();
-                    self.training.observe_availability(
-                        activity
-                            .as_ref()
-                            .and_then(|state| state.unavailable_client_activity.as_deref()),
-                    );
+                    let activity = self.activities.snapshot();
                     update_snapshot(&self.snapshot, |snapshot| {
-                        snapshot.shared_activity = activity
+                        snapshot.shared_activity = activity.cloned()
                     });
+                    self.training.observe_availability(
+                        activity.and_then(|state| state.unavailable_client_activity.as_deref()),
+                    );
+                    if let Some(ended_request) =
+                        activity.and_then(|state| self.training.observe_selection(state))
+                    {
+                        self.pending.remove(&ended_request);
+                    }
                 }
                 SnapshotEffect::Ignored => {}
             }
@@ -5980,9 +5992,10 @@ mod managed_windows_tests {
             }
             let features = json!({"optional_features":[device_capabilities::FEATURE,
                 client_activity_transport::FEATURE, client_training::FEATURE,
-                client_training::OBSERVER_FEATURE]});
+                client_training::OBSERVER_FEATURE, activity::FEATURE]});
             worker.training.negotiate(true, &features);
             worker.device_capabilities.negotiate(true, &features);
+            worker.activities = ActivityClient::from_hello(true, &features);
             worker.receive(
                 json!({"type":"conversation_snapshot","conversation_id":SHARED_CONVERSATION,
                 "seq":"0","state":{"operation_id":null,"activity":null},"history_truncated":false}),
@@ -6002,7 +6015,9 @@ mod managed_windows_tests {
             worker.command(Command::ClientActivity(
                 worker.snapshot.attachment_epoch(),
                 SHARED_CONVERSATION.into(),
-                client_activity_transport::Operation::TrainingStart,
+                client_activity_transport::Operation::TrainingStart {
+                    expected_revision: None,
+                },
                 reply,
             ));
             for (op, revision) in [("register", "0"), ("select", "1"), ("start", "2")] {
@@ -6016,11 +6031,34 @@ mod managed_windows_tests {
                     "incarnation":"44444444444444444444444444444444"}));
             }
             assert_eq!(started.try_recv().unwrap().unwrap()["result"], "ok");
+            worker.receive(
+                json!({"type":"activity_state","conversation_id":SHARED_CONVERSATION,
+                "activity_revision":"2","state_revision":"2","cores":[],
+                "selection":{"activity":"flight_training"}}),
+            );
+            let queued = frames(&worker, client_activity_transport::REQUEST).len();
+            let (reply, mut stale_end) = oneshot::channel();
+            worker.command(Command::ClientActivity(
+                worker.snapshot.attachment_epoch(),
+                SHARED_CONVERSATION.into(),
+                client_activity_transport::Operation::TrainingEnd {
+                    expected_revision: Some("1".into()),
+                },
+                reply,
+            ));
+            assert!(stale_end.try_recv().unwrap().is_err());
+            worker.pump_client_training();
+            assert_eq!(
+                frames(&worker, client_activity_transport::REQUEST).len(),
+                queued
+            );
             let (reply, mut ended) = oneshot::channel();
             worker.command(Command::ClientActivity(
                 worker.snapshot.attachment_epoch(),
                 SHARED_CONVERSATION.into(),
-                client_activity_transport::Operation::TrainingEnd,
+                client_activity_transport::Operation::TrainingEnd {
+                    expected_revision: Some("2".into()),
+                },
                 reply,
             ));
             worker.pump_client_training();
@@ -6029,11 +6067,37 @@ mod managed_windows_tests {
                 .unwrap();
             assert_eq!(request["op"], "end");
             worker.receive(
+                json!({"type":"activity_state","conversation_id":SHARED_CONVERSATION,
+                "activity_revision":"3","state_revision":"3","cores":[],"selection":null}),
+            );
+            let id = request["request_id"].as_i64().unwrap() as i32;
+            assert!(!worker.pending.contains_key(&id));
+            assert!(!worker.snapshot.training_owner().active);
+            worker.receive(
                 json!({"type":"client_activity_reply","request_id":request["request_id"],
-                "conversation_id":SHARED_CONVERSATION,"activity_revision":"3","result":"ok"}),
+                "conversation_id":SHARED_CONVERSATION,"activity_revision":"3","result":"stale"}),
             );
             assert_eq!(ended.try_recv().unwrap().unwrap()["result"], "ok");
         }
+    }
+
+    #[test]
+    fn finalize_waits_for_the_rio_output_deadline() {
+        let mut worker = shared_settings_fixture(None);
+        let now = Instant::now();
+        let id = worker
+            .issue(
+                client_activity_transport::REQUEST,
+                json!({
+                    "op":"finalize", "conversation_id":SHARED_CONVERSATION,
+                    "activity_id":"fixture", "definition_revision":SHARED_CONVERSATION,
+                    "incarnation":SHARED_CONVERSATION, "operation_id":SHARED_CONVERSATION, "media_epoch":"1", "turn":"1",
+                    "text":"Synthetic completion.", "preview_request_id":17
+                }),
+                None,
+            )
+            .unwrap();
+        assert!(worker.pending[&id].deadline >= now + Duration::from_secs(33));
     }
 
     #[test]

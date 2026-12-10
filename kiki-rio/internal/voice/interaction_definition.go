@@ -16,9 +16,7 @@ func defineInteraction(a providerAction, create *realtimeCreate, endConversation
 	if a.timerTools {
 		turn.TimerTools, turn.ConditionTools, turn.NoteTools = realTimerTools, conditionalAlertTools, flightNoteTools
 	}
-	if a.rioTools {
-		turn.LocalTools = rioConversationTools
-	}
+	turn.LocalTools = a.rioTools
 	definition := kikiapp.DefineInteraction(turn)
 	create.endTool, create.clockTool = definition.End, definition.Clock
 	create.localProposals = definition.LocalProposals

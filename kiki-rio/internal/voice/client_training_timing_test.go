@@ -25,18 +25,25 @@ func TestTrainingOwnerTimingComparison(t *testing.T) {
 		testTrainingStreamPreview(t, true, false, false, true, false, false)
 		t.Log("hosted: interruption admitted the next input while Director completion was held; releasing the old terminal yielded no further synthesis, PCM, completion or playback credit")
 	})
-	t.Run("native/onset", func(t *testing.T) { testStagedTrainingTiming(t, false) })
-	t.Run("native/interruption", func(t *testing.T) { testStagedTrainingTiming(t, true) })
+	for _, mode := range []string{"onset", "complete-prefix", "partial", "synthesis", "failed-terminal", "failed-synthesis"} {
+		t.Run("native/"+mode, func(t *testing.T) { testIncrementalTrainingTiming(t, mode) })
+	}
 }
 
-func testStagedTrainingTiming(t *testing.T, interrupt bool) {
+func testIncrementalTrainingTiming(t *testing.T, mode string) {
 	t.Helper()
 	const briefing = "Synthetic training briefing"
+	const prefix = "Gunfighter One One,"
+	const argumentsPrefix = "{\"action\":\"clearance\",\"slow\":false,\"text\":\"" + prefix
 	partial := make(chan struct{})
 	primaryCanceled := make(chan struct{})
 	directorDone := make(chan struct{})
 	synthesis := make(chan struct{})
 	synthesisDone := make(chan struct{})
+	synthesisCanceled := make(chan struct{})
+	synthesisSettled := make(chan struct{})
+	advisoryStarted := make(chan struct{})
+	advisoryDone := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -54,8 +61,10 @@ func testStagedTrainingTiming(t *testing.T, interrupt bool) {
 			return err == nil && conn.Write(ctx, websocket.MessageText, frame) == nil
 		}
 		if !write(object{"type": "response.created", "response": object{"id": response, "metadata": object{"request": request}}}) ||
+			!write(object{"type": "response.output_item.added", "response_id": response,
+				"item": object{"id": item, "type": "function_call", "name": tool}}) ||
 			!write(object{"type": "response.function_call_arguments.delta", "response_id": response, "item_id": item,
-				"delta": "{\"action\":\"clearance\",\"text\":\"Gunfighter One One,"}) {
+				"delta": argumentsPrefix}) {
 			return
 		}
 		close(partial)
@@ -64,7 +73,15 @@ func testStagedTrainingTiming(t *testing.T, interrupt bool) {
 		case <-ctx.Done():
 			return
 		}
-		args, _ := json.Marshal(object{"action": "clearance", "text": trainingLessonClearance, "slow": false})
+		action := "clearance"
+		if mode == "failed-terminal" {
+			action = "clarify"
+		}
+		words := trainingLessonClearance
+		if mode == "complete-prefix" {
+			words = prefix
+		}
+		args, _ := json.Marshal(object{"action": action, "text": words, "slow": false})
 		write(object{"type": "response.done", "response": object{"id": response, "status": "completed",
 			"metadata": object{"request": request}, "output": []object{
 				{"type": "function_call", "id": item, "name": tool, "arguments": string(args)},
@@ -74,7 +91,19 @@ func testStagedTrainingTiming(t *testing.T, interrupt bool) {
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &capabilityFixtureListener{Listener: ln}
 	}, nil, func(cfg *serviceConfig) {
-		cfg.activityModel = func(ctx context.Context, _ int, _, input string, _ object) (object, error) {
+		cfg.activityModel = func(ctx context.Context, lane int, _, input string, _ object, emit func(string) bool) (object, error) {
+			if lane == 1 {
+				if emit != nil {
+					return nil, errPrivateTextTask
+				}
+				close(advisoryStarted)
+				select {
+				case <-advisoryDone:
+					return object{"advisory": "synthetic private result"}, nil
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
 			if input != trainingLessonInitial {
 				return nil, errPrivateTextTask
 			}
@@ -93,7 +122,7 @@ func testStagedTrainingTiming(t *testing.T, interrupt bool) {
 			defer stopNotice()
 			fixtureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
 			defer cancel()
-			args, err := exchangePrivateTextTask(fixtureCtx, conn, raw, "fixture-request", "activity_result")
+			args, err := exchangeTextTask(fixtureCtx, conn, raw, "fixture-request", "activity_result", emit)
 			if err != nil {
 				return nil, err
 			}
@@ -105,15 +134,29 @@ func testStagedTrainingTiming(t *testing.T, interrupt bool) {
 			if words == briefing {
 				return testPCM(48, 7), nil
 			}
-			if words != trainingLessonClearance {
+			if words == strings.TrimSpace(strings.TrimPrefix(trainingLessonClearance, prefix)) {
+				return testPCM(48, 19), nil
+			}
+			if words != prefix {
 				return nil, errTrainingVoice
 			}
+			defer close(synthesisSettled)
 			close(synthesis)
 			select {
 			case <-synthesisDone:
+				if mode == "failed-synthesis" {
+					return nil, errTrainingVoice
+				}
 				return testPCM(48, 13), nil
 			case <-ctx.Done():
-				return nil, ctx.Err()
+				close(synthesisCanceled)
+				// Model the platform synthesis completing after cancellation.
+				select {
+				case <-synthesisDone:
+					return testPCM(48, 13), nil
+				case <-time.After(4 * time.Second):
+					return nil, ctx.Err()
+				}
 			}
 		}
 	})
@@ -142,57 +185,126 @@ func testStagedTrainingTiming(t *testing.T, interrupt bool) {
 	f.provider(f.committed("pilot-1"))
 	f.provider(pilotFinal("pilot-1", trainingLessonInitial))
 	turn := p.until("client_activity_fact", object{"event": "turn", "text": trainingLessonInitial})
-	model := p.request("model", object{"incarnation": media["incarnation"], "operation_id": op,
-		"media_epoch": media["media_epoch"], "turn": turn["turn"], "lane": "primary",
-		"instructions": "Fixture director", "input": turn["text"], "schema": object{"type": "object", "properties": object{}}})
-	select {
-	case <-partial:
-	case <-f.ctx.Done():
-		t.Fatal("Director did not publish the partial result")
+	task := object{"incarnation": media["incarnation"], "operation_id": op,
+		"media_epoch": media["media_epoch"], "turn": turn["turn"], "lane": "advisory",
+		"instructions": "Fixture advisory", "input": turn["text"], "schema": object{"type": "object", "properties": object{}}}
+	advisory := p.request("model", task)
+	awaitActivityTiming(t, f.ctx, advisoryStarted, "advisory dispatch")
+	task["lane"], task["instructions"], task["public_output"] = "primary", "Fixture director", true
+	model := p.request("model", task)
+	awaitActivityTiming(t, f.ctx, partial, "Director partial")
+	delta := p.untilWithout("client_activity_fact", object{"event": "model_delta", "request_id": float64(model)}, "output_audio", "output_done")
+	if delta["delta"] != argumentsPrefix {
+		t.Fatal(delta)
 	}
-	p.send(object{"type": "heartbeat"})
-	p.untilWithout("heartbeat", nil, "client_activity_reply", "output_audio", "output_done")
-	if interrupt {
-		// Staged output has no audible prefix to stop. Starting the next
-		// capture at the same gate must admit the learner and block old speech.
-		p.send(object{"type": "utterance_start", "request_id": 104, "operation_id": op,
-			"utterance_id": 2, "interruption": object{"kind": "none"}})
-		p.until("reply", object{"request_id": float64(104), "result": "ok"})
-		p.send(object{"type": "input_abort", "request_id": 105, "operation_id": op, "utterance_id": 2})
-		p.until("reply", object{"request_id": float64(105), "result": "ok"})
-		select {
-		case <-primaryCanceled:
-		case <-f.ctx.Done():
-			t.Fatal("next capture did not cancel the old primary lease")
-		}
+	speechTask := ownerMediaTask(media, turn["turn"].(string), prefix)
+	speechTask["model_request_id"] = model
+	if mode == "failed-terminal" {
 		close(directorDone)
-		p.answer(model, "stale")
-		old := p.request("speak", ownerMediaTask(media, turn["turn"].(string), trainingLessonClearance))
-		p.answer(old, "stale")
+		p.answer(model, "unavailable")
+		p.answer(p.request("preview", speechTask), "stale")
 		p.send(object{"type": "heartbeat"})
 		p.untilWithout("heartbeat", nil, "output_audio", "output_done")
 		select {
 		case <-synthesis:
-			t.Fatal("late speech entered synthesis after interruption")
+			t.Fatal("a preview entered synthesis after a contradictory terminal")
 		default:
 		}
-		t.Log("native: capture canceled the old primary lease while Director completion was held; aborting capture still left late terminal and Speak stale")
+		return
+	}
+	preview := p.request("preview", speechTask)
+	p.answer(preview, "ok")
+	awaitActivityTiming(t, f.ctx, synthesis, "synthesis dispatch")
+	if mode == "failed-synthesis" {
+		close(directorDone)
+		result := p.answer(model, "executed")
+		final := ownerMediaTask(media, turn["turn"].(string), result["output"].(object)["text"].(string))
+		delete(final, "slow")
+		final["preview_request_id"] = preview
+		finalID := p.request("finalize", final)
+		wait := p.request("preview", speechTask)
+		p.answer(wait, "unavailable")
+		close(synthesisDone)
+		p.answer(finalID, "unavailable")
+		p.untilWithout("activity_state", object{"unavailable_client_activity": "flight_training"}, "output_audio", "output_done")
+		p.admission()
+		return
+	}
+	var first object
+	if mode != "synthesis" {
+		close(synthesisDone)
+		p.until("client_activity_fact", object{"event": "speech_admitted", "request_id": float64(preview)})
+		first = p.untilWithout("output_audio", nil, "output_done")
+		if first["start_sample"] != float64(0) {
+			t.Fatal(first)
+		}
+		t.Log("first PCM reached the media peer while both Director completion and the private advisory were held")
+	}
+	if mode == "partial" || mode == "synthesis" {
+		if first == nil {
+			p.send(object{"type": "utterance_start", "request_id": 104, "operation_id": op,
+				"utterance_id": 2, "interruption": object{"kind": "none"}})
+		} else {
+			stopAndStart(p.peer, op, 104, 2, estimatedStop(first["output_id"], 1))
+			p.until("client_activity_fact", object{"event": "interrupted", "request_id": float64(preview), "samples": float64(1)})
+		}
+		p.untilWithout("reply", object{"request_id": float64(104), "result": "ok"}, "output_audio", "output_done")
+		awaitActivityTiming(t, f.ctx, primaryCanceled, "cancellation of the Director lease")
+		if mode == "synthesis" {
+			awaitActivityTiming(t, f.ctx, synthesisCanceled, "cancellation of the synthesis lease")
+			close(synthesisDone)
+		}
+		awaitActivityTiming(t, f.ctx, synthesisSettled, "settlement of retired synthesis")
+		close(directorDone)
+		p.answer(model, "stale")
+		p.send(object{"type": "input_abort", "request_id": 105, "operation_id": op, "utterance_id": 2})
+		p.untilWithout("reply", object{"request_id": float64(105), "result": "ok"}, "output_audio", "output_done")
+		final := ownerMediaTask(media, turn["turn"].(string), trainingLessonClearance)
+		delete(final, "slow")
+		final["preview_request_id"] = preview
+		p.answer(p.request("finalize", final), "stale")
+		if first != nil {
+			p.send(object{"type": "playback", "operation_id": op, "output_id": first["output_id"],
+				"state": "complete", "played_samples": 48})
+		}
+		p.send(object{"type": "heartbeat"})
+		p.untilWithout("heartbeat", nil, "output_audio", "output_done", "client_activity_fact")
+		t.Logf("interruption at %s admitted the next capture and rejected late PCM, completion and playback credit", mode)
 		return
 	}
 	close(directorDone)
 	result := p.answer(model, "executed")
 	words := result["output"].(object)["text"].(string)
-	speech := p.request("speak", ownerMediaTask(media, turn["turn"].(string), words))
-	select {
-	case <-synthesis:
-	case <-f.ctx.Done():
-		t.Fatal("speech did not begin")
+	final := ownerMediaTask(media, turn["turn"].(string), words)
+	delete(final, "slow")
+	final["preview_request_id"] = preview
+	complete := p.request("finalize", final)
+	samples := float64(48)
+	if mode != "complete-prefix" {
+		tail := p.until("output_audio", nil)
+		if tail["start_sample"] != samples {
+			t.Fatal(tail)
+		}
+		samples *= 2
 	}
-	p.send(object{"type": "heartbeat"})
-	p.untilWithout("heartbeat", nil, "client_activity_reply", "output_audio", "output_done")
-	close(synthesisDone)
-	p.until("output_audio", nil)
-	p.until("output_done", nil)
-	p.answer(speech, "executed")
-	t.Log("native: no playable output before Director completion or while synthesis was held; first PCM followed both releases")
+	done := p.untilWithout("output_done", nil, "output_audio")
+	output := p.answer(complete, "executed")["output"].(object)
+	if done["final_samples"] != samples ||
+		first["output_id"] != done["output_id"] || output["output_id"] != done["output_id"] {
+		t.Fatal(first, done, output)
+	}
+	p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"],
+		"state": "complete", "played_samples": done["final_samples"]})
+	p.until("client_activity_fact", object{"event": "played", "request_id": float64(preview)})
+	close(advisoryDone)
+	p.answer(advisory, "executed")
+}
+
+func awaitActivityTiming(t *testing.T, ctx context.Context, ready <-chan struct{}, event string) {
+	t.Helper()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for %s", event)
+	}
 }

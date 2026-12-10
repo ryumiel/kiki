@@ -16,6 +16,15 @@ var rioConversationTools = []object{
 	dcsTool("get_kiki_status", "Report Kiki connection, voice operation and Rio activity status. Do not use this for aircraft readings.", object{}),
 }
 
+var rioModuleConversationTools = []object{
+	rioConversationTools[0],
+	dcsTool("start_rio_activity", "Select DCS. An optional target is a named Core or host.", object{
+		"activity": enum("dcs"), "target_name": object{"type": "string"},
+	}, "activity"),
+	rioConversationTools[3],
+	rioConversationTools[4],
+}
+
 func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolCall) {
 	var args object
 	result := object{"result": "invalid"}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -70,6 +71,9 @@ func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, route *D
 	setup := newPersonalSetup(authPath, readPlatformPersonalSource, transport, time.Now)
 	config := setup.serviceConfig(route, lifecycle)
 	config.credentialDiagnostics = credentialDiagnostics
+	if route != nil || os.Getenv("KIKI_CLIENT_TRAINING") == "0" {
+		config.hostedTraining = setup.hostedTrainingCompatibility()
+	}
 	if route == nil && lifecycle == nil {
 		config.memory, _ = ctx.Value(externalMemoryKey{}).(*externalmemory.Runtime)
 	}
@@ -86,12 +90,11 @@ func (s personalSetup) serviceConfig(route *DCSRoute, lifecycle *Lifecycle) serv
 		for i := range lanes {
 			lanes[i].source.slot = make(chan struct{}, 1)
 		}
-		config.activityModel = func(ctx context.Context, lane int, instructions, input string, schema object) (object, error) {
-			return lanes[lane].runClientActivityModel(ctx, instructions, input, schema)
+		config.activityModel = func(ctx context.Context, lane int, instructions, input string, schema object, preview func(string) bool) (object, error) {
+			return lanes[lane].runClientActivityModel(ctx, instructions, input, schema, preview)
 		}
 		config.activitySpeech = synthesizeClientActivity
 	}
-	config.hostedTraining = &hostedTraining{setup: s.connectTrainingProvider, openRole: openTrainingRoleVoice, waitRole: trainingRoleDrainWait()}
 	return config
 }
 

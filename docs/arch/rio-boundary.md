@@ -10,7 +10,9 @@ fixed PCM for development and verification. The standalone service supports
 two live General Conversation routes. Setup and verification are documented
 for [Grok Realtime Voice](../../kiki-rio/README.md#grok-realtime-voice) and the
 [OpenAI personal route](../../kiki-rio/README.md#openai-personal-route).
-The Go service also hosts [DCS and Fallon on a paired Rio host](../ipc/remote-client.md#dcs-and-fallon-on-a-paired-rio-host). The client selects the activity on the protected connection.
+On a [paired Rio host](../ipc/remote-client.md#dcs-and-fallon-on-a-paired-rio-host),
+the client selects an activity on the protected connection. Integration
+publishes its verified Core. The native client provides the Fallon activity.
 
 The deterministic standalone route owns its lifetime independently of its
 voice attachments. Its [local lifecycle channel](../ipc/rio-local-lifecycle.md)
@@ -28,7 +30,7 @@ to answer flight-status questions, and Frontend displays the answer. Rio
 owns conversation history, activity selection, provider sessions and shareable
 service settings. A module provider owns its state and command execution.
 
-Rio selects the DCS activity and hosts Flight Training. Clients can display
+Rio admits an explicit selection and tracks its lifetime. Clients can display
 commands from their advertised definitions. Each client must implement any
 specialized views it presents. See the [activity and capability decision](../adr/activity-capability-and-client-boundaries.md)
 for publication and execution authority, the [shared-service requirements](../specs/shared-rio-conversation.md)
@@ -121,8 +123,8 @@ checks the selected publication before dispatch.
 | General and Personal instructions, local tool offers and announcement instructions | [Kiki interaction definition](../../kiki-rio/internal/kikiapp/interaction.go). The voice service supplies the available tools and preferences for each route. OpenAI General retains its end tool. |
 | DCS observations and continuations | The [DCS application policy](../../kiki-rio/internal/kikiapp/dcs.go) supplies mission and cockpit instructions and read continuation eligibility. The [DCS route](../../kiki-rio/internal/voice/dcs_interaction.go) supplies available descriptors, verifies authority and qualifies observations against Core. It returns context updates and write or withdrawal decisions to the adapter. |
 | Pilot alerts | The [Kiki alert policy](../../kiki-rio/internal/kikiapp/alerts.go) evaluates threshold announcements and warning transitions. The voice service applies Core binding changes, retains alert state for the operation and gates speech through the current output slot. |
-| Training composition | The [Training application](../../kiki-rio/internal/voice/training_application.go) supplies the Director, Instructor and Assessor with role inputs and owns the admitted writer. [Kiki role instructions](../../kiki-rio/internal/kikiapp/training.go) define model guidance. The hosted and standalone voice compositions admit and retire the writer and pass qualified playback receipts. |
-| Provider encoding and settlement | The OpenAI and Grok codecs own event shape, correlation and history edits. OpenAI Training codecs encode private Director and Assessor calls and decode typed proposals. The neutral runtime supplies task and receipt mechanics. Rio owns cancellation and settles already dispatched effects under their original authority. |
+| Paired Training composition | Frontend and Integration use the same [native Training owner](../../crates/kiki-desktop/src/client_training.rs) for role inputs, scene and progression. Rio runs generic model tasks, speech synthesis and playback receipt validation. Explicit compatibility compositions use the Go Training owner. |
+| Provider encoding and settlement | The OpenAI and Grok codecs own event shape, correlation and history edits. The client activity model task forwards correlated argument deltas only for opted-in public output. Rio owns cancellation and settles already dispatched effects under their original authority. |
 
 The application definition depends only on the Go standard library. The
 voice service projects route state into its inputs, and the codecs consume
@@ -275,25 +277,18 @@ speech uses a separate persistent Realtime voice session so private assessment
 cannot occupy or delay the tower's playback entitlement. Director and Instructor
 use minimal reasoning where configured, without a cloud latency guarantee.
 
-The [Kiki Training application owner](../../kiki-rio/internal/voice/training_application.go)
-runs on Go Rio's serialized dispatch. It selects a writer for each activity and
-creates the drill scene at Start. Both the standalone listener and the Rio
-instance used by desktop or headless enter through this owner. Provider workers
-receive snapshots and return associated decisions and private results. The
-[voice runtime](../../kiki-rio/internal/voiceruntime/playback.go) supplies
-provider-neutral task execution and playback evidence. The owner uses verified
-playback matched to the current reservation to advance the drill.
+The native Training attachment keeps the paired scene across a media pause
+or handoff. Rio fences retired operations and validates playback receipts.
+The owner advances the drill on a verified receipt for its current
+reservation. Private assessment failure marks evidence unavailable and leaves
+tower playback available. See the
+[Training state ownership decision](../adr/standalone-training-state-ownership.md)
+for the owner lifetime and supported rollback.
 
-A recoverable shared voice pause or successful handoff preserves the scene.
-Retiring the operation clears it and invalidates late results and progression
-receipts. See the [Training state ownership decision](../adr/standalone-training-state-ownership.md)
-for the retirement rules. Private assessment failure marks evidence unavailable
-without blocking tower behavior. Native and remote clients use the same single supported
-v2 application protocol; mismatches fail without old-peer fallback.
-The standalone Go v3 service also offers an explicit, Core-free
-[Fallon Training route](../../kiki-rio/README.md#fallon-training) with its own
-host-local operation and local tower voice. Its availability does not migrate
-the desktop client or establish live or physical qualification.
+The explicit standalone
+[Fallon Training route](../../kiki-rio/README.md#fallon-training) enters the
+[Go Training owner](../../kiki-rio/internal/voice/training_application.go)
+and uses a host-local operation and role voice.
 
 The training spec defines the first drill, implemented through the directed
 adapter and native client. Runtime support does not establish completion of its

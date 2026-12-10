@@ -692,6 +692,7 @@ func (op *voiceOperation) discardTrainingDraft() {
 type generation struct {
 	clientTurn             *clientActivityTurn
 	activityOutput         *clientActivityOutput
+	activityPreview        *clientActivityPreview
 	coreRelaySpeech        coreRelayReadSpeech
 	relayProofs            *relayProofNode
 	publishedActionSettled bool
@@ -936,6 +937,8 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				s.finishSavedRefresh(e, false)
 			case clientActivityJob:
 				s.finishClientActivityJob(e)
+			case clientActivityModelDelta:
+				s.publishClientActivityModelDelta(e)
 			case capabilityExpired:
 				if call := s.capabilityCalls[e.id]; call != nil {
 					s.retireCapability(call, true)
@@ -1531,6 +1534,9 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 		if item.abort != nil && (!item.abort.published.Load() || item.abort.complete.Load() && !item.abortAfterDone) {
 			continue
 		}
+		if d := item.completed; d != nil && d.activityOutput != nil && !d.activityOutput.authorized() {
+			continue
+		}
 		if item.transcript != nil {
 			if err := writeMessage(p.conn, item.transcript, voiceWriteTimeout); err != nil {
 				return err
@@ -1538,6 +1544,9 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			// A stop may have retired the output while the transcript write
 			// was in flight. The final frame requires its own fence check.
 			if item.epoch.revoked.Load() {
+				continue
+			}
+			if d := item.completed; d != nil && d.activityOutput != nil && !d.activityOutput.authorized() {
 				continue
 			}
 		}
@@ -1706,7 +1715,7 @@ func (s *voiceService) detachMedia(p *voiceAttachment) {
 func writeAudio(conn net.Conn, epoch *deliveryEpoch, audio *deliveryPCM) error {
 	for offset := 0; offset < len(audio.pcm); offset += maxFrame * 2 {
 		audio.state.frames.Lock()
-		if epoch.revoked.Load() {
+		if epoch.revoked.Load() || audio.state.activityOutput != nil && !audio.state.activityOutput.authorized() {
 			audio.state.frames.Unlock()
 			return nil
 		}
@@ -2914,7 +2923,10 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		}
 		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && p.activityAccess() &&
 			p.capabilityEnrollment.active() && s.operationMode() == "general" {
-			action.rioTools = true
+			action.rioTools = rioModuleConversationTools
+			if s.config.hostedTraining != nil {
+				action.rioTools = rioConversationTools
+			}
 			if action.route == nil {
 				action.instructions = kikiapp.WithPersonalPreferences(kikiapp.PersonalInstructions, s.state.prompts)
 			}
