@@ -23,8 +23,8 @@ func TestPilotSteeringReadContinuationAcrossRioPaths(t *testing.T) {
 	}
 	tools := []object{descriptors[0]["tool"].(object), descriptors[1]["tool"].(object)}
 	owned := &dcsTurn{attachment: &integrationDCSConn{ctx: t.Context()}, actions: true}
-	owned.core.Catalog.Store(&ownedCoreCatalog{Tools: descriptors})
-	owned.core.Baseline.Store(&coreContext{})
+	fixtureCoreTurn(owned).Catalog.Store(&ownedCoreCatalog{Tools: descriptors})
+	fixtureCoreTurn(owned).Baseline.Store(&coreContext{})
 	shared := &dcsTurn{relayTools: tools, catalog: &publicationTurn{byName: map[string]*publishedTool{
 		"query_f14_navigation_status": {descriptor: descriptors[0]},
 		"execute_jester":              {descriptor: descriptors[1]},
@@ -53,7 +53,7 @@ func TestPilotSteeringReadContinuationAcrossRioPaths(t *testing.T) {
 // an unrequested simulator action. An explicit initial action remains valid.
 func TestPilotSteeringReadDoesNotAuthorizeMutation(t *testing.T) {
 	turn := &dcsTurn{attachment: &integrationDCSConn{}}
-	turn.core.Baseline.Store(&coreContext{})
+	fixtureCoreTurn(turn).Baseline.Store(&coreContext{})
 	provider := &realtimeProvider{}
 	settlement := &realtimeDCSSettlement{}
 	seen := make(map[string]struct{})
@@ -71,7 +71,7 @@ func TestPilotSteeringReadDoesNotAuthorizeMutation(t *testing.T) {
 // A continuation cannot turn a narration request into a checklist mutation.
 func TestPilotChecklistNarrationHasNoCoreAction(t *testing.T) {
 	turn := &dcsTurn{attachment: &integrationDCSConn{}}
-	turn.core.Baseline.Store(&coreContext{})
+	fixtureCoreTurn(turn).Baseline.Store(&coreContext{})
 	provider := &realtimeProvider{}
 	continuation := realtimeCreate{route: turn, followup: true, readFollowup: true}
 	proposal := &providerFact{tool: &dcsToolCall{Name: "execute_checklist", CallID: "advance"}}

@@ -2,6 +2,6 @@ package voice
 
 func (op *voiceOperation) reconcileApplication(mission object, unavailable bool) {
 	if op.application != nil {
-		op.application.reconcilePublication(mission, unavailable)
+		op.application.ReconcilePublication(mission, unavailable)
 	}
 }

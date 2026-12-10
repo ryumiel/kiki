@@ -3,7 +3,7 @@ package voice
 import (
 	"strings"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
 // timerExpired reaches the service's serialized event loop. The originating
@@ -34,7 +34,7 @@ func (s *voiceService) onTimerExpired(e timerExpired) {
 		if op.application == nil {
 			return
 		}
-		reminder, registered := op.application.expireTimer(e.timerID, e.kind)
+		reminder, registered := op.application.ExpireTimer(e.timerID, e.kind)
 		if !registered {
 			return
 		}
@@ -43,7 +43,9 @@ func (s *voiceService) onTimerExpired(e timerExpired) {
 	op.pendingTimerSpeech = append(op.pendingTimerSpeech, e)
 }
 
-func (call *dcsToolCall) timerName() string {
+func (call *dcsToolCall) RawArguments() string { return call.Arguments }
+
+func (call *dcsToolCall) TimerName() string {
 	if call.publicationTool != nil {
 		if call.publicationTool.device != nil {
 			return ""
@@ -56,7 +58,7 @@ func (call *dcsToolCall) timerName() string {
 
 func (op *voiceOperation) finishApplicationTool(call *dcsToolCall) {
 	if op.application != nil {
-		op.application.finishTool(call)
+		op.application.FinishTool(call)
 	}
 }
 
@@ -83,7 +85,7 @@ func (s *voiceService) advanceTimerSpeech() {
 			text += " " + reminder
 		}
 	} else if op.application != nil {
-		text = op.application.noticeSpeech(e.kind, e.timerID, text)
+		text = op.application.NoticeSpeech(e.kind, e.timerID, text)
 	}
 
 	s.nextToken++
@@ -93,7 +95,7 @@ func (s *voiceService) advanceTimerSpeech() {
 	}
 	op.writes <- providerAction{
 		providerActionID: providerActionID{kind: providerCreate, turn: g.token},
-		dispatch:         g.createDispatch, announcement: true, instructions: kikiapp.AnnouncementInstructions(text),
+		dispatch:         g.createDispatch, announcement: true, instructions: interaction.AnnouncementInstructions(text),
 	}
 }
 

@@ -237,7 +237,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			return nil
 		}
 		if s.operation.application != nil {
-			if err := s.operation.application.observePublication(relay.mission, m["observation"]); err != nil {
+			if err := s.operation.application.ObservePublication(relay.mission, m["observation"]); err != nil {
 				return errWire
 			}
 		}
@@ -513,7 +513,7 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 				}
 			}
 			if output != nil && call.publicationTool != nil && call.publicationTool.device == nil && g.activityCore != nil {
-				if project := g.activityCore.payload.result; project != nil {
+				if project := g.activityCore.payload.Result; project != nil {
 					output = project(call.publicationTool.descriptor, wire, output)
 				}
 			}

@@ -404,8 +404,8 @@ func TestDCSAlreadySentSettlesAfterTurnRetirement(t *testing.T) {
 		seat, revokeSeat := context.WithCancel(context.Background())
 		attachment := &integrationDCSConn{ctx: seat, token: fixtureToken, client: route.client}
 		ctx, retire := context.WithCancel(context.Background())
-		turn := &dcsTurn{route: route, attachment: attachment, actions: true, ctx: ctx}
-		turn.core.Catalog.Store(&ownedCoreCatalog{Binding: object{"instance": "fixture"}, Tools: []object{{"id": "execute_comm", "readOnly": false}}})
+		turn := &dcsTurn{core: &fixtureDirectTurn{}, route: route, attachment: attachment, actions: true, ctx: ctx}
+		fixtureCoreTurn(turn).Catalog.Store(&ownedCoreCatalog{Binding: object{"instance": "fixture"}, Tools: []object{{"id": "execute_comm", "readOnly": false}}})
 		result := make(chan object, 1)
 		go func() {
 			result <- turn.callCoreTool(ctx, context.Background(), dcsToolCall{Name: "execute_comm"}, object{"intent": "COMMS.GROUND_POWER_ON"}, coreContext{}, nil)

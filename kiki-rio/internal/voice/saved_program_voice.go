@@ -4,7 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 	"maps"
 	"math"
 	"reflect"
@@ -2648,7 +2648,7 @@ func (s *voiceService) savedProgramSpeech(p *voiceAttachment, text string, readB
 	g.programReadBack = readBack
 	s.operation.writes <- providerAction{
 		providerActionID: providerActionID{kind: providerCreate, turn: g.token},
-		dispatch:         g.createDispatch, announcement: true, instructions: kikiapp.AnnouncementInstructions(text),
+		dispatch:         g.createDispatch, announcement: true, instructions: interaction.AnnouncementInstructions(text),
 	}
 }
 

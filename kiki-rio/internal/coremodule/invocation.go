@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/corewire"
 )
 
 func coreTrace() (string, error) {
@@ -89,7 +91,7 @@ func (t *Turn) Call(ctx context.Context, read Reader, permit WritePermit, call I
 	}
 
 	if call.ReadOnly {
-		proof, proofOK := DecodeProof(result["observation"])
+		proof, proofOK := corewire.DecodeProof(result["observation"])
 		data, dataOK := result["data"].(map[string]any)
 		if !proofOK || !dataOK {
 			return outcome("unavailable", "core_observation_unavailable")

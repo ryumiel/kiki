@@ -18,7 +18,7 @@ func (s *voiceService) providerInteraction(op *voiceOperation, action providerAc
 		turn.EndTool = endConversationTool
 	}
 	if action.timerTools {
-		turn.TimerTools, turn.ConditionTools, turn.NoteTools = realTimerTools, conditionalAlertTools, flightNoteTools
+		turn.TimerTools, turn.ConditionTools, turn.NoteTools = realTimerTools, s.config.integration.Conditions, s.config.integration.Notes
 	}
 	define := s.config.turnPolicy.Define
 	if define == nil {

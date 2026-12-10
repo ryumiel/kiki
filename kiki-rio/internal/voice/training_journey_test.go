@@ -267,7 +267,7 @@ func testTrainingProductionJourney(t *testing.T, holdAssessor, reconnectAssessor
 			assessments <- result.job.input.Text
 		}
 	}
-	stop := startTestVoice(t, ctx, func(ctx context.Context) error { return serveVoice(ctx, ln, cfg) })
+	stop := startTestVoice(t, ctx, func(ctx context.Context) error { return serveTestVoice(ctx, ln, cfg) })
 	defer stop()
 	c, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
 	if err != nil {
@@ -492,7 +492,7 @@ func TestTrainingProductionComposerReportsRequiredSetupFailure(t *testing.T) {
 	cfg := setup.trainingService(func(context.Context) (trainingRoleVoice, error) {
 		return &closingTrainingRole{closed: make(chan struct{})}, nil
 	})
-	stop := startTestVoice(t, ctx, func(ctx context.Context) error { return serveVoice(ctx, ln, cfg) })
+	stop := startTestVoice(t, ctx, func(ctx context.Context) error { return serveTestVoice(ctx, ln, cfg) })
 	defer stop()
 	p := realPeer(t, ln)
 	readyPeer(p, nil)

@@ -113,7 +113,7 @@ func newGrokFixtureWithOptions(t *testing.T, options grokOptions, configure func
 	t.Cleanup(startTestVoice(t, ctx, func(ctx context.Context) error {
 		ctx = interaction.WithPolicy(ctx, cfg.turnPolicy)
 		cfg.turnPolicy = interaction.Policy{}
-		return serveVoice(ctx, ln, cfg)
+		return serveTestVoice(ctx, ln, cfg)
 	}))
 	return f
 }

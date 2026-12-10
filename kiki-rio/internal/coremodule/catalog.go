@@ -14,13 +14,6 @@ type Catalog struct {
 	Tools   []map[string]any `json:"tools"`
 }
 
-type Binding struct {
-	Instance string  `json:"core_instance_id"`
-	Mission  *string `json:"mission_id"`
-	Revision uint64  `json:"player_revision"`
-	Sequence uint64  `json:"generation"`
-}
-
 func LoadCatalog(ctx context.Context, read func(context.Context, string, map[string]any, int64, any) error, baseline Binding) (*Catalog, error) {
 	var catalog Catalog
 	for attempt := 0; ; attempt++ {

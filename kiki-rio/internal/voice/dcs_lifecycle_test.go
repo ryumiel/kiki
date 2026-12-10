@@ -705,7 +705,7 @@ func TestDCSLateRejectionFencesLastBindingAcrossGap(t *testing.T) {
 	service := &voiceService{ctx: ctx, operation: op, config: serviceConfig{dcs: route}, events: make(chan any, 2)}
 	defer func() { cancel(); service.workers.Wait() }()
 	turn := &dcsTurn{}
-	turn.core.Baseline.Store(&old)
+	fixtureCoreTurn(turn).Baseline.Store(&old)
 	g := &generation{dcs: turn, retired: true, origin: &voiceAttachment{}}
 	result := object{"outcome": "blocked", "reason": "context_changed", "trace_id": "one", "intent": "COMMS.TANKER_REQUEST_REFUEL"}
 	service.onDCSToolResult(dcsToolResult{operation: op, generation: g, result: result})

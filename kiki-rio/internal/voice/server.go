@@ -81,8 +81,9 @@ type serviceConfig struct {
 	afterInterruptionResult  func(interruptionWriteResult, bool)
 	lifecycle                *Lifecycle
 	foreground               *frontendLifetime
+	integration              IntegrationPolicy
 	relayPayload             relayPayloadPolicy
-	application              func(*voiceOperation) operationApplicationPolicy
+	application              func(*voiceOperation) OperationApplication
 	coreRelayGrant           func(capabilityEnrollment) (coreRelayGrant, bool)
 }
 
@@ -401,7 +402,7 @@ type pilotTurn struct {
 type voiceOperation struct {
 	legacyTraining     *trainingOperationState
 	activityOwner      *clientActivity
-	application        operationApplicationPolicy
+	application        OperationApplication
 	realTimers         map[string]*time.Timer
 	pendingTimerSpeech []timerExpired
 
@@ -2982,7 +2983,7 @@ func (g *generation) outputHistory(op *voiceOperation, items []string) *dcsOutpu
 		items = slices.Concat(items, []string{g.dcsActionItem, dcsResultItemID(g.token)})
 	}
 	return &dcsOutputHistory{owner: owner, pilotItem: g.dcsInputItem, items: items, part: g.part,
-		observation: g.dcs.core.Observed.Load(), actionSent: actionSent}
+		observation: g.dcs.currentObservation(), actionSent: actionSent}
 }
 
 func (s *voiceService) finishDCSRetirement(g *generation, items []string) {
@@ -3732,7 +3733,7 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
 	g.response = ""
 	g.createDispatch = &providerDispatch{}
 	op := s.operation
-	reserved := call.reservesOutcome()
+	reserved := call.reservesOutcome(g.dcs)
 	s.expireOutcomes(time.Now())
 	if reserved && s.pendingOutcomes+len(s.outcomes) >= maxDCSOutcomes {
 		s.operation.writes <- providerAction{
@@ -3745,7 +3746,7 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
 		s.pendingOutcomes++
 	}
 	if op.application != nil {
-		op.application.startTool(call)
+		op.application.StartTool(call)
 	}
 	if g.activityBound {
 		s.dispatchPublishedTool(g, op, call, reserved)

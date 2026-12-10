@@ -78,7 +78,7 @@ func newRestartFixture(t *testing.T) *restartFixture {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r.cancel = cancel
-	go func() { r.done <- serveVoice(ctx, r.listener, cfg) }()
+	go func() { r.done <- serveTestVoice(ctx, r.listener, cfg) }()
 	r.peer = r.attach(t)
 	readyPeer(r.peer, nil)
 	r.peer.send(object{"type": "start", "request_id": 3})

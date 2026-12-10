@@ -2,17 +2,19 @@ package voice
 
 // relayPayloadPolicy validates and interprets module payloads after the
 // shared frame, attachment and publication checks.
-type relayPayloadPolicy struct {
-	validObservation     func(any) bool
-	purpose              func(any) (string, bool)
-	structuredDescriptor func(object) (object, bool)
-	hint                 func(any, string) string
-	result               func(object, object, object) object
+type RelayPayloadPolicy struct {
+	ValidObservation     func(any) bool
+	Purpose              func(any) (string, bool)
+	StructuredDescriptor func(object) (object, bool)
+	Hint                 func(any, string) string
+	Result               func(object, object, object) object
 }
 
-func (d relayPayloadPolicy) structured(value object) (object, bool) {
-	if d.structuredDescriptor == nil || !isCapabilityID(value["id"]) {
+func (d RelayPayloadPolicy) structured(value object) (object, bool) {
+	if d.StructuredDescriptor == nil || !isCapabilityID(value["id"]) {
 		return nil, false
 	}
-	return d.structuredDescriptor(value)
+	return d.StructuredDescriptor(value)
 }
+
+type relayPayloadPolicy = RelayPayloadPolicy

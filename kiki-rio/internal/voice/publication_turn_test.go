@@ -64,19 +64,19 @@ func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
 func TestSharedFlightTransitionsPreserveOnlyCurrentMissionTimers(t *testing.T) {
 	mission := "Elvis54"
 	flight := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
-	op := voiceOperation{application: &integrationOperation{timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"first": "engine check"}}}}
+	op := voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"first": "engine check"}}}}
 	op.observeSharedFlight(&flight)
 	rejoined := flight
 	rejoined.Revision++
 	op.observeSharedFlight(&rejoined)
 	op.observeSharedFlight(&rejoined)
-	if op.dcsMissionVersion != 1 || len(op.fixtureApplication().timers.Reminders) != 1 {
+	if op.dcsMissionVersion != 1 || len(op.fixtureApplication().Timers.Reminders) != 1 {
 		t.Fatal("seat change or repeated snapshot retired the mission timer")
 	}
 	next := rejoined
 	next.Sequence++
 	op.observeSharedFlight(&next)
-	if op.dcsMissionVersion != 2 || len(op.fixtureApplication().timers.Reminders) != 0 {
+	if op.dcsMissionVersion != 2 || len(op.fixtureApplication().Timers.Reminders) != 0 {
 		t.Fatal("same-slot restart did not establish a new flight")
 	}
 }

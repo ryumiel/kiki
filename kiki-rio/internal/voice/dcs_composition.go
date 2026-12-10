@@ -14,23 +14,19 @@ import (
 	"sync/atomic"
 
 	"github.com/coder/websocket"
-	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+	"github.com/ryumiel/kiki/kiki-rio/internal/corewire"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
 // PrepareStandaloneCore validates the manual Core endpoints before the CLI
 // binds. The returned service composes the independently configured Core
 // activity with the requested provider after the listener is announced.
-func PrepareStandaloneCore(provider, control, state, token string) (func(context.Context, net.Listener, string, bool) error, error) {
-	client, err := coremodule.NewManual(control, state, token, providerIOTimeout)
-	if err != nil {
-		return nil, err
-	}
-	route := &standaloneCoreRoute{client: client, gate: make(chan struct{}, 1)}
+func PrepareStandaloneCore(provider string, client ManualCoreTransport, turn func() corewire.Turn) func(context.Context, net.Listener, string, bool) error {
+	route := &standaloneCoreRoute{client: client, turn: turn, gate: make(chan struct{}, 1)}
 	if provider == "grok" {
 		return func(ctx context.Context, ln net.Listener, credential string, diagnostics bool) error {
 			return serveCoreGrok(ctx, ln, credential, route, diagnostics)
-		}, nil
+		}
 	}
 	return func(ctx context.Context, ln net.Listener, credential string, diagnostics bool) error {
 		return serveOpenAI(ctx, ln, credential, func(setup personalSetup) serviceConfig {
@@ -39,17 +35,26 @@ func PrepareStandaloneCore(provider, control, state, token string) (func(context
 			config.credentialDiagnostics = diagnostics
 			return config
 		})
-	}, nil
+	}
+}
+
+// ManualCoreTransport is composed only for the explicit loopback Core launch.
+type ManualCoreTransport interface {
+	ReadJSON(context.Context, string, map[string]any, int64, any) error
+	OpenContextStream(context.Context) (*http.Response, error)
+	Connect(context.Context, int64) (*websocket.Conn, error)
+	VerifyProof([]byte, string) bool
 }
 
 type standaloneCoreRoute struct {
-	client  *coremodule.Manual
+	client  ManualCoreTransport
+	turn    func() corewire.Turn
 	gate    chan struct{}
 	readyAt atomic.Int64
 }
 
 func (r *standaloneCoreRoute) composeTurn(input coreTurnInput) *dcsTurn {
-	return composeCoreTurn(r, input)
+	return composeCoreTurn(r, input, r.turn())
 }
 
 func (s *voiceService) composeVoiceTurn(in *inputLease) *dcsTurn {
@@ -66,7 +71,7 @@ func (s *voiceService) composeVoiceTurn(in *inputLease) *dcsTurn {
 		if in.origin.manualAuthenticated && op.origin == in.origin {
 			authority = in.origin.manualAuthority
 		}
-		return route.composeTurn(coreTurnInput{
+		turn := route.composeTurn(coreTurnInput{
 			operation: op.ctx, prompts: s.state.prompts, routing: in.routing,
 			permit: op.dcsActions && in.origin.dcsActions, manualAuthority: authority, attachment: attachment,
 			// Commit-driven turns settle unsupported proposals through the configured route.
@@ -76,6 +81,8 @@ func (s *voiceService) composeVoiceTurn(in *inputLease) *dcsTurn {
 				s.post(op.ctx, dcsContextUpdate{operation: op, current: current})
 			},
 		})
+		turn.integration = s.config.integration
+		return turn
 	}
 	if in.clientTurn != nil || s.operationMode() != "general" {
 		return nil

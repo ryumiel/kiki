@@ -3,9 +3,8 @@ package voice
 import (
 	"context"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+	"github.com/ryumiel/kiki/kiki-rio/internal/corewire"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
 )
 
@@ -15,6 +14,7 @@ type dcsTurn struct {
 	commonOnly         bool
 	commonInstructions string
 	compatibility      func(interaction.CompatibilityTurn) string
+	integration        IntegrationPolicy
 	deferDirectBind    bool
 	relayTools         []object
 	catalog            *publicationTurn
@@ -30,7 +30,7 @@ type dcsTurn struct {
 	routing            object
 	admitted           *coreContext
 	observeContext     func(*coreContext)
-	core               coremodule.Turn
+	core               corewire.Turn
 }
 
 type dcsToolCall struct {
@@ -72,10 +72,10 @@ type coreTurnInput struct {
 
 // composeCoreTurn adapts the module turn to the service's existing output and
 // provider correlation. Only the configured route can install a direct turn.
-func composeCoreTurn(route coreRoute, input coreTurnInput) *dcsTurn {
+func composeCoreTurn(route coreRoute, input coreTurnInput, core corewire.Turn) *dcsTurn {
 	ctx, cancel := context.WithCancel(input.operation)
 	turn := &dcsTurn{
-		route: route, ctx: ctx, cancelCtx: cancel, routing: input.routing, prompts: input.prompts,
+		core: core, route: route, ctx: ctx, cancelCtx: cancel, routing: input.routing, prompts: input.prompts,
 		actions: input.permit, attachment: input.attachment, deferDirectBind: input.deferBinding,
 		manualAuthority: input.manualAuthority, observeContext: input.observe,
 		missionVersion: input.missionVersion, missionEpoch: input.missionEpoch,
@@ -99,18 +99,36 @@ func (t *dcsTurn) instructions() string {
 	if t.relayTools == nil {
 		return t.core.Instructions(t.prompts, t.routing, t.actions)
 	}
-	if !t.catalog.mission {
-		if t.compatibility == nil {
-			return t.catalog.instructions
-		}
-		return t.compatibility(interaction.CompatibilityTurn{
-			Preferences: t.prompts, Actions: t.actions, Routing: t.routing, Publication: t.catalog.instructions,
-		})
+	compose := t.compatibility
+	if t.catalog.mission {
+		compose = t.integration.Instructions
 	}
-	return kikiapp.DCSInstructions(kikiapp.DCSContext{
-		Preferences: t.prompts, Actions: t.actions, Routing: t.routing,
-		Publication: &t.catalog.instructions,
+	if compose == nil {
+		return t.catalog.instructions
+	}
+	return compose(interaction.CompatibilityTurn{
+		Preferences: t.prompts, Actions: t.actions, Routing: t.routing, Publication: t.catalog.instructions,
 	})
+}
+
+func (t *dcsTurn) currentObservation() *dcsObservation {
+	if t.core == nil {
+		return nil
+	}
+	return t.core.CurrentObservation()
+}
+
+func (t *dcsTurn) baselineSnapshot() *coreContext {
+	if t.core == nil {
+		return nil
+	}
+	return t.core.BaselineSnapshot()
+}
+
+func (t *dcsTurn) withdrawBaseline() {
+	if t.core != nil {
+		t.core.WithdrawBaseline()
+	}
 }
 
 func (t *dcsTurn) observationCurrent() bool {

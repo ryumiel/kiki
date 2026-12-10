@@ -58,7 +58,7 @@ func (d relayPayloadPolicy) decodeActivityCommand(line []byte, m object, kind st
 			relayPublicationID(m["publication_id"]) != 0 && validRelayObservationValidity(m["observation_validity"])
 	case coreRelayAlertObservation:
 		valid = fields(m, "type provider_id publication_id observation", "") && operation(m["provider_id"]) &&
-			relayPublicationID(m["publication_id"]) != 0 && d.validObservation != nil && d.validObservation(m["observation"])
+			relayPublicationID(m["publication_id"]) != 0 && d.ValidObservation != nil && d.ValidObservation(m["observation"])
 	}
 	if !valid {
 		return command{}, errWire

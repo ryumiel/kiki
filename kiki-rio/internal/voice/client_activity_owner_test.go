@@ -169,7 +169,7 @@ func TestClientActivityOwnerWireReceiptsAndReplacement(t *testing.T) {
 			return testPCM(48, 11), nil
 		},
 	}
-	go func() { _ = serveVoice(ctx, &capabilityFixtureListener{Listener: ln}, service) }()
+	go func() { _ = serveTestVoice(ctx, &capabilityFixtureListener{Listener: ln}, service) }()
 	owner := attachOwnerFixture(t, ln, false)
 	mediaPeer := attachOwnerFixture(t, ln, false)
 	start := owner.admission()
@@ -563,7 +563,7 @@ func startActivityOwnerFixtureOnEnrollment(t *testing.T, cfg serviceConfig, enro
 	}
 	t.Cleanup(func() { socket.Close() })
 	ln := &capabilityFixtureListener{Listener: socket, enrollment: enrollment}
-	t.Cleanup(startTestVoice(t, t.Context(), func(ctx context.Context) error { return serveVoice(ctx, ln, cfg) }))
+	t.Cleanup(startTestVoice(t, t.Context(), func(ctx context.Context) error { return serveTestVoice(ctx, ln, cfg) }))
 	return ln
 }
 

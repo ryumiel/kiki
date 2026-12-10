@@ -8,27 +8,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/corewire"
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 type object = map[string]any
 
-type Reader func(context.Context, string, map[string]any, int64, any) error
-
-// WritePermit is supplied by the voice operation owner. Claim atomically
-// fences retirement against first dispatch. Settlement, when supplied, binds
-// an admitted write to the authenticated peer after the turn ends.
-type WritePermit struct {
-	Granted    bool
-	Authority  context.Context
-	Claim      func() bool
-	Settlement func() (context.Context, context.CancelFunc)
-}
-
-type Invocation struct {
-	Name, ID, Arguments string
-	ReadOnly            bool
-}
+type Reader = corewire.Reader
+type WritePermit = corewire.WritePermit
+type Invocation = corewire.Invocation
 
 // Turn owns the catalog and scoped read state for one admitted Core turn.
 // Baseline and Observed can be inspected by the voice playback owner to fence
@@ -41,18 +29,18 @@ type Turn struct {
 	readResults map[string]turnRead
 }
 
+func (t *Turn) BaselineSnapshot() *Snapshot { return t.Baseline.Load() }
+func (t *Turn) WithdrawBaseline()           { t.Baseline.Store(nil) }
+func (t *Turn) CurrentObservation() *Observation {
+	return t.Observed.Load()
+}
+
 func (t *Turn) Admit(baseline, current *Snapshot) bool {
 	if baseline == nil || current == nil || !current.Usable() || !baseline.Binding.Matches(current.Binding) {
 		return false
 	}
 	t.Baseline.Store(baseline)
 	return true
-}
-
-func ReadSnapshot(ctx context.Context, read Reader) (Snapshot, error) {
-	var result Snapshot
-	err := read(ctx, "/v1/context/snapshot", nil, 65536, &result)
-	return result, err
 }
 
 func (t *Turn) LoadCatalog(ctx context.Context, read Reader, snapshot Snapshot) error {
@@ -113,7 +101,7 @@ func (t *Turn) AllowsQualifiedTools() bool {
 	return snapshot != nil && snapshot.Usable()
 }
 
-func RetainsOutcome(name string) bool {
+func (*Turn) RetainsOutcome(name string) bool {
 	switch name {
 	case "execute_comm", "execute_checklist", "execute_jester", "start_mission_timer", "cancel_mission_timer":
 		return true
@@ -240,7 +228,7 @@ func (t *Turn) QualifyResult(ctx context.Context, read Reader, result object, pe
 	if t.Baseline.Load() == nil {
 		return outcome("unavailable", "observation_withdrawn")
 	}
-	current, err := ReadSnapshot(ctx, read)
+	current, err := corewire.ReadSnapshot(ctx, read)
 	if err != nil {
 		if t.Observed.Load() != nil {
 			return outcome("unavailable", "observation_withdrawn")
@@ -274,7 +262,7 @@ func (t *Turn) Verify(ctx context.Context, read Reader, observe func(*Snapshot))
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	current, err := ReadSnapshot(ctx, read)
+	current, err := corewire.ReadSnapshot(ctx, read)
 	if err != nil || !current.Valid() {
 		return nil, nil
 	}
