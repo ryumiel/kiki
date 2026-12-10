@@ -36,6 +36,12 @@ const (
 )
 
 type serviceConfig struct {
+	activityModel             clientActivityModel
+	activitySpeech            clientActivitySpeech
+	activityFixtureTranscript func([]byte) string
+	beforeActivityDispatch    func()
+	beforeActivityPCM         func()
+
 	memory                   *externalmemory.Runtime
 	noteStoreDir             string
 	credentialDiagnostics    bool
@@ -156,6 +162,8 @@ type roleResult struct {
 
 type deliveryState struct {
 	clientActivity      *clientActivity
+	activityOutput      *clientActivityOutput
+	activityPlayed      bool
 	programReadBack     *savedProgramRequest
 	instructor          bool
 	trainingReservation *trainingReservation
@@ -235,6 +243,8 @@ type voiceAttachment struct {
 	lastVoiceSelection       int
 	demotedVoice             bool
 	capabilityProvider       string
+	lastOwnerTask            int
+	activityObserver         bool
 	publication              *capabilityPublication
 	clientActivity           *clientActivityDefinition
 	coreRelay                *attachedCoreRelay
@@ -681,6 +691,7 @@ func (op *voiceOperation) discardTrainingDraft() {
 
 type generation struct {
 	clientTurn             *clientActivityTurn
+	activityOutput         *clientActivityOutput
 	coreRelaySpeech        coreRelayReadSpeech
 	relayProofs            *relayProofNode
 	publishedActionSettled bool
@@ -893,7 +904,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 			} else if g != nil && g.programProposal != nil && !g.retired {
 				s.finishGeneration()
 				s.programFailure(g.origin, g.programProposal.command, "request_not_explicit")
-			} else if s.generation != nil && s.generation.role {
+			} else if s.generation != nil && (s.generation.role || s.generation.activityOutput != nil) {
 				s.loseReason("training_voice_unavailable")
 			} else {
 				s.lose()
@@ -923,6 +934,8 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 				}
 			case *savedCatalogRefresh:
 				s.finishSavedRefresh(e, false)
+			case clientActivityJob:
+				s.finishClientActivityJob(e)
 			case capabilityExpired:
 				if call := s.capabilityCalls[e.id]; call != nil {
 					s.retireCapability(call, true)
@@ -982,7 +995,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 					break
 				}
 				if p := s.current; p == e.peer && p.delivery == e.state && p.output != 0 && e.state.drainPending {
-					if e.state.role || e.state.instructor || e.state.programReadBack != nil {
+					if e.state.role || e.state.instructor || e.state.programReadBack != nil || e.state.activityOutput != nil {
 						e.state.frames.Lock()
 						sent := e.state.sent
 						e.state.frames.Unlock()
@@ -1062,6 +1075,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 		s.advanceInterruption()
 		s.advancePendingRole()
 		s.advanceTimerSpeech()
+		s.syncClientActivityMedia()
 		s.publishSharedState()
 	}
 }
@@ -1088,6 +1102,9 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 	if p.shared && cmd.kind == "hello" && !p.hello {
 		if cmd.data["version"] == float64(wireVersion) {
 			s.negotiateVoiceHandoff(p, cmd)
+			features, _ := cmd.data["optional_features"].([]any)
+			p.activityObserver = p.capabilityEnrollment.active() &&
+				slices.Contains(features, clientActivityOwnerFeature) && slices.Contains(features, clientActivityObserverFeature)
 		}
 		s.admitSharedHello(p)
 		if cmd.data["version"] == float64(wireVersion) {
@@ -1313,13 +1330,14 @@ func (s *voiceService) attach(conn net.Conn) {
 		},
 		onDrain: func() {
 			s.positiveDrain(p)
+			s.clientActivityDrained(p)
 			s.programReadBackDrained(p)
 			s.resumeToolAfterAudio(p)
 		},
 		afterDrain: s.refreshSavedProgramIfChanged,
 		validateDrain: func(n int) bool {
 			d := p.delivery
-			if d == nil || (!d.role && !d.instructor && d.programReadBack == nil) {
+			if d == nil || (!d.role && !d.instructor && d.programReadBack == nil && d.activityOutput == nil) {
 				return true
 			}
 			d.frames.Lock()
@@ -1349,11 +1367,14 @@ func (s *voiceService) attach(conn net.Conn) {
 		},
 		submit: func(c command, pcm []byte) error { return s.submit(p, c, pcm) },
 	}
-	if s.config.immediate == nil {
-		p.admit = func(c command) {
+	p.admit = func(c command) {
+		s.fenceClientActivityCapture(p)
+		if s.config.immediate == nil {
 			p.rejectedHealthRequests = nil
 			s.admitInput(p, c)
 		}
+	}
+	if s.config.immediate == nil {
 		p.stage = s.stageInput
 		p.discard = func() { s.retireInput(p, false) }
 		p.interrupt = func(c command) (bool, error) { return s.handleInterruption(p, c) }
@@ -1404,7 +1425,7 @@ func (s *voiceService) admitSharedHello(p *voiceAttachment) {
 		s.detach(s.current)
 	}
 	s.shared.open()
-	if !s.voicePaused && s.current == nil && len(s.retiring) < maxRetiringWriters {
+	if !p.activityObserver && !s.voicePaused && s.current == nil && len(s.retiring) < maxRetiringWriters {
 		s.claimMediaOwner(p)
 	}
 }
@@ -1521,6 +1542,9 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			}
 		}
 		if item.pcm != nil {
+			if before := s.config.beforeActivityPCM; item.pcm.state.activityOutput != nil && before != nil {
+				before()
+			}
 			if err := writeAudio(p.conn, item.epoch, item.pcm); err != nil {
 				return err
 			}
@@ -1715,7 +1739,7 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 	if g.instructor && s.operation != nil {
 		s.stopRoleTimer(s.operation)
 	}
-	if g.role {
+	if g.role || g.activityOutput != nil {
 		if s.operation != nil {
 			s.stopRoleTimer(s.operation)
 			s.operation.pendingRole = nil
@@ -1826,10 +1850,15 @@ func (s *voiceService) cancelTrainingDirection(op *voiceOperation, epoch *delive
 }
 
 func (s *voiceService) retireTrainingDelivery(p *voiceAttachment) {
-	if s.operation != nil && p.delivery != nil && p.delivery.roleEpoch == p.epoch && (p.delivery.role || p.delivery.instructor) {
+	op, delivery := s.operation, p.delivery
+	if op == nil || delivery == nil {
+		return
+	}
+	if delivery.roleEpoch == p.epoch && (delivery.role || delivery.instructor) ||
+		delivery.activityOutput != nil && delivery.activityOutput.media.epoch == p.epoch {
 		// The delivery can outlive its generation while awaiting playback.
-		s.stopRoleTimer(s.operation)
-		s.operation.pendingRole = nil
+		s.stopRoleTimer(op)
+		op.pendingRole = nil
 	}
 }
 
@@ -2189,6 +2218,7 @@ func setupExpiredAt(ctx context.Context, now time.Time) bool {
 }
 
 func (s *voiceService) setupFailed(op *voiceOperation, cause error) {
+	defer s.retireFailedDrivenActivity()
 	p := s.current
 	reason := ""
 	if s.config.credentialDiagnostics && s.operationMode() == "dcs" && s.config.dcs != nil && s.config.lifecycle == nil &&
@@ -2309,7 +2339,7 @@ func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
 		return p.replyAndStatus(c, "capacity", "output_capacity")
 	}
 	if op.writes != nil {
-		if usesTrainingInput(op.provider) && (!s.input.trainingAudible || s.input.trainingBytes < 4800) {
+		if s.trainingCapture(op) && (!s.input.trainingAudible || s.input.trainingBytes < 4800) {
 			if err := p.reply(c, "not_ready", "provider_input_failed"); err != nil {
 				return err
 			}
@@ -2398,9 +2428,14 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) {
 	}
 }
 
+func (s *voiceService) trainingCapture(op *voiceOperation) bool {
+	a := s.activities.client
+	return usesTrainingInput(op.provider) || a != nil && a.definition.driven && a.incarnation != ""
+}
+
 func (s *voiceService) stageInput(pcm []byte) {
 	in := s.input
-	if usesTrainingInput(s.operation.provider) {
+	if s.trainingCapture(s.operation) {
 		in.trainingBytes += len(pcm)
 		for i := 0; i+1 < len(pcm); i += 2 {
 			sample := int16(binary.LittleEndian.Uint16(pcm[i:]))
@@ -2847,6 +2882,9 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		s.generation != g || g.retired || s.pilot != pilot || g.createDispatch == nil {
 		return
 	}
+	if g.clientTurn != nil && g.clientTurn.activity.definition.driven {
+		return // The owner handles the committed turn after the final transcript.
+	}
 	if !usesTrainingInput(op.provider) {
 		if in.programReply != nil {
 			return // Confirmation turns never request a model response.
@@ -3115,6 +3153,9 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 		s.proposeSavedProgram(g, g.programProposal)
 		return
 	}
+	if s.ownerTurnFinal(s.generation, f.text) {
+		return
+	}
 	receiver, receivesFinal := s.operation.provider.(trainingFinalReceiver)
 	provider, training := s.operation.provider.(*trainingProvider)
 	if training || receivesFinal {
@@ -3323,6 +3364,9 @@ func (s *voiceService) rememberTimedOutInstructor() {
 func (s *voiceService) loseWithReason(reason string) { s.loseReason(reason) }
 
 func (s *voiceService) loseReason(reason string) {
+	if s.operation != nil {
+		defer s.retireFailedDrivenActivity()
+	}
 	if op := s.operation; op != nil && op.provider == nil {
 		p := s.current
 		s.end()
@@ -3351,11 +3395,12 @@ func (s *voiceService) loseReason(reason string) {
 		}
 	}
 	if p != nil && p.output != 0 && p.delivery != nil {
-		if initialBriefing {
+		staged := p.delivery.activityOutput != nil
+		if initialBriefing || staged {
 			p.rememberEndedPlayback()
 		}
 		abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": reason}
-		if p.enqueue(deliveryItem{message: abort, abort: p.delivery}) != nil {
+		if p.enqueue(deliveryItem{message: abort, abort: p.delivery, abortAfterDone: staged}) != nil {
 			s.detach(p)
 			p = nil
 		}
@@ -3823,6 +3868,7 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 			response: g.response, part: g.part, itemVerified: verified, coreRelaySpeech: g.coreRelaySpeech, relayProofs: g.relayProofs}
 		if g.clientTurn != nil {
 			p.delivery.clientActivity = g.clientTurn.activity
+			p.delivery.activityOutput = g.activityOutput
 		}
 		if g.trainingReservation != nil {
 			state := s.training.current(s.operation)

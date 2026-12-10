@@ -33,6 +33,7 @@ func decodeActivityDefinition(m object) (activityDefinition, bool) {
 type clientActivityDefinition struct {
 	activityDefinition
 	publication *capabilityPublication
+	driven      bool
 	tools       map[string]capabilitySelection
 }
 
@@ -44,9 +45,13 @@ type clientActivity struct {
 
 	// The event loop owns selection and updates. The connection writer claims
 	// dispatch against the same lock that revokes the incarnation or context.
-	mu            sync.Mutex
-	scopeRevision uint64
-	detail        string
+	mu                                 sync.Mutex
+	scopeRevision                      uint64
+	detail                             string
+	media                              clientActivityMedia
+	ownerTurn, spokenTurn, spokenMedia uint64
+	ownerCapture                       bool
+	modelJobs                          [2]*clientActivityModelLease
 }
 
 func validClientActivityRequest(m object) bool {
@@ -57,14 +62,15 @@ func validClientActivityRequest(m object) bool {
 		return false
 	}
 	if !isCapabilityID(m["activity_id"]) || !operation(m["definition_revision"]) ||
-		m["activity_id"] == "dcs" || m["activity_id"] == "flight_training" {
+		m["activity_id"] == "dcs" || (m["activity_id"] == "flight_training" && m["op"] == "register" && m["driven"] != true) {
 		return false
 	}
 	switch m["op"] {
 	case "register":
 		_, validDefinition := decodeActivityDefinition(m)
+		_, drivenPresent := m["driven"]
 		items, ok := m["capability_ids"].([]any)
-		return fields(m, selected+" publication_id instructions capability_ids", "") &&
+		return fields(m, selected+" publication_id instructions capability_ids", "driven") && (!drivenPresent || m["driven"] == true) &&
 			operation(m["publication_id"]) && validDefinition && ok && len(items) <= maxCapabilities && !slices.ContainsFunc(items, func(id any) bool { return !isCapabilityID(id) })
 	case "select", "start":
 		return fields(m, selected+" activity_revision", "") && validVoiceRevision(m["activity_revision"])
@@ -76,6 +82,8 @@ func validClientActivityRequest(m object) bool {
 		detail, ok := m["detail"].(string)
 		return fields(m, started+" scope_revision detail", "") && operation(m["incarnation"]) &&
 			relayWireID(m["scope_revision"]) != 0 && ok && utf8.RuneCountInString(detail) <= 2048
+	case "model", "speak", "fault":
+		return validActivityOwnerTask(m, started)
 	case "private_task":
 		args, ok := m["arguments"].(object)
 		return fields(m, started+" capability_id arguments", "") && operation(m["incarnation"]) &&
@@ -110,11 +118,17 @@ func (s *voiceService) handleClientActivity(p *voiceAttachment, m object) error 
 
 func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object) string {
 	if m["op"] == "register" {
+		if p.activityObserver && m["driven"] != true {
+			return "unavailable"
+		}
+		if m["driven"] == true && !slices.Contains(p.activityFeatures, clientActivityOwnerFeature) {
+			return "unavailable"
+		}
 		definition := makeClientActivityDefinition(p, m)
 		if definition == nil {
 			return "unavailable"
 		}
-		s.retireClientActivityOwner(p)
+		s.retireClientActivityOwner(p, true)
 		p.clientActivity = definition
 		return "ok"
 	}
@@ -135,6 +149,7 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 		if s.activities.selection.kind != activityNone {
 			return "already_selected"
 		}
+		s.activities.unavailableClient = ""
 		s.activities.client = &clientActivity{definition: definition}
 		s.activities.selection = activitySelection{kind: activityClient}
 		s.activitySelectionChanged()
@@ -160,7 +175,7 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 		if a == nil || a.definition != definition || a.incarnation != "" {
 			return "stale"
 		}
-		s.retireClientActivityOwner(p)
+		s.retireClientActivityOwner(p, false)
 		return "ok"
 	}
 	if a == nil || a.definition != definition || a.incarnation != m["incarnation"] {
@@ -168,7 +183,7 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 	}
 	switch m["op"] {
 	case "end":
-		s.retireClientActivityOwner(p)
+		s.retireClientActivityOwner(p, false)
 		return "ok"
 	case "context":
 		revision, detail := relayWireID(m["scope_revision"]), m["detail"].(string)
@@ -185,6 +200,8 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 			s.retireHostedVoice()
 		}
 		return "ok"
+	case "model", "speak", "fault":
+		return s.beginClientActivityJob(a, m, reply)
 	case "private_task":
 		return s.runClientActivityTask(p, a, m, reply)
 	}
@@ -208,6 +225,7 @@ func makeClientActivityDefinition(p *voiceAttachment, m object) *clientActivityD
 	definition := &clientActivityDefinition{
 		activityDefinition: metadata,
 		publication:        p.publication,
+		driven:             m["driven"] == true,
 		tools:              make(map[string]capabilitySelection),
 	}
 	for _, id := range m["capability_ids"].([]any) {
@@ -228,7 +246,13 @@ func makeClientActivityDefinition(p *voiceAttachment, m object) *clientActivityD
 	return definition
 }
 
-func (s *voiceService) retireClientActivityOwner(p *voiceAttachment) {
+func (s *voiceService) retireFailedDrivenActivity() {
+	if a := s.activities.client; a != nil && a.definition.driven && a.incarnation != "" {
+		s.retireClientActivityOwner(a.definition.publication.peer, true)
+	}
+}
+
+func (s *voiceService) retireClientActivityOwner(p *voiceAttachment, lost bool) {
 	a := s.activities.client
 	if a == nil || a.definition.publication.peer != p {
 		return
@@ -238,6 +262,10 @@ func (s *voiceService) retireClientActivityOwner(p *voiceAttachment) {
 		a.cancel()
 	}
 	a.mu.Unlock()
+	s.activities.unavailableClient = ""
+	if lost && a.definition.driven && a.incarnation != "" {
+		s.activities.unavailableClient = a.definition.id
+	}
 	s.activities.client = nil
 	s.activities.selection = activitySelection{}
 	s.activitySelectionChanged()
@@ -263,7 +291,7 @@ type clientActivityTurn struct {
 
 func (s *voiceService) clientActivityTurn(p *voiceAttachment) *clientActivityTurn {
 	a := s.activities.client
-	if a == nil || a.ctx == nil || !p.clientActivityAccess() {
+	if a == nil || a.ctx == nil || (!a.definition.driven && !p.clientActivityAccess()) {
 		return nil
 	}
 	owner := a.definition.publication.peer
@@ -416,6 +444,15 @@ func (s *voiceService) admitClientActivityTool(g *generation, tool *dcsToolCall)
 // read tool. It uses the normal transport and returns fixture PCM on settlement.
 func (s *voiceService) submitDeterministicActivity(op *voiceOperation, g *generation, pcm []byte) {
 	turn := g.clientTurn
+	if turn.activity.definition.driven {
+		if err := g.origin.reply(*g.reply, "ok", "response_completed"); err != nil {
+			s.detach(g.origin)
+			return
+		}
+		g.reply = nil
+		s.ownerTurnFinal(g, s.config.activityFixtureTranscript(pcm))
+		return
+	}
 	if len(turn.tools) != 1 {
 		s.submitDeterministicReply(op, g, pcm)
 		return

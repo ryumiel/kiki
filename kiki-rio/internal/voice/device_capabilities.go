@@ -108,13 +108,14 @@ func (s *voiceService) negotiateCapabilities(p *voiceAttachment, c command) {
 	}
 	p.capabilityNegotiated = true
 	p.capabilitiesAdvertised = true
-	p.savedPrograms = s.config.mode == "general" && slices.Contains(features, any(savedProgramsFeature))
+	p.savedPrograms = !p.activityObserver && s.config.mode == "general" && slices.Contains(features, any(savedProgramsFeature))
 	p.savedCatalogRefresh = p.savedPrograms && slices.Contains(features, any(savedCatalogRefreshFeature))
 	p.savedShortcuts = p.savedPrograms && slices.Contains(features, any(savedShortcutsFeature))
 	p.programAuthority.Store(p.savedPrograms)
 	p.capabilityProvider = newConversationID()
 	for prior := range s.peers {
-		if prior != p && prior.capabilityEnrollment.revoked == p.capabilityEnrollment.revoked {
+		if prior != p && prior.activityObserver == p.activityObserver &&
+			prior.capabilityEnrollment.revoked == p.capabilityEnrollment.revoked {
 			prior.withdrawProgramAuthority()
 			prior.capabilityProvider = ""
 			s.detachCapabilities(prior)
@@ -461,12 +462,15 @@ func (s *voiceService) publishCapabilities(p *voiceAttachment, cmd command) erro
 		return p.send(reply)
 	}
 	items, ok := capabilityDescriptors(cmd.data["capabilities"].([]any))
-	if !ok || slices.ContainsFunc(items, func(d object) bool {
+	publicationContext := cmd.data["context"].(object)
+	// An activity observer publishes only the identity that owns its activity.
+	// It cannot expose device tools or overwrite its enrollment's device label.
+	if !ok || (p.activityObserver && (len(items) != 0 || len(publicationContext) != 0)) || slices.ContainsFunc(items, func(d object) bool {
 		return !capabilityVisible(d, p.savedPrograms, p.savedShortcuts) || d["activity_scoped"] == true && !p.clientActivityAccess()
 	}) {
 		return p.send(reply)
 	}
-	next := &capabilityPublication{peer: p, revision: newConversationID(), descriptors: items, context: cmd.data["context"].(object)}
+	next := &capabilityPublication{peer: p, revision: newConversationID(), descriptors: items, context: publicationContext}
 	encoded, err := json.Marshal(s.capabilityAvailability(p, next, true, true))
 	if err != nil || len(encoded)+1 > maxLine {
 		return p.send(reply)
@@ -480,7 +484,7 @@ func (s *voiceService) publishCapabilities(p *voiceAttachment, cmd command) erro
 	previous := p.publication
 	p.publication = next
 	p.clientActivity = nil
-	s.retireClientActivityOwner(p)
+	s.retireClientActivityOwner(p, true)
 	if _, attached := s.peers[p]; !attached {
 		return net.ErrClosed
 	}
@@ -725,7 +729,7 @@ func (s *voiceService) detachCapabilities(p *voiceAttachment) {
 	previous := p.publication
 	p.publication = nil
 	p.clientActivity = nil
-	s.retireClientActivityOwner(p)
+	s.retireClientActivityOwner(p, true)
 	if previous != nil {
 		s.retirePublishedReadSpeech(coreRelayReadSpeech{device: previous})
 	}

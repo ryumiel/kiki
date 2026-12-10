@@ -12,6 +12,8 @@ use kiki_desktop_contracts::activity::{self, ActivityClient, SnapshotEffect};
 use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
 #[path = "client_activity_transport.rs"]
 pub(crate) mod client_activity_transport;
+#[path = "client_training.rs"]
+mod client_training;
 #[cfg(windows)]
 #[path = "../../kiki-desktop-app/src/saved_program_catalog.rs"]
 mod saved_program_catalog;
@@ -299,9 +301,20 @@ impl ClientTransport {
             expected_instance,
             #[cfg(any(windows, target_os = "macos"))]
             None,
+            #[cfg(any(windows, target_os = "macos"))]
+            None,
             #[cfg(target_os = "ios")]
             foreground,
         )
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn spawn_training_observer(
+        path: Endpoint,
+        snapshot: Arc<SnapshotSource>,
+        loss_notice: tokio::sync::watch::Sender<u64>,
+    ) -> std::io::Result<Self> {
+        Self::spawn_with_socket(path, snapshot, None, None, None, Some(loss_notice))
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -321,6 +334,7 @@ impl ClientTransport {
             prompt_source,
             None,
             Some(ClientStream::OwnedGeneral(socket, retirement)),
+            None,
         )
     }
 
@@ -330,6 +344,9 @@ impl ClientTransport {
         prompt_source: Option<PromptSource>,
         #[cfg(any(windows, target_os = "macos"))] expected_instance: Option<String>,
         #[cfg(any(windows, target_os = "macos"))] initial_general: Option<ClientStream>,
+        #[cfg(any(windows, target_os = "macos"))] loss_notice: Option<
+            tokio::sync::watch::Sender<u64>,
+        >,
         #[cfg(target_os = "ios")] foreground: Option<crate::ios_rio_profile::ForegroundActivity>,
     ) -> std::io::Result<Self> {
         let v3 = path.is_v3();
@@ -368,6 +385,7 @@ impl ClientTransport {
                 #[cfg(any(windows, target_os = "macos"))]
                 {
                     worker.initial_general = initial_general;
+                    worker.training.loss_notice = loss_notice;
                 }
                 #[cfg(target_os = "ios")]
                 {
@@ -802,6 +820,7 @@ struct Worker {
     voice_selection: Option<(i32, String, u64)>,
     confirmation_available: bool,
     client_activity: client_activity_transport::Owner,
+    training: client_training::Training,
     device_capabilities: DeviceCapabilities,
     clock_source: fn() -> Option<chrono::DateTime<chrono::FixedOffset>>,
     clock_offset: Option<Option<i32>>,
@@ -937,6 +956,7 @@ impl Worker {
             voice_selection: None,
             confirmation_available: false,
             client_activity: client_activity_transport::Owner::default(),
+            training: client_training::Training::default(),
             device_capabilities: DeviceCapabilities::default(),
             clock_source: || Some(chrono::Local::now().fixed_offset()),
             clock_offset: None,
@@ -1014,6 +1034,7 @@ impl Worker {
             self.check_deadlines();
             self.process_owned_cleanup();
             self.poll_media();
+            self.pump_client_training();
             self.refresh_device_clock();
             while let Some((id, frame)) = self.client_activity.next_result() {
                 if self.queue(frame, false).is_err() {
@@ -1296,11 +1317,21 @@ impl Worker {
             return;
         };
         let mut fields = json!({"version":version});
-        if self.shared_stream {
+        if self.shared_stream && self.endpoint.observes_training() {
+            fields["optional_features"] = json!([
+                device_capabilities::FEATURE,
+                client_activity_transport::FEATURE,
+                client_training::FEATURE,
+                client_training::OBSERVER_FEATURE,
+                voice_handoff::FEATURE,
+                activity::FEATURE
+            ]);
+        } else if self.shared_stream {
             fields["optional_features"] = json!([
                 native_client::CONFIRMATION_FEATURE,
                 device_capabilities::FEATURE,
                 client_activity_transport::FEATURE,
+                client_training::FEATURE,
                 voice_handoff::FEATURE,
                 activity::FEATURE,
                 device_capabilities::SAVED_PROGRAMS,
@@ -1310,6 +1341,7 @@ impl Worker {
         #[cfg(windows)]
         if let Some(features) = fields
             .get_mut("optional_features")
+            .filter(|_| !self.endpoint.observes_training())
             .and_then(Value::as_array_mut)
         {
             features.push(json!(device_capabilities::SAVED_CATALOG_REFRESH));
@@ -2051,6 +2083,11 @@ impl Worker {
                 "start" | "ptt_press" => Duration::from_secs(12),
                 // Go can wait up to ten seconds for the provider commit.
                 "ptt_release" if self.endpoint.is_v3() => Duration::from_secs(12),
+                client_activity_transport::REQUEST
+                    if matches!(value["op"].as_str(), Some("speak" | "model")) =>
+                {
+                    Duration::from_secs(33)
+                }
                 "end" | client_activity_transport::REQUEST => Duration::from_secs(7),
                 _ => Duration::from_secs(2),
             };
@@ -2383,6 +2420,14 @@ impl Worker {
             return;
         }
         let operation = match operation {
+            client_activity_transport::Operation::TrainingStart => {
+                self.training.start(reply);
+                return;
+            }
+            client_activity_transport::Operation::TrainingEnd => {
+                self.training.end(reply);
+                return;
+            }
             client_activity_transport::Operation::Install(module) => {
                 let result =
                     if self.client_activity.install(module) && self.publish_device_capabilities() {
@@ -2428,7 +2473,35 @@ impl Worker {
         {
             self.pending.remove(&id);
             let conversation = self.shared_cursor.ready().map(|(id, _)| id);
-            self.client_activity.receive(id, frame, conversation);
+            if self.training.owns(id) {
+                if conversation.is_some() && frame["conversation_id"].as_str() == conversation {
+                    self.training.reply(id, frame);
+                }
+            } else {
+                self.client_activity.receive(id, frame, conversation);
+            }
+        }
+    }
+
+    fn pump_client_training(&mut self) {
+        let Some((conversation, _)) = self.shared_cursor.ready() else {
+            return;
+        };
+        let Some(id) = self.next_request.checked_add(1) else {
+            return;
+        };
+        let publication = self
+            .device_capabilities
+            .activity_publication()
+            .map(|(_, id)| id);
+        if let Some(request) = self.training.next(conversation, publication, id) {
+            if self
+                .issue(client_activity_transport::REQUEST, request, None)
+                .is_err()
+                && self.training.send_failed(id)
+            {
+                self.disconnect("Could not queue a required Training activity request");
+            }
         }
     }
 
@@ -2532,6 +2605,11 @@ impl Worker {
                 }
                 SnapshotEffect::Applied => {
                     let activity = self.activities.snapshot().cloned();
+                    self.training.observe_availability(
+                        activity
+                            .as_ref()
+                            .and_then(|state| state.unavailable_client_activity.as_deref()),
+                    );
                     update_snapshot(&self.snapshot, |snapshot| {
                         snapshot.shared_activity = activity
                     });
@@ -2843,6 +2921,7 @@ impl Worker {
             }
             FrameKind::Restart => {
                 self.client_activity.reset_conversation();
+                self.training.reset(false);
                 self.pending
                     .retain(|_, request| request.kind != client_activity_transport::REQUEST);
                 self.finish_activity(Err(unavailable("The Rio conversation restarted")));
@@ -2908,7 +2987,10 @@ impl Worker {
     }
 
     fn refresh_device_clock(&mut self) {
-        if self.device_capabilities.negotiated() && self.shared_cursor.ready().is_some() {
+        if !self.endpoint.observes_training()
+            && self.device_capabilities.negotiated()
+            && self.shared_cursor.ready().is_some()
+        {
             let offset = (self.clock_source)().map(|s| s.offset().local_minus_utc());
             if self.clock_offset != Some(offset) {
                 self.publish_catalog_with_offset(offset);
@@ -2924,20 +3006,23 @@ impl Worker {
 
     fn publish_catalog_with_offset(&mut self, offset: Option<i32>) -> bool {
         self.clock_offset = Some(offset);
-        let mut publication = device_capabilities::clock_catalog(offset);
-        self.client_activity.extend_catalog(&mut publication);
-        #[cfg(windows)]
-        let publication = {
-            let mut publication = publication;
-            if let Some(device) = self.catalogs.device() {
-                publication["context"]["device"] = json!(device);
-            }
-            if let Some(items) = publication["capabilities"].as_array_mut() {
-                if let Some(catalog) = &self.catalogs.programs {
-                    items.extend_from_slice(catalog.descriptions());
+        let publication = if self.endpoint.observes_training() {
+            json!({"context": {}, "capabilities": []})
+        } else {
+            let mut publication = device_capabilities::clock_catalog(offset);
+            self.client_activity.extend_catalog(&mut publication);
+            #[cfg(windows)]
+            {
+                if let Some(device) = self.catalogs.device() {
+                    publication["context"]["device"] = json!(device);
                 }
-                if let Some(catalog) = &self.catalogs.shortcuts {
-                    items.extend_from_slice(catalog.descriptions());
+                if let Some(items) = publication["capabilities"].as_array_mut() {
+                    if let Some(catalog) = &self.catalogs.programs {
+                        items.extend_from_slice(catalog.descriptions());
+                    }
+                    if let Some(catalog) = &self.catalogs.shortcuts {
+                        items.extend_from_slice(catalog.descriptions());
+                    }
                 }
             }
             publication
@@ -3037,6 +3122,14 @@ impl Worker {
         {
             if frame["result"] == "ok" {
                 if let Some(publication) = frame["publication_id"].as_str() {
+                    if self
+                        .device_capabilities
+                        .activity_publication()
+                        .map(|(_, id)| id)
+                        != Some(publication)
+                    {
+                        self.training.reset(false);
+                    }
                     self.client_activity.acknowledge_publication(publication);
                 }
             }
@@ -3435,6 +3528,15 @@ impl Worker {
             kind if DeviceCapabilities::is_frame(kind) => self.receive_device_capability(&value),
             "activity_state" | "activity_reply" => self.receive_activity(&value),
             "client_activity_reply" => self.receive_client_activity(value),
+            "client_activity_fact" => {
+                if self
+                    .shared_cursor
+                    .ready()
+                    .is_some_and(|(id, _)| value["conversation_id"] == id)
+                {
+                    self.training.fact(&value);
+                }
+            }
             voice_handoff::STATE if self.voice_handoff_negotiated => {
                 if !self.receive_voice_state(&value) {
                     self.disconnect("Rio sent an invalid voice role");
@@ -3756,6 +3858,23 @@ impl Worker {
             self.voice_handoff_negotiated = voice_handoff::negotiated(self.shared_stream, &value);
             self.activities = ActivityClient::from_hello(self.shared_stream, &value);
             self.client_activity.negotiate(self.shared_stream, &value);
+            self.training.negotiate(self.shared_stream, &value);
+            if self.endpoint.observes_training()
+                && !value["optional_features"]
+                    .as_array()
+                    .is_some_and(|features| {
+                        features
+                            .iter()
+                            .any(|feature| feature == client_training::OBSERVER_FEATURE)
+                            && features
+                                .iter()
+                                .any(|feature| feature == client_training::FEATURE)
+                    })
+            {
+                self.stopped.store(true, Ordering::Release);
+                self.disconnect("Rio does not support the Integration Training observer");
+                return;
+            }
             self.confirmation_available = self.shared_stream
                 && value["optional_features"]
                     .as_array()
@@ -4008,6 +4127,9 @@ impl Worker {
     }
 
     fn prepare_media(&mut self, #[cfg(target_os = "ios")] attachment: Option<String>) {
+        if self.endpoint.observes_training() {
+            return;
+        }
         #[cfg(target_os = "ios")]
         let authority: Option<crate::native_media::PreparationAuthority> =
             match (self.endpoint.is_v3(), self.foreground, attachment.clone()) {
@@ -5454,6 +5576,7 @@ impl Worker {
         self.confirmation_available = false;
         self.device_capabilities = DeviceCapabilities::default();
         self.client_activity.disconnected();
+        self.training.reset(true);
         self.catalog_refresh = None;
         self.clock_offset = None;
         self.activities = ActivityClient::default();
@@ -5840,6 +5963,77 @@ mod managed_windows_tests {
                     .filter(|frame| frame["type"] == kind)
             })
             .collect()
+    }
+
+    #[test]
+    fn frontend_and_integration_observer_use_the_same_training_commands() {
+        for integration in [false, true] {
+            let mut worker = shared_settings_fixture(None);
+            let _observation = crate::client_state::Observation::new(&worker.snapshot);
+            if integration {
+                worker.endpoint = Endpoint::TrainingObserver(
+                    "127.0.0.1:1".parse().unwrap(),
+                    PathBuf::from("observer fixture"),
+                );
+                worker.prepare_media();
+                assert!(worker.media.is_none());
+            }
+            let features = json!({"optional_features":[device_capabilities::FEATURE,
+                client_activity_transport::FEATURE, client_training::FEATURE,
+                client_training::OBSERVER_FEATURE]});
+            worker.training.negotiate(true, &features);
+            worker.device_capabilities.negotiate(true, &features);
+            worker.receive(
+                json!({"type":"conversation_snapshot","conversation_id":SHARED_CONVERSATION,
+                "seq":"0","state":{"operation_id":null,"activity":null},"history_truncated":false}),
+            );
+            worker.receive(json!({"type":"conversation_ready","conversation_id":SHARED_CONVERSATION,"seq":"0"}));
+            let publication = frames(&worker, "capability_publish_v2").pop().unwrap();
+            if integration {
+                assert_eq!(publication["context"], json!({}));
+                assert_eq!(publication["capabilities"], json!([]));
+            }
+            worker.receive(
+                json!({"type":"capability_publish_reply","request_id":publication["request_id"],
+                "result":"ok","provider_id":"22222222222222222222222222222222",
+                "publication_id":"33333333333333333333333333333333"}),
+            );
+            let (reply, mut started) = oneshot::channel();
+            worker.command(Command::ClientActivity(
+                worker.snapshot.attachment_epoch(),
+                SHARED_CONVERSATION.into(),
+                client_activity_transport::Operation::TrainingStart,
+                reply,
+            ));
+            for (op, revision) in [("register", "0"), ("select", "1"), ("start", "2")] {
+                worker.pump_client_training();
+                let request = frames(&worker, client_activity_transport::REQUEST)
+                    .pop()
+                    .unwrap_or_else(|| panic!("missing Training {op} on observer={integration}"));
+                assert_eq!(request["op"], op);
+                worker.receive(json!({"type":"client_activity_reply","request_id":request["request_id"],
+                    "conversation_id":SHARED_CONVERSATION,"activity_revision":revision,"result":"ok",
+                    "incarnation":"44444444444444444444444444444444"}));
+            }
+            assert_eq!(started.try_recv().unwrap().unwrap()["result"], "ok");
+            let (reply, mut ended) = oneshot::channel();
+            worker.command(Command::ClientActivity(
+                worker.snapshot.attachment_epoch(),
+                SHARED_CONVERSATION.into(),
+                client_activity_transport::Operation::TrainingEnd,
+                reply,
+            ));
+            worker.pump_client_training();
+            let request = frames(&worker, client_activity_transport::REQUEST)
+                .pop()
+                .unwrap();
+            assert_eq!(request["op"], "end");
+            worker.receive(
+                json!({"type":"client_activity_reply","request_id":request["request_id"],
+                "conversation_id":SHARED_CONVERSATION,"activity_revision":"3","result":"ok"}),
+            );
+            assert_eq!(ended.try_recv().unwrap().unwrap()["result"], "ok");
+        }
     }
 
     #[test]

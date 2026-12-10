@@ -2,6 +2,169 @@
   "alpn": "kiki-rio-pair/1+conversation/1",
   "wire_cases": [
     {
+      "id": "driven_activity_register",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "client_activity_request",
+        "request_id": 39,
+        "conversation_id": "00000000000000000000000000000001",
+        "activity_id": "flight_training",
+        "definition_revision": "747261696e696e670000000000000001",
+        "op": "register",
+        "publication_id": "00000000000000000000000000000002",
+        "instructions": "Benign fixture",
+        "capability_ids": [],
+        "driven": true
+      }
+    },
+    {
+      "id": "driven_activity_model",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "client_activity_request",
+        "request_id": 40,
+        "conversation_id": "00000000000000000000000000000001",
+        "activity_id": "flight_training",
+        "definition_revision": "747261696e696e670000000000000001",
+        "incarnation": "00000000000000000000000000000003",
+        "operation_id": "00000000000000000000000000000004",
+        "media_epoch": "2",
+        "turn": "3",
+        "op": "model",
+        "lane": "primary",
+        "instructions": "Test fixture",
+        "input": "Synthetic data",
+        "schema": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    },
+    {
+      "id": "driven_activity_model_missing_lane",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "client_activity_request",
+        "request_id": 40,
+        "conversation_id": "00000000000000000000000000000001",
+        "activity_id": "flight_training",
+        "definition_revision": "747261696e696e670000000000000001",
+        "incarnation": "00000000000000000000000000000003",
+        "operation_id": "00000000000000000000000000000004",
+        "media_epoch": "2",
+        "turn": "3",
+        "op": "model",
+        "instructions": "Test fixture",
+        "input": "Synthetic data",
+        "schema": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    },
+    {
+      "id": "driven_activity_speak",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "client_activity_request",
+        "request_id": 41,
+        "conversation_id": "00000000000000000000000000000001",
+        "activity_id": "flight_training",
+        "definition_revision": "747261696e696e670000000000000001",
+        "incarnation": "00000000000000000000000000000003",
+        "operation_id": "00000000000000000000000000000004",
+        "media_epoch": "2",
+        "turn": "3",
+        "op": "speak",
+        "text": "Fixture response",
+        "slow": false
+      }
+    },
+    {
+      "id": "driven_activity_fault",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "client_activity_request",
+        "request_id": 41,
+        "conversation_id": "00000000000000000000000000000001",
+        "activity_id": "flight_training",
+        "definition_revision": "747261696e696e670000000000000001",
+        "incarnation": "00000000000000000000000000000003",
+        "operation_id": "00000000000000000000000000000004",
+        "media_epoch": "2",
+        "turn": "3",
+        "op": "fault"
+      }
+    },
+    {
+      "id": "driven_activity_verified_playback",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "client_activity_fact",
+        "conversation_id": "00000000000000000000000000000001",
+        "incarnation": "00000000000000000000000000000003",
+        "operation_id": "00000000000000000000000000000004",
+        "event": "played",
+        "media_epoch": "2",
+        "turn": "3",
+        "request_id": 41,
+        "output_id": 7,
+        "samples": 24
+      }
+    },
+    {
+      "id": "driven_activity_speech_admitted",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "client_activity_fact",
+        "conversation_id": "00000000000000000000000000000001",
+        "incarnation": "00000000000000000000000000000003",
+        "operation_id": "00000000000000000000000000000004",
+        "event": "speech_admitted",
+        "media_epoch": "2",
+        "turn": "3",
+        "request_id": 41
+      }
+    },
+    {
+      "id": "driven_activity_invalid_empty_playback",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "client_activity_fact",
+        "conversation_id": "00000000000000000000000000000001",
+        "incarnation": "00000000000000000000000000000003",
+        "operation_id": "00000000000000000000000000000004",
+        "event": "played",
+        "media_epoch": "2",
+        "turn": "3",
+        "request_id": 41,
+        "output_id": 7,
+        "samples": 0
+      }
+    },
+    {
+      "id": "driven_activity_owner_unavailable",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "activity_state",
+        "conversation_id": "00000000000000000000000000000001",
+        "activity_revision": "5",
+        "state_revision": "5",
+        "selection": null,
+        "unavailable_client_activity": "flight_training",
+        "cores": []
+      }
+    },
+    {
       "id": "device_mixed_inputs",
       "direction": "client",
       "valid": true,

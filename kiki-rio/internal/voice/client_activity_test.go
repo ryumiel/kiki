@@ -236,7 +236,7 @@ func TestClientActivityRevocationFencesQueuedCapabilityAtWriter(t *testing.T) {
 				close(providerRevoked)
 			case "replacement":
 				s := &voiceService{activities: sharedActivities{client: a, selection: activitySelection{kind: activityClient}}}
-				s.retireClientActivityOwner(p)
+				s.retireClientActivityOwner(p, true)
 				if s.activities.selection.kind != activityNone {
 					t.Fatal("replacement retained the original selection")
 				}

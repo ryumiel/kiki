@@ -24,6 +24,41 @@ use crate::{
 
 pub(super) const RESTART: &str = "integration-restart-rio-conversation";
 pub(super) const SELECT_VOICE: &str = "integration-select-rio-voice";
+pub(super) const TRAINING_START: &str = "integration-start-client-training";
+pub(super) const TRAINING_END: &str = "integration-end-client-training";
+
+pub(super) fn training_from_menu(app: &tauri::AppHandle, start: bool) {
+    use crate::client::{ClientActivityOperation, ClientState};
+    use tauri::Manager;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Some(client) = app.try_state::<ClientState>() else { return; };
+        let result = client.client_module_activity(if start {
+            ClientActivityOperation::TrainingStart
+        } else {
+            ClientActivityOperation::TrainingEnd
+        }).await;
+        if let Err(error) = result {
+            #[cfg(windows)]
+            super::integration_rio::restart_notice(&app, error.to_string()).await;
+            #[cfg(target_os = "macos")]
+            super::frontend_rio::restart_notice(&app, error.to_string()).await;
+        }
+    });
+}
+
+pub(super) fn observe_training_loss(app: &tauri::AppHandle, mut losses: tokio::sync::watch::Receiver<u64>) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while losses.changed().await.is_ok() {
+            let message = "Training became unavailable. Start a new drill from the Integration menu.".to_owned();
+            #[cfg(windows)]
+            super::integration_rio::restart_notice(&app, message).await;
+            #[cfg(target_os = "macos")]
+            super::frontend_rio::restart_notice(&app, message).await;
+        }
+    });
+}
 
 pub(super) fn control_from_menu(app: &tauri::AppHandle, select_voice: bool) {
     use tauri::Manager;

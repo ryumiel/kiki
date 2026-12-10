@@ -4,6 +4,8 @@ package voice
 
 import "context"
 
+const windowsTrainingVoiceBuilt = false
+
 func openWindowsTrainingRoleVoice(context.Context, func(string) string) (trainingRoleVoice, error) {
 	return nil, errTrainingVoice
 }

@@ -11,7 +11,8 @@ import (
 
 type capabilityFixtureListener struct {
 	net.Listener
-	next byte
+	next       byte
+	enrollment *capabilityEnrollment
 }
 
 type capabilityFixtureConn struct {
@@ -28,6 +29,9 @@ func (l *capabilityFixtureListener) Accept() (net.Conn, error) {
 	conn, err := l.Listener.Accept()
 	if err != nil {
 		return nil, err
+	}
+	if l.enrollment != nil {
+		return capabilityFixtureConn{sharedFixtureConn{Conn: conn}, l.enrollment.device, l.enrollment.revoked}, nil
 	}
 	l.next++
 	return capabilityFixtureConn{sharedFixtureConn{Conn: conn}, [16]byte{l.next}, make(chan struct{})}, nil

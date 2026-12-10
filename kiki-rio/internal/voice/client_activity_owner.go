@@ -1,0 +1,349 @@
+package voice
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	clientActivityOwnerFeature    = "client-activity-owner/1"
+	clientActivityObserverFeature = "client-activity-observer/1"
+)
+
+// The service event loop owns this binding. Jobs receive only an immutable
+// media identity and post their outcome back to the loop.
+type clientActivityMedia struct {
+	op    *voiceOperation
+	peer  *voiceAttachment
+	epoch *deliveryEpoch
+	id    uint64
+	ctx   context.Context
+	stop  context.CancelFunc
+}
+
+type clientActivityModelLease struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+type clientActivityJob struct {
+	activity   *clientActivity
+	media      clientActivityMedia
+	turn       uint64
+	reply      object
+	result     object
+	audio      []byte
+	text       string
+	audioGen   *generation
+	modelLane  int
+	modelLease *clientActivityModelLease
+	err        error
+}
+
+type clientActivityOutput struct {
+	activity *clientActivity
+	media    clientActivityMedia
+	turn     uint64
+	request  int
+}
+
+type clientActivityModel func(context.Context, int, string, string, object) (object, error)
+type clientActivitySpeech func(context.Context, string, bool) ([]byte, error)
+
+func (s *voiceService) supportsClientActivityOwner() bool {
+	return s.config.activityModel != nil && s.config.activitySpeech != nil && !s.config.respondsOnCommit &&
+		(s.config.immediate == nil || s.config.activityFixtureTranscript != nil)
+}
+
+func (s *voiceService) ownerFact(a *clientActivity, fact object) {
+	p := a.definition.publication.peer
+	if _, attached := s.peers[p]; !attached || p.publication != a.definition.publication || !p.clientActivityAccess() {
+		return
+	}
+	fact["type"] = "client_activity_fact"
+	fact["conversation_id"] = s.shared.id
+	fact["incarnation"] = a.incarnation
+	if err := p.send(fact); err != nil {
+		s.detach(p)
+	}
+}
+
+func (s *voiceService) syncClientActivityMedia() {
+	a := s.activities.client
+	if a == nil || !a.definition.driven || a.incarnation == "" {
+		return
+	}
+	var next clientActivityMedia
+	if p, op := s.current, s.operation; p != nil && op != nil && p.ready &&
+		p.mediaOwner && !p.epoch.revoked.Load() && op.provider != nil {
+		next.op, next.peer, next.epoch = op, p, p.epoch
+	}
+	m := a.media
+	if m.op == next.op && m.peer == next.peer && m.epoch == next.epoch {
+		return
+	}
+	if m.stop != nil {
+		m.stop()
+	}
+	next.id = m.id + 1
+	if next.op != nil {
+		next.ctx, next.stop = context.WithCancel(a.ctx)
+	}
+	a.media, a.ownerTurn, a.ownerCapture = next, 0, false
+	a.modelJobs = [2]*clientActivityModelLease{}
+	fact := object{"event": "media", "media_epoch": strconv.FormatUint(next.id, 10)}
+	if next.op != nil {
+		fact["operation_id"] = next.op.state.id
+	}
+	s.ownerFact(a, fact)
+}
+
+func (s *voiceService) fenceClientActivityCapture(p *voiceAttachment) {
+	a := s.activities.client
+	if a == nil || !a.definition.driven || a.media.peer != p || a.media.epoch != p.epoch {
+		return
+	}
+	a.ownerCapture = true
+	if primary := a.modelJobs[0]; primary != nil {
+		primary.cancel()
+		a.modelJobs[0] = nil
+	}
+}
+
+func (s *voiceService) ownerTurnFinal(g *generation, text string) bool {
+	if g == nil || g.clientTurn == nil || !g.clientTurn.activity.definition.driven {
+		return false
+	}
+	a := g.clientTurn.activity
+	if s.activities.client != a || a.media.op != s.operation || a.media.epoch != g.epoch ||
+		a.media.peer != g.origin || g.epoch.revoked.Load() {
+		s.finishGeneration()
+		return true
+	}
+	a.ownerTurn, a.ownerCapture = g.token, false
+	s.finishGeneration()
+	s.ownerFact(a, object{
+		"event": "turn", "media_epoch": strconv.FormatUint(a.media.id, 10),
+		"operation_id": a.media.op.state.id, "turn": strconv.FormatUint(g.token, 10), "text": boundedActivityTranscript(text),
+	})
+	return true
+}
+
+// The wire limit covers Unicode, including JSON escaping in the enclosing frame.
+func boundedActivityTranscript(text string) string {
+	if len(text) <= 6000 {
+		return text
+	}
+	return "" // Do not grade a truncated transmission.
+}
+
+func validActivityOwnerTask(m object, started string) bool {
+	base := started + " operation_id media_epoch turn"
+	if !operation(m["operation_id"]) || relayWireID(m["media_epoch"]) == 0 ||
+		strconv.FormatUint(relayWireID(m["media_epoch"]), 10) != m["media_epoch"] ||
+		strconv.FormatUint(relayWireID(m["turn"]), 10) != m["turn"] {
+		return false
+	}
+	switch m["op"] {
+	case "model":
+		tool, ok := m["schema"].(object)
+		return fields(m, base+" lane instructions input schema", "") &&
+			(m["lane"] == "primary" || m["lane"] == "advisory") && activityTaskText(m["instructions"], 8000) && activityTaskText(m["input"], 16000) &&
+			ok && validActivityTaskSchema(tool)
+	case "fault":
+		return fields(m, base, "")
+	case "speak":
+		_, slow := m["slow"].(bool)
+		return fields(m, base+" text slow", "") && slow && activityTaskText(m["text"], 6400)
+	}
+	return false
+}
+
+func validActivityTaskSchema(tool object) bool {
+	properties, ok := tool["properties"].(object)
+	return tool["type"] == "object" && ok && len(properties) <= 16
+}
+
+func activityTaskText(raw any, limit int) bool {
+	text, ok := raw.(string)
+	return ok && len(text) <= limit && strings.TrimSpace(text) != ""
+}
+
+func (s *voiceService) beginClientActivityJob(a *clientActivity, m, reply object) string {
+	media := a.media
+	turn := relayWireID(m["turn"])
+	if !a.definition.driven || media.op == nil || m["operation_id"] != media.op.state.id ||
+		relayWireID(m["media_epoch"]) != media.id || a.ownerCapture || a.ownerTurn != turn ||
+		media.peer != s.current || media.epoch != s.current.epoch || media.epoch.revoked.Load() {
+		return "stale"
+	}
+	// Request IDs are monotonic on each attachment. A repeat never creates
+	// another effect, including after a new activity Start.
+	owner := a.definition.publication.peer
+	request := int(m["request_id"].(float64))
+	if request <= owner.lastOwnerTask {
+		return "stale"
+	}
+	owner.lastOwnerTask = request
+	if m["op"] == "fault" {
+		s.retireClientActivityOwner(owner, true)
+		return "ok"
+	}
+	job := clientActivityJob{activity: a, media: media, turn: turn, reply: reply}
+	switch m["op"] {
+	case "model":
+		if m["lane"] == "advisory" {
+			job.modelLane = 1
+		}
+		if turn == 0 || a.modelJobs[job.modelLane] != nil {
+			return "unavailable"
+		}
+		leaseCtx, cancel := context.WithCancel(media.ctx)
+		job.modelLease = &clientActivityModelLease{ctx: leaseCtx, cancel: cancel}
+		a.modelJobs[job.modelLane] = job.modelLease
+		input, instructions, schema := m["input"].(string), m["instructions"].(string), m["schema"].(object)
+		s.launch(func() {
+			ctx, cancel := context.WithTimeout(job.modelLease.ctx, 30*time.Second)
+			defer cancel()
+			if s.claimClientActivityJob(ctx, job) {
+				job.result, job.err = s.config.activityModel(ctx, job.modelLane, instructions, input, schema)
+			}
+			s.post(s.ctx, job)
+		})
+	case "speak":
+		p := media.peer
+		if a.spokenTurn == turn && a.spokenMedia == media.id ||
+			s.generation != nil || p.output != 0 || p.input != 0 || s.input != nil || s.admissionBlocked() {
+			return "unavailable"
+		}
+		a.spokenTurn, a.spokenMedia = turn, media.id
+		s.nextToken++
+		job.audioGen = s.reserveGeneration(s.nextToken, p)
+		job.audioGen.clientTurn = s.clientActivityTurn(p)
+		job.audioGen.createDispatch = &providerDispatch{}
+		job.audioGen.stop()
+		job.audioGen.deadline, job.audioGen.stop = s.deadline(32 * time.Second)
+		job.audioGen.activityOutput = &clientActivityOutput{a, media, turn, request}
+		s.startTrainingDeadline(job.audioGen, media.op)
+		s.ownerFact(a, object{"event": "speech_admitted", "media_epoch": strconv.FormatUint(media.id, 10),
+			"operation_id": media.op.state.id, "turn": strconv.FormatUint(turn, 10), "request_id": request})
+		job.text = m["text"].(string)
+		slow := m["slow"].(bool)
+		ctx, cancel := context.WithTimeout(media.ctx, 30*time.Second)
+		job.audioGen.cancelRole = cancel
+		s.launch(func() {
+			defer cancel()
+			if s.claimClientActivityJob(ctx, job) {
+				job.audio, job.err = s.config.activitySpeech(ctx, job.text, slow)
+			}
+			s.post(s.ctx, job)
+		})
+	}
+	return "pending"
+}
+
+// Claim the adapter dispatch against both owner retirement and media revocation.
+// The adapter uses the canceled job context if retirement follows the claim.
+func (s *voiceService) claimClientActivityJob(ctx context.Context, job clientActivityJob) bool {
+	if before := s.config.beforeActivityDispatch; before != nil {
+		before()
+	}
+	a := job.activity
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	e := &job.media.epoch.revoked
+	e.claimMu.Lock()
+	defer e.claimMu.Unlock()
+	owner := a.definition.publication.peer
+	return ctx.Err() == nil && !e.Load() && owner.capabilityEnrollment.active() && !pairingRevoked(owner.conn)
+}
+
+func (s *voiceService) currentClientActivityJob(a *clientActivity, m clientActivityMedia, turn uint64, exactTurn bool) bool {
+	return s.activities.client == a && m.op != nil && m.op == s.operation &&
+		m.peer == s.current && m.epoch == m.peer.epoch && !m.epoch.revoked.Load() &&
+		a.media.id == m.id && (!exactTurn || (!a.ownerCapture && a.ownerTurn == turn)) &&
+		a.ctx.Err() == nil
+}
+
+func (s *voiceService) finishClientActivityJob(job clientActivityJob) {
+	a := job.activity
+	modelCurrent := job.modelLease == nil || a.modelJobs[job.modelLane] == job.modelLease
+	if job.modelLease != nil && modelCurrent {
+		a.modelJobs[job.modelLane] = nil
+		job.modelLease.cancel()
+	}
+	p := a.definition.publication.peer
+	if _, attached := s.peers[p]; !attached || !p.clientActivityAccess() {
+		return
+	}
+	reply := job.reply
+	reply["activity_revision"] = s.activitySnapshot()["activity_revision"]
+	reply["result"] = "stale"
+	failedSpeech := false
+	if reply["conversation_id"] != s.shared.id {
+		return
+	}
+	if modelCurrent && s.currentClientActivityJob(a, job.media, job.turn, job.audioGen != nil) {
+		reply["result"] = "unavailable"
+		if job.audioGen == nil {
+			raw, err := json.Marshal(job.result)
+			if job.err == nil && job.result != nil && err == nil && len(raw) <= maxActivityResultBytes {
+				reply["result"], reply["output"] = "executed", job.result
+			}
+		} else if s.generation == job.audioGen {
+			if s.roleTimedOut() {
+				s.loseTrainingTimeout()
+			} else if job.err == nil && len(job.audio) > 0 && len(job.audio) <= maxRolePCM && len(job.audio)%2 == 0 &&
+				len(bytes.Trim(job.audio, "\x00")) != 0 {
+				g := job.audioGen
+				part := assistantPart{item: "client-activity-output"}
+				s.onProvider(providerFact{kind: factCreated, token: g.token, response: part.item})
+				s.onProvider(providerFact{kind: factPCM, token: g.token, response: part.item, part: part, pcm: job.audio})
+				if s.generation == g {
+					output := job.media.peer.output
+					s.onProvider(providerFact{kind: factPartDone, token: g.token, response: part.item, part: part})
+					s.onProvider(providerFact{kind: factTerminal, token: g.token, response: part.item, part: part, text: job.text})
+					reply["result"], reply["output"] = "executed", object{"output_id": output}
+				}
+			} else {
+				s.finishGeneration()
+				failedSpeech = true
+			}
+		}
+	}
+	if err := p.send(reply); err != nil {
+		s.detach(p)
+	} else if failedSpeech {
+		s.retireClientActivityOwner(p, true)
+	}
+}
+
+func (s *voiceService) clientActivityDrained(p *voiceAttachment) {
+	d := p.delivery
+	if d == nil || d.activityOutput == nil || d.activityPlayed || !d.complete.Load() || !d.itemVerified || p.output == 0 {
+		return
+	}
+	o := d.activityOutput
+	if !s.currentClientActivityJob(o.activity, o.media, o.turn, true) {
+		return
+	}
+	d.frames.Lock()
+	sent := d.sent
+	d.frames.Unlock()
+	if sent <= 0 || sent != p.played || sent != p.outputSamples {
+		return
+	}
+	d.activityPlayed = true
+	s.stopRoleTimer(o.media.op)
+	p.rememberEndedPlayback()
+	o.media.op.interrupt.rememberRetiredPlayback(p.output)
+	s.ownerFact(o.activity, object{
+		"event": "played", "media_epoch": strconv.FormatUint(o.media.id, 10),
+		"operation_id": o.media.op.state.id, "turn": strconv.FormatUint(o.turn, 10),
+		"request_id": o.request, "output_id": p.output, "samples": sent,
+	})
+}

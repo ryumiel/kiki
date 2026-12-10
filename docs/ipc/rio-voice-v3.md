@@ -476,6 +476,47 @@ result content. Existing clients can continue using `activity-selection/1`
 without negotiating the module protocol. The shared conversation schema
 defines the request, reply and invocation frames.
 
+#### Activity owner tasks and playback facts
+
+A paired General peer can negotiate `client-activity-owner/1` on top of
+`client-activity/1` when Rio provides private model and speech adapters.
+Register with `driven: true` to own the activity's response decisions.
+Other clients can still act as the selected media device. This path uses the
+same register, select, Start and End admission as a read-only module. An owner
+that only hosts the activity can also negotiate `client-activity-observer/1`.
+An authenticated observer is ineligible to acquire the media slot even when
+private model or speech adapters are unavailable. Its empty publication binds
+only the activity owner and can coexist with the same enrollment's device
+publication. Reconnecting either role leaves the other role's authority intact.
+
+Rio sends `client_activity_fact` to the bound owner in connection order.
+A `media` fact names the current `operation_id` and `media_epoch`, or omits
+`operation_id` while media is unavailable. A `turn` supplies the finalized
+text and turn number. The owner sends `model` or `speak` with the current
+incarnation, operation, media epoch and turn. Turn `0` allows opening speech
+before the first user turn. Rio admits one private model request in each lane
+(`primary` and `advisory`) concurrently and returns bounded JSON privately.
+A `speech_admitted` fact confirms the reservation before synthesis begins.
+Speech uses Rio's output writer and returns the assigned `output_id`. Admitting
+a newer capture revokes the previous turn's speech authority and cancels its
+primary lease, including when the new capture is aborted.
+
+An owner can report a required model or result failure with `fault`, bound to
+the same incarnation, operation, epoch and turn. A current fault or required
+speech synthesis failure retires the incarnation and reports owner unavailability.
+Loss of the required voice provider or expiry of an authorized delivery also
+retires the incarnation. The delivery deadline covers complete measured playback.
+An interrupted or stale response earns no playback credit.
+
+Only a `played` fact credits a reservation. Rio sends it once after the
+matching output terminal is written and all samples have been played in the
+current media epoch. The fact carries both `request_id` and `output_id` and
+the verified sample count. Partial or retired playback cannot create this
+fact. End and replacement revoke queued work as well as result delivery into
+the current drill. A negotiated `activity_state` can carry
+`unavailable_client_activity` after the selected owner is lost. Explicit
+selection and Start are required to start a new drill.
+
 ### DCS Core relay
 
 Integration can negotiate *core-activity-registration/1* together with

@@ -26,7 +26,9 @@ export function RioActivityControls({
           : "DCS · Mission active"
       : selected?.activity === "flight_training"
         ? "Flight Training"
-        : "General Conversation";
+        : snapshot.unavailable_client_activity === "flight_training"
+          ? "Flight Training · Owner unavailable"
+          : "General Conversation";
 
   function send(operation: ActivityOperation) {
     if (submitting.current) return;

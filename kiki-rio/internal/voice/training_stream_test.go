@@ -56,6 +56,7 @@ func testTrainingStreamPreview(t *testing.T, releaseFinal, contradict, mismatch,
 	phrases := make(chan string, 2)
 	drained := make(chan struct{}, 1)
 	release := make(chan struct{})
+	terminalSettled := make(chan struct{})
 	recoveryStarted := make(chan struct{}, 1)
 	clock := newInterruptionClock()
 	recoveryRelease := make(chan struct{})
@@ -115,6 +116,7 @@ func testTrainingStreamPreview(t *testing.T, releaseFinal, contradict, mismatch,
 		b, _ := json.Marshal(terminal)
 		c.Write(ctx, websocket.MessageText, b)
 		c.Read(ctx)
+		close(terminalSettled)
 	}))
 	defer func() { close(release); server.CloseClientConnections(); server.Close() }()
 	f := newTrainingRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) {
@@ -124,7 +126,23 @@ func testTrainingStreamPreview(t *testing.T, releaseFinal, contradict, mismatch,
 		}
 		cfg.trainingWriter = func() trainingWriter {
 			scene := newTrainingScene()
-			scene.pending = ""
+			// Seed the post-brief checkpoint through the real reducer before the
+			// fixture attaches its own media identity.
+			id := trainingTurnID{Operation: "briefing", Peer: "briefing", Epoch: 1, Turn: 1}
+			if err := scene.beginTurn(id); err != nil {
+				t.Error(err)
+				return scene
+			}
+			r, err := scene.direct(id, trainingDirection{Action: trainingBrief, Speaker: trainingInstructor}, false)
+			if err != nil {
+				t.Error(err)
+				return scene
+			}
+			bound, ok := scene.bindOutput(r, "briefing")
+			if !ok || !scene.delivered(bound, trainingDelivery{ID: id, Output: "briefing", Complete: true, Validated: true, Samples: 48, ExpectedSamples: 48}) {
+				t.Error("could not earn the fixture briefing")
+			}
+			scene.owner, scene.lastTurn = trainingTurnID{}, 0
 			return scene
 		}
 		cfg.roleDrained = func(*deliveryState) { drained <- struct{}{} }
@@ -303,6 +321,18 @@ func testTrainingStreamPreview(t *testing.T, releaseFinal, contradict, mismatch,
 		recoveryRelease <- struct{}{}
 		p.reply(6)
 		p.status(op, true, false)
+		release <- struct{}{}
+		select {
+		case <-terminalSettled:
+		case <-f.ctx.Done():
+			t.Fatal("retired Director terminal did not settle")
+		}
+		heartbeat(p) // The retired terminal sends no PCM or output completion.
+		select {
+		case phrase := <-phrases:
+			t.Fatalf("retired terminal entered synthesis: %q", phrase)
+		default:
+		}
 		p.send(object{"type": "playback", "operation_id": op, "output_id": first["output_id"], "played_samples": 1, "state": "complete"})
 		heartbeat(p)
 		select {

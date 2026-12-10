@@ -87,6 +87,9 @@ func (s *voiceService) selectVoice(p *voiceAttachment, c command) error {
 	if c.data["conversation_id"] != s.shared.id || c.data["voice_revision"] != strconv.FormatUint(s.voiceRevision, 10) {
 		return reply("stale")
 	}
+	if p.activityObserver {
+		return reply("unavailable")
+	}
 	if s.current == p {
 		return reply("ok")
 	}

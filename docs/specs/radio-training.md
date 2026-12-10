@@ -38,7 +38,9 @@ required items. Never change the clearance to match a learner's answer.
 ## RT-02 — Minimal training experience
 
 Training is explicitly selected at Rio startup and identified truthfully to
-the client. DCS remains the default; absence of Core does not select Training.
+the client. DCS remains the default; absence of Core does not select Training. The
+[client-owned migration path](../adr/standalone-training-state-ownership.md#client-owned-migration-path)
+adds explicit activity admission through a paired General connection.
 Use the following responsibilities for one active drill:
 
 | Component | Responsibility |
