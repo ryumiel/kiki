@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 type lifecycleFixture struct {
@@ -326,7 +327,7 @@ func exerciseDCSActionRetirement(t *testing.T, scenario string) {
 		case "/v1/tools":
 			json.NewEncoder(w).Encode(object{
 				"binding": object{"instance": "fixture", "mission": object{"mission": "original", "generation": 1, "player_revision": 1}},
-				"tools":   []object{{"id": "execute_comm", "readOnly": false, "tool": dcsActions[0]}},
+				"tools":   []object{{"id": "execute_comm", "readOnly": false, "tool": coremodule.ActionToolDescriptors[0]}},
 			})
 		case "/v1/tools/call":
 			var request object

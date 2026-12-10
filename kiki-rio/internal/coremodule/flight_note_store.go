@@ -1,4 +1,4 @@
-package voice
+package coremodule
 
 import (
 	"bytes"
@@ -15,25 +15,10 @@ import (
 
 // Only explicit retention requests reach the store. Conversational memory is
 // scoped to the voice operation and never opens this database.
-type noteRecord struct {
-	ID                string   `json:"id"`
-	SortieID          string   `json:"sortie_id"`
-	MissionID         string   `json:"mission_id"`
-	Kind              string   `json:"kind"`
-	Text              string   `json:"text,omitempty"`
-	LandingEventID    string   `json:"landing_event_id,omitempty"`
-	LandingTimeBasis  string   `json:"landing_time_basis,omitempty"`
-	AtMissionSeconds  *float64 `json:"mission_seconds,omitempty"`
-	FuelLB            *float64 `json:"fuel_lb,omitempty"`
-	FuelOffsetSeconds *float64 `json:"fuel_offset_seconds,omitempty"`
-	AltitudeFT        *float64 `json:"altitude_ft,omitempty"`
-	AltitudeReference string   `json:"altitude_reference,omitempty"`
-}
+type FlightNoteStore struct{ Dir string }
 
-type flightNoteStore struct{ dir string }
-
-func (s flightNoteStore) open(write bool) (*bolt.DB, error) {
-	dir := s.dir
+func (s FlightNoteStore) open(write bool) (*bolt.DB, error) {
+	dir := s.Dir
 	if dir == "" {
 		root, err := os.UserConfigDir()
 		if err != nil {
@@ -52,7 +37,7 @@ func (s flightNoteStore) open(write bool) (*bolt.DB, error) {
 	return bolt.Open(path, 0600, &bolt.Options{ReadOnly: !write, Timeout: 250 * time.Millisecond})
 }
 
-func (s flightNoteStore) Save(record noteRecord) error {
+func (s FlightNoteStore) Save(record NoteRecord) error {
 	if record.SortieID == "" || record.ID == "" {
 		return errors.New("missing sortie or note identifier")
 	}
@@ -100,13 +85,13 @@ func (s flightNoteStore) Save(record noteRecord) error {
 	})
 }
 
-func (s flightNoteStore) Query(sortieID string) ([]noteRecord, error) { return s.read(sortieID, false) }
-func (s flightNoteStore) Previous(sortieID string) ([]noteRecord, error) {
+func (s FlightNoteStore) Query(sortieID string) ([]NoteRecord, error) { return s.read(sortieID, false) }
+func (s FlightNoteStore) Previous(sortieID string) ([]NoteRecord, error) {
 	return s.read(sortieID, true)
 }
 
-func (s flightNoteStore) read(sortieID string, previous bool) ([]noteRecord, error) {
-	result := []noteRecord{}
+func (s FlightNoteStore) read(sortieID string, previous bool) ([]NoteRecord, error) {
+	result := []NoteRecord{}
 	if sortieID == "" {
 		return nil, errors.New("missing sortie identifier")
 	}
@@ -147,7 +132,7 @@ func (s flightNoteStore) read(sortieID string, previous bool) ([]noteRecord, err
 			return nil
 		}
 		return bucket.ForEach(func(_, data []byte) error {
-			var record noteRecord
+			var record NoteRecord
 			if err := json.Unmarshal(data, &record); err != nil {
 				return err
 			}

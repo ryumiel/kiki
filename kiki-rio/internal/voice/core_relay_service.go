@@ -33,6 +33,7 @@ func (proof *relayProofNode) matches(binding coreBinding, validity map[string]st
 }
 
 type attachedCoreRelay struct {
+	payload            relayPayloadPolicy
 	grant              coreRelayGrant
 	binding            activityCoreBinding
 	state              *coreRelayState
@@ -147,7 +148,7 @@ func (s *voiceService) admitCoreRelay(p *voiceAttachment) {
 			s.detachCoreRelay(other)
 		}
 	}
-	relay := &attachedCoreRelay{grant: grant, binding: binding, calls: make(map[coreRelayCallRef]relayCompletion), revoked: revoked, admit: admit, retired: retired}
+	relay := &attachedCoreRelay{payload: s.config.relayPayload, grant: grant, binding: binding, calls: make(map[coreRelayCallRef]relayCompletion), revoked: revoked, admit: admit, retired: retired}
 	relay.state = newCoreRelayState(newConversationID(), func(settlement coreRelaySettlement) {
 		result := "rejected"
 		if settlement.unknown {
@@ -174,8 +175,7 @@ func (s *voiceService) admitCoreRelay(p *voiceAttachment) {
 func (s *voiceService) detachCoreRelay(p *voiceAttachment) {
 	if relay := p.coreRelay; relay != nil {
 		if s.operation != nil && s.activities.selection.kind == activityDCS && s.activities.selection.core == relay.binding {
-			s.onConditionalObservation(conditionalObservation{operation: s.operation, unavailable: true})
-			s.onNoteObservation(noteObservation{operation: s.operation, unavailable: true})
+			s.operation.reconcileApplication(nil, true)
 		}
 		p.coreRelay = nil
 		s.retireCoreRelayReadSpeech(relay, relay.state.current.id)
@@ -236,24 +236,11 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			s.activities.selection.core != relay.binding || relay.mission == nil || relay.missionUnavailable {
 			return nil
 		}
-		rawBinding, err := json.Marshal(relay.mission)
-		if err != nil {
-			return err
+		if s.operation.application != nil {
+			if err := s.operation.application.observePublication(relay.mission, m["observation"]); err != nil {
+				return errWire
+			}
 		}
-		var binding coreBinding
-		if err := json.Unmarshal(rawBinding, &binding); err != nil || !binding.Matches(binding) {
-			return errWire
-		}
-		rawObservation, err := json.Marshal(m["observation"])
-		if err != nil {
-			return err
-		}
-		var observation pilotAlertObservation
-		if err := json.Unmarshal(rawObservation, &observation); err != nil {
-			return errWire
-		}
-		s.onConditionalObservation(projectPilotAlert(&observation, s.operation, binding))
-		s.onNoteObservation(projectCoreNote(observation.NoteObservation, s.operation, binding))
 		return nil
 	case coreRelayTimerElapsed:
 		if relay.state.current.id == relayPublicationID(m["publication_id"]) &&
@@ -293,7 +280,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 				relay.definition, _ = decodeActivityDefinition(definition)
 			}
 			relay.context, _ = m["context"].(object)
-			relay.capabilities, _ = publicationDescriptors(m["capabilities"].([]any), true)
+			relay.capabilities, _ = relay.payload.descriptors(m["capabilities"].([]any), true)
 			relay.mission, _ = missionState["binding"].(object)
 			relay.missionUnavailable = missionUnavailable
 			relay.validity = relayObservationValidity(m["observation_validity"])
@@ -302,8 +289,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 				if !missionUnavailable {
 					s.operation.observeSharedFlight(relay.flightBinding())
 				}
-				s.reconcileConditionalPublication(s.operation, relay.mission, missionUnavailable)
-				s.reconcileNotePublication(s.operation, relay.mission, missionUnavailable)
+				s.operation.reconcileApplication(relay.mission, missionUnavailable)
 			}
 			s.retireCoreRelayReadSpeech(relay, previous)
 			reply["core_ref"], reply["provider_id"], reply["publication_id"] = relay.binding.logicalID, relay.state.provider, fmt.Sprintf("%032x", id)
@@ -328,6 +314,9 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			relay.mission, relay.capabilities, relay.context = nil, nil, nil
 			relay.definition = activityDefinition{}
 			relay.validity = nil
+			if s.operation != nil && s.activities.selection.kind == activityDCS && s.activities.selection.core == relay.binding {
+				s.operation.reconcileApplication(nil, true)
+			}
 			s.retireCoreRelayReadSpeech(relay, publication)
 			s.broadcastActivity()
 		}
@@ -463,7 +452,7 @@ func (s *voiceService) invokeSelectedCore(bound *attachedCoreRelay, publication 
 		if relay := p.coreRelay; p.relayAccess() && relay == bound && relay.state.current.id == publication && relay.binding == selection.core && relay.mission != nil {
 			for _, descriptor := range relay.capabilities {
 				tool := descriptor["tool"].(object)
-				_, structured := coreDCSDescriptor(descriptor)
+				_, structured := relay.payload.structured(descriptor)
 				valid := structured && validCoreArguments(descriptor, args) ||
 					!structured && validCapabilityArguments(descriptor, args)
 				if tool["name"] == name && descriptor["readOnly"] == readOnly && valid {
@@ -523,21 +512,10 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 					output = data
 				}
 			}
-			if output != nil && call.publicationTool != nil && call.publicationTool.device == nil && !call.readOnly() {
-				// Relay admission can succeed even when Core queues or blocks
-				// the requested simulator operation. Preserve both outcomes.
-				if domain, ok := output["outcome"].(string); ok && (domain == "blocked" || domain == "queued" || domain == "executed") {
-					wire["outcome"] = domain
-					if reason, ok := output["blocked_reason"].(string); ok {
-						wire["reason"] = reason
-					}
-					if id, ok := output["trace_id"].(string); ok && id != "" {
-						wire["trace_id"] = id
-					}
+			if output != nil && call.publicationTool != nil && call.publicationTool.device == nil && g.activityCore != nil {
+				if project := g.activityCore.payload.result; project != nil {
+					output = project(call.publicationTool.descriptor, wire, output)
 				}
-			}
-			if output != nil && call.publicationTool != nil && call.publicationTool.descriptor["purpose"] == "mission_time" {
-				output = publishedClockOutput(output)
 			}
 			if output != nil {
 				wire["data"] = output
@@ -547,7 +525,7 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 		_, originAttached := s.peers[g.origin]
 		publicationRetired := call.publicationTool != nil && (call.publicationTool.device != nil && call.publicationTool.device.peer.publication != call.publicationTool.device || call.publicationTool.device == nil && g.activityCore != nil && g.activityCore.state.current.id != g.activityPublication)
 		if !originAttached || publicationRetired || g.activityRevision != s.activities.selectionRevision {
-			op.finishMissionTimerStart(call)
+			op.finishApplicationTool(call)
 			s.settleDCSOutcome(event)
 			if s.operation == op && s.generation == g {
 				s.finishGeneration()

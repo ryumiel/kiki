@@ -177,26 +177,13 @@ func (s *voiceService) updateDCSContext(op *voiceOperation, current *coreContext
 		}
 	}
 	op.dcsCurrent = current
-	if current == nil || current.Lifecycle.Status == "unknown" {
-		s.onConditionalObservation(conditionalObservation{operation: op, unavailable: true})
-		s.onNoteObservation(noteObservation{operation: op, unavailable: true})
-	} else if !current.Usable() {
-		s.onConditionalObservation(conditionalObservation{operation: op})
-		s.onNoteObservation(noteObservation{operation: op})
-	} else if op.lastConditional != nil && !op.lastConditional.binding.Matches(current.Binding) {
-		s.onConditionalObservation(conditionalObservation{operation: op})
-	}
-	if current != nil && current.Usable() && op.noteBinding.Matches(op.noteBinding) && !op.noteBinding.Matches(current.Binding) {
-		s.onNoteObservation(noteObservation{operation: op})
-	}
 	if current != nil && current.Usable() {
 		for _, id := range current.MissionTimerCompletions {
 			s.onTimerExpired(timerExpired{operation: op, timerID: id, kind: "mission", instance: current.Binding.Instance})
 		}
-		if current.PilotAlertObservation != nil {
-			s.onConditionalObservation(projectPilotAlert(current.PilotAlertObservation, op, current.Binding))
-			s.onNoteObservation(projectCoreNote(current.PilotAlertObservation.NoteObservation, op, current.Binding))
-		}
+	}
+	if op.application != nil {
+		op.application.observeSnapshot(current)
 	}
 	if p := s.current; p != nil && previous != nil && previous.Usable() {
 		if current == nil || !current.Usable() || !previous.Binding.Matches(current.Binding) || s.dcsObservationWithdrawn(p, *current) {
@@ -223,16 +210,9 @@ func (s *voiceService) updateDCSContext(op *voiceOperation, current *coreContext
 func (op *voiceOperation) changeMission() {
 	op.dcsMissionVersion++
 	op.dcsMissionEpoch++
-	clear(op.missionTimers)
-	clear(op.earlyMissionTimers)
-	clear(op.pendingTimerStarts)
-	pending := op.pendingTimerSpeech[:0]
-	for _, event := range op.pendingTimerSpeech {
-		if event.kind != "mission" {
-			pending = append(pending, event)
-		}
+	if op.application != nil {
+		op.application.resetMission()
 	}
-	op.pendingTimerSpeech = pending
 }
 
 func (s *voiceService) dcsObservationWithdrawn(p *voiceAttachment, current coreContext) bool {
@@ -345,12 +325,12 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 	s.settleDCSOutcome(event)
 	g := event.generation
 	op := event.operation
-	defer op.finishMissionTimerStart(event.call)
+	defer op.finishApplicationTool(event.call)
 	if s.operation != op || g.dcs.actionAuthorityRevoked() {
 		return
 	}
-	if g.dcs.missionEpoch == op.dcsMissionEpoch && (event.call == nil || event.call.timerName() != "start_mission_timer" || op.pendingTimerStarts[event.call]) {
-		s.recordMissionTimerResult(op, event.call, event.result)
+	if g.dcs.missionEpoch == op.dcsMissionEpoch && op.application != nil && op.application.acceptsToolResult(event.call) {
+		op.application.applyToolResult(event.call, event.result)
 	}
 
 	if event.result["reason"] == "context_changed" {

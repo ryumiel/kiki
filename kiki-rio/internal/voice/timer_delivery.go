@@ -1,9 +1,9 @@
 package voice
 
 import (
-	"encoding/json"
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"strings"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 // timerExpired reaches the service's serialized event loop. The originating
@@ -27,25 +27,18 @@ func (s *voiceService) onTimerExpired(e timerExpired) {
 			return
 		}
 		delete(op.realTimers, e.timerID)
-	case "mission":
+	default:
 		if e.instance != "" && (op.dcsCurrent == nil || op.dcsCurrent.Binding.Instance != e.instance) {
 			return
 		}
-		reminder, registered := op.missionTimers[e.timerID]
+		if op.application == nil {
+			return
+		}
+		reminder, registered := op.application.expireTimer(e.timerID, e.kind)
 		if !registered {
-			// A completion can arrive before the tool reply carrying its ID.
-			if len(op.pendingTimerStarts) != 0 && len(op.earlyMissionTimers) < 128 {
-				if op.earlyMissionTimers == nil {
-					op.earlyMissionTimers = make(map[string]bool)
-				}
-				op.earlyMissionTimers[e.timerID] = true
-			}
 			return
 		}
 		e.reminder = reminder
-		delete(op.missionTimers, e.timerID)
-	default:
-		return
 	}
 	op.pendingTimerSpeech = append(op.pendingTimerSpeech, e)
 }
@@ -61,44 +54,9 @@ func (call *dcsToolCall) timerName() string {
 	return call.Name
 }
 
-func (op *voiceOperation) finishMissionTimerStart(call *dcsToolCall) {
-	delete(op.pendingTimerStarts, call)
-	if len(op.pendingTimerStarts) == 0 {
-		clear(op.earlyMissionTimers)
-	}
-}
-
-func (s *voiceService) recordMissionTimerResult(op *voiceOperation, call *dcsToolCall, result object) {
-	if call == nil || result["outcome"] != "executed" {
-		return
-	}
-	payload := result
-	if nested, ok := result["data"].(object); ok {
-		payload = nested
-	} else if nested, ok := result["data"].(map[string]any); ok {
-		payload = object(nested)
-	}
-	id, ok := payload["timer_id"].(string)
-	if !ok || id == "" {
-		return
-	}
-	switch call.timerName() {
-	case "start_mission_timer":
-		if op.missionTimers == nil {
-			op.missionTimers = make(map[string]string)
-		}
-		var args struct {
-			Reminder string `json:"reminder"`
-		}
-		_ = json.Unmarshal([]byte(call.Arguments), &args)
-		op.missionTimers[id] = args.Reminder
-		if op.earlyMissionTimers[id] {
-			delete(op.earlyMissionTimers, id)
-			s.onTimerExpired(timerExpired{operation: op, timerID: id, kind: "mission"})
-		}
-	case "cancel_mission_timer":
-		delete(op.missionTimers, id)
-		delete(op.earlyMissionTimers, id)
+func (op *voiceOperation) finishApplicationTool(call *dcsToolCall) {
+	if op.application != nil {
+		op.application.finishTool(call)
 	}
 }
 
@@ -118,19 +76,16 @@ func (s *voiceService) advanceTimerSpeech() {
 	}
 	e := op.pendingTimerSpeech[0]
 	op.pendingTimerSpeech = op.pendingTimerSpeech[1:]
-	if alert := op.conditionalAlerts[e.timerID]; e.kind == "condition" && alert != nil && alert.kind == "completed" {
-		delete(op.conditionalAlerts, e.timerID)
+	text := e.reminder
+	if e.kind == "real" {
+		text = "Your timer is complete."
+		if reminder := strings.TrimSpace(e.reminder); reminder != "" {
+			text += " " + reminder
+		}
+	} else if op.application != nil {
+		text = op.application.noticeSpeech(e.kind, e.timerID, text)
 	}
-	text := "Your timer is complete."
-	if e.kind == "condition" || e.kind == "note" {
-		text = e.reminder
-	}
-	if e.kind == "mission" {
-		text = "Your mission timer is complete."
-	}
-	if reminder := strings.TrimSpace(e.reminder); e.kind != "condition" && e.kind != "note" && reminder != "" {
-		text += " " + reminder
-	}
+
 	s.nextToken++
 	g := s.reserveGeneration(s.nextToken, p)
 	if g.createDispatch == nil {
@@ -140,4 +95,18 @@ func (s *voiceService) advanceTimerSpeech() {
 		providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 		dispatch:         g.createDispatch, announcement: true, instructions: kikiapp.AnnouncementInstructions(text),
 	}
+}
+
+func (op *voiceOperation) enqueueNotice(group, id, text string) {
+	op.pendingTimerSpeech = append(op.pendingTimerSpeech, timerExpired{operation: op, timerID: id, kind: group, reminder: text})
+}
+
+func (op *voiceOperation) discardNotices(group, id string) {
+	pending := op.pendingTimerSpeech[:0]
+	for _, event := range op.pendingTimerSpeech {
+		if event.kind != group || (id != "" && event.timerID != id) {
+			pending = append(pending, event)
+		}
+	}
+	op.pendingTimerSpeech = pending
 }

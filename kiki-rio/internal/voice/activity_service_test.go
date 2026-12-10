@@ -16,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testing.T) {
@@ -132,7 +134,7 @@ func TestCoreRelayValidityProofsRejectSupersededScopes(t *testing.T) {
 func TestConsumedRelayCorrectionDoesNotRetireNewSpeech(t *testing.T) {
 	mission := "Elvis54"
 	binding := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
-	relay := &attachedCoreRelay{mission: object{"core_instance_id": "core", "mission_id": mission, "generation": 1, "player_revision": 1}, validity: map[string]string{"bios": "2"}}
+	relay := &attachedCoreRelay{payload: integrationRelayPayload, mission: object{"core_instance_id": "core", "mission_id": mission, "generation": 1, "player_revision": 1}, validity: map[string]string{"bios": "2"}}
 	proof := &relayProofNode{proof: observationProof{Binding: binding, Scopes: map[string]string{"bios": "1"}}}
 	p := &voiceAttachment{}
 	correction := &outputCorrection{origin: p, consumed: true, delivery: &deliveryState{coreRelaySpeech: coreRelayReadSpeech{relay: relay}, relayProofs: proof}}
@@ -252,7 +254,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			"required": []string{"intent", "action"}, "additionalProperties": false}}
 	capabilities := []object{{"id": "execute_checklist", "readOnly": false, "tool": checklist}}
 	if stage != "" && tool == "query_flight_state" {
-		capabilities = append(capabilities, object{"id": "query_flight_state", "readOnly": true, "tool": corePublicationFlightTool})
+		capabilities = append(capabilities, object{"id": "query_flight_state", "readOnly": true, "tool": coremodule.CorePublicationFlightTool})
 	}
 	binding := object{"core_instance_id": "local-runtime", "mission_id": "local-mission", "generation": 1, "player_revision": 1}
 	if clockRead {
@@ -877,6 +879,7 @@ func TestCoreWithdrawalDoesNotReplyAfterActivityBroadcastDetachesProvider(t *tes
 	t.Cleanup(func() { cancel(); s.workers.Wait() })
 	s.shared.open()
 	enrollment := make(chan struct{})
+	s.config.relayPayload = integrationRelayPayload
 	s.config.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
 		return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture Core"}, e.revoked == enrollment
 	}
@@ -1136,6 +1139,7 @@ func testActivityRelayReceipt(t *testing.T, supervised bool) {
 		p.conn = owner
 		p.capabilityEnrollment.device, p.capabilityEnrollment.revoked = owner.PairingCapabilityEnrollment()
 	} else {
+		s.config.relayPayload = integrationRelayPayload
 		s.config.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
 			return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture Core"}, e.revoked == enrollment
 		}

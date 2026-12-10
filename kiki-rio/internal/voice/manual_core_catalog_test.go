@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 func TestManualCoreCatalogReadsAndWithdrawal(t *testing.T) {
@@ -27,7 +29,7 @@ func TestManualCoreCatalogReadsAndWithdrawal(t *testing.T) {
 	missionResult := object{"version": float64(1), "call_id": "fixture-call", "binding": object{"core_instance_id": "core-1", "mission_id": mission, "generation": float64(7), "player_revision": float64(3)}, "observation_id": "observation-1", "status": "ok", "error": nil, "data": object{"kind": "mission", "mission_id": mission, "reference_revision": float64(4), "title": "Fixture mission"}, "limitations": []any{}, "omitted_count": float64(0), "next_cursor": nil}
 	catalog := object{"binding": object{"instance": "core-1", "mission": object{"mission": mission, "generation": float64(7), "player_revision": float64(3)}}, "tools": []object{
 		{"id": "query_flight_state", "readOnly": true, "tool": dcsTool("query_flight_state", "Core flight", object{})},
-		{"id": "query_mission", "readOnly": true, "tool": ownedDCSReadTools[len(ownedDCSReadTools)-1]},
+		{"id": "query_mission", "readOnly": true, "tool": coremodule.ReadToolDescriptors[len(coremodule.ReadToolDescriptors)-1]},
 		{"id": "execute_jester", "readOnly": false, "tool": dcsTool("execute_jester", "Core action", object{"intent": object{"type": "string"}}, "intent")},
 	}}
 	var posts atomic.Int32

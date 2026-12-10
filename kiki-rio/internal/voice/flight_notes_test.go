@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 func boolRef(value bool) *bool { return &value }
@@ -16,21 +18,22 @@ func TestFlightNoteMemoryStorageAndSortie(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	op := &voiceOperation{ctx: ctx}
-	s := &voiceService{operation: op, noteStore: flightNoteStore{dir: t.TempDir()}}
+	s := &voiceService{operation: op}
+	op.fixtureApplication().store = coremodule.FlightNoteStore{Dir: t.TempDir()}
 	b := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
-	o := noteObservation{operation: op, binding: b, sortieID: "sortie-1", elapsedSeconds: floatRef(20), altitudeFT: floatRef(2000), fuelLB: floatRef(10000), airborne: boolRef(true)}
-	s.onNoteObservation(o)
+	o := coremodule.FlightNoteObservation{Binding: b, SortieID: "sortie-1", ElapsedSeconds: floatRef(20), AltitudeFT: floatRef(2000), FuelLB: floatRef(10000), Airborne: boolRef(true)}
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
 	remembered := s.handleFlightNote(op, "remember_flight_observation", object{})
 	if remembered["result"] != "ok" {
 		t.Fatal(remembered)
 	}
-	o.fuelLB = floatRef(9000)
-	s.onNoteObservation(o)
+	o.FuelLB = floatRef(9000)
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
 	read := s.handleFlightNote(op, "read_remembered_flight", object{})
 	if read["current"].(object)["fuel_lb"].(*float64) == nil || *read["current"].(object)["fuel_lb"].(*float64) != 9000 {
 		t.Fatalf("comparison lacks current value: %v", read)
 	}
-	notes, err := s.noteStore.Query(o.sortieID)
+	notes, err := op.fixtureApplication().store.Query(o.SortieID)
 	if err != nil || len(notes) != 0 {
 		t.Fatalf("temporary memory wrote disk: %v %v", notes, err)
 	}
@@ -38,12 +41,12 @@ func TestFlightNoteMemoryStorageAndSortie(t *testing.T) {
 	if saved["result"] != "ok" {
 		t.Fatal(saved)
 	}
-	notes, err = s.noteStore.Query(o.sortieID)
+	notes, err = op.fixtureApplication().store.Query(o.SortieID)
 	if err != nil || len(notes) != 1 || notes[0].Text != "practice" || notes[0].AltitudeReference != "barometric" {
 		t.Fatalf("stored note: %+v %v", notes, err)
 	}
-	o.sortieID = "sortie-2"
-	s.onNoteObservation(o)
+	o.SortieID = "sortie-2"
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
 	if got := s.handleFlightNote(op, "read_remembered_flight", object{}); got["result"] != "not_found" {
 		t.Fatal(got)
 	}
@@ -57,32 +60,33 @@ func TestLandingNotesFutureHistoricalAndMissingFuel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	op := &voiceOperation{ctx: ctx}
-	s := &voiceService{operation: op, noteStore: flightNoteStore{dir: t.TempDir()}}
+	s := &voiceService{operation: op}
+	op.fixtureApplication().store = coremodule.FlightNoteStore{Dir: t.TempDir()}
 	b := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
-	o := noteObservation{operation: op, binding: b, sortieID: "sortie", elapsedSeconds: floatRef(100), fuelLB: floatRef(5000), airborne: boolRef(true)}
-	s.onNoteObservation(o)
+	o := coremodule.FlightNoteObservation{Binding: b, SortieID: "sortie", ElapsedSeconds: floatRef(100), FuelLB: floatRef(5000), Airborne: boolRef(true)}
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
 	pending := s.handleFlightNote(op, "record_landing_note", object{"quiet": true})
 	if pending["result"] != "pending" {
 		t.Fatal(pending)
 	}
-	o.landing = &landingObservation{eventID: "touchdown", timeBasis: "first_post_wow_sample", elapsedSeconds: floatRef(120), fuelLB: floatRef(4500), fuelSampleElapsedSeconds: floatRef(119.75)}
-	s.onNoteObservation(o)
-	s.onNoteObservation(o)
-	notes, err := s.noteStore.Query("sortie")
+	o.Landing = &coremodule.LandingObservation{EventID: "touchdown", TimeBasis: "first_post_wow_sample", ElapsedSeconds: floatRef(120), FuelLB: floatRef(4500), FuelSampleElapsedSeconds: floatRef(119.75)}
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
+	notes, err := op.fixtureApplication().store.Query("sortie")
 	if err != nil || len(notes) != 1 || *notes[0].FuelLB != 4500 || *notes[0].FuelOffsetSeconds != -0.25 || notes[0].LandingEventID != "touchdown" || notes[0].LandingTimeBasis != "first_post_wow_sample" || len(op.pendingTimerSpeech) != 0 {
 		t.Fatalf("quiet recorded once: %+v %v", notes, err)
 	}
-	o.airborne = boolRef(false)
-	s.onNoteObservation(o)
+	o.Airborne = boolRef(false)
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
 	if got := s.handleFlightNote(op, "record_landing_note", object{"text": "debrief"}); got["result"] != "ok" {
 		t.Fatal(got)
 	}
-	notes, _ = s.noteStore.Query("sortie")
+	notes, _ = op.fixtureApplication().store.Query("sortie")
 	if len(notes) != 2 {
 		t.Fatalf("distinct explicit requests: %+v", notes)
 	}
-	o.landing = &landingObservation{eventID: "touchdown-2", elapsedSeconds: floatRef(200)}
-	s.onNoteObservation(o)
+	o.Landing = &coremodule.LandingObservation{EventID: "touchdown-2", ElapsedSeconds: floatRef(200)}
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
 	got := s.handleFlightNote(op, "record_landing_note", object{})
 	if got["result"] != "ok" {
 		t.Fatal(got)
@@ -97,17 +101,18 @@ func TestLandingPendingIsRetiredOnSortieChange(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	op := &voiceOperation{ctx: ctx}
-	s := &voiceService{operation: op, noteStore: flightNoteStore{dir: t.TempDir()}}
+	s := &voiceService{operation: op}
+	op.fixtureApplication().store = coremodule.FlightNoteStore{Dir: t.TempDir()}
 	b := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
-	o := noteObservation{operation: op, binding: b, sortieID: "one", elapsedSeconds: floatRef(10), airborne: boolRef(true)}
-	s.onNoteObservation(o)
+	o := coremodule.FlightNoteObservation{Binding: b, SortieID: "one", ElapsedSeconds: floatRef(10), Airborne: boolRef(true)}
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
 	s.handleFlightNote(op, "record_landing_note", object{})
-	s.onNoteObservation(noteObservation{operation: op, unavailable: true})
-	o.sortieID = "two"
-	o.landing = &landingObservation{eventID: "touchdown", elapsedSeconds: floatRef(20), fuelLB: floatRef(100)}
-	s.onNoteObservation(o)
-	notes, _ := s.noteStore.Query("two")
-	if len(notes) != 0 || op.pendingLandingNote != nil {
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, coremodule.FlightNoteObservation{Unavailable: true}, op.fixtureApplication())
+	o.SortieID = "two"
+	o.Landing = &coremodule.LandingObservation{EventID: "touchdown", ElapsedSeconds: floatRef(20), FuelLB: floatRef(100)}
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
+	notes, _ := op.fixtureApplication().store.Query("two")
+	if len(notes) != 0 || op.fixtureApplication().pilot.PendingLandingNote != nil {
 		t.Fatalf("old landing recorded: %+v", notes)
 	}
 }
@@ -116,13 +121,14 @@ func TestLandingWithoutFuelNotifiesUnavailable(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	op := &voiceOperation{ctx: ctx}
-	s := &voiceService{operation: op, noteStore: flightNoteStore{dir: t.TempDir()}}
+	s := &voiceService{operation: op}
+	op.fixtureApplication().store = coremodule.FlightNoteStore{Dir: t.TempDir()}
 	b := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
-	o := noteObservation{operation: op, binding: b, sortieID: "one", elapsedSeconds: floatRef(10), airborne: boolRef(true)}
-	s.onNoteObservation(o)
+	o := coremodule.FlightNoteObservation{Binding: b, SortieID: "one", ElapsedSeconds: floatRef(10), Airborne: boolRef(true)}
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
 	s.handleFlightNote(op, "record_landing_note", object{})
-	o.landing = &landingObservation{eventID: "l", elapsedSeconds: floatRef(11)}
-	s.onNoteObservation(o)
+	o.Landing = &coremodule.LandingObservation{EventID: "l", ElapsedSeconds: floatRef(11)}
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
 	if len(op.pendingTimerSpeech) != 1 || !strings.Contains(op.pendingTimerSpeech[0].reminder, "unavailable") {
 		t.Fatal(op.pendingTimerSpeech)
 	}
@@ -131,18 +137,19 @@ func TestQueuedLandingConfirmationRetiredOnSortieChange(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	op := &voiceOperation{ctx: ctx}
-	s := &voiceService{operation: op, noteStore: flightNoteStore{dir: t.TempDir()}}
+	s := &voiceService{operation: op}
+	op.fixtureApplication().store = coremodule.FlightNoteStore{Dir: t.TempDir()}
 	b := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
-	o := noteObservation{operation: op, binding: b, sortieID: "one", elapsedSeconds: floatRef(10), airborne: boolRef(true)}
-	s.onNoteObservation(o)
+	o := coremodule.FlightNoteObservation{Binding: b, SortieID: "one", ElapsedSeconds: floatRef(10), Airborne: boolRef(true)}
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
 	s.handleFlightNote(op, "record_landing_note", object{})
-	o.landing = &landingObservation{eventID: "l", elapsedSeconds: floatRef(11), fuelLB: floatRef(30)}
-	s.onNoteObservation(o)
+	o.Landing = &coremodule.LandingObservation{EventID: "l", ElapsedSeconds: floatRef(11), FuelLB: floatRef(30)}
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
 	if len(op.pendingTimerSpeech) != 1 {
 		t.Fatal("missing confirmation")
 	}
-	o.sortieID = "two"
-	s.onNoteObservation(o)
+	o.SortieID = "two"
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
 	if len(op.pendingTimerSpeech) != 0 {
 		t.Fatal("old sortie confirmation survived")
 	}
@@ -222,7 +229,7 @@ func TestFlightNoteQuietAtProviderBoundary(t *testing.T) {
 						t.Fatal(followup)
 					}
 				}
-				notes, err := (flightNoteStore{dir: dir}).Query("sortie")
+				notes, err := (coremodule.FlightNoteStore{Dir: dir}).Query("sortie")
 				if err != nil || len(notes) != 1 || notes[0].Text != "practice" {
 					t.Fatalf("saved note: %v %v", notes, err)
 				}
@@ -234,20 +241,28 @@ func TestFutureLandingCanBeRequestedBeforeTakeoff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	op := &voiceOperation{ctx: ctx}
-	s := &voiceService{operation: op, noteStore: flightNoteStore{dir: t.TempDir()}}
+	s := &voiceService{operation: op}
+	op.fixtureApplication().store = coremodule.FlightNoteStore{Dir: t.TempDir()}
 	b := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
-	o := noteObservation{operation: op, binding: b, sortieID: "one", elapsedSeconds: floatRef(10), airborne: boolRef(false)}
-	s.onNoteObservation(o)
+	o := coremodule.FlightNoteObservation{Binding: b, SortieID: "one", ElapsedSeconds: floatRef(10), Airborne: boolRef(false)}
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
 	if got := s.handleFlightNote(op, "record_landing_note", object{}); got["result"] != "pending" {
 		t.Fatalf("preflight request: %v", got)
 	}
-	o.airborne = boolRef(true)
-	s.onNoteObservation(o)
-	o.airborne = boolRef(false)
-	o.landing = &landingObservation{eventID: "landing", elapsedSeconds: floatRef(100), fuelLB: floatRef(50)}
-	s.onNoteObservation(o)
-	notes, err := s.noteStore.Query("one")
+	o.Airborne = boolRef(true)
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
+	o.Airborne = boolRef(false)
+	o.Landing = &coremodule.LandingObservation{EventID: "landing", ElapsedSeconds: floatRef(100), FuelLB: floatRef(50)}
+	op.fixtureApplication().pilot.ObserveNote(op.fixtureApplication().store, o, op.fixtureApplication())
+	notes, err := op.fixtureApplication().store.Query("one")
 	if err != nil || len(notes) != 1 {
 		t.Fatalf("future landing not saved: %v %v", notes, err)
 	}
+}
+
+func (s *voiceService) handleFlightNote(op *voiceOperation, name string, args object) object {
+	if op == nil || s.operation != op || op.ctx.Err() != nil {
+		return object{"result": "unavailable"}
+	}
+	return op.fixtureApplication().pilot.HandleFlightNote(op.fixtureApplication().store, name, args, newConversationID)
 }

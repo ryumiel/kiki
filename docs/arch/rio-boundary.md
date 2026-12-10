@@ -124,7 +124,7 @@ offers authorized at that stage.
 | Registered instructions and capabilities | The [client activity owner](../../kiki-rio/internal/voice/client_activity.go) or the [Integration publication](../../crates/kiki-runtime/src/application/integration/activity.rs) supplies the definition and catalog. |
 | General conversation and application tools | The [Kiki interaction policy](../../kiki-rio/internal/kikiapp/interaction.go) supplies General preferences and service-owned offers where the application enables them. OpenAI General retains its end tool. |
 | Standalone Core compatibility | The [DCS route](../../kiki-rio/internal/voice/dcs_interaction.go) supplies the admitted definition, verifies authority and qualifies observations against Core. |
-| Pilot alerts | The [Kiki alert policy](../../kiki-rio/internal/kikiapp/alerts.go) evaluates threshold announcements and warning transitions. The voice service applies Core binding changes, retains alert state for the operation and gates speech through the current output slot. |
+| Pilot alerts, flight notes and mission reminders | The [Core module policy](../../kiki-rio/internal/coremodule/pilot_policy.go) owns operation-scoped application state and returns tool results or announcements. Rio owns the output slot and schedules announcements with the same input and playback rules as other conversation output. |
 | Training composition | Frontend and Integration use the same [native Training owner](../../crates/kiki-desktop/src/client_training.rs) for role inputs, scene and progression. Rio runs generic model tasks, speech synthesis and playback receipt validation. Standalone Training requires the protected owner before voice Start. |
 | Provider encoding and settlement | The OpenAI and Grok codecs own event shape, correlation and history edits. The client activity model task forwards correlated argument deltas only for opted-in public output. Rio owns cancellation and settles already dispatched effects under their original authority. |
 
@@ -136,8 +136,13 @@ loopback endpoints, peer credential proof, and Core transport. The
 binding, supplies instructions and authorized tool descriptors, verifies
 scoped observations, and settles dispatched Core calls. The voice service
 owns the peer and playback lifetimes and passes the composed turn to either
-provider. Supervised Integration obtains its Core
-publication through the verified supervisor attachment.
+provider. Paired and supervised Integration use the same relay handling after
+attachment verification. The [Core module](../../kiki-rio/internal/coremodule/publication_policy.go)
+provides relay catalog validation and result interpretation. Shared relay
+processing checks attachment authority, publication and generation binding before
+dispatch. It settles late or uncertain effects using the original call and
+conversation identities. Manual snapshots and accepted relay observations feed
+the same application policy.
 
 The [provider input type](../../kiki-rio/internal/interaction/definition.go)
 carries the admitted revision inside Rio. The adapters encode instructions and
