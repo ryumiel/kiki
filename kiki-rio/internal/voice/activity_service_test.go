@@ -126,7 +126,7 @@ func TestCoreRelayValidityProofsRejectSupersededScopes(t *testing.T) {
 func TestConsumedRelayCorrectionDoesNotRetireNewSpeech(t *testing.T) {
 	mission := "Elvis54"
 	binding := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
-	relay := &attachedCoreRelay{mission: object{"core_instance_id": "core", "mission_id": mission, "generation": 1, "player_revision": 1}, validity: map[string]string{"bios": "2"}}
+	relay := &attachedCoreRelay{payload: integrationRelayPayload, mission: object{"core_instance_id": "core", "mission_id": mission, "generation": 1, "player_revision": 1}, validity: map[string]string{"bios": "2"}}
 	proof := &relayProofNode{proof: observationProof{Binding: binding, Scopes: map[string]string{"bios": "1"}}}
 	p := &voiceAttachment{}
 	correction := &outputCorrection{origin: p, consumed: true, delivery: &deliveryState{coreRelaySpeech: coreRelayReadSpeech{relay: relay}, relayProofs: proof}}
@@ -824,6 +824,7 @@ func TestCoreWithdrawalDoesNotReplyAfterActivityBroadcastDetachesProvider(t *tes
 	t.Cleanup(func() { cancel(); s.workers.Wait() })
 	s.shared.open()
 	enrollment := make(chan struct{})
+	s.config.relayPayload = integrationRelayPayload
 	s.config.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
 		return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture Core"}, e.revoked == enrollment
 	}
@@ -1083,6 +1084,7 @@ func testActivityRelayReceipt(t *testing.T, supervised bool) {
 		p.conn = owner
 		p.capabilityEnrollment.device, p.capabilityEnrollment.revoked = owner.PairingCapabilityEnrollment()
 	} else {
+		s.config.relayPayload = integrationRelayPayload
 		s.config.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
 			return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture Core"}, e.revoked == enrollment
 		}

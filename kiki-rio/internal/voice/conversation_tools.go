@@ -2,8 +2,6 @@ package voice
 
 import (
 	"encoding/json"
-
-	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 var rioConversationTools = []object{
@@ -35,14 +33,15 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 		return
 	}
 	arguments := []byte(call.Arguments)
-	if (isRioLocalTool(call.Name) || p.capabilityEnrollment.active()) && uniqueVoiceFields(arguments) &&
+	applicationTool := op.application != nil && op.application.ownsLocalTool(call.Name)
+	if (applicationTool || isRealTimerTool(call.Name) || p.capabilityEnrollment.active()) && uniqueVoiceFields(arguments) &&
 		json.Unmarshal(arguments, &args) == nil && args != nil {
 		switch {
 		case isRealTimerTool(call.Name):
 			result = s.handleRealTimer(op, call.Name, args)
-		case coremodule.IsPilotTool(call.Name):
+		case applicationTool:
 			if op.ctx.Err() == nil {
-				result = op.corePolicy.HandleTool(call.Name, args, newConversationID, s.noteStore, op)
+				result = op.application.localTool(call.Name, args)
 			} else {
 				result = object{"result": "unavailable"}
 			}

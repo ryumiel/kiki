@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 	"strings"
 	"testing"
 	"time"
@@ -68,7 +69,7 @@ func withoutRioReminders(tools []any) []any {
 	var remaining []any
 	for _, tool := range tools {
 		name, _ := tool.(object)["name"].(string)
-		if !isRioLocalTool(name) {
+		if !isRealTimerTool(name) && !coremodule.IsPilotTool(name) {
 			remaining = append(remaining, tool)
 		}
 	}

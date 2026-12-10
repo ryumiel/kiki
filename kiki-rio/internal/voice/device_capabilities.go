@@ -14,8 +14,6 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 const (
@@ -317,15 +315,6 @@ func validCapabilityArguments(definition, args object) bool {
 
 // Core descriptors use the known DCS schemas. Device publications continue to
 // use the primitive capabilityDescriptor contract above.
-// The module checks the pinned schemas. The shared boundary still validates
-// identifiers before considering the Integration-specific fallback.
-func coreDCSDescriptor(value object) (object, bool) {
-	if !isCapabilityID(value["id"]) {
-		return nil, false
-	}
-	return coremodule.StructuredRelayDescriptor(value)
-}
-
 // Core revalidates argument types and nested selectors against its own
 // contract. Admission here checks the outer argument names and requirements.
 func validCoreArguments(definition, args object) bool {
@@ -377,10 +366,10 @@ func validPublicationContext(v any) bool {
 }
 
 func capabilityDescriptors(raw []any) ([]object, bool) {
-	return publicationDescriptors(raw, false)
+	return (relayPayloadPolicy{}).descriptors(raw, false)
 }
 
-func publicationDescriptors(raw []any, core bool) ([]object, bool) {
+func (d relayPayloadPolicy) descriptors(raw []any, core bool) ([]object, bool) {
 	if len(raw) > maxCapabilities {
 		return nil, false
 	}
@@ -398,7 +387,10 @@ func publicationDescriptors(raw []any, core bool) ([]object, bool) {
 				return nil, false
 			}
 			if purpose, exists := definition["purpose"]; exists {
-				purpose, valid := coremodule.LegacyPublicationPurpose(purpose)
+				if d.purpose == nil {
+					return nil, false
+				}
+				purpose, valid := d.purpose(purpose)
 				if !valid || definition["readOnly"] != true {
 					return nil, false
 				}
@@ -413,7 +405,7 @@ func publicationDescriptors(raw []any, core bool) ([]object, bool) {
 		}
 		descriptor, ok := capabilityDescriptor(definition)
 		if !ok && core {
-			descriptor, ok = coreDCSDescriptor(definition)
+			descriptor, ok = d.structured(definition)
 		}
 		if !ok {
 			return nil, false

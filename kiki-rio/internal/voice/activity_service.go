@@ -211,8 +211,7 @@ func activityStartStatus(r activityStartResult) string {
 
 func (s *voiceService) activitySelectionChanged() {
 	if s.operation != nil {
-		s.reconcileConditionalPublication(s.operation, nil, false)
-		s.reconcileNotePublication(s.operation, nil, false)
+		s.operation.reconcileApplication(nil, false)
 	}
 	a := &s.activities
 	a.selectionRevision++

@@ -2,8 +2,6 @@ package voice
 
 import (
 	"strings"
-
-	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 // timerExpired reaches the service's serialized event loop. The originating
@@ -27,17 +25,18 @@ func (s *voiceService) onTimerExpired(e timerExpired) {
 			return
 		}
 		delete(op.realTimers, e.timerID)
-	case "mission":
+	default:
 		if e.instance != "" && (op.dcsCurrent == nil || op.dcsCurrent.Binding.Instance != e.instance) {
 			return
 		}
-		reminder, registered := op.coreTimers.Expire(e.timerID)
+		if op.application == nil {
+			return
+		}
+		reminder, registered := op.application.expireTimer(e.timerID, e.kind)
 		if !registered {
 			return
 		}
 		e.reminder = reminder
-	default:
-		return
 	}
 	op.pendingTimerSpeech = append(op.pendingTimerSpeech, e)
 }
@@ -53,16 +52,9 @@ func (call *dcsToolCall) timerName() string {
 	return call.Name
 }
 
-func (op *voiceOperation) finishMissionTimerStart(call *dcsToolCall) {
-	op.coreTimers.Finish(call)
-}
-
-func (s *voiceService) recordMissionTimerResult(op *voiceOperation, call *dcsToolCall, result object) {
-	if call == nil {
-		return
-	}
-	if id := op.coreTimers.AcceptResult(call.timerName(), call.Arguments, result); id != "" {
-		s.onTimerExpired(timerExpired{operation: op, timerID: id, kind: coremodule.MissionTimerNotice})
+func (op *voiceOperation) finishApplicationTool(call *dcsToolCall) {
+	if op.application != nil {
+		op.application.finishTool(call)
 	}
 }
 
@@ -82,16 +74,14 @@ func (s *voiceService) advanceTimerSpeech() {
 	}
 	e := op.pendingTimerSpeech[0]
 	op.pendingTimerSpeech = op.pendingTimerSpeech[1:]
-	op.corePolicy.NoticeDelivered(e.kind, e.timerID)
 	text := e.reminder
-	switch e.kind {
-	case "real":
+	if e.kind == "real" {
 		text = "Your timer is complete."
 		if reminder := strings.TrimSpace(e.reminder); reminder != "" {
 			text += " " + reminder
 		}
-	case coremodule.MissionTimerNotice:
-		text = coremodule.MissionTimerAnnouncement(e.reminder)
+	} else if op.application != nil {
+		text = op.application.noticeSpeech(e.kind, e.timerID, text)
 	}
 
 	s.nextToken++
@@ -105,11 +95,11 @@ func (s *voiceService) advanceTimerSpeech() {
 	}
 }
 
-func (op *voiceOperation) QueueNotice(n coremodule.Notice) {
-	op.pendingTimerSpeech = append(op.pendingTimerSpeech, timerExpired{operation: op, timerID: n.ID, kind: n.Group, reminder: n.Text})
+func (op *voiceOperation) enqueueNotice(group, id, text string) {
+	op.pendingTimerSpeech = append(op.pendingTimerSpeech, timerExpired{operation: op, timerID: id, kind: group, reminder: text})
 }
 
-func (op *voiceOperation) DiscardNotices(group, id string) {
+func (op *voiceOperation) discardNotices(group, id string) {
 	pending := op.pendingTimerSpeech[:0]
 	for _, event := range op.pendingTimerSpeech {
 		if event.kind != group || (id != "" && event.timerID != id) {

@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 // Context snapshots and events share the Core-owned observation. A gap or
@@ -179,20 +177,13 @@ func (s *voiceService) updateDCSContext(op *voiceOperation, current *coreContext
 		}
 	}
 	op.dcsCurrent = current
-	var policyBinding coreBinding
-	unavailable := current == nil || current.Lifecycle.Status == "unknown"
-	if current != nil && current.Usable() {
-		policyBinding = current.Binding
-	}
-	op.corePolicy.ReconcileCondition(policyBinding, unavailable, false, op)
-	op.corePolicy.ReconcileNote(s.noteStore, policyBinding, unavailable, op)
 	if current != nil && current.Usable() {
 		for _, id := range current.MissionTimerCompletions {
 			s.onTimerExpired(timerExpired{operation: op, timerID: id, kind: "mission", instance: current.Binding.Instance})
 		}
-		if current.PilotAlertObservation != nil {
-			op.corePolicy.ApplyPilotObservation(s.noteStore, current.Binding, current.PilotAlertObservation, op)
-		}
+	}
+	if op.application != nil {
+		op.application.observeSnapshot(current)
 	}
 	if p := s.current; p != nil && previous != nil && previous.Usable() {
 		if current == nil || !current.Usable() || !previous.Binding.Matches(current.Binding) || s.dcsObservationWithdrawn(p, *current) {
@@ -219,8 +210,9 @@ func (s *voiceService) updateDCSContext(op *voiceOperation, current *coreContext
 func (op *voiceOperation) changeMission() {
 	op.dcsMissionVersion++
 	op.dcsMissionEpoch++
-	op.coreTimers.Reset()
-	op.DiscardNotices(coremodule.MissionTimerNotice, "")
+	if op.application != nil {
+		op.application.resetMission()
+	}
 }
 
 func (s *voiceService) dcsObservationWithdrawn(p *voiceAttachment, current coreContext) bool {
@@ -333,12 +325,12 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 	s.settleDCSOutcome(event)
 	g := event.generation
 	op := event.operation
-	defer op.finishMissionTimerStart(event.call)
+	defer op.finishApplicationTool(event.call)
 	if s.operation != op || g.dcs.actionAuthorityRevoked() {
 		return
 	}
-	if g.dcs.missionEpoch == op.dcsMissionEpoch && (event.call == nil || event.call.timerName() != coremodule.StartMissionTimer || op.coreTimers.PendingStarts[event.call]) {
-		s.recordMissionTimerResult(op, event.call, event.result)
+	if g.dcs.missionEpoch == op.dcsMissionEpoch && op.application != nil && op.application.acceptsToolResult(event.call) {
+		op.application.applyToolResult(event.call, event.result)
 	}
 
 	if event.result["reason"] == "context_changed" {

@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 // The owner builds the catalog before committing input. Provider readers and
@@ -108,7 +106,9 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 					continue
 				}
 				// Older Integration peers supply role markers instead of activity instructions.
-				catalog.instructions += coremodule.LegacyPublicationHint(d["purpose"], name)
+				if hint := core.payload.hint; hint != nil {
+					catalog.instructions += hint(d["purpose"], name)
+				}
 			}
 			break
 		}

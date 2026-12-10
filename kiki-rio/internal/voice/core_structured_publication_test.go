@@ -70,6 +70,7 @@ func TestSharedRelayForwardsStructuredSelectors(t *testing.T) {
 	t.Cleanup(func() { cancel(); service.workers.Wait() })
 	service.shared.open()
 	enrollment := make(chan struct{})
+	service.config.relayPayload = integrationRelayPayload
 	service.config.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
 		return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture Core"}, e.revoked == enrollment
 	}

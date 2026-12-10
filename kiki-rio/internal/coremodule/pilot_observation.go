@@ -36,7 +36,7 @@ func (p *PilotPolicy) ApplyPilotObservation(store NoteStore, binding Binding, ob
 	p.ObserveNote(store, ProjectCoreNote(observation.NoteObservation, binding), notices)
 }
 
-func (p *PilotPolicy) ReconcileCondition(binding Binding, unavailable, publication bool, notices NoticeSink) {
+func (p *PilotPolicy) ReconcileCondition(binding Binding, unavailable bool, notices NoticeSink) {
 	if !binding.Matches(binding) {
 		p.ObserveCondition(ConditionalObservation{Unavailable: unavailable}, notices)
 		return
@@ -45,12 +45,10 @@ func (p *PilotPolicy) ReconcileCondition(binding Binding, unavailable, publicati
 		p.ObserveCondition(ConditionalObservation{}, notices)
 		return
 	}
-	if publication {
-		for _, alert := range p.ConditionalAlerts {
-			if !alert.Binding.Matches(binding) {
-				p.ObserveCondition(ConditionalObservation{}, notices)
-				return
-			}
+	for _, alert := range p.ConditionalAlerts {
+		if !alert.Binding.Matches(binding) {
+			p.ObserveCondition(ConditionalObservation{}, notices)
+			return
 		}
 	}
 }

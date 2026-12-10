@@ -4,8 +4,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
 const (
@@ -29,12 +27,12 @@ func isActivityCommand(kind string) bool {
 	return false
 }
 
-func decodeActivityCommand(line []byte, m object, kind string, shared bool) (command, error) {
+func (d relayPayloadPolicy) decodeActivityCommand(line []byte, m object, kind string, shared bool) (command, error) {
 	if !shared {
 		return command{}, errWire
 	}
 	if kind == coreRelayPublish {
-		return decodeCapabilityPublication(line, shared)
+		return d.decodeCapabilityPublication(line, shared)
 	}
 	if !uniqueCapabilityFields(line) {
 		return command{}, errWire
@@ -60,7 +58,7 @@ func decodeActivityCommand(line []byte, m object, kind string, shared bool) (com
 			relayPublicationID(m["publication_id"]) != 0 && validRelayObservationValidity(m["observation_validity"])
 	case coreRelayAlertObservation:
 		valid = fields(m, "type provider_id publication_id observation", "") && operation(m["provider_id"]) &&
-			relayPublicationID(m["publication_id"]) != 0 && coremodule.ValidPilotAlertObservation(m["observation"])
+			relayPublicationID(m["publication_id"]) != 0 && d.validObservation != nil && d.validObservation(m["observation"])
 	}
 	if !valid {
 		return command{}, errWire
@@ -97,7 +95,7 @@ func activityText(v any) bool {
 	return ok && s != "" && utf8.RuneCountInString(s) <= 128 && !strings.ContainsRune(s, 0)
 }
 
-func validCoreRelayPublication(m object) bool {
+func (d relayPayloadPolicy) validCoreRelayPublication(m object) bool {
 	if !fields(m, "type request_id core_instance_id capabilities mission_state context", "previous_publication_id observation_validity activity_definition") || !activityText(m["core_instance_id"]) {
 		return false
 	}
@@ -118,7 +116,7 @@ func validCoreRelayPublication(m object) bool {
 	if !ok {
 		return false
 	}
-	if _, ok := publicationDescriptors(items, true); !ok || !validPublicationContext(m["context"]) {
+	if _, ok := d.descriptors(items, true); !ok || !validPublicationContext(m["context"]) {
 		return false
 	}
 	state, ok := m["mission_state"].(object)

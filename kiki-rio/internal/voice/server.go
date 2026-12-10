@@ -17,7 +17,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
@@ -81,6 +80,8 @@ type serviceConfig struct {
 	afterInterruptionResult  func(interruptionWriteResult, bool)
 	lifecycle                *Lifecycle
 	foreground               *frontendLifetime
+	relayPayload             relayPayloadPolicy
+	application              func(*voiceOperation, flightNoteStore) operationApplicationPolicy
 	coreRelayGrant           func(capabilityEnrollment) (coreRelayGrant, bool)
 }
 
@@ -398,11 +399,10 @@ type pilotTurn struct {
 
 type voiceOperation struct {
 	activityOwner      *clientActivity
-	corePolicy         coremodule.PilotPolicy
+	application        operationApplicationPolicy
 	realTimers         map[string]*time.Timer
 	pendingTimerSpeech []timerExpired
 
-	coreTimers             coremodule.MissionTimers[*dcsToolCall]
 	hostedTraining         *hostedTraining
 	briefing               *hostedBriefingStart
 	sharedID               string
@@ -786,7 +786,7 @@ func (g *generation) hasPendingTool() bool {
 	return g.dcsPendingCall != nil || g.clockPendingCall != ""
 }
 
-func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result error) {
+func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result error) {
 	if cfg.mode == "" {
 		cfg.mode = "general"
 	}
@@ -1406,7 +1406,7 @@ func (s *voiceService) attach(conn net.Conn) bool {
 }
 
 func (s *voiceService) readAttachment(p *voiceAttachment, shared bool) {
-	err := readVoiceCommands(p.conn, shared, func(c command) bool {
+	err := s.config.relayPayload.readVoiceCommands(p.conn, shared, func(c command) bool {
 		if !s.post(s.ctx, readCommand{p, c}) {
 			return false
 		}
@@ -1457,7 +1457,7 @@ func (s *voiceService) claimMediaOwner(p *voiceAttachment) {
 	s.broadcastVoiceState(p)
 }
 
-func readVoiceCommands(conn net.Conn, shared bool, forward func(command) bool) error {
+func (d relayPayloadPolicy) readVoiceCommands(conn net.Conn, shared bool, forward func(command) bool) error {
 	if err := conn.SetReadDeadline(time.Now().Add(helloTimeout)); err != nil {
 		return err
 	}
@@ -1468,7 +1468,7 @@ func readVoiceCommands(conn net.Conn, shared bool, forward func(command) bool) e
 		if err != nil {
 			return err
 		}
-		c, err := decodeShared(line, shared)
+		c, err := d.decodeShared(line, shared)
 		if err != nil {
 			return err
 		}
@@ -1971,6 +1971,9 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 	ctx, cancel := context.WithCancel(lifetime)
 	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel, dcsActions: hosted == nil && p.dcsActions,
 		sharedID: s.shared.id, hostedTraining: hosted, briefing: briefing, activityOwner: activityOwner}
+	if s.config.application != nil && (p.shared || s.config.dcs != nil) {
+		op.application = s.config.application(op, s.noteStore)
+	}
 	s.operation = op
 	if p.shared {
 		op.lastSharedFlight = s.selectedFlightBinding()
@@ -3746,8 +3749,8 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
 	if reserved {
 		s.pendingOutcomes++
 	}
-	if call.timerName() == coremodule.StartMissionTimer {
-		op.coreTimers.Start(call)
+	if op.application != nil {
+		op.application.startTool(call)
 	}
 	if g.activityBound {
 		s.dispatchPublishedTool(g, op, call, reserved)
