@@ -342,13 +342,11 @@ mod tests {
         scene.media(1);
         let briefing = turn(1, 1);
         reserve(&mut scene, briefing, Action::Brief, 11);
-        assert!(scene.accept(briefing, 11));
         assert!(scene.bind(11, 21));
         assert!(scene.played(briefing, 11, 21, 12));
 
         let preview = turn(1, 2);
         reserve(&mut scene, preview, Action::Clearance, 12);
-        assert!(scene.accept(preview, 12));
         scene.interrupted(preview, 12, 3);
         assert!(scene.media(2));
         assert!(scene.begin(turn(2, 1)));

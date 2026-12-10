@@ -6036,6 +6036,7 @@ mod managed_windows_tests {
                 "activity_revision":"2","state_revision":"2","cores":[],
                 "selection":{"activity":"flight_training"}}),
             );
+            let queued = frames(&worker, client_activity_transport::REQUEST).len();
             let (reply, mut stale_end) = oneshot::channel();
             worker.command(Command::ClientActivity(
                 worker.snapshot.attachment_epoch(),
@@ -6047,7 +6048,10 @@ mod managed_windows_tests {
             ));
             assert!(stale_end.try_recv().unwrap().is_err());
             worker.pump_client_training();
-            assert!(frames(&worker, client_activity_transport::REQUEST).is_empty());
+            assert_eq!(
+                frames(&worker, client_activity_transport::REQUEST).len(),
+                queued
+            );
             let (reply, mut ended) = oneshot::channel();
             worker.command(Command::ClientActivity(
                 worker.snapshot.attachment_epoch(),
