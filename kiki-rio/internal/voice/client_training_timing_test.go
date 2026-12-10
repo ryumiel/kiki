@@ -23,7 +23,7 @@ func TestTrainingOwnerTimingComparison(t *testing.T) {
 	})
 	t.Run("hosted/interruption", func(t *testing.T) {
 		testTrainingStreamPreview(t, true, false, false, true, false, false)
-		t.Log("hosted: interruption admitted the next input while Director completion was held; retired prefix earned no playback credit")
+		t.Log("hosted: interruption admitted the next input while Director completion was held; releasing the old terminal yielded no further synthesis, PCM, completion or playback credit")
 	})
 	t.Run("native/onset", func(t *testing.T) { testStagedTrainingTiming(t, false) })
 	t.Run("native/interruption", func(t *testing.T) { testStagedTrainingTiming(t, true) })

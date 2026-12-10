@@ -107,6 +107,9 @@ func (s *voiceService) handleClientActivity(p *voiceAttachment, m object) error 
 
 func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object) string {
 	if m["op"] == "register" {
+		if p.activityObserver && m["driven"] != true {
+			return "unavailable"
+		}
 		if m["driven"] == true && !slices.Contains(p.activityFeatures, clientActivityOwnerFeature) {
 			return "unavailable"
 		}
@@ -224,6 +227,12 @@ func makeClientActivityDefinition(p *voiceAttachment, m object) *clientActivityD
 		definition.tools[name] = capabilitySelection{p.publication, entry}
 	}
 	return definition
+}
+
+func (s *voiceService) retireFailedDrivenActivity() {
+	if a := s.activities.client; a != nil && a.definition.driven && a.incarnation != "" {
+		s.retireClientActivityOwner(a.definition.publication.peer, true)
+	}
 }
 
 func (s *voiceService) retireClientActivityOwner(p *voiceAttachment, lost bool) {

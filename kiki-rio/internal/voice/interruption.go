@@ -288,7 +288,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	}
 	// The writer cannot claim the next queued PCM frame after this report wins.
 	p.epoch.revoked.Store(true)
-	if delivery.role || delivery.instructor {
+	if delivery.role || delivery.instructor || delivery.activityOutput != nil {
 		s.stopRoleTimer(op)
 	}
 	if delivery.role {

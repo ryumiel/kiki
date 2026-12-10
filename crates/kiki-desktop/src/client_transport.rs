@@ -1317,7 +1317,16 @@ impl Worker {
             return;
         };
         let mut fields = json!({"version":version});
-        if self.shared_stream {
+        if self.shared_stream && self.endpoint.observes_training() {
+            fields["optional_features"] = json!([
+                device_capabilities::FEATURE,
+                client_activity_transport::FEATURE,
+                client_training::FEATURE,
+                client_training::OBSERVER_FEATURE,
+                voice_handoff::FEATURE,
+                activity::FEATURE
+            ]);
+        } else if self.shared_stream {
             fields["optional_features"] = json!([
                 native_client::CONFIRMATION_FEATURE,
                 device_capabilities::FEATURE,
@@ -1328,16 +1337,11 @@ impl Worker {
                 device_capabilities::SAVED_PROGRAMS,
                 device_capabilities::SAVED_SHORTCUTS
             ]);
-            if self.endpoint.observes_training() {
-                fields["optional_features"]
-                    .as_array_mut()
-                    .expect("feature array")
-                    .push(json!(client_training::OBSERVER_FEATURE));
-            }
         }
         #[cfg(windows)]
         if let Some(features) = fields
             .get_mut("optional_features")
+            .filter(|_| !self.endpoint.observes_training())
             .and_then(Value::as_array_mut)
         {
             features.push(json!(device_capabilities::SAVED_CATALOG_REFRESH));
@@ -2983,7 +2987,10 @@ impl Worker {
     }
 
     fn refresh_device_clock(&mut self) {
-        if self.device_capabilities.negotiated() && self.shared_cursor.ready().is_some() {
+        if !self.endpoint.observes_training()
+            && self.device_capabilities.negotiated()
+            && self.shared_cursor.ready().is_some()
+        {
             let offset = (self.clock_source)().map(|s| s.offset().local_minus_utc());
             if self.clock_offset != Some(offset) {
                 self.publish_catalog_with_offset(offset);
@@ -2999,20 +3006,23 @@ impl Worker {
 
     fn publish_catalog_with_offset(&mut self, offset: Option<i32>) -> bool {
         self.clock_offset = Some(offset);
-        let mut publication = device_capabilities::clock_catalog(offset);
-        self.client_activity.extend_catalog(&mut publication);
-        #[cfg(windows)]
-        let publication = {
-            let mut publication = publication;
-            if let Some(device) = self.catalogs.device() {
-                publication["context"]["device"] = json!(device);
-            }
-            if let Some(items) = publication["capabilities"].as_array_mut() {
-                if let Some(catalog) = &self.catalogs.programs {
-                    items.extend_from_slice(catalog.descriptions());
+        let publication = if self.endpoint.observes_training() {
+            json!({"context": {}, "capabilities": []})
+        } else {
+            let mut publication = device_capabilities::clock_catalog(offset);
+            self.client_activity.extend_catalog(&mut publication);
+            #[cfg(windows)]
+            {
+                if let Some(device) = self.catalogs.device() {
+                    publication["context"]["device"] = json!(device);
                 }
-                if let Some(catalog) = &self.catalogs.shortcuts {
-                    items.extend_from_slice(catalog.descriptions());
+                if let Some(items) = publication["capabilities"].as_array_mut() {
+                    if let Some(catalog) = &self.catalogs.programs {
+                        items.extend_from_slice(catalog.descriptions());
+                    }
+                    if let Some(catalog) = &self.catalogs.shortcuts {
+                        items.extend_from_slice(catalog.descriptions());
+                    }
                 }
             }
             publication
@@ -5979,6 +5989,10 @@ mod managed_windows_tests {
             );
             worker.receive(json!({"type":"conversation_ready","conversation_id":SHARED_CONVERSATION,"seq":"0"}));
             let publication = frames(&worker, "capability_publish_v2").pop().unwrap();
+            if integration {
+                assert_eq!(publication["context"], json!({}));
+                assert_eq!(publication["capabilities"], json!([]));
+            }
             worker.receive(
                 json!({"type":"capability_publish_reply","request_id":publication["request_id"],
                 "result":"ok","provider_id":"22222222222222222222222222222222",

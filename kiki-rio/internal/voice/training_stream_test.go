@@ -56,6 +56,7 @@ func testTrainingStreamPreview(t *testing.T, releaseFinal, contradict, mismatch,
 	phrases := make(chan string, 2)
 	drained := make(chan struct{}, 1)
 	release := make(chan struct{})
+	terminalSettled := make(chan struct{})
 	recoveryStarted := make(chan struct{}, 1)
 	clock := newInterruptionClock()
 	recoveryRelease := make(chan struct{})
@@ -115,6 +116,7 @@ func testTrainingStreamPreview(t *testing.T, releaseFinal, contradict, mismatch,
 		b, _ := json.Marshal(terminal)
 		c.Write(ctx, websocket.MessageText, b)
 		c.Read(ctx)
+		close(terminalSettled)
 	}))
 	defer func() { close(release); server.CloseClientConnections(); server.Close() }()
 	f := newTrainingRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) {
@@ -319,6 +321,18 @@ func testTrainingStreamPreview(t *testing.T, releaseFinal, contradict, mismatch,
 		recoveryRelease <- struct{}{}
 		p.reply(6)
 		p.status(op, true, false)
+		release <- struct{}{}
+		select {
+		case <-terminalSettled:
+		case <-f.ctx.Done():
+			t.Fatal("retired Director terminal did not settle")
+		}
+		heartbeat(p) // The retired terminal sends no PCM or output completion.
+		select {
+		case phrase := <-phrases:
+			t.Fatalf("retired terminal entered synthesis: %q", phrase)
+		default:
+		}
 		p.send(object{"type": "playback", "operation_id": op, "output_id": first["output_id"], "played_samples": 1, "state": "complete"})
 		heartbeat(p)
 		select {

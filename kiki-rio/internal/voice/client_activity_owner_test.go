@@ -288,12 +288,17 @@ func activityOwnerFixtureConfig() serviceConfig {
 
 func startActivityOwnerFixture(t *testing.T, cfg serviceConfig) net.Listener {
 	t.Helper()
+	return startActivityOwnerFixtureOnEnrollment(t, cfg, nil)
+}
+
+func startActivityOwnerFixtureOnEnrollment(t *testing.T, cfg serviceConfig, enrollment *capabilityEnrollment) net.Listener {
+	t.Helper()
 	socket, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { socket.Close() })
-	ln := &capabilityFixtureListener{Listener: socket}
+	ln := &capabilityFixtureListener{Listener: socket, enrollment: enrollment}
 	t.Cleanup(startTestVoice(t, t.Context(), func(ctx context.Context) error { return serveVoice(ctx, ln, cfg) }))
 	return ln
 }
@@ -387,6 +392,45 @@ func TestClientActivityOwnerEndFencesQueuedWork(t *testing.T) {
 	}
 }
 
+func TestClientActivityObserverSharesEnrollmentWithoutTakingPublication(t *testing.T) {
+	for _, first := range []string{"media", "observer"} {
+		t.Run(first, func(t *testing.T) {
+			enrollment := &capabilityEnrollment{device: [16]byte{1}, revoked: make(chan struct{})}
+			ln := startActivityOwnerFixtureOnEnrollment(t, activityOwnerFixtureConfig(), enrollment)
+			var primary, observer *ownerFixturePeer
+			if first == "observer" {
+				observer = attachOwnerFixture(t, ln, true)
+				primary = attachOwnerFixture(t, ln, false)
+			} else {
+				primary = attachOwnerFixture(t, ln, false)
+				observer = attachOwnerFixture(t, ln, true)
+			}
+			if primary.voiceState["role"] != "owner" || observer.voiceState["role"] == "owner" {
+				t.Fatal("roles competed for voice", primary.voiceState, observer.voiceState)
+			}
+			publish := func(p *ownerFixturePeer, result string) {
+				p.send(object{"type": capabilityPublish, "request_id": 71, "capabilities": []object{},
+					"context": object{"device": "Fixture device"}})
+				p.until("capability_publish_reply", object{"request_id": float64(71), "result": result})
+			}
+			publish(primary, "ok")
+			publish(observer, "invalid")
+			started := observer.admission()
+			primary.c.Close()
+			replacement := attachOwnerFixture(t, ln, false)
+			publish(replacement, "ok")
+			observer.answer(observer.request("end", object{"incarnation": started["incarnation"]}), "ok")
+
+			retired := observer.admission()
+			newObserver := attachOwnerFixture(t, ln, true)
+			publish(replacement, "ok")
+			if newObserver.admission()["incarnation"] == retired["incarnation"] {
+				t.Fatal("replacement observer inherited the prior drill")
+			}
+		})
+	}
+}
+
 func TestClientActivityObserverWithoutAdaptersCannotClaimMedia(t *testing.T) {
 	cfg := activityOwnerFixtureConfig()
 	cfg.activityModel = nil
@@ -434,6 +478,99 @@ func TestClientActivityOwnerFailedSpeechRetiresDrill(t *testing.T) {
 	if initial["incarnation"] == fresh["incarnation"] {
 		t.Fatal("a new Start inherited the failed drill")
 	}
+}
+
+func TestClientActivityOwnerPlaybackDeadlineRetiresIncompleteDrill(t *testing.T) {
+	cfg := activityOwnerFixtureConfig()
+	clock := newInterruptionClock()
+	cfg.roleNow = clock.now
+	cfg.roleTimer = func(duration time.Duration) (<-chan time.Time, func()) {
+		if duration != 60*time.Second {
+			t.Error("incorrect Training delivery deadline", duration)
+		}
+		return clock.tick, func() {}
+	}
+	p := attachOwnerFixture(t, startActivityOwnerFixture(t, cfg), false)
+	initial := p.admission()
+	p.startVoice()
+	media := p.until("client_activity_fact", object{"event": "media"})
+	id := p.request("speak", ownerMediaTask(media, "0", "synthetic briefing"))
+	done := p.until("output_done", nil)
+	p.answer(id, "executed")
+	p.send(object{"type": "playback", "operation_id": media["operation_id"],
+		"output_id": done["output_id"], "state": "playing", "played_samples": 1})
+	p.send(object{"type": "heartbeat"})
+	p.until("heartbeat", nil)
+	clock.nanos.Add(int64(60 * time.Second))
+	clock.tick <- clock.now()
+	p.until("output_abort", object{"reason": "training_voice_unavailable"})
+	p.untilWithout("activity_state", object{"selection": nil, "unavailable_client_activity": "flight_training"}, "client_activity_fact")
+	p.send(object{"type": "playback", "operation_id": media["operation_id"], "output_id": done["output_id"],
+		"state": "complete", "played_samples": done["final_samples"]})
+	p.send(object{"type": "heartbeat"})
+	p.untilWithout("heartbeat", nil, "client_activity_fact", "output_audio", "output_done")
+	if p.admission()["incarnation"] == initial["incarnation"] {
+		t.Fatal("fresh Start reused the expired drill")
+	}
+}
+
+func TestClientActivityOwnerRequiredVoiceLossRequiresFreshStart(t *testing.T) {
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &capabilityFixtureListener{Listener: ln}
+	}, nil, func(cfg *serviceConfig) {
+		owner := activityOwnerFixtureConfig()
+		cfg.activityModel, cfg.activitySpeech = owner.activityModel, owner.activitySpeech
+	})
+	p := attachOwnerFixture(t, f.ln, false)
+	initial := p.admission()
+	p.startVoice()
+	f.watch(f.peers)
+	media := p.until("client_activity_fact", object{"event": "media"})
+	id := p.request("speak", ownerMediaTask(media, "0", "synthetic briefing"))
+	done := p.until("output_done", nil)
+	p.answer(id, "executed")
+	p.send(object{"type": "playback", "operation_id": media["operation_id"],
+		"output_id": done["output_id"], "state": "complete", "played_samples": done["final_samples"]})
+	p.until("client_activity_fact", object{"event": "played", "request_id": float64(id)})
+	if err := f.wire.CloseNow(); err != nil {
+		t.Fatal(err)
+	}
+	p.until("activity_state", object{"selection": nil, "unavailable_client_activity": "flight_training"})
+	if p.admission()["incarnation"] == initial["incarnation"] {
+		t.Fatal("fresh Start reused the retired drill")
+	}
+}
+
+func TestClientActivityOwnerRejectsDigitalSilenceBeforeProviderCommit(t *testing.T) {
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &capabilityFixtureListener{Listener: ln}
+	}, nil, func(cfg *serviceConfig) {
+		owner := activityOwnerFixtureConfig()
+		cfg.activityModel, cfg.activitySpeech = owner.activityModel, owner.activitySpeech
+	})
+	p := attachOwnerFixture(t, f.ln, false)
+	p.admission()
+	p.startVoice()
+	f.watch(f.peers)
+	media := p.until("client_activity_fact", object{"event": "media"})
+	op := media["operation_id"]
+	p.send(object{"type": "utterance_start", "request_id": 102, "operation_id": op,
+		"utterance_id": 1, "interruption": object{"kind": "none"}})
+	p.until("reply", object{"request_id": float64(102), "result": "ok"})
+	const samples = 2400
+	pcm := make([]byte, samples*2)
+	for start := 0; start < len(pcm); start += maxFrame * 2 {
+		sendInputFrame(p.peer, op, 1, start/2, pcm[start:min(start+maxFrame*2, len(pcm))])
+		f.wsCommand("input_audio_buffer.append")
+	}
+	endInput(p.peer, op, 103, 1, samples)
+	p.untilWithout("reply", object{"request_id": float64(103), "result": "not_ready"}, "client_activity_fact")
+	f.wsCommand("input_audio_buffer.clear")
+	f.provider(f.cleared())
+	f.provider(pilotFinal("unowned-silence", trainingLessonInitial))
+	f.wsBarrier()
+	p.send(object{"type": "heartbeat"})
+	p.untilWithout("heartbeat", nil, "client_activity_fact", "output_audio", "output_done")
 }
 
 func TestClientActivityOwnerOpenAIInterruptionSkipsProviderHistory(t *testing.T) {

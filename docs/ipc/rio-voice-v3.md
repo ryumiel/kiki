@@ -485,7 +485,9 @@ Other clients can still act as the selected media device. This path uses the
 same register, select, Start and End admission as a read-only module. An owner
 that only hosts the activity can also negotiate `client-activity-observer/1`.
 An authenticated observer is ineligible to acquire the media slot even when
-private model or speech adapters are unavailable.
+private model or speech adapters are unavailable. Its empty publication binds
+only the activity owner and can coexist with the same enrollment's device
+publication. Reconnecting either role leaves the other role's authority intact.
 
 Rio sends `client_activity_fact` to the bound owner in connection order.
 A `media` fact names the current `operation_id` and `media_epoch`, or omits
@@ -502,6 +504,8 @@ primary lease, including when the new capture is aborted.
 An owner can report a required model or result failure with `fault`, bound to
 the same incarnation, operation, epoch and turn. A current fault or required
 speech synthesis failure retires the incarnation and reports owner unavailability.
+Loss of the required voice provider or expiry of an authorized delivery also
+retires the incarnation. The delivery deadline covers complete measured playback.
 An interrupted or stale response earns no playback credit.
 
 Only a `played` fact credits a reservation. Rio sends it once after the

@@ -228,6 +228,7 @@ func (s *voiceService) beginClientActivityJob(a *clientActivity, m, reply object
 		job.audioGen.stop()
 		job.audioGen.deadline, job.audioGen.stop = s.deadline(32 * time.Second)
 		job.audioGen.activityOutput = &clientActivityOutput{a, media, turn, request}
+		s.startTrainingDeadline(job.audioGen, media.op)
 		s.ownerFact(a, object{"event": "speech_admitted", "media_epoch": strconv.FormatUint(media.id, 10),
 			"operation_id": media.op.state.id, "turn": strconv.FormatUint(turn, 10), "request_id": request})
 		job.text = m["text"].(string)
@@ -294,7 +295,9 @@ func (s *voiceService) finishClientActivityJob(job clientActivityJob) {
 				reply["result"], reply["output"] = "executed", job.result
 			}
 		} else if s.generation == job.audioGen {
-			if job.err == nil && len(job.audio) > 0 && len(job.audio) <= maxRolePCM && len(job.audio)%2 == 0 &&
+			if s.roleTimedOut() {
+				s.loseTrainingTimeout()
+			} else if job.err == nil && len(job.audio) > 0 && len(job.audio) <= maxRolePCM && len(job.audio)%2 == 0 &&
 				len(bytes.Trim(job.audio, "\x00")) != 0 {
 				g := job.audioGen
 				part := assistantPart{item: "client-activity-output"}
@@ -335,6 +338,7 @@ func (s *voiceService) clientActivityDrained(p *voiceAttachment) {
 		return
 	}
 	d.activityPlayed = true
+	s.stopRoleTimer(o.media.op)
 	p.rememberEndedPlayback()
 	o.media.op.interrupt.rememberRetiredPlayback(p.output)
 	s.ownerFact(o.activity, object{

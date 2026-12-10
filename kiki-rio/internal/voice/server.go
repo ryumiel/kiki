@@ -904,7 +904,7 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result
 			} else if g != nil && g.programProposal != nil && !g.retired {
 				s.finishGeneration()
 				s.programFailure(g.origin, g.programProposal.command, "request_not_explicit")
-			} else if s.generation != nil && s.generation.role {
+			} else if s.generation != nil && (s.generation.role || s.generation.activityOutput != nil) {
 				s.loseReason("training_voice_unavailable")
 			} else {
 				s.lose()
@@ -1739,7 +1739,7 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 	if g.instructor && s.operation != nil {
 		s.stopRoleTimer(s.operation)
 	}
-	if g.role {
+	if g.role || g.activityOutput != nil {
 		if s.operation != nil {
 			s.stopRoleTimer(s.operation)
 			s.operation.pendingRole = nil
@@ -1850,10 +1850,15 @@ func (s *voiceService) cancelTrainingDirection(op *voiceOperation, epoch *delive
 }
 
 func (s *voiceService) retireTrainingDelivery(p *voiceAttachment) {
-	if s.operation != nil && p.delivery != nil && p.delivery.roleEpoch == p.epoch && (p.delivery.role || p.delivery.instructor) {
+	op, delivery := s.operation, p.delivery
+	if op == nil || delivery == nil {
+		return
+	}
+	if delivery.roleEpoch == p.epoch && (delivery.role || delivery.instructor) ||
+		delivery.activityOutput != nil && delivery.activityOutput.media.epoch == p.epoch {
 		// The delivery can outlive its generation while awaiting playback.
-		s.stopRoleTimer(s.operation)
-		s.operation.pendingRole = nil
+		s.stopRoleTimer(op)
+		op.pendingRole = nil
 	}
 }
 
@@ -2213,6 +2218,7 @@ func setupExpiredAt(ctx context.Context, now time.Time) bool {
 }
 
 func (s *voiceService) setupFailed(op *voiceOperation, cause error) {
+	defer s.retireFailedDrivenActivity()
 	p := s.current
 	reason := ""
 	if s.config.credentialDiagnostics && s.operationMode() == "dcs" && s.config.dcs != nil && s.config.lifecycle == nil &&
@@ -2333,7 +2339,7 @@ func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
 		return p.replyAndStatus(c, "capacity", "output_capacity")
 	}
 	if op.writes != nil {
-		if usesTrainingInput(op.provider) && (!s.input.trainingAudible || s.input.trainingBytes < 4800) {
+		if s.trainingCapture(op) && (!s.input.trainingAudible || s.input.trainingBytes < 4800) {
 			if err := p.reply(c, "not_ready", "provider_input_failed"); err != nil {
 				return err
 			}
@@ -2422,9 +2428,14 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) {
 	}
 }
 
+func (s *voiceService) trainingCapture(op *voiceOperation) bool {
+	a := s.activities.client
+	return usesTrainingInput(op.provider) || a != nil && a.definition.driven && a.incarnation != ""
+}
+
 func (s *voiceService) stageInput(pcm []byte) {
 	in := s.input
-	if usesTrainingInput(s.operation.provider) {
+	if s.trainingCapture(s.operation) {
 		in.trainingBytes += len(pcm)
 		for i := 0; i+1 < len(pcm); i += 2 {
 			sample := int16(binary.LittleEndian.Uint16(pcm[i:]))
@@ -3353,6 +3364,9 @@ func (s *voiceService) rememberTimedOutInstructor() {
 func (s *voiceService) loseWithReason(reason string) { s.loseReason(reason) }
 
 func (s *voiceService) loseReason(reason string) {
+	if s.operation != nil {
+		defer s.retireFailedDrivenActivity()
+	}
 	if op := s.operation; op != nil && op.provider == nil {
 		p := s.current
 		s.end()
@@ -3381,11 +3395,12 @@ func (s *voiceService) loseReason(reason string) {
 		}
 	}
 	if p != nil && p.output != 0 && p.delivery != nil {
-		if initialBriefing {
+		staged := p.delivery.activityOutput != nil
+		if initialBriefing || staged {
 			p.rememberEndedPlayback()
 		}
 		abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": reason}
-		if p.enqueue(deliveryItem{message: abort, abort: p.delivery}) != nil {
+		if p.enqueue(deliveryItem{message: abort, abort: p.delivery, abortAfterDone: staged}) != nil {
 			s.detach(p)
 			p = nil
 		}
