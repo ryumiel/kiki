@@ -11,12 +11,16 @@ use crate::core_tools::flight_status;
 use crate::core_tools::{mission_ref, owns_world, relay_capabilities};
 use serde_json::{json, Value};
 
-use crate::application::integration::core_relay_write::{
-    CoreRelayWriteGate, Invocation, LocalCoreWriter, MissionRef, PublicationRef,
-    VerifiedPublication, Withdrawal,
+use crate::application::integration::{
+    activity::{self, MissionObservation},
+    core_relay_write::{
+        CoreRelayWriteGate, Invocation, LocalCoreWriter, MissionRef, PublicationRef,
+        VerifiedPublication, Withdrawal,
+    },
 };
 
 pub(crate) const FEATURE: &str = "dcs-core-relay/2";
+pub(crate) const ACTIVITY_FEATURE: &str = "core-activity-registration/1";
 
 type Write = dyn Fn(&str, &MissionRef, &[u8]) -> io::Result<Value> + Send + Sync;
 struct PinnedWriter(Box<Write>);
@@ -45,22 +49,6 @@ struct VerifiedLocalCore {
     writer: Arc<PinnedWriter>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-enum MissionObservation {
-    Unavailable,
-    NoMission,
-    Current(MissionRef),
-}
-
-impl MissionObservation {
-    fn binding(&self) -> Option<&MissionRef> {
-        match self {
-            Self::Current(binding) => Some(binding),
-            Self::Unavailable | Self::NoMission => None,
-        }
-    }
-}
-
 impl VerifiedLocalCore {
     fn same_runtime(&self, other: &Self) -> bool {
         self.instance == other.instance && Arc::ptr_eq(&self.writer, &other.writer)
@@ -78,6 +66,7 @@ impl VerifiedLocalCore {
 pub struct VerifiedCoreRelay {
     local: Box<dyn Fn() -> Option<VerifiedLocalCore> + Send>,
     gate: CoreRelayWriteGate<PinnedWriter>,
+    publish_activity_definition: bool,
     phase: Phase,
 }
 
@@ -107,6 +96,18 @@ enum Phase {
 }
 
 impl VerifiedCoreRelay {
+    pub(crate) fn negotiate_activity_definition(&mut self, hello: &Value) {
+        self.publish_activity_definition =
+            hello["optional_features"]
+                .as_array()
+                .is_some_and(|features| {
+                    features.iter().any(|feature| feature == ACTIVITY_FEATURE)
+                        && features.iter().any(|feature| {
+                            feature == kiki_desktop_contracts::activity::MODULE_FEATURE
+                        })
+                });
+    }
+
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn retire_local(&mut self) {
         self.local = Box::new(|| None);
@@ -221,6 +222,7 @@ impl VerifiedCoreRelay {
                 })
             }),
             gate: CoreRelayWriteGate::default(),
+            publish_activity_definition: false,
             phase: Phase::Idle { previous: None },
         }
     }
@@ -329,21 +331,15 @@ impl VerifiedCoreRelay {
         reserve: impl FnOnce() -> Option<u32>,
     ) -> io::Result<Option<Value>> {
         let request = reserve().ok_or_else(unavailable)?;
-        let state = match &local.mission {
-            MissionObservation::Unavailable => json!({"status":"unavailable"}),
-            MissionObservation::NoMission => json!({"status":"no_mission"}),
-            MissionObservation::Current(mission) => {
-                json!({"status":"current", "binding":{"core_instance_id":local.instance,"mission_id":mission.mission,
-                "generation":mission.generation,"player_revision":mission.player_revision}})
-            }
-        };
-        let capabilities = if !matches!(local.mission, MissionObservation::Current(_)) {
-            json!([])
-        } else {
-            local.capabilities.clone()
-        };
-        let mut frame = json!({"type":"core_relay_publish_v2","request_id":request,"core_instance_id":local.instance,
-            "context":local.mission.binding().and_then(|m| m.aircraft.as_ref()).map_or_else(|| json!({}), |aircraft| json!({"aircraft":aircraft})), "capabilities":capabilities,"mission_state":state, "observation_validity":local.observation_validity});
+        let mut frame = activity::publication(
+            &local.instance,
+            &local.mission,
+            &local.capabilities,
+            self.publish_activity_definition,
+        );
+        frame["type"] = json!("core_relay_publish_v2");
+        frame["request_id"] = json!(request);
+        frame["observation_validity"] = local.observation_validity.clone();
         if let Some(previous) = &previous {
             frame["previous_publication_id"] = json!(previous.publication);
         }
@@ -618,6 +614,7 @@ pub(crate) fn relay_fixture(
     VerifiedCoreRelay {
         local: Box::new(move || Some(local.clone())),
         gate: CoreRelayWriteGate::default(),
+        publish_activity_definition: false,
         phase: Phase::Idle { previous: None },
     }
 }
@@ -1124,6 +1121,7 @@ mod tests {
         let mut relay = VerifiedCoreRelay {
             local: Box::new(move || Some(observed.lock().unwrap().clone())),
             gate: CoreRelayWriteGate::default(),
+            publish_activity_definition: false,
             phase: Phase::Idle { previous: None },
         };
         relay.refresh("conversation", || Some(1)).unwrap();
@@ -1172,6 +1170,7 @@ mod tests {
         let mut relay = VerifiedCoreRelay {
             local: Box::new(move || Some(local.clone())),
             gate: CoreRelayWriteGate::default(),
+            publish_activity_definition: false,
             phase: Phase::Idle { previous: None },
         };
         assert_eq!(
@@ -1210,6 +1209,7 @@ mod tests {
         let mut relay = VerifiedCoreRelay {
             local: Box::new(move || Some(observed.lock().unwrap().clone())),
             gate: CoreRelayWriteGate::default(),
+            publish_activity_definition: false,
             phase: Phase::Idle { previous: None },
         };
         let publish = relay.refresh("conversation", || Some(1)).unwrap().unwrap();
@@ -1244,6 +1244,7 @@ mod tests {
         let mut relay = VerifiedCoreRelay {
             local: Box::new(move || Some(observed.lock().unwrap().clone())),
             gate: CoreRelayWriteGate::default(),
+            publish_activity_definition: false,
             phase: Phase::Idle { previous: None },
         };
         relay.refresh("conversation", || Some(1)).unwrap();
@@ -1284,6 +1285,19 @@ mod tests {
     }
 
     #[test]
+    fn old_rio_keeps_legacy_core_publication_even_with_client_activities() {
+        let mut relay = relay_fixture("original", Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        relay.negotiate_activity_definition(&json!({"optional_features": [
+            FEATURE, kiki_desktop_contracts::activity::MODULE_FEATURE
+        ]}));
+        let publication = relay
+            .refresh("0123456789abcdef0123456789abcdef", || Some(1))
+            .unwrap()
+            .unwrap();
+        assert!(publication.get("activity_definition").is_none());
+    }
+
+    #[test]
     fn relay_bridge_requires_receipt_and_never_sends_delayed_calls_to_new_core() {
         let original = Arc::new(AtomicUsize::new(0));
         let replacement = Arc::new(AtomicUsize::new(0));
@@ -1295,6 +1309,7 @@ mod tests {
         let mut relay = VerifiedCoreRelay {
             local: Box::new(move || source.lock().unwrap().clone()),
             gate: CoreRelayWriteGate::default(),
+            publish_activity_definition: false,
             phase: Phase::Idle { previous: None },
         };
         let publish = relay.refresh("conversation", || Some(1)).unwrap().unwrap();

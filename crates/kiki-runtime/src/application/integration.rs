@@ -16,6 +16,8 @@ use kiki_core::{config_registry::NetworkConfig, paths::AppPaths};
 use std::sync::Arc;
 use uuid::Uuid;
 
+#[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+pub(crate) mod activity;
 #[cfg(any(target_os = "macos", windows))]
 mod administration;
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]

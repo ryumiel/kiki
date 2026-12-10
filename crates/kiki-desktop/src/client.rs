@@ -1392,10 +1392,31 @@ pub async fn client_select_voice(
     Err(denied("Connect to a shared Rio conversation"))
 }
 
+#[cfg(not(target_os = "ios"))]
+pub type IntegrationActivitySnapshot = (String, String, kiki_desktop_contracts::activity::Snapshot);
+
+#[cfg(not(target_os = "ios"))]
 #[tauri::command]
-pub async fn client_activity(
+pub fn get_integration_activity(
     window: tauri::Webview,
-    state: State<'_, ClientState>,
+) -> Result<Option<IntegrationActivitySnapshot>, DesktopCommandError> {
+    if window.label() != "main" {
+        return Err(denied("Read Rio activity from the main window"));
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        use tauri::Manager;
+        Ok(window
+            .try_state::<kiki_runtime::protected_rio_transport::ConversationRestart>()
+            .and_then(|control| control.activity()))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    Ok(None)
+}
+
+#[tauri::command]
+pub async fn client_activity<R: tauri::Runtime>(
+    window: tauri::Webview<R>,
     epoch: String,
     conversation_id: String,
     operation: kiki_desktop_contracts::activity::Operation,
@@ -1403,8 +1424,24 @@ pub async fn client_activity(
     if window.label() != "main" {
         return Err(denied("Change Rio activity from the main window"));
     }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        use tauri::Manager;
+        if let Some(control) =
+            window.try_state::<kiki_runtime::protected_rio_transport::ConversationRestart>()
+        {
+            return control
+                .change_activity(&epoch, &conversation_id, operation)
+                .await
+                .map_err(|error| denied(&error.to_string()));
+        }
+    }
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     {
+        use tauri::Manager;
+        let Some(state) = window.try_state::<ClientState>() else {
+            return Err(denied("Connect to a shared Rio conversation"));
+        };
         if training_opted_in() {
             use kiki_desktop_contracts::activity::{Activity, Operation};
             let training = match &operation {
@@ -1449,7 +1486,7 @@ pub async fn client_activity(
         }
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
-    let _ = (state, epoch, conversation_id, operation);
+    let _ = (epoch, conversation_id, operation);
     Err(denied("Connect to a shared Rio conversation"))
 }
 

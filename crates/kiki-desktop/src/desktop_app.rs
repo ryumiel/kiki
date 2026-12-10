@@ -608,6 +608,7 @@ fn run_product_with_runtime(
                 client::client_restart_conversation,
                 client::client_select_voice,
                 client::client_activity,
+                client::get_integration_activity,
                 client::client_ptt,
                 client::client_select_device,
                 frontend_preferences::get_frontend_selection,
@@ -769,15 +770,21 @@ fn run_product_with_runtime(
                         "client_owned_effect" | "client_start" | "client_ptt"
                     )
                     && invoke.message.webview_ref().label() != "main";
-                let denied = outside_voice_window
-                    || (mode == Some(DeploymentMode::LocalRuntime) && client_only)
-                    || (mode != Some(DeploymentMode::LocalRuntime)
-                        && !client::command_allowed(
-                            command,
-                            mode == Some(DeploymentMode::RioClient),
-                            role,
-                        ));
-                let administration_lost = !client_only
+                let integration_activity = command == "get_integration_activity"
+                    || (command == "client_activity" && mode == Some(DeploymentMode::LocalRuntime));
+                let denied = if integration_activity {
+                    !integration_activity_allowed(role, mode, invoke.message.webview_ref().label())
+                } else {
+                    outside_voice_window
+                        || (mode == Some(DeploymentMode::LocalRuntime) && client_only)
+                        || (mode != Some(DeploymentMode::LocalRuntime)
+                            && !client::command_allowed(
+                                command,
+                                mode == Some(DeploymentMode::RioClient),
+                                role,
+                            ))
+                };
+                let administration_lost = (!client_only || integration_activity)
                     && command != "show_window"
                     && command != "hide_window"
                     && command != "get_bootstrap"
@@ -910,6 +917,13 @@ fn run_product_with_runtime(
     #[cfg(not(windows))]
     app.run(callback);
     Ok(())
+}
+
+fn integration_activity_allowed(role: ApplicationRole, mode: Option<DeploymentMode>, window: &str) -> bool {
+    cfg!(any(windows, target_os = "macos"))
+        && role == ApplicationRole::Integration
+        && mode == Some(DeploymentMode::LocalRuntime)
+        && window == "main"
 }
 
 #[cfg(all(test, windows))]

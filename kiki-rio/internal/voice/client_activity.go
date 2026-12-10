@@ -18,11 +18,23 @@ const (
 	maxActivityResultBytes = 4096
 )
 
-type clientActivityDefinition struct {
+type activityDefinition struct {
 	id, revision, instructions string
-	publication                *capabilityPublication
-	driven                     bool
-	tools                      map[string]capabilitySelection
+}
+
+func decodeActivityDefinition(m object) (activityDefinition, bool) {
+	id, _ := m["activity_id"].(string)
+	revision, _ := m["definition_revision"].(string)
+	instructions, _ := m["instructions"].(string)
+	return activityDefinition{id: id, revision: revision, instructions: instructions},
+		isCapabilityID(id) && operation(revision) && instructions != "" && utf8.RuneCountInString(instructions) <= 2048
+}
+
+type clientActivityDefinition struct {
+	activityDefinition
+	publication *capabilityPublication
+	driven      bool
+	tools       map[string]capabilitySelection
 }
 
 type clientActivity struct {
@@ -55,12 +67,11 @@ func validClientActivityRequest(m object) bool {
 	}
 	switch m["op"] {
 	case "register":
-		instructions, _ := m["instructions"].(string)
+		_, validDefinition := decodeActivityDefinition(m)
 		_, drivenPresent := m["driven"]
 		items, ok := m["capability_ids"].([]any)
 		return fields(m, selected+" publication_id instructions capability_ids", "driven") && (!drivenPresent || m["driven"] == true) &&
-			operation(m["publication_id"]) && instructions != "" && utf8.RuneCountInString(instructions) <= 2048 &&
-			ok && len(items) <= maxCapabilities && !slices.ContainsFunc(items, func(id any) bool { return !isCapabilityID(id) })
+			operation(m["publication_id"]) && validDefinition && ok && len(items) <= maxCapabilities && !slices.ContainsFunc(items, func(id any) bool { return !isCapabilityID(id) })
 	case "select", "start":
 		return fields(m, selected+" activity_revision", "") && validVoiceRevision(m["activity_revision"])
 	case "release":
@@ -207,9 +218,15 @@ func makeClientActivityDefinition(p *voiceAttachment, m object) *clientActivityD
 	if p.publication == nil || m["publication_id"] != p.publication.revision {
 		return nil
 	}
+	metadata, ok := decodeActivityDefinition(m)
+	if !ok {
+		return nil
+	}
 	definition := &clientActivityDefinition{
-		id: m["activity_id"].(string), revision: m["definition_revision"].(string),
-		instructions: m["instructions"].(string), publication: p.publication, driven: m["driven"] == true, tools: make(map[string]capabilitySelection),
+		activityDefinition: metadata,
+		publication:        p.publication,
+		driven:             m["driven"] == true,
+		tools:              make(map[string]capabilitySelection),
 	}
 	for _, id := range m["capability_ids"].([]any) {
 		index := slices.IndexFunc(p.publication.descriptors, func(d object) bool { return d["id"] == id })

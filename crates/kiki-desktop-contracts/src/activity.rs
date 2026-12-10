@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use crate::shared_conversation::Cursor;
 
 pub const FEATURE: &str = "activity-selection/1";
+pub const MODULE_FEATURE: &str = "client-activity/1";
 
 pub fn negotiated(shared: bool, hello: &Value) -> bool {
     shared
