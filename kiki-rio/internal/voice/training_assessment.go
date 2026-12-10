@@ -30,15 +30,15 @@ type trainingAssessmentVerdict struct {
 }
 
 func (p *trainingProvider) installAssessor(open func(context.Context) (*websocket.Conn, error)) {
-	p.assessor.install(open)
+	p.assessor.Install(open)
 }
 
 func (p *trainingProvider) enqueueAssessment(ctx context.Context, job trainingAssessmentJob) bool {
-	return p.assessor.enqueue(ctx, job)
+	return p.assessor.Enqueue(ctx, job)
 }
 
 func (p *trainingProvider) startAssessor(ctx context.Context, emit func(providerFact) bool) {
-	go p.assessor.run(ctx, func(ctx context.Context, conn *websocket.Conn, job trainingAssessmentJob) (trainingAssessmentVerdict, error) {
+	go p.assessor.Run(ctx, func(ctx context.Context, conn *websocket.Conn, job trainingAssessmentJob) (trainingAssessmentVerdict, error) {
 		summary, result, err := p.exchangeAssessor(ctx, conn, job.input, fmt.Sprintf("assessment-%d", job.input.Turn))
 		return trainingAssessmentVerdict{summary: summary, result: result}, err
 	}, func(job trainingAssessmentJob, verdict trainingAssessmentVerdict, err error) bool {
@@ -71,7 +71,7 @@ func (p *trainingProvider) assessorRequest(input trainingInput, request string) 
 	if input.Scene.Pending != "" {
 		pending = input.Scene.Pending
 	}
-	context := object{"phase": "released", "scene": object{"stage": input.Scene.Stage, "pending": pending}, "finalTranscript": object{"text": input.Text, "unclear": false}, "lesson": object{"initial": trainingLessonInitial, "readback": trainingLessonReadback}, "policy": trainingLessonPolicy, "reference": p.trainingReference(input)}
+	context := object{"phase": "released", "scene": object{"stage": input.Scene.Stage, "pending": pending}, "finalTranscript": object{"text": input.Text, "unclear": false}, "lesson": object{"initial": trainingLessonInitial, "readback": trainingLessonReadback}, "policy": trainingLessonPolicy, "reference": trainingReference(input)}
 	encoded, err := marshalTrainingContext(context)
 	if err != nil {
 		return nil, errTrainingAssessment

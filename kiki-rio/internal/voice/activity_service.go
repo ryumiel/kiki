@@ -92,8 +92,14 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 		return result
 	}
 	s.activitySelectionChanged()
-	if before.kind == activityFlightTraining && s.operationMode() == "training" {
-		s.retireHostedVoice()
+	if before.kind == activityFlightTraining {
+		if s.operationMode() == "training" {
+			s.retireHostedVoice()
+		}
+		s.training.activity = nil
+	}
+	if s.activities.selection.kind == activityFlightTraining {
+		s.training.selectActivity(s.config.trainingWriter)
 	}
 	if before.kind == activityDCS {
 		for peer := range s.peers {

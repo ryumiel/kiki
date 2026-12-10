@@ -80,7 +80,7 @@ func TestTrainingProviderEmitsAssociatedDirectorFact(t *testing.T) {
 	op := &voiceOperation{ctx: ctx}
 	peer := &voiceAttachment{}
 	epoch := &deliveryEpoch{}
-	if !p.acceptTrainingFinal(op, peer, epoch, 9, "item-9", "ready") {
+	if !p.acceptTrainingInput((&trainingOperationState{scene: newTrainingScene()}).input(op, peer, epoch, 9, "item-9", "ready")) {
 		t.Fatal("input not admitted")
 	}
 	select {

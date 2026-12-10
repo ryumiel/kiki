@@ -122,6 +122,11 @@ func testTrainingStreamPreview(t *testing.T, releaseFinal, contradict, mismatch,
 			cfg.roleNow = clock.now
 			cfg.roleTimer = func(time.Duration) (<-chan time.Time, func()) { return clock.tick, func() {} }
 		}
+		cfg.trainingWriter = func() trainingWriter {
+			scene := newTrainingScene()
+			scene.pending = ""
+			return scene
+		}
 		cfg.roleDrained = func(*deliveryState) { drained <- struct{}{} }
 		setup := cfg.setup
 		cfg.setup = func(ctx context.Context, prompts object) (streamingProvider, error) {
@@ -144,7 +149,6 @@ func testTrainingStreamPreview(t *testing.T, releaseFinal, contradict, mismatch,
 			if e != nil {
 				return nil, e
 			}
-			provider.scene.pending = ""
 			provider.installDirectorRecovery(func(ctx context.Context) (*websocket.Conn, error) {
 				recoveryStarted <- struct{}{}
 				select {

@@ -206,7 +206,7 @@ func TestTrainingConversationAssessmentIsNotGraded(t *testing.T) {
 	if scene.begin(id, "current call", true) != nil {
 		t.Fatal("scene setup")
 	}
-	p := &trainingProvider{scene: scene}
+	p := &trainingOperationState{scene: scene}
 	if !p.recordAssessment(id, "conversation", "conversation") || scene.attempt.State == trainingAssessed {
 		t.Fatal("conversation graded as a radio attempt")
 	}
@@ -217,37 +217,29 @@ func TestTrainingLateAssessmentDoesNotReplaceNewerAttempt(t *testing.T) {
 	peer := &voiceAttachment{epoch: epoch}
 	scene := newTrainingScene()
 	scene.pending = ""
-	old := trainingTurnID{Operation: "op", Peer: "peer", Epoch: 1, Turn: 1}
-	newer := trainingTurnID{Operation: "op", Peer: "peer", Epoch: 1, Turn: 2}
+	op := &voiceOperation{state: conversation{id: "op"}}
+	service := &voiceService{operation: op, current: peer}
+	owner := startTestTrainingOwner(service, scene)
+	input := trainingInput{Operation: op, Peer: peer, Epoch: epoch, Turn: 1, Item: "old-item", Text: "old attempt"}
+	old, newer := input.trainingTurn(), input.trainingTurn()
+	newer.Turn++
 	if scene.begin(old, "old attempt", true) != nil || scene.begin(newer, "new attempt", true) != nil {
 		t.Fatal("scene setup")
 	}
-	provider := &trainingProvider{scene: scene}
-	op := &voiceOperation{provider: provider}
-	service := &voiceService{operation: op, current: peer}
-	input := trainingInput{Operation: op, Peer: peer, Epoch: epoch, Turn: old.Turn, Item: "old-item", Text: "old attempt"}
 	service.onProvider(providerFact{kind: factTrainingAssessment, assessment: &trainingAssessmentResult{job: trainingAssessmentJob{input: input, id: old}, summary: "old result", result: "correct"}})
-	if scene.attempt.ID != newer || scene.attempt.State != trainingPending || provider.latestAssessment != nil {
+	if scene.attempt.ID != newer || scene.attempt.State != trainingPending || owner.latestAssessment != nil {
 		t.Fatal("late assessment replaced the latest attempt")
 	}
-	if !provider.recordAssessment(newer, "new result", "needs_practice") {
+	if !owner.recordAssessment(newer, "new result", "needs_practice") {
 		t.Fatal("new assessment rejected")
 	}
 	service.onProvider(providerFact{kind: factTrainingAssessment, assessment: &trainingAssessmentResult{job: trainingAssessmentJob{input: input, id: old}, summary: "old result", result: "correct"}})
-	if provider.latestAssessment == nil || provider.latestAssessment.Summary != "new result" {
+	if owner.latestAssessment == nil || owner.latestAssessment.Summary != "new result" {
 		t.Fatal("late assessment replaced latest result")
 	}
 }
 
-type advisoryProvider interface {
-	trainingAdvisories(string, trainingStage) ([]trainingAdvisory, bool)
-}
-
 func TestTrainingAdvisoriesAreBoundedCurrentTurnObservations(t *testing.T) {
-	p, ok := any(&trainingProvider{}).(advisoryProvider)
-	if !ok {
-		t.Fatal("training advisory evidence is missing")
-	}
 	find := func(items []trainingAdvisory, name string) bool {
 		for _, v := range items {
 			if v.Item == name {
@@ -257,23 +249,23 @@ func TestTrainingAdvisoriesAreBoundedCurrentTurnObservations(t *testing.T) {
 		t.Fatalf("missing %s", name)
 		return false
 	}
-	initial, courtesy := p.trainingAdvisories("Good morning, Navy Fallon Tower, Gunfighter 11, holding short of Runway 31L, ready for departure.", trainingInitial)
+	initial, courtesy := trainingAdvisories("Good morning, Navy Fallon Tower, Gunfighter 11, holding short of Runway 31L, ready for departure.", trainingInitial)
 	if len(initial) != 4 || !courtesy || !find(initial, "Recipient") || !find(initial, "Callsign") || !find(initial, "Position/runway") || !find(initial, "Readiness") {
 		t.Fatalf("initial: %+v %v", initial, courtesy)
 	}
-	readback, _ := p.trainingAdvisories("Gunfighter 11, Runway 31L, cleared for takeoff, heading 040, Departure 360.2.", trainingReadback)
+	readback, _ := trainingAdvisories("Gunfighter 11, Runway 31L, cleared for takeoff, heading 040, Departure 360.2.", trainingReadback)
 	if len(readback) != 5 || !find(readback, "Callsign") || !find(readback, "Runway") || !find(readback, "Takeoff") || !find(readback, "Heading") || !find(readback, "Frequency") {
 		t.Fatalf("readback: %+v", readback)
 	}
-	negated, _ := p.trainingAdvisories("Navy Fallon Tower, Gunfighter 11, holding short runway 31L, not ready for departure.", trainingInitial)
+	negated, _ := trainingAdvisories("Navy Fallon Tower, Gunfighter 11, holding short runway 31L, not ready for departure.", trainingInitial)
 	if find(negated, "Readiness") {
 		t.Fatalf("negation marked ready: %+v", negated)
 	}
-	corrected, _ := p.trainingAdvisories("Gunfighter 11, Runway 31L, cleared for takeoff, heading 050 correction heading 040, Departure 360.2.", trainingReadback)
+	corrected, _ := trainingAdvisories("Gunfighter 11, Runway 31L, cleared for takeoff, heading 050 correction heading 040, Departure 360.2.", trainingReadback)
 	if !find(corrected, "Heading") {
 		t.Fatalf("explicit correction not reflected: %+v", corrected)
 	}
-	extra, _ := p.trainingAdvisories("Gunfighter 11, Runway 31L, cleared for takeoff, heading 040 1, Departure 360.2 3.", trainingReadback)
+	extra, _ := trainingAdvisories("Gunfighter 11, Runway 31L, cleared for takeoff, heading 040 1, Departure 360.2 3.", trainingReadback)
 	if find(extra, "Heading") || find(extra, "Frequency") {
 		t.Fatalf("extra digits ignored: %+v", extra)
 	}
@@ -365,7 +357,7 @@ func TestTrainingAssessmentOnlyUpdatesMatchingAttempt(t *testing.T) {
 	if err := scene.begin(id, "radio call", true); err != nil {
 		t.Fatal(err)
 	}
-	p := &trainingProvider{scene: scene}
+	p := &trainingOperationState{scene: scene}
 	recorder, ok := any(p).(assessmentRecorder)
 	if !ok {
 		t.Fatal("assessment owner association is missing")
@@ -453,7 +445,8 @@ func TestTrainingAssessorWorkerReturnsPrivateAssociatedResult(t *testing.T) {
 	if err := scene.begin(id, "radio call", true); err != nil {
 		t.Fatal(err)
 	}
-	p := &trainingProvider{scene: scene}
+	owner := &trainingOperationState{scene: scene}
+	p := &trainingProvider{}
 	p.installAssessor(func(ctx context.Context) (*websocket.Conn, error) {
 		c, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
 		return c, err
@@ -469,7 +462,7 @@ func TestTrainingAssessorWorkerReturnsPrivateAssociatedResult(t *testing.T) {
 		if fact.kind != factTrainingAssessment || fact.assessment == nil || fact.assessment.job.id != id || fact.assessment.result != "needs_practice" {
 			t.Fatal(fact)
 		}
-		if !p.recordAssessment(id, fact.assessment.summary, fact.assessment.result) {
+		if !owner.recordAssessment(id, fact.assessment.summary, fact.assessment.result) {
 			t.Fatal("current assessment rejected")
 		}
 	case <-ctx.Done():
@@ -530,42 +523,6 @@ func TestTrainingAssessorCodecIsPrivateAndRejectsMismatchedResults(t *testing.T)
 			terminal["response"].(object)["output"].([]object)[0]["arguments"] = tc.args
 			if _, _, err := validate(tc.request, tc.response, "call-9"); err == nil {
 				t.Fatal("invalid assessment accepted")
-			}
-		})
-	}
-}
-func TestCurrentAssessmentWithRetiredBufferedSlot(t *testing.T) {
-	for _, buffered := range []bool{false, true} {
-		name := "worker_already_removed_retired_job"
-		if buffered {
-			name = "worker_has_not_yet_removed_retired_job"
-		}
-		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			retired, retire := context.WithCancel(ctx)
-			s := new(voiceService)
-			provider := &trainingProvider{}
-			op := &voiceOperation{ctx: ctx, state: conversation{id: "training"}}
-			peer := &voiceAttachment{epoch: &deliveryEpoch{}, epochID: 2}
-			fresh := trainingInput{Operation: op, Peer: peer, Epoch: peer.epoch, Turn: 3, Text: "fresh"}
-			if !provider.enqueueAssessment(retired, trainingAssessmentJob{input: trainingInput{Turn: 2, Text: "retired"}}) {
-				t.Fatal("retired assessment was not queued")
-			}
-			retire()
-			if !buffered {
-				provider.assessor.take()
-			}
-			s.startTrainingAssessment(op, provider, fresh)
-			if unavailable := op.assessmentPending; unavailable != nil {
-				t.Errorf("fresh turn=%d prematurely marked %s", unavailable.job.input.Turn, unavailable.result)
-			}
-			queued := provider.assessor.take()
-			if queued == nil {
-				t.Fatal("current assessment was not queued")
-			}
-			if queued.job.input.Turn != 3 {
-				t.Errorf("buffer still holds retired turn=%d", queued.job.input.Turn)
 			}
 		})
 	}

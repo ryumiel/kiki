@@ -4,10 +4,9 @@
 
 [Radio Training](../specs/radio-training.md) defines the Training lifecycle and
 playback prerequisites. The [shared conversation specification](../specs/shared-rio-conversation.md)
-defines activity selection, restart and voice handoff. Today, the Go Rio voice
-service serializes activity and operation events. The Training provider holds
-the scene, and the voice service applies private results and commits progression
-through that scene. The standalone entry and the shared conversation entry must
+defines activity selection, restart and voice handoff. Before this decision, the Go Rio voice service serialized activity and
+operation events. The Training provider held the scene, and the voice service
+applied private results and committed progression through that scene. The standalone entry and the shared conversation entry must
 reach the same application owner as the provider and media code are separated.
 
 ## Decision
@@ -90,17 +89,17 @@ one writer for each activity and operation.
 
 ## Consequences
 
-The voice service and provider retain their current placement until the
-successor implementation. The successor moves state wiring around
-[the scene](../../kiki-rio/internal/voice/training_scene.go). It routes events
+The Go Rio [application owner](../../kiki-rio/internal/voice/training_application.go)
+controls writes to [the scene](../../kiki-rio/internal/voice/training_scene.go).
+It receives events
 from [voice dispatch](../../kiki-rio/internal/voice/server.go) and
 [shared conversation](../../kiki-rio/internal/voice/shared_conversation.go)
 through the application owner. Keep the standalone and hosted composition
 paths, the [Assessor adapter](../../kiki-rio/internal/voice/training_assessment.go)
 and the media adapters as consumers of that boundary. Follow the
-[context and output split](https://github.com/ryumiel/kiki/pull/1063) when wiring
-context updates separately from speech and playback events. Update the Rio
-topology when the code implements the decision.
+[context and output split](https://github.com/ryumiel/kiki/pull/1063) for
+context updates separate from speech and playback events. The
+[Rio topology](../arch/rio-boundary.md) describes the resulting composition.
 
 Keep the neutral runtime buildable and testable without the Kiki Training
 package. Use the [behavioral baseline](https://github.com/ryumiel/kiki/issues/1057#issuecomment-7575506287)

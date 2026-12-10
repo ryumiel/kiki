@@ -422,9 +422,10 @@ func TestSharedVoiceHandoffContinuesTrainingAndFencesAssessment(t *testing.T) {
 			}
 			a, b := newPeer(), newPeer()
 			scene := newTrainingScene()
-			provider := &trainingProvider{scene: scene}
+			provider := &trainingProvider{}
 			op := &voiceOperation{origin: a, state: conversation{id: "operation"}, provider: provider}
 			s := &voiceService{peers: map[*voiceAttachment]struct{}{a: {}, b: {}}, current: a, operation: op}
+			state := startTestTrainingOwner(s, scene)
 			s.shared.open()
 
 			turn := func(p *voiceAttachment, n uint64) trainingTurnID {
@@ -472,7 +473,7 @@ func TestSharedVoiceHandoffContinuesTrainingAndFencesAssessment(t *testing.T) {
 			in := trainingInput{Operation: op, Peer: a, Epoch: oldEpoch, Turn: attempt.Turn, Item: "pilot-item"}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			op.assessmentFinal, op.assessmentEpochCtx, op.assessmentEpochCancel = &in, ctx, cancel
+			state.assessmentFinal, state.assessmentCtx, state.cancelAssessment = &in, ctx, cancel
 			assessment := providerFact{kind: factTrainingAssessment, assessment: &trainingAssessmentResult{
 				job: trainingAssessmentJob{input: in, id: attempt}, result: "correct",
 			}}
@@ -482,14 +483,14 @@ func TestSharedVoiceHandoffContinuesTrainingAndFencesAssessment(t *testing.T) {
 			a.input = 0
 			selectVoice(b, 2, "1", "stale")
 			if s.current != a || scene.owner.Peer != attempt.Peer || scene.attempt.State != trainingPending ||
-				op.assessmentFinal != &in || ctx.Err() != nil || oldEpoch.revoked.Load() {
+				state.assessmentFinal != &in || ctx.Err() != nil || oldEpoch.revoked.Load() {
 				t.Fatal("rejected selection altered the active assessment or scene")
 			}
 			for len(b.out) < cap(b.out)-1 {
 				b.out <- deliveryItem{}
 			}
 			err := s.selectVoice(b, command{data: object{"request_id": float64(3), "conversation_id": s.shared.id, "voice_revision": "0"}})
-			if err == nil || s.current != a || op.assessmentFinal != &in || ctx.Err() != nil || scene.owner.Peer != attempt.Peer {
+			if err == nil || s.current != a || state.assessmentFinal != &in || ctx.Err() != nil || scene.owner.Peer != attempt.Peer {
 				t.Fatal("unreservable selection altered the active assessment or scene")
 			}
 			for len(b.out) != 0 {
@@ -505,8 +506,8 @@ func TestSharedVoiceHandoffContinuesTrainingAndFencesAssessment(t *testing.T) {
 				deliver(coach, trainingDirection{Action: trainingCoach, Speaker: trainingInstructor}, "coach")
 				coachInput := in
 				coachInput.Turn, coachInput.Item = coach.Turn, "coach-item"
-				s.startTrainingAssessment(op, provider, coachInput)
-				if scene.attempt.ID != attempt || scene.attempt.State != trainingPending || op.assessmentFinal.Turn != coach.Turn {
+				state.startAssessment(provider, coachInput)
+				if scene.attempt.ID != attempt || scene.attempt.State != trainingPending || state.assessmentFinal.Turn != coach.Turn {
 					t.Fatal("coach turn should replace the final while preserving the pending graded attempt")
 				}
 			}
@@ -531,11 +532,11 @@ func TestSharedVoiceHandoffContinuesTrainingAndFencesAssessment(t *testing.T) {
 			bTurn := turn(b, previousTurn+1)
 			if bTurn.Epoch != attempt.Epoch || s.current != b || s.operation != op || b.ready ||
 				scene.lastTurn != previousTurn || scene.stage != trainingInitial ||
-				scene.attempt.ID != attempt || scene.attempt.State != want || ctx.Err() == nil || op.assessmentFinal != nil {
+				scene.attempt.ID != attempt || scene.attempt.State != want || ctx.Err() == nil || state.assessmentFinal != nil {
 				t.Fatal("selection changed the drill or failed to settle the displaced assessment")
 			}
 			s.onProvider(assessment)
-			if scene.attempt.State != want || (provider.latestAssessment != nil) != (want == trainingAssessed) {
+			if scene.attempt.State != want || (state.latestAssessment != nil) != (want == trainingAssessed) {
 				t.Fatal("late assessment modified the previously settled attempt")
 			}
 			oldTurn := attempt

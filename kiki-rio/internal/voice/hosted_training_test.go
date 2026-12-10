@@ -143,7 +143,12 @@ func testHostedFallonTransition(t *testing.T, scenario string) {
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &capabilityFixtureListener{Listener: ln}
 	}, nil, func(c *serviceConfig) {
-		c.roleDrained = func(d *deliveryState) { drained <- d.trainingScene.context() }
+		var scene *trainingScene
+		c.trainingWriter = func() trainingWriter {
+			scene = newTrainingScene()
+			return scene
+		}
+		c.roleDrained = func(*deliveryState) { drained <- scene.context() }
 		c.hostedTraining = &hostedTraining{
 			openRole: func(context.Context) (trainingRoleVoice, error) {
 				return &closingTrainingRole{closed: make(chan struct{})}, nil
