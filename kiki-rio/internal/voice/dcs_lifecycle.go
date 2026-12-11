@@ -1,12 +1,8 @@
 package voice
 
 import (
-	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
-	"net/http"
-	"strings"
 	"time"
 )
 
@@ -17,107 +13,6 @@ type dcsContextUpdate struct {
 	operation     *voiceOperation
 	current       *coreContext
 	onlyIfMissing bool
-}
-
-func watchCoreContext(ctx context.Context, route coreRoute, initialized chan<- struct{}, emit func(*coreContext) bool, timer ...func(string, string) bool) {
-	first := true
-	for ctx.Err() == nil {
-		initial, stop := context.WithTimeout(ctx, time.Second)
-		snapshot, err := readCoreContext(initial, route)
-		stop()
-		ok := true
-		if err == nil && snapshot.Valid() {
-			ok = emit(&snapshot)
-		}
-		if first {
-			close(initialized)
-			first = false
-		}
-		if !ok || ctx.Err() != nil {
-			break
-		}
-		streamCoreContext(ctx, route, emit, timer...)
-		if ctx.Err() != nil || !emit(nil) {
-			break
-		}
-		retry := time.NewTimer(100 * time.Millisecond)
-		select {
-		case <-retry.C:
-		case <-ctx.Done():
-			retry.Stop()
-		}
-	}
-	if first {
-		close(initialized)
-	}
-}
-
-func streamCoreContext(ctx context.Context, route coreRoute, emit func(*coreContext) bool, timer ...func(string, string) bool) {
-	response, err := route.openContextStream(ctx)
-	if err != nil {
-		return
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK || !strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
-		return
-	}
-	reader := bufio.NewScanner(response.Body)
-	reader.Buffer(make([]byte, 4096), 4<<20)
-	var sequence uint64
-	var instance string
-	for reader.Scan() {
-		data, found := strings.CutPrefix(reader.Text(), "data:")
-		if !found {
-			continue
-		}
-		var frame struct {
-			Type    string `json:"type"`
-			Payload struct {
-				Kind     string `json:"kind"`
-				Version  int    `json:"version"`
-				Instance string `json:"core_instance_id"`
-				Sequence uint64 `json:"event_sequence"`
-				Event    struct {
-					Kind     string      `json:"kind"`
-					Snapshot coreContext `json:"snapshot"`
-					TimerID  string      `json:"timer_id"`
-				} `json:"event"`
-			} `json:"payload"`
-		}
-		if json.Unmarshal([]byte(data), &frame) != nil {
-			return
-		}
-		event := frame.Payload
-		if frame.Type == "status" && event.Kind == "resync_required" {
-			return
-		}
-		if frame.Type != "event" || event.Kind != "context_event" {
-			continue
-		}
-		if event.Version != 1 || event.Instance == "" {
-			return
-		}
-		if instance == "" {
-			if event.Event.Kind != "snapshot" {
-				return
-			}
-		} else if instance != event.Instance || event.Sequence > sequence+1 {
-			return
-		} else if event.Sequence <= sequence {
-			continue
-		}
-		instance, sequence = event.Instance, event.Sequence
-		if event.Event.Kind == "snapshot" {
-			snapshot := event.Event.Snapshot
-			if !snapshot.Valid() || snapshot.Binding.Instance != instance || !emit(&snapshot) {
-				return
-			}
-		} else if event.Event.Kind == "mission_timer_elapsed" && len(timer) > 0 {
-			if event.Event.TimerID == "" || !timer[0](event.Instance, event.Event.TimerID) {
-				return
-			}
-		}
-	}
 }
 
 var errDCSContextChanged = errors.New("DCS turn context changed")
@@ -297,7 +192,7 @@ func (s *voiceService) fenceDCSBinding(op *voiceOperation, rejected coreBinding)
 	s.launch(func() {
 		ctx, cancel := context.WithTimeout(op.ctx, time.Second)
 		defer cancel()
-		if current, err := readCoreContext(ctx, s.config.dcs); err == nil && current.Valid() {
+		if current, err := s.config.dcs.readContext(ctx); err == nil && current.Valid() {
 			s.post(op.ctx, dcsContextUpdate{operation: op, current: &current, onlyIfMissing: true})
 		}
 	})

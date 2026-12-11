@@ -2,11 +2,9 @@ package voice
 
 import (
 	"context"
-	"net/http"
 	"sync/atomic"
 
 	"github.com/coder/websocket"
-	"github.com/ryumiel/kiki/kiki-rio/internal/corewire"
 )
 
 // coreRoute supplies the Core activity with state, control readiness, and
@@ -14,13 +12,10 @@ import (
 type coreRoute interface {
 	composeTurn(coreTurnInput) *dcsTurn
 	readJSON(context.Context, string, object, int64, any) error
-	openContextStream(context.Context) (*http.Response, error)
+	readContext(context.Context) (coreContext, error)
+	watchContext(context.Context, chan<- struct{}, func(*coreContext) bool, ...func(string, string) bool)
 	connect(context.Context, *integrationDCSConn) (*websocket.Conn, error)
 	coreReadyAt() *atomic.Int64
 	coreControlGate() chan struct{}
 	manualProof() func([]byte, string) bool
-}
-
-func readCoreContext(ctx context.Context, route coreRoute) (coreContext, error) {
-	return corewire.ReadSnapshot(ctx, route.readJSON)
 }

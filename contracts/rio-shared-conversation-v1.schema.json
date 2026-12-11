@@ -1987,23 +1987,64 @@
             "properties": {
               "capability": {
                 "allOf": [
-                  { "$ref": "#/definitions/capability_descriptor" },
+                  { "$ref": "#/definitions/core_descriptor" },
                   {
                     "type": "object",
                     "properties": {
                       "readOnly": { "const": false },
-                      "saved_program": false,
-                      "activity_scoped": false
+                      "purpose": false
                     }
                   }
                 ]
               },
               "notice_discard_argument": {
                 "$ref": "#/definitions/capability_identifier"
+              },
+              "notice_discard_digest_argument": {
+                "$ref": "#/definitions/capability_identifier",
+                "description": "String argument whose UTF-8 SHA-256 first 16 bytes identify the notice to discard."
+              },
+              "read_continuation": {
+                "const": true,
+                "description": "The verified module permits a bounded read followup using this scoped capability."
               }
             },
             "required": ["capability"],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "not": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "notice_discard_argument": {},
+                    "notice_discard_digest_argument": {}
+                  },
+                  "required": [
+                    "notice_discard_argument",
+                    "notice_discard_digest_argument"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "read_continuation": {},
+                    "notice_discard_argument": {}
+                  },
+                  "required": ["read_continuation", "notice_discard_argument"]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "read_continuation": {},
+                    "notice_discard_digest_argument": {}
+                  },
+                  "required": [
+                    "read_continuation",
+                    "notice_discard_digest_argument"
+                  ]
+                }
+              ]
+            }
           }
         },
         "previous_publication_id": {
@@ -2207,7 +2248,7 @@
         },
         "scope_id": {
           "$ref": "#/definitions/conversation_id",
-          "description": "Required for module capabilities and for Core timer calls on a session with core-relay-records/1."
+          "description": "Required for module capabilities and for Core timer calls on a session with core-relay-records/2."
         },
         "read_only": {
           "type": "boolean"
@@ -2753,23 +2794,11 @@
       "required": ["type", "name", "description", "parameters"],
       "additionalProperties": false
     },
-    "core_dcs_publication_tool": {
+    "core_structured_publication_tool": {
       "type": "object",
       "properties": {
         "type": { "const": "function" },
-        "name": {
-          "enum": [
-            "query_cockpit",
-            "query_navigation",
-            "query_radio_history",
-            "query_mission",
-            "execute_comm",
-            "execute_checklist",
-            "start_mission_timer",
-            "cancel_mission_timer",
-            "execute_jester"
-          ]
-        },
+        "name": { "$ref": "#/definitions/capability_identifier" },
         "description": { "type": "string", "minLength": 1, "maxLength": 512 },
         "parameters": {
           "type": "object",
@@ -2815,7 +2844,7 @@
         "tool": {
           "anyOf": [
             { "$ref": "#/definitions/publication_tool" },
-            { "$ref": "#/definitions/core_dcs_publication_tool" }
+            { "$ref": "#/definitions/core_structured_publication_tool" }
           ]
         },
         "purpose": {

@@ -104,15 +104,14 @@ reconciliation verifies the accepted history and original candidate binding
 before settling a receipt. An intervening revision holds a stale proposal
 for reconsideration. The [memory runbook](../tools/kiki-cli-memory.md) owns
 configuration, publication and custody transfer from the
-[foreground OpenAI compatibility worker](../../kiki-rio/README.md#foreground-openai-compatibility).
+[preference memory migration runbook](../tools/kiki-cli-memory.md).
 
 ## Conversation and media providers
 
 Voice setup establishes provider transport and audio settings with empty
 instructions and offers. Rio can accept connections and activity definitions
-before an application supplies a conversation policy. The Kiki launcher
-installs the General definition and authorized conversation offers for its
-realtime General paths. For registered activities, the selected module
+before a verified client supplies a definition. Frontend authors the General
+definition and binds its tools to Rio primitives. For registered activities, the selected module
 supplies the instruction text, definition revision, and catalog.
 The service adds authorized context as data and checks the captured publication
 again before execution. OpenAI encodes the definition on its response request.
@@ -123,39 +122,23 @@ offers authorized at that stage.
 | Policy | Owner and source |
 | --- | --- |
 | Registered instructions and capabilities | The [client activity owner](../../kiki-rio/internal/voice/client_activity.go) or the [Integration publication](../../crates/kiki-runtime/src/application/integration/activity.rs) supplies the definition and catalog. |
-| General conversation and application tools | The [Kiki interaction policy](../../kiki-rio/internal/kikiapp/interaction.go) supplies General preferences and service-owned offers where the application enables them. OpenAI General retains its end tool. |
-| Standalone Core compatibility | The [DCS route](../../kiki-rio/internal/voice/dcs_interaction.go) supplies the admitted definition, verifies authority and qualifies observations against Core. |
-| Pilot alerts, flight notes and mission reminders | The protected Integration module owns operation-scoped policy and retained notes when negotiated. Core supplies mission time and executes its verified timer calls. Rio carries scoped results and schedules notices with its normal input and playback rules. The [Go Core module](../../kiki-rio/internal/coremodule/pilot_policy.go) serves older peers. |
-| Training composition | Frontend and Integration use the same [native Training owner](../../crates/kiki-desktop/src/client_training.rs) for role inputs, scene and progression. Rio runs generic model tasks, speech synthesis and playback receipt validation. Standalone Training requires the protected owner before voice Start. |
+| General conversation and application tools | The [native Frontend](../../crates/kiki-desktop/src/client_base_definition.rs) publishes preferences and the General definition. Rio validates primitive bindings and captures the admitted revision. |
+| Pilot alerts, flight notes and mission reminders | The [Integration module](../../crates/kiki-runtime/src/application/integration/verified_core_relay.rs) owns operation-scoped policy and retained notes. Core supplies mission time and executes verified timer calls. Rio carries scoped results and schedules notices. |
+| Training composition | The [native Training owner](../../crates/kiki-desktop/src/client_training.rs) owns role inputs, scene and progression. Rio runs model tasks, speech synthesis and playback receipt validation. |
 | Provider encoding and settlement | The OpenAI and Grok codecs own event shape, correlation and history edits. The client activity model task forwards correlated argument deltas only for opted-in public output. Rio owns cancellation and settles already dispatched effects under their original authority. |
 
-The [CLI composition](../../kiki-rio/cmd/kiki-rio/integration.go) installs
-Core policy for the manual, paired, and supervised paths. Rio's voice
-package uses Core transport data and a turn interface from
-[Core wire](../../kiki-rio/internal/corewire/turn.go).
-The manual Core path requires the explicit `--connect-core` launch option. The
-[Core module](../../kiki-rio/internal/coremodule/manual.go) owns the standalone
-loopback endpoints, peer credential proof, and Core transport. The
-[module turn](../../kiki-rio/internal/coremodule/turn.go) validates the
-binding, supplies instructions and authorized tool descriptors, verifies
-scoped observations, and settles dispatched Core calls. The voice service
-owns the peer and playback lifetimes and passes the composed turn to either
-provider. Paired and supervised Integration use the same relay handling after
-attachment verification. The [Core module](../../kiki-rio/internal/coremodule/publication_policy.go)
-provides relay catalog validation and result interpretation. Shared relay
-processing checks attachment authority, publication and generation binding before
-dispatch. It settles late or uncertain effects using the original call and
-conversation identities. Integration evaluates the condition observations and
-owns the alert text when the notice feature is negotiated. Rio bounds, queues
-and retires the resulting notices against the verified publication and active
-operation. Older peers and manual Core snapshots use the compatibility policy.
-See the [protected relay contract](../ipc/rio-voice-v3.md#dcs-core-relay).
+Paired and supervised Integration use the same verified relay. Rio binds
+the conversation, publication and call identities before dispatch. It settles
+late or uncertain effects using the original identities. The owner installs
+its catalog, evaluates observations and supplies the alert text. Rio bounds,
+queues and retires notices against the verified publication and active
+operation. See the [protected relay contract](../ipc/rio-voice-v3.md#dcs-core-relay).
 
 The [provider input type](../../kiki-rio/internal/interaction/definition.go)
 carries the admitted revision inside Rio. The adapters encode instructions and
 offers for the provider and use the admitted route for proposal correlation.
-Core remains the authority for execution and observation validity. Foreground
-standalone OpenAI General applies external reply preferences.
+Core remains the authority for execution and observation validity. The native
+Frontend captures external reply preferences through the General definition.
 
 Offline adapter fixtures verify neutral device context, intent arguments,
 publication replacement, and suppression of replayed timer calls. Live model

@@ -141,7 +141,7 @@ func (t *dcsTurn) classifyCall(call *dcsToolCall) {
 }
 
 func (t *dcsTurn) isTurnLocalRead(call *dcsToolCall) bool {
-	return call.publicationTool != nil && (call.readOnly() || call.publicationTool.noteLookup)
+	return call.publicationTool != nil && (call.readOnly() || call.publicationTool.readContinuation)
 }
 
 func (t *dcsTurn) allowsFollowupRead(call *dcsToolCall) bool {
@@ -151,7 +151,7 @@ func (t *dcsTurn) allowsFollowupRead(call *dcsToolCall) bool {
 	if t.catalog != nil {
 		entry := t.catalog.byName[call.Name]
 		return entry != nil && entry == call.publicationTool && entry.device == nil &&
-			(call.readOnly() || entry.noteLookup)
+			(call.readOnly() || entry.readContinuation)
 	}
 	return call.readOnly() && t.route != nil && t.core.AllowsFollowupRead()
 }
@@ -166,7 +166,7 @@ func (t *dcsTurn) availableTools(followup, readFollowup bool) []object {
 			for _, tool := range t.relayTools {
 				name, _ := tool["name"].(string)
 				entry := t.catalog.byName[name]
-				if entry != nil && entry.device == nil && (entry.descriptor["readOnly"] == true || entry.noteLookup) {
+				if entry != nil && entry.device == nil && (entry.descriptor["readOnly"] == true || entry.readContinuation) {
 					reads = append(reads, tool)
 				}
 			}

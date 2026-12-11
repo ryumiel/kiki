@@ -56,12 +56,8 @@ Transport envelopes and trace IDs can differ.
 
 The local CLI discovers the catalog over HTTP. Protected and supervised
 Integration publish the same definitions through the shared relay with a
-verified Core binding. The documented standalone `--connect-core` route uses
-the HTTP catalog and binding. A manual voice peer starts with entries marked
-`readOnly: true`. A peer that authenticates with the Core IPC credential
-before Start receives the full current catalog. Core validates requests for
-all three entry points. When Core cannot supply a current catalog, the turn
-has no DCS tools.
+verified Core binding. Core validates both entry points. When Core cannot
+supply a current catalog, the turn has no DCS tools.
 
 | Tool IDs | Core availability | Behavior |
 | --- | --- | --- |

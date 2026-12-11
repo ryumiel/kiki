@@ -45,7 +45,10 @@ func (s *voiceService) negotiateActivities(p *voiceAttachment, c command) {
 	if slices.Contains(features, activityFeature) {
 		p.activityFeatures = append(p.activityFeatures, activityFeature)
 	}
-	if slices.Contains(features, coreRelayFeature) {
+	if slices.Contains(features, coreRelayFeature) &&
+		(!s.config.clientPolicy || slices.Contains(features, coreRelayRecordsFeature) &&
+			slices.Contains(features, coreRelayNoticeFeature) && slices.Contains(features, coreActivityFeature) &&
+			slices.Contains(p.activityFeatures, clientActivityFeature)) {
 		s.admitCoreRelay(p)
 		if p.coreRelay != nil && slices.Contains(p.activityFeatures, clientActivityFeature) && slices.Contains(features, coreActivityFeature) {
 			p.activityFeatures = append(p.activityFeatures, coreActivityFeature)
@@ -105,14 +108,13 @@ func (s *voiceService) handleActivityRequest(p *voiceAttachment, m object) error
 
 func (s *voiceService) applyActivity(p *voiceAttachment, request object) string {
 	id, _ := request["activity"].(string)
-	policy, known := legacyActivity(id)
-	if !known || !s.allowsActivity(id) {
+	if !isLegacyActivity(id) || !s.allowsActivity(id) {
 		return "unavailable"
 	}
 	selection := &s.activities.selection
 	before := *selection
 	if request["op"] == "end" {
-		if a := s.activities.client; policy.driven && a != nil && a.definition.id == id && a.incarnation != "" {
+		if a := s.activities.client; a != nil && a.definition.driven && a.definition.id == id && a.incarnation != "" {
 			s.retireClientActivityOwner(a.definition.publication.peer, false)
 			return "ok"
 		}
@@ -126,7 +128,7 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 			return "already_selected"
 		}
 		var binding activityCoreBinding
-		if policy.core {
+		if legacyCoreActivityID(id) {
 			var result activityStartResult
 			binding, result = s.resolveActivityCore(p, request)
 			if result != activityStarted {
@@ -314,11 +316,11 @@ func (s *voiceService) activityView() object {
 			"availability": activityAvailability(activityCoreAvailability{ready: true, missionReady: candidate.missionReady})})
 	}
 	var selected any
-	if policy, visible := legacyActivity(selection.id); visible {
+	if isLegacyActivity(selection.id) {
 		if selection.hasCore() {
 			selected = object{"activity": selection.id, "core_ref": selection.core.logicalID,
 				"availability": activityAvailability(selection.coreAvailability(candidates))}
-		} else if a := s.activities.client; policy.driven && (a == nil || a.incarnation != "") {
+		} else if a := s.activities.client; a != nil && a.definition.driven && a.incarnation != "" {
 			selected = object{"activity": selection.id}
 		}
 	}

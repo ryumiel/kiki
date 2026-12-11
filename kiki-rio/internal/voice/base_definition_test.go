@@ -17,6 +17,33 @@ import (
 	"github.com/coder/websocket"
 )
 
+func TestProtectedRealtimeRejectsLegacyFraming(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(startTestVoice(t, t.Context(), func(ctx context.Context) error {
+		return serveVoice(WithClientPolicy(ctx), &sharedFixtureListener{Listener: listener, legacyFirst: true}, serviceConfig{})
+	}))
+	conn, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	p.send(object{"type": "hello", "request_id": 1, "version": 3})
+	reply := p.read("hello_reply")
+	if reply["result"] != "invalid" || reply["reason"] != "protected_shared_required" {
+		t.Fatal(reply)
+	}
+	if _, err := readLine(p.r); err != io.EOF {
+		t.Fatalf("legacy realtime attachment did not retire: %v", err)
+	}
+}
+
 func TestBaseDefinitionRejectsUnenrolledVoiceOwner(t *testing.T) {
 	for _, name := range []string{"loopback", "shared_without_enrollment"} {
 		t.Run(name, func(t *testing.T) {

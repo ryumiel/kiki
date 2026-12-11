@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"slices"
 	"strconv"
@@ -44,7 +45,7 @@ type attachedCoreRelay struct {
 	definition         activityDefinition
 	context            object
 	capabilities       []object
-	moduleTools        map[string]string
+	moduleTools        map[string]relayModuleTool
 	ownsFlightRecords  bool
 	noticeScope        relayNoticeScope
 	calls              map[coreRelayCallRef]relayCompletion
@@ -266,7 +267,9 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 	case coreRelayPublish:
 		definition, hasDefinition := m["activity_definition"].(object)
 		moduleTools, hasModuleTools := m["module_capabilities"].([]any)
-		if c.invalidCapabilityBody || hasModuleTools && !slices.Contains(p.activityFeatures, coreRelayNoticeFeature) || hasDefinition != slices.Contains(p.activityFeatures, coreActivityFeature) {
+		if c.invalidCapabilityBody || hasModuleTools && !slices.Contains(p.activityFeatures, coreRelayNoticeFeature) ||
+			hasDefinition != slices.Contains(p.activityFeatures, coreActivityFeature) ||
+			hasModuleToolMetadata(moduleTools) && !relay.ownsFlightRecords {
 			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
 		}
 		previous := relayPublicationID(m["previous_publication_id"])
@@ -475,9 +478,14 @@ func (s *voiceService) invokeSelectedCore(bound *attachedCoreRelay, publication 
 		if relay := p.coreRelay; p.relayAccess() && relay == bound && relay.state.current.id == publication && relay.binding == selection.core && relay.mission != nil {
 			for _, descriptor := range relay.capabilities {
 				tool := descriptor["tool"].(object)
-				_, structured := relay.payload.structured(descriptor)
-				valid := structured && validCoreArguments(descriptor, args) ||
-					!structured && validCapabilityArguments(descriptor, args)
+				shape := descriptor
+				if descriptor["purpose"] != nil {
+					shape = maps.Clone(descriptor)
+					delete(shape, "purpose")
+				}
+				_, primitive := capabilityDescriptor(shape)
+				valid := primitive && validCapabilityArguments(shape, args) ||
+					!primitive && validCoreArguments(shape, args)
 				if tool["name"] == name && descriptor["readOnly"] == readOnly && valid {
 					return s.queueCoreRelay(p, relay, descriptor["id"].(string), args, readOnly, finish)
 				}
@@ -538,6 +546,8 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 			if output != nil && call.publicationTool != nil && call.publicationTool.device == nil && g.activityCore != nil {
 				if project := g.activityCore.payload.Result; project != nil {
 					output = project(call.publicationTool.descriptor, wire, output)
+				} else if !call.readOnly() {
+					projectRelayEffect(wire, output)
 				}
 			}
 			if output != nil {
@@ -581,6 +591,19 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 	}
 }
 
+func projectRelayEffect(receipt, output object) {
+	switch output["outcome"] {
+	case "blocked", "queued", "executed":
+		receipt["outcome"] = output["outcome"]
+		if reason, ok := output["blocked_reason"].(string); ok {
+			receipt["reason"] = reason
+		}
+		if trace, ok := output["trace_id"].(string); ok && trace != "" {
+			receipt["trace_id"] = trace
+		}
+	}
+}
+
 func (s *voiceService) queueCoreRelay(p *voiceAttachment, relay *attachedCoreRelay, capabilityID string, args object, readOnly bool, finish func(string, object)) bool {
 	call := relay.state.queue(s.shared.id, relay.state.current.id)
 	if call == nil {
@@ -590,27 +613,19 @@ func (s *voiceService) queueCoreRelay(p *voiceAttachment, relay *attachedCoreRel
 	frame := object{"type": "core_relay_invoke", "conversation_id": ref.conversation, "provider_id": ref.provider,
 		"publication_id": fmt.Sprintf("%032x", ref.publication), "call_id": strconv.FormatUint(ref.call, 10),
 		"capability_id": capabilityID, "arguments": args, "read_only": readOnly}
-	discardArgument, module := relay.moduleTools[capabilityID]
-	if relay.ownsFlightRecords {
-		switch capabilityID {
-		case "start_mission_timer":
-			module = true
-		case "cancel_mission_timer":
-			module = true
-			if timerID, ok := args["timer_id"].(string); ok {
-				digest := sha256.Sum256([]byte(timerID))
-				call.noticeDiscardID = fmt.Sprintf("%x", digest[:16])
-			}
-		}
-	}
+	metadata, module := relay.moduleTools[capabilityID]
 	if module {
 		if relay.noticeScope.operation != s.operation || relay.noticeScope.publication != ref.publication || relay.noticeScope.id == "" {
 			relay.state.retire(call)
 			return false
 		}
 		call.moduleScope = relay.noticeScope.id
-		if argument := args[discardArgument]; operation(argument) {
+		if argument := args[metadata.discardArgument]; operation(argument) {
 			call.noticeDiscardID = argument.(string)
+		}
+		if argument, ok := args[metadata.discardDigestArgument].(string); ok && argument != "" {
+			digest := sha256.Sum256([]byte(argument))
+			call.noticeDiscardID = fmt.Sprintf("%x", digest[:16])
 		}
 		frame["scope_id"] = call.moduleScope
 	}

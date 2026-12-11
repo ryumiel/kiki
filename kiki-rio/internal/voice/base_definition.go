@@ -242,7 +242,24 @@ func (s *voiceService) baseTurnApplies(p *voiceAttachment) bool {
 }
 
 func (s *voiceService) baseDefinitionRequired(p *voiceAttachment) bool {
-	return s.baseTurnApplies(p) && (s.baseRequired || p.baseSession) && s.activeBaseDefinition() == nil
+	_, supervisedFrontend := p.conn.(*supervisedFrontendConn)
+	return s.baseTurnApplies(p) && (supervisedFrontend || s.baseRequired || p.baseSession) && s.activeBaseDefinition() == nil
+}
+
+// The selected activity owns the route even before its owner starts. The
+// existing General definition cannot replace an unavailable selection.
+func (s *voiceService) voiceDefinitionBlock(p *voiceAttachment) string {
+	if s.config.clientPolicy {
+		a := s.activities.client
+		if s.activities.unavailableClient != "" ||
+			a != nil && (a.ctx == nil || !a.ownerAuthorized() || !p.clientActivityAccess()) {
+			return "activity_unavailable"
+		}
+	}
+	if s.baseDefinitionRequired(p) {
+		return "definition_required"
+	}
+	return ""
 }
 
 func (s *voiceService) sendBaseAdmission(d *baseDefinition, turn uint64, input int) {

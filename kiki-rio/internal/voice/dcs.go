@@ -43,7 +43,7 @@ func probeCore(ctx context.Context, route coreRoute, attachment *integrationDCSC
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	if state, err := readCoreContext(ctx, route); err == nil && state.Usable() {
+	if state, err := route.readContext(ctx); err == nil && state.Usable() {
 		probeCoreControl(ctx, route, attachment)
 	} else {
 		route.coreReadyAt().Store(0)

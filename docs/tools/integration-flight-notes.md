@@ -1,13 +1,13 @@
 # Transfer retained flight notes
 
 Protected Integration owns flight notes after it negotiates
-`core-relay-records/1` with Rio. Use this procedure for the same machine or for
+`core-relay-records/2` with Rio. Use this procedure for the same machine or for
 separate Rio and Integration hosts. The commands run without voice, a model
 provider, or Core. Keep both processes stopped during transfer.
 
 The legacy profile defaults to the Rio host's OS configuration directory
 under `Kiki/Rio`. Integration uses `integration-flight-notes` inside the
-app configuration directory. With a custom legacy directory, use
+app configuration directory. Use the [transfer-aware pre-cutover Rio](https://github.com/ryumiel/kiki/commit/4debf322a630b64470edecea7e8310a3c218f05a) for legacy export and rollback. Build its `./cmd/kiki-rio` from that revision in a separate checkout. The current Rio CLI directs operators to this procedure. With a custom legacy directory, use
 `--dir` on each Rio command. The Integration command accepts `--dir`
 before the subcommand for inspecting synthetic or separately managed stores.
 Use the default Integration path when transferring data into the running

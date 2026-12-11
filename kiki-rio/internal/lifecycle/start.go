@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"runtime"
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/pairing"
@@ -34,11 +33,8 @@ func Run(ctx context.Context, config Config, detached, child bool, executable st
 	if !validManagedProvider(config.Provider, config.PairingProfile) {
 		return errors.New("unsupported managed General provider or pairing profile")
 	}
-	if config.RequiredActivity != "" && (detached || child || config.Provider != "openai" || config.PairingProfile == "") {
-		return errors.New("activity-owner service requires foreground OpenAI and a pairing profile")
-	}
-	if config.Provider == "openai" && config.PairingProfile == "" && runtime.GOOS != "windows" {
-		return errors.New("managed OpenAI General without a pairing profile is available on Windows")
+	if config.Provider != "deterministic" && config.PairingProfile == "" {
+		return errors.New("managed realtime Rio requires a pairing profile")
 	}
 	n, err := newNative()
 	if errors.Is(err, errUnsupported) && !detached && !child && config.Provider == "deterministic" && config.PairingProfile == "" {
@@ -165,7 +161,7 @@ func run(ctx context.Context, n native, config Config, detached, child bool, spa
 				return err
 			}
 			if s.Provider != config.Provider || s.PairingProfile != config.PairingProfile ||
-				ownerReused != (config.RequiredActivity != "") || (config.ListenExplicit && s.Listen != config.Listen) {
+				ownerReused || (config.ListenExplicit && s.Listen != config.Listen) {
 				return errors.New("running Rio has a conflicting configuration")
 			}
 			onReady(s.Address)

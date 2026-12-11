@@ -31,7 +31,7 @@ use crate::application::integration::{
 pub(crate) const FEATURE: &str = "dcs-core-relay/2";
 pub(crate) const ACTIVITY_FEATURE: &str = "core-activity-registration/1";
 pub(crate) const NOTICE_FEATURE: &str = "core-relay-notices/1";
-pub(crate) const RECORDS_FEATURE: &str = "core-relay-records/1";
+pub(crate) const RECORDS_FEATURE: &str = "core-relay-records/2";
 
 type Write = dyn Fn(&str, &MissionRef, &[u8]) -> io::Result<Value> + Send + Sync;
 struct PinnedWriter(Box<Write>);
@@ -464,10 +464,25 @@ impl VerifiedCoreRelay {
         {
             let mut capabilities = condition_delivery::capabilities();
             if delivery.owns_records() {
-                capabilities
+                let base = frame["capabilities"]
                     .as_array_mut()
-                    .expect("module capabilities")
-                    .extend(records::capabilities());
+                    .expect("Core capabilities");
+                let module = capabilities.as_array_mut().expect("module capabilities");
+                for descriptor in base.iter_mut().filter_map(Value::as_object_mut) {
+                    descriptor.remove("purpose");
+                }
+                base.retain(|descriptor| {
+                    let id = &descriptor["id"];
+                    if id == records::START_TIMER {
+                        module.push(json!({"capability":descriptor}));
+                    } else if id == records::CANCEL_TIMER {
+                        module.push(json!({"capability":descriptor,"notice_discard_digest_argument":"timer_id"}));
+                    } else {
+                        return true;
+                    }
+                    false
+                });
+                module.extend(records::capabilities());
             }
             frame["module_capabilities"] = capabilities;
         }

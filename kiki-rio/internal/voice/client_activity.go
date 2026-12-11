@@ -65,7 +65,7 @@ func validClientActivityRequest(m object) bool {
 	if !operation(m["conversation_id"]) {
 		return false
 	}
-	if !isCapabilityID(m["activity_id"]) || !operation(m["definition_revision"]) || !legacyAllowsClientActivity(m) {
+	if !isCapabilityID(m["activity_id"]) || !operation(m["definition_revision"]) || m["activity_id"] == legacyCoreActivity {
 		return false
 	}
 	switch m["op"] {
@@ -291,7 +291,7 @@ func (s *voiceService) retireClientActivityOwner(p *voiceAttachment, lost bool) 
 	}
 	a.mu.Unlock()
 	s.activities.unavailableClient = ""
-	if lost && a.definition.driven && a.incarnation != "" {
+	if lost && (s.config.clientPolicy || a.definition.driven && a.incarnation != "") {
 		s.activities.unavailableClient = a.definition.id
 	}
 	s.activities.client = nil

@@ -753,7 +753,11 @@ async fn device_clock_and_verified_core_replace_independently_on_one_peer() {
     let writes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let socket = peer.socket.protected().unwrap();
     socket.bind_local_core(Arc::new(move || relay_fixture("core", writes.clone())));
-    let hello = json!({"optional_features":[FEATURE,device_capabilities::FEATURE]});
+    use crate::protected_rio_transport::verified_core_relay::{
+        ACTIVITY_FEATURE, NOTICE_FEATURE, RECORDS_FEATURE,
+    };
+    let hello = json!({"optional_features":[FEATURE, device_capabilities::FEATURE, ACTIVITY_FEATURE,
+        kiki_desktop_contracts::activity::MODULE_FEATURE, NOTICE_FEATURE, RECORDS_FEATURE]});
     socket.negotiate_capabilities(&hello);
     socket.confirm_core_relay(&hello).unwrap();
     socket.accept_shared(&json!({"type":"status"})).unwrap();
@@ -892,7 +896,11 @@ async fn application_reuses_only_the_attachment_with_a_settled_core() {
         });
         let socket = peer.socket.protected().unwrap();
         socket.bind_local_core(source);
-        let hello = json!({"optional_features":[FEATURE,voice_handoff::FEATURE]});
+        use crate::protected_rio_transport::verified_core_relay::{
+            ACTIVITY_FEATURE, NOTICE_FEATURE, RECORDS_FEATURE,
+        };
+        let hello = json!({"optional_features":[FEATURE, voice_handoff::FEATURE, ACTIVITY_FEATURE,
+            kiki_desktop_contracts::activity::MODULE_FEATURE, NOTICE_FEATURE, RECORDS_FEATURE]});
         socket.negotiate_capabilities(&hello);
         socket.confirm_core_relay(&hello).unwrap();
         socket.accept_shared(&json!({"type":"status"})).unwrap();

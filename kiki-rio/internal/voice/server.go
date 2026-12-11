@@ -30,6 +30,7 @@ const (
 )
 
 type serviceConfig struct {
+	clientPolicy              bool
 	privateTaskModel          privateTaskModel
 	beforePrivateTaskClaim    func(context.Context)
 	requiredActivity          string
@@ -485,13 +486,15 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 	}
 	cfg.foreground, _ = ctx.Value(frontendLifetimeKey{}).(*frontendLifetime)
 	supervisedRelay, _ := ctx.Value(supervisedRelayKey{}).(bool)
-	if supervisedRelay && cfg.foreground == nil {
-		return errors.New("supervised relay requires a verified launcher")
+	supervisedFrontend, _ := ctx.Value(supervisedFrontendKey{}).(bool)
+	if (supervisedFrontend || supervisedRelay) && cfg.foreground == nil {
+		return errors.New("supervised Rio requires a verified launcher")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	s := &voiceService{
 		ctx: ctx, config: cfg, events: make(chan any),
-		peers: make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{}),
+		baseRequired: cfg.clientPolicy,
+		peers:        make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{}),
 		fences: make(map[*deliveryEpoch]*voiceAttachment),
 	}
 	var pendingFrontend net.Conn
@@ -543,6 +546,8 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 			}
 			if supervisedRelay {
 				conn = newSupervisedRelayConn(ctx, conn)
+			} else if supervisedFrontend {
+				conn = newSupervisedFrontendConn(ctx, conn)
 			}
 			if !s.post(ctx, acceptedPeer{conn}) {
 				s.closeConnection(conn)
@@ -913,11 +918,13 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		return
 	}
 
-	if cmd.kind == "utterance_start" && s.operation != nil && cmd.data["operation_id"] == s.state.id && s.baseDefinitionRequired(p) {
-		if p.reply(cmd, "not_ready", "definition_required") != nil {
-			s.detach(p)
+	if cmd.kind == "utterance_start" && s.operation != nil && cmd.data["operation_id"] == s.state.id {
+		if reason := s.voiceDefinitionBlock(p); reason != "" {
+			if p.reply(cmd, "not_ready", reason) != nil {
+				s.detach(p)
+			}
+			return
 		}
-		return
 	}
 	err := p.handle(cmd)
 	if err == nil && p.shared && cmd.kind == "hello" {
@@ -1074,7 +1081,7 @@ func (s *voiceService) attach(conn net.Conn) bool {
 }
 
 func (s *voiceService) readAttachment(p *voiceAttachment, shared bool) {
-	err := s.config.relayPayload.readVoiceCommands(p.conn, shared, func(c command) bool {
+	err := s.config.relayPayload.readVoiceCommands(p.conn, shared, s.config.clientPolicy, func(c command) bool {
 		if !s.post(s.ctx, readCommand{p, c}) {
 			return false
 		}
@@ -1125,7 +1132,7 @@ func (s *voiceService) claimMediaOwner(p *voiceAttachment) {
 	s.broadcastVoiceState(p)
 }
 
-func (d relayPayloadPolicy) readVoiceCommands(conn net.Conn, shared bool, forward func(command) bool) error {
+func (d relayPayloadPolicy) readVoiceCommands(conn net.Conn, shared, requireShared bool, forward func(command) bool) error {
 	if err := conn.SetReadDeadline(time.Now().Add(helloTimeout)); err != nil {
 		return err
 	}
@@ -1148,6 +1155,12 @@ func (d relayPayloadPolicy) readVoiceCommands(conn net.Conn, shared bool, forwar
 				return writeMessage(conn, object{
 					"type": "hello_reply", "request_id": c.data["request_id"],
 					"version": wireVersion, "result": "invalid", "reason": "unsupported_version",
+				}, voiceWriteTimeout)
+			}
+			if requireShared && !shared {
+				return writeMessage(conn, object{
+					"type": "hello_reply", "request_id": c.data["request_id"], "version": wireVersion,
+					"result": "invalid", "mode": "general", "reason": "protected_shared_required",
 				}, voiceWriteTimeout)
 			}
 			if err = conn.SetReadDeadline(time.Time{}); err != nil {
@@ -1531,8 +1544,8 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 	if s.operation != nil {
 		return p.reply(c, "busy", "operation_active")
 	}
-	if s.baseDefinitionRequired(p) {
-		return p.reply(c, "not_ready", "definition_required")
+	if reason := s.voiceDefinitionBlock(p); reason != "" {
+		return p.reply(c, "not_ready", reason)
 	}
 	if _, supervised := p.conn.(*supervisedRelayConn); supervised && !(s.baseTurnApplies(p) && s.activeBaseDefinition() != nil) {
 		selection := s.activities.selection
@@ -1602,7 +1615,7 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 	if dcs != nil {
 		contextDone = make(chan struct{})
 		s.launch(func() {
-			watchCoreContext(op.ctx, dcs, contextDone, func(snapshot *coreContext) bool {
+			dcs.watchContext(op.ctx, contextDone, func(snapshot *coreContext) bool {
 				return s.post(op.ctx, dcsContextUpdate{operation: op, current: snapshot})
 			}, func(instance, id string) bool {
 				return s.post(op.ctx, timerExpired{operation: op, timerID: id, kind: "mission", instance: instance})
@@ -1931,12 +1944,12 @@ func (s *voiceService) reserveGeneration(token uint64, p *voiceAttachment) *gene
 }
 
 func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
+	if s.voiceDefinitionBlock(p) != "" {
+		return false
+	}
 	var base *baseDefinition
 	if s.baseTurnApplies(p) {
 		base = s.activeBaseDefinition()
-		if base == nil && (s.baseRequired || p.baseSession) {
-			return false
-		}
 	}
 	s.fenceClientActivityCapture(p)
 	if s.config.immediate != nil && base == nil {
@@ -2034,6 +2047,11 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	if kind == providerCommit {
 		if in.base == nil {
 			in.clientTurn = s.clientActivityTurn(in.origin)
+			if s.config.clientPolicy && (s.activities.unavailableClient != "" ||
+				s.activities.client != nil && in.clientTurn == nil) {
+				s.loseReason("activity_unavailable")
+				return
+			}
 		}
 		if owner := s.operation.activityOwner; owner != nil && (in.clientTurn == nil || in.clientTurn.activity != owner) {
 			s.loseReason("activity_owner_required")
@@ -2758,6 +2776,13 @@ func (s *voiceService) finishGeneration() {
 		s.generation.stop()
 		s.generation = nil
 	}
+}
+
+func (op *voiceOperation) activityPlaybackFailureReason() string {
+	if op != nil && op.activityOwner != nil {
+		return "activity_playback_unavailable"
+	}
+	return "provider_lost"
 }
 
 func (s *voiceService) lose() { s.loseReason("provider_lost") }

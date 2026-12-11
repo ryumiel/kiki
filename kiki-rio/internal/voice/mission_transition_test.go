@@ -177,27 +177,29 @@ func TestWaitingPTTKeepsContextFromRequestUntilAdmission(t *testing.T) {
 	old.Lifecycle.Status = "active"
 	next := &coreContext{Observation: "new", Binding: coreBinding{Instance: "core", Mission: &mission, Sequence: 2, Revision: 1}}
 	next.Lifecycle.Status = "active"
-	op := &voiceOperation{dcsCurrent: old}
-	p := &voiceAttachment{attachment: &attachment{}}
-	s := &voiceService{operation: op}
+	op := &voiceOperation{dcsCurrent: old, writes: make(chan providerAction, 1)}
+	p := &voiceAttachment{attachment: &attachment{ready: true, send: func(object) error { return nil }}}
+	s := &voiceService{operation: op, current: p}
+	p.session = &s.state
+	p.admit = func(c command) bool { return s.admitInput(p, c) }
 	op.fixtureApplication()
 	c := command{data: object{"request_id": float64(6), "utterance_id": float64(2)}}
-	w := s.waitingInput(p, c, &outputCorrection{})
+	w := s.waitingInput(p, c, &outputCorrection{resolved: true})
 	op.interrupt.waiting = w
 	op.dcsCurrent = next
-	s.admitInput(p, c)
-	if s.input.dcsStart != old {
+	s.advanceInterruption()
+	if op.interrupt.waiting != nil || s.input == nil || s.input.dcsStart != old {
 		t.Fatal("delayed PTT admission adopted the later flight")
 	}
 
 	// A captured lack of context must remain a lack of authority even when a
 	// cockpit appears before the waiting request is admitted.
 	op.dcsCurrent = nil
-	w = s.waitingInput(p, c, &outputCorrection{})
+	w = s.waitingInput(p, c, &outputCorrection{resolved: true})
 	op.interrupt.waiting = w
 	op.dcsCurrent = next
-	s.admitInput(p, c)
-	if s.input.dcsStart != nil {
+	s.advanceInterruption()
+	if op.interrupt.waiting != nil || s.input == nil || s.input.dcsStart != nil {
 		t.Fatal("delayed PTT adopted a flight unavailable at request time")
 	}
 
@@ -205,8 +207,8 @@ func TestWaitingPTTKeepsContextFromRequestUntilAdmission(t *testing.T) {
 	oldFlight := old.Binding
 	w.sharedFlightStart = &oldFlight
 	op.interrupt.waiting = w
-	s.admitInput(p, c)
-	if s.input.sharedFlightStart == nil || !s.input.sharedFlightStart.Matches(oldFlight) {
+	s.advanceInterruption()
+	if op.interrupt.waiting != nil || s.input == nil || s.input.sharedFlightStart == nil || !s.input.sharedFlightStart.Matches(oldFlight) {
 		t.Fatal("delayed shared PTT lost its captured flight")
 	}
 }

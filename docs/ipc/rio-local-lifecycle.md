@@ -33,8 +33,8 @@ connection. A pathname left behind by an unverified process blocks startup.
 The product never takes over an unknown endpoint.
 
 Protected managed General supports deterministic, OpenAI and Grok on Windows
-and macOS. Unpaired managed General supports deterministic on both platforms
-and OpenAI on Windows. To start a new OpenAI General service, the same-user
+and macOS. Unpaired managed General supports deterministic on both platforms.
+To start a new protected OpenAI General service, the same-user
 child inherits the
 `RIO_CODEX_AUTH_PATH` source selector and checks the existing private file
 before publishing Ready. A missing or inaccessible source fails launch with
@@ -93,17 +93,16 @@ profile in ready status, and reports its current connections. See the
 [shared-service delivery sequence](../roadmap/kiki-rio.md).
 
 A ready status reports the selected provider. A protected General profile can
-select `deterministic`, `openai`, or `grok`. Managed Grok requires a protected
+select `deterministic`, `openai`, or `grok`. Managed realtime OpenAI and Grok require a protected
 profile. The status contains neither the provider credential nor its source
 selector. Desktop clients limited to unpaired loopback reject protected
 profiles at launch and attachment. The CLI controls all supported protected
 profiles through the same-user management channel.
 
-Standalone Training uses OpenAI and a pairing profile. Current Rio launchers
-distinguish this mode from General even when the provider, profile and address
-match. The same-account management channel uses the standard v1 status and
-Stop protocol. Voice service readiness precedes activity admission and
-provider setup.
+Training uses a Training-enabled OpenAI executable and the protected General
+profile. The native Frontend selects the activity after pairing. The
+management channel uses the standard v1 status and Stop protocol. Service
+readiness precedes activity admission and provider setup.
 
 On Windows, launch Integration with the protected listener's fixed loopback
 address and host profile. For a new Rio, choose an unused port such as the one in

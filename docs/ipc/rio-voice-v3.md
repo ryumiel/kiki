@@ -4,10 +4,10 @@
 [Wire profile](../../contracts/rio-voice-v3.json) ·
 [Shared test vectors](../../contracts/fixtures/rio-voice-v3.json)
 
-This contract governs both clients as they migrate. The standalone service
-accepts General Conversation, explicitly configured DCS with OpenAI or Grok,
-and Fallon Training on loopback. Protected deterministic, OpenAI, and Grok
-General profiles can also accept
+Rio supports deterministic fixtures and protected General conversation.
+Realtime launches use enrollment or verified local supervision. Integration
+supplies the Core activity and a protected native Frontend supplies Flight
+Training. Protected profiles can also accept
 [explicitly enabled LAN connections](rio-local-lifecycle.md#manage-protected-lan-access).
 The provider setup and verification scope are documented for
 [Grok Realtime Voice](../../kiki-rio/README.md#grok-realtime-voice) and the
@@ -27,8 +27,8 @@ voice operation and are discarded when that operation ends.
 `start_mission_timer` with `duration_seconds: 300`. Core returns the timer
 ID used by `cancel_mission_timer`. With the negotiated records extension,
 Integration ties each confirmed timer ID to its operation and reminder. It
-queues one scoped notice on completion. Older peers track reminders in Rio. Pending speech waits for pilot
-input and ongoing output to finish.
+queues one scoped notice on completion. Pending speech waits for pilot input
+and ongoing output to finish.
 
 ## Conditional flight alerts
 
@@ -257,12 +257,15 @@ for host management.
 
 `base-definition/1` is negotiated in the protected shared hello independently
 of voice handoff, activity ownership, and native speech support. An enrolled
-managed peer or a verified supervised peer can opt into the base definition
-path by sending a base definition request. Registering a definition makes that
-path authoritative for public turns without a selected activity. Before the
-first registration and after retirement, that path reports
-`definition_required`. Existing clients that have yet to adopt base definition
-authoring can use the transitional General path before the first registration.
+managed peer or a verified supervised peer can send a base definition request.
+Realtime General requires an authorized definition. Before registration and
+after retirement, Rio reports `definition_required`. A legacy attachment that
+negotiates non-shared framing receives `protected_shared_required` in its v3
+hello reply. Pair through a current native Frontend to use realtime voice.
+Deterministic fixtures retain their non-shared transport. Rio reports
+`activity_unavailable` on Start and new input when a selected client activity
+is waiting for its owner or the owner disconnects. Select a fresh activity or
+restart the conversation and supply a General definition.
 
 One authenticated attachment authors the definition for a conversation. A second
 registration conflicts while it is active. The same author can replace or
@@ -711,19 +714,17 @@ is room to queue it. Integration accepts up to 64 active conditions per
 operation. The original Core relay call identity settles an already dispatched tool
 after retirement.
 
-Peers without the notice extension retain the compatibility condition tools.
-Integration and Rio can also negotiate `core-relay-records/1` on the same
-protected notice route. Integration then offers flight note tools as module
-capabilities and keeps the note observation on its own host. Rio suppresses
-the legacy note tools and raw mission timer completion path for that owner.
-Timer start and cancel carry the current notice scope and still use the
-verified Core write gate. The result of a successful cancel can discard its
-timer's queued notice. Its notice ID is the first 16 SHA-256 bytes of the
-original UTF-8 timer ID, rendered as lowercase hexadecimal. A replacement
-publication can resume pending reminders for the same owner, operation, and
-mission. Retiring that binding clears reminders and pending landing capture.
-Context and validity refreshes alone do not create a response. Peers with only the notice
-extension still forward the legacy note projection.
+Integration negotiates `core-relay-records/2` on the protected notice route.
+It publishes flight notes and timer operations as module capabilities. A
+capability can declare `read_continuation` for bounded read followups or
+`notice_discard_digest_argument` to correlate a result with its queued notice.
+For digest-backed cancellation, Rio derives the notice ID from the first 16
+SHA-256 bytes of the string argument, rendered as lowercase hexadecimal.
+Timer start and cancel carry the current notice scope and use the verified
+Core write gate. A replacement publication can resume pending reminders for
+the same owner, operation, and mission. Retiring that binding clears reminders
+and pending landing capture. Context and validity updates alone do not create a
+response. Update Rio and Integration together for this relay profile.
 
 A current publication carries Core's `observation_validity` map. Integration
 sends a full replacement map in `core_relay_observation_validity` when the
@@ -736,18 +737,12 @@ Rio verifies the proof before using the domain
 result and tracks it until dependent playback finishes. The model receives
 the domain result. See the [Core tool read contract](core-rio.md#validity-of-a-tool-read).
 
-On the compatibility path, Integration sends `core_relay_timer_elapsed` with the provider ID,
-publication ID and timer ID from the current verified mission. It replays
-recent completions when a publication is established. Rio matches the
-selected publication and consumes each voice operation's registered timer
-once, including after a replay.
-
-Only a current verified Core read may publish a `purpose` of `mission_time` or
-`flight_status`; each can occur once per catalog. The mission-time purpose
-defines output `status` (current, stale or unavailable). Only a current result
-carries a 24-hour `display` string in HH:MM:SS. A v2 read belongs to its turn;
-expire it before the next input and retire pending speech when the original
-scope is superseded. Settle already-sent actions against their original call.
+The current Integration definition tells the model when to use the mission
+clock or flight-status tool. Its result declares availability. A current
+clock result carries a 24-hour display string. A v2 read belongs to its turn.
+It expires before the next input, and its pending speech retires when the
+original scope is superseded. Already-sent actions settle against their
+original calls.
 
 Rio captures the selected Core publication and eligible device reads before
 committing the voice input. OpenAI receives the captured function schemas on
@@ -766,12 +761,9 @@ including when the final aircraft has the same label as a prior publication.
 Provider context is attributed display data. Generic device reads default to
 the capture device; a remote read requires a uniquely named device.
 
-Separately configured direct DCS transport and Integration-owned direct voice
-attachments use their existing observation and action permissions. A shared
-conversation never obtains direct DCS tools when a publication is empty or
-its feature was not negotiated. Each write uses its original settlement
-identity. Read results retire with their publication and expire from model
-history before the next input.
+Core tool availability follows the current verified publication. Each write
+settles under its original identity. Read results retire with their
+publication and expire from model history before the next input.
 
 When the verified local Core is still running and DCS observation becomes
 unavailable, Integration publishes `mission_state: {"status":"unavailable"}`
@@ -1008,9 +1000,9 @@ conveys no Core or DCS action authority.
 ## Configured DCS turns
 
 Rio keeps the admitted routing context with the input and its corresponding
-provider response. The configured DCS route uses authenticated state and
-control endpoints described in [Core–Rio IPC](core-rio.md). Rio installs the
-verified Core context before committing input to the provider. If Core state
+provider response. Integration publishes context from its verified Core
+binding. Rio captures the selected publication before committing input to the
+provider. If Core state
 is unavailable, the voice turn can proceed without DCS authority. A verified
 mission or player change preserves the voice operation and conversation. Rio
 marks the flight transition in the conversation so a pilot can refer back to
@@ -1022,48 +1014,7 @@ A request already sent retains its delivery outcome and is never replayed.
 Rio retires obsolete cockpit readouts and their unplayed audio. Ordinary
 conversation remains available during the transition.
 
-### Manual Core client authentication
-
-Connect to the loopback listener of the Rio process you launched with
-`--connect-core`. This handshake proves client possession of the Core IPC
-credential to that listener. It relies on the client selecting the intended
-local service. After
-the v3 hello and before starting an operation, send
-`{"type":"manual_core_auth_begin","request_id":2}`. Rio returns a
-`manual_core_auth_challenge` with that request ID and a fresh 32-byte nonce
-encoded as lowercase hex. Compute the proof locally. For example, in Python:
-
-```python
-import hashlib
-import hmac
-
-proof = hmac.new(
-    core_ipc_token.encode("utf-8"),
-    b"kiki-rio/manual-core-auth/v1\x00" + bytes.fromhex(challenge["nonce"]),
-    hashlib.sha256,
-).hexdigest()
-```
-
-Send `{"type":"manual_core_auth_prove","request_id":3,"proof":"<hex digest>"}`
-and wait for the `ok/manual_auth_verified` reply before Start. Rio returns
-`invalid/manual_auth_failed` for an incorrect or expired proof,
-`not_ready/manual_auth_unavailable` outside the eligible connection, and
-`busy/operation_active` during an operation. The nonce is single-use and
-expires after 30 seconds. Closing an authenticated connection ends its voice
-operation. To inspect its retained outcomes from a new connection, authenticate
-again and request the original operation ID.
-A peer may skip authentication for a read-only session. The current Core
-catalog controls which actions an authenticated peer can propose. A lost
-reply to a dispatched mutation yields an unknown outcome and no automatic retry.
-
-The standalone TCP client can provide channel and recipient hints for
-read-only turns. When Rio starts with `--connect-core`, it discovers the
-current Core catalog over HTTP and sends reads with the binding from discovery.
-State-changing calls require independently verified client authority.
-Rio withholds those hints from action-capable provider turns. A recipient
-the pilot explicitly names becomes the requested recipient. For a request
-relative to the current radio, Core uses its own active-radio and recipient
-state when deciding admission.
+### Verified supervised Core relay
 
 On Windows and macOS, Integration launches its private Rio child with an
 inherited lifetime pipe and one verified loopback voice connection. The

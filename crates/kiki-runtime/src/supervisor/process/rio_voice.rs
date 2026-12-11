@@ -113,13 +113,8 @@ mod tests {
         let (_profile, root, owner) = profile();
         assert!(owner.read_rio_preferences().unwrap().is_none());
         let restored = RioPreferences::read(&owner).unwrap();
-        let command = owned_rio::dcs_command(
-            &root.join("fixture-go-rio"),
-            &restored,
-            None,
-            Some("fixture-ipc-token"),
-        )
-        .unwrap();
+        let command =
+            owned_rio::supervised_relay_command(&root.join("fixture-go-rio"), &restored, None);
         let args = command.get_args().collect::<Vec<_>>();
         assert!(args.windows(2).any(|pair| pair == ["-provider", "openai"]));
         assert!(command.get_envs().any(|(key, value)| {

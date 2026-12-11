@@ -9,6 +9,12 @@ import (
 
 const maxRelayNotices = 64
 
+type relayModuleTool struct {
+	discardArgument       string
+	discardDigestArgument string
+	readContinuation      bool
+}
+
 type relayNoticeScope struct {
 	id                    string
 	publication, activity uint64
@@ -46,10 +52,15 @@ func validRelayModuleCapabilities(value any) bool {
 	seen := make(map[string]bool, len(tools))
 	for _, raw := range tools {
 		tool, ok := raw.(object)
-		if !ok || !fields(tool, "capability", "notice_discard_argument") {
+		if !ok || !fields(tool, "capability", "notice_discard_argument notice_discard_digest_argument read_continuation") {
 			return false
 		}
 		descriptor, ok := capabilityDescriptor(tool["capability"])
+		if !ok {
+			if value, present := tool["capability"].(object); present && isCapabilityID(value["id"]) {
+				descriptor, ok = structuredRelayDescriptor(value)
+			}
+		}
 		if !ok || descriptor["readOnly"] != false || !fields(descriptor, "id readOnly tool", "") {
 			return false
 		}
@@ -57,34 +68,53 @@ func validRelayModuleCapabilities(value any) bool {
 		if seen[id] || descriptor["tool"].(object)["name"] != id {
 			return false
 		}
-		if value, present := tool["notice_discard_argument"]; present {
-			if !isCapabilityID(value) {
-				return false
-			}
-			arguments := descriptor["tool"].(object)["parameters"].(object)["properties"].(object)
-			argument, _ := arguments[value.(string)].(object)
-			if argument["type"] != "string" {
-				return false
-			}
+		discard, raw := tool["notice_discard_argument"]
+		digest, hashed := tool["notice_discard_digest_argument"]
+		read, reads := tool["read_continuation"]
+		if raw && hashed || reads && (read != true || raw || hashed) {
+			return false
+		}
+		arguments := descriptor["tool"].(object)["parameters"].(object)["properties"].(object)
+		if raw && !validNoticeArgument(arguments, discard) || hashed && !validNoticeArgument(arguments, digest) {
+			return false
 		}
 		seen[id] = true
 	}
 	return true
 }
 
-func mergeRelayModuleCapabilities(base *[]object, raw []any) map[string]string {
+func hasModuleToolMetadata(tools []any) bool {
+	return slices.ContainsFunc(tools, func(raw any) bool {
+		tool, _ := raw.(object)
+		return tool["read_continuation"] != nil || tool["notice_discard_digest_argument"] != nil
+	})
+}
+
+func validNoticeArgument(arguments object, value any) bool {
+	if !isCapabilityID(value) {
+		return false
+	}
+	argument, _ := arguments[value.(string)].(object)
+	return argument["type"] == "string"
+}
+
+func mergeRelayModuleCapabilities(base *[]object, raw []any) map[string]relayModuleTool {
 	seen := make(map[string]bool, len(*base))
 	for _, item := range *base {
 		seen[item["id"].(string)] = true
 		seen[item["tool"].(object)["name"].(string)] = true
 	}
-	module := make(map[string]string, len(raw))
+	module := make(map[string]relayModuleTool, len(raw))
 	for _, rawTool := range raw {
 		tool := rawTool.(object)
 		descriptor := tool["capability"].(object)
 		id := descriptor["id"].(string)
 		if !seen[id] {
-			module[id], _ = tool["notice_discard_argument"].(string)
+			discard, _ := tool["notice_discard_argument"].(string)
+			digest, _ := tool["notice_discard_digest_argument"].(string)
+			module[id] = relayModuleTool{discardArgument: discard,
+				discardDigestArgument: digest, readContinuation: tool["read_continuation"] == true}
+			seen[id] = true
 			*base = append(*base, descriptor)
 		}
 	}

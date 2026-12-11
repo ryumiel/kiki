@@ -14,35 +14,29 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory"
-	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"github.com/ryumiel/kiki/kiki-rio/internal/lifecycle"
-	"github.com/ryumiel/kiki/kiki-rio/internal/riocomposition"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
 type providerServer func(context.Context, net.Listener, string) error
 type standaloneLauncher func(context.Context, lifecycle.Config, string, func(string)) error
 
-type launchMode struct {
-	requiredActivity string
-	provider         string
-}
-
-var launchModes = map[string]launchMode{
-	"general":  {},
-	"training": {requiredActivity: voice.LegacyTrainingActivity, provider: "openai"},
-}
+const (
+	legacyMemoryConfig = "KIKI_RIO_MEMORY_CONFIG"
+	memoryMigration    = "typed memory moved to kiki-cli memory; use a transfer-aware pre-cutover Rio for memory release/restore (docs/tools/kiki-cli-memory.md)"
+	coreMigration      = "--connect-core was retired; launch Kiki Integration with a verified Rio relay and select its Core activity"
+	trainingMigration  = "--mode training was retired; connect a native Frontend to a protected Training-enabled OpenAI Rio and select Flight Training"
+	realtimeMigration  = "unprotected realtime Rio was retired; use kiki-rio start --provider openai|grok --pairing-profile <profile> and pair a native Frontend, or launch Rio from Kiki Frontend or Integration"
+)
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, lookup func(string) string, openAI, grok providerServer, standalone standaloneLauncher) error {
 	command := ""
 	if len(args) != 0 {
 		switch args[0] {
 		case "flight-notes":
-			return runFlightNotes(args[1:], stdout, stderr)
+			return errors.New("flight notes moved to kiki-cli flight-notes; use a transfer-aware pre-cutover Rio for legacy export and rollback (docs/tools/integration-flight-notes.md)")
 		case "memory":
-			return runMemory(args[1:], stdout, stderr, lookup(memoryConfigSetting))
+			return errors.New(memoryMigration)
 		case "status", "stop", "pair-code", "pair-list", "pair-revoke", "pair-core-grant", "pair-core-revoke", "lan-status", "lan-enable", "lan-disable", "command-confirmation-default":
 			return runManagement(ctx, args, stdin, stdout)
 		case "start", "_serve":
@@ -50,24 +44,23 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	// The supervisor appends this private transport selector after the normal
-	// provider options. Direct Core discovery uses the public --connect-core option.
+	// provider options.
 	supervisedRelay := len(args) != 0 && args[len(args)-1] == "--integration-supervised-relay"
 	if supervisedRelay {
 		args = args[:len(args)-1]
 	}
 	flags := flag.NewFlagSet("kiki-rio", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	connectCore := flags.Bool("connect-core", false, "connect to local Core for reads and peer-authenticated actions (openai or grok)")
+	connectCore := flags.Bool("connect-core", false, "retired; launch Kiki Integration for verified Core access")
 	frontend := flags.Bool("frontend-supervised", false, "run General Rio owned by the local Frontend")
 	isolated := flags.Bool("isolated", false, "run a separate deterministic foreground Rio")
 	address := flags.String("listen", "127.0.0.1:0", "loopback TCP address")
-	mode := flags.String("mode", "general", "voice mode (general or training)")
+	mode := flags.String("mode", "general", "voice mode (general); select Training in the native Frontend")
 	pairingProfile := flags.String("pairing-profile", "", "private profile for protected managed General Rio")
 	provider := flags.String("provider", "deterministic", "voice provider (deterministic, openai, or grok)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	usesCore := supervisedRelay || *connectCore
 	var listenExplicit, profileExplicit bool
 	flags.Visit(func(f *flag.Flag) {
 		switch f.Name {
@@ -83,13 +76,14 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if flags.NArg() != 0 && (command != "" || !*isolated) {
 		return errors.New("unexpected arguments")
 	}
-	launch, knownMode := launchModes[*mode]
-	if !knownMode {
-		return errors.New("supported modes: general, training")
+	if *connectCore {
+		return errors.New(coreMigration)
 	}
-	requiredActivity := launch.requiredActivity
-	if requiredActivity != "" && (*provider != launch.provider || usesCore) {
-		return fmt.Errorf("%s mode requires %s provider without DCS", *mode, launch.provider)
+	if *mode == "training" {
+		return errors.New(trainingMigration)
+	}
+	if *mode != "general" {
+		return errors.New("supported mode: general")
 	}
 	var serve providerServer
 	var setting string
@@ -109,43 +103,33 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if !net.ParseIP(host).IsLoopback() {
 		return errors.New("listen address must use a loopback IP")
 	}
-	if *frontend && (command != "" || *isolated || usesCore || requiredActivity != "" ||
+	if *frontend && (command != "" || *isolated || supervisedRelay ||
 		*pairingProfile != "" || serve == nil || *address != "127.0.0.1:0") {
 		return errors.New("supervised Frontend Rio requires a General provider on a private ephemeral loopback listener")
 	}
-	if supervisedRelay && (*connectCore || *frontend || command != "" || *isolated || requiredActivity != "" ||
+	if supervisedRelay && (*frontend || command != "" || *isolated ||
 		*pairingProfile != "" || serve == nil || *address != "127.0.0.1:0") {
 		return errors.New("supervised Integration Rio requires DCS on a private ephemeral loopback listener")
 	}
 	if *isolated {
-		if command != "" || flags.NArg() != 0 || *provider != "deterministic" || usesCore || *pairingProfile != "" {
+		if command != "" || flags.NArg() != 0 || *provider != "deterministic" || *pairingProfile != "" {
 			return errors.New("isolated mode requires the deterministic foreground command without DCS or pairing")
 		}
 		return serveIsolated(ctx, *address, stdout)
 	}
-	var serveCore func(context.Context, net.Listener, string, bool) error
-	if usesCore && *provider == "deterministic" {
-		return errors.New("DCS mode requires -provider openai or -provider grok")
+	realtime := *provider != "deterministic"
+	if realtime && !*frontend && !supervisedRelay && *pairingProfile == "" {
+		return errors.New(realtimeMigration)
 	}
-	managed := command != "" || *provider == "deterministic" || *pairingProfile != ""
-	if managed && (usesCore || (requiredActivity != "" && (command != "" || *pairingProfile == ""))) {
-		return errors.New("managed Rio requires General mode without DCS")
+	if realtime && lookup(legacyMemoryConfig) != "" {
+		return fmt.Errorf("unset %s: %s", legacyMemoryConfig, memoryMigration)
 	}
-	if managed && *provider == "grok" && *pairingProfile == "" {
-		return errors.New("managed Grok General requires a pairing profile")
+	if realtime {
+		ctx = voice.WithClientPolicy(ctx)
 	}
-	ctx = voice.WithIntegrationPolicy(ctx, integrationPolicy())
-	if *connectCore {
-		serveCore, err = prepareStandaloneCore(*provider, lookup("CORE_WS_URL"), lookup("CORE_HTTP_URL"), lookup("KIKI_IPC_TOKEN"))
-		if err != nil {
-			return err
-		}
-	}
-	if serve != nil && requiredActivity == "" {
-		ctx = interaction.WithPolicy(ctx, kikiapp.GeneralPolicy())
-	}
+	managed := command != "" || !realtime || *pairingProfile != ""
 	if managed {
-		config := lifecycle.Config{Listen: *address, Provider: *provider, ListenExplicit: listenExplicit, PairingProfile: *pairingProfile, RequiredActivity: requiredActivity}
+		config := lifecycle.Config{Listen: *address, Provider: *provider, ListenExplicit: listenExplicit, PairingProfile: *pairingProfile}
 		return standalone(ctx, config, command, func(addr string) {
 			fmt.Fprintf(stdout, "Kiki Rio v3 listening on %s\n", addr)
 		})
@@ -157,48 +141,14 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	if *frontend {
 		return serveFrontend(ctx, *address, credential, stdin, stdout, serve)
 	}
-	if supervisedRelay {
-		return serveSupervised(ctx, *address, stdin, stdout, func(ctx context.Context, ln net.Listener, _ frontendPeer) error {
-			diagnostics := lookup("KIKI_RIO_OWNED_DCS") == "1"
-			ctx = voice.WithSupervisedRelay(ctx)
-			if *provider == "grok" {
-				return voice.ServeSupervisedRelayGrok(ctx, ln, credential, diagnostics)
-			}
-			return voice.ServeSupervisedRelayOpenAI(ctx, ln, credential, diagnostics)
-		})
-	}
-	if *provider == "openai" && requiredActivity == "" && serveCore == nil {
-		if filename := lookup(memoryConfigSetting); filename != "" {
-			config, err := externalmemory.LoadConfig(filename)
-			if err != nil {
-				return err
-			}
-			memory, err := externalmemory.New(config)
-			if err != nil {
-				return err
-			}
-			stop, err := memory.Start(ctx)
-			if err != nil {
-				return err
-			}
-			defer stop()
-			ctx = interaction.WithPolicy(ctx, riocomposition.MemoryPolicy(memory))
+	return serveSupervised(ctx, *address, stdin, stdout, func(ctx context.Context, ln net.Listener, _ frontendPeer) error {
+		diagnostics := lookup("KIKI_RIO_OWNED_DCS") == "1"
+		ctx = voice.WithSupervisedRelay(ctx)
+		if *provider == "grok" {
+			return voice.ServeSupervisedRelayGrok(ctx, ln, credential, diagnostics)
 		}
-	}
-	ln, err := net.Listen("tcp", *address)
-	if err != nil {
-		return err
-	}
-	defer ln.Close()
-	fmt.Fprintf(stdout, "Kiki Rio v3 listening on %s\n", ln.Addr())
-	if requiredActivity != "" {
-		return voice.ServeOwnerRequired(ctx, ln, *mode, requiredActivity)
-	}
-	if serveCore != nil {
-		// This is a launch option for diagnostics, never proof of peer authority.
-		return serveCore(ctx, ln, credential, lookup("KIKI_RIO_OWNED_DCS") == "1")
-	}
-	return serve(ctx, ln, credential)
+		return voice.ServeSupervisedRelayOpenAI(ctx, ln, credential, diagnostics)
+	})
 }
 
 func serveIsolated(ctx context.Context, address string, output io.Writer) error {

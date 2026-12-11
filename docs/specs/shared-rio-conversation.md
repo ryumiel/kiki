@@ -11,11 +11,10 @@ the remaining client and activity work.
 See [User-editable prompts](#user-editable-prompts) for how the selected voice
 client supplies prompts during migration.
 
-The current same-host DCS path uses [Core module tool definitions](../../kiki-rio/internal/coremodule/relay_catalog.go)
-and a [configured, authenticated route to Core](../../kiki-rio/internal/voice/dcs.go).
-Core already owns simulator state, validation, and execution. Provider publication,
-Integration relay, and the shared activity and routing rules below describe the
-target behavior for both OpenAI and Grok.
+The [verified Integration relay](../ipc/rio-voice-v3.md#dcs-core-relay)
+publishes the Core activity definition and tool catalog to protected Rio.
+Core owns simulator state, validation, and execution. OpenAI and Grok use the
+same admitted definition and scoped routing rules.
 
 ## Service lifecycle and pairing
 

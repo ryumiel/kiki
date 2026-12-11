@@ -30,7 +30,7 @@ func frontendLifetime(stdin io.Reader) (*os.File, error) {
 
 func serveFrontend(ctx context.Context, address, credential string, stdin io.Reader, stdout io.Writer, serve providerServer) error {
 	return serveSupervised(ctx, address, stdin, stdout, func(ctx context.Context, ln net.Listener, _ frontendPeer) error {
-		return serve(ctx, ln, credential)
+		return serve(voice.WithSupervisedFrontend(ctx), ln, credential)
 	})
 }
 

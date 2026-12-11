@@ -357,6 +357,81 @@ func TestClientActivityOwnerRequiredForVoiceStart(t *testing.T) {
 	voice.startVoice()
 }
 
+func TestProtectedRealtimeDoesNotFallBackAfterActivityOwnerLoss(t *testing.T) {
+	config := activityOwnerFixtureConfig()
+	config.clientPolicy = true
+	listener := startActivityOwnerFixture(t, config)
+	voice := attachOwnerFixture(t, listener, false)
+	owner := attachOwnerFixture(t, listener, true)
+	registered := owner.answer(owner.request("register", object{"publication_id": owner.publication,
+		"capability_ids": []string{}, "instructions": "Fixture activity", "driven": true}), "ok")
+	selected := owner.answer(owner.request("select", object{"activity_revision": registered["activity_revision"]}), "ok")
+	assertUnavailable := func(id int) {
+		t.Helper()
+		voice.send(object{"type": "media_ready", "request_id": id, "ready": true})
+		voice.until("reply", object{"request_id": float64(id), "result": "ok"})
+		voice.send(object{"type": "start", "request_id": id + 1})
+		voice.until("reply", object{"request_id": float64(id + 1), "result": "not_ready",
+			"reason": "activity_unavailable", "operation_id": nil})
+	}
+	assertUnavailable(28)
+	initial := owner.answer(owner.request("start", object{"activity_revision": selected["activity_revision"]}), "ok")
+	voice.startVoice()
+	owner.until("client_activity_fact", object{"event": "media", "incarnation": initial["incarnation"]})
+	if err := owner.c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	voice.until("activity_state", object{"selection": nil, "unavailable_client_activity": owner.activityID})
+	assertUnavailable(30)
+
+	replacement := attachOwnerFixture(t, listener, true)
+	fresh := replacement.admission()
+	if fresh["incarnation"] == initial["incarnation"] {
+		t.Fatal("new activity owner inherited the retired incarnation")
+	}
+	voice.startVoice()
+	replacement.until("client_activity_fact", object{"event": "media", "incarnation": fresh["incarnation"]})
+}
+
+func TestProtectedRealtimeFencesGeneralCaptureAcrossActivitySelection(t *testing.T) {
+	for _, name := range []string{"ordinary", "driven"} {
+		t.Run(name, func(t *testing.T) {
+			config := activityOwnerFixtureConfig()
+			config.clientPolicy = true
+			listener := startActivityOwnerFixture(t, config)
+			voice := attachActivityFixture(t, listener, false, true, baseDefinitionFeature)
+			owner := attachOwnerFixture(t, listener, name == "driven")
+			baseRequest(voice.peer, voice.conversation, 12, "register", "ok",
+				object{"definition": baseDefinitionFixture("inert General", "")})
+			voice.startVoice()
+			active := voice.until("status", object{"reason": "operation_started"})["operation_id"]
+
+			registration := object{"publication_id": owner.publication,
+				"capability_ids": []string{}, "instructions": "Fixture activity"}
+			if name == "driven" {
+				registration["driven"] = true
+			} else {
+				owner.activityID = "workspace-fixture"
+			}
+			registered := owner.answer(owner.request("register", registration), "ok")
+			owner.answer(owner.request("select", object{"activity_revision": registered["activity_revision"]}), "ok")
+			assertUnavailable := func(id int) {
+				t.Helper()
+				voice.send(object{"type": "utterance_start", "request_id": id, "operation_id": active,
+					"utterance_id": 1, "interruption": object{"kind": "none"}})
+				voice.until("reply", object{"request_id": float64(id), "result": "not_ready",
+					"reason": "activity_unavailable"})
+			}
+			assertUnavailable(13)
+			if err := owner.c.Close(); err != nil {
+				t.Fatal(err)
+			}
+			voice.until("activity_state", object{"selection": nil, "unavailable_client_activity": owner.activityID})
+			assertUnavailable(14)
+		})
+	}
+}
+
 type activityRevocationListener struct {
 	net.Listener
 	ownerRevoked <-chan struct{}
@@ -748,8 +823,8 @@ func TestClientActivityOwnerFailedSpeechRetiresDrill(t *testing.T) {
 
 func TestClientActivityOwnerPlaybackDeadlineRetiresIncompleteOutput(t *testing.T) {
 	for _, tc := range []struct{ activity, reason string }{
-		{LegacyTrainingActivity, "training_voice_unavailable"},
-		{"workspace-playback", "provider_lost"},
+		{LegacyTrainingActivity, "activity_playback_unavailable"},
+		{"workspace-playback", "activity_playback_unavailable"},
 	} {
 		t.Run(tc.activity, func(t *testing.T) {
 			cfg := activityOwnerFixtureConfig()

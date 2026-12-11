@@ -68,7 +68,7 @@
 - Where are tool request and response schemas? → [contracts/tool-request.schema.json](contracts/tool-request.schema.json)
 - Where are UI event schemas? → [contracts/ui-event-voice-session.schema.json](contracts/ui-event-voice-session.schema.json), [contracts/ui-event-action-outcome.schema.json](contracts/ui-event-action-outcome.schema.json), [contracts/ui-event-ux.schema.json](contracts/ui-event-ux.schema.json)
 - Where are capability stream envelope schemas? → [contracts/capability-snapshot.schema.json](contracts/capability-snapshot.schema.json), [contracts/capability-delta.schema.json](contracts/capability-delta.schema.json), [contracts/capability-request.schema.json](contracts/capability-request.schema.json)
-- Where are the Core integration policies implemented? → [Rio architecture](docs/arch/rio-boundary.md), the [Core module](kiki-rio/internal/coremodule/pilot_policy.go), and the [Rio CLI composition](kiki-rio/cmd/kiki-rio/integration.go).
+- Where are the Core integration policies implemented? → [Rio architecture](docs/arch/rio-boundary.md), the [verified Integration module](crates/kiki-runtime/src/application/integration/verified_core_relay.rs).
 - How do I publish a new tool to Rio? → [Device tool publication](docs/ipc/rio-voice-v3.md#device-capabilities), [DCS Core publication](docs/ipc/rio-voice-v3.md#dcs-core-relay), and the [shared conversation wire schema](contracts/rio-shared-conversation-v1.schema.json)
 - Where is the callability entry sub-schema? → [contracts/schemas/callability-entry.schema.json](contracts/schemas/callability-entry.schema.json)
 - Where is the telemetry payload sub-schema? → [contracts/schemas/telemetry-payload.schema.json](contracts/schemas/telemetry-payload.schema.json)
@@ -98,7 +98,7 @@
 - Where are observed mission identity and queued-action fences defined? → [Core–Rio context protocol](docs/ipc/core-rio.md#observed-mission-context) and [Core reducer](crates/kiki-core/src/mission_context.rs).
 - Where are fixed navigation source qualification and true geometry defined? → [navigation protocol](docs/ipc/core-rio.md#fixed-references-and-relative-geometry) and [Core navigation](crates/kiki-core/src/navigation.rs).
 - Where is the aircraft definition module? → [crates/kiki-core/src/aircraft/](crates/kiki-core/src/aircraft/)
-- Where are Kiki's shared interaction rules defined? → [Kiki application policy](kiki-rio/internal/kikiapp/interaction.go) and [Rio provider ownership](docs/arch/rio-boundary.md#conversation-and-media-providers).
+- Where are Kiki's shared interaction rules defined? → [native General definition](crates/kiki-desktop/src/client_base_definition.rs) and [Rio provider ownership](docs/arch/rio-boundary.md#conversation-and-media-providers).
 - Where does a paired client own Training state? → [Native Training owner](crates/kiki-desktop/src/client_training.rs) and [Rio topology](docs/arch/rio-boundary.md).
 - Where is the per-aircraft PTT binding store? → [crates/kiki-runtime/src/ptt/aircraft_store.rs](crates/kiki-runtime/src/ptt/aircraft_store.rs)
 - Where are per-aircraft PTT bindings stored at runtime? → `{AppPaths.root}/aircraft/{id}/ptt-bindings.json`

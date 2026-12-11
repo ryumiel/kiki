@@ -13,29 +13,6 @@ pub(super) fn command(
     Ok(command)
 }
 
-#[cfg(test)]
-pub(super) fn dcs_command(
-    executable: &Path,
-    preferences: &RioPreferences,
-    grok_key: Option<&str>,
-    ipc_token: Option<&str>,
-) -> io::Result<Command> {
-    let token = ipc_token
-        .filter(|token| !token.trim().is_empty())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "Core IPC authorization is unavailable",
-            )
-        })?;
-    let mut command = provider_command(executable, preferences, grok_key);
-    command
-        .arg("--connect-core")
-        .env("KIKI_IPC_TOKEN", token)
-        .env("KIKI_RIO_OWNED_DCS", "1");
-    Ok(command)
-}
-
 pub(super) fn supervised_relay_command(
     executable: &Path,
     preferences: &RioPreferences,
@@ -458,8 +435,6 @@ async fn owned_dcs_reports_local_credentials_on_its_verified_start_reply() {
 
     let executable = std::env::var_os("KIKI_TEST_OWNED_RIO_EXE").unwrap();
     let profile = tempfile::tempdir().unwrap();
-    let core = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = core.local_addr().unwrap();
     let manager = super::ProcessManager::new(profile.path().into(), Default::default()).unwrap();
     for (provider, reason) in [
         (RioProvider::OpenAi, "openai_auth_required"),
@@ -469,18 +444,10 @@ async fn owned_dcs_reports_local_credentials_on_its_verified_start_reply() {
             provider,
             openai_auth_path: Some(profile.path().join("absent-fixture-auth.json")),
         };
-        let mut launch = dcs_command(
-            executable.as_ref(),
-            &preferences,
-            None,
-            Some("synthetic-core-token"),
-        )
-        .unwrap();
+        let mut launch = supervised_relay_command(executable.as_ref(), &preferences, None);
         launch.env("KIKI_DATA_DIR", profile.path());
-        launch.env("CORE_WS_URL", format!("ws://{address}"));
-        launch.env("CORE_HTTP_URL", format!("http://{address}"));
         manager
-            .start_foreground_locked(launch, Some(provider), ForegroundRoute::Voice)
+            .start_foreground_locked(launch, Some(provider), ForegroundRoute::SharedRelay)
             .unwrap();
         let result = tokio::time::timeout(Duration::from_secs(10), async {
             let (stream, _, retirement) = manager
@@ -489,15 +456,24 @@ async fn owned_dcs_reports_local_credentials_on_its_verified_start_reply() {
                 .unwrap()
                 .into_parts();
             let mut peer = Framed::from_owned_stream(stream, retirement);
-            peer.send(&json!({"type":"hello","request_id":1,"version":3}))
+            peer.send(&json!({"type":"hello","request_id":1,"version":3,
+                "optional_features":["base-definition/1","general-definition/1","voice-handoff/1"]}))
                 .await
                 .unwrap();
             let hello = reply(&mut peer, "hello_reply", 1).await;
             assert_eq!(hello["result"], "ok");
-            assert_eq!(hello["mode"], "dcs");
-            let status = peer.read().await.unwrap();
-            assert_eq!(status["type"], "status");
-            assert!(status["operation_id"].is_null());
+            assert_eq!(hello["mode"], "general");
+            let conversation = loop {
+                let message = peer.read().await.unwrap();
+                if message["type"] == "conversation_ready" {
+                    break message["conversation_id"].clone();
+                }
+            };
+            peer.send(&json!({"type":"base_definition_request","request_id":4,"conversation_id":conversation,
+                "op":"register","definition":{"instructions":"","tools":[],"output_profile":"provider_audio"}}))
+                .await
+                .unwrap();
+            assert_eq!(reply(&mut peer, "base_definition_reply", 4).await["result"], "ok");
             peer.send(&json!({"type":"media_ready","request_id":2,"ready":true}))
                 .await
                 .unwrap();
@@ -519,7 +495,7 @@ async fn owned_dcs_reports_local_credentials_on_its_verified_start_reply() {
 #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
 #[tokio::test]
 #[ignore = "requires a staged Go sidecar and an isolated credential-free startup profile"]
-async fn integration_grok_reads_its_profile_while_unmarked_dcs_uses_defaults() {
+async fn integration_grok_reads_its_profile_and_rejects_the_retired_direct_route() {
     use crate::configuration::ConfigurationOwner;
     use crate::runtime::rio_v3_attachment::Framed;
     use serde_json::json;
@@ -611,12 +587,7 @@ async fn integration_grok_reads_its_profile_while_unmarked_dcs_uses_defaults() {
         .env("KIKI_IPC_TOKEN", "synthetic-core-token")
         .env_remove("KIKI_RIO_DCS_PROFILE_OPTIONS")
         .env_remove("KIKI_RIO_OWNED_DCS");
-    manager
-        .start_foreground_locked(direct, Some(RioProvider::Grok), ForegroundRoute::Voice)
-        .unwrap();
-    tokio::time::timeout(wait, hello(&manager))
-        .await
-        .unwrap()
-        .unwrap();
-    manager.stop_rio().unwrap();
+    let result = direct.output().unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&result.stderr).contains("launch Kiki Integration"));
 }

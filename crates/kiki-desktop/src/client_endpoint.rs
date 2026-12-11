@@ -232,6 +232,8 @@ impl ClientStream {
         match self {
             #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
             Self::Protected(stream) => stream.shared_conversation(),
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::OwnedGeneral(..) => true,
             _ => false,
         }
     }
