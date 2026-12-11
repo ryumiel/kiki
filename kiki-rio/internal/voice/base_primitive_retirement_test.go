@@ -48,7 +48,9 @@ func TestRetiredGeneralDefinitionDiscardsLateProposals(t *testing.T) {
 				s.onProvider(providerFact{kind: factSavedProgram, token: g.token, response: g.response, program: proposal})
 			default:
 				g.terminal = true
-				s.proposeSavedProgram(g, proposal)
+				g.program.offerPrograms([]capabilitySelection{{}}, nil)
+				g.program.propose(proposal)
+				s.settleSavedProgramProposal(g)
 			}
 			if scenario == "end_with_playback" {
 				select {
@@ -156,7 +158,8 @@ func TestGeneralReplacementProgramUsesCapturedDefinition(t *testing.T) {
 	program := &savedProgramRequest{}
 	route := &dcsTurn{base: base, ctx: ctx, cancelCtx: func() {}, commonOnly: true}
 	g := &generation{token: 1, origin: media, epoch: media.epoch, base: base, dcs: route,
-		stop: func() {}, createDispatch: &providerDispatch{}, programReply: program}
+		stop: func() {}, createDispatch: &providerDispatch{}}
+	g.program.beginReply(program)
 	op := &voiceOperation{writes: make(chan providerAction, 1)}
 	s := &voiceService{current: media, operation: op, generation: g, programRequest: program,
 		pilot: &pilotTurn{origin: media, epoch: media.epoch, item: "fixture-input"}}
@@ -165,7 +168,7 @@ func TestGeneralReplacementProgramUsesCapturedDefinition(t *testing.T) {
 	s.receivePilotFinal(providerFact{item: "fixture-input", text: "Run the saved workshop report", reliableASR: true})
 	select {
 	case action := <-op.writes:
-		if action.route != route || !g.programReplaced || s.programRequest != nil {
+		if action.route != route || g.program.pendingReply() != nil || s.programRequest != nil {
 			t.Fatal("the replacement did not use the admitted route")
 		}
 		definition := action.route.interactionContext(true, false, false).Definition
@@ -219,19 +222,19 @@ func TestRetiredGeneralDefinitionReconcilesAbandonedProviderHistory(t *testing.T
 				want = nil
 			default:
 				firstCreate.start()
-				g.programChoices = []capabilitySelection{{}}
+				g.program.offerPrograms([]capabilitySelection{{}}, nil)
 				s.onProvider(providerFact{kind: factSavedProgram, token: g.token, response: g.response,
 					program: &savedProgramProposal{command: "report_display_status"}, terminalIDs: []string{"abandoned-call"}})
-				if g.programProposal == nil || s.generation != g {
+				if !g.program.pending() || s.generation != g {
 					t.Fatal("fixture did not defer the proposal until the transcript")
 				}
 				want = append(want, "abandoned-call")
 				close(revoked)
 				switch scenario {
 				case "deferred_proposal_transcript_first":
-					s.proposeSavedProgram(g, g.programProposal)
+					s.settleSavedProgramProposal(g)
 				case "deferred_proposal_expiry_first":
-					s.expireSavedProgramProposal(g)
+					s.expireSavedProgram(g)
 				}
 				s.retireBaseDefinition(author)
 			}

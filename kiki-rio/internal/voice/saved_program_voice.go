@@ -1067,23 +1067,81 @@ func (r *savedProgramRequest) settingCurrent() bool {
 	return ok && current == r.confirmation
 }
 
-func (s *voiceService) expireSavedProgramProposal(g *generation) {
-	if g.base != nil && !g.base.author.active() {
-		s.settleRetiredBaseResponse(g, true)
-		return
-	}
-	s.finishGeneration()
-	s.programFailure(g.origin, g.programProposal.command, "request_not_explicit")
+func (s *voiceService) offerSavedPrograms(g *generation) object {
+	tool, choices := s.programTool()
+	g.program.offerPrograms(choices, s.refreshProviders())
+	return tool
 }
 
-func (s *voiceService) proposeSavedProgram(g *generation, proposal *savedProgramProposal) {
+// Return true when the reply consumed the transcript. A replacement gets
+// its own provider response and follows normal transcript delivery.
+func (s *voiceService) handleSavedProgramReply(g *generation, pilot *pilotTurn, transcript object) bool {
+	reply := g.program.pendingReply()
+	if reply == nil {
+		return false
+	}
+	if g.program.replace(pilot) {
+		s.programRequest = nil
+		g.stop()
+		g.deadline, g.stop = s.deadline(generationTimeout)
+		action := providerAction{
+			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
+			dispatch:         g.createDispatch, programTool: s.offerSavedPrograms(g),
+		}
+		if g.base != nil {
+			action.route = g.dcs.providerRoute()
+		}
+		s.operation.writes <- action
+		return false
+	}
+
+	s.publishSharedRecord(transcript)
+	// Delivering the transcript can detach the origin. Shared history
+	// is for display; only the still-current reply can authorize work.
+	if s.current != pilot.origin || pilot.origin.epoch != pilot.epoch || s.pilot != pilot ||
+		s.generation != g || g.retired || g.program.pendingReply() != reply {
+		return true
+	}
+	if g.program.clarifying() {
+		s.interpretSavedProgramClarification(g, pilot)
+	} else {
+		s.answerSavedProgram(g, g.program.decision(pilot))
+	}
+	return true
+}
+
+func (s *voiceService) expireSavedProgram(g *generation) bool {
+	switch {
+	case g.program.clarifying():
+		s.retrySavedProgramClarification(g)
+	case g.program.pendingReply() != nil:
+		s.answerSavedProgram(g, savedProgramUnclear)
+	case g.program.pending():
+		proposal, _ := g.program.takeProposal()
+		if g.base != nil && !g.base.author.active() {
+			s.settleRetiredBaseResponse(g, true)
+		} else {
+			s.finishGeneration()
+			s.programFailure(g.origin, proposal.command, "request_not_explicit")
+		}
+	default:
+		return false
+	}
+	return true
+}
+
+func (s *voiceService) settleSavedProgramProposal(g *generation) {
+	proposal, offer := g.program.takeProposal()
+	if proposal == nil {
+		return
+	}
 	if g.base != nil && !g.base.author.active() {
 		s.settleRetiredBaseResponse(g, true)
 		return
 	}
 	p := g.origin
 	pilot := s.pilot
-	if r := g.programReply; r != nil && r.clarification != nil {
+	if g.program.clarifying() {
 		s.resolveSavedProgramClarification(g, pilot, proposal)
 		return
 	}
@@ -1096,17 +1154,17 @@ func (s *voiceService) proposeSavedProgram(g *generation, proposal *savedProgram
 		s.programFailure(p, proposal.command, "request_not_explicit")
 		return
 	}
-	captured, reason := selectSavedProgram(g.programChoices, p, proposal)
+	captured, reason := selectSavedProgram(offer.choices, p, proposal)
 	s.finishGeneration()
 	choices := s.savedProgramChoices()
 	r := s.newSavedProgramRequest(p, pilot.text, proposal)
 	if g.base != nil {
 		r.baseAuthor = g.base.author
 	}
-	r.catalog = g.programChoices
-	r.requireApproval = g.programReplaced
+	r.catalog = offer.choices
+	r.requireApproval = offer.replaced
 	r.semantic = savedProgramSemanticSource(pilot.text, proposal.request) && savedProgramSemanticDevice(pilot.text, proposal, choices)
-	if reason == "unavailable" && proposal.provider == "" && startsSpokenProgram(pilot.text) && savedProgramSemanticSource(pilot.text, proposal.request) && savedProgramSemanticDevice(pilot.text, proposal, choices) && s.requestSavedRefresh(r, g.refreshProviders) {
+	if reason == "unavailable" && proposal.provider == "" && startsSpokenProgram(pilot.text) && savedProgramSemanticSource(pilot.text, proposal.request) && savedProgramSemanticDevice(pilot.text, proposal, choices) && s.requestSavedRefresh(r, offer.refresh) {
 		return
 	}
 	if r.semantic && !sameSavedProgramCatalog(r.catalog, choices) {
@@ -1120,7 +1178,7 @@ func (s *voiceService) proposeSavedProgram(g *generation, proposal *savedProgram
 		return
 	}
 	if reason != "" {
-		if !r.semantic && reason == "ambiguous_device" && (competingSavedProgramOperand(pilot.text, proposal.command, g.programChoices) ||
+		if !r.semantic && reason == "ambiguous_device" && (competingSavedProgramOperand(pilot.text, proposal.command, offer.choices) ||
 			competingSavedProgramOperand(pilot.text, proposal.command, choices)) {
 			s.programFailure(p, proposal.command, "ambiguous_command")
 			return
@@ -1162,7 +1220,7 @@ func (s *voiceService) proposeSavedProgram(g *generation, proposal *savedProgram
 		}
 	}
 	if proposal.uncertainInput != "" {
-		if !replaced && s.clarifyGroundingSavedProgramInput(r, g.programChoices, choices) {
+		if !replaced && s.clarifyGroundingSavedProgramInput(r, offer.choices, choices) {
 			return
 		}
 		s.programFailure(p, proposal.command, "request_not_explicit")
@@ -1177,9 +1235,9 @@ func (s *voiceService) proposeSavedProgram(g *generation, proposal *savedProgram
 		return
 	}
 	if !validCapabilityArguments(captured.definition, r.inputs) ||
-		!exactSpokenProgram(pilot.text, r.proposal, g.programChoices, captured) ||
+		!exactSpokenProgram(pilot.text, r.proposal, offer.choices, captured) ||
 		!exactSpokenProgram(pilot.text, r.proposal, choices, selection) {
-		if !replaced && s.clarifyGroundingSavedProgramInput(r, g.programChoices, choices) {
+		if !replaced && s.clarifyGroundingSavedProgramInput(r, offer.choices, choices) {
 			return
 		}
 		s.programFailure(p, proposal.command, "request_not_explicit")
@@ -1658,7 +1716,7 @@ func (r *savedProgramRequest) cancellationTarget() savedProgramCancelTarget {
 }
 
 func (s *voiceService) interpretSavedProgramClarification(g *generation, pilot *pilotTurn) {
-	r := g.programReply
+	r := g.program.pendingReply()
 	if !pilot.reliableASR || !s.savedProgramClarificationCurrent(r) {
 		s.retrySavedProgramClarification(g)
 		return
@@ -1718,8 +1776,7 @@ func (s *voiceService) interpretSavedProgramClarification(g *generation, pilot *
 		instructions += fmt.Sprintf(" Use command ID %q.", r.proposal.command)
 		instructions += fmt.Sprintf(" If clear, return only input %q and omit device.", r.clarification.field)
 	}
-	g.programChoices = r.clarification.catalog
-	g.programAnswer = pilot
+	g.program.bindAnswer(pilot)
 	g.stop()
 	g.deadline, g.stop = s.deadline(generationTimeout)
 	s.operation.writes <- providerAction{
@@ -1729,7 +1786,7 @@ func (s *voiceService) interpretSavedProgramClarification(g *generation, pilot *
 }
 
 func (s *voiceService) retrySavedProgramClarification(g *generation) {
-	r := g.programReply
+	r := g.program.pendingReply()
 	s.finishGeneration()
 	if s.savedProgramClarificationCurrent(r) {
 		s.promptSavedProgramClarification(r, r.readBack)
@@ -1739,7 +1796,7 @@ func (s *voiceService) retrySavedProgramClarification(g *generation) {
 }
 
 func (s *voiceService) resolveSavedProgramClarification(g *generation, pilot *pilotTurn, proposal *savedProgramProposal) {
-	r := g.programReply
+	r, matched := g.program.pendingReply(), g.program.matchesAnswer(pilot)
 	s.finishGeneration()
 	if !s.savedProgramClarificationCurrent(r) {
 		if s.programRequest == r {
@@ -1750,7 +1807,7 @@ func (s *voiceService) resolveSavedProgramClarification(g *generation, pilot *pi
 		}
 		return
 	}
-	if pilot == nil || pilot != g.programAnswer || pilot.origin != r.origin || pilot.epoch != r.epoch || !pilot.published || !pilot.reliableASR {
+	if !matched {
 		s.promptSavedProgramClarification(r, r.readBack)
 		return
 	}
@@ -2659,10 +2716,7 @@ func (s *voiceService) savedProgramSpeech(p *voiceAttachment, text string, readB
 	}
 	s.nextToken++
 	g := s.reserveGeneration(s.nextToken, p)
-	if readBack != nil {
-		readBack.armed = false
-	}
-	g.programReadBack = readBack
+	g.program.beginReadBack(readBack)
 	s.operation.writes <- providerAction{
 		providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 		dispatch:         g.createDispatch, announcement: true, instructions: interaction.AnnouncementInstructions(text),
@@ -2787,7 +2841,7 @@ func (s *voiceService) refreshSavedProgram(r *savedProgramRequest) {
 }
 
 func (s *voiceService) answerSavedProgram(g *generation, decision savedProgramDecision) {
-	r := g.programReply
+	r := g.program.pendingReply()
 	s.finishGeneration()
 	if r == nil || s.programRequest != r {
 		return
