@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -21,18 +22,20 @@ func TestExternalMemoryRefreshAppliesToNextGeneralTurn(t *testing.T) {
 		Path:       testfixture.Path,
 		StateFile:  filepath.Join(t.TempDir(), "memory.db"),
 	}
-	ticks := make(chan time.Time)
+	ticks := make(chan time.Time, 1)
 	completed := make(chan error)
-	checkCycle := func(memory *externalmemory.Runtime, want string) {
+	checkCycle := func(memory *externalmemory.Runtime, want string, limit time.Duration) {
 		t.Helper()
-		if err := <-completed; err != nil {
+		ctx, cancel := context.WithTimeout(t.Context(), limit)
+		defer cancel()
+		if err := awaitTestValue(t, ctx, completed); err != nil {
 			t.Fatal(err)
 		}
 		if got := memory.Snapshot(); got.Revision != want {
 			t.Fatalf("snapshot = %+v, want revision %s", got, want)
 		}
 	}
-	startWorker := func(config externalmemory.Config, want string) (*externalmemory.Runtime, func()) {
+	startWorker := func(config externalmemory.Config, want string, limit time.Duration) (*externalmemory.Runtime, func()) {
 		t.Helper()
 		memory, err := externalmemory.New(config)
 		if err != nil {
@@ -43,11 +46,11 @@ func TestExternalMemoryRefreshAppliesToNextGeneralTurn(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(stop)
-		checkCycle(memory, want)
+		checkCycle(memory, want, limit)
 		return memory, stop
 	}
 	initial := fixture.Head()
-	memory, stop := startWorker(config, initial)
+	memory, stop := startWorker(config, initial, 22*time.Second)
 
 	f := newRealtimeTransportFixture(t, nil, nil, func(config *serviceConfig) {
 		config.turnPolicy = riocomposition.MemoryPolicy(memory)
@@ -60,8 +63,12 @@ func TestExternalMemoryRefreshAppliesToNextGeneralTurn(t *testing.T) {
 	f.watch(f.peers)
 	requestTurn(p, op, 4, 1, false)
 	revised := fixture.Edit("# Reply preferences\n\nReply detail: detailed\n\nDo not transmit this line.\n")
-	ticks <- time.Time{}
-	checkCycle(memory, revised)
+	select {
+	case ticks <- time.Time{}:
+	default:
+		t.Fatal("unexpected pending refresh")
+	}
+	checkCycle(memory, revised, 22*time.Second)
 	f.wsBarrier()
 	heartbeat(p) // A speculative output event would arrive before this reply.
 	select {
@@ -114,7 +121,7 @@ func TestExternalMemoryRefreshAppliesToNextGeneralTurn(t *testing.T) {
 	config.Publisher = &externalmemory.Publisher{Name: testfixture.WorkerName, Email: testfixture.WorkerEmail}
 	// Status opens the same state file exclusively. Read it only once the
 	// publisher has finished reconciliation and released the database.
-	_, stopPublisher := startWorker(config, revised)
+	_, stopPublisher := startWorker(config, revised, 5*time.Second)
 	stopPublisher()
 	status, err := config.Status(candidate.ID)
 	if err != nil {
