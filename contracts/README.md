@@ -42,6 +42,12 @@ the existing ClientSnapshot shape. The
 owns ordering, source replacement and invalidation semantics; these DTOs do not
 change the Rio protocol or authorize media.
 
+The [Markdown inspector types](../crates/kiki-desktop-contracts/src/markdown_inspector.rs)
+own the source, command, and private view shapes for the desktop Tauri bridge.
+The desktop ts-rs roots export those shapes and their dependencies. The
+[native inspector guide](../docs/getting-started.md#private-markdown-summaries)
+describes granting access, freshness, and revocation.
+
 `crates/kiki-runtime/src/configuration.rs` owns configuration resource, snapshot,
 update, commit, per-field application and credential-status DTOs. Its Settings
 and PTT dependencies remain owned by runtime settings/PTT types. The optional

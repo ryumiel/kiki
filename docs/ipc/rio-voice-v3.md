@@ -337,6 +337,14 @@ The submit limits are 8,000 UTF-8 bytes for instructions, 16,000 for input,
 and 60 seconds for the deadline. Results contain up to 16,000 UTF-8 bytes.
 The enclosing line limit also applies.
 
+The [native Markdown inspector](../getting-started.md#private-markdown-summaries)
+limits its frozen UTF-8 projection to 12,000 bytes. Git commit and blob identifiers
+stay on the client as provenance. The blob identifier determines freshness
+against the client's latest successful refresh. The source grant gates both
+submission and display, and the client requests cancellation on revocation.
+The original attachment and conversation still govern dispatch and result
+delivery.
+
 ### Voice handoff
 
 Shared peers negotiate `voice-handoff/1` in the existing hello exchange.

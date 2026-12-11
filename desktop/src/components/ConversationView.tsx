@@ -34,6 +34,7 @@ export type ConversationViewProps = ConversationDisplay & {
   recovery: ReactNode;
   audioStatus?: ReactNode;
   activityControls?: ReactNode;
+  privateInspector?: ReactNode;
   settingsBody: ReactNode;
   settings: number | null;
   dismissing: number | null;
@@ -68,6 +69,7 @@ export function ConversationView({
   recovery,
   audioStatus,
   activityControls,
+  privateInspector,
   settingsBody,
   settings,
   dismissing,
@@ -192,6 +194,7 @@ export function ConversationView({
         <IonFooter>
           <div className="client-controls">
             {activityControls}
+            {privateInspector}
             <div className="client-session-controls">
               {onEnableAudio && (
                 <IonButton fill="outline" onClick={onEnableAudio}>
