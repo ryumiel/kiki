@@ -3048,6 +3048,16 @@ impl Worker {
             FrameKind::Restart => {
                 self.client_activity.reset_conversation();
                 self.training.reset(false);
+                if let Some(pending) = &self.base_definition.pending {
+                    let request_id = pending.id;
+                    self.writer.retain(|line| {
+                        if line.request_id == Some(request_id) && line.sent == 0 {
+                            self.control_bytes -= line.bytes.len();
+                            return false;
+                        }
+                        true
+                    });
+                }
                 self.base_definition.reset();
                 self.pending.retain(|_, request| {
                     !matches!(
@@ -7194,6 +7204,69 @@ mod managed_windows_tests {
         );
         assert!(!worker.pending.contains_key(&id));
         assert!(worker.base_definition.pending.is_none());
+    }
+
+    #[test]
+    fn restart_discards_unsent_base_definition_and_finishes_partial_framing() {
+        const NEXT: &str = "123456789abcdef0123456789abcdef0";
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        for sent in [0, 3] {
+            let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+            let _observation = crate::client_state::Observation::new(&worker.snapshot);
+            finish_active_shared_recovery(&mut worker);
+            let media_ready = issue_shared_readiness(&mut worker);
+            accept_shared_readiness(&mut worker, media_ready);
+            worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
+            worker.base_definition.available = true;
+
+            let (reply, mut result) = oneshot::channel();
+            worker.command(Command::BaseDefinition(
+                worker.snapshot.attachment_epoch(),
+                SHARED_CONVERSATION.into(),
+                client_base_definition::Operation::Register(client_base_definition::Definition {
+                    instructions: "Old conversation definition".into(),
+                    status_tools: vec![],
+                    source_snapshot: None,
+                }),
+                reply,
+            ));
+            let queued = worker
+                .writer
+                .back_mut()
+                .expect("queued base definition request");
+            let id = queued.request_id.unwrap();
+            let size = queued.bytes.len();
+            queued.sent = sent;
+            worker.control_bytes -= sent;
+
+            worker.receive(shared_status(None, "operation_ended"));
+            assert!(worker.operation.is_none());
+            assert!(worker.pending.contains_key(&id));
+            let before_restart = worker.control_bytes;
+            worker.receive(
+                json!({"type":"conversation_event", "conversation_id":NEXT, "seq":"2",
+                "event":{"type":"restarted", "state":{"operation_id":null, "activity":null}}}),
+            );
+
+            let retired_line = worker
+                .writer
+                .iter()
+                .find(|line| line.request_id == Some(id));
+            assert_eq!(
+                retired_line.map(|line| line.sent),
+                (sent > 0).then_some(sent)
+            );
+            assert_eq!(
+                worker.control_bytes,
+                before_restart - if sent == 0 { size } else { 0 }
+            );
+            assert!(!worker.pending.contains_key(&id));
+            assert!(worker.base_definition.pending.is_none());
+            assert!(matches!(
+                result.try_recv(),
+                Err(oneshot::error::TryRecvError::Closed)
+            ));
+        }
     }
 
     #[test]
