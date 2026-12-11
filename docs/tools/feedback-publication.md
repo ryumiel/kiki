@@ -34,7 +34,7 @@ remote is required.
 
 ## Verify and publish
 
-For example, in Bash set `base` to the approved full commit,
+Run every command at the root of the approved checkout. In Bash set `base` to the approved full commit,
 `proposal` to the reviewed commit, and `intake` to the literal relative
 intake path. Here the accepted branch is named `accepted`. Run each check
 separately and stop on error or mismatch.
@@ -47,7 +47,7 @@ inspect_git() {
 inspect_git worktree list --porcelain
 inspect_git for-each-ref --format='%(refname) %(objectname) %(symref)' refs/heads/accepted
 inspect_git rev-list --parents -n 1 "$proposal"
-inspect_git diff --name-status "$base" "$proposal"
+inspect_git diff --no-relative --ignore-submodules=none --no-renames --name-status "$base" "$proposal"
 inspect_git log -1 --format=%B "$proposal"
 inspect_git ls-tree "$proposal" -- "$intake" projects/kiki/feedback.md
 inspect_git cat-file blob "$proposal:$intake" | sha256sum
