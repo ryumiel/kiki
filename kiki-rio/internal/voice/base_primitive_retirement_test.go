@@ -1,0 +1,120 @@
+package voice
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+func TestRetiredGeneralDefinitionDiscardsLateProposals(t *testing.T) {
+	for _, scenario := range []string{"end", "saved_program", "deferred_saved_program"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, retire := context.WithCancel(t.Context())
+			defer retire()
+			author := &baseAuthor{ctx: ctx, retire: retire,
+				peer: &voiceAttachment{capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})}}}
+			base := &baseDefinition{author: author, general: true}
+			media := &voiceAttachment{epoch: &deliveryEpoch{}}
+			op := &voiceOperation{writes: make(chan providerAction, 1)}
+			dispatch := &providerDispatch{}
+			if !dispatch.start() {
+				t.Fatal("fixture could not claim the initial response")
+			}
+			g := &generation{token: 1, origin: media, epoch: media.epoch, response: "response",
+				base: base, stop: func() {}, createDispatch: dispatch}
+			s := &voiceService{baseDefinition: base, generation: g, current: media, operation: op}
+			s.retireBaseDefinition(author)
+			proposal := &savedProgramProposal{command: "report_display_status"}
+			switch scenario {
+			case "end":
+				s.onProvider(providerFact{kind: factEndConversation, token: g.token, response: g.response})
+			case "saved_program":
+				s.onProvider(providerFact{kind: factSavedProgram, token: g.token, response: g.response, program: proposal})
+			default:
+				g.terminal = true
+				s.proposeSavedProgram(g, proposal)
+			}
+			if s.operation != op || s.generation != nil || len(op.writes) != 0 || s.programRequest != nil {
+				t.Fatal("a retired proposal affected the media operation or scheduled a new write")
+			}
+		})
+	}
+}
+
+func TestBoundClockRetirementClosesOnlyUnclaimedReads(t *testing.T) {
+	for _, scenario := range []string{"author_retired", "generation_finished", "writer_claimed"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, retire := context.WithCancel(t.Context())
+			defer retire()
+			author := &baseAuthor{ctx: ctx, retire: retire,
+				peer: &voiceAttachment{capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})}}}
+			base := &baseDefinition{author: author, general: true}
+			device := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})}}
+			media := &voiceAttachment{epoch: &deliveryEpoch{}}
+			op := &voiceOperation{}
+			g := &generation{origin: media, epoch: media.epoch, base: base, clockUsed: true, stop: func() {}}
+			timer := time.NewTimer(time.Hour)
+			defer timer.Stop()
+			call := &capabilityCall{id: "fixture-read", timer: timer,
+				authorization: &capabilityAuthorization{baseAuthor: author, clock: g, origin: media, operation: op, epoch: media.epoch}}
+			s := &voiceService{baseDefinition: base, generation: g, operation: op,
+				capabilityCalls: map[string]*capabilityCall{call.id: call}}
+			if scenario == "writer_claimed" && !call.claimWriting(device) {
+				t.Fatal("fixture could not claim the original clock invocation")
+			}
+			if scenario == "generation_finished" {
+				s.finishGeneration()
+			} else {
+				s.retireBaseDefinition(author)
+			}
+			if scenario == "writer_claimed" {
+				if s.capabilityCalls[call.id] != call || call.state.Load() != capabilityWriting {
+					t.Fatal("a claimed read lost its original settlement")
+				}
+			} else if s.capabilityCalls[call.id] != nil || call.state.Load() != capabilityRetired || call.claimWriting(device) {
+				t.Fatal("the queued invocation survived retirement")
+			}
+		})
+	}
+}
+
+func TestGeneralActivityMutationUsesInputGrantRevision(t *testing.T) {
+	ctx, retire := context.WithCancel(t.Context())
+	defer retire()
+	authorPeer := &voiceAttachment{
+		attachment:           &attachment{send: func(object) error { return nil }},
+		capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})},
+	}
+	author := &baseAuthor{peer: authorPeer, ctx: ctx, retire: retire}
+	base := &baseDefinition{author: author, general: true, primitives: map[string]string{"close_activity": "activity_end"}}
+	media := &voiceAttachment{epoch: &deliveryEpoch{}, capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})}}
+	media.attachment = &attachment{hello: true, ready: true, shared: true,
+		activityFeatures: []string{activityFeature}, send: func(object) error { return nil }}
+	op := &voiceOperation{ctx: ctx, writes: make(chan providerAction, 1)}
+	s := &voiceService{config: serviceConfig{mode: "general"}, baseDefinition: base, current: media, operation: op,
+		activities: sharedActivities{selectionRevision: 7}}
+	media.session = &s.state
+	if !s.admitInput(media, command{kind: "utterance_start", data: object{"utterance_id": float64(1)}}) {
+		t.Fatal("fixture input was rejected")
+	}
+	in := s.input
+	// The shared selection changes after the input grant.
+	s.activities.selection = activitySelection{id: "dcs"}
+	s.activities.selectionRevision++
+	dispatch := &providerDispatch{}
+	if !dispatch.start() {
+		t.Fatal("fixture could not claim the original commit")
+	}
+	in.transition, in.transitionDispatch = providerCommit, dispatch
+	in.reply = &command{kind: "utterance_end", data: object{"request_id": float64(2)}}
+	in.dcs = &dcsTurn{ctx: ctx, cancelCtx: func() {}, base: base, commonOnly: true}
+	s.acknowledgeInput(providerFact{kind: factCommitted, item: "fixture-input", action: providerActionID{kind: providerCommit, turn: in.token}})
+	if s.generation == nil {
+		t.Fatal("fixture never created a generation")
+	}
+	defer s.finishGeneration()
+	result := s.runBasePrimitive(s.generation, &dcsToolCall{Name: "close_activity"}, object{"activity": "dcs"})
+	if result["result"] != "stale" || s.activities.selection.id != "dcs" {
+		t.Fatalf("a captured turn changed a later activity selection: %v", result)
+	}
+}

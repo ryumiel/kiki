@@ -300,18 +300,19 @@ type providerWriteFailure struct {
 }
 
 type inputLease struct {
-	clientTurn     *clientActivityTurn
-	base           *baseDefinition
-	preference     interaction.Preference
-	token          uint64
-	utterance      int
-	origin         *voiceAttachment
-	epoch          *deliveryEpoch
-	queuedAppends  int
-	startedAppends int
-	transition     providerActionKind
-	captureBytes   int
-	captureAudible bool
+	clientTurn       *clientActivityTurn
+	base             *baseDefinition
+	activityRevision uint64
+	preference       interaction.Preference
+	token            uint64
+	utterance        int
+	origin           *voiceAttachment
+	epoch            *deliveryEpoch
+	queuedAppends    int
+	startedAppends   int
+	transition       providerActionKind
+	captureBytes     int
+	captureAudible   bool
 
 	appendDispatch     *providerDispatch
 	transitionDispatch *providerDispatch
@@ -1373,6 +1374,7 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 	if g == nil || g.epoch != epoch {
 		return
 	}
+	s.retireQueuedClockReads(g)
 	if g.activityOutput != nil {
 		if s.operation != nil {
 			s.stopActivityPlaybackTimer(s.operation)
@@ -1907,7 +1909,8 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	s.retirePilot()
 	s.nextToken++
 	routing, _ := c.data["context"].(map[string]any)
-	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch, routing: routing, base: base}
+	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch,
+		routing: routing, base: base, activityRevision: s.activities.selectionRevision}
 	s.sendBaseAdmission(base, s.input.token, s.input.utterance)
 	if capture := s.config.turnPolicy.Capture; capture != nil && s.config.mode == "general" && s.input.base == nil {
 		s.input.preference = capture()
@@ -2362,6 +2365,9 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	}
 	g.dcs = dcs
 	g.base = in.base
+	if g.base != nil {
+		g.activityRevision = in.activityRevision
+	}
 	g.clientTurn = clientTurn
 	g.programReply = in.programReply
 	if g.programReply != nil {
@@ -2652,6 +2658,7 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 
 func (s *voiceService) finishGeneration() {
 	if s.generation != nil {
+		s.retireQueuedClockReads(s.generation)
 		if s.generation.clientTurn != nil {
 			s.generation.clientTurn.cancel()
 		}
@@ -2791,7 +2798,9 @@ func (s *voiceService) onProvider(f providerFact) {
 		return
 	}
 	p := s.current
-	if g.retired || p != g.origin || p.epoch != g.epoch {
+	retiredDefinitionProposal := g.base != nil && !g.base.author.active() &&
+		(f.kind == factEndConversation || f.kind == factSavedProgram)
+	if g.retired || retiredDefinitionProposal || p != g.origin || p.epoch != g.epoch {
 		if f.kind == factEndConversation {
 			s.completeRetiredHistory(g, f.part)
 			s.finishGeneration()

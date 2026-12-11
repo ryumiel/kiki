@@ -149,6 +149,8 @@ type capabilityCall struct {
 }
 
 type capabilityAuthorization struct {
+	baseAuthor      *baseAuthor
+	clock           *generation
 	origin          *voiceAttachment
 	operation       *voiceOperation
 	epoch           *deliveryEpoch
@@ -165,11 +167,20 @@ func (call *capabilityCall) claimWriting(provider *voiceAttachment) bool {
 		return call.activity.turn.claim(claim)
 	}
 	if authorization := call.authorization; authorization != nil {
+		if authorization.baseAuthor != nil && !authorization.baseAuthor.active() {
+			return false
+		}
 		origin := authorization.origin
 		if authorization.operation == nil || authorization.epoch == nil {
 			return false
 		}
 		revocation := &authorization.epoch.revoked
+		if authorization.clock != nil {
+			revocation.claimMu.Lock()
+			defer revocation.claimMu.Unlock()
+			return !revocation.Load() && !authorization.operation.programRetired.Load() &&
+				authorization.baseAuthor.active() && claim()
+		}
 		if call.state.Load() != capabilityQueued || revocation.Load() || authorization.operation.programRetired.Load() ||
 			!origin.programAuthority.Load() || !provider.programAuthority.Load() {
 			return false
@@ -179,7 +190,8 @@ func (call *capabilityCall) claimWriting(provider *voiceAttachment) bool {
 		claimOrigin := func() bool {
 			revocation.claimMu.Lock()
 			defer revocation.claimMu.Unlock()
-			return !revocation.Load() && !authorization.operation.programRetired.Load() && origin.programAuthority.Load() && origin.capabilityEnrollment.active() &&
+			return !revocation.Load() && !authorization.operation.programRetired.Load() &&
+				(authorization.baseAuthor == nil || authorization.baseAuthor.active()) && origin.programAuthority.Load() && origin.capabilityEnrollment.active() &&
 				provider.programAuthority.Load() && time.Now().Before(authorization.expires) && claim()
 		}
 		if authorization.claimWithPolicy != nil {
@@ -669,6 +681,13 @@ func (s *voiceService) receiveCapabilityResult(p *voiceAttachment, cmd command) 
 		return
 	}
 	s.finishCapability(call, "executed", "capability_executed", output, true)
+}
+
+// Finish an unclaimed call without interrupting a writer that already owns settlement.
+func (s *voiceService) retireQueuedCapability(call *capabilityCall, publish bool) {
+	if call.state.CompareAndSwap(capabilityQueued, capabilityRetired) {
+		s.finishCapability(call, "rejected", "capability_unavailable", nil, publish)
+	}
 }
 
 func (s *voiceService) retireCapability(call *capabilityCall, publish bool) {

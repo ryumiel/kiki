@@ -211,6 +211,14 @@ func (s *voiceService) retireBaseDefinition(author *baseAuthor) {
 	}
 	s.baseDefinition = nil
 	author.retire()
+	if r := s.programRequest; r != nil && r.baseAuthor == author {
+		s.programRequest = nil
+	}
+	for _, call := range s.capabilityCalls {
+		if auth := call.authorization; auth != nil && auth.baseAuthor == author {
+			s.retireQueuedCapability(call, auth.clock == nil)
+		}
+	}
 	if in := s.input; in != nil && in.base != nil && in.base.author == author {
 		if in.transition == 0 {
 			s.abortCapture(in)
