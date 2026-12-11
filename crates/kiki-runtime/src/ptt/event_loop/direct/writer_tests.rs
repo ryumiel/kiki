@@ -903,7 +903,7 @@ async fn application_reuses_only_the_attachment_with_a_settled_core() {
         }
         let original_request = peer.attachment.reserve_capability_request().unwrap();
         socket
-            .refresh_core_relay(|| Some(original_request))
+            .refresh_core_relay(true, || Some(original_request))
             .unwrap()
             .unwrap();
         let publish_receipt = json!({"type":"core_relay_publish_reply","request_id":original_request,
@@ -1006,7 +1006,7 @@ async fn application_reuses_only_the_attachment_with_a_settled_core() {
         socket.resume_runtime(Some(&source)).unwrap();
         let request = peer.attachment.reserve_capability_request().unwrap();
         let publish = socket
-            .refresh_core_relay(|| Some(request))
+            .refresh_core_relay(true, || Some(request))
             .unwrap()
             .unwrap();
         assert_eq!(publish["previous_publication_id"], "p1");
@@ -2050,9 +2050,9 @@ async fn supervised_shared_core_publication_rotates_on_socket_replacement() {
         let instance = first.instance.clone();
         // Normal Start must wait for a selected publication. A refusal
         // leaves the socket ready for a fresh Start after publication.
-        expect_start_result(&mut first, "context_changed").await;
+        expect_start_result(&mut first, &admission, "context_changed").await;
         let (old, old_state) = publish(&mut first, &admission).await;
-        expect_start_result(&mut first, "context_changed").await;
+        expect_start_result(&mut first, &admission, "context_changed").await;
         let second = manager.connect_integration_foreground_rio().await;
         assert!(matches!(second, Err(error) if error.kind() == io::ErrorKind::AlreadyExists));
         let old_call = invocation(&old, &old_state, "1");
@@ -2082,7 +2082,7 @@ async fn supervised_shared_core_publication_rotates_on_socket_replacement() {
             }
         }
 
-        expect_start_result(&mut first, "openai_auth_required").await;
+        expect_start_result(&mut first, &admission, "openai_auth_required").await;
 
         // Supply inert ordered frames at the authenticated receive boundary.
         // The product child stays credential-free throughout this fixture.
@@ -2153,16 +2153,20 @@ async fn supervised_shared_core_publication_rotates_on_socket_replacement() {
     .await
     .unwrap();
 
-    async fn expect_start_result(peer: &mut Peer, reason: &str) {
+    async fn expect_start_result(peer: &mut Peer, admission: &DesktopAdmission, reason: &str) {
         assert!(peer.attachment.start_with_prompts(None));
         let id = peer.attachment.outgoing_front().unwrap()["request_id"].clone();
         peer.flush_parked_control_with_deadline().await.unwrap();
         let handler = PttHandler::new();
         loop {
             let message = peer.socket.read().await.unwrap();
-            peer.apply_message(&handler, &message).unwrap();
-            if message["type"] == "reply" && message["request_id"] == id {
-                assert_eq!(message["reason"], reason, "{message}");
+            let is_reply = message["type"] == "reply" && message["request_id"] == id;
+            let response_reason = message["reason"].clone();
+            peer.apply_with_retry(&handler, admission, SocketStep::Read(Ok(message)))
+                .await
+                .unwrap();
+            if is_reply {
+                assert_eq!(response_reason, reason);
                 break;
             }
         }

@@ -188,6 +188,7 @@ fn keep_during_operation_reset(message: &Value) -> bool {
                 | "core_relay_timer_elapsed"
                 | "core_relay_alert_observation"
                 | "core_relay_observation_validity"
+                | "core_relay_notice"
                 | "core_relay_result"
         )
     ) || (message["type"] == "media_ready" && message["ready"] == false)
@@ -648,6 +649,7 @@ impl Attachment {
                         | "core_relay_timer_elapsed"
                         | "core_relay_alert_observation"
                         | "core_relay_observation_validity"
+                        | "core_relay_notice"
                         | "core_relay_result"
                         | "core_relay_withdraw"
                         | "capability_publish_v2"
@@ -746,6 +748,7 @@ impl Attachment {
                         | "core_relay_timer_elapsed"
                         | "core_relay_alert_observation"
                         | "core_relay_observation_validity"
+                        | "core_relay_notice"
                         | "core_relay_result"
                 )
             )
@@ -781,8 +784,27 @@ impl Attachment {
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn queue_core_relay(&mut self, frame: Value) -> bool {
-        if self
-            .outgoing
+        if !self.can_queue_core_relay() {
+            return false;
+        }
+        self.outgoing.push(frame);
+        true
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn can_queue_core_relay(&self) -> bool {
+        self.queued_core_relay_frames() < 16
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn can_queue_core_observation(&self) -> bool {
+        // Reserve space for results and publication control during a data burst.
+        self.queued_core_relay_frames() < 8
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    fn queued_core_relay_frames(&self) -> usize {
+        self.outgoing
             .iter()
             .filter(|message| {
                 matches!(
@@ -793,17 +815,12 @@ impl Attachment {
                             | "core_relay_timer_elapsed"
                             | "core_relay_alert_observation"
                             | "core_relay_observation_validity"
+                            | "core_relay_notice"
                             | "core_relay_result"
                     )
                 )
             })
             .count()
-            >= 16
-        {
-            return false;
-        }
-        self.outgoing.push(frame);
-        true
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
@@ -1921,6 +1938,22 @@ mod output_tests {
             true
         }
     }
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    #[test]
+    fn scoped_notices_share_capacity_and_survive_media_demotion() {
+        let mut a = Attachment::new(42);
+        let sink = Sink::default();
+        let notice = |id| json!({"type":"core_relay_notice","sequence":id});
+        for id in 1..=16 {
+            assert!(a.queue_core_relay(notice(id)));
+        }
+        assert!(!a.queue_core_relay(notice(17)));
+        a.demote_shared_voice(&sink);
+        assert!(!a.queue_core_relay(notice(17)));
+        a.retire_runtime_media(&sink);
+        assert_eq!(a.take_outgoing(), (1..=16).map(notice).collect::<Vec<_>>());
+    }
+
     #[test]
     fn retirement_fences_stale_output_before_interruption() {
         let mut a = Attachment::new(42);

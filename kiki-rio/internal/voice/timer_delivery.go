@@ -9,11 +9,12 @@ import (
 // timerExpired reaches the service's serialized event loop. The originating
 // operation owns both the timer and any deferred announcement.
 type timerExpired struct {
-	operation *voiceOperation
-	timerID   string
-	kind      string
-	reminder  string
-	instance  string
+	operation   *voiceOperation
+	timerID     string
+	kind        string
+	reminder    string
+	instance    string
+	relayNotice *relayNotice
 }
 
 func (s *voiceService) onTimerExpired(e timerExpired) {
@@ -84,12 +85,20 @@ func (s *voiceService) advanceTimerSpeech() {
 		if reminder := strings.TrimSpace(e.reminder); reminder != "" {
 			text += " " + reminder
 		}
+	} else if e.relayNotice != nil {
+		if !s.selectRelayNotice(e.relayNotice, p) {
+			return
+		}
 	} else if op.application != nil {
 		text = op.application.NoticeSpeech(e.kind, e.timerID, text)
 	}
 
 	s.nextToken++
 	g := s.reserveGeneration(s.nextToken, p)
+	if e.relayNotice != nil {
+		relay := e.relayNotice.peer.coreRelay
+		g.coreRelaySpeech = coreRelayReadSpeech{relay: relay, publication: relay.noticeScope.publication}
+	}
 	if g.createDispatch == nil {
 		g.createDispatch = &providerDispatch{}
 	}

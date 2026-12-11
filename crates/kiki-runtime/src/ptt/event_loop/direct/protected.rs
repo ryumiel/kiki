@@ -917,6 +917,7 @@ impl ProtectedFramed {
 
     pub(super) fn refresh_core_relay(
         &mut self,
+        observation_capacity: bool,
         reserve: impl FnOnce() -> Option<u32>,
     ) -> io::Result<Option<Value>> {
         let Some((relay, (conversation, _))) = self.core_relay.as_mut().zip(
@@ -926,7 +927,7 @@ impl ProtectedFramed {
         ) else {
             return Ok(None);
         };
-        relay.refresh(conversation, reserve)
+        relay.refresh_with_observation_capacity(conversation, observation_capacity, reserve)
     }
 
     pub(super) fn reject_expired_core_read(
@@ -1670,7 +1671,7 @@ mod tests {
         assert!(peer.activities.enabled());
         assert!(!peer.needs_clock_publication());
         assert!(peer
-            .refresh_core_relay(|| panic!("unexpected publication"))
+            .refresh_core_relay(true, || panic!("unexpected publication"))
             .unwrap()
             .is_none());
     }
@@ -1693,14 +1694,14 @@ mod tests {
         )))));
         assert!(peer.offers_core_relay());
         peer.confirm_core_relay(&hello).unwrap();
-        assert!(peer.refresh_core_relay(|| Some(4)).unwrap().is_none());
+        assert!(peer.refresh_core_relay(true, || Some(4)).unwrap().is_none());
         const CONVERSATION: &str = "0123456789abcdef0123456789abcdef";
         peer.accept_shared(&json!({"type":"status"})).unwrap();
         for kind in ["conversation_snapshot", "conversation_ready"] {
             peer.accept_shared(&json!({"type":kind,"conversation_id":CONVERSATION,"seq":"0"}))
                 .unwrap();
         }
-        let publication = peer.refresh_core_relay(|| Some(4)).unwrap().unwrap();
+        let publication = peer.refresh_core_relay(true, || Some(4)).unwrap().unwrap();
         assert_eq!(publication["core_instance_id"], "original");
         let definition = &publication["activity_definition"];
         assert_eq!(definition["activity_id"], "dcs");

@@ -16,6 +16,7 @@
         { "$ref": "#/definitions/core_relay_timer_elapsed" },
         { "$ref": "#/definitions/core_relay_alert_observation" },
         { "$ref": "#/definitions/core_relay_observation_validity" },
+        { "$ref": "#/definitions/core_relay_notice" },
         { "$ref": "#/definitions/voice_select" },
         { "$ref": "#/definitions/shared_prompt_start" },
         {
@@ -106,6 +107,8 @@
         { "$ref": "#/definitions/saved_catalog_refresh" },
         { "$ref": "#/definitions/core_relay_withdraw_reply" },
         { "$ref": "#/definitions/core_relay_invoke" },
+        { "$ref": "#/definitions/core_relay_notice_scope" },
+        { "$ref": "#/definitions/core_relay_notice_status" },
         { "$ref": "#/definitions/voice_select_reply" },
         { "$ref": "#/definitions/voice_state" },
         {
@@ -1845,6 +1848,33 @@
             }
           ]
         },
+        "module_capabilities": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "properties": {
+              "capability": {
+                "allOf": [
+                  { "$ref": "#/definitions/capability_descriptor" },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "readOnly": { "const": false },
+                      "saved_program": false,
+                      "activity_scoped": false
+                    }
+                  }
+                ]
+              },
+              "notice_discard_argument": {
+                "$ref": "#/definitions/capability_identifier"
+              }
+            },
+            "required": ["capability"],
+            "additionalProperties": false
+          }
+        },
         "previous_publication_id": {
           "$ref": "#/definitions/core_relay_publication_id"
         },
@@ -1899,6 +1929,7 @@
           },
           "then": {
             "properties": {
+              "module_capabilities": false,
               "context": {
                 "maxProperties": 0,
                 "type": "object"
@@ -2043,6 +2074,7 @@
         "arguments": {
           "type": "object"
         },
+        "scope_id": { "$ref": "#/definitions/conversation_id" },
         "read_only": {
           "type": "boolean"
         }
@@ -2057,6 +2089,79 @@
         "arguments",
         "read_only"
       ],
+      "additionalProperties": false
+    },
+    "core_relay_notice": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "core_relay_notice" },
+        "provider_id": { "$ref": "#/definitions/conversation_id" },
+        "publication_id": { "$ref": "#/definitions/core_relay_publication_id" },
+        "scope_id": { "$ref": "#/definitions/conversation_id" },
+        "sequence": { "$ref": "#/definitions/capability_call_id" },
+        "op": { "enum": ["queue", "discard"] },
+        "notice_id": { "$ref": "#/definitions/conversation_id" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 4096 }
+      },
+      "required": [
+        "type",
+        "provider_id",
+        "publication_id",
+        "scope_id",
+        "sequence",
+        "op",
+        "notice_id"
+      ],
+      "if": { "properties": { "op": { "const": "queue" } } },
+      "then": { "required": ["text"], "properties": { "text": {} } },
+      "else": { "properties": { "text": false } },
+      "additionalProperties": false
+    },
+    "core_relay_notice_scope": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "core_relay_notice_scope" },
+        "conversation_id": { "$ref": "#/definitions/conversation_id" },
+        "provider_id": { "$ref": "#/definitions/conversation_id" },
+        "publication_id": { "$ref": "#/definitions/core_relay_publication_id" },
+        "scope_id": { "$ref": "#/definitions/conversation_id" },
+        "operation_id": { "$ref": "#/definitions/conversation_id" },
+        "retired_scope_id": { "$ref": "#/definitions/conversation_id" },
+        "activity_revision": { "$ref": "#/definitions/sequence" }
+      },
+      "required": ["type", "conversation_id", "provider_id", "publication_id"],
+      "oneOf": [
+        {
+          "required": ["scope_id", "operation_id", "activity_revision"],
+          "properties": {
+            "scope_id": {},
+            "operation_id": {},
+            "activity_revision": {},
+            "retired_scope_id": false
+          }
+        },
+        {
+          "required": ["retired_scope_id"],
+          "properties": {
+            "retired_scope_id": {},
+            "scope_id": false,
+            "operation_id": false,
+            "activity_revision": false
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "core_relay_notice_status": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "core_relay_notice_status" },
+        "scope_id": { "$ref": "#/definitions/conversation_id" },
+        "notice_id": { "$ref": "#/definitions/conversation_id" },
+        "sequence": { "$ref": "#/definitions/capability_call_id" },
+        "status": { "enum": ["selected", "full"] }
+      },
+      "required": ["type", "scope_id", "notice_id", "sequence", "status"],
       "additionalProperties": false
     },
     "core_relay_alert_observation": {
@@ -2276,7 +2381,8 @@
             },
             "observation_validity": {
               "$ref": "#/definitions/observation_validity"
-            }
+            },
+            "notice_discard_id": { "$ref": "#/definitions/conversation_id" }
           },
           "required": [
             "type",
@@ -2287,6 +2393,11 @@
             "result",
             "output"
           ],
+          "if": {
+            "required": ["notice_discard_id"],
+            "properties": { "notice_discard_id": {} }
+          },
+          "then": { "properties": { "observation_validity": false } },
           "additionalProperties": false
         }
       ]

@@ -1,0 +1,291 @@
+package voice
+
+import (
+	"bufio"
+	"encoding/json"
+	"net"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestIntegrationConditionNoticeNativeReplay(t *testing.T) {
+	binary := os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY")
+	if binary == "" {
+		t.Skip("set KIKI_TEST_CORE_REPLAY_BINARY to the native runtime test binary")
+	}
+	core := openRustReplay(t, binary, "protected_rio_transport::verified_core_relay::tests::replay_integration_condition_alert")
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &capabilityFixtureListener{Listener: ln}
+	}, nil, func(c *serviceConfig) {
+		c.mode = "general"
+		c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
+			return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture Integration"}, e.device == ([16]byte{1})
+		}
+	})
+	conn, err := net.DialTimeout("tcp", f.ln.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{
+		activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature, clientActivityFeature,
+		coreActivityFeature, coreRelayNoticeFeature,
+	}})
+	hello := p.read("hello_reply")
+	if !slices.Contains(hello["optional_features"].([]any), coreRelayNoticeFeature) {
+		t.Fatal(hello)
+	}
+	initial := fixtureReadUntil(p, "conversation_snapshot", nil)
+	fixtureReadUntil(p, "conversation_ready", nil)
+	core.send(object{"conversation_id": initial["conversation_id"]})
+	p.send(core.read(coreRelayPublish))
+	publication := fixtureReadUntil(p, "core_relay_publish_reply", nil)
+	if publication["result"] != "ok" {
+		t.Fatal(publication)
+	}
+	core.send(publication)
+	p.send(object{"type": activityRequest, "request_id": 3, "conversation_id": initial["conversation_id"],
+		"activity": "dcs", "op": "start", "activity_revision": "0"})
+	revision := fixtureReadUntil(p, "activity_reply", nil)
+	if revision["result"] != "ok" {
+		t.Fatal(revision)
+	}
+	p.send(object{"type": "media_ready", "request_id": 4, "ready": true})
+	p.reply(4)
+	p.status(nil, false, false)
+	p.send(object{"type": "start", "request_id": 5, "prompt_sets": object{
+		"general": object{"user_profile": "", "ai_persona": "Fixture"},
+		"dcs":     object{"user_profile": "", "ai_persona": "Fixture"},
+	}})
+	var op any
+	var scope object
+	for op == nil || scope == nil {
+		raw, err := readLine(p.r)
+		var message object
+		if err != nil || json.Unmarshal(raw, &message) != nil {
+			t.Fatalf("waiting for start and scope: %v (%s)", err, raw)
+		}
+		switch message["type"] {
+		case "reply":
+			if message["request_id"] == float64(5) {
+				op = message["operation_id"]
+			}
+		case "core_relay_notice_scope":
+			scope = message
+		}
+	}
+	fixtureReadUntil(p, "status", func(m object) bool { return m["operation_id"] == op })
+	if scope["operation_id"] != op || scope["publication_id"] != publication["publication_id"] {
+		t.Fatal(scope)
+	}
+	core.send(scope)
+	p.send(core.read(coreRelayAlertObservation))
+	expectSharedEvent(p, "conversation_event", initial, "1", "state")
+	f.watch(f.peers)
+	p.send(object{"type": "utterance_start", "request_id": 6, "operation_id": op, "utterance_id": 1,
+		"interruption": object{"kind": "none"}})
+	p.reply(6)
+	p.status(op, true, false)
+	pcm := testPCM(8, 13)
+	sendInputFrame(p, op, 1, 0, pcm)
+	endInput(p, op, 7, 1, len(pcm)/2)
+	dcsCommit(f, pcm)
+	f.provider(f.committed("fixture-pilot"))
+	p.reply(7)
+	response := f.wsCommand("response.create")["response"].(object)
+	name := ""
+	for _, raw := range response["tools"].([]any) {
+		tool := raw.(object)
+		if strings.HasPrefix(tool["description"].(string), "Set a condition alert.") {
+			name = tool["name"].(string)
+		}
+	}
+	if name == "" {
+		t.Fatal("Integration condition tool not offered", response)
+	}
+	turn := response["metadata"].(object)["turn"].(string)
+	f.provider(responseCreated("condition-start", turn))
+	f.provider(object{"type": "response.done", "response": object{"id": "condition-start", "status": "completed",
+		"output": []object{{"type": "function_call", "id": "tool-item", "call_id": "tool-call", "status": "completed",
+			"name": name, "arguments": `{"kind":"eta","threshold":300}`}}}})
+	call := fixtureReadUntil(p, "core_relay_invoke", nil)
+	if call["scope_id"] != scope["scope_id"] {
+		t.Fatal(call)
+	}
+	core.send(call)
+	p.send(core.read(coreRelayResult))
+	item := f.wsCommand("conversation.item.create")["item"].(object)
+	var result object
+	if err := json.Unmarshal([]byte(item["output"].(string)), &result); err != nil ||
+		result["data"].(object)["result"] != "ok" {
+		t.Fatalf("condition registration: %v (%v)", result, err)
+	}
+	followup := f.wsCommand("response.create")["response"].(object)
+	f.provider(object{"type": "response.created", "response": object{"id": "condition-result", "metadata": followup["metadata"]}})
+	f.provider(object{"type": "response.done", "response": object{"id": "condition-result", "status": "completed", "output": []object{}}})
+
+	core.send(object{"step": "cross_threshold"})
+	notice := core.read(coreRelayNotice)
+	p.send(notice)
+	status := fixtureReadUntil(p, "core_relay_notice_status", nil)
+	if status["status"] != "selected" || status["scope_id"] != scope["scope_id"] {
+		t.Fatal(status)
+	}
+	core.send(status)
+	response = f.wsCommand("response.create")["response"].(object)
+	if !strings.Contains(response["instructions"].(string), "Estimated time to Checkpoint is about 4.0 minutes.") {
+		t.Fatal(response)
+	}
+	f.provider(object{"type": "response.created", "response": object{"id": "condition-notice", "metadata": response["metadata"]}})
+	f.provider(responsePCM("condition-notice", []byte{1, 2}))
+	f.provider(responsePartDone("condition-notice"))
+	f.provider(responseTerminal("condition-notice"))
+	fixturePlayback(p, op)
+	p.send(object{"type": activityRequest, "request_id": 8, "conversation_id": initial["conversation_id"],
+		"activity": "dcs", "op": "end", "activity_revision": revision["activity_revision"]})
+	retired := fixtureReadUntil(p, "core_relay_notice_scope", nil)
+	if retired["retired_scope_id"] != scope["scope_id"] {
+		t.Fatal(retired)
+	}
+	core.send(retired)
+	p.send(core.read(coreRelayNotice))
+}
+
+func TestRelayNoticeScopeRetiresUnsentCallsAndLeavesWritingCallsToSettle(t *testing.T) {
+	op := &voiceOperation{state: conversation{id: newConversationID()}}
+	reference := "00000000000000000000000000000001"
+	relay := &attachedCoreRelay{
+		binding: activityCoreBinding{logicalID: "fixture", enrollment: make(chan struct{})},
+		state:   newCoreRelayState(reference, func(coreRelaySettlement) {}),
+		mission: object{"mission_id": "fixture-mission"},
+	}
+	publication, change := relay.state.publish("fixture", 0)
+	if change != coreRelayAccepted {
+		t.Fatal(change)
+	}
+	out := make([]object, 0, 3)
+	p := &voiceAttachment{coreRelay: relay, capabilityEnrollment: capabilityEnrollment{
+		device: [16]byte{1}, revoked: relay.binding.enrollment},
+	}
+	p.attachment = &attachment{hello: true, activityFeatures: []string{coreRelayNoticeFeature}, send: func(frame object) error {
+		out = append(out, frame)
+		return nil
+	}}
+	s := &voiceService{operation: op, peers: map[*voiceAttachment]struct{}{p: {}}}
+	s.shared.open()
+	s.activities.selection = activitySelection{id: legacyCoreActivity, core: relay.binding}
+	s.syncCoreRelayNoticeScopes()
+	if len(out) != 1 || relay.noticeScope.id == "" {
+		t.Fatal(out)
+	}
+	scope := relay.noticeScope.id
+	queued := relay.state.queue(s.shared.id, publication)
+	writing := relay.state.queue(s.shared.id, publication)
+	queued.moduleScope, writing.moduleScope = scope, scope
+	if !writing.beginWrite() {
+		t.Fatal("unable to simulate original dispatch")
+	}
+	notice := object{"scope_id": scope, "sequence": "1", "notice_id": reference,
+		"provider_id": reference, "publication_id": reference, "op": "queue", "text": "Fixture threshold reached."}
+	if err := s.acceptRelayNotice(p, notice); err != nil || len(op.pendingTimerSpeech) != 1 {
+		t.Fatal(op.pendingTimerSpeech, err)
+	}
+	if err := s.acceptRelayNotice(p, notice); err != nil || len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("duplicate notice entered the queue", op.pendingTimerSpeech, err)
+	}
+	cancel := relay.state.queue(s.shared.id, publication)
+	cancel.moduleScope = scope
+	cancel.noticeDiscardID = reference
+	if !cancel.beginWrite() {
+		t.Fatal("failed to dispatch cancel invocation")
+	}
+	receipt := object{"type": coreRelayResult, "provider_id": reference, "publication_id": reference,
+		"conversation_id": s.shared.id, "call_id": strconv.FormatUint(cancel.ref.call, 10),
+		"result": "executed", "output": object{"result": "ok"}, "notice_discard_id": reference}
+	mismatched := relay.state.queue(s.shared.id, publication)
+	mismatched.moduleScope, mismatched.noticeDiscardID = scope, newConversationID()
+	if !mismatched.beginWrite() {
+		t.Fatal("failed to dispatch unrelated cancellation")
+	}
+	receipt["call_id"] = strconv.FormatUint(mismatched.ref.call, 10)
+	if err := s.handleCoreRelay(p, command{kind: coreRelayResult, data: receipt}); err != nil || len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("mismatched receipt discarded another notice", op.pendingTimerSpeech, err)
+	}
+	compatible := relay.state.queue(s.shared.id, publication)
+	compatible.moduleScope, compatible.noticeDiscardID = scope, reference
+	if !compatible.beginWrite() {
+		t.Fatal("failed to dispatch compatibility invocation")
+	}
+	receipt["call_id"] = strconv.FormatUint(compatible.ref.call, 10)
+	delete(receipt, "notice_discard_id")
+	if err := s.handleCoreRelay(p, command{kind: coreRelayResult, data: receipt}); err != nil || len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("omitted discard field affected the notice queue", op.pendingTimerSpeech, err)
+	}
+	receipt["call_id"] = strconv.FormatUint(cancel.ref.call, 10)
+	receipt["notice_discard_id"] = reference
+	if err := s.handleCoreRelay(p, command{kind: coreRelayResult, data: receipt}); err != nil || len(op.pendingTimerSpeech) != 0 {
+		t.Fatal("successful cancellation retained its pending notice", op.pendingTimerSpeech, err)
+	}
+	notice["sequence"] = "2"
+	if err := s.acceptRelayNotice(p, notice); err != nil || len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("replacement notice did not enter its scope", op.pendingTimerSpeech, err)
+	}
+	// Once selected, a later cancellation cannot invalidate the acknowledgment
+	// or clear another notice already queued on the same scope.
+	s.current = p
+	selected := op.pendingTimerSpeech[0].relayNotice
+	op.pendingTimerSpeech = op.pendingTimerSpeech[1:]
+	if !s.selectRelayNotice(selected, p) || out[len(out)-1]["status"] != "selected" {
+		t.Fatal("notice was not acknowledged at selection", out)
+	}
+	notice["notice_id"] = "00000000000000000000000000000002"
+	notice["sequence"] = "3"
+	if err := s.acceptRelayNotice(p, notice); err != nil || len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("unrelated notice did not enter its scope", op.pendingTimerSpeech, err)
+	}
+	if err := s.handleCoreRelay(p, command{kind: coreRelayResult, data: receipt}); err != nil || len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("duplicate result was not safely ignored", err)
+	}
+	later := relay.state.queue(s.shared.id, publication)
+	later.moduleScope, later.noticeDiscardID = scope, reference
+	if !later.beginWrite() {
+		t.Fatal("failed to dispatch cancellation after selection")
+	}
+	receipt["call_id"] = strconv.FormatUint(later.ref.call, 10)
+	if err := s.handleCoreRelay(p, command{kind: coreRelayResult, data: receipt}); err != nil || len(op.pendingTimerSpeech) != 1 || out[len(out)-1]["status"] != "selected" {
+		t.Fatal("later cancellation affected unrelated queue or acknowledgment", op.pendingTimerSpeech, out, err)
+	}
+	s.operation = nil
+	s.syncCoreRelayNoticeScopes()
+	if len(op.pendingTimerSpeech) != 0 || queued.beginWrite() {
+		t.Fatal("retired scope retained queued work")
+	}
+	if !relay.state.acceptResult(writing.ref) || relay.state.acceptResult(writing.ref) {
+		t.Fatal("writing result did not settle once on its original identity")
+	}
+	notice["sequence"] = "3"
+	if err := s.acceptRelayNotice(p, notice); err != nil || len(op.pendingTimerSpeech) != 0 {
+		t.Fatal("retired scope admitted a late notice", op.pendingTimerSpeech, err)
+	}
+	s.operation = op
+	s.syncCoreRelayNoticeScopes()
+	replacementScope := relay.noticeScope.id
+	notice["scope_id"] = replacementScope
+	if err := s.acceptRelayNotice(p, notice); err != nil || len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("replacement scope did not accept a notice", op.pendingTimerSpeech, err)
+	}
+	s.detachCoreRelay(p)
+	if p.coreRelay != nil || len(op.pendingTimerSpeech) != 0 || !slices.ContainsFunc(out, func(frame object) bool {
+		return frame["retired_scope_id"] == replacementScope
+	}) {
+		t.Fatal("detached owner retained notice capacity or missed retirement", op.pendingTimerSpeech, out)
+	}
+}

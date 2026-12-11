@@ -31,6 +31,7 @@ type TurnContext struct {
 	Definition
 	Registered, AllowApplicationOffers             bool
 	First, AllowEnd, AllowConditions, AllowProgram bool
+	SuppressLocalConditions                        bool
 }
 
 // Preference is captured with the input lease. Observe records the
@@ -116,7 +117,10 @@ func Define(turn Turn) Definition {
 		if turn.TimerTools != nil {
 			offerLocal(&d, OperationalProposal, turn.TimerTools)
 			if turn.Context != nil && turn.Context.AllowConditions {
-				offerLocal(&d, OperationalProposal, turn.ConditionTools, turn.NoteTools)
+				if !turn.Context.SuppressLocalConditions {
+					offerLocal(&d, OperationalProposal, turn.ConditionTools)
+				}
+				offerLocal(&d, OperationalProposal, turn.NoteTools)
 			}
 		}
 		if turn.LocalTools != nil {
