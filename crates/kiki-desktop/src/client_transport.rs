@@ -1108,6 +1108,7 @@ impl Worker {
         #[cfg(not(target_os = "ios"))]
         let reason = "client stopped".to_string();
         self.disconnect(&reason);
+        drop(self.preference_memory.take());
         self.media.is_none()
     }
 

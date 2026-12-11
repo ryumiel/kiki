@@ -50,7 +50,8 @@ impl ProcessTree {
 impl Drop for ProcessTree {
     fn drop(&mut self) {
         if let Some(pid) = self.pid {
-            // The child started with a fresh group whose ID equals its PID.
+            // SAFETY: the child starts in its own process group with this positive
+            // PID. The negative value addresses that group, and kill takes no pointers.
             unsafe { libc::kill(-pid, libc::SIGKILL) };
         }
     }
@@ -61,7 +62,7 @@ mod windows {
     use std::{
         io,
         mem::{size_of, zeroed},
-        ptr::{null, null_mut},
+        ptr::null,
     };
     use tokio::process::{Child, Command};
     use windows_sys::Win32::{
@@ -93,11 +94,14 @@ mod windows {
         }
     }
 
-    // Windows kernel handles can be closed from any thread.
+    // SAFETY: Handle uniquely owns a Windows kernel handle. It can be moved and
+    // closed from another thread, and no reference to its raw value is shared.
     unsafe impl Send for Handle {}
 
     impl Drop for Handle {
         fn drop(&mut self) {
+            // SAFETY: only successful Win32 calls construct Handle, and Drop
+            // closes its owned handle once after all borrows have ended.
             unsafe { CloseHandle(self.0) };
         }
     }
@@ -106,9 +110,15 @@ mod windows {
 
     impl Job {
         pub(super) fn new() -> io::Result<Self> {
+            // SAFETY: null security attributes and name request an unnamed job
+            // with default security. Handle takes ownership of a successful result.
             let job = Handle::new(unsafe { CreateJobObjectW(null(), null()) })?;
+            // SAFETY: this C structure contains numeric fields and numeric
+            // substructures that accept zero initialization.
             let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { zeroed() };
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: job is live, and the pointer and byte length describe
+            // the initialized extended-info structure for the duration of the call.
             let configured = unsafe {
                 SetInformationJobObject(
                     job.0,
@@ -131,25 +141,41 @@ mod windows {
             let pid = child
                 .id()
                 .ok_or_else(|| io::Error::other("missing memory Git PID"))?;
-            let handle = child.raw_handle().unwrap_or(null_mut());
+            let handle = child
+                .raw_handle()
+                .ok_or_else(|| io::Error::other("missing memory Git process handle"))?;
+            // SAFETY: self owns a live job and child owns the suspended
+            // process handle. The call borrows both before the child is resumed.
             if unsafe { AssignProcessToJobObject(self.0 .0, handle) } == 0 {
                 return Err(io::Error::last_os_error());
             }
+            // SAFETY: the thread-snapshot flag accepts PID zero for the system
+            // thread list. Handle owns the returned handle after success.
             let snapshot = Handle::new(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) })?;
+            // SAFETY: THREADENTRY32 is a C structure of integer fields. The
+            // required size is set before passing it to the enumeration API.
             let mut entry: THREADENTRY32 = unsafe { zeroed() };
             entry.dwSize = size_of::<THREADENTRY32>() as u32;
+            // SAFETY: snapshot is a live thread snapshot, and entry is writable
+            // storage with the size required by Thread32First.
             let mut available = unsafe { Thread32First(snapshot.0, &mut entry) };
             while available != 0 {
                 if entry.th32OwnerProcessID == pid {
+                    // SAFETY: the ID comes from a successfully enumerated entry
+                    // for the child. OpenThread validates the ID and access mask.
                     let thread = Handle::new(unsafe {
                         OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID)
                     })?;
+                    // SAFETY: thread owns a live handle opened with suspend/resume
+                    // rights. Resuming does not transfer ownership of that handle.
                     if unsafe { ResumeThread(thread.0) } == u32::MAX {
                         return Err(io::Error::last_os_error());
                     }
                     return Ok(());
                 }
                 entry.dwSize = size_of::<THREADENTRY32>() as u32;
+                // SAFETY: the same snapshot and size-initialized writable entry
+                // remain live for the next enumeration call.
                 available = unsafe { Thread32Next(snapshot.0, &mut entry) };
             }
             Err(io::Error::other("missing suspended memory Git thread"))

@@ -2,10 +2,11 @@ use kiki_memory::{Admission, Capture, Config, PreferenceReader, Snapshot};
 use parking_lot::Mutex;
 use std::{
     path::Path,
-    sync::{mpsc, Arc},
-    thread,
-    time::{Duration, Instant},
+    sync::Arc,
+    thread::{self, JoinHandle},
+    time::Duration,
 };
+use tokio::sync::{mpsc, oneshot};
 
 #[cfg(not(test))]
 const CONFIG_SETTING: &str = "KIKI_MEMORY_CONFIG";
@@ -14,9 +15,13 @@ const CONFIG_SETTING: &str = "KIKI_FIXTURE_PREFERENCE_MEMORY_CONFIG";
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
+type AdmittedPreference = (Admission, Snapshot);
+
 pub(super) struct Source {
     snapshot: Arc<Mutex<Option<Snapshot>>>,
-    admissions: mpsc::SyncSender<(Admission, Snapshot)>,
+    admissions: mpsc::Sender<AdmittedPreference>,
+    shutdown: Option<oneshot::Sender<()>>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl Source {
@@ -41,54 +46,22 @@ impl Source {
             .enable_all()
             .build()?;
         let snapshot = Arc::new(Mutex::new(None));
-        let (admissions, rx) = mpsc::sync_channel(64);
+        let (admissions, receiver) = mpsc::channel(64);
+        let (shutdown, stopping) = oneshot::channel();
         let latest = Arc::clone(&snapshot);
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("kiki-preference-memory".into())
             .spawn(move || {
                 let mut reader = None;
-                let mut next_refresh = Instant::now();
-                let mut reported_unavailable = false;
-                loop {
-                    if Instant::now() >= next_refresh {
-                        let refresh = async {
-                            let previous = capture.snapshot()?;
-                            if latest.lock().is_none() {
-                                *latest.lock() = previous.clone();
-                            }
-                            if reader.is_none() {
-                                reader = Some(PreferenceReader::open(&config).await?);
-                            }
-                            let accepted = reader
-                                .as_mut()
-                                .expect("initialized preference reader")
-                                .refresh(previous.as_ref())
-                                .await?;
-                            capture.accept_snapshot(previous.as_ref(), accepted.clone())?;
-                            *latest.lock() = Some(accepted);
-                            Ok::<_, anyhow::Error>(())
-                        };
-                        let unavailable = runtime.block_on(refresh).is_err();
-                        if unavailable && !reported_unavailable {
-                            log::warn!("Native preference memory refresh is unavailable");
-                        }
-                        reported_unavailable = unavailable;
-                        next_refresh = Instant::now() + REFRESH_INTERVAL;
-                    }
-                    match rx.recv_timeout(next_refresh.saturating_duration_since(Instant::now())) {
-                        Ok((admission, snapshot)) => {
-                            if capture.observe(admission, snapshot).is_err() {
-                                log::warn!("Could not record native preference memory admission");
-                            }
-                        }
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    }
-                }
+                runtime.block_on(run(&capture, receiver, stopping, async || {
+                    refresh(&config, &capture, &latest, &mut reader).await
+                }));
             })?;
         Ok(Self {
             snapshot,
             admissions,
+            shutdown: Some(shutdown),
+            worker: Some(worker),
         })
     }
 
@@ -100,5 +73,187 @@ impl Source {
         if self.admissions.try_send((admission, snapshot)).is_err() {
             log::warn!("Native preference memory admission queue is unavailable");
         }
+    }
+}
+
+impl Drop for Source {
+    fn drop(&mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+        if let Some(worker) = self.worker.take() {
+            if worker.join().is_err() {
+                log::warn!("Native preference memory worker stopped unexpectedly");
+            }
+        }
+    }
+}
+
+async fn run(
+    capture: &Capture,
+    mut admissions: mpsc::Receiver<AdmittedPreference>,
+    mut stopping: oneshot::Receiver<()>,
+    mut refresh: impl AsyncFnMut() -> anyhow::Result<()>,
+) {
+    let mut refresh_timer = tokio::time::interval(REFRESH_INTERVAL);
+    let mut reported_unavailable = false;
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut stopping => break,
+            admission = admissions.recv() => match admission {
+                Some(admission) => persist_admission(capture, admission),
+                None => break,
+            },
+            _ = refresh_timer.tick() => {
+                let unavailable = tokio::select! {
+                    biased;
+                    _ = &mut stopping => break,
+                    result = refresh() => result.is_err(),
+                };
+                if unavailable && !reported_unavailable {
+                    log::warn!("Native preference memory refresh is unavailable");
+                }
+                reported_unavailable = unavailable;
+                refresh_timer.reset();
+            }
+        }
+    }
+    admissions.close();
+    while let Some(admission) = admissions.recv().await {
+        persist_admission(capture, admission);
+    }
+}
+
+async fn refresh<'a>(
+    config: &'a Config,
+    capture: &Capture,
+    latest: &Mutex<Option<Snapshot>>,
+    reader: &mut Option<PreferenceReader<'a>>,
+) -> anyhow::Result<()> {
+    let previous = capture.snapshot()?;
+    if latest.lock().is_none() {
+        *latest.lock() = previous.clone();
+    }
+    if reader.is_none() {
+        *reader = Some(PreferenceReader::open(config).await?);
+    }
+    let accepted = reader
+        .as_mut()
+        .expect("initialized preference reader")
+        .refresh(previous.as_ref())
+        .await?;
+    capture.accept_snapshot(previous.as_ref(), accepted.clone())?;
+    *latest.lock() = Some(accepted);
+    Ok(())
+}
+
+fn persist_admission(capture: &Capture, (admission, snapshot): AdmittedPreference) {
+    if capture.observe(admission, snapshot).is_err() {
+        log::warn!("Could not record native preference memory admission");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn shutdown_joins_the_worker_and_persists_admissions() {
+        let root = tempfile::tempdir().unwrap();
+        let config = write_config(root.path());
+        let source = Source::start(&config).unwrap();
+        let (admission, snapshot) = preference();
+        let id = admission.observation_id();
+        source.record(admission, snapshot);
+        drop(source);
+        assert_recorded(root.path(), &id);
+    }
+
+    #[tokio::test]
+    async fn shutdown_cancels_an_active_refresh_before_draining_admissions() {
+        struct RefreshGuard(Arc<AtomicBool>);
+
+        impl Drop for RefreshGuard {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::load(&write_config(root.path())).unwrap();
+        let capture = Capture::new(&config);
+        let (admissions, receiver) = mpsc::channel(64);
+        let (shutdown, stopping) = oneshot::channel();
+        let (started, active) = oneshot::channel();
+        let mut started = Some(started);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let guard = Arc::clone(&cancelled);
+        let worker = run(&capture, receiver, stopping, async || {
+            let _guard = RefreshGuard(Arc::clone(&guard));
+            started.take().unwrap().send(()).unwrap();
+            std::future::pending().await
+        });
+        let (admission, snapshot) = preference();
+        let id = admission.observation_id();
+        let stop_active = async {
+            active.await.unwrap();
+            admissions.try_send((admission, snapshot)).unwrap();
+            shutdown.send(()).unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(worker, stop_active);
+        })
+        .await
+        .expect("shutdown must cancel the in-flight refresh");
+
+        assert!(cancelled.load(Ordering::Acquire));
+        assert_recorded(root.path(), &id);
+    }
+
+    fn write_config(root: &Path) -> std::path::PathBuf {
+        let config = root.join("config.json");
+        let state = root.join("memory.json");
+        std::fs::write(
+            &config,
+            serde_json::to_vec(&json!({
+                "repository": root.join("unavailable.git"),
+                "branch": "main",
+                "path": "preferences.md",
+                "state_file": state,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        config
+    }
+
+    fn preference() -> AdmittedPreference {
+        (
+            Admission {
+                conversation_id: "conversation".into(),
+                incarnation: "incarnation".into(),
+                revision: "definition".into(),
+                source_token: "source-token".into(),
+                turn: "1".into(),
+                input_id: 2,
+            },
+            Snapshot {
+                path: "preferences.md".into(),
+                revision: "a".repeat(40),
+                detail: kiki_memory::Detail::Brief,
+                accepted_at: chrono::Utc::now(),
+            },
+        )
+    }
+
+    fn assert_recorded(root: &Path, id: &str) {
+        let recorded: Value =
+            serde_json::from_slice(&std::fs::read(root.join("memory.json.capture")).unwrap())
+                .unwrap();
+        assert_eq!(recorded["observations"][0]["id"], id);
+        assert_eq!(recorded["observations"][0]["revision"], "a".repeat(40));
     }
 }
