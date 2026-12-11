@@ -652,7 +652,16 @@ cd kiki-rio
 go run ./cmd/kiki-rio -provider deterministic
 ```
 
-The process prints its bound address. See the [Rio service guide](../kiki-rio/README.md#build-and-run) for provider and listener settings. Foreground OpenAI General can also use an [external Markdown reply preference](../kiki-rio/README.md#external-markdown-memory).
+The process prints its bound address. For live voice, use a
+[protected OpenAI or Grok launcher](../kiki-rio/README.md#protected-openai-and-grok-general)
+with a paired native client. The native Frontend registers the General definition
+before voice Start. For [Fallon Training](../kiki-rio/README.md#fallon-training),
+select and Start the drill, then Start voice separately.
+
+For an external Markdown reply preference, set `KIKI_MEMORY_CONFIG` in the
+native application environment. Follow the
+[preference runbook](tools/kiki-cli-memory.md) to operate the queue or
+migrate an older Rio configuration.
 
 ---
 
