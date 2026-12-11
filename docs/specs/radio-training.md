@@ -365,10 +365,14 @@ field independently missing or wrong. Inject model decisions that disagree with
 reference findings in both directions and verify that the model decision controls
 scenario progression when lifecycle prerequisites hold; private assessment cannot veto it. Verify natural help/review,
 current-turn isolation, cancellation during coaching, malformed decisions, and
-late results through the actual Rio/native-client integration. Verify startup lesson context, per-turn state updates, direct streaming before
-generation completion, persistent Instructor/Director history and fresh-session reset. Verify that private
-model preambles cannot leak, that a stalled or disagreeing Instructor assessment
-cannot block tower output or mutate scenario state, and that MLX failures or stale synthesis cannot generate output or mark a prompt heard.
+late results through the actual Rio/native-client integration. Check the lesson
+policy, current scene and bounded recent dialogue supplied by the native owner
+on each Director request. Verify early clarification playback, persistent
+Instructor model-audio history within a drill and a fresh start after End.
+Confirm that private model preambles cannot leak and that a stalled or
+disagreeing Assessor cannot block tower output or change the scene. Reject
+failed or stale synthesis without granting playback credit.
+
 Run live model
 cases for semantic correctness, natural explanations, equivalent wording outside
 the reference patterns, missing/wrong content, uncertainty and hostile learner
