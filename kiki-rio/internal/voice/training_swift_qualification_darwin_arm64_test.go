@@ -18,16 +18,16 @@ import (
 // worker call independently of the Go request's lifetime.
 type observedSwiftSession struct {
 	swiftSpeechSession
-	entered, returned chan struct{}
-	hold              <-chan struct{}
-	calls             atomic.Int32
-	nativeDuration    atomic.Int64
+	returned       chan struct{}
+	entered        *os.File
+	hold           <-chan struct{}
+	calls          atomic.Int32
+	nativeDuration atomic.Int64
 }
 
 func (s *observedSwiftSession) synthesize(text string, slow bool, maxBytes int) ([]byte, error) {
 	first := s.calls.Add(1) == 1
 	if first {
-		close(s.entered)
 		defer close(s.returned)
 	}
 	started := time.Now()
@@ -59,13 +59,19 @@ func qualifyingSwiftOpener(t *testing.T) (func(context.Context) (trainingRoleVoi
 		}
 		root = filepath.Dir(exe)
 	}
-	probe := &observedSwiftSession{entered: make(chan struct{}), returned: make(chan struct{})}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reader.Close(); writer.Close() })
+	probe := &observedSwiftSession{entered: reader, returned: make(chan struct{})}
 	return func(ctx context.Context) (trainingRoleVoice, error) {
 		return newSwiftRoleVoice(ctx, func() (swiftSpeechSession, error) {
 			session, err := loadSwiftSpeech(root)
 			if err != nil {
 				return nil, err
 			}
+			session.(*nativeSwiftSpeech).entry = writer
 			probe.swiftSpeechSession = session
 			return probe, nil
 		})
@@ -74,16 +80,39 @@ func qualifyingSwiftOpener(t *testing.T) (func(context.Context) (trainingRoleVoi
 
 func awaitSwiftCall(t *testing.T, ctx context.Context, probe *observedSwiftSession) {
 	t.Helper()
-	select {
-	case <-probe.entered:
-	case <-ctx.Done():
-		t.Fatal("worker did not enter the native call")
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		t.Fatal("missing qualification deadline")
 	}
-	// Let the worker cross the Go/C boundary and begin inference.
+	if err := probe.entered.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	var signal [1]byte
+	if _, err := probe.entered.Read(signal[:]); err != nil || signal[0] != 'S' {
+		t.Fatalf("native entry: %q %v", signal, err)
+	}
+}
+
+// The queued request inherits this deadline before the worker is released.
+// Arm it when Synthesize subscribes, then expire it explicitly.
+type queuedSwiftDeadline struct {
+	context.Context
+	armed, expired chan struct{}
+	at             time.Time
+	once           sync.Once
+}
+
+func (d *queuedSwiftDeadline) Deadline() (time.Time, bool) { return d.at, true }
+func (d *queuedSwiftDeadline) Done() <-chan struct{} {
+	d.once.Do(func() { close(d.armed) })
+	return d.expired
+}
+func (d *queuedSwiftDeadline) Err() error {
 	select {
-	case <-time.After(50 * time.Millisecond):
-	case <-probe.returned:
-		t.Fatal("native inference completed before cancellation could be exercised")
+	case <-d.expired:
+		return context.DeadlineExceeded
+	default:
+		return nil
 	}
 }
 
@@ -123,9 +152,14 @@ func TestSwiftTrainingConcurrentShutdown(t *testing.T) {
 	defer cancelActive()
 	active := call(activeCtx)
 	awaitSwiftCall(t, ctx, probe)
-	waitCtx, cancelWait := context.WithTimeout(ctx, 20*time.Millisecond)
-	defer cancelWait()
+	waitCtx := &queuedSwiftDeadline{Context: context.Background(), at: time.Now().Add(time.Second), armed: make(chan struct{}), expired: make(chan struct{})}
 	waiting := call(waitCtx)
+	select {
+	case <-waitCtx.armed:
+		close(waitCtx.expired)
+	case <-ctx.Done():
+		t.Fatal("queued synthesis did not subscribe to the deadline")
+	}
 	expectDiscard(waiting, context.DeadlineExceeded)
 	cancelAt := time.Now()
 	cancelActive()

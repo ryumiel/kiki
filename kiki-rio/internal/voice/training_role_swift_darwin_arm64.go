@@ -7,6 +7,7 @@ package voice
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 typedef struct {
 	void *image;
@@ -43,7 +44,9 @@ static void release_kokoro_api(kokoro_api *api) {
 static int32_t open_kokoro(kokoro_api *api, const char *model, const char *english) {
 	return api->open(model, english);
 }
-static int32_t synthesize_kokoro(kokoro_api *api, const char *text, float speed, int16_t *pcm, int32_t capacity) {
+static int32_t synthesize_kokoro(kokoro_api *api, const char *text, float speed, int16_t *pcm, int32_t capacity, int notify) {
+	// The qualification fixture observes entry across the cgo boundary.
+	if (notify >= 0 && write(notify, "S", 1) != 1) return -1;
 	return api->synthesize(text, speed, pcm, capacity);
 }
 static void close_kokoro(kokoro_api *api) {
@@ -60,11 +63,13 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"unsafe"
 )
 
 type nativeSwiftSpeech struct {
-	api *C.kokoro_api
+	api   *C.kokoro_api
+	entry *os.File // optional one-shot qualification signal, owned by the serial worker
 }
 
 const swiftTrainingVoiceBuilt = true
@@ -116,7 +121,7 @@ func loadSwiftSpeech(root string) (swiftSpeechSession, error) {
 		C.release_kokoro_api(api)
 		return nil, fmt.Errorf("open local Kokoro model, am_adam and English resources under %q (Swift status %d)", root, status)
 	}
-	return &nativeSwiftSpeech{api}, nil
+	return &nativeSwiftSpeech{api: api}, nil
 }
 
 func (s *nativeSwiftSpeech) synthesize(text string, slow bool, maxBytes int) ([]byte, error) {
@@ -130,7 +135,13 @@ func (s *nativeSwiftSpeech) synthesize(text string, slow bool, maxBytes int) ([]
 	// async task is native-owned for the entire call, even after Go cancellation.
 	pcm := C.malloc(C.size_t(maxBytes))
 	defer C.free(pcm)
-	n := C.synthesize_kokoro(s.api, phrase, speed, (*C.int16_t)(pcm), C.int32_t(maxBytes/2))
+	notify := C.int(-1)
+	if s.entry != nil {
+		notify = C.int(s.entry.Fd())
+		defer runtime.KeepAlive(s.entry)
+		s.entry = nil
+	}
+	n := C.synthesize_kokoro(s.api, phrase, speed, (*C.int16_t)(pcm), C.int32_t(maxBytes/2), notify)
 	if n == -2 {
 		return nil, errSwiftContextLength
 	}

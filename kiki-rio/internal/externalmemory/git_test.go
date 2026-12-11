@@ -2,9 +2,15 @@ package externalmemory
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -84,15 +90,19 @@ func TestExternalMemoryGitCancellationRetiresReceiveHook(t *testing.T) {
 	if err := os.MkdirAll(hooks, 0700); err != nil {
 		t.Fatal(err)
 	}
-	const script = `#!/bin/sh
-if test "${KIKI_MEMORY_TEST_SENTINEL+x}" = x; then
-    : > leak-marker
-fi
-: > ready-marker
-while ! test -f release-marker; do sleep 0.05; done
-: > survived-marker
-exit 1
-`
+	// Exec the test binary in place of the shell. The hook keeps its socket
+	// open while blocked on a single read, with no independent exit timer.
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf("#!/bin/sh\nexec '%s' -test.run='^TestReceiveHookProcess$' -- %s\n",
+		strings.ReplaceAll(filepath.ToSlash(exe), "'", "'\\''"), listener.Addr())
 	if err := os.WriteFile(filepath.Join(hooks, "pre-receive"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -101,40 +111,63 @@ exit 1
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- repo.push(ctx, base, revision) }()
-	ready := filepath.Join(fixture.Origin, "ready-marker")
-	timeout := time.NewTimer(6 * time.Second)
-	defer timeout.Stop()
-	poll := time.NewTicker(15 * time.Millisecond)
-	defer poll.Stop()
-	for {
-		if _, err := os.Stat(ready); err == nil {
-			break
-		}
-		select {
-		case err := <-done:
-			t.Fatalf("push exited before the receive hook was ready: %v", err)
-		case <-timeout.C:
-			t.Fatal("receive hook did not start")
-		case <-poll.C:
-		}
+	if err := listener.SetDeadline(time.Now().Add(6 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatal("hook readiness: ", err)
+	}
+	defer conn.Close()
+	if err := conn.SetReadDeadline(time.Now().Add(6 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var signal [1]byte
+	if _, err := io.ReadFull(conn, signal[:]); err != nil || signal[0] != 'R' {
+		t.Fatalf("hook readiness or environment isolation failed: %v %q", err, signal)
 	}
 	cancel()
+	deadline := time.Now().Add(3 * time.Second)
+	if err := conn.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	// No release is sent. A surviving hook cannot close its end or reach EOF.
+	n, err := conn.Read(signal[:])
+	// Winsock reports WSAECONNRESET on abrupt process termination.
+	reset := errors.Is(err, syscall.ECONNRESET) || (runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(10054)))
+	if n != 0 || (!errors.Is(err, io.EOF) && !reset) {
+		t.Fatalf("hook did not retire on cancellation: %d %v", n, err)
+	}
 	select {
 	case err := <-done:
 		if err == nil {
 			t.Fatal("canceled push returned success")
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(time.Until(deadline)):
 		t.Fatal("canceled push did not retire")
 	}
-	if err := os.WriteFile(filepath.Join(fixture.Origin, "release-marker"), nil, 0600); err != nil {
+}
+
+func TestReceiveHookProcess(t *testing.T) {
+	if len(os.Args) < 3 || os.Args[len(os.Args)-2] != "--" {
+		t.Skip("receive hook subprocess only")
+	}
+	address := os.Args[len(os.Args)-1]
+	if !strings.HasPrefix(address, "127.0.0.1:") {
+		t.Fatal("expected loopback fixture")
+	}
+	conn, err := net.Dial("tcp4", address)
+	if err != nil {
 		t.Fatal(err)
 	}
-	// A surviving hook would observe the marker after its next sleep.
-	time.Sleep(300 * time.Millisecond)
-	for _, name := range []string{"leak-marker", "survived-marker"} {
-		if _, err := os.Stat(filepath.Join(fixture.Origin, name)); !os.IsNotExist(err) {
-			t.Fatalf("unexpected fixture marker %s: %v", name, err)
-		}
+	defer conn.Close()
+	if _, leaked := os.LookupEnv("KIKI_MEMORY_TEST_SENTINEL"); leaked {
+		t.Fatal("unexpected inherited sentinel")
 	}
+	if _, err := conn.Write([]byte{'R'}); err != nil {
+		t.Fatal(err)
+	}
+	var release [1]byte
+	_, _ = conn.Read(release[:])
+	t.Fatal("receive hook survived until fixture cleanup")
 }

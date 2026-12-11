@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -383,13 +384,15 @@ func TestFraming(t *testing.T) {
 }
 
 func TestStalledWriterReturnsDeadlineError(t *testing.T) {
-	server, unread := net.Pipe()
-	defer server.Close()
-	defer unread.Close()
-	err := writeMessage(server, object{"type": "heartbeat"}, time.Millisecond)
-	if !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatal(err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		server, unread := net.Pipe()
+		defer server.Close()
+		defer unread.Close()
+		err := writeMessage(server, object{"type": "heartbeat"}, time.Millisecond)
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestInvalidInputDiscardsSamplesAndReportsStatus(t *testing.T) {
