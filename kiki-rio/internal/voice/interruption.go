@@ -30,13 +30,14 @@ type interruptionState struct {
 }
 
 type outputCorrection struct {
-	dcsRetirement *dcsOutputRetirement
-	origin        *voiceAttachment
-	epoch         *deliveryEpoch
-	delivery      *deliveryState
-	output        int
-	report        stopReport
-	part          assistantPart
+	dcsRetirement  *dcsOutputRetirement
+	origin         *voiceAttachment
+	epoch          *deliveryEpoch
+	delivery       *deliveryState
+	output         int
+	report         stopReport
+	part           assistantPart
+	previousPlayed int
 
 	fenced, resolved, consumed                                bool
 	confirmed, lateConfirmed                                  bool
@@ -164,6 +165,10 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 				}
 				s.stopActivityPlaybackTimer(op)
 				d.frames.Unlock()
+				if audio := d.activityOutput.modelAudio; audio != nil {
+					audio.finish(0)
+					s.reportClientActivityInterruption(d, p.output, 0)
+				}
 				if claimed {
 					abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": "interrupted"}
 					if err := p.enqueue(deliveryItem{message: abort, abort: d}); err != nil {
@@ -275,15 +280,20 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	}
 	correction := &outputCorrection{
 		origin: p, epoch: p.epoch, delivery: delivery, output: p.output,
-		report: report,
+		report: report, previousPlayed: p.played,
 	}
 	if delivery.itemVerified && delivery.activityOutput == nil {
 		correction.part = delivery.part
 	}
+	if output := delivery.activityOutput; output != nil && output.modelAudio != nil {
+		output.modelAudio.awaitsFence = true
+		output.modelAudio.stop()
+	} else {
+		s.reportClientActivityInterruption(delivery, report.output, report.samples)
+	}
 	state.current = correction
 	s.observeCorrection(correction)
 	s.prepareDCSExplicitCorrection(correction)
-	s.reportClientActivityInterruption(delivery, report.samples)
 	p.output, p.outputSamples, p.played, p.delivery = 0, 0, 0, nil
 	s.retirePilot()
 	if err := s.revokeDelivery(p); err != nil {
@@ -346,10 +356,25 @@ func (s *voiceService) dropInterruption(p *voiceAttachment, reason string) {
 		c.consumed = true
 		s.expireCorrection(c)
 		state.current = nil
+		if output := c.delivery.activityOutput; output != nil && output.modelAudio != nil {
+			samples := c.confirmedActivityHistoryPosition()
+			output.modelAudio.finish(samples)
+			s.reportClientActivityInterruption(c.delivery, c.output, samples)
+		}
 		if retirement != nil {
 			s.correctRetiredDCSHistory(retirement)
 		}
 	}
+}
+
+func (c *outputCorrection) confirmedActivityHistoryPosition() int {
+	if c.report.delete {
+		return 0
+	}
+	if samples := c.delivery.confirmedPlayback(c.report.samples); samples == c.report.samples {
+		return samples
+	}
+	return c.delivery.confirmedPlayback(c.previousPlayed)
 }
 
 func (s *voiceService) interruptionFenced(epoch *deliveryEpoch) {
@@ -375,6 +400,10 @@ func (s *voiceService) interruptionFenced(epoch *deliveryEpoch) {
 	}
 	c.fenced = true
 	if c.delivery.activityOutput != nil {
+		if audio := c.delivery.activityOutput.modelAudio; audio != nil {
+			audio.finish(c.report.samples)
+			s.reportClientActivityInterruption(c.delivery, c.output, c.report.samples)
+		}
 		s.resolveCorrection(c, true)
 		if c.origin.status("playback_progress") != nil {
 			s.detach(c.origin)

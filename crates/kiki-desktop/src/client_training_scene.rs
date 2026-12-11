@@ -55,7 +55,7 @@ struct Reservation {
     admitted: bool,
     request: i32,
     output: Option<i32>,
-    words: String,
+    words: Option<String>,
 }
 
 pub struct Scene {
@@ -139,7 +139,7 @@ impl Scene {
         self.reservation
             .as_mut()
             .expect("matched reservation")
-            .words = words;
+            .words = Some(words);
         true
     }
 
@@ -175,10 +175,34 @@ impl Scene {
         words: String,
         request: i32,
     ) -> bool {
-        if request <= 0
-            || words.trim().is_empty()
-            || !self.allows(turn, expected, action, transcript)
-        {
+        if words.trim().is_empty() {
+            return false;
+        }
+        self.reserve_output(turn, expected, action, transcript, Some(words), request)
+    }
+
+    pub fn reserve_model_audio(
+        &mut self,
+        turn: Turn,
+        expected: Position,
+        action: Action,
+        transcript: &str,
+        request: i32,
+    ) -> bool {
+        matches!(action, Action::Brief | Action::Instructor)
+            && self.reserve_output(turn, expected, action, transcript, None, request)
+    }
+
+    fn reserve_output(
+        &mut self,
+        turn: Turn,
+        expected: Position,
+        action: Action,
+        transcript: &str,
+        words: Option<String>,
+        request: i32,
+    ) -> bool {
+        if request <= 0 || !self.allows(turn, expected, action, transcript) {
             return false;
         }
         self.reservation = Some(Reservation {
@@ -241,11 +265,23 @@ impl Scene {
     }
 
     pub fn bind(&mut self, request: i32, output: i32) -> bool {
+        self.bind_output(request, output, None)
+    }
+
+    pub fn bind_model_audio(&mut self, request: i32, output: i32, transcript: &str) -> bool {
+        if transcript.trim().is_empty() || transcript.len() > 6400 {
+            return false;
+        }
+        self.bind_output(request, output, Some(transcript))
+    }
+
+    fn bind_output(&mut self, request: i32, output: i32, transcript: Option<&str>) -> bool {
         let Some(reservation) = self.reservation.as_mut().filter(|r| {
             self.turn == Some(r.turn)
                 && r.request == request
                 && r.admitted
                 && r.output.is_none()
+                && r.words.is_none() == transcript.is_some()
                 && output > 0
         }) else {
             return false;
@@ -297,7 +333,10 @@ impl Scene {
             Action::Complete => self.position.stage = Stage::Complete,
             _ => {}
         }
-        self.remember(reservation.words.chars().take(400).collect());
+        if let Some(words) = reservation.words {
+            // Fully heard model audio stays in the originating provider's history.
+            self.remember(words.chars().take(400).collect());
+        }
         true
     }
 
@@ -422,5 +461,33 @@ mod tests {
         assert!(scene.reserve(next, expected, Action::Clearance, "test", "reply".into(), 4));
         assert!(scene.accept(next, 4));
         assert!(!scene.assess(attempt, Advisory::Assessed, "old".into()));
+    }
+
+    #[test]
+    fn help_preserves_pending_clearance_and_interrupted_model_text_stays_unheard() {
+        let mut scene = Scene::default();
+        assert!(scene.media(1));
+        let briefing = turn(1, 1);
+        reserve(&mut scene, briefing, Action::Brief, 1);
+        assert!(scene.bind(1, 10));
+        assert!(scene.played(briefing, 1, 10, 12));
+
+        let clearance = turn(1, 2);
+        reserve(&mut scene, clearance, Action::Clearance, 2);
+        scene.interrupted(clearance, 2, 4);
+        let expected = scene.position();
+        assert_eq!(expected.pending, Some(Action::Clearance));
+
+        let help = turn(1, 3);
+        assert!(scene.begin(help));
+        assert!(scene.reserve_model_audio(help, expected, Action::Instructor, "Repeat?", 3));
+        assert!(scene.accept(help, 3));
+        assert!(!scene.bind(3, 30));
+        assert!(!scene.played(help, 3, 30, 12));
+        assert!(scene.bind_model_audio(3, 30, "Generated coaching that was stopped."));
+        scene.interrupted(help, 3, 6);
+        assert!(!scene.played(help, 3, 30, 12));
+        assert!(scene.recent.iter().all(|entry| !entry.contains("coaching")));
+        assert_eq!(scene.position(), expected);
     }
 }

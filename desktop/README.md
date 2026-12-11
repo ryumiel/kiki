@@ -558,10 +558,11 @@ cross-session cache, and retains session/revision fencing.
   without saving it. Choose **Save shared settings** to commit the draft.
   [VR preview architecture](../docs/arch/vr-system.md#9-vr-preview-and-config).
 
-Training displays its own mode and a brief Start/PTT guide. It uses the same
-native controls and measured playback as General/DCS. Rio owns all lesson state;
-End/loss discards it. See [Radio Training](../docs/specs/radio-training.md) for the
-exercise and qualification boundary.
+Training uses the General attachment and the same native controls and measured
+playback. The native owner retains the lesson and scene until End or owner loss.
+The transcript identifies Instructor and Tower responses. See
+[Radio Training](../docs/specs/radio-training.md) for the exercise and
+qualification boundary.
 
 ## Runbook and Module Docs
 

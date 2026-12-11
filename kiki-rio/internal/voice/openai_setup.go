@@ -100,6 +100,9 @@ func (s personalSetup) serviceConfig(lifecycle *Lifecycle) serviceConfig {
 			return lanes[lane].runClientActivityModel(ctx, instructions, input, schema, preview)
 		}
 		config.activitySpeech = synthesizeClientActivity
+		audio := s
+		audio.source.slot = make(chan struct{}, 1)
+		config.activityAudio = audio.openActivityAudio
 	}
 	return config
 }

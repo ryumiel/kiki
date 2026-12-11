@@ -514,6 +514,24 @@ defines the request, reply and invocation frames.
 
 #### Activity owner tasks and playback facts
 
+The paired General audio executor negotiates `client-activity-model-audio/1`
+with peers that also negotiate activity owner and output support. A protected
+driven activity may declare up to eight output profiles with distinct IDs.
+Each profile selects a supported executor and declares its display role. The
+`model_audio` request identifies the profile and carries the same operation,
+media epoch and turn fences as speech. Rio bounds instructions to 8,000 UTF-8
+bytes and input to 16,000 UTF-8 bytes. Role Voice requests can identify their
+declared profile at speech or preview admission.
+
+Model audio uses the common public slot. The terminal reply binds the output
+ID and generated transcript. Exact measured playback earns a separate
+`played` fact. The shared transcript keeps `speaker` as the actor and
+delivers `speaker_role` to negotiated peers in live events and replay.
+Playback interruption fences delivery first. Rio settles any provider history
+on the session that generated the item before dispatching another request in
+that profile. A correction failure makes that session unavailable. The
+`public_output` model option continues to carry text deltas.
+
 A paired General peer can negotiate `client-activity-owner/1` on top of
 `client-activity/1` when Rio provides private model and speech adapters.
 Register with `driven: true` to own the activity's response decisions.

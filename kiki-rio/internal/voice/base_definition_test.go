@@ -60,6 +60,50 @@ func TestBaseDefinitionSelectsOneOfTwoPendingAuthors(t *testing.T) {
 	}
 }
 
+func TestBaseDefinitionAndActivityModelAudioNegotiateTogether(t *testing.T) {
+	backend := &fixtureActivityAudio{
+		dispatch: make(chan string, 1), terminal: make(chan struct{}, 1),
+		edit: make(chan int, 1), editAck: make(chan struct{}, 1),
+	}
+	backend.editAck <- struct{}{}
+	config := activityOwnerFixtureConfig()
+	config.activityAudio = func(context.Context) (activityAudioSession, error) { return backend, nil }
+	listener := startActivityOwnerFixture(t, config)
+	p := attachActivityFixture(t, listener, false, true, clientActivityModelAudioFeature, baseDefinitionFeature)
+	base := func(op, want string, fields object) object {
+		t.Helper()
+		id := p.next
+		p.next++
+		return baseRequest(p.peer, p.conversation, id, op, want, fields)
+	}
+	base("status", "definition_required", nil)
+	registered := base("register", "ok", object{"definition": baseDefinitionFixture("", "")})
+	activity := registerAudioFixture(p)
+	if activity["incarnation"] == registered["incarnation"] {
+		t.Fatal("base and activity reused an incarnation")
+	}
+	p.startVoice()
+	media := p.until("client_activity_fact", object{"event": "media", "incarnation": activity["incarnation"]})
+	request := modelAudioFixtureRequest(p, media, "0", "Fictional briefing")
+	p.until("client_activity_fact", object{"event": "speech_admitted", "request_id": float64(request)})
+	select {
+	case <-backend.dispatch:
+	case <-time.After(time.Second):
+		t.Fatal("the model-audio task did not dispatch on the shared attachment")
+	}
+	base("retire", "ok", object{"expected_incarnation": registered["incarnation"], "expected_revision": registered["revision"]})
+	base("status", "definition_required", nil)
+	backend.terminal <- struct{}{}
+	done := p.until("output_done", nil)
+	output := p.answer(request, "executed")["output"].(object)
+	if output["output_id"] != done["output_id"] || output["transcript"] != "Generated garden radio coaching" {
+		t.Fatalf("retiring the base definition changed the activity's output: %v", output)
+	}
+	p.send(object{"type": "playback", "operation_id": media["operation_id"], "output_id": done["output_id"],
+		"state": "complete", "played_samples": done["final_samples"]})
+	p.until("client_activity_fact", object{"event": "played", "request_id": float64(request), "incarnation": activity["incarnation"]})
+}
+
 func TestBaseDefinitionRevocationFencesUnsentCreate(t *testing.T) {
 	revoked, queued, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
