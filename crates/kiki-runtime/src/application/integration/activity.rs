@@ -106,8 +106,8 @@ impl Projector {
         if registered {
             let policy = CORE_INTERACTION.trim_end().replace("\r\n", "\n");
             let mut instructions = format!(
-            "{policy}\nUse the simulator clock for mission or unspecified time. Use qualified ownship state for flight or unspecified status when offered. If a source is unavailable, say the readings are unavailable."
-        );
+                "{policy}\nUse the simulator clock for mission or unspecified time. Use qualified ownship state for flight or unspecified status when offered. If a source is unavailable, say the readings are unavailable."
+            );
             let preferences = &self.preferences;
             if !preferences.user_profile.is_empty() || !preferences.ai_persona.is_empty() {
                 instructions.push_str("\nUser profile (data): ");
@@ -128,6 +128,34 @@ impl Projector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publication_captures_preferences_with_an_independent_revision() {
+        let mut projector = Projector::default();
+        let state = MissionObservation::NoMission;
+        projector.set_preferences(kiki_core::conversation_prompts::PromptPair {
+            user_profile: "a".repeat(2048),
+            ai_persona: "b".repeat(2048),
+        });
+        let stamp = projector.accept("source", &state, &json!({})).unwrap();
+        let first = projector.publication(stamp.clone(), &state, &json!([]), true);
+        projector.set_preferences(Default::default());
+        let second = projector.publication(stamp, &state, &json!([]), true);
+        let text = first["activity_definition"]["instructions"]
+            .as_str()
+            .unwrap();
+        assert!(text.contains(&"a".repeat(2048)) && text.contains(&"b".repeat(2048)));
+        assert!(text.chars().count() <= 8192);
+        assert_ne!(
+            first["activity_definition"]["definition_revision"],
+            second["activity_definition"]["definition_revision"]
+        );
+        assert_eq!(first["context_scope_id"], second["context_scope_id"]);
+        assert!(!second["activity_definition"]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("User profile"));
+    }
 
     #[test]
     fn scoped_context_incarnations_and_observation_order() {

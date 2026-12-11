@@ -1739,10 +1739,9 @@ mod tests {
         assert_eq!(publication["source_instance_id"], "original");
         let definition = &publication["activity_definition"];
         assert_eq!(definition["activity_id"], "dcs");
-        assert_eq!(
-            definition["definition_revision"],
-            "00000000000000000000000000000002"
-        );
+        let revision = definition["definition_revision"].as_str().unwrap();
+        assert_eq!(revision.len(), 32);
+        assert!(uuid::Uuid::parse_str(revision).is_ok());
         let instructions = definition["instructions"].as_str().unwrap();
         assert!(instructions.chars().count() <= 2048);
         assert!(instructions.contains("Use a current Core query"));
