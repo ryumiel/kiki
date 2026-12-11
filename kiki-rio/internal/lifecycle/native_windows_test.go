@@ -33,7 +33,14 @@ func launchServiceFixture(n native, executable string) (<-chan error, error) {
 		return nil, err
 	}
 	exited := make(chan error, 1)
-	go func() { exited <- cmd.Wait() }()
+	waited := make(chan struct{})
+	if launch := n.verificationLaunch; launch != nil {
+		*launch = verificationLaunch{process: cmd.Process, exited: waited}
+	}
+	go func() {
+		defer close(waited)
+		exited <- cmd.Wait()
+	}()
 	return exited, nil
 }
 

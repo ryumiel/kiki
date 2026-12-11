@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -178,17 +179,17 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 		return conn, writer, reader
 	}
 
-	stop := start()
+	stopLocal := start()
 	checkLAN("lanstatus", "", "disabled")
 	if addressOfLAN() != "" {
 		t.Fatal("fresh profile opened a LAN listener")
 	}
 	checkLAN("lanenable", bind, "enabled")
 	remote := enroll(names[2], true)
-	stop()
+	stopLocal()
 
-	stop = start()
-	defer stop()
+	stopLocal = start()
+	defer stopLocal()
 	initial, err := inspect(ctx, n)
 	if err != nil || initial.PairingProfile != names[0] {
 		t.Fatalf("protected service status = %#v, %v", initial, err)
@@ -299,7 +300,7 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 		t.Fatal("protected LAN voice did not deliver PCM to the resumed operation")
 	}
 	checkLAN("landisable", "", "disabled")
-	stop()
+	stopLocal()
 
 	executable, err := os.Executable()
 	if err != nil {
@@ -313,7 +314,16 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 	t.Setenv(childNamespace, n.name)
 	t.Setenv(childListen, detachedConfig.Listen)
 	t.Setenv(childPairingProfile, config.PairingProfile)
-	spawn := spawnNativeTestChild(n, executable)
+	// Keep custody of the spawned child even if readiness or Stop fails.
+	var owned verificationLaunch
+	childNative := n
+	childNative.verificationLaunch = &owned
+	spawn := spawnNativeTestChild(childNative, executable)
+	t.Cleanup(func() {
+		if err := owned.abort(); err != nil {
+			t.Error(err)
+		}
+	})
 	err = run(ctx, n, detachedConfig, true, false, func(launch Config) (<-chan error, error) {
 		if launch.PairingProfile != config.PairingProfile {
 			return nil, errors.New("detached Start lost its pairing profile")
@@ -327,12 +337,7 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		assertStops(t, cleanupCtx, n, started.Instance)
-	})
-	if started.PairingProfile != config.PairingProfile || started.Instance == initial.Instance {
+	if owned.process == nil || started.PairingProfile != config.PairingProfile || started.Instance == initial.Instance {
 		t.Fatalf("detached Start did not create a new protected instance: %#v", started)
 	}
 	checkLAN("lanstatus", "", "disabled")
@@ -372,7 +377,7 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 	primaryConn := attachShared(local)
 	observerConn := attachShared(observer)
 	withBoth, err := inspect(ctx, n)
-	if err != nil || withBoth.Clients == nil || len(*withBoth.Clients) != 2 {
+	if err != nil || withBoth.Instance != started.Instance || withBoth.Clients == nil || len(*withBoth.Clients) != 2 {
 		t.Fatalf("protected roster did not include both connections: %#v, %v", withBoth, err)
 	}
 	primary, secondary := (*withBoth.Clients)[0], (*withBoth.Clients)[1]
@@ -381,8 +386,37 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 		t.Fatalf("unexpected protected roster rows: %#v", *withBoth.Clients)
 	}
 	err = stopWithObserverDeparture(ctx, n, observerConn, withBoth, primary)
-	if err == nil || !strings.Contains(err.Error(), "unconfirmed") {
-		t.Fatalf("Stop confirmation survived observer departure: %v", err)
+	if !errors.Is(err, io.EOF) || !strings.Contains(err.Error(), "unconfirmed") {
+		t.Fatalf("expected unconfirmed Stop after observer departure, got %v", err)
+	}
+	// A rejected preview leaves the host alive and its database open.
+	db := filepath.Join(root, "KikiRioPairing", names[0], "pairing.db")
+	if err := os.Remove(db); !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		t.Fatalf("expected a sharing violation while the host owns pairing.db, got %v", err)
+	}
+
+	// Keep the last connection open until Rio retires it. Closing it here
+	// could change the roster between the final preview and Stop admission.
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancelCleanup()
+	err = stop(cleanupCtx, n, func(_ context.Context, preview Status) (bool, error) {
+		if preview.Instance != started.Instance || preview.Revision == withBoth.Revision ||
+			preview.Clients == nil || len(*preview.Clients) != 1 || (*preview.Clients)[0] != primary {
+			return false, errors.New("expected the original Rio with only the primary attached")
+		}
+		return true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-owned.exited:
+		owned = verificationLaunch{}
+	case <-cleanupCtx.Done():
+		t.Fatal("fixture child was not reaped after Stop")
+	}
+	if err := os.Remove(db); err != nil {
+		t.Fatalf("pairing.db still held after confirmed Stop: %v", err)
 	}
 	if err := primaryConn.Close(); err != nil {
 		t.Fatal(err)
