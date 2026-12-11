@@ -321,7 +321,7 @@ func (s *voiceService) activityView() object {
 		if selection.hasCore() {
 			selected = object{"activity": selection.id, "core_ref": selection.core.logicalID,
 				"availability": activityAvailability(selection.coreAvailability(candidates))}
-		} else if a := s.activities.client; a != nil && a.definition.driven && a.incarnation != "" {
+		} else if a := s.activities.client; selection.id == LegacyTrainingActivity && a != nil && a.definition.driven && a.incarnation != "" {
 			selected = object{"activity": selection.id}
 		}
 	}

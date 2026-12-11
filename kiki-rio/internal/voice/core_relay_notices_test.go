@@ -27,7 +27,7 @@ func TestIntegrationFlightNotePaginationNativeReplay(t *testing.T) {
 
 func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	t.Helper()
-	records, notes := kind != "condition", kind == "notes"
+	timer, notes := kind == "timer", kind == "notes"
 	binary := os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY")
 	if binary == "" {
 		t.Skip("set KIKI_TEST_CORE_REPLAY_BINARY to the native runtime test binary")
@@ -37,6 +37,7 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 		return &capabilityFixtureListener{Listener: ln}
 	}, nil, func(c *serviceConfig) {
 		c.mode = "general"
+		c.clientPolicy = true
 		c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
 			return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture Integration"}, e.device == ([16]byte{1})
 		}
@@ -52,17 +53,15 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
 	features := []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature, clientActivityFeature,
 		coreActivityFeature, coreRelayNoticeFeature}
-	if records {
-		features = append(features, coreRelayRecordsFeature)
-	}
+	features = append(features, coreRelayRecordsFeature)
 	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": features})
 	hello := p.read("hello_reply")
-	if features := hello["optional_features"].([]any); !slices.Contains(features, coreRelayNoticeFeature) || records != slices.Contains(features, coreRelayRecordsFeature) {
+	if features := hello["optional_features"].([]any); !slices.Contains(features, coreRelayNoticeFeature) || !slices.Contains(features, coreRelayRecordsFeature) {
 		t.Fatal(hello)
 	}
 	initial := fixtureReadUntil(p, "conversation_snapshot", nil)
 	fixtureReadUntil(p, "conversation_ready", nil)
-	core.send(object{"conversation_id": initial["conversation_id"], "records": records, "notes": notes})
+	core.send(object{"conversation_id": initial["conversation_id"], "timer": timer, "notes": notes})
 	p.send(core.read(coreRelayPublish))
 	publication := fixtureReadUntil(p, "core_relay_publish_reply", nil)
 	if publication["result"] != "ok" {
@@ -104,9 +103,7 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 		t.Fatal(scope)
 	}
 	core.send(scope)
-	if !records {
-		p.send(core.read(coreRelayAlertObservation))
-	}
+
 	expectSharedEvent(p, "conversation_event", initial, "1", "state")
 	f.watch(f.peers)
 	p.send(object{"type": "utterance_start", "request_id": 6, "operation_id": op, "utterance_id": 1,
@@ -124,21 +121,21 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	for _, raw := range response["tools"].([]any) {
 		tool := raw.(object)
 		switch {
-		case notes && tool["name"] == "list_flight_notes", records && !notes && tool["name"] == "start_mission_timer":
+		case notes && tool["name"] == "list_flight_notes", timer && tool["name"] == "start_mission_timer":
 			name = tool["name"].(string)
-		case !records && strings.HasPrefix(tool["description"].(string), "Set a condition alert."):
+		case !timer && !notes && strings.HasPrefix(tool["description"].(string), "Set a condition alert."):
 			name = tool["name"].(string)
 		case tool["name"] == "save_flight_note":
 			noteOffers++
 		}
 	}
-	if name == "" || records && noteOffers != 1 {
+	if name == "" || noteOffers != 1 {
 		t.Fatal("expected one Integration tool of each kind", response)
 	}
 	arguments := `{"kind":"eta","threshold":300}`
 	if notes {
 		arguments = `{"sortie":"current"}`
-	} else if records {
+	} else if timer {
 		arguments = `{"duration_seconds":1,"reminder":"fixture reminder"}`
 	}
 	turn := response["metadata"].(object)["turn"].(string)
@@ -162,7 +159,7 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 		checkNoteContinuation(t, f, p, core, scope, data)
 		return
 	}
-	if records && data["outcome"] != "executed" || !records && data["result"] != "ok" {
+	if timer && data["outcome"] != "executed" || !timer && data["result"] != "ok" {
 		t.Fatal("native tool did not register", result)
 	}
 	followup := f.wsCommand("response.create")["response"].(object)
@@ -179,7 +176,7 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	core.send(status)
 	response = f.wsCommand("response.create")["response"].(object)
 	expected := "Estimated time to Checkpoint is about 4.0 minutes."
-	if records {
+	if timer {
 		expected = "Your mission timer is complete. fixture reminder"
 	}
 	if !strings.Contains(response["instructions"].(string), expected) {

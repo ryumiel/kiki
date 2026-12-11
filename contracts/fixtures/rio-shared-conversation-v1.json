@@ -643,7 +643,7 @@
     {
       "id": "pilot_alert_observation",
       "direction": "client",
-      "valid": true,
+      "valid": false,
       "message": {
         "type": "core_relay_alert_observation",
         "provider_id": "abcdef0123456789abcdef0123456789",
@@ -674,7 +674,7 @@
     {
       "id": "mission_timer_elapsed",
       "direction": "client",
-      "valid": true,
+      "valid": false,
       "message": {
         "type": "core_relay_timer_elapsed",
         "provider_id": "abcdef0123456789abcdef0123456789",
@@ -2386,6 +2386,19 @@
         "version": 3,
         "result": "invalid",
         "reason": "unsupported_version"
+      }
+    },
+    {
+      "id": "hello_upgrade_required",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "hello_reply",
+        "request_id": 1,
+        "version": 3,
+        "result": "invalid",
+        "mode": "general",
+        "reason": "upgrade_required"
       }
     },
     {

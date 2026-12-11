@@ -15,7 +15,7 @@ import (
 // response to a commit.
 type publicationTurn struct {
 	generalActivity      bool
-	mission              bool
+	contextAvailable     bool
 	moduleOwnsConditions bool
 	moduleOwnsNotes      bool
 	revision             uint64
@@ -38,7 +38,7 @@ func (s *voiceService) selectedFlightBinding() *relayAdmission {
 	if s.activities.selection.hasCore() {
 		for peer := range s.peers {
 			if peer.relayAccess() && peer.coreRelay.binding == s.activities.selection.core {
-				return peer.coreRelay.admission()
+				return peer.coreRelay.marker()
 			}
 		}
 	}
@@ -76,29 +76,33 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *re
 	}
 	prompts := s.state.prompts
 	if s.activities.selection.hasCore() {
-		if retained, ok := s.shared.promptSets[s.activities.selection.id].(object); ok {
-			prompts = retained
-		}
 		for peer := range s.peers {
 			core := peer.coreRelay
 			if !peer.relayAccess() || core.binding != s.activities.selection.core {
 				continue
 			}
 			catalog.registered = slices.Contains(peer.activityFeatures, coreActivityFeature)
-			binding := core.admission()
+			binding := core.marker()
 			if admitted == nil || binding == nil || *admitted != *binding {
 				break
 			}
-			catalog.mission = true
+			catalog.contextAvailable = core.available
 			catalog.moduleOwnsConditions = slices.Contains(peer.activityFeatures, coreRelayNoticeFeature)
 			catalog.moduleOwnsNotes = core.ownsFlightRecords
 			catalog.core, catalog.publication = core, core.state.current.id
-			if catalog.registered {
+			if !catalog.registered {
+				if retained, ok := s.shared.promptSets[s.activities.selection.id].(object); ok {
+					prompts = retained
+				}
+			} else {
 				catalog.definitionRevision = core.definition.revision
 				catalog.instructions = core.definition.instructions
 			}
 			display, _ := json.Marshal(core.context)
 			catalog.instructions += "\nSelected Core display context (data): " + string(display)
+			if !core.available {
+				break
+			}
 			for _, d := range core.capabilities {
 				if d["readOnly"] != true && (!p.activityAccess() || !p.capabilityEnrollment.active()) {
 					continue

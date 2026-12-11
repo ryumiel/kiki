@@ -5,7 +5,7 @@ func (t *dcsTurn) offersConditionAlerts() bool {
 		return false
 	}
 	if t.catalog != nil {
-		return t.catalog.mission
+		return t.catalog.contextAvailable
 	}
 	return t.core.AllowsQualifiedTools()
 }

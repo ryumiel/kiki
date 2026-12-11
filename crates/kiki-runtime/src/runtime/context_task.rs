@@ -920,6 +920,7 @@ mod tests {
                     }
                 }
             }
+            relay.negotiate_inert_replay(&start["hello"]);
             let first = relay.refresh(&conversation, || Some(20)).unwrap().unwrap();
             writeln!(stream, "{first}").unwrap();
             relay.receive(&conversation, &read()).unwrap();

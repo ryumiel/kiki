@@ -658,7 +658,9 @@ Integration can negotiate *core-activity-registration/1* together with
 *client-activity/1* and *scoped-relay/1*. Rio acknowledges the combined
 feature only for a protected attachment with a Core relay grant. Integration
 then includes its activity ID, definition revision and instructions as
-**activity_definition** in each Core publication. The same publication carries
+**activity_definition** in each Core publication. Integration snapshots the saved user profile and persona at attachment and
+includes them in the immutable definition. Each publication gets a fresh
+definition revision. Scoped instructions allow up to 8192 characters. The same publication carries
 the module's availability, context and capabilities. Rio uses the registered
 instructions only for a turn bound to the selected current Core publication.
 The protected launcher requires the combined profile. An old publisher or

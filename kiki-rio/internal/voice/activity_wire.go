@@ -24,7 +24,7 @@ const (
 
 func isActivityCommand(kind string) bool {
 	switch kind {
-	case clientActivityRequest, activityRequest, coreRelayPublish, coreRelayWithdraw, coreRelayResult, coreRelayTimerElapsed, coreRelayAlertObservation, coreRelayObservationValidity, coreRelayNotice:
+	case clientActivityRequest, activityRequest, coreRelayPublish, coreRelayWithdraw, coreRelayResult, coreRelayObservationValidity, coreRelayNotice:
 		return true
 	}
 	return false
@@ -107,7 +107,7 @@ func (d relayPayloadPolicy) validCoreRelayPublication(m object) bool {
 	}
 	if value, present := m["activity_definition"]; present {
 		definition, ok := value.(object)
-		_, valid := decodeActivityDefinition(definition)
+		_, valid := decodeDefinition(definition, 8192)
 		if !ok || !valid || definition["activity_id"] == LegacyTrainingActivity || definition["execution_profile"] != coreRelayFeature || !fields(definition, "activity_id definition_revision instructions execution_profile", "") {
 			return false
 		}

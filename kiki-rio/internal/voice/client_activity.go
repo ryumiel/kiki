@@ -23,11 +23,15 @@ type activityDefinition struct {
 }
 
 func decodeActivityDefinition(m object) (activityDefinition, bool) {
+	return decodeDefinition(m, 2048)
+}
+
+func decodeDefinition(m object, limit int) (activityDefinition, bool) {
 	id, _ := m["activity_id"].(string)
 	revision, _ := m["definition_revision"].(string)
 	instructions, _ := m["instructions"].(string)
 	return activityDefinition{id: id, revision: revision, instructions: instructions},
-		isCapabilityID(id) && operation(revision) && instructions != "" && utf8.RuneCountInString(instructions) <= 2048
+		isCapabilityID(id) && operation(revision) && instructions != "" && utf8.RuneCountInString(instructions) <= limit
 }
 
 type clientActivityDefinition struct {

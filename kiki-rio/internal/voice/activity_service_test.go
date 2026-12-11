@@ -58,6 +58,19 @@ func (l supervisedRelayFixtureListener) Accept() (net.Conn, error) {
 	return newSupervisedRelayConn(l.ctx, conn), nil
 }
 
+func TestDrivenSelectionSnapshotOnlyProjectsTrainingWithoutCore(t *testing.T) {
+	s := &voiceService{}
+	s.activities.client = &clientActivity{definition: &clientActivityDefinition{driven: true}, incarnation: "active"}
+	s.activities.selection.id = "synthetic"
+	if s.activityView()["selection"] != nil {
+		t.Fatal("bare generic selection is not a native snapshot")
+	}
+	s.activities.selection.id = LegacyTrainingActivity
+	if s.activityView()["selection"].(object)["activity"] != LegacyTrainingActivity {
+		t.Fatal("missing Training selection")
+	}
+}
+
 func TestRegisteredIntegrationActivityUsesCorePublication(t *testing.T) {
 	testSelectedActivityTool(t, "registered_mission_clock")
 }
@@ -165,6 +178,8 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	if len(readRetirement) != 0 {
 		stage = readRetirement[0]
 	}
+	observed := stage == "observed_core"
+	live := observed && os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY") != ""
 	supervisedReceipt := stage == "supervised_receipt"
 	if supervisedReceipt {
 		stage = ""
@@ -189,6 +204,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		}
 		return capabilities
 	}, nil, func(c *serviceConfig) {
+		c.clientPolicy = live
 		c.mode = "general"
 		if stage != "" {
 			c.afterDCSRetirement = func() { retired <- struct{}{} }
@@ -216,6 +232,9 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	}
 	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
 	features := []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature}
+	if live {
+		features = append(features, clientActivityFeature, coreActivityFeature, coreRelayNoticeFeature, coreRelayRecordsFeature, baseDefinitionFeature)
+	}
 	if registered {
 		features = append(features, clientActivityFeature, coreActivityFeature)
 	}
@@ -263,13 +282,14 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	}
 	publish := object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 2, "core_instance_id": binding["core_instance_id"], "capabilities": capabilities, "mission_state": object{"status": "current", "binding": binding}, "observation_validity": object{"test": "v1"}}
 	var replay struct{ Publication, Clock, Ended object }
-	observed := stage == "observed_core"
 	var core peer
-	live := observed && os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY") != ""
 	if live {
 		core = openRustReplay(t, os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY"), "runtime::context_task::tests::replay_observed_aircraft_catalog_and_midnight_clock")
-		core.send(object{"conversation_id": initial["conversation_id"]})
+		core.send(object{"conversation_id": initial["conversation_id"], "hello": hello})
 		publish = core.read(coreRelayPublish)
+		if publish["activity_definition"].(object)["execution_profile"] != coreRelayFeature || publish["module_capabilities"] == nil {
+			t.Fatal("missing scoped module registration")
+		}
 	} else if observed {
 		data, err := os.ReadFile("../../../test-data/core-clock-replay.json")
 		if err != nil {
@@ -282,7 +302,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		publish["request_id"] = 2
 	}
 	definition := object{"activity_id": "dcs", "definition_revision": fixtureCoreRef,
-		"instructions": "Use the registered fixture clock. If the ownship source is unavailable, report that the readings are unavailable."}
+		"instructions": "DCS profile. Use the registered fixture clock. If the ownship source is unavailable, report that the readings are unavailable."}
 	if registered {
 		p.send(publish)
 		if reply := p.read("core_relay_publish_reply"); reply["result"] != "invalid" {
@@ -314,7 +334,28 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		"general": object{"user_profile": "", "ai_persona": "General profile"},
 		"dcs":     object{"user_profile": "", "ai_persona": "DCS profile"},
 	}})
-	op := p.reply(5)["operation_id"]
+	var op any
+	if live {
+		var scope object
+		for op == nil || scope == nil {
+			raw, err := readLine(p.r)
+			var frame object
+			if err != nil || json.Unmarshal(raw, &frame) != nil {
+				t.Fatal(err)
+			}
+			switch frame["type"] {
+			case "reply":
+				op = frame["operation_id"]
+			case "core_relay_notice_scope":
+				scope = frame
+			}
+		}
+		if scope["publication_id"] != publication["publication_id"] {
+			t.Fatal(scope)
+		}
+	} else {
+		op = p.reply(5)["operation_id"]
+	}
 	p.status(op, false, false)
 	expectSharedEvent(p, "conversation_event", initial, "1", "state")
 	f.watch(f.peers)
@@ -362,7 +403,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		offers := func(name string) bool {
 			return slices.ContainsFunc(tools, func(tool any) bool { return tool.(object)["name"] == name })
 		}
-		if strings.Contains(instructions, definition["instructions"].(string)) ||
+		if strings.Contains(instructions, definition["instructions"].(string)) != (stage == "registered_no_mission") ||
 			offers("read_simulator_clock") || offers("execute_checklist") ||
 			!offers(deviceClockCapability) || !offers("get_kiki_status") {
 			t.Fatal("withdrawal changed offers owned by the device or retained the Core definition", response)
@@ -404,7 +445,12 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			t.Fatal(response)
 		}
 	}
-	if len(tools) != wantTools || !slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == "execute_checklist" }) ||
+	if live {
+		instructions := response["instructions"].(string)
+		if !strings.Contains(instructions, "Inert owner profile") || !strings.Contains(instructions, "Inert owner style") || strings.Contains(instructions, "DCS profile") {
+			t.Fatal("wrong module preference source")
+		}
+	} else if len(tools) != wantTools || !slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == "execute_checklist" }) ||
 		!slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == deviceClockCapability }) ||
 		slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == "start_fallon_drill" }) ||
 		!strings.Contains(response["instructions"].(string), "DCS profile") {
@@ -466,7 +512,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			if observed {
 				for _, d := range publish["capabilities"].([]any) {
 					desc := d.(object)
-					if desc["purpose"] == "mission_time" {
+					if desc["purpose"] == "mission_time" || desc["id"] == "query_mission_time" {
 						name = desc["tool"].(object)["name"].(string)
 					}
 				}
@@ -481,7 +527,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 				"name": name, "arguments": args},
 		}}})
 		if clockRead {
-			call := p.read("core_relay_invoke")
+			call := fixtureReadUntil(p, "core_relay_invoke", nil)
 			expectedID := "fixture-clock"
 			if observed {
 				expectedID = "query_mission_time"
@@ -511,7 +557,11 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			}
 			if live {
 				core.send(call)
-				p.send(core.read(coreRelayResult))
+				reply := core.read(coreRelayResult)
+				if reply["context_scope_id"] != publish["context_scope_id"] || reply["observation_revision"] == nil {
+					t.Fatal("unscoped native result")
+				}
+				p.send(reply)
 			} else {
 				p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": output})
 			}
@@ -566,6 +616,9 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 				core.send(reply)
 			}
 			endRelayReadActivity(t, p, initial["conversation_id"])
+			if live {
+				baseRequest(p, initial["conversation_id"], 23, "register", "ok", object{"definition": baseDefinitionFixture("General profile", "")})
+			}
 			verifyVoiceAfterRetiredRelayRead(t, f, p, op, 2, id)
 		case "replaced_core_clock", "stale_mission_clock":
 			want := "unavailable"
@@ -796,6 +849,10 @@ func verifyVoiceAfterRetiredRelayRead(t *testing.T, f *realtimeFixture, p peer, 
 		select {
 		case command := <-f.commands:
 			switch command["type"] {
+			case "session.update":
+				if !strings.Contains(command["session"].(object)["instructions"].(string), "General profile") {
+					t.Fatal(command)
+				}
 			case "conversation.item.delete":
 				removedResult = removedResult || command["item_id"] == resultItem
 				f.provider(object{"type": "conversation.item.deleted", "item_id": command["item_id"]})

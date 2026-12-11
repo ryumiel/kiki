@@ -2202,10 +2202,11 @@ impl RuntimeWiring {
                                     let instance = self.runtime_instance_id.clone();
                                     let runtime = self.core_runtime.clone();
                                     let world = self.world_model.clone();
+                                    let configuration = self.configuration_owner.clone();
                                     let source: crate::ptt::event_loop::CoreRelaySource = Arc::new(move || {
                                         crate::protected_rio_transport::VerifiedCoreRelay::from_local_runtime(
                                             instance.clone(), &world, &runtime,
-                                        )
+                                        ).with_preferences(configuration.conversation_prompts(None).unwrap_or_default().dcs)
                                     });
                                     source
                                 }),

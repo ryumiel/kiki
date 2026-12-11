@@ -520,7 +520,7 @@ and clock on loopback. No DCS installation or microphone is required.
    feature negotiation across reconnects.
 
 The shared conversation retains its base protocol. The two publication
-features are `device-capabilities/2` and `dcs-core-relay/2`. Integration's
+features are `device-capabilities/2` and `scoped-relay/1`. Integration's
 protected reader and Desktop's device publisher (also shared by the iOS
 frontend) gate publication on the selected features. Rio's hello selection,
 receiver dispatch and saved-action prerequisites are exercised by the pairing

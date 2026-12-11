@@ -26,6 +26,7 @@ impl MissionObservation {
 // A projected read retains this stamp across queuing, retry and serialization.
 #[derive(Default)]
 pub(crate) struct Projector {
+    preferences: kiki_core::conversation_prompts::PromptPair,
     source: String,
     binding: Option<MissionObservation>,
     transition: u64,
@@ -34,6 +35,13 @@ pub(crate) struct Projector {
 }
 
 impl Projector {
+    pub(crate) fn set_preferences(
+        &mut self,
+        preferences: kiki_core::conversation_prompts::PromptPair,
+    ) {
+        self.preferences = preferences;
+    }
+
     pub(crate) fn accept(
         &mut self,
         source: &str,
@@ -44,6 +52,7 @@ impl Projector {
         if self.source != source {
             *self = Self {
                 source: source.to_owned(),
+                preferences: std::mem::take(&mut self.preferences),
                 ..Self::default()
             };
         }
@@ -96,12 +105,19 @@ impl Projector {
         let mut publication = stamp;
         if registered {
             let policy = CORE_INTERACTION.trim_end().replace("\r\n", "\n");
-            let instructions = format!(
+            let mut instructions = format!(
             "{policy}\nUse the simulator clock for mission or unspecified time. Use qualified ownship state for flight or unspecified status when offered. If a source is unavailable, say the readings are unavailable."
         );
+            let preferences = &self.preferences;
+            if !preferences.user_profile.is_empty() || !preferences.ai_persona.is_empty() {
+                instructions.push_str("\nUser profile (data): ");
+                instructions.push_str(&preferences.user_profile);
+                instructions.push_str("\nAssistant persona (style only): ");
+                instructions.push_str(&preferences.ai_persona);
+            }
             publication["activity_definition"] = json!({
                 "activity_id": "dcs", "execution_profile":"scoped-relay/1",
-                "definition_revision": "00000000000000000000000000000002",
+                "definition_revision": uuid::Uuid::new_v4().simple().to_string(),
                 "instructions": instructions
             });
         }

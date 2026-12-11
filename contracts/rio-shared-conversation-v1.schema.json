@@ -14,8 +14,6 @@
         { "$ref": "#/definitions/saved_catalog_refresh_reply" },
         { "$ref": "#/definitions/core_relay_withdraw" },
         { "$ref": "#/definitions/core_relay_result" },
-        { "$ref": "#/definitions/core_relay_timer_elapsed" },
-        { "$ref": "#/definitions/core_relay_alert_observation" },
         { "$ref": "#/definitions/core_relay_observation_validity" },
         { "$ref": "#/definitions/core_relay_notice" },
         { "$ref": "#/definitions/voice_select" },
@@ -307,6 +305,38 @@
             }
           },
           "required": ["type", "request_id", "version", "result", "reason"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "hello_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "version": {
+              "const": 3
+            },
+            "result": {
+              "const": "invalid"
+            },
+            "mode": { "const": "general" },
+            "reason": {
+              "const": "upgrade_required"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "version",
+            "result",
+            "mode",
+            "reason"
+          ],
           "additionalProperties": false
         },
         {
@@ -1970,7 +2000,7 @@
             "instructions": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 2048
+              "maxLength": 8192
             },
             "execution_profile": {
               "const": "scoped-relay/1"

@@ -101,7 +101,7 @@ func (t *dcsTurn) instructions() string {
 		return t.core.Instructions(t.prompts, t.routing, t.actions)
 	}
 	compose := t.compatibility
-	if t.catalog.mission {
+	if t.catalog.contextAvailable {
 		compose = t.integration.Instructions
 	}
 	if compose == nil {

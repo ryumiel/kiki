@@ -31,7 +31,25 @@ func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
 	s.config.turnPolicy = kikiapp.GeneralPolicy()
 	s.activities.selection = activitySelection{id: legacyCoreActivity, core: relay.binding}
 	relay.state.publish("one", 0)
+	relay.available = false
+	peer.activityFeatures = []string{coreActivityFeature}
+	relay.definition = activityDefinition{id: "fixture", revision: "first", instructions: "Current definition"}
 	before := s.selectedFlightBinding()
+	s.operation.lastSharedFlight = before
+	unavailable := s.publicationTurnForFlight(peer, before)
+	defer unavailable.cancelCtx()
+	if before == nil || unavailable.catalog.definitionRevision != "first" || unavailable.catalog.contextAvailable || len(unavailable.catalog.tools) != 0 {
+		t.Fatal("Unavailable registration lost its definition or gained tools")
+	}
+	peer.activityFeatures = nil
+	relay.available = true
+	relay.transition++
+	relay.scope = "recovered"
+	s.operation.observeSharedFlight(s.selectedFlightBinding())
+	if s.operation.dcsMissionVersion != 1 {
+		t.Fatal("Missing initial recovery transition")
+	}
+	before = s.selectedFlightBinding()
 	relay.scope = "two"
 	for _, tc := range []struct {
 		name  string
@@ -45,7 +63,7 @@ func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			turn := s.publicationTurnForFlight(peer, tc.start)
 			defer turn.cancelCtx()
-			if turn.catalog.mission != tc.want || turn.catalog.bind(&dcsToolCall{Name: "query_checklist_status"}) != tc.want {
+			if turn.catalog.contextAvailable != tc.want || turn.catalog.bind(&dcsToolCall{Name: "query_checklist_status"}) != tc.want {
 				t.Fatalf("catalog does not match admission binding: %+v", turn.catalog)
 			}
 			if tc.want {

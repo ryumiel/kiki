@@ -273,7 +273,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			if !hasDefinition {
 				relay.definition.id = relay.payload.DefaultActivity
 			} else {
-				relay.definition, _ = decodeActivityDefinition(definition)
+				relay.definition, _ = decodeDefinition(definition, 8192)
 			}
 			relay.context, _ = m["context"].(object)
 			relay.capabilities, _ = relay.payload.descriptors(m["capabilities"].([]any), true)

@@ -18,6 +18,9 @@ func (relay *attachedCoreRelay) admission() *relayAdmission {
 	return relay.marker()
 }
 func (relay *attachedCoreRelay) marker() *relayAdmission {
+	if relay.state.current.id == 0 {
+		return nil
+	}
 	return &relayAdmission{relay, relay.state.current.id, relay.state.current.instance, relay.scope, relay.transition}
 }
 
