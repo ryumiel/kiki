@@ -736,6 +736,7 @@ impl Pending {
             || self.kind == voice_handoff::SELECT
             || self.kind == "activity_request"
             || self.kind == client_activity_transport::REQUEST
+            || self.kind == client_base_definition::REQUEST
             || self.kind == "capability_publish_v2"
             || confirmation_request(self.kind)
     }
@@ -7152,6 +7153,47 @@ mod managed_windows_tests {
             .writer
             .iter()
             .any(|line| line.request_id == Some(request_id)));
+    }
+
+    #[test]
+    fn queued_base_definition_request_survives_voice_end() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+        let _observation = crate::client_state::Observation::new(&worker.snapshot);
+        finish_active_shared_recovery(&mut worker);
+        let media_ready = issue_shared_readiness(&mut worker);
+        accept_shared_readiness(&mut worker, media_ready);
+        worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
+        worker.base_definition.available = true;
+
+        let (reply, mut result) = oneshot::channel();
+        worker.command(Command::BaseDefinition(
+            worker.snapshot.attachment_epoch(),
+            SHARED_CONVERSATION.into(),
+            client_base_definition::Operation::Status,
+            reply,
+        ));
+        let queued = worker
+            .writer
+            .back()
+            .expect("queued base definition request");
+        let id = queued.request_id.unwrap();
+        assert_eq!(queued.sent, 0);
+
+        worker.receive(shared_status(None, "operation_ended"));
+        assert!(worker.operation.is_none());
+        assert!(worker.pending.contains_key(&id));
+        assert_eq!(worker.writer.pop_back().unwrap().request_id, Some(id));
+        worker.pending.get_mut(&id).unwrap().sent = true;
+
+        worker.receive(json!({"type":"base_definition_reply", "request_id":id,
+            "conversation_id":SHARED_CONVERSATION,"result":"definition_required"}));
+        assert_eq!(
+            result.try_recv().unwrap().unwrap()["result"],
+            "definition_required"
+        );
+        assert!(!worker.pending.contains_key(&id));
+        assert!(worker.base_definition.pending.is_none());
     }
 
     #[test]
