@@ -241,6 +241,10 @@ pub(crate) enum Command {
     #[cfg(all(test, target_os = "macos"))]
     InspectMedia(oneshot::Sender<Value>),
     #[cfg(all(test, target_os = "macos"))]
+    AwaitOutputDone(oneshot::Sender<()>),
+    #[cfg(all(test, target_os = "macos"))]
+    AwaitPlayback(oneshot::Sender<()>),
+    #[cfg(all(test, target_os = "macos"))]
     DrainOutput(usize),
     #[cfg(all(test, target_os = "macos"))]
     FailInput,
@@ -891,6 +895,10 @@ struct Worker {
     held_since: Option<Instant>,
     #[cfg(all(test, target_os = "macos"))]
     live_metrics: LiveMetrics,
+    #[cfg(all(test, target_os = "macos"))]
+    await_output_done: Option<oneshot::Sender<()>>,
+    #[cfg(all(test, target_os = "macos"))]
+    await_playback: Option<oneshot::Sender<()>>,
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -1034,6 +1042,10 @@ impl Worker {
             held_since: None,
             #[cfg(all(test, target_os = "macos"))]
             live_metrics: LiveMetrics::default(),
+            #[cfg(all(test, target_os = "macos"))]
+            await_output_done: None,
+            #[cfg(all(test, target_os = "macos"))]
+            await_playback: None,
         }
     }
     fn run(&mut self) -> bool {
@@ -1683,6 +1695,22 @@ impl Worker {
             Command::InjectSamples(samples) => {
                 if let Some(media) = &self.media {
                     media.test_capture_samples(&samples);
+                }
+            }
+            #[cfg(all(test, target_os = "macos"))]
+            Command::AwaitOutputDone(reply) => {
+                if self.output.as_ref().is_some_and(|output| output.done) {
+                    let _ = reply.send(());
+                } else {
+                    assert!(self.await_output_done.replace(reply).is_none());
+                }
+            }
+            #[cfg(all(test, target_os = "macos"))]
+            Command::AwaitPlayback(reply) => {
+                if self.output.is_none() && self.live_metrics.completed {
+                    let _ = reply.send(());
+                } else {
+                    assert!(self.await_playback.replace(reply).is_none());
                 }
             }
             #[cfg(all(test, target_os = "macos"))]
@@ -2846,6 +2874,10 @@ impl Worker {
                     let _ = reply.send(Ok(frame));
                 }
                 client_base_definition::Completion::Refresh => {
+                    #[cfg(all(test, windows))]
+                    if let Some(device) = crate::native_media::file_audio::device() {
+                        device.events.replaced.notify_one();
+                    }
                     if frame["result"] != "ok" {
                         self.base_definition.clear_author();
                     }
@@ -3656,6 +3688,10 @@ impl Worker {
             }
         }
         if frame["type"] == "capability_publish_reply" {
+            #[cfg(all(test, windows))]
+            if let Some(device) = crate::native_media::file_audio::device() {
+                device.events.published.notify_one();
+            }
             if self.device_capabilities.needs_publication() && self.shared_cursor.ready().is_some()
             {
                 self.publish_device_capabilities();
@@ -5002,6 +5038,10 @@ impl Worker {
         }
         if let Some(output) = &mut self.output {
             output.done = true;
+            #[cfg(all(test, target_os = "macos"))]
+            if let Some(waiter) = self.await_output_done.take() {
+                let _ = waiter.send(());
+            }
         }
     }
     fn poll_media(&mut self) {
@@ -5101,6 +5141,10 @@ impl Worker {
                     }
                     self.retired_outputs.insert(id);
                     self.output = None;
+                    #[cfg(all(test, target_os = "macos"))]
+                    if let Some(waiter) = self.await_playback.take() {
+                        let _ = waiter.send(());
+                    }
                 }
             }
             Some(Err(_)) => self.output_fault("device playback fault"),

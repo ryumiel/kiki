@@ -7,6 +7,18 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use zeroize::Zeroizing;
 
+fn bounded<T>(budget: Duration, future: impl std::future::Future<Output = T>) -> T {
+    tauri::async_runtime::block_on(async {
+        tokio::time::timeout(budget, future)
+            .await
+            .expect("Frontend fixture event timed out")
+    })
+}
+
+fn events() -> &'static file_audio::Events {
+    &file_audio::device().expect("installed file devices").events
+}
+
 fn emit(event: Value) {
     let mut stdout = io::stdout().lock();
     writeln!(stdout, "\n{event}").expect("write Frontend event");
@@ -135,7 +147,10 @@ fn file_audio_frontend_driver() {
                     Instant::now() < deadline,
                     "successor did not acquire a private owner scope"
                 );
-                thread::sleep(TICK);
+                bounded(
+                    deadline.saturating_duration_since(Instant::now()),
+                    events().changed.notified(),
+                );
             };
             let stale = tauri::async_runtime::block_on(client.client_private_task(
                 &previous,
@@ -163,7 +178,7 @@ fn file_audio_frontend_driver() {
                 .shared_conversation_id
                 .clone()
                 .expect("shared conversation");
-            let (reply, mut receive) = oneshot::channel();
+            let (reply, receive) = oneshot::channel();
             worker
                 .send(Command::Activity(
                     snapshot.attachment_epoch(),
@@ -172,25 +187,32 @@ fn file_audio_frontend_driver() {
                     reply,
                 ))
                 .expect("submit Frontend activity command");
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let result = loop {
-                match receive.try_recv() {
-                    Ok(result) => break result,
-                    Err(oneshot::error::TryRecvError::Closed) => {
-                        panic!("Frontend activity channel closed")
-                    }
-                    Err(oneshot::error::TryRecvError::Empty) => {
-                        assert!(Instant::now() < deadline, "Frontend activity timed out");
-                        thread::sleep(TICK);
-                    }
-                }
-            };
+            let result = bounded(Duration::from_secs(10), receive)
+                .expect("Frontend activity channel closed");
             emit(json!({"event": "activity", "ok": result.is_ok(), "result": result.ok()}));
             continue;
         }
-        let (tx, mut rx) = oneshot::channel();
+        let (tx, rx) = oneshot::channel();
         let result = match operation.as_str() {
             "snapshot" => Ok(snapshot.lock().clone()),
+            "observe" => {
+                bounded(Duration::from_secs(5), events().changed.notified());
+                Ok(snapshot.lock().clone())
+            }
+            "memory-load" | "memory-replace" => {
+                events().refresh.notify_one();
+                bounded(Duration::from_secs(60), async {
+                    events().captured.notified().await;
+                    if operation == "memory-replace" {
+                        events().replaced.notified().await;
+                    }
+                });
+                Ok(snapshot.lock().clone())
+            }
+            "memory-persisted" => {
+                bounded(Duration::from_secs(60), events().persisted.notified());
+                Ok(snapshot.lock().clone())
+            }
             "start" if owned_general_start => {
                 let (reserve, token) = oneshot::channel();
                 worker
@@ -226,19 +248,7 @@ fn file_audio_frontend_driver() {
                     _ => unreachable!(),
                 };
                 worker.send(command).expect("submit Frontend command");
-                let deadline = Instant::now() + Duration::from_secs(10);
-                loop {
-                    match rx.try_recv() {
-                        Ok(result) => break result,
-                        Err(oneshot::error::TryRecvError::Closed) => {
-                            panic!("Frontend worker closed command")
-                        }
-                        Err(oneshot::error::TryRecvError::Empty) => {
-                            assert!(Instant::now() < deadline, "Frontend command timed out");
-                            thread::sleep(TICK);
-                        }
-                    }
-                }
+                bounded(Duration::from_secs(10), rx).expect("Frontend worker closed command")
             }
             _ => panic!("unknown Frontend file-audio command"),
         };
@@ -350,6 +360,7 @@ fn workspace_request(
                 assert_eq!(call.arguments, json!({}));
                 call.result.send(Some(json!({"status":"clean fixture"}))).expect("return the fixture result");
                 emit(json!({"event": "workspace-invocation", "call_id": call.call_id}));
+                events().changed.notify_one();
             }
         });
         Module {
@@ -407,28 +418,15 @@ fn workspace_request(
             .shared_conversation_id
             .clone()
             .expect("shared conversation");
-        let (reply, mut receive) = oneshot::channel();
+        let (reply, receive) = oneshot::channel();
         worker.send(Command::ClientActivity(
             snapshot.attachment_epoch(),
             conversation,
             value,
             reply,
         ))?;
-        let reply = loop {
-            match receive.try_recv() {
-                Ok(result) => break result,
-                Err(oneshot::error::TryRecvError::Closed) => {
-                    panic!("Frontend workspace command closed")
-                }
-                Err(oneshot::error::TryRecvError::Empty) => {
-                    assert!(
-                        Instant::now() < deadline,
-                        "Frontend workspace command timed out"
-                    );
-                    thread::sleep(TICK);
-                }
-            }
-        };
+        let reply = bounded(deadline.saturating_duration_since(Instant::now()), receive)
+            .expect("Frontend workspace command closed");
         let awaiting_publication = operation == "training-start"
             && reply.as_ref().is_err_and(|error| {
                 error.message == "Rio has not confirmed this client's publication"
@@ -438,6 +436,9 @@ fn workspace_request(
         {
             return reply;
         }
-        thread::sleep(TICK);
+        bounded(
+            deadline.saturating_duration_since(Instant::now()),
+            events().published.notified(),
+        );
     }
 }

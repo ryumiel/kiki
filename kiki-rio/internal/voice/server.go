@@ -33,6 +33,7 @@ type serviceConfig struct {
 	clientPolicy              bool
 	privateTaskModel          privateTaskModel
 	beforePrivateTaskClaim    func(context.Context)
+	privateTaskHooks          *privateTaskHooks
 	requiredActivity          string
 	activityModel             clientActivityModel
 	activitySpeech            clientActivitySpeech
@@ -55,15 +56,20 @@ type serviceConfig struct {
 	dcs                      coreRoute
 	setup                    func(context.Context, object) (streamingProvider, error)
 	setupTimeout             time.Duration
+	setupDeadline            func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	deadline                 func() (<-chan time.Time, func())
 	beforeProviderWrite      func(context.Context, providerActionID) bool
+	afterProviderWrite       func(providerActionID, bool)
+	afterVoiceStep           func(attached, admitted bool)
+	afterCoreProbe           func()
+	coreProbeTick            func(time.Duration) (<-chan time.Time, func())
 	beforeProviderFact       func(context.Context, providerFact)
 	inputNow                 func() time.Time
 	writerSettled            func(net.Conn)
 	afterWriterFinal         func(*deliveryState)
 	correctionNow            func() time.Time
 	correctionTimer          func(time.Duration) (<-chan time.Time, func())
-	probeTimeout             time.Duration
+	probeDeadline            func(context.Context, time.Time) (context.Context, context.CancelFunc)
 	probeNow                 func() time.Time
 	observeCorrection        func(correctionObservation)
 	afterProviderFact        func(providerFact)
@@ -729,6 +735,9 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 			case dcsHealthUpdate:
 				if s.operation == e.operation {
 					s.publishDCSHealth()
+					if observe := s.config.afterCoreProbe; observe != nil {
+						observe()
+					}
 				}
 			case dcsContextUpdate:
 				if !e.onlyIfMissing || e.operation.dcsCurrent == nil {
@@ -780,6 +789,9 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		s.advanceTimerSpeech()
 		s.syncClientActivityMedia()
 		s.publishSharedState()
+		if observe := s.config.afterVoiceStep; observe != nil {
+			observe(s.current != nil, s.current != nil && s.current.ready && !s.admissionBlocked())
+		}
 	}
 }
 
@@ -1601,7 +1613,11 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 
 		return p.replyAndStatus(c, "ok", "operation_started")
 	}
-	op.setupCtx, op.stopSetup = context.WithTimeout(ctx, s.config.setupTimeout)
+	withDeadline := s.config.setupDeadline
+	if withDeadline == nil {
+		withDeadline = context.WithTimeout
+	}
+	op.setupCtx, op.stopSetup = withDeadline(ctx, s.config.setupTimeout)
 	s.startProviderSetup(op)
 	return nil
 }
@@ -1631,13 +1647,20 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 				probeCore(setupCtx, dcs, nil)
 			}
 			close(probeDone)
-			ticker := time.NewTicker(2 * time.Second)
-			defer ticker.Stop()
+			ticks := s.config.coreProbeTick
+			if ticks == nil {
+				ticks = func(interval time.Duration) (<-chan time.Time, func()) {
+					ticker := time.NewTicker(interval)
+					return ticker.C, ticker.Stop
+				}
+			}
+			tick, stop := ticks(2 * time.Second)
+			defer stop()
 			for {
 				select {
 				case <-op.ctx.Done():
 					return
-				case <-ticker.C:
+				case <-tick:
 					probeCore(op.ctx, dcs, attachment)
 					if !s.post(op.ctx, dcsHealthUpdate{operation: op}) {
 						return
@@ -2210,6 +2233,9 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 			}
 			if before := s.config.beforeProviderWrite; before != nil && !before(op.ctx, id) {
 				action.dispatch.cancel()
+				if observe := s.config.afterProviderWrite; observe != nil {
+					observe(id, action.dispatch.started())
+				}
 				if action.isInterruption() {
 					s.post(op.ctx, interruptionWriteResult{op: op, action: action, err: context.Canceled})
 				} else {
@@ -2219,6 +2245,9 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 			}
 			if !op.activityAuthorized() {
 				action.dispatch.cancel()
+				if observe := s.config.afterProviderWrite; observe != nil {
+					observe(id, action.dispatch.started())
+				}
 				s.post(s.ctx, providerFailure{operation: op})
 				return
 			}
@@ -2239,6 +2268,9 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				action = s.providerInteraction(op, action)
 			}
 			err := stream.writeAction(op.ctx, action)
+			if observe := s.config.afterProviderWrite; observe != nil {
+				observe(id, action.dispatch.started())
+			}
 			if !op.activityAuthorized() {
 				s.post(s.ctx, providerFailure{operation: op})
 				return

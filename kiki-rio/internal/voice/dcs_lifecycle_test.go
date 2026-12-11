@@ -35,8 +35,11 @@ type lifecycleFixture struct {
 	laterObservation  atomic.Bool
 	radioStale        atomic.Bool
 	streams           chan context.CancelFunc
-	first             coreBinding
-	replacement       coreBinding
+	// Outage-only tests leave the stream suspended through teardown. A
+	// recovery test releases it after verifying the interrupted state.
+	reconnect   chan struct{}
+	first       coreBinding
+	replacement coreBinding
 }
 
 func newLifecycleFixture(t *testing.T, counters ...*atomic.Int32) *lifecycleFixture {
@@ -56,6 +59,7 @@ func newLifecycleFixture(t *testing.T, counters ...*atomic.Int32) *lifecycleFixt
 		t.Fatalf("expected distinct native Core instances: %v", err)
 	}
 	fixture := &lifecycleFixture{first: first.Binding, replacement: second.Binding, streams: make(chan context.CancelFunc, 4), fixtureSnapshots: make(chan object, 1), referenceRevision: first.ReferenceRevision}
+	fixture.reconnect = make(chan struct{}, 1)
 	var state, control [2]*httputil.ReverseProxy
 	routes := [2]*DCSRoute{a, b}
 	for i, route := range routes {
@@ -113,6 +117,7 @@ func newLifecycleFixture(t *testing.T, counters ...*atomic.Int32) *lifecycleFixt
 	if err != nil {
 		t.Fatal(err)
 	}
+	fixture.route.reconnect = fixture.reconnect
 	return fixture
 }
 
@@ -232,6 +237,7 @@ func TestDCSIdleMissionReplacementPreservesOperation(t *testing.T) {
 	if status := p.read("status"); status["operation_id"] != op || status["core"] != "unavailable" {
 		t.Fatalf("stream interruption lost conversation: %v", status)
 	}
+	core.reconnect <- struct{}{}
 	if status := p.read("status"); status["operation_id"] != op || status["core"] == "unavailable" {
 		t.Fatalf("replacement context did not restore the same conversation: %v", status)
 	}
@@ -517,6 +523,8 @@ func checkContextRecovery(t *testing.T, mode, fault string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	reconnect := make(chan struct{}, 1)
+	route.reconnect = reconnect
 	observations := make(chan *coreContext, 8)
 	initial := make(chan struct{})
 	go watchCoreContext(ctx, route, initial, func(c *coreContext) bool {
@@ -546,6 +554,7 @@ func checkContextRecovery(t *testing.T, mode, fault string) {
 	if next() != nil {
 		t.Fatal("stream gap adopted the unverified replacement")
 	}
+	reconnect <- struct{}{}
 	for range 2 {
 		if c := next(); c == nil || c.Binding.Revision != 2 {
 			t.Fatalf("recovery snapshot or reconnected stream has wrong revision: %v", c)
@@ -555,19 +564,24 @@ func checkContextRecovery(t *testing.T, mode, fault string) {
 
 func TestDCSIdleHealthRefreshesWithoutToolDispatch(t *testing.T) {
 	core := newLifecycleFixture(t)
-	f, p, op := lifecycleVoice(t, core.route, nil)
+	tick, refreshed := make(chan time.Time, 1), make(chan struct{})
 	stale := time.Now().Add(-2 * providerIOTimeout).UnixNano()
-	core.route.readyAt.Store(stale)
-	tick := time.NewTicker(15 * time.Millisecond)
-	defer tick.Stop()
-	deadline := time.NewTimer(3 * time.Second)
-	defer deadline.Stop()
-	for core.route.readyAt.Load() <= stale {
-		select {
-		case <-tick.C:
-		case <-deadline.C:
-			t.Fatal("idle operation did not renew Core control readiness")
+	f, p, op := lifecycleVoice(t, core.route, func(cfg *serviceConfig) {
+		cfg.coreProbeTick = func(interval time.Duration) (<-chan time.Time, func()) {
+			if interval != 2*time.Second {
+				t.Errorf("unexpected health interval %s", interval)
+			}
+			return tick, func() {}
 		}
+		cfg.afterCoreProbe = func() { close(refreshed) }
+	})
+	core.route.readyAt.Store(stale)
+	tick <- time.Now()
+	ctx, cancel := context.WithTimeout(f.ctx, 3*time.Second)
+	defer cancel()
+	waitSignal(t, ctx, refreshed)
+	if core.route.readyAt.Load() <= stale {
+		t.Fatal("idle operation did not renew Core control readiness")
 	}
 	p.send(object{"type": "media_ready", "request_id": 4, "ready": true})
 	for {
@@ -643,6 +657,7 @@ func TestDCSSeatChangeDuringCommitPreservesOrdinaryInput(t *testing.T) {
 	p.reply(7)
 	create := f.wsCommand("response.create")["response"].(object)
 	finishDCSNoTool(f, p, op, create, "ordinary-discussion")
+	core.reconnect <- struct{}{}
 	if status := p.read("status"); status["operation_id"] != op || status["core"] != "ready" {
 		t.Fatalf("seat did not resynchronize: %v", status)
 	}
@@ -902,6 +917,7 @@ func TestDCSCancelledTerminalExactOffline(t *testing.T) {
 				return
 			}
 			f.wsBarrier()
+			core.reconnect <- struct{}{}
 			if status := p.read("status"); status["operation_id"] != op || status["reason"] != "core_health_changed" || status["core"] != "ready" {
 				t.Fatalf("matched cancelled terminal did not preserve operation: %v", status)
 			}
@@ -1101,6 +1117,7 @@ func TestDCSMixedResponsePreservesDrainedDiscussionOnSeatChange(t *testing.T) {
 	f.provider(object{"type": "response.done", "response": object{"id": followupID, "status": "cancelled", "output": []object{}}})
 	waitSignal(t, f.ctx, terminalHandled)
 	if status["core"] != "ready" {
+		core.reconnect <- struct{}{}
 		status = p.read("status")
 	}
 	if status["operation_id"] != op || status["core"] != "ready" {
@@ -1353,6 +1370,7 @@ func exerciseDCSRetiredAudio(t *testing.T, played int, complete bool) {
 		}
 		f.provider(object{"type": "response.done", "response": object{"id": response, "status": "cancelled", "output": []object{outputItem}}})
 	}
+	core.reconnect <- struct{}{}
 	if status := p.read("status"); status["operation_id"] != op || status["reason"] != "core_health_changed" || status["core"] != "ready" {
 		t.Fatalf("seat did not resynchronize: %v", status)
 	}
@@ -1473,6 +1491,7 @@ func TestDCSSeatCrossesAttachmentWriter(t *testing.T) {
 				f.provider(terminal)
 				waitSignal(t, f.ctx, terminalHandled)
 			}
+			core.reconnect <- struct{}{}
 			if status := p.read("status"); status["operation_id"] != op || status["reason"] != "core_health_changed" || status["core"] != "ready" {
 				t.Fatalf("seat did not resynchronize: %v", status)
 			}
@@ -1615,6 +1634,7 @@ func TestDCSRetiredHistoryStaysWithAttachmentOperation(t *testing.T) {
 				if unavailable := p.read("status"); unavailable["operation_id"] != op || unavailable["core"] != "unavailable" {
 					t.Fatalf("replacement conversation did not survive outage: %v", unavailable)
 				}
+				core.reconnect <- struct{}{}
 				if ready := p.read("status"); ready["operation_id"] != op || ready["core"] != "ready" {
 					t.Fatalf("replacement operation did not recover Core: %v", ready)
 				}
@@ -1630,6 +1650,7 @@ func TestDCSRetiredHistoryStaysWithAttachmentOperation(t *testing.T) {
 				if unavailable := p.read("status"); unavailable["operation_id"] != op || unavailable["core"] != "unavailable" {
 					t.Fatalf("conversation did not survive outage: %v", unavailable)
 				}
+				core.reconnect <- struct{}{}
 				if ready := p.read("status"); ready["operation_id"] != op || ready["core"] != "ready" {
 					t.Fatalf("Core did not recover: %v", ready)
 				}
@@ -1643,7 +1664,7 @@ func TestDCSRetiredHistoryStaysWithAttachmentOperation(t *testing.T) {
 			if saturated {
 				free()
 				awaitTestValue(t, f.ctx, detached)
-				p = replacementPeer(t, f.ln, f.ctx)
+				p = f.replacementPeer()
 				readyPeer(p, op)
 				assertCancelledItemsBeforeCommit(f, p, op, "pilot-2", "assistant-"+response)
 				return
@@ -1651,6 +1672,7 @@ func TestDCSRetiredHistoryStaysWithAttachmentOperation(t *testing.T) {
 			if changed := p.read("status"); changed["operation_id"] != op || changed["reason"] != "context_changed" {
 				t.Fatalf("replacement operation ended at seat change: %v", changed)
 			}
+			core.reconnect <- struct{}{}
 			if ready := p.read("status"); ready["operation_id"] != op || ready["core"] != "ready" {
 				t.Fatalf("replacement operation did not recover Core: %v", ready)
 			}
@@ -1675,7 +1697,7 @@ func TestDCSOwnedDetachRetainsConfirmedOutcome(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitSignal(t, f.ctx, retired)
-	replacement := replacementPeer(t, f.ln, f.ctx)
+	replacement := f.replacementPeer()
 	replacement.read("status")
 	replacement.send(object{"type": "outcomes", "request_id": 10, "operation_id": op})
 	snapshot := replacement.read("outcomes_snapshot")
@@ -1757,7 +1779,7 @@ func TestDCSManualWriterExitPreservesHeardReadResult(t *testing.T) {
 			waitSignal(t, f.ctx, terminalHandled)
 			free()
 			waitSignal(t, f.ctx, retired)
-			replacement := replacementPeer(t, f.ln, f.ctx)
+			replacement := f.replacementPeer()
 			readyPeer(replacement, op)
 			assertDCSHistoryBeforeCommit(f, replacement, op, historyEdit{kind: providerTruncate,
 				part: assistantPart{item: "assistant-" + response}, endMS: 2}, historyEdit{kind: providerDelete, part: assistantPart{item: "call-item-writer-exit"}}, historyEdit{kind: providerDelete, part: assistantPart{item: readItem}})
@@ -1817,7 +1839,7 @@ func TestDCSAcknowledgedInputAbandonedWhenReplyQueueIsFull(t *testing.T) {
 	waitSignal(t, f.ctx, ackHandled)
 	free()
 	waitSignal(t, f.ctx, detached)
-	replacement := replacementPeer(t, f.ln, f.ctx)
+	replacement := f.replacementPeer()
 	readyPeer(replacement, op)
 	assertDCSHistoryBeforeCommit(f, replacement, op, historyEdit{kind: providerDelete, part: assistantPart{item: "pilot-2"}})
 }
@@ -1890,6 +1912,7 @@ func TestDCSRejectedUnsentToolHistorySurvivesSeatChange(t *testing.T) {
 			if status["operation_id"] != op || status["core"] != "unavailable" {
 				t.Fatalf("seat change ended the discussion: %v", status)
 			}
+			core.reconnect <- struct{}{}
 			status = p.read("status")
 			if !published {
 				f.provider(object{"type": "response.done", "response": object{"id": response, "status": "completed", "output": []object{}}})
@@ -1993,6 +2016,7 @@ func exerciseDCSResultRetirement(t *testing.T, sent bool) {
 	if status := p.read("status"); status["operation_id"] != op || status["core"] != "unavailable" {
 		t.Fatalf("seat outage ended discussion: %v", status)
 	}
+	core.reconnect <- struct{}{}
 	if status := p.read("status"); status["operation_id"] != op || status["core"] != "ready" {
 		t.Fatalf("seat did not resynchronize: %v", status)
 	}
@@ -2595,7 +2619,7 @@ func TestDCSExplicitStopPreservesHeardPrefixAfterReaderDetach(t *testing.T) {
 			if err := p.c.(*net.TCPConn).CloseWrite(); err != nil {
 				t.Fatal(err)
 			}
-			replacement := replacementPeer(t, f.ln, f.ctx)
+			replacement := f.replacementPeer()
 			if !complete {
 				if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != response {
 					t.Fatalf("unexpected cancellation after read detach: %v", cancel)

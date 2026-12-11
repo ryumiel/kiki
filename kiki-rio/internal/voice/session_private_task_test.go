@@ -59,19 +59,89 @@ func (p *privateTaskFixturePeer) expect(op string, seq int, fields object, statu
 	return reply
 }
 
-func (p *privateTaskFixturePeer) terminal(seq int, status string) object {
-	p.t.Helper()
-	deadline := time.Now().Add(time.Second)
-	for {
-		reply := p.task("status", seq, nil)
-		if reply["status"] == status {
-			return reply
-		}
-		if reply["status"] != "pending" || time.Now().After(deadline) {
-			p.t.Fatalf("task %d: %v, want %s", seq, reply, status)
-		}
-		time.Sleep(time.Millisecond)
+type privateTaskNotice struct {
+	key    privateTaskKey
+	status string
+}
+
+type privateTaskEvents struct {
+	released chan privateTaskNotice
+	rejected chan privateTaskKey
+	expire   chan func()
+}
+
+func newPrivateTaskEvents() *privateTaskEvents {
+	return &privateTaskEvents{make(chan privateTaskNotice, 4), make(chan privateTaskKey, 1), make(chan func(), 1)}
+}
+
+func (e *privateTaskEvents) install(cfg *serviceConfig) {
+	cfg.privateTaskHooks = &privateTaskHooks{
+		released: func(key privateTaskKey, status string) { e.released <- privateTaskNotice{key, status} },
+		claimDone: func(key privateTaskKey, claimed bool) {
+			if !claimed {
+				e.rejected <- key
+			}
+		},
 	}
+}
+
+// Hold the selected deadline until dispatch has been observed. Other requests
+// retain their actual context and deadline, including cancellation by shutdown.
+func (e *privateTaskEvents) manualDeadline(cfg *serviceConfig, target time.Duration) {
+	e.install(cfg)
+	cfg.privateTaskHooks.deadline = func(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+		if d != target {
+			return context.WithTimeout(parent, d)
+		}
+		ctx, cancel := context.WithCancelCause(parent)
+		e.expire <- func() { cancel(context.DeadlineExceeded) }
+		return ctx, func() { cancel(context.Canceled) }
+	}
+}
+
+func (e *privateTaskEvents) waitRelease(t *testing.T, seq int, status string) privateTaskKey {
+	t.Helper()
+	select {
+	case notice := <-e.released:
+		if notice.key.sequence != seq || notice.status != status {
+			t.Fatalf("released task %d (%s), want %d (%s)", notice.key.sequence, notice.status, seq, status)
+		}
+		return notice.key
+	case <-time.After(time.Second):
+		t.Fatalf("private task %d did not release its slot", seq)
+		return privateTaskKey{}
+	}
+}
+
+func (e *privateTaskEvents) waitRejected(t *testing.T, seq int) {
+	t.Helper()
+	select {
+	case key := <-e.rejected:
+		if key.sequence != seq {
+			t.Fatalf("rejected task %d, want %d", key.sequence, seq)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("private task %d did not reject its dispatch claim", seq)
+	}
+}
+
+func (e *privateTaskEvents) expireNow(t *testing.T) {
+	t.Helper()
+	select {
+	case expire := <-e.expire:
+		expire()
+	default:
+		t.Fatal("private task did not arm the expected deadline")
+	}
+}
+
+func (p *privateTaskFixturePeer) terminal(events *privateTaskEvents, seq int, status string) object {
+	p.t.Helper()
+	key := events.waitRelease(p.t, seq, status)
+	if key.conversation != p.conversation {
+		p.t.Fatal("private task completion crossed conversations")
+	}
+	return p.expect("status", seq, nil, status)
 }
 
 func privateTaskPayload(input string, deadline int) object {
@@ -162,9 +232,11 @@ func TestSessionPrivateTaskRetiresAcrossOwnerAndConversation(t *testing.T) {
 					}
 				}()
 				revoked := make(chan struct{})
+				events := newPrivateTaskEvents()
 				f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 					return &capabilityFixtureListener{Listener: ln, enrollment: &capabilityEnrollment{device: [16]byte{1}, revoked: revoked}}
 				}, nil, func(cfg *serviceConfig) {
+					events.install(cfg)
 					cfg.beforePrivateTaskClaim = func(ctx context.Context) {
 						prepared <- ctx
 						select {
@@ -224,10 +296,11 @@ func TestSessionPrivateTaskRetiresAcrossOwnerAndConversation(t *testing.T) {
 				}
 				if !claimed {
 					mayClaim <- struct{}{}
+					events.waitRejected(t, 1)
 					select {
 					case <-started:
 						t.Fatal("retired task reached the provider")
-					case <-time.After(25 * time.Millisecond):
+					default:
 					}
 				}
 				if claimed && change != "enrollment_revoke" {
@@ -236,19 +309,10 @@ func TestSessionPrivateTaskRetiresAcrossOwnerAndConversation(t *testing.T) {
 					if change == "restart" {
 						successor = p
 					}
-					deadline := time.Now().Add(time.Second)
-					for {
-						reply := successor.task("submit", 1, privateTaskPayload("New plot", 1000))
-						if reply["status"] == "pending" {
-							break
-						}
-						if reply["status"] != "busy" || time.Now().After(deadline) {
-							t.Fatalf("successor admission after old completion: %v", reply)
-						}
-						time.Sleep(time.Millisecond)
-					}
+					events.waitRelease(t, 1, "retired")
+					successor.expect("submit", 1, privateTaskPayload("New plot", 1000), "pending")
 					mayClaim <- struct{}{}
-					if reply := successor.terminal(1, "completed"); reply["text"] != "Successor garden result" {
+					if reply := successor.terminal(events, 1, "completed"); reply["text"] != "Successor garden result" {
 						t.Fatalf("original owner result appeared on successor scope: %v", reply)
 					}
 				}
@@ -258,12 +322,16 @@ func TestSessionPrivateTaskRetiresAcrossOwnerAndConversation(t *testing.T) {
 }
 
 func TestSessionPrivateTaskRetentionAndLimits(t *testing.T) {
+	events := newPrivateTaskEvents()
+	entered := make(chan struct{})
 	var calls atomic.Int32
 	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(cfg *serviceConfig) {
+		events.manualDeadline(cfg, 25*time.Millisecond)
 		cfg.privateTaskModel = func(ctx context.Context, _, input string) (string, error) {
 			calls.Add(1)
 			switch input {
 			case "wait":
+				close(entered)
 				<-ctx.Done()
 				return "", ctx.Err()
 			case "malformed":
@@ -274,26 +342,18 @@ func TestSessionPrivateTaskRetentionAndLimits(t *testing.T) {
 	})
 	p := attachPrivateTaskFixture(t, f.ln, true)
 	p.expect("submit", 1, privateTaskPayload("wait", 25), "pending")
-	p.terminal(1, "timeout")
-	submitWhenReleased := func(seq int, input string) object {
-		t.Helper()
-		until := time.Now().Add(time.Second)
-		for {
-			r := p.task("submit", seq, privateTaskPayload(input, 2000))
-			if r["status"] != "busy" || time.Now().After(until) {
-				if r["status"] != "pending" {
-					t.Fatal(r)
-				}
-				return r
-			}
-			time.Sleep(time.Millisecond)
-		}
+	select {
+	case <-entered:
+	case <-f.ctx.Done():
+		t.Fatal("private task was not dispatched before deadline")
 	}
-	submitWhenReleased(2, "malformed")
-	p.terminal(2, "failed")
+	events.expireNow(t)
+	p.terminal(events, 1, "timeout")
+	p.expect("submit", 2, privateTaskPayload("malformed", 2000), "pending")
+	p.terminal(events, 2, "failed")
 	for i := 3; i <= privateTaskRetention+2; i++ {
-		submitWhenReleased(i, "Plant ledger")
-		p.terminal(i, "completed")
+		p.expect("submit", i, privateTaskPayload("Plant ledger", 2000), "pending")
+		p.terminal(events, i, "completed")
 	}
 	p.expect("submit", 1, privateTaskPayload("wait", 25), "expired")
 	p.expect("submit", 2, privateTaskPayload("malformed", 2000), "expired")
@@ -445,7 +505,8 @@ func TestSessionPrivateTaskOpenAIResultThroughProductionAdapter(t *testing.T) {
 }
 
 func testSessionPrivateTaskOpenAIResult(t *testing.T, arguments any, status, text string) {
-	f := newSetupFixture(t, setupFixtureOptions{wrapListener: privateTaskFixtureListener})
+	events := newPrivateTaskEvents()
+	f := newSetupFixture(t, setupFixtureOptions{wrapListener: privateTaskFixtureListener, configure: events.install})
 	p := attachPrivateTaskFixture(t, f.ln, personalSourceSupported)
 	if !personalSourceSupported {
 		p.expect("submit", 1, privateTaskPayload("Garden ledger", 4000), "unsupported")
@@ -482,7 +543,7 @@ func testSessionPrivateTaskOpenAIResult(t *testing.T, arguments any, status, tex
 		"id": "garden-response", "status": "completed", "metadata": object{"request": request},
 		"output": []object{{"type": "function_call", "id": "garden-result", "name": "private_task_result", "arguments": arguments}},
 	}})
-	if reply := p.terminal(1, status); (text == "" && reply["text"] != nil) || (text != "" && reply["text"] != text) {
+	if reply := p.terminal(events, 1, status); (text == "" && reply["text"] != nil) || (text != "" && reply["text"] != text) {
 		t.Fatal("decoded provider result differs from the expected outcome")
 	}
 	f.expectCounts(1, 1, 1)

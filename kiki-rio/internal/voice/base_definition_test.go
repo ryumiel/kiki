@@ -131,11 +131,23 @@ func TestBaseDefinitionAndActivityModelAudioNegotiateTogether(t *testing.T) {
 	p.until("client_activity_fact", object{"event": "played", "request_id": float64(request), "incarnation": activity["incarnation"]})
 }
 
+// Observe the outcome of the held provider write itself. Revocation can
+// also close the socket, so an empty receive queue alone proves nothing.
+func observeDispatch(cfg *serviceConfig, kind providerActionKind, result chan<- bool) {
+	cfg.afterProviderWrite = func(id providerActionID, started bool) {
+		if id.kind == kind {
+			result <- started
+		}
+	}
+}
+
 func TestBaseDefinitionRevocationFencesUnsentCreate(t *testing.T) {
 	revoked, queued, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	dispatched := make(chan bool, 1)
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &capabilityFixtureListener{Listener: ln, enrollment: &capabilityEnrollment{device: [16]byte{1}, revoked: revoked}}
 	}, nil, func(cfg *serviceConfig) {
+		observeDispatch(cfg, providerCreate, dispatched)
 		cfg.beforeProviderWrite = func(ctx context.Context, id providerActionID) bool {
 			if id.kind != providerCreate {
 				return true
@@ -177,20 +189,19 @@ func TestBaseDefinitionRevocationFencesUnsentCreate(t *testing.T) {
 	}
 	close(revoked)
 	close(release)
-	select {
-	case frame, ok := <-f.commands:
-		if ok {
-			t.Fatalf("revoked author reached provider after the claim fence: %v", frame)
-		}
-	case <-time.After(80 * time.Millisecond):
+	if awaitTestValue(t, f.ctx, dispatched) {
+		t.Fatal("revoked write crossed the provider dispatch fence")
 	}
+	f.noCreate()
 }
 
 func TestBaseDefinitionRevocationFencesUnsentPCM(t *testing.T) {
 	revoked, queued, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	dispatched := make(chan bool, 1)
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &capabilityFixtureListener{Listener: ln, enrollment: &capabilityEnrollment{device: [16]byte{1}, revoked: revoked}}
 	}, nil, func(cfg *serviceConfig) {
+		observeDispatch(cfg, providerAppend, dispatched)
 		cfg.beforeProviderWrite = func(ctx context.Context, id providerActionID) bool {
 			if id.kind == providerAppend {
 				close(queued)
@@ -221,12 +232,15 @@ func TestBaseDefinitionRevocationFencesUnsentPCM(t *testing.T) {
 	}
 	close(revoked)
 	close(release)
+	if awaitTestValue(t, f.ctx, dispatched) {
+		t.Fatal("revoked write crossed the provider dispatch fence")
+	}
 	select {
 	case command, ok := <-f.commands:
 		if ok && command["type"] != "input_audio_buffer.clear" {
 			t.Fatalf("retired PCM reached the provider: %v", command)
 		}
-	case <-time.After(80 * time.Millisecond):
+	default:
 	}
 }
 
@@ -688,18 +702,12 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 			}
 			f.wsCommand("response.create")
 			p.c.Close()
-			for i := 0; i < 20; i++ {
-				observer.send(object{"type": baseDefinitionRequest, "conversation_id": conversation, "request_id": 4 + i, "op": "status"})
-				if reply := readBaseFixture(observer, "base_definition_reply"); reply["result"] == "definition_required" {
-					c := baseRequest(observer, conversation, 30, "register", "ok", object{"definition": baseDefinitionFixture("", "")})
-					if c["incarnation"] == a["incarnation"] {
-						t.Fatal("new author reused a retired incarnation")
-					}
-					return
-				}
-				time.Sleep(10 * time.Millisecond)
+			f.awaitState(f.ctx, "base author detach", func(s fixtureState) bool { return s.detached })
+			baseRequest(observer, conversation, 4, "status", "definition_required", nil)
+			c := baseRequest(observer, conversation, 30, "register", "ok", object{"definition": baseDefinitionFixture("", "")})
+			if c["incarnation"] == a["incarnation"] {
+				t.Fatal("new author reused a retired incarnation")
 			}
-			t.Fatal("owner disconnect did not retire the definition")
 		})
 	}
 }

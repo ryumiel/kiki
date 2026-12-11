@@ -732,14 +732,10 @@ func (s *voiceService) advanceInterruption() {
 		return
 	}
 	if state.needsHealth {
-		timeout := s.config.probeTimeout
-		if timeout == 0 {
-			timeout = providerIOTimeout
-		}
 		s.nextToken++
 		action := providerAction{
 			providerActionID: providerActionID{kind: providerProbe, turn: s.nextToken},
-			dispatch:         &providerDispatch{}, probeUntil: time.Now().Add(timeout), probeNow: s.config.probeNow,
+			dispatch:         &providerDispatch{}, probeDeadline: s.config.probeDeadline, probeUntil: time.Now().Add(providerIOTimeout), probeNow: s.config.probeNow,
 		}
 		if s.queueInterruptionWrite(action) {
 			state.probe = action.dispatch

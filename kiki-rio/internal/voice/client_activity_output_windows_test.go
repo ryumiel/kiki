@@ -158,13 +158,17 @@ func TestNativeClientActivityIncrementalOutput(t *testing.T) {
 	waitFor := func(predicate func(object) bool) {
 		t.Helper()
 		var last object
-		deadline := time.Now().Add(5 * time.Second)
-		for ctx.Err() == nil && time.Now().Before(deadline) {
-			last = request("snapshot")
-			if predicate(last) {
+		// observe blocks for a real publication. Bound the entire sequence,
+		// including the last blocked read, with the original failure budget.
+		guard, cancelWait := context.WithTimeout(ctx, 5*time.Second)
+		defer cancelWait()
+		stop := context.AfterFunc(guard, func() { _ = output.Close() })
+		defer stop()
+		for guard.Err() == nil {
+			last = request("observe")
+			if predicate(last) && guard.Err() == nil {
 				return
 			}
-			time.Sleep(15 * time.Millisecond)
 		}
 		t.Fatalf("native Frontend state did not settle with %d model calls and %d speech jobs: %v", calls.Load(), syntheses.Load(), last)
 	}

@@ -24,6 +24,14 @@ const (
 
 type privateTaskModel func(context.Context, string, string) (string, error)
 
+// Optional fixture hooks observe actor decisions without transferring ownership
+// of mutable task records to another goroutine.
+type privateTaskHooks struct {
+	deadline  func(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	claimDone func(privateTaskKey, bool)
+	released  func(privateTaskKey, string)
+}
+
 type privateTaskInput struct {
 	Instructions string
 	Input        string
@@ -168,7 +176,11 @@ func (s *voiceService) handlePrivateTask(p *voiceAttachment, m object) error {
 	case s.privateTask != nil:
 		reply["status"] = "busy"
 	default:
-		ctx, cancel := context.WithTimeout(s.ctx, time.Duration(input.DeadlineMS)*time.Millisecond)
+		deadline := context.WithTimeout
+		if hooks := s.config.privateTaskHooks; hooks != nil && hooks.deadline != nil {
+			deadline = hooks.deadline
+		}
+		ctx, cancel := deadline(s.ctx, time.Duration(input.DeadlineMS)*time.Millisecond)
 		job := &privateTaskJob{
 			privateTaskRecord: privateTaskRecord{key: key, digest: digest, status: "pending", dispatch: "unclaimed"},
 			ctx:               ctx, cancel: cancel,
@@ -180,7 +192,11 @@ func (s *voiceService) handlePrivateTask(p *voiceAttachment, m object) error {
 			if before := s.config.beforePrivateTaskClaim; before != nil {
 				before(ctx)
 			}
-			s.post(ctx, privateTaskClaim{job, input})
+			if !s.post(ctx, privateTaskClaim{job, input}) {
+				if hooks := s.config.privateTaskHooks; hooks != nil && hooks.claimDone != nil {
+					hooks.claimDone(key, false)
+				}
+			}
 		})
 		return p.enqueue(delivery)
 	}
@@ -201,6 +217,9 @@ func (s *voiceService) findPrivateTask(key privateTaskKey) *privateTaskRecord {
 
 func (s *voiceService) claimPrivateTask(claim privateTaskClaim) {
 	job := claim.job
+	if hooks := s.config.privateTaskHooks; hooks != nil && hooks.claimDone != nil {
+		defer func() { hooks.claimDone(job.key, job.dispatch == "claimed") }()
+	}
 	if s.privateTask != job || job.status != "pending" {
 		return
 	}
@@ -238,6 +257,9 @@ func (s *voiceService) finishPrivateTask(finished privateTaskFinished) {
 		}
 	}
 	s.privateTask = nil
+	if hooks := s.config.privateTaskHooks; hooks != nil && hooks.released != nil {
+		hooks.released(job.key, job.status)
+	}
 }
 
 func validPrivateTaskResult(text string) bool {

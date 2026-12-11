@@ -97,6 +97,15 @@ impl Drop for Source {
     }
 }
 
+async fn next_refresh(interval: &mut tokio::time::Interval) {
+    #[cfg(all(test, windows))]
+    if let Some(device) = crate::native_media::file_audio::device() {
+        device.events.refresh.notified().await;
+        return;
+    }
+    interval.tick().await;
+}
+
 async fn run(
     capture: &Capture,
     mut admissions: mpsc::Receiver<AdmittedPreference>,
@@ -113,7 +122,7 @@ async fn run(
                 Some(admission) => persist_admission(capture, admission),
                 None => break,
             },
-            _ = refresh_timer.tick() => {
+            _ = next_refresh(&mut refresh_timer) => {
                 let unavailable = tokio::select! {
                     biased;
                     _ = &mut stopping => break,
@@ -158,6 +167,10 @@ async fn refresh<'a>(
         Ok(accepted) => {
             capture.accept_snapshot(previous.as_ref(), accepted.clone())?;
             *latest.lock() = Some(accepted);
+            #[cfg(all(test, windows))]
+            if let Some(device) = crate::native_media::file_audio::device() {
+                device.events.captured.notify_one();
+            }
             Ok(())
         }
         Err(error) => {
@@ -170,6 +183,10 @@ async fn refresh<'a>(
 fn persist_admission(capture: &Capture, (admission, snapshot): AdmittedPreference) {
     if capture.observe(admission, snapshot).is_err() {
         log::warn!("Could not record native preference memory admission");
+    }
+    #[cfg(all(test, windows))]
+    if let Some(device) = crate::native_media::file_audio::device() {
+        device.events.persisted.notify_one();
     }
 }
 

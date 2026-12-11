@@ -106,6 +106,7 @@ func newGrokFixtureWithOptions(t *testing.T, options grokOptions, configure func
 	f := &realtimeFixture{t: t, ctx: ctx, ln: ln, peers: peers, commands: make(chan object, 32)}
 	setup := grokSetup{key: key, url: "wss" + strings.TrimPrefix(server.URL, "https"), client: server.Client(), options: options}
 	cfg := setup.serviceConfig(lifecycle)
+	cfg.afterVoiceStep = f.observeStep
 	cfg.turnPolicy = kikiapp.GeneralPolicy()
 	if configure != nil {
 		configure(&cfg)

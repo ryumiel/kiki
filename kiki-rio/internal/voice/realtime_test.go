@@ -31,6 +31,11 @@ type realtimeFixture struct {
 	commands  chan object
 	deadline  chan time.Time
 	ackNumber int
+	observed  struct {
+		sync.Mutex
+		state   fixtureState
+		changed chan struct{}
+	}
 }
 
 func newRealtimeFixture(t *testing.T, wrap func(net.Listener) net.Listener) *realtimeFixture {
@@ -110,6 +115,7 @@ func newRealtimeTransportFixture(t *testing.T, wrap func(net.Listener) net.Liste
 	stop := startTestVoice(t, ctx, func(ctx context.Context) error {
 		deadline := func() (<-chan time.Time, func()) { return f.deadline, func() {} }
 		cfg := realtimeServiceConfig(connect, deadline)
+		cfg.afterVoiceStep = f.observeStep
 		cfg.turnPolicy = kikiapp.GeneralPolicy()
 		if configure != nil {
 			configure(&cfg)
@@ -540,7 +546,7 @@ func TestRealtimeDetachedTerminalRespectsWriterAndEpoch(t *testing.T) {
 	if err := a.c.(*net.TCPConn).CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
-	b := replacementPeer(t, f.ln, f.ctx)
+	b := f.replacementPeer()
 	readyPeer(b, op)
 	requestTurn(b, op, 4, 2, true)
 	if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != "r1" {
@@ -552,7 +558,7 @@ func TestRealtimeDetachedTerminalRespectsWriterAndEpoch(t *testing.T) {
 	f.noCreate()
 	releaseOnce()
 	request := 6
-	awaitAdmission(t, b, op, &request)
+	f.awaitAdmission(b, op, request)
 	b.send(object{"type": "input_audio", "operation_id": op, "utterance_id": 2, "start_sample": 0, "pcm_base64": base64.StdEncoding.EncodeToString(pcm)})
 	b.send(object{"type": "utterance_end", "request_id": request + 1, "operation_id": op, "utterance_id": 2, "final_samples": len(pcm) / 2})
 	tokB := f.create(pcm)
@@ -578,52 +584,64 @@ func TestRealtimeDetachedTerminalRespectsWriterAndEpoch(t *testing.T) {
 	f.noCreate()
 }
 
-func replacementPeer(t *testing.T, ln net.Listener, ctx context.Context) peer {
-	t.Helper()
-	for ctx.Err() == nil {
-		c, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
-		if err == nil {
-			c.SetDeadline(time.Now().Add(3 * time.Second))
-			if encode(c, object{"type": "hello", "request_id": 1, "version": 3}) == nil {
-				r := bufio.NewReaderSize(c, maxLine)
-				line, err := readLine(r)
-				if err == nil {
-					var m object
-					if json.Unmarshal(line, &m) != nil || m["type"] != "hello_reply" {
-						c.Close()
-						t.Fatalf("unexpected replacement Hello: %s", line)
-					}
-					t.Cleanup(func() { c.Close() })
-					return peer{t, c, r}
-				}
-			}
-			c.Close()
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatal("replacement never received Hello")
-	return peer{}
+// Capture a coherent state at the end of an actor turn. Subscribing and
+// reading the latest state share the lock so an early transition cannot be lost.
+type fixtureState struct {
+	attached, detached, admitted bool
 }
-func awaitAdmission(t *testing.T, p peer, op any, next *int) {
-	t.Helper()
-	until := time.Now().Add(time.Second)
-	for time.Now().Before(until) {
-		p.send(object{"type": "utterance_start", "request_id": *next, "operation_id": op, "utterance_id": 2, "interruption": object{"kind": "none"}})
-		m := p.read("reply")
-		if m["request_id"] != float64(*next) {
-			t.Fatal(m)
+
+func (f *realtimeFixture) observeStep(attached, admitted bool) {
+	o := &f.observed
+	o.Lock()
+	defer o.Unlock()
+	next := fixtureState{
+		attached: attached,
+		detached: !attached && (o.state.attached || o.state.detached),
+		admitted: admitted,
+	}
+	if next != o.state {
+		o.state = next
+		if o.changed != nil {
+			close(o.changed)
+			o.changed = nil
 		}
-		if m["result"] == "ok" {
-			p.status(op, true, false)
+	}
+}
+
+func (f *realtimeFixture) awaitState(ctx context.Context, label string, match func(fixtureState) bool) {
+	f.t.Helper()
+	o := &f.observed
+	for {
+		o.Lock()
+		state := o.state
+		if o.changed == nil {
+			o.changed = make(chan struct{})
+		}
+		changed := o.changed
+		o.Unlock()
+		if match(state) {
 			return
 		}
-		if m["result"] != "busy" {
-			t.Fatal(m)
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			f.t.Fatalf("missing %s, last actor state %+v", label, state)
 		}
-		(*next)++
-		time.Sleep(time.Millisecond)
 	}
-	t.Fatal("no admission after writer settlement")
+}
+
+func (f *realtimeFixture) replacementPeer() peer {
+	f.t.Helper()
+	f.awaitState(f.ctx, "peer detach", func(s fixtureState) bool { return s.detached })
+	return realPeer(f.t, f.ln)
+}
+
+func (f *realtimeFixture) awaitAdmission(p peer, op any, next int) {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(f.ctx, time.Second)
+	defer cancel()
+	f.awaitState(ctx, "writer settlement", func(s fixtureState) bool { return s.admitted })
+	requestTurn(p, op, next, 2, false)
 }
 
 func TestRealtimeLiveTerminalWithoutPCMIsNotAnEmptyTurn(t *testing.T) {
@@ -659,7 +677,7 @@ func TestRealtimeNullEndDisposesPendingSetup(t *testing.T) {
 	}
 	f.watch(f.peers)
 	a.c.Close()
-	b := replacementPeer(t, f.ln, f.ctx)
+	b := f.replacementPeer()
 	heartbeat(b) // No authoritative reconnect status before settlement.
 	b.send(object{"type": "end", "request_id": 2, "operation_id": nil})
 	b.reply(2)
@@ -692,10 +710,10 @@ func TestRealtimeDetachAfterTerminalBeforePartDone(t *testing.T) {
 	f.wsBarrier()
 	requestTurn(a, op, 6, 2, true)
 	a.c.Close()
-	b := replacementPeer(t, f.ln, f.ctx)
+	b := f.replacementPeer()
 	readyPeer(b, op)
 	request := 4
-	awaitAdmission(t, b, op, &request)
+	f.awaitAdmission(b, op, request)
 	heartbeat(b)
 	f.noCreate()
 }
@@ -830,28 +848,15 @@ func TestRealtimeProviderLossBeforeReplacementHello(t *testing.T) {
 	f.watch(f.peers)
 	<-started
 	a.c.Close()
-	var b net.Conn
-	for f.ctx.Err() == nil {
-		c, err := net.DialTimeout("tcp", f.ln.Addr().String(), time.Second)
-		if err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case addr := <-started:
-			if addr == c.LocalAddr().String() {
-				b = c
-			}
-		case <-time.After(20 * time.Millisecond):
-		}
-		if b != nil {
-			break
-		}
-		c.Close()
-	}
-	if b == nil {
-		t.Fatal("replacement reader did not start")
+	f.awaitState(f.ctx, "peer detach", func(s fixtureState) bool { return s.detached })
+	b, err := net.DialTimeout("tcp", f.ln.Addr().String(), time.Second)
+	if err != nil {
+		t.Fatal(err)
 	}
 	defer b.Close()
+	if addr := awaitTestValue(t, f.ctx, started); addr != b.LocalAddr().String() {
+		t.Fatalf("unexpected replacement reader %s", addr)
+	}
 	b.SetDeadline(time.Now().Add(time.Second))
 	f.provider(object{"type": "error"})
 	select {
@@ -895,10 +900,17 @@ func TestRealtimeProviderLossAfterWrittenFinalDoesNotAbort(t *testing.T) {
 func TestRealtimeEarlyDrainWaitsForFinalWrite(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	free := sync.OnceFunc(func() { close(release) })
-	f := newRealtimeFixture(t, func(ln net.Listener) net.Listener {
+	handled := make(chan struct{})
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &firstWriteListener{Listener: ln, entered: entered, release: release, match: func(b []byte) bool {
 			return bytes.Contains(b, []byte(`"type":"output_done"`))
 		}}
+	}, nil, func(cfg *serviceConfig) {
+		cfg.afterVoiceCommand = func(cmd command) {
+			if cmd.kind == "utterance_start" && cmd.num("request_id") == 6 {
+				close(handled)
+			}
+		}
 	})
 	t.Cleanup(free)
 	p := realPeer(t, f.ln)
@@ -922,12 +934,9 @@ func TestRealtimeEarlyDrainWaitsForFinalWrite(t *testing.T) {
 	p.send(object{"type": "utterance_start", "request_id": 6, "operation_id": op, "utterance_id": 2, "interruption": object{"kind": "none"}})
 	// The write is held. Sending a later WebSocket control frame also
 	// verifies that upstream remains responsive while the device writer is held.
+	waitSignal(t, f.ctx, handled)
 	f.wsBarrier()
-	select {
-	case m := <-f.commands:
-		t.Fatalf("premature provider command: %v", m)
-	case <-time.After(35 * time.Millisecond):
-	}
+	f.noCreate()
 	free()
 	if final := p.read("output_done"); final["output_id"] != id {
 		t.Fatal(final)
@@ -1202,7 +1211,7 @@ func TestRealtimeInputDetachClearsActualStaging(t *testing.T) {
 	// writerEnd processed, so B's busy here proves the independent clear gate.
 	f.wsCommand("input_audio_buffer.clear")
 	observeWriter(t, f, ended, a)
-	b := replacementPeer(t, f.ln, f.ctx)
+	b := f.replacementPeer()
 	readyPeer(b, op)
 	requestTurn(b, op, 4, 2, true)
 	f.wsBarrier()
@@ -1240,7 +1249,7 @@ func TestRealtimeInputRetiredCommit(t *testing.T) {
 					t.Fatal(err)
 				}
 				observeWriter(t, f, ended, a)
-				b = replacementPeer(t, f.ln, f.ctx)
+				b = f.replacementPeer()
 				readyPeer(b, op)
 			} else {
 				a.send(object{"type": "media_ready", "request_id": 6, "ready": false})
@@ -1307,7 +1316,7 @@ func TestRealtimeInputRetirementBeforeCreateDispatch(t *testing.T) {
 	if err := a.c.(*net.TCPConn).CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
-	b := replacementPeer(t, f.ln, f.ctx)
+	b := f.replacementPeer()
 	readyPeer(b, op)
 	createDone()
 	requestTurn(b, op, 4, 2, true)
@@ -1316,7 +1325,7 @@ func TestRealtimeInputRetirementBeforeCreateDispatch(t *testing.T) {
 	writerDone()
 	observeWriter(t, f, ended, a)
 	request := 5
-	awaitAdmission(t, b, op, &request)
+	f.awaitAdmission(b, op, request)
 	sendInputFrame(b, op, 2, 0, pcm)
 	endInput(b, op, request+1, 2, len(pcm)/2)
 	token := f.create(pcm)
@@ -1757,7 +1766,7 @@ func TestRealtimeInputReadyDeadlineBeatsWaitingACK(t *testing.T) {
 			requireSignal(t, f.ctx, factReceived, "late ACK ready to be forwarded")
 			release()
 			f.expectClosed()
-			b := replacementPeer(t, f.ln, f.ctx)
+			b := f.replacementPeer()
 			readyPeer(b, nil)
 			heartbeat(b)
 		})

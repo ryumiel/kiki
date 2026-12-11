@@ -33,6 +33,7 @@ type DCSRoute struct {
 	streamClient           *http.Client
 	readyAt                atomic.Int64
 	controlGate            chan struct{}
+	reconnect              <-chan struct{}
 }
 
 // NewDCSRoute pins the existing Core IPC endpoints to a loopback IP. Both
@@ -147,7 +148,7 @@ const dcsAttachmentSize = len(dcsAttachmentPrefix) + 32
 
 // Both the incoming voice socket and outgoing Core socket are checked against
 // the retained launcher. The Core independently confirms its attachment grant.
-func IntegrationDCSListener(ctxForLaunch context.Context, ln net.Listener, route *DCSRoute, ownsVoice, ownsCore func(net.Conn) bool) net.Listener {
+func IntegrationDCSListener(ctxForLaunch context.Context, ln net.Listener, route *DCSRoute, ownsVoice func(net.Conn) bool, ownsCore func(context.Context, net.Conn) bool) net.Listener {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.DisableKeepAlives = true
@@ -174,14 +175,11 @@ func IntegrationDCSListener(ctxForLaunch context.Context, ln net.Listener, route
 			conn.Close()
 			return nil, errors.New("Core connection is outside the configured local endpoint")
 		}
-		// Darwin lists the server descriptor only once the Core accepts it.
-		for !ownsCore(conn) {
-			select {
-			case <-ctx.Done():
-				conn.Close()
-				return nil, errors.New("Core connection is outside the supervised launch")
-			case <-time.After(5 * time.Millisecond):
-			}
+		// The fixture reports ownership once the peer has accepted this
+		// connection. A negative result is final for this socket.
+		if !ownsCore(ctx, conn) {
+			conn.Close()
+			return nil, errors.New("Core connection is outside the supervised launch")
 		}
 		if err := ctx.Err(); err != nil {
 			conn.Close()
@@ -311,11 +309,12 @@ func watchCoreContext(ctx context.Context, route *DCSRoute, initialized chan<- s
 		if ctx.Err() != nil || !emit(nil) {
 			break
 		}
-		retry := time.NewTimer(100 * time.Millisecond)
+		// Only the fixture that caused a disconnect may release a retry.
+		// An unexpected transport failure cannot become a hot reconnect loop.
 		select {
-		case <-retry.C:
+		case <-route.reconnect:
 		case <-ctx.Done():
-			retry.Stop()
+			return
 		}
 	}
 	if first {

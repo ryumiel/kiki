@@ -262,7 +262,7 @@ func testPersonalSetupVoiceEnd(t *testing.T, streamedAudio bool, terminal func(s
 	if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != "detached" {
 		t.Fatalf("unexpected cancellation: %v", cancel)
 	}
-	p = replacementPeer(t, f.ln, f.ctx)
+	p = f.replacementPeer()
 	readyPeer(p, second)
 	f.provider(terminal("detached"))
 	f.wsBarrier()

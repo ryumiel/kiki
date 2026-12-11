@@ -468,11 +468,13 @@ func testActivityOwnerRevocation(t *testing.T, legacyMedia bool) {
 	actorHeld, resumeActor := make(chan struct{}), make(chan struct{})
 	defer close(resumeActor)
 	defer close(resumeWrite)
+	dispatched := make(chan bool, 1)
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &activityRevocationListener{Listener: ln, ownerRevoked: revoked, legacyMedia: legacyMedia}
 	}, nil, func(cfg *serviceConfig) {
 		fixture := activityOwnerFixtureConfig()
 		cfg.activityModel, cfg.activitySpeech = fixture.activityModel, fixture.activitySpeech
+		observeDispatch(cfg, providerAppend, dispatched)
 		cfg.beforeProviderWrite = func(ctx context.Context, id providerActionID) bool {
 			if id.kind == providerAppend {
 				close(writeEntered)
@@ -532,11 +534,10 @@ func testActivityOwnerRevocation(t *testing.T, legacyMedia bool) {
 	}
 	close(revoked)
 	resumeWrite <- struct{}{}
-	select {
-	case command := <-f.commands:
-		t.Fatalf("provider reached before owner revocation was applied by the actor: %v", command)
-	case <-time.After(100 * time.Millisecond):
+	if awaitTestValue(t, f.ctx, dispatched) {
+		t.Fatal("revoked write crossed the provider dispatch fence")
 	}
+	f.noCreate()
 	resumeActor <- struct{}{}
 	owner.until("activity_state", object{"selection": nil, "unavailable_client_activity": owner.activityID})
 }

@@ -761,10 +761,14 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 	}
 	if stage == "validity_withdrawal_during_playback" {
 		p.send(object{"type": coreRelayObservationValidity, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "observation_validity": object{"test": "v1", "unrelated": "v2"}})
+		// This peer's frames go through one reader and actor. Its heartbeat
+		// is acknowledged only after processing the unrelated update.
+		p.send(object{"type": "heartbeat"})
+		fixtureReadUntil(p, "heartbeat", nil)
 		select {
 		case <-retired:
 			t.Fatal("unrelated observation retired valid speech")
-		case <-time.After(25 * time.Millisecond):
+		default:
 		}
 		p.send(object{"type": coreRelayObservationValidity, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "observation_validity": object{"test": "v2", "unrelated": "v2"}})
 		waitSignal(t, f.ctx, retired)

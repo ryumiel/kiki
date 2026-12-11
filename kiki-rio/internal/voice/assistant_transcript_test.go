@@ -414,7 +414,7 @@ func TestRealtimeAssistantFinalIgnoresDelayedRetiredTerminal(t *testing.T) {
 				if err := p.c.(*net.TCPConn).CloseWrite(); err != nil {
 					t.Fatal(err)
 				}
-				b := replacementPeer(t, f.ln, f.ctx)
+				b := f.replacementPeer()
 				readyPeer(b, op)
 				if m := f.wsCommand("response.cancel"); m["response_id"] != "r1" {
 					t.Fatal(m)
@@ -422,7 +422,7 @@ func TestRealtimeAssistantFinalIgnoresDelayedRetiredTerminal(t *testing.T) {
 				free()
 				f.wsBarrier()
 				request := 7
-				awaitAdmission(t, b, op, &request)
+				f.awaitAdmission(b, op, request)
 				finishNextAssistantTurn(f, b, op, request+1, 2, "r2", "Replacement words.")
 				return
 			}
