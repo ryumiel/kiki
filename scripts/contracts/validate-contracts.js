@@ -242,6 +242,22 @@ const run = () => {
   validateIntegrationAdminContract();
   validateFrontendActivationContract();
   validateRemoteClientContract();
+  validateFile(
+    "memory-transfer-v1.schema.json",
+    "fixtures/memory-transfer-v1.json",
+  );
+  const memoryTransfer = loadJson("fixtures/memory-transfer-v1.json");
+  const memoryPayload = ajv.compile({
+    $ref: "https://kiki.local/contracts/memory-transfer-v1.schema.json#/$defs/payload",
+  });
+  if (
+    !memoryPayload(JSON.parse(memoryTransfer.payload)) ||
+    createHash("sha256").update(memoryTransfer.payload).digest("hex") !==
+      memoryTransfer.digest
+  ) {
+    throw new Error("Invalid memory transfer payload or digest");
+  }
+
   validateFile("checklists.schema.json", "checklists.json");
   validateFile("fallback-audio.schema.json", "fallback-audio-example.json");
   validateFile(

@@ -93,21 +93,18 @@ owns replay and coverage limits.
 The configured branch and literal Markdown path supply a typed reply
 preference under the
 [external memory decision](../adr/external-markdown-memory-authority.md).
-The [foreground OpenAI composition](../../kiki-rio/internal/riocomposition/external_memory.go)
-snapshots the selected entry with its source path
-and full revision when it admits input. An accepted refresh can change the
-next eligible turn. It leaves prior turns scoped to the revision they
-observed and has no path to speech, provider invocation or tool dispatch.
+Native General shares the Rust reader with the standalone memory CLI.
+The client publishes the typed preference as part of its definition and
+records the exact local snapshot when the protected admission fact confirms
+the corresponding token. A refresh can change later admissions while prior
+turns retain their observed revision.
 
-The worker persists the last usable snapshot, bounded turn provenance and
-private candidates in the operator's local state. A new candidate binds the
-retained source turn to the revision it actually observed. The worker
-conditionally publishes a one-path correction with a receipt in the same
-commit, then reconciles an uncertain push against
-accepted history before attempting publication again. Any intervening
-revision holds a stale proposal for reconsideration. Scope, authentication
-and operator commands are documented in the
-[Rio setup guide](../../kiki-rio/README.md#external-markdown-memory).
+The CLI keeps candidate custody separate from native capture. Explicit
+reconciliation verifies the accepted history and original candidate binding
+before settling a receipt. An intervening revision holds a stale proposal
+for reconsideration. The [memory runbook](../tools/kiki-cli-memory.md) owns
+configuration, publication and custody transfer from the
+[foreground OpenAI compatibility worker](../../kiki-rio/README.md#foreground-openai-compatibility).
 
 ## Conversation and media providers
 

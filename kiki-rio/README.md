@@ -177,6 +177,13 @@ qualification item.
 
 ### External Markdown memory
 
+For paired native General, configure the native application to read the
+preference and use the standalone Rust CLI for queue operations. The
+[external preference memory runbook](../docs/tools/kiki-cli-memory.md)
+describes transfer from the compatibility worker below and reverse transfer.
+
+#### Foreground OpenAI compatibility
+
 Foreground OpenAI General can read a reply-detail preference from a dedicated
 Git repository. Set `KIKI_RIO_MEMORY_CONFIG` to a private JSON configuration
 file. Use a SHA-1 repository with a non-rewriting branch, a regular UTF-8

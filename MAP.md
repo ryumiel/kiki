@@ -123,7 +123,7 @@
 - Where is the Runtime-backed CLI documented? → [crates/kiki-cli/README.md](crates/kiki-cli/README.md)
 - Where are Rust ops tools documented? → [crates/kiki-tools/README.md](crates/kiki-tools/README.md)
 - Where is Rio documented? → [kiki-rio/README.md](kiki-rio/README.md)
-- Where does Rio read external reply preferences? → [setup and verification](kiki-rio/README.md#external-markdown-memory), [runtime boundary](docs/arch/rio-boundary.md#external-markdown-memory), and [Git adapter and worker](kiki-rio/internal/externalmemory/worker.go)
+- Where does General read external reply preferences? → [setup and migration](docs/tools/kiki-cli-memory.md), [runtime boundary](docs/arch/rio-boundary.md#external-markdown-memory), and [native memory library](crates/kiki-memory/src/lib.rs)
 - Where is captured radio traffic specified? → [radio behavior](docs/specs/interaction-model.md#relevant-captured-traffic)
 - Where is intended Kiki desktop client-mode voice behavior documented? → [docs/specs/native-client-voice-session.md](docs/specs/native-client-voice-session.md)
 - Where is the local Fallon Training runtime? → [Training setup](kiki-rio/README.md#fallon-training), [macOS voice installation](kiki-rio/README.md#install-and-qualify-macos-training-synthesis), [native activity owner](crates/kiki-desktop/src/client_training.rs), and [Rio provider setup](kiki-rio/internal/voice/openai_setup.go)

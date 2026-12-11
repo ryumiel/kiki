@@ -87,6 +87,13 @@ custody, unique record identities and stored sortie order before committing.
 The same [transfer fixture](fixtures/flight-note-transfer-v1.json) is consumed
 by both codecs. See the [transfer procedure](../docs/tools/integration-flight-notes.md).
 
+[Memory transfer v1](memory-transfer-v1.schema.json) owns the offline
+typed preference queue envelope and payload. Go Rio and the native memory
+CLI use it to transfer writer custody. The [migration runbook](../docs/tools/kiki-cli-memory.md)
+owns the operator procedure. Contract validation checks the
+[synthetic lost-ack export](fixtures/memory-transfer-v1.json). This file
+format has no UI bindings.
+
 [`frontend-activation.schema.json`](frontend-activation.schema.json) owns the
 private macOS Frontend activation descriptor and Show request/reply. These
 shapes stay in the native adapter and have no TypeScript mirror. Contract

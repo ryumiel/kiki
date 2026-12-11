@@ -316,8 +316,14 @@ fn base_definition_request(
         .expect("submit base definition");
     let result = receive
         .blocking_recv()
-        .expect("base definition reply channel")
-        .expect("base definition request");
+        .expect("base definition reply channel");
+    let result = match result {
+        Ok(result) => result,
+        Err(error) => {
+            emit(json!({"event":"base", "ok":false, "error":error.message}));
+            return;
+        }
+    };
     if let (Some(incarnation), Some(revision)) =
         (result["incarnation"].as_str(), result["revision"].as_str())
     {

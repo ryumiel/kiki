@@ -5,6 +5,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+kiki-memory = { path = "../kiki-memory" }
 kiki-core = { path = "../kiki-core" }
 kiki-dcs = { path = "../kiki-dcs" }
 kiki-runtime = { path = "../kiki-runtime", default-features = false }

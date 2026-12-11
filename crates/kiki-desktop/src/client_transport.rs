@@ -14,6 +14,8 @@ use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
 pub(crate) mod client_activity_transport;
 #[path = "client_base_definition.rs"]
 pub(crate) mod client_base_definition;
+#[path = "client_preference_memory.rs"]
+mod client_preference_memory;
 #[path = "client_private_task.rs"]
 pub(crate) mod client_private_task;
 #[path = "client_training.rs"]
@@ -855,6 +857,8 @@ struct Worker {
     activities: ActivityClient,
     base_definition: client_base_definition::Client,
     private_task: client_private_task::Client,
+    preference_memory: Option<client_preference_memory::Source>,
+    next_preference_definition: Instant,
     activity_exchange: Option<ActivityExchange>,
     #[cfg(windows)]
     catalogs: saved_catalogs::SavedCatalogs,
@@ -993,6 +997,8 @@ impl Worker {
             activities: ActivityClient::default(),
             base_definition: client_base_definition::Client::default(),
             private_task: client_private_task::Client::default(),
+            preference_memory: None,
+            next_preference_definition: now,
             activity_exchange: None,
             #[cfg(windows)]
             catalogs: Default::default(),
@@ -1031,6 +1037,7 @@ impl Worker {
         }
     }
     fn run(&mut self) -> bool {
+        self.preference_memory = client_preference_memory::Source::configured();
         while !self.stopped.load(Ordering::Acquire) {
             #[cfg(target_os = "ios")]
             if self.foreground_retired()
@@ -1066,6 +1073,7 @@ impl Worker {
             self.process_owned_cleanup();
             self.poll_media();
             self.pump_client_training();
+            self.refresh_preference_definition();
             self.refresh_device_clock();
             while let Some((id, frame)) = self.client_activity.next_result() {
                 if self.queue(frame, false).is_err() {
@@ -1100,6 +1108,7 @@ impl Worker {
         #[cfg(not(target_os = "ios"))]
         let reason = "client stopped".to_string();
         self.disconnect(&reason);
+        drop(self.preference_memory.take());
         self.media.is_none()
     }
 
@@ -2676,6 +2685,35 @@ impl Worker {
                 .is_some_and(|(id, _)| id == conversation)
     }
 
+    fn refresh_preference_definition(&mut self) {
+        if !self.base_definition.general
+            || self.base_definition.pending.is_some()
+            || Instant::now() < self.next_preference_definition
+        {
+            return;
+        }
+        let Some((conversation, _)) = self.shared_cursor.ready() else {
+            return;
+        };
+        let Some(snapshot) = self
+            .preference_memory
+            .as_ref()
+            .and_then(|memory| memory.snapshot())
+        else {
+            return;
+        };
+        let Some(operation) = self.base_definition.refresh(&snapshot) else {
+            return;
+        };
+        let conversation = conversation.to_owned();
+        self.next_preference_definition = Instant::now() + Duration::from_secs(1);
+        self.queue_base_definition(
+            &conversation,
+            operation,
+            client_base_definition::Completion::Refresh,
+        );
+    }
+
     fn prepare_general_start(
         &mut self,
         preferences: Option<Value>,
@@ -2740,6 +2778,7 @@ impl Worker {
             Completion::Request(reply) => {
                 let _ = reply.send(Err(unavailable(reason)));
             }
+            Completion::Refresh => log::warn!("{reason}"),
             Completion::Start { reply, .. } => {
                 let _ = reply.send(Err(unavailable(reason)));
             }
@@ -2751,7 +2790,11 @@ impl Worker {
             );
             return;
         }
-        let (payload, request) = match operation.prepare(conversation) {
+        let memory = self
+            .preference_memory
+            .as_ref()
+            .and_then(|source| source.snapshot());
+        let (payload, request) = match operation.prepare_with_memory(conversation, memory) {
             Ok(prepared) => prepared,
             Err(reason) => {
                 fail(completion, reason);
@@ -2780,7 +2823,11 @@ impl Worker {
             return;
         }
         if frame["type"] == "base_definition_admission" {
-            self.base_definition.observe(&frame);
+            if let Some((admission, snapshot)) = self.base_definition.observe(&frame) {
+                if let Some(memory) = &self.preference_memory {
+                    memory.record(admission, snapshot);
+                }
+            }
         } else if self
             .base_definition
             .pending
@@ -2797,6 +2844,11 @@ impl Worker {
             match pending.completion {
                 client_base_definition::Completion::Request(reply) => {
                     let _ = reply.send(Ok(frame));
+                }
+                client_base_definition::Completion::Refresh => {
+                    if frame["result"] != "ok" {
+                        self.base_definition.clear_author();
+                    }
                 }
                 client_base_definition::Completion::Start {
                     fields,
@@ -4409,6 +4461,7 @@ impl Worker {
                     && operation == self.operation
                     && value["reason"] == "definition_required"
                 {
+                    self.base_definition.clear_author();
                     update_snapshot(&self.snapshot, |snapshot| {
                         snapshot.general_definition_required = Some(true);
                         snapshot.recovery = "Select Restore General, then press PTT again".into();

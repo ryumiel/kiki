@@ -163,7 +163,11 @@ func (r *Runtime) reconcile(ctx context.Context, repo *gitRepository, c record, 
 			return finish(unavailable, "")
 		}
 		c.Attempts++
-		c.State = reconciling
+		// Keep an explicit retry armed while the previous push is still the
+		// only recorded intent and this attempt has yet to dispatch.
+		if c.State != queued || c.UnconfirmedRevision == "" {
+			c.State = reconciling
+		}
 		return r.config.saveCandidate(c, false)
 	}
 	if head == "" {
@@ -185,7 +189,7 @@ func (r *Runtime) reconcile(ctx context.Context, repo *gitRepository, c record, 
 		return retry()
 	case detail == c.Detail:
 		return finish("held_no_change", head)
-	case c.Attempts >= maxAttempts:
+	case c.Attempts >= maxAttempts || (c.UnconfirmedRevision != "" && c.State != queued):
 		return finish(unavailable, "")
 	}
 	revision, err = repo.commitCandidate(ctx, c.Candidate, markdown, detail)
@@ -198,6 +202,7 @@ func (r *Runtime) reconcile(ctx context.Context, repo *gitRepository, c record, 
 	// Persist uncertainty before Git can affect the remote. A process that
 	// stops here recovers by searching accepted history before any new push.
 	c.UnconfirmedRevision = revision
+	c.State = reconciling
 	if err := retry(); err != nil {
 		return err
 	}

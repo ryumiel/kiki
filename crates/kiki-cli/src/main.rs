@@ -3,6 +3,7 @@ mod error;
 mod flight_notes;
 mod gauge;
 mod http_client;
+mod memory;
 mod standalone;
 mod tool;
 mod vaicom;
@@ -104,6 +105,13 @@ enum Commands {
         /// JSON file path to replay
         #[arg(value_name = "FILE")]
         file: PathBuf,
+    },
+    /// Manage typed external preferences without running Core or Rio.
+    Memory {
+        #[arg(long, value_name = "FILE")]
+        config: PathBuf,
+        #[command(subcommand)]
+        action: memory::Action,
     },
     /// Manage configuration (get/set/list)
     Config {
@@ -230,6 +238,7 @@ async fn main() -> anyhow::Result<()> {
             .await
             .map_err(Into::into),
         Some(Commands::Replay { file }) => standalone::run_replay(file).map_err(Into::into),
+        Some(Commands::Memory { config, action }) => memory::run(config, action).await,
         Some(Commands::Config { action }) => standalone::run_config(action).map_err(Into::into),
         Some(Commands::FlightNotes { dir, action }) => {
             flight_notes::run(dir, action).map_err(Into::into)
@@ -281,6 +290,7 @@ async fn main() -> anyhow::Result<()> {
                 Commands::Doctor
                 | Commands::Trace { .. }
                 | Commands::Replay { .. }
+                | Commands::Memory { .. }
                 | Commands::Config { .. }
                 | Commands::FlightNotes { .. }
                 | Commands::Vaicom { .. }
