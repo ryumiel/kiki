@@ -617,7 +617,12 @@
         "type": "core_relay_observation_validity",
         "provider_id": "abcdef0123456789abcdef0123456789",
         "publication_id": "00000000000000000000000000000001",
-        "observation_validity": { "clock": "present-1", "radios": "absent-2" }
+        "observation_validity": {
+          "clock": "present-1",
+          "radios": "absent-2"
+        },
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
       }
     },
     {
@@ -628,13 +633,17 @@
         "type": "core_relay_observation_validity",
         "provider_id": "abcdef0123456789abcdef0123456789",
         "publication_id": "00000000000000000000000000000001",
-        "observation_validity": { "clock": "" }
+        "observation_validity": {
+          "clock": ""
+        },
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
       }
     },
     {
       "id": "pilot_alert_observation",
       "direction": "client",
-      "valid": true,
+      "valid": false,
       "message": {
         "type": "core_relay_alert_observation",
         "provider_id": "abcdef0123456789abcdef0123456789",
@@ -665,7 +674,7 @@
     {
       "id": "mission_timer_elapsed",
       "direction": "client",
-      "valid": true,
+      "valid": false,
       "message": {
         "type": "core_relay_timer_elapsed",
         "provider_id": "abcdef0123456789abcdef0123456789",
@@ -690,16 +699,17 @@
             "display": "17:33:54"
           },
           "observation": {
-            "binding": {
-              "core_instance_id": "core",
-              "mission_id": "mission",
-              "generation": 1,
-              "player_revision": 0
-            },
-            "scopes": { "mission_clock": "1" }
+            "context_scope_id": "fixture-context",
+            "dependencies": {
+              "mission_clock": "1"
+            }
           }
         },
-        "observation_validity": { "mission_clock": "1" }
+        "observation_validity": {
+          "mission_clock": "1"
+        },
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
       }
     },
     {
@@ -913,18 +923,8 @@
       "message": {
         "type": "core_relay_publish_v2",
         "request_id": 7,
-        "core_instance_id": "fixture-workspace",
         "capabilities": [],
         "context": {},
-        "mission_state": {
-          "status": "current",
-          "binding": {
-            "core_instance_id": "fixture-workspace",
-            "mission_id": "fixture",
-            "generation": 1,
-            "player_revision": 1
-          }
-        },
         "module_capabilities": [
           {
             "capability": {
@@ -973,7 +973,13 @@
             },
             "notice_discard_digest_argument": "reference"
           }
-        ]
+        ],
+        "availability": "available",
+        "source_instance_id": "fixture-workspace",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
       }
     },
     {
@@ -983,18 +989,8 @@
       "message": {
         "type": "core_relay_publish_v2",
         "request_id": 7,
-        "core_instance_id": "fixture-workspace",
         "capabilities": [],
         "context": {},
-        "mission_state": {
-          "status": "current",
-          "binding": {
-            "core_instance_id": "fixture-workspace",
-            "mission_id": "fixture",
-            "generation": 1,
-            "player_revision": 1
-          }
-        },
         "module_capabilities": [
           {
             "capability": {
@@ -1044,7 +1040,13 @@
             "notice_discard_digest_argument": "reference",
             "notice_discard_argument": "reference"
           }
-        ]
+        ],
+        "availability": "available",
+        "source_instance_id": "fixture-workspace",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
       }
     },
     {
@@ -1055,7 +1057,6 @@
         "type": "core_relay_publish_v2",
         "context": {},
         "request_id": 20,
-        "core_instance_id": "local-core-1",
         "capabilities": [
           {
             "id": "query_navigation",
@@ -1094,15 +1095,12 @@
             }
           }
         ],
-        "mission_state": {
-          "status": "current",
-          "binding": {
-            "core_instance_id": "local-core-1",
-            "mission_id": "mission-1",
-            "generation": 2,
-            "player_revision": 3
-          }
-        }
+        "availability": "available",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
       }
     },
     {
@@ -1115,7 +1113,6 @@
           "aircraft": "F-14B"
         },
         "request_id": 21,
-        "core_instance_id": "local-core-1",
         "capabilities": [
           {
             "id": "clock",
@@ -1135,15 +1132,12 @@
           }
         ],
         "previous_publication_id": "00000000000000000000000000000001",
-        "mission_state": {
-          "status": "current",
-          "binding": {
-            "core_instance_id": "local-core-1",
-            "mission_id": "mission-1",
-            "generation": 2,
-            "player_revision": 3
-          }
-        }
+        "availability": "available",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
       }
     },
     {
@@ -1154,7 +1148,6 @@
         "type": "core_relay_publish_v2",
         "context": {},
         "request_id": 21,
-        "core_instance_id": "local-core-1",
         "capabilities": [
           {
             "id": "clock",
@@ -1174,15 +1167,12 @@
           }
         ],
         "previous_publication_id": "00000000000000000000000000000001",
-        "mission_state": {
-          "status": "current",
-          "binding": {
-            "core_instance_id": "local-core-1",
-            "mission_id": "mission-1",
-            "generation": 2,
-            "player_revision": 3
-          }
-        }
+        "availability": "available",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
       }
     },
     {
@@ -1345,11 +1335,13 @@
         "type": "core_relay_publish_v2",
         "context": {},
         "request_id": 21,
-        "core_instance_id": "local-core-1",
         "capabilities": [],
-        "mission_state": {
-          "status": "no_mission"
-        }
+        "availability": "unavailable",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
       }
     },
     {
@@ -1360,14 +1352,19 @@
         "type": "core_relay_publish_v2",
         "context": {},
         "request_id": 21,
-        "core_instance_id": "local-core-1",
         "capabilities": [],
-        "mission_state": { "status": "no_mission" },
         "activity_definition": {
           "activity_id": "dcs",
           "definition_revision": "00000000000000000000000000000001",
-          "instructions": "Fixture guidance."
-        }
+          "instructions": "Fixture guidance.",
+          "execution_profile": "scoped-relay/1"
+        },
+        "availability": "unavailable",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
       }
     },
     {
@@ -1378,14 +1375,19 @@
         "type": "core_relay_publish_v2",
         "context": {},
         "request_id": 21,
-        "core_instance_id": "local-core-1",
         "capabilities": [],
-        "mission_state": { "status": "no_mission" },
         "activity_definition": {
           "activity_id": "flight_training",
           "definition_revision": "00000000000000000000000000000001",
-          "instructions": "Fixture guidance."
-        }
+          "instructions": "Fixture guidance.",
+          "execution_profile": "invalid"
+        },
+        "availability": "unavailable",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
       }
     },
     {
@@ -1396,10 +1398,14 @@
         "type": "core_relay_publish_v2",
         "context": {},
         "request_id": 22,
-        "core_instance_id": "local-core-1",
         "capabilities": [],
         "previous_publication_id": "00000000000000000000000000000001",
-        "mission_state": { "status": "unavailable" }
+        "availability": "unavailable",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
       }
     },
     {
@@ -1410,32 +1416,47 @@
         "type": "core_relay_publish_v2",
         "context": {},
         "request_id": 22,
-        "core_instance_id": "local-core-1",
-        "capabilities": [{
-          "id": "query_flight_state",
-          "readOnly": true,
-          "tool": {
-            "type": "function",
-            "name": "query_flight_state",
-            "description": "Fixture state",
-            "parameters": { "type": "object", "properties": {}, "required": [], "additionalProperties": false }
+        "capabilities": [
+          {
+            "id": "query_flight_state",
+            "readOnly": true,
+            "tool": {
+              "type": "function",
+              "name": "query_flight_state",
+              "description": "Fixture state",
+              "parameters": {
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": false
+              }
+            }
           }
-        }],
+        ],
         "previous_publication_id": "00000000000000000000000000000001",
-        "mission_state": { "status": "unavailable" }
+        "availability": "unavailable",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
       }
     },
     {
       "id": "relay_publish_observation_unavailable_without_previous",
       "direction": "client",
-      "valid": false,
+      "valid": true,
       "message": {
         "type": "core_relay_publish_v2",
         "context": {},
         "request_id": 22,
-        "core_instance_id": "local-core-1",
         "capabilities": [],
-        "mission_state": { "status": "unavailable" }
+        "availability": "unavailable",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
       }
     },
     {
@@ -1446,11 +1467,12 @@
         "type": "core_relay_publish_v2",
         "context": {},
         "request_id": 21,
-        "core_instance_id": "local-core-1",
         "capabilities": [],
-        "mission_state": {
-          "status": "current"
-        }
+        "availability": "available",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "observation_revision": "1"
       }
     },
     {
@@ -1461,18 +1483,14 @@
         "type": "core_relay_publish_v2",
         "context": {},
         "request_id": 21,
-        "core_instance_id": "local-core-1",
         "capabilities": [],
         "previous_publication_id": "00000000000000000000000000000001",
-        "mission_state": {
-          "status": "current",
-          "binding": {
-            "core_instance_id": "local-core-1",
-            "mission_id": "mission-1",
-            "generation": 2,
-            "player_revision": 3
-          }
-        }
+        "availability": "available",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
       }
     },
     {
@@ -2368,6 +2386,19 @@
         "version": 3,
         "result": "invalid",
         "reason": "unsupported_version"
+      }
+    },
+    {
+      "id": "hello_upgrade_required",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "hello_reply",
+        "request_id": 1,
+        "version": 3,
+        "result": "invalid",
+        "mode": "general",
+        "reason": "upgrade_required"
       }
     },
     {

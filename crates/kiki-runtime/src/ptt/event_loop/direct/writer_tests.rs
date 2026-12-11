@@ -1018,7 +1018,7 @@ async fn application_reuses_only_the_attachment_with_a_settled_core() {
             .unwrap()
             .unwrap();
         assert_eq!(publish["previous_publication_id"], "p1");
-        assert_eq!(publish["core_instance_id"], "replacement");
+        assert_eq!(publish["source_instance_id"], "replacement");
         socket
             .receive_core_relay(
                 &json!({"type":"core_relay_publish_reply","request_id":request,

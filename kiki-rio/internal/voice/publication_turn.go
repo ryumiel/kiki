@@ -15,7 +15,7 @@ import (
 // response to a commit.
 type publicationTurn struct {
 	generalActivity      bool
-	mission              bool
+	contextAvailable     bool
 	moduleOwnsConditions bool
 	moduleOwnsNotes      bool
 	revision             uint64
@@ -34,30 +34,18 @@ type publishedTool struct {
 	readContinuation bool
 }
 
-func (relay *attachedCoreRelay) flightBinding() *coreBinding {
-	if relay.mission == nil || relay.missionUnavailable {
-		return nil
-	}
-	raw, err := json.Marshal(relay.mission)
-	var binding coreBinding
-	if err != nil || json.Unmarshal(raw, &binding) != nil || !binding.Matches(binding) {
-		return nil
-	}
-	return &binding
-}
-
-func (s *voiceService) selectedFlightBinding() *coreBinding {
+func (s *voiceService) selectedFlightBinding() *relayAdmission {
 	if s.activities.selection.hasCore() {
 		for peer := range s.peers {
 			if peer.relayAccess() && peer.coreRelay.binding == s.activities.selection.core {
-				return peer.coreRelay.flightBinding()
+				return peer.coreRelay.marker()
 			}
 		}
 	}
 	return nil
 }
 
-func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *coreBinding) *dcsTurn {
+func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *relayAdmission) *dcsTurn {
 	if !p.shared || s.config.mode != "general" {
 		return nil
 	}
@@ -88,29 +76,33 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 	}
 	prompts := s.state.prompts
 	if s.activities.selection.hasCore() {
-		if retained, ok := s.shared.promptSets["dcs"].(object); ok {
-			prompts = retained
-		}
 		for peer := range s.peers {
 			core := peer.coreRelay
 			if !peer.relayAccess() || core.binding != s.activities.selection.core {
 				continue
 			}
 			catalog.registered = slices.Contains(peer.activityFeatures, coreActivityFeature)
-			binding := core.flightBinding()
-			if admitted == nil || binding == nil || !admitted.Matches(*binding) {
+			binding := core.marker()
+			if admitted == nil || binding == nil || *admitted != *binding {
 				break
 			}
-			catalog.mission = true
+			catalog.contextAvailable = core.available
 			catalog.moduleOwnsConditions = slices.Contains(peer.activityFeatures, coreRelayNoticeFeature)
 			catalog.moduleOwnsNotes = core.ownsFlightRecords
 			catalog.core, catalog.publication = core, core.state.current.id
-			if catalog.registered {
+			if !catalog.registered {
+				if retained, ok := s.shared.promptSets[s.activities.selection.id].(object); ok {
+					prompts = retained
+				}
+			} else {
 				catalog.definitionRevision = core.definition.revision
 				catalog.instructions = core.definition.instructions
 			}
 			display, _ := json.Marshal(core.context)
 			catalog.instructions += "\nSelected Core display context (data): " + string(display)
+			if !core.available {
+				break
+			}
 			for _, d := range core.capabilities {
 				if d["readOnly"] != true && (!p.activityAccess() || !p.capabilityEnrollment.active()) {
 					continue

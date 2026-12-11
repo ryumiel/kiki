@@ -498,7 +498,7 @@ restart retires old calls and prevents their results from entering new history.
 
 ### Shared activity selection
 
-Paired shared peers can negotiate `activity-selection/1` in hello. Both a
+Paired shared peers can negotiate `activity-selection/2` in hello. Both a
 media owner and an observer can send `activity_request` to list, start, or
 end an activity. General conversation remains available. DCS and Flight
 Training share one optional selection. The activity decision uses the
@@ -516,8 +516,7 @@ applies an identical repeated revision once. On lost state or a lost reply,
 read the current snapshot with list. Do not replay activity mutations.
 
 In the paired Frontend Conversation view, both the media owner and an
-observer can select an activity or choose **DCS 활동 종료** for the active DCS
-selection. This ends Rio's DCS tools and continues the shared conversation in
+observer can select an activity or end the selected module by name. This ends Rio's DCS tools and continues the shared conversation in
 General. It leaves the simulator, mission, Core, Integration, local PTT, and
 shortcuts running. OpenAI-backed cockpit voice on a negotiated attachment uses
 the same Rio selection and keeps the voice owner when DCS ends.
@@ -571,7 +570,7 @@ tool and return fixture PCM after settlement. Its PCM does not depend on the
 result content. Rio associates voice work for a driven activity with its active owner
 incarnation, including on a General listener. The registered owner publication,
 current operation and media epoch must still authorize dispatch. Existing clients
-can continue using `activity-selection/1`
+can continue using `activity-selection/2`
 without negotiating the module protocol. The shared conversation schema
 defines the request, reply and invocation frames.
 
@@ -656,24 +655,32 @@ selection and Start are required to start a new drill.
 ### DCS Core relay
 
 Integration can negotiate *core-activity-registration/1* together with
-*client-activity/1* and *dcs-core-relay/2*. Rio acknowledges the combined
+*client-activity/1* and *scoped-relay/1*. Rio acknowledges the combined
 feature only for a protected attachment with a Core relay grant. Integration
 then includes its activity ID, definition revision and instructions as
-**activity_definition** in each Core publication. The same publication carries
+**activity_definition** in each Core publication. Integration snapshots the saved user profile and persona at attachment and
+includes them in the immutable definition. Each publication gets a fresh
+definition revision. Scoped instructions allow up to 8192 characters. The same publication carries
 the module's availability, context and capabilities. Rio uses the registered
 instructions only for a turn bound to the selected current Core publication.
-Without the combined feature, the relay uses the original publication fields.
+The protected launcher requires the combined profile. An old publisher or
+activity viewer offering the previous profile receives an invalid hello with
+reason `upgrade_required`. Integration rejects a peer missing the new activity
+and relay profiles. A missing grant cannot be replaced by a feature offer.
+General-only attachments remain independent. Upgrade Rio and native peers
+together. Before rollback, settle pending calls on the original owner or
+record unknown, then replace both binaries. No storage migration is needed.
 The Frontend and protected Integration main windows share the activity controls.
 Integration reads the latest authenticated activity snapshot through
 **get_integration_activity** and uses the same **client_activity** command as
 Frontend. Integration sends selection and End on its existing protected
-attachment using *activity-selection/1*. Admission matches the displayed
+attachment using *activity-selection/2*. Admission matches the displayed
 connection, conversation and selection revision. Integration can send End
 while its protected attachment waits for a replacement Core runtime. A lost
 reply or state hides the controls until a correlated List returns current
 state. The verified relay retains Core invocation and result authority.
 
-`dcs-core-relay/2` is negotiated independently of activity selection. Rio
+`scoped-relay/1` is negotiated independently of activity selection. Rio
 requires a trusted grant bound to the active Integration enrollment before
 advertising it. Ordinary pairing and general device capability publication
 do not grant Core authority. Builds without a configured grant source do not
@@ -681,7 +688,7 @@ negotiate this option. A grant scopes one logical Core and the currently
 authenticated Integration attachment owns its independent provider.
 
 Integration verifies the local Core it runs and publishes its complete
-capability set and current mission binding, or an explicit no-mission state,
+capability set and opaque context, including an unavailable initial context,
 with `core_relay_publish_v2`. A rejected body with a valid request address returns
 `invalid` and preserves the last accepted publication. An invocation uses the publication and the same
 attachment. Integration checks the original runtime and mission binding at
@@ -726,16 +733,22 @@ the same owner, operation, and mission. Retiring that binding clears reminders
 and pending landing capture. Context and validity updates alone do not create a
 response. Update Rio and Integration together for this relay profile.
 
-A current publication carries Core's `observation_validity` map. Integration
-sends a full replacement map in `core_relay_observation_validity` when the
-tokens change. Rio accepts it for the authenticated provider and current
-publication. A successful Core read returns `{data, observation}` inside
-`core_relay_result.output` and a full `observation_validity` map on the
-result frame. Both come from the same Core read. Rio applies the result's map
-before validating its proof, including when no periodic update has arrived.
-Rio verifies the proof before using the domain
-result and tracks it until dependent playback finishes. The model receives
-the domain result. See the [Core tool read contract](core-rio.md#validity-of-a-tool-read).
+Integration assigns a fresh opaque context to each verified binding incarnation.
+Seat or mission changes and returning to a prior binding each advance the
+transition revision. Rio pins deferred input to its original attachment,
+source, publication and scope. The provider marker follows the authenticated
+owner, source and transition revision. A validity change alone produces no
+transition. The notice delivery scope remains independent.
+
+Integration stamps a verified snapshot before releasing its read result.
+Within the original publication Rio applies only newer observation revisions.
+Equal revisions must carry identical validity. For example, after revision
+`"8"` arrives, a late read from `"7"` cannot restore the older map. Rio
+checks every read's `observation.dependencies` against the current tokens
+and matches its `context_scope_id`. An unrelated token change leaves the
+answer usable. A missing proof, changed dependency or retired scope prevents
+dependent playback. See the [shared examples](../../contracts/fixtures/rio-shared-conversation-v1.json)
+and [Core tool read contract](core-rio.md#validity-of-a-tool-read).
 
 The current Integration definition tells the model when to use the mission
 clock or flight-status tool. Its result declares availability. A current
@@ -765,16 +778,10 @@ Core tool availability follows the current verified publication. Each write
 settles under its original identity. Read results retire with their
 publication and expire from model history before the next input.
 
-When the verified local Core is still running and DCS observation becomes
-unavailable, Integration publishes `mission_state: {"status":"unavailable"}`
-with the same instance and its current `previous_publication_id`. Integration
-sends no capabilities in this update. Rio keeps the authenticated attachment
-and the DCS selection reference and revision, marks the selected Core's
-availability `offline`, and blocks new mission-dependent calls. A confirmed
-mission absence uses `no_mission` and remains `ready_no_mission`. When qualified
-observation returns, a fresh full publication for the same instance restores
-its current capabilities. Calls remain tied to their original publications
-and are never replayed.
+Integration distinguishes temporary observation loss from confirmed mission
+absence locally. Either yields an `unavailable` publication without dependent
+tools. Rio retains the selection. A verified recovery publishes a fresh
+scope. A disconnected selected source appears `offline`.
 
 On Core loss, Integration closes local dispatch before sending withdrawal.
 On the same attachment it sends `core_relay_withdraw` with the current

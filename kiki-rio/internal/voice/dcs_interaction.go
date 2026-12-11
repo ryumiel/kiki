@@ -34,13 +34,10 @@ func (t *dcsTurn) interactionContext(first, followup, readFollowup bool) *intera
 	tools := t.availableTools(followup, readFollowup)
 	if t.catalog != nil && t.catalog.registered {
 		instructions := t.catalog.instructions
-		if preferences := t.integration.Preferences; preferences != nil {
-			instructions = preferences(instructions, t.prompts)
-		}
 		return &interaction.TurnContext{
 			Registered: true, AllowApplicationOffers: true,
 			Definition: interaction.Definition{Revision: t.catalog.definitionRevision, Instructions: instructions, Tools: tools},
-			First:      first, AllowConditions: t.offersConditionAlerts(), AllowProgram: true,
+			First:      first, AllowProgram: true,
 			SuppressLocalConditions: t.catalog.moduleOwnsConditions, SuppressLocalNotes: t.catalog.moduleOwnsNotes,
 		}
 	}

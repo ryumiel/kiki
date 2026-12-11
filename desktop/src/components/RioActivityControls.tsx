@@ -17,13 +17,21 @@ export function RioActivityControls({
   const chosen = snapshot.cores.some((core) => core.core_ref === target)
     ? target
     : "";
+  const module =
+    snapshot.cores.find((core) => core.core_ref === chosen) ??
+    snapshot.cores[0];
+  const selectedName =
+    selected && "core_ref" in selected
+      ? (snapshot.cores.find((core) => core.core_ref === selected.core_ref)
+          ?.name ?? selected.activity)
+      : "";
   const label =
-    selected?.activity === "dcs"
+    selected && "core_ref" in selected
       ? selected.availability === "offline"
-        ? "DCS · Core status unavailable"
-        : selected.availability === "ready_no_mission"
-          ? "DCS · No current mission"
-          : "DCS · Mission active"
+        ? selectedName + " · Offline"
+        : selected.availability === "unavailable"
+          ? selectedName + " · Context unavailable"
+          : selectedName + " · Context available"
       : selected?.activity === "flight_training"
         ? "Flight Training"
         : snapshot.unavailable_client_activity === "flight_training"
@@ -55,15 +63,15 @@ export function RioActivityControls({
             })
           }
         >
-          {selected.activity === "dcs"
-            ? "DCS 활동 종료"
+          {"core_ref" in selected
+            ? "End " + selectedName + " activity"
             : "End Flight Training activity"}
         </IonButton>
       ) : (
         <>
           {snapshot.cores.length > 0 && (
             <label>
-              DCS Core{" "}
+              Module{" "}
               <select
                 disabled={pending}
                 value={chosen}
@@ -73,9 +81,9 @@ export function RioActivityControls({
                 {snapshot.cores.map((core) => (
                   <option key={core.core_ref} value={core.core_ref}>
                     {core.name} ·{" "}
-                    {core.availability === "ready_with_mission"
-                      ? "Mission active"
-                      : "No current mission"}
+                    {core.availability === "available"
+                      ? "Context available"
+                      : "Context unavailable"}
                   </option>
                 ))}
               </select>
@@ -87,13 +95,13 @@ export function RioActivityControls({
             onClick={() =>
               send({
                 op: "start",
-                activity: "dcs",
+                activity: module?.activity ?? "",
                 activity_revision: snapshot.activity_revision,
                 ...(chosen ? { target: { core_ref: chosen } } : {}),
               })
             }
           >
-            Select DCS activity
+            Select {module?.activity ?? "module"} activity
           </IonButton>
           <IonButton
             fill="outline"

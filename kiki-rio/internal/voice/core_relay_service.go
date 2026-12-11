@@ -21,13 +21,13 @@ type coreRelayReadSpeech struct {
 }
 
 type relayProofNode struct {
-	proof    observationProof
+	proof    relayProof
 	previous *relayProofNode
 }
 
-func (proof *relayProofNode) matches(binding coreBinding, validity map[string]string) bool {
+func (proof *relayProofNode) matches(binding relayAdmission, validity map[string]string) bool {
 	for current := proof; current != nil; current = current.previous {
-		if !current.proof.Matches(binding, validity) {
+		if !current.proof.matches(binding, validity) {
 			return false
 		}
 	}
@@ -35,25 +35,26 @@ func (proof *relayProofNode) matches(binding coreBinding, validity map[string]st
 }
 
 type attachedCoreRelay struct {
-	payload            relayPayloadPolicy
-	grant              coreRelayGrant
-	binding            activityCoreBinding
-	state              *coreRelayState
-	mission            object
-	validity           map[string]string
-	missionUnavailable bool
-	definition         activityDefinition
-	context            object
-	capabilities       []object
-	moduleTools        map[string]relayModuleTool
-	ownsFlightRecords  bool
-	noticeScope        relayNoticeScope
-	calls              map[coreRelayCallRef]relayCompletion
-	receipt            *coreRelayReceipt
-	revoked            <-chan struct{}
-	admit              func(func() bool) bool
-	stopWatching       chan struct{}
-	retired            func()
+	payload                 relayPayloadPolicy
+	grant                   coreRelayGrant
+	binding                 activityCoreBinding
+	state                   *coreRelayState
+	scope                   string
+	transition, observation uint64
+	available               bool
+	validity                map[string]string
+	definition              activityDefinition
+	context                 object
+	capabilities            []object
+	moduleTools             map[string]relayModuleTool
+	ownsFlightRecords       bool
+	noticeScope             relayNoticeScope
+	calls                   map[coreRelayCallRef]relayCompletion
+	receipt                 *coreRelayReceipt
+	revoked                 <-chan struct{}
+	admit                   func(func() bool) bool
+	stopWatching            chan struct{}
+	retired                 func()
 }
 
 type relayCompletion struct {
@@ -114,7 +115,7 @@ func (p *voiceAttachment) relayAccess() bool {
 }
 
 func (p *voiceAttachment) corePublicationReady() bool {
-	return p.relayAccess() && p.coreRelay.state.current.id != 0 && !p.coreRelay.missionUnavailable
+	return p.relayAccess() && p.coreRelay.state.current.id != 0
 }
 
 func (s *voiceService) admitCoreRelay(p *voiceAttachment) {
@@ -203,13 +204,9 @@ func (s *voiceService) detachCoreRelay(p *voiceAttachment) {
 	}
 }
 
-func (op *voiceOperation) observeSharedFlight(current *coreBinding) {
-	if prior := op.lastSharedFlight; prior != nil {
-		if current == nil || !prior.SameMission(*current) {
-			op.changeMission()
-		} else if !prior.Matches(*current) {
-			op.dcsMissionVersion++
-		}
+func (op *voiceOperation) observeSharedFlight(current *relayAdmission) {
+	if prior := op.lastSharedFlight; prior != nil && current != nil && (prior.owner != current.owner || prior.source != current.source || prior.transition != current.transition) {
+		op.dcsMissionVersion++
 	}
 	op.lastSharedFlight = current
 }
@@ -235,47 +232,27 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		if relay.state.current.id != relayPublicationID(m["publication_id"]) || relay.state.provider != m["provider_id"] {
 			return nil
 		}
-		relay.validity = relayObservationValidity(m["observation_validity"])
-		s.retireInvalidCoreRelayReadSpeech(relay)
-		return nil
-	case coreRelayAlertObservation:
-		if relay.ownsFlightRecords {
-			return nil
-		}
-		if s.operation == nil || relay.state.current.id != relayPublicationID(m["publication_id"]) ||
-			relay.state.provider != m["provider_id"] || !s.activities.selection.hasCore() ||
-			s.activities.selection.core != relay.binding || relay.mission == nil || relay.missionUnavailable {
-			return nil
-		}
-		if s.operation.application != nil {
-			if err := s.operation.application.ObservePublication(relay.mission, m["observation"]); err != nil {
-				return errWire
-			}
+		if !s.observeRelay(relay, m) {
+			return errWire
 		}
 		return nil
-	case coreRelayTimerElapsed:
-		if relay.ownsFlightRecords {
-			return nil
-		}
-		if relay.state.current.id == relayPublicationID(m["publication_id"]) &&
-			relay.state.provider == m["provider_id"] &&
-			s.activities.selection.hasCore() &&
-			s.activities.selection.core == relay.binding && relay.mission != nil {
-			s.onTimerExpired(timerExpired{operation: s.operation, timerID: m["timer_id"].(string), kind: "mission"})
-		}
-		return nil
+	case coreRelayAlertObservation, coreRelayTimerElapsed:
+		return errWire
 	case coreRelayPublish:
 		definition, hasDefinition := m["activity_definition"].(object)
 		moduleTools, hasModuleTools := m["module_capabilities"].([]any)
-		if c.invalidCapabilityBody || hasModuleTools && !slices.Contains(p.activityFeatures, coreRelayNoticeFeature) ||
+		activity := relay.payload.DefaultActivity
+		if hasDefinition {
+			activity, _ = definition["activity_id"].(string)
+		}
+		selected := s.activities.selection
+		if c.invalidCapabilityBody || activity == "" || selected.hasCore() && selected.core == relay.binding && selected.id != activity || hasModuleTools && !slices.Contains(p.activityFeatures, coreRelayNoticeFeature) ||
 			hasDefinition != slices.Contains(p.activityFeatures, coreActivityFeature) ||
 			hasModuleToolMetadata(moduleTools) && !relay.ownsFlightRecords {
 			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
 		}
 		previous := relayPublicationID(m["previous_publication_id"])
-		missionState, _ := m["mission_state"].(object)
-		missionUnavailable := missionState["status"] == "unavailable"
-		if missionUnavailable && relay.state.current.id == 0 {
+		if relay.state.current.id != 0 && relay.state.current.instance == m["source_instance_id"] && !relay.acceptsTransition(m) {
 			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "stale"})
 		}
 		if previous != 0 && previous == relay.state.retired.id {
@@ -289,25 +266,25 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 				return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "withdraw_required"})
 			}
 		}
-		id, status := relay.state.publish(m["core_instance_id"].(string), previous)
+		id, status := relay.state.publish(m["source_instance_id"].(string), previous)
 		reply := object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": relayChangeStatus(status)}
 		if status == coreRelayAccepted {
 			relay.receipt = nil
-			if hasDefinition {
-				relay.definition, _ = decodeActivityDefinition(definition)
+			if !hasDefinition {
+				relay.definition.id = relay.payload.DefaultActivity
+			} else {
+				relay.definition, _ = decodeDefinition(definition, 8192)
 			}
 			relay.context, _ = m["context"].(object)
 			relay.capabilities, _ = relay.payload.descriptors(m["capabilities"].([]any), true)
 			relay.moduleTools = mergeRelayModuleCapabilities(&relay.capabilities, moduleTools)
-			relay.mission, _ = missionState["binding"].(object)
-			relay.missionUnavailable = missionUnavailable
+			relay.scope = m["context_scope_id"].(string)
+			relay.available = m["availability"] == "available"
+			relay.transition = relayWireID(m["transition_revision"])
+			relay.observation = relayWireID(m["observation_revision"])
 			relay.validity = relayObservationValidity(m["observation_validity"])
-			selected := s.operation != nil && s.activities.selection.hasCore() && s.activities.selection.core == relay.binding
-			if selected {
-				if !missionUnavailable {
-					s.operation.observeSharedFlight(relay.flightBinding())
-				}
-				s.operation.reconcileApplication(relay.mission, missionUnavailable)
+			if s.operation != nil && selected.hasCore() && selected.core == relay.binding {
+				s.operation.observeSharedFlight(relay.marker())
 			}
 			s.retireCoreRelayReadSpeech(relay, previous)
 			reply["core_ref"], reply["provider_id"], reply["publication_id"] = relay.binding.logicalID, relay.state.provider, fmt.Sprintf("%032x", id)
@@ -329,7 +306,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		result := relayChangeStatus(status)
 		if status == coreRelayAccepted {
 			result = "settled"
-			relay.mission, relay.capabilities, relay.context = nil, nil, nil
+			relay.available, relay.capabilities, relay.context = false, nil, nil
 			relay.definition = activityDefinition{}
 			relay.validity = nil
 			if s.operation != nil && s.activities.selection.hasCore() && s.activities.selection.core == relay.binding {
@@ -363,11 +340,14 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 				scope.activity == s.activities.selectionRevision {
 				scope.discard(discard)
 			}
-			if validity, present := m["observation_validity"]; present {
-				relay.validity = relayObservationValidity(validity)
-				s.retireInvalidCoreRelayReadSpeech(relay)
-			}
 			output, _ := m["output"].(object)
+			if call.readOnly && m["result"] == "executed" {
+				proof, valid := decodeRelayProof(output["observation"])
+				admitted := relay.admission()
+				if !valid || admitted == nil || !proof.matches(*admitted, relayObservationValidity(m["observation_validity"])) || !s.observeRelay(relay, m) {
+					delete(output, "observation")
+				}
+			}
 			relay.finish(ref, m["result"].(string), output)
 		}
 	}
@@ -399,7 +379,7 @@ func (s *voiceService) retireInvalidCoreRelayReadSpeech(relay *attachedCoreRelay
 	if p == nil || s.operation == nil {
 		return
 	}
-	binding := relay.flightBinding()
+	binding := relay.admission()
 	current := func(proof *relayProofNode) bool {
 		return proof != nil && (binding == nil || !proof.matches(*binding, relay.validity))
 	}
@@ -475,7 +455,7 @@ func (s *voiceService) invokeSelectedCore(bound *attachedCoreRelay, publication 
 		return false
 	}
 	for p := range s.peers {
-		if relay := p.coreRelay; p.relayAccess() && relay == bound && relay.state.current.id == publication && relay.binding == selection.core && relay.mission != nil {
+		if relay := p.coreRelay; p.relayAccess() && relay == bound && relay.state.current.id == publication && relay.binding == selection.core && relay.available {
 			for _, descriptor := range relay.capabilities {
 				tool := descriptor["tool"].(object)
 				shape := descriptor
@@ -528,14 +508,14 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 		}
 		if output != nil {
 			if call.publicationTool != nil && call.publicationTool.device == nil && call.readOnly() {
-				proof, validProof := decodeObservationProof(output["observation"])
-				var binding *coreBinding
+				proof, validProof := decodeRelayProof(output["observation"])
+				var binding *relayAdmission
 				if g.activityCore != nil {
-					binding = g.activityCore.flightBinding()
+					binding = g.activityCore.admission()
 				}
 				data, valid := output["data"].(object)
 				if !validProof || binding == nil || !valid ||
-					!proof.Matches(*binding, g.activityCore.validity) ||
+					!proof.matches(*binding, g.activityCore.validity) ||
 					g.relayProofs != nil && !g.relayProofs.matches(*binding, g.activityCore.validity) {
 					result, wire, output = "unavailable", dcsOutcome("unavailable", "context_changed"), nil
 				} else {
@@ -609,6 +589,7 @@ func (s *voiceService) queueCoreRelay(p *voiceAttachment, relay *attachedCoreRel
 	if call == nil {
 		return false
 	}
+	call.readOnly = readOnly
 	ref := call.ref
 	frame := object{"type": "core_relay_invoke", "conversation_id": ref.conversation, "provider_id": ref.provider,
 		"publication_id": fmt.Sprintf("%032x", ref.publication), "call_id": strconv.FormatUint(ref.call, 10),

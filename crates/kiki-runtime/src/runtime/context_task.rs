@@ -920,6 +920,7 @@ mod tests {
                     }
                 }
             }
+            relay.negotiate_inert_replay(&start["hello"]);
             let first = relay.refresh(&conversation, || Some(20)).unwrap().unwrap();
             writeln!(stream, "{first}").unwrap();
             relay.receive(&conversation, &read()).unwrap();
@@ -954,12 +955,12 @@ mod tests {
             json!({"status":"current","display":"00:00:01"})
         );
         let proof = &result["output"]["observation"];
-        assert_eq!(proof["binding"], first["mission_state"]["binding"]);
+        assert_eq!(proof["context_scope_id"], first["context_scope_id"]);
         let clock_token = first["observation_validity"]["mission_clock"]
             .as_str()
             .filter(|token| !token.is_empty())
             .expect("clock validity token");
-        assert_eq!(proof["scopes"], json!({"mission_clock": clock_token}));
+        assert_eq!(proof["dependencies"], json!({"mission_clock": clock_token}));
         capture(2, Some("Trainer"));
         let other = relay.refresh("replay", || Some(2)).unwrap().unwrap();
         assert_eq!(other["capabilities"].as_array().unwrap().len(), 9);
@@ -991,10 +992,7 @@ mod tests {
         let seat = relay.refresh("replay", || Some(7)).unwrap().unwrap();
         assert_eq!(seat["context"], restored["context"]);
         assert_eq!(seat["capabilities"], restored["capabilities"]);
-        assert_ne!(
-            seat["mission_state"]["binding"]["player_revision"],
-            restored["mission_state"]["binding"]["player_revision"]
-        );
+        assert_ne!(seat["context_scope_id"], restored["context_scope_id"]);
         relay.receive("replay", &ack(7, "seat")).unwrap();
         capture(5, Some("F-14A-135-GR"));
         let variant = relay.refresh("replay", || Some(4)).unwrap().unwrap();
@@ -1009,21 +1007,20 @@ mod tests {
         relay.receive("replay", &ack(5, "p5")).unwrap();
         end_mission();
         let ended = relay.refresh("replay", || Some(6)).unwrap().unwrap();
-        assert_eq!(ended["mission_state"], json!({"status":"no_mission"}));
+        assert_eq!(ended["availability"], "unavailable");
         assert_eq!(ended["capabilities"], json!([]));
         let mut expected: serde_json::Value =
             serde_json::from_str(include_str!("../../../../test-data/core-clock-replay.json"))
                 .unwrap();
         // Keep runtime-generated identities, including all repeated references.
-        for field in [
-            "/publication/core_instance_id",
-            "/publication/mission_state/binding/core_instance_id",
-            "/ended/core_instance_id",
-        ] {
-            *expected.pointer_mut(field).unwrap() = first["core_instance_id"].clone();
+        for (key, frame) in [("publication", &first), ("ended", &ended)] {
+            expected[key]["source_instance_id"] = frame["source_instance_id"].clone();
+            expected[key]["context_scope_id"] = frame["context_scope_id"].clone();
+            assert!(frame["observation_revision"].is_string());
+            assert!(frame["transition_revision"].is_string());
+            expected[key]["observation_revision"] = frame["observation_revision"].clone();
+            expected[key]["transition_revision"] = frame["transition_revision"].clone();
         }
-        expected["publication"]["mission_state"]["binding"]["mission_id"] =
-            first["mission_state"]["binding"]["mission_id"].clone();
         // Tokens include runtime-specific source state. Their relation to the
         // clock proof is asserted above; preserve their opaque values here.
         expected["publication"]["observation_validity"] = first["observation_validity"].clone();

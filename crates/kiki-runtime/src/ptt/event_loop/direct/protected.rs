@@ -475,14 +475,14 @@ impl ProtectedFramed {
                         target,
                     } if self.activities.owns_revision(activity_revision) => self.activities.start(
                         id,
-                        *activity,
+                        activity.clone(),
                         target.as_ref().map(|target| target.borrowed()),
                     ),
                     Operation::End {
                         activity,
                         activity_revision,
                     } if self.activities.owns_revision(activity_revision) => {
-                        self.activities.end(id, *activity)
+                        self.activities.end(id, activity.clone())
                     }
                     _ => None,
                 };
@@ -910,6 +910,12 @@ impl ProtectedFramed {
             ));
         }
         if !negotiated {
+            if self.core_relay.is_some() && !offered(kiki_desktop_contracts::activity::FEATURE) {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "upgrade_required: scoped-relay/1",
+                ));
+            }
             self.core_relay = None;
         } else if let Some(relay) = self.core_relay.as_mut() {
             if ![
@@ -1366,7 +1372,7 @@ mod tests {
         };
         let activity = |revision: &str, state: &str, selection: Value, ready: bool| {
             let cores = if ready {
-                json!([{"core_ref": CORE, "name":"Fixture Core", "availability":"ready_no_mission"}])
+                json!([{"activity":"dcs","core_ref": CORE, "name":"Fixture Core", "availability":"unavailable"}])
             } else {
                 json!([])
             };
@@ -1415,7 +1421,7 @@ mod tests {
             .accept_shared(&activity(
                 "1",
                 "1",
-                json!({"activity":"dcs","core_ref":CORE,"availability":"ready_no_mission"}),
+                json!({"activity":"dcs","core_ref":CORE,"availability":"unavailable"}),
                 true,
             ))
             .unwrap();
@@ -1423,7 +1429,7 @@ mod tests {
             "conversation_id":CONVERSATION,"result":"ok","activity_revision":"1","state_revision":"1"})).unwrap();
         assert!(matches!(
             start.await.unwrap().unwrap().selection,
-            Some(Selection::Dcs { .. })
+            Some(Selection::Module { .. })
         ));
 
         authorized
@@ -1661,7 +1667,7 @@ mod tests {
         let mut successor = runtime.await.unwrap();
         successor.apply_parked_control(&json!({"type":"activity_state","conversation_id":CONVERSATION,
             "activity_revision":"2","state_revision":"4","selection":null,
-            "cores":[{"core_ref":CORE,"name":"Replacement Core","availability":"ready_no_mission"}]})).await.unwrap();
+            "cores":[{"activity":"dcs","core_ref":CORE,"name":"Replacement Core","availability":"unavailable"}]})).await.unwrap();
         let (_, _, snapshot) = control.activity().unwrap();
         assert!(snapshot.selection.is_none());
         assert_eq!(snapshot.cores.len(), 1);
@@ -1678,6 +1684,11 @@ mod tests {
         assert!(peer.offers_core_relay());
         // An old server selects only the intersection with this publisher's offer.
         let selected = json!({"optional_features":["activity-selection/1"]});
+        assert_eq!(
+            peer.confirm_core_relay(&selected).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        let selected = json!({"optional_features":[kiki_desktop_contracts::activity::FEATURE]});
         peer.confirm_core_relay(&selected).unwrap();
         peer.negotiate_capabilities(&selected);
         peer.accept_shared(&json!({"type":"status"})).unwrap();
@@ -1725,13 +1736,12 @@ mod tests {
                 .unwrap();
         }
         let publication = peer.refresh_core_relay(true, || Some(4)).unwrap().unwrap();
-        assert_eq!(publication["core_instance_id"], "original");
+        assert_eq!(publication["source_instance_id"], "original");
         let definition = &publication["activity_definition"];
         assert_eq!(definition["activity_id"], "dcs");
-        assert_eq!(
-            definition["definition_revision"],
-            "00000000000000000000000000000002"
-        );
+        let revision = definition["definition_revision"].as_str().unwrap();
+        assert_eq!(revision.len(), 32);
+        assert!(uuid::Uuid::parse_str(revision).is_ok());
         let instructions = definition["instructions"].as_str().unwrap();
         assert!(instructions.chars().count() <= 2048);
         assert!(instructions.contains("Use a current Core query"));

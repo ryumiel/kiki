@@ -123,7 +123,7 @@ func mergeRelayModuleCapabilities(base *[]object, raw []any) map[string]relayMod
 
 func (s *voiceService) currentRelayNoticeScope(p *voiceAttachment) bool {
 	return s.operation != nil && s.activities.selection.hasCore() &&
-		p.corePublicationReady() && p.coreRelay.mission != nil &&
+		p.corePublicationReady() && p.coreRelay.available &&
 		p.coreRelay.binding == s.activities.selection.core
 }
 

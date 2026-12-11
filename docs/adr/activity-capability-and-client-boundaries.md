@@ -54,6 +54,14 @@ activity definition with the current Core publication. Frontend and Integration
 can each publish and execute their own device capabilities. Independently connected
 modules use their own paired installation and publish their own capabilities.
 
+Integration alone interprets verified simulator bindings. It gives each context
+incarnation an opaque identity and orders observations when it accepts a
+verified snapshot. This keeps simulator semantics local and prevents a delayed
+result from restoring superseded evidence. Rio compares owner, publication,
+context and dependency tokens independently of call settlement. Peers must
+agree on the [scoped profile](../ipc/rio-voice-v3.md) before registration
+because a typed legacy binding cannot prove this ordering.
+
 Rio binds a hosted Core registration to the paired Integration enrollment and
 its current authenticated connection. Calls for that registration go back over
 that connection. The grant covers the verified local Core that Integration runs.

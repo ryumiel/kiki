@@ -257,9 +257,9 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	}
 	negotiateCore := func(w *json.Encoder, r *json.Decoder, want bool) {
 		t.Helper()
-		send(w, map[string]any{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{"activity-selection/1", "dcs-core-relay/2"}})
+		send(w, map[string]any{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{"activity-selection/2", "scoped-relay/1", "device-capabilities/2", "client-activity/1", "core-activity-registration/1", "core-relay-records/2", "core-relay-notices/1"}})
 		features, _ := readFrame(r, "hello_reply")["optional_features"].([]any)
-		if !slices.Contains(features, "activity-selection/1") || slices.Contains(features, "dcs-core-relay/2") != want {
+		if !slices.Contains(features, "activity-selection/2") || slices.Contains(features, "scoped-relay/1") != want {
 			t.Fatalf("unexpected Core feature negotiation: %v", features)
 		}
 	}
@@ -301,9 +301,9 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	// Each reconnect negotiates its publication families and saved-action prerequisites afresh.
 	for _, offer := range []struct{ core, device bool }{{true, true}, {false, false}, {true, false}, {false, true}, {true, true}} {
 		conn, w, r := connectCore(appProfile)
-		offered := []string{"dcs-core-relay/1", "device-capabilities/1", "activity-selection/1", "saved-programs/1", "saved-shortcuts/1", "saved-catalog-refresh/1"}
+		offered := []string{"dcs-core-relay/1", "device-capabilities/1", "activity-selection/2", "saved-programs/1", "saved-shortcuts/1", "saved-catalog-refresh/1"}
 		if offer.core {
-			offered = append(offered, "dcs-core-relay/2")
+			offered = append(offered, "scoped-relay/1")
 		}
 		if offer.device {
 			offered = append(offered, "device-capabilities/2")
@@ -311,7 +311,7 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 		send(w, map[string]any{"type": "hello", "version": 3, "request_id": 1, "optional_features": offered})
 		selected, _ := readFrame(r, "hello_reply")["optional_features"].([]any)
 		for _, feature := range offered {
-			want := feature == "activity-selection/1" || (feature == "dcs-core-relay/2" && offer.core) ||
+			want := feature == "activity-selection/2" || (feature == "scoped-relay/1" && offer.core) ||
 				(offer.device && (feature == "device-capabilities/2" || strings.HasPrefix(feature, "saved-")))
 			if slices.Contains(selected, any(feature)) != want {
 				t.Fatalf("hello selected %v for offer %v", selected, offered)
@@ -324,10 +324,8 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	}
 	granted, grantWrite, grantRead := connectCore(appProfile)
 	negotiateCore(grantWrite, grantRead, true)
-	publish := map[string]any{"type": "core_relay_publish_v2", "context": map[string]any{}, "request_id": 2, "core_instance_id": "isolated-core",
-		"capabilities": []any{}, "mission_state": map[string]any{"status": "current", "binding": map[string]any{
-			"core_instance_id": "isolated-core", "mission_id": "fixture-mission", "generation": 1, "player_revision": 1,
-		}}}
+	publish := map[string]any{"type": "core_relay_publish_v2", "context": map[string]any{}, "request_id": 2, "source_instance_id": "isolated-core", "context_scope_id": "one", "availability": "available", "transition_revision": "1", "observation_revision": "1", "observation_validity": map[string]any{}, "capabilities": []any{}}
+	publish["activity_definition"] = map[string]any{"activity_id": "fixture", "definition_revision": "00000000000000000000000000000001", "execution_profile": "scoped-relay/1", "instructions": "Use the fixture."}
 	send(grantWrite, publish)
 	if reply := readFrame(grantRead, "core_relay_publish_reply"); reply["result"] != "ok" {
 		t.Fatal(reply)
@@ -610,7 +608,7 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 			observer, write, read := connectCore(profile)
 			defer observer.Close()
 			send(write, map[string]any{"type": "hello", "request_id": 1, "version": 3,
-				"optional_features": []string{"activity-selection/1", "device-capabilities/2",
+				"optional_features": []string{"activity-selection/2", "device-capabilities/2",
 					"client-activity/1", "client-activity-owner/1", "client-activity-observer/1"}})
 			if initial := readFrame(read, "activity_state"); initial["selection"] != nil {
 				t.Fatal("Training started before owner admission")

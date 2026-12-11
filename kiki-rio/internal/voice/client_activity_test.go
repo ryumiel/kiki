@@ -393,6 +393,7 @@ func TestClientActivityScopedDefinitionIsDeviceOnly(t *testing.T) {
 	frame := object{"type": coreRelayPublish, "request_id": 1, "core_instance_id": "legacy",
 		"capabilities": []any{scoped}, "context": object{}, "mission_state": object{"status": "current",
 			"binding": object{"core_instance_id": "legacy", "mission_id": "test", "generation": float64(1), "player_revision": float64(1)}}}
+	frame = scopedFixture(frame)
 	if validCoreRelayPublication(frame) {
 		t.Fatal("legacy Core publication accepted a client-only descriptor")
 	}

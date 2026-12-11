@@ -27,6 +27,7 @@ type coreRelayCallRef struct {
 }
 
 type coreRelayCall struct {
+	readOnly        bool
 	ref             coreRelayCallRef
 	instance        string
 	moduleScope     string

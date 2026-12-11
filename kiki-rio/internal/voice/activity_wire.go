@@ -7,8 +7,8 @@ import (
 )
 
 const (
-	activityFeature              = "activity-selection/1"
-	coreRelayFeature             = "dcs-core-relay/2"
+	activityFeature              = "activity-selection/2"
+	coreRelayFeature             = "scoped-relay/1"
 	coreActivityFeature          = "core-activity-registration/1"
 	activityRequest              = "activity_request"
 	coreRelayPublish             = "core_relay_publish_v2"
@@ -24,7 +24,7 @@ const (
 
 func isActivityCommand(kind string) bool {
 	switch kind {
-	case clientActivityRequest, activityRequest, coreRelayPublish, coreRelayWithdraw, coreRelayResult, coreRelayTimerElapsed, coreRelayAlertObservation, coreRelayObservationValidity, coreRelayNotice:
+	case clientActivityRequest, activityRequest, coreRelayPublish, coreRelayWithdraw, coreRelayResult, coreRelayObservationValidity, coreRelayNotice:
 		return true
 	}
 	return false
@@ -57,8 +57,8 @@ func (d relayPayloadPolicy) decodeActivityCommand(line []byte, m object, kind st
 		valid = fields(m, "type provider_id publication_id timer_id", "") && operation(m["provider_id"]) &&
 			relayPublicationID(m["publication_id"]) != 0 && activityText(m["timer_id"])
 	case coreRelayObservationValidity:
-		valid = fields(m, "type provider_id publication_id observation_validity", "") && operation(m["provider_id"]) &&
-			relayPublicationID(m["publication_id"]) != 0 && validRelayObservationValidity(m["observation_validity"])
+		valid = fields(m, "type provider_id publication_id context_scope_id observation_revision observation_validity", "") && operation(m["provider_id"]) &&
+			relayPublicationID(m["publication_id"]) != 0 && validStamp(m)
 	case coreRelayNotice:
 		valid = validCoreRelayNotice(m)
 	case coreRelayAlertObservation:
@@ -83,11 +83,11 @@ func validActivityRequest(m object) bool {
 		return false
 	}
 	id, ok := m["activity"].(string)
-	if !ok || !isLegacyActivity(id) {
+	if !ok || !isCapabilityID(id) {
 		return false
 	}
 	const mutation = required + " activity_revision activity"
-	if m["op"] == "start" && legacyCoreActivityID(id) {
+	if m["op"] == "start" && id != LegacyTrainingActivity {
 		_, byRef := m["target_core_ref"]
 		_, byName := m["target_name"]
 		return fields(m, mutation, "target_core_ref target_name") && !(byRef && byName) &&
@@ -102,13 +102,13 @@ func activityText(v any) bool {
 }
 
 func (d relayPayloadPolicy) validCoreRelayPublication(m object) bool {
-	if !fields(m, "type request_id core_instance_id capabilities mission_state context", "previous_publication_id observation_validity activity_definition module_capabilities") || !activityText(m["core_instance_id"]) {
+	if !fields(m, "type request_id source_instance_id capabilities availability context context_scope_id transition_revision observation_revision observation_validity", "previous_publication_id activity_definition module_capabilities") || !activityText(m["source_instance_id"]) || !validStamp(m) || !positiveRevision(m["transition_revision"]) {
 		return false
 	}
 	if value, present := m["activity_definition"]; present {
 		definition, ok := value.(object)
-		metadata, valid := decodeActivityDefinition(definition)
-		if !ok || !valid || !legacyCoreActivityID(metadata.id) || !fields(definition, "activity_id definition_revision instructions", "") {
+		_, valid := decodeDefinition(definition, 8192)
+		if !ok || !valid || definition["activity_id"] == LegacyTrainingActivity || definition["execution_profile"] != coreRelayFeature || !fields(definition, "activity_id definition_revision instructions execution_profile", "") {
 			return false
 		}
 	}
@@ -116,9 +116,6 @@ func (d relayPayloadPolicy) validCoreRelayPublication(m object) bool {
 		if !validRelayModuleCapabilities(value) {
 			return false
 		}
-	}
-	if validity, present := m["observation_validity"]; present && !validRelayObservationValidity(validity) {
-		return false
 	}
 	if ref, present := m["previous_publication_id"]; present && relayPublicationID(ref) == 0 {
 		return false
@@ -130,24 +127,7 @@ func (d relayPayloadPolicy) validCoreRelayPublication(m object) bool {
 	if _, ok := d.descriptors(items, true); !ok || !validPublicationContext(m["context"]) {
 		return false
 	}
-	state, ok := m["mission_state"].(object)
-	if !ok {
-		return false
-	}
-	if state["status"] != "current" && m["module_capabilities"] != nil {
-		return false
-	}
-	if state["status"] == "no_mission" {
-		return len(items) == 0 && len(m["context"].(object)) == 0 && fields(state, "status", "")
-	}
-	if state["status"] == "unavailable" {
-		return len(items) == 0 && len(m["context"].(object)) == 0 && fields(state, "status", "") && relayPublicationID(m["previous_publication_id"]) != 0
-	}
-	binding, ok := state["binding"].(object)
-	return state["status"] == "current" && fields(state, "status binding", "") && ok &&
-		fields(binding, "core_instance_id mission_id generation player_revision", "") &&
-		binding["core_instance_id"] == m["core_instance_id"] && activityText(binding["mission_id"]) &&
-		integer(binding["generation"], 0, maxID) && integer(binding["player_revision"], 0, maxID)
+	return m["availability"] == "available" || m["availability"] == "unavailable" && len(items) == 0 && len(m["context"].(object)) == 0 && m["module_capabilities"] == nil
 }
 
 func validRelayObservationValidity(value any) bool {
@@ -185,9 +165,12 @@ func validCoreRelayResult(m object) bool {
 	} else if m["result"] != "rejected" {
 		return false
 	}
-	validity, present := m["observation_validity"]
+	_, present := m["observation_validity"]
+	if present {
+		required += " context_scope_id observation_revision observation_validity"
+	}
 	discard, hasDiscard := m["notice_discard_id"]
-	return fields(m, required, "observation_validity notice_discard_id") && (!present || validRelayObservationValidity(validity)) &&
+	return fields(m, required, "notice_discard_id") && (!present || validStamp(m)) &&
 		(!hasDiscard || m["result"] == "executed" && !present && operation(discard)) &&
 		operation(m["provider_id"]) && operation(m["conversation_id"]) &&
 		relayPublicationID(m["publication_id"]) != 0 && validCapabilityCallID(m["call_id"])

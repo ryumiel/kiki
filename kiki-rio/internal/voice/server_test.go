@@ -87,6 +87,7 @@ func TestManagedVoicePropagatesShutdownFailures(t *testing.T) {
 }
 
 func (p peer) send(m object) {
+	m = scopedFixture(m)
 	p.t.Helper()
 	if err := encode(p.c, m); err != nil {
 		p.t.Fatal(err)

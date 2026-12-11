@@ -35,7 +35,7 @@ func coreDCSDescriptor(d object) (object, bool) {
 
 func fixtureIntegrationPolicy() IntegrationPolicy {
 	return IntegrationPolicy{
-		Relay: RelayPayloadPolicy{
+		Relay: RelayPayloadPolicy{DefaultActivity: "dcs",
 			ValidObservation:     coremodule.ValidPilotAlertObservation,
 			Purpose:              coremodule.LegacyPublicationPurpose,
 			StructuredDescriptor: coremodule.StructuredRelayDescriptor,

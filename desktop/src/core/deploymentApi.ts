@@ -50,7 +50,7 @@ export type ActivityOperation =
   | { op: "list" }
   | {
       op: "start" | "end";
-      activity: "dcs" | "flight_training";
+      activity: string;
       activity_revision: string;
       target?: { core_ref: string };
     };

@@ -185,7 +185,7 @@ func TestConditionalDestinationIdentityAndGating(t *testing.T) {
 	if (&dcsTurn{commonOnly: true}).offersConditionAlerts() || (&dcsTurn{catalog: &publicationTurn{generalActivity: true}}).offersConditionAlerts() {
 		t.Fatal("general conversation must not advertise DCS conditional tools")
 	}
-	if !(&dcsTurn{catalog: &publicationTurn{mission: true}}).offersConditionAlerts() {
+	if !(&dcsTurn{catalog: &publicationTurn{contextAvailable: true}}).offersConditionAlerts() {
 		t.Fatal("shared DCS must advertise conditional tools")
 	}
 }

@@ -116,6 +116,9 @@ func newRealtimeTransportFixture(t *testing.T, wrap func(net.Listener) net.Liste
 		}
 		ctx = interaction.WithPolicy(ctx, cfg.turnPolicy)
 		cfg.turnPolicy = interaction.Policy{}
+		if cfg.clientPolicy {
+			return serveVoice(WithClientPolicy(ctx), ln, cfg)
+		}
 		return serveTestVoice(ctx, ln, cfg)
 	})
 	t.Cleanup(stop)

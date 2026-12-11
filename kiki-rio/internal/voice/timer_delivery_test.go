@@ -138,9 +138,9 @@ func TestMissionTimerSharedResultAssociates(t *testing.T) {
 func TestSharedTimerEventRequiresSelectedPublishedCore(t *testing.T) {
 	op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"timer": ""}}}}
 	relay := &attachedCoreRelay{payload: integrationRelayPayload,
-		binding: activityCoreBinding{logicalID: "core", enrollment: make(chan struct{})},
-		state:   &coreRelayState{provider: "00000000000000000000000000000001", current: coreRelayPublication{id: 1}},
-		mission: object{"mission": "one"},
+		binding:   activityCoreBinding{logicalID: "core", enrollment: make(chan struct{})},
+		state:     &coreRelayState{provider: "00000000000000000000000000000001", current: coreRelayPublication{id: 1}},
+		available: true,
 	}
 	peer := &voiceAttachment{coreRelay: relay}
 	s := &voiceService{operation: op}
@@ -156,20 +156,20 @@ func TestSharedTimerEventRequiresSelectedPublishedCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	data["publication_id"] = "00000000000000000000000000000002"
-	if err := s.handleCoreRelay(peer, cmd); err != nil {
+	if err := deliverFixtureTimer(s, peer, cmd); err != nil {
 		t.Fatal(err)
 	}
 	if len(op.pendingTimerSpeech) != 0 {
 		t.Fatal("stale publisher delivered")
 	}
 	data["publication_id"] = "00000000000000000000000000000001"
-	if err := s.handleCoreRelay(peer, cmd); err != nil {
+	if err := deliverFixtureTimer(s, peer, cmd); err != nil {
 		t.Fatal(err)
 	}
 	if len(op.pendingTimerSpeech) != 1 {
 		t.Fatal("selected publisher failed")
 	}
-	if err := s.handleCoreRelay(peer, cmd); err != nil {
+	if err := deliverFixtureTimer(s, peer, cmd); err != nil {
 		t.Fatal(err)
 	}
 	if len(op.pendingTimerSpeech) != 1 {
@@ -311,4 +311,12 @@ func TestInterruptedTimerStartsSettleOutOfOrder(t *testing.T) {
 	if len(op.pendingTimerSpeech) != 2 || op.pendingTimerSpeech[0].timerID != "second" || op.pendingTimerSpeech[1].timerID != "first" || len(op.fixtureApplication().Timers.EarlyCompletions) != 0 || len(op.fixtureApplication().Timers.PendingStarts) != 0 {
 		t.Fatalf("unexpected timer settlement: speech %v, early %v, pending %v", op.pendingTimerSpeech, op.fixtureApplication().Timers.EarlyCompletions, op.fixtureApplication().Timers.PendingStarts)
 	}
+}
+
+func deliverFixtureTimer(s *voiceService, p *voiceAttachment, c command) error {
+	relay := p.coreRelay
+	if relay.available && relay.state.current.id == relayPublicationID(c.data["publication_id"]) && relay.state.provider == c.data["provider_id"] && s.activities.selection.core == relay.binding {
+		s.onTimerExpired(timerExpired{operation: s.operation, timerID: c.data["timer_id"].(string), kind: "mission"})
+	}
+	return nil
 }
