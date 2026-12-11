@@ -28,8 +28,10 @@ A current required model or speech failure also retires the drill.
 
 The Training module can validate semantic decisions while Rio applies the same
 operation, turn, cancellation and playback rules to any client activity.
-The Director can release a provisional phrase as the model runs. The owner
-confirms the complete result before the delivery can earn playback credit.
+Only a clarification response to a finalized turn can supply a provisional
+phrase for early playback. The owner checks the final action, speed and
+text prefix before accepting the result. Playback credit also requires a
+validated receipt for the current reservation.
 The Assessor runs in a separate private lane so a slow advisory leaves the
 Director and playback available.
 
