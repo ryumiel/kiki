@@ -82,12 +82,12 @@ func validActivityRequest(m object) bool {
 	if m["op"] != "start" && m["op"] != "end" || !validVoiceRevision(m["activity_revision"]) {
 		return false
 	}
-	policy, ok := legacyActivity(m["activity"])
-	if !ok {
+	id, ok := m["activity"].(string)
+	if !ok || !isLegacyActivity(id) {
 		return false
 	}
 	const mutation = required + " activity_revision activity"
-	if m["op"] == "start" && policy.core {
+	if m["op"] == "start" && legacyCoreActivityID(id) {
 		_, byRef := m["target_core_ref"]
 		_, byName := m["target_name"]
 		return fields(m, mutation, "target_core_ref target_name") && !(byRef && byName) &&

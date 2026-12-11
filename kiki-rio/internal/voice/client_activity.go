@@ -65,7 +65,7 @@ func validClientActivityRequest(m object) bool {
 	if !operation(m["conversation_id"]) {
 		return false
 	}
-	if !isCapabilityID(m["activity_id"]) || !operation(m["definition_revision"]) || !legacyAllowsClientActivity(m) {
+	if !isCapabilityID(m["activity_id"]) || !operation(m["definition_revision"]) || m["activity_id"] == legacyCoreActivity {
 		return false
 	}
 	switch m["op"] {

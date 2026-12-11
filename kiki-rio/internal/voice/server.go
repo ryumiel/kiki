@@ -1079,7 +1079,7 @@ func (s *voiceService) attach(conn net.Conn) bool {
 }
 
 func (s *voiceService) readAttachment(p *voiceAttachment, shared bool) {
-	err := s.config.relayPayload.readVoiceCommands(p.conn, shared, func(c command) bool {
+	err := s.config.relayPayload.readVoiceCommands(p.conn, shared, s.config.clientPolicy, func(c command) bool {
 		if !s.post(s.ctx, readCommand{p, c}) {
 			return false
 		}
@@ -1130,7 +1130,7 @@ func (s *voiceService) claimMediaOwner(p *voiceAttachment) {
 	s.broadcastVoiceState(p)
 }
 
-func (d relayPayloadPolicy) readVoiceCommands(conn net.Conn, shared bool, forward func(command) bool) error {
+func (d relayPayloadPolicy) readVoiceCommands(conn net.Conn, shared, requireShared bool, forward func(command) bool) error {
 	if err := conn.SetReadDeadline(time.Now().Add(helloTimeout)); err != nil {
 		return err
 	}
@@ -1153,6 +1153,12 @@ func (d relayPayloadPolicy) readVoiceCommands(conn net.Conn, shared bool, forwar
 				return writeMessage(conn, object{
 					"type": "hello_reply", "request_id": c.data["request_id"],
 					"version": wireVersion, "result": "invalid", "reason": "unsupported_version",
+				}, voiceWriteTimeout)
+			}
+			if requireShared && !shared {
+				return writeMessage(conn, object{
+					"type": "hello_reply", "request_id": c.data["request_id"], "version": wireVersion,
+					"result": "invalid", "mode": "general", "reason": "protected_shared_required",
 				}, voiceWriteTimeout)
 			}
 			if err = conn.SetReadDeadline(time.Time{}); err != nil {
@@ -2763,6 +2769,13 @@ func (s *voiceService) finishGeneration() {
 		s.generation.stop()
 		s.generation = nil
 	}
+}
+
+func (op *voiceOperation) activityPlaybackFailureReason() string {
+	if op != nil && op.activityOwner != nil {
+		return "activity_playback_unavailable"
+	}
+	return "provider_lost"
 }
 
 func (s *voiceService) lose() { s.loseReason("provider_lost") }

@@ -257,12 +257,12 @@ for host management.
 
 `base-definition/1` is negotiated in the protected shared hello independently
 of voice handoff, activity ownership, and native speech support. An enrolled
-managed peer or a verified supervised peer can opt into the base definition
-path by sending a base definition request. Registering a definition makes that
-path authoritative for public turns without a selected activity. Before the
-first registration and after retirement, that path reports
-`definition_required`. Existing clients that have yet to adopt base definition
-authoring can use the transitional General path before the first registration.
+managed peer or a verified supervised peer can send a base definition request.
+Realtime General requires an authorized definition. Before registration and
+after retirement, Rio reports `definition_required`. A legacy attachment that
+negotiates non-shared framing receives `protected_shared_required` in its v3
+hello reply. Pair through a current native Frontend to use realtime voice.
+Deterministic fixtures retain their non-shared transport.
 
 One authenticated attachment authors the definition for a conversation. A second
 registration conflicts while it is active. The same author can replace or
@@ -734,12 +734,12 @@ Rio verifies the proof before using the domain
 result and tracks it until dependent playback finishes. The model receives
 the domain result. See the [Core tool read contract](core-rio.md#validity-of-a-tool-read).
 
-Only a current verified Core read may publish a `purpose` of `mission_time` or
-`flight_status`; each can occur once per catalog. The mission-time purpose
-defines output `status` (current, stale or unavailable). Only a current result
-carries a 24-hour `display` string in HH:MM:SS. A v2 read belongs to its turn;
-expire it before the next input and retire pending speech when the original
-scope is superseded. Settle already-sent actions against their original call.
+The current Integration definition tells the model when to use the mission
+clock or flight-status tool. Its result declares availability. A current
+clock result carries a 24-hour display string. A v2 read belongs to its turn.
+It expires before the next input, and its pending speech retires when the
+original scope is superseded. Already-sent actions settle against their
+original calls.
 
 Rio captures the selected Core publication and eligible device reads before
 committing the voice input. OpenAI receives the captured function schemas on
@@ -758,12 +758,9 @@ including when the final aircraft has the same label as a prior publication.
 Provider context is attributed display data. Generic device reads default to
 the capture device; a remote read requires a uniquely named device.
 
-Separately configured direct DCS transport and Integration-owned direct voice
-attachments use their existing observation and action permissions. A shared
-conversation never obtains direct DCS tools when a publication is empty or
-its feature was not negotiated. Each write uses its original settlement
-identity. Read results retire with their publication and expire from model
-history before the next input.
+Core tool availability follows the current verified publication. Each write
+settles under its original identity. Read results retire with their
+publication and expire from model history before the next input.
 
 When the verified local Core is still running and DCS observation becomes
 unavailable, Integration publishes `mission_state: {"status":"unavailable"}`

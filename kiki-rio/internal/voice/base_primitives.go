@@ -63,8 +63,8 @@ func (s *voiceService) runBasePrimitive(g *generation, call *dcsToolCall, args o
 func (s *voiceService) runConversationActivity(g *generation, args object, start bool) object {
 	activity, _ := args["activity"].(string)
 	target, hasTarget := args["target_name"]
-	policy, known := legacyActivity(activity)
-	if !known || !fields(args, "activity", "target_name") || hasTarget && !(start && policy.core && activityText(target)) {
+	if !isLegacyActivity(activity) || !fields(args, "activity", "target_name") ||
+		hasTarget && !(start && legacyCoreActivityID(activity) && activityText(target)) {
 		return object{"result": "invalid"}
 	}
 	if g.activityRevision != s.activities.selectionRevision {

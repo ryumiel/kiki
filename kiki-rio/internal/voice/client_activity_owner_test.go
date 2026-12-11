@@ -748,8 +748,8 @@ func TestClientActivityOwnerFailedSpeechRetiresDrill(t *testing.T) {
 
 func TestClientActivityOwnerPlaybackDeadlineRetiresIncompleteOutput(t *testing.T) {
 	for _, tc := range []struct{ activity, reason string }{
-		{LegacyTrainingActivity, "training_voice_unavailable"},
-		{"workspace-playback", "provider_lost"},
+		{LegacyTrainingActivity, "activity_playback_unavailable"},
+		{"workspace-playback", "activity_playback_unavailable"},
 	} {
 		t.Run(tc.activity, func(t *testing.T) {
 			cfg := activityOwnerFixtureConfig()

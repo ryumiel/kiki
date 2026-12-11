@@ -4065,7 +4065,7 @@ impl Worker {
                     update_snapshot(&self.snapshot, |s| {
                         s.core_ready = value["core"] == "ready";
                         if s.input_ready && s.output_ready {
-                            s.recovery = recovery_guidance(reason).unwrap_or_else(|| {
+                            s.recovery = activity_recovery_guidance(reason, s).unwrap_or_else(|| {
                                 format!("Voice operation ended ({reason}). Explicitly Start a new operation when ready.")
                             });
                         }
@@ -4077,7 +4077,7 @@ impl Worker {
                     s.core_ready = value["core"] == "ready";
                     s.provider_ready = !self.end_fenced && value["provider"] == "ready";
                     if s.input_ready && s.output_ready {
-                        if let Some(guidance) = recovery_guidance(reason) {
+                        if let Some(guidance) = activity_recovery_guidance(reason, s) {
                             s.recovery = guidance;
                         }
                     }
@@ -4327,7 +4327,9 @@ impl Worker {
             };
             if !version_matches || !mode_matches || result != "ok" {
                 self.disconnect(
-                    if !version_matches || value["reason"] == "unsupported_version" {
+                    if value["reason"] == "protected_shared_required" {
+                        "Rio requires a protected shared connection. Update both peers and select the paired profile."
+                    } else if !version_matches || value["reason"] == "unsupported_version" {
                         "Rio native client version is incompatible. Update both Rio and the client"
                     } else {
                         "Rio denied native attachment"
@@ -4619,7 +4621,7 @@ impl Worker {
             let reason = value["reason"].as_str().unwrap_or("unknown");
             update_snapshot(&self.snapshot, |s| {
                 if reason != "definition_required" || s.general_definition_required != Some(true) {
-                    s.recovery = recovery_guidance(reason)
+                    s.recovery = activity_recovery_guidance(reason, s)
                         .unwrap_or_else(|| format!("Rio {result}: {reason}"));
                 }
             });
@@ -4640,7 +4642,8 @@ impl Worker {
             } else {
                 let reason = value["reason"].as_str().unwrap_or("unknown");
                 Err(unavailable(
-                    recovery_guidance(reason).unwrap_or_else(|| format!("Rio {result}: {reason}")),
+                    activity_recovery_guidance(reason, &self.snapshot.lock())
+                        .unwrap_or_else(|| format!("Rio {result}: {reason}")),
                 ))
             };
             let _ = reply.send(response);
@@ -6204,6 +6207,18 @@ impl Drop for Worker {
     }
 }
 
+fn activity_recovery_guidance(reason: &str, snapshot: &ClientSnapshot) -> Option<String> {
+    if reason == "activity_playback_unavailable"
+        && snapshot.shared_activity.as_ref().is_some_and(|activity| {
+            activity.selection == Some(kiki_desktop_contracts::activity::Selection::FlightTraining)
+                || activity.unavailable_client_activity.as_deref() == Some("flight_training")
+        })
+    {
+        return recovery_guidance("training_voice_unavailable");
+    }
+    recovery_guidance(reason)
+}
+
 fn recovery_guidance(reason: &str) -> Option<String> {
     match reason {
         "definition_required" => Some("Register a base definition with Rio before starting conversation.".into()),
@@ -6213,6 +6228,9 @@ fn recovery_guidance(reason: &str) -> Option<String> {
         "configure_native_provider" | "provider_unavailable" | "PROVIDER_LOST" => Some(format!(
             "Rio provider unavailable ({reason}). Check the provider configuration, credentials/authentication and connection in Rio, then explicitly Start a new operation."
         )),
+        "activity_playback_unavailable" => Some(
+            "Activity playback unavailable. Check the activity's voice service, then explicitly Start a new operation.".into(),
+        ),
         "training_voice_unavailable" => Some(
             "Training tower audio unavailable. On the Rio host, verify the Kokoro runtime, model and English voice resources. On Apple Silicon, check RIO_TRAINING_SWIFT_DIR or reinstall the Training runtime beside Rio. If the foreground Rio diagnostic reports a stalled synthesis, relaunch Rio. Then explicitly Start a new operation.".into(),
         ),
@@ -12300,6 +12318,26 @@ mod tests {
             }
         }
         assert!(recovery_guidance("secret credential detail").is_none());
+    }
+
+    #[test]
+    fn activity_playback_failure_guidance_uses_native_activity_state() {
+        let source = snapshot(Path::new("/private/tmp/unused.sock"));
+        let mut snapshot = source.lock();
+        let reason = "activity_playback_unavailable";
+        assert!(activity_recovery_guidance(reason, &snapshot)
+            .unwrap()
+            .contains("Activity playback unavailable"));
+        snapshot.shared_activity = Some(kiki_desktop_contracts::activity::Snapshot {
+            activity_revision: 1,
+            state_revision: 2,
+            selection: None,
+            unavailable_client_activity: Some("flight_training".into()),
+            cores: Vec::new(),
+        });
+        assert!(activity_recovery_guidance(reason, &snapshot)
+            .unwrap()
+            .contains("Kokoro"));
     }
 
     #[test]
