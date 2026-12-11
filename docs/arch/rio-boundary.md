@@ -20,7 +20,7 @@ serves the host OS account. The macOS Frontend can select the standalone
 service with an [explicit v3 loopback endpoint](../ipc/remote-client.md#run-v3-on-one-mac).
 The [v3 lifecycle](../ipc/rio-voice-v3.md#provider-and-client-migration-requirements)
 defines End, detachment and recovery for that connection. Managed attachment and
-shared-session membership follow the [migration sequence](../roadmap/kiki-rio.md).
+shared-session membership follow the [shared voice contract](../ipc/rio-voice-v3.md).
 
 In the shared-service design, Frontend is the general client and Integration
 is the specialized Windows DCS/VR client. Each owns its UI, devices, prompt
@@ -62,8 +62,9 @@ Core also owns observed mission occurrence and player Binding. Its
 atomically withdraw stale facts and fence unsent actions. Integration interprets
 the binding and publishes an opaque scope, observation stamps and a transition.
 Rio checks the authenticated owner, publication and scope before admitting a
-turn. It applies the supplied transition to outstanding work and history.
-A seat change can retain discussion while a new mission resets it. General
+turn. Seat changes and mission changes both advance the transition revision.
+Rio fences stale work using those identifiers without interpreting simulator
+fields. A validity update alone does not create a new context. General
 and Training need no simulator binding.
 
 Fixed navigation uses the same [read-only query ownership](../ipc/core-rio.md#fixed-references-and-relative-geometry).

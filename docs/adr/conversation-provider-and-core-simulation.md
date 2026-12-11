@@ -43,7 +43,10 @@ transport does not transfer conversation or Core authority.
 client lifecycle and action-observation requirements.
 
 The standalone Go CLI defaults to `deterministic`. Select `openai` or `grok`
-explicitly for a live provider. App launches use the saved provider setting.
+explicitly for a live provider. Windows Integration uses its
+saved selection for the supervised process. Frontend's local recovery starts
+a deterministic service when Rio is absent. See [local lifecycle](../ipc/rio-local-lifecycle.md)
+for managed and protected launch options.
 Changing provider requires a new session/restart. Failures never switch provider,
 credentials or billing route automatically. Native provider media stays inside
 Rio's service boundary, while physical capture and audible playback belong to the

@@ -109,7 +109,7 @@ retain the existing cockpit/action path; absence does not reinterpret legacy
 payloads as version 1.
 
 The snapshot's `mission_timer_completions` contains up to 128 recently
-completed timer IDs for the current mission generation. A reconnecting Rio can
+completed timer IDs for the current mission generation. A reconnecting Integration can
 match these IDs against its pending reminders and deduplicate them against live
 completion events. IDs are unique across Core restarts. Mission replacement
 withdraws the previous generation's completions.
@@ -129,7 +129,8 @@ sortie and mission time. Integration uses those facts to mark a comparison point
 save a requested note. A transition from airborne to weight on wheels marks
 a landing. The first subsequent qualified mission-clock sample timestamps
 the detection (`first_post_wow_sample`). Any associated fuel sample carries
-its own mission timestamp. Core owns these observations, and Integration owns\nretention and retrieval of the pilot's notes.
+its own mission timestamp. Core owns these observations, and Integration owns
+retention and retrieval of the pilot's notes.
 
 The authenticated SSE stream starts with a `context_event` snapshot before replay
 or live delivery. Later context snapshots carry their own Core-instance/event
@@ -239,7 +240,7 @@ supports a proximity report.
 
 `query_cockpit` uses the authenticated HTTP query endpoint, separately from action
 dispatch. Its selector comes from the [context contract](../../contracts/context.schema.json);
-Rio supplies the captured turn's aircraft/profile and Binding. Search returns
+The direct caller supplies the captured aircraft/profile and Binding. Search returns
 catalog candidates, never an automatically selected reading. Broad system reads
 return bounded interpreted rows and explicit omissions with narrowing advice.
 Core reads the catalog, source health and reconstructed indications under the
@@ -252,8 +253,8 @@ Reviewed empirical and source-model display estimates retain explicit mapping,
 display-validity and accuracy limits. Extrapolated or unqualified estimates remain
 unavailable.
 
-Rio's `ReadOnlyTurn` owns the common three-attempt budget across query domains,
-five-second deadlines and original-result retention for that submitted turn.
+The [Go Core module](../../kiki-rio/internal/coremodule/turn.go) bounds
+reads per turn, applies the caller's deadline and retains original results.
 Invalid attempts consume budget. A repeated call ID with identical arguments
 returns its original observation, including unavailable/timeout results; changed
 arguments are invalid. Both provider paths cancel pending reads on interruption,
@@ -270,8 +271,7 @@ HTTP 400, binding/profile conflicts 409 and unsupported queries 426. Source
 unavailability uses HTTP 200 with qualified null data. The loopback test
 `cargo test -p kiki-api detailed_cockpit_http -- --nocapture` measures 20 sequential
 authenticated local calls, reporting median and p95 duration independently of
-provider latency. Rio's `context-query.test.ts` measures the client against a local
-fixture; neither test establishes live DCS timing or a provider round trip.
+provider latency. This measures neither live DCS timing nor a provider round trip.
 
 ### Ownship reads
 
@@ -331,11 +331,9 @@ reference identity/revision and the actual admitted ownship observation identity
 which can precede the enclosing query observation. Missing fresh position prevents
 geometry even when magnetic heading is available.
 
-Rio accepts navigation through the common read-only turn client. Before first
-completion is cached, its domain qualifier rejects changed reference revisions,
-withdrawn source health and obsolete mission/player scope. A duplicate call keeps
-that original qualified outcome. Rio does not recompute geometry, refresh an old
-result silently or introduce another per-domain call budget.
+Core qualifies navigation results against reference revisions and source
+health. Integration publishes the observation proof. Rio checks the scope and
+dependencies before using a read. A late result cannot restore old evidence.
 
 Version-1 Rio actions use `context_id: "rio-context-v1"` and mandatory
 `expected_context`. Other clients keep their existing interfaces. Core compares
@@ -351,17 +349,11 @@ producer token or wire identity. A stale unsent action produces `context_changed
 outcome cannot be retracted or automatically replayed. This is not atomicity with
 a simulator transition Core has not observed.
 
-Rio cancels old turns, continuations and queued output on mission/generation
-changes and resets provider history. A native DCS operation ends at that boundary;
-the pilot can start a new operation after synchronization. Seat-only invalidation
-cancels the obsolete cockpit-bearing response and unsent tools without replacing
-discussion history. Future turns replace transient cockpit instructions with a
-fresh baseline or explicit unavailability, treating earlier discussion as historical.
-Already-sent outcomes remain retained under the existing outcome lifecycle.
-If Core's `context_changed` rejection arrives before the lifecycle event, Rio
-still cancels that stale turn immediately. Until a fresh Binding arrives, later
-explicit questions receive unavailability; Rio does not continue from the old
-baseline or retry the rejected request.
+Integration assigns a fresh scope when mission, generation or player
+revision changes. Rio checks the original scope before admitting pending
+work. It cannot reuse stale context or replay an old action. Already-sent
+outcomes retain their original operation identity. See the
+[scoped relay](rio-voice-v3.md#dcs-core-relay) for ordering and validity.
 
 ### Mission reference queries
 
@@ -972,7 +964,7 @@ Current reason vocabulary (source of truth: `DisconnectReason` in
 | Reason                  | Rio disposition | Meaning |
 |-------------------------|-----------------|---------|
 | `version_mismatch`      | **FATAL** (latch) | Client contract version does not match Core's. Permanent until one side is upgraded. |
-| `auth_failed`           | **TRANSIENT** (retry) | Token missing or did not verify. Retried to cover the **startup race**: Rio can be launched before Core writes `$KIKI_DATA_DIR/ipc-token`, so Rio's initial `loadIpcToken()` returns null and the first handshake fails. File-discovery connections re-read the token on each retry and pick it up once Core has written it; explicitly supplied tokens remain fixed. The Core token itself is one-shot per process lifetime per [ADR-011](../adr/ipc-authentication.md); a statically-wrong token will never self-correct and will burn retries until the operator restarts. |
+| `auth_failed` | **TRANSIENT** (retry) | Token missing or invalid. File discovery can race startup. A fixed incorrect token needs correction. See [IPC authentication](../adr/ipc-authentication.md). |
 | `pre_handshake_message` | **FATAL** (latch) | Client sent a non-handshake envelope before authenticating. Indicates a Rio bug — no recovery without a code change. |
 | `invalid_frame`         | **FATAL** (latch) | Client sent a structurally-invalid frame that Core could not process: oversized text (> `MAX_INBOUND_TEXT_BYTES`, any auth state), or one of the following **pre-auth only** conditions — invalid JSON, unknown envelope `type`, envelope schema mismatch, or a binary frame on the control port. Authenticated invalid-JSON/schema and unknown-type frames are silently logged-and-ignored (forward-compat for additive envelopes). Consolidated umbrella reason; the specific cause is logged Core-side. A compatible Rio build never produces any of these, so Rio latches to surface the bug rather than burn reconnect cycles. |
 
@@ -991,53 +983,23 @@ This is why `invalid_frame` is FATAL: a compatible Rio will only ever produce
 the trigger conditions as a result of a Rio bug, never as a result of a
 legitimate protocol evolution.
 
-Rio additionally performs a **defensive client-side version check** on the
-server's inbound handshake envelope: if `version` does not match
-`CONTRACT_VERSION`, Rio latches locally without waiting for the shutdown
-envelope. This covers two cases the envelope alone cannot: (1) envelope-
-loss races where the shutdown frame does not flush before the socket
-drops, and (2) older Core binaries that predate the shutdown envelope.
+Direct clients should check the server handshake version even if the
+shutdown frame is lost during disconnect.
 
 ## Env Propagation (Supervisor-Spawned Rio)
 
-When Rio is spawned as a child by the Core runtime supervisor, Core injects
-five environment variables into the Rio child from the same `NetworkConfig`
-snapshot that Core's own listeners bound with. This guarantees Rio dials the
-host/ports Core is actually bound to — even when the override lives only in
-the app-data `.env` file (which the parent shell does not see).
-
-Injected vars:
-
-- `CORE_BIND_ADDR` — Core's bind host. Passed through raw so Rio's own
-  Agent-WS and Audio-WS listeners bind to the same address.
-- `CORE_WS_URL` — control dial URL (`ws://<host>:<ws_port>`). The dial host
-  equals `network.bind_host` in every case except `0.0.0.0`, which rewrites
-  to `127.0.0.1` because a listen wildcard is not a valid dial target. A
-  loopback IP (including aliases like `127.0.0.2`) or a specific LAN IP
-  passes through as-is, because a socket bound to a specific interface only
-  accepts connections arriving on that interface — dialing loopback would
-  fail when Core is bound only to a LAN address.
-- `CORE_AUDIO_WS_URL` — audio dial URL, same normalization as `CORE_WS_URL`.
-  Derived from the same snapshot that the handshake advertises as
-  `audio_ws_port`, so the port values remain consistent by construction.
-  (Behavioral caveat: if Core's audio listener fails to bind, the handshake
-  omits `audio_ws_port` but `CORE_AUDIO_WS_URL` is still injected; the
-  operator sees the bind failure in Core's logs, not via env absence.)
-- `CORE_HTTP_URL` — HTTP/SSE dial URL (`http://<host>:<http_port>`), same
-  dial-host normalization as `CORE_WS_URL`. Unlike `audio_ws_port`, the
-  HTTP port is **not** advertised in the control handshake: an HTTP bind
-  failure disables the server entirely rather than degrading gracefully,
-  so Rio observes the symptom via connection refused on the dialed URL
-  rather than via handshake absence.
-- `RIO_ENABLE_CAPABILITY_STREAM` — bridged from Core's
-  `core.enable-capability-stream`, emitted as `"true"` or `"false"`. Rio's
-  reader accepts the permissive truthy set.
+The [supervisor tests](../../crates/kiki-runtime/src/supervisor/process.rs)
+retain `inject_core_network_env` under `#[cfg(test)]` to exercise dial-host
+normalization for compatibility clients. These test URLs are not production
+launch instructions. Supervised Go Rio receives scoped publications from
+Integration over the [verified relay](rio-voice-v3.md#dcs-core-relay).
+Core validates calls against its current binding before execution.
 
 ## Invariants & Edge Cases
 
 - **Ports**: The Rust Core listens on a control WS port (default `7200`, JSON-only; override via `core.ws-port` / `CORE_WS_PORT`), an HTTP/SSE port (default `7201`; override via `core.http-port` / `CORE_HTTP_PORT`), and an audio WS port (default `7202`, owned binary operations and JSON notifications; override via `core.audio-ws-port` / `CORE_AUDIO_WS_PORT`). All three ports are resolved once at bootstrap into a single `NetworkConfig` snapshot.
 - **Trace Correlation**: All request-response pairs MUST share the same `trace_id`.
-- **Reconnect Behavior**: Rio uses exponential backoff (3s base → 30s ceiling, 1.5× growth) for transient disconnects, and latches permanently on fatal shutdown reasons.
+- **Reconnect behavior**: Re-establish a verified attachment and current publication before admitting new calls.
 - **Port Conflicts**: If the configured control WS port is occupied, the Core will log an error and exit; it does not automatically hunt for open ports to ensure predictability.
 
 For field-level validation, always defer to schemas in [contracts/](../../contracts/).
