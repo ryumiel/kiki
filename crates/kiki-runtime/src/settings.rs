@@ -200,7 +200,7 @@ fn migrate_settings_to_v3(settings: &mut Settings) {
 /// Loads settings from an explicit file path.
 ///
 /// If the file does not exist, default v3 settings are returned.
-/// No legacy-path migration is performed — use [`get_settings`] for that.
+/// Neither this reader nor [`get_settings`] migrates legacy file paths.
 pub fn get_settings_from(path: &Path) -> Result<Settings, SettingsError> {
     let content = match fs::read_to_string(path) {
         Ok(c) => c,

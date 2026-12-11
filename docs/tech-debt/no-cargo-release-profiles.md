@@ -39,4 +39,4 @@ Medium
 
 ## Related Docs
 
-- [docs/roadmap/ci-and-contract-confidence.md](../roadmap/ci-and-contract-confidence.md)
+- [Release pipeline](../roadmap/release-and-distribution-pipeline.md)

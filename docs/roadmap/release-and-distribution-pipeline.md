@@ -9,7 +9,9 @@ Kiki can be built, versioned, and distributed to users through an automated pipe
 
 ## Why This Is A Roadmap Item
 
-The project currently has no release automation, no changelog, no binary distribution CI, and no auto-update mechanism. Validation CI already covers dependency auditing, but shipping a binary to users today still requires manual builds on a local machine with no reproducibility guarantee. This spans multiple PRs across CI, Cargo configuration, Tauri updater config, version governance, and potentially a signing infrastructure.
+The manual [Release Candidate Qualification workflow](../../.github/workflows/release-qualification.yml)
+checks a candidate. Packaging, signing, publication and updates still need
+a reproducible release process. Build tuning is a separate decision.
 
 ## Current Status
 
@@ -46,8 +48,7 @@ The project currently has no release automation, no changelog, no binary distrib
 ## Dependencies
 
 - [Tech debt: no-cargo-release-profiles](../tech-debt/no-cargo-release-profiles.md) — must be resolved before release builds
-- [docs/ci/pipeline-architecture.md](../ci/pipeline-architecture.md) — existing CI architecture
-- [Roadmap: CI and Contract Confidence](ci-and-contract-confidence.md) — `cargo audit` and benchmark integration align with this item
+- [CI architecture](../ci/pipeline-architecture.md) covers existing validation and qualification.
 
 ## Exit Criteria
 

@@ -12,7 +12,7 @@ do not substitute for physical evidence.
 
 An iOS client connects to Rio on a user-managed local network. Kiki provides
 client UI, PTT capture, and playback while Rio retains provider credentials,
-conversation ownership, and domain execution authority.
+conversation ownership and task admission. Core owns simulator execution.
 
 The first network delivery supports local-network use only. Users who need
 access from elsewhere arrange their own VPN or Tailscale connection. Kiki does
@@ -21,12 +21,10 @@ public internet exposure, NAT traversal, relays, or a hosted service.
 
 ## Protocol reuse
 
-Use the existing [native-client v2 contract](../ipc/native-client.md), codecs,
-shared fixtures, and session lifecycle as the application protocol for the
-network path. Implement a transport adapter and explicit connection/access
-rules, not a parallel message schema or session state machine. Retain existing
-message shapes and limits unless concrete implementation or test evidence shows
-a necessary change; update the shared authority and affected consumers together.
+Paired clients use [protected Go Rio v3](../ipc/rio-voice-v3.md).
+Negotiate features on the authenticated connection. The retained
+[native-client v2 contract](../ipc/native-client.md) describes the separate
+compatibility adapter and its shared message shapes and limits.
 
 Unix-socket paths, permissions, and macOS ACL checks are local transport rules.
 They do not authenticate a network peer. The registered
@@ -54,24 +52,19 @@ credential ownership and rejection of invalid or stale inputs. Do not add
 seamless device handoff, multi-user hosting, or background/lock-screen operation
 unless the bounded iOS design identifies it as necessary for initial use.
 
-Training state stays entirely on the Host: active card, drill progress, expected
-response, and evaluation. iOS sends voice/control input and receives responses;
-it does not maintain a training-state replica or synchronize progress. No
-training-specific state protocol is required. The iOS delivery qualifies both
-General conversation and one already-qualified local training drill through the
-same client voice path.
-
-Connection loss ends the voice operation under the existing bounded-loss rules.
-For the first training delivery, the interrupted drill is abandoned; reconnect
-requires explicit Start and a fresh drill. Do not resume or replay pending
-speech. Persistent progress, offline training, cross-Host progress, and seamless
-device handoff are outside this delivery.
-
-Remote client design can proceed against General voice chat. A real training
-journey is a final qualification input, not a prerequisite for client transport
-design or a reason to introduce a remote training-state system.
+On the protected path, the [native Training owner](../adr/standalone-training-state-ownership.md)
+holds the active scene, expected response and drill progress. A voice-only
+attachment carries media and playback receipts without replicating the scene.
+A media handoff can preserve the drill while its owner remains attached.
+Owner loss requires fresh selection and Start. Do not replay pending speech
+or restore progress from a previous owner.
 
 ## Qualification boundaries
+
+The original v2 qualification below covers its recorded configuration.
+For protected sessions, test owner loss separately from voice interruption
+using the [shared conversation scenarios](shared-rio-conversation.md#acceptance-scenarios).
+
 
 The remote path must first be verified on one Mac through separate client and
 Host processes using the intended remote transport over loopback. Verification
@@ -120,27 +113,21 @@ Connection, lifecycle, and wire choices are resolved together. Document transpor
 and access assumptions before implementing affected behavior; unresolved
 architecture or access-policy choices are explicit decisions, not silent runtime
 defaults. A separate design-only issue or fully completed wire specification is
-not required. Existing message authority remains with the native-client contract;
-document the network transport and access differences alongside implementation.
-Client and Host must use the same supported remote protocol version; reject
-mismatches explicitly before operation admission. No backward compatibility,
-version negotiation, or old-peer fallback is required. Do not silently expose
+not required. The selected transport determines message authority. Reject incompatible
+peers before operation admission. Do not silently expose
 the private Unix socket endpoint or assume its filesystem trust applies to
 network connections.
 
 Acceptance examples must cover connection, Start/PTT/playback, interruption,
 End, unavailable Host, version mismatch, and disconnect followed by explicit
-recovery. Include one Host-owned training drill and fresh-drill recovery after
-connection loss, without a client-side training replica. Define
+recovery. Include a Training drill and fresh-drill recovery after owner loss. Define
 what requires Mac protocol conformance, Mac voice verification, simulator tests,
 and physical Mac/iOS qualification as defined above.
-The implemented transport is plaintext TCP with no authentication or encryption;
-a configured destination is not an authenticated Host. One selected listener
-feeds the existing single-owner session. See the
+The retained v2 TCP transport is plaintext. Use protected v3 for paired
+clients. See the
 [remote guide](../ipc/remote-client.md) for access rules, runnable exchanges,
 rejection evidence and qualification limits.
 
 The [remote-client deployment ADR](../adr/remote-client-deployment.md) owns the
-client-only and network-scope decisions. The [platform roadmap](../roadmap/pluggable-platform-architecture.md)
-owns delivery order; [General voice chat](general-voice-chat.md) owns its existing
+client-only and network-scope decisions. [General voice chat](general-voice-chat.md) owns its existing
 mode and readiness behavior.

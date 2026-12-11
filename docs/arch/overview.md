@@ -28,7 +28,7 @@ The system follows a **domain crates + runtime wrappers** architecture with a se
 1. **Domain and API crates** (`kiki-core`, `kiki-dcs`, `kiki-speech`, `kiki-api`) - Authoritative local logic, telemetry/domain adapters, speech grammars, unified state shaping, and contract-bound HTTP/SSE surfaces.
 2. **Platform runtime** (`crates/kiki-runtime/`) - Long-lived supervisor for audio, PTT, speech wiring, DCS/VAICOM ingest, overlay broadcast bootstrap, settings, and bridge services. Compiles without Tauri. Used by both desktop and headless wrappers.
 3. **Wrappers and operator entry points** (`kiki-desktop`, `kiki-headless`, `kiki-cli`, `kiki-tools`) - Fixed Tauri Frontend and Integration targets, client-only iOS entry, headless runtime host, and CLI/ops tools.
-4. **Rio** (`kiki-rio/`) - Go service handling voice-agent orchestration, AI fallback, and Core IPC.
+4. **Rio** (`kiki-rio/`) - Go service managing conversation, provider sessions and tool admission.
 
 On Windows, `kiki-runtime` bootstraps a typed overlay broadcast, the desktop app subscribes to it, and `kiki-vr` provides a Send+Sync `VrOverlayHandle` that renders overlay payloads on a dedicated thread. `kiki-vr` translates `kiki-core` overlay contracts into atlas updates via `kiki-vr-compositor` and publishes them to named shared memory for the OpenXR API layer (`openxr-layer/`).
 
@@ -36,7 +36,7 @@ The iOS entry in `kiki-desktop` initializes only Rio client commands and shared
 presentation. The Rust worker connects to the Host over TCP. Native Swift owns
 iOS permissions and foreground audio. Rio manages provider sessions, and the
 protected native Training module owns the drill on its authoring attachment.
-Core remains a Host-side DCS boundary. See the [Rio boundary](rio-boundary.md)
+Integration connects to Core and publishes scoped capabilities to Rio. See the [Rio boundary](rio-boundary.md)
 and [remote setup and qualification](../ipc/remote-client.md).
 
 ### Crate Roles & Responsibilities
@@ -139,8 +139,9 @@ flowchart LR
         KVR["kiki-vr + kiki-vr-compositor (Windows VR overlay path)"]
     end
 
-    RIO["rio (Audio WS :8080)"]
-    XAI["xAI Realtime (current) / provider transport (follow-through)"]
+    INT["Integration (verified Core client)"]
+    RIO["kiki-rio (Go voice service)"]
+    XAI["OpenAI or Grok Realtime"]
     OXR[openxr-layer]
 
     KDESK --> KR
@@ -153,9 +154,10 @@ flowchart LR
     DCS -->|UDP 33491-33492 / 44111 VAICOM state and events| KR
     DCS -->|Optional TCP :44100 DCS Lua export| KR
 
-    RIO -->|Core WS :7200 tool_request / tool_response| KR
-    RIO -->|Core HTTP/SSE :7201| KA
-    KDESK -->|PTT-gated audio WS :8080| RIO
+    KDESK -->|Integration role| INT
+    INT <-->|Verified attachment and tool outcomes| KR
+    INT <-->|Scoped publication and calls| RIO
+    KDESK <-->|Native voice and playback receipts| RIO
     RIO --> XAI
 
     KR --> KVR
@@ -186,11 +188,10 @@ Recognition responsibility is split: local Vosk sessions remain the default path
 - Blocked reason generation
 - Primary structured speech recognition and grammar-based intent extraction via Vosk
 
-**AI Lane** (Rio) handles:
-- Cloud STT/TTS and realtime conversation
-- Semantic fallback for low-confidence or failed local recognition
-- Comm phrasing and grading
-- Tool call decisions when the AI path is engaged
+**AI Lane** (Rio) handles conversation turns, provider media and tool admission.
+Integration interprets simulator context and forwards eligible calls to Core.
+Core validates and executes them. The native Training owner advances its drill
+from accepted results and playback receipts independently of Core.
 
 ## Persistent Runtime Orchestration
 
@@ -371,7 +372,7 @@ See [VR Widget Zone Layout](../../crates/kiki-vr/vr-widget-zone-layout.md) for z
 - **Rio Boundary**: See [rio-boundary.md](rio-boundary.md) for the contract between Core and Rio.
 - **IPC Authentication**: All IPC endpoints require a startup-generated auth token except `/health`. See [IPC Authentication](../ipc/core-rio.md#ipc-authentication) and [ADR-011](../adr/ipc-authentication.md). Override with `KIKI_IPC_TOKEN` env var.
 - **Core WebSocket Port**: The canonical port for Core is `7200`.
-- **Audio WebSocket Port**: The desktop app streams audio to Rio on port `8080`.
+- **Native voice** uses the [Rio voice protocol](../ipc/rio-voice-v3.md). The [desktop audio socket](../ipc/desktop-rio-audio.md) on port `8080` is a separate compatibility surface.
 
 ---
 

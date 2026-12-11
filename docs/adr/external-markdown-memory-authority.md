@@ -89,9 +89,11 @@ age. A private result may become stale while Rio keeps processing the active
 interaction. Refresh the relevant memory for a later interaction, and recheck
 the operation and revision before applying any pending result.
 
-Before integration, define real publisher authentication and path enforcement,
-candidate custody across process restart, bounded retries and availability
-reporting, and treatment of overlapping corrections. The fixture exercises a
-local non-rewriting remote and deterministic worker input. Remote credential
-isolation, provider and network behavior, semantic merges, and Rio's
-end-to-end consumption of updated memory require integration evidence.
+Typed preferences, the [private Markdown inspector](../getting-started.md#private-markdown-summaries)
+and [feedback publication](../specs/feedback.md) use distinct grants and
+data flows. A summary grants no write access. A local feedback receipt
+confirms local storage, while publication requires an accepted Git revision.
+
+Broader reconciliation still needs rules for overlapping corrections, retry
+bounds, restart custody and remote authorization. Local Git fixtures exercise
+revision handling without qualifying hosted credentials or network outages.

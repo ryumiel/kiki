@@ -155,8 +155,6 @@
 - Where is the natural and low-latency voice control roadmap doc? → [docs/roadmap/natural-and-low-latency-voice-control.md](docs/roadmap/natural-and-low-latency-voice-control.md)
 - Where is the telemetry completeness and source quality roadmap doc? → [docs/roadmap/telemetry-completeness-and-source-quality.md](docs/roadmap/telemetry-completeness-and-source-quality.md)
 - Where is the provider-backed realtime voice path roadmap doc? → [docs/roadmap/provider-backed-realtime-voice-path.md](docs/roadmap/provider-backed-realtime-voice-path.md)
-- Where is the VR-native operator experience roadmap doc? → [docs/roadmap/vr-native-operator-experience.md](docs/roadmap/vr-native-operator-experience.md)
-- Where is the pluggable platform architecture roadmap doc? → [docs/roadmap/pluggable-platform-architecture.md](docs/roadmap/pluggable-platform-architecture.md)
 - Where is the Jester execution architecture documented? → [crates/kiki-dcs/src/vaicom/jester/architecture.md](crates/kiki-dcs/src/vaicom/jester/architecture.md)
 - Where is Kiki-authored external integration knowledge collected? → [docs/knowledge/README.md](docs/knowledge/README.md)
 - Where are DCS data source implementation notes? → [docs/arch/dcs-data-source-implementation.md](docs/arch/dcs-data-source-implementation.md)

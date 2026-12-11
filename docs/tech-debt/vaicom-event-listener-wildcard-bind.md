@@ -34,4 +34,4 @@ Low
 
 - [VAICOM Comms Model](../arch/vaicom-comms-model.md)
 - [Core-Rio IPC](../ipc/core-rio.md)
-- [Operational Infrastructure Maturity](../roadmap/operational-infrastructure-maturity.md)
+- [Runtime architecture](../arch/overview.md)

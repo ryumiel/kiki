@@ -18,10 +18,9 @@ contract authority defined by [ADR-020](contract-source-of-truth.md).
 ## Decision
 
 Implement v3 in the independent Go module at `kiki-rio/` in the existing
-monorepo. Its executable is `kiki-rio` (Windows: `kiki-rio.exe`). Keep the
-TypeScript implementation in `rio/` on v2 while clients migrate. With separate executables, both clients can test v3 while their existing
-provider paths continue to use v2. Extending v2 in place would couple those migrations.
-Both implementations retain the repository's shared contract ownership.
+monorepo. Its executable is `kiki-rio` (Windows: `kiki-rio.exe`). Desktop builds package the
+Go executable. Clients share the v3 contract and negotiate optional features
+independently of the provider.
 
 Rio implements the Host role and owns the logical conversation and the OpenAI
 Realtime provider session directly,
@@ -33,9 +32,8 @@ and client transport; its frontend owns presentation and session controls. In
 client mode it connects to Rio without starting a local Core/runtime or a competing
 Rio process. It opens no provider connection and receives no provider credentials.
 Core remains authoritative for cockpit state,
-validation, eligibility and execution. [Rio boundaries](../arch/rio-boundary.md)
-owns the topology; [Rio boundary](../arch/rio-boundary.md) separates the
-implemented baseline from the accepted transition.
+validation, eligibility and execution. The [Rio boundary](../arch/rio-boundary.md) describes how Integration
+relays verified Core capabilities and outcomes to Rio.
 
 Client-to-Rio and Rio-to-provider transports are independent choices, owned by
 [Native-client transport](native-client-transport.md) and
@@ -44,8 +42,11 @@ transport does not transfer conversation or Core authority.
 [Native-client voice behavior](../specs/native-client-voice-session.md) owns the
 client lifecycle and action-observation requirements.
 
-Provider selection is explicit and fixed for a running process. Grok remains the
-default; the deterministic provider is an explicitly selected test adapter.
+The standalone Go CLI defaults to `deterministic`. Select `openai` or `grok`
+explicitly for a live provider. Windows Integration uses its
+saved selection for the supervised process. Frontend's local recovery starts
+a deterministic service when Rio is absent. See [local lifecycle](../ipc/rio-local-lifecycle.md)
+for managed and protected launch options.
 Changing provider requires a new session/restart. Failures never switch provider,
 credentials or billing route automatically. Native provider media stays inside
 Rio's service boundary, while physical capture and audible playback belong to the
@@ -134,8 +135,7 @@ recovery may discard an utterance rather than risk replay or mixed input.
 The deterministic native-media adapter remains an internal test double, not a
 client protocol or OpenAI integration. Desktop client mode now has independent
 bootstrap, shutdown ownership, private Rio socket transport, bounded native
-capture/playback and fixture-backed presentation; local-runtime composition
-remains the default. Actual gateway-to-client integration and physical device
+capture/playback and fixture-backed presentation. The application role determines local runtime ownership. Actual gateway-to-client integration and physical device
 qualification are separate evidence scopes.
 The Rio native session seam now owns operation admission, playback accounting and
 bounded observed outcomes. A direct OpenAI adapter uses the explicit personal

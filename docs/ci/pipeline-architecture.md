@@ -531,10 +531,8 @@ detail, then authorized Settings inspection if availability or bypass behavior
 is uncertain. Record access errors separately from absence. Follow the
 [merge procedure](../../WORKFLOW.md#verifying-a-merge) for each candidate.
 
-The repository is private. The runner inventory returned one online Windows X64
-self-hosted runner and no registered Apple runner. Hosted Apple capacity is
-separate from that inventory; neither a local Mac nor a hosted label proves
-compatible capacity or included allowance. The ADR fixes the standard hosted
+This public repository uses hosted runners for ordinary Windows jobs.
+Check current Apple capacity and included allowance before qualification. The ADR fixes the standard hosted
 ARM64 choice and bounded cost-review boundary. #387 must check fresh included
 usage, flag likely overage and verify compatible Xcode/SDK/runtime evidence
 before an explicitly released attempt. No billing setting,
@@ -894,10 +892,9 @@ currently runs Windows and Linux. macOS qualification remains separate.
 ### Windows runner selection and diagnostics
 
 Ordinary Windows Checks use the same commands and Code Gate result on both runners.
-In the private upstream repository, selected pushes to `main` and pull requests
-from branches in the same repository use TORRENTNANO by default.
-Other ordinary Windows runs use `windows-2022`. Explicit desktop qualification
-continues on GitHub-hosted Windows.
+The public repository uses `windows-2022`. The TORRENTNANO route requires
+a private upstream repository, an eligible main push or same-repository PR
+and no hosted-only override. Explicit desktop qualification uses hosted Windows.
 
 [Kiki Rio v3](../../.github/workflows/kiki-rio.yml) runs on matching pull
 requests and pushes to `main`. Its Windows Go checks use the same TORRENTNANO
@@ -913,23 +910,16 @@ uses Go's own directories. On every runner the ordinary tests run with
 `-count=1`. On macOS the race tests also run with `-count=1`, so restored
 compiled packages can speed up the job while the test binaries still run.
 
-For an offline runner, set `KIKI_WINDOWS_HOSTED_ONLY=true`, cancel the queued
-run and queue a fresh run. Remove the override to resume service routing.
-Runner access depends on repository permissions. Keep access restricted to
-trusted writers and fork PR workflows disabled for this private repository.
-The runner selector in a PR-editable workflow controls routing. Repository and
-runner access controls enforce the trust boundary.
-
-Before making the repository public, remove its access to personal self-hosted
-runners and verify the repository runner inventory in Settings. The hosted-only
-variable selects the hosted route for the checked-in workflows. Contributors
-can change workflow files in a fork PR, including the requested runner labels.
+For an eligible private configuration with an offline runner, set
+`KIKI_WINDOWS_HOSTED_ONLY=true` and requeue the work in a fresh run.
+The selector controls scheduling. Restrict personal runner access through
+repository and runner settings. Keep public contributions on hosted runners.
 Review each external contribution's workflow changes before approving a run.
 Check repository webhooks separately from Actions. A receiver that notifies a
 local development agent must authenticate deliveries, bind them to a trusted
 repository and revision, and pass only verified event metadata to the agent.
 Keep issue and comment text outside the instruction channel. Disable a receiver
-before public access if its authorization or handling of external input cannot
+if its authorization or handling of external input cannot
 be verified.
 
 TORRENTNANO runs the Actions service as NETWORK SERVICE. Its runner tool cache
@@ -1070,9 +1060,9 @@ The [Windows setup helper](../../scripts/windows-native-setup.mjs) retains its
 existing pinned integration and strict main-write identity check. Style only
 runs rustfmt, Shared Contract only queries Cargo metadata/features/downloads,
 and other routine jobs do not compile Rust: they do not install this action.
-No routine macOS Rust job currently exists; the sole macOS workflow is explicit
-Apple qualification, so no Apple workflow is added or activated. The shared
-action is platform-neutral for applicable existing routine compilation.
+Routine macOS Go service and race tests run in Kiki Rio v3. The Rust
+compiler cache applies to routine Rust compilation. There is no routine
+macOS Rust job. Apple qualification remains an explicit workflow.
 Apple/manual/RC qualification and standalone Linux collection retain their
 existing clean/no-wrapper policies. Cache setup does not select additional workloads, and Rust
 sccache does not establish Swift/Xcode compilation caching.

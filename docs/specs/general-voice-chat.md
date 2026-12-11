@@ -155,9 +155,7 @@ substitutes for the separate General operator observations.
 The [Activity/Capability decision](../adr/activity-capability-and-client-boundaries.md)
 owns cross-module rationale; the
 [Rio boundary](../arch/rio-boundary.md#intended-activity-and-capability-transition)
-owns intended composition. The
-[platform roadmap](../roadmap/pluggable-platform-architecture.md) owns delivery
-sequencing. This specification owns General behavior only.
+owns intended composition. This specification owns General behavior only.
 
 - [Contract registry](../../contracts/README.md),
   [native-client schema](../../contracts/native-client.schema.json), and

@@ -140,8 +140,7 @@ IntentTestingTab, DashboardView, and dev PTT controls from TranscriptView.
   frame schema
 - [../../contracts/overlay-payload.schema.json](../../contracts/overlay-payload.schema.json) —
   overlay payload schema
-- [vr-native-operator-experience.md](vr-native-operator-experience.md) — completed; first-run
-  onboarding scope absorbed by the Setup mode in this item
+- [VR operator baseline](README.md#vr-native-operator-experience) — Setup mode owns first-run onboarding.
 - [README.md](README.md) — delivery sequencing and milestone ordering for this item
   relative to other roadmap items
 

@@ -49,7 +49,7 @@ start_services()
 Lifecycle owner commits Ready or retires resources
 ```
 
-## Ownership Boundary
+## Ownership
 
 - `kiki-runtime` owns the reusable runtime layer shared by `kiki-desktop` and `kiki-headless`.
 - `kiki-core` remains the lower-level execution and state engine; dependency direction stays launcher/headless → runtime → core.
@@ -88,7 +88,7 @@ The explicit simulation supplies synthetic session authority only within that
 composition. [Core–Rio context](../../docs/ipc/core-rio.md#observed-mission-context)
 owns lifecycle semantics and native source limits.
 
-## Key Design Decisions
+## Key decisions
 
 ### 1. Staged startup via `RuntimeWiring`
 
@@ -120,7 +120,7 @@ The runtime validates the Vosk model path and performs a bounded health probe, b
 ## Non-Obvious Constraints
 
 - `start_services()` must be called exactly once because it consumes the stored `ActiveTx` sender.
-- Workspace-root discovery walks upward until it finds `rio/`; unusual launch directories fall back to the current directory lineage instead of failing hard.
+- Workspace-root discovery walks upward until it finds both `Cargo.toml` and `kiki-rio/go.mod`; unusual launch directories fall back to the current directory lineage instead of failing hard.
 - With `audio-hardware`, `AudioCapture::take_chunk_receiver_16k()` is a one-time handoff consumed during speech-pipeline construction; an absent receiver remains an invariant failure.
 - Without `audio-hardware`, `NullAudioCapture` keeps returning `None`. Wiring supplies a closed, no-frame receiver to the speech actor, whose `Some(samples)` receive branch disables itself on closure. Control, remote audio and explicit shutdown remain available; no microphone stream or synthetic silence is reported as active capture.
 - Audio playback sink wiring is feature-gated by `audio-hardware`; non-audio builds keep the same runtime surface but skip the playback callback.
@@ -133,7 +133,7 @@ for activation. Quit closes the fence before the host starts cleanup. On Unix,
 the supervisor retains an unreaped process-group leader before authorizing
 exec. Retiring stop can signal the owned group while the launch operation waits
 for the exec result. The supervisor publishes Running only after exec succeeds.
-On Windows, process creation assigns Node to the owned job while suspended.
+On Windows, process creation assigns `kiki-rio.exe` to the owned job while suspended.
 The supervisor creates per-launch, local-only log and status pipes with
 current-account access, and checks the connecting PID against the retained
 child process before reading. Rio opens the pipes from its managed entry point.
@@ -142,7 +142,7 @@ console, and managed Rio has no interactive console input.
 Once cleanup has become uncertain, a retry may observe a Unix process group
 but may not signal its numeric ID again because the operating system can reuse it.
 
-## Failure Modes And Observability
+## Failure modes & observability
 
 - Speech backend unavailable: `startup_speech_error_for_ui()` exposes a user-facing warning while the rest of the runtime continues.
 - Agent bridge overload or actor backpressure: audio chunks are dropped with warnings instead of blocking the recognizer path.

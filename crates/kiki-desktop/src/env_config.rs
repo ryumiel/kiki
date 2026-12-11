@@ -27,7 +27,7 @@ fn config_file_label(cf: ConfigFile) -> &'static str {
 /// Get a single env value by dot-notation key.
 ///
 /// Looks up the env var name via config_registry, reads from .env file.
-/// Secret values are returned masked.
+/// Secret keys return no value. Use the configuration owner for credential status.
 #[tauri::command]
 pub fn get_env_value(key: String) -> Result<Option<String>, DesktopCommandError> {
     let config_key = find_key(&key).ok_or_else(|| {
@@ -115,7 +115,7 @@ pub fn set_env_value(
     Ok(())
 }
 
-/// Get all env key-value pairs with secrets masked.
+/// List environment keys with values omitted for secrets.
 #[tauri::command]
 pub fn get_all_env_values() -> Result<Vec<(String, Option<String>)>, DesktopCommandError> {
     let paths = AppPaths::resolve().map_err(|e| {

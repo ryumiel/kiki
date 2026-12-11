@@ -11,11 +11,9 @@ import type { ZoneConfigCompat } from "./ZoneConfigCompat";
  * `kiki_vr::VrSettings`.  On non-Windows platforms the compat type is
  * the sole representation.
  *
- * The `accessibility` field from the original `VrSettings` is intentionally
- * not mirrored as a typed field, because its concrete type
- * (`vr_compositor::config::AccessibilityConfig`) is only available when
- * `kiki-vr` is in scope (Windows only).  Unknown fields — including
- * `accessibility` — are preserved on round-trip via `#[serde(flatten)]`.
+ * All platforms use the typed `AccessibilitySettingsCompat` field.
+ * The flattened map preserves extra keys during standalone serialization.
+ * The configuration owner rejects unknown stored settings on admission.
  */
 export type VrSettingsCompat = {
   /**
@@ -59,7 +57,7 @@ export type VrSettingsCompat = {
    */
   earcons: EarconConfigCompat;
   /**
-   * Cross-platform accessibility fields; unknown storage fields remain retained.
+   * Cross-platform accessibility preferences.
    */
   accessibility: AccessibilitySettingsCompat;
 };

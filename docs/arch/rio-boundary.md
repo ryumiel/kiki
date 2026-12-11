@@ -20,7 +20,7 @@ serves the host OS account. The macOS Frontend can select the standalone
 service with an [explicit v3 loopback endpoint](../ipc/remote-client.md#run-v3-on-one-mac).
 The [v3 lifecycle](../ipc/rio-voice-v3.md#provider-and-client-migration-requirements)
 defines End, detachment and recovery for that connection. Managed attachment and
-shared-session membership follow the [migration sequence](../roadmap/kiki-rio.md).
+shared-session membership follow the [shared voice contract](../ipc/rio-voice-v3.md).
 
 In the shared-service design, Frontend is the general client and Integration
 is the specialized Windows DCS/VR client. Each owns its UI, devices, prompt
@@ -59,31 +59,31 @@ its execution authority and availability immediately before acting.
 
 Core also owns observed mission occurrence and player Binding. Its
 [context reducer and protocol](../ipc/core-rio.md#observed-mission-context)
-atomically withdraw stale facts and fence unsent actions. Rio captures that Binding
-with a turn, cancels obsolete responses/continuations and owns provider history
-reset. Seat-only changes retain discussion; mission/generation changes reset it.
-These transitions are attached only in the DCS composition and introduce no Core
-resource or lifecycle dependency into General or Training.
+atomically withdraw stale facts and fence unsent actions. Integration interprets
+the binding and publishes an opaque scope, observation stamps and a transition.
+Rio checks the authenticated owner, publication and scope before admitting a
+turn. Seat changes and mission changes both advance the transition revision.
+Rio fences stale work using those identifiers without interpreting simulator
+fields. A validity update alone does not create a new context. General
+and Training need no simulator binding.
 
 Fixed navigation uses the same [read-only query ownership](../ipc/core-rio.md#fixed-references-and-relative-geometry).
 Core admits source publications, normalizes fixed-reference meaning and computes
-horizontal true geometry from explicit inputs. Rio's navigation tool consumes the
-shared turn client and checks revision/source qualification before first result
-acceptance. It never derives missing positions, substitutes mission-editor data
-for live route correspondence or creates a separate query budget.
+horizontal true geometry from explicit inputs. Integration relays qualified
+navigation results. Rio checks the published observation tokens before
+accepting a result and never computes missing positions.
 
 ## Read-only context
 
 Detailed cockpit lookup follows the
 [read-only context protocol](../ipc/core-rio.md#detailed-cockpit-reads). Core owns
 catalog interpretation, physical units, source qualification and atomic
-observation identity; Rio owns selectors and turn-scoped admission. The shared
-Rio query client and turn object serve both ordinary and native conversations,
-separately from action dispatch. Additional query families reuse those bounds
-and cancellation semantics instead of creating independent admission owners.
+observation identity. Integration projects that evidence into scoped
+publications. Rio admits calls against the selected publication and retires
+dependent output when its evidence expires.
 
 Core owns radio history, mission association, cursor authority and coverage.
-Rio can query radio history through the shared Core query path. The
+Rio requests radio history through Integration’s published tool. The
 [interaction model](../specs/interaction-model.md#relevant-captured-traffic)
 owns pilot-visible behavior and the [IPC protocol](../ipc/core-rio.md#captured-radio-history-and-replay)
 owns replay and coverage limits.
@@ -242,9 +242,10 @@ uses the accepted native contract. Desktop behavior and joined physical
 qualification remain separately owned requirements. The normal DCS
 composition remains available; no DCS implementation relocation is required.
 
-On a protected shared connection, device and DCS Core tool publication is
-v2-only, with no v1 fallback. Once Rio and the publishing app support v2,
-the provider can implement a new tool and publish its complete catalog on the
+Protected peers negotiate device publication (`device-capabilities/2`),
+Core relay (`scoped-relay/1`) and activity selection (`activity-selection/2`)
+independently. The Core envelope name `core_relay_publish_v2` identifies
+the message shape. A provider can implement a new tool and publish its complete catalog on the
 existing connection. Rio accepts the tools and their context together. New
 tool names and arguments within the negotiated schema require no Rio rebuild
 or redeployment. Replacing one provider's catalog leaves the others available.
@@ -281,23 +282,13 @@ The standalone [Fallon Training route](../../kiki-rio/README.md#fallon-training)
 uses the same native owner through a protected profile. Listener readiness
 is independent of drill admission and provider setup.
 
-The native client implements the first drill. Runtime support does not establish completion of its
-live, desktop, or physical qualification. The network adapter reuses the native-client v2 messages, codecs, and session
-lifecycle through the implemented Mac TCP adapter. Separate Mac client and Host
-processes have deterministic conformance and scoped physical loopback evidence;
-the [remote guide](../ipc/remote-client.md#verification-and-qualification) records
-qualification and its limits. The implemented iOS 26+ client uses that
-same application contract over TCP, with a client-only mobile entry and native
-Swift media behind the shared Rust worker. The remote guide records scoped
-physical iOS/LAN qualification. Network binding and
-access rules are explicit additions; local socket permissions do not provide
-network authentication. The private native socket
-remains a distinct transport; its existing qualification does not qualify the
-remote path. The [remote deployment decision](../adr/remote-client-deployment.md)
-owns this boundary and the [remote spec](../specs/remote-client-voice-session.md#qualification-boundaries)
-owns Mac and physical iOS verification requirements.
-The [platform roadmap](../roadmap/pluggable-platform-architecture.md)
-owns sequencing; the earlier plugin RFC does not define this accepted transition.
+The [remote guide](../ipc/remote-client.md#verification-and-qualification)
+records scoped Mac and iOS results. The iOS client uses native Swift media
+and the Rust worker. Protected Go v3 and the retained plaintext v2 adapter
+have different admission rules. Local socket permissions do not authenticate
+a network peer. See the [remote deployment decision](../adr/remote-client-deployment.md)
+and [remote spec](../specs/remote-client-voice-session.md#qualification-boundaries)
+for access and physical qualification limits.
 
 ## Strict Boundaries
 To maintain system modularity and prevent tight coupling with simulation-specific protocols, the following boundary rules are enforced:
@@ -309,11 +300,14 @@ Rio **MUST NOT** have any direct dependency on:
 - **DCS Lua**: Game-side script integration.
 - **DCS patcher internals**: install mutation, elevation flow, backup recovery, or patch-state management from `crates/kiki-tools`.
 
-*Reasoning: simulation-specific logic is the sole responsibility of the Core. Rio should remain simulation-agnostic where possible.*
+*Reasoning: Core owns simulator validation and execution. Integration interprets the verified binding. Rio should remain simulation-agnostic where possible.*
 
 ### 2. Contract-Only Communication
-Rio communicates with Core exclusively via the Core-owned contracts and surfaces.
-The intended native-client boundary grants clients no direct Core tool access.
+Integration holds the verified Core connection. Rio uses the
+[scoped relay](../ipc/rio-voice-v3.md#dcs-core-relay). The direct
+`--connect-core` route is retired. Pairing alone grants no Core authority.
+
+The following interfaces belong to Core and its direct clients:
 
 - **Command path**: WebSocket JSON IPC on port `7200`; see [../ipc/core-rio.md](../ipc/core-rio.md).
 - **State path**: HTTP snapshot and SSE stream on port `7201`; see [unified-dcs-data-plane.md](unified-dcs-data-plane.md).
@@ -339,7 +333,8 @@ Rio must not:
 - recreate recipient-resolution rules from raw VAICOM data
 - apply alternate freshness rules when Core already marks a source stale
 
-When the stream emits `resync_required`, Rio must reload `GET /v1/state` and rebuild its local cache before resuming normal streaming behavior.
+A direct SSE consumer must reload `GET /v1/state` after `resync_required`.
+Rio relies on the verified publisher for fresh observations.
 
 ### 4. Forbidden Dependency Rules
 In accordance with the repo's architecture dependency rules:

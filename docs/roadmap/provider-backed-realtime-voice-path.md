@@ -21,10 +21,9 @@ The shipped same-Mac composition implements that boundary while retaining existi
 
 ## Migration to the shared client protocol
 
-Use the existing provider paths as the behavioral baseline. The
-[Kiki Rio delivery roadmap](kiki-rio.md) sets the order for migrating clients and the criteria for switching the
-default. The keyless loopback test verifies audio transport. Live sessions
-with Grok and OpenAI still need qualification.
+Both desktop roles use Go Rio v3. Integration publishes scoped Core
+capabilities. The [Kiki Rio delivery roadmap](kiki-rio.md) lists the remaining
+live-provider and hardware checks. Keyless loopback verifies transport only.
 
 ## Current Status
 
@@ -64,11 +63,9 @@ When this roadmap item closes:
 
 ## Technical Enablers
 
-The [platform roadmap](pluggable-platform-architecture.md) identifies Mac-local
-General and the first local naval Radio Training drill as qualified. Remote iOS
-client access is the next voice delivery. The following order applies within
-remaining DCS/provider qualification; it does not reopen the completed local
-General or Training deliveries:
+Mac-local General, the first local naval Radio Training drill and foreground
+iOS LAN access have scoped evidence in the [roadmap index](README.md#delivery-sequencing).
+Remaining DCS and provider qualification proceeds in this order:
 
 1. Qualify Mac Rio/client with Windows Core/DCS over protected existing control/state
    surfaces, including external Rio ownership, resync and truthful real DCS execution

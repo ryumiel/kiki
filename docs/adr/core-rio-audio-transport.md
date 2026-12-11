@@ -14,7 +14,7 @@ the live Rio path used binary frames exclusively.
 
 ## Decision
 
-Separate audio to a dedicated WebSocket on port 7202 with dynamic port
+For the Core compatibility transport, separate audio to a dedicated WebSocket on port 7202 with dynamic port
 discovery via the control handshake response (`audio_ws_port` field).
 Track audio connection state independently (`rio_audio_connected`).
 Remove the legacy base64 `AudioResponse` code path entirely.
@@ -41,7 +41,5 @@ retaining an unused base64 fallback.
 - `audio_ws_port` field added to the handshake protocol.
 - `rio_audio_connected` flag added to runtime state.
 - `base64` dependency removed from `kiki-runtime`.
-- Follow-up: `isJsonBuffer()` removal from `audio-ws.ts` only if the :8080
-  Runtime-Rio path is also split (not in current scope).
 - Partial progress on `ws-handshake-role-enforcement` tech debt: the new :7202
   endpoint enforces `role: "rio_audio"`.

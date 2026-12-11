@@ -5,19 +5,23 @@
 - `contracts/`
 - `crates/kiki-runtime`
 - `crates/kiki-dcs`
-- `rio/`
+- Core WebSocket clients
 
 ## Impact
 
-The WebSocket handshake between Core and Rio already performs exact-match version checking — both sides disconnect with a diagnostic message when the contract version does not match. However, the compatibility policy is strictly exact-match only. There is no semantic versioning range, no minor-version backwards compatibility, and no mechanism for graceful degradation when one side is slightly ahead. If the contract version is ever incremented, all components must be updated simultaneously or they will refuse to connect.
+Core requires an exact contract version on its WebSocket handshake.
+Clients with a different version cannot connect, even for compatible changes.
 
 ## Why It Exists
 
-Core and Rio are currently always deployed together from the same build, so exact-match is sufficient today. Semantic version negotiation was deferred because there is no independent release cadence for the two sides.
+An exact check gives the Core protocol one unambiguous schema. Standalone
+Go Rio and native clients negotiate optional [voice features](../ipc/rio-voice-v3.md)
+on a different connection. Those features cannot relax Core version checks.
 
 ## Status update
 
-Partially addressed. The WebSocket mismatch path now emits a `RioEnvelope::Shutdown { reason: "version_mismatch" }` envelope followed by a graceful Close frame (see [docs/ipc/core-rio.md](../ipc/core-rio.md) §"Graceful Shutdown Envelope"). Rio latches its reconnect loop on the fatal reason, stops burning backoff cycles, and emits a pilot-facing transcript signalling that an operator restart is required. Rio also performs a defensive client-side version check on the server handshake as belt-and-suspenders.
+Core can report `version_mismatch` before closing the connection. See the
+[Core IPC guide](../ipc/core-rio.md) for the shutdown sequence.
 
 What still remains:
 
@@ -31,7 +35,7 @@ What still remains:
 
 ## Cleanup Trigger
 
-This debt should be addressed when Core and Rio can be updated independently (e.g., separate release artifacts), or when the contract version is incremented past the initial value.
+Revisit before changing the Core contract version or supporting mixed releases of direct Core clients.
 
 ## Priority
 
