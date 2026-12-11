@@ -51,7 +51,15 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 	if s.operation != op || s.generation != g || g.retired || s.current != p || p.epoch != g.epoch {
 		return
 	}
+	if s.finishQuietConversationTool(g, call, result) {
+		return
+	}
+	s.replyRioConversationTool(g, call, result)
+}
+
+func (s *voiceService) finishQuietConversationTool(g *generation, call *dcsToolCall, result object) bool {
 	if result["quiet"] == true && (result["result"] == "ok" || result["result"] == "pending") {
+		p, op := g.origin, s.operation
 		op.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerProgramReceipt, turn: g.token},
 			dispatch:         &providerDispatch{},
@@ -61,9 +69,9 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 		if p.status("response_completed") != nil {
 			s.detach(p)
 		}
-		return
+		return true
 	}
-	s.replyRioConversationTool(g, call, result)
+	return false
 }
 
 func (s *voiceService) replyRioConversationTool(g *generation, call *dcsToolCall, result object) {

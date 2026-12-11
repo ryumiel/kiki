@@ -4,6 +4,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use super::records::{Records, CANCEL_TIMER, START_TIMER};
+
 use super::{
     conditions::{Conditions, Effect, CANCEL, SET},
     MissionRef, PublicationRef,
@@ -14,6 +16,7 @@ const MAX_OUTSTANDING_NOTICES: usize = 64;
 #[derive(Default)]
 pub(super) struct ConditionDelivery {
     policy: Conditions,
+    records: Option<Records>,
     scope: Option<Scope>,
     binding: Option<(String, String, String, MissionRef)>,
     sequence: u64,
@@ -28,6 +31,14 @@ struct Scope {
 }
 
 impl ConditionDelivery {
+    pub(super) fn enable_records(&mut self, records: Records) {
+        self.records = Some(records);
+    }
+
+    pub(super) fn owns_records(&self) -> bool {
+        self.records.is_some()
+    }
+
     pub(super) fn scope(
         &mut self,
         conversation: &str,
@@ -64,6 +75,9 @@ impl ConditionDelivery {
         );
         if !same_binding {
             self.policy = Conditions::default();
+            if let Some(records) = &mut self.records {
+                records.reset();
+            }
             self.pending.clear();
             self.in_flight.clear();
         }
@@ -90,7 +104,7 @@ impl ConditionDelivery {
         {
             self.scope = None;
             self.policy.observe(None);
-            // Preserve unselected notices if a replacement keeps the binding.
+            // Preserve unselected notices and policy if a replacement keeps the binding.
             for (_, notice) in std::mem::take(&mut self.in_flight).into_iter().rev() {
                 self.pending.push_front(notice);
             }
@@ -103,8 +117,59 @@ impl ConditionDelivery {
             &scope.publication == publication
                 && message["scope_id"] == scope.id
                 && message["read_only"] == false
-                && matches!(message["capability_id"].as_str(), Some(SET | CANCEL))
+                && message["capability_id"].as_str().is_some_and(|name| {
+                    matches!(name, SET | CANCEL)
+                        || self.owns_records() && Records::accepts(name)
+                        || self.observes_timer(name)
+                })
         })
+    }
+
+    pub(super) fn observes_timer(&self, capability: &str) -> bool {
+        self.records.is_some() && matches!(capability, START_TIMER | CANCEL_TIMER)
+    }
+
+    pub(super) fn timer_result(
+        &mut self,
+        name: &str,
+        args: &Value,
+        output: &Value,
+    ) -> Option<String> {
+        if output["outcome"] != "executed"
+            && !(name == CANCEL_TIMER && output["status"] == "not_found")
+        {
+            return None;
+        }
+        let effect = self.records.as_mut()?.timer_result(name, args, output)?;
+        self.apply(vec![effect])
+    }
+
+    pub(super) fn timer_elapsed(&mut self, publication: &PublicationRef, id: &str) -> bool {
+        if self
+            .scope
+            .as_ref()
+            .is_none_or(|scope| &scope.publication != publication)
+            || self.pending.len() + self.in_flight.len() >= MAX_OUTSTANDING_NOTICES
+        {
+            return false;
+        }
+        if let Some(effect) = self
+            .records
+            .as_mut()
+            .and_then(|records| records.timer_elapsed(id))
+        {
+            self.apply(vec![effect]);
+        }
+        true
+    }
+
+    fn observe_records(&mut self, sample: &Value) {
+        if let (Some((_, _, _, mission)), Some(records)) = (&self.binding, &mut self.records) {
+            let room = self.pending.len() + self.in_flight.len() < MAX_OUTSTANDING_NOTICES;
+            if let Some(effect) = records.observe(&mission.mission, sample, room) {
+                self.apply(vec![effect]);
+            }
+        }
     }
 
     pub(super) fn observe(&mut self, publication: &PublicationRef, sample: &Value) {
@@ -117,6 +182,7 @@ impl ConditionDelivery {
                 .policy
                 .observe(serde_json::from_value(sample.clone()).ok());
             let _ = self.apply(effects);
+            self.observe_records(sample);
         }
     }
 
@@ -132,6 +198,17 @@ impl ConditionDelivery {
             .policy
             .observe(serde_json::from_value(sample.clone()).ok());
         let _ = self.apply(effects);
+        self.observe_records(sample);
+        if Records::accepts(capability) {
+            let Some((_, _, _, mission)) = &self.binding else {
+                return Err(io::ErrorKind::InvalidData.into());
+            };
+            let records = self.records.as_mut().ok_or(io::ErrorKind::InvalidData)?;
+            return Ok((
+                records.invoke(&mission.mission, sample, capability, &message["arguments"]),
+                None,
+            ));
+        }
         let (result, effects) = self.policy.invoke(capability, &message["arguments"]);
         let discarded = self.apply(effects);
         Ok((result, discarded))

@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kiki.local/contracts/flight-note-transfer-v1.schema.json",
+  "title": "Kiki portable flight note transfer v1",
+  "description": "The SHA-256 digest covers the decoded payload string encoded as UTF-8. Validate the parsed payload against the payload definition before import.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "sha256", "payload"],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "payload": {
+      "type": "string",
+      "contentMediaType": "application/json",
+      "contentSchema": {
+        "$ref": "#/$defs/payload"
+      }
+    }
+  },
+  "$defs": {
+    "store_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "target", "epoch", "sorties"],
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/store_id"
+        },
+        "target": {
+          "$ref": "#/$defs/store_id"
+        },
+        "epoch": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "sorties": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/sortie"
+          }
+        }
+      }
+    },
+    "sortie": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "notes"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "notes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/note"
+          }
+        }
+      }
+    },
+    "note": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "sortie_id", "mission_id", "kind"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sortie_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "mission_id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "landing_event_id": {
+          "type": "string"
+        },
+        "landing_time_basis": {
+          "type": "string"
+        },
+        "mission_seconds": {
+          "type": "number"
+        },
+        "fuel_lb": {
+          "type": "number"
+        },
+        "fuel_offset_seconds": {
+          "type": "number"
+        },
+        "altitude_ft": {
+          "type": "number"
+        },
+        "altitude_reference": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

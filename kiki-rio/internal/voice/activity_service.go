@@ -51,6 +51,10 @@ func (s *voiceService) negotiateActivities(p *voiceAttachment, c command) {
 			p.activityFeatures = append(p.activityFeatures, coreActivityFeature)
 			if slices.Contains(features, coreRelayNoticeFeature) {
 				p.activityFeatures = append(p.activityFeatures, coreRelayNoticeFeature)
+				if slices.Contains(features, coreRelayRecordsFeature) {
+					p.activityFeatures = append(p.activityFeatures, coreRelayRecordsFeature)
+					p.coreRelay.ownsFlightRecords = true
+				}
 			}
 		}
 	}

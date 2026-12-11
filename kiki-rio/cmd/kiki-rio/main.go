@@ -39,6 +39,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	command := ""
 	if len(args) != 0 {
 		switch args[0] {
+		case "flight-notes":
+			return runFlightNotes(args[1:], stdout, stderr)
 		case "memory":
 			return runMemory(args[1:], stdout, stderr, lookup(memoryConfigSetting))
 		case "status", "stop", "pair-code", "pair-list", "pair-revoke", "pair-core-grant", "pair-core-revoke", "lan-status", "lan-enable", "lan-disable", "command-confirmation-default":

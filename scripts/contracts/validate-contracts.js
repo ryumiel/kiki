@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
@@ -222,6 +223,21 @@ const run = () => {
   }
   validateNativeClientContract();
   validateRioVoiceV3Contract();
+  validateFile(
+    "flight-note-transfer-v1.schema.json",
+    "fixtures/flight-note-transfer-v1.json",
+  );
+  const transfer = loadJson("fixtures/flight-note-transfer-v1.json");
+  const validateFlightNotes = ajv.getSchema(
+    "https://kiki.local/contracts/flight-note-transfer-v1.schema.json#/$defs/payload",
+  );
+  if (
+    createHash("sha256").update(transfer.payload, "utf8").digest("hex") !==
+      transfer.sha256 ||
+    !validateFlightNotes(JSON.parse(transfer.payload))
+  ) {
+    throw new Error("Invalid decoded flight note transfer fixture");
+  }
   validateRioLocalLifecycleContract(ajv);
   validateIntegrationAdminContract();
   validateFrontendActivationContract();

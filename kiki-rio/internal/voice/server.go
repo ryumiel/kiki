@@ -3069,7 +3069,7 @@ func (s *voiceService) onProvider(f providerFact) {
 }
 
 func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
-	if !call.readOnly() {
+	if !call.readOnly() && !g.dcs.isTurnLocalRead(call) {
 		g.dcsActionItem = call.ItemID
 	}
 	g.response = ""

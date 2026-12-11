@@ -1,4 +1,6 @@
 //! Product admission, configuration repair, and flight lifetime for Integration.
+pub mod flight_note_store;
+
 use super::{
     identity,
     settings_session::{

@@ -25,9 +25,9 @@ voice operation and are discarded when that operation ends.
 
 “Give me five minutes of mission time” uses the Core tool
 `start_mission_timer` with `duration_seconds: 300`. Core returns the timer
-ID used by `cancel_mission_timer`. Rio tracks which timers the pilot started
-and retains the requested reminder text for each ID. On completion it queues
-one spoken reminder. Pending speech waits for pilot
+ID used by `cancel_mission_timer`. With the negotiated records extension,
+Integration ties each confirmed timer ID to its operation and reminder. It
+queues one scoped notice on completion. Older peers track reminders in Rio. Pending speech waits for pilot
 input and ongoing output to finish.
 
 ## Conditional flight alerts
@@ -58,24 +58,22 @@ announced again. Spoken alerts wait for the pilot’s turn to finish.
 
 ### Flight notes and bookmarks
 
-Rio keeps a conversational comparison point for the current voice operation.
-When the pilot explicitly asks to keep a note or bookmark for debrief, Rio
-stores the record under the Core sortie ID. A bookmark records the observed
+Integration keeps a conversational comparison point for the current voice
+operation in the protected records path. An explicit request to retain a note
+or bookmark for debrief stores the record under the Core sortie ID. A bookmark records the observed
 mission time. An ordinary save receives confirmation; a request to record
 quietly suppresses the spoken acknowledgement.
 
-For a touchdown note, Rio records when Core detected the landing. If the available
+A touchdown note records when Core detected the landing. If the available
 fuel sample was taken near touchdown, the record includes its signed time
 offset in seconds. When event-time fuel is unavailable, the note can still
 identify the observed landing. Fuel queried later belongs to the later time.
 
-Retained records live in `Kiki/Rio/flight-notes.db` under the Rio host OS
-user's configuration directory. Reading an empty history leaves the directory
-untouched. Reopening Rio under the same profile can retrieve those records.
 “Previous saved sortie” retrieves the preceding sortie with retained notes
-in that profile. Running the same mission again gives new notes their own
-sortie identity. Deleting the database while Rio is stopped removes the
-profile's retained records.
+in the current profile. A long history can return `next_offset`. Pass that
+value as `offset` to continue the same sortie query. Repeating a mission gives its next sortie a distinct
+identity. Follow the [flight note transfer procedure](../tools/integration-flight-notes.md)
+to move the legacy Rio profile and enable the Integration writer.
 
 ### Deferred settings and interrupted checklist narration
 
@@ -702,9 +700,19 @@ is room to queue it. Integration accepts up to 64 active conditions per
 operation. The original Core relay call identity settles an already dispatched tool
 after retirement.
 
-Peers without the extension retain the compatibility condition tools. A peer
-with the extension still forwards the legacy note projection while Rio owns
-note migration compatibility. Context and validity refreshes remain quiet.
+Peers without the notice extension retain the compatibility condition tools.
+Integration and Rio can also negotiate `core-relay-records/1` on the same
+protected notice route. Integration then offers flight note tools as module
+capabilities and keeps the note observation on its own host. Rio suppresses
+the legacy note tools and raw mission timer completion path for that owner.
+Timer start and cancel carry the current notice scope and still use the
+verified Core write gate. The result of a successful cancel can discard its
+timer's queued notice. Its notice ID is the first 16 SHA-256 bytes of the
+original UTF-8 timer ID, rendered as lowercase hexadecimal. A replacement
+publication can resume pending reminders for the same owner, operation, and
+mission. Retiring that binding clears reminders and pending landing capture.
+Context and validity refreshes alone do not create a response. Peers with only the notice
+extension still forward the legacy note projection.
 
 A current publication carries Core's `observation_validity` map. Integration
 sends a full replacement map in `core_relay_observation_validity` when the
@@ -717,7 +725,7 @@ Rio verifies the proof before using the domain
 result and tracks it until dependent playback finishes. The model receives
 the domain result. See the [Core tool read contract](core-rio.md#validity-of-a-tool-read).
 
-Integration sends `core_relay_timer_elapsed` with the provider ID,
+On the compatibility path, Integration sends `core_relay_timer_elapsed` with the provider ID,
 publication ID and timer ID from the current verified mission. It replays
 recent completions when a publication is established. Rio matches the
 selected publication and consumes each voice operation's registered timer
