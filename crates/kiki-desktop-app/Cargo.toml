@@ -14,7 +14,6 @@ doctest = false
 vosk-recognition = ["kiki-runtime/vosk-recognition"]
 
 [dependencies]
-anyhow = { workspace = true }
 kiki-memory = { path = "../kiki-memory" }
 kiki-desktop-contracts = { workspace = true }
 tauri = { version = "=2.12.0", features = [] }

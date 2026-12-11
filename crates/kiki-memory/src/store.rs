@@ -1,10 +1,10 @@
+use crate::{error::require, MemoryError, Result};
 use crate::{
     fingerprint,
     git::{replace_detail, Git, Receipt},
     is_revision, parse_detail, valid_turn, Admission, Candidate, Config, Observation, Snapshot,
     CANDIDATE_ID, ISSUE,
 };
-use anyhow::{ensure, Context, Result};
 use chrono::Utc;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -63,19 +63,19 @@ struct Data {
 
 impl Data {
     fn validate(&self, config: &Config) -> Result<()> {
-        ensure!(
+        require!(
             self.scope == config.scope(),
-            "memory state belongs to a different repository, branch or path"
+            MemoryError::Conflict("memory state belongs to a different repository, branch or path")
         );
-        ensure!(
+        require!(
             self.pending.len() <= MAX_QUEUE,
-            "invalid migrated memory queue length"
+            MemoryError::InvalidData("invalid migrated memory queue length")
         );
         let mut observed_ids = BTreeSet::new();
         for observation in &self.observations {
-            ensure!(
+            require!(
                 observed_ids.insert(&observation.id),
-                "duplicate memory observation ID"
+                MemoryError::Conflict("duplicate memory observation ID")
             );
             validate_observation(config, observation)?;
         }
@@ -93,12 +93,12 @@ impl Data {
             if let Some(existing) =
                 provenance.insert(&record.observed_turn.id, &record.observed_turn)
             {
-                ensure!(
+                require!(
                     existing == &record.observed_turn,
-                    "conflicting memory observation provenance"
+                    MemoryError::Conflict("conflicting memory observation provenance")
                 );
             }
-            ensure!(
+            require!(
                 id == &record.candidate.id
                     && record.candidate.source == record.observed_turn.id
                     && record.candidate.base == record.observed_turn.snapshot.revision
@@ -110,12 +110,12 @@ impl Data {
                         .as_deref()
                         .is_none_or(is_revision)
                     && (record.state != State::Published || record.revision.is_some()),
-                "invalid migrated memory candidate {id}"
+                MemoryError::InvalidRecord { id: id.clone() }
             );
         }
-        ensure!(
+        require!(
             self.pending.iter().all(|id| self.records.contains_key(id)),
-            "memory queue references a missing candidate"
+            MemoryError::InvalidData("memory queue references a missing candidate")
         );
         Ok(())
     }
@@ -211,13 +211,13 @@ impl Queue {
 
     pub fn initialize(&self) -> Result<()> {
         let _lock = lock(&self.0.state_file)?;
-        ensure!(
-            !self.0.state_file.try_exists()?,
-            "memory state already exists"
+        require!(
+            !exists(&self.0.state_file)?,
+            MemoryError::Conflict("memory state already exists")
         );
-        ensure!(
-            !suffix(&self.0.state_file, ".import").try_exists()?,
-            "this memory state is reserved for import"
+        require!(
+            !exists(&suffix(&self.0.state_file, ".import"))?,
+            MemoryError::Custody("this memory state is reserved for import")
         );
         self.save(&Store {
             format: FORMAT.to_owned(),
@@ -236,17 +236,17 @@ impl Queue {
 
     pub fn prepare_import(&self) -> Result<Reservation> {
         let _lock = lock(&self.0.state_file)?;
-        ensure!(
-            !self.0.state_file.try_exists()?,
-            "memory state already exists"
+        require!(
+            !exists(&self.0.state_file)?,
+            MemoryError::Conflict("memory state already exists")
         );
         let path = suffix(&self.0.state_file, ".import");
         let scope = self.0.scope();
-        if path.try_exists()? {
+        if exists(&path)? {
             let reservation: Reservation = read(&path)?;
-            ensure!(
+            require!(
                 reservation.valid_for(&scope),
-                "invalid memory import reservation for this scope"
+                MemoryError::Custody("invalid memory import reservation for this scope")
             );
             return Ok(reservation);
         }
@@ -263,37 +263,38 @@ impl Queue {
 
     pub fn import(&self, path: &Path) -> Result<()> {
         let transfer: Transfer = read(path)?;
-        ensure!(
+        require!(
             transfer.format == FORMAT && valid_transfer_id(&transfer.transfer_id),
-            "unsupported memory transfer"
+            MemoryError::InvalidData("unsupported memory transfer")
         );
-        ensure!(
+        require!(
             transfer.parent_transfer_id.is_none(),
-            "reverse transfer belongs to the frozen Go queue"
+            MemoryError::Custody("reverse transfer belongs to the frozen Go queue")
         );
-        ensure!(
+        require!(
             transfer.digest == digest(&transfer.payload),
-            "memory transfer digest mismatch"
+            MemoryError::InvalidData("memory transfer digest mismatch")
         );
-        let data: Data =
-            serde_json::from_str(&transfer.payload).context("decode memory transfer data")?;
+        let data: Data = serde_json::from_str(&transfer.payload)
+            .map_err(|error| MemoryError::json_file("decode memory transfer data", path, error))?;
         data.validate(&self.0)?;
         let _lock = lock(&self.0.state_file)?;
-        if self.0.state_file.try_exists()? {
+        if exists(&self.0.state_file)? {
             let existing = self.load()?;
             if existing.imported.as_ref().is_some_and(|entry| {
                 entry.id == transfer.transfer_id && entry.digest == transfer.digest
             }) {
                 return Ok(());
             }
-            anyhow::bail!("memory import conflicts with existing queue state");
+            return Err(MemoryError::Conflict(
+                "memory import conflicts with existing queue state",
+            ));
         }
-        let reservation: Reservation = read(&suffix(&self.0.state_file, ".import")).context(
-            "run memory prepare-import on this destination before releasing the Go queue",
-        )?;
-        ensure!(
+        let reservation: Reservation = read(&suffix(&self.0.state_file, ".import"))
+            .map_err(|error| MemoryError::ReservationRequired(Box::new(error)))?;
+        require!(
             reservation.valid_for(&data.scope) && reservation.transfer_id == transfer.transfer_id,
-            "memory transfer belongs to a different destination reservation"
+            MemoryError::Custody("memory transfer belongs to a different destination reservation")
         );
         self.save(&Store {
             format: FORMAT.to_owned(),
@@ -308,24 +309,25 @@ impl Queue {
 
     /// Persist the stopped state before writing the transferable copy.
     pub fn release(&self, path: &Path, transfer_id: String) -> Result<()> {
-        ensure!(
+        require!(
             valid_transfer_id(&transfer_id),
-            "memory transfer ID must contain 32 lowercase hexadecimal digits"
+            MemoryError::InvalidData(
+                "memory transfer ID must contain 32 lowercase hexadecimal digits"
+            )
         );
         let _lock = lock(&self.0.state_file)?;
         let mut store = self.load()?;
-        let imported = store
-            .imported
-            .as_ref()
-            .context("reverse transfer requires an imported Go queue")?;
-        ensure!(
+        let imported = store.imported.as_ref().ok_or(MemoryError::Custody(
+            "reverse transfer requires an imported Go queue",
+        ))?;
+        require!(
             imported.id != transfer_id,
-            "reverse transfer requires a new ID"
+            MemoryError::Custody("reverse transfer requires a new ID")
         );
         if let Some(released) = &store.released {
-            ensure!(
+            require!(
                 released == &transfer_id,
-                "memory queue was released under another transfer ID"
+                MemoryError::Custody("memory queue was released under another transfer ID")
             );
         }
         let newly_released = store.released.is_none();
@@ -346,7 +348,10 @@ impl Queue {
                 store.data.refresh = "available".to_owned();
             }
         }
-        let payload = serde_json::to_string(&store.data)?;
+        let payload = serde_json::to_string(&store.data).map_err(|source| MemoryError::Json {
+            operation: "encode memory transfer data",
+            source,
+        })?;
         let transfer = Transfer {
             format: FORMAT.to_owned(),
             transfer_id: transfer_id.clone(),
@@ -379,7 +384,7 @@ impl Queue {
                 data.records
                     .get(id)
                     .cloned()
-                    .context("memory candidate not found")
+                    .ok_or_else(|| MemoryError::CandidateNotFound { id: id.to_owned() })
             })
             .transpose()?;
         Ok(Status {
@@ -411,15 +416,15 @@ impl Queue {
         let mut store = self.active()?;
         let data = &mut store.data;
         if let Some(record) = data.records.get(&candidate.id) {
-            ensure!(
+            require!(
                 record.candidate == candidate,
-                "candidate ID already binds different input"
+                MemoryError::Conflict("candidate ID already binds different input")
             );
             return Ok(());
         }
-        ensure!(
+        require!(
             data.pending.len() < MAX_QUEUE,
-            "memory candidate queue is full"
+            MemoryError::Conflict("memory candidate queue is full")
         );
         let observations = Capture::new(&self.0).observations()?;
         let observed_turn = data
@@ -428,10 +433,14 @@ impl Queue {
             .chain(&observations)
             .find(|observation| observation.id == candidate.source)
             .cloned()
-            .context("candidate source must identify a retained turn")?;
-        ensure!(
+            .ok_or(MemoryError::InvalidData(
+                "candidate source must identify a retained turn",
+            ))?;
+        require!(
             candidate.base == observed_turn.snapshot.revision,
-            "candidate base does not match the source turn's observed revision"
+            MemoryError::Conflict(
+                "candidate base does not match the source turn's observed revision"
+            )
         );
         data.pending.insert(candidate.id.clone());
         data.records.insert(
@@ -455,14 +464,14 @@ impl Queue {
         let record = data
             .records
             .get_mut(id)
-            .context("memory candidate not found")?;
-        ensure!(
+            .ok_or_else(|| MemoryError::CandidateNotFound { id: id.to_owned() })?;
+        require!(
             record.state == State::Unavailable,
-            "only unavailable candidates can be retried"
+            MemoryError::Conflict("only unavailable candidates can be retried")
         );
-        ensure!(
+        require!(
             data.pending.len() < MAX_QUEUE,
-            "memory candidate queue is full"
+            MemoryError::Conflict("memory candidate queue is full")
         );
         data.pending.insert(id.to_owned());
         record.state = State::Queued;
@@ -473,7 +482,7 @@ impl Queue {
     pub async fn reconcile_once(&self) -> Result<Status> {
         let _lock = lock(&self.0.state_file)?;
         let mut store = self.active()?;
-        ensure!(self.0.publisher.is_some(), "memory publisher is disabled");
+        require!(self.0.publisher.is_some(), MemoryError::PublisherDisabled);
         let Some(id) = store.data.pending.first().cloned() else {
             return self.status(None);
         };
@@ -488,7 +497,10 @@ impl Queue {
                     record.unavailable();
                 }
                 self.settle(&mut store, record)?;
-                return Err(error.context("memory candidate remains unsettled"));
+                return Err(MemoryError::Unsettled {
+                    id,
+                    source: Box::new(error),
+                });
             }
         }
         self.settle(&mut store, record)?;
@@ -561,7 +573,7 @@ impl Queue {
         match git.receipt(&accepted, &record.candidate).await? {
             Receipt::Found(confirmed) => record.finish(State::Published, Some(confirmed)),
             Receipt::Conflict => record.finish(State::HeldIdConflict, None),
-            Receipt::Missing => anyhow::bail!("memory push has no verified remote receipt"),
+            Receipt::Missing => return Err(MemoryError::MissingReceipt),
         }
         Ok(())
     }
@@ -577,23 +589,23 @@ impl Queue {
 
     fn active(&self) -> Result<Store> {
         let store = self.load()?;
-        ensure!(
+        require!(
             store.released.is_none(),
-            "memory queue custody has been released"
+            MemoryError::Custody("memory queue custody has been released")
         );
         Ok(store)
     }
 
     fn load(&self) -> Result<Store> {
         let store: Store = read(&self.0.state_file)
-            .context("open native memory queue (initialize or import it first)")?;
-        ensure!(
+            .map_err(|error| MemoryError::QueueUnavailable(Box::new(error)))?;
+        require!(
             store.format == FORMAT,
-            "unsupported native memory queue version"
+            MemoryError::InvalidData("unsupported native memory queue version")
         );
-        ensure!(
+        require!(
             store.data.scope == self.0.scope(),
-            "memory state belongs to a different repository, branch or path"
+            MemoryError::Conflict("memory state belongs to a different repository, branch or path")
         );
         Ok(store)
     }
@@ -620,7 +632,8 @@ struct CaptureData {
 impl Capture {
     fn lock(&self) -> Result<File> {
         let file = lock_file(&self.path)?;
-        file.lock().context("lock memory capture")?;
+        file.lock()
+            .map_err(|error| MemoryError::io("lock memory capture", &self.path, error))?;
         Ok(file)
     }
 
@@ -639,9 +652,9 @@ impl Capture {
     pub fn accept_snapshot(&self, previous: Option<&Snapshot>, snapshot: Snapshot) -> Result<()> {
         let _lock = self.lock()?;
         let mut data = self.load()?;
-        ensure!(
+        require!(
             data.snapshot.as_ref() == previous,
-            "memory snapshot changed during refresh"
+            MemoryError::Conflict("memory snapshot changed during refresh")
         );
         data.snapshot = Some(snapshot);
         write(&self.path, &data, true)
@@ -649,16 +662,16 @@ impl Capture {
 
     pub fn observe(&self, admission: Admission, snapshot: Snapshot) -> Result<()> {
         let id = admission.observation_id();
-        ensure!(
+        require!(
             admission.valid() && is_revision(&snapshot.revision),
-            "invalid native memory observation"
+            MemoryError::InvalidData("invalid native memory observation")
         );
         let _lock = self.lock()?;
         let mut data = self.load()?;
         if let Some(existing) = data.observations.iter().find(|entry| entry.id == id) {
-            ensure!(
+            require!(
                 existing.snapshot == snapshot && existing.admission.as_ref() == Some(&admission),
-                "conflicting memory observation"
+                MemoryError::Conflict("conflicting memory observation")
             );
             return Ok(());
         }
@@ -677,12 +690,12 @@ impl Capture {
     }
 
     fn load(&self) -> Result<CaptureData> {
-        if !self.path.try_exists()? {
-            let snapshot = if self.queue.try_exists()? {
+        if !exists(&self.path)? {
+            let snapshot = if exists(&self.queue)? {
                 let store: Store = read(&self.queue)?;
-                ensure!(
+                require!(
                     store.format == FORMAT && store.data.scope == self.scope,
-                    "memory queue belongs to another scope or version"
+                    MemoryError::Conflict("memory queue belongs to another scope or version")
                 );
                 store.data.snapshot
             } else {
@@ -695,9 +708,9 @@ impl Capture {
             });
         }
         let data: CaptureData = read(&self.path)?;
-        ensure!(
+        require!(
             data.scope == self.scope,
-            "memory capture belongs to another scope"
+            MemoryError::Conflict("memory capture belongs to another scope")
         );
         Ok(data)
     }
@@ -710,7 +723,10 @@ fn combine_observations(
     let mut by_id = BTreeMap::new();
     for observation in legacy.into_iter().chain(native) {
         if let Some(existing) = by_id.insert(observation.id.clone(), observation.clone()) {
-            ensure!(existing == observation, "conflicting memory observation");
+            require!(
+                existing == observation,
+                MemoryError::Conflict("conflicting memory observation")
+            );
         }
     }
     let mut observations: Vec<_> = by_id.into_values().collect();
@@ -719,31 +735,31 @@ fn combine_observations(
 }
 
 fn validate_candidate(candidate: &Candidate) -> Result<()> {
-    ensure!(
+    require!(
         CANDIDATE_ID.is_match(&candidate.id)
             && is_revision(&candidate.base)
             && ISSUE.is_match(&candidate.issue)
             && valid_source(&candidate.source),
-        "candidate requires a stable ID, full base revision, observed source and GitHub issue URL"
+        MemoryError::InvalidData("candidate requires a stable ID, full base revision, observed source and GitHub issue URL")
     );
     Ok(())
 }
 
 fn validate_observation(config: &Config, observation: &Observation) -> Result<()> {
-    ensure!(
+    require!(
         match &observation.admission {
             Some(admission) => admission.valid() && admission.observation_id() == observation.id,
             None => observation.id.strip_prefix("turn-").is_some_and(valid_turn),
         },
-        "invalid memory observation source"
+        MemoryError::InvalidData("invalid memory observation source")
     );
     validate_snapshot(config, &observation.snapshot)
 }
 
 fn validate_snapshot(config: &Config, snapshot: &Snapshot) -> Result<()> {
-    ensure!(
+    require!(
         snapshot.path == config.path && is_revision(&snapshot.revision),
-        "invalid memory snapshot"
+        MemoryError::InvalidData("invalid memory snapshot")
     );
     Ok(())
 }
@@ -778,32 +794,47 @@ fn suffix(path: &Path, suffix: &str) -> PathBuf {
 
 fn lock(path: &Path) -> Result<File> {
     let file = lock_file(path)?;
-    file.try_lock().context("memory state is already in use")?;
+    file.try_lock().map_err(|source| MemoryError::Busy {
+        path: path.to_owned(),
+        source,
+    })?;
     Ok(file)
 }
 
 fn lock_file(path: &Path) -> Result<File> {
     let path = suffix(path, ".lock");
-    let parent = path
-        .parent()
-        .context("memory state must name a directory")?;
-    fs::create_dir_all(parent)?;
+    let parent = path.parent().ok_or(MemoryError::InvalidData(
+        "memory state must name a directory",
+    ))?;
+    fs::create_dir_all(parent)
+        .map_err(|error| MemoryError::io("create memory state directory", parent, error))?;
     let file = File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(path)?;
+        .open(&path)
+        .map_err(|error| MemoryError::io("open memory state lock", &path, error))?;
     Ok(file)
 }
 
+fn exists(path: &Path) -> Result<bool> {
+    path.try_exists()
+        .map_err(|error| MemoryError::io("inspect memory path", path, error))
+}
+
 fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
-    let file = File::open(path)?;
-    ensure!(
-        file.metadata()?.len() <= MAX_FILE,
-        "memory state exceeds its size limit"
+    let file =
+        File::open(path).map_err(|error| MemoryError::io("open memory data", path, error))?;
+    require!(
+        file.metadata()
+            .map_err(|error| MemoryError::io("inspect memory data", path, error))?
+            .len()
+            <= MAX_FILE,
+        MemoryError::InvalidData("memory state exceeds its size limit")
     );
-    serde_json::from_reader(file.take(MAX_FILE + 1)).context("decode memory state")
+    serde_json::from_reader(file.take(MAX_FILE + 1))
+        .map_err(|error| MemoryError::json_file("decode memory state", path, error))
 }
 
 fn write<T: Serialize>(path: &Path, data: &T, overwrite: bool) -> Result<()> {
@@ -811,10 +842,13 @@ fn write<T: Serialize>(path: &Path, data: &T, overwrite: bool) -> Result<()> {
 }
 
 fn encoded(data: &impl Serialize) -> Result<Vec<u8>> {
-    let bytes = serde_json::to_vec(data)?;
-    ensure!(
+    let bytes = serde_json::to_vec(data).map_err(|source| MemoryError::Json {
+        operation: "encode memory data",
+        source,
+    })?;
+    require!(
         bytes.len() as u64 <= MAX_FILE,
-        "memory state exceeds its size limit"
+        MemoryError::InvalidData("memory state exceeds its size limit")
     );
     Ok(bytes)
 }
@@ -824,18 +858,31 @@ fn write_bytes(path: &Path, bytes: &[u8], overwrite: bool) -> Result<()> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.write_all(bytes)?;
-    file.as_file().sync_all()?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|error| MemoryError::io("create memory data staging file", parent, error))?;
+    file.write_all(bytes)
+        .map_err(|error| MemoryError::io("write memory data staging file", path, error))?;
+    file.as_file()
+        .sync_all()
+        .map_err(|error| MemoryError::io("flush memory data staging file", path, error))?;
     if overwrite {
-        file.persist(path)?;
+        file.persist(path)
+            .map_err(|error| MemoryError::io("replace memory data", path, error.error))?;
     } else if let Err(error) = file.persist_noclobber(path) {
-        if error.error.kind() != ErrorKind::AlreadyExists || fs::read(path)? != bytes {
-            return Err(error.into());
+        if error.error.kind() != ErrorKind::AlreadyExists {
+            return Err(MemoryError::io("publish memory data", path, error.error));
         }
+        let existing = fs::read(path)
+            .map_err(|error| MemoryError::io("compare existing memory data", path, error))?;
+        require!(
+            existing == bytes,
+            MemoryError::Conflict("memory export conflicts with an existing file")
+        );
     }
     #[cfg(unix)]
-    File::open(parent)?.sync_all()?;
+    File::open(parent)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| MemoryError::io("flush memory data directory", parent, error))?;
     Ok(())
 }
 
@@ -958,6 +1005,14 @@ mod tests {
         };
         queue.submit(candidate.clone()).unwrap();
         queue.submit(candidate.clone()).unwrap();
+        let conflicting = Candidate {
+            detail: Detail::Brief,
+            ..candidate.clone()
+        };
+        assert!(matches!(
+            queue.submit(conflicting),
+            Err(MemoryError::Conflict(_))
+        ));
         queue
             .submit(Candidate {
                 id: "b-second".into(),
@@ -994,7 +1049,10 @@ mod tests {
         assert_eq!(next.detail, Detail::Detailed);
         let stale = queue.reconcile_once().await.unwrap().candidate.unwrap();
         assert_eq!(stale.state, State::HeldStale);
-        assert!(queue.retry(&stale.candidate.id).is_err());
+        assert!(matches!(
+            queue.retry(&stale.candidate.id),
+            Err(MemoryError::Conflict(_))
+        ));
         assert_eq!(capture.observations().unwrap()[0].snapshot, snapshot);
     }
 }

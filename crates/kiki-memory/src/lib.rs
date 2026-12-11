@@ -1,14 +1,16 @@
 #![doc = "Typed Git-backed preferences and explicit, receipt-based publication."]
 
+mod error;
 mod git;
 mod process;
 mod store;
 
+pub use error::{MemoryError, Result};
 pub use git::PreferenceReader;
 pub use store::{Capture, Queue, Reservation, Status};
 
-use anyhow::{ensure, Context, Result};
 use chrono::{DateTime, Utc};
+use error::require;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -61,48 +63,57 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let mut bytes = Vec::new();
         File::open(path)
-            .context("open memory configuration")?
+            .map_err(|error| MemoryError::io("open memory configuration", path, error))?
             .take(8193)
-            .read_to_end(&mut bytes)?;
-        ensure!(bytes.len() <= 8192, "memory configuration exceeds 8 KiB");
-        let config: Self = serde_json::from_slice(&bytes).context("decode memory configuration")?;
+            .read_to_end(&mut bytes)
+            .map_err(|error| MemoryError::io("read memory configuration", path, error))?;
+        require!(
+            bytes.len() <= 8192,
+            MemoryError::Configuration("memory configuration exceeds 8 KiB")
+        );
+        let config: Self = serde_json::from_slice(&bytes)
+            .map_err(|error| MemoryError::json_file("decode memory configuration", path, error))?;
         config.validate()?;
         Ok(config)
     }
 
     fn validate(&self) -> Result<()> {
-        ensure!(
+        require!(
             !self.repository.contains(['\0', '\r', '\n']),
-            "invalid memory repository"
+            MemoryError::Configuration("invalid memory repository")
         );
         if Path::new(&self.repository).is_absolute() {
-            ensure!(self.ssh.is_none(), "SSH settings require an SSH repository");
+            require!(
+                self.ssh.is_none(),
+                MemoryError::Configuration("SSH settings require an SSH repository")
+            );
         } else {
-            let remote = Url::parse(&self.repository).context("invalid memory repository URL")?;
-            ensure!(
+            let remote = Url::parse(&self.repository).map_err(MemoryError::RepositoryUrl)?;
+            require!(
                 remote.scheme() == "ssh"
                     && remote.host().is_some()
                     && !matches!(remote.path(), "" | "/")
                     && remote.query().is_none()
                     && remote.fragment().is_none()
                     && remote.password().is_none(),
-                "memory repository must be an SSH URL or absolute fixture path"
+                MemoryError::Configuration(
+                    "memory repository must be an SSH URL or absolute fixture path"
+                )
             );
-            let ssh = self
-                .ssh
-                .as_ref()
-                .context("an SSH repository requires explicit SSH files")?;
+            let ssh = self.ssh.as_ref().ok_or(MemoryError::Configuration(
+                "an SSH repository requires explicit SSH files",
+            ))?;
             for file in [&ssh.identity_file, &ssh.known_hosts_file] {
-                ensure!(
+                require!(
                     Path::new(file).is_absolute()
                         && !file
                             .replace('\\', "/")
                             .contains(['\0', '\r', '\n', '"', '$', '%']),
-                    "SSH files must use absolute literal paths"
+                    MemoryError::Configuration("SSH files must use absolute literal paths")
                 );
             }
         }
-        ensure!(
+        require!(
             BRANCH.is_match(&self.branch)
                 && MARKDOWN_PATH.is_match(&self.path)
                 && !self.path.contains("..")
@@ -110,14 +121,14 @@ impl Config {
                     .path
                     .split('/')
                     .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with('.')),
-            "memory requires a branch and one literal Markdown path"
+            MemoryError::Configuration("memory requires a branch and one literal Markdown path")
         );
-        ensure!(
+        require!(
             self.state_file.is_absolute(),
-            "memory state_file must be absolute"
+            MemoryError::Configuration("memory state_file must be absolute")
         );
         if let Some(publisher) = &self.publisher {
-            ensure!(
+            require!(
                 !publisher.name.is_empty()
                     && publisher.name.len() <= 120
                     && publisher.name.trim() == publisher.name
@@ -131,7 +142,7 @@ impl Config {
                     && !publisher.email.contains(|c: char| c.is_whitespace()
                         || c.is_control()
                         || "<>(),;".contains(c)),
-                "invalid memory publisher name or email"
+                MemoryError::Configuration("invalid memory publisher name or email")
             );
         }
         Ok(())

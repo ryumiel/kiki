@@ -1,8 +1,8 @@
 use crate::process::ProcessTree;
+use crate::{error::require, MemoryError, Result};
 use crate::{
     fingerprint, is_revision, parse_detail, Candidate, Config, Detail, Snapshot, MAX_MARKDOWN,
 };
-use anyhow::{ensure, Context, Result};
 use chrono::Utc;
 use std::{ffi::OsString, path::PathBuf, process::Stdio, time::Duration};
 use tempfile::TempDir;
@@ -39,8 +39,8 @@ impl<'a> PreferenceReader<'a> {
             .0
             .markdown(&head)
             .await?
-            .context("invalid external Markdown memory")?;
-        let detail = parse_detail(&markdown).context("invalid external Markdown memory")?;
+            .ok_or(MemoryError::InvalidSnapshot)?;
+        let detail = parse_detail(&markdown).ok_or(MemoryError::InvalidSnapshot)?;
         Ok(self.0.snapshot(head, detail))
     }
 }
@@ -55,7 +55,8 @@ impl<'a> Git<'a> {
     pub(super) async fn open(config: &'a Config, budget: Duration) -> Result<Self> {
         let git = Self {
             config,
-            dir: tempfile::tempdir()?,
+            dir: tempfile::tempdir()
+                .map_err(|error| MemoryError::git_io("init", "create private cache", error))?,
             deadline: Instant::now() + budget,
         };
         git.run(
@@ -68,8 +69,12 @@ impl<'a> Git<'a> {
     }
 
     async fn run(&self, args: &[&str], input: &str, env: &[(&str, OsString)]) -> Result<String> {
-        String::from_utf8(self.run_bytes(args, input, env).await?)
-            .context("invalid UTF-8 in memory Git output")
+        String::from_utf8(self.run_bytes(args, input, env).await?).map_err(|source| {
+            MemoryError::GitEncoding {
+                operation: args[0].to_owned(),
+                source: source.utf8_error(),
+            }
+        })
     }
 
     async fn run_bytes(
@@ -79,7 +84,13 @@ impl<'a> Git<'a> {
         env: &[(&str, OsString)],
     ) -> Result<Vec<u8>> {
         let deadline = self.deadline.min(Instant::now() + Duration::from_secs(8));
-        ensure!(deadline > Instant::now(), "memory Git deadline exceeded");
+        let operation = args[0];
+        require!(
+            deadline > Instant::now(),
+            MemoryError::GitTimeout {
+                operation: operation.to_owned()
+            }
+        );
         let mut command = Command::new("git");
         command
             .args(args)
@@ -132,18 +143,33 @@ impl<'a> Git<'a> {
                     ssh.known_hosts_file.replace('\\', "/"),
                 );
         }
-        let mut tree = ProcessTree::new().context("create memory Git process group")?;
+        let mut tree = ProcessTree::new()
+            .map_err(|error| MemoryError::git_io(operation, "create process group", error))?;
         tree.prepare(&mut command);
-        let mut child = command.spawn().context("start memory Git")?;
+        let mut child = command
+            .spawn()
+            .map_err(|error| MemoryError::git_io(operation, "start process", error))?;
         if let Err(error) = tree.start(&child) {
             let _ = child.kill().await;
-            return Err(error).context("own memory Git subprocesses");
+            return Err(MemoryError::git_io(operation, "own subprocesses", error));
         }
-        let mut stdin = child.stdin.take().context("open memory Git input")?;
+        let mut stdin = child.stdin.take().ok_or_else(|| {
+            MemoryError::git_io(
+                operation,
+                "open input",
+                std::io::Error::other("missing stdin pipe"),
+            )
+        })?;
         let mut stdout = child
             .stdout
             .take()
-            .context("open memory Git output")?
+            .ok_or_else(|| {
+                MemoryError::git_io(
+                    operation,
+                    "open output",
+                    std::io::Error::other("missing stdout pipe"),
+                )
+            })?
             .take((MAX_MARKDOWN + 1025) as u64);
         let result: Result<Vec<u8>> = timeout_at(deadline, async {
             let mut output = Vec::new();
@@ -154,21 +180,33 @@ impl<'a> Git<'a> {
                     Ok(())
                 },
                 stdout.read_to_end(&mut output),
-            )?;
-            ensure!(
+            )
+            .map_err(|error| MemoryError::git_io(operation, "exchange process I/O", error))?;
+            require!(
                 output.len() <= MAX_MARKDOWN + 1024,
-                "memory Git output exceeds its limit"
+                MemoryError::GitOutputLimit {
+                    operation: operation.to_owned()
+                }
             );
-            ensure!(
-                child.wait().await?.success(),
-                "memory Git {} failed",
-                args[0]
+            let status = child
+                .wait()
+                .await
+                .map_err(|error| MemoryError::git_io(operation, "wait for process", error))?;
+            require!(
+                status.success(),
+                MemoryError::GitFailed {
+                    operation: operation.to_owned()
+                }
             );
             tree.reaped();
             Ok(output)
         })
         .await
-        .unwrap_or_else(|_| Err(anyhow::anyhow!("memory Git {} timed out", args[0])));
+        .unwrap_or_else(|_| {
+            Err(MemoryError::GitTimeout {
+                operation: operation.to_owned(),
+            })
+        });
         if result.is_err() {
             drop(tree);
             let _ = child.kill().await;
@@ -205,7 +243,7 @@ impl<'a> Git<'a> {
         if let Some(previous) = previous.filter(|previous| *previous != head) {
             self.run(&["merge-base", "--is-ancestor", previous, &head], "", &[])
                 .await
-                .context("memory branch did not advance from the last accepted revision")?;
+                .map_err(|error| MemoryError::BranchDiscontinuity(Box::new(error)))?;
         }
         Ok(head)
     }
@@ -222,7 +260,12 @@ impl<'a> Git<'a> {
     async fn object(&self, args: &[&str], input: &str, env: &[(&str, OsString)]) -> Result<String> {
         let output = self.run(args, input, env).await?;
         let id = output.trim();
-        ensure!(is_revision(id), "invalid memory Git object ID");
+        require!(
+            is_revision(id),
+            MemoryError::GitObject {
+                operation: args[0].to_owned()
+            }
+        );
         Ok(id.to_owned())
     }
 
@@ -342,7 +385,7 @@ impl<'a> Git<'a> {
             .config
             .publisher
             .as_ref()
-            .context("memory publisher is disabled")?;
+            .ok_or(MemoryError::PublisherDisabled)?;
         let env = [
             ("GIT_AUTHOR_NAME", publisher.name.clone().into()),
             ("GIT_AUTHOR_EMAIL", publisher.email.clone().into()),

@@ -49,11 +49,11 @@ pub enum ReplyDetail {
 pub async fn run(config: PathBuf, action: Action) -> Result<()> {
     let queue = Queue::new(Config::load(&config)?);
     match action {
-        Action::Init => queue.initialize(),
-        Action::PrepareImport => print_json(&queue.prepare_import()?),
-        Action::Import { file } => queue.import(&file),
-        Action::Status { id } => print_json(&queue.status(id.as_deref())?),
-        Action::Observations => print_json(&queue.observations()?),
+        Action::Init => queue.initialize()?,
+        Action::PrepareImport => print_json(&queue.prepare_import()?)?,
+        Action::Import { file } => queue.import(&file)?,
+        Action::Status { id } => print_json(&queue.status(id.as_deref())?)?,
+        Action::Observations => print_json(&queue.observations()?)?,
         Action::Submit {
             id,
             base,
@@ -72,12 +72,12 @@ pub async fn run(config: PathBuf, action: Action) -> Result<()> {
                 },
             })?;
             println!("Candidate recorded. Manual reconciliation required.");
-            Ok(())
         }
-        Action::Retry { id } => queue.retry(&id),
-        Action::ReconcileOnce => print_json(&queue.reconcile_once().await?),
-        Action::Release { file, transfer_id } => queue.release(&file, transfer_id),
+        Action::Retry { id } => queue.retry(&id)?,
+        Action::ReconcileOnce => print_json(&queue.reconcile_once().await?)?,
+        Action::Release { file, transfer_id } => queue.release(&file, transfer_id)?,
     }
+    Ok(())
 }
 
 fn print_json(value: &impl serde::Serialize) -> Result<()> {

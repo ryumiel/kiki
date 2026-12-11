@@ -1,4 +1,4 @@
-use kiki_memory::{Admission, Capture, Config, PreferenceReader, Snapshot};
+use kiki_memory::{Admission, Capture, Config, MemoryError, PreferenceReader, Snapshot};
 use parking_lot::Mutex;
 use std::{
     path::Path,
@@ -16,6 +16,14 @@ const CONFIG_SETTING: &str = "KIKI_FIXTURE_PREFERENCE_MEMORY_CONFIG";
 const REFRESH_INTERVAL: Duration = Duration::from_secs(10);
 
 type AdmittedPreference = (Admission, Snapshot);
+
+#[derive(Debug, thiserror::Error)]
+enum StartError {
+    #[error(transparent)]
+    Config(#[from] MemoryError),
+    #[error("start native preference worker")]
+    Worker(#[from] std::io::Error),
+}
 
 pub(super) struct Source {
     snapshot: Arc<Mutex<Option<Snapshot>>>,
@@ -39,7 +47,7 @@ impl Source {
         }
     }
 
-    fn start(path: &Path) -> anyhow::Result<Self> {
+    fn start(path: &Path) -> Result<Self, StartError> {
         let config = Config::load(path)?;
         let capture = Capture::new(&config);
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -93,7 +101,7 @@ async fn run(
     capture: &Capture,
     mut admissions: mpsc::Receiver<AdmittedPreference>,
     mut stopping: oneshot::Receiver<()>,
-    mut refresh: impl AsyncFnMut() -> anyhow::Result<()>,
+    mut refresh: impl AsyncFnMut() -> kiki_memory::Result<()>,
 ) {
     let mut refresh_timer = tokio::time::interval(REFRESH_INTERVAL);
     let mut reported_unavailable = false;
@@ -130,7 +138,7 @@ async fn refresh<'a>(
     capture: &Capture,
     latest: &Mutex<Option<Snapshot>>,
     reader: &mut Option<PreferenceReader<'a>>,
-) -> anyhow::Result<()> {
+) -> kiki_memory::Result<()> {
     let previous = capture.snapshot()?;
     if latest.lock().is_none() {
         *latest.lock() = previous.clone();
