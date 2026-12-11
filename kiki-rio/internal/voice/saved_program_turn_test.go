@@ -5,6 +5,54 @@ import (
 	"time"
 )
 
+type revokingRefreshConn struct {
+	sharedFixtureConn
+	checks int
+}
+
+func (c *revokingRefreshConn) PairingRevoked() bool {
+	// The device is available through catalog and refresh discovery, then
+	// disappears before a second refresh lookup or a live dispatch.
+	c.checks++
+	return c.checks > 2
+}
+
+func TestSavedProgramTurnRefreshRevokedDuringOffer(t *testing.T) {
+	device := &voiceAttachment{
+		conn: &revokingRefreshConn{}, attachment: &attachment{hello: true, savedCatalogRefresh: true},
+		capabilityNegotiated: true,
+		capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})},
+	}
+	device.programAuthority.Store(true)
+	op := &voiceOperation{programASR: true, writes: make(chan providerAction, 2)}
+	s := &voiceService{operation: op, peers: map[*voiceAttachment]struct{}{device: {}}}
+	s.shared.open()
+	p := &voiceAttachment{
+		epoch: &deliveryEpoch{}, attachment: &attachment{session: &s.state, hello: true},
+		capabilityNegotiated: true, capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})},
+	}
+	p.programAuthority.Store(true)
+	s.current = p
+	g := s.reserveGeneration(1, p)
+	defer s.finishGeneration()
+	const phrase = "Run flight log."
+	s.pilot = &pilotTurn{origin: p, epoch: p.epoch, published: true, reliableASR: true, text: phrase}
+	if s.offerSavedPrograms(g) == nil {
+		t.Fatal("empty catalog did not offer refresh")
+	}
+	if !g.program.propose(&savedProgramProposal{command: "flight_log", request: phrase, callID: "call"}) {
+		t.Fatal("revocation invalidated an advertised tool before its nomination could settle")
+	}
+	s.settleSavedProgramProposal(g)
+	if s.operation != op || s.refresh != nil || len(s.capabilityCalls) != 0 ||
+		len(op.writes) != 1 || (<-op.writes).programReceipt != "call" {
+		t.Fatal("expected one receipt and no dispatch after revocation")
+	}
+	if len(s.shared.history) != 1 || s.shared.history[0].payload["record"].(object)["reason"] != "saved_program_unavailable" {
+		t.Fatalf("missing route did not settle as unavailable: %v", s.shared.history)
+	}
+}
+
 func TestSavedProgramTurnReply(t *testing.T) {
 	for _, tc := range []struct {
 		text     string
