@@ -27,6 +27,9 @@ fn run(root: &Path, args: &[&str]) -> Output {
         )
         .env("GIT_ALLOW_PROTOCOL", "")
         .args([
+            "--no-replace-objects",
+            "--no-lazy-fetch",
+            "--literal-pathspecs",
             "-c",
             "user.name=Fixture",
             "-c",
@@ -59,6 +62,7 @@ fn verify(root: &Path, rev: &str, intake: &str, expected: &str) -> bool {
 }
 
 #[tokio::test]
+#[ignore = "explicit feedback qualification requires Git with --no-lazy-fetch"]
 async fn feedback_git_publication_and_private_projection() {
     let temp = tempfile::tempdir().unwrap();
     let mut draft = feedback::sample();
@@ -120,11 +124,25 @@ async fn feedback_git_publication_and_private_projection() {
         &digest(page.as_bytes())
     ));
     assert!(g(&["log", "-1", "--format=%B"]).contains(&candidate));
+    // A replacement must not make the converted tree look byte-identical.
+    let converted_blob = g(&["rev-parse", &format!("{converted}:{intake}")]);
+    let original_blob = g(&["rev-parse", &format!("{proposed}:{intake}")]);
+    g(&["replace", &converted_blob, &original_blob]);
+    assert!(!verify(&root, &converted, &intake, &saved.sha256));
     let accepted = "refs/heads/accepted";
     assert!(!g(&["worktree", "list", "--porcelain"]).contains(accepted));
-    g(&["update-ref", accepted, &proposed, &base]);
-    assert_eq!(g(&["rev-parse", accepted]), proposed);
-    assert!(verify(&root, accepted, &intake, &saved.sha256));
+    assert_eq!(
+        g(&[
+            "for-each-ref",
+            "--format=%(refname) %(objectname) %(symref)",
+            accepted
+        ]),
+        format!("{accepted} {base}")
+    );
+    g(&["update-ref", "--no-deref", accepted, &proposed, &base]);
+    let observed = g(&["rev-parse", "--verify", accepted]);
+    assert_eq!(observed, proposed);
+    assert!(verify(&root, &observed, &intake, &saved.sha256));
     // Reconciliation reads the accepted original, even after the working copy changes.
     fs::write(root.join(&intake), "different").unwrap();
     assert!(verify(&root, accepted, &intake, &saved.sha256));
@@ -163,10 +181,13 @@ async fn feedback_git_publication_and_private_projection() {
     g(&["add", "page.md"]);
     g(&["commit", "-m", "human edit"]);
     let human = g(&["rev-parse", "HEAD"]);
-    g(&["update-ref", accepted, &human, &proposed]);
-    assert!(!run(&root, &["update-ref", accepted, &base, &proposed])
-        .status
-        .success());
+    g(&["update-ref", "--no-deref", accepted, &human, &proposed]);
+    assert!(!run(
+        &root,
+        &["update-ref", "--no-deref", accepted, &base, &proposed]
+    )
+    .status
+    .success());
     assert_eq!(source.observe().await.unwrap().text, "user edit\n");
     assert_eq!(fs::read_to_string(root.join(&intake)).unwrap(), "different");
     assert_eq!(digest(&fs::read(saved.path).unwrap()), saved.sha256);
