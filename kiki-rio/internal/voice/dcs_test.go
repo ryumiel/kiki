@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -38,7 +39,11 @@ func nativeDCSFixture(t *testing.T, binary, scenario string) *DCSRoute {
 
 	child := exec.Command(binary, "--simulate", scenario)
 	root := t.TempDir()
-	child.Env = append(os.Environ(), "KIKI_DATA_DIR="+root, "KIKI_LOG_DIR="+filepath.Join(root, "logs"), "KIKI_SESSION_DIR="+filepath.Join(root, "sessions"), "KIKI_IPC_TOKEN="+fixtureToken, "CORE_BIND_ADDR=127.0.0.1", "CORE_WS_PORT="+wsPort, "CORE_HTTP_PORT="+httpPort)
+	child.Env = append(os.Environ(), "RUST_LOG=info", "KIKI_DATA_DIR="+root, "KIKI_LOG_DIR="+filepath.Join(root, "logs"), "KIKI_SESSION_DIR="+filepath.Join(root, "sessions"), "KIKI_IPC_TOKEN="+fixtureToken, "CORE_BIND_ADDR=127.0.0.1", "CORE_WS_PORT="+wsPort, "CORE_HTTP_PORT="+httpPort)
+	stderr, err := child.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -49,14 +54,28 @@ func nativeDCSFixture(t *testing.T, binary, scenario string) *DCSRoute {
 	}
 	deadline, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	for deadline.Err() == nil {
-		if _, err := route.readContext(deadline); err == nil {
-			return route
+	// The simulation logs readiness after binding both actual listeners.
+	// Drain stderr until exit even after startup so the child cannot block.
+	ready := make(chan bool, 1)
+	go func() {
+		scanner := bufio.NewScanner(stderr)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.Contains(line, "SIMULATION ready:") && strings.Contains(line, "control="+wsPort+", state="+httpPort+";") {
+				ready <- true
+				_, _ = io.Copy(io.Discard, stderr)
+				return
+			}
 		}
-		time.Sleep(20 * time.Millisecond)
+		ready <- false
+	}()
+	if !awaitTestValue(t, deadline, ready) {
+		t.Fatal("native fixture exited before publishing readiness")
 	}
-	t.Fatal("native fixture did not expose authenticated state")
-	return nil
+	if _, err := route.readContext(deadline); err != nil {
+		t.Fatalf("native fixture did not expose authenticated state: %v", err)
+	}
+	return route
 }
 
 func dcsTestTurn(f *realtimeFixture, p peer, op any, request, utterance int, routing object, deleted ...string) object {

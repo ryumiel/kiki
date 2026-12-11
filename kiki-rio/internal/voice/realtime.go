@@ -542,7 +542,11 @@ func (p *realtimeProvider) acknowledgeDCSHistory(raw []byte, kind providerAction
 
 func (p *realtimeProvider) writeInterruption(ctx context.Context, a providerAction) error {
 	if a.kind == providerProbe {
-		ctx, stop := context.WithDeadline(ctx, a.probeUntil)
+		withDeadline := a.probeDeadline
+		if withDeadline == nil {
+			withDeadline = context.WithDeadline
+		}
+		ctx, stop := withDeadline(ctx, a.probeUntil)
 		defer stop()
 		if ctx.Err() != nil || !a.dispatch.start() {
 			return context.DeadlineExceeded

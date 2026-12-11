@@ -6,10 +6,15 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
 func TestRealTimerStartsCancelsAndIsOperationBound(t *testing.T) {
+	synctest.Test(t, testRealTimerStartsCancelsAndIsOperationBound)
+}
+
+func testRealTimerStartsCancelsAndIsOperationBound(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	op := &voiceOperation{ctx: ctx}
@@ -23,6 +28,7 @@ func TestRealTimerStartsCancelsAndIsOperationBound(t *testing.T) {
 			t.Fatalf("accepted invalid arguments %v: %v", args, got)
 		}
 	}
+	start := time.Now()
 	started := s.handleRealTimer(op, "start_real_timer", object{"duration_seconds": 1.0, "reminder": "check fuel"})
 	id, ok := started["timer_id"].(string)
 	if started["result"] != "ok" || !ok {
@@ -30,6 +36,9 @@ func TestRealTimerStartsCancelsAndIsOperationBound(t *testing.T) {
 	}
 	select {
 	case raw := <-s.events:
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Fatalf("timer fired after %v, want 1s", elapsed)
+		}
 		ev := raw.(timerExpired)
 		if ev.operation != op || ev.timerID != id || ev.kind != "real" || ev.reminder != "check fuel" {
 			t.Fatalf("wrong completion: %+v", ev)

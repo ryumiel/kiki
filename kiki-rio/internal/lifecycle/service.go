@@ -62,17 +62,18 @@ type Config struct {
 }
 
 type service struct {
-	mu        sync.Mutex
-	cancel    context.CancelFunc
-	instance  string
-	address   string
-	config    Config
-	state     string
-	revision  uint64
-	clients   []Client
-	requester stream
-	host      *pairing.Host
-	lan       *lanAccess
+	mu            sync.Mutex
+	cancel        context.CancelFunc
+	instance      string
+	address       string
+	config        Config
+	state         string
+	revision      uint64
+	rosterChanged chan struct{}
+	clients       []Client
+	requester     stream
+	host          *pairing.Host
+	lan           *lanAccess
 }
 
 func (s *service) snapshot() Status {
@@ -114,9 +115,31 @@ func (s *service) withdraw() {
 // The caller owns s.mu.
 func (s *service) stopAdmission() {
 	s.state = "stopping"
+	s.notifyRoster()
 	if s.lan != nil {
 		s.lan.discovery.notify()
 	}
+}
+
+// The service mutex covers both the membership check and subscription. A
+// change between the preview and wait must not require another transition.
+func (s *service) notifyRoster() {
+	if s.rosterChanged != nil {
+		close(s.rosterChanged)
+		s.rosterChanged = nil
+	}
+}
+
+func (s *service) rosterChange(preview Status) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state != "ready" || preview.Revision != strconv.FormatUint(s.revision, 10) {
+		return nil
+	}
+	if s.rosterChanged == nil {
+		s.rosterChanged = make(chan struct{})
+	}
+	return s.rosterChanged
 }
 
 func (s *service) join(conn net.Conn, reply func() error) (func(), error) {
@@ -129,6 +152,7 @@ func (s *service) join(conn net.Conn, reply func() error) (func(), error) {
 		return nil, err
 	}
 	s.revision++
+	s.notifyRoster()
 	id := strconv.FormatUint(s.revision, 10)
 	s.clients = append(s.clients, Client{ID: id, Label: rosterLabel(conn)})
 	return func() {
@@ -138,6 +162,7 @@ func (s *service) join(conn net.Conn, reply func() error) (func(), error) {
 			if client.ID == id {
 				s.clients = slices.Delete(s.clients, i, i+1)
 				s.revision++
+				s.notifyRoster()
 				return
 			}
 		}
@@ -217,6 +242,34 @@ func (s *service) handle(c stream) bool {
 				return false
 			}
 			expires = time.Now().Add(confirmationTimeout)
+		case "waitroster":
+			if len(fields) != 4 || preview.State != "ready" || req.Instance != preview.Instance || req.Revision != preview.Revision || !time.Now().Before(expires) {
+				return false
+			}
+			if changed := s.rosterChange(preview); changed != nil {
+				// This is the final request on this connection. EOF or another
+				// frame abandons the wait and immediately frees the control slot.
+				if c.SetDeadline(time.Now().Add(messageTimeout)) != nil {
+					return false
+				}
+				gone := make(chan struct{})
+				go func() { _, _ = r.ReadByte(); close(gone) }()
+				select {
+				case <-gone:
+					return false
+				case <-changed:
+					// Stop the outstanding read before writing the final status.
+					if c.SetDeadline(time.Now()) != nil {
+						return false
+					}
+					<-gone
+				}
+			}
+			current := s.snapshot()
+			if current.State == "ready" && c.SetDeadline(time.Now().Add(messageTimeout)) == nil {
+				_ = writeFrame(c, current)
+			}
+			return false
 		case "stop":
 			return len(fields) == 4 && s.acceptStop(c, preview, expires, req)
 		case "paircode":
@@ -321,7 +374,11 @@ func serve(signal context.Context, n native, config Config, onReady func(string)
 	return serveWithVoiceListener(signal, n, config, onReady, net.Listen)
 }
 
-func serveWithVoiceListener(signal context.Context, n native, config Config, onReady func(string), listenVoice func(string, string) (net.Listener, error)) (result error) {
+func serveWithVoiceListener(signal context.Context, n native, config Config, onReady func(string), listenVoice func(string, string) (net.Listener, error)) error {
+	return serveWithListeners(signal, n, config, onReady, listenVoice, n.listen)
+}
+
+func serveWithListeners(signal context.Context, n native, config Config, onReady func(string), listenVoice func(string, string) (net.Listener, error), listenControl func() (localListener, error)) (result error) {
 	if err := signal.Err(); err != nil {
 		return err
 	}
@@ -348,7 +405,7 @@ func serveWithVoiceListener(signal context.Context, n native, config Config, onR
 		}
 		defer host.Close()
 	}
-	control, err := n.listen()
+	control, err := listenControl()
 	if err != nil {
 		return err
 	}
@@ -490,6 +547,64 @@ func inspect(ctx context.Context, n native) (Status, error) {
 		return Status{}, err
 	}
 	return query(c, bufio.NewReaderSize(c, maxFrame))
+}
+
+// AwaitEmptyRoster observes only the selected instance. Stop still takes
+// its own preview and requires explicit confirmation on another connection.
+func AwaitEmptyRoster(ctx context.Context, instance string) (Status, error) {
+	n, err := newNative()
+	if err != nil {
+		return Status{}, err
+	}
+	return awaitRoster(ctx, n, instance, 0)
+}
+
+func awaitRoster(ctx context.Context, n native, instance string, count int) (Status, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return Status{}, err
+		}
+		status, err := observeRoster(ctx, n, instance, count)
+		if err != nil {
+			return Status{}, err
+		}
+		if status.Clients == nil || status.State != "ready" || status.Instance != instance {
+			return Status{}, errNotReady
+		}
+		if len(*status.Clients) == count {
+			return status, nil
+		}
+	}
+}
+
+func observeRoster(ctx context.Context, n native, instance string, count int) (Status, error) {
+	c, _, err := n.dial(ctx, false)
+	if err != nil {
+		return Status{}, err
+	}
+	defer c.Close()
+	if err := c.SetDeadline(controlDeadline(ctx, messageTimeout)); err != nil {
+		return Status{}, err
+	}
+	r := bufio.NewReaderSize(c, maxFrame)
+	status, err := query(c, r)
+	if err != nil {
+		return Status{}, err
+	}
+	if status.State != "ready" || status.Instance != instance || status.Clients == nil {
+		return Status{}, errNotReady
+	}
+	if len(*status.Clients) == count {
+		return status, nil
+	}
+	if err := writeFrame(c, request{Type: "waitroster", Version: wireVersion, Instance: instance, Revision: status.Revision}); err != nil {
+		return Status{}, err
+	}
+	next, err := readStatus(r)
+	if err == nil && next.Revision == status.Revision {
+		return Status{}, errors.New("unchanged Rio roster notification")
+	}
+	return next, err
 }
 
 func controlDeadline(ctx context.Context, duration time.Duration) time.Time {

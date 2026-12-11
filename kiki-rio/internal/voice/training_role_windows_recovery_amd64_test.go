@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/trainingcuda"
@@ -21,6 +22,14 @@ func (b closeGateTestBackend) Synthesize(context.Context, string, bool) ([]int16
 func (b closeGateTestBackend) Close() { b.close() }
 
 func TestCUDAActivitySpeechWaitsForRetiringVoice(t *testing.T) {
+	synctest.Test(t, testCUDAActivitySpeechWaitsForRetiringVoice)
+}
+
+func testCUDAActivitySpeechWaitsForRetiringVoice(t *testing.T) {
+	// Keep the lease wait inside this test clock.
+	original := cudaRoleLease
+	cudaRoleLease = make(chan struct{}, 1)
+	defer func() { cudaRoleLease = original }()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	root := t.TempDir()
@@ -73,10 +82,11 @@ func TestCUDAActivitySpeechWaitsForRetiringVoice(t *testing.T) {
 		role, err := newCUDARoleVoice(ctx, root, open)
 		pending <- result{role, err}
 	}()
+	synctest.Wait()
 	select {
 	case got := <-pending:
 		t.Fatalf("successor returned before old teardown ended: %+v", got)
-	case <-time.After(30 * time.Millisecond):
+	default:
 	}
 	unblock()
 	select {

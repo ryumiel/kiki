@@ -228,6 +228,7 @@ func TestMissionTimerRecoveryAcrossStreamDisconnect(t *testing.T) {
 	for _, mode := range []string{"manual", "supervised"} {
 		t.Run(mode, func(t *testing.T) {
 			var disconnected atomic.Bool
+			reconnect := make(chan struct{}, 1)
 			core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				snapshot := object{"observation_id": "one", "binding": object{
 					"core_instance_id": "core", "mission_id": "one", "generation": 1, "player_revision": 1,
@@ -242,6 +243,7 @@ func TestMissionTimerRecoveryAcrossStreamDisconnect(t *testing.T) {
 					w.Header().Set("Content-Type", "text/event-stream")
 					writeTestContextEvent(w, snapshot, 1)
 					if !disconnected.Swap(true) {
+						reconnect <- struct{}{}
 						return
 					}
 					<-r.Context().Done()
@@ -269,6 +271,7 @@ func TestMissionTimerRecoveryAcrossStreamDisconnect(t *testing.T) {
 			op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"timer": ""}}}}
 			s := &voiceService{operation: op}
 			op.fixtureApplication()
+			route.reconnect = reconnect
 			found := make(chan int, 1)
 			initial := make(chan struct{})
 			go watchCoreContext(ctx, route, initial, func(snapshot *coreContext) bool {

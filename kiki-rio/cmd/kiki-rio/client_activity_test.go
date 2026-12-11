@@ -250,17 +250,23 @@ func runNativeConversationJourney(t *testing.T, frontend string, invitation life
 	waitFor := func(predicate func(map[string]any) bool) {
 		t.Helper()
 		for ctx.Err() == nil {
-			if frame := request("snapshot", "snapshot"); predicate(frame) {
+			if frame := request("observe", "observe"); predicate(frame) {
 				return
 			}
-			time.Sleep(15 * time.Millisecond)
 		}
 		t.Fatal("Native Frontend state did not settle")
 	}
+	selected := false
 	waitFor(func(frame map[string]any) bool {
 		view := frame["snapshot"].(map[string]any)
 		if trainingProfile != "" {
 			return view["shared_activity"] != nil && view["shared_conversation_id"] != nil
+		}
+		// A preceding native journey leaves the same conversation paused.
+		// Select once on the advertised revision, then observe owner readiness.
+		if view["shared_voice_role"] == "paused" && !selected {
+			selected = true
+			request("select", "select")
 		}
 		return view["shared_voice_role"] == "owner" && view["input_ready"] == true && view["output_ready"] == true
 	})
@@ -298,6 +304,7 @@ func runNativeConversationJourney(t *testing.T, frontend string, invitation life
 		if fact["revision"] != a["revision"] || fact["incarnation"] != a["incarnation"] || fact["source_snapshot"].(map[string]any)["version"] != "replace-a" {
 			t.Fatalf("native returned the wrong captured snapshot: %v", fact)
 		}
+		request("end", "end")
 		want("retire", "ok")
 		want("status", "definition_required")
 		input.Close()

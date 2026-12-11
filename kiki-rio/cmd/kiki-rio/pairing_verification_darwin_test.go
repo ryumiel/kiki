@@ -225,31 +225,15 @@ func startManagedPairingFixture(t *testing.T, executable, root, address string) 
 		return cmd
 	}
 	process := command("-pairing-profile", "host", "-provider", "deterministic", "-listen", address)
-	if err := process.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if process.ProcessState == nil {
-			_ = process.Process.Kill()
-			_ = process.Wait()
-		}
-	})
+	announced := startAndAwaitRIO(t, process, 8*time.Second)
 	socket := filepath.Join(root, "control.sock")
 	ownedSocket := func() bool { return socketBelongsToProcess(socket, process.Process.Pid) }
 	var ready lifecycle.Status
-	deadline := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline) {
-		if !ownedSocket() {
-			time.Sleep(25 * time.Millisecond)
-			continue
-		}
-		body, err := command("status").Output()
-		if err == nil && json.Unmarshal(body, &ready) == nil && ready.State == "ready" {
-			break
-		}
-		time.Sleep(25 * time.Millisecond)
+	if !ownedSocket() {
+		t.Fatal("private socket does not belong to the announced Rio process")
 	}
-	if ready.State != "ready" || ready.PairingProfile != "host" || ready.Address == "" {
+	body, err := command("status").Output()
+	if err != nil || json.Unmarshal(body, &ready) != nil || ready.Address != announced || ready.State != "ready" || ready.PairingProfile != "host" || ready.Address == "" {
 		t.Fatal("private management endpoint never reported the fixture ready")
 	}
 	control := func(action string, reply any, args ...string) {

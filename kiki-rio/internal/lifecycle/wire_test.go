@@ -5,8 +5,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
@@ -173,5 +176,88 @@ func TestManagedVoiceContextRetainsApplicationPolicyUntilRetirement(t *testing.T
 	retire()
 	if voice.Err() == nil {
 		t.Fatal("service retirement did not cancel the voice context")
+	}
+}
+
+func TestRosterWaitOnPreviewConnection(t *testing.T) {
+	for _, mode := range []string{"before", "after", "withdraw", "timeout", "disconnect", "wrong-instance", "wrong-revision", "missing-preview", "extra-field"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := &service{state: "ready", instance: "123456789abcdeffedcba98765432100", address: "127.0.0.1:1234", config: Config{Provider: "deterministic", Listen: "127.0.0.1:0"}}
+				leave, err := s.join(nil, func() error { return nil })
+				if err != nil {
+					t.Fatal(err)
+				}
+				a, b := net.Pipe()
+				defer b.Close()
+				handled := make(chan struct{})
+				go func() {
+					defer close(handled)
+					defer a.Close()
+					if s.handle(a) {
+						t.Error("roster wait acquired Stop ownership")
+					}
+				}()
+				r := bufio.NewReaderSize(b, maxFrame)
+				preview := s.snapshot()
+				if mode != "missing-preview" {
+					preview, err = query(b, r)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				req := request{Type: "waitroster", Version: wireVersion, Instance: preview.Instance, Revision: preview.Revision}
+				switch mode {
+				case "before":
+					leave()
+				case "wrong-instance":
+					req.Instance = strings.Repeat("b", 32)
+				case "wrong-revision":
+					req.Revision = "2"
+				case "extra-field":
+					req.ID = "unexpected"
+				}
+				started := time.Now()
+				if err := writeFrame(b, req); err != nil {
+					t.Fatal(err)
+				}
+				synctest.Wait()
+				switch mode {
+				case "disconnect":
+					b.Close()
+					<-handled
+					if elapsed := time.Since(started); elapsed != 0 {
+						t.Fatalf("disconnected observer held control worker for %s", elapsed)
+					}
+					return
+				case "after", "withdraw", "timeout":
+					if s.rosterChanged == nil {
+						t.Fatal("missing subscription for current preview")
+					}
+					switch mode {
+					case "after":
+						leave()
+					case "withdraw":
+						s.withdraw()
+					}
+				}
+				if mode == "before" || mode == "after" {
+					got, err := readStatus(r)
+					if err != nil || got.Instance != preview.Instance || got.Revision != "2" || got.Clients == nil || len(*got.Clients) != 0 {
+						t.Fatalf("changed roster = %#v, %v", got, err)
+					}
+				}
+				if _, err := r.ReadByte(); !errors.Is(err, io.EOF) {
+					t.Fatalf("expected closed control connection, got %v", err)
+				}
+				want := time.Duration(0)
+				if mode == "timeout" {
+					want = messageTimeout
+				}
+				if elapsed := time.Since(started); elapsed != want {
+					t.Fatalf("wait duration %s, want %s", elapsed, want)
+				}
+			})
+		})
 	}
 }

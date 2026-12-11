@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,16 +19,17 @@ import (
 // worker call independently of the Go request's lifetime.
 type observedSwiftSession struct {
 	swiftSpeechSession
-	entered, returned chan struct{}
-	hold              <-chan struct{}
-	calls             atomic.Int32
-	nativeDuration    atomic.Int64
+	returned       chan struct{}
+	entered        *os.File
+	gate           *os.File
+	completed      atomic.Bool
+	calls          atomic.Int32
+	nativeDuration atomic.Int64
 }
 
 func (s *observedSwiftSession) synthesize(text string, slow bool, maxBytes int) ([]byte, error) {
 	first := s.calls.Add(1) == 1
 	if first {
-		close(s.entered)
 		defer close(s.returned)
 	}
 	started := time.Now()
@@ -35,8 +37,8 @@ func (s *observedSwiftSession) synthesize(text string, slow bool, maxBytes int) 
 	if first {
 		s.nativeDuration.Store(int64(time.Since(started)))
 	}
-	if s.hold != nil {
-		<-s.hold
+	if first {
+		s.completed.Store(err == nil && len(pcm) > 0)
 	}
 	return pcm, err
 }
@@ -59,13 +61,20 @@ func qualifyingSwiftOpener(t *testing.T) (func(context.Context) (trainingRoleVoi
 		}
 		root = filepath.Dir(exe)
 	}
-	probe := &observedSwiftSession{entered: make(chan struct{}), returned: make(chan struct{})}
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reader.Close(); writer.Close() })
+	probe := &observedSwiftSession{entered: reader, returned: make(chan struct{})}
 	return func(ctx context.Context) (trainingRoleVoice, error) {
 		return newSwiftRoleVoice(ctx, func() (swiftSpeechSession, error) {
 			session, err := loadSwiftSpeech(root)
 			if err != nil {
 				return nil, err
 			}
+			session.(*nativeSwiftSpeech).entry = writer
+			session.(*nativeSwiftSpeech).gate = probe.gate
 			probe.swiftSpeechSession = session
 			return probe, nil
 		})
@@ -74,28 +83,82 @@ func qualifyingSwiftOpener(t *testing.T) (func(context.Context) (trainingRoleVoi
 
 func awaitSwiftCall(t *testing.T, ctx context.Context, probe *observedSwiftSession) {
 	t.Helper()
-	select {
-	case <-probe.entered:
-	case <-ctx.Done():
-		t.Fatal("worker did not enter the native call")
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		t.Fatal("missing qualification deadline")
 	}
-	// Let the worker cross the Go/C boundary and begin inference.
+	if err := probe.entered.SetReadDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	var signal [1]byte
+	if _, err := probe.entered.Read(signal[:]); err != nil || signal[0] != 'S' {
+		t.Fatalf("native entry: %q %v", signal, err)
+	}
+}
+
+// The queued request inherits this deadline before the worker is released.
+// Arm it when Synthesize subscribes, then expire it explicitly.
+type queuedSwiftDeadline struct {
+	context.Context
+	armed, expired chan struct{}
+	at             time.Time
+	once           sync.Once
+}
+
+func (d *queuedSwiftDeadline) Deadline() (time.Time, bool) { return d.at, true }
+func (d *queuedSwiftDeadline) Done() <-chan struct{} {
+	d.once.Do(func() { close(d.armed) })
+	return d.expired
+}
+func (d *queuedSwiftDeadline) Err() error {
 	select {
-	case <-time.After(50 * time.Millisecond):
-	case <-probe.returned:
-		t.Fatal("native inference completed before cancellation could be exercised")
+	case <-d.expired:
+		return context.DeadlineExceeded
+	default:
+		return nil
 	}
 }
 
 func TestSwiftTrainingConcurrentShutdown(t *testing.T) {
+	requireSwiftQualification(t)
+	// A synchronous native call cannot be preempted by a Go context.
+	// Bound the entire worker lifetime, including deferred Close, from its parent.
+	const child = "KIKI_SWIFT_SHUTDOWN_CHILD"
+	if os.Getenv(child) != "1" {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+		defer stop()
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSwiftTrainingConcurrentShutdown$", "-test.v")
+		cmd.Env = append(os.Environ(), child+"=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("Swift shutdown worker: %v (context %v)\n%s", err, ctx.Err(), out)
+		}
+		t.Logf("%s", out)
+		return
+	}
 	open, probe := qualifyingSwiftOpener(t)
+	// Even a fast native backend must not return to the serial worker
+	// until the caller cancellations and retirement have been observed.
+	gate, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Close()
+	release := sync.OnceFunc(func() { _ = writer.Close() })
+	probe.gate = gate
 	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
 	defer stop()
 	voice, err := open(ctx)
 	if err != nil {
+		release()
 		t.Fatal(err)
 	}
 	defer voice.Close()
+	defer release()
 	type result struct {
 		pcm []byte
 		err error
@@ -123,16 +186,21 @@ func TestSwiftTrainingConcurrentShutdown(t *testing.T) {
 	defer cancelActive()
 	active := call(activeCtx)
 	awaitSwiftCall(t, ctx, probe)
-	waitCtx, cancelWait := context.WithTimeout(ctx, 20*time.Millisecond)
-	defer cancelWait()
+	waitCtx := &queuedSwiftDeadline{Context: context.Background(), at: time.Now().Add(time.Second), armed: make(chan struct{}), expired: make(chan struct{})}
 	waiting := call(waitCtx)
+	select {
+	case <-waitCtx.armed:
+		close(waitCtx.expired)
+	case <-ctx.Done():
+		t.Fatal("queued synthesis did not subscribe to the deadline")
+	}
 	expectDiscard(waiting, context.DeadlineExceeded)
 	cancelAt := time.Now()
 	cancelActive()
 	expectDiscard(active, context.Canceled)
 	select {
 	case <-probe.returned:
-		t.Fatal("canceled caller did not return before native inference completed")
+		t.Fatal("canceled caller did not return before the native worker drained")
 	default:
 	}
 	t.Logf("active cancellation returned in %v; queued deadline expired during the same native call", time.Since(cancelAt))
@@ -151,7 +219,16 @@ func TestSwiftTrainingConcurrentShutdown(t *testing.T) {
 	for _, ch := range pending {
 		expectDiscard(ch, errTrainingVoice)
 	}
+	select {
+	case <-voice.(*swiftRoleVoice).retired:
+	case <-ctx.Done():
+		t.Fatal("worker did not begin retirement")
+	}
+	release()
 	closers.Wait()
+	if !probe.completed.Load() {
+		t.Fatal("native synthesis did not produce valid audio before returning")
+	}
 	expectDiscard(call(ctx), errTrainingVoice)
 	if n := probe.calls.Load(); n != 1 {
 		t.Fatalf("dispatched %d native calls with one active request", n)

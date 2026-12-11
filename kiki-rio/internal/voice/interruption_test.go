@@ -564,10 +564,15 @@ func TestRealtimeInterruptionLateHistoryAndFreshHealth(t *testing.T) {
 	}
 	pings := make(chan probeHold, 4)
 	wirePings := make(chan struct{}, 8)
+	expireProbe := make(chan context.CancelFunc, 3)
 	result := make(chan correctionObservation, 12)
 	f := newRealtimeTransportFixture(t, nil, nil, func(s *serviceConfig) {
 		clock.configure(s)
-		s.probeTimeout = 250 * time.Millisecond
+		s.probeDeadline = func(parent context.Context, _ time.Time) (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancelCause(parent)
+			expireProbe <- func() { cancel(context.DeadlineExceeded) }
+			return ctx, func() { cancel(context.Canceled) }
+		}
 		s.observeCorrection = func(v correctionObservation) { result <- v }
 	}, realtimeTestTransport{
 		wrapSocket: func(conn net.Conn) net.Conn { return &observePingWrites{Conn: conn, wirePings: wirePings} },
@@ -594,6 +599,7 @@ func TestRealtimeInterruptionLateHistoryAndFreshHealth(t *testing.T) {
 	old := awaitTestValue(t, f.ctx, pings)
 	awaitTestValue(t, f.ctx, wirePings)
 	heartbeat(p)
+	awaitTestValue(t, f.ctx, expireProbe)()
 	expectInputReply(p, 6, "busy")
 	sendInputFrame(p, op, 2, 0, testPCM(17, 14))
 	f.provider(editACK(edit, "history-late"))
@@ -619,6 +625,7 @@ func TestRealtimeInterruptionLateHistoryAndFreshHealth(t *testing.T) {
 	expectInputReply(p, 10, "busy")
 	heartbeat(p)
 	f.noCreate()
+	awaitTestValue(t, f.ctx, expireProbe)()
 	expectInputReply(p, 8, "busy")
 	stopAndStart(p, op, 8, 2, noStopReport())
 	heartbeat(p)
@@ -1078,7 +1085,7 @@ func TestRealtimeInterruptionCapsRejectedHealthRequests(t *testing.T) {
 					t.Fatalf("expected the attachment to close without extra frames: %v", err)
 				}
 				observeWriter(t, f, ended, p)
-				next := replacementPeer(t, f.ln, f.ctx)
+				next := f.replacementPeer()
 				status := next.read("status")
 				if status["operation_id"] != op || status["next_utterance_id"] != float64(2) {
 					t.Fatal("attachment retirement changed the operation or cursor")
@@ -1452,7 +1459,7 @@ func TestRealtimeInterruptionCancelsExactLateCreateAfterDetach(t *testing.T) {
 	if err := a.c.(*net.TCPConn).CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
-	b := replacementPeer(t, f.ln, f.ctx)
+	b := f.replacementPeer()
 	readyPeer(b, op)
 	requestTurn(b, op, 4, 2, true)
 	f.provider(responseCreated("unrelated", "9999"))
@@ -1469,7 +1476,7 @@ func TestRealtimeInterruptionCancelsExactLateCreateAfterDetach(t *testing.T) {
 	f.noCreate()
 	free()
 	request := 6
-	awaitAdmission(t, b, op, &request)
+	f.awaitAdmission(b, op, request)
 	sendInputFrame(b, op, 2, 0, pcm)
 	endInput(b, op, request+1, 2, len(pcm)/2)
 	if f.create(pcm) == token {

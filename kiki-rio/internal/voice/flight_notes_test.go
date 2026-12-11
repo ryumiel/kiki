@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
@@ -218,11 +217,11 @@ func TestFlightNoteQuietAtProviderBoundary(t *testing.T) {
 				}
 				if quiet {
 					p.status(op, false, false)
-					select {
-					case cmd := <-f.commands:
-						t.Fatalf("quiet save generated a response: %v", cmd)
-					case <-time.After(150 * time.Millisecond):
-					}
+					// The same ordered writer must accept a new turn without
+					// sending a response for the quiet save ahead of its audio.
+					requestTurn(p, op, 6, 2, false)
+					sendInputFrame(p, op, 2, 0, testPCM(8, 13))
+					f.wsCommand("input_audio_buffer.append")
 				} else {
 					followup := f.wsCommand("response.create")
 					if provider == "openai" && followup["response"].(object)["tool_choice"] != "none" {

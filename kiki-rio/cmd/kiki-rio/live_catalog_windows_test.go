@@ -147,19 +147,11 @@ func TestLiveProductCatalog(t *testing.T) {
 	host, client := "fixture-host-"+suffix, "fixture-app-"+suffix
 	t.Cleanup(func() { removeFixtureProfiles(t, []string{host, client}) })
 	svc := command("-provider", adapter, "-pairing-profile", host, "-listen", "127.0.0.1:0")
-	if err := svc.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { svc.Process.Kill(); svc.Wait() }()
+	address := startAndAwaitRIO(t, svc, 10*time.Second)
 	var status lifecycle.Status
-	for limit := time.Now().Add(10 * time.Second); ; time.Sleep(40 * time.Millisecond) {
-		b, e := command("status").Output()
-		if e == nil && json.Unmarshal(b, &status) == nil && status.State == "ready" && status.PairingProfile == host {
-			break
-		}
-		if time.Now().After(limit) {
-			t.Fatal("fixture service did not start")
-		}
+	body, err := command("status").Output()
+	if err != nil || json.Unmarshal(body, &status) != nil || status.State != "ready" || status.PairingProfile != host || status.Address != address {
+		t.Fatalf("fixture service readiness did not match published status: %v, %v", status, err)
 	}
 	admin := func(target any, args ...string) {
 		b, err := command(args...).Output()

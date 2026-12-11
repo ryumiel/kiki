@@ -33,7 +33,7 @@ func TestNewManualVoiceAttachmentDoesNotInheritCoreAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	next := replacementPeer(t, f.ln, f.ctx)
+	next := f.replacementPeer()
 	op := beginOperation(next)
 	f.watch(f.peers)
 	create := dcsTestTurn(f, next, op, 4, 1, nil)

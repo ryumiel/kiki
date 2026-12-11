@@ -243,7 +243,7 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 	if err := localConn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	detached, err := waitDetached(ctx, n, initial.Instance)
+	detached, err := awaitRoster(ctx, n, initial.Instance, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +345,7 @@ func TestProtectedLANSequentialVoice(t *testing.T) {
 	if err := detachedConn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := waitDetached(ctx, n, started.Instance); err != nil {
+	if _, err := awaitRoster(ctx, n, started.Instance, 0); err != nil {
 		t.Fatal(err)
 	}
 	reused = ""
@@ -431,18 +431,13 @@ func stopWithObserverDeparture(ctx context.Context, n native, observer net.Conn,
 		if err := observer.Close(); err != nil {
 			return false, err
 		}
-		for {
-			current, err := inspect(ctx, n)
-			if err != nil {
-				return false, err
-			}
-			if current.Clients != nil && len(*current.Clients) == 1 &&
-				(*current.Clients)[0] == remaining && current.Revision != preview.Revision {
-				return true, nil
-			}
-			if err := waitProbe(ctx); err != nil {
-				return false, err
-			}
+		current, err := awaitRoster(ctx, n, preview.Instance, 1)
+		if err != nil {
+			return false, err
 		}
+		if (*current.Clients)[0] != remaining || current.Revision == preview.Revision {
+			return false, errors.New("observer departure did not preserve the primary")
+		}
+		return true, nil
 	})
 }

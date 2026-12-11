@@ -97,6 +97,15 @@ impl Drop for Source {
     }
 }
 
+async fn next_refresh(interval: &mut tokio::time::Interval) {
+    #[cfg(all(test, windows))]
+    if let Some(device) = crate::native_media::file_audio::device() {
+        device.events.refresh.notified().await;
+        return;
+    }
+    interval.tick().await;
+}
+
 async fn run(
     capture: &Capture,
     mut admissions: mpsc::Receiver<AdmittedPreference>,
@@ -113,7 +122,7 @@ async fn run(
                 Some(admission) => persist_admission(capture, admission),
                 None => break,
             },
-            _ = refresh_timer.tick() => {
+            _ = next_refresh(&mut refresh_timer) => {
                 let unavailable = tokio::select! {
                     biased;
                     _ = &mut stopping => break,
@@ -158,6 +167,10 @@ async fn refresh<'a>(
         Ok(accepted) => {
             capture.accept_snapshot(previous.as_ref(), accepted.clone())?;
             *latest.lock() = Some(accepted);
+            #[cfg(all(test, windows))]
+            if let Some(device) = crate::native_media::file_audio::device() {
+                device.events.captured.notify_one();
+            }
             Ok(())
         }
         Err(error) => {
@@ -171,6 +184,10 @@ fn persist_admission(capture: &Capture, (admission, snapshot): AdmittedPreferenc
     if capture.observe(admission, snapshot).is_err() {
         log::warn!("Could not record native preference memory admission");
     }
+    #[cfg(all(test, windows))]
+    if let Some(device) = crate::native_media::file_audio::device() {
+        device.events.persisted.notify_one();
+    }
 }
 
 #[cfg(test)]
@@ -178,6 +195,36 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    // The external Git fixture drives explicit ticks. Exercise the unmodified
+    // interval separately, including a slow cycle that misses its next tick.
+    #[tokio::test(start_paused = true)]
+    async fn automatic_refresh_rearms_after_each_completed_cycle() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::load(&write_config(root.path())).unwrap();
+        let capture = Capture::new(&config);
+        let (_admissions, receiver) = mpsc::channel(1);
+        let (shutdown, stopping) = oneshot::channel();
+        let mut shutdown = Some(shutdown);
+        let mut completions = Vec::new();
+        let worker = run(&capture, receiver, stopping, async || {
+            let started = tokio::time::Instant::now();
+            if let Some(previous) = completions.last() {
+                assert!(started.duration_since(*previous) >= REFRESH_INTERVAL);
+            } else {
+                tokio::time::advance(REFRESH_INTERVAL * 2).await;
+            }
+            completions.push(tokio::time::Instant::now());
+            if completions.len() == 3 {
+                shutdown.take().unwrap().send(()).unwrap();
+            }
+            Ok(())
+        });
+        tokio::time::timeout(REFRESH_INTERVAL * 5, worker)
+            .await
+            .expect("expected three automatic refreshes");
+        assert_eq!(completions.len(), 3);
+    }
 
     #[test]
     fn shutdown_joins_the_worker_and_persists_admissions() {

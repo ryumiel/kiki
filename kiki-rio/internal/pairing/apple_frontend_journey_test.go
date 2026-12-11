@@ -192,54 +192,31 @@ func TestAppleFrontendVoiceJourney(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("missing voice input")
 	}
-	for {
-		m := request("media", nil).Media
-		if m.Done {
-			expected, _ := voice.DeterministicReply(ctx, nil)
-			if 2*m.Samples != len(expected) {
-				t.Fatalf("unexpected reply length: %d samples", m.Samples)
-			}
-			request("drain", map[string]any{"frames": 1920})
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	expected, _ := voice.DeterministicReply(ctx, nil)
+	if m := request("output_done", nil).Media; !m.Done || 2*m.Samples != len(expected) {
+		t.Fatalf("unexpected output completion: %+v", m)
 	}
-	for {
-		m := request("media", nil).Media
-		if !m.Active {
-			expected, _ := voice.DeterministicReply(ctx, nil)
-			if !m.Live.Completed || 2*m.Live.Played != len(expected) {
-				t.Fatalf("incomplete device playback: completed=%t played=%d", m.Live.Completed, m.Live.Played)
-			}
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
+	request("drain", map[string]any{"frames": 1920})
+	if m := request("played", nil).Media; m.Active || !m.Live.Completed || 2*m.Live.Played != len(expected) {
+		t.Fatalf("incomplete device playback: completed=%t played=%d", m.Live.Completed, m.Live.Played)
 	}
-	// The End acknowledgement precedes publication of the shared idle state.
-	// Require both, on the original authorized attachment, before a fresh Start.
+	// End acknowledges local retirement before shared idle is published.
 	endAndObserveIdle := func(start reply) {
 		t.Helper()
-		state := request("end", nil).Snapshot
-		deadline := time.Now().Add(2 * time.Second)
-		for {
+		check := func(r reply) bool {
+			t.Helper()
+			state := r.Snapshot
 			if !state.Authorized || state.Pressed || state.Generation != start.Snapshot.Generation ||
-				state.Conversation != start.Snapshot.Conversation {
+				state.Conversation != start.Snapshot.Conversation || (route == "protected" && state.Conversation == "") {
 				t.Fatal("End lost attachment identity, generation or local PTT retirement")
 			}
-			if time.Now().After(deadline) {
-				t.Fatal("End shared state convergence deadline exceeded")
-			}
-			if route == "protected" && state.Conversation == "" {
-				t.Fatal("protected End missing shared conversation identity")
-			}
-			if !state.Active {
-				return
-			}
-			if route != "protected" {
-				t.Fatal("End acknowledged but voice did not become idle")
-			}
-			time.Sleep(10 * time.Millisecond)
-			state = request("snapshot", nil).Snapshot
+			return !state.Active
+		}
+		if check(request("end", nil)) {
+			return
+		}
+		if route != "protected" || !check(request("idle", map[string]any{"generation": start.Snapshot.Generation, "conversation": start.Snapshot.Conversation})) {
+			t.Fatal("End acknowledged but voice did not become idle")
 		}
 	}
 	endAndObserveIdle(first)

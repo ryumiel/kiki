@@ -37,6 +37,7 @@ type setupFixtureOptions struct {
 	read            sourceReader
 	now             func() time.Time
 	timeout         time.Duration
+	manualDeadline  bool
 	mintBody        string
 	status          int
 	mintLocation    bool
@@ -53,6 +54,7 @@ type setupFixture struct {
 	t *testing.T
 	*realtimeFixture
 	setup        personalSetup
+	expiry       chan context.CancelFunc
 	stop         func()
 	readCount    atomic.Int32
 	mintCount    atomic.Int32
@@ -235,11 +237,22 @@ func newSetupFixture(t *testing.T, options setupFixtureOptions) *setupFixture {
 	f.setup = newPersonalSetup(fixtureAuthPath, read, observeSetupTransport{
 		base: transport, deadlines: f.deadlines, lateUpgrade: options.lateUpgrade,
 	}, now)
+	if options.manualDeadline {
+		f.expiry = make(chan context.CancelFunc, 4)
+	}
 	f.stop = sync.OnceFunc(startTestVoice(t, ctx, func(ctx context.Context) error {
 		cfg := f.setup.serviceConfig(options.lifecycle)
 		f.setup.installPrivateTaskModel(&cfg)
 		if options.timeout > 0 {
 			cfg.setupTimeout = options.timeout
+		}
+		cfg.afterVoiceStep = f.observeStep
+		if options.manualDeadline {
+			cfg.setupDeadline = func(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancelCause(parent)
+				f.expiry <- func() { cancel(context.DeadlineExceeded) }
+				return ctx, func() { cancel(context.Canceled) }
+			}
 		}
 		cfg.turnPolicy = kikiapp.GeneralPolicy()
 		if options.configure != nil {
@@ -249,6 +262,17 @@ func newSetupFixture(t *testing.T, options setupFixtureOptions) *setupFixture {
 	}))
 	t.Cleanup(f.stop)
 	return f
+}
+
+// Expire only after the fixture has reached the intended network or source barrier.
+func (f *setupFixture) expireSetup() {
+	f.t.Helper()
+	select {
+	case expire := <-f.expiry:
+		expire()
+	case <-f.ctx.Done():
+		f.t.Fatal("setup deadline was not armed")
+	}
 }
 
 func (f *setupFixture) expectCounts(source, mint, upgrade int32) {
@@ -330,7 +354,7 @@ func TestPersonalSetupTLSRoundTrip(t *testing.T) {
 	p.send(object{"type": "start", "request_id": 6})
 	expectInputReply(p, 6, "busy")
 	p.c.Close()
-	next := replacementPeer(t, f.ln, f.ctx)
+	next := f.replacementPeer()
 	readyPeer(next, op)
 	f.expectCounts(1, 1, 1)
 	next.send(object{"type": "end", "request_id": 4, "operation_id": op})
@@ -351,7 +375,7 @@ func TestPersonalSetupPendingReattach(t *testing.T) {
 	f.watch(f.peers)
 	f.expectEffectiveUpdate()
 	a.c.Close()
-	b := replacementPeer(t, f.ln, f.ctx)
+	b := f.replacementPeer()
 	heartbeat(b)
 	f.expectCounts(1, 1, 1)
 	f.confirm()
@@ -433,11 +457,7 @@ func TestPersonalSetupRejectsBeforeReadiness(t *testing.T) {
 func TestPersonalSetupEffectiveConfigFailure(t *testing.T) {
 	for _, scenario := range []string{"mismatch", "case-alias-model", "case-alias-nested", "invalid-frame", "provider-error", "timeout"} {
 		t.Run(scenario, func(t *testing.T) {
-			setupTimeout := 2500 * time.Millisecond
-			if scenario == "timeout" {
-				setupTimeout = 400 * time.Millisecond
-			}
-			f := newSetupFixture(t, setupFixtureOptions{timeout: setupTimeout})
+			f := newSetupFixture(t, setupFixtureOptions{timeout: 2500 * time.Millisecond, manualDeadline: scenario == "timeout"})
 			p := realPeer(t, f.ln)
 			readyPeer(p, nil)
 			p.send(object{"type": "start", "request_id": 3})
@@ -473,7 +493,9 @@ func TestPersonalSetupEffectiveConfigFailure(t *testing.T) {
 			if scenario == "provider-error" {
 				f.provider(object{"type": "error", "error": object{"message": "synthetic-only-upstream-diagnostic"}})
 			}
-			if scenario != "timeout" {
+			if scenario == "timeout" {
+				f.expireSetup()
+			} else {
 				if err := p.c.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 					t.Fatal(err)
 				}
@@ -495,7 +517,7 @@ func TestPersonalSetupDiscardsLateMintResponse(t *testing.T) {
 	received, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	resume := sync.OnceFunc(func() { close(release) })
 	f := newSetupFixture(t, setupFixtureOptions{
-		timeout: 750 * time.Millisecond, mintReceived: received, mintRelease: release, mintFinished: finished,
+		manualDeadline: true, mintReceived: received, mintRelease: release, mintFinished: finished,
 	})
 	t.Cleanup(resume)
 	p := realPeer(t, f.ln)
@@ -506,6 +528,7 @@ func TestPersonalSetupDiscardsLateMintResponse(t *testing.T) {
 	case <-f.ctx.Done():
 		t.Fatal("local HTTPS mint did not reach the response barrier")
 	}
+	f.expireSetup()
 	expectInputReply(p, 3, "not_ready")
 	p.status(nil, false, false)
 	resume()
@@ -522,7 +545,7 @@ func TestPersonalSetupDisposesLateSuccessfulUpgrade(t *testing.T) {
 	held, release := make(chan struct{}), make(chan struct{})
 	resume := sync.OnceFunc(func() { close(release) })
 	f := newSetupFixture(t, setupFixtureOptions{
-		timeout: 750 * time.Millisecond,
+		manualDeadline: true,
 		lateUpgrade: func(*http.Response) {
 			close(held)
 			<-release
@@ -538,6 +561,7 @@ func TestPersonalSetupDisposesLateSuccessfulUpgrade(t *testing.T) {
 		t.Fatal("local TLS upgrade did not return a real 101")
 	}
 	f.watch(f.peers)
+	f.expireSetup()
 	expectInputReply(p, 3, "not_ready")
 	p.status(nil, false, false)
 	resume()
@@ -572,7 +596,7 @@ func TestPersonalSetupDeadlineReleasesOwnerWhileSourceHeld(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			releaseOnce := sync.OnceFunc(func() { close(release) })
 			var calls atomic.Int32
-			f := newSetupFixture(t, setupFixtureOptions{timeout: 500 * time.Millisecond, read: func(context.Context, string) (string, error) {
+			f := newSetupFixture(t, setupFixtureOptions{manualDeadline: true, read: func(context.Context, string) (string, error) {
 				if calls.Add(1) == 1 {
 					close(entered)
 					<-release // The synthetic native call deliberately ignores cancellation.
@@ -588,6 +612,7 @@ func TestPersonalSetupDeadlineReleasesOwnerWhileSourceHeld(t *testing.T) {
 			case <-f.ctx.Done():
 				t.Fatal("source not entered")
 			}
+			f.expireSetup()
 			expectInputReply(p, 3, "not_ready")
 			p.status(nil, false, false)
 			p.send(object{"type": "start", "request_id": 4})
@@ -600,12 +625,12 @@ func TestPersonalSetupDeadlineReleasesOwnerWhileSourceHeld(t *testing.T) {
 				return
 			}
 			releaseOnce()
-			for len(f.setup.source.slot) != 0 {
-				select {
-				case <-f.ctx.Done():
-					t.Fatal("native source slot remained held")
-				case <-time.After(time.Millisecond):
-				}
+			// Acquire the same capacity-one slot, then hand it back for the next Start.
+			select {
+			case f.setup.source.slot <- struct{}{}:
+				<-f.setup.source.slot
+			case <-f.ctx.Done():
+				t.Fatal("native source slot remained held")
 			}
 			p.send(object{"type": "start", "request_id": 5})
 			f.watch(f.peers)

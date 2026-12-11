@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -25,6 +26,14 @@ func (s *gatedSwiftSession) synthesize(phrase string, slow bool, maxBytes int) (
 func (s *gatedSwiftSession) close() { close(s.closed) }
 
 func TestSwiftRoleRetirement(t *testing.T) {
+	synctest.Test(t, testSwiftRoleRetirement)
+}
+
+func testSwiftRoleRetirement(t *testing.T) {
+	// Keep the lease wait inside this test clock.
+	original := swiftRoleLease
+	swiftRoleLease = make(chan struct{}, 1)
+	defer func() { swiftRoleLease = original }()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	session := &gatedSwiftSession{make(chan string, 8), make(chan struct{}), make(chan struct{})}

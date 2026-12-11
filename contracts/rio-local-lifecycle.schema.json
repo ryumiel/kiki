@@ -33,6 +33,17 @@
         }
       }
     },
+    "wait-roster-request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "instance", "revision"],
+      "properties": {
+        "type": { "const": "waitroster" },
+        "version": { "const": 1 },
+        "instance": { "$ref": "#/$defs/instance" },
+        "revision": { "$ref": "#/$defs/revision" }
+      }
+    },
     "stop-request": {
       "type": "object",
       "additionalProperties": false,
@@ -426,6 +437,9 @@
       "oneOf": [
         {
           "$ref": "#/$defs/status-request"
+        },
+        {
+          "$ref": "#/$defs/wait-roster-request"
         },
         {
           "$ref": "#/$defs/stop-request"

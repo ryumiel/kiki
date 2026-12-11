@@ -186,7 +186,7 @@ func TestNativeStartReuseAndStop(t *testing.T) {
 		t.Fatalf("stale Stop changed service or lost membership: %#v, %v", current, err)
 	}
 	voice.Close()
-	current, err = waitDetached(ctx, n, status.Instance)
+	current, err = awaitRoster(ctx, n, status.Instance, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,8 +306,38 @@ func TestNativeStopFromSeparateProcess(t *testing.T) {
 	}
 }
 
+type observedReceiptListener struct {
+	localListener
+	retired <-chan struct{}
+}
+
+func (l observedReceiptListener) Accept() (stream, error) {
+	c, err := l.localListener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &observedReceiptStream{stream: c, retired: l.retired}, nil
+}
+
+type observedReceiptStream struct {
+	stream
+	retired <-chan struct{}
+}
+
+func (c *observedReceiptStream) Write(frame []byte) (int, error) {
+	if strings.Contains(string(frame), `"type":"retired"`) {
+		select {
+		case <-c.retired:
+		default:
+			return 0, errors.New("Stop receipt preceded voice transport retirement")
+		}
+	}
+	return c.stream.Write(frame)
+}
+
 type heldVoiceCloseListener struct {
 	net.Listener
+	retired chan<- struct{}
 	closing chan<- struct{}
 	release <-chan struct{}
 }
@@ -317,11 +347,12 @@ func (l heldVoiceCloseListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &heldVoiceCloseConn{Conn: conn, closing: l.closing, release: l.release}, nil
+	return &heldVoiceCloseConn{Conn: conn, retired: l.retired, closing: l.closing, release: l.release}, nil
 }
 
 type heldVoiceCloseConn struct {
 	net.Conn
+	retired chan<- struct{}
 	closing chan<- struct{}
 	release <-chan struct{}
 	once    sync.Once
@@ -333,6 +364,7 @@ func (c *heldVoiceCloseConn) Close() error {
 		close(c.closing)
 		<-c.release
 		c.err = c.Conn.Close()
+		close(c.retired)
 	})
 	return c.err
 }
@@ -343,18 +375,22 @@ func TestNativeStopReceiptWaitsForActiveVoiceRetirement(t *testing.T) {
 	release := make(chan struct{})
 	var released sync.Once
 	releaseClose := func() { released.Do(func() { close(release) }) }
+	retiredVoice := make(chan struct{})
 	closing := make(chan struct{})
 	ready := make(chan string, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- serveWithVoiceListener(ctx, n, Config{Listen: "127.0.0.1:0", Provider: "deterministic"},
+		done <- serveWithListeners(ctx, n, Config{Listen: "127.0.0.1:0", Provider: "deterministic"},
 			func(address string) { ready <- address },
 			func(network, address string) (net.Listener, error) {
 				listener, err := net.Listen(network, address)
 				if err != nil {
 					return nil, err
 				}
-				return heldVoiceCloseListener{Listener: listener, closing: closing, release: release}, nil
+				return heldVoiceCloseListener{Listener: listener, retired: retiredVoice, closing: closing, release: release}, nil
+			}, func() (localListener, error) {
+				l, err := n.listen()
+				return observedReceiptListener{l, retiredVoice}, err
 			})
 	}()
 	defer func() {
@@ -411,12 +447,8 @@ func TestNativeStopReceiptWaitsForActiveVoiceRetirement(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("Stop did not initiate active voice retirement")
 	}
-	if err := control.SetDeadline(controlDeadline(ctx, 150*time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := reader.Peek(1); !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("control returned before voice could close: %v", err)
-	}
+	// The control stream checks the actual receipt write against the
+	// completion of the held transport Close, including a late write.
 	releaseClose()
 	if err := control.SetDeadline(controlDeadline(ctx, messageTimeout)); err != nil {
 		t.Fatal(err)
@@ -427,23 +459,5 @@ func TestNativeStopReceiptWaitsForActiveVoiceRetirement(t *testing.T) {
 	}
 	if _, err := io.Copy(io.Discard, voiceReader); err != nil {
 		t.Fatalf("voice stream did not retire cleanly: %v", err)
-	}
-}
-
-func waitDetached(ctx context.Context, n native, instance string) (Status, error) {
-	for {
-		s, err := inspect(ctx, n)
-		if err != nil {
-			return Status{}, err
-		}
-		if s.Instance != instance {
-			return Status{}, errors.New("Rio instance changed after detach")
-		}
-		if s.Clients != nil && len(*s.Clients) == 0 {
-			return s, nil
-		}
-		if err := waitProbe(ctx); err != nil {
-			return Status{}, err
-		}
 	}
 }

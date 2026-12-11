@@ -7,7 +7,8 @@ import (
 	"errors"
 	"os"
 	"testing"
-	"time"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestWindowsManagementNamespace(t *testing.T) {
@@ -62,16 +63,39 @@ func TestWindowsVerificationLocksByNamespace(t *testing.T) {
 
 func TestWindowsVerificationRetiresUnconfirmedChild(t *testing.T) {
 	const child = "KIKI_RIO_TEST_UNCONFIRMED_CHILD"
-	if os.Getenv(child) == "1" {
-		// Stay alive without creating a management pipe or listener.
-		time.Sleep(30 * time.Second)
+	if name := os.Getenv(child); name != "" {
+		// Announce actual entry without ever creating a management endpoint.
+		ready, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, windows.StringToUTF16Ptr(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer windows.CloseHandle(ready)
+		parent, err := windows.OpenProcess(windows.SYNCHRONIZE, false, uint32(os.Getppid()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer windows.CloseHandle(parent)
+		if err := windows.SetEvent(ready); err != nil {
+			t.Fatal(err)
+		}
+		// The launcher must reap this child. If the test runner itself
+		// crashes, do not leave the detached fixture behind.
+		if _, err := windows.WaitForSingleObject(parent, windows.INFINITE); err != nil {
+			t.Fatal(err)
+		}
 		return
 	}
 	if !verificationBuild {
 		t.Skip("requires the Windows Rio verification build")
 	}
 	n := verificationNative(t)
-	t.Setenv(child, "1")
+	name := "Local\\KikiRioChildReady-" + os.Getenv(verificationNamespaceEnv)
+	ready, err := windows.CreateEvent(nil, 1, 0, windows.StringToUTF16Ptr(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer windows.CloseHandle(ready)
+	t.Setenv(child, name)
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -90,6 +114,9 @@ func TestWindowsVerificationRetiresUnconfirmedChild(t *testing.T) {
 						t.Error(err)
 					}
 				})
+				if state, err := windows.WaitForSingleObject(ready, uint32(messageTimeout.Milliseconds())); err != nil || state != windows.WAIT_OBJECT_0 {
+					t.Fatalf("child did not reach readiness barrier: %d, %v", state, err)
+				}
 				cancel()
 			}
 			return done, err

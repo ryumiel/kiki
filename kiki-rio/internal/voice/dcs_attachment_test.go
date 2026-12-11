@@ -71,7 +71,15 @@ func TestOwnedDCSCorePeerFailsClosedWithoutSendingCredential(t *testing.T) {
 	// No listener is consumed by this test. Installation changes neither an
 	// operating profile nor a real socket; the target below is fixture-owned.
 	unowned := func(net.Conn) bool { return false }
-	IntegrationDCSListener(ctx, nil, route, unowned, unowned)
+	accepted := make(chan struct{})
+	IntegrationDCSListener(ctx, nil, route, unowned, func(ctx context.Context, conn net.Conn) bool {
+		select {
+		case <-accepted:
+			return unowned(conn)
+		case <-ctx.Done():
+			return false
+		}
+	})
 	requestCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
 	requestResult := make(chan error, 1)
@@ -87,6 +95,7 @@ func TestOwnedDCSCorePeerFailsClosedWithoutSendingCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	close(accepted)
 	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatal(err)
 	}

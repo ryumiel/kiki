@@ -97,6 +97,7 @@ type providerAction struct {
 	baseAuthor        *baseAuthor
 	response          string
 	edit              historyEdit
+	probeDeadline     func(context.Context, time.Time) (context.Context, context.CancelFunc)
 	probeUntil        time.Time
 	probeNow          func() time.Time
 	route             realtimeTurnRoute

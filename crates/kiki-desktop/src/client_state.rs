@@ -80,6 +80,10 @@ impl Source {
     fn publish(&self) {
         if let Some(selected) = &self.selected {
             selected.send_replace(self.projection());
+            #[cfg(all(test, windows))]
+            if let Some(device) = crate::native_media::file_audio::device() {
+                device.events.changed.notify_one();
+            }
         }
     }
 }
@@ -523,6 +527,21 @@ pub(crate) struct Observation {
 }
 
 impl Observation {
+    #[cfg(all(test, any(windows, target_os = "macos")))]
+    pub(crate) async fn wait_for_snapshot(
+        &self,
+        predicate: impl Fn(&ClientSnapshot) -> bool,
+    ) -> ClientSnapshot {
+        // watch checks the currently selected projection before waiting. A
+        // transition published before the command arrives is still observable.
+        let mut changes = self.selected.subscribe();
+        let state = changes
+            .wait_for(|projection| predicate(&projection.snapshot))
+            .await
+            .expect("offline worker observation closed");
+        state.snapshot.clone()
+    }
+
     pub(crate) fn new(source: &SnapshotSource) -> Self {
         let (selected, _) = watch::channel(source.0.lock().projection());
         source.select(selected.clone());

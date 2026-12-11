@@ -10,20 +10,24 @@ fn report(event: &str, snapshot: &Arc<SnapshotSource>) {
     io::stdout().flush().expect("flush event");
 }
 
+fn bounded<F: std::future::Future>(limit: Duration, event: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("offline driver runtime")
+        .block_on(async {
+            tokio::time::timeout(limit, event)
+                .await
+                .expect("worker event timed out")
+        })
+}
+
 fn response(
-    mut reply: oneshot::Receiver<Result<ClientSnapshot, DesktopCommandError>>,
+    reply: oneshot::Receiver<Result<ClientSnapshot, DesktopCommandError>>,
 ) -> ClientSnapshot {
-    let deadline = Instant::now() + Duration::from_secs(7);
-    loop {
-        match reply.try_recv() {
-            Ok(result) => return result.expect("worker command rejected"),
-            Err(oneshot::error::TryRecvError::Closed) => panic!("worker command channel closed"),
-            Err(oneshot::error::TryRecvError::Empty) => {
-                assert!(Instant::now() < deadline, "worker command timed out");
-                thread::sleep(TICK);
-            }
-        }
-    }
+    bounded(Duration::from_secs(7), reply)
+        .expect("worker command channel closed")
+        .expect("worker command rejected")
 }
 
 #[test]
@@ -107,7 +111,7 @@ fn offline_native_peer_driver() {
         restart_required: false,
     }));
     // SelectVoice binds to the Frontend's selected, authorized snapshot source.
-    let _observation = crate::client_state::Observation::new(&snapshot);
+    let observation = crate::client_state::Observation::new(&snapshot);
     let worker = ClientTransport::spawn_with_socket(
         selected,
         Arc::clone(&snapshot),
@@ -121,17 +125,16 @@ fn offline_native_peer_driver() {
     if std::env::var_os("KIKI_APPLE_SELECT_PAUSED_VOICE").is_some() {
         // A departing protected owner leaves the shared voice slot paused.
         // The independent Frontend must explicitly claim it before media Ready.
-        let conversation = loop {
-            let state = snapshot.lock();
-            if state.authorized && state.shared_voice_role == Some(VoiceRole::Paused) {
-                if let Some(id) = &state.shared_conversation_id {
-                    break id.clone();
-                }
-            }
-            drop(state);
-            assert!(Instant::now() < deadline, "post-Quit paused state missing");
-            thread::sleep(TICK);
-        };
+        let conversation = bounded(
+            deadline.saturating_duration_since(Instant::now()),
+            observation.wait_for_snapshot(|state| {
+                state.authorized
+                    && state.shared_voice_role == Some(VoiceRole::Paused)
+                    && state.shared_conversation_id.is_some()
+            }),
+        )
+        .shared_conversation_id
+        .expect("paused conversation");
         report("paused", &snapshot);
         let mut selection = String::new();
         io::stdin()
@@ -156,14 +159,10 @@ fn offline_native_peer_driver() {
         let _ = response(rx);
         report("selected", &snapshot);
     }
-    while !snapshot.lock().recovery.contains("Start is available") {
-        assert!(
-            Instant::now() < deadline,
-            "worker did not become ready: {}",
-            snapshot.lock().recovery
-        );
-        thread::sleep(TICK);
-    }
+    bounded(
+        deadline.saturating_duration_since(Instant::now()),
+        observation.wait_for_snapshot(|state| state.recovery.contains("Start is available")),
+    );
     report("ready", &snapshot);
     let stdin = io::stdin();
     let mut pending_start = None;
@@ -181,18 +180,8 @@ fn offline_native_peer_driver() {
                 report(op, &snapshot);
             }
             "start_result" => {
-                let mut rx = pending_start.take().expect("pending Start required");
-                let deadline = Instant::now() + Duration::from_secs(13);
-                let outcome = loop {
-                    match rx.try_recv() {
-                        Ok(value) => break value.is_ok(),
-                        Err(oneshot::error::TryRecvError::Closed) => break false,
-                        Err(oneshot::error::TryRecvError::Empty) => {
-                            assert!(Instant::now() < deadline, "pending Start did not settle");
-                            thread::sleep(TICK);
-                        }
-                    }
-                };
+                let rx = pending_start.take().expect("pending Start required");
+                let outcome = matches!(bounded(Duration::from_secs(13), rx), Ok(Ok(_)));
                 println!(
                     "\n{}",
                     json!({"event": op, "accepted": outcome, "snapshot": snapshot.lock().clone()})
@@ -225,22 +214,23 @@ fn offline_native_peer_driver() {
             }
             "snapshot" => report(op, &snapshot),
             #[cfg(target_os = "macos")]
-            "media" => {
-                let (tx, mut rx) = oneshot::channel();
+            "media" | "output_done" | "played" => {
+                if op != "media" {
+                    let (tx, rx) = oneshot::channel();
+                    let event = if op == "output_done" {
+                        Command::AwaitOutputDone(tx)
+                    } else {
+                        Command::AwaitPlayback(tx)
+                    };
+                    worker.send(event).expect("request output event");
+                    // The Go controller bounds the lifetime of this child.
+                    rx.blocking_recv().expect("output worker stopped");
+                }
+                let (tx, rx) = oneshot::channel();
                 worker
                     .send(Command::InspectMedia(tx))
                     .expect("inspect media");
-                let deadline = Instant::now() + Duration::from_secs(2);
-                let media = loop {
-                    match rx.try_recv() {
-                        Ok(value) => break value,
-                        Err(oneshot::error::TryRecvError::Empty) => {
-                            assert!(Instant::now() < deadline, "media inspection timed out");
-                            thread::sleep(TICK);
-                        }
-                        Err(error) => panic!("media inspection failed: {error}"),
-                    }
-                };
+                let media = bounded(Duration::from_secs(2), rx).expect("media inspection failed");
                 println!(
                     "\n{}",
                     json!({"event": op, "media": media, "snapshot": snapshot.lock().clone()})
@@ -260,6 +250,23 @@ fn offline_native_peer_driver() {
             "input_fault" => {
                 worker.send(Command::FailInput).expect("fail input");
                 report(op, &snapshot);
+            }
+            #[cfg(target_os = "macos")]
+            "idle" => {
+                let state = bounded(
+                    Duration::from_secs(2),
+                    observation.wait_for_snapshot(|state| {
+                        !state.operation_active
+                            || !state.authorized
+                            || state.ptt_pressed
+                            || Some(u64::from(state.operation_generation))
+                                != command["generation"].as_u64()
+                            || state.shared_conversation_id.as_deref()
+                                != command["conversation"].as_str()
+                    }),
+                );
+                println!("\n{}", json!({"event": op, "snapshot": state}));
+                io::stdout().flush().expect("flush idle report");
             }
             "end" => {
                 let (tx, rx) = oneshot::channel();

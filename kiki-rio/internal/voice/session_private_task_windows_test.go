@@ -26,6 +26,7 @@ func TestNativeSessionPrivateTaskDuringPublicPlayback(t *testing.T) {
 		t.Fatal("native worker must be an absolute build artifact")
 	}
 	host := incrementalFixtureHost(t)
+	events := newPrivateTaskEvents()
 	started := make(chan string, 4)
 	retired := make(chan struct{})
 	releaseLate := make(chan struct{}, 1)
@@ -42,6 +43,7 @@ func TestNativeSessionPrivateTaskDuringPublicPlayback(t *testing.T) {
 	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
 		return host.Protect(ln, func(admit func() string) string { return admit() })
 	}, nil, func(cfg *serviceConfig) {
+		events.manualDeadline(cfg, 200*time.Millisecond)
 		cfg.beforePrivateTaskClaim = func(ctx context.Context) {
 			if holdClaim.Load() {
 				beforeClaim <- struct{}{}
@@ -212,44 +214,29 @@ func TestNativeSessionPrivateTaskDuringPublicPlayback(t *testing.T) {
 	}
 	summarize := func(snapshot string) {
 		t.Helper()
-		for f.ctx.Err() == nil {
-			view := markdown(object{"op": "summarize"})
-			switch view["result"].(object)["status"] {
-			case "pending":
-				waitStarted(snapshot)
-				return
-			case "busy":
-				time.Sleep(15 * time.Millisecond)
-			default:
-				t.Fatal(view)
-			}
+		view := markdown(object{"op": "summarize"})
+		if view["result"].(object)["status"] != "pending" {
+			t.Fatal(view)
 		}
-		t.Fatal("native Markdown task did not dispatch")
+		waitStarted(snapshot)
 	}
 	await := func(seq int, status string) object {
 		t.Helper()
-		for f.ctx.Err() == nil {
-			r := task(object{"op": "status", "sequence": seq})
-			if r["status"] == status {
-				return r
-			}
-			if r["status"] != "pending" {
-				t.Fatal(r)
-			}
-			time.Sleep(10 * time.Millisecond)
+		events.waitRelease(t, seq, status)
+		r := task(object{"op": "status", "sequence": seq})
+		if r["status"] != status {
+			t.Fatal(r)
 		}
-		t.Fatal("private task did not reach " + status)
-		return nil
+		return r
 	}
 	event("profile")
 	send(code)
 	event("enrolled")
 	for {
-		view := request("snapshot")["snapshot"].(object)
+		view := request("observe")["snapshot"].(object)
 		if view["authorized"] == true && view["input_ready"] == true && view["output_ready"] == true {
 			break
 		}
-		time.Sleep(15 * time.Millisecond)
 	}
 
 	if view := request("snapshot")["snapshot"].(object); view["operation_active"] != false || view["shared_activity"].(object)["selection"] != nil {
@@ -312,7 +299,7 @@ publicInput:
 	f.provider(responsePartDone("garden-voice-response"))
 	f.provider(responseTerminal("garden-voice-response"))
 	for {
-		frame := request("snapshot")
+		frame := request("observe")
 		view, _ := json.Marshal(frame["snapshot"])
 		if bytes.Contains(view, []byte("Private inventory result")) {
 			t.Fatal("private result reached public state")
@@ -320,7 +307,6 @@ publicInput:
 		if frame["media"].(object)["played_samples"] == float64(1500) {
 			break
 		}
-		time.Sleep(15 * time.Millisecond)
 	}
 	if r := task(object{"op": "status", "sequence": 2}); r["status"] != "pending" || r["dispatch"] != "claimed" {
 		t.Fatalf("public playback did not finish while the private task was still running: %v", r)
@@ -331,6 +317,7 @@ publicInput:
 	if frame := request("snapshot"); frame["snapshot"].(object)["operation_active"] != true {
 		t.Fatal("private revocation ended the public operation")
 	}
+	events.waitRelease(t, 2, "cancelled")
 	request("end")
 	commit("garden.md", "Training inventory")
 	grant()
@@ -348,28 +335,15 @@ publicInput:
 		t.Fatal(r)
 	}
 	close(finishTraining)
-	for {
-		r := inspect()["result"].(object)
-		if r["status"] == "completed" && r["text"] == "Private Training result" {
-			break
-		}
-		if r["status"] != "pending" || f.ctx.Err() != nil {
-			t.Fatal(r)
-		}
-		time.Sleep(15 * time.Millisecond)
+	events.waitRelease(t, 3, "completed")
+	if r := inspect()["result"].(object); r["status"] != "completed" || r["text"] != "Private Training result" {
+		t.Fatal(r)
 	}
 	markdown(object{"op": "revoke"})
 	grant()
 	holdClaim.Store(true)
-	for f.ctx.Err() == nil {
-		view := markdown(object{"op": "summarize"})
-		if view["result"].(object)["status"] == "pending" {
-			break
-		}
-		if view["result"].(object)["status"] != "busy" {
-			t.Fatal(view)
-		}
-		time.Sleep(15 * time.Millisecond)
+	if view := markdown(object{"op": "summarize"}); view["result"].(object)["status"] != "pending" {
+		t.Fatal(view)
 	}
 	select {
 	case <-beforeClaim:
@@ -382,40 +356,18 @@ publicInput:
 	}
 	holdClaim.Store(false)
 	close(resumeClaim)
+	events.waitRejected(t, 4)
 	select {
 	case unexpected := <-started:
 		t.Fatalf("revoked snapshot reached the private model: %q", unexpected)
-	case <-time.After(100 * time.Millisecond):
+	default:
 	}
 	if view := inspect(); view["result"] != nil || modelCalls.Load() != calls {
 		t.Fatal(view)
 	}
 	request("start")
-	busyDeadline := time.Now().Add(2 * time.Second)
-retryBusy:
-	for {
-		fields := privateTaskPayload("Allow the task to time out", 200)
-		fields["op"], fields["sequence"] = "submit", 100
-		switch r := task(fields); r["status"] {
-		case "pending":
-			break retryBusy
-		case "busy":
-			if time.Now().After(busyDeadline) {
-				t.Fatal(r)
-			}
-			time.Sleep(time.Millisecond)
-		default:
-			t.Fatal(r)
-		}
-	}
-	select {
-	case got := <-started:
-		if got != "Allow the task to time out" {
-			t.Fatalf("unexpected timeout task input %q", got)
-		}
-	case <-f.ctx.Done():
-		t.Fatal("timeout task did not dispatch")
-	}
+	submit(100, 200, "Allow the task to time out")
+	events.expireNow(t)
 	await(100, "timeout")
 	if frame := request("snapshot"); frame["snapshot"].(object)["operation_active"] != true {
 		t.Fatal("private cancellation or timeout ended the public operation")
@@ -431,24 +383,8 @@ retryBusy:
 		t.Fatal(r)
 	}
 	releaseLate <- struct{}{}
-	settleDeadline := time.Now().Add(2 * time.Second)
-settle:
-	for {
-		payload := privateTaskPayload("Garden inventory", 2000)
-		payload["op"], payload["sequence"] = "submit", 1
-		switch r := task(payload); r["status"] {
-		case "pending":
-			break settle
-		case "busy":
-			if time.Now().After(settleDeadline) {
-				t.Fatal(r)
-			}
-			time.Sleep(time.Millisecond)
-		default:
-			t.Fatal(r)
-		}
-	}
-	waitStarted("Garden inventory")
+	events.waitRelease(t, 101, "retired")
+	submit(1, 2000, "Garden inventory")
 	if r := await(1, "completed"); r["text"] != "Private inventory result" {
 		t.Fatal(r)
 	}

@@ -94,16 +94,6 @@ func testNativeDefinitionThroughRealtimeTool(t *testing.T, general, memory bool)
 		}
 		return view
 	}
-	waitFor := func(label string, condition func() bool) {
-		t.Helper()
-		for !condition() {
-			select {
-			case <-f.ctx.Done():
-				t.Fatalf("timed out waiting for %s", label)
-			case <-time.After(25 * time.Millisecond):
-			}
-		}
-	}
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -154,11 +144,10 @@ func testNativeDefinitionThroughRealtimeTool(t *testing.T, general, memory bool)
 	send(code)
 	read("enrolled")
 	for {
-		view := request("snapshot", "snapshot")["snapshot"].(object)
+		view := request("observe", "observe")["snapshot"].(object)
 		if view["authorized"] == true && view["input_ready"] == true && view["output_ready"] == true {
 			break
 		}
-		time.Sleep(15 * time.Millisecond)
 	}
 	if frame := request("base status", "base")["result"].(object); frame["result"] != "definition_required" {
 		t.Fatal(frame)
@@ -170,10 +159,11 @@ func testNativeDefinitionThroughRealtimeTool(t *testing.T, general, memory bool)
 		request("base empty", "base")
 	}
 	if memory {
-		waitFor("native Git snapshot A", func() bool {
-			current, _ := capture()["snapshot"].(map[string]any)
-			return current["revision"] == base
-		})
+		request("memory-load", "memory-load")
+		current, _ := capture()["snapshot"].(map[string]any)
+		if current["revision"] != base {
+			t.Fatal("native Git refresh did not capture revision A")
+		}
 	}
 	request("start", "start")
 	f.watch(f.peers)
@@ -188,16 +178,12 @@ func testNativeDefinitionThroughRealtimeTool(t *testing.T, general, memory bool)
 		}
 		if memory {
 			next := origin.Edit("# Reply preferences\n\nReply detail: detailed\n\nPrivate fixture text.\n")
-			waitFor("native Git snapshot B and replacement definition", func() bool {
-				current, _ := capture()["snapshot"].(map[string]any)
-				if current["revision"] != next {
-					return false
-				}
-				send("base status")
-				frame := read("base")
-				view, _ := frame["result"].(object)
-				return frame["ok"] == true && view["incarnation"] == status["incarnation"] && view["revision"] != status["revision"]
-			})
+			request("memory-replace", "memory-replace")
+			current, _ := capture()["snapshot"].(map[string]any)
+			view := request("base status", "base")["result"].(object)
+			if current["revision"] != next || view["incarnation"] != status["incarnation"] || view["revision"] == nil || view["revision"] == status["revision"] {
+				t.Fatalf("native Git revision B did not replace the active definition: %v", view)
+			}
 		} else {
 			request("base general-b", "base")
 		}
@@ -257,11 +243,10 @@ readInput:
 	f.provider(responsePartDone("native-base-playback"))
 	f.provider(responseTerminal("native-base-playback"))
 	for {
-		frame := request("snapshot", "snapshot")
+		frame := request("observe", "observe")
 		if frame["media"].(object)["played_samples"] == float64(1500) {
 			break
 		}
-		time.Sleep(15 * time.Millisecond)
 	}
 	send("base observations")
 	facts := read("base")["observations"].([]any)
@@ -273,24 +258,19 @@ readInput:
 		t.Fatalf("native provenance did not match the adapter's captured definition: %v", facts)
 	}
 	if memory {
-		waitFor("persisted typed native admission", func() bool {
-			observations, _ := capture()["observations"].([]any)
-			if len(observations) == 0 {
-				return false
-			}
-			if len(observations) != 1 {
-				t.Fatalf("unexpected durable observations: %v", observations)
-			}
-			observed := observations[0].(map[string]any)
-			admission := observed["admission"].(map[string]any)
-			fact := facts[0].(object)
-			if observed["revision"] != base || observed["detail"] != "brief" ||
-				admission["revision"] != fact["revision"] || admission["source_token"] != fact["source_token"] ||
-				admission["incarnation"] != fact["incarnation"] {
-				t.Fatalf("durable observation did not bind the admitted A snapshot: %v", observed)
-			}
-			return true
-		})
+		request("memory-persisted", "memory-persisted")
+		observations, _ := capture()["observations"].([]any)
+		if len(observations) != 1 {
+			t.Fatalf("unexpected durable observations: %v", observations)
+		}
+		observed := observations[0].(map[string]any)
+		admission := observed["admission"].(map[string]any)
+		fact := facts[0].(object)
+		if observed["revision"] != base || observed["detail"] != "brief" ||
+			admission["revision"] != fact["revision"] || admission["source_token"] != fact["source_token"] ||
+			admission["incarnation"] != fact["incarnation"] {
+			t.Fatalf("durable observation did not bind the admitted A snapshot: %v", observed)
+		}
 	}
 	request("base retire", "base")
 	t.Log("protected Rust input used the captured definition, invoked the status alias, played its response, and observed the matching source")

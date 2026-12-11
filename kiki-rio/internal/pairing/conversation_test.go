@@ -17,11 +17,31 @@ type conversationListeners struct {
 	closed   chan struct{}
 	accepted chan net.Conn
 	local    *protectedListener
+	claimed  chan struct{}
+}
+
+type observedClaim struct {
+	*installationConn
+	claimed chan struct{}
+}
+
+func (c observedClaim) ClaimPairingAttachment() bool {
+	if !c.installationConn.ClaimPairingAttachment() {
+		return false
+	}
+	select {
+	case c.claimed <- struct{}{}:
+	default:
+	}
+	return true
 }
 
 func (l conversationListeners) Accept() (net.Conn, error) {
 	select {
 	case conn := <-l.accepted:
+		if l.claimed != nil {
+			return observedClaim{conn.(*installationConn), l.claimed}, nil
+		}
 		return conn, nil
 	case <-l.closed:
 		return nil, net.ErrClosed
@@ -61,9 +81,12 @@ func newConversationIngress(t *testing.T, host *Host) *protectedListener {
 }
 
 func serveConversationFixture(t *testing.T, ctx context.Context, host *Host, lifecycle voice.Lifecycle) (conversationListeners, func()) {
+	return serveObservedConversation(t, ctx, host, lifecycle, nil)
+}
+func serveObservedConversation(t *testing.T, ctx context.Context, host *Host, lifecycle voice.Lifecycle, claimed chan struct{}) (conversationListeners, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
-	listeners := conversationListeners{make(chan struct{}), make(chan net.Conn), newConversationIngress(t, host)}
+	listeners := conversationListeners{make(chan struct{}), make(chan net.Conn), newConversationIngress(t, host), claimed}
 	go listeners.watch(listeners.local)
 	done := make(chan error, 1)
 	go func() { done <- voice.ServeManaged(ctx, listeners, voice.DeterministicReply, lifecycle) }()

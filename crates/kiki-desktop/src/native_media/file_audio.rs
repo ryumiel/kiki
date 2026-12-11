@@ -8,6 +8,7 @@ use std::{
     path::PathBuf,
     sync::OnceLock,
 };
+use tokio::sync::Notify;
 
 pub(crate) const INPUT: &str = "file WAV input";
 pub(crate) const OUTPUT: &str = "file PCM output";
@@ -17,6 +18,7 @@ pub(crate) fn install(wav: PathBuf, pcm: PathBuf) -> std::io::Result<()> {
     let sink = OpenOptions::new().write(true).create_new(true).open(pcm)?;
     DEVICE
         .set(FileAudio {
+            events: Events::default(),
             wav,
             state: Mutex::new(State {
                 sink,
@@ -36,7 +38,21 @@ pub(crate) fn device() -> Option<&'static FileAudio> {
     DEVICE.get()
 }
 
+// One consumer per signal in the owned child. A permit survives a publication
+// before the driver starts waiting, and concurrent changes coalesce: the
+// consumer always reads the latest authoritative snapshot and file counters.
+#[derive(Default)]
+pub(crate) struct Events {
+    pub(crate) changed: Notify,
+    pub(crate) published: Notify,
+    pub(crate) refresh: Notify,
+    pub(crate) captured: Notify,
+    pub(crate) replaced: Notify,
+    pub(crate) persisted: Notify,
+}
+
 pub(crate) struct FileAudio {
+    pub(crate) events: Events,
     wav: PathBuf,
     state: Mutex<State>,
 }
@@ -55,6 +71,7 @@ struct State {
 impl FileAudio {
     pub(crate) fn stage(&self, stage: Value) {
         self.state.lock().stages.push(stage);
+        self.events.changed.notify_one();
     }
 
     pub(crate) fn report(&self) -> Value {
@@ -78,7 +95,9 @@ impl FileAudio {
         let mut state = self.state.lock();
         state.preparations += 1;
         state.failed_preparations += usize::from(!ready);
-        state.stages.push(json!({"stage": "device_preparation", "ready": ready}));
+        state
+            .stages
+            .push(json!({"stage": "device_preparation", "ready": ready}));
         if !ready {
             return Err(MediaError::Device);
         }
@@ -108,7 +127,9 @@ impl FileAudio {
         let mut state = self.state.lock();
         state.captures += 1;
         state.captured_samples += samples.len();
-        state.stages.push(json!({"stage": "capture_admission", "samples": samples.len()}));
+        state
+            .stages
+            .push(json!({"stage": "capture_admission", "samples": samples.len()}));
         Ok(capture)
     }
 
@@ -143,7 +164,9 @@ impl FileAudio {
         let mut state = self.state.lock();
         let cursor = output.queue.lock().policy.rendered;
         let mut buffer = [0.0; FRAME];
-        output.callback_for_test().render(&mut buffer, 1, state.clock);
+        output
+            .callback_for_test()
+            .render(&mut buffer, 1, state.clock);
         // Advance beyond the estimated delivery time for this file callback.
         state.clock += 100_000_000;
         let progress = output.poll_estimated(state.clock)?;
@@ -155,8 +178,13 @@ impl FileAudio {
             .collect();
         state.sink.write_all(&pcm).map_err(|_| MediaError::Device)?;
         state.played_samples += count as u64;
+        if count > 0 {
+            self.events.changed.notify_one();
+        }
         if progress.complete && count > 0 {
-            state.stages.push(json!({"stage": "playback_drain", "samples": progress.cursor}));
+            state
+                .stages
+                .push(json!({"stage": "playback_drain", "samples": progress.cursor}));
         }
         Ok(progress)
     }
