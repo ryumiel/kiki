@@ -6,6 +6,11 @@
 
 Lightweight VR-ready native desktop application for Kiki. It handles audio capture, PTT detection, process orchestration, and DCS integration.
 
+Start with [Quick Start](#quick-start) and [Testing](#testing).
+The frontend starts in [main.tsx](src/main.tsx). See
+[Architecture Boundaries](#architecture-boundaries) for the native backend
+and shared runtime.
+
 ## Build the macOS app bundle
 
 On macOS, install the [Rio Go toolchain](../kiki-rio/README.md#build-and-run),

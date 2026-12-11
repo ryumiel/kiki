@@ -678,3 +678,77 @@ test("recognizes Status after Markdown hard breaks without accepting inline pros
     ],
   );
 });
+
+test("accepts equivalent module headings at each entry layout", () => {
+  const roots = [
+    "crates/example",
+    "crates/example/src",
+    "desktop",
+    "desktop/src",
+  ];
+  const paths = roots.flatMap((root) =>
+    ["README.md", "architecture.md", "tests/README.md"].map(
+      (file) => `${root}/${file}`,
+    ),
+  );
+  for (const file of paths) write(file, "# Incomplete\n");
+  const unmatched = () =>
+    analyze().filter((item) => item.rule === "required_heading");
+  assert.deepEqual(
+    unmatched()
+      .map((item) => item.file)
+      .sort(),
+    paths.sort(),
+  );
+
+  for (const root of roots) {
+    write(
+      `${root}/README.md`,
+      "# Example\n\n## Purpose\n## **Public API And Entry Points**\n## Dependencies\n## Quick Start\n",
+    );
+    write(
+      `${root}/architecture.md`,
+      "# Design\n\n## Ownership Boundary\n## Data flow\n## Key Design Decisions\n## Non-obvious constraints\n## Failure Modes And Observability\n",
+    );
+    write(
+      `${root}/tests/README.md`,
+      "# Tests\n\n## How to run\n## Fixtures and env vars\n## Coverage Highlights\n",
+    );
+  }
+  assert.deepEqual(unmatched(), []);
+});
+
+test("keeps unmatched sections advisory and rejects near matches and prose", () => {
+  write(
+    "desktop/README.md",
+    "# Desktop\n\n## Purpose\n## Main Entry Points\n## Quick Start Guide\n\nDependencies\n",
+  );
+  write(
+    "crates/example/src/tests/README.md",
+    "# Tests\n\n## How to run\n## What is covered\n",
+  );
+  write(
+    "crates/example/architecture.md",
+    "# Design\n\n## Ownership Boundary\n## Data flow\n## Key Design Decisions\n## Non-obvious constraints\n> ## Failure Modes And Observability\n",
+  );
+  const findings = analyze().filter((item) => item.rule === "required_heading");
+  assert.ok(findings.every((item) => item.severity === "advisory"));
+  assert.deepEqual(findings.map((item) => item.message).sort(), [
+    "module README is missing required heading(s): Dependencies, Quickstart",
+    "module architecture is missing required heading(s): Failure modes & observability",
+    "module test README is missing required heading(s): Fixtures and env vars",
+  ]);
+});
+
+test("specialized guides keep placeholder checks without module heading advice", () => {
+  write(
+    "crates/example/src/detail/architecture.md",
+    "# Detail\n\n<fill me in>\n",
+  );
+  write("desktop/src/detail/tests/README.md", "# Device scenarios\n");
+  write("crates/example/src/detail/README.md", "# Detail\n");
+  assert.deepEqual(
+    analyze().map((item) => [item.file, item.rule]),
+    [["crates/example/src/detail/architecture.md", "placeholder"]],
+  );
+});

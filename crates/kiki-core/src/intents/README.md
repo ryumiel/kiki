@@ -77,6 +77,12 @@ Carrier and ATC intentionally share the VAICOM `ATC` recipient category on the
 wire. The runtime disambiguates them with recipient metadata and current radio
 context rather than with a separate transport string.
 
+## Quickstart
+
+From the workspace root, run `cargo test -p kiki-core intents::catalog`.
+See [Core test fixtures](../tests/README.md#fixtures-and-env-vars) for the
+default discovery environment.
+
 ## Completeness Validation
 
 The module includes tests to ensure the `IntentCatalog` meets completeness requirements:

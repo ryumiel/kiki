@@ -104,6 +104,14 @@ documentation cleanup and now live only in git history.
 
 For Vosk vocabulary constraints, OOV workarounds, phonetic substitutes, ICAO number pronunciation rules, and intent definition authoring guidelines, see the [Intent Definitions README](../../contracts/intents/README.md).
 
+## Quickstart
+
+Run `cargo test -p kiki-speech --no-default-features` from the workspace root
+to exercise the crate without the native Vosk backend. The default build
+enables `vosk-recognition`. For that path, follow the
+[setup guide](../../docs/getting-started.md) and run `cargo test -p kiki-speech`
+with the native library available.
+
 ## Dependencies
 
 - `vosk` — Local speech recognition (optional, enabled via `vosk-recognition` feature)
