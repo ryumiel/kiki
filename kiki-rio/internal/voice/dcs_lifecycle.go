@@ -329,7 +329,8 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 	if s.operation != op || g.dcs.actionAuthorityRevoked() {
 		return
 	}
-	if g.dcs.missionEpoch == op.dcsMissionEpoch && op.application != nil && op.application.AcceptsToolResult(event.call) {
+	nativeRecords := g.dcs.catalog != nil && g.dcs.catalog.moduleOwnsNotes && event.call.publicationTool != nil
+	if g.dcs.missionEpoch == op.dcsMissionEpoch && !nativeRecords && op.application != nil && op.application.AcceptsToolResult(event.call) {
 		op.application.ApplyToolResult(event.call, event.result)
 	}
 
@@ -345,7 +346,14 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 		return
 	}
 	if s.generation == g && !g.retired && s.current == g.origin && g.origin.epoch == g.epoch && g.origin.ready {
-		if entry := event.call.publicationTool; entry != nil && event.call.readOnly() && event.result["data"] != nil {
+		if nativeRecords && g.activityCore != nil && event.call.publicationTool != nil {
+			id, _ := event.call.publicationTool.descriptor["id"].(string)
+			_, module := g.activityCore.moduleTools[id]
+			if data, ok := event.result["data"].(object); module && ok && s.finishQuietConversationTool(g, event.call, data) {
+				return
+			}
+		}
+		if entry := event.call.publicationTool; entry != nil && g.dcs.isTurnLocalRead(event.call) && event.result["data"] != nil {
 			if entry.device != nil {
 				g.coreRelaySpeech = coreRelayReadSpeech{device: entry.device}
 			} else {

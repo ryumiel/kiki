@@ -41,7 +41,7 @@ func (t *dcsTurn) interactionContext(first, followup, readFollowup bool) *intera
 			Registered: true, AllowApplicationOffers: true,
 			Definition: interaction.Definition{Revision: t.catalog.definitionRevision, Instructions: instructions, Tools: tools},
 			First:      first, AllowConditions: t.offersConditionAlerts(), AllowProgram: true,
-			SuppressLocalConditions: t.catalog.moduleOwnsConditions,
+			SuppressLocalConditions: t.catalog.moduleOwnsConditions, SuppressLocalNotes: t.catalog.moduleOwnsNotes,
 		}
 	}
 	return &interaction.TurnContext{
@@ -94,7 +94,7 @@ func (t *dcsTurn) resultScope(call dcsToolCall) turnResultScope {
 	if t.route == nil && (call.publicationTool == nil || call.publicationTool.device != nil) {
 		return unscopedResult
 	}
-	if call.readOnly() {
+	if call.readOnly() || t.isTurnLocalRead(&call) {
 		return scopedReadResult
 	}
 	return scopedActionResult
@@ -123,7 +123,7 @@ func (t *dcsTurn) claimResult() bool {
 }
 
 func (t *dcsTurn) discardResultHistory(call dcsToolCall) bool {
-	return call.readOnly() || call.publicationTool == nil && !t.dispatch.started() && t.ctx.Err() != nil
+	return call.readOnly() || t.isTurnLocalRead(&call) || call.publicationTool == nil && !t.dispatch.started() && t.ctx.Err() != nil
 }
 
 func (t *dcsTurn) bindCall(call *dcsToolCall) bool {
@@ -141,18 +141,19 @@ func (t *dcsTurn) classifyCall(call *dcsToolCall) {
 }
 
 func (t *dcsTurn) isTurnLocalRead(call *dcsToolCall) bool {
-	return call.publicationTool != nil && call.readOnly()
+	return call.publicationTool != nil && (call.readOnly() || call.publicationTool.noteLookup)
 }
 
 func (t *dcsTurn) allowsFollowupRead(call *dcsToolCall) bool {
-	if t == nil || !call.readOnly() {
+	if t == nil {
 		return false
 	}
 	if t.catalog != nil {
 		entry := t.catalog.byName[call.Name]
-		return entry != nil && entry == call.publicationTool && entry.device == nil
+		return entry != nil && entry == call.publicationTool && entry.device == nil &&
+			(call.readOnly() || entry.noteLookup)
 	}
-	return t.route != nil && t.core.AllowsFollowupRead()
+	return call.readOnly() && t.route != nil && t.core.AllowsFollowupRead()
 }
 
 func (t *dcsTurn) availableTools(followup, readFollowup bool) []object {
@@ -165,7 +166,7 @@ func (t *dcsTurn) availableTools(followup, readFollowup bool) []object {
 			for _, tool := range t.relayTools {
 				name, _ := tool["name"].(string)
 				entry := t.catalog.byName[name]
-				if entry != nil && entry.device == nil && entry.descriptor["readOnly"] == true {
+				if entry != nil && entry.device == nil && (entry.descriptor["readOnly"] == true || entry.noteLookup) {
 					reads = append(reads, tool)
 				}
 			}

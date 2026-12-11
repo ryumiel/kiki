@@ -1934,6 +1934,7 @@ impl Peer {
                     kiki_desktop_contracts::activity::MODULE_FEATURE,
                     verified_core_relay::ACTIVITY_FEATURE,
                     verified_core_relay::NOTICE_FEATURE,
+                    verified_core_relay::RECORDS_FEATURE,
                 ]);
             }
             hello["optional_features"] = json!(features);

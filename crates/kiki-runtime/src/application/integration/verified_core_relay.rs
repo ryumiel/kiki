@@ -16,6 +16,9 @@ mod condition_delivery;
 #[path = "conditions.rs"]
 mod conditions;
 use condition_delivery::ConditionDelivery;
+#[path = "records.rs"]
+mod records;
+use crate::application::integration::flight_note_store::FlightNoteStore;
 
 use crate::application::integration::{
     activity::{self, MissionObservation},
@@ -28,6 +31,7 @@ use crate::application::integration::{
 pub(crate) const FEATURE: &str = "dcs-core-relay/2";
 pub(crate) const ACTIVITY_FEATURE: &str = "core-activity-registration/1";
 pub(crate) const NOTICE_FEATURE: &str = "core-relay-notices/1";
+pub(crate) const RECORDS_FEATURE: &str = "core-relay-records/1";
 
 type Write = dyn Fn(&str, &MissionRef, &[u8]) -> io::Result<Value> + Send + Sync;
 struct PinnedWriter(Box<Write>);
@@ -140,7 +144,16 @@ impl VerifiedCoreRelay {
                 .as_array()
                 .is_some_and(|features| features.iter().any(|feature| feature == NOTICE_FEATURE))
         {
-            self.condition_delivery = Some(ConditionDelivery::default());
+            let mut delivery = ConditionDelivery::default();
+            if hello["optional_features"]
+                .as_array()
+                .is_some_and(|features| features.iter().any(|feature| feature == RECORDS_FEATURE))
+            {
+                delivery.enable_records(records::Records::new(
+                    FlightNoteStore::default_profile().ok(),
+                ));
+            }
+            self.condition_delivery = Some(delivery);
         }
     }
 
@@ -311,9 +324,27 @@ impl VerifiedCoreRelay {
                     if current.mission.binding().is_none() {
                         return Ok(None);
                     }
+                    let owns_records = self
+                        .condition_delivery
+                        .as_ref()
+                        .is_some_and(ConditionDelivery::owns_records);
                     if let Some(delivery) = &mut self.condition_delivery {
                         if current.freshly_verified {
                             delivery.observe(reference, &current.alert_observation);
+                            if owns_records {
+                                for (sequence, id) in &current.timer_completions {
+                                    if *sequence <= *timer_cursor {
+                                        continue;
+                                    }
+                                    // A receipt is applied as part of Core dispatch, before we
+                                    // can observe the completion. Leave it pending if the matching
+                                    // publication's scope has not opened or its queue is full.
+                                    if !delivery.timer_elapsed(reference, id) {
+                                        break;
+                                    }
+                                    *timer_cursor = *sequence;
+                                }
+                            }
                         }
                     }
                     if !observation_capacity {
@@ -325,14 +356,16 @@ impl VerifiedCoreRelay {
                             "provider_id":reference.provider,"publication_id":reference.publication,
                             "observation_validity":current.observation_validity})));
                     }
-                    if let Some((seq, id)) = current
-                        .timer_completions
-                        .iter()
-                        .find(|(seq, _)| *seq > *timer_cursor)
-                    {
-                        *timer_cursor = *seq;
-                        return Ok(Some(json!({"type":"core_relay_timer_elapsed",
-                            "provider_id":reference.provider,"publication_id":reference.publication,"timer_id":id})));
+                    if !owns_records {
+                        if let Some((seq, id)) = current
+                            .timer_completions
+                            .iter()
+                            .find(|(seq, _)| *seq > *timer_cursor)
+                        {
+                            *timer_cursor = *seq;
+                            return Ok(Some(json!({"type":"core_relay_timer_elapsed",
+                                "provider_id":reference.provider,"publication_id":reference.publication,"timer_id":id})));
+                        }
                     }
                     if let Some(frame) = self
                         .condition_delivery
@@ -340,6 +373,9 @@ impl VerifiedCoreRelay {
                         .and_then(|delivery| delivery.next_frame(reference))
                     {
                         return Ok(Some(frame));
+                    }
+                    if owns_records {
+                        return Ok(None);
                     }
                     let mut legacy_observation = current.alert_observation;
                     if self.condition_delivery.is_some() {
@@ -421,8 +457,19 @@ impl VerifiedCoreRelay {
         frame["type"] = json!("core_relay_publish_v2");
         frame["request_id"] = json!(request);
         frame["observation_validity"] = local.observation_validity.clone();
-        if self.condition_delivery.is_some() && local.mission.binding().is_some() {
-            frame["module_capabilities"] = condition_delivery::capabilities();
+        if let Some(delivery) = self
+            .condition_delivery
+            .as_ref()
+            .filter(|_| local.mission.binding().is_some())
+        {
+            let mut capabilities = condition_delivery::capabilities();
+            if delivery.owns_records() {
+                capabilities
+                    .as_array_mut()
+                    .expect("module capabilities")
+                    .extend(records::capabilities());
+            }
+            frame["module_capabilities"] = capabilities;
         }
         if let Some(previous) = &previous {
             frame["previous_publication_id"] = json!(previous.publication);
@@ -596,7 +643,12 @@ impl VerifiedCoreRelay {
             call_id: call.parse().map_err(|_| io::ErrorKind::InvalidData)?,
             request: &request,
         };
-        if message.get("scope_id").is_some() {
+        let capability = message["capability_id"].as_str().unwrap_or_default();
+        let scoped_timer = self
+            .condition_delivery
+            .as_ref()
+            .is_some_and(|delivery| delivery.observes_timer(capability));
+        if message.get("scope_id").is_some() || scoped_timer {
             let Some(delivery) = &mut self.condition_delivery else {
                 return Ok(reply);
             };
@@ -605,16 +657,21 @@ impl VerifiedCoreRelay {
             else {
                 return Ok(reply);
             };
-            if !delivery.allows(&reference, message) || self.gate.reject(&invocation).is_err() {
+            if !delivery.allows(&reference, message) {
                 return Ok(reply);
             }
-            reply["result"] = json!("executed");
-            let (output, discarded) = delivery.invoke(message, &current.alert_observation)?;
-            reply["output"] = output;
-            if let Some(id) = discarded {
-                reply["notice_discard_id"] = json!(id);
+            if !scoped_timer {
+                if self.gate.reject(&invocation).is_err() {
+                    return Ok(reply);
+                }
+                reply["result"] = json!("executed");
+                let (output, discarded) = delivery.invoke(message, &current.alert_observation)?;
+                reply["output"] = output;
+                if let Some(id) = discarded {
+                    reply["notice_discard_id"] = json!(id);
+                }
+                return Ok(reply);
             }
-            return Ok(reply);
         }
         if !allows_invocation(local, message) {
             return Ok(reply);
@@ -640,6 +697,13 @@ impl VerifiedCoreRelay {
                     .and_then(|object| object.remove("observation_validity"))
                 {
                     reply["observation_validity"] = validity;
+                }
+            }
+            if scoped_timer {
+                if let Some(id) = self.condition_delivery.as_mut().and_then(|delivery| {
+                    delivery.timer_result(capability, &message["arguments"], &output)
+                }) {
+                    reply["notice_discard_id"] = json!(id);
                 }
             }
             reply["output"] = output;
@@ -1287,6 +1351,153 @@ mod tests {
     }
 
     #[test]
+    fn records_scope_owns_timer_receipts_and_one_completion() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut local = fixture_runtime("core", calls.clone());
+        local.capabilities = relay_capabilities(local.mission.binding());
+        local.writer = Arc::new(PinnedWriter(Box::new({
+            let calls = calls.clone();
+            move |_, _, raw| {
+                let request: Value = serde_json::from_slice(raw)?;
+                calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                match request["capability_id"].as_str() {
+                    Some(records::START_TIMER) => {
+                        Ok(json!({"outcome":"executed","timer_id":"fixture-timer"}))
+                    }
+                    Some(records::CANCEL_TIMER) => Ok(
+                        json!({"outcome":"blocked","status":"not_found","timer_id":"fixture-timer"}),
+                    ),
+                    _ => panic!("unexpected Core write"),
+                }
+            }
+        })));
+        let source = Arc::new(std::sync::Mutex::new(local));
+        let observed = source.clone();
+        let mut relay = VerifiedCoreRelay {
+            local: Box::new(move || Some(observed.lock().unwrap().clone())),
+            gate: CoreRelayWriteGate::default(),
+            publish_activity_definition: true,
+            condition_delivery: Some(ConditionDelivery::default()),
+            phase: Phase::Idle { previous: None },
+        };
+        relay
+            .condition_delivery
+            .as_mut()
+            .unwrap()
+            .enable_records(records::Records::new(None));
+        let publication = relay.refresh("conversation", || Some(1)).unwrap().unwrap();
+        assert!(publication["module_capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| { tool["capability"]["id"] == "save_flight_note" }));
+        relay
+            .receive(
+                "conversation",
+                &json!({
+                    "type":"core_relay_publish_reply","request_id":1,"result":"ok",
+                    "provider_id":"provider","publication_id":"p1",
+                }),
+            )
+            .unwrap();
+        let scope = |id: &str| {
+            json!({
+                "type":"core_relay_notice_scope","conversation_id":"conversation",
+                "provider_id":"provider","publication_id":"p1","scope_id":id,
+                "operation_id":"op","activity_revision":"1",
+            })
+        };
+        relay.receive("conversation", &scope("scope1")).unwrap();
+        let invoke = |call: &str, scope: &str, name: &str, arguments: Value| {
+            json!({
+                "type":"core_relay_invoke","conversation_id":"conversation","provider_id":"provider",
+                "publication_id":"p1","scope_id":scope,"call_id":call,
+                "capability_id":name,"arguments":arguments,"read_only":false,
+            })
+        };
+        let start = |call, scope| {
+            invoke(
+                call,
+                scope,
+                records::START_TIMER,
+                json!({"duration_seconds":5,"reminder":" Synthetic reminder "}),
+            )
+        };
+        assert_eq!(
+            relay
+                .receive("conversation", &start("1", "wrong"))
+                .unwrap()
+                .unwrap()["result"],
+            "rejected"
+        );
+        assert_eq!(
+            relay
+                .receive("conversation", &start("2", "scope1"))
+                .unwrap()
+                .unwrap()["result"],
+            "executed"
+        );
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        let retire = |id: &str| {
+            json!({
+                "type":"core_relay_notice_scope","conversation_id":"conversation",
+                "provider_id":"provider","publication_id":"p1","retired_scope_id":id,
+            })
+        };
+        relay.receive("conversation", &retire("scope1")).unwrap();
+        source.lock().unwrap().timer_completions.extend([
+            (1, "unowned-timer".into()),
+            (2, "fixture-timer".into()),
+            (3, "fixture-timer".into()),
+        ]);
+        assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());
+        relay.receive("conversation", &scope("scope2")).unwrap();
+        let notice = relay.refresh("conversation", || Some(2)).unwrap().unwrap();
+        assert_eq!(notice["type"], "core_relay_notice");
+        assert_eq!(
+            notice["notice_id"],
+            records::timer_notice_id("fixture-timer")
+        );
+        assert_eq!(
+            notice["text"],
+            "Your mission timer is complete. Synthetic reminder"
+        );
+        assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());
+
+        let cancelled = relay
+            .receive(
+                "conversation",
+                &invoke(
+                    "3",
+                    "scope2",
+                    records::CANCEL_TIMER,
+                    json!({"timer_id":"fixture-timer"}),
+                ),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(cancelled["output"]["outcome"], "blocked");
+        assert_eq!(
+            cancelled["notice_discard_id"],
+            records::timer_notice_id("fixture-timer")
+        );
+        relay.receive("conversation", &retire("scope2")).unwrap();
+        let mut replacement = scope("scope3");
+        replacement["operation_id"] = json!("new-op");
+        relay.receive("conversation", &replacement).unwrap();
+        assert_eq!(
+            relay
+                .receive("conversation", &start("4", "scope1"))
+                .unwrap()
+                .unwrap()["result"],
+            "rejected"
+        );
+        assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+    }
+
+    #[test]
     fn read_response_carries_newer_snapshot_before_periodic_update() {
         let mut local = fixture_runtime("core", Arc::new(AtomicUsize::new(0)));
         local.observation_validity = json!({"bios":"old"});
@@ -1545,11 +1756,29 @@ mod tests {
         };
         let mut send = |frame: Value| writeln!(stream, "{frame}").unwrap();
 
+        let initial = read();
+        let conversation = initial["conversation_id"].as_str().unwrap();
+        let records = initial["records"] == true;
+        let notes = initial["notes"] == true;
         let writes = Arc::new(AtomicUsize::new(0));
         let mut local = fixture_runtime("fixture-core", writes.clone());
+        if records {
+            local.capabilities = relay_capabilities(local.mission.binding());
+            let writes = writes.clone();
+            local.writer = Arc::new(PinnedWriter(Box::new(move |_, _, _| {
+                writes.fetch_add(1, Ordering::Relaxed);
+                Ok(json!({"outcome":"executed","timer_id":"synthetic-timer"}))
+            })));
+        }
         local.alert_observation = json!({"current_destination_id":"fixture-checkpoint","omitted_count":0,
             "destinations":[{"id":"fixture-checkpoint","label":"Checkpoint","eta_minutes":6.0}],
             "fuel_lb":null,"warning_states":{},"note_observation":null});
+        if notes {
+            local.alert_observation["note_observation"] = json!({
+                "sortie_id":"fixture-sortie","elapsed_seconds":100.0,"altitude_ft":null,
+                "fuel_lb":null,"airborne":false,"landing":null,
+            });
+        }
         let source = Arc::new(Mutex::new(local));
         let observed = source.clone();
         let mut relay = VerifiedCoreRelay {
@@ -1559,29 +1788,72 @@ mod tests {
             condition_delivery: Some(ConditionDelivery::default()),
             phase: Phase::Idle { previous: None },
         };
-        let initial = read();
-        let conversation = initial["conversation_id"].as_str().unwrap();
+        let note_dir = tempfile::tempdir().unwrap();
+        if records {
+            relay
+                .condition_delivery
+                .as_mut()
+                .unwrap()
+                .enable_records(records::Records::new(
+                    notes.then(|| replay_note_store(note_dir.path())),
+                ));
+        }
         send(relay.refresh(conversation, || Some(2)).unwrap().unwrap());
         relay.receive(conversation, &read()).unwrap();
         let scope = read();
         relay.receive(conversation, &scope).unwrap();
-        let projection = relay.refresh(conversation, || Some(3)).unwrap().unwrap();
-        assert_eq!(projection["type"], "core_relay_alert_observation");
-        assert_eq!(projection["observation"]["destinations"], json!([]));
-        send(projection);
+        let projection = relay.refresh(conversation, || Some(3)).unwrap();
+        if records {
+            assert!(projection.is_none());
+        } else {
+            let projection = projection.unwrap();
+            assert_eq!(projection["type"], "core_relay_alert_observation");
+            assert_eq!(projection["observation"]["destinations"], json!([]));
+            send(projection);
+        }
         let invocation = read();
-        assert_eq!(invocation["capability_id"], "set_condition_alert");
         let result = relay.receive(conversation, &invocation).unwrap().unwrap();
-        assert_eq!(result["output"]["result"], "ok");
+        if notes {
+            assert_eq!(invocation["capability_id"], "list_flight_notes");
+            let offset = result["output"]["next_offset"].clone();
+            assert!(offset.is_number());
+            send(result);
+            let next = read();
+            assert_eq!(next["arguments"]["offset"], offset);
+            let second = relay.receive(conversation, &next).unwrap().unwrap();
+            assert_eq!(second["output"]["result"], "ok");
+            send(second);
+            assert_eq!(writes.load(Ordering::Relaxed), 0);
+            return;
+        }
+        if records {
+            assert_eq!(invocation["capability_id"], records::START_TIMER);
+            assert_eq!(result["output"]["outcome"], "executed");
+        } else {
+            assert_eq!(invocation["capability_id"], "set_condition_alert");
+            assert_eq!(result["output"]["result"], "ok");
+        }
         assert!(relay.refresh(conversation, || Some(3)).unwrap().is_none());
         send(result);
         let step = read();
         assert_eq!(step["step"], "cross_threshold");
-        source.lock().unwrap().alert_observation["destinations"][0]["eta_minutes"] = json!(4.0);
+        if records {
+            source
+                .lock()
+                .unwrap()
+                .timer_completions
+                .push((1, "synthetic-timer".into()));
+        } else {
+            source.lock().unwrap().alert_observation["destinations"][0]["eta_minutes"] = json!(4.0);
+        }
         let notice = relay.refresh(conversation, || Some(3)).unwrap().unwrap();
         assert_eq!(
             notice["text"],
-            "Estimated time to Checkpoint is about 4.0 minutes."
+            if records {
+                "Your mission timer is complete. fixture reminder"
+            } else {
+                "Estimated time to Checkpoint is about 4.0 minutes."
+            }
         );
         send(notice.clone());
         let status = read();
@@ -1589,8 +1861,37 @@ mod tests {
         relay.receive(conversation, &read()).unwrap();
         let discarded = relay.receive(conversation, &invocation).unwrap().unwrap();
         assert_eq!(discarded["result"], "rejected");
-        assert_eq!(writes.load(Ordering::Relaxed), 0);
+        assert_eq!(writes.load(Ordering::Relaxed), usize::from(records));
         send(notice);
+    }
+
+    fn replay_note_store(dir: &std::path::Path) -> FlightNoteStore {
+        use sha2::{Digest, Sha256};
+
+        let store = FlightNoteStore::new(dir.to_path_buf());
+        let id = store.provision().unwrap();
+        let notes: Vec<_> = (0..21).map(|index| json!({
+            "id":format!("fixture-{index:02}"),"sortie_id":"fixture-sortie","mission_id":"fixture-mission",
+            "kind":"note","text":"x".repeat(1024),"mission_seconds":index,
+        })).collect();
+        let payload = json!({
+            "source":"4a8030405060708090a0b0c0d0e0f002","target":id,"epoch":1,
+            "sorties":[{"id":"fixture-sortie","notes":notes}],
+        })
+        .to_string();
+        let file = dir.join("transfer.json");
+        std::fs::write(
+            &file,
+            json!({
+                "version":1,"sha256":format!("{:x}", Sha256::digest(payload.as_bytes())),
+                "payload":payload,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let receipt = store.import(&file).unwrap();
+        store.activate(&receipt).unwrap();
+        store
     }
 
     #[test]

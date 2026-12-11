@@ -84,7 +84,7 @@ func (c dcsToolCall) invocation() corewire.Invocation {
 
 func (c dcsToolCall) reservesOutcome(t *dcsTurn) bool {
 	if c.publicationTool != nil {
-		return !c.readOnly()
+		return !c.readOnly() && !c.publicationTool.noteLookup
 	}
 	return t != nil && t.core != nil && t.core.RetainsOutcome(c.Name)
 }

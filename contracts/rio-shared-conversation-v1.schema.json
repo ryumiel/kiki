@@ -2205,7 +2205,10 @@
         "arguments": {
           "type": "object"
         },
-        "scope_id": { "$ref": "#/definitions/conversation_id" },
+        "scope_id": {
+          "$ref": "#/definitions/conversation_id",
+          "description": "Required for module capabilities and for Core timer calls on a session with core-relay-records/1."
+        },
         "read_only": {
           "type": "boolean"
         }

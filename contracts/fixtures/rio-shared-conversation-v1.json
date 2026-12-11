@@ -1397,6 +1397,22 @@
       }
     },
     {
+      "id": "relay_invoke_scoped_mission_timer",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "core_relay_invoke",
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "publication_id": "00000000000000000000000000000001",
+        "call_id": "6",
+        "capability_id": "start_mission_timer",
+        "scope_id": "00000000000000000000000000000002",
+        "arguments": { "duration_seconds": 3, "reminder": "Synthetic reminder" },
+        "read_only": false
+      }
+    },
+    {
       "id": "relay_invoke_structured_query",
       "direction": "server",
       "valid": true,

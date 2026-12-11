@@ -1,5 +1,6 @@
 mod core_client;
 mod error;
+mod flight_notes;
 mod gauge;
 mod http_client;
 mod standalone;
@@ -108,6 +109,13 @@ enum Commands {
     Config {
         #[command(subcommand)]
         action: ConfigAction,
+    },
+    /// Provision and transfer retained Integration flight notes
+    FlightNotes {
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        #[command(subcommand)]
+        action: flight_notes::Action,
     },
     /// VAICOM integration commands (direct UDP)
     Vaicom {
@@ -223,6 +231,9 @@ async fn main() -> anyhow::Result<()> {
             .map_err(Into::into),
         Some(Commands::Replay { file }) => standalone::run_replay(file).map_err(Into::into),
         Some(Commands::Config { action }) => standalone::run_config(action).map_err(Into::into),
+        Some(Commands::FlightNotes { dir, action }) => {
+            flight_notes::run(dir, action).map_err(Into::into)
+        }
         Some(Commands::Vaicom { action }) => vaicom::run_vaicom(action).await.map_err(Into::into),
         Some(Commands::Gauge { aircraft, action }) => gauge::run_gauge(&aircraft, action)
             .await
@@ -271,6 +282,7 @@ async fn main() -> anyhow::Result<()> {
                 | Commands::Trace { .. }
                 | Commands::Replay { .. }
                 | Commands::Config { .. }
+                | Commands::FlightNotes { .. }
                 | Commands::Vaicom { .. }
                 | Commands::Gauge { .. } => {
                     unreachable!("standalone commands are dispatched in the outer match")

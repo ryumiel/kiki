@@ -74,6 +74,13 @@ documented in the [CLI guide](../docs/tools/integration-lifecycle-cli.md).
 
 ### Consumer-facing data contracts
 
+[`flight-note-transfer-v1.schema.json`](flight-note-transfer-v1.schema.json)
+owns the portable retained-note envelope and its decoded payload between Rio
+and Integration. Both codecs verify the UTF-8 payload digest and check
+custody, unique record identities and stored sortie order before committing.
+The same [transfer fixture](fixtures/flight-note-transfer-v1.json) is consumed
+by both codecs. See the [transfer procedure](../docs/tools/integration-flight-notes.md).
+
 [`frontend-activation.schema.json`](frontend-activation.schema.json) owns the
 private macOS Frontend activation descriptor and Show request/reply. These
 shapes stay in the native adapter and have no TypeScript mirror. Contract

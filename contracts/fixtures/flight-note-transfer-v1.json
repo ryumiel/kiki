@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "sha256": "0421de4fe9ed2af8650ee1705043b349a7c277a53534c18ca39036057442bbfe",
+  "payload": "{\"source\":\"4a8030405060708090a0b0c0d0e0f002\",\"target\":\"4a8030405060708090a0b0c0d0e0f001\",\"epoch\":1,\"sorties\":[{\"id\":\"fixture-first\",\"notes\":[{\"id\":\"α\",\"sortie_id\":\"fixture-first\",\"mission_id\":\"synthetic\",\"kind\":\"note\",\"text\":\"α <&> \u2028\\r\\n\",\"mission_seconds\":2.1234567890123457}]},{\"id\":\"fixture-second\",\"notes\":[{\"id\":\"record-B\",\"sortie_id\":\"fixture-second\",\"mission_id\":\"synthetic\",\"kind\":\"landing\",\"landing_event_id\":\"event-1\",\"landing_time_basis\":\"first_post_wow_sample\",\"mission_seconds\":17.5,\"fuel_lb\":821.25,\"fuel_offset_seconds\":-0.125}]}]}"
+}

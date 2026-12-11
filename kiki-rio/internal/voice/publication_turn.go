@@ -17,6 +17,7 @@ type publicationTurn struct {
 	generalActivity      bool
 	mission              bool
 	moduleOwnsConditions bool
+	moduleOwnsNotes      bool
 	revision             uint64
 	core                 *attachedCoreRelay
 	publication          uint64
@@ -30,6 +31,7 @@ type publicationTurn struct {
 type publishedTool struct {
 	descriptor object
 	device     *capabilityPublication
+	noteLookup bool
 }
 
 func (relay *attachedCoreRelay) flightBinding() *coreBinding {
@@ -61,22 +63,27 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 	}
 	catalog := &publicationTurn{generalActivity: !s.activities.selection.hasCore(), revision: s.activities.selectionRevision, byName: make(map[string]*publishedTool), tools: []object{}}
 	used := map[string]bool{endConversationToolName: true, savedProgramToolName: true, deviceClockCapability: true}
+	noteNames := make(map[string]bool, len(s.config.integration.Notes))
+	for _, tool := range s.config.integration.Notes {
+		noteNames[tool["name"].(string)] = true
+	}
 	for _, tool := range slices.Concat(realTimerTools, s.config.integration.Conditions, s.config.integration.Notes) {
 		used[tool["name"].(string)] = true
 	}
 	for _, name := range s.config.turnPolicy.ReservedToolNames {
 		used[name] = true
 	}
-	add := func(d object, device *capabilityPublication) string {
+	add := func(d object, device *capabilityPublication, module bool) string {
 		tool := maps.Clone(d["tool"].(object))
 		name := tool["name"].(string)
-		for n := 1; used[name]; n++ {
+		for n := 1; used[name] && !(module && noteNames[name] && name == tool["name"]); n++ {
 			name = "provider_tool_" + strconv.Itoa(n)
 		}
 		used[name] = true
 		tool["name"] = name
 		catalog.tools = append(catalog.tools, tool)
-		catalog.byName[name] = &publishedTool{descriptor: d, device: device}
+		catalog.byName[name] = &publishedTool{descriptor: d, device: device,
+			noteLookup: module && d["id"] == "list_flight_notes"}
 		return name
 	}
 	prompts := s.state.prompts
@@ -96,6 +103,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 			}
 			catalog.mission = true
 			catalog.moduleOwnsConditions = slices.Contains(peer.activityFeatures, coreRelayNoticeFeature)
+			catalog.moduleOwnsNotes = core.ownsFlightRecords
 			catalog.core, catalog.publication = core, core.state.current.id
 			if catalog.registered {
 				catalog.definitionRevision = core.definition.revision
@@ -107,7 +115,8 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 				if d["readOnly"] != true && (!p.activityAccess() || !p.capabilityEnrollment.active()) {
 					continue
 				}
-				name := add(d, nil)
+				_, module := core.moduleTools[d["id"].(string)]
+				name := add(d, nil, module && catalog.moduleOwnsNotes)
 				if catalog.registered {
 					continue
 				}
@@ -133,7 +142,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 				if d["readOnly"] != true || d["activity_scoped"] == true || (d["id"] == deviceClockCapability && (!s.config.respondsOnCommit || p != peer || p.deviceClock().publication == nil)) {
 					continue
 				}
-				name := add(d, peer.publication)
+				name := add(d, peer.publication, false)
 				names = append(names, name)
 				if !catalog.registered && d["id"] == deviceClockCapability {
 					catalog.instructions += "\nUse " + name + " only for the capturing device clock."
