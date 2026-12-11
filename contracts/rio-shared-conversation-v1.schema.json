@@ -1862,6 +1862,41 @@
       "pattern": "^0{16}(?!0{16}$)[0-9a-f]{16}$"
     },
 
+    "flight_binding": {
+      "description": "Referenced by Core HTTP only. Scoped relay frames carry opaque context identifiers.",
+      "type": "object",
+      "properties": {
+        "core_instance_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "mission_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "player_revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "core_instance_id",
+        "mission_id",
+        "generation",
+        "player_revision"
+      ],
+      "additionalProperties": false
+    },
     "observation_validity": {
       "type": "object",
       "maxProperties": 64,
