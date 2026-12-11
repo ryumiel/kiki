@@ -750,8 +750,14 @@ func (s *voiceService) advanceInterruption() {
 	if w.correction != nil {
 		w.correction.consumed = true
 	}
-	err := w.origin.grantInput(w.command)
 	state.waiting = nil
+	if reason := s.voiceDefinitionBlock(w.origin); reason != "" {
+		if w.origin.reply(w.command, "not_ready", reason) != nil {
+			s.detach(w.origin)
+		}
+		return
+	}
+	err := w.origin.grantInput(w.command)
 	if err != nil {
 		s.detach(w.origin)
 	}

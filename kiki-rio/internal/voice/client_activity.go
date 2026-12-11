@@ -291,7 +291,7 @@ func (s *voiceService) retireClientActivityOwner(p *voiceAttachment, lost bool) 
 	}
 	a.mu.Unlock()
 	s.activities.unavailableClient = ""
-	if lost && a.definition.driven && a.incarnation != "" {
+	if lost && (s.config.clientPolicy || a.definition.driven && a.incarnation != "") {
 		s.activities.unavailableClient = a.definition.id
 	}
 	s.activities.client = nil

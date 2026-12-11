@@ -393,6 +393,45 @@ func TestProtectedRealtimeDoesNotFallBackAfterActivityOwnerLoss(t *testing.T) {
 	replacement.until("client_activity_fact", object{"event": "media", "incarnation": fresh["incarnation"]})
 }
 
+func TestProtectedRealtimeFencesGeneralCaptureAcrossActivitySelection(t *testing.T) {
+	for _, name := range []string{"ordinary", "driven"} {
+		t.Run(name, func(t *testing.T) {
+			config := activityOwnerFixtureConfig()
+			config.clientPolicy = true
+			listener := startActivityOwnerFixture(t, config)
+			voice := attachActivityFixture(t, listener, false, true, baseDefinitionFeature)
+			owner := attachOwnerFixture(t, listener, name == "driven")
+			baseRequest(voice.peer, voice.conversation, 12, "register", "ok",
+				object{"definition": baseDefinitionFixture("inert General", "")})
+			voice.startVoice()
+			active := voice.until("status", object{"reason": "operation_started"})["operation_id"]
+
+			registration := object{"publication_id": owner.publication,
+				"capability_ids": []string{}, "instructions": "Fixture activity"}
+			if name == "driven" {
+				registration["driven"] = true
+			} else {
+				owner.activityID = "workspace-fixture"
+			}
+			registered := owner.answer(owner.request("register", registration), "ok")
+			owner.answer(owner.request("select", object{"activity_revision": registered["activity_revision"]}), "ok")
+			assertUnavailable := func(id int) {
+				t.Helper()
+				voice.send(object{"type": "utterance_start", "request_id": id, "operation_id": active,
+					"utterance_id": 1, "interruption": object{"kind": "none"}})
+				voice.until("reply", object{"request_id": float64(id), "result": "not_ready",
+					"reason": "activity_unavailable"})
+			}
+			assertUnavailable(13)
+			if err := owner.c.Close(); err != nil {
+				t.Fatal(err)
+			}
+			voice.until("activity_state", object{"selection": nil, "unavailable_client_activity": owner.activityID})
+			assertUnavailable(14)
+		})
+	}
+}
+
 type activityRevocationListener struct {
 	net.Listener
 	ownerRevoked <-chan struct{}

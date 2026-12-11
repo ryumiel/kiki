@@ -918,11 +918,13 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		return
 	}
 
-	if cmd.kind == "utterance_start" && s.operation != nil && cmd.data["operation_id"] == s.state.id && s.baseDefinitionRequired(p) {
-		if p.reply(cmd, "not_ready", "definition_required") != nil {
-			s.detach(p)
+	if cmd.kind == "utterance_start" && s.operation != nil && cmd.data["operation_id"] == s.state.id {
+		if reason := s.voiceDefinitionBlock(p); reason != "" {
+			if p.reply(cmd, "not_ready", reason) != nil {
+				s.detach(p)
+			}
+			return
 		}
-		return
 	}
 	err := p.handle(cmd)
 	if err == nil && p.shared && cmd.kind == "hello" {
@@ -1542,8 +1544,8 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 	if s.operation != nil {
 		return p.reply(c, "busy", "operation_active")
 	}
-	if s.baseDefinitionRequired(p) {
-		return p.reply(c, "not_ready", "definition_required")
+	if reason := s.voiceDefinitionBlock(p); reason != "" {
+		return p.reply(c, "not_ready", reason)
 	}
 	if _, supervised := p.conn.(*supervisedRelayConn); supervised && !(s.baseTurnApplies(p) && s.activeBaseDefinition() != nil) {
 		selection := s.activities.selection
@@ -1552,10 +1554,6 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		}
 	}
 	activityOwner := s.drivenActivity()
-	if selected := s.activities.client; s.config.clientPolicy &&
-		(s.activities.unavailableClient != "" || selected != nil && selected.definition.driven && activityOwner == nil) {
-		return p.replyAndStatus(c, "not_ready", "activity_unavailable")
-	}
 	if activityOwner != nil && !activityOwner.ownerAuthorized() {
 		return p.replyAndStatus(c, "not_ready", "activity_owner_required")
 	}
@@ -1946,12 +1944,12 @@ func (s *voiceService) reserveGeneration(token uint64, p *voiceAttachment) *gene
 }
 
 func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
+	if s.voiceDefinitionBlock(p) != "" {
+		return false
+	}
 	var base *baseDefinition
 	if s.baseTurnApplies(p) {
 		base = s.activeBaseDefinition()
-		if base == nil && s.baseDefinitionRequired(p) {
-			return false
-		}
 	}
 	s.fenceClientActivityCapture(p)
 	if s.config.immediate != nil && base == nil {
@@ -2049,6 +2047,11 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	if kind == providerCommit {
 		if in.base == nil {
 			in.clientTurn = s.clientActivityTurn(in.origin)
+			if s.config.clientPolicy && (s.activities.unavailableClient != "" ||
+				s.activities.client != nil && in.clientTurn == nil) {
+				s.loseReason("activity_unavailable")
+				return
+			}
 		}
 		if owner := s.operation.activityOwner; owner != nil && (in.clientTurn == nil || in.clientTurn.activity != owner) {
 			s.loseReason("activity_owner_required")
