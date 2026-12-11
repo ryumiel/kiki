@@ -6210,7 +6210,12 @@ impl Drop for Worker {
 fn activity_recovery_guidance(reason: &str, snapshot: &ClientSnapshot) -> Option<String> {
     if reason == "activity_playback_unavailable"
         && snapshot.shared_activity.as_ref().is_some_and(|activity| {
-            activity.selection == Some(kiki_desktop_contracts::activity::Selection::FlightTraining)
+            activity.selection
+                == Some(
+                    kiki_desktop_contracts::activity::Selection::FlightTraining {
+                        activity: kiki_desktop_contracts::activity::TrainingId::FlightTraining,
+                    },
+                )
                 || activity.unavailable_client_activity.as_deref() == Some("flight_training")
         })
     {
@@ -6714,7 +6719,9 @@ mod managed_windows_tests {
             "state_revision":"1","selection":{"activity":"flight_training"},"cores":[]}));
         assert_eq!(
             response.try_recv().unwrap().unwrap().selection,
-            Some(activity::Selection::FlightTraining)
+            Some(activity::Selection::FlightTraining {
+                activity: activity::TrainingId::FlightTraining
+            })
         );
         assert!(worker.activity_exchange.is_none());
         assert_eq!(worker.shared_cursor.ready(), Some((SHARED_CONVERSATION, 0)));

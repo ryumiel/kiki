@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
@@ -18,9 +17,9 @@ func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
 		capabilityEnrollment: capabilityEnrollment{device: [16]byte{1}, revoked: make(chan struct{})},
 	}
 	relay := &attachedCoreRelay{payload: integrationRelayPayload,
-		binding: activityCoreBinding{logicalID: "core", enrollment: peer.capabilityEnrollment.revoked},
-		state:   newCoreRelayState("core", nil),
-		mission: object{"core_instance_id": "core", "mission_id": "Elvis54", "generation": 1, "player_revision": 1},
+		binding:   activityCoreBinding{logicalID: "core", enrollment: peer.capabilityEnrollment.revoked},
+		state:     newCoreRelayState("core", nil),
+		available: true, scope: "one", transition: 1,
 		capabilities: []object{
 			{"id": "checklist", "readOnly": true, "tool": dcsTool("query_checklist_status", "Read checklist", object{})},
 			{"id": "synthetic", "readOnly": true, "tool": dcsTool("start_fallon_drill", "Read a fixture", object{})},
@@ -31,11 +30,12 @@ func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
 	s.config.mode = "general"
 	s.config.turnPolicy = kikiapp.GeneralPolicy()
 	s.activities.selection = activitySelection{id: legacyCoreActivity, core: relay.binding}
+	relay.state.publish("one", 0)
 	before := s.selectedFlightBinding()
-	relay.mission["generation"] = 2
+	relay.scope = "two"
 	for _, tc := range []struct {
 		name  string
-		start *coreBinding
+		start *relayAdmission
 		want  bool
 	}{
 		{"before restart", before, false},
@@ -61,23 +61,23 @@ func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
 	}
 }
 
-func TestSharedFlightTransitionsPreserveOnlyCurrentMissionTimers(t *testing.T) {
-	mission := "Elvis54"
-	flight := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
-	op := voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"first": "engine check"}}}}
-	op.observeSharedFlight(&flight)
-	rejoined := flight
-	rejoined.Revision++
-	op.observeSharedFlight(&rejoined)
-	op.observeSharedFlight(&rejoined)
-	if op.dcsMissionVersion != 1 || len(op.fixtureApplication().Timers.Reminders) != 1 {
-		t.Fatal("seat change or repeated snapshot retired the mission timer")
+func TestScopedTransitionsIncludeSourceOwner(t *testing.T) {
+	op := voiceOperation{}
+	a := relayAdmission{owner: &attachedCoreRelay{}, source: "source", scope: "one", transition: 1}
+	op.observeSharedFlight(&a)
+	b := a
+	b.scope = "two"
+	b.transition++
+	op.observeSharedFlight(&b)
+	op.observeSharedFlight(&b)
+	if op.dcsMissionVersion != 1 {
+		t.Fatal("duplicate transition")
 	}
-	next := rejoined
-	next.Sequence++
-	op.observeSharedFlight(&next)
-	if op.dcsMissionVersion != 2 || len(op.fixtureApplication().Timers.Reminders) != 0 {
-		t.Fatal("same-slot restart did not establish a new flight")
+	c := b
+	c.owner = &attachedCoreRelay{}
+	op.observeSharedFlight(&c)
+	if op.dcsMissionVersion != 2 {
+		t.Fatal("replacement inherited transition")
 	}
 }
 

@@ -237,9 +237,9 @@ func TestRelayNoticeScopeRetiresUnsentCallsAndLeavesWritingCallsToSettle(t *test
 	op := &voiceOperation{state: conversation{id: newConversationID()}}
 	reference := "00000000000000000000000000000001"
 	relay := &attachedCoreRelay{
-		binding: activityCoreBinding{logicalID: "fixture", enrollment: make(chan struct{})},
-		state:   newCoreRelayState(reference, func(coreRelaySettlement) {}),
-		mission: object{"mission_id": "fixture-mission"},
+		binding:   activityCoreBinding{logicalID: "fixture", enrollment: make(chan struct{})},
+		state:     newCoreRelayState(reference, func(coreRelaySettlement) {}),
+		available: true, scope: "one", transition: 1,
 	}
 	publication, change := relay.state.publish("fixture", 0)
 	if change != coreRelayAccepted {

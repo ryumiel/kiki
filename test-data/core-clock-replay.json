@@ -6,14 +6,15 @@
   "ended": {
     "capabilities": [],
     "context": {},
-    "core_instance_id": "replayed-core",
-    "mission_state": {
-      "status": "no_mission"
-    },
     "previous_publication_id": "p5",
     "request_id": 6,
     "type": "core_relay_publish_v2",
-    "observation_validity": {}
+    "observation_validity": {},
+    "source_instance_id": "replayed-core",
+    "availability": "unavailable",
+    "context_scope_id": "context-8",
+    "transition_revision": "8",
+    "observation_revision": "8"
   },
   "publication": {
     "capabilities": [
@@ -615,20 +616,15 @@
     "context": {
       "aircraft": "F-14B"
     },
-    "core_instance_id": "replayed-core",
-    "mission_state": {
-      "binding": {
-        "core_instance_id": "replayed-core",
-        "generation": 1,
-        "mission_id": "replayed-mission",
-        "player_revision": 1
-      },
-      "status": "current"
-    },
     "request_id": 1,
     "type": "core_relay_publish_v2",
     "observation_validity": {
       "mission_clock": "clock-v1"
-    }
+    },
+    "source_instance_id": "replayed-core",
+    "availability": "available",
+    "context_scope_id": "context-1",
+    "transition_revision": "1",
+    "observation_revision": "1"
   }
 }

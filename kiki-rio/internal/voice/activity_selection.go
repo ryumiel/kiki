@@ -19,6 +19,7 @@ type activityCoreBinding struct {
 // Candidates come from verified Core state. Ready requires current publication
 // and simulator state, which may explicitly report that no mission is running.
 type activityCoreCandidate struct {
+	activity     string
 	binding      activityCoreBinding
 	device       [16]byte
 	name         string

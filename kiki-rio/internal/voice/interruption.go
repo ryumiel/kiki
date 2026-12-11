@@ -81,7 +81,7 @@ type waitingUtterance struct {
 	command           command
 	correction        *outputCorrection
 	dcsStart          *coreContext
-	sharedFlightStart *coreBinding
+	sharedFlightStart *relayAdmission
 }
 
 func (s *voiceService) waitingInput(p *voiceAttachment, c command, correction *outputCorrection) *waitingUtterance {

@@ -132,7 +132,10 @@ impl Training {
 
     pub(super) fn observe_selection(&mut self, state: &activity::Snapshot) -> Option<i32> {
         if self.incarnation.is_none()
-            || state.selection == Some(activity::Selection::FlightTraining)
+            || state.selection
+                == Some(activity::Selection::FlightTraining {
+                    activity: activity::TrainingId::FlightTraining,
+                })
         {
             return None;
         }

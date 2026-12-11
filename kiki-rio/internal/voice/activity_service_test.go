@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -113,10 +114,9 @@ func openRustReplay(t *testing.T, binary, testName string) peer {
 }
 
 func TestCoreRelayValidityProofsRejectSupersededScopes(t *testing.T) {
-	mission := "Elvis54"
-	binding := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
-	proof := &relayProofNode{proof: observationProof{Binding: binding, Scopes: map[string]string{"bios": "1"}}}
-	proof = &relayProofNode{proof: observationProof{Binding: binding, Scopes: map[string]string{"lua": "2"}}, previous: proof}
+	binding := relayAdmission{scope: "one"}
+	proof := &relayProofNode{proof: relayProof{scope: binding.scope, dependencies: map[string]string{"bios": "1"}}}
+	proof = &relayProofNode{proof: relayProof{scope: binding.scope, dependencies: map[string]string{"lua": "2"}}, previous: proof}
 	if !proof.matches(binding, map[string]string{"bios": "1", "lua": "2", "unrelated": "changed"}) {
 		t.Fatal("unrelated scope invalidated the combined answer")
 	}
@@ -134,10 +134,9 @@ func TestCoreRelayValidityProofsRejectSupersededScopes(t *testing.T) {
 }
 
 func TestConsumedRelayCorrectionDoesNotRetireNewSpeech(t *testing.T) {
-	mission := "Elvis54"
-	binding := coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}
-	relay := &attachedCoreRelay{payload: integrationRelayPayload, mission: object{"core_instance_id": "core", "mission_id": mission, "generation": 1, "player_revision": 1}, validity: map[string]string{"bios": "2"}}
-	proof := &relayProofNode{proof: observationProof{Binding: binding, Scopes: map[string]string{"bios": "1"}}}
+	binding := relayAdmission{scope: "one"}
+	relay := &attachedCoreRelay{payload: integrationRelayPayload, scope: "one", available: true, state: newCoreRelayState("one", nil), validity: map[string]string{"bios": "2"}}
+	proof := &relayProofNode{proof: relayProof{scope: binding.scope, dependencies: map[string]string{"bios": "1"}}}
 	p := &voiceAttachment{}
 	correction := &outputCorrection{origin: p, consumed: true, delivery: &deliveryState{coreRelaySpeech: coreRelayReadSpeech{relay: relay}, relayProofs: proof}}
 	op := &voiceOperation{}
@@ -496,7 +495,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			}
 			if !live {
 				if observed {
-					output = object{"data": output, "observation": object{"binding": publish["mission_state"].(object)["binding"], "scopes": publish["observation_validity"]}}
+					output = object{"data": output, "observation": object{"context_scope_id": publish["context_scope_id"], "dependencies": publish["observation_validity"]}}
 				} else {
 					if tool == "stale_mission_clock" {
 						output["status"] = "stale"
@@ -1033,7 +1032,7 @@ func testActivityAndRelayNegotiation(t *testing.T, registered bool) {
 		app.send(m)
 	}
 	request(2, "start", "0")
-	if state := app.read("activity_state"); state["selection"].(object)["availability"] != "ready_no_mission" {
+	if state := app.read("activity_state"); state["selection"].(object)["availability"] != "unavailable" {
 		t.Fatal(state)
 	}
 	if reply := app.read("activity_reply"); reply["activity_revision"] != "1" || reply["result"] != "ok" {
@@ -1049,7 +1048,7 @@ func testActivityAndRelayNegotiation(t *testing.T, registered bool) {
 	}
 
 	for i, step := range []struct{ mission, availability string }{
-		{"unavailable", "offline"}, {"no_mission", "ready_no_mission"},
+		{"unavailable", "unavailable"}, {"no_mission", "unavailable"},
 	} {
 		sendPublication(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 16 + i, "core_instance_id": "core-one",
 			"previous_publication_id": publication["publication_id"], "capabilities": []object{},
@@ -1059,6 +1058,8 @@ func testActivityAndRelayNegotiation(t *testing.T, registered bool) {
 			reply["publication_id"] == publication["publication_id"] {
 			t.Fatal(reply, publication)
 		}
+		request(40+i, "list", "")
+		app.read("activity_reply")
 		state := app.read("activity_state")
 		selected := state["selection"].(object)
 		if selected["availability"] != step.availability || selected["core_ref"] != publication["core_ref"] ||
@@ -1168,6 +1169,7 @@ func testActivityRelayReceipt(t *testing.T, supervised bool) {
 		if previous != "" {
 			m["previous_publication_id"] = previous
 		}
+		m = scopedFixture(m)
 		line, err := json.Marshal(m)
 		if err != nil {
 			t.Fatal(err)
@@ -1240,8 +1242,7 @@ func testActivityRelayReceipt(t *testing.T, supervised bool) {
 	receipt.delivery.Store(coreReceiptWriting)
 	before := len(providerFrames)
 	if err := s.handleCoreRelay(p, command{kind: coreRelayPublish, data: object{"request_id": 4,
-		"core_instance_id": "replacement", "previous_publication_id": p2, "capabilities": []any{}, "activity_definition": definition,
-		"mission_state": object{"status": "no_mission"}}}); err != nil {
+		"source_instance_id": "replacement", "context_scope_id": "one", "transition_revision": "1", "observation_revision": "1", "observation_validity": object{}, "availability": "unavailable", "previous_publication_id": p2, "capabilities": []any{}, "activity_definition": definition}}); err != nil {
 		t.Fatal(err)
 	}
 	if len(providerFrames) != before || receipt.waiting == nil {
@@ -1276,4 +1277,70 @@ func testActivityRelayReceipt(t *testing.T, supervised bool) {
 			t.Fatal(outcomes)
 		}
 	}
+}
+
+// Adapt the older synthetic Core input catalog at the fixture boundary only.
+func scopedFixture(in object) object {
+	if in["context_scope_id"] != nil {
+		return in
+	}
+	m := object{}
+	for k, v := range in {
+		m[k] = v
+	}
+	switch m["type"] {
+	case coreRelayPublish:
+		state, ok := m["mission_state"].(object)
+		if !ok {
+			return in
+		}
+		m["source_instance_id"] = m["core_instance_id"]
+		delete(m, "core_instance_id")
+		delete(m, "mission_state")
+		m["availability"] = "unavailable"
+		if state["status"] == "current" {
+			binding, _ := state["binding"].(object)
+			if binding["core_instance_id"] != m["source_instance_id"] {
+				return in
+			}
+			m["availability"] = "available"
+		}
+		m["transition_revision"] = "1"
+		if previous := relayPublicationID(m["previous_publication_id"]); previous > 0 {
+			m["transition_revision"] = strconv.FormatUint(previous+1, 10)
+		}
+		m["context_scope_id"] = "context-" + m["transition_revision"].(string)
+		m["observation_revision"] = "1"
+		if m["observation_validity"] == nil {
+			m["observation_validity"] = object{}
+		}
+		if d, ok := m["activity_definition"].(object); ok {
+			d["execution_profile"] = coreRelayFeature
+		}
+	case coreRelayObservationValidity, coreRelayResult:
+		if o, ok := m["output"].(object); ok {
+			if proof, ok := o["observation"].(object); ok && m["observation_validity"] == nil {
+				m["observation_validity"] = proof["scopes"]
+				if proof["dependencies"] != nil {
+					m["observation_validity"] = proof["dependencies"]
+				}
+			}
+		}
+		if m["observation_validity"] != nil {
+			m["context_scope_id"] = "context-1"
+			m["observation_revision"] = "2"
+			if m["type"] == coreRelayResult && m["observation_validity"].(object)["test"] == "v1" {
+				m["observation_revision"] = "1"
+			}
+			if m["observation_validity"].(object)["test"] == "v2" {
+				m["observation_revision"] = "3"
+			}
+		}
+		if o, ok := m["output"].(object); ok {
+			if proof, ok := o["observation"].(object); ok && proof["binding"] != nil {
+				o["observation"] = object{"context_scope_id": "context-1", "dependencies": proof["scopes"]}
+			}
+		}
+	}
+	return m
 }

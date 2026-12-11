@@ -195,9 +195,9 @@ func TestLiveProductCatalog(t *testing.T) {
 	}
 	defer conn.Close()
 	p := livePeer{t, conn, json.NewDecoder(conn), json.NewEncoder(conn)}
-	p.send(liveFrame{"type": "hello", "version": 3, "request_id": 1, "optional_features": []string{"dcs-core-relay/2", "device-capabilities/2", "activity-selection/1", "voice-handoff/1"}})
+	p.send(liveFrame{"type": "hello", "version": 3, "request_id": 1, "optional_features": []string{"scoped-relay/1", "device-capabilities/2", "activity-selection/2", "voice-handoff/1"}})
 	features, _ := p.until("hello_reply")["optional_features"].([]any)
-	if !slices.Contains(features, "dcs-core-relay/2") || !slices.Contains(features, "device-capabilities/2") {
+	if !slices.Contains(features, "scoped-relay/1") || !slices.Contains(features, "device-capabilities/2") {
 		t.Fatal(features)
 	}
 	conversation := p.until("conversation_ready")["conversation_id"]
@@ -220,7 +220,7 @@ func TestLiveProductCatalog(t *testing.T) {
 		if packet["context"].(liveFrame)["aircraft"] != aircraft {
 			t.Fatal("observation not reflected in publication", packet["context"])
 		}
-		if seat && (!reflect.DeepEqual(packet["capabilities"], priorPacket["capabilities"]) || !reflect.DeepEqual(packet["context"], priorPacket["context"]) || reflect.DeepEqual(packet["mission_state"], priorPacket["mission_state"])) {
+		if seat && (!reflect.DeepEqual(packet["capabilities"], priorPacket["capabilities"]) || !reflect.DeepEqual(packet["context"], priorPacket["context"]) || reflect.DeepEqual(packet["context_scope_id"], priorPacket["context_scope_id"])) {
 			t.Fatal("seat transition not reflected in binding")
 		}
 		priorPacket = packet
@@ -234,7 +234,7 @@ func TestLiveProductCatalog(t *testing.T) {
 	for i, kind := range []string{"capability_publish", "core_relay_publish"} {
 		old := liveFrame{"type": kind, "request_id": 200 + i, "capabilities": []any{}}
 		if i == 1 {
-			old["core_instance_id"] = priorPacket["core_instance_id"]
+			old["core_instance_id"] = priorPacket["source_instance_id"]
 			old["mission_state"] = liveFrame{"status": "no_mission"}
 			old["previous_publication_id"] = c["publication_id"]
 		}

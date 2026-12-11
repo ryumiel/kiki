@@ -94,7 +94,7 @@ func TestSharedRelayForwardsStructuredSelectors(t *testing.T) {
 			"core_instance_id": "fixture", "mission_id": "mission", "generation": float64(1), "player_revision": float64(1),
 		}},
 	}
-	if err := service.handleCoreRelay(peer, command{kind: coreRelayPublish, data: message}); err != nil {
+	if err := service.handleCoreRelay(peer, command{kind: coreRelayPublish, data: scopedFixture(message)}); err != nil {
 		t.Fatal(err)
 	}
 	reply := frames[len(frames)-1]

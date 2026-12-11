@@ -335,7 +335,7 @@ type inputLease struct {
 	routing            object
 	dcs                *dcsTurn
 	dcsStart           *coreContext
-	sharedFlightStart  *coreBinding
+	sharedFlightStart  *relayAdmission
 	cutoff             inputCutoff
 }
 
@@ -364,7 +364,7 @@ type voiceOperation struct {
 	dcsRetiredInstances          map[string]bool
 	dcsMissionVersion            uint64
 	dcsMissionEpoch              uint64
-	lastSharedFlight             *coreBinding
+	lastSharedFlight             *relayAdmission
 	dcsFenced                    *coreBinding
 	dcsActions                   bool
 	state                        conversation
@@ -1157,6 +1157,10 @@ func (d relayPayloadPolicy) readVoiceCommands(conn net.Conn, shared, requireShar
 					"version": wireVersion, "result": "invalid", "reason": "unsupported_version",
 				}, voiceWriteTimeout)
 			}
+			offered, _ := c.data["optional_features"].([]any)
+			if shared && (slices.Contains(offered, "dcs-core-relay/2") || slices.Contains(offered, "activity-selection/1")) {
+				return writeMessage(conn, object{"type": "hello_reply", "request_id": c.data["request_id"], "version": wireVersion, "mode": "general", "result": "invalid", "reason": "upgrade_required"}, voiceWriteTimeout)
+			}
 			if requireShared && !shared {
 				return writeMessage(conn, object{
 					"type": "hello_reply", "request_id": c.data["request_id"], "version": wireVersion,
@@ -1584,7 +1588,7 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 	ctx, cancel := context.WithCancel(lifetime)
 	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel, dcsActions: p.dcsActions,
 		sharedID: s.shared.id, activityOwner: activityOwner}
-	if s.config.application != nil && (p.shared || s.config.dcs != nil) {
+	if s.config.application != nil && (!s.config.clientPolicy && p.shared || !p.shared && s.config.dcs != nil) {
 		op.application = s.config.application(op)
 	}
 	s.operation = op
@@ -2475,7 +2479,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 			g.clock = p.deviceClock()
 			if g.clock.publication != nil {
 				action.clockTool = deviceClockTool
-				if p.activityAccess() && (g.activityCore == nil || g.activityCore.mission == nil) {
+				if p.activityAccess() && (g.activityCore == nil || !g.activityCore.available) {
 					action.clockTool = deviceClockFallbackTool
 				}
 			}

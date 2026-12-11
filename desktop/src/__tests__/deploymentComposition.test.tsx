@@ -1786,9 +1786,10 @@ describe("deployment composition", () => {
   it("lets a paired observer select and end the DCS activity without taking voice", async () => {
     const conversationId = "0123456789abcdef0123456789abcdef";
     const core = {
+      activity: "dcs",
       core_ref: "22222222222222222222222222222222",
       name: "Flight PC",
-      availability: "ready_with_mission",
+      availability: "available",
     } as const;
     let activity: NonNullable<ClientSnapshot["shared_activity"]> = {
       activity_revision: "7",
@@ -1827,16 +1828,16 @@ describe("deployment composition", () => {
       throw new Error(`unexpected command: ${command}`);
     });
     render(<App />);
-    fireEvent.change(await screen.findByLabelText("DCS Core"), {
+    fireEvent.change(await screen.findByLabelText("Module"), {
       target: { value: core.core_ref },
     });
     fireEvent.click(
-      screen.getByRole("button", { name: "Select DCS activity" }),
+      screen.getByRole("button", { name: "Select dcs activity" }),
     );
     fireEvent.click(
-      await screen.findByRole("button", { name: "DCS 활동 종료" }),
+      await screen.findByRole("button", { name: "End Flight PC activity" }),
     );
-    await screen.findByRole("button", { name: "Select DCS activity" });
+    await screen.findByRole("button", { name: "Select dcs activity" });
     expect(
       invoke.mock.calls.filter(([name]) => name === "client_activity"),
     ).toEqual([
@@ -1877,9 +1878,10 @@ describe("deployment composition", () => {
   it("uses the shared activity controls in the Integration runtime", async () => {
     const conversationId = "11111111111111111111111111111111";
     const core = {
+      activity: "dcs",
       core_ref: "22222222222222222222222222222222",
       name: "Fixture Core",
-      availability: "ready_no_mission",
+      availability: "unavailable",
     } as const;
     let activity: NonNullable<ClientSnapshot["shared_activity"]> = {
       activity_revision: "4",
@@ -1915,20 +1917,16 @@ describe("deployment composition", () => {
 
     render(<App />);
     fireEvent.click(
-      await screen.findByRole("button", { name: "Select DCS activity" }),
+      await screen.findByRole("button", { name: "Select dcs activity" }),
     );
     expect(
-      await screen.findByText(
-        "DCS · Core status unavailable",
-        {},
-        { timeout: 3000 },
-      ),
+      await screen.findByText("dcs · Offline", {}, { timeout: 3000 }),
     ).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "DCS 활동 종료" }));
+    fireEvent.click(screen.getByRole("button", { name: "End dcs activity" }));
     expect(
       await screen.findByRole(
         "button",
-        { name: "Select DCS activity" },
+        { name: "Select module activity" },
         { timeout: 3000 },
       ),
     ).toBeDisabled();

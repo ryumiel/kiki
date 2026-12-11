@@ -89,7 +89,7 @@ func testNativeLauncher(t *testing.T, mode string) {
 		t.Fatal(err)
 	}
 	features, _ := hello["optional_features"].([]any)
-	if slices.Contains(features, any("dcs-core-relay/2")) != (mode == "relay") {
+	if slices.Contains(features, any("scoped-relay/1")) != (mode == "relay") {
 		t.Fatalf("unexpected relay authority: %v", hello)
 	}
 	if !slices.Contains(features, any("general-definition/1")) {
@@ -127,10 +127,9 @@ func testNativeLauncher(t *testing.T, mode string) {
 	}
 	if mode == "relay" {
 		publication := `{"type":"core_relay_publish_v2","request_id":4,
-			"core_instance_id":"fixture-workspace","context":{},
-			"mission_state":{"status":"current","binding":{"core_instance_id":"fixture-workspace",
-				"mission_id":"fixture","generation":1,"player_revision":1}},
-			"activity_definition":{"activity_id":"dcs","definition_revision":"00000000000000000000000000000002",
+			"source_instance_id":"fixture-workspace","context":{},"availability":"available",
+            "context_scope_id":"one","transition_revision":"1","observation_revision":"1","observation_validity":{},
+            "activity_definition":{"execution_profile":"scoped-relay/1","activity_id":"dcs","definition_revision":"00000000000000000000000000000002",
 				"instructions":"Reflect the fixture workspace state."},
 			"capabilities":[{"id":"workspace_probe","readOnly":true,
 				"tool":{"type":"function","name":"workspace_probe","description":"Read the fixture workspace.",
@@ -166,7 +165,7 @@ func openFrontendTestStream(address string, relay bool) (net.Conn, error) {
 		hello := map[string]any{"type": "hello", "request_id": 1, "version": 3}
 		features := []string{"base-definition/1", "general-definition/1", "voice-handoff/1"}
 		if relay {
-			features = append(features, "device-capabilities/2", "activity-selection/1", "dcs-core-relay/2", "client-activity/1",
+			features = append(features, "device-capabilities/2", "activity-selection/2", "scoped-relay/1", "client-activity/1",
 				"core-activity-registration/1", "core-relay-notices/1", "core-relay-records/2")
 		}
 		hello["optional_features"] = features

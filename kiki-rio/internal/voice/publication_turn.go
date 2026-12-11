@@ -34,30 +34,18 @@ type publishedTool struct {
 	readContinuation bool
 }
 
-func (relay *attachedCoreRelay) flightBinding() *coreBinding {
-	if relay.mission == nil || relay.missionUnavailable {
-		return nil
-	}
-	raw, err := json.Marshal(relay.mission)
-	var binding coreBinding
-	if err != nil || json.Unmarshal(raw, &binding) != nil || !binding.Matches(binding) {
-		return nil
-	}
-	return &binding
-}
-
-func (s *voiceService) selectedFlightBinding() *coreBinding {
+func (s *voiceService) selectedFlightBinding() *relayAdmission {
 	if s.activities.selection.hasCore() {
 		for peer := range s.peers {
 			if peer.relayAccess() && peer.coreRelay.binding == s.activities.selection.core {
-				return peer.coreRelay.flightBinding()
+				return peer.coreRelay.admission()
 			}
 		}
 	}
 	return nil
 }
 
-func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *coreBinding) *dcsTurn {
+func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *relayAdmission) *dcsTurn {
 	if !p.shared || s.config.mode != "general" {
 		return nil
 	}
@@ -88,7 +76,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 	}
 	prompts := s.state.prompts
 	if s.activities.selection.hasCore() {
-		if retained, ok := s.shared.promptSets["dcs"].(object); ok {
+		if retained, ok := s.shared.promptSets[s.activities.selection.id].(object); ok {
 			prompts = retained
 		}
 		for peer := range s.peers {
@@ -97,8 +85,8 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 				continue
 			}
 			catalog.registered = slices.Contains(peer.activityFeatures, coreActivityFeature)
-			binding := core.flightBinding()
-			if admitted == nil || binding == nil || !admitted.Matches(*binding) {
+			binding := core.admission()
+			if admitted == nil || binding == nil || *admitted != *binding {
 				break
 			}
 			catalog.mission = true

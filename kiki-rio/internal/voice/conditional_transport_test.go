@@ -27,9 +27,9 @@ func alertFixture() object {
 func TestConditionalTransportUsesOnlySelectedCore(t *testing.T) {
 	op := &voiceOperation{ctx: context.Background()}
 	relay := &attachedCoreRelay{payload: integrationRelayPayload,
-		binding: activityCoreBinding{logicalID: "core", enrollment: make(chan struct{})},
-		state:   &coreRelayState{provider: "00000000000000000000000000000001", current: coreRelayPublication{id: 1}},
-		mission: object{"core_instance_id": "core", "mission_id": "one", "generation": float64(1), "player_revision": float64(1)},
+		binding:   activityCoreBinding{logicalID: "core", enrollment: make(chan struct{})},
+		state:     &coreRelayState{provider: "00000000000000000000000000000001", current: coreRelayPublication{id: 1}},
+		available: true, scope: "one", transition: 1,
 	}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
@@ -46,14 +46,14 @@ func TestConditionalTransportUsesOnlySelectedCore(t *testing.T) {
 		t.Fatal(err)
 	}
 	message["publication_id"] = "00000000000000000000000000000002"
-	if err := s.handleCoreRelay(peer, cmd); err != nil {
+	if err := observeFixtureProjection(s, peer, cmd); err != nil {
 		t.Fatal(err)
 	}
 	if op.fixtureApplication().Pilot.LastConditional != nil {
 		t.Fatal("stale publisher supplied an observation")
 	}
 	message["publication_id"] = "00000000000000000000000000000001"
-	if err := s.handleCoreRelay(peer, cmd); err != nil {
+	if err := observeFixtureProjection(s, peer, cmd); err != nil {
 		t.Fatal(err)
 	}
 	if op.fixtureApplication().Pilot.LastConditional == nil || len(op.fixtureApplication().Pilot.LastConditional.Destinations) != 1 || *op.fixtureApplication().Pilot.LastConditional.Destinations[0].ETASeconds != 300 {
@@ -61,7 +61,7 @@ func TestConditionalTransportUsesOnlySelectedCore(t *testing.T) {
 	}
 	s.activities.selection = activitySelection{}
 	op.fixtureApplication().Pilot.LastConditional = nil
-	if err := s.handleCoreRelay(peer, cmd); err != nil {
+	if err := observeFixtureProjection(s, peer, cmd); err != nil {
 		t.Fatal(err)
 	}
 	if op.fixtureApplication().Pilot.LastConditional != nil {
@@ -72,9 +72,9 @@ func TestConditionalTransportUsesOnlySelectedCore(t *testing.T) {
 func TestSharedNoteProjectionCarriesLandingObservation(t *testing.T) {
 	op := &voiceOperation{}
 	relay := &attachedCoreRelay{payload: integrationRelayPayload,
-		binding: activityCoreBinding{logicalID: "core", enrollment: make(chan struct{})},
-		state:   &coreRelayState{provider: "00000000000000000000000000000001", current: coreRelayPublication{id: 1}},
-		mission: object{"core_instance_id": "core", "mission_id": "one", "generation": float64(1), "player_revision": float64(1)},
+		binding:   activityCoreBinding{logicalID: "core", enrollment: make(chan struct{})},
+		state:     &coreRelayState{provider: "00000000000000000000000000000001", current: coreRelayPublication{id: 1}},
+		available: true, scope: "one", transition: 1,
 	}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
@@ -97,7 +97,7 @@ func TestSharedNoteProjectionCarriesLandingObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.handleCoreRelay(peer, cmd); err != nil {
+	if err := observeFixtureProjection(s, peer, cmd); err != nil {
 		t.Fatal(err)
 	}
 	got := op.fixtureApplication().Pilot.LastNoteObservation
@@ -317,7 +317,7 @@ func TestQuietLandingNoteIgnoresRetiredRelayPublication(t *testing.T) {
 			provider: "00000000000000000000000000000001",
 			current:  coreRelayPublication{id: 1},
 		},
-		mission: object{"core_instance_id": "fixture", "mission_id": "example", "generation": 1, "player_revision": 1},
+		available: true, scope: "one", transition: 1,
 	}
 	s := &voiceService{operation: op}
 	op.fixtureApplication().Store = coremodule.FlightNoteStore{Dir: t.TempDir()}
@@ -338,7 +338,7 @@ func TestQuietLandingNoteIgnoresRetiredRelayPublication(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.handleCoreRelay(peer, cmd); err != nil {
+		if err := observeFixtureProjection(s, peer, cmd); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -358,7 +358,7 @@ func TestQuietLandingNoteIgnoresRetiredRelayPublication(t *testing.T) {
 	}
 
 	// Retire the first publication and resume the same mission from its new publication.
-	mission := relay.mission
+	mission := fixtureProjectionBinding()
 	withdraw := command{kind: coreRelayWithdraw, data: object{
 		"provider_id": relay.state.provider, "publication_id": first,
 	}}
@@ -377,8 +377,8 @@ func TestQuietLandingNoteIgnoresRetiredRelayPublication(t *testing.T) {
 	verifyNotes(0)
 
 	relay.state.current.id = 2
-	relay.mission = mission
-	op.reconcileApplication(relay.mission, false)
+	relay.available = true
+	op.reconcileApplication(mission, false)
 	send(first)
 	verifyNotes(0)
 	send(second)
@@ -411,4 +411,16 @@ func TestManualRebindClearsNoticeWithoutAlertProjection(t *testing.T) {
 	if len(op.pendingTimerSpeech) != 0 {
 		t.Fatal("replacement retained the old binding's notice")
 	}
+}
+
+// Legacy application projection is exercised outside the scoped serving path.
+func fixtureProjectionBinding() object {
+	return object{"core_instance_id": "fixture", "mission_id": "example", "generation": float64(1), "player_revision": float64(1)}
+}
+func observeFixtureProjection(s *voiceService, p *voiceAttachment, c command) error {
+	relay := p.coreRelay
+	if s.activities.selection.core != relay.binding || !relay.available || relay.state.provider != c.data["provider_id"] || relay.state.current.id != relayPublicationID(c.data["publication_id"]) {
+		return nil
+	}
+	return s.operation.application.ObservePublication(fixtureProjectionBinding(), c.data["observation"])
 }

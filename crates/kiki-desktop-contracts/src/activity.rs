@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 use crate::shared_conversation::Cursor;
 
-pub const FEATURE: &str = "activity-selection/1";
+pub const FEATURE: &str = "activity-selection/2";
 pub const MODULE_FEATURE: &str = "client-activity/1";
 
 pub fn negotiated(shared: bool, hello: &Value) -> bool {
@@ -15,19 +15,21 @@ pub fn negotiated(shared: bool, hello: &Value) -> bool {
             .is_some_and(|features| features.iter().any(|feature| feature == FEATURE))
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Activity {
     Dcs,
     FlightTraining,
+    #[serde(untagged)]
+    Module(String),
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ReadyCore {
-    ReadyNoMission,
-    ReadyWithMission,
+    Unavailable,
+    Available,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -35,17 +37,28 @@ pub enum ReadyCore {
 #[serde(rename_all = "snake_case")]
 pub enum CoreAvailability {
     Offline,
-    ReadyNoMission,
-    ReadyWithMission,
+    Unavailable,
+    Available,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
-#[serde(tag = "activity", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
+pub enum TrainingId {
+    FlightTraining,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
+#[serde(untagged)]
 #[serde(deny_unknown_fields)]
 pub enum Selection {
-    FlightTraining,
-    Dcs {
+    FlightTraining {
+        #[cfg_attr(feature = "typegen", ts(inline))]
+        activity: TrainingId,
+    },
+    Module {
+        activity: String,
         core_ref: String,
         #[cfg_attr(feature = "typegen", ts(inline))]
         availability: CoreAvailability,
@@ -56,6 +69,7 @@ pub enum Selection {
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct Core {
+    pub activity: String,
     pub core_ref: String,
     pub name: String,
     #[cfg_attr(feature = "typegen", ts(inline))]
@@ -286,13 +300,15 @@ impl ActivityClient {
         activity: Activity,
         target: Option<Target<'_>>,
     ) -> Option<Value> {
-        let mut request = self.mutation(request_id, "start", activity)?;
+        let mut request = self.mutation(request_id, "start", activity.clone())?;
         match (activity, target) {
             (_, None) => {}
-            (Activity::Dcs, Some(Target::CoreRef(reference))) if core_ref(reference) => {
+            (Activity::Dcs | Activity::Module(_), Some(Target::CoreRef(reference)))
+                if core_ref(reference) =>
+            {
                 request["target_core_ref"] = json!(reference);
             }
-            (Activity::Dcs, Some(Target::Name(name))) if valid_name(name) => {
+            (Activity::Dcs | Activity::Module(_), Some(Target::Name(name))) if valid_name(name) => {
                 request["target_name"] = json!(name);
             }
             _ => return None,
@@ -329,13 +345,14 @@ fn decode_snapshot(frame: &Value, conversation: &str) -> Option<Snapshot> {
     if wire.conversation_id != conversation
         || wire.cores.len() > 16
         || wire.cores.iter().enumerate().any(|(i, core)| {
-            !core_ref(&core.core_ref)
+            !valid_name(&core.activity)
+                || !core_ref(&core.core_ref)
                 || !valid_name(&core.name)
                 || wire.cores[..i]
                     .iter()
                     .any(|other| other.core_ref == core.core_ref)
         })
-        || matches!(&selection, Some(Selection::Dcs { core_ref: reference, .. }) if !core_ref(reference))
+        || matches!(&selection, Some(Selection::Module { core_ref: reference, .. }) if !core_ref(reference))
     {
         return None;
     }
@@ -353,9 +370,17 @@ fn decode_snapshot(frame: &Value, conversation: &str) -> Option<Snapshot> {
 fn same_selection(left: &Option<Selection>, right: &Option<Selection>) -> bool {
     match (left, right) {
         (
-            Some(Selection::Dcs { core_ref: old, .. }),
-            Some(Selection::Dcs { core_ref: new, .. }),
-        ) => old == new,
+            Some(Selection::Module {
+                core_ref: old,
+                activity: a,
+                ..
+            }),
+            Some(Selection::Module {
+                core_ref: new,
+                activity: b,
+                ..
+            }),
+        ) => old == new && a == b,
         _ => left == right,
     }
 }

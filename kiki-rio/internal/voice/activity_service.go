@@ -108,7 +108,7 @@ func (s *voiceService) handleActivityRequest(p *voiceAttachment, m object) error
 
 func (s *voiceService) applyActivity(p *voiceAttachment, request object) string {
 	id, _ := request["activity"].(string)
-	if !isLegacyActivity(id) || !s.allowsActivity(id) {
+	if !isCapabilityID(id) || !s.allowsActivity(id) {
 		return "unavailable"
 	}
 	selection := &s.activities.selection
@@ -128,7 +128,7 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 			return "already_selected"
 		}
 		var binding activityCoreBinding
-		if legacyCoreActivityID(id) {
+		if id != LegacyTrainingActivity {
 			var result activityStartResult
 			binding, result = s.resolveActivityCore(p, request)
 			if result != activityStarted {
@@ -159,6 +159,7 @@ func (s *voiceService) allowsActivity(id string) bool {
 
 func (s *voiceService) resolveActivityCore(p *voiceAttachment, m object) (activityCoreBinding, activityStartResult) {
 	candidates := s.activityCandidates()
+	candidates = slices.DeleteFunc(candidates, func(c activityCoreCandidate) bool { return c.activity != m["activity"] })
 	target, _ := m["target_name"].(string)
 	if ref, byRef := m["target_core_ref"].(string); byRef {
 		for i := range candidates {
@@ -262,8 +263,8 @@ func (s *voiceService) activityCandidates() []activityCoreCandidate {
 	var candidates []activityCoreCandidate
 	for p := range s.peers {
 		if relay := p.coreRelay; p.corePublicationReady() {
-			candidates = append(candidates, activityCoreCandidate{binding: relay.binding, device: p.capabilityEnrollment.device,
-				name: relay.grant.name, host: relay.grant.host, ready: true, missionReady: relay.mission != nil})
+			candidates = append(candidates, activityCoreCandidate{activity: relay.definition.id, binding: relay.binding, device: p.capabilityEnrollment.device,
+				name: relay.grant.name, host: relay.grant.host, ready: true, missionReady: relay.available})
 		}
 	}
 	return candidates
@@ -274,9 +275,9 @@ func activityAvailability(available activityCoreAvailability) string {
 		return "offline"
 	}
 	if available.missionReady {
-		return "ready_with_mission"
+		return "available"
 	}
-	return "ready_no_mission"
+	return "unavailable"
 }
 
 func (s *voiceService) activitySnapshot() object {
@@ -312,11 +313,11 @@ func (s *voiceService) activityView() object {
 	})
 	cores := make([]object, 0, len(candidates))
 	for _, candidate := range candidates {
-		cores = append(cores, object{"core_ref": candidate.binding.logicalID, "name": candidate.name,
+		cores = append(cores, object{"activity": candidate.activity, "core_ref": candidate.binding.logicalID, "name": candidate.name,
 			"availability": activityAvailability(activityCoreAvailability{ready: true, missionReady: candidate.missionReady})})
 	}
 	var selected any
-	if isLegacyActivity(selection.id) {
+	if selection.id != "" {
 		if selection.hasCore() {
 			selected = object{"activity": selection.id, "core_ref": selection.core.logicalID,
 				"availability": activityAvailability(selection.coreAvailability(candidates))}

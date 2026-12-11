@@ -6,15 +6,16 @@ export type RioActivitySnapshot = {
   selection:
     | { activity: "flight_training" }
     | {
-        activity: "dcs";
+        activity: string;
         core_ref: string;
-        availability: "offline" | "ready_no_mission" | "ready_with_mission";
+        availability: "offline" | "unavailable" | "available";
       }
     | null;
   unavailable_client_activity?: string;
   cores: Array<{
+    activity: string;
     core_ref: string;
     name: string;
-    availability: "ready_no_mission" | "ready_with_mission";
+    availability: "unavailable" | "available";
   }>;
 };

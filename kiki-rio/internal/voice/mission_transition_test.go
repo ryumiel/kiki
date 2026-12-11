@@ -204,11 +204,11 @@ func TestWaitingPTTKeepsContextFromRequestUntilAdmission(t *testing.T) {
 	}
 
 	p.shared = true
-	oldFlight := old.Binding
+	oldFlight := relayAdmission{owner: &attachedCoreRelay{}, scope: "old", publication: 1}
 	w.sharedFlightStart = &oldFlight
 	op.interrupt.waiting = w
 	s.advanceInterruption()
-	if op.interrupt.waiting != nil || s.input == nil || s.input.sharedFlightStart == nil || !s.input.sharedFlightStart.Matches(oldFlight) {
+	if op.interrupt.waiting != nil || s.input == nil || s.input.sharedFlightStart == nil || *s.input.sharedFlightStart != oldFlight {
 		t.Fatal("delayed shared PTT lost its captured flight")
 	}
 }

@@ -28,7 +28,7 @@ use crate::application::integration::{
     },
 };
 
-pub(crate) const FEATURE: &str = "dcs-core-relay/2";
+pub(crate) const FEATURE: &str = "scoped-relay/1";
 pub(crate) const ACTIVITY_FEATURE: &str = "core-activity-registration/1";
 pub(crate) const NOTICE_FEATURE: &str = "core-relay-notices/1";
 pub(crate) const RECORDS_FEATURE: &str = "core-relay-records/2";
@@ -77,6 +77,7 @@ impl VerifiedLocalCore {
 /// grant independently authorizes publication during feature negotiation.
 pub struct VerifiedCoreRelay {
     local: Box<dyn Fn() -> Option<VerifiedLocalCore> + Send>,
+    projector: activity::Projector,
     gate: CoreRelayWriteGate<PinnedWriter>,
     publish_activity_definition: bool,
     condition_delivery: Option<ConditionDelivery>,
@@ -126,7 +127,11 @@ impl VerifiedCoreRelay {
         if snapshot.selection.is_some() {
             return None;
         }
-        activities.start(id, Activity::Dcs, Some(Target::CoreRef(&core.core_ref)))
+        activities.start(
+            id,
+            Activity::Module(core.activity.clone()),
+            Some(Target::CoreRef(&core.core_ref)),
+        )
     }
 
     pub(crate) fn negotiate_activity_definition(&mut self, hello: &Value) {
@@ -273,6 +278,7 @@ impl VerifiedCoreRelay {
                     writer: writer.clone(),
                 })
             }),
+            projector: activity::Projector::default(),
             gate: CoreRelayWriteGate::default(),
             publish_activity_definition: false,
             condition_delivery: None,
@@ -350,11 +356,19 @@ impl VerifiedCoreRelay {
                     if !observation_capacity {
                         return Ok(None);
                     }
-                    if validity_last.as_ref() != Some(&current.observation_validity) {
+                    if current.freshly_verified
+                        && validity_last.as_ref() != Some(&current.observation_validity)
+                    {
                         *validity_last = Some(current.observation_validity.clone());
-                        return Ok(Some(json!({"type":"core_relay_observation_validity",
-                            "provider_id":reference.provider,"publication_id":reference.publication,
-                            "observation_validity":current.observation_validity})));
+                        let mut stamp = self.projector.accept(
+                            &current.instance,
+                            &current.mission,
+                            &current.observation_validity,
+                        )?;
+                        stamp["type"] = json!("core_relay_observation_validity");
+                        stamp["provider_id"] = json!(reference.provider);
+                        stamp["publication_id"] = json!(reference.publication);
+                        return Ok(Some(stamp));
                     }
                     if !owns_records {
                         if let Some((seq, id)) = current
@@ -430,11 +444,8 @@ impl VerifiedCoreRelay {
                 };
             }
         };
-        // An observation outage updates an existing publication of this runtime.
-        // A new runtime waits for its first qualified observation.
-        if let Some(current) =
-            (self.local)().filter(|local| local.mission != MissionObservation::Unavailable)
-        {
+        // A verified runtime can register before it has a usable context.
+        if let Some(current) = (self.local)().filter(|current| current.freshly_verified) {
             self.publish(current, previous, reserve)
         } else {
             Ok(None)
@@ -448,15 +459,18 @@ impl VerifiedCoreRelay {
         reserve: impl FnOnce() -> Option<u32>,
     ) -> io::Result<Option<Value>> {
         let request = reserve().ok_or_else(unavailable)?;
-        let mut frame = activity::publication(
-            &local.instance,
+        let stamp =
+            self.projector
+                .accept(&local.instance, &local.mission, &local.observation_validity)?;
+        let mut frame = self.projector.publication(
+            stamp,
             &local.mission,
             &local.capabilities,
             self.publish_activity_definition,
         );
         frame["type"] = json!("core_relay_publish_v2");
         frame["request_id"] = json!(request);
-        frame["observation_validity"] = local.observation_validity.clone();
+
         if let Some(delivery) = self
             .condition_delivery
             .as_ref()
@@ -642,7 +656,12 @@ impl VerifiedCoreRelay {
             .ok_or(io::ErrorKind::InvalidData)?;
         let mut reply = json!({"type":"core_relay_result","provider_id":reference.provider,"publication_id":reference.publication,
             "conversation_id":invocation_conversation,"call_id":call,"result":"rejected"});
-        let Phase::Active { local, .. } = &self.phase else {
+        let Phase::Active {
+            local,
+            validity_last,
+            ..
+        } = &mut self.phase
+        else {
             return Ok(reply);
         };
         if invocation_conversation != conversation
@@ -711,7 +730,33 @@ impl VerifiedCoreRelay {
                     .as_object_mut()
                     .and_then(|object| object.remove("observation_validity"))
                 {
-                    reply["observation_validity"] = validity;
+                    // try_write_retryable returns synchronously under this relay's
+                    // exclusive borrow. Validate and stamp before yielding the read.
+                    let Some(binding) = local.mission.binding() else {
+                        return Err(unavailable());
+                    };
+                    let proof = &output["observation"];
+                    let expected = json!({"core_instance_id":local.instance,"mission_id":binding.mission,
+                        "generation":binding.generation,"player_revision":binding.player_revision});
+                    let deps = proof["scopes"].as_object().ok_or_else(unavailable)?;
+                    if proof["binding"] != expected
+                        || deps.is_empty()
+                        || deps
+                            .iter()
+                            .any(|(key, value)| !value.is_string() || validity[key] != *value)
+                    {
+                        return Err(unavailable());
+                    }
+                    let stamp =
+                        self.projector
+                            .accept(&local.instance, &local.mission, &validity)?;
+                    output["observation"] =
+                        json!({"context_scope_id":stamp["context_scope_id"],"dependencies":deps});
+                    *validity_last = Some(validity);
+                    reply
+                        .as_object_mut()
+                        .unwrap()
+                        .extend(stamp.as_object().unwrap().clone());
                 }
             }
             if scoped_timer {
@@ -821,6 +866,7 @@ pub(crate) fn relay_fixture(
     let local = fixture_runtime(instance, writes);
     VerifiedCoreRelay {
         local: Box::new(move || Some(local.clone())),
+        projector: activity::Projector::default(),
         gate: CoreRelayWriteGate::default(),
         publish_activity_definition: false,
         condition_delivery: None,
@@ -1170,8 +1216,8 @@ mod tests {
             });
         }
         let published = relay.refresh(conversation, || Some(1)).unwrap().unwrap();
-        assert_eq!(published["core_instance_id"], instance);
-        assert_eq!(published["mission_state"]["status"], "current");
+        assert_eq!(published["source_instance_id"], instance);
+        assert_eq!(published["availability"], "available");
         relay
             .receive(
                 conversation,
@@ -1240,8 +1286,8 @@ mod tests {
         );
         let outage = relay.refresh(conversation, || Some(2)).unwrap().unwrap();
         assert_eq!(outage["type"], "core_relay_publish_v2");
-        assert_eq!(outage["core_instance_id"], instance);
-        assert_eq!(outage["mission_state"], json!({"status":"unavailable"}));
+        assert_eq!(outage["source_instance_id"], instance);
+        assert_eq!(outage["availability"], "unavailable");
         assert_eq!(outage["capabilities"], json!([]));
         assert_eq!(outage["previous_publication_id"], "p1");
         relay
@@ -1275,8 +1321,8 @@ mod tests {
         }
         let republish = relay.refresh(conversation, || Some(3)).unwrap().unwrap();
         assert_eq!(republish["previous_publication_id"], "p2");
-        assert_eq!(republish["core_instance_id"], instance);
-        assert_eq!(republish["mission_state"]["status"], "current");
+        assert_eq!(republish["source_instance_id"], instance);
+        assert_eq!(republish["availability"], "available");
         assert_eq!(republish["capabilities"], published["capabilities"]);
         relay
             .receive(
@@ -1330,6 +1376,7 @@ mod tests {
         let observed = source.clone();
         let mut relay = VerifiedCoreRelay {
             local: Box::new(move || Some(observed.lock().unwrap().clone())),
+            projector: activity::Projector::default(),
             gate: CoreRelayWriteGate::default(),
             publish_activity_definition: false,
             condition_delivery: None,
@@ -1390,6 +1437,7 @@ mod tests {
         let observed = source.clone();
         let mut relay = VerifiedCoreRelay {
             local: Box::new(move || Some(observed.lock().unwrap().clone())),
+            projector: activity::Projector::default(),
             gate: CoreRelayWriteGate::default(),
             publish_activity_definition: true,
             condition_delivery: Some(ConditionDelivery::default()),
@@ -1527,6 +1575,7 @@ mod tests {
         })));
         let mut relay = VerifiedCoreRelay {
             local: Box::new(move || Some(local.clone())),
+            projector: activity::Projector::default(),
             gate: CoreRelayWriteGate::default(),
             publish_activity_definition: false,
             condition_delivery: None,
@@ -1555,7 +1604,10 @@ mod tests {
             .unwrap();
         assert_eq!(result["result"], "executed");
         assert_eq!(result["observation_validity"]["bios"], "new");
-        assert_eq!(result["output"]["observation"]["scopes"]["bios"], "new");
+        assert_eq!(
+            result["output"]["observation"]["dependencies"]["bios"],
+            "new"
+        );
         assert!(result["output"].get("observation_validity").is_none());
     }
 
@@ -1567,6 +1619,7 @@ mod tests {
         let observed = source.clone();
         let mut relay = VerifiedCoreRelay {
             local: Box::new(move || Some(observed.lock().unwrap().clone())),
+            projector: activity::Projector::default(),
             gate: CoreRelayWriteGate::default(),
             publish_activity_definition: false,
             condition_delivery: None,
@@ -1587,7 +1640,7 @@ mod tests {
             relay.refresh("conversation", || Some(2)).unwrap(),
             Some(json!({
                 "type":"core_relay_observation_validity","provider_id":"provider",
-                "publication_id":"p1","observation_validity":{"bios":"v2"}
+                "publication_id":"p1","context_scope_id":publish["context_scope_id"],"observation_revision":"2","observation_validity":{"bios":"v2"}
             }))
         );
         assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());
@@ -1602,6 +1655,7 @@ mod tests {
             "destinations":[],"fuel_lb":50.0,"warning_states":{},"note_observation":null});
         let mut relay = VerifiedCoreRelay {
             local: Box::new(move || Some(local.clone())),
+            projector: activity::Projector::default(),
             gate: CoreRelayWriteGate::default(),
             publish_activity_definition: true,
             condition_delivery: Some(ConditionDelivery::default()),
@@ -1688,6 +1742,7 @@ mod tests {
         let observed = source.clone();
         let mut relay = VerifiedCoreRelay {
             local: Box::new(move || Some(observed.lock().unwrap().clone())),
+            projector: activity::Projector::default(),
             gate: CoreRelayWriteGate::default(),
             publish_activity_definition: true,
             condition_delivery: Some(ConditionDelivery::default()),
@@ -1798,6 +1853,7 @@ mod tests {
         let observed = source.clone();
         let mut relay = VerifiedCoreRelay {
             local: Box::new(move || Some(observed.lock().unwrap().clone())),
+            projector: activity::Projector::default(),
             gate: CoreRelayWriteGate::default(),
             publish_activity_definition: true,
             condition_delivery: Some(ConditionDelivery::default()),
@@ -1919,6 +1975,7 @@ mod tests {
         let observed = source.clone();
         let mut relay = VerifiedCoreRelay {
             local: Box::new(move || Some(observed.lock().unwrap().clone())),
+            projector: activity::Projector::default(),
             gate: CoreRelayWriteGate::default(),
             publish_activity_definition: false,
             condition_delivery: None,
@@ -1985,13 +2042,14 @@ mod tests {
         let source = runtime.clone();
         let mut relay = VerifiedCoreRelay {
             local: Box::new(move || source.lock().unwrap().clone()),
+            projector: activity::Projector::default(),
             gate: CoreRelayWriteGate::default(),
             publish_activity_definition: false,
             condition_delivery: None,
             phase: Phase::Idle { previous: None },
         };
         let publish = relay.refresh("conversation", || Some(1)).unwrap().unwrap();
-        assert_eq!(publish["core_instance_id"], "original");
+        assert_eq!(publish["source_instance_id"], "original");
         relay
             .receive(
                 "conversation",

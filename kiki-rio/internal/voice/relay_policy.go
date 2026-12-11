@@ -5,6 +5,7 @@ import "unicode/utf8"
 // relayPayloadPolicy validates and interprets module payloads after the
 // shared frame, attachment and publication checks.
 type RelayPayloadPolicy struct {
+	DefaultActivity      string
 	ValidObservation     func(any) bool
 	Purpose              func(any) (string, bool)
 	StructuredDescriptor func(object) (object, bool)
