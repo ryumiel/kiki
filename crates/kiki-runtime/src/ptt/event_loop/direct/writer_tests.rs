@@ -903,7 +903,7 @@ async fn application_reuses_only_the_attachment_with_a_settled_core() {
         }
         let original_request = peer.attachment.reserve_capability_request().unwrap();
         socket
-            .refresh_core_relay(|| Some(original_request))
+            .refresh_core_relay(true, || Some(original_request))
             .unwrap()
             .unwrap();
         let publish_receipt = json!({"type":"core_relay_publish_reply","request_id":original_request,
@@ -1006,7 +1006,7 @@ async fn application_reuses_only_the_attachment_with_a_settled_core() {
         socket.resume_runtime(Some(&source)).unwrap();
         let request = peer.attachment.reserve_capability_request().unwrap();
         let publish = socket
-            .refresh_core_relay(|| Some(request))
+            .refresh_core_relay(true, || Some(request))
             .unwrap()
             .unwrap();
         assert_eq!(publish["previous_publication_id"], "p1");

@@ -2446,8 +2446,13 @@ impl Peer {
         else {
             return Ok(());
         };
+        let notice_capacity = self.attachment.can_queue_core_notice();
         let frame = admission
-            .publish(|| socket.refresh_core_relay(|| self.attachment.reserve_capability_request()))
+            .publish(|| {
+                socket.refresh_core_relay(notice_capacity, || {
+                    self.attachment.reserve_capability_request()
+                })
+            })
             .ok_or(io::ErrorKind::Interrupted)??;
         self.queue_core_relay(frame)
     }
@@ -2489,7 +2494,7 @@ impl Peer {
             self.flush_parked_control().await?;
             let socket = self.socket.protected().ok_or_else(unavailable)?;
             if let Some(frame) =
-                socket.refresh_core_relay(|| self.attachment.reserve_capability_request())?
+                socket.refresh_core_relay(false, || self.attachment.reserve_capability_request())?
             {
                 socket.send_control(&frame, None).await?;
             }

@@ -280,9 +280,19 @@ impl VerifiedCoreRelay {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn refresh(
         &mut self,
         conversation: &str,
+        reserve: impl FnOnce() -> Option<u32>,
+    ) -> io::Result<Option<Value>> {
+        self.refresh_with_notice_capacity(conversation, true, reserve)
+    }
+
+    pub(crate) fn refresh_with_notice_capacity(
+        &mut self,
+        conversation: &str,
+        notice_capacity: bool,
         reserve: impl FnOnce() -> Option<u32>,
     ) -> io::Result<Option<Value>> {
         self.gate.set_conversation(conversation.to_owned());
@@ -320,8 +330,10 @@ impl VerifiedCoreRelay {
                         if current.freshly_verified {
                             delivery.observe(reference, &current.alert_observation);
                         }
-                        if let Some(frame) = delivery.next_frame(reference) {
-                            return Ok(Some(frame));
+                        if notice_capacity {
+                            if let Some(frame) = delivery.next_frame(reference) {
+                                return Ok(Some(frame));
+                            }
                         }
                     }
                     let mut legacy_observation = current.alert_observation;
@@ -1348,6 +1360,84 @@ mod tests {
             }))
         );
         assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_paused_relay_writer_defers_notice_bursts_and_drains_in_order() {
+        use crate::runtime::rio_v3_attachment::Attachment;
+
+        let mut local = fixture_runtime("fixture-core", Arc::new(AtomicUsize::new(0)));
+        local.alert_observation = json!({"current_destination_id":null,"omitted_count":0,
+            "destinations":[],"fuel_lb":50.0,"warning_states":{},"note_observation":null});
+        let mut relay = VerifiedCoreRelay {
+            local: Box::new(move || Some(local.clone())),
+            gate: CoreRelayWriteGate::default(),
+            publish_activity_definition: true,
+            condition_delivery: Some(ConditionDelivery::default()),
+            phase: Phase::Idle { previous: None },
+        };
+        relay.refresh("conversation", || Some(1)).unwrap();
+        relay
+            .receive(
+                "conversation",
+                &json!({
+                    "type":"core_relay_publish_reply","request_id":1,"result":"ok",
+                    "provider_id":"provider","publication_id":"p1"
+                }),
+            )
+            .unwrap();
+        relay
+            .receive(
+                "conversation",
+                &json!({
+                    "type":"core_relay_notice_scope","conversation_id":"conversation",
+                    "provider_id":"provider","publication_id":"p1","scope_id":"s1",
+                    "operation_id":"fixture-operation","activity_revision":"1"
+                }),
+            )
+            .unwrap();
+
+        let mut expected = Vec::new();
+        for call_id in 1..=20 {
+            let result = relay.receive("conversation", &json!({
+                "type":"core_relay_invoke","conversation_id":"conversation","provider_id":"provider",
+                "publication_id":"p1","call_id":call_id.to_string(),"scope_id":"s1","capability_id":"set_condition_alert",
+                "read_only":false,"arguments":{"kind":"fuel","threshold":100.0}
+            })).unwrap().unwrap();
+            assert_eq!(result["output"]["result"], "ok");
+            expected.push(result["output"]["alert_id"].clone());
+        }
+        let mut attachment = Attachment::new(1);
+        let pump = |relay: &mut VerifiedCoreRelay, attachment: &mut Attachment| {
+            if let Some(frame) = relay
+                .refresh_with_notice_capacity(
+                    "conversation",
+                    attachment.can_queue_core_notice(),
+                    || Some(2),
+                )
+                .unwrap()
+            {
+                assert!(attachment.queue_core_relay(frame));
+            }
+        };
+        // Simulate repeated refresh ticks without consuming anything from the writer queue.
+        for _ in 0..32 {
+            pump(&mut relay, &mut attachment);
+        }
+        assert!(!attachment.can_queue_core_notice());
+        assert!(attachment.queue_core_relay(json!({"type":"core_relay_result"})));
+
+        let mut sent = Vec::new();
+        for _ in 0..24 {
+            if let Some(frame) = attachment.pop_outgoing() {
+                if frame["type"] == "core_relay_notice" {
+                    assert_eq!(frame["sequence"], (sent.len() + 1).to_string());
+                    sent.push(frame["notice_id"].clone());
+                }
+            }
+            pump(&mut relay, &mut attachment);
+        }
+        assert_eq!(sent, expected);
     }
 
     #[test]

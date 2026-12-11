@@ -784,8 +784,22 @@ impl Attachment {
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn queue_core_relay(&mut self, frame: Value) -> bool {
-        if self
-            .outgoing
+        if self.queued_core_relay_frames() >= 16 {
+            return false;
+        }
+        self.outgoing.push(frame);
+        true
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn can_queue_core_notice(&self) -> bool {
+        // Leave half the transport queue available for replies and Core control.
+        self.queued_core_relay_frames() < 8
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    fn queued_core_relay_frames(&self) -> usize {
+        self.outgoing
             .iter()
             .filter(|message| {
                 matches!(
@@ -802,12 +816,6 @@ impl Attachment {
                 )
             })
             .count()
-            >= 16
-        {
-            return false;
-        }
-        self.outgoing.push(frame);
-        true
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
