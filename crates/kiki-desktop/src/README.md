@@ -23,6 +23,12 @@ binary harness; the iOS library-test target supplies separate unsigned compile/l
 evidence. Existing offline peer journeys do not substitute for packaged app
 startup/cleanup proof, and neither route establishes physical audio behavior.
 
+## Quickstart
+
+From the repository root, follow the [desktop prerequisites](../../../docs/getting-started.md)
+and run `npm exec --prefix desktop -- tauri dev`. Use the
+[native checks](#native-test-diagnostics) for role and lifecycle verification.
+
 ## Embedded frontend assets
 
 `build.rs` generates the Tauri context once per package build. The desktop
@@ -44,18 +50,21 @@ separate native verification.
 After producing the frontend bundle, run the focused check from the repository
 root with `cargo test --locked -p kiki-desktop --bin kiki-desktop --features tauri/custom-protocol embedded_scripts_match_current_frontend_bundle`.
 
-## Public API
+## Public API / entry points
 
-All `#[tauri::command]` functions are exported to the frontend via IPC:
+[Desktop assembly](desktop_app.rs) registers commands by role. The examples
+below describe their ownership. Check that registry for the active surface.
 
 ### Deployment and Rio client presentation
 
 The approved [application behavior](../../../docs/specs/application-roles-and-lifecycle.md)
-and [state handoff](../../../docs/ipc/integration-admin.md) define the intended
-Frontend/Integration transition. `client.rs` carries native state identity,
-subscription, envelope and invalidation DTOs with generated ts-rs mirrors. These
-do not yet replace the existing getter/commands or implement a native event
-publisher. Existing deployment composition remains current below.
+and [state handoff](../../../docs/ipc/integration-admin.md) describe the
+shared state model. [Client commands](client.rs) subscribe with
+`subscribe_native_state`, fetch a snapshot with `read_native_state` and release
+the subscription with `unsubscribe_native_state`. The [publisher](client_state.rs)
+emits `NativeStateInvalidation` for the document identity. Read a fresh
+envelope for that identity before rendering changes.
+
 Deployment commands expose the running composition, configuration errors and
 restart state. The legacy client controls return worker snapshots. The
 [scoped WebView voice command](../../../docs/ipc/native-client.md#webview-voice-effects)
@@ -262,69 +271,20 @@ markers and the remaining physical evidence gate. App and runner provenance must
 be recorded separately. No public XCTest lock button is available; lock/unlock
 requires operator coordination.
 
-### Audio Management
-- `start_audio_capture(device_name: Option<String>)` — Begin microphone input
-- `stop_audio_capture()` — Stop capture
-- `get_audio_capture_status()` → `AudioCaptureStatus`
-- `get_audio_input_level()` → f32 (RMS dB)
-- `set_output_device(device_name: String)` — Switch playback device
-- `set_lane_volume(lane: String, volume: f32)` — Control agent/sfx/system volume
-- `play_voice_sample(voice_id: String)` — Play .opus voice file
+### Settings and client workflows
 
-### Device Enumeration
-- `get_input_devices()` → `Vec<AudioDevice>` — List audio input devices
-- `get_output_devices()` → `Vec<AudioDevice>` — List audio output devices
-
-### PTT (Push-to-Talk)
-- `get_ptt_state()` → `PttState` (bindings + active channel)
-- `get_ptt_slot_info()` → `Vec<PttSlotInfo>` — Radio name, frequency, recipients per slot
-- `set_ptt_binding(channel: PttTxSlot, binding: Option<PttBinding>)` — Map joystick button
-- `start_ptt_listening(channel: PttTxSlot)` — Begin button capture
-- `stop_ptt_listening()` — End capture
-- `poll_captured_binding()` → `Option<CapturedBinding>` — Get captured button
-- `simulate_ptt(channel: PttTxSlot, pressed: bool)` — Test PTT. For Integration
-  with direct Rio input enabled, simulated TX4 uses the direct voice path without
-  a controller binding. Other simulated slots use the local PTT event path.
-- `run_ptt_smoke(channel: PttTxSlot, hold_ms: Option<u64>)` → `PttSmokeResult` — Automated PTT press/release cycle for testing
-- `get_available_aircraft()` → `Vec<AircraftSummary>` — Aircraft definitions that carry per-aircraft PTT slots
-- `get_aircraft_tx_slots(aircraft_id: String)` → `Vec<AircraftTxSlotDef>` — TX slot definitions for one aircraft
-- `get_aircraft_ptt_bindings(aircraft_id: String)` → `HashMap<PttTxSlot, PttBinding>` — Persisted per-aircraft bindings
-
-### Process Management
-- `start_rio()` — Launch Rio subprocess
-- `stop_rio()` — Terminate Rio
-- `restart_rio()` — Restart Rio
-- `get_process_status()` → `Vec<ProcessStatus>`
-- `get_rio_preferences()` reads the Windows Integration profile's Rio provider and OpenAI auth file path.
-- `apply_rio_preferences(preferences, restart_if_running?)` saves the selection and returns the resulting preferences. A provider change or a path change while OpenAI is active restarts only Rio. After a confirmed Grok settings change the optional flag requests the same single restart for a live Grok child. It defaults to false. The process status includes readiness for the supervised launch.
-- `detect_dcs_paths()` → `DcsPathsResult` (registry scan)
-
-### VR & Preview (Windows)
-- `update_vr_preview(settings: VrSettings)` — Send overlay config
-- `launch_preview()` — Start vr-compositor preview
-- `stop_preview()` — Terminate preview
-- `list_vr_profiles()` → `Vec<ProfileInfo>` — Available VR overlay profiles
-- `get_active_vr_profile(settings: VrSettings)` → `ActiveProfile` — Profile that best matches the given settings
-- `apply_vr_profile(profile_id: ProfileId, settings: VrSettings)` → `VrSettings` — Settings with the profile applied; the caller persists them
-- `get_vr_health()` → `VrHealthStatus` — Expiring worker observations plus historical payload and
-  publication ages; protocol v4 reports consumer liveness as unknown. See [health
-  diagnostics](../../../docs/arch/vr-system.md#6-health-diagnostics).
-
-### Core Runtime
-- `start_core()` requests a fresh Integration runtime after confirmed flight retirement.
-- `stop_core()` — Fence and retire the embedded runtime
-- `get_core_health()` → JSON health status
-- `get_core_state()` → Unified world model snapshot
-- `get_connectivity()` -> `ConnectivityChangedPayload` — Current connectivity snapshot
-- `get_comms()` -> `CommsChangedPayload` — Current comms snapshot; returns an empty same-shaped payload when comms have not been populated
-- `get_flight_context()` -> `FlightContextChangedPayload` — Current flight context snapshot
-- `get_app_mode()` → "dev" | "installed" | "custom"
-
-### Settings & Config
-- `configuration_read/update` and credential commands — revision-checked runtime-owner adapter; `get_settings()` remains a read-only compatibility getter
-- `get_env_value(key)` / `set_env_value(key, value)` — Environment variable access
-- `get_all_env_values()` → Map of env vars
-- `get_all_config_keys()` → Array of config key names
+- [Environment commands](env_config.rs) require `set_env_value(key, value, expected_revision)`.
+  Read a fresh revision after a conflict. Secret values are absent from both
+  single and bulk reads. The configuration owner exposes credential status.
+- [Native Training](../../../docs/specs/radio-training.md) owns drill progression.
+  The voice worker reports playback. Simulated TX4 uses the direct voice
+  path when enabled. Other simulated slots follow local PTT routing.
+- The [Markdown reader](client_markdown_source.rs) freezes a committed page
+  for a [private task](client_private_task.rs). The [feedback outbox](feedback.rs)
+  stores originals per app independently of Git publication.
+- [VR diagnostics](../../../docs/arch/vr-system.md#6-health-diagnostics)
+  distinguish publication age from consumer liveness, which protocol v4
+  reports as unknown.
 
 ### Window Management
 - `show_window()` — Restore and focus
@@ -375,64 +335,11 @@ The parent separately bounds native startup and the lifecycle scenario; the latt
 starts at the driver's ready signal so cold WebView startup cannot consume the
 required incomplete-shutdown observation. Both waits remain bounded.
 
-### Intent Testing
-- `list_recipient_classes()` → `Vec<RecipientClass>` — All loaded recipient classes
-- `list_intents_for_class(class: RecipientClass)` → `Vec<IntentEntry>` — Intents for a class
-- `start_test_recognition(class: RecipientClass)` — Start test recognition session
-- `stop_test_recognition()` → `TestRecognitionResult` — Stop and get matched intent
-- `list_wav_fixtures(class: RecipientClass)` → `Vec<WavFixture>` — Available WAV test files
-- `test_recognition_with_wav(class: RecipientClass, fixture_name: String)` → `TestRecognitionResult` — Test recognition with a WAV file
-- `list_capabilities(class: Option<RecipientClass>)` → `Vec<CallabilityEntry>` — Intent callability against the current world model
-
-### Session Events
-- `get_session_events(filter: Option<String>, search: Option<String>, offset: u32, limit: u32, session_id: Option<String>)` → `Vec<SessionEventDto>` — Historical event query over the startup-captured session directory shared with `EventLogger` (limit capped at 500). At startup, `EventLogger` creates the captured session directory and its missing ancestors before opening its JSONL file; queries remain read-only. Unavailable or unreadable storage returns the command's existing read error, while accessible empty history returns an empty list. Live timeline events remain separate.
-
-### Diagnostics
-- `log_frontend_error(message: String, source: Option<String>, component_stack: Option<String>)` — Record a frontend error in the desktop log
-
-## Sub-Modules
-
-- **`audio.rs`** — re-export shim for `kiki_runtime::audio` plus Tauri device-enumeration commands and local voice-sample playback wrapper.
-- **`bootstrap.rs`** selects fixed product role and presentation from the Cargo target.
-- **`bootstrap_file.rs`** — private std-only filesystem read decision used by bootstrap: only a confirmed missing path returns absence; dangling links, unreadable paths and invalid UTF-8 remain errors. The standalone [source test root](../../../scripts/bootstrap-file-tests.rs) tests this production module without Tauri. Its Linux coverage stops at that read decision; it does not execute `BootstrapState` parsing, projection or persistence. The existing full bootstrap tests remain in `bootstrap.rs` for desktop test runs.
-- **`client.rs`** — existing snapshot shape, Tauri commands and deployment command allowlist.
-- **`client_transport.rs`** — private attachment worker: endpoint trust, hello, command deadlines, bounded writer, media admission, lifecycle and outcome projection.
-- **`media_policy.rs`** — shared Rust admission, framing, accounting and finalization policy for the platform media owners.
-- **`native_media.rs`** — CPAL device owner for admitted capture and conservatively measured playback.
-- **`ios_media.rs`** — Rust adapter for the synchronous Swift media boundary and qualified completion events.
-- **`bridge.rs`** — re-export shim for `kiki_runtime::bridge::stream`.
-- **`ptt.rs`** — re-export shim for `kiki_runtime::ptt`.
-- **`supervisor.rs`** — re-export shim for `kiki_runtime::supervisor`.
-- **`settings.rs`** — thin Tauri wrappers around `kiki_runtime::settings`.
-- **`commands/`** — desktop command handlers grouped by domain:
-  - `audio.rs` — audio capture/playback and lane-volume commands
-  - `ptt.rs` — PTT state, bindings, slot info, simulation, smoke test
-  - `status.rs` — embedded-core health/state, app mode, DCS path detection, and hydration snapshot commands
-  - `process.rs` — window management and agent/core lifecycle commands
-  - `vr.rs` — VR preview, profiles, and health commands
-  - `test_recognition.rs` — recognition-fixture and intent-test commands
-  - `session_events.rs` — session event surfaces for the frontend
-  - `diagnostics.rs` — frontend error logging command
-- **`wiring.rs`** — Adapts `DesktopApplication` to Tauri startup, commands, and events.
-- **`ux_events.rs`** — Tauri implementation of the runtime UX event sink.
-- **`overlay_bridge.rs`** — helper for emitting overlay-trigger events to the frontend.
-- **`events.rs`** — ts-rs-derived wire-format payloads for the three domain-scoped Tauri events (`connectivity-changed`, `comms-changed`, `flight-context-changed`) emitted from `wiring.rs` and returned by the matching hydration commands. ts-rs derives are confined to this crate per [ADR-020](../../../docs/adr/contract-source-of-truth.md).
-- **`env_config.rs`** — Tauri environment/config editing layer backed by `kiki_core::config_registry`.
-- **`platform.rs`** — Linux/WSL and tray-behavior helpers.
-- [Desktop entry points](main.rs) pass the compiled executable name to the
-  shared [Tauri application](desktop_app.rs) for role selection, app assembly,
-  and event routing. The [Frontend](frontend_lifecycle.rs) and
-  [Integration](integration_lifecycle.rs) handlers own their resources through shutdown.
-
 ## Dependencies
 
-- `tauri` (v2) — desktop app framework and IPC surface
-- `kiki-runtime` — reusable runtime services and staged startup
-- `kiki-speech` — speech actor and recognition types surfaced through desktop state
-- `kiki-api` — unified state shaping used by desktop status commands
-- `kiki-tools` — DCS installation detection utilities used by desktop status commands
-- `kiki-vr` — VR overlay integration on Windows
-- `kiki-core` — shared config, intent, contract, and path types
+[Cargo.toml](../Cargo.toml) owns platform dependencies and feature selection.
+See [desktop assembly](desktop_app.rs) for lifecycle wiring and the
+[shared contracts](../../kiki-desktop-contracts/src/) for native payloads.
 
 ## Current Ownership Boundary
 

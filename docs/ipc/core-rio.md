@@ -2,8 +2,16 @@
 
 ## Local Core tool discovery and invocation
 
-Clients of a running Core can discover the same mission-qualified tools that
-Core publishes to Rio. The [HTTP tool schema](../../contracts/core-tools-http.schema.json) owns the request and catalog shapes. The CLI authenticates with the [Core IPC bearer token](#http-authentication-port-7201). Supervised Rio uses its verified, peer-bound attachment grant.
+Integration holds the verified Core attachment and interprets simulator
+bindings. It publishes scoped context and tools to Rio over the
+[voice relay](rio-voice-v3.md#dcs-core-relay). The retired `--connect-core`
+flag cannot establish this route. The local HTTP and WebSocket contracts
+below remain available to Core clients and compatibility fixtures. References
+to Rio in direct exchanges identify the protocol peer role.
+
+The [HTTP tool schema](../../contracts/core-tools-http.schema.json) owns the
+request and catalog shapes. The CLI authenticates with the
+[Core IPC bearer token](#http-authentication-port-7201).
 
 - `GET /v1/tools` returns `tools` and `binding`. Each tool entry includes its
   identifier, read-only flag and function definition with its argument schema.
@@ -106,23 +114,22 @@ match these IDs against its pending reminders and deduplicate them against live
 completion events. IDs are unique across Core restarts. Mission replacement
 withdraws the previous generation's completions.
 
-Rio uses the mission-bound `pilot_alert_observation` to evaluate a pilot's
+Integration uses the mission-bound `pilot_alert_observation` to evaluate a pilot's
 conditional alerts. Destination entries carry stable IDs, display labels and
 direct-to ETA estimates in minutes. A route point and a cockpit steering slot
 can have different positions and retain distinct IDs. Resolving an alternate
 airfield for an alert leaves steering unchanged. The observation also carries
 fuel in pounds and the currently observed pilot warning lamp states.
 In `warning_states`, a lamp with value `false` was observed unlit. An
-absent lamp supplies no evidence of a change. Rio uses the first observed
+absent lamp supplies no evidence of a change. Integration uses the first observed
 state of each lamp as its baseline, then announces a transition to lit.
 
 The optional `note_observation` associates Core's flight observations with a
-sortie and mission time. Rio uses those facts to mark a comparison point or
+sortie and mission time. Integration uses those facts to mark a comparison point or
 save a requested note. A transition from airborne to weight on wheels marks
 a landing. The first subsequent qualified mission-clock sample timestamps
 the detection (`first_post_wow_sample`). Any associated fuel sample carries
-its own mission timestamp. Core owns these observations, and Rio owns
-retention and retrieval of the pilot's notes.
+its own mission timestamp. Core owns these observations, and Integration owns\nretention and retrieval of the pilot's notes.
 
 The authenticated SSE stream starts with a `context_event` snapshot before replay
 or live delivery. Later context snapshots carry their own Core-instance/event

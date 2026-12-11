@@ -60,7 +60,6 @@ dependency is identified.
 - **Status:** `Complete`
 - **Outcome:** CI exercises all workspace crates on every merge and cross-module contracts are
   validated automatically, so regressions and schema drift are caught before they reach a mission.
-- **Roadmap doc:** [ci-and-contract-confidence.md](ci-and-contract-confidence.md)
 - **Owning docs:** [../../contracts/](../../contracts/),
   [../../.github/workflows/ci.yml](../../.github/workflows/ci.yml),
   [../ipc/core-rio.md](../ipc/core-rio.md), and
@@ -75,7 +74,6 @@ dependency is identified.
 - **Outcome:** Bring logging, network security, health reporting, and runtime observability to
   production grade across both Rust and TypeScript sides so the system can be operated and diagnosed
   under real conditions.
-- **Roadmap doc:** [operational-infrastructure-maturity.md](operational-infrastructure-maturity.md)
 - **Owning docs:** [../arch/overview.md](../arch/overview.md),
   [../ipc/core-rio.md](../ipc/core-rio.md),
   [../arch/rio-boundary.md](../arch/rio-boundary.md), and
@@ -103,7 +101,6 @@ dependency is identified.
 - **Status:** `Complete`
 - **Outcome:** Kiki is designed for VR-first use, with desktop acting as the setup and
   debugging surface rather than a required second cockpit.
-- **Roadmap doc:** [vr-native-operator-experience.md](vr-native-operator-experience.md)
 - **Owning docs:** [../../desktop/README.md](../../desktop/README.md),
   [../arch/ui-observability.md](../arch/ui-observability.md),
   [../ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md),
@@ -134,9 +131,9 @@ dependency is identified.
 - **Outcome:** Kiki can be built, versioned, and distributed to users through an automated pipeline
   so releases are reproducible and auditable.
 - **Roadmap doc:** [release-and-distribution-pipeline.md](release-and-distribution-pipeline.md)
-- **Quantified gaps:** No release CI workflow, no changelog, version numbers declared in 3 places
-  independently, no code signing, and no Tauri updater configured. Dependency auditing now runs in
-  CI, but release packaging and version governance remain open.
+- **Remaining gaps:** [Candidate qualification](../../.github/workflows/release-qualification.yml)
+  runs on request. Release packaging, signing, publication, version governance
+  and application updates remain open.
 - **Primary references:** [../ci/pipeline-architecture.md](../ci/pipeline-architecture.md),
   [../tech-debt/no-cargo-release-profiles.md](../tech-debt/no-cargo-release-profiles.md).
 
@@ -217,18 +214,16 @@ dependency is identified.
 - **Closeout:** The accepted delivery outcomes are qualified within the recorded
   device, route and network limits. Wider headset coverage, sustained-use and
   public-network hardening are not part of this baseline.
-- **Roadmap doc:** [pluggable-platform-architecture.md](pluggable-platform-architecture.md)
 - **Decision:** [Activity and Capability Authorization](../adr/activity-capability-and-client-boundaries.md)
 
 ### Kiki Rio voice migration and shared service
 
 - **Status:** `Active`
-- **Current baseline:** The standalone v3 service completes a keyless loopback
-  exchange. The existing v2 service still serves both product clients.
-- **Remaining delivery:** The [shared service sequence](#delivery-sequencing)
-  records the activities and device commands baseline. The delivery plan
-  retains provider and platform acceptance.
-- **Roadmap doc:** [Kiki Rio delivery](kiki-rio.md).
+- **Current baseline:** Desktop apps use the Go v3 service with protected
+  sessions, native Training and Integration-owned Core publication.
+- **Remaining delivery:** Verify live providers, physical audio, GPU failure
+  behavior and handoff on supported platform combinations.
+- **Roadmap doc:** [Kiki Rio delivery](kiki-rio.md)
 
 ## Delivery Sequencing
 
@@ -256,18 +251,15 @@ release distribution retain their own roadmap scope.
 
 ### Implementation sequence
 
-The [Kiki Rio delivery roadmap](kiki-rio.md) builds on the verified keyless v3 exchange.
-Implement live provider conversations, migrate Integration, then migrate
-Frontend. Switch the default after both clients pass their supported voice
-checks. Paired multi-client operation follows that cutover. The development
-sequence does not constrain the order in which users install updates.
+The [Kiki Rio delivery roadmap](kiki-rio.md) tracks the remaining
+provider and device qualification for both apps and the shared service.
 
 Mac-local General, the first local naval Radio Training drill, and foreground
 iOS access over a trusted LAN are qualified. The shared TCP path includes Mac
 protocol conformance, physical voice journeys, and explicit recovery; the
 [remote client guide](../ipc/remote-client.md#verification-and-qualification)
 owns the configuration and limits. This completes the General → Training → remote
-iOS sequence. Native conversation UI improvements remain separate follow-through
+iOS sequence. Native conversation UI improvements are recorded
 in [#353](https://github.com/ryumiel/kiki/issues/353). Existing DCS, safety,
 foundation and release work remain separate outcomes.
 
@@ -306,7 +298,7 @@ Windows integration (B) is complete: separate application launch targets, existi
 migration, real runtime and temporary-settings bindings, and tray-independent lifecycle controls.
 [Windows lifecycle verification](https://github.com/ryumiel/kiki/issues/528) records real tray
 and device observations separately from software and fixture results. SteamVR virtual-HMD
-software qualification remains in [the software follow-up](https://github.com/ryumiel/kiki/issues/614).
+software qualification is recorded in [the software follow-up](https://github.com/ryumiel/kiki/issues/614).
 The [accepted B follow-up](https://github.com/ryumiel/kiki/issues/620) combines physical-runtime
 VR View composition, intentional changes and headset-demo continuity with ordinary-content
 preservation tests and the software follow-up's ordinary-overlay continuity evidence, each with

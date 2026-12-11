@@ -23,30 +23,17 @@ of this delivery. Actual access assumptions and minimal connection behavior
 must be specified accurately, without claiming that LAN membership proves
 peer identity or protects traffic.
 
-Reuse the existing native-client v2 application protocol for the network path:
-message schema, codecs, shared fixtures, and session lifecycle remain the
-starting point. Host and client use one supported application protocol version. Mismatched peers
-are rejected before operation admission with update guidance; no backward
-compatibility, negotiation, or fallback decoder is required. The [native-client contract](../ipc/native-client.md) retains message authority.
-Use a TCP byte-stream adapter with unchanged v2 NDJSON and the existing gateway
-and session. Select one listener per Rio process, preserving single-owner
-admission. Default network binding is loopback; a specific trusted LAN address
-requires explicit opt-in. TCP has no authentication or encryption: destination
-configuration and version checks do not authenticate the Host, and Unix
-filesystem trust does not apply. The [remote IPC guide](../ipc/remote-client.md)
-owns binding and access procedure without duplicating message authority.
+Use the [protected Go v3 route](../ipc/remote-client.md#iphone-v3-on-a-paired-rio-host)
+for paired clients. The [voice contract](../ipc/rio-voice-v3.md) owns feature
+negotiation and admission. General, DCS and Fallon use the shared connection.
+Integration retains its verified Core attachment for DCS.
 
-The remote protocol is developed first on one Mac, with Rio and a separate
-client process using the intended remote transport over loopback. The gateway
-feeds the existing Rio session engine. This is the same remote contract that
-iOS will consume, not a second temporary protocol or network exposure of the
-private native socket. Physical Host/iOS qualification remains the final gate.
-
-The Mac adapter, gateway, client, binding metadata and tests are delivered
-coherently against the shared message shapes and bounds. Network metadata
-references the shared profile; Unix endpoint rules remain local. Any later
-wire change must update the shared authority and affected consumers together.
-Existing repository approval rules still apply.
+The [native-client v2 contract](../ipc/native-client.md) remains a separate
+compatibility path. Its TCP adapter reuses the local NDJSON framing and
+rejects version mismatches. Plaintext v2 TCP provides neither authentication
+nor encryption. Unix filesystem permissions apply only to the local socket.
+The [remote IPC guide](../ipc/remote-client.md) owns transport selection,
+network access and the limits of Mac and iOS qualification.
 
 The iOS client reuses the existing Tauri React/Ionic presentation and Rust
 worker in `kiki-desktop`. Its mobile library entry initializes client commands
@@ -122,7 +109,6 @@ fresh-drill recovery. The [Activity/Capability decision](activity-capability-and
 owns domain authorization and training truth; network connectivity grants no
 additional authority.
 
-The [Rio boundary](../arch/rio-boundary.md) owns intended topology; the
-[platform roadmap](../roadmap/pluggable-platform-architecture.md) owns sequencing.
+The [Rio boundary](../arch/rio-boundary.md) owns intended topology.
 Local socket transport remains independently owned by
 [native-client transport](native-client-transport.md).

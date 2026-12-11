@@ -15,11 +15,9 @@ pub const DEFAULT_SPEECH_CONFIDENCE_THRESHOLD: f32 = 0.3;
 /// `kiki_vr::VrSettings`.  On non-Windows platforms the compat type is
 /// the sole representation.
 ///
-/// The `accessibility` field from the original `VrSettings` is intentionally
-/// not mirrored as a typed field, because its concrete type
-/// (`vr_compositor::config::AccessibilityConfig`) is only available when
-/// `kiki-vr` is in scope (Windows only).  Unknown fields — including
-/// `accessibility` — are preserved on round-trip via `#[serde(flatten)]`.
+/// All platforms use the typed `AccessibilitySettingsCompat` field.
+/// The flattened map preserves extra keys during standalone serialization.
+/// The configuration owner rejects unknown stored settings on admission.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
 #[serde(default)]
@@ -44,7 +42,7 @@ pub struct VrSettingsCompat {
     pub dnd_phases: Vec<String>,
     /// Audio earcon configuration for overlay event feedback.
     pub earcons: EarconConfigCompat,
-    /// Cross-platform accessibility fields; unknown storage fields remain retained.
+    /// Cross-platform accessibility preferences.
     pub accessibility: AccessibilitySettingsCompat,
     /// Catch-all for forward compatibility — preserves unknown fields on round-trip.
     #[serde(flatten)]

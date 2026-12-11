@@ -65,7 +65,7 @@ because a typed legacy binding cannot prove this ordering.
 Rio binds a hosted Core registration to the paired Integration enrollment and
 its current authenticated connection. Calls for that registration go back over
 that connection. The grant covers the verified local Core that Integration runs.
-Rio's separately configured Core route retains its own credentials and authority.
+Integration holds the Core grant. Rio cannot use a separate direct Core route.
 Pairing, supervisor admission, device identity, and self-reported provider names
 or capability IDs confer no Core authority. Revocation retires the enrollment's
 grants even if a later enrollment presents the same identifiers.
@@ -137,9 +137,9 @@ original instance prevents a replacement Core from inheriting earlier actions.
 One Rio-authoritative activity selection keeps the clients in agreement. The
 standalone General delivery can establish its boundary with process-scoped
 selection before shared conversations add live transitions.
-Keeping drill truth on the Host lets the same exercise use Mac or iOS audio
-without a second state model; fresh-drill recovery bounds the initial lifecycle
-without persistence or resume machinery.
+Keeping drill state in the native Training owner ties progression to the
+client that observes playback. Rio coordinates task execution and delivery.
+A new owner starts a fresh drill so delayed results cannot advance a new scene.
 
 ## Rejected alternatives
 
@@ -158,7 +158,7 @@ without persistence or resume machinery.
 - Configure client and Host Activity independently: permits misleading mode and
   readiness presentation.
 - Treat arbitrary dialogue or client progress as training state: bypasses the
-  Host lifecycle and structured decision boundary.
+  native owner’s lifecycle and structured decision boundary.
 - Make deterministic matching authoritative for semantic grading: limits natural
   coaching and acceptance of equivalent wording to the checker's patterns.
 
@@ -180,8 +180,7 @@ provider, client-media, and cockpit authority. The independently changeable
 [remote-client deployment decision](remote-client-deployment.md) owns iOS roles
 and network boundaries; [native-client transport](native-client-transport.md)
 owns local transport policy. The [Rio boundary](../arch/rio-boundary.md) owns
-topology, and the [platform roadmap](../roadmap/pluggable-platform-architecture.md)
-owns sequencing. These references do not make deployment choices part of
+topology. These references do not make deployment choices part of
 Activity authorization.
 
 The older plugin RFC's trait system, raw-ingest relay, marketplace, and dynamic

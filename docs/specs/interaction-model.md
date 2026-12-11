@@ -9,8 +9,7 @@ The context-first, two-lane, and VR rules below govern DCS interaction. They do
 not impose cockpit context, a fast lane, or VR on standalone
 [General voice chat](general-voice-chat.md). The accepted wider Activity/Capability
 direction is owned by the
-[boundary decision](../adr/activity-capability-and-client-boundaries.md), with
-delivery sequencing in the [platform roadmap](../roadmap/pluggable-platform-architecture.md).
+[boundary decision](../adr/activity-capability-and-client-boundaries.md).
 
 For current system architecture, see [../arch/overview.md](../arch/overview.md). For the specs bucket index, see [README.md](README.md). For concrete comm intent behavior, see [comms-intents.md](comms-intents.md).
 

@@ -141,6 +141,5 @@ feeds the existing single-owner session. See the
 rejection evidence and qualification limits.
 
 The [remote-client deployment ADR](../adr/remote-client-deployment.md) owns the
-client-only and network-scope decisions. The [platform roadmap](../roadmap/pluggable-platform-architecture.md)
-owns delivery order; [General voice chat](general-voice-chat.md) owns its existing
+client-only and network-scope decisions. [General voice chat](general-voice-chat.md) owns its existing
 mode and readiness behavior.

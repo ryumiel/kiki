@@ -2,9 +2,9 @@
 
 ## Scope and authority
 
-This is the implemented v2 boundary for one Kiki Rust/Tauri client and Rio on the
-same Mac. Stateless Rio and desktop wire codecs, Rio's native session/provider seam,
-private Rio gateway and independent desktop client transport are implemented.
+This guide covers the retained same-Mac v2 compatibility contract and
+the native WebView commands. For current Go Rio sessions see the
+[v3 voice protocol](rio-voice-v3.md) and [remote client guide](remote-client.md).
 The desktop Rust device component has bounded CPAL capture/playback and conservative
 macOS timing. The direct provider adapter has local fake qualification and the
 Rust worker/Rio gateway/Core simulation path has offline actual-peer qualification.

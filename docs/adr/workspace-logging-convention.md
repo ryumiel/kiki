@@ -54,10 +54,7 @@ does not infer any.
 ## Consequences
 
 - All new code must use `log::*` macros for diagnostic output.
-- Existing `println!`/`eprintln!` sites are being migrated incrementally per the
-  operational-infrastructure-maturity roadmap item.
-- The workspace will not adopt `tracing-subscriber` in this pass (roadmap
-  non-goal). If a future roadmap item requires distributed tracing, this ADR
-  should be superseded.
+- Use the workspace logger when updating remaining console diagnostics.
+  Revisit the subscriber choice if distributed tracing becomes necessary.
 - Manual bracket prefixes like `[HTTP]`, `[WS]`, `[VAICOM]` are redundant once
   the log format includes module paths, and should be removed during migration.

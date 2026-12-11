@@ -993,7 +993,20 @@ checks that the listener has closed. All state is below the worktree's
 `.ephemeral` directory. The test uses synthetic audio and measures file-sink
 delivery. Physical audio routing requires its usual platform check.
 
+### Locate offline feedback
+
+Open Feedback in the app that recorded the report. Frontend and Integration
+use separate local outboxes. Follow the path on the receipt to find the
+original under that app’s local data directory in `feedback/`. Changing
+`KIKI_DATA_DIR` does not move these originals. See [Feedback](specs/feedback.md)
+for publication and recovery.
+
 ### Private Markdown summaries
+
+Use a protected, paired connection that offers `session-private-model/1`.
+Select the OpenAI route on Rio for private model tasks. The committed page
+must fit within **12,000 UTF-8 bytes**. Save and commit edits before granting
+access to the new snapshot.
 
 Open **Private Markdown summary** in the native Frontend conversation after
 connecting to a paired Rio on Windows or macOS. Enter a source name, the absolute

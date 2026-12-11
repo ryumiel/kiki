@@ -16,6 +16,7 @@ Bucket index for `docs/guidelines/`: reusable engineering and documentation rule
 | [pr-guideline.md](pr-guideline.md) | PR title and description rules |
 | [project-management-model.md](project-management-model.md) | Planning vocabulary, artifact ownership, and system-of-record rules |
 | [review-domain.md](review-domain.md) | Kiki domain-specific review checks |
+| [review-go.md](review-go.md) | Go-specific review checks |
 | [review-rust.md](review-rust.md) | Rust-specific review checks |
 | [review-typescript.md](review-typescript.md) | TypeScript-specific review checks |
 | [roadmap-item-template.md](roadmap-item-template.md) | Roadmap item template |

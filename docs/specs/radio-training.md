@@ -19,8 +19,7 @@ lesson, no scenario picker, scoring system, progress history, or curriculum.
 Reuse the [General voice baseline](general-voice-chat.md) and
 [native voice lifecycle](native-client-voice-session.md). The
 [Activity authorization decision](../adr/activity-capability-and-client-boundaries.md)
-owns the prohibition on DCS dispatch; the
-[platform roadmap](../roadmap/pluggable-platform-architecture.md) owns sequencing.
+owns the prohibition on DCS dispatch.
 A specification alone does not deliver working Training.
 
 ## RT-01 — Self-contained lesson
