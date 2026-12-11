@@ -185,7 +185,9 @@ func validCoreRelayResult(m object) bool {
 		return false
 	}
 	validity, present := m["observation_validity"]
-	return fields(m, required, "observation_validity") && (!present || validRelayObservationValidity(validity)) &&
+	discard, hasDiscard := m["notice_discard_id"]
+	return fields(m, required, "observation_validity notice_discard_id") && (!present || validRelayObservationValidity(validity)) &&
+		(!hasDiscard || m["result"] == "executed" && !present && operation(discard)) &&
 		operation(m["provider_id"]) && operation(m["conversation_id"]) &&
 		relayPublicationID(m["publication_id"]) != 0 && validCapabilityCallID(m["call_id"])
 }

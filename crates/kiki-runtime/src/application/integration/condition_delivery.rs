@@ -9,13 +9,15 @@ use super::{
     MissionRef, PublicationRef,
 };
 
+const MAX_OUTSTANDING_NOTICES: usize = 64;
+
 #[derive(Default)]
 pub(super) struct ConditionDelivery {
     policy: Conditions,
     scope: Option<Scope>,
     binding: Option<(String, String, String, MissionRef)>,
     sequence: u64,
-    pending: VecDeque<Effect>,
+    pending: VecDeque<(String, String)>,
     in_flight: BTreeMap<u64, (String, String)>,
     retry_after: Option<Instant>,
 }
@@ -36,22 +38,6 @@ impl ConditionDelivery {
     ) {
         if message["conversation_id"] != conversation {
             return;
-        }
-        if let Some(scope) = &self.scope {
-            if message["retired_scope_id"] == scope.id
-                && message["provider_id"] == scope.publication.provider
-                && message["publication_id"] == scope.publication.publication
-            {
-                self.scope = None;
-                self.policy.observe(None);
-                // On same-binding recovery, reoffer unselected notices with the
-                // replacement scope. New operation or mission drops them below.
-                for (_, (alert_id, text)) in std::mem::take(&mut self.in_flight).into_iter().rev() {
-                    self.pending.push_front(Effect::Announce { alert_id, text });
-                }
-                self.retry_after = None;
-                return;
-            }
         }
         let (Some(id), Some(operation), Some(activity), Some(mission)) = (
             message["scope_id"].as_str(),
@@ -94,6 +80,24 @@ impl ConditionDelivery {
         self.sequence = 0;
     }
 
+    pub(super) fn retire_scope(&mut self, conversation: &str, message: &Value) {
+        if message["conversation_id"] == conversation
+            && self.scope.as_ref().is_some_and(|scope| {
+                message["retired_scope_id"] == scope.id
+                    && message["provider_id"] == scope.publication.provider
+                    && message["publication_id"] == scope.publication.publication
+            })
+        {
+            self.scope = None;
+            self.policy.observe(None);
+            // Preserve unselected notices if a replacement keeps the binding.
+            for (_, notice) in std::mem::take(&mut self.in_flight).into_iter().rev() {
+                self.pending.push_front(notice);
+            }
+            self.retry_after = None;
+        }
+    }
+
     pub(super) fn allows(&self, publication: &PublicationRef, message: &Value) -> bool {
         self.scope.as_ref().is_some_and(|scope| {
             &scope.publication == publication
@@ -112,35 +116,53 @@ impl ConditionDelivery {
             let effects = self
                 .policy
                 .observe(serde_json::from_value(sample.clone()).ok());
-            self.apply(effects);
+            let _ = self.apply(effects);
         }
     }
 
-    pub(super) fn invoke(&mut self, message: &Value, sample: &Value) -> io::Result<Value> {
+    pub(super) fn invoke(
+        &mut self,
+        message: &Value,
+        sample: &Value,
+    ) -> io::Result<(Value, Option<String>)> {
         let capability = message["capability_id"]
             .as_str()
             .ok_or(io::ErrorKind::InvalidData)?;
         let effects = self
             .policy
             .observe(serde_json::from_value(sample.clone()).ok());
-        self.apply(effects);
+        let _ = self.apply(effects);
         let (result, effects) = self.policy.invoke(capability, &message["arguments"]);
-        self.apply(effects);
-        Ok(result)
+        let discarded = self.apply(effects);
+        Ok((result, discarded))
     }
 
-    fn apply(&mut self, effects: Vec<Effect>) {
+    fn apply(&mut self, effects: Vec<Effect>) -> Option<String> {
+        let mut discarded = None;
         for effect in effects {
-            if let Effect::Discard { alert_id } = &effect {
-                self.in_flight.retain(|_, (id, _)| id != alert_id);
-                self.pending.retain(|effect| {
-                    !matches!(effect, Effect::Announce { alert_id: id, .. } if id == alert_id)
-                });
-                self.pending.push_front(effect);
-            } else {
-                self.pending.push_back(effect);
+            match effect {
+                Effect::Discard { alert_id } => {
+                    self.in_flight.retain(|_, (id, _)| *id != alert_id);
+                    self.pending.retain(|(id, _)| *id != alert_id);
+                    discarded = Some(alert_id);
+                }
+                Effect::Announce { alert_id, text } => {
+                    if self.pending.len() + self.in_flight.len() < MAX_OUTSTANDING_NOTICES {
+                        self.policy.notice_queued(&alert_id);
+                        self.pending.push_back((alert_id, text));
+                    } else if let Some((_, existing)) = self
+                        .pending
+                        .iter_mut()
+                        .rev()
+                        .find(|(id, _)| *id == alert_id)
+                    {
+                        // Keep only the latest pending recurrence for this alert at capacity.
+                        *existing = text;
+                    }
+                }
             }
         }
+        discarded
     }
 
     pub(super) fn next_frame(&mut self, publication: &PublicationRef) -> Option<Value> {
@@ -148,31 +170,18 @@ impl ConditionDelivery {
             .scope
             .as_ref()
             .filter(|scope| &scope.publication == publication)?;
-        let next = self.pending.front()?;
-        if matches!(next, Effect::Announce { .. })
-            && (self.in_flight.len() >= 64
-                || self.retry_after.is_some_and(|at| Instant::now() < at))
-        {
+        if self.retry_after.is_some_and(|at| Instant::now() < at) {
             return None;
         }
+        let (alert_id, text) = self.pending.pop_front()?;
         self.sequence += 1;
-        let mut frame = json!({
+        let frame = json!({
             "type":"core_relay_notice","provider_id":publication.provider,
             "publication_id":publication.publication,"scope_id":scope.id,
-            "sequence":self.sequence.to_string(),
+            "sequence":self.sequence.to_string(), "op":"queue",
+            "notice_id":alert_id,"text":text.chars().take(4096).collect::<String>(),
         });
-        match self.pending.pop_front()? {
-            Effect::Announce { alert_id, text } => {
-                frame["op"] = json!("queue");
-                frame["notice_id"] = json!(alert_id);
-                frame["text"] = json!(text.chars().take(4096).collect::<String>());
-                self.in_flight.insert(self.sequence, (alert_id, text));
-            }
-            Effect::Discard { alert_id } => {
-                frame["op"] = json!("discard");
-                frame["notice_id"] = json!(alert_id);
-            }
-        }
+        self.in_flight.insert(self.sequence, (alert_id, text));
         Some(frame)
     }
 
@@ -204,7 +213,7 @@ impl ConditionDelivery {
             Some("selected") => self.policy.selected_for_output(&alert_id),
             Some("full") => {
                 self.retry_after = Some(Instant::now() + Duration::from_millis(250));
-                self.pending.push_back(Effect::Announce { alert_id, text });
+                self.pending.push_back((alert_id, text));
             }
             _ => {}
         }
@@ -223,4 +232,44 @@ pub(super) fn capabilities() -> Value {
             "parameters":{"type":"object","properties":{"alert_id":{"type":"string"}},
                 "required":["alert_id"],"additionalProperties":false}}}
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recurring_notices_stay_bounded_with_no_playback_status() {
+        let publication = PublicationRef {
+            provider: "fixture-owner".to_owned(),
+            publication: "p1".to_owned(),
+        };
+        let mut delivery = ConditionDelivery {
+            scope: Some(Scope {
+                publication: publication.clone(),
+                id: "scope-a".to_owned(),
+            }),
+            ..ConditionDelivery::default()
+        };
+        let notice = |sample| Effect::Announce {
+            alert_id: "fixture-alert".into(),
+            text: format!("Fixture sample {sample}."),
+        };
+        for sample in 0..MAX_OUTSTANDING_NOTICES - 1 {
+            let _ = delivery.apply(vec![notice(sample)]);
+            assert!(delivery.next_frame(&publication).is_some());
+        }
+        for sample in 0..1000 {
+            let _ = delivery.apply(vec![notice(sample)]);
+        }
+        assert_eq!(delivery.pending.len(), 1);
+        assert_eq!(delivery.in_flight.len(), MAX_OUTSTANDING_NOTICES - 1);
+        assert_eq!(delivery.pending[0].1, "Fixture sample 999.");
+        let discarded = delivery.apply(vec![Effect::Discard {
+            alert_id: "fixture-alert".into(),
+        }]);
+        assert_eq!(discarded.as_deref(), Some("fixture-alert"));
+        assert!(delivery.pending.is_empty());
+        assert!(delivery.in_flight.is_empty());
+    }
 }

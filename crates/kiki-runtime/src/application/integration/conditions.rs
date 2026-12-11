@@ -77,6 +77,14 @@ impl Conditions {
         (result, effects)
     }
 
+    pub(super) fn notice_queued(&mut self, alert_id: &str) {
+        if let Some(condition @ (Condition::Eta { .. } | Condition::Fuel { .. })) =
+            self.alerts.get_mut(alert_id)
+        {
+            *condition = Condition::Completed;
+        }
+    }
+
     pub(super) fn selected_for_output(&mut self, alert_id: &str) {
         if matches!(self.alerts.get(alert_id), Some(Condition::Completed)) {
             self.alerts.remove(alert_id);
@@ -203,9 +211,6 @@ impl Condition {
             }
             Self::Completed => return None,
         };
-        if !matches!(self, Self::Warning { .. }) {
-            *self = Self::Completed;
-        }
         Some(Effect::Announce {
             alert_id: alert_id.to_owned(),
             text,
@@ -221,14 +226,17 @@ fn resolve_destination(sample: &PilotAlertObservation, destination: &str) -> Res
     {
         return Ok(exact.id.clone());
     }
-    let label = destination.trim().to_uppercase();
+    // Match the compatibility path's Unicode simple case folding.
+    let pattern = format!(r"\A{}\z", regex::escape(destination.trim()));
+    let label = regex::RegexBuilder::new(&pattern)
+        .case_insensitive(true)
+        .build()
+        .map_err(|_| json!({"result":"invalid"}))?;
     let matches: Vec<_> = sample
         .destinations
         .iter()
         .filter(|item| {
-            !item.id.is_empty()
-                && !item.label.is_empty()
-                && item.label.trim().to_uppercase() == label
+            !item.id.is_empty() && !item.label.is_empty() && label.is_match(item.label.trim())
         })
         .collect();
     match matches.as_slice() {
@@ -247,6 +255,27 @@ fn resolve_destination(sample: &PilotAlertObservation, destination: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn destination_labels_use_unicode_simple_case_folding() {
+        use kiki_core::mission_context::PilotAlertDestination;
+        let sample = PilotAlertObservation {
+            destinations: [("marker-a", "Straße"), ("marker-b", "Strasse")]
+                .into_iter()
+                .map(|(id, label)| PilotAlertDestination {
+                    id: id.to_owned(),
+                    label: label.to_owned(),
+                    eta_minutes: None,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolve_destination(&sample, " STRASSE ").unwrap(),
+            "marker-b"
+        );
+        assert_eq!(resolve_destination(&sample, "STRAẞE").unwrap(), "marker-a");
+    }
 
     #[test]
     fn warning_observations_preserve_partial_baselines_and_recurrence() {

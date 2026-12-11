@@ -2,6 +2,53 @@
   "alpn": "kiki-rio-pair/1+conversation/1",
   "wire_cases": [
     {
+      "id": "core_owner_notice_rejects_leading_zero",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "core_relay_notice",
+        "provider_id": "00000000000000000000000000000001",
+        "publication_id": "00000000000000000000000000000001",
+        "scope_id": "00000000000000000000000000000002",
+        "sequence": "01",
+        "op": "queue",
+        "notice_id": "00000000000000000000000000000001",
+        "text": "Fixture threshold reached."
+      }
+    },
+    {
+      "id": "core_owner_notice_rejects_overflow",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "core_relay_notice",
+        "provider_id": "00000000000000000000000000000001",
+        "publication_id": "00000000000000000000000000000001",
+        "scope_id": "00000000000000000000000000000002",
+        "sequence": "18446744073709551616",
+        "op": "queue",
+        "notice_id": "00000000000000000000000000000001",
+        "text": "Fixture threshold reached."
+      }
+    },
+    {
+      "id": "core_owner_tool_result_discards_notice",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_result",
+        "provider_id": "00000000000000000000000000000001",
+        "conversation_id": "00000000000000000000000000000002",
+        "publication_id": "00000000000000000000000000000001",
+        "call_id": "1",
+        "result": "executed",
+        "output": {
+          "result": "ok"
+        },
+        "notice_discard_id": "00000000000000000000000000000002"
+      }
+    },
+    {
       "id": "core_owner_notice",
       "direction": "client",
       "valid": true,

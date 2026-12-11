@@ -640,9 +640,13 @@ under an old scope cannot act in the next operation. Integration evaluates
 condition samples locally and sends a notice only for an armed condition.
 Each notice carries the scope and a strictly increasing sequence. Rio queues
 at most 64 notices and reports selection for speech or a full queue. Selection
-acknowledges the notice lifecycle before speech starts. The pending item can
-be discarded by ID before selection. The original Core relay call identity
-settles an already dispatched tool after retirement.
+acknowledges the notice lifecycle before speech starts. A successful tool
+cancellation or replacement discards pending notices in the same result.
+Integration keeps at most 64 outstanding notices and coalesces repeated
+warnings for an alert that already has a pending notice when capacity is
+reached. A one-shot condition stays armed until there is room to queue it.
+The original Core relay call identity settles an already dispatched tool
+after retirement.
 
 Peers without the extension retain the compatibility condition tools. A peer
 with the extension still forwards the legacy note projection while Rio owns

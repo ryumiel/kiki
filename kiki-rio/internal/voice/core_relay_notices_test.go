@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -200,6 +201,21 @@ func TestRelayNoticeScopeRetiresUnsentCallsAndLeavesWritingCallsToSettle(t *test
 	if err := s.acceptRelayNotice(p, notice); err != nil || len(op.pendingTimerSpeech) != 1 {
 		t.Fatal("duplicate notice entered the queue", op.pendingTimerSpeech, err)
 	}
+	cancel := relay.state.queue(s.shared.id, publication)
+	cancel.moduleScope = scope
+	if !cancel.beginWrite() {
+		t.Fatal("failed to dispatch cancel invocation")
+	}
+	receipt := object{"type": coreRelayResult, "provider_id": reference, "publication_id": reference,
+		"conversation_id": s.shared.id, "call_id": strconv.FormatUint(cancel.ref.call, 10),
+		"result": "executed", "output": object{"result": "ok"}, "notice_discard_id": reference}
+	if err := s.handleCoreRelay(p, command{kind: coreRelayResult, data: receipt}); err != nil || len(op.pendingTimerSpeech) != 0 {
+		t.Fatal("successful cancellation retained its pending notice", op.pendingTimerSpeech, err)
+	}
+	notice["sequence"] = "2"
+	if err := s.acceptRelayNotice(p, notice); err != nil || len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("replacement notice did not enter its scope", op.pendingTimerSpeech, err)
+	}
 	s.operation = nil
 	s.syncCoreRelayNoticeScopes()
 	if len(op.pendingTimerSpeech) != 0 || queued.beginWrite() {
@@ -208,8 +224,21 @@ func TestRelayNoticeScopeRetiresUnsentCallsAndLeavesWritingCallsToSettle(t *test
 	if !relay.state.acceptResult(writing.ref) || relay.state.acceptResult(writing.ref) {
 		t.Fatal("writing result did not settle once on its original identity")
 	}
-	notice["sequence"] = "2"
+	notice["sequence"] = "3"
 	if err := s.acceptRelayNotice(p, notice); err != nil || len(op.pendingTimerSpeech) != 0 {
 		t.Fatal("retired scope admitted a late notice", op.pendingTimerSpeech, err)
+	}
+	s.operation = op
+	s.syncCoreRelayNoticeScopes()
+	replacementScope := relay.noticeScope.id
+	notice["scope_id"] = replacementScope
+	if err := s.acceptRelayNotice(p, notice); err != nil || len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("replacement scope did not accept a notice", op.pendingTimerSpeech, err)
+	}
+	s.detachCoreRelay(p)
+	if p.coreRelay != nil || len(op.pendingTimerSpeech) != 0 || !slices.ContainsFunc(out, func(frame object) bool {
+		return frame["retired_scope_id"] == replacementScope
+	}) {
+		t.Fatal("detached owner retained notice capacity or missed retirement", op.pendingTimerSpeech, out)
 	}
 }

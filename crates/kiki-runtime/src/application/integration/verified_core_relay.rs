@@ -501,6 +501,8 @@ impl VerifiedCoreRelay {
                     .ok_or(io::ErrorKind::InvalidData)?;
                 if message["type"] == "core_relay_notice_status" {
                     delivery.status(message);
+                } else if message.get("retired_scope_id").is_some() {
+                    delivery.retire_scope(conversation, message);
                 } else if let Phase::Active {
                     reference, local, ..
                 } = &self.phase
@@ -590,7 +592,11 @@ impl VerifiedCoreRelay {
                 return Ok(reply);
             }
             reply["result"] = json!("executed");
-            reply["output"] = delivery.invoke(message, &current.alert_observation)?;
+            let (output, discarded) = delivery.invoke(message, &current.alert_observation)?;
+            reply["output"] = output;
+            if let Some(id) = discarded {
+                reply["notice_discard_id"] = json!(id);
+            }
             return Ok(reply);
         }
         if !allows_invocation(local, message) {
@@ -1342,6 +1348,74 @@ mod tests {
             }))
         );
         assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());
+    }
+
+    #[test]
+    fn notice_retirement_during_recovery_publication_requeues_unselected_work() {
+        let mut local = fixture_runtime("fixture-core", Arc::new(AtomicUsize::new(0)));
+        local.alert_observation = json!({"current_destination_id":null,"omitted_count":0,
+            "destinations":[],"fuel_lb":50.0,"warning_states":{},"note_observation":null});
+        let mission = local.mission.clone();
+        let source = Arc::new(Mutex::new(local));
+        let observed = source.clone();
+        let mut relay = VerifiedCoreRelay {
+            local: Box::new(move || Some(observed.lock().unwrap().clone())),
+            gate: CoreRelayWriteGate::default(),
+            publish_activity_definition: true,
+            condition_delivery: Some(ConditionDelivery::default()),
+            phase: Phase::Idle { previous: None },
+        };
+        let publish_reply = |request, publication| {
+            json!({
+                "type":"core_relay_publish_reply","request_id":request,"result":"ok",
+                "provider_id":"provider","publication_id":publication
+            })
+        };
+        let open = |publication, scope| {
+            json!({
+                "type":"core_relay_notice_scope","conversation_id":"conversation",
+                "provider_id":"provider","publication_id":publication,"scope_id":scope,
+                "operation_id":"fixture-operation","activity_revision":"1"
+            })
+        };
+        relay.refresh("conversation", || Some(1)).unwrap();
+        relay
+            .receive("conversation", &publish_reply(1, "p1"))
+            .unwrap();
+        relay.receive("conversation", &open("p1", "s1")).unwrap();
+        let result = relay.receive("conversation", &json!({
+            "type":"core_relay_invoke","conversation_id":"conversation","provider_id":"provider",
+            "publication_id":"p1","call_id":"1","scope_id":"s1","capability_id":"set_condition_alert",
+            "read_only":false,"arguments":{"kind":"fuel","threshold":100.0}
+        })).unwrap().unwrap();
+        assert_eq!(result["output"]["result"], "ok");
+        let notice = relay.refresh("conversation", || Some(2)).unwrap().unwrap();
+        assert_eq!(notice["scope_id"], "s1");
+
+        source.lock().unwrap().mission = MissionObservation::Unavailable;
+        relay.refresh("conversation", || Some(2)).unwrap();
+        relay
+            .receive("conversation", &publish_reply(2, "p2"))
+            .unwrap();
+        source.lock().unwrap().mission = mission;
+        relay.refresh("conversation", || Some(3)).unwrap();
+        relay
+            .receive(
+                "conversation",
+                &json!({
+                    "type":"core_relay_notice_scope","conversation_id":"conversation",
+                    "provider_id":"provider","publication_id":"p1","retired_scope_id":"s1"
+                }),
+            )
+            .unwrap();
+        relay
+            .receive("conversation", &publish_reply(3, "p3"))
+            .unwrap();
+        relay.receive("conversation", &open("p3", "s2")).unwrap();
+        let recovered = relay.refresh("conversation", || Some(4)).unwrap().unwrap();
+        assert_eq!(recovered["scope_id"], "s2");
+        assert_eq!(recovered["notice_id"], notice["notice_id"]);
+        assert_eq!(recovered["text"], notice["text"]);
     }
 
     #[test]

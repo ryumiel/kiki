@@ -23,7 +23,7 @@ type relayNotice struct {
 
 func validCoreRelayNotice(m object) bool {
 	if !operation(m["provider_id"]) || relayPublicationID(m["publication_id"]) == 0 ||
-		!operation(m["scope_id"]) || !operation(m["notice_id"]) || relayWireID(m["sequence"]) == 0 {
+		!operation(m["scope_id"]) || !operation(m["notice_id"]) || !validCapabilityCallID(m["sequence"]) {
 		return false
 	}
 	switch m["op"] {
@@ -97,26 +97,9 @@ func (s *voiceService) syncCoreRelayNoticeScopes() {
 		if !active && scope.id == "" {
 			continue
 		}
-		frame := object{"type": "core_relay_notice_scope", "conversation_id": s.shared.id,
-			"provider_id": relay.state.provider, "publication_id": fmt.Sprintf("%032x", relay.state.current.id)}
-		if scope.id != "" {
-			frame["retired_scope_id"] = scope.id
-			frame["publication_id"] = fmt.Sprintf("%032x", scope.publication)
-			if scope.operation != nil {
-				scope.operation.pendingTimerSpeech = slices.DeleteFunc(scope.operation.pendingTimerSpeech, func(event timerExpired) bool {
-					return event.relayNotice != nil && event.relayNotice.scope == scope.id
-				})
-			}
-			for _, call := range relay.state.pending {
-				if call.moduleScope == scope.id && call.state.CompareAndSwap(coreRelayQueued, coreRelayRetired) {
-					relay.state.finishRetirement(call, false)
-				}
-			}
-			*scope = relayNoticeScope{}
-			if err := p.send(frame); err != nil {
-				s.detach(p)
-				continue
-			}
+		if err := s.retireRelayNoticeScope(p, relay); err != nil {
+			s.detach(p)
+			continue
 		}
 		if active {
 			*scope = relayNoticeScope{id: newConversationID(), publication: relay.state.current.id,
@@ -129,6 +112,31 @@ func (s *voiceService) syncCoreRelayNoticeScopes() {
 			}
 		}
 	}
+}
+
+func (s *voiceService) retireRelayNoticeScope(p *voiceAttachment, relay *attachedCoreRelay) error {
+	scope := relay.noticeScope
+	if scope.id == "" {
+		return nil
+	}
+	relay.noticeScope = relayNoticeScope{}
+	scope.discard("")
+	for _, call := range relay.state.pending {
+		if call.moduleScope == scope.id && call.state.CompareAndSwap(coreRelayQueued, coreRelayRetired) {
+			relay.state.finishRetirement(call, false)
+		}
+	}
+	return p.send(object{"type": "core_relay_notice_scope", "conversation_id": s.shared.id,
+		"provider_id": relay.state.provider, "publication_id": fmt.Sprintf("%032x", scope.publication),
+		"retired_scope_id": scope.id})
+}
+
+func (scope relayNoticeScope) discard(id string) {
+	op := scope.operation
+	op.pendingTimerSpeech = slices.DeleteFunc(op.pendingTimerSpeech, func(event timerExpired) bool {
+		notice := event.relayNotice
+		return notice != nil && notice.scope == scope.id && (id == "" || notice.id == id)
+	})
 }
 
 func (s *voiceService) acceptRelayNotice(p *voiceAttachment, m object) error {
@@ -148,9 +156,7 @@ func (s *voiceService) acceptRelayNotice(p *voiceAttachment, m object) error {
 	event := &relayNotice{peer: p, scope: scope.id, id: m["notice_id"].(string), sequence: m["sequence"].(string)}
 	pending := &s.operation.pendingTimerSpeech
 	if m["op"] == "discard" {
-		*pending = slices.DeleteFunc(*pending, func(e timerExpired) bool {
-			return e.relayNotice != nil && e.relayNotice.scope == event.scope && e.relayNotice.id == event.id
-		})
+		scope.discard(event.id)
 		return nil
 	}
 	count := 0

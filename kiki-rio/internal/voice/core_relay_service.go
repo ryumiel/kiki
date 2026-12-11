@@ -179,6 +179,7 @@ func (s *voiceService) detachCoreRelay(p *voiceAttachment) {
 		if s.operation != nil && s.activities.selection.hasCore() && s.activities.selection.core == relay.binding {
 			s.operation.reconcileApplication(nil, true)
 		}
+		_ = s.retireRelayNoticeScope(p, relay)
 		p.coreRelay = nil
 		s.retireCoreRelayReadSpeech(relay, relay.state.current.id)
 		if receipt := relay.receipt; receipt != nil && receipt.waiting != nil {
@@ -342,7 +343,18 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 	case coreRelayResult:
 		ref := coreRelayCallRef{provider: m["provider_id"].(string), conversation: m["conversation_id"].(string),
 			publication: relayPublicationID(m["publication_id"]), call: relayWireID(m["call_id"])}
+		call := relay.state.pending[ref.call]
+		discard, discardsNotice := m["notice_discard_id"].(string)
+		if discardsNotice && call != nil && call.ref == ref && call.moduleScope == "" {
+			return errWire
+		}
 		if ref.conversation == s.shared.id && relay.state.acceptResult(ref) {
+			scope := relay.noticeScope
+			if discardsNotice && scope.id == call.moduleScope && s.currentRelayNoticeScope(p) &&
+				scope.operation == s.operation && scope.publication == ref.publication &&
+				scope.activity == s.activities.selectionRevision {
+				scope.discard(discard)
+			}
 			if validity, present := m["observation_validity"]; present {
 				relay.validity = relayObservationValidity(validity)
 				s.retireInvalidCoreRelayReadSpeech(relay)

@@ -2371,7 +2371,8 @@
             },
             "observation_validity": {
               "$ref": "#/definitions/observation_validity"
-            }
+            },
+            "notice_discard_id": { "$ref": "#/definitions/conversation_id" }
           },
           "required": [
             "type",
@@ -2382,6 +2383,11 @@
             "result",
             "output"
           ],
+          "if": {
+            "required": ["notice_discard_id"],
+            "properties": { "notice_discard_id": {} }
+          },
+          "then": { "properties": { "observation_validity": false } },
           "additionalProperties": false
         }
       ]
