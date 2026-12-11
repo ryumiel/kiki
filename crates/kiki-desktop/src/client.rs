@@ -1,4 +1,7 @@
 //! Desktop projection of the bounded native Rio attachment.
+#[cfg(any(windows, target_os = "macos"))]
+#[path = "client_markdown_inspector.rs"]
+mod markdown_inspector;
 #[cfg(not(target_os = "ios"))]
 use crate::bootstrap::ApplicationRole;
 use crate::client_state::{Observation, SnapshotSource};
@@ -43,6 +46,8 @@ pub use kiki_desktop_contracts::client::{TranscriptEntry, TranscriptRole};
 pub struct ClientState {
     inner: Arc<SnapshotSource>,
     observation: Observation,
+    #[cfg(any(windows, target_os = "macos"))]
+    markdown: markdown_inspector::Inspector,
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     targets: Mutex<std::collections::HashMap<Endpoint, String>>,
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
@@ -110,6 +115,28 @@ impl ClientState {
         self.private_task_attachment().map(|(_, owner)| owner)
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) async fn markdown_inspector(
+        &self,
+        owner: &PrivateTaskOwner,
+        action: kiki_desktop_contracts::markdown_inspector::MarkdownInspectorAction,
+    ) -> Result<
+        kiki_desktop_contracts::markdown_inspector::MarkdownInspectorView,
+        DesktopCommandError,
+    > {
+        use kiki_desktop_contracts::markdown_inspector::MarkdownInspectorAction::*;
+        self.require_private_task_owner(owner)?;
+        let view = match action {
+            Grant { source } => self.markdown.grant(self, owner, source).await,
+            Refresh => self.markdown.refresh(self, owner).await,
+            Summarize => self.markdown.summarize(self, owner).await,
+            Inspect => self.markdown.inspect(self, owner).await,
+            Revoke => self.markdown.revoke(self, owner).await,
+        }?;
+        self.require_private_task_owner(owner)?;
+        Ok(view)
+    }
+
     /// Submit, inspect or cancel a task on its original protected attachment.
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub async fn client_private_task(
@@ -117,6 +144,19 @@ impl ClientState {
         owner: &PrivateTaskOwner,
         operation: PrivateTaskOperation,
     ) -> Result<PrivateTaskReply, DesktopCommandError> {
+        let receive = self.begin_private_task(owner, operation)?;
+        self.finish_private_task(owner, receive).await
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    fn begin_private_task(
+        &self,
+        owner: &PrivateTaskOwner,
+        operation: PrivateTaskOperation,
+    ) -> Result<
+        tokio::sync::oneshot::Receiver<Result<PrivateTaskReply, DesktopCommandError>>,
+        DesktopCommandError,
+    > {
         let (transport, scope) = self.private_task_attachment()?;
         if owner != &scope {
             return Err(denied("The Rio task owner changed"));
@@ -128,13 +168,31 @@ impl ClientState {
             operation,
             send,
         ))?;
+        Ok(receive)
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    async fn finish_private_task(
+        &self,
+        owner: &PrivateTaskOwner,
+        receive: tokio::sync::oneshot::Receiver<Result<PrivateTaskReply, DesktopCommandError>>,
+    ) -> Result<PrivateTaskReply, DesktopCommandError> {
         let result = receive
             .await
             .map_err(|_| denied("The Rio task owner changed"))?;
+        self.require_private_task_owner(owner)?;
+        result
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    fn require_private_task_owner(
+        &self,
+        owner: &PrivateTaskOwner,
+    ) -> Result<(), DesktopCommandError> {
         if owner != &self.private_task_owner()? {
             return Err(denied("The Rio task owner changed"));
         }
-        result
+        Ok(())
     }
 
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
@@ -472,6 +530,8 @@ impl ClientState {
         Self {
             observation: Observation::new(&inner),
             inner,
+            #[cfg(any(windows, target_os = "macos"))]
+            markdown: markdown_inspector::Inspector::default(),
             #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
             targets: Default::default(),
             #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
@@ -1147,6 +1207,36 @@ fn mode_is_bound(snapshot: &ClientSnapshot) -> bool {
 
 fn denied(message: &str) -> DesktopCommandError {
     DesktopCommandError::state(DesktopErrorCode::ClientUnavailable, message)
+}
+
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+pub(crate) async fn client_markdown_inspector(
+    window: tauri::Webview,
+    state: State<'_, ClientState>,
+    epoch: String,
+    conversation_id: String,
+    action: kiki_desktop_contracts::markdown_inspector::MarkdownInspectorAction,
+) -> Result<kiki_desktop_contracts::markdown_inspector::MarkdownInspectorView, DesktopCommandError>
+{
+    if window.label() != "main" {
+        return Err(denied("Use the Markdown inspector from the main window"));
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    return state
+        .markdown_inspector(
+            &PrivateTaskOwner {
+                epoch,
+                conversation: conversation_id,
+            },
+            action,
+        )
+        .await;
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (state, epoch, conversation_id, action);
+        Err(denied("The Markdown inspector requires Windows or macOS"))
+    }
 }
 
 #[cfg(not(target_os = "ios"))]

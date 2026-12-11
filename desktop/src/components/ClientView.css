@@ -314,3 +314,11 @@
   color: #acbdce;
   font-size: 11px;
 }
+.client-markdown-inspector {
+  max-height: min(35vh, 16rem);
+  overflow-y: auto;
+}
+
+.client-markdown-inspector label {
+  display: block;
+}

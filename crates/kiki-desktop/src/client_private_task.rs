@@ -1,4 +1,7 @@
 use crate::error::DesktopCommandError;
+pub use kiki_desktop_contracts::markdown_inspector::{
+    PrivateTaskDispatch as Dispatch, PrivateTaskStatus as Status,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
@@ -8,7 +11,7 @@ pub(super) const REQUEST: &str = "session_private_task_request";
 pub(super) const REPLY: &str = "session_private_task_reply";
 
 /// Scope captured before a source operation. Reconnection requires a new scope.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Owner {
     pub(crate) epoch: String,
     pub(crate) conversation: String,
@@ -46,29 +49,6 @@ impl Operation {
         payload["conversation_id"] = json!(conversation);
         payload
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Status {
-    Pending,
-    Completed,
-    Cancelled,
-    Timeout,
-    Failed,
-    Busy,
-    Unsupported,
-    Expired,
-    Unknown,
-    Conflict,
-    Stale,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Dispatch {
-    Unclaimed,
-    Claimed,
 }
 
 /// A private status or terminal record for the requested sequence.

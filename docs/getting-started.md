@@ -984,6 +984,36 @@ checks that the listener has closed. All state is below the worktree's
 `.ephemeral` directory. The test uses synthetic audio and measures file-sink
 delivery. Physical audio routing requires its usual platform check.
 
+### Private Markdown summaries
+
+Open **Private Markdown summary** in the native Frontend conversation after
+connecting to a paired Rio on Windows or macOS. Enter a source name, the absolute
+path to a local checkout with its own `.git` directory, its local branch, and one
+repository-relative `.md` or `.markdown` path. The application's PATH must
+include Git 2.45 or newer, or a Git build with `--no-lazy-fetch` support.
+**Grant read access** reads the committed UTF-8 file and rejects NUL bytes.
+**Summarize with Rio**
+sends the committed snapshot to the configured provider through Rio's
+[session-private model feature](ipc/rio-voice-v3.md#session-private-model-tasks).
+The summary appears in the inspector for that attachment and conversation.
+
+Update the local branch outside Kiki, then choose **Refresh snapshot** to read
+its new commit. The inspector labels a summary as from an earlier snapshot when
+the selected file changes. An unrelated commit preserves summary freshness.
+Refresh by itself performs no model call. **Revoke access** immediately removes
+the snapshot and result from the inspector and confirms cancellation with Rio
+when a task is pending. The checkout and the public conversation keep their
+existing state.
+
+For the Windows transport test, build the [native test worker](#protected-frontend-file-audio-handoff-on-windows),
+set `KIKI_TEST_PRIVATE_TASK_FRONTEND` to its absolute executable path, and run
+the following from `kiki-rio/`. The fixture uses a synthetic Git repository, an
+inert model, and the software audio sink.
+
+```powershell
+go test -mod=readonly ./internal/voice -run '^Test(NativeSessionPrivateTaskDuringPublicPlayback|SessionPrivateTask)' -count=1
+```
+
 ### Shared state fixtures
 
 Standalone contract validation generates the Rust fixture at

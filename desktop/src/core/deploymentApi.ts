@@ -2,6 +2,8 @@ import type { BootstrapSnapshot } from "../contracts/BootstrapSnapshot";
 import type { ClientSnapshot } from "../contracts/ClientSnapshot";
 import type { ConfirmationOperation } from "../contracts/ConfirmationOperation";
 import type { DeploymentMode } from "../contracts/DeploymentMode";
+import type { MarkdownInspectorAction } from "../contracts/MarkdownInspectorAction";
+import type { MarkdownInspectorView } from "../contracts/MarkdownInspectorView";
 import type { NativeOwnedEffectKind } from "../contracts/NativeOwnedEffectKind";
 import type { NativeOwnedEffectRequest } from "../contracts/NativeOwnedEffectRequest";
 import type { NativeOwnedEffectReservation } from "../contracts/NativeOwnedEffectReservation";
@@ -19,6 +21,16 @@ export const restoreGeneral = (epoch: string, generation: number) =>
     restore: [epoch, generation],
   });
 export const endClient = () => invokeCommand<ClientSnapshot>("client_end");
+export const markdownInspector = (
+  epoch: string,
+  conversationId: string,
+  action: MarkdownInspectorAction,
+) =>
+  invokeCommand<MarkdownInspectorView>("client_markdown_inspector", {
+    epoch,
+    conversationId,
+    action,
+  });
 export const restartClientConversation = (
   epoch: string,
   conversationId: string,

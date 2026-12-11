@@ -75,6 +75,7 @@ fn file_audio_frontend_driver() {
     );
     client.set_transport_fixture(Arc::clone(&worker));
     let mut private_owner = None;
+    let mut markdown_owner = None;
     let mut base_identity = None;
 
     for line in lines {
@@ -94,6 +95,30 @@ fn file_audio_frontend_driver() {
                 "error": result.as_ref().err().map(|error| &error.message),
                 "result": result.ok(),
             }));
+            continue;
+        }
+        if let Some(payload) = operation.strip_prefix("markdown ") {
+            let requested = serde_json::from_str(payload).expect("valid Markdown inspector action");
+            let owner = client
+                .private_task_owner()
+                .expect("authorized Markdown owner");
+            let result =
+                tauri::async_runtime::block_on(client.markdown_inspector(&owner, requested));
+            markdown_owner = Some(owner);
+            emit(json!({
+                "event": "markdown", "ok": result.is_ok(),
+                "error": result.as_ref().err().map(|error| &error.message),
+                "result": result.ok(),
+            }));
+            continue;
+        }
+        if operation == "markdown-stale" {
+            let owner = markdown_owner.as_ref().expect("previous Markdown owner");
+            let result = tauri::async_runtime::block_on(client.markdown_inspector(
+                owner,
+                kiki_desktop_contracts::markdown_inspector::MarkdownInspectorAction::Inspect,
+            ));
+            emit(json!({"event":"markdown-stale","ok":result.is_err()}));
             continue;
         }
         if operation == "private-task-recover" {
@@ -184,9 +209,10 @@ fn file_audio_frontend_driver() {
                     .expect("native Start channel")
                     .map(|()| snapshot.lock().clone())
             }
-            "start" | "press" | "release" | "select" => {
+            "start" | "end" | "press" | "release" | "select" => {
                 let command = match operation.as_str() {
                     "start" => Command::Start(tx),
+                    "end" => Command::End(Some(tx)),
                     "press" => Command::Ptt(true, tx),
                     "release" => Command::Ptt(false, tx),
                     "select" => {

@@ -38,6 +38,7 @@ import { AudioStatusPanel } from "./AudioStatusPanel";
 import { ConversationView } from "./ConversationView";
 import { conversationDisplay } from "./conversationDisplay";
 import { DeploymentSettings } from "./DeploymentSettings";
+import { MarkdownInspector } from "./MarkdownInspector";
 import { RioActivityControls } from "./RioActivityControls";
 import { ConversationPromptSettings } from "./settings/ConversationPromptSettings";
 import { HostRioPairing } from "./settings/HostRioPairing";
@@ -534,6 +535,15 @@ export function ClientView({
       error={error ?? connection.error}
       recovery={recovery}
       audioStatus={eligible ? <AudioStatusPanel /> : null}
+      privateInspector={
+        !ios && eligible && rioSettingsEpoch && sharedConversation ? (
+          <MarkdownInspector
+            key={JSON.stringify([transcriptSource, sharedConversation])}
+            epoch={rioSettingsEpoch}
+            conversationId={sharedConversation}
+          />
+        ) : undefined
+      }
       activityControls={
         eligible &&
         !connecting &&

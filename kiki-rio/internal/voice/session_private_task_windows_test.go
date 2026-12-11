@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -27,6 +29,10 @@ func TestNativeSessionPrivateTaskDuringPublicPlayback(t *testing.T) {
 	started := make(chan string, 4)
 	retired := make(chan struct{})
 	releaseLate := make(chan struct{}, 1)
+	beforeClaim, resumeClaim := make(chan struct{}, 1), make(chan struct{})
+	finishTraining := make(chan struct{})
+	var holdClaim atomic.Bool
+	var modelCalls atomic.Int32
 	defer func() {
 		select {
 		case releaseLate <- struct{}{}:
@@ -36,10 +42,40 @@ func TestNativeSessionPrivateTaskDuringPublicPlayback(t *testing.T) {
 	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
 		return host.Protect(ln, func(admit func() string) string { return admit() })
 	}, nil, func(cfg *serviceConfig) {
+		cfg.beforePrivateTaskClaim = func(ctx context.Context) {
+			if holdClaim.Load() {
+				beforeClaim <- struct{}{}
+				select {
+				case <-resumeClaim:
+				case <-t.Context().Done():
+				}
+			}
+		}
+		cfg.activityModel = func(context.Context, int, string, string, object, func(string) bool) (object, error) {
+			t.Error("private summary used the activity model")
+			return nil, context.Canceled
+		}
+		cfg.activitySpeech = func(context.Context, string, bool) ([]byte, error) {
+			t.Error("private summary used activity speech")
+			return nil, context.Canceled
+		}
+		cfg.activityAudio = func(context.Context) (activityAudioSession, error) {
+			t.Error("private summary requested activity audio")
+			return nil, context.Canceled
+		}
 		cfg.privateTaskModel = func(ctx context.Context, _, snapshot string) (string, error) {
+			modelCalls.Add(1)
 			started <- snapshot
 			if snapshot == "Garden inventory" {
 				return "Private inventory result", nil
+			}
+			if snapshot == "Training inventory" {
+				select {
+				case <-finishTraining:
+					return "Private Training result", nil
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
 			}
 			<-ctx.Done()
 			if snapshot == "Finish after replacement" {
@@ -63,6 +99,26 @@ func TestNativeSessionPrivateTaskDuringPublicPlayback(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	repository := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(f.ctx, "git", append([]string{"-C", repository}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("synthetic Git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	commit := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repository, path), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		git("add", "--", path)
+		git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--no-gpg-sign", "-m", "Synthetic fixture")
+	}
+	git("init", "--initial-branch=main")
+	commit("garden.md", "Garden inventory")
 	cmd := exec.CommandContext(f.ctx, worker, "--exact", "client_transport::client_transport_file_audio_driver::file_audio_frontend_driver", "--ignored", "--nocapture")
 	cmd.Env = append(os.Environ(), "KIKI_FILE_AUDIO_FRONTEND="+root, "KIKI_FILE_AUDIO_PCM="+filepath.Join(root, "output.pcm"),
 		"KIKI_FILE_AUDIO_ADDRESS="+f.ln.Addr().String(), "KIKI_FILE_AUDIO_LABEL=A")
@@ -120,13 +176,22 @@ func TestNativeSessionPrivateTaskDuringPublicPlayback(t *testing.T) {
 		}
 		return request("private-task " + string(raw))["result"].(object)
 	}
-	submit := func(seq, deadline int, snapshot string) {
+	markdown := func(fields object) object {
 		t.Helper()
-		fields := privateTaskPayload(snapshot, deadline)
-		fields["op"], fields["sequence"] = "submit", seq
-		if r := task(fields); r["status"] != "pending" {
-			t.Fatal(r)
+		raw, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
 		}
+		return request("markdown " + string(raw))["result"].(object)
+	}
+	inspect := func() object { return markdown(object{"op": "inspect"}) }
+	grant := func() object {
+		return markdown(object{"op": "grant", "source": object{
+			"alias": "Garden", "repository": repository, "branch": "main", "path": "garden.md",
+		}})
+	}
+	waitStarted := func(snapshot string) {
+		t.Helper()
 		select {
 		case got := <-started:
 			if got != snapshot {
@@ -135,6 +200,31 @@ func TestNativeSessionPrivateTaskDuringPublicPlayback(t *testing.T) {
 		case <-f.ctx.Done():
 			t.Fatal("private model did not dispatch")
 		}
+	}
+	submit := func(seq, deadline int, snapshot string) {
+		t.Helper()
+		fields := privateTaskPayload(snapshot, deadline)
+		fields["op"], fields["sequence"] = "submit", seq
+		if r := task(fields); r["status"] != "pending" {
+			t.Fatal(r)
+		}
+		waitStarted(snapshot)
+	}
+	summarize := func(snapshot string) {
+		t.Helper()
+		for f.ctx.Err() == nil {
+			view := markdown(object{"op": "summarize"})
+			switch view["result"].(object)["status"] {
+			case "pending":
+				waitStarted(snapshot)
+				return
+			case "busy":
+				time.Sleep(15 * time.Millisecond)
+			default:
+				t.Fatal(view)
+			}
+		}
+		t.Fatal("native Markdown task did not dispatch")
 	}
 	await := func(seq int, status string) object {
 		t.Helper()
@@ -162,11 +252,33 @@ func TestNativeSessionPrivateTaskDuringPublicPlayback(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	submit(1, 5000, "Garden inventory")
+	if view := request("snapshot")["snapshot"].(object); view["operation_active"] != false || view["shared_activity"].(object)["selection"] != nil {
+		t.Fatalf("expected a conversation without selected activity or media: %v", view)
+	}
+	snapshot := grant()["snapshot"].(object)
+	// The model must receive the committed blob even when a dirty working
+	// tree contains different bytes.
+	if err := os.WriteFile(filepath.Join(repository, "garden.md"), []byte("Uncommitted text"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	summarize("Garden inventory")
 	if r := await(1, "completed"); r["text"] != "Private inventory result" {
 		t.Fatal(r)
 	}
-	submit(2, 18000, "Hold while public voice runs")
+	if r := inspect()["result"].(object); r["text"] != "Private inventory result" || r["old_snapshot"] != false {
+		t.Fatal(r)
+	}
+	commit("unrelated.md", "Unrelated commit")
+	view := markdown(object{"op": "refresh"})
+	if view["snapshot"].(object)["commit"] == snapshot["commit"] || view["result"].(object)["old_snapshot"] != false {
+		t.Fatal(view)
+	}
+	commit("garden.md", "Hold while public voice runs")
+	view = markdown(object{"op": "refresh"})
+	if view["result"].(object)["old_snapshot"] != true || modelCalls.Load() != 1 {
+		t.Fatal(view)
+	}
+	summarize("Hold while public voice runs")
 	request("start")
 	f.watch(f.peers)
 	request("press")
@@ -213,14 +325,77 @@ publicInput:
 	if r := task(object{"op": "status", "sequence": 2}); r["status"] != "pending" || r["dispatch"] != "claimed" {
 		t.Fatalf("public playback did not finish while the private task was still running: %v", r)
 	}
-	if r := task(object{"op": "cancel", "sequence": 2}); r["status"] != "cancelled" || r["dispatch"] != "claimed" {
+	if view := markdown(object{"op": "revoke"}); view["snapshot"] != nil || view["result"] != nil || view["revocation"] != "cancelled_after_dispatch" {
+		t.Fatal(view)
+	}
+	if frame := request("snapshot"); frame["snapshot"].(object)["operation_active"] != true {
+		t.Fatal("private revocation ended the public operation")
+	}
+	request("end")
+	commit("garden.md", "Training inventory")
+	grant()
+	request("workspace training-start")
+	selected := request("snapshot")["snapshot"].(object)["shared_activity"].(object)
+	if selected["selection"] == nil {
+		t.Fatal("native Training was not selected")
+	}
+	summarize("Training inventory")
+	if got := request("snapshot")["snapshot"].(object)["shared_activity"]; !reflect.DeepEqual(got, selected) {
+		t.Fatalf("summary changed selected Training: %v vs %v", got, selected)
+	}
+	request("workspace training-end")
+	if r := inspect()["result"].(object); r["status"] != "pending" {
 		t.Fatal(r)
 	}
+	close(finishTraining)
+	for {
+		r := inspect()["result"].(object)
+		if r["status"] == "completed" && r["text"] == "Private Training result" {
+			break
+		}
+		if r["status"] != "pending" || f.ctx.Err() != nil {
+			t.Fatal(r)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	markdown(object{"op": "revoke"})
+	grant()
+	holdClaim.Store(true)
+	for f.ctx.Err() == nil {
+		view := markdown(object{"op": "summarize"})
+		if view["result"].(object)["status"] == "pending" {
+			break
+		}
+		if view["result"].(object)["status"] != "busy" {
+			t.Fatal(view)
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	select {
+	case <-beforeClaim:
+	case <-f.ctx.Done():
+		t.Fatal("the native Markdown task did not reach dispatch claim")
+	}
+	calls := modelCalls.Load()
+	if view := markdown(object{"op": "revoke"}); view["result"] != nil || view["revocation"] != "cancelled_before_dispatch" {
+		t.Fatal(view)
+	}
+	holdClaim.Store(false)
+	close(resumeClaim)
+	select {
+	case unexpected := <-started:
+		t.Fatalf("revoked snapshot reached the private model: %q", unexpected)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if view := inspect(); view["result"] != nil || modelCalls.Load() != calls {
+		t.Fatal(view)
+	}
+	request("start")
 	busyDeadline := time.Now().Add(2 * time.Second)
 retryBusy:
 	for {
 		fields := privateTaskPayload("Allow the task to time out", 200)
-		fields["op"], fields["sequence"] = "submit", 3
+		fields["op"], fields["sequence"] = "submit", 100
 		switch r := task(fields); r["status"] {
 		case "pending":
 			break retryBusy
@@ -241,11 +416,11 @@ retryBusy:
 	case <-f.ctx.Done():
 		t.Fatal("timeout task did not dispatch")
 	}
-	await(3, "timeout")
+	await(100, "timeout")
 	if frame := request("snapshot"); frame["snapshot"].(object)["operation_active"] != true {
 		t.Fatal("private cancellation or timeout ended the public operation")
 	}
-	submit(4, 5000, "Finish after replacement")
+	submit(101, 5000, "Finish after replacement")
 	request("private-task-recover")
 	select {
 	case <-retired:
@@ -273,11 +448,54 @@ settle:
 			t.Fatal(r)
 		}
 	}
+	waitStarted("Garden inventory")
 	if r := await(1, "completed"); r["text"] != "Private inventory result" {
 		t.Fatal(r)
 	}
-	if r := task(object{"op": "status", "sequence": 4}); r["status"] != "unknown" {
+	if r := task(object{"op": "status", "sequence": 101}); r["status"] != "unknown" {
 		t.Fatal(r)
 	}
-	t.Log("protected Rust client received a private result, played public audio with a private task still pending, and fenced a late result after reconnect")
+	commit("garden.md", "Hold for owner retirement")
+	grant()
+	summarize("Hold for owner retirement")
+	request("private-task-recover")
+	request("markdown-stale")
+	if view := inspect(); view["result"] != nil {
+		t.Fatal(view)
+	}
+	markdown(object{"op": "revoke"})
+
+	rejectGrant := func(path, expected string) {
+		t.Helper()
+		raw, err := json.Marshal(object{"op": "grant", "source": object{
+			"alias": "Bad source", "repository": repository, "branch": "main", "path": path,
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		send("markdown " + string(raw))
+		if frame := event("markdown"); frame["ok"] != false || !strings.Contains(frame["error"].(string), expected) {
+			t.Fatal(frame)
+		}
+	}
+	commit("huge.md", strings.Repeat("x", 12_001))
+	commit("bad.md", string([]byte{0xff}))
+	commit("embedded-null.md", "Markdown with a NUL\x00 byte")
+	rejectGrant("huge.md", "12,000-byte")
+	rejectGrant("bad.md", "UTF-8")
+	calls = modelCalls.Load()
+	rejectGrant("embedded-null.md", "NUL byte")
+	if view := inspect(); view["snapshot"] != nil || view["result"] != nil || modelCalls.Load() != calls {
+		t.Fatalf("rejected Markdown changed the inspector or called the model: %v", view)
+	}
+	rejectGrant("../garden.md", "literal Markdown path")
+	blob := git("hash-object", "-w", "garden.md")
+	git("update-index", "--add", "--cacheinfo", "120000,"+blob+",linked.md")
+	git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--no-gpg-sign", "-m", "Synthetic symlink")
+	rejectGrant("linked.md", "regular committed file")
+	if err := os.WriteFile(filepath.Join(repository, ".git", "commondir"), []byte("..\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rejectGrant("garden.md", "own refs and objects")
+	t.Log("protected Rust inspector used committed Git blobs, distinguished path staleness, ran during public playback and Training, and confirmed revocation before and after dispatch")
 }
