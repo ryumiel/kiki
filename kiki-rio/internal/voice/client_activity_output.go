@@ -13,11 +13,16 @@ func (s *voiceService) reportClientActivityInterruption(delivery *deliveryState,
 		return
 	}
 	delivery.activityInterrupted = true
-	s.ownerFact(output.activity, object{
+	peer, err := s.enqueueOwnerFact(output.activity, object{
 		"event": "interrupted", "media_epoch": strconv.FormatUint(output.media.id, 10),
 		"operation_id": output.media.op.state.id, "turn": strconv.FormatUint(output.turn, 10),
 		"request_id": output.request, "output_id": outputID, "samples": samples,
 	})
+	if err != nil {
+		// Retirement can call this while the event loop is replacing an
+		// epoch. Let the connection's read/write completion own detachment.
+		s.closeConnection(peer.conn)
+	}
 }
 
 type clientActivityModelDelta struct {

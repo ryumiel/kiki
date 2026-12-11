@@ -798,7 +798,10 @@ fn director_preview(arguments: &str) -> Option<Preview> {
                 let candidate = format!("{head}\"text\":\"{text}\"}}");
                 let prefix: DirectorPrefix = serde_json::from_str(&candidate).ok()?;
                 let phrase = prefix.text.trim_end();
-                if prefix.action == "clarify" && !phrase.trim().is_empty() {
+                if prefix.action == "clarify"
+                    && !phrase.trim().is_empty()
+                    && phrase.chars().count() <= 1600
+                {
                     return Some(Preview {
                         action: Action::Clarify,
                         phrase: phrase.to_owned(),

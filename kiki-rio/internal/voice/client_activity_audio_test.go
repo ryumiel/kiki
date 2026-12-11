@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -230,6 +232,55 @@ func TestActivityModelAudioHistoryUsesConfirmedPlaybackOnMediaLoss(t *testing.T)
 				}
 			default:
 				t.Fatal("history remained pending after the attachment retired")
+			}
+		})
+	}
+}
+
+func TestActivityModelAudioFullOwnerQueueDoesNotReenterRetirement(t *testing.T) {
+	for _, path := range []string{"revoke delivery", "before first frame"} {
+		t.Run(path, func(t *testing.T) {
+			conn, peer := net.Pipe()
+			defer conn.Close()
+			defer peer.Close()
+			if err := peer.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			epoch := &deliveryEpoch{}
+			op := &voiceOperation{state: conversation{id: newConversationID()}, writes: make(chan providerAction)}
+			p := &voiceAttachment{conn: conn, epoch: epoch, out: make(chan deliveryItem, 1),
+				capabilityNegotiated: true, capabilityProvider: "fixture-provider",
+				capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})},
+				attachment: &attachment{hello: true, ready: true, output: 1, session: &op.state,
+					activityFeatures: []string{clientActivityFeature, clientActivityOutputFeature}}}
+			p.send = func(message object) error { return p.enqueue(deliveryItem{message: message}) }
+			p.out <- deliveryItem{}
+			p.publication = &capabilityPublication{peer: p}
+			a := &clientActivity{definition: &clientActivityDefinition{publication: p.publication}, incarnation: newConversationID()}
+			audio := &clientActivityModelAudio{stopped: make(chan struct{}), settled: make(chan struct{})}
+			d := &deliveryState{activityOutput: &clientActivityOutput{activity: a, modelAudio: audio, request: 1,
+				media: clientActivityMedia{op: op, peer: p, epoch: epoch, id: 1}}}
+			p.delivery = d
+			s := &voiceService{peers: map[*voiceAttachment]struct{}{p: {}}, current: p, operation: op,
+				fences: make(map[*deliveryEpoch]*voiceAttachment)}
+			s.activities.client = a
+			s.shared.open()
+			var err error
+			if path == "before first frame" {
+				_, err = s.handleInterruption(p, command{kind: "utterance_start", data: object{
+					"request_id": float64(2), "utterance_id": float64(1), "interruption": noStopReport(),
+				}})
+			} else {
+				err = s.revokeDelivery(p)
+			}
+			if err == nil || !d.activityInterrupted || !epoch.revoked.Load() {
+				t.Fatal("full output queue did not signal a fenced retirement")
+			}
+			if _, attached := s.peers[p]; !attached || s.current != p {
+				t.Fatal("failed interruption fact detached inside the delivery transition")
+			}
+			if _, err = peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+				t.Fatalf("owner transport did not close after publication failure: %v", err)
 			}
 		})
 	}

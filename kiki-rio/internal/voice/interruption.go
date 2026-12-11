@@ -163,12 +163,12 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 				if claimed {
 					p.epoch.retiredPlayback = &pendingPlaybackPublication{operation: op, delivery: d, output: p.output}
 				}
+				s.stopActivityPlaybackTimer(op)
+				d.frames.Unlock()
 				if audio := d.activityOutput.modelAudio; audio != nil {
 					audio.finish(0)
 					s.reportClientActivityInterruption(d, p.output, 0)
 				}
-				s.stopActivityPlaybackTimer(op)
-				d.frames.Unlock()
 				if claimed {
 					abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": "interrupted"}
 					if err := p.enqueue(deliveryItem{message: abort, abort: d}); err != nil {

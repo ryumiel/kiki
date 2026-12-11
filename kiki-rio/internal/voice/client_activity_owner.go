@@ -80,16 +80,20 @@ func (s *voiceService) supportsClientActivityOwner() bool {
 }
 
 func (s *voiceService) ownerFact(a *clientActivity, fact object) {
+	if p, err := s.enqueueOwnerFact(a, fact); err != nil {
+		s.detach(p)
+	}
+}
+
+func (s *voiceService) enqueueOwnerFact(a *clientActivity, fact object) (*voiceAttachment, error) {
 	p := a.definition.publication.peer
 	if _, attached := s.peers[p]; !attached || p.publication != a.definition.publication || !p.clientActivityAccess() {
-		return
+		return p, nil
 	}
 	fact["type"] = "client_activity_fact"
 	fact["conversation_id"] = s.shared.id
 	fact["incarnation"] = a.incarnation
-	if err := p.send(fact); err != nil {
-		s.detach(p)
-	}
+	return p, p.send(fact)
 }
 
 func (s *voiceService) drivenActivity() *clientActivity {
