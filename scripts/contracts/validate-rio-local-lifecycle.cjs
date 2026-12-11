@@ -28,6 +28,12 @@ function validateRioLocalLifecycleContract(ajv) {
     impact: "Stopping Rio ends the conversation for everyone.",
   };
   const confirm = { type: "stop", version: 1, instance, revision: "0" };
+  const change = { ...confirm, type: "waitroster" };
+  assert.ok(client(change) && !service(change));
+  assert.ok(!client({ ...change, revision: "01" }));
+  assert.ok(!client({ ...change, instance: "unknown" }));
+  assert.ok(!client({ ...change, id: "extra" }));
+  assert.ok(!client({ type: change.type, version: 1, instance }));
   const retired = { type: "retired", version: 1, instance };
   assert.ok(
     client(query) && service(preview) && client(confirm) && service(retired),

@@ -116,7 +116,8 @@ func TestPendingIncompatibleHelloDoesNotReserveSharedMedia(t *testing.T) {
 	host.tls, host.pin = hostTLSConfig(cert), pin
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	service, _ := serveConversationFixture(t, ctx, host, voice.Lifecycle{})
+	claimed := make(chan struct{}, 1)
+	service, _ := serveObservedConversation(t, ctx, host, voice.Lifecycle{}, claimed)
 	connect := func(credential request) protectedConversationPeer {
 		t.Helper()
 		p, _, err := connectConversationFixture(t, ctx, service.local, pin, credential, deviceConversationProtocol)
@@ -131,22 +132,10 @@ func TestPendingIncompatibleHelloDoesNotReserveSharedMedia(t *testing.T) {
 	bad := connect(incompatible)
 	// Prove the first connection has reached the voice reader while its
 	// incompatible hello is still pending.
-	deadline := time.Now().Add(time.Second)
-	for {
-		var claimed bool
-		host.mu.Lock()
-		ref := EnrollmentRef{incompatible.ID, host.store.state.Installations[incompatible.ID].Generation}
-		for conn := range host.connections[ref] {
-			claimed = claimed || conn.retired != nil
-		}
-		host.mu.Unlock()
-		if claimed {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("first transport never reached the voice reader")
-		}
-		time.Sleep(time.Millisecond)
+	select {
+	case <-claimed:
+	case <-time.After(time.Second):
+		t.Fatal("first transport never reached the voice reader")
 	}
 
 	good := connect(compatible)

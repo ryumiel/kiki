@@ -64,6 +64,16 @@ receipt. On Windows the already-connected requesting instance retains the
 pipe name until it closes. A clean subsequent start can acquire the first pipe
 instance. An admitted Stop continues when its requester disconnects.
 
+## Observe a roster change
+
+After reading ready status, a same-user client can send `waitroster` on that
+connection with version 1 and the instance and revision from the preview.
+Rio returns one current status when the revision changes, including changes
+between the preview and the request. It then closes the connection. A stale
+preview, service shutdown or five seconds without a change ends the wait
+without a reply. Clients must obtain a fresh preview for Stop. Older hosts
+close the connection on an unknown request.
+
 ## Example Stop exchange
 
 The client requests status and Rio replies with a ready instance and an empty

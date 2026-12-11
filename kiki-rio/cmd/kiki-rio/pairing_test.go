@@ -124,42 +124,20 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 	start := func(name, address string) lifecycle.Status {
 		t.Helper()
 		process = command("rio", "-pairing-profile", name, "-listen", address)
-		process.Stdout = io.Discard
-		if err := process.Start(); err != nil {
-			t.Fatal("start test Rio failed")
+		announced := startAndAwaitRIO(t, process, 10*time.Second)
+		body, err := command("rio", "status").Output()
+		var status lifecycle.Status
+		if err != nil || json.Unmarshal(body, &status) != nil || status.State != "ready" || status.PairingProfile != name || status.Address != announced {
+			t.Fatal("foreground readiness did not match protected Rio status")
 		}
-		child := process
-		t.Cleanup(func() {
-			if child.ProcessState == nil {
-				_ = child.Process.Kill()
-				_ = child.Wait()
-			}
-		})
-		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) {
-			body, err := command("rio", "status").Output()
-			var status lifecycle.Status
-			if err == nil && json.Unmarshal(body, &status) == nil && status.State == "ready" {
-				if status.PairingProfile != name {
-					t.Fatal("unexpected Rio instance")
-				}
-				return status
-			}
-			time.Sleep(25 * time.Millisecond)
-		}
-		t.Fatal("protected Rio never published readiness")
-		return lifecycle.Status{}
+		return status
 	}
 	stop := func(expected lifecycle.Status) {
 		t.Helper()
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			raw, err := command("rio", "status").Output()
-			var status lifecycle.Status
-			if err == nil && json.Unmarshal(raw, &status) == nil && status.Clients != nil && len(*status.Clients) == 0 {
-				break
-			}
-			time.Sleep(25 * time.Millisecond)
+		detached, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		if _, err := lifecycle.AwaitEmptyRoster(detached, expected.Instance); err != nil {
+			t.Fatalf("retire CLI clients: %v", err)
 		}
 		if err := lifecycle.Stop(ctx, func(_ context.Context, actual lifecycle.Status) (bool, error) {
 			if actual.Instance != expected.Instance || actual.PairingProfile != expected.PairingProfile {
@@ -582,31 +560,15 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 			t.Setenv("RIO_CODEX_AUTH_PATH", authFixture)
 			process = command("rio", "-provider", "openai", "-pairing-profile", hostA, "-listen", original.Address)
 			var diagnostics bytes.Buffer
-			process.Stdout, process.Stderr = io.Discard, &diagnostics
-			if err := process.Start(); err != nil {
-				t.Fatal(err)
-			}
-			defer func() {
-				if process.ProcessState == nil {
-					_ = process.Process.Kill()
-					_ = process.Wait()
-				}
-			}()
-			var ready lifecycle.Status
-			for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); {
-				if status, err := lifecycle.Inspect(ctx); err == nil && status.State == "ready" {
-					ready = status
-					break
-				}
-				time.Sleep(25 * time.Millisecond)
-			}
-			if ready.PairingProfile != hostA || ready.Provider != "openai" {
+			process.Stderr = &diagnostics
+			announced := startAndAwaitRIO(t, process, 8*time.Second)
+			ready, err := lifecycle.Inspect(ctx)
+			if err != nil || ready.State != "ready" || ready.Address != announced || ready.PairingProfile != hostA || ready.Provider != "openai" {
 				_ = process.Process.Kill()
 				_ = process.Wait()
 				t.Fatalf("managed Training replacement did not report protected OpenAI readiness: %s", diagnostics.String())
 			}
 			observer, write, read := connectCore(profile)
-			defer observer.Close()
 			send(write, map[string]any{"type": "hello", "request_id": 1, "version": 3,
 				"optional_features": []string{"activity-selection/2", "device-capabilities/2",
 					"client-activity/1", "client-activity-owner/1", "client-activity-observer/1"}})
@@ -638,6 +600,9 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 				t.Fatal("reconnected native Training owner reused the retired drill")
 			}
 			assertRetired()
+			if err := observer.Close(); err != nil {
+				t.Fatal(err)
+			}
 			stop(ready)
 		})
 	}
