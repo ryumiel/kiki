@@ -480,8 +480,14 @@ settle:
 	}
 	commit("huge.md", strings.Repeat("x", 12_001))
 	commit("bad.md", string([]byte{0xff}))
+	commit("embedded-null.md", "Markdown with a NUL\x00 byte")
 	rejectGrant("huge.md", "12,000-byte")
 	rejectGrant("bad.md", "UTF-8")
+	calls = modelCalls.Load()
+	rejectGrant("embedded-null.md", "NUL byte")
+	if view := inspect(); view["snapshot"] != nil || view["result"] != nil || modelCalls.Load() != calls {
+		t.Fatalf("rejected Markdown changed the inspector or called the model: %v", view)
+	}
 	rejectGrant("../garden.md", "literal Markdown path")
 	blob := git("hash-object", "-w", "garden.md")
 	git("update-index", "--add", "--cacheinfo", "120000,"+blob+",linked.md")

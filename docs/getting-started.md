@@ -989,8 +989,10 @@ delivery. Physical audio routing requires its usual platform check.
 Open **Private Markdown summary** in the native Frontend conversation after
 connecting to a paired Rio on Windows or macOS. Enter a source name, the absolute
 path to a local checkout with its own `.git` directory, its local branch, and one
-repository-relative `.md` or `.markdown` path. Git must be on the application's
-PATH. **Grant read access** reads the committed file. **Summarize with Rio**
+repository-relative `.md` or `.markdown` path. The application's PATH must
+include Git 2.45 or newer, or a Git build with `--no-lazy-fetch` support.
+**Grant read access** reads the committed UTF-8 file and rejects NUL bytes.
+**Summarize with Rio**
 sends the committed snapshot to the configured provider through Rio's
 [session-private model feature](ipc/rio-voice-v3.md#session-private-model-tasks).
 The summary appears in the inspector for that attachment and conversation.

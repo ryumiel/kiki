@@ -9,6 +9,7 @@ type SourceResult<T> = Result<T, &'static str>;
 pub(super) struct Source {
     alias: String,
     root: PathBuf,
+    executable: PathBuf,
     branch: String,
     path: String,
 }
@@ -49,12 +50,32 @@ impl Source {
         let root = tokio::fs::canonicalize(root)
             .await
             .map_err(|_| "Cannot resolve the local repository")?;
-        Ok(Self {
+        let executable = if cfg!(windows) { "git.exe" } else { "git" };
+        let paths = std::env::var_os("PATH").unwrap_or_default();
+        let executable = std::env::split_paths(&paths)
+            .filter(|directory| directory.is_absolute())
+            .map(|directory| directory.join(executable))
+            .find(|path| path.is_file())
+            .ok_or("Install Git and add it to the application PATH")?;
+        let source = Self {
             alias: input.alias,
             root,
+            executable,
             branch: input.branch,
             path: input.path,
-        })
+        };
+        let mut probe = source.git_command();
+        probe.args(["--no-lazy-fetch", "--version"]);
+        let status = timeout(Duration::from_secs(5), probe.status())
+            .await
+            .map_err(|_| "Local Git took too long to respond")?
+            .map_err(|_| "Cannot start local Git")?;
+        if !status.success() {
+            return Err(
+                "Private Markdown summaries require Git 2.45 or a Git build with --no-lazy-fetch",
+            );
+        }
+        Ok(source)
     }
 
     pub(super) async fn observe(&self) -> SourceResult<Projection> {
@@ -113,6 +134,9 @@ impl Source {
             .ok_or("The selected Markdown path must be a regular committed file")?;
         let blob = oid(blob)?;
         let text = self.git(&["cat-file", "blob", &blob], LIMIT).await?;
+        if text.contains('\0') {
+            return Err("The committed Markdown contains a NUL byte");
+        }
         if text.trim().is_empty() {
             return Err("The committed Markdown is empty");
         }
@@ -131,29 +155,14 @@ impl Source {
         })
     }
 
-    async fn git(&self, args: &[&str], max_bytes: usize) -> SourceResult<String> {
-        let executable = if cfg!(windows) { "git.exe" } else { "git" };
-        let paths = std::env::var_os("PATH").unwrap_or_default();
-        let git = std::env::split_paths(&paths)
-            .filter(|directory| directory.is_absolute())
-            .map(|directory| directory.join(executable))
-            .find(|path| path.is_file())
-            .ok_or("Install Git and add it to the application PATH")?;
-        let mut command = Command::new(git);
+    fn git_command(&self) -> Command {
+        let mut command = Command::new(&self.executable);
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         command
             .current_dir(&self.root)
-            .args([
-                "--no-optional-locks",
-                "--no-replace-objects",
-                "--no-lazy-fetch",
-                "--literal-pathspecs",
-                "--git-dir=.git",
-            ])
-            .args(args)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
+            .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true);
         for (key, _) in std::env::vars_os() {
@@ -172,6 +181,21 @@ impl Source {
         );
         command.env("GIT_TERMINAL_PROMPT", "0");
         command.env("GIT_ALLOW_PROTOCOL", "");
+        command
+    }
+
+    async fn git(&self, args: &[&str], max_bytes: usize) -> SourceResult<String> {
+        let mut command = self.git_command();
+        command
+            .args([
+                "--no-optional-locks",
+                "--no-replace-objects",
+                "--no-lazy-fetch",
+                "--literal-pathspecs",
+                "--git-dir=.git",
+            ])
+            .args(args)
+            .stdout(Stdio::piped());
         let mut child = command.spawn().map_err(|_| "Cannot start local Git")?;
         timeout(Duration::from_secs(5), async {
             let mut bytes = Vec::new();
