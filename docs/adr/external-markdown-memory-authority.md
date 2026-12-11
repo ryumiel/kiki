@@ -27,6 +27,8 @@ of inferring a semantic merge from a clean textual merge.
 
 ## Rationale
 
+See [offline feedback](../specs/feedback.md) for the application of this decision to user reports.
+
 The [synthetic fixture](../../scripts/external-memory-reconciliation.test.mjs)
 uses one bare Git repository and separate human and worker checkouts. The
 worker may propose and publish a replacement of one Markdown path. A local

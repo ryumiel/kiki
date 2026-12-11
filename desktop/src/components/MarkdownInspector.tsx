@@ -97,6 +97,10 @@ export function MarkdownInspector({
             </code>{" "}
             · {view.snapshot.bytes.toLocaleString()} bytes
           </p>
+          <p>
+            Source blob <code>{view.snapshot.blob}</code> · observed{" "}
+            {view.snapshot.observed_at}
+          </p>
           <button
             type="button"
             disabled={busy}

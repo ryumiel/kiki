@@ -13,6 +13,7 @@ import {
 import { DcsObservationView } from "./components/DcsObservationView";
 import { DeploymentSettings } from "./components/DeploymentSettings";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { Feedback } from "./components/Feedback";
 import { FrontendShell } from "./components/FrontendShell";
 import { IntegrationRioActivity } from "./components/IntegrationRioActivity";
 import { IntentTestingTab } from "./components/intents/IntentTestingTab";
@@ -558,6 +559,7 @@ function App({
   }
   return (
     <FrontendShell
+      feedback={bootstrap.config_path !== "ios-client-only" && <Feedback />}
       native={native}
       observation={observation}
       initialView={frontendView ?? undefined}

@@ -1,0 +1,48 @@
+.feedback {
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 16px clamp(16px, 5vw, 64px) 48px;
+  max-width: 52rem;
+  line-height: 1.5;
+}
+.feedback fieldset {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+.feedback input,
+.feedback textarea,
+.feedback button {
+  display: block;
+  padding: 10px;
+  margin: 4px 0 14px;
+  font: inherit;
+  border-radius: 6px;
+  color: inherit;
+  border: 1px solid #69829a;
+  background: #172230;
+}
+.feedback input,
+.feedback textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+.feedback button,
+.feedback summary {
+  cursor: pointer;
+  color: #a9d6ff;
+}
+.feedback button:disabled {
+  opacity: 0.6;
+}
+.feedback details {
+  margin: 12px 0;
+}
+.feedback [role="alert"] {
+  color: #ffb8a8;
+}
+.feedback [role="status"] {
+  color: #8ce4bc;
+}

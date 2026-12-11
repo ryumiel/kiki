@@ -34,6 +34,8 @@ ringbuf = "0.5.2"
 tokio-tungstenite = "0.21"
 futures-util = { workspace = true }
 uuid = { workspace = true }
+sha2 = "0.10"
+tempfile = "3"
 rubato = "0.14"
 opusic-c = "1.5"
 ogg = "0.9"
@@ -46,7 +48,6 @@ kiki-vr = { path = "../kiki-vr" }
 getrandom = "0.3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 ring = "0.17"
-sha2 = "0.10"
 spake2p = { git = "https://github.com/9Reg/spake2p.git", rev = "4644823db62469380d1bdc6876e99fcd66cb32a1" }
 zeroize = { version = "1.8", features = ["alloc"] }
 
