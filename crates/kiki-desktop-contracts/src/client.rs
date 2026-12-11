@@ -72,6 +72,9 @@ pub struct ClientSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typegen", ts(optional))]
     pub shared_activity: Option<crate::activity::Snapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typegen", ts(optional))]
+    pub general_definition_required: Option<bool>,
     pub recovery: String,
     pub restart_required: bool,
 }

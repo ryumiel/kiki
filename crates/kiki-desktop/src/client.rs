@@ -406,6 +406,7 @@ impl ClientState {
             shared_conversation_id: None,
             shared_voice_role: None,
             shared_activity: None,
+            general_definition_required: None,
             recovery: recovery.into(),
             restart_required: false,
         }));
@@ -896,6 +897,25 @@ impl ClientState {
         }
         Self::dispatch(&transport, Command::Start).await
     }
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    async fn restore_general_attached(
+        &self,
+        attachment: String,
+        generation: u32,
+    ) -> Result<ClientSnapshot, DesktopCommandError> {
+        let transport = self
+            .transport
+            .lock()
+            .clone()
+            .ok_or_else(|| denied("Native worker unavailable"))?;
+        #[cfg(windows)]
+        ensure_verified_voice_route(&transport)?;
+        Self::dispatch(&transport, |reply| {
+            Command::RestoreGeneral(attachment, generation, reply)
+        })
+        .await
+    }
+
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub async fn end_attached(&self) -> Result<ClientSnapshot, DesktopCommandError> {
         let Some(transport) = self.transport.lock().clone() else {
@@ -1443,7 +1463,17 @@ fn validate_effect_token(token: &str) -> Result<(), DesktopCommandError> {
 #[tauri::command]
 pub async fn client_start(
     state: State<'_, ClientState>,
+    restore: Option<(String, u32)>,
 ) -> Result<ClientSnapshot, DesktopCommandError> {
+    if let Some((attachment, generation)) = restore {
+        #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+        return state.restore_general_attached(attachment, generation).await;
+        #[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
+        {
+            let _ = (attachment, generation);
+            return Err(denied("Native General restoration is unavailable"));
+        }
+    }
     state.start_attached().await
 }
 #[tauri::command]

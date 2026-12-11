@@ -179,7 +179,11 @@ fn prepare_general(
 
 pub(super) enum Completion {
     Request(Reply),
-    Start { fields: Value, reply: super::Reply },
+    Start {
+        fields: Value,
+        restore_operation: Option<String>,
+        reply: super::Reply,
+    },
 }
 
 pub(super) struct Pending {

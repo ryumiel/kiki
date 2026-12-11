@@ -2367,6 +2367,9 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	g.base = in.base
 	if g.base != nil {
 		g.activityRevision = in.activityRevision
+		if g.base.general && p.capabilityAccess() {
+			g.clock = p.deviceClock()
+		}
 	}
 	g.clientTurn = clientTurn
 	g.programReply = in.programReply
@@ -2400,16 +2403,17 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		op.writes <- action
 		return
 	}
-	if realtime, ok := op.provider.(*realtimeProvider); ok && s.config.mode == "general" && p.capabilityAccess() &&
-		(!realtime.grok || g.base != nil && g.base.general) {
-		g.clock = p.deviceClock()
-		if g.base == nil && g.clock.publication != nil {
-			action.clockTool = deviceClockTool
-			if p.activityAccess() && (g.activityCore == nil || g.activityCore.mission == nil) {
-				action.clockTool = deviceClockFallbackTool
+	if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && s.config.mode == "general" && p.capabilityAccess() {
+		if g.base == nil {
+			g.clock = p.deviceClock()
+			if g.clock.publication != nil {
+				action.clockTool = deviceClockTool
+				if p.activityAccess() && (g.activityCore == nil || g.activityCore.mission == nil) {
+					action.clockTool = deviceClockFallbackTool
+				}
 			}
 		}
-		if !realtime.grok && p.programAccess() {
+		if p.programAccess() {
 			g.refreshProviders = s.refreshProviders()
 			action.programTool, g.programChoices = s.programTool()
 		}
@@ -2798,15 +2802,30 @@ func (s *voiceService) onProvider(f providerFact) {
 		return
 	}
 	p := s.current
-	retiredDefinitionProposal := g.base != nil && !g.base.author.active() &&
-		(f.kind == factEndConversation || f.kind == factSavedProgram)
-	if g.retired || retiredDefinitionProposal || p != g.origin || p.epoch != g.epoch {
+	if !g.retired && p == g.origin && p.epoch == g.epoch && g.base != nil && !g.base.author.active() &&
+		(f.kind == factEndConversation || f.kind == factSavedProgram || f.kind == factRioConversationTool) {
+		// Settle the original delivery without honoring the retired proposal or
+		// asking its provider to continue against an obsolete definition.
+		if p.output != 0 && p.delivery != nil && p.delivery.token == g.token {
+			g.terminal = true
+			g.dcsTerminalItems = f.terminalIDs
+			s.withdrawDCSOutput(p)
+		} else {
+			s.finishGeneration()
+			if p.status("response_completed") != nil {
+				s.detach(p)
+			}
+		}
+		return
+	}
+	if g.retired || p != g.origin || p.epoch != g.epoch {
 		if f.kind == factEndConversation {
 			s.completeRetiredHistory(g, f.part)
 			s.finishGeneration()
 			return
 		}
-		if f.kind == factTerminal || f.kind == factScopedTool || f.kind == factDeviceClock || f.kind == factSavedProgram {
+		if f.kind == factTerminal || f.kind == factScopedTool || f.kind == factDeviceClock ||
+			f.kind == factSavedProgram || f.kind == factRioConversationTool {
 			if g.part.item != "" && g.part != f.part && (!f.cancelled || f.part.item != "") {
 				s.lose()
 			} else {

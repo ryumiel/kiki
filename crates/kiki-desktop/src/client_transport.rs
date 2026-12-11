@@ -192,6 +192,7 @@ pub(crate) enum Command {
     OwnedReserve(OwnedEffectKind, OwnedReply<String>),
     OwnedBegin(String, OwnedReply<()>),
     Start(Reply),
+    RestoreGeneral(String, u32, Reply),
     Ptt(bool, Reply),
     End(Option<Reply>),
     ScopedEnd(Reply),
@@ -563,7 +564,10 @@ impl ClientTransport {
         }
         if matches!(
             command,
-            Command::Start(_) | Command::Ptt(true, _) | Command::Select(..)
+            Command::Start(_)
+                | Command::RestoreGeneral(..)
+                | Command::Ptt(true, _)
+                | Command::Select(..)
         ) && self.owned.lock().retiring
         {
             return Err(unavailable("Native client worker is retiring"));
@@ -1830,10 +1834,43 @@ impl Worker {
                 self.end_fenced = false;
                 self.end_completed = false;
                 if use_native_general && !self.base_definition.is_author() {
-                    self.prepare_general_start(preferences, fields, reply);
+                    self.prepare_general_start(preferences, fields, None, reply);
                 } else {
                     let _ = self.issue("start", fields, Some(reply));
                 }
+            }
+            Command::RestoreGeneral(epoch, generation, reply) => {
+                let expected = {
+                    let snapshot = self.snapshot.lock();
+                    snapshot.operation_generation == generation
+                        && snapshot.general_definition_required == Some(true)
+                };
+                let Some(operation) = self.operation.clone().filter(|_| {
+                    expected
+                        && self.base_definition.general
+                        && self.ready_sent
+                        && !self.end_fenced
+                        && !self.end_in_flight
+                        && self.snapshot.owns_authorized_attachment(&epoch)
+                }) else {
+                    let _ = reply.send(Err(unavailable("The Rio voice operation changed")));
+                    return;
+                };
+                let preferences = match self
+                    .prompt_source
+                    .as_ref()
+                    .map(|read| read(Some(ConversationMode::General)))
+                {
+                    Some(Ok(preferences)) => preferences,
+                    None => None,
+                    Some(Err(_)) => {
+                        let _ = reply.send(Err(unavailable(
+                            "Saved General conversation prompts could not be loaded",
+                        )));
+                        return;
+                    }
+                };
+                self.prepare_general_start(preferences, json!({}), Some(operation), reply);
             }
             Command::Ptt(pressed, reply) => {
                 if self.endpoint.is_v3() {
@@ -2533,7 +2570,13 @@ impl Worker {
                 .is_some_and(|(id, _)| id == conversation)
     }
 
-    fn prepare_general_start(&mut self, preferences: Option<Value>, fields: Value, reply: Reply) {
+    fn prepare_general_start(
+        &mut self,
+        preferences: Option<Value>,
+        fields: Value,
+        restore_operation: Option<String>,
+        reply: Reply,
+    ) {
         let Some((conversation, _)) = self.shared_cursor.ready() else {
             let _ = reply.send(Err(unavailable("The Rio conversation is unavailable")));
             return;
@@ -2546,7 +2589,11 @@ impl Worker {
             expected: None,
             preferences,
         };
-        let completion = client_base_definition::Completion::Start { fields, reply };
+        let completion = client_base_definition::Completion::Start {
+            fields,
+            restore_operation,
+            reply,
+        };
         let conversation = conversation.to_owned();
         self.queue_base_definition(&conversation, operation, completion);
     }
@@ -2645,7 +2692,11 @@ impl Worker {
                 client_base_definition::Completion::Request(reply) => {
                     let _ = reply.send(Ok(frame));
                 }
-                client_base_definition::Completion::Start { fields, reply } => {
+                client_base_definition::Completion::Start {
+                    fields,
+                    restore_operation,
+                    reply,
+                } => {
                     let can_start = frame["result"] == "ok" && self.base_definition.is_author()
                         || frame["result"] == "conflict";
                     #[cfg(target_os = "ios")]
@@ -2657,11 +2708,23 @@ impl Worker {
                         && !self.urgent_end.load(Ordering::Acquire)
                         && !self.stopped.load(Ordering::Acquire)
                     {
-                        let _ = self.issue("start", fields, Some(reply));
+                        if let Some(operation) = restore_operation {
+                            if self.operation.as_deref() == Some(operation.as_str()) {
+                                update_snapshot(&self.snapshot, |snapshot| {
+                                    snapshot.general_definition_required = None;
+                                    snapshot.recovery = "Voice operation ready".into();
+                                });
+                                let _ = reply.send(Ok(self.snapshot.lock().clone()));
+                            } else {
+                                let _ =
+                                    reply.send(Err(unavailable("The Rio voice operation changed")));
+                            }
+                        } else {
+                            let _ = self.issue("start", fields, Some(reply));
+                        }
                     } else {
-                        let _ = reply.send(Err(unavailable(
-                            "Could not start with the Rio General definition",
-                        )));
+                        let _ = reply
+                            .send(Err(unavailable("Could not use the Rio General definition")));
                     }
                 }
             }
@@ -3652,6 +3715,7 @@ impl Worker {
             snapshot.operation_active = operation.is_some();
             if operation.is_none() || operation != local_operation {
                 snapshot.provider_ready = false;
+                snapshot.general_definition_required = None;
             }
         });
     }
@@ -4199,10 +4263,23 @@ impl Worker {
             }
             if result != "ok" {
                 self.retire_v3_input("Rio declined input", false);
+                if self.base_definition.general
+                    && self.operation.is_some()
+                    && operation == self.operation
+                    && value["reason"] == "definition_required"
+                {
+                    update_snapshot(&self.snapshot, |snapshot| {
+                        snapshot.general_definition_required = Some(true);
+                        snapshot.recovery = "Select Restore General, then press PTT again".into();
+                    });
+                }
             } else if self.v3.discard_pending {
                 self.abort_v3_lease(pending.utterance_id);
             } else {
                 self.pending_transcript = None;
+                update_snapshot(&self.snapshot, |snapshot| {
+                    snapshot.general_definition_required = None
+                });
             }
             self.v3.discard_pending = false;
         } else if pending.kind == "ptt_press" {
@@ -5031,6 +5108,7 @@ impl Worker {
                 s.operation_generation = generation;
                 s.operation_active = true;
                 s.provider_ready = true;
+                s.general_definition_required = None;
                 if media_ready {
                     s.recovery = "Voice operation ready".into();
                 }
@@ -5712,6 +5790,7 @@ impl Worker {
             s.operation_active = self.shared_operation_active;
             s.ptt_pressed = false;
             s.provider_ready = false;
+            s.general_definition_required = None;
         });
         cleanup_confirmed
     }
@@ -7260,6 +7339,67 @@ mod managed_windows_tests {
     }
 
     #[test]
+    fn restores_general_after_denied_input_without_starting_a_new_operation() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+        let _observation = crate::client_state::Observation::new(&worker.snapshot);
+        finish_active_shared_recovery(&mut worker);
+        let media_ready = issue_shared_readiness(&mut worker);
+        accept_shared_readiness(&mut worker, media_ready);
+        worker.receive(shared_status(Some(SHARED_OPERATION), "media_updated"));
+        worker.base_definition.available = true;
+        worker.base_definition.general = true;
+        let generation = worker.snapshot.lock().operation_generation;
+
+        worker
+            .issue_v3_press(SHARED_OPERATION, 7)
+            .expect("queue input admission");
+        let press = worker.press_pending.expect("fixture input request");
+        worker.pending.get_mut(&press).unwrap().sent = true;
+        worker.receive(
+            json!({"type":"reply","request_id":press,"result":"not_ready",
+            "operation_id":SHARED_OPERATION,"reason":"definition_required"}),
+        );
+        assert_eq!(
+            worker.snapshot.lock().general_definition_required,
+            Some(true)
+        );
+        assert!(worker.base_definition.pending.is_none());
+
+        let epoch = worker.snapshot.attachment_epoch();
+        let (reply, mut result) = oneshot::channel();
+        worker.command(Command::RestoreGeneral(
+            epoch.clone(),
+            generation + 1,
+            reply,
+        ));
+        assert!(result.try_recv().unwrap().is_err());
+        assert!(worker.base_definition.pending.is_none());
+
+        let (reply, mut result) = oneshot::channel();
+        worker.command(Command::RestoreGeneral(epoch, generation, reply));
+        let queued = worker.writer.back().expect("explicit registration");
+        let id = queued.request_id.unwrap();
+        let request = serde_json::from_slice::<Value>(&queued.bytes).unwrap();
+        assert_eq!(request["type"], client_base_definition::REQUEST);
+        assert_eq!(request["op"], "register");
+        worker.pending.get_mut(&id).unwrap().sent = true;
+        worker.receive(json!({"type":"base_definition_reply","request_id":id,
+            "conversation_id":SHARED_CONVERSATION,"result":"ok",
+            "incarnation":"0123456789abcdef0123456789abcdef","revision":"abcdef0123456789abcdef0123456789"}));
+
+        let state = result.try_recv().unwrap().unwrap();
+        assert_eq!(state.general_definition_required, None);
+        assert_eq!(state.operation_generation, generation);
+        assert_eq!(worker.operation.as_deref(), Some(SHARED_OPERATION));
+        assert!(!worker
+            .pending
+            .values()
+            .any(|pending| pending.kind == "start"));
+        assert!(worker.issue_v3_press(SHARED_OPERATION, 7).is_ok());
+    }
+
+    #[test]
     fn queued_base_definition_request_survives_voice_end() {
         let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
         let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
@@ -8100,6 +8240,7 @@ mod tests {
             shared_conversation_id: None,
             shared_voice_role: None,
             shared_activity: None,
+            general_definition_required: None,
             recovery: String::new(),
             restart_required: false,
         }))

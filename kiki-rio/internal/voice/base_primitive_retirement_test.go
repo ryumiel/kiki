@@ -7,14 +7,14 @@ import (
 )
 
 func TestRetiredGeneralDefinitionDiscardsLateProposals(t *testing.T) {
-	for _, scenario := range []string{"end", "saved_program", "deferred_saved_program"} {
+	for _, scenario := range []string{"end", "end_with_playback", "alias", "saved_program", "deferred_saved_program"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, retire := context.WithCancel(t.Context())
 			defer retire()
 			author := &baseAuthor{ctx: ctx, retire: retire,
 				peer: &voiceAttachment{capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})}}}
 			base := &baseDefinition{author: author, general: true}
-			media := &voiceAttachment{epoch: &deliveryEpoch{}}
+			media := &voiceAttachment{epoch: &deliveryEpoch{}, out: make(chan deliveryItem, 4)}
 			op := &voiceOperation{writes: make(chan providerAction, 1)}
 			dispatch := &providerDispatch{}
 			if !dispatch.start() {
@@ -22,17 +22,37 @@ func TestRetiredGeneralDefinitionDiscardsLateProposals(t *testing.T) {
 			}
 			g := &generation{token: 1, origin: media, epoch: media.epoch, response: "response",
 				base: base, stop: func() {}, createDispatch: dispatch}
-			s := &voiceService{baseDefinition: base, generation: g, current: media, operation: op}
+			s := &voiceService{baseDefinition: base, generation: g, current: media, operation: op,
+				fences: make(map[*deliveryEpoch]*voiceAttachment)}
+			media.attachment = &attachment{session: &s.state, send: func(object) error { return nil }}
 			s.retireBaseDefinition(author)
 			proposal := &savedProgramProposal{command: "report_display_status"}
 			switch scenario {
-			case "end":
-				s.onProvider(providerFact{kind: factEndConversation, token: g.token, response: g.response})
+			case "end", "end_with_playback":
+				if scenario == "end_with_playback" {
+					g.part = assistantPart{item: "assistant-response"}
+					media.output = 1
+					media.delivery = &deliveryState{token: g.token, mediaEpoch: media.epoch, part: g.part}
+				}
+				s.onProvider(providerFact{kind: factEndConversation, token: g.token, response: g.response, part: g.part})
+			case "alias":
+				s.onProvider(providerFact{kind: factRioConversationTool, token: g.token, response: g.response,
+					tool: &dcsToolCall{Name: "workshop_status", Arguments: "{}"}})
 			case "saved_program":
 				s.onProvider(providerFact{kind: factSavedProgram, token: g.token, response: g.response, program: proposal})
 			default:
 				g.terminal = true
 				s.proposeSavedProgram(g, proposal)
+			}
+			if scenario == "end_with_playback" {
+				select {
+				case delivery := <-media.out:
+					if delivery.message["type"] != "output_abort" || media.output != 0 || media.delivery != nil {
+						t.Fatalf("retired playback was not released: %v", delivery.message)
+					}
+				default:
+					t.Fatal("retired playback did not receive a settlement")
+				}
 			}
 			if s.operation != op || s.generation != nil || len(op.writes) != 0 || s.programRequest != nil {
 				t.Fatal("a retired proposal affected the media operation or scheduled a new write")

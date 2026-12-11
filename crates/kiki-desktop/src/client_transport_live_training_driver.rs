@@ -111,6 +111,7 @@ fn live_desktop_training_driver() {
         shared_conversation_id: None,
         shared_voice_role: None,
         shared_activity: None,
+        general_definition_required: None,
         recovery: String::new(),
         restart_required: false,
     }));

@@ -448,14 +448,21 @@ func baseDefinitionFixture(instructions, token string, tools ...object) object {
 }
 
 func TestBaseDefinitionCapturesRevisionAcrossRealtimeAdapters(t *testing.T) {
-	testDefinitionRevisionAcrossRealtimeAdapters(t, false)
+	testDefinitionRevisionAcrossRealtimeAdapters(t, baseStatusPrimitive)
 }
 
 func TestGeneralDefinitionCapturesRevisionAcrossRealtimeAdapters(t *testing.T) {
-	testDefinitionRevisionAcrossRealtimeAdapters(t, true)
+	testDefinitionRevisionAcrossRealtimeAdapters(t, "elapsed_timer_start")
 }
 
-func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, general bool) {
+func TestGeneralClockCapturesDeviceAcrossRealtimeAdapters(t *testing.T) {
+	testDefinitionRevisionAcrossRealtimeAdapters(t, "device_clock")
+}
+
+func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string) {
+	general := primitive != baseStatusPrimitive
+	clock := primitive == "device_clock"
+	const localTime = "2026-06-02T12:34:56+09:00"
 	for _, name := range []string{"OpenAI", "Grok"} {
 		t.Run(name, func(t *testing.T) {
 			grok := name == "Grok"
@@ -467,12 +474,24 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, general bool) {
 				f = newRealtimeFixture(t, wrap)
 			}
 			var optional []string
-			alias, arguments, primitive := "workspace_status", "{}", baseStatusPrimitive
+			alias, arguments := "workspace_status", "{}"
 			if general {
 				optional = []string{baseGeneralFeature}
-				alias, arguments, primitive = "set_break_timer", `{"duration_seconds":3600}`, "elapsed_timer_start"
+				alias, arguments = "set_break_timer", `{"duration_seconds":3600}`
+			}
+			if clock {
+				optional = append(optional, capabilityFeature)
+				alias, arguments = "workshop_clock", "{}"
 			}
 			p, conversation := basePeer(t, f.ln, optional...)
+			if clock {
+				p.send(object{"type": capabilityPublish, "context": object{}, "request_id": 20, "capabilities": []object{
+					{"id": deviceClockCapability, "readOnly": true, "tool": deviceClockTool},
+				}})
+				if published := readBaseFixture(p, "capability_publish_reply"); published["result"] != "ok" {
+					t.Fatalf("fixture could not publish its clock: %v", published)
+				}
+			}
 			observer, observerConversation := basePeer(t, f.ln, optional...)
 			if observerConversation != conversation {
 				t.Fatal("fixture peers do not share a conversation")
@@ -529,7 +548,7 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, general bool) {
 			if session["instructions"] != definition["instructions"] || len(tools) != 1 || tools[0].(object)["name"] != alias {
 				t.Fatalf("provider received unexpected definition: %v", session)
 			}
-			if general {
+			if general && !clock {
 				params := tools[0].(object)["parameters"].(object)
 				if params["additionalProperties"] != false || !slices.Equal(params["required"].([]any), []any{"duration_seconds"}) {
 					t.Fatalf("provider did not receive the fixed primitive schema: %v", params)
@@ -538,6 +557,15 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, general bool) {
 			f.provider(object{"type": "response.done", "response_id": "base-response", "response": object{
 				"id": "base-response", "status": "completed", "output": []object{{"id": "base-item", "type": "function_call", "status": "completed", "call_id": "base-call", "name": alias, "arguments": arguments}},
 			}})
+			if clock {
+				invoke := readBaseFixture(p, "capability_invoke")
+				if invoke["capability_id"] != deviceClockCapability || invoke["read_only"] != true {
+					t.Fatalf("wrong device invocation: %v", invoke)
+				}
+				p.send(object{"type": capabilityResult, "conversation_id": conversation, "call_id": invoke["call_id"],
+					"provider_id": invoke["provider_id"], "publication_id": invoke["publication_id"],
+					"result": "executed", "output": object{"local_time": localTime}})
+			}
 			if grok {
 				continuation := f.wsCommand("session.update")["session"].(object)
 				if continuation["instructions"] != definition["instructions"] || len(continuation["tools"].([]any)) != 0 {
@@ -546,11 +574,15 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, general bool) {
 			}
 			item := f.wsCommand("conversation.item.create")["item"].(object)
 			var result object
-			if item["call_id"] != "base-call" || json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result["result"] != "ok" {
+			wantResult := "ok"
+			if clock {
+				wantResult = "executed"
+			}
+			if item["call_id"] != "base-call" || json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result["result"] != wantResult {
 				t.Fatalf("registered tool did not settle: %v", item)
 			}
-			if general && (result["duration_seconds"] != float64(3600) || result["timer_id"] == nil) ||
-				!general && result["voice_ready"] != true {
+			if general && !clock && (result["duration_seconds"] != float64(3600) || result["timer_id"] == nil) ||
+				!general && result["voice_ready"] != true || clock && result["local_time"] != localTime {
 				t.Fatalf("call did not execute the primitive captured in revision A: %v", result)
 			}
 			f.wsCommand("response.create")

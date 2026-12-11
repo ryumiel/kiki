@@ -221,6 +221,7 @@ impl SnapshotGuard<'_> {
         self.shared_conversation_id = None;
         self.shared_voice_role = None;
         self.shared_activity = None;
+        self.general_definition_required = None;
     }
 }
 

@@ -106,8 +106,9 @@ user edits a **User Profile** and an **AI Persona** for each context as free tex
 With [native General authoring](../ipc/rio-voice-v3.md#base-definition-authoring),
 the selected voice client offers its General prompts as part of the conversation
 definition before starting voice. Voice handoff preserves an active definition.
-If the author disconnects, the next voice client supplies a definition before
-General can resume. Restarting the conversation retires the definition and lets
+If the author disconnects, the selected voice client reports that General needs
+a definition. Select **Restore General** to publish the selected client's saved
+prompts and continue in the current voice operation. Restarting the conversation retires the definition and lets
 the selected voice client supply its latest saved General prompts.
 
 During migration, Rio retains the selected voice client's DCS prompt copy for the
