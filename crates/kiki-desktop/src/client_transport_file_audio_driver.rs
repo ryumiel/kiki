@@ -68,6 +68,7 @@ fn file_audio_frontend_driver() {
                 })
             })
         });
+    let owned_general_start = prompt_source.is_some();
     let worker = ClientTransport::try_spawn(endpoint, Arc::clone(&snapshot), prompt_source)
         .expect("spawn protected Frontend transport");
     let mut base_identity = None;
@@ -123,6 +124,24 @@ fn file_audio_frontend_driver() {
         let (tx, mut rx) = oneshot::channel();
         let result = match operation.as_str() {
             "snapshot" => Ok(snapshot.lock().clone()),
+            "start" if owned_general_start => {
+                let (reserve, token) = oneshot::channel();
+                worker
+                    .send(Command::OwnedReserve(OwnedEffectKind::Start, reserve))
+                    .expect("reserve native General Start");
+                let token = token
+                    .blocking_recv()
+                    .expect("native reservation channel")
+                    .expect("native reservation");
+                let (begin, result) = oneshot::channel();
+                worker
+                    .send(Command::OwnedBegin(token, begin))
+                    .expect("begin native General Start");
+                result
+                    .blocking_recv()
+                    .expect("native Start channel")
+                    .map(|()| snapshot.lock().clone())
+            }
             "start" | "press" | "release" | "select" => {
                 let command = match operation.as_str() {
                     "start" => Command::Start(tx),

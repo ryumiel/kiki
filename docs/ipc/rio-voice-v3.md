@@ -288,9 +288,10 @@ authoring authority.
 The extended allowlist binds aliases to conversation status, activity list,
 select and end, the capturing device clock, and elapsed timer start and cancel.
 Rio supplies fixed argument schemas and applies the existing activity,
-operation, and device publication checks. A bound clock with no valid device
-publication reports unavailable. A response can invoke only an alias offered by
-its captured definition. Activity mutations check the selection revision from
+operation, and device publication checks. A bound clock uses the device
+publication captured at input admission and reports unavailable if that
+publication is missing or has changed. A response can invoke only an alias
+offered by its captured definition. Activity mutations check the selection revision from
 that admission. Retirement closes unclaimed clock and saved-program calls and
 prevents late model proposals from ending the voice operation. Already claimed
 device calls settle against their original operation. A replacement affects

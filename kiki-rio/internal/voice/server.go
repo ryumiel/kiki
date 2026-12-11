@@ -294,15 +294,17 @@ type providerWriteBegin struct {
 }
 
 type providerWriteFailure struct {
-	op     *voiceOperation
-	id     providerActionID
-	unsent bool
+	op          *voiceOperation
+	id          providerActionID
+	unsent      bool
+	baseRetired bool
 }
 
 type inputLease struct {
 	clientTurn       *clientActivityTurn
 	base             *baseDefinition
 	activityRevision uint64
+	clock            capabilitySelection
 	preference       interaction.Preference
 	token            uint64
 	utterance        int
@@ -1911,6 +1913,9 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	routing, _ := c.data["context"].(map[string]any)
 	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch,
 		routing: routing, base: base, activityRevision: s.activities.selectionRevision}
+	if base != nil && base.general && p.capabilityAccess() {
+		s.input.clock = p.deviceClock()
+	}
 	s.sendBaseAdmission(base, s.input.token, s.input.utterance)
 	if capture := s.config.turnPolicy.Capture; capture != nil && s.config.mode == "general" && s.input.base == nil {
 		s.input.preference = capture()
@@ -2150,7 +2155,7 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				if action.isInterruption() {
 					s.post(op.ctx, interruptionWriteResult{op: op, action: action, err: context.Canceled})
 				} else {
-					s.post(op.ctx, providerWriteFailure{op, id, true})
+					s.post(op.ctx, providerWriteFailure{op: op, id: id, unsent: true})
 				}
 				continue
 			}
@@ -2199,7 +2204,10 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 					return
 				}
 			} else if err != nil && op.ctx.Err() == nil {
-				s.post(op.ctx, providerWriteFailure{op, id, !action.dispatch.started()})
+				unsent := !action.dispatch.started()
+				baseRetired := id.kind == providerCreate && author != nil && !author.active() &&
+					(errors.Is(err, errBaseContinuationRetired) || unsent && errors.Is(err, context.Canceled))
+				s.post(op.ctx, providerWriteFailure{op: op, id: id, unsent: unsent, baseRetired: baseRetired})
 			}
 		}
 	}
@@ -2243,6 +2251,12 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 }
 
 func (s *voiceService) providerWriteFailed(e providerWriteFailure) {
+	if e.baseRetired {
+		if g := s.generation; g != nil && g.token == e.id.turn {
+			s.settleRetiredBaseResponse(g)
+		}
+		return
+	}
 	if !e.unsent {
 		if e.id.kind == providerCreate {
 			if g := s.generation; g != nil && g.token == e.id.turn {
@@ -2366,10 +2380,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	g.dcs = dcs
 	g.base = in.base
 	if g.base != nil {
-		g.activityRevision = in.activityRevision
-		if g.base.general && p.capabilityAccess() {
-			g.clock = p.deviceClock()
-		}
+		g.activityRevision, g.clock = in.activityRevision, in.clock
 	}
 	g.clientTurn = clientTurn
 	g.programReply = in.programReply
@@ -2633,10 +2644,14 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 		tool, choices := s.programTool()
 		g.refreshProviders = s.refreshProviders()
 		g.programChoices = choices
-		s.operation.writes <- providerAction{
+		action := providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 			dispatch:         g.createDispatch, programTool: tool,
 		}
+		if g.base != nil {
+			action.route = g.dcs.providerRoute()
+		}
+		s.operation.writes <- action
 	}
 	if !pilot.origin.shared {
 		if err := pilot.origin.enqueue(deliveryItem{message: m, epoch: pilot.epoch, turn: pilot.delivery}); err != nil {
@@ -2657,6 +2672,21 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	}
 	if s.ownerTurnFinal(s.generation, f.text) {
 		return
+	}
+}
+
+// Retiring the author can discard a response while another peer still owns voice.
+func (s *voiceService) settleRetiredBaseResponse(g *generation) {
+	p := g.origin
+	current := s.current == p && p.epoch == g.epoch && !g.retired
+	if current && p.output != 0 && p.delivery != nil && p.delivery.token == g.token {
+		g.terminal = true
+		s.withdrawDCSOutput(p)
+		return
+	}
+	s.finishGeneration()
+	if current && p.status("response_completed") != nil {
+		s.detach(p)
 	}
 }
 
@@ -2804,18 +2834,8 @@ func (s *voiceService) onProvider(f providerFact) {
 	p := s.current
 	if !g.retired && p == g.origin && p.epoch == g.epoch && g.base != nil && !g.base.author.active() &&
 		(f.kind == factEndConversation || f.kind == factSavedProgram || f.kind == factRioConversationTool) {
-		// Settle the original delivery without honoring the retired proposal or
-		// asking its provider to continue against an obsolete definition.
-		if p.output != 0 && p.delivery != nil && p.delivery.token == g.token {
-			g.terminal = true
-			g.dcsTerminalItems = f.terminalIDs
-			s.withdrawDCSOutput(p)
-		} else {
-			s.finishGeneration()
-			if p.status("response_completed") != nil {
-				s.detach(p)
-			}
-		}
+		g.dcsTerminalItems = f.terminalIDs
+		s.settleRetiredBaseResponse(g)
 		return
 	}
 	if g.retired || p != g.origin || p.epoch != g.epoch {

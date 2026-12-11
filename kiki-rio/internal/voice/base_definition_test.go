@@ -459,9 +459,17 @@ func TestGeneralClockCapturesDeviceAcrossRealtimeAdapters(t *testing.T) {
 	testDefinitionRevisionAcrossRealtimeAdapters(t, "device_clock")
 }
 
+func TestGeneralClockRejectsPublicationReplacedWhileHeld(t *testing.T) {
+	testDefinitionRevisionAcrossRealtimeAdapters(t, "device_clock_republished")
+}
+
 func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string) {
 	general := primitive != baseStatusPrimitive
-	clock := primitive == "device_clock"
+	republished := primitive == "device_clock_republished"
+	clock := primitive == "device_clock" || republished
+	if clock {
+		primitive = "device_clock"
+	}
 	const localTime = "2026-06-02T12:34:56+09:00"
 	for _, name := range []string{"OpenAI", "Grok"} {
 		t.Run(name, func(t *testing.T) {
@@ -527,6 +535,14 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 				t.Fatalf("revision replacement changed the wrong identity: %v -> %v", a, b)
 			}
 			baseRequest(p, conversation, 9, "replace", "conflict", replace)
+			if republished {
+				p.send(object{"type": capabilityPublish, "context": object{"fixture": "B"}, "request_id": 21, "capabilities": []object{
+					{"id": deviceClockCapability, "readOnly": true, "tool": deviceClockTool},
+				}})
+				if published := readBaseFixture(p, "capability_publish_reply"); published["result"] != "ok" {
+					t.Fatalf("fixture could not replace its clock: %v", published)
+				}
+			}
 			sendInputFrame(p, operationID, 1, 0, testPCM(4, 1))
 			endInput(p, operationID, 10, 1, 4)
 			if fact["source_token"] != "snapshot-A" || fact["revision"] != a["revision"] || fact["incarnation"] != a["incarnation"] || fact["conversation_id"] != conversation || fact["input_id"] != float64(1) {
@@ -557,7 +573,7 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 			f.provider(object{"type": "response.done", "response_id": "base-response", "response": object{
 				"id": "base-response", "status": "completed", "output": []object{{"id": "base-item", "type": "function_call", "status": "completed", "call_id": "base-call", "name": alias, "arguments": arguments}},
 			}})
-			if clock {
+			if clock && !republished {
 				invoke := readBaseFixture(p, "capability_invoke")
 				if invoke["capability_id"] != deviceClockCapability || invoke["read_only"] != true {
 					t.Fatalf("wrong device invocation: %v", invoke)
@@ -575,14 +591,17 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 			item := f.wsCommand("conversation.item.create")["item"].(object)
 			var result object
 			wantResult := "ok"
-			if clock {
+			if republished {
+				wantResult = "unavailable"
+			} else if clock {
 				wantResult = "executed"
 			}
 			if item["call_id"] != "base-call" || json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result["result"] != wantResult {
 				t.Fatalf("registered tool did not settle: %v", item)
 			}
 			if general && !clock && (result["duration_seconds"] != float64(3600) || result["timer_id"] == nil) ||
-				!general && result["voice_ready"] != true || clock && result["local_time"] != localTime {
+				!general && result["voice_ready"] != true ||
+				clock && !republished && result["local_time"] != localTime || republished && result["local_time"] != nil {
 				t.Fatalf("call did not execute the primitive captured in revision A: %v", result)
 			}
 			f.wsCommand("response.create")

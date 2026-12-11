@@ -29,6 +29,7 @@ const realtimeSetupTimeout = 9 * time.Second
 const dcsResultItemPrefix = "rio_dcs_"
 
 var errRealtime = errors.New("invalid realtime provider event")
+var errBaseContinuationRetired = errors.New("base definition author retired before provider continuation")
 
 type realtimeConnect func(context.Context, object) (*websocket.Conn, error)
 
@@ -429,7 +430,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			return err
 		}
 		if dcs != nil && dcs.base != nil && !dcs.base.author.active() {
-			return context.Canceled
+			return errBaseContinuationRetired
 		}
 	}
 	switch a.kind {

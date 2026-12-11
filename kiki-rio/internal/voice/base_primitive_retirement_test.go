@@ -4,10 +4,12 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
 func TestRetiredGeneralDefinitionDiscardsLateProposals(t *testing.T) {
-	for _, scenario := range []string{"end", "end_with_playback", "alias", "saved_program", "deferred_saved_program"} {
+	for _, scenario := range []string{"end", "end_with_playback", "alias", "continuation_write", "saved_program", "deferred_saved_program"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, retire := context.WithCancel(t.Context())
 			defer retire()
@@ -38,6 +40,9 @@ func TestRetiredGeneralDefinitionDiscardsLateProposals(t *testing.T) {
 			case "alias":
 				s.onProvider(providerFact{kind: factRioConversationTool, token: g.token, response: g.response,
 					tool: &dcsToolCall{Name: "workshop_status", Arguments: "{}"}})
+			case "continuation_write":
+				s.providerWriteFailed(providerWriteFailure{op: op,
+					id: providerActionID{kind: providerCreate, turn: g.token}, baseRetired: true})
 			case "saved_program":
 				s.onProvider(providerFact{kind: factSavedProgram, token: g.token, response: g.response, program: proposal})
 			default:
@@ -136,5 +141,37 @@ func TestGeneralActivityMutationUsesInputGrantRevision(t *testing.T) {
 	result := s.runBasePrimitive(s.generation, &dcsToolCall{Name: "close_activity"}, object{"activity": "dcs"})
 	if result["result"] != "stale" || s.activities.selection.id != "dcs" {
 		t.Fatalf("a captured turn changed a later activity selection: %v", result)
+	}
+}
+
+func TestGeneralReplacementProgramUsesCapturedDefinition(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	media := &voiceAttachment{epoch: &deliveryEpoch{}}
+	author := &baseAuthor{ctx: ctx, peer: media, retire: cancel}
+	base := &baseDefinition{author: author, general: true, definition: interaction.Definition{
+		Revision: "snapshot-a", Instructions: "Describe the workshop fixture.",
+	}}
+	program := &savedProgramRequest{}
+	route := &dcsTurn{base: base, ctx: ctx, cancelCtx: func() {}, commonOnly: true}
+	g := &generation{token: 1, origin: media, epoch: media.epoch, base: base, dcs: route,
+		stop: func() {}, createDispatch: &providerDispatch{}, programReply: program}
+	op := &voiceOperation{writes: make(chan providerAction, 1)}
+	s := &voiceService{current: media, operation: op, generation: g, programRequest: program,
+		pilot: &pilotTurn{origin: media, epoch: media.epoch, item: "fixture-input"}}
+	media.attachment = &attachment{session: &s.state, shared: true}
+	defer s.finishGeneration()
+	s.receivePilotFinal(providerFact{item: "fixture-input", text: "Run the saved workshop report", reliableASR: true})
+	select {
+	case action := <-op.writes:
+		if action.route != route || !g.programReplaced || s.programRequest != nil {
+			t.Fatal("the replacement did not use the admitted route")
+		}
+		definition := action.route.interactionContext(true, false, false).Definition
+		if definition.Revision != "snapshot-a" || definition.Instructions != "Describe the workshop fixture." {
+			t.Fatalf("wrong provider definition: %v", definition)
+		}
+	default:
+		t.Fatal("no response was queued for the replacement")
 	}
 }
