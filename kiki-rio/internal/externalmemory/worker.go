@@ -46,6 +46,14 @@ func (r *Runtime) Snapshot() Snapshot {
 // Start owns the single asynchronous worker for this database. The returned
 // shutdown waits for any canceled Git subprocess and releases the lock.
 func (r *Runtime) Start(ctx context.Context) (func(), error) {
+	return r.StartWithSchedule(ctx, nil, nil)
+}
+
+// StartWithSchedule runs the same worker with an immediate first cycle.
+// A nil ticks channel selects the production interval. When supplied, completed
+// receives each cycle result before the worker waits for the next tick.
+// Closing ticks ends refreshes. Call stop to drain observations and release the lease.
+func (r *Runtime) StartWithSchedule(ctx context.Context, ticks <-chan time.Time, completed chan<- error) (func(), error) {
 	lock, err := bolt.Open(r.config.StateFile+".worker", 0600, &bolt.Options{Timeout: 500 * time.Millisecond})
 	if err != nil {
 		return nil, errors.New("cannot lock external memory state for its worker")
@@ -64,7 +72,7 @@ func (r *Runtime) Start(ctx context.Context) (func(), error) {
 		defer lock.Close()
 		var workers sync.WaitGroup
 		workers.Go(func() { r.recordObservations(ctx) })
-		r.run(ctx)
+		r.run(ctx, ticks, completed)
 		workers.Wait()
 	}()
 	return func() {
@@ -73,10 +81,13 @@ func (r *Runtime) Start(ctx context.Context) (func(), error) {
 	}, nil
 }
 
-func (r *Runtime) run(ctx context.Context) {
+func (r *Runtime) run(ctx context.Context, ticks <-chan time.Time, completed chan<- error) {
 	var repo *gitRepository
-	ticker := time.NewTicker(refreshInterval)
-	defer ticker.Stop()
+	if ticks == nil {
+		ticker := time.NewTicker(refreshInterval)
+		defer ticker.Stop()
+		ticks = ticker.C
+	}
 	var lastError string
 	for ctx.Err() == nil {
 		if repo == nil {
@@ -98,9 +109,19 @@ func (r *Runtime) run(ctx context.Context) {
 		if err == nil {
 			lastError = ""
 		}
+		if completed != nil {
+			select {
+			case completed <- err:
+			case <-ctx.Done():
+				return
+			}
+		}
 		select {
 		case <-ctx.Done():
-		case <-ticker.C:
+		case _, ok := <-ticks:
+			if !ok {
+				return
+			}
 		}
 	}
 }

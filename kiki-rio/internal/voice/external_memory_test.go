@@ -21,31 +21,33 @@ func TestExternalMemoryRefreshAppliesToNextGeneralTurn(t *testing.T) {
 		Path:       testfixture.Path,
 		StateFile:  filepath.Join(t.TempDir(), "memory.db"),
 	}
-	memory, err := externalmemory.New(config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	stop, err := memory.Start(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(stop)
-	waitRevision := func(want string) {
+	ticks := make(chan time.Time)
+	completed := make(chan error)
+	checkCycle := func(memory *externalmemory.Runtime, want string) {
 		t.Helper()
-		ticker := time.NewTicker(20 * time.Millisecond)
-		defer ticker.Stop()
-		timeout := time.NewTimer(22 * time.Second)
-		defer timeout.Stop()
-		for memory.Snapshot().Revision != want {
-			select {
-			case <-ticker.C:
-			case <-timeout.C:
-				t.Fatalf("snapshot = %+v, want revision %s", memory.Snapshot(), want)
-			}
+		if err := <-completed; err != nil {
+			t.Fatal(err)
+		}
+		if got := memory.Snapshot(); got.Revision != want {
+			t.Fatalf("snapshot = %+v, want revision %s", got, want)
 		}
 	}
+	startWorker := func(config externalmemory.Config, want string) (*externalmemory.Runtime, func()) {
+		t.Helper()
+		memory, err := externalmemory.New(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stop, err := memory.StartWithSchedule(t.Context(), ticks, completed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(stop)
+		checkCycle(memory, want)
+		return memory, stop
+	}
 	initial := fixture.Head()
-	waitRevision(initial)
+	memory, stop := startWorker(config, initial)
 
 	f := newRealtimeTransportFixture(t, nil, nil, func(config *serviceConfig) {
 		config.turnPolicy = riocomposition.MemoryPolicy(memory)
@@ -58,7 +60,8 @@ func TestExternalMemoryRefreshAppliesToNextGeneralTurn(t *testing.T) {
 	f.watch(f.peers)
 	requestTurn(p, op, 4, 1, false)
 	revised := fixture.Edit("# Reply preferences\n\nReply detail: detailed\n\nDo not transmit this line.\n")
-	waitRevision(revised)
+	ticks <- time.Time{}
+	checkCycle(memory, revised)
 	f.wsBarrier()
 	heartbeat(p) // A speculative output event would arrive before this reply.
 	select {
@@ -109,32 +112,17 @@ func TestExternalMemoryRefreshAppliesToNextGeneralTurn(t *testing.T) {
 		t.Fatalf("candidate provenance = %+v, err %v", status.Candidate, err)
 	}
 	config.Publisher = &externalmemory.Publisher{Name: testfixture.WorkerName, Email: testfixture.WorkerEmail}
-	publisher, err := externalmemory.New(config)
+	// Status opens the same state file exclusively. Read it only once the
+	// publisher has finished reconciliation and released the database.
+	_, stopPublisher := startWorker(config, revised)
+	stopPublisher()
+	status, err := config.Status(candidate.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	stopPublisher, err := publisher.Start(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stopPublisher()
-	timeout := time.NewTimer(5 * time.Second)
-	defer timeout.Stop()
-	poll := time.NewTicker(20 * time.Millisecond)
-	defer poll.Stop()
-	for {
-		status, err := config.Status(candidate.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if status.Candidate.State == "held_stale" && status.Candidate.Revision == revised {
-			break
-		}
-		select {
-		case <-poll.C:
-		case <-timeout.C:
-			t.Fatalf("candidate from earlier turn = %+v", status.Candidate)
-		}
+	if status.Candidate.State != "held_stale" || status.Candidate.Revision != revised ||
+		status.Candidate.Attempts != 0 || status.Pending != 0 {
+		t.Fatalf("candidate from earlier turn = %+v, pending = %d", status.Candidate, status.Pending)
 	}
 	if fixture.Head() != revised {
 		t.Fatal("earlier turn's candidate displaced the human edit")
