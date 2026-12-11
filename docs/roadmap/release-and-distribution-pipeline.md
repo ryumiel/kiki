@@ -48,7 +48,6 @@ a reproducible release process. Build tuning is a separate decision.
 ## Dependencies
 
 - [Tech debt: no-cargo-release-profiles](../tech-debt/no-cargo-release-profiles.md) — must be resolved before release builds
-- [docs/ci/pipeline-architecture.md](../ci/pipeline-architecture.md) — existing CI architecture
 - [CI architecture](../ci/pipeline-architecture.md) covers existing validation and qualification.
 
 ## Exit Criteria
