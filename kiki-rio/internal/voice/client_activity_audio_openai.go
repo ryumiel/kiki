@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"strings"
@@ -81,7 +82,7 @@ func (a *openAIActivityAudio) generate(ctx context.Context, stop <-chan struct{}
 	}
 	var response string
 	var part assistantPart
-	var done, stopped, cancelSent bool
+	var done, stopped, cancelSent, audiblePCM bool
 	var pcmBytes int
 	for {
 		if stopped && !cancelSent && response != "" {
@@ -123,6 +124,7 @@ func (a *openAIActivityAudio) generate(ctx context.Context, stop <-chan struct{}
 				}
 				part, done = fact.part, fact.kind == factPartDone
 				pcmBytes += len(fact.pcm)
+				audiblePCM = audiblePCM || len(bytes.Trim(fact.pcm, "\x00")) != 0
 				if pcmBytes > maxRolePCM {
 					return providerFact{}, errRealtime
 				}
@@ -152,7 +154,7 @@ func (a *openAIActivityAudio) generate(ctx context.Context, stop <-chan struct{}
 					return fact, nil
 				}
 				if len(event.Response.Output) != 1 || decodeRealtimeMedia(raw, &fact) != nil ||
-					fact.cancelled || !done || part != fact.part || pcmBytes == 0 ||
+					fact.cancelled || !done || part != fact.part || !audiblePCM ||
 					strings.TrimSpace(fact.text) == "" || len(fact.text) > 6400 {
 					return providerFact{}, errRealtime
 				}

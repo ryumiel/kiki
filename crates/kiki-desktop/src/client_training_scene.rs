@@ -287,9 +287,6 @@ impl Scene {
             return false;
         };
         reservation.output = Some(output);
-        if let Some(transcript) = transcript {
-            reservation.words = Some(transcript.to_owned());
-        }
         true
     }
 
@@ -337,6 +334,7 @@ impl Scene {
             _ => {}
         }
         if let Some(words) = reservation.words {
+            // Fully heard model audio stays in the originating provider's history.
             self.remember(words.chars().take(400).collect());
         }
         true

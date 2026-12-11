@@ -51,13 +51,23 @@ type clientActivityAudioLane struct {
 }
 
 type clientActivityModelAudio struct {
-	settled chan struct{}
-	once    sync.Once
-	samples int
+	stopped     chan struct{}
+	settled     chan struct{}
+	stopOnce    sync.Once
+	settleOnce  sync.Once
+	samples     int
+	awaitsFence bool // Service event loop only.
+}
+
+func (a *clientActivityModelAudio) stop() {
+	a.stopOnce.Do(func() { close(a.stopped) })
 }
 
 func (a *clientActivityModelAudio) finish(samples int) {
-	a.once.Do(func() {
+	if samples >= 0 {
+		a.stop()
+	}
+	a.settleOnce.Do(func() {
 		a.samples = samples
 		close(a.settled)
 	})
@@ -74,14 +84,17 @@ func (s *voiceService) beginClientActivityModelAudio(job clientActivityJob, requ
 	if s.config.activityAudio == nil {
 		return "unavailable"
 	}
-	job.modelAudio = &clientActivityModelAudio{settled: make(chan struct{})}
+	job.modelAudio = &clientActivityModelAudio{stopped: make(chan struct{}), settled: make(chan struct{})}
 	if !s.reserveClientActivitySpeech(&job, request) {
 		return "busy"
 	}
 	g := job.audioGen
 	g.cancelActivitySpeech = func() {
 		if !g.terminal {
-			job.modelAudio.finish(0)
+			job.modelAudio.stop()
+			if !job.modelAudio.awaitsFence {
+				job.modelAudio.finish(0)
+			}
 		}
 	}
 	a := job.activity
@@ -111,7 +124,7 @@ func (s *voiceService) runClientActivityAudio(lane *clientActivityAudioLane, job
 	select {
 	case lane.gate <- struct{}{}:
 		defer func() { <-lane.gate }()
-	case <-job.modelAudio.settled:
+	case <-job.modelAudio.stopped:
 		return
 	case <-job.media.ctx.Done():
 		return
@@ -120,7 +133,7 @@ func (s *voiceService) runClientActivityAudio(lane *clientActivityAudioLane, job
 		return
 	}
 	select {
-	case <-job.modelAudio.settled:
+	case <-job.modelAudio.stopped:
 		return
 	default:
 	}
@@ -141,11 +154,11 @@ func (s *voiceService) runClientActivityAudio(lane *clientActivityAudioLane, job
 		return
 	}
 	select {
-	case <-job.modelAudio.settled:
+	case <-job.modelAudio.stopped:
 		return
 	default:
 	}
-	fact, err := lane.session.generate(ctx, job.modelAudio.settled, instructions, input, func(fact providerFact) bool {
+	fact, err := lane.session.generate(ctx, job.modelAudio.stopped, instructions, input, func(fact providerFact) bool {
 		return s.post(ctx, clientActivityAudioEvent{job: job, fact: fact})
 	})
 	if err != nil {
@@ -183,7 +196,9 @@ func (s *voiceService) receiveClientActivityAudio(e clientActivityAudioEvent) {
 	}
 	p := job.activity.definition.publication.peer
 	if _, attached := s.peers[p]; !attached || job.reply["conversation_id"] != s.shared.id {
-		job.modelAudio.finish(0)
+		if !job.modelAudio.awaitsFence {
+			job.modelAudio.finish(0)
+		}
 		return
 	}
 	job.reply["activity_revision"] = s.activitySnapshot()["activity_revision"]
@@ -202,7 +217,7 @@ func (s *voiceService) receiveClientActivityAudio(e clientActivityAudioEvent) {
 			failed = true
 		}
 	}
-	if job.reply["result"] != "executed" {
+	if job.reply["result"] != "executed" && !job.modelAudio.awaitsFence {
 		job.modelAudio.finish(0)
 	}
 	if err := p.send(job.reply); err != nil {

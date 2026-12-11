@@ -32,9 +32,9 @@ func TestLiveClientActivityModelAudio(t *testing.T) {
 		name, context string
 		keywords      []string
 	}{
-		{"brief", `{"action":"brief","request":"Please brief me","stage":"initial","lesson":"This is the community garden radio net. The participant is Cedar and their task is to tell Garden Desk that the seed delivery has arrived."}`, []string{"cedar", "seed"}},
-		{"help", `{"action":"instructor","request":"What am I waiting for in the current check-in?","stage":"readback","pending":"repeat your assigned station Blue Shed","lesson":"This is the community garden net. The station name for this check-in is Blue Shed."}`, []string{"blue shed"}},
-		{"review", `{"action":"instructor","request":"What did I actually say and did I fail?","stage":"readback","latest_attempt":{"transcript":"I said Green Shed","advisory":"pending"},"lesson":"The assigned station is Blue Shed. Assessment is still pending."}`, []string{"green shed"}},
+		{"brief", `{"action":"brief","direction":"Brief the initial check-in","request":"Please brief me","stage":"initial","lesson":"This is the community garden radio net. The participant is Cedar and their task is to tell Garden Desk that the seed delivery has arrived."}`, []string{"cedar", "seed"}},
+		{"help", `{"action":"instructor","direction":"Help with the current readback","request":"What am I waiting for in the current check-in?","stage":"readback","pending":"repeat your assigned station Blue Shed","lesson":"This is the community garden net. The station name for this check-in is Blue Shed."}`, []string{"blue shed"}},
+		{"review", `{"action":"instructor","direction":"Review the latest attempt without grading","request":"What did I actually say and did I fail?","stage":"readback","latest_attempt":{"transcript":"I said Green Shed","advisory":"pending"},"lesson":"The assigned station is Blue Shed. Assessment is still pending."}`, []string{"green shed", "pending"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

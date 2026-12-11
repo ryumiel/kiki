@@ -2088,7 +2088,10 @@ impl Worker {
                 // Go can wait up to ten seconds for the provider commit.
                 "ptt_release" if self.endpoint.is_v3() => Duration::from_secs(12),
                 client_activity_transport::REQUEST
-                    if matches!(value["op"].as_str(), Some("speak" | "model" | "finalize")) =>
+                    if matches!(
+                        value["op"].as_str(),
+                        Some("speak" | "model" | "model_audio" | "finalize")
+                    ) =>
                 {
                     Duration::from_secs(33)
                 }
@@ -6100,7 +6103,7 @@ mod managed_windows_tests {
     }
 
     #[test]
-    fn finalize_waits_for_the_rio_output_deadline() {
+    fn output_requests_wait_for_the_rio_output_deadline() {
         let mut worker = shared_settings_fixture(None);
         let now = Instant::now();
         let id = worker
@@ -6116,6 +6119,20 @@ mod managed_windows_tests {
             )
             .unwrap();
         assert!(worker.pending[&id].deadline >= now + Duration::from_secs(33));
+        let model = worker
+            .issue(
+                client_activity_transport::REQUEST,
+                json!({
+                    "op":"model_audio", "conversation_id":SHARED_CONVERSATION,
+                    "activity_id":"fixture", "definition_revision":SHARED_CONVERSATION,
+                    "incarnation":SHARED_CONVERSATION, "operation_id":SHARED_CONVERSATION,
+                    "media_epoch":"1", "turn":"1", "output_profile_id":"coach",
+                    "instructions":"Explain the fictional exercise.", "input":"What should I repeat?"
+                }),
+                None,
+            )
+            .unwrap();
+        assert!(worker.pending[&model].deadline >= now + Duration::from_secs(33));
     }
 
     #[test]

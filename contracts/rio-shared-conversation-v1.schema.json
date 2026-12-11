@@ -2927,6 +2927,10 @@
       },
       "required": ["type", "operation_id", "speaker", "text", "final"],
       "additionalProperties": false,
+      "not": {
+        "properties": { "role": {}, "speaker_role": {} },
+        "required": ["role", "speaker_role"]
+      },
       "allOf": [
         {
           "if": {

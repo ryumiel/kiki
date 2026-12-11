@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-func (s *voiceService) reportClientActivityInterruption(delivery *deliveryState, samples int) {
+func (s *voiceService) reportClientActivityInterruption(delivery *deliveryState, outputID, samples int) {
 	output := delivery.activityOutput
 	if output == nil || output.activity != s.activities.client || delivery.activityPlayed ||
 		!slices.Contains(output.activity.definition.publication.peer.activityFeatures, clientActivityOutputFeature) {
@@ -15,7 +15,7 @@ func (s *voiceService) reportClientActivityInterruption(delivery *deliveryState,
 	s.ownerFact(output.activity, object{
 		"event": "interrupted", "media_epoch": strconv.FormatUint(output.media.id, 10),
 		"operation_id": output.media.op.state.id, "turn": strconv.FormatUint(output.turn, 10),
-		"request_id": output.request, "output_id": output.media.peer.output, "samples": samples,
+		"request_id": output.request, "output_id": outputID, "samples": samples,
 	})
 }
 

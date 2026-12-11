@@ -241,6 +241,8 @@ progression decision.
 The native owner keeps a logical Instructor session for each Training
 incarnation across media handoffs. Each Instructor request uses the current
 scene, stage, pending prompt, latest attempt and bounded heard history.
+The provider retains fully played Instructor turns. The native context supplies
+Tower dialogue and interruption facts.
 Help and review leave stage and pending work intact. A briefing earns credit
 only after the valid generated terminal and exact playback receipt. End or
 owner loss retires the session. Instructor audio requires negotiated OpenAI
