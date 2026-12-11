@@ -27,9 +27,10 @@ type coreRelayCallRef struct {
 }
 
 type coreRelayCall struct {
-	ref      coreRelayCallRef
-	instance string
-	state    atomic.Uint32
+	ref         coreRelayCallRef
+	instance    string
+	moduleScope string
+	state       atomic.Uint32
 }
 
 const (

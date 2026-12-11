@@ -748,6 +748,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		}
 		s.advanceInterruption()
 
+		s.syncCoreRelayNoticeScopes()
 		s.advanceTimerSpeech()
 		s.syncClientActivityMedia()
 		s.publishSharedState()

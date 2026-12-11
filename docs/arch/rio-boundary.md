@@ -148,8 +148,11 @@ attachment verification. The [Core module](../../kiki-rio/internal/coremodule/pu
 provides relay catalog validation and result interpretation. Shared relay
 processing checks attachment authority, publication and generation binding before
 dispatch. It settles late or uncertain effects using the original call and
-conversation identities. Manual snapshots and accepted relay observations feed
-the same application policy.
+conversation identities. Integration evaluates the condition observations and
+owns the alert text when the notice feature is negotiated. Rio bounds, queues
+and retires the resulting notices against the verified publication and active
+operation. Older peers and manual Core snapshots use the compatibility policy.
+See the [protected relay contract](../ipc/rio-voice-v3.md#dcs-core-relay).
 
 The [provider input type](../../kiki-rio/internal/interaction/definition.go)
 carries the admitted revision inside Rio. The adapters encode instructions and

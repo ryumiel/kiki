@@ -43,6 +43,8 @@ type attachedCoreRelay struct {
 	definition         activityDefinition
 	context            object
 	capabilities       []object
+	moduleTools        map[string]bool
+	noticeScope        relayNoticeScope
 	calls              map[coreRelayCallRef]relayCompletion
 	receipt            *coreRelayReceipt
 	revoked            <-chan struct{}
@@ -223,6 +225,8 @@ func (p *voiceAttachment) replyCoreRelayUnavailable(c command) error {
 func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 	relay, m := p.coreRelay, c.data
 	switch c.kind {
+	case coreRelayNotice:
+		return s.acceptRelayNotice(p, m)
 	case coreRelayObservationValidity:
 		if relay.state.current.id != relayPublicationID(m["publication_id"]) || relay.state.provider != m["provider_id"] {
 			return nil
@@ -252,7 +256,8 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		return nil
 	case coreRelayPublish:
 		definition, hasDefinition := m["activity_definition"].(object)
-		if c.invalidCapabilityBody || hasDefinition != slices.Contains(p.activityFeatures, coreActivityFeature) {
+		moduleTools, hasModuleTools := m["module_capabilities"].([]any)
+		if c.invalidCapabilityBody || hasModuleTools && !slices.Contains(p.activityFeatures, coreRelayNoticeFeature) || hasDefinition != slices.Contains(p.activityFeatures, coreActivityFeature) {
 			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
 		}
 		previous := relayPublicationID(m["previous_publication_id"])
@@ -281,6 +286,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			}
 			relay.context, _ = m["context"].(object)
 			relay.capabilities, _ = relay.payload.descriptors(m["capabilities"].([]any), true)
+			relay.moduleTools = mergeRelayModuleCapabilities(&relay.capabilities, moduleTools)
 			relay.mission, _ = missionState["binding"].(object)
 			relay.missionUnavailable = missionUnavailable
 			relay.validity = relayObservationValidity(m["observation_validity"])
@@ -567,6 +573,14 @@ func (s *voiceService) queueCoreRelay(p *voiceAttachment, relay *attachedCoreRel
 	frame := object{"type": "core_relay_invoke", "conversation_id": ref.conversation, "provider_id": ref.provider,
 		"publication_id": fmt.Sprintf("%032x", ref.publication), "call_id": strconv.FormatUint(ref.call, 10),
 		"capability_id": capabilityID, "arguments": args, "read_only": readOnly}
+	if relay.moduleTools[capabilityID] {
+		if relay.noticeScope.operation != s.operation || relay.noticeScope.publication != ref.publication || relay.noticeScope.id == "" {
+			relay.state.retire(call)
+			return false
+		}
+		call.moduleScope = relay.noticeScope.id
+		frame["scope_id"] = call.moduleScope
+	}
 	encoded, err := json.Marshal(frame)
 	if err != nil || len(encoded)+1 > maxLine || p.enqueue(deliveryItem{coreRelay: &coreRelayDelivery{call: call, frame: frame, admit: relay.admit}}) != nil {
 		relay.state.retire(call)

@@ -627,6 +627,27 @@ its requests. Rio holds no alternate Core route or credential on behalf of
 this registration. Result acceptance matches the conversation, provider,
 publication and call, and applies only to its pending invocation.
 
+Integration and Rio can additionally negotiate `core-relay-notices/1`.
+Integration publishes its local condition tools separately from the Core
+catalog. They run on the verified Integration owner attachment and update
+only module state. Core reads and writes continue through the verified Core
+gate. The initiating media peer still needs the existing action authority
+for module tool calls.
+
+Rio opens a notice scope for the selected current publication and active voice
+operation. Scope retirement discards queued notices, and a late notice or call
+under an old scope cannot act in the next operation. Integration evaluates
+condition samples locally and sends a notice only for an armed condition.
+Each notice carries the scope and a strictly increasing sequence. Rio queues
+at most 64 notices and reports selection for speech or a full queue. Selection
+acknowledges the notice lifecycle before speech starts. The pending item can
+be discarded by ID before selection. The original Core relay call identity
+settles an already dispatched tool after retirement.
+
+Peers without the extension retain the compatibility condition tools. A peer
+with the extension still forwards the legacy note projection while Rio owns
+note migration compatibility. Context and validity refreshes remain quiet.
+
 A current publication carries Core's `observation_validity` map. Integration
 sends a full replacement map in `core_relay_observation_validity` when the
 tokens change. Rio accepts it for the authenticated provider and current

@@ -14,16 +14,17 @@ import (
 // writers only consult this immutable snapshot, including for Grok's automatic
 // response to a commit.
 type publicationTurn struct {
-	generalActivity    bool
-	mission            bool
-	revision           uint64
-	core               *attachedCoreRelay
-	publication        uint64
-	byName             map[string]*publishedTool
-	tools              []object
-	instructions       string
-	definitionRevision string
-	registered         bool
+	generalActivity      bool
+	mission              bool
+	moduleOwnsConditions bool
+	revision             uint64
+	core                 *attachedCoreRelay
+	publication          uint64
+	byName               map[string]*publishedTool
+	tools                []object
+	instructions         string
+	definitionRevision   string
+	registered           bool
 }
 
 type publishedTool struct {
@@ -94,6 +95,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 				break
 			}
 			catalog.mission = true
+			catalog.moduleOwnsConditions = slices.Contains(peer.activityFeatures, coreRelayNoticeFeature)
 			catalog.core, catalog.publication = core, core.state.current.id
 			if catalog.registered {
 				catalog.definitionRevision = core.definition.revision
