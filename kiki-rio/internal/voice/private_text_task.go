@@ -11,6 +11,8 @@ import (
 	"github.com/coder/websocket"
 )
 
+const activityTextArgumentLimit = 16000
+
 var errPrivateTextTask = errors.New("private Realtime text task unavailable")
 
 // privateTextTaskRequest creates an out-of-conversation, text-only exchange
@@ -36,12 +38,12 @@ func privateTextTaskRequest(request, tool, input string) ([]byte, error) {
 // exchangePrivateTextTask reads an isolated Realtime response. Arguments become
 // available only after the request, response and observed tool item agree.
 func exchangePrivateTextTask(ctx context.Context, conn *websocket.Conn, raw []byte, request, tool string) (string, error) {
-	return exchangeTextTask(ctx, conn, raw, request, tool, nil)
+	return exchangeTextTask(ctx, conn, raw, request, tool, activityTextArgumentLimit, nil)
 }
 
 // When requested by a public task, publish bounded argument deltas from
 // one tool item. A snapshot is provisional until the matching terminal arrives.
-func exchangeTextTask(ctx context.Context, conn *websocket.Conn, raw []byte, request, tool string, preview func(string) bool) (string, error) {
+func exchangeTextTask(ctx context.Context, conn *websocket.Conn, raw []byte, request, tool string, argumentLimit int, preview func(string) bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if conn == nil || ctx.Err() != nil {
@@ -90,7 +92,7 @@ func exchangeTextTask(ctx context.Context, conn *websocket.Conn, raw []byte, req
 				}
 				completedItem = previewItem
 			}
-			result, err := privateTextTaskTerminal(frame, request, response, completedItem, tool)
+			result, err := privateTextTaskTerminal(frame, request, response, completedItem, tool, argumentLimit)
 			if err == nil && !strings.HasPrefix(result, arguments.String()) {
 				return "", errPrivateTextTask
 			}
@@ -137,8 +139,39 @@ func exchangeTextTask(ctx context.Context, conn *websocket.Conn, raw []byte, req
 	return "", errPrivateTextTask
 }
 
-func privateTextTaskTerminal(raw []byte, request, response, completedItem, tool string) (string, error) {
-	if len(raw) > maxLine || !utf8.Valid(raw) || !validRealtimeID(request) || !validRealtimeID(response) {
+// Check escapes before encoding/json can replace malformed code units.
+func validScalarJSONString(raw json.RawMessage) bool {
+	return len(raw) >= 2 && raw[0] == '"' && utf8.Valid(raw) && realtimeTranscript(raw).hasPairedSurrogates()
+}
+
+// Check every interpreted layer before decoding into structs, where duplicate
+// fields with equivalent names could overwrite an invalid provider value.
+func uniquePrivateTextTerminalFields(raw []byte) bool {
+	event, ok := uniqueEndFields(raw, "type", "response")
+	if !ok {
+		return false
+	}
+	response, ok := uniqueEndFields(event["response"], "id", "status", "metadata", "output")
+	if !ok {
+		return false
+	}
+	if _, ok := uniqueEndFields(response["metadata"], "request"); !ok {
+		return false
+	}
+	var output []json.RawMessage
+	if json.Unmarshal(response["output"], &output) != nil || len(output) != 1 {
+		return false
+	}
+	if _, ok := uniqueEndFields(output[0], "type", "id", "name", "arguments"); !ok {
+		return false
+	}
+	var item map[string]json.RawMessage
+	return json.Unmarshal(output[0], &item) == nil && validScalarJSONString(item["arguments"])
+}
+
+func privateTextTaskTerminal(raw []byte, request, response, completedItem, tool string, argumentLimit int) (string, error) {
+	if len(raw) > maxLine || !utf8.Valid(raw) || !validRealtimeID(request) || !validRealtimeID(response) ||
+		!uniquePrivateTextTerminalFields(raw) {
 		return "", errPrivateTextTask
 	}
 	var event struct {
@@ -148,10 +181,10 @@ func privateTextTaskTerminal(raw []byte, request, response, completedItem, tool 
 			Status   string            `json:"status"`
 			Metadata map[string]string `json:"metadata"`
 			Output   []struct {
-				Type      string `json:"type"`
-				ID        string `json:"id"`
-				Name      string `json:"name"`
-				Arguments string `json:"arguments"`
+				Type      string          `json:"type"`
+				ID        string          `json:"id"`
+				Name      string          `json:"name"`
+				Arguments json.RawMessage `json:"arguments"`
 			} `json:"output"`
 		} `json:"response"`
 	}
@@ -159,10 +192,14 @@ func privateTextTaskTerminal(raw []byte, request, response, completedItem, tool 
 		return "", errPrivateTextTask
 	}
 	call := event.Response.Output[0]
-	if call.Type != "function_call" || !validRealtimeID(call.ID) || call.Name != tool || (completedItem != "" && call.ID != completedItem) || len(call.Arguments) > 16000 || !utf8.ValidString(call.Arguments) {
+	if call.Type != "function_call" || !validRealtimeID(call.ID) || call.Name != tool || (completedItem != "" && call.ID != completedItem) {
 		return "", errPrivateTextTask
 	}
-	return call.Arguments, nil
+	var arguments string
+	if json.Unmarshal(call.Arguments, &arguments) != nil || len(arguments) > argumentLimit {
+		return "", errPrivateTextTask
+	}
+	return arguments, nil
 }
 
 // Item notifications bind identity only. The response terminal owns the result.

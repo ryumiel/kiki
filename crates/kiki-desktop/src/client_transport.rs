@@ -14,6 +14,8 @@ use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
 pub(crate) mod client_activity_transport;
 #[path = "client_base_definition.rs"]
 pub(crate) mod client_base_definition;
+#[path = "client_private_task.rs"]
+pub(crate) mod client_private_task;
 #[path = "client_training.rs"]
 mod client_training;
 #[cfg(windows)]
@@ -212,6 +214,12 @@ pub(crate) enum Command {
         String,
         client_base_definition::Operation,
         OwnedReply<Value>,
+    ),
+    PrivateTask(
+        String,
+        String,
+        client_private_task::Operation,
+        OwnedReply<client_private_task::TaskReply>,
     ),
     BaseObservations(
         String,
@@ -741,6 +749,7 @@ impl Pending {
             || self.kind == "activity_request"
             || self.kind == client_activity_transport::REQUEST
             || self.kind == client_base_definition::REQUEST
+            || self.kind == client_private_task::REQUEST
             || self.kind == "capability_publish_v2"
             || confirmation_request(self.kind)
     }
@@ -845,6 +854,7 @@ struct Worker {
     catalog_refresh: Option<(i32, String)>,
     activities: ActivityClient,
     base_definition: client_base_definition::Client,
+    private_task: client_private_task::Client,
     activity_exchange: Option<ActivityExchange>,
     #[cfg(windows)]
     catalogs: saved_catalogs::SavedCatalogs,
@@ -982,6 +992,7 @@ impl Worker {
             catalog_refresh: None,
             activities: ActivityClient::default(),
             base_definition: client_base_definition::Client::default(),
+            private_task: client_private_task::Client::default(),
             activity_exchange: None,
             #[cfg(windows)]
             catalogs: Default::default(),
@@ -1361,7 +1372,8 @@ impl Worker {
                 device_capabilities::SAVED_PROGRAMS,
                 device_capabilities::SAVED_SHORTCUTS,
                 client_base_definition::FEATURE,
-                client_base_definition::GENERAL_FEATURE
+                client_base_definition::GENERAL_FEATURE,
+                client_private_task::FEATURE
             ]);
         }
         #[cfg(windows)]
@@ -1449,6 +1461,9 @@ impl Worker {
             }
             Command::ClientActivity(epoch, conversation, operation, reply) => {
                 self.issue_client_activity(&epoch, &conversation, operation, reply);
+            }
+            Command::PrivateTask(epoch, conversation, operation, reply) => {
+                self.issue_private_task(epoch, &conversation, operation, reply);
             }
             Command::BaseDefinition(epoch, conversation, operation, reply) => {
                 self.issue_base_definition(&epoch, &conversation, operation, reply);
@@ -2561,6 +2576,97 @@ impl Worker {
         }
     }
 
+    fn issue_private_task(
+        &mut self,
+        epoch: String,
+        conversation: &str,
+        operation: client_private_task::Operation,
+        reply: OwnedReply<client_private_task::TaskReply>,
+    ) {
+        if reply.is_closed() {
+            return;
+        }
+        if !self.snapshot.owns_authorized_attachment(&epoch)
+            || !self
+                .shared_cursor
+                .ready()
+                .is_some_and(|(id, _)| id == conversation)
+        {
+            let _ = reply.send(Err(unavailable("The Rio task owner changed")));
+            return;
+        }
+        if !self.private_task.available {
+            let _ = reply.send(Ok(client_private_task::TaskReply {
+                sequence: operation.sequence(),
+                status: client_private_task::Status::Unsupported,
+                dispatch: None,
+                text: None,
+            }));
+            return;
+        }
+        if self.private_task.pending.is_some() {
+            let _ = reply.send(Err(unavailable("A Rio task request is awaiting its reply")));
+            return;
+        }
+        match self.issue(
+            client_private_task::REQUEST,
+            operation.payload(conversation),
+            None,
+        ) {
+            Ok(id) => {
+                self.private_task.pending = Some(client_private_task::Pending {
+                    id,
+                    sequence: operation.sequence(),
+                    epoch,
+                    reply,
+                })
+            }
+            Err(()) => {
+                let _ = reply.send(Err(unavailable("Could not send the Rio task request")));
+            }
+        }
+    }
+
+    fn receive_private_task(&mut self, frame: Value) {
+        let Some(pending) = self.private_task.pending.as_ref() else {
+            return;
+        };
+        if frame["request_id"] != pending.id
+            || frame["sequence"] != pending.sequence
+            || !self.snapshot.owns_authorized_attachment(&pending.epoch)
+            || !self
+                .shared_cursor
+                .ready()
+                .is_some_and(|(id, _)| frame["conversation_id"] == id)
+        {
+            return;
+        }
+        let pending = self
+            .private_task
+            .pending
+            .take()
+            .expect("matched task request");
+        self.pending.remove(&pending.id);
+        let result = serde_json::from_value(frame)
+            .map_err(|_| unavailable("Rio returned an invalid task result"));
+        let _ = pending.reply.send(result);
+    }
+
+    fn retire_private_task_request(&mut self, reason: &'static str) {
+        let Some(pending) = self.private_task.pending.take() else {
+            return;
+        };
+        self.pending.remove(&pending.id);
+        self.writer.retain(|line| {
+            if line.request_id == Some(pending.id) && line.sent == 0 {
+                self.control_bytes -= line.bytes.len();
+                return false;
+            }
+            true
+        });
+        let _ = pending.reply.send(Err(unavailable(reason)));
+    }
+
     fn owns_base_conversation(&self, epoch: &str, conversation: &str) -> bool {
         self.base_definition.available
             && self.snapshot.owns_authorized_attachment(epoch)
@@ -3234,6 +3340,7 @@ impl Worker {
                     });
                 }
                 self.base_definition.reset();
+                self.retire_private_task_request("The Rio conversation restarted");
                 self.pending.retain(|_, request| {
                     !matches!(
                         request.kind,
@@ -3851,6 +3958,7 @@ impl Worker {
             kind if DeviceCapabilities::is_frame(kind) => self.receive_device_capability(&value),
             "activity_state" | "activity_reply" => self.receive_activity(&value),
             "client_activity_reply" => self.receive_client_activity(value),
+            client_private_task::REPLY => self.receive_private_task(value),
             "base_definition_reply" | "base_definition_admission" => {
                 self.receive_base_definition(value)
             }
@@ -4200,6 +4308,13 @@ impl Worker {
                         features
                             .iter()
                             .any(|id| id == client_base_definition::GENERAL_FEATURE)
+                    });
+            self.private_task.available = self.shared_stream
+                && !self.endpoint.observes_training()
+                && value["optional_features"]
+                    .as_array()
+                    .is_some_and(|features| {
+                        features.iter().any(|id| id == client_private_task::FEATURE)
                     });
             self.training.negotiate(self.shared_stream, &value);
             if self.endpoint.observes_training()
@@ -5889,6 +6004,13 @@ impl Worker {
             self.finish_activity(Err(unavailable("Rio did not confirm the activity request")));
             self.recover_activity();
         }
+        if self.private_task.pending.as_ref().is_some_and(|exchange| {
+            self.pending
+                .get(&exchange.id)
+                .is_some_and(|request| request.deadline <= Instant::now())
+        }) {
+            self.retire_private_task_request("Rio did not confirm the private task request");
+        }
         if let Some(kind) = self
             .pending
             .values()
@@ -5937,6 +6059,7 @@ impl Worker {
         self.device_capabilities = DeviceCapabilities::default();
         self.client_activity.disconnected();
         self.base_definition = client_base_definition::Client::default();
+        self.private_task = client_private_task::Client::default();
         self.training.reset(true);
         self.catalog_refresh = None;
         self.clock_offset = None;

@@ -6,7 +6,18 @@ import (
 )
 
 func (s personalSetup) runClientActivityModel(ctx context.Context, instructions, input string, schema object, preview func(string) bool) (object, error) {
-	const toolName = "activity_result"
+	arguments, err := s.runPrivateTextModel(ctx, "activity_result", instructions, input, schema, activityTextArgumentLimit, preview)
+	if err != nil {
+		return nil, err
+	}
+	var result object
+	if json.Unmarshal(arguments, &result) != nil || result == nil {
+		return nil, errPrivateTextTask
+	}
+	return result, nil
+}
+
+func (s personalSetup) runPrivateTextModel(ctx context.Context, toolName, instructions, input string, schema object, argumentLimit int, preview func(string) bool) ([]byte, error) {
 	access, err := s.source.load(ctx, s.authPath)
 	if err != nil {
 		return nil, err
@@ -31,15 +42,32 @@ func (s personalSetup) runClientActivityModel(ctx context.Context, instructions,
 	if err != nil {
 		return nil, err
 	}
-	arguments, err := exchangeTextTask(ctx, conn, raw, request, toolName, preview)
+	arguments, err := exchangeTextTask(ctx, conn, raw, request, toolName, argumentLimit, preview)
 	if err != nil {
 		return nil, err
 	}
-	var result object
-	if !uniqueCapabilityFields([]byte(arguments)) || json.Unmarshal([]byte(arguments), &result) != nil || result == nil {
+	rawArguments := []byte(arguments)
+	if !uniqueCapabilityFields(rawArguments) {
 		return nil, errPrivateTextTask
 	}
-	return result, nil
+	return rawArguments, nil
+}
+
+func (s personalSetup) runSessionPrivateModel(ctx context.Context, instructions, input string) (string, error) {
+	// The function only carries the result. The isolated exchange exposes no external tools.
+	schema := object{
+		"type": "object", "additionalProperties": false, "required": []string{"text"},
+		"properties": object{"text": object{"type": "string", "minLength": 1, "maxLength": privateTaskMaxText}},
+	}
+	arguments, err := s.runPrivateTextModel(ctx, "private_task_result", instructions, input, schema, maxLine, nil)
+	var result map[string]json.RawMessage
+	var text string
+	if err != nil || json.Unmarshal(arguments, &result) != nil || len(result) != 1 ||
+		!validScalarJSONString(result["text"]) || json.Unmarshal(result["text"], &text) != nil ||
+		!privateTaskText(text, privateTaskMaxText) {
+		return "", errPrivateTextTask
+	}
+	return text, nil
 }
 
 func synthesizeClientActivity(ctx context.Context, text string, slow bool) ([]byte, error) {

@@ -237,6 +237,7 @@ func newSetupFixture(t *testing.T, options setupFixtureOptions) *setupFixture {
 	}, now)
 	f.stop = sync.OnceFunc(startTestVoice(t, ctx, func(ctx context.Context) error {
 		cfg := f.setup.serviceConfig(options.lifecycle)
+		f.setup.installPrivateTaskModel(&cfg)
 		if options.timeout > 0 {
 			cfg.setupTimeout = options.timeout
 		}

@@ -8,6 +8,7 @@
       "oneOf": [
         { "$ref": "#/definitions/activity_request" },
         { "$ref": "#/definitions/base_definition_request" },
+        { "$ref": "#/definitions/session_private_task_request" },
         { "$ref": "#/definitions/client_activity_request" },
         { "$ref": "#/definitions/core_relay_publish_v2" },
         { "$ref": "#/definitions/saved_catalog_refresh_reply" },
@@ -100,6 +101,7 @@
         { "$ref": "#/definitions/activity_reply" },
         { "$ref": "#/definitions/base_definition_reply" },
         { "$ref": "#/definitions/base_definition_admission" },
+        { "$ref": "#/definitions/session_private_task_reply" },
         { "$ref": "#/definitions/client_activity_reply" },
         { "$ref": "#/definitions/client_activity_fact" },
         { "$ref": "#/definitions/activity_state" },
@@ -380,6 +382,125 @@
         "ai_persona": { "type": "string", "format": "kiki-prompt-utf8" }
       },
       "additionalProperties": false
+    },
+    "session_private_task_request": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "session_private_task_request" },
+        "request_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "conversation_id": { "$ref": "#/definitions/conversation_id" },
+        "sequence": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "op": { "enum": ["submit", "status", "cancel"] },
+        "instructions": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "input": { "type": "string", "minLength": 1, "maxLength": 16000 },
+        "deadline_ms": { "type": "integer", "minimum": 1, "maximum": 60000 }
+      },
+      "required": ["type", "request_id", "conversation_id", "sequence", "op"],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "op": { "const": "submit" },
+            "instructions": true,
+            "input": true,
+            "deadline_ms": true
+          },
+          "required": ["instructions", "input", "deadline_ms"]
+        },
+        {
+          "properties": {
+            "op": { "enum": ["status", "cancel"] },
+            "instructions": false,
+            "input": false,
+            "deadline_ms": false
+          }
+        }
+      ]
+    },
+    "session_private_task_reply": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "session_private_task_reply" },
+        "request_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "conversation_id": { "$ref": "#/definitions/conversation_id" },
+        "sequence": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "status": {
+          "enum": [
+            "pending",
+            "completed",
+            "cancelled",
+            "timeout",
+            "failed",
+            "busy",
+            "unsupported",
+            "expired",
+            "unknown",
+            "conflict",
+            "stale"
+          ]
+        },
+        "dispatch": { "enum": ["unclaimed", "claimed"] },
+        "text": { "type": "string", "minLength": 1, "maxLength": 16000 }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "conversation_id",
+        "sequence",
+        "status"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "status": { "enum": ["completed", "failed"] },
+            "dispatch": { "const": "claimed" }
+          },
+          "required": ["dispatch"],
+          "oneOf": [
+            {
+              "properties": {
+                "status": { "const": "completed" },
+                "text": true
+              },
+              "required": ["text"]
+            },
+            { "properties": { "status": { "const": "failed" }, "text": false } }
+          ]
+        },
+        {
+          "properties": {
+            "status": { "enum": ["pending", "cancelled", "timeout"] },
+            "dispatch": true,
+            "text": false
+          },
+          "required": ["dispatch"]
+        },
+        {
+          "properties": {
+            "status": {
+              "enum": [
+                "busy",
+                "unsupported",
+                "expired",
+                "unknown",
+                "conflict",
+                "stale"
+              ]
+            },
+            "text": false,
+            "dispatch": false
+          }
+        }
+      ]
     },
     "base_definition_request": {
       "type": "object",

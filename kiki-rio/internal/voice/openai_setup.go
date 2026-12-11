@@ -82,7 +82,16 @@ func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, compose 
 	transport := personalHTTPTransport()
 	defer transport.CloseIdleConnections()
 	setup := newPersonalSetup(authPath, readPlatformPersonalSource, transport, time.Now)
-	return serveVoice(ctx, ln, compose(setup))
+	config := compose(setup)
+	setup.installPrivateTaskModel(&config)
+	return serveVoice(ctx, ln, config)
+}
+
+func (s personalSetup) installPrivateTaskModel(config *serviceConfig) {
+	if personalSourceSupported {
+		s.source.slot = make(chan struct{}, 1)
+		config.privateTaskModel = s.runSessionPrivateModel
+	}
 }
 
 func (s personalSetup) serviceConfig(lifecycle *Lifecycle) serviceConfig {

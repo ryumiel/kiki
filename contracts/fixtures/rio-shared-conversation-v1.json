@@ -117,6 +117,75 @@
       }
     },
     {
+      "id": "session_private_task_submit",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "session_private_task_request",
+        "request_id": 41,
+        "conversation_id": "00000000000000000000000000000001",
+        "sequence": 1,
+        "op": "submit",
+        "instructions": "Summarize the garden notes.",
+        "input": "The seedlings were watered today.",
+        "deadline_ms": 60000
+      }
+    },
+    {
+      "id": "session_private_task_cancel_rejects_input",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "session_private_task_request",
+        "request_id": 42,
+        "conversation_id": "00000000000000000000000000000001",
+        "sequence": 1,
+        "op": "cancel",
+        "input": "The seedlings were watered today."
+      }
+    },
+    {
+      "id": "session_private_task_completed",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "session_private_task_reply",
+        "request_id": 43,
+        "conversation_id": "00000000000000000000000000000001",
+        "sequence": 1,
+        "status": "completed",
+        "dispatch": "claimed",
+        "text": "Watering is complete."
+      }
+    },
+    {
+      "id": "session_private_task_cancelled",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "session_private_task_reply",
+        "request_id": 44,
+        "conversation_id": "00000000000000000000000000000001",
+        "sequence": 1,
+        "status": "cancelled",
+        "dispatch": "unclaimed"
+      }
+    },
+    {
+      "id": "session_private_task_rejects_text_on_cancel",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "session_private_task_reply",
+        "request_id": 45,
+        "conversation_id": "00000000000000000000000000000001",
+        "sequence": 1,
+        "status": "cancelled",
+        "dispatch": "claimed",
+        "text": "Discard this partial result."
+      }
+    },
+    {
       "id": "base_definition_register_empty",
       "direction": "client",
       "valid": true,

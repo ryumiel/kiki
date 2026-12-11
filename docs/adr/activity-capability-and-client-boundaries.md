@@ -38,6 +38,12 @@ Rio admits each eligible input against an immutable revision and only shares
 its source fact with that author. See the
 [base definition protocol](../ipc/rio-voice-v3.md#base-definition-authoring).
 
+Session-private model work has its own protected attachment grant. Rio
+binds the admission, dispatch claim, and terminal result to the requesting
+attachment and conversation. That grant carries no public output, activity
+selection, or capability invocation authority. See the
+[session-private task protocol](../ipc/rio-voice-v3.md#session-private-model-tasks).
+
 ### Provider authority
 
 Core publishes DCS queries and cockpit or radio actions and remains the authority

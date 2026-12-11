@@ -856,6 +856,17 @@ fn valid_message(direction: Direction, value: &Value, contract: &Contract) -> bo
     if !valid(contract.rule(direction), value, contract) {
         return false;
     }
+    let private_text = |field: &str, max: usize| {
+        value[field]
+            .as_str()
+            .is_some_and(|text| text.len() <= max && !text.contains('\0'))
+    };
+    if value["type"] == "session_private_task_request" && value["op"] == "submit" {
+        return private_text("instructions", 8_000) && private_text("input", 16_000);
+    }
+    if value["type"] == "session_private_task_reply" && value["status"] == "completed" {
+        return private_text("text", 16_000);
+    }
     if value["type"] == "base_definition_request" {
         let mut names = HashSet::new();
         return value["definition"]["tools"]

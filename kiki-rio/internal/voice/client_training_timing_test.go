@@ -112,7 +112,7 @@ func testIncrementalTrainingTiming(t *testing.T, mode string) {
 			defer stopNotice()
 			fixtureCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 4*time.Second)
 			defer cancel()
-			args, err := exchangeTextTask(fixtureCtx, conn, raw, "fixture-request", "activity_result", emit)
+			args, err := exchangeTextTask(fixtureCtx, conn, raw, "fixture-request", "activity_result", activityTextArgumentLimit, emit)
 			if err != nil {
 				return nil, err
 			}

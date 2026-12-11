@@ -149,6 +149,8 @@ func openWindowsSourceComponent(path string, leaf bool, user *windows.SID) (*os.
 	return file, nil
 }
 
+const personalSourceSupported = true
+
 func readPlatformPersonalSource(ctx context.Context, path string) (string, error) {
 	return readWindowsPersonalSource(ctx, path, nil)
 }

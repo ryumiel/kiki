@@ -69,14 +69,56 @@ fn file_audio_frontend_driver() {
             })
         });
     let owned_general_start = prompt_source.is_some();
-    let worker = ClientTransport::try_spawn(endpoint, Arc::clone(&snapshot), prompt_source)
-        .expect("spawn protected Frontend transport");
+    let worker = Arc::new(
+        ClientTransport::try_spawn(endpoint.clone(), Arc::clone(&snapshot), prompt_source)
+            .expect("spawn protected Frontend transport"),
+    );
+    client.set_transport_fixture(Arc::clone(&worker));
+    let mut private_owner = None;
     let mut base_identity = None;
 
     for line in lines {
         let operation = line.expect("read Frontend command");
         if let Some(op) = operation.strip_prefix("base ") {
             base_definition_request(&worker, &snapshot, op, &mut base_identity);
+            continue;
+        }
+        if let Some(payload) = operation.strip_prefix("private-task ") {
+            let requested = serde_json::from_str(payload).expect("valid private task fixture");
+            let owner = private_owner
+                .get_or_insert_with(|| client.private_task_owner().expect("authorized task owner"));
+            let result =
+                tauri::async_runtime::block_on(client.client_private_task(owner, requested));
+            emit(json!({
+                "event": "private-task", "ok": result.is_ok(),
+                "error": result.as_ref().err().map(|error| &error.message),
+                "result": result.ok(),
+            }));
+            continue;
+        }
+        if operation == "private-task-recover" {
+            let previous = private_owner.take().expect("previous private owner");
+            client
+                .reconnect_protected_fixture(endpoint.clone(), &root.join("endpoint.txt"))
+                .expect("recover the protected attachment");
+            let deadline = Instant::now() + Duration::from_secs(4);
+            let current = loop {
+                if let Ok(owner) = client.private_task_owner() {
+                    break owner;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "successor did not acquire a private owner scope"
+                );
+                thread::sleep(TICK);
+            };
+            let stale = tauri::async_runtime::block_on(client.client_private_task(
+                &previous,
+                client_private_task::Operation::Status { sequence: 1 },
+            ));
+            assert!(stale.is_err(), "a retired scope reached the successor");
+            private_owner = Some(current);
+            emit(json!({"event":"private-task-recover","ok":true}));
             continue;
         }
         if operation.starts_with("workspace ") {
