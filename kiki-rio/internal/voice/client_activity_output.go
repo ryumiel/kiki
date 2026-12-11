@@ -6,17 +6,23 @@ import (
 	"strings"
 )
 
-func (s *voiceService) reportClientActivityInterruption(delivery *deliveryState, samples int) {
+func (s *voiceService) reportClientActivityInterruption(delivery *deliveryState, outputID, samples int) {
 	output := delivery.activityOutput
-	if output == nil || output.activity != s.activities.client || delivery.activityPlayed ||
+	if output == nil || output.activity == nil || output.activity != s.activities.client || delivery.activityPlayed || delivery.activityInterrupted ||
 		!slices.Contains(output.activity.definition.publication.peer.activityFeatures, clientActivityOutputFeature) {
 		return
 	}
-	s.ownerFact(output.activity, object{
+	delivery.activityInterrupted = true
+	peer, err := s.enqueueOwnerFact(output.activity, object{
 		"event": "interrupted", "media_epoch": strconv.FormatUint(output.media.id, 10),
 		"operation_id": output.media.op.state.id, "turn": strconv.FormatUint(output.turn, 10),
-		"request_id": output.request, "output_id": output.media.peer.output, "samples": samples,
+		"request_id": output.request, "output_id": outputID, "samples": samples,
 	})
+	if err != nil {
+		// Retirement can call this while the event loop is replacing an
+		// epoch. Let the connection's read/write completion own detachment.
+		s.closeConnection(peer.conn)
+	}
 }
 
 type clientActivityModelDelta struct {

@@ -33,6 +33,7 @@ type serviceConfig struct {
 	requiredActivity          string
 	activityModel             clientActivityModel
 	activitySpeech            clientActivitySpeech
+	activityAudio             func(context.Context) (activityAudioSession, error)
 	activityFixtureTranscript func([]byte) string
 	beforeActivityDispatch    func()
 	beforeActivityPCM         func()
@@ -144,6 +145,7 @@ type deliveryState struct {
 	clientActivity      *clientActivity
 	activityOutput      *clientActivityOutput
 	activityPlayed      bool
+	activityInterrupted bool
 	programReadBack     *savedProgramRequest
 	mediaEpoch          *deliveryEpoch
 	published, complete atomic.Bool
@@ -607,6 +609,8 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				s.finishSavedRefresh(e, false)
 			case clientActivityJob:
 				s.finishClientActivityJob(e)
+			case clientActivityAudioEvent:
+				s.receiveClientActivityAudio(e)
 			case clientActivityModelDelta:
 				s.publishClientActivityModelDelta(e)
 			case capabilityExpired:
@@ -1295,6 +1299,8 @@ func (s *voiceService) detach(p *voiceAttachment) {
 
 func (s *voiceService) detachMedia(p *voiceAttachment) {
 	s.prepareDCSOutputRetirement(p)
+	s.retireActivityDelivery(p)
+	s.reportRetiredActivityDelivery(p)
 	if !s.retainHandoffPilotFinal(p) {
 		// Input admission reserves this slot. A failed reservation cannot
 		// let the retired item reach a later turn of this operation.
@@ -1310,7 +1316,6 @@ func (s *voiceService) detachMedia(p *voiceAttachment) {
 	p.retireAfterBusy = nil
 	retireOperation := s.operation != nil && !s.voicePaused && s.config.foreground != nil
 	s.retireEpoch(p.epoch)
-	s.retireActivityDelivery(p)
 	if retireOperation {
 		s.end()
 	}
@@ -1409,6 +1414,7 @@ func (s *voiceService) revokeDeliveryForTransition(p *voiceAttachment, ending bo
 		s.programRequest = nil
 	}
 	s.retireActivityDelivery(p)
+	s.reportRetiredActivityDelivery(p)
 	if g := s.generation; g != nil && g.epoch == old && g.reply != nil {
 		reply := *g.reply
 		g.reply = nil
@@ -1431,6 +1437,21 @@ func (s *voiceService) retireActivityDelivery(p *voiceAttachment) {
 	if delivery.activityOutput != nil && delivery.activityOutput.media.epoch == p.epoch {
 		// The delivery can outlive its generation while awaiting playback.
 		s.stopActivityPlaybackTimer(op)
+		if output := delivery.activityOutput.modelAudio; output != nil {
+			output.finish(delivery.confirmedPlayback(p.played))
+		}
+	}
+}
+
+func (d *deliveryState) confirmedPlayback(samples int) int {
+	d.frames.Lock()
+	defer d.frames.Unlock()
+	return min(samples, d.sent)
+}
+
+func (s *voiceService) reportRetiredActivityDelivery(p *voiceAttachment) {
+	if d := p.delivery; p.output != 0 && d != nil && d.activityOutput != nil && d.activityOutput.modelAudio != nil {
+		s.reportClientActivityInterruption(d, p.output, d.confirmedPlayback(p.played))
 	}
 }
 
@@ -1721,6 +1742,14 @@ func (s *voiceService) forwarder(op *voiceOperation) func(providerFact) bool {
 func (s *voiceService) end() {
 	op := s.operation
 	if op != nil {
+		if p := s.current; p != nil {
+			s.retireActivityDelivery(p)
+		}
+		if c := op.interrupt.current; c != nil {
+			if output := c.delivery.activityOutput; output != nil && output.modelAudio != nil {
+				output.modelAudio.finish(c.confirmedActivityHistoryPosition())
+			}
+		}
 		if p := s.current; p != nil && p.epoch != nil {
 			// Other attachments and earlier epochs have already been retired.
 			p.epoch.revoked.claimMu.Lock()
@@ -2851,7 +2880,12 @@ func (s *voiceService) onProvider(f providerFact) {
 			d != nil && d.token == g.token && d.response == g.response && d.part == g.terminalPart {
 			completion.transcript = object{"type": "transcript", "operation_id": p.id(),
 				"speaker": "rio", "text": g.finalTranscript, "final": true}
-
+			if output := g.activityOutput; output != nil && output.role != "" {
+				completion.transcript["speaker_role"] = output.role
+				if output.modelAudio != nil {
+					output.transcript, completion.transcript = completion.transcript, nil
+				}
+			}
 		}
 		// Shared peers display the ordered record, while the existing media
 		// queue still delivers completion independently.

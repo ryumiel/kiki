@@ -54,14 +54,15 @@ func (e sharedEvent) wire(kind string) object {
 }
 
 type sharedRecovery struct {
-	id               string
-	seq              uint64
-	state            sharedState
-	history          []sharedEvent
-	historyTruncated bool
-	availability     object
-	voiceState       object
-	activityState    object
+	id                 string
+	seq                uint64
+	state              sharedState
+	history            []sharedEvent
+	historyTruncated   bool
+	availability       object
+	voiceState         object
+	activityState      object
+	activityModelAudio bool
 }
 
 func newConversationID() string {

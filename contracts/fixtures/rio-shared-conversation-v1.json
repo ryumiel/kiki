@@ -2,6 +2,26 @@
   "alpn": "kiki-rio-pair/1+conversation/1",
   "wire_cases": [
     {
+      "id": "activity_model_audio_request",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "client_activity_request",
+        "request_id": 42,
+        "conversation_id": "00000000000000000000000000000001",
+        "activity_id": "garden_radio",
+        "definition_revision": "00000000000000000000000000000002",
+        "op": "model_audio",
+        "incarnation": "00000000000000000000000000000003",
+        "operation_id": "00000000000000000000000000000004",
+        "media_epoch": "2",
+        "turn": "3",
+        "output_profile_id": "coach",
+        "instructions": "Help the learner with the fictional garden radio exercise.",
+        "input": "Which shed is assigned?"
+      }
+    },
+    {
       "id": "driven_activity_register",
       "direction": "client",
       "valid": true,
