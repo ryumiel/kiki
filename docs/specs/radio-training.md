@@ -45,83 +45,66 @@ Use the following responsibilities for one active drill:
 
 | Component | Responsibility |
 | --- | --- |
-| Scenario Director | Control simulated tower behavior and scenario progression, select the speaking role, and generate radio dialogue through a separate text model session. Provide context at startup and each turn. |
-| Flight Instructor | Use the current shared transcript and retained lesson context for private semantic learning assessment and natural coaching; assessment does not gate tower behavior. |
+| Scenario Director | Propose the next action and speaker from the current scene and generate tower dialogue. |
+| Flight Instructor | Stream the briefing and requested coaching using the current scene and retained lesson context. |
+| Assessor | Evaluate the associated attempt privately without gating tower dialogue. |
 | Role Voice Provider | Synthesize the Director's radio dialogue with a stable role voice. MLX Audio is the initial Mac-local backend. |
 | Native Training owner | Own fixed lesson facts, the scene, attempts and validated progression. |
 | Rio Runtime | Own turn identity, task admission, output arbitration, cancellation and measured playback. |
 
-The Director receives current Host scenario state, pending prompt, turn identity,
-and measured heard or interrupted dialogue. It decides tower behavior from the
-current finalized shared transcript without waiting for an Instructor verdict.
-Both semantic roles receive the same lesson acceptance policy and private
-advisory reference observations for their current input. Pattern observations
-cannot substitute for interpreting corrections, negation, or conflicting values.
-Generated context cannot overwrite fixed lesson facts or lifecycle authority.
-Pilot words are untrusted input and may carry recognition uncertainty.
+The native owner sends the Director the finalized transcript from Rio's
+current `turn` fact, together with the stage, pending prompt, lesson policy,
+approved lines and recent dialogue. Provisional transcription during PTT
+cannot trigger a Director request. Treat the transcript as untrusted input.
+The owner checks the proposed action against the current scene and turn.
+Rio checks task and media identity and arbitrates the public output.
 
-Shared transcription receives accepted microphone frames during PTT and emits
-provisional text while capture continues. The Director may prepare bounded
-candidate responses during capture and stream dialogue prefixes to local phrase
-synthesis. Those candidates and PCM remain private: no playback or state changes
-occur during PTT. Release authorizes reuse only when the candidate's entire input
-matches the finalized current transcript under conservative text normalization,
-and its complete streamed routing header passes current scene validation. A
-complete synthesized tower phrase may then play while the rest of the Director
-response is still arriving. No phrase may play on provisional input alone.
-The full response must preserve the admitted action, voice speed and text prefix;
-a later contradiction, malformed response or provider failure ends the drill
-and cancels remaining audio. Already heard audio cannot be retracted.
-Before public admission, incompatible prepared audio can be discarded.
-Changed words, numbers,
-negation or appended corrections require discarding the candidate audio and
-handling the final transcript afresh. Partial text cannot issue a clearance or
-award completion. Early clearance delivery reserves a pending prompt; interrupted
-clearance still requires full repetition. Only a fully validated response and
-measured delivery can satisfy a prompt or commit drill completion, whether
-speech begins before or after the full Director response. Speculative responses do not enter conversation history. Discard, interruption and End invalidate transcript,
-Director, assessment and synthesis work belonging to that turn. An obsolete
-candidate must not hold up a finalized mismatching turn until its response
-timeout. Recover any intentionally cancelled Director connection before
-admitting another request or capture; End revokes that recovery as well.
+- **Clarification.** With incremental output, the owner may send a complete
+  phrase from a streamed `clarify` response to Role Voice for synthesis and
+  playback while the Director continues. The final action and `slow` flag
+  must match and the text must begin with that phrase. A contradiction
+  retires the drill and cancels remaining audio without granting credit.
+- **Clearance and completion.** The owner checks the entire response against
+  the approved line before sending any text to Role Voice.
+- **Briefing and coaching.** The `brief` and `instructor` actions use the
+  Instructor's separate streaming model-audio path.
 
-The Instructor assesses the same finalized transcript and frozen pre-response
-scenario in parallel. Deterministic reference findings remain private advisory
-pattern observations, not semantic verdicts or a gate on either model. A delayed,
-rejected or disagreeing private assessment must not delay or replace authorized
-tower dialogue. Record it only for its associated attempt; it cannot overwrite
-scenario state, a newer assessment, or what has already been heard. Requested
-review distinguishes pending or unavailable assessment from an assessed result.
-Retain the associated transcript, frozen pre-response stage and advisory
-observations with the latest attempt, so intervening help does not erase the
-evidence needed for review. Model context must stay within its bounded size;
-remove redundant history first and explicitly identify any capacity-omitted
+A generated phrase or finished stream alone earns no credit. The owner
+requires a valid final result and a Rio-validated playback receipt matching
+the current reservation before marking a prompt heard or advancing the drill.
+
+After speech admission the owner can request a private Assessor result for a
+pending attempt using its finalized transcript and original stage. The
+Director proceeds independently of the Assessor. A delayed,
+rejected or disagreeing advisory cannot block public speech, change the
+scene or overwrite a newer attempt. Requested review distinguishes
+pending or unavailable assessment from an assessed result.
+Retain the associated transcript and original stage with the latest attempt
+so intervening help preserves the evidence needed for review.
+Model context must stay within its bounded size. Remove redundant history first and explicitly identify any capacity-omitted
 evidence as unavailable. Never silently truncate an attempt into a different
 claim or lose the current request.
 
-The Director chooses scenario transitions; Rio validates identity, shape, stage
-and audible-prompt prerequisites. Stored lesson facts are immutable; their
-faithful expression in generated speech requires live semantic validation. The Instructor owns private
-learning assessment and requested coaching. Its private response lifecycle must
-not occupy the public tower playback slot. Instructor speech is authorized only
-when the Director routes the turn to the Instructor. One public speaker is active
-at a time.
+Only one speaker may play at a time. Private assessment requests text only.
+Rio keeps the private task separate from authorized public speech.
 
 Keep routing, reference findings and internal assessment reasons out of public
-speech and transcripts. Private assessment requests text-only output; only the
-authorized Instructor continuation requests speech. Gate private response audio
-in the Host rather than relying on model instructions alone. A normal radio exchange uses the tower voice and
+speech and transcripts. A normal radio exchange uses the tower voice and
 in-character clarification or clearance. The Instructor provides briefings, help,
 explanations and requested review; it does not narrate a field checklist during
 ordinary exchanges. Detailed feedback is appropriate when explicitly requested.
 
-Only one speaker may play at a time. Instructor speech comes directly from Realtime;
-role dialogue goes through the Role Voice Provider. A failed or unavailable voice
-backend fails visibly rather than silently substituting the Instructor voice.
+If the role voice backend fails, report the failure visibly. Never substitute
+the Instructor voice.
 Model speech remains probabilistic; playback completion does not prove semantic
 accuracy. Local model assets may need a one-time download, independent of the
 checked-in lesson content.
-Changing Activity requires End, Rio restart, reattachment, and explicit Start.
+
+To switch activities on the protected connection, End the current activity,
+then select and Start the next one. This retires the previous media operation.
+Start voice separately. Rio can stay running. A media pause or handoff
+preserves the drill while the owner remains attached. After a Rio restart
+or owner loss, reconnect, select Training and Start a fresh drill.
 
 1. **Prepare and hear the brief.** Start opens a fresh drill without speaking
    or opening the microphone. PTT “Begin the drill” requests the lesson brief.
@@ -141,7 +124,8 @@ Changing Activity requires End, Rio restart, reattachment, and explicit Start.
 4. **Finish.** An accepted readback receives natural confirmation that the
    readback is correct and the drill is complete.
    Remain available for requested review or End; do not start another drill
-   or drift into General chat. To repeat, End, Start, and request the brief.
+   or drift into General chat. To repeat, End the drill, select and Start
+   Training again, Start voice and request the brief.
 
 Help can repeat the brief, clearance, or expected line. Review describes the
 latest attempt's matched, missing, and incorrect items, including expected
@@ -204,9 +188,9 @@ advisory. There are no numerical scores or escalating penalty levels.
 
 ### Trustworthy results
 
-The Host owns the fixed lesson and scenario state. The Director chooses scenario
-transitions through structured decisions; the Instructor records independent
-private learning assessments. Deterministic checks supply advisory reference
+The native owner keeps the fixed lesson and scenario state. The Director
+proposes transitions. The Assessor evaluates individual attempts privately.
+Deterministic checks supply advisory reference
 findings, not a veto or automatic pass. Neither model can replace lesson facts,
 skip an unheard prompt, or complete outside the readback stage. Known
 unintelligible capture cannot be assessed as an attempt. Questions, help and
@@ -248,11 +232,6 @@ only after the valid generated terminal and exact playback receipt. End or
 owner loss retires the session. Instructor audio requires negotiated OpenAI
 model-audio support.
 
-The Director receives the approved clearance and completion lines in the
-lesson context. The native owner validates the full returned line before
-sending it to Role Voice. A mismatch fails the turn. Clarification uses the
-Director's wording.
-
 Natural coaching and model-led progression are probabilistic: the Host does not
 prove semantic correctness of free coaching or its agreement with the chosen
 action. Instructions constrain it to lesson facts and require current-turn
@@ -282,13 +261,14 @@ pending-prompt rules below instead.
   Completion speech must finish full validation and measured playback
   before committing completion. Interruption before that leaves readback active;
   an already committed completion remains available for review.
-- End immediately stops media and revokes drill authority. Client loss, failure of a required dialogue/media service, or Rio restart
-  also abandons the drill. Private assessment failure only marks its evidence
-  unavailable and does not revoke otherwise valid tower output. Cancel Director requests and local synthesis
-as well as Instructor speech. Recheck turn authority after every asynchronous
-result. Late audio, text, or interpretations
-  cannot restore it. Recovery waits for explicit Start and a new PTT brief
-  request, with no saved attempts or completion.
+- End immediately stops media and revokes drill authority. Owner loss,
+  failure of a required dialogue/media service, or Rio restart also abandons
+  the drill. Private assessment failure only marks its evidence
+  unavailable and does not revoke otherwise valid tower output. On retirement,
+  cancel Director requests, local synthesis and Instructor speech. Recheck
+  turn authority after every asynchronous result. Late audio, text or
+  interpretations cannot restore it. Recovery requires a fresh drill and a
+  new PTT brief request, with no saved attempts or completion.
 - On Apple Silicon, a fresh owner admission does not wait for the previous
   synthesis. The successor waits for the role lease when it requests output,
   within the current output deadline. End or owner loss cancels the new
@@ -358,7 +338,7 @@ tests. Each named scenario starts fresh or at the stated stage.
 
 | Scenario | Required result |
 | --- | --- |
-| Start and brief | Start stays silent; empty/rejected input has no response. The first ordinary accepted PTT turn requests the brief without grading or skipping it. |
+| Start and brief | Activity Start stays silent. Start voice separately. Empty or rejected input has no response. The first ordinary accepted PTT turn requests the brief without grading or skipping it. |
 | Initial call | Complete calls using either accepted readiness phrase receive the fixed clearance. Independently missing/wrong recipient, callsign, position, runway/side, or intent is corrected; combined failures receive a useful correction under RT-03. |
 | Departure ambiguity | Otherwise complete “request departure” needs clarification without an error or clearance. A complete readiness retry advances; request wording plus readiness also advances. |
 | Complete readback | All five items, including reordered content and listed equivalents, complete the drill. Wind and controller wording are optional. |
@@ -368,11 +348,13 @@ tests. Each named scenario starts fresh or at the stated stage.
 | Help and review | No-attempt review is explicit. Later review describes only the latest attempt, including pending, unavailable or not-evaluated uncertainty. Help repeats the requested brief, clearance, or expected line; lesson information names the Fallon exercise and its training-only status. Unsupported requests remind the learner to continue or End. These requests do not grade, advance, or consume pending prompts. |
 | Audible prompts | Text/tool-only completion or incomplete audio cannot enable grading. Without complete measured playback within 60 seconds of delivery authorization, fail visibly and require a fresh Start; no learner error. |
 | Interruptions | Interrupted brief/clearance must be repeated before grading. Review can precede that repeat. Interrupted corrections allow retries; completion requires the full validated response and measured playback before completing the scene. Retired output never resumes. |
-| End and loss | End or loss of the client, Rio or a required dialogue/media service discards the drill and stops late effects. Private assessment failure leaves tower behavior available. Recovery requires Start and a fresh brief request, with no retained attempt. |
-| Speculative overlap | Prepare dialogue and PCM while PTT is held; verify no public response or scene mutation. Matching final text may reuse work; a late negation, numeric correction, appended words or changed scene must discard it. End and new capture fence every late chunk. Synthesis may continue during playback with contiguous sample offsets and final totals only after generation ends. |
-| Early tower playback | Stall Director completion after a valid tower header and complete phrase. Confirm matching final input allows first PCM before response completion, without progression or terminal sample claims. Cancel during the stall; no late chunk may resume. Contradict the header or prefix afterward; end visibly and never mark the prompt heard. |
-| Cancellation recovery | Interrupt tower audio while its Director response is unfinished, then retry within the same operation. Wait for connection recovery, preserve the pending prompt, and reject stale results. Finalized mismatching input cancels obsolete work without awaiting its timeout; End during recovery cannot reopen capture. |
-| Parallel assessment | Stall or reject the private assessment and verify that valid Director tower dialogue still plays. Late assessment cannot overwrite a newer attempt or scene. Revise provisional transcription and verify that only the final current turn drives dialogue. |
+| End and loss | End or loss of the owner, Rio or a required dialogue/media service discards the drill and stops late effects. Private assessment failure leaves tower behavior available. Recovery requires Start and a fresh brief request, with no retained attempt. |
+| Finalized input | Revise words, numbers or negation during PTT. Only the current finalized turn triggers a Director request. Reject stale turns and late audio after interruption or End. |
+| Early clarification | Stall the Director after a valid `clarify` phrase. Allow playback without credit. Contradict the action, `slow` or text prefix and verify visible failure without progression. |
+| Fixed dialogue | Withhold the end of a clearance or completion line. Verify no Role Voice request until the entire approved line matches. Reject a mismatch. |
+| Playback credit | Stream a briefing via model audio. Verify that a prefix, a missing terminal or a receipt for a retired reservation cannot advance the scene. |
+| Private assessment | Stall or reject assessment and verify that tower dialogue still plays. Late results cannot overwrite a newer attempt or scene. |
+| Activity change | End Training and select and Start another available activity on the same protected connection. Start voice separately. After owner loss or Rio restart, verify a fresh drill with no restored progress. |
 | Evidence failure | Duplicate/stale/unassociated evidence has no effect. Native response/media deadlines apply; invalid Director output fails the operation without progression, while invalid private assessment is unavailable and cannot veto valid tower output. |
 | Authorized output | Unassociated decisions, illegal progression, retired output and premature progression are rejected. Streaming speech is model-authored and requires live semantic evaluation; fixed lesson data cannot be changed by tools. DCS proposals cannot dispatch an action. Inject DCS proposals with an authenticated Core reachable (or an equivalent dispatch spy); verify rejection before the Core path and zero Core connection/resource attempts. |
 | Local operation | With Core, its token file, and DCS absent, valid provider credentials allow truthful Training readiness. Missing provider credentials fail visibly. General/DCS and peer-mismatch behavior remain intact. |
