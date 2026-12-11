@@ -1356,7 +1356,8 @@ impl Worker {
                 activity::FEATURE,
                 device_capabilities::SAVED_PROGRAMS,
                 device_capabilities::SAVED_SHORTCUTS,
-                client_base_definition::FEATURE
+                client_base_definition::FEATURE,
+                client_base_definition::GENERAL_FEATURE
             ]);
         }
         #[cfg(windows)]
@@ -1809,14 +1810,30 @@ impl Worker {
                     }
                     _ => None,
                 };
-                self.end_fenced = false;
-                self.end_completed = false;
+                let mut prompts = prompts;
+                let use_native_general = self.base_definition.general;
+                let preferences = if use_native_general && self.voice_handoff_negotiated {
+                    prompts
+                        .as_mut()
+                        .and_then(Value::as_object_mut)
+                        .and_then(|sets| sets.insert("general".into(), json!({})))
+                } else if use_native_general {
+                    prompts.take()
+                } else {
+                    None
+                };
                 let fields = if self.voice_handoff_negotiated {
                     prompts.map_or_else(|| json!({}), |sets| json!({"prompt_sets": sets}))
                 } else {
                     prompts.map_or_else(|| json!({}), |prompts| json!({"prompts": prompts}))
                 };
-                let _ = self.issue("start", fields, Some(reply));
+                self.end_fenced = false;
+                self.end_completed = false;
+                if use_native_general && !self.base_definition.is_author() {
+                    self.prepare_general_start(preferences, fields, reply);
+                } else {
+                    let _ = self.issue("start", fields, Some(reply));
+                }
             }
             Command::Ptt(pressed, reply) => {
                 if self.endpoint.is_v3() {
@@ -2516,6 +2533,24 @@ impl Worker {
                 .is_some_and(|(id, _)| id == conversation)
     }
 
+    fn prepare_general_start(&mut self, preferences: Option<Value>, fields: Value, reply: Reply) {
+        let Some((conversation, _)) = self.shared_cursor.ready() else {
+            let _ = reply.send(Err(unavailable("The Rio conversation is unavailable")));
+            return;
+        };
+        if self.base_definition.pending.is_some() {
+            let _ = reply.send(Err(unavailable("Rio base definition authoring is busy")));
+            return;
+        }
+        let operation = client_base_definition::Operation::General {
+            expected: None,
+            preferences,
+        };
+        let completion = client_base_definition::Completion::Start { fields, reply };
+        let conversation = conversation.to_owned();
+        self.queue_base_definition(&conversation, operation, completion);
+    }
+
     fn issue_base_definition(
         &mut self,
         epoch: &str,
@@ -2534,23 +2569,51 @@ impl Worker {
             )));
             return;
         }
+        self.queue_base_definition(
+            conversation,
+            operation,
+            client_base_definition::Completion::Request(reply),
+        );
+    }
+
+    fn queue_base_definition(
+        &mut self,
+        conversation: &str,
+        operation: client_base_definition::Operation,
+        completion: client_base_definition::Completion,
+    ) {
+        use client_base_definition::{Completion, Operation, Pending};
+        let fail = |completion, reason| match completion {
+            Completion::Request(reply) => {
+                let _ = reply.send(Err(unavailable(reason)));
+            }
+            Completion::Start { reply, .. } => {
+                let _ = reply.send(Err(unavailable(reason)));
+            }
+        };
+        if matches!(operation, Operation::General { .. }) && !self.base_definition.general {
+            fail(
+                completion,
+                "Rio does not support native General definitions",
+            );
+            return;
+        }
         let (payload, request) = match operation.prepare(conversation) {
             Ok(prepared) => prepared,
             Err(reason) => {
-                let _ = reply.send(Err(unavailable(reason)));
+                fail(completion, reason);
                 return;
             }
         };
         match self.issue(client_base_definition::REQUEST, payload, None) {
             Ok(id) => {
-                self.base_definition.pending =
-                    Some(client_base_definition::Pending { id, reply, request })
+                self.base_definition.pending = Some(Pending {
+                    id,
+                    completion,
+                    request,
+                })
             }
-            Err(()) => {
-                let _ = reply.send(Err(unavailable(
-                    "Could not send the Rio base definition request",
-                )));
-            }
+            Err(()) => fail(completion, "Could not send the Rio base definition request"),
         }
     }
 
@@ -2578,7 +2641,30 @@ impl Worker {
                 .expect("matched base request");
             self.pending.remove(&pending.id);
             self.base_definition.confirmed(pending.request, &frame);
-            let _ = pending.reply.send(Ok(frame));
+            match pending.completion {
+                client_base_definition::Completion::Request(reply) => {
+                    let _ = reply.send(Ok(frame));
+                }
+                client_base_definition::Completion::Start { fields, reply } => {
+                    let can_start = frame["result"] == "ok" && self.base_definition.is_author()
+                        || frame["result"] == "conflict";
+                    #[cfg(target_os = "ios")]
+                    let can_start = can_start && !self.foreground_retired();
+                    if can_start
+                        && !reply.is_closed()
+                        && !self.end_fenced
+                        && self.ready_sent
+                        && !self.urgent_end.load(Ordering::Acquire)
+                        && !self.stopped.load(Ordering::Acquire)
+                    {
+                        let _ = self.issue("start", fields, Some(reply));
+                    } else {
+                        let _ = reply.send(Err(unavailable(
+                            "Could not start with the Rio General definition",
+                        )));
+                    }
+                }
+            }
         }
     }
 
@@ -4016,6 +4102,14 @@ impl Worker {
                         features
                             .iter()
                             .any(|id| id == client_base_definition::FEATURE)
+                    });
+            self.base_definition.general = self.base_definition.available
+                && value["optional_features"]
+                    .as_array()
+                    .is_some_and(|features| {
+                        features
+                            .iter()
+                            .any(|id| id == client_base_definition::GENERAL_FEATURE)
                     });
             self.training.negotiate(self.shared_stream, &value);
             if self.endpoint.observes_training()

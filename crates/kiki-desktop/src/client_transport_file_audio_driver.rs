@@ -56,7 +56,20 @@ fn file_audio_frontend_driver() {
     initial.selected_output = Some(file_audio::OUTPUT.into());
     let snapshot = Arc::new(SnapshotSource::new(initial));
     let _observation = crate::client_state::Observation::new(&snapshot);
-    let worker = ClientTransport::spawn(endpoint, Arc::clone(&snapshot));
+    let prompt_source: Option<PromptSource> = std::env::var_os("KIKI_FILE_AUDIO_GENERAL_PREFS")
+        .is_some()
+        .then(|| -> PromptSource {
+            Arc::new(|mode| {
+                let general = json!({"user_profile":"Snapshot A prefers brief answers."});
+                Ok(match mode {
+                    None => Some(json!({"general":general, "dcs":{}})),
+                    Some(ConversationMode::General) => Some(general),
+                    _ => None,
+                })
+            })
+        });
+    let worker = ClientTransport::try_spawn(endpoint, Arc::clone(&snapshot), prompt_source)
+        .expect("spawn protected Frontend transport");
     let mut base_identity = None;
 
     for line in lines {
@@ -198,6 +211,10 @@ fn base_definition_request(
                 }],
                 source_snapshot: Some(json!({"version":op})),
             },
+        },
+        "general-b" => Operation::General {
+            expected: identity.clone(),
+            preferences: Some(json!({"user_profile":"Snapshot B prefers detailed answers."})),
         },
         "retire" => Operation::Retire(identity.clone().expect("registered definition")),
         _ => panic!("unknown base fixture operation"),

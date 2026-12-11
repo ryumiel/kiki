@@ -8,9 +8,8 @@ OpenAI, or Grok profile can also accept
 The [protected conversation transport](../ipc/rio-voice-v3.md#protected-shared-conversation)
 covers server attachment, recovery, and restart. See the delivery sequence for
 the remaining client and activity work.
-During client migration, the initiating app sends its configured prompt pair
-once at Start. In a shared conversation, the selected voice client supplies both
-prompt sets with its first voice request. See the [delivery sequence](../roadmap/kiki-rio.md).
+See [User-editable prompts](#user-editable-prompts) for how the selected voice
+client supplies prompts during migration.
 
 The current same-host DCS path uses [Core module tool definitions](../../kiki-rio/internal/coremodule/relay_catalog.go)
 and a [configured, authenticated route to Core](../../kiki-rio/internal/voice/dcs.go).
@@ -104,20 +103,18 @@ user edits a **User Profile** and an **AI Persona** for each context as free tex
 | User Profile | “Call me Min. I prefer explanations in Korean.” | “My callsign is Raven. I’m learning F-14 terminology in English.” |
 | AI Persona | “Use a relaxed tone and lead with the main point.” | “Speak like a calm RIO and keep flight status reports short.” |
 
-In a shared conversation, the selected voice client supplies both sets with
-the first voice request Rio receives. Rio keeps that copy for the lifetime of the
-conversation. The active context determines which set Rio uses.
+With [native General authoring](../ipc/rio-voice-v3.md#base-definition-authoring),
+the selected voice client offers its General prompts as part of the conversation
+definition before starting voice. Voice handoff preserves an active definition.
+If the author disconnects, the next voice client supplies a definition before
+General can resume. Restarting the conversation retires the definition and lets
+the selected voice client supply its latest saved General prompts.
 
-For example, the pilot can enable DCS in Frontend on a Mac before anyone speaks.
-If the pilot selects cockpit voice and uses PTT to address Rio first, Rio uses Integration’s DCS profile and
-persona. Ending DCS returns Rio to the General Conversation prompts from that same
-copy.
-
-Joining, reconnecting, and handing voice to another device preserve the copy. Local
-edits take effect when Rio receives the first voice request of a new conversation from
-that app. Restarting Rio discards the previous copy. Prompts guide forms of address,
-tone, and explanations. The service contract governs tool availability and execution
-authority. Core supplies the readings for flight reports.
+During migration, Rio retains the selected voice client's DCS prompt copy for the
+conversation. Older clients also send their General prompts with their first Start
+request. Prompt text guides forms of address, tone, and explanations. The service
+contract governs tool availability and execution authority. Core supplies the
+readings for flight reports.
 
 ## Conversation, voice and activities
 
@@ -150,8 +147,9 @@ and any ongoing drill. Opening a client or pressing PTT on an inactive device le
 voice on the selected device. If the client carrying voice disconnects, voice pauses
 until the pilot selects an available device for voice.
 
-General Conversation and its built-in tools are always available. Rio provides tools to
-list, start, and end optional activities. DCS and Flight Training are optional
+General Conversation is the default context. With native General authoring, a
+definition is required before a General turn. Rio provides primitives to list,
+start, and end optional activities. DCS and Flight Training are optional
 activities. At most one can be active. Starting an app, connecting a module provider,
 or entering a mission leaves the activity selection unchanged. Any paired client can
 request an activity. Rio resolves concurrent requests to one selection and reports it

@@ -14,6 +14,7 @@ const (
 	baseDefinitionFeature = "base-definition/1"
 	baseDefinitionRequest = "base_definition_request"
 	baseStatusPrimitive   = "conversation_status"
+	baseGeneralFeature    = "general-definition/1"
 )
 
 type baseAuthor struct {
@@ -31,6 +32,8 @@ type baseDefinition struct {
 	author      *baseAuthor
 	sourceToken string
 	definition  interaction.Definition
+	primitives  map[string]string
+	general     bool
 }
 
 func validBaseDefinitionRequest(m object) bool {
@@ -69,7 +72,7 @@ func validBaseDefinition(value any) bool {
 	names := make(map[string]bool, len(tools))
 	for _, value := range tools {
 		tool, ok := value.(object)
-		if !ok || !fields(tool, "name description primitive", "") || tool["primitive"] != baseStatusPrimitive ||
+		if !ok || !fields(tool, "name description primitive", "") || basePrimitives[primitiveName(tool)] == nil ||
 			!baseText(tool["description"], 256, false) {
 			return false
 		}
@@ -103,6 +106,9 @@ func (s *voiceService) negotiateBaseDefinition(p *voiceAttachment, c command) {
 	features, _ := c.data["optional_features"].([]any)
 	if s.config.mode == "general" && p.capabilityEnrollment.active() && slices.Contains(features, any(baseDefinitionFeature)) {
 		p.activityFeatures = append(p.activityFeatures, baseDefinitionFeature)
+		if s.config.immediate == nil && slices.Contains(features, any(baseGeneralFeature)) {
+			p.activityFeatures = append(p.activityFeatures, baseGeneralFeature)
+		}
 	}
 }
 
@@ -113,6 +119,13 @@ func (s *voiceService) handleBaseDefinition(p *voiceAttachment, m object) error 
 	reply := object{"type": "base_definition_reply", "request_id": m["request_id"], "conversation_id": s.shared.id, "result": "stale"}
 	if m["conversation_id"] != s.shared.id {
 		return p.send(reply)
+	}
+	if d, ok := m["definition"].(object); ok && !slices.Contains(p.activityFeatures, baseGeneralFeature) {
+		for _, value := range d["tools"].([]any) {
+			if primitiveName(value.(object)) != baseStatusPrimitive {
+				return errWire
+			}
+		}
 	}
 	p.baseSession = true
 	current := s.activeBaseDefinition()
@@ -156,16 +169,22 @@ func (s *voiceService) handleBaseDefinition(p *voiceAttachment, m object) error 
 func (s *voiceService) installBaseDefinition(author *baseAuthor, d object, reply object) {
 	token, _ := d["source_token"].(string)
 	definition := interaction.Definition{Revision: newConversationID(), Instructions: d["instructions"].(string), Tools: []object{}, LocalProposals: map[string]interaction.ProposalCategory{}}
+	primitives := make(map[string]string)
 	for _, value := range d["tools"].([]any) {
 		tool := value.(object)
 		name := tool["name"].(string)
+		primitive := primitiveName(tool)
 		definition.Tools = append(definition.Tools, object{
 			"type": "function", "name": name, "description": tool["description"],
-			"parameters": object{"type": "object", "properties": object{}, "additionalProperties": false},
+			"parameters": basePrimitives[primitive],
 		})
 		definition.LocalProposals[name] = interaction.ConversationProposal
+		primitives[name] = primitive
 	}
-	s.baseDefinition = &baseDefinition{author: author, sourceToken: token, definition: definition}
+	s.baseDefinition = &baseDefinition{
+		author: author, sourceToken: token, definition: definition, primitives: primitives,
+		general: slices.Contains(author.peer.activityFeatures, baseGeneralFeature),
+	}
 	s.baseRequired = true
 	reply["result"] = "ok"
 	setBaseReplyIdentity(reply, s.baseDefinition)

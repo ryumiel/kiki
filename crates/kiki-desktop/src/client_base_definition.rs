@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use tokio::sync::oneshot;
 
 pub(super) const FEATURE: &str = "base-definition/1";
+pub(super) const GENERAL_FEATURE: &str = "general-definition/1";
 pub(super) const REQUEST: &str = "base_definition_request";
 const RETAINED_SOURCES: usize = 64;
 const RETAINED_OBSERVATIONS: usize = 64;
@@ -39,6 +40,11 @@ pub enum Operation {
         definition: Definition,
     },
     Retire(Identity),
+    /// Publish the native General persona with the supplied local preference snapshot.
+    General {
+        expected: Option<Identity>,
+        preferences: Option<Value>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -66,6 +72,13 @@ pub(super) struct Request {
 
 impl Operation {
     pub(super) fn prepare(self, conversation: &str) -> Result<(Value, Request), &'static str> {
+        if let Self::General {
+            expected,
+            preferences,
+        } = self
+        {
+            return prepare_general(conversation, expected, preferences);
+        }
         let (op, expected, definition) = match self {
             Self::Status => ("status", None, None),
             Self::Register(definition) => ("register", None, Some(definition)),
@@ -74,6 +87,7 @@ impl Operation {
                 definition,
             } => ("replace", Some(expected), Some(definition)),
             Self::Retire(expected) => ("retire", Some(expected), None),
+            Self::General { .. } => unreachable!("handled above"),
         };
         let mut payload = json!({"conversation_id": conversation, "op": op});
         if let Some(Identity {
@@ -111,15 +125,73 @@ impl Operation {
     }
 }
 
+fn prepare_general(
+    conversation: &str,
+    expected: Option<Identity>,
+    preferences: Option<Value>,
+) -> Result<(Value, Request), &'static str> {
+    let mut instructions = String::from(concat!(
+        "You are Kiki, a general conversation companion.\n",
+        "Keep responses brief and use English for push-to-talk conversation.\n",
+        "You cannot act on external systems or access live cockpit state. Do not claim to do so.\n",
+        "Use get_kiki_status for explicit Kiki status or an unspecified status.\n",
+        "For real-world time or an unspecified time, use the capturing device's clock and identify its source. ",
+        "If there is no timestamp, say the capturing device's clock is unavailable.\n",
+        "Change activities and set elapsed timers only on explicit request. ",
+        "Send a single tool call before speaking.",
+    ));
+    let preferences = preferences.unwrap_or_else(|| json!({}));
+    for (key, label) in [
+        ("user_profile", "User profile"),
+        ("ai_persona", "AI persona"),
+    ] {
+        if let Some(text) = preferences[key].as_str().filter(|text| !text.is_empty()) {
+            instructions.push_str(&format!("\n\n{label}:\n{text}"));
+        }
+    }
+    if instructions.chars().count() > 8192 || instructions.contains('\0') {
+        return Err("The saved General conversation prompts exceed the base definition limits");
+    }
+    let definition = Definition {
+        instructions,
+        status_tools: Vec::new(),
+        source_snapshot: Some(preferences),
+    };
+    let op = match expected {
+        Some(expected) => Operation::Replace {
+            expected,
+            definition,
+        },
+        None => Operation::Register(definition),
+    };
+    let (mut wire, request) = op.prepare(conversation)?;
+    wire["definition"]["tools"] = json!([
+        {"name":"get_kiki_status","primitive":"conversation_status","description":"Report Kiki connection, voice operation and Rio activity status."},
+        {"name":"list_rio_activities","primitive":"activity_list","description":"Show the selected Rio activity and available DCS Cores."},
+        {"name":"start_rio_activity","primitive":"activity_select","description":"Select DCS on explicit request. An optional target is a named Core or host."},
+        {"name":"end_rio_activity","primitive":"activity_end","description":"End the selected Rio activity on explicit request. Ending DCS returns the conversation to General."},
+        {"name":"read_device_clock","primitive":"device_clock","description":"Read the capturing device's local clock. Use for real-world time and never substitute it for mission time."},
+        {"name":"start_real_timer","primitive":"elapsed_timer_start","description":"Set a real elapsed-time timer when the user explicitly asks."},
+        {"name":"cancel_real_timer","primitive":"elapsed_timer_cancel","description":"Cancel a previously started elapsed timer by its timer ID."}
+    ]);
+    Ok((wire, request))
+}
+
+pub(super) enum Completion {
+    Request(Reply),
+    Start { fields: Value, reply: super::Reply },
+}
+
 pub(super) struct Pending {
     pub id: i32,
-    pub reply: Reply,
+    pub completion: Completion,
     pub request: Request,
 }
 
 #[derive(Default)]
 pub(super) struct Client {
     pub available: bool,
+    pub general: bool,
     pub pending: Option<Pending>,
     incarnation: Option<String>,
     sources: VecDeque<(String, Source)>,
@@ -131,8 +203,13 @@ impl Client {
     pub(super) fn reset(&mut self) {
         *self = Self {
             available: self.available,
+            general: self.general,
             ..Self::default()
         };
+    }
+
+    pub(super) fn is_author(&self) -> bool {
+        self.incarnation.is_some()
     }
 
     pub(super) fn confirmed(&mut self, request: Request, frame: &Value) {

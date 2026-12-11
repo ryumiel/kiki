@@ -1929,7 +1929,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 			s.operation.observeSharedFlight(current)
 		}
 	}
-	if r := s.programRequest; s.input.base == nil && r != nil && r.armed && p == r.origin && p.epoch == r.epoch {
+	if r := s.programRequest; (s.input.base == nil || s.input.base.general) && r != nil && r.armed && p == r.origin && p.epoch == r.epoch {
 		if r.clarification != nil && !s.savedProgramClarificationCurrent(r) {
 			s.programRequest = nil
 			return true
@@ -2007,7 +2007,7 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	// Commit-driven providers receive the admitted turn's tools before input is released.
 	s.operation.writes <- providerAction{
 		providerActionID: id, dispatch: in.transitionDispatch, cutoff: in.cutoff, route: route,
-		timerTools: dcs != nil && s.config.respondsOnCommit,
+		timerTools: dcs != nil && dcs.base == nil && s.config.respondsOnCommit,
 	}
 }
 
@@ -2394,24 +2394,25 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		op.writes <- action
 		return
 	}
-	if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && s.config.mode == "general" && p.capabilityAccess() {
+	if realtime, ok := op.provider.(*realtimeProvider); ok && s.config.mode == "general" && p.capabilityAccess() &&
+		(!realtime.grok || g.base != nil && g.base.general) {
 		g.clock = p.deviceClock()
-		if g.clock.publication != nil {
+		if g.base == nil && g.clock.publication != nil {
 			action.clockTool = deviceClockTool
 			if p.activityAccess() && (g.activityCore == nil || g.activityCore.mission == nil) {
 				action.clockTool = deviceClockFallbackTool
 			}
 		}
-		if p.programAccess() {
+		if !realtime.grok && p.programAccess() {
 			g.refreshProviders = s.refreshProviders()
 			action.programTool, g.programChoices = s.programTool()
 		}
 	}
-	if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok {
+	if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && g.base == nil {
 		mode := s.config.mode
 		action.timerTools = mode == "general" || mode == "dcs"
 	}
-	if offers := s.config.turnPolicy.ConversationTools; offers != nil && p.activityAccess() &&
+	if offers := s.config.turnPolicy.ConversationTools; g.base == nil && offers != nil && p.activityAccess() &&
 		p.capabilityEnrollment.active() && s.config.mode == "general" {
 		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok {
 			action.rioTools = offers

@@ -9,11 +9,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
 
 func TestNativeBaseDefinitionThroughRealtimeTool(t *testing.T) {
+	testNativeDefinitionThroughRealtimeTool(t, false)
+}
+
+func TestNativeGeneralDefinitionThroughRealtimeTool(t *testing.T) {
+	testNativeDefinitionThroughRealtimeTool(t, true)
+}
+
+func testNativeDefinitionThroughRealtimeTool(t *testing.T, general bool) {
 	worker := os.Getenv("KIKI_TEST_BASE_DEFINITION_FRONTEND")
 	if worker == "" {
 		t.Skip("set KIKI_TEST_BASE_DEFINITION_FRONTEND to the built Windows desktop test executable")
@@ -41,6 +51,9 @@ func TestNativeBaseDefinitionThroughRealtimeTool(t *testing.T) {
 	cmd := exec.CommandContext(f.ctx, worker, "--exact", "client_transport::client_transport_file_audio_driver::file_audio_frontend_driver", "--ignored", "--nocapture")
 	cmd.Env = append(os.Environ(), "KIKI_FILE_AUDIO_FRONTEND="+root, "KIKI_FILE_AUDIO_PCM="+filepath.Join(root, "output.pcm"),
 		"KIKI_FILE_AUDIO_ADDRESS="+f.ln.Addr().String(), "KIKI_FILE_AUDIO_LABEL=A")
+	if general {
+		cmd.Env = append(cmd.Env, "KIKI_FILE_AUDIO_GENERAL_PREFS=1")
+	}
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -100,12 +113,27 @@ func TestNativeBaseDefinitionThroughRealtimeTool(t *testing.T) {
 	if frame := request("base status", "base")["result"].(object); frame["result"] != "definition_required" {
 		t.Fatal(frame)
 	}
-	request("base empty", "base")
+	alias := "workspace_status"
+	if general {
+		alias = "get_kiki_status"
+	} else {
+		request("base empty", "base")
+	}
 	request("start", "start")
 	f.watch(f.peers)
-	request("base replace-a", "base")
+	if !general {
+		request("base replace-a", "base")
+	}
 	request("press", "press")
-	request("base replace-b", "base")
+	if general {
+		status := request("base status", "base")["result"].(object)
+		if status["incarnation"] == nil || status["revision"] == nil {
+			t.Fatalf("ordinary native Start did not author General: %v", status)
+		}
+		request("base general-b", "base")
+	} else {
+		request("base replace-b", "base")
+	}
 	send("release")
 readInput:
 	for {
@@ -128,13 +156,20 @@ readInput:
 	}
 	response := f.wsCommand("response.create")["response"].(object)
 	tools := response["tools"].([]any)
-	if response["instructions"] != "Read the demo workspace state for replace-a." || len(tools) != 1 || tools[0].(object)["name"] != "workspace_status" {
+	instructions, _ := response["instructions"].(string)
+	wantInstructions := "Read the demo workspace state for replace-a."
+	if general {
+		wantInstructions = "You are Kiki, a general conversation companion."
+	}
+	if !strings.HasPrefix(instructions, wantInstructions) || strings.Contains(instructions, "Snapshot B") ||
+		general && !strings.Contains(instructions, "Snapshot A prefers brief answers.") ||
+		!slices.ContainsFunc(tools, func(entry any) bool { return entry.(object)["name"] == alias }) {
 		t.Fatalf("unexpected admitted provider definition: %v", response)
 	}
 	turn := response["metadata"].(object)["turn"].(string)
 	f.provider(responseCreated("native-base-response", turn))
 	f.provider(object{"type": "response.done", "response": object{"id": "native-base-response", "status": "completed", "output": []object{
-		{"id": "native-base-tool", "type": "function_call", "status": "completed", "call_id": "native-base-call", "name": "workspace_status", "arguments": "{}"},
+		{"id": "native-base-tool", "type": "function_call", "status": "completed", "call_id": "native-base-call", "name": alias, "arguments": "{}"},
 	}}})
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	var result object
@@ -155,7 +190,11 @@ readInput:
 	}
 	send("base observations")
 	facts := read("base")["observations"].([]any)
-	if len(facts) != 1 || facts[0].(object)["source_snapshot"].(object)["version"] != "replace-a" {
+	if len(facts) != 1 {
+		t.Fatalf("expected exactly one native admission: %v", facts)
+	}
+	snapshot := facts[0].(object)["source_snapshot"].(object)
+	if general && snapshot["user_profile"] != "Snapshot A prefers brief answers." || !general && snapshot["version"] != "replace-a" {
 		t.Fatalf("native provenance did not match the adapter's captured definition: %v", facts)
 	}
 	request("base retire", "base")
