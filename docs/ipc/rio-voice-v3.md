@@ -646,8 +646,9 @@ Rio checks the discard ID against the argument named by the capability's
 descriptor and the original call's publication and scope.
 Integration keeps at most 64 outstanding notices and coalesces repeated
 warnings for an alert that already has a pending notice when capacity is
-reached. A one-shot condition stays armed until there is room to queue it.
-The original Core relay call identity settles an already dispatched tool
+reached. A one-shot condition retains its first qualifying sample until there
+is room to queue it. Integration accepts up to 64 active conditions per
+operation. The original Core relay call identity settles an already dispatched tool
 after retirement.
 
 Peers without the extension retain the compatibility condition tools. A peer

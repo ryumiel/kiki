@@ -239,6 +239,59 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_one_shot_latches_the_first_qualifying_sample_at_capacity() {
+        let publication = PublicationRef {
+            provider: "fixture-owner".into(),
+            publication: "p1".into(),
+        };
+        for initial_fuel in [80, 120] {
+            let mut delivery = ConditionDelivery {
+                scope: Some(Scope {
+                    publication: publication.clone(),
+                    id: "scope-a".into(),
+                }),
+                ..ConditionDelivery::default()
+            };
+            for sample in 0..MAX_OUTSTANDING_NOTICES {
+                let _ = delivery.apply(vec![Effect::Announce {
+                    alert_id: "other-notice".into(),
+                    text: format!("Fixture sample {sample}."),
+                }]);
+                assert!(delivery.next_frame(&publication).is_some());
+            }
+            let sample = |fuel| {
+                json!({"current_destination_id":null,"omitted_count":0,
+                "destinations":[],"fuel_lb":fuel,"warning_states":{},"note_observation":null})
+            };
+            let (result, discard) = delivery
+                .invoke(
+                    &json!({
+                        "capability_id":SET,"arguments":{"kind":"fuel","threshold":100}
+                    }),
+                    &sample(initial_fuel),
+                )
+                .unwrap();
+            assert_eq!(result["result"], "ok");
+            assert!(discard.is_none());
+            delivery.observe(&publication, &sample(80));
+            delivery.observe(&publication, &sample(120));
+            assert!(delivery.next_frame(&publication).is_none());
+
+            delivery.status(&json!({"scope_id":"scope-a","sequence":"1",
+                "notice_id":"other-notice","status":"selected"}));
+            delivery.observe(&publication, &sample(120));
+            let notice = delivery.next_frame(&publication).unwrap();
+            assert_eq!(notice["notice_id"], result["alert_id"]);
+            assert_eq!(
+                notice["text"],
+                "Fuel is 80 pounds, at or below your requested threshold."
+            );
+            delivery.observe(&publication, &sample(120));
+            assert!(delivery.next_frame(&publication).is_none());
+        }
+    }
+
+    #[test]
     fn recurring_notices_stay_bounded_with_no_playback_status() {
         let publication = PublicationRef {
             provider: "fixture-owner".to_owned(),

@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 
 pub(super) const SET: &str = "set_condition_alert";
 pub(super) const CANCEL: &str = "cancel_condition_alert";
+const MAX_ACTIVE_ALERTS: usize = 64;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Effect {
@@ -24,6 +25,7 @@ enum Condition {
     Eta { destination: String, seconds: f64 },
     Fuel { pounds: f64 },
     Warning { known: BTreeMap<String, bool> },
+    Latched { text: String },
     Completed,
 }
 
@@ -78,9 +80,7 @@ impl Conditions {
     }
 
     pub(super) fn notice_queued(&mut self, alert_id: &str) {
-        if let Some(condition @ (Condition::Eta { .. } | Condition::Fuel { .. })) =
-            self.alerts.get_mut(alert_id)
-        {
+        if let Some(condition @ Condition::Latched { .. }) = self.alerts.get_mut(alert_id) {
             *condition = Condition::Completed;
         }
     }
@@ -113,6 +113,7 @@ impl Conditions {
                 id
             }
             Some(_) => return json!({"result":"not_found"}),
+            None if self.alerts.len() >= MAX_ACTIVE_ALERTS => return json!({"result":"capacity"}),
             None => uuid::Uuid::new_v4().simple().to_string(),
         };
         if let Some(effect) = condition.evaluate(&id, sample) {
@@ -209,8 +210,12 @@ impl Condition {
                 }
                 format!("New warning: {}.", activated.join(", "))
             }
+            Self::Latched { text } => text.clone(),
             Self::Completed => return None,
         };
+        if matches!(self, Self::Eta { .. } | Self::Fuel { .. }) {
+            *self = Self::Latched { text: text.clone() };
+        }
         Some(Effect::Announce {
             alert_id: alert_id.to_owned(),
             text,
