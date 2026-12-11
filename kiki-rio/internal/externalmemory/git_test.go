@@ -110,7 +110,19 @@ func TestExternalMemoryGitCancellationRetiresReceiveHook(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- repo.push(ctx, base, revision) }()
+	go func() {
+		defer close(done)
+		done <- repo.push(ctx, base, revision)
+	}()
+	// Join even when the readiness handshake fails, before removing the repository.
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Error("Git push did not stop during cleanup")
+		}
+	}()
 	if err := listener.SetDeadline(time.Now().Add(6 * time.Second)); err != nil {
 		t.Fatal(err)
 	}

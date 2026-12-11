@@ -196,6 +196,36 @@ mod tests {
     use serde_json::{json, Value};
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    // The external Git fixture drives explicit ticks. Exercise the unmodified
+    // interval separately, including a slow cycle that misses its next tick.
+    #[tokio::test(start_paused = true)]
+    async fn automatic_refresh_rearms_after_each_completed_cycle() {
+        let root = tempfile::tempdir().unwrap();
+        let config = Config::load(&write_config(root.path())).unwrap();
+        let capture = Capture::new(&config);
+        let (_admissions, receiver) = mpsc::channel(1);
+        let (shutdown, stopping) = oneshot::channel();
+        let mut shutdown = Some(shutdown);
+        let mut completions = Vec::new();
+        let worker = run(&capture, receiver, stopping, async || {
+            let started = tokio::time::Instant::now();
+            if let Some(previous) = completions.last() {
+                assert!(started.duration_since(*previous) >= REFRESH_INTERVAL);
+            } else {
+                tokio::time::advance(REFRESH_INTERVAL * 2).await;
+            }
+            completions.push(tokio::time::Instant::now());
+            if completions.len() == 3 {
+                shutdown.take().unwrap().send(()).unwrap();
+            }
+            Ok(())
+        });
+        tokio::time::timeout(REFRESH_INTERVAL * 5, worker)
+            .await
+            .expect("expected three automatic refreshes");
+        assert_eq!(completions.len(), 3);
+    }
+
     #[test]
     fn shutdown_joins_the_worker_and_persists_admissions() {
         let root = tempfile::tempdir().unwrap();

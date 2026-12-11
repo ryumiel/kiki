@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -20,7 +21,8 @@ type observedSwiftSession struct {
 	swiftSpeechSession
 	returned       chan struct{}
 	entered        *os.File
-	hold           <-chan struct{}
+	gate           *os.File
+	completed      atomic.Bool
 	calls          atomic.Int32
 	nativeDuration atomic.Int64
 }
@@ -35,8 +37,8 @@ func (s *observedSwiftSession) synthesize(text string, slow bool, maxBytes int) 
 	if first {
 		s.nativeDuration.Store(int64(time.Since(started)))
 	}
-	if s.hold != nil {
-		<-s.hold
+	if first {
+		s.completed.Store(err == nil && len(pcm) > 0)
 	}
 	return pcm, err
 }
@@ -72,6 +74,7 @@ func qualifyingSwiftOpener(t *testing.T) (func(context.Context) (trainingRoleVoi
 				return nil, err
 			}
 			session.(*nativeSwiftSpeech).entry = writer
+			session.(*nativeSwiftSpeech).gate = probe.gate
 			probe.swiftSpeechSession = session
 			return probe, nil
 		})
@@ -117,14 +120,45 @@ func (d *queuedSwiftDeadline) Err() error {
 }
 
 func TestSwiftTrainingConcurrentShutdown(t *testing.T) {
+	requireSwiftQualification(t)
+	// A synchronous native call cannot be preempted by a Go context.
+	// Bound the entire worker lifetime, including deferred Close, from its parent.
+	const child = "KIKI_SWIFT_SHUTDOWN_CHILD"
+	if os.Getenv(child) != "1" {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, stop := context.WithTimeout(t.Context(), time.Minute)
+		defer stop()
+		cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSwiftTrainingConcurrentShutdown$", "-test.v")
+		cmd.Env = append(os.Environ(), child+"=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("Swift shutdown worker: %v (context %v)\n%s", err, ctx.Err(), out)
+		}
+		t.Logf("%s", out)
+		return
+	}
 	open, probe := qualifyingSwiftOpener(t)
+	// Even a fast native backend must not return to the serial worker
+	// until the caller cancellations and retirement have been observed.
+	gate, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Close()
+	release := sync.OnceFunc(func() { _ = writer.Close() })
+	probe.gate = gate
 	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
 	defer stop()
 	voice, err := open(ctx)
 	if err != nil {
+		release()
 		t.Fatal(err)
 	}
 	defer voice.Close()
+	defer release()
 	type result struct {
 		pcm []byte
 		err error
@@ -166,7 +200,7 @@ func TestSwiftTrainingConcurrentShutdown(t *testing.T) {
 	expectDiscard(active, context.Canceled)
 	select {
 	case <-probe.returned:
-		t.Fatal("canceled caller did not return before native inference completed")
+		t.Fatal("canceled caller did not return before the native worker drained")
 	default:
 	}
 	t.Logf("active cancellation returned in %v; queued deadline expired during the same native call", time.Since(cancelAt))
@@ -185,7 +219,16 @@ func TestSwiftTrainingConcurrentShutdown(t *testing.T) {
 	for _, ch := range pending {
 		expectDiscard(ch, errTrainingVoice)
 	}
+	select {
+	case <-voice.(*swiftRoleVoice).retired:
+	case <-ctx.Done():
+		t.Fatal("worker did not begin retirement")
+	}
+	release()
 	closers.Wait()
+	if !probe.completed.Load() {
+		t.Fatal("native synthesis did not produce valid audio before returning")
+	}
 	expectDiscard(call(ctx), errTrainingVoice)
 	if n := probe.calls.Load(); n != 1 {
 		t.Fatalf("dispatched %d native calls with one active request", n)

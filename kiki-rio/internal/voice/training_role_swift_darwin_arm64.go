@@ -8,6 +8,7 @@ package voice
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <errno.h>
 
 typedef struct {
 	void *image;
@@ -44,10 +45,19 @@ static void release_kokoro_api(kokoro_api *api) {
 static int32_t open_kokoro(kokoro_api *api, const char *model, const char *english) {
 	return api->open(model, english);
 }
-static int32_t synthesize_kokoro(kokoro_api *api, const char *text, float speed, int16_t *pcm, int32_t capacity, int notify) {
+static int32_t synthesize_kokoro(kokoro_api *api, const char *text, float speed, int16_t *pcm, int32_t capacity, int notify, int gate) {
 	// The qualification fixture observes entry across the cgo boundary.
 	if (notify >= 0 && write(notify, "S", 1) != 1) return -1;
-	return api->synthesize(text, speed, pcm, capacity);
+	int32_t result = api->synthesize(text, speed, pcm, capacity);
+	// Hold the native return even when inference finishes immediately.
+	// The test closes its writer after the worker acknowledges retirement.
+	if (gate >= 0) {
+		char unused;
+		ssize_t n;
+        do { n = read(gate, &unused, 1); } while (n < 0 && errno == EINTR);
+        if (n != 0) return -1;
+	}
+	return result;
 }
 static void close_kokoro(kokoro_api *api) {
 	api->close();
@@ -68,8 +78,8 @@ import (
 )
 
 type nativeSwiftSpeech struct {
-	api   *C.kokoro_api
-	entry *os.File // optional one-shot qualification signal, owned by the serial worker
+	api         *C.kokoro_api
+	entry, gate *os.File // optional qualification pipes, owned by the serial worker
 }
 
 const swiftTrainingVoiceBuilt = true
@@ -135,13 +145,18 @@ func (s *nativeSwiftSpeech) synthesize(text string, slow bool, maxBytes int) ([]
 	// async task is native-owned for the entire call, even after Go cancellation.
 	pcm := C.malloc(C.size_t(maxBytes))
 	defer C.free(pcm)
-	notify := C.int(-1)
+	notify, gate := C.int(-1), C.int(-1)
 	if s.entry != nil {
 		notify = C.int(s.entry.Fd())
 		defer runtime.KeepAlive(s.entry)
 		s.entry = nil
 	}
-	n := C.synthesize_kokoro(s.api, phrase, speed, (*C.int16_t)(pcm), C.int32_t(maxBytes/2), notify)
+	if s.gate != nil {
+		gate = C.int(s.gate.Fd())
+		defer runtime.KeepAlive(s.gate)
+		s.gate = nil
+	}
+	n := C.synthesize_kokoro(s.api, phrase, speed, (*C.int16_t)(pcm), C.int32_t(maxBytes/2), notify, gate)
 	if n == -2 {
 		return nil, errSwiftContextLength
 	}

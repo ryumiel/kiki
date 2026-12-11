@@ -180,7 +180,7 @@ func TestManagedVoiceContextRetainsApplicationPolicyUntilRetirement(t *testing.T
 }
 
 func TestRosterWaitOnPreviewConnection(t *testing.T) {
-	for _, mode := range []string{"before", "after", "withdraw", "timeout", "wrong-instance", "wrong-revision", "missing-preview", "extra-field"} {
+	for _, mode := range []string{"before", "after", "withdraw", "timeout", "disconnect", "wrong-instance", "wrong-revision", "missing-preview", "extra-field"} {
 		t.Run(mode, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := &service{state: "ready", instance: "123456789abcdeffedcba98765432100", address: "127.0.0.1:1234", config: Config{Provider: "deterministic", Listen: "127.0.0.1:0"}}
@@ -190,7 +190,9 @@ func TestRosterWaitOnPreviewConnection(t *testing.T) {
 				}
 				a, b := net.Pipe()
 				defer b.Close()
+				handled := make(chan struct{})
 				go func() {
+					defer close(handled)
 					defer a.Close()
 					if s.handle(a) {
 						t.Error("roster wait acquired Stop ownership")
@@ -221,6 +223,13 @@ func TestRosterWaitOnPreviewConnection(t *testing.T) {
 				}
 				synctest.Wait()
 				switch mode {
+				case "disconnect":
+					b.Close()
+					<-handled
+					if elapsed := time.Since(started); elapsed != 0 {
+						t.Fatalf("disconnected observer held control worker for %s", elapsed)
+					}
+					return
 				case "after", "withdraw", "timeout":
 					if s.rosterChanged == nil {
 						t.Fatal("missing subscription for current preview")

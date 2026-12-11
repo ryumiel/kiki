@@ -247,10 +247,22 @@ func (s *service) handle(c stream) bool {
 				return false
 			}
 			if changed := s.rosterChange(preview); changed != nil {
-				select {
-				case <-changed:
-				case <-time.After(messageTimeout):
+				// This is the final request on this connection. EOF or another
+				// frame abandons the wait and immediately frees the control slot.
+				if c.SetDeadline(time.Now().Add(messageTimeout)) != nil {
 					return false
+				}
+				gone := make(chan struct{})
+				go func() { _, _ = r.ReadByte(); close(gone) }()
+				select {
+				case <-gone:
+					return false
+				case <-changed:
+					// Stop the outstanding read before writing the final status.
+					if c.SetDeadline(time.Now()) != nil {
+						return false
+					}
+					<-gone
 				}
 			}
 			current := s.snapshot()
