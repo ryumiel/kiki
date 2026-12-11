@@ -165,6 +165,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 				}
 				if audio := d.activityOutput.modelAudio; audio != nil {
 					audio.finish(0)
+					s.reportClientActivityInterruption(d, p.output, 0)
 				}
 				s.stopActivityPlaybackTimer(op)
 				d.frames.Unlock()
@@ -346,9 +347,6 @@ func (s *voiceService) dropInterruption(p *voiceAttachment, reason string) {
 		}
 	}
 	if c := state.current; c != nil && c.origin == p {
-		if output := c.delivery.activityOutput; output != nil && output.modelAudio != nil {
-			output.modelAudio.finish(c.delivery.confirmedPlayback(c.previousPlayed))
-		}
 		retirement := c.dcsRetirement
 		if retirement != nil && !c.resolved && (c.edit.dispatch == nil || c.edit.dispatch.cancel()) {
 			// The last client cannot finish an unclaimed edit. Transfer only
@@ -358,10 +356,25 @@ func (s *voiceService) dropInterruption(p *voiceAttachment, reason string) {
 		c.consumed = true
 		s.expireCorrection(c)
 		state.current = nil
+		if output := c.delivery.activityOutput; output != nil && output.modelAudio != nil {
+			samples := c.confirmedActivityHistoryPosition()
+			output.modelAudio.finish(samples)
+			s.reportClientActivityInterruption(c.delivery, c.output, samples)
+		}
 		if retirement != nil {
 			s.correctRetiredDCSHistory(retirement)
 		}
 	}
+}
+
+func (c *outputCorrection) confirmedActivityHistoryPosition() int {
+	if c.report.delete {
+		return 0
+	}
+	if samples := c.delivery.confirmedPlayback(c.report.samples); samples == c.report.samples {
+		return samples
+	}
+	return c.delivery.confirmedPlayback(c.previousPlayed)
 }
 
 func (s *voiceService) interruptionFenced(epoch *deliveryEpoch) {

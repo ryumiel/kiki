@@ -193,9 +193,13 @@ func TestActivityModelAudioHistoryUsesConfirmedPlaybackOnMediaLoss(t *testing.T)
 	for _, test := range []struct {
 		name         string
 		interrupting bool
+		report       stopReport
+		expected     int
 	}{
-		{name: "detach after progress"},
-		{name: "failed write after stop report", interrupting: true},
+		{name: "detach after progress", expected: 432},
+		{name: "failed write after stop report", interrupting: true, report: stopReport{samples: 900}, expected: 432},
+		{name: "written stop position", interrupting: true, report: stopReport{samples: 470}, expected: 470},
+		{name: "explicit position unavailable", interrupting: true, report: stopReport{delete: true}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			audio := &clientActivityModelAudio{stopped: make(chan struct{}), settled: make(chan struct{})}
@@ -207,7 +211,7 @@ func TestActivityModelAudioHistoryUsesConfirmedPlaybackOnMediaLoss(t *testing.T)
 			s := &voiceService{current: p, operation: &voiceOperation{}}
 			if test.interrupting {
 				s.operation.interrupt.current = &outputCorrection{origin: p, epoch: epoch, delivery: delivery,
-					report: stopReport{samples: 900}, previousPlayed: 432}
+					report: test.report, previousPlayed: 432}
 				audio.awaitsFence = true
 				audio.stop()
 				select {
@@ -221,8 +225,8 @@ func TestActivityModelAudioHistoryUsesConfirmedPlaybackOnMediaLoss(t *testing.T)
 			}
 			select {
 			case <-audio.settled:
-				if audio.samples != 432 {
-					t.Fatalf("settled at %d samples, wanted the confirmed prefix", audio.samples)
+				if audio.samples != test.expected {
+					t.Fatalf("settled at %d samples, wanted %d", audio.samples, test.expected)
 				}
 			default:
 				t.Fatal("history remained pending after the attachment retired")

@@ -145,6 +145,7 @@ type deliveryState struct {
 	clientActivity      *clientActivity
 	activityOutput      *clientActivityOutput
 	activityPlayed      bool
+	activityInterrupted bool
 	programReadBack     *savedProgramRequest
 	mediaEpoch          *deliveryEpoch
 	published, complete atomic.Bool
@@ -1299,6 +1300,7 @@ func (s *voiceService) detach(p *voiceAttachment) {
 func (s *voiceService) detachMedia(p *voiceAttachment) {
 	s.prepareDCSOutputRetirement(p)
 	s.retireActivityDelivery(p)
+	s.reportRetiredActivityDelivery(p)
 	if !s.retainHandoffPilotFinal(p) {
 		// Input admission reserves this slot. A failed reservation cannot
 		// let the retired item reach a later turn of this operation.
@@ -1412,6 +1414,7 @@ func (s *voiceService) revokeDeliveryForTransition(p *voiceAttachment, ending bo
 		s.programRequest = nil
 	}
 	s.retireActivityDelivery(p)
+	s.reportRetiredActivityDelivery(p)
 	if g := s.generation; g != nil && g.epoch == old && g.reply != nil {
 		reply := *g.reply
 		g.reply = nil
@@ -1444,6 +1447,12 @@ func (d *deliveryState) confirmedPlayback(samples int) int {
 	d.frames.Lock()
 	defer d.frames.Unlock()
 	return min(samples, d.sent)
+}
+
+func (s *voiceService) reportRetiredActivityDelivery(p *voiceAttachment) {
+	if d := p.delivery; p.output != 0 && d != nil && d.activityOutput != nil && d.activityOutput.modelAudio != nil {
+		s.reportClientActivityInterruption(d, p.output, d.confirmedPlayback(p.played))
+	}
 }
 
 func (s *voiceService) start(p *voiceAttachment, c command, state conversation) (result error) {
@@ -1738,7 +1747,7 @@ func (s *voiceService) end() {
 		}
 		if c := op.interrupt.current; c != nil {
 			if output := c.delivery.activityOutput; output != nil && output.modelAudio != nil {
-				output.modelAudio.finish(c.delivery.confirmedPlayback(c.previousPlayed))
+				output.modelAudio.finish(c.confirmedActivityHistoryPosition())
 			}
 		}
 		if p := s.current; p != nil && p.epoch != nil {

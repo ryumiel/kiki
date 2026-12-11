@@ -248,6 +248,11 @@ only after the valid generated terminal and exact playback receipt. End or
 owner loss retires the session. Instructor audio requires negotiated OpenAI
 model-audio support.
 
+The Director receives the approved clearance and completion lines in the
+lesson context. The native owner validates the full returned line before
+sending it to Role Voice. A mismatch fails the turn. Clarification uses the
+Director's wording.
+
 Natural coaching and model-led progression are probabilistic: the Host does not
 prove semantic correctness of free coaching or its agreement with the chosen
 action. Instructions constrain it to lesson facts and require current-turn
