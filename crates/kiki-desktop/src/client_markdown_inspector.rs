@@ -2,6 +2,10 @@
 #[path = "client_markdown_source.rs"]
 mod source;
 
+#[cfg(test)]
+#[path = "feedback_git_test.rs"]
+mod feedback_git_test;
+
 use super::{
     denied, ClientState, PrivateTaskOperation, PrivateTaskOwner, PrivateTaskReply,
     PrivateTaskStatus,

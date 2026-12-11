@@ -31,6 +31,8 @@ macro_rules! roots {
             $action!(contracts::settings_session::SettingsSession);
             $action!(contracts::settings_session::SettingsAction);
             $action!(contracts::settings_session::SettingsOutcome);
+            $action!(contracts::feedback::FeedbackDraft);
+            $action!(contracts::feedback::FeedbackRecord);
             $action!(contracts::markdown_inspector::MarkdownInspectorView);
             $action!(contracts::markdown_inspector::MarkdownInspectorAction);
             $action!(contracts::presentation::SettingsPresentationVisibility);

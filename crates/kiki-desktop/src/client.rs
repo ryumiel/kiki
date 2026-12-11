@@ -1846,7 +1846,11 @@ pub(crate) fn command_allowed(command: &str, has_client: bool, role: Application
         | "show_window"
         | "hide_window"
         | "log_frontend_error" => true,
-        "get_client_snapshot"
+        "begin_feedback"
+        | "save_feedback"
+        | "list_feedback"
+        | "client_markdown_inspector"
+        | "get_client_snapshot"
         | "client_command_confirmation_default"
         | "subscribe_native_state"
         | "read_native_state"
@@ -2419,6 +2423,10 @@ mod tests {
             );
         }
         for command in [
+            "begin_feedback",
+            "save_feedback",
+            "list_feedback",
+            "client_markdown_inspector",
             "open_frontend_settings",
             "close_frontend_settings",
             "select_local_integration_target",
