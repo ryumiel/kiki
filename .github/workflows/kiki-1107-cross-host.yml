@@ -1,0 +1,99 @@
+name: Kiki 1107 cross-machine migration qualification
+on:
+  push:
+    branches: [codex/1107-cross-host-qualification]
+    paths: [.github/workflows/kiki-1107-cross-host.yml]
+permissions:
+  contents: read
+jobs:
+  destination:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: "4"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 5d6d4689cb79ca57f08b53c98573d025e140bddc
+          persist-credentials: false
+      - name: Build the exact native command and provision a stopped destination
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 5d6d4689cb79ca57f08b53c98573d025e140bddc
+          cargo build --locked -p kiki-cli --no-default-features
+          proof="$RUNNER_TEMP/kiki-1107"
+          mkdir -p "$proof/request"
+          cli=target/debug/kiki-cli
+          "$cli" flight-notes --dir "$proof/notes" provision > "$proof/request/note-target.txt"
+          jq -n --arg root "$proof" '{repository:"ssh://fixture.invalid/kiki-1107.git",branch:"main",path:"preferences.md",state_file:($root + "/memory.json"),publisher:{name:"Synthetic Fixture",email:"fixture@example.invalid"},ssh:{identity_file:($root + "/unused-key"),known_hosts_file:($root + "/unused-hosts")}}' > "$proof/memory-config.json"
+          "$cli" memory --config "$proof/memory-config.json" prepare-import > "$proof/request/memory-reservation.json"
+          printf '%s\n' "$RUNNER_OS" > "$proof/request/destination-os.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: closed-destination-reservations
+          path: ${{ runner.temp }}/kiki-1107/request
+          if-no-files-found: error
+          retention-days: 2
+      - name: Import the synthetic Windows transfers and stage rollback
+        shell: bash
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/kiki-1107"
+          mkdir -p "$proof/result"
+          ref=refs/heads/codex/1107-cross-host-qualification
+          received=false
+          for attempt in $(seq 1 84); do
+            git fetch --quiet --no-tags origin "$ref"
+            if git cat-file -e FETCH_HEAD:qualification-input/from-windows-notes.json &&
+               git cat-file -e FETCH_HEAD:qualification-input/from-windows-memory.json; then
+              git merge-base --is-ancestor 5d6d4689cb79ca57f08b53c98573d025e140bddc FETCH_HEAD
+              for file in notes memory; do
+                git show "FETCH_HEAD:qualification-input/from-windows-$file.json" > "$proof/$file-forward.json"
+              done
+              git rev-parse FETCH_HEAD > "$proof/result/input-revision.txt"
+              received=true
+              break
+            fi
+            sleep 10
+          done
+          test "$received" = true
+          cli=target/debug/kiki-cli
+          notes() { "$cli" flight-notes --dir "$proof/notes" "$@"; }
+          memory() { "$cli" memory --config "$proof/memory-config.json" "$@"; }
+          head -c 64 "$proof/notes-forward.json" > "$proof/interrupted-note.json"
+          head -c 64 "$proof/memory-forward.json" > "$proof/interrupted-memory.json"
+          if notes import "$proof/interrupted-note.json" || memory import "$proof/interrupted-memory.json"; then
+            echo 'An interrupted transfer was accepted' >&2
+            exit 1
+          fi
+          notes import "$proof/notes-forward.json"
+          notes import "$proof/notes-forward.json"
+          note_digest=$(jq -er .sha256 "$proof/notes-forward.json")
+          notes inspect > "$proof/result/notes-staged.json"
+          jq -e --arg digest "$note_digest" '.pending and (.writer_active|not) and .sha256 == $digest and .record_count == 2 and .sortie_count == 2 and .current.sample.id == "note-B" and .previous.sample.id == "note-A"' "$proof/result/notes-staged.json"
+          notes activate "$note_digest"
+          notes inspect > "$proof/result/notes-active.json"
+          jq -e '(.pending|not) and .writer_active' "$proof/result/notes-active.json"
+          memory import "$proof/memory-forward.json"
+          memory import "$proof/memory-forward.json"
+          memory status cross-host-turn > "$proof/result/memory-active.json"
+          jq -e '.pending == 1 and .candidate.id == "cross-host-turn" and .candidate.source == "turn-1" and (.custody_released|not)' "$proof/result/memory-active.json"
+          memory observations > "$proof/result/memory-observations.json"
+          grep -q 'turn-1' "$proof/result/memory-observations.json"
+          notes export-rollback "$proof/result/notes-reverse.json"
+          notes inspect > "$proof/result/notes-released.json"
+          jq -e '.writer_active|not' "$proof/result/notes-released.json"
+          memory release "$proof/result/memory-reverse.json" --transfer-id be3d3199f69c40bd8416d01247ad38e7
+          memory status > "$proof/result/memory-released.json"
+          jq -e .custody_released "$proof/result/memory-released.json"
+          cp "$proof/request/destination-os.txt" "$proof/result/"
+          (cd "$proof/result" && sha256sum ./* > SHA256SUMS)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-destination-receipts-and-rollback
+          path: ${{ runner.temp }}/kiki-1107/result
+          if-no-files-found: error
+          retention-days: 2
+
