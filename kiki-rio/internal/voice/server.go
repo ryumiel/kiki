@@ -2253,7 +2253,7 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 func (s *voiceService) providerWriteFailed(e providerWriteFailure) {
 	if e.baseRetired {
 		if g := s.generation; g != nil && g.token == e.id.turn {
-			s.settleRetiredBaseResponse(g)
+			s.settleRetiredBaseResponse(g, false)
 		}
 		return
 	}
@@ -2676,13 +2676,19 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 }
 
 // Retiring the author can discard a response while another peer still owns voice.
-func (s *voiceService) settleRetiredBaseResponse(g *generation) {
+func (s *voiceService) settleRetiredBaseResponse(g *generation, abandonedProposal bool) {
 	p := g.origin
 	current := s.current == p && p.epoch == g.epoch && !g.retired
 	if current && p.output != 0 && p.delivery != nil && p.delivery.token == g.token {
 		g.terminal = true
 		s.withdrawDCSOutput(p)
 		return
+	}
+	if abandonedProposal {
+		s.rememberRetiredDCSItem(g.dcsInputItem)
+		for _, item := range g.dcsTerminalItems {
+			s.rememberRetiredDCSItem(item)
+		}
 	}
 	s.finishGeneration()
 	if current && p.status("response_completed") != nil {
@@ -2835,7 +2841,7 @@ func (s *voiceService) onProvider(f providerFact) {
 	if !g.retired && p == g.origin && p.epoch == g.epoch && g.base != nil && !g.base.author.active() &&
 		(f.kind == factEndConversation || f.kind == factSavedProgram || f.kind == factRioConversationTool) {
 		g.dcsTerminalItems = f.terminalIDs
-		s.settleRetiredBaseResponse(g)
+		s.settleRetiredBaseResponse(g, true)
 		return
 	}
 	if g.retired || p != g.origin || p.epoch != g.epoch {

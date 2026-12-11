@@ -387,6 +387,61 @@ func TestBaseDefinitionRetirementDeletesUnansweredInput(t *testing.T) {
 	f.wsCommand("response.create")
 }
 
+func TestBaseDefinitionRetirementDeletesLateEndProposal(t *testing.T) {
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &capabilityFixtureListener{Listener: ln}
+	}, nil, func(cfg *serviceConfig) { cfg.generalEndTool = true })
+	media, conversation := basePeer(t, f.ln, baseGeneralFeature)
+	author, _ := basePeer(t, f.ln, baseGeneralFeature)
+	definition := object{"definition": baseDefinitionFixture("", "")}
+	registered := baseRequest(author, conversation, 2, "register", "ok", definition)
+	media.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	readBaseFixture(media, "reply")
+	media.send(object{"type": "start", "request_id": 3})
+	op := readBaseFixture(media, "reply")["operation_id"]
+	f.watch(f.peers)
+	input := func(request, utterance int) object {
+		t.Helper()
+		media.send(object{"type": "utterance_start", "request_id": request, "operation_id": op, "utterance_id": utterance, "interruption": object{"kind": "none"}})
+		admission := readBaseFixture(author, "base_definition_admission")
+		if reply := readBaseFixture(media, "reply"); reply["result"] != "ok" {
+			t.Fatal(reply)
+		}
+		sendInputFrame(media, op, utterance, 0, testPCM(4, 1))
+		endInput(media, op, request+1, utterance, 4)
+		f.wsCommand("input_audio_buffer.append")
+		return admission
+	}
+	admission := input(4, 1)
+	f.wsCommand("session.update")
+	f.wsCommand("input_audio_buffer.commit")
+	f.provider(f.committed("late-end-input"))
+	f.wsCommand("response.create")
+	f.provider(responseCreated("late-end", admission["turn"].(string)))
+	baseRequest(author, conversation, 3, "retire", "ok", object{"expected_incarnation": registered["incarnation"], "expected_revision": registered["revision"]})
+	f.provider(endConversationResponse("late-end"))
+	readBaseFixture(media, "reply")
+	for {
+		status := readBaseFixture(media, "status")
+		if status["reason"] == "response_completed" {
+			if status["operation_id"] != op {
+				t.Fatalf("late proposal changed the live operation: %v", status)
+			}
+			break
+		}
+	}
+	baseRequest(author, conversation, 4, "register", "ok", definition)
+	input(6, 2)
+	for _, item := range []string{"late-end-input", "end-item-late-end"} {
+		if deletion := f.wsCommand("conversation.item.delete"); deletion["item_id"] != item {
+			t.Fatalf("successor did not clear %q: %v", item, deletion)
+		}
+		f.provider(object{"type": "conversation.item.deleted", "item_id": item})
+	}
+	f.wsCommand("session.update")
+	f.wsCommand("input_audio_buffer.commit")
+}
+
 func basePeer(t *testing.T, listener net.Listener, optional ...string) (peer, any) {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
