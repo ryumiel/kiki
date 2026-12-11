@@ -24,6 +24,7 @@ import {
   pairProtectedRio,
   reserveOwnedEffect,
   restartClientConversation,
+  restoreGeneral,
   selectClientDevice,
   selectClientVoice,
   selectLocalIntegrationTarget,
@@ -583,7 +584,17 @@ export function ClientView({
       onConnect={() => {
         if (!pairing) void connect(destination);
       }}
-      onStart={() => beginIntent("start")}
+      onStart={() => {
+        if (display.needsGeneralDefinition) {
+          if (!rioSettingsEpoch || !client) return;
+          setStarting(true);
+          void run(() =>
+            restoreGeneral(rioSettingsEpoch, client.operation_generation),
+          ).finally(() => setStarting(false));
+        } else {
+          beginIntent("start");
+        }
+      }}
       onEnd={end}
       onRestartConversation={
         eligible && !connecting && rioSettingsEpoch && sharedConversation

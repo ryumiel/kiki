@@ -278,6 +278,25 @@ output profile uses existing provider audio, and a definition can bind unique
 aliases to the read-only conversation status primitive. Rio supplies the
 primitive's argument schema and checks the bound alias and arguments at dispatch.
 
+Protected peers can additionally negotiate `general-definition/1`. The common
+native client then authors the General persona, saved General prompts, and tool
+descriptions before the first Start. It supplies the stable General aliases and preserves
+DCS prompt transport for the activity path. An attachment that loses the
+registration race can use the current author's definition. It receives no
+authoring authority.
+
+The extended allowlist binds aliases to conversation status, activity list,
+select and end, the capturing device clock, and elapsed timer start and cancel.
+Rio supplies fixed argument schemas and applies the existing activity,
+operation, and device publication checks. A bound clock uses the device
+publication captured at input admission and reports unavailable if that
+publication is missing or has changed. A response can invoke only an alias
+offered by its captured definition. Activity mutations check the selection revision from
+that admission. Retirement closes unclaimed clock and saved-program calls and
+prevents late model proposals from ending the voice operation. Already claimed
+device calls settle against their original operation. A replacement affects
+later admissions. Peers negotiating only `base-definition/1` retain status-only registration.
+
 Rio captures the immutable definition when it grants input and returns the
 matching fact to the author over its protected attachment at that point. The
 turn identifier is a decimal unsigned 64-bit value. The fact is outside replay

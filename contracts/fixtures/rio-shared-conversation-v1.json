@@ -129,6 +129,31 @@
       }
     },
     {
+      "id": "base_definition_general_bindings",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "base_definition_request",
+        "request_id": 36,
+        "conversation_id": "00000000000000000000000000000001",
+        "op": "register",
+        "definition": {
+          "instructions": "Report workshop status and set a break timer only on explicit request.",
+          "tools": [
+            { "name": "workshop_status", "description": "Read conversation status", "primitive": "conversation_status" },
+            { "name": "workshop_activities", "description": "List activities", "primitive": "activity_list" },
+            { "name": "choose_activity", "description": "Select an activity", "primitive": "activity_select" },
+            { "name": "close_activity", "description": "End an activity", "primitive": "activity_end" },
+            { "name": "workshop_clock", "description": "Read the device clock", "primitive": "device_clock" },
+            { "name": "start_break_timer", "description": "Set an elapsed timer", "primitive": "elapsed_timer_start" },
+            { "name": "cancel_break_timer", "description": "Cancel an elapsed timer", "primitive": "elapsed_timer_cancel" }
+          ],
+          "output_profile": "provider_audio",
+          "source_token": "workshop-preferences"
+        }
+      }
+    },
+    {
       "id": "base_definition_replace_capture",
       "direction": "client",
       "valid": true,

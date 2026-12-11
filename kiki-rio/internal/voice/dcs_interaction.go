@@ -24,7 +24,12 @@ func (t *dcsTurn) interactionContext(first, followup, readFollowup bool) *intera
 		if !first || followup {
 			definition.Tools, definition.LocalProposals = []object{}, nil
 		}
-		return &interaction.TurnContext{Registered: true, Definition: definition}
+		return &interaction.TurnContext{
+			Registered: true, Definition: definition, First: first && !followup,
+			AllowApplicationOffers: t.base.general,
+			AllowEnd:               t.base.general && t.base.primitives[endConversationToolName] == "",
+			AllowProgram:           t.base.general && t.base.primitives[savedProgramToolName] == "",
+		}
 	}
 	tools := t.availableTools(followup, readFollowup)
 	if t.catalog != nil && t.catalog.registered {

@@ -89,6 +89,7 @@ export function ConversationView({
   onCloseSettings,
   onDidDismiss,
   canStart,
+  needsGeneralDefinition,
   canTalk,
   transmitting,
   requesting,
@@ -198,7 +199,13 @@ export function ConversationView({
                 </IonButton>
               )}
               <IonButton fill="outline" disabled={!canStart} onClick={onStart}>
-                {starting ? "Starting…" : "Start"}
+                {needsGeneralDefinition
+                  ? starting
+                    ? "Restoring…"
+                    : "Restore General"
+                  : starting
+                    ? "Starting…"
+                    : "Start"}
               </IonButton>
               <IonButton fill="outline" disabled={connecting} onClick={onEnd}>
                 End

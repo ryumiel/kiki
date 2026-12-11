@@ -40,9 +40,19 @@ export function conversationDisplay(
     !restartRequired &&
     client.input_ready &&
     client.output_ready;
-  const canStart = controlsReady && !client?.operation_active && !starting;
+  const needsGeneralDefinition =
+    !!client?.general_definition_required &&
+    !!client.operation_active &&
+    !client.shared_activity?.selection;
+  const canStart =
+    controlsReady &&
+    (!client?.operation_active || needsGeneralDefinition) &&
+    !starting;
   const canTalk =
-    controlsReady && !!client?.operation_active && client.provider_ready;
+    controlsReady &&
+    !!client?.operation_active &&
+    client.provider_ready &&
+    !needsGeneralDefinition;
   const transmitting = canTalk && !!client?.ptt_pressed;
   const requesting = canTalk && pressing && !transmitting;
   const status = restartRequired
@@ -89,6 +99,8 @@ export function conversationDisplay(
     controlHint = "Check input and output devices in Settings.";
   } else if (!mode) {
     controlHint = "Select Connect / Recover to refresh the conversation mode.";
+  } else if (needsGeneralDefinition) {
+    controlHint = "Select Restore General, then press PTT again.";
   } else if (client.operation_active) {
     controlHint = "Session active. Voice provider unavailable.";
   } else if (canStart) {
@@ -119,6 +131,7 @@ export function conversationDisplay(
             : null,
     restartRequired: !!restartRequired,
     canStart,
+    needsGeneralDefinition,
     canTalk,
     transmitting,
     requesting,

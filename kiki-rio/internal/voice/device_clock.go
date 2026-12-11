@@ -111,7 +111,7 @@ type realtimeToolReply struct {
 }
 
 func (s *voiceService) dispatchDeviceClock(g *generation, callID string) {
-	if g.clock.publication == nil || g.clockUsed || g.terminal {
+	if g.clockUsed || g.terminal || g.base == nil && g.clock.publication == nil {
 		return
 	}
 	g.clockUsed = true
@@ -134,15 +134,43 @@ func (s *voiceService) dispatchDeviceClock(g *generation, callID string) {
 			g.coreRelaySpeech = coreRelayReadSpeech{device: g.clock.publication}
 			response["local_time"] = output["local_time"]
 		}
-		s.operation.writes <- providerAction{
+		toolReply := &realtimeToolReply{callID: callID, output: response, turnLocalID: dcsResultItemID(g.token)}
+		action := providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
-			dispatch:         g.createDispatch,
-			clockResult:      &realtimeToolReply{callID: callID, output: response, turnLocalID: dcsResultItemID(g.token)},
-			route:            g.dcs.providerRoute(),
+			dispatch:         g.createDispatch, route: g.dcs.providerRoute(),
 		}
+		if g.base == nil {
+			action.clockResult = toolReply
+		} else if g.base.author.active() {
+			action.rioResult = toolReply
+		} else {
+			s.finishGeneration()
+			return
+		}
+		s.operation.writes <- action
 	}
-	if !s.invokeCapability(g.clock, s.shared.id, s.state.id, object{}, answer) {
+	var authorized bool
+	if g.base == nil {
+		authorized = s.invokeCapability(g.clock, s.shared.id, s.state.id, object{}, answer)
+	} else {
+		auth := &capabilityAuthorization{baseAuthor: g.base.author, clock: g, origin: g.origin,
+			operation: s.operation, epoch: g.epoch}
+		authorized = s.invokeDeviceCapability(g.clock, s.shared.id, s.state.id, object{},
+			func(result, _ string, output object) { answer(result, output) }, auth)
+	}
+	if !authorized {
 		answer("unavailable", nil)
+	}
+}
+
+func (s *voiceService) retireQueuedClockReads(g *generation) {
+	if !g.clockUsed || g.base == nil {
+		return
+	}
+	for _, call := range s.capabilityCalls {
+		if auth := call.authorization; auth != nil && auth.clock == g {
+			s.retireQueuedCapability(call, false)
+		}
 	}
 }
 

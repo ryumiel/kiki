@@ -17,8 +17,12 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 	applicationTool := op.application != nil && op.application.OwnsLocalTool(call.Name)
 	if g.base != nil {
 		if g.base.author.active() && g.base.definition.LocalProposals[call.Name] == interaction.ConversationProposal &&
-			uniqueVoiceFields(arguments) && json.Unmarshal(arguments, &args) == nil && args != nil && len(args) == 0 {
-			result = object{"result": "ok", "voice_ready": p.ready, "activity": s.activitySnapshot()["selection"]}
+			uniqueVoiceFields(arguments) && json.Unmarshal(arguments, &args) == nil && args != nil {
+			if reply := s.runBasePrimitive(g, call, args); reply != nil {
+				result = reply
+			} else {
+				return // The device supplies the clock result asynchronously.
+			}
 		}
 	} else if (applicationTool || isRealTimerTool(call.Name) || p.capabilityEnrollment.active()) && uniqueVoiceFields(arguments) &&
 		json.Unmarshal(arguments, &args) == nil && args != nil {
@@ -41,23 +45,7 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 				result = object{"result": "ok", "activities": s.activitySnapshot()}
 			}
 		case call.Name == "start_rio_activity" || call.Name == "end_rio_activity":
-			activity, _ := args["activity"].(string)
-			target, hasTarget := args["target_name"]
-			start := call.Name == "start_rio_activity"
-			policy, known := legacyActivity(activity)
-			if known &&
-				fields(args, "activity", "target_name") &&
-				(!hasTarget || start && policy.core && activityText(target)) {
-				if g.activityRevision != s.activities.selectionRevision {
-					result["result"] = "stale"
-				} else {
-					args["op"] = "end"
-					if start {
-						args["op"] = "start"
-					}
-					result["result"] = s.applyActivity(p, args)
-				}
-			}
+			result = s.runConversationActivity(g, args, call.Name == "start_rio_activity")
 		}
 	}
 	if s.operation != op || s.generation != g || g.retired || s.current != p || p.epoch != g.epoch {

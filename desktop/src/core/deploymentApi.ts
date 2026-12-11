@@ -14,6 +14,10 @@ export const getBootstrap = () =>
 export const saveMode = (mode: DeploymentMode) =>
   invokeCommand<BootstrapSnapshot>("save_deployment_mode", { mode });
 export const startClient = () => invokeCommand<ClientSnapshot>("client_start");
+export const restoreGeneral = (epoch: string, generation: number) =>
+  invokeCommand<ClientSnapshot>("client_start", {
+    restore: [epoch, generation],
+  });
 export const endClient = () => invokeCommand<ClientSnapshot>("client_end");
 export const restartClientConversation = (
   epoch: string,

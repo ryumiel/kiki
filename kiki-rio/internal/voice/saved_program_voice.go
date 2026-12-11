@@ -997,6 +997,7 @@ func selectSavedProgram(choices []capabilitySelection, origin *voiceAttachment, 
 }
 
 type savedProgramRequest struct {
+	baseAuthor      *baseAuthor
 	refreshUsed     bool
 	operation       *voiceOperation
 	origin          *voiceAttachment
@@ -1036,7 +1037,7 @@ type savedProgramClarification struct {
 }
 
 func (r *savedProgramRequest) originCurrent(s *voiceService) bool {
-	return s.operation == r.operation && s.current == r.origin && r.origin.epoch == r.epoch &&
+	return (r.baseAuthor == nil || r.baseAuthor.active()) && s.operation == r.operation && s.current == r.origin && r.origin.epoch == r.epoch &&
 		s.shared.id == r.conversation && s.voiceRevision == r.revision &&
 		r.origin.programAccess() && !r.epoch.revoked.Load() &&
 		r.operation.programASR && time.Now().Before(r.expires)
@@ -1066,7 +1067,20 @@ func (r *savedProgramRequest) settingCurrent() bool {
 	return ok && current == r.confirmation
 }
 
+func (s *voiceService) expireSavedProgramProposal(g *generation) {
+	if g.base != nil && !g.base.author.active() {
+		s.settleRetiredBaseResponse(g, true)
+		return
+	}
+	s.finishGeneration()
+	s.programFailure(g.origin, g.programProposal.command, "request_not_explicit")
+}
+
 func (s *voiceService) proposeSavedProgram(g *generation, proposal *savedProgramProposal) {
+	if g.base != nil && !g.base.author.active() {
+		s.settleRetiredBaseResponse(g, true)
+		return
+	}
 	p := g.origin
 	pilot := s.pilot
 	if r := g.programReply; r != nil && r.clarification != nil {
@@ -1086,6 +1100,9 @@ func (s *voiceService) proposeSavedProgram(g *generation, proposal *savedProgram
 	s.finishGeneration()
 	choices := s.savedProgramChoices()
 	r := s.newSavedProgramRequest(p, pilot.text, proposal)
+	if g.base != nil {
+		r.baseAuthor = g.base.author
+	}
 	r.catalog = g.programChoices
 	r.requireApproval = g.programReplaced
 	r.semantic = savedProgramSemanticSource(pilot.text, proposal.request) && savedProgramSemanticDevice(pilot.text, proposal, choices)
@@ -2828,6 +2845,9 @@ func (s *voiceService) invokeSavedProgram(r *savedProgramRequest) {
 			return
 		}
 		s.finishGeneration()
+		if r.baseAuthor != nil && !r.baseAuthor.active() {
+			return
+		}
 		// Only a call retired before its writer claimed it may prompt again.
 		// A possible launch settles once as unknown and never enters this path.
 		if result == "rejected" && reason == "saved_program_definition_changed_before_execution" && s.requestSavedRefresh(r, nil) {
@@ -2865,7 +2885,8 @@ func (s *voiceService) invokeSavedProgram(r *savedProgramRequest) {
 			}
 		}
 	}
-	authorization := &capabilityAuthorization{origin: r.origin, operation: r.operation, epoch: r.epoch, expires: r.expires}
+	authorization := &capabilityAuthorization{baseAuthor: r.baseAuthor, origin: r.origin,
+		operation: r.operation, epoch: r.epoch, expires: r.expires}
 	if r.policy["confirmation"] == "inherit" {
 		settings, ok := r.origin.commandConfirmation.(confirmationWriteClaim)
 		if !ok {

@@ -28,6 +28,7 @@ export type ClientSnapshot = {
   shared_conversation_id?: string;
   shared_voice_role?: "owner" | "observer" | "paused";
   shared_activity?: RioActivitySnapshot;
+  general_definition_required?: boolean;
   recovery: string;
   restart_required: boolean;
 };

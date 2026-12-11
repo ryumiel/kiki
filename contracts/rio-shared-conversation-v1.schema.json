@@ -451,7 +451,17 @@
                 "maxLength": 256,
                 "pattern": "^[^\\u0000]+$"
               },
-              "primitive": { "const": "conversation_status" }
+              "primitive": {
+                "enum": [
+                  "conversation_status",
+                  "activity_list",
+                  "activity_select",
+                  "activity_end",
+                  "device_clock",
+                  "elapsed_timer_start",
+                  "elapsed_timer_cancel"
+                ]
+              }
             },
             "required": ["name", "description", "primitive"],
             "additionalProperties": false

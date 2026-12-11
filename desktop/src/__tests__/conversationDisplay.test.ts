@@ -49,6 +49,27 @@ describe("production conversation admission projection", () => {
       controlHint: "Release to stop transmitting",
     });
   });
+  it("offers an explicit restore when General rejected input during active voice", () => {
+    const client = {
+      ...baseline,
+      operation_active: true,
+      provider_ready: true,
+      general_definition_required: true,
+    };
+    expect(conversationDisplay(client, false, true, controls)).toMatchObject({
+      canStart: true,
+      canTalk: false,
+      needsGeneralDefinition: true,
+    });
+    expect(
+      conversationDisplay(
+        { ...client, general_definition_required: undefined },
+        false,
+        true,
+        controls,
+      ),
+    ).toMatchObject({ canStart: false, canTalk: true });
+  });
   it("rejects every unknown or inconsistent mode/Core applicability pair", () => {
     for (const conversation_mode of [
       null,

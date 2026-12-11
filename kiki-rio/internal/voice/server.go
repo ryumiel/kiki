@@ -294,24 +294,28 @@ type providerWriteBegin struct {
 }
 
 type providerWriteFailure struct {
-	op     *voiceOperation
-	id     providerActionID
-	unsent bool
+	op          *voiceOperation
+	id          providerActionID
+	unsent      bool
+	baseRetired bool
+	dispatch    *providerDispatch
 }
 
 type inputLease struct {
-	clientTurn     *clientActivityTurn
-	base           *baseDefinition
-	preference     interaction.Preference
-	token          uint64
-	utterance      int
-	origin         *voiceAttachment
-	epoch          *deliveryEpoch
-	queuedAppends  int
-	startedAppends int
-	transition     providerActionKind
-	captureBytes   int
-	captureAudible bool
+	clientTurn       *clientActivityTurn
+	base             *baseDefinition
+	activityRevision uint64
+	clock            capabilitySelection
+	preference       interaction.Preference
+	token            uint64
+	utterance        int
+	origin           *voiceAttachment
+	epoch            *deliveryEpoch
+	queuedAppends    int
+	startedAppends   int
+	transition       providerActionKind
+	captureBytes     int
+	captureAudible   bool
 
 	appendDispatch     *providerDispatch
 	transitionDispatch *providerDispatch
@@ -420,7 +424,8 @@ type generation struct {
 	cancelWrite                  *providerDispatch
 	assistantItems               map[string]struct{}
 
-	createDispatch *providerDispatch
+	createDispatch    *providerDispatch
+	baseInitialCreate *providerDispatch
 
 	deadline <-chan time.Time
 	stop     func()
@@ -580,8 +585,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 					s.answerSavedProgram(g, savedProgramUnclear)
 				}
 			} else if g != nil && g.programProposal != nil && !g.retired {
-				s.finishGeneration()
-				s.programFailure(g.origin, g.programProposal.command, "request_not_explicit")
+				s.expireSavedProgramProposal(g)
 			} else if s.generation != nil && s.generation.activityOutput != nil {
 				s.loseReason(s.operation.activityPlaybackFailureReason())
 			} else {
@@ -1374,6 +1378,7 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 	if g == nil || g.epoch != epoch {
 		return
 	}
+	s.retireQueuedClockReads(g)
 	if g.activityOutput != nil {
 		if s.operation != nil {
 			s.stopActivityPlaybackTimer(s.operation)
@@ -1908,7 +1913,11 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	s.retirePilot()
 	s.nextToken++
 	routing, _ := c.data["context"].(map[string]any)
-	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch, routing: routing, base: base}
+	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch,
+		routing: routing, base: base, activityRevision: s.activities.selectionRevision}
+	if base != nil && base.general && p.capabilityAccess() {
+		s.input.clock = p.deviceClock()
+	}
 	s.sendBaseAdmission(base, s.input.token, s.input.utterance)
 	if capture := s.config.turnPolicy.Capture; capture != nil && s.config.mode == "general" && s.input.base == nil {
 		s.input.preference = capture()
@@ -1930,7 +1939,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 			s.operation.observeSharedFlight(current)
 		}
 	}
-	if r := s.programRequest; s.input.base == nil && r != nil && r.armed && p == r.origin && p.epoch == r.epoch {
+	if r := s.programRequest; (s.input.base == nil || s.input.base.general) && r != nil && r.armed && p == r.origin && p.epoch == r.epoch {
 		if r.clarification != nil && !s.savedProgramClarificationCurrent(r) {
 			s.programRequest = nil
 			return true
@@ -2008,7 +2017,7 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	// Commit-driven providers receive the admitted turn's tools before input is released.
 	s.operation.writes <- providerAction{
 		providerActionID: id, dispatch: in.transitionDispatch, cutoff: in.cutoff, route: route,
-		timerTools: dcs != nil && s.config.respondsOnCommit,
+		timerTools: dcs != nil && dcs.base == nil && s.config.respondsOnCommit,
 	}
 }
 
@@ -2148,7 +2157,7 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				if action.isInterruption() {
 					s.post(op.ctx, interruptionWriteResult{op: op, action: action, err: context.Canceled})
 				} else {
-					s.post(op.ctx, providerWriteFailure{op, id, true})
+					s.post(op.ctx, providerWriteFailure{op: op, id: id, unsent: true})
 				}
 				continue
 			}
@@ -2197,7 +2206,10 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 					return
 				}
 			} else if err != nil && op.ctx.Err() == nil {
-				s.post(op.ctx, providerWriteFailure{op, id, !action.dispatch.started()})
+				unsent := !action.dispatch.started()
+				baseRetired := id.kind == providerCreate && author != nil && !author.active() &&
+					(errors.Is(err, errBaseContinuationRetired) || unsent && errors.Is(err, context.Canceled))
+				s.post(op.ctx, providerWriteFailure{op: op, id: id, unsent: unsent, baseRetired: baseRetired, dispatch: action.dispatch})
 			}
 		}
 	}
@@ -2241,6 +2253,13 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 }
 
 func (s *voiceService) providerWriteFailed(e providerWriteFailure) {
+	if e.baseRetired {
+		if g := s.generation; g != nil && g.token == e.id.turn {
+			unsentInitial := e.unsent && e.dispatch != nil && e.dispatch == g.baseInitialCreate
+			s.settleRetiredBaseResponse(g, unsentInitial)
+		}
+		return
+	}
 	if !e.unsent {
 		if e.id.kind == providerCreate {
 			if g := s.generation; g != nil && g.token == e.id.turn {
@@ -2363,6 +2382,10 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	}
 	g.dcs = dcs
 	g.base = in.base
+	if g.base != nil {
+		g.activityRevision, g.clock = in.activityRevision, in.clock
+		g.baseInitialCreate = g.createDispatch
+	}
 	g.clientTurn = clientTurn
 	g.programReply = in.programReply
 	if g.programReply != nil {
@@ -2396,11 +2419,13 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		return
 	}
 	if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && s.config.mode == "general" && p.capabilityAccess() {
-		g.clock = p.deviceClock()
-		if g.clock.publication != nil {
-			action.clockTool = deviceClockTool
-			if p.activityAccess() && (g.activityCore == nil || g.activityCore.mission == nil) {
-				action.clockTool = deviceClockFallbackTool
+		if g.base == nil {
+			g.clock = p.deviceClock()
+			if g.clock.publication != nil {
+				action.clockTool = deviceClockTool
+				if p.activityAccess() && (g.activityCore == nil || g.activityCore.mission == nil) {
+					action.clockTool = deviceClockFallbackTool
+				}
 			}
 		}
 		if p.programAccess() {
@@ -2408,11 +2433,11 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 			action.programTool, g.programChoices = s.programTool()
 		}
 	}
-	if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok {
+	if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && g.base == nil {
 		mode := s.config.mode
 		action.timerTools = mode == "general" || mode == "dcs"
 	}
-	if offers := s.config.turnPolicy.ConversationTools; offers != nil && p.activityAccess() &&
+	if offers := s.config.turnPolicy.ConversationTools; g.base == nil && offers != nil && p.activityAccess() &&
 		p.capabilityEnrollment.active() && s.config.mode == "general" {
 		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok {
 			action.rioTools = offers
@@ -2623,10 +2648,14 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 		tool, choices := s.programTool()
 		g.refreshProviders = s.refreshProviders()
 		g.programChoices = choices
-		s.operation.writes <- providerAction{
+		action := providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 			dispatch:         g.createDispatch, programTool: tool,
 		}
+		if g.base != nil {
+			action.route = g.dcs.providerRoute()
+		}
+		s.operation.writes <- action
 	}
 	if !pilot.origin.shared {
 		if err := pilot.origin.enqueue(deliveryItem{message: m, epoch: pilot.epoch, turn: pilot.delivery}); err != nil {
@@ -2650,8 +2679,30 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	}
 }
 
+// Retiring the author can discard a response while another peer still owns voice.
+func (s *voiceService) settleRetiredBaseResponse(g *generation, abandonedProposal bool) {
+	p := g.origin
+	current := s.current == p && p.epoch == g.epoch && !g.retired
+	if current && p.output != 0 && p.delivery != nil && p.delivery.token == g.token {
+		g.terminal = true
+		s.withdrawDCSOutput(p)
+		return
+	}
+	if abandonedProposal {
+		s.rememberRetiredDCSItem(g.dcsInputItem)
+		for _, item := range g.dcsTerminalItems {
+			s.rememberRetiredDCSItem(item)
+		}
+	}
+	s.finishGeneration()
+	if current && p.status("response_completed") != nil {
+		s.detach(p)
+	}
+}
+
 func (s *voiceService) finishGeneration() {
 	if s.generation != nil {
+		s.retireQueuedClockReads(s.generation)
 		if s.generation.clientTurn != nil {
 			s.generation.clientTurn.cancel()
 		}
@@ -2791,13 +2842,20 @@ func (s *voiceService) onProvider(f providerFact) {
 		return
 	}
 	p := s.current
+	if !g.retired && p == g.origin && p.epoch == g.epoch && g.base != nil && !g.base.author.active() &&
+		(f.kind == factEndConversation || f.kind == factSavedProgram || f.kind == factRioConversationTool) {
+		g.dcsTerminalItems = f.terminalIDs
+		s.settleRetiredBaseResponse(g, true)
+		return
+	}
 	if g.retired || p != g.origin || p.epoch != g.epoch {
 		if f.kind == factEndConversation {
 			s.completeRetiredHistory(g, f.part)
 			s.finishGeneration()
 			return
 		}
-		if f.kind == factTerminal || f.kind == factScopedTool || f.kind == factDeviceClock || f.kind == factSavedProgram {
+		if f.kind == factTerminal || f.kind == factScopedTool || f.kind == factDeviceClock ||
+			f.kind == factSavedProgram || f.kind == factRioConversationTool {
 			if g.part.item != "" && g.part != f.part && (!f.cancelled || f.part.item != "") {
 				s.lose()
 			} else {
@@ -2824,6 +2882,7 @@ func (s *voiceService) onProvider(f providerFact) {
 				s.proposeSavedProgram(g, f.program)
 			} else {
 				g.programProposal = f.program
+				g.dcsTerminalItems = f.terminalIDs
 				g.terminal = true
 			}
 		} else if !g.terminal {
