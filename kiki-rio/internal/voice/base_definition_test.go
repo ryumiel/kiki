@@ -166,12 +166,15 @@ func TestBaseDefinitionFailedInputReplyRetiresCommittedItem(t *testing.T) {
 	t.Cleanup(func() { conn.Close(); remote.Close() })
 	provider := &realtimeProvider{}
 	op := &voiceOperation{provider: provider}
-	base := &baseDefinition{author: &baseAuthor{peer: &voiceAttachment{}, ctx: ctx, retire: cancel}}
+	author := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})}}
+	base := &baseDefinition{author: &baseAuthor{peer: author, ctx: ctx, retire: cancel}}
 	media := &voiceAttachment{conn: conn, out: make(chan deliveryItem, 1), epoch: &deliveryEpoch{}}
 	media.out <- deliveryItem{}
 	s := &voiceService{current: media, operation: op, baseDefinition: base, retiring: map[*voiceAttachment]struct{}{},
 		peers: map[*voiceAttachment]struct{}{media: {}}}
+	var rejected object
 	media.attachment = &attachment{ready: true, session: &s.state, send: func(frame object) error {
+		rejected = frame
 		return media.enqueue(deliveryItem{message: frame})
 	}}
 	dispatch := &providerDispatch{}
@@ -182,6 +185,9 @@ func TestBaseDefinitionFailedInputReplyRetiresCommittedItem(t *testing.T) {
 		dcs: &dcsTurn{ctx: ctx, cancelCtx: func() {}, base: base, commonOnly: true}, transition: providerCommit,
 		transitionDispatch: dispatch, reply: &command{kind: "utterance_end", data: object{"request_id": float64(2)}}}
 	s.acknowledgeInput(providerFact{kind: factCommitted, item: "unanswered-base-input", action: providerActionID{kind: providerCommit, turn: 1}})
+	if rejected["result"] != "ok" || rejected["reason"] != "output_active" {
+		t.Fatalf("fixture never rejected the accepted commit reply: %v", rejected)
+	}
 	if s.current != nil || s.operation != op || len(provider.dcsHistory) != 1 || provider.dcsHistory[0].part.item != "unanswered-base-input" {
 		t.Fatalf("failed delivery did not preserve exact history cleanup: %v", provider.dcsHistory)
 	}
