@@ -252,44 +252,28 @@ See [device publication](../ipc/rio-voice-v3.md#device-capabilities) and
 [Core publication](../ipc/rio-voice-v3.md#dcs-core-relay) for negotiation and
 execution rules.
 
-Radio Training later supplies a domain capability independent of Core; DCS uses
-an adapter around its existing authoritative backend. A minimal capability seam
-is justified by those consumers, not by hypothetical plugins. The iOS Tauri
-client connects
-as a client to Rio; client networking is separate from remote DCS/capability
-execution. The first [training scope](../specs/radio-training.md) reuses selected sibling
-content through a minimal local integration; a registry is not required first.
+[Radio Training](../specs/radio-training.md) runs independently of Core.
+The native client owns the lesson and scene. DCS uses its existing
+authoritative backend. The iOS Tauri client connects to Rio. Client
+networking stays separate from remote capability execution.
 The initial [iOS scope](../specs/remote-client-voice-session.md) is LAN-only, with
-wider VPN/Tailscale connectivity managed by the user. The Scenario Director
-proposes tower behavior and scenario transitions from the finalized shared
-transcript. The Flight Instructor assesses privately
-in parallel and provides requested natural coaching; advisory reference checks
-never gate tower output. Both semantic roles receive shared lesson acceptance
-policy and private reference observations. The Role Voice Provider supplies
-local MLX role speech.
+wider VPN/Tailscale connectivity managed by the user.
 
-A dedicated live transcription session receives microphone frames during PTT.
-Provisional text is associated with its capture. The Director may generate private
-candidates from stable, complete-looking partials during PTT using isolated response
-context, with dialogue prefixes feeding bounded local phrase synthesis. Release, matching finalized input and
-a complete validated tower routing header gate early phrase publication. The
-Director may continue generating while the first phrase plays. Final action and
-prefix consistency remain required before successful generation or delivery
-completion. Contradiction after playback begins ends the drill; mismatches
-before admission cancel the obsolete request and prepared audio. Scoped
-cancellation recovers the Director connection before replacement work;
-interruption recovery completes before another capture is admitted. Provisional input cannot authorize
-public audio, heard history or progression. The Director's text session and the
-Instructor's private assessment session can work concurrently. Public Instructor
-speech uses a separate persistent Realtime voice session so private assessment
-cannot occupy or delay the tower's playback entitlement. Director and Instructor
-use minimal reasoning where configured, without a cloud latency guarantee.
+Rio delivers a finalized `turn` fact to the native Training owner. The owner
+requests a Director decision and checks it against the current scene.
+Only a complete phrase from a streamed `clarify` response can reach Role Voice
+early. The final action, `slow` flag and text prefix must agree. Clearance and
+completion require the full approved line before synthesis. Briefings and
+requested coaching stream through Instructor model audio. Private assessment
+belongs to the associated attempt and never gates public speech.
 
 The native Training attachment keeps the paired scene across a media pause
 or handoff. Rio fences retired operations and validates playback receipts.
-The owner advances the drill on a verified receipt for its current
-reservation. Private assessment failure marks evidence unavailable and leaves
-tower playback available. See the
+The owner advances only after final validation and a receipt for its current
+reservation. To change activities, End the current one, select and Start the
+next, then Start voice separately on the protected connection. Rio can stay
+running. Owner loss or a Rio restart requires fresh selection and Start.
+See the
 [Training state ownership decision](../adr/standalone-training-state-ownership.md)
 for the owner lifetime.
 
@@ -297,8 +281,7 @@ The standalone [Fallon Training route](../../kiki-rio/README.md#fallon-training)
 uses the same native owner through a protected profile. Listener readiness
 is independent of drill admission and provider setup.
 
-The training spec defines the first drill, implemented through the directed
-adapter and native client. Runtime support does not establish completion of its
+The native client implements the first drill. Runtime support does not establish completion of its
 live, desktop, or physical qualification. The network adapter reuses the native-client v2 messages, codecs, and session
 lifecycle through the implemented Mac TCP adapter. Separate Mac client and Host
 processes have deterministic conformance and scoped physical loopback evidence;

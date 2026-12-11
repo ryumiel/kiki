@@ -30,6 +30,13 @@ protected profile and set **Rio Host** to `tls+v3://127.0.0.1:7202`. Select **Fl
 - Shared runtime services for desktop and headless live under `crates/kiki-runtime/`.
 - Desktop-to-Rio audio transport is documented in [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md).
 
+## Offline problem reports
+
+Frontend and Integration expose **Report a problem** in the main window.
+The local `begin_feedback`, `save_feedback`, and `list_feedback` commands
+operate independently of a Rio session. See [capture and recovery](../docs/specs/feedback.md)
+and the [external Git handoff](../docs/tools/feedback-publication.md).
+
 ## Local Rio in Windows Integration
 
 Use the window's **Integration** menu or the Integration tray icon menu. Select

@@ -7,6 +7,7 @@ Bucket index for `docs/tools/`: operator guides for the command-line tools this 
 | [dcs-backup-cli.md](dcs-backup-cli.md) | `dcs-backup`: versioned backup and restore of DCS World Lua scripts, with state detection and safety checks |
 | [dcs-patcher-cli.md](dcs-patcher-cli.md) | `dcs-patcher`: runbook for the patcher CLI backed by `kiki-tools::patcher` |
 | [f14-bios-profile-setup.md](f14-bios-profile-setup.md) | Reproduce the pinned F-14B exporter fixes and generated catalog, install and roll back |
+| [feedback-publication.md](feedback-publication.md) | Verify local feedback, publish a scoped Git proposal and observe the accepted page |
 | [gauge-capture.md](gauge-capture.md) | Passive source-bound F-14B gauge observations and evidence manifests |
 | [integration-flight-notes.md](integration-flight-notes.md) | Transfer retained flight notes between Rio and Integration, recover an interrupted transfer, and roll back |
 | [integration-lifecycle-cli.md](integration-lifecycle-cli.md) | Windows Integration Show/Hide/Quit/Status, script output and bounded exact-process waiting |

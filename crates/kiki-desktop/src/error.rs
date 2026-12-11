@@ -405,11 +405,14 @@ mod tests {
             (DesktopErrorCode::DeploymentConfig, "deployment_config"),
             (DesktopErrorCode::ClientUnavailable, "client_unavailable"),
             (DesktopErrorCode::CommandUnavailable, "command_unavailable"),
+            (DesktopErrorCode::FeedbackInvalid, "feedback_invalid"),
+            (DesktopErrorCode::FeedbackConflict, "feedback_conflict"),
+            (DesktopErrorCode::FeedbackStorage, "feedback_storage"),
         ];
 
         assert_eq!(
             expected.len(),
-            74,
+            77,
             "must cover all DesktopErrorCode variants"
         );
 
