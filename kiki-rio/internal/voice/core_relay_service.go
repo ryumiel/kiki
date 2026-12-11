@@ -43,7 +43,7 @@ type attachedCoreRelay struct {
 	definition         activityDefinition
 	context            object
 	capabilities       []object
-	moduleTools        map[string]bool
+	moduleTools        map[string]string
 	noticeScope        relayNoticeScope
 	calls              map[coreRelayCallRef]relayCompletion
 	receipt            *coreRelayReceipt
@@ -345,12 +345,9 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			publication: relayPublicationID(m["publication_id"]), call: relayWireID(m["call_id"])}
 		call := relay.state.pending[ref.call]
 		discard, discardsNotice := m["notice_discard_id"].(string)
-		if discardsNotice && call != nil && call.ref == ref && call.moduleScope == "" {
-			return errWire
-		}
 		if ref.conversation == s.shared.id && relay.state.acceptResult(ref) {
 			scope := relay.noticeScope
-			if discardsNotice && scope.id == call.moduleScope && s.currentRelayNoticeScope(p) &&
+			if discardsNotice && call.noticeDiscardID == discard && scope.id == call.moduleScope && s.currentRelayNoticeScope(p) &&
 				scope.operation == s.operation && scope.publication == ref.publication &&
 				scope.activity == s.activities.selectionRevision {
 				scope.discard(discard)
@@ -585,12 +582,15 @@ func (s *voiceService) queueCoreRelay(p *voiceAttachment, relay *attachedCoreRel
 	frame := object{"type": "core_relay_invoke", "conversation_id": ref.conversation, "provider_id": ref.provider,
 		"publication_id": fmt.Sprintf("%032x", ref.publication), "call_id": strconv.FormatUint(ref.call, 10),
 		"capability_id": capabilityID, "arguments": args, "read_only": readOnly}
-	if relay.moduleTools[capabilityID] {
+	if discardArgument, module := relay.moduleTools[capabilityID]; module {
 		if relay.noticeScope.operation != s.operation || relay.noticeScope.publication != ref.publication || relay.noticeScope.id == "" {
 			relay.state.retire(call)
 			return false
 		}
 		call.moduleScope = relay.noticeScope.id
+		if argument := args[discardArgument]; operation(argument) {
+			call.noticeDiscardID = argument.(string)
+		}
 		frame["scope_id"] = call.moduleScope
 	}
 	encoded, err := json.Marshal(frame)

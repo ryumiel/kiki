@@ -642,6 +642,8 @@ Each notice carries the scope and a strictly increasing sequence. Rio queues
 at most 64 notices and reports selection for speech or a full queue. Selection
 acknowledges the notice lifecycle before speech starts. A successful tool
 cancellation or replacement discards pending notices in the same result.
+Rio checks the discard ID against the argument named by the capability's
+descriptor and the original call's publication and scope.
 Integration keeps at most 64 outstanding notices and coalesces repeated
 warnings for an alert that already has a pending notice when capacity is
 reached. A one-shot condition stays armed until there is room to queue it.

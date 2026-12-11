@@ -1852,17 +1852,27 @@
           "type": "array",
           "maxItems": 16,
           "items": {
-            "allOf": [
-              { "$ref": "#/definitions/capability_descriptor" },
-              {
-                "type": "object",
-                "properties": {
-                  "readOnly": { "const": false },
-                  "saved_program": false,
-                  "activity_scoped": false
-                }
+            "type": "object",
+            "properties": {
+              "capability": {
+                "allOf": [
+                  { "$ref": "#/definitions/capability_descriptor" },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "readOnly": { "const": false },
+                      "saved_program": false,
+                      "activity_scoped": false
+                    }
+                  }
+                ]
+              },
+              "notice_discard_argument": {
+                "$ref": "#/definitions/capability_identifier"
               }
-            ]
+            },
+            "required": ["capability"],
+            "additionalProperties": false
           }
         },
         "previous_publication_id": {

@@ -203,18 +203,65 @@ func TestRelayNoticeScopeRetiresUnsentCallsAndLeavesWritingCallsToSettle(t *test
 	}
 	cancel := relay.state.queue(s.shared.id, publication)
 	cancel.moduleScope = scope
+	cancel.noticeDiscardID = reference
 	if !cancel.beginWrite() {
 		t.Fatal("failed to dispatch cancel invocation")
 	}
 	receipt := object{"type": coreRelayResult, "provider_id": reference, "publication_id": reference,
 		"conversation_id": s.shared.id, "call_id": strconv.FormatUint(cancel.ref.call, 10),
 		"result": "executed", "output": object{"result": "ok"}, "notice_discard_id": reference}
+	mismatched := relay.state.queue(s.shared.id, publication)
+	mismatched.moduleScope, mismatched.noticeDiscardID = scope, newConversationID()
+	if !mismatched.beginWrite() {
+		t.Fatal("failed to dispatch unrelated cancellation")
+	}
+	receipt["call_id"] = strconv.FormatUint(mismatched.ref.call, 10)
+	if err := s.handleCoreRelay(p, command{kind: coreRelayResult, data: receipt}); err != nil || len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("mismatched receipt discarded another notice", op.pendingTimerSpeech, err)
+	}
+	compatible := relay.state.queue(s.shared.id, publication)
+	compatible.moduleScope, compatible.noticeDiscardID = scope, reference
+	if !compatible.beginWrite() {
+		t.Fatal("failed to dispatch compatibility invocation")
+	}
+	receipt["call_id"] = strconv.FormatUint(compatible.ref.call, 10)
+	delete(receipt, "notice_discard_id")
+	if err := s.handleCoreRelay(p, command{kind: coreRelayResult, data: receipt}); err != nil || len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("omitted discard field affected the notice queue", op.pendingTimerSpeech, err)
+	}
+	receipt["call_id"] = strconv.FormatUint(cancel.ref.call, 10)
+	receipt["notice_discard_id"] = reference
 	if err := s.handleCoreRelay(p, command{kind: coreRelayResult, data: receipt}); err != nil || len(op.pendingTimerSpeech) != 0 {
 		t.Fatal("successful cancellation retained its pending notice", op.pendingTimerSpeech, err)
 	}
 	notice["sequence"] = "2"
 	if err := s.acceptRelayNotice(p, notice); err != nil || len(op.pendingTimerSpeech) != 1 {
 		t.Fatal("replacement notice did not enter its scope", op.pendingTimerSpeech, err)
+	}
+	// Once selected, a later cancellation cannot invalidate the acknowledgment
+	// or clear another notice already queued on the same scope.
+	s.current = p
+	selected := op.pendingTimerSpeech[0].relayNotice
+	op.pendingTimerSpeech = op.pendingTimerSpeech[1:]
+	if !s.selectRelayNotice(selected, p) || out[len(out)-1]["status"] != "selected" {
+		t.Fatal("notice was not acknowledged at selection", out)
+	}
+	notice["notice_id"] = "00000000000000000000000000000002"
+	notice["sequence"] = "3"
+	if err := s.acceptRelayNotice(p, notice); err != nil || len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("unrelated notice did not enter its scope", op.pendingTimerSpeech, err)
+	}
+	if err := s.handleCoreRelay(p, command{kind: coreRelayResult, data: receipt}); err != nil || len(op.pendingTimerSpeech) != 1 {
+		t.Fatal("duplicate result was not safely ignored", err)
+	}
+	later := relay.state.queue(s.shared.id, publication)
+	later.moduleScope, later.noticeDiscardID = scope, reference
+	if !later.beginWrite() {
+		t.Fatal("failed to dispatch cancellation after selection")
+	}
+	receipt["call_id"] = strconv.FormatUint(later.ref.call, 10)
+	if err := s.handleCoreRelay(p, command{kind: coreRelayResult, data: receipt}); err != nil || len(op.pendingTimerSpeech) != 1 || out[len(out)-1]["status"] != "selected" {
+		t.Fatal("later cancellation affected unrelated queue or acknowledgment", op.pendingTimerSpeech, out, err)
 	}
 	s.operation = nil
 	s.syncCoreRelayNoticeScopes()

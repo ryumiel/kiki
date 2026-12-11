@@ -222,15 +222,15 @@ impl ConditionDelivery {
 
 pub(super) fn capabilities() -> Value {
     json!([
-        {"id":SET,"readOnly":false,"tool":{"type":"function","name":SET,
+        {"notice_discard_argument":"alert_id","capability":{"id":SET,"readOnly":false,"tool":{"type":"function","name":SET,
             "description":"Set a condition alert. Kind is eta, fuel or warning. ETA thresholds are in seconds and fuel thresholds in pounds. An omitted ETA destination uses the current destination. Supply an alert ID to replace an existing alert.",
             "parameters":{"type":"object","properties":{"kind":{"type":"string"},"destination_id":{"type":"string"},
                 "threshold":{"type":"number"},"alert_id":{"type":"string"}},
-                "required":["kind"],"additionalProperties":false}}},
-        {"id":CANCEL,"readOnly":false,"tool":{"type":"function","name":CANCEL,
+                "required":["kind"],"additionalProperties":false}}}},
+        {"notice_discard_argument":"alert_id","capability":{"id":CANCEL,"readOnly":false,"tool":{"type":"function","name":CANCEL,
             "description":"Cancel a condition alert by its ID.",
             "parameters":{"type":"object","properties":{"alert_id":{"type":"string"}},
-                "required":["alert_id"],"additionalProperties":false}}}
+                "required":["alert_id"],"additionalProperties":false}}}}
     ])
 }
 

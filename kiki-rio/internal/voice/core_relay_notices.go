@@ -45,7 +45,11 @@ func validRelayModuleCapabilities(value any) bool {
 	}
 	seen := make(map[string]bool, len(tools))
 	for _, raw := range tools {
-		descriptor, ok := capabilityDescriptor(raw)
+		tool, ok := raw.(object)
+		if !ok || !fields(tool, "capability", "notice_discard_argument") {
+			return false
+		}
+		descriptor, ok := capabilityDescriptor(tool["capability"])
 		if !ok || descriptor["readOnly"] != false || !fields(descriptor, "id readOnly tool", "") {
 			return false
 		}
@@ -53,23 +57,34 @@ func validRelayModuleCapabilities(value any) bool {
 		if seen[id] || descriptor["tool"].(object)["name"] != id {
 			return false
 		}
+		if value, present := tool["notice_discard_argument"]; present {
+			if !isCapabilityID(value) {
+				return false
+			}
+			arguments := descriptor["tool"].(object)["parameters"].(object)["properties"].(object)
+			argument, _ := arguments[value.(string)].(object)
+			if argument["type"] != "string" {
+				return false
+			}
+		}
 		seen[id] = true
 	}
 	return true
 }
 
-func mergeRelayModuleCapabilities(base *[]object, raw []any) map[string]bool {
+func mergeRelayModuleCapabilities(base *[]object, raw []any) map[string]string {
 	seen := make(map[string]bool, len(*base))
 	for _, item := range *base {
 		seen[item["id"].(string)] = true
 		seen[item["tool"].(object)["name"].(string)] = true
 	}
-	module := make(map[string]bool, len(raw))
-	for _, tool := range raw {
-		descriptor := tool.(object)
+	module := make(map[string]string, len(raw))
+	for _, rawTool := range raw {
+		tool := rawTool.(object)
+		descriptor := tool["capability"].(object)
 		id := descriptor["id"].(string)
 		if !seen[id] {
-			module[id] = true
+			module[id], _ = tool["notice_discard_argument"].(string)
 			*base = append(*base, descriptor)
 		}
 	}
