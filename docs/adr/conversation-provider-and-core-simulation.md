@@ -32,9 +32,8 @@ and client transport; its frontend owns presentation and session controls. In
 client mode it connects to Rio without starting a local Core/runtime or a competing
 Rio process. It opens no provider connection and receives no provider credentials.
 Core remains authoritative for cockpit state,
-validation, eligibility and execution. [Rio boundaries](../arch/rio-boundary.md)
-owns the topology; [Rio boundary](../arch/rio-boundary.md) separates the
-implemented baseline from the accepted transition.
+validation, eligibility and execution. The [Rio boundary](../arch/rio-boundary.md) describes how Integration
+relays verified Core capabilities and outcomes to Rio.
 
 Client-to-Rio and Rio-to-provider transports are independent choices, owned by
 [Native-client transport](native-client-transport.md) and

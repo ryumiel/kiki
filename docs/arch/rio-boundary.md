@@ -299,11 +299,14 @@ Rio **MUST NOT** have any direct dependency on:
 - **DCS Lua**: Game-side script integration.
 - **DCS patcher internals**: install mutation, elevation flow, backup recovery, or patch-state management from `crates/kiki-tools`.
 
-*Reasoning: simulation-specific logic is the sole responsibility of the Core. Rio should remain simulation-agnostic where possible.*
+*Reasoning: Core owns simulator validation and execution. Integration interprets the verified binding. Rio should remain simulation-agnostic where possible.*
 
 ### 2. Contract-Only Communication
-Rio communicates with Core exclusively via the Core-owned contracts and surfaces.
-The intended native-client boundary grants clients no direct Core tool access.
+Integration holds the verified Core connection. Rio uses the
+[scoped relay](../ipc/rio-voice-v3.md#dcs-core-relay). The direct
+`--connect-core` route is retired. Pairing alone grants no Core authority.
+
+The following interfaces belong to Core and its direct clients:
 
 - **Command path**: WebSocket JSON IPC on port `7200`; see [../ipc/core-rio.md](../ipc/core-rio.md).
 - **State path**: HTTP snapshot and SSE stream on port `7201`; see [unified-dcs-data-plane.md](unified-dcs-data-plane.md).
@@ -329,7 +332,8 @@ Rio must not:
 - recreate recipient-resolution rules from raw VAICOM data
 - apply alternate freshness rules when Core already marks a source stale
 
-When the stream emits `resync_required`, Rio must reload `GET /v1/state` and rebuild its local cache before resuming normal streaming behavior.
+A direct SSE consumer must reload `GET /v1/state` after `resync_required`.
+Rio relies on the verified publisher for fresh observations.
 
 ### 4. Forbidden Dependency Rules
 In accordance with the repo's architecture dependency rules:

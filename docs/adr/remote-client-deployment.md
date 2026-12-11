@@ -64,7 +64,7 @@ limits. These local observations do not alter Rio wire contracts.
 Keeping iOS client-only reuses the qualified Host experience and avoids
 distributing provider credentials or domain execution. Separating the two
 network boundaries lets iOS proceed without a remote DCS runtime. A LAN scope
-and one supported protocol version limit the initial deployment and maintenance
+and a shared application contract limit the initial deployment and maintenance
 burden to the concrete paired-client use case. TCP reuses the existing byte-stream
 codecs, bounded writer and Rust worker without introducing another framing layer.
 
@@ -104,7 +104,7 @@ real-device loopback voice evidence in the
 26+ client implementation reuses that worker and protocol. The guide records
 scoped physical LAN and Bluetooth route-recovery results with their limits.
 The [remote-client spec](../specs/remote-client-voice-session.md) owns
-behavior and physical qualification, including a Host-owned drill and explicit
+behavior and physical qualification, including native Training and explicit
 fresh-drill recovery. The [Activity/Capability decision](activity-capability-and-client-boundaries.md)
 owns domain authorization and training truth; network connectivity grants no
 additional authority.
