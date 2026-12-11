@@ -24,6 +24,7 @@ type fixtureActivityAudio struct {
 	edit     chan int
 	editAck  chan struct{}
 	failEdit bool
+	samples  int
 }
 
 func (s *fixtureActivityAudio) generate(ctx context.Context, stop <-chan struct{}, _, input string, emit func(providerFact) bool) (providerFact, error) {
@@ -39,7 +40,11 @@ func (s *fixtureActivityAudio) generate(ctx context.Context, stop <-chan struct{
 		case <-s.onset:
 		}
 	}
-	emit(providerFact{kind: factPCM, response: "provider-response", part: part, pcm: testPCM(48, 5)})
+	samples := s.samples
+	if samples == 0 {
+		samples = 48
+	}
+	emit(providerFact{kind: factPCM, response: "provider-response", part: part, pcm: testPCM(samples, 5)})
 	select {
 	case <-stop:
 		return providerFact{kind: factTerminal, response: "provider-response", part: part, cancelled: true}, nil
