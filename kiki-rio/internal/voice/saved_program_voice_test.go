@@ -480,7 +480,7 @@ func TestSavedProgramModelToolKeepsAllIdentifiersWhenCompactCatalogOverflows(t *
 			})
 		}
 	}
-	tool, choices := s.programTool()
+	tool, choices := s.programTool(false)
 	if tool == nil || len(choices) != MaxVoiceAttachments*15 {
 		t.Fatalf("tool=%v, choice count=%d", tool != nil, len(choices))
 	}
