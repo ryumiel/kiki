@@ -33,6 +33,7 @@ type serviceConfig struct {
 	requiredActivity          string
 	activityModel             clientActivityModel
 	activitySpeech            clientActivitySpeech
+	activityAudio             func(context.Context) (activityAudioSession, error)
 	activityFixtureTranscript func([]byte) string
 	beforeActivityDispatch    func()
 	beforeActivityPCM         func()
@@ -607,6 +608,8 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				s.finishSavedRefresh(e, false)
 			case clientActivityJob:
 				s.finishClientActivityJob(e)
+			case clientActivityAudioEvent:
+				s.receiveClientActivityAudio(e)
 			case clientActivityModelDelta:
 				s.publishClientActivityModelDelta(e)
 			case capabilityExpired:
@@ -1431,6 +1434,9 @@ func (s *voiceService) retireActivityDelivery(p *voiceAttachment) {
 	if delivery.activityOutput != nil && delivery.activityOutput.media.epoch == p.epoch {
 		// The delivery can outlive its generation while awaiting playback.
 		s.stopActivityPlaybackTimer(op)
+		if output := delivery.activityOutput.modelAudio; output != nil {
+			output.finish(0)
+		}
 	}
 }
 
@@ -2851,7 +2857,12 @@ func (s *voiceService) onProvider(f providerFact) {
 			d != nil && d.token == g.token && d.response == g.response && d.part == g.terminalPart {
 			completion.transcript = object{"type": "transcript", "operation_id": p.id(),
 				"speaker": "rio", "text": g.finalTranscript, "final": true}
-
+			if output := g.activityOutput; output != nil && output.role != "" {
+				completion.transcript["speaker_role"] = output.role
+				if output.modelAudio != nil {
+					output.transcript, completion.transcript = completion.transcript, nil
+				}
+			}
 		}
 		// Shared peers display the ordered record, while the existing media
 		// queue still delivers completion independently.

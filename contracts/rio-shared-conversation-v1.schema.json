@@ -375,8 +375,67 @@
       },
       "additionalProperties": false
     },
+    "activity_output_profile": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/definitions/capability_identifier" },
+        "kind": { "enum": ["model_audio", "role_voice"] },
+        "role": { "$ref": "#/definitions/capability_identifier" }
+      },
+      "required": ["id", "kind", "role"],
+      "additionalProperties": false
+    },
+    "client_activity_model_audio": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "client_activity_request" },
+        "request_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "conversation_id": { "$ref": "#/definitions/conversation_id" },
+        "activity_id": {
+          "allOf": [
+            { "$ref": "#/definitions/capability_identifier" },
+            { "not": { "const": "dcs" } }
+          ]
+        },
+        "definition_revision": { "$ref": "#/definitions/conversation_id" },
+        "op": { "const": "model_audio" },
+        "incarnation": { "$ref": "#/definitions/conversation_id" },
+        "operation_id": { "$ref": "#/definitions/conversation_id" },
+        "media_epoch": {
+          "allOf": [
+            { "$ref": "#/definitions/sequence" },
+            { "not": { "const": "0" } }
+          ]
+        },
+        "turn": { "$ref": "#/definitions/sequence" },
+        "output_profile_id": { "$ref": "#/definitions/capability_identifier" },
+        "instructions": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "input": { "type": "string", "minLength": 1, "maxLength": 16000 }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "conversation_id",
+        "activity_id",
+        "definition_revision",
+        "op",
+        "incarnation",
+        "operation_id",
+        "media_epoch",
+        "turn",
+        "output_profile_id",
+        "instructions",
+        "input"
+      ],
+      "additionalProperties": false
+    },
     "client_activity_request": {
       "oneOf": [
+        { "$ref": "#/definitions/client_activity_model_audio" },
         {
           "type": "object",
           "properties": {
@@ -455,6 +514,13 @@
             },
             "driven": {
               "const": true
+            },
+            "output_profiles": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "uniqueItems": true,
+              "items": { "$ref": "#/definitions/activity_output_profile" }
             },
             "activity_revision": { "$ref": "#/definitions/sequence" },
             "publication_id": {
@@ -821,6 +887,9 @@
             "op": {
               "enum": ["speak", "preview", "finalize"]
             },
+            "output_profile_id": {
+              "$ref": "#/definitions/capability_identifier"
+            },
             "incarnation": {
               "$ref": "#/definitions/conversation_id"
             },
@@ -894,6 +963,7 @@
             {
               "properties": {
                 "op": { "const": "finalize" },
+                "output_profile_id": false,
                 "slow": false,
                 "model_request_id": false,
                 "preview_request_id": true
@@ -1207,6 +1277,7 @@
             "unavailable",
             "already_selected",
             "already_started",
+            "busy",
             "executed",
             "rejected",
             "unknown"
@@ -2845,6 +2916,7 @@
         "role": {
           "enum": ["tower", "instructor"]
         },
+        "speaker_role": { "$ref": "#/definitions/capability_identifier" },
         "text": {
           "type": "string",
           "maxLength": 4096
@@ -2858,10 +2930,13 @@
       "allOf": [
         {
           "if": {
-            "properties": {
-              "role": {}
-            },
-            "required": ["role"]
+            "anyOf": [
+              { "properties": { "role": {} }, "required": ["role"] },
+              {
+                "properties": { "speaker_role": {} },
+                "required": ["speaker_role"]
+              }
+            ]
           },
           "then": {
             "properties": {

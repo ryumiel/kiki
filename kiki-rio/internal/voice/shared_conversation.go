@@ -1,7 +1,9 @@
 package voice
 
 import (
+	"maps"
 	"net"
+	"slices"
 	"strconv"
 )
 
@@ -14,7 +16,7 @@ func (r *sharedRecovery) write(conn net.Conn) error {
 		return err
 	}
 	for _, event := range r.history {
-		if err := writeMessage(conn, event.wire("conversation_history"), voiceWriteTimeout); err != nil {
+		if err := writeMessage(conn, event.forPeer(r.activityModelAudio).wire("conversation_history"), voiceWriteTimeout); err != nil {
 			return err
 		}
 	}
@@ -41,6 +43,7 @@ func (r *sharedRecovery) write(conn net.Conn) error {
 
 func (s *voiceService) subscribeShared(peer *voiceAttachment) error {
 	recovery := s.shared.snapshot()
+	recovery.activityModelAudio = peer.activityModelAudio()
 	if peer.capabilityAccess() {
 		recovery.availability = s.capabilityAvailability(nil, nil, peer.savedPrograms, peer.savedShortcuts)
 	}
@@ -60,10 +63,10 @@ func (s *voiceService) publishSharedRecord(payload object) {
 }
 
 func (s *voiceService) deliverSharedEvent(event sharedEvent) {
-	message := event.wire("conversation_event")
 	var failed []*voiceAttachment
 	for peer := range s.peers {
 		if peer.shared && peer.hello {
+			message := event.forPeer(peer.activityModelAudio()).wire("conversation_event")
 			if err := peer.send(message); err != nil {
 				failed = append(failed, peer)
 			}
@@ -74,6 +77,18 @@ func (s *voiceService) deliverSharedEvent(event sharedEvent) {
 	for _, peer := range failed {
 		s.detach(peer)
 	}
+}
+
+func (peer *voiceAttachment) activityModelAudio() bool {
+	return peer.attachment != nil && slices.Contains(peer.activityFeatures, clientActivityModelAudioFeature)
+}
+
+func (event sharedEvent) forPeer(activityModelAudio bool) sharedEvent {
+	if !activityModelAudio && event.payload["speaker_role"] != nil {
+		event.payload = maps.Clone(event.payload)
+		delete(event.payload, "speaker_role")
+	}
+	return event
 }
 
 func (s *voiceService) publishSharedState() {

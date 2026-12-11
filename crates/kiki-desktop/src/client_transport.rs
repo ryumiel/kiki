@@ -1323,6 +1323,7 @@ impl Worker {
                 client_activity_transport::FEATURE,
                 client_training::FEATURE,
                 client_training::OUTPUT_FEATURE,
+                client_training::MODEL_AUDIO_FEATURE,
                 client_training::OBSERVER_FEATURE,
                 voice_handoff::FEATURE,
                 activity::FEATURE
@@ -1334,6 +1335,7 @@ impl Worker {
                 client_activity_transport::FEATURE,
                 client_training::FEATURE,
                 client_training::OUTPUT_FEATURE,
+                client_training::MODEL_AUDIO_FEATURE,
                 voice_handoff::FEATURE,
                 activity::FEATURE,
                 device_capabilities::SAVED_PROGRAMS,
@@ -2952,7 +2954,13 @@ impl Worker {
         if accepted == FrameKind::Live && event["type"] == "state" {
             self.project_shared_operation(&event["state"]);
         } else if event["type"] == "transcript" {
-            let role = match event["role"].as_str() {
+            if event.get("speaker_role").is_some() && !self.training.has_model_audio() {
+                return false;
+            }
+            let role = match event["speaker_role"]
+                .as_str()
+                .or_else(|| event["role"].as_str())
+            {
                 Some("tower") => TranscriptRole::Tower,
                 Some("instructor") => TranscriptRole::Instructor,
                 _ if event["speaker"] == "pilot" => TranscriptRole::Pilot,
@@ -6001,6 +6009,7 @@ mod managed_windows_tests {
             }
             let features = json!({"optional_features":[device_capabilities::FEATURE,
                 client_activity_transport::FEATURE, client_training::FEATURE,
+                client_training::OUTPUT_FEATURE, client_training::MODEL_AUDIO_FEATURE,
                 client_training::OBSERVER_FEATURE, activity::FEATURE]});
             worker.training.negotiate(true, &features);
             worker.device_capabilities.negotiate(true, &features);
@@ -7005,6 +7014,42 @@ mod managed_windows_tests {
             .writer
             .iter()
             .any(|line| line.request_id == Some(request_id)));
+    }
+
+    #[test]
+    fn general_attachment_displays_negotiated_activity_speakers() {
+        let mut worker = shared_settings_fixture(Some(SHARED_OPERATION));
+        worker.mode = Some(ConversationMode::General);
+        worker.training.negotiate(
+            true,
+            &json!({"optional_features": [
+                client_training::FEATURE,
+                client_training::OUTPUT_FEATURE,
+                client_training::MODEL_AUDIO_FEATURE
+            ]}),
+        );
+        worker.receive(json!({
+            "type": "conversation_snapshot", "conversation_id": SHARED_CONVERSATION, "seq": "1",
+            "state": {"operation_id": SHARED_OPERATION, "activity": null}, "history_truncated": false
+        }));
+        for (kind, sequence, role) in [
+            ("conversation_history", "1", "instructor"),
+            ("conversation_event", "2", "tower"),
+        ] {
+            if sequence == "2" {
+                worker.receive(json!({"type": "conversation_ready", "conversation_id": SHARED_CONVERSATION, "seq":"1"}));
+            }
+            worker.receive(json!({
+                "type": kind, "conversation_id": SHARED_CONVERSATION, "seq": sequence,
+                "event": {"type":"transcript","operation_id":SHARED_OPERATION,"speaker":"rio",
+                    "speaker_role":role,"text":"Fictional radio dialogue","final":true}
+            }));
+        }
+        let snapshot = worker.snapshot.lock();
+        assert_eq!(snapshot.transcript.len(), 2);
+        assert_eq!(snapshot.transcript[0].role, TranscriptRole::Instructor);
+        assert_eq!(snapshot.transcript[1].role, TranscriptRole::Tower);
+        assert_eq!(worker.mode, Some(ConversationMode::General));
     }
 
     #[test]

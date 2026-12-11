@@ -33,6 +33,9 @@ func (s *voiceService) negotiateActivities(p *voiceAttachment, c command) {
 			p.activityFeatures = append(p.activityFeatures, clientActivityOwnerFeature)
 			if slices.Contains(features, clientActivityOutputFeature) {
 				p.activityFeatures = append(p.activityFeatures, clientActivityOutputFeature)
+				if s.config.activityAudio != nil && slices.Contains(features, clientActivityModelAudioFeature) {
+					p.activityFeatures = append(p.activityFeatures, clientActivityModelAudioFeature)
+				}
 			}
 		}
 	}

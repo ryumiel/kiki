@@ -11,9 +11,10 @@ import (
 )
 
 const (
-	clientActivityOwnerFeature    = "client-activity-owner/1"
-	clientActivityObserverFeature = "client-activity-observer/1"
-	clientActivityOutputFeature   = "client-activity-output/1"
+	clientActivityOwnerFeature      = "client-activity-owner/1"
+	clientActivityObserverFeature   = "client-activity-observer/1"
+	clientActivityOutputFeature     = "client-activity-output/1"
+	clientActivityModelAudioFeature = "client-activity-model-audio/1"
 )
 
 // The service event loop owns this binding. Jobs receive only an immutable
@@ -44,14 +45,19 @@ type clientActivityJob struct {
 	modelLane   int
 	modelLease  *clientActivityModelLease
 	publicModel int
+	role        string
+	modelAudio  *clientActivityModelAudio
 	err         error
 }
 
 type clientActivityOutput struct {
-	activity *clientActivity
-	media    clientActivityMedia
-	turn     uint64
-	request  int
+	activity   *clientActivity
+	media      clientActivityMedia
+	turn       uint64
+	request    int
+	role       string
+	modelAudio *clientActivityModelAudio
+	transcript object
 }
 
 // The actor cancels the activity context when its publication retires.
@@ -173,6 +179,9 @@ func validActivityOwnerTask(m object, started string) bool {
 		return false
 	}
 	switch m["op"] {
+	case "model_audio":
+		return fields(m, base+" output_profile_id instructions input", "") &&
+			isCapabilityID(m["output_profile_id"]) && activityTaskText(m["instructions"], 8000) && activityTaskText(m["input"], 16000)
 	case "model":
 		tool, ok := m["schema"].(object)
 		_, public := m["public_output"]
@@ -184,10 +193,10 @@ func validActivityOwnerTask(m object, started string) bool {
 		return fields(m, base, "")
 	case "speak":
 		_, slow := m["slow"].(bool)
-		return fields(m, base+" text slow", "") && slow && activityTaskText(m["text"], 6400)
+		return fields(m, base+" text slow", "output_profile_id") && validOptionalActivityOutputProfile(m) && slow && activityTaskText(m["text"], 6400)
 	case "preview":
 		_, slow := m["slow"].(bool)
-		return fields(m, base+" text slow model_request_id", "") && slow && activityTaskText(m["text"], 6400) &&
+		return fields(m, base+" text slow model_request_id", "output_profile_id") && validOptionalActivityOutputProfile(m) && slow && activityTaskText(m["text"], 6400) &&
 			integer(m["model_request_id"], 1, maxID)
 	case "finalize":
 		return fields(m, base+" text preview_request_id", "") && activityTaskText(m["text"], 6400) &&
@@ -231,7 +240,23 @@ func (s *voiceService) beginClientActivityJob(a *clientActivity, m, reply object
 		return "ok"
 	}
 	job := clientActivityJob{activity: a, media: media, turn: turn, reply: reply}
+	profileID, hasProfile := m["output_profile_id"].(string)
+	profile := a.definition.profiles[profileID]
+	if hasProfile {
+		expected := "role_voice"
+		if m["op"] == "model_audio" {
+			expected = "model_audio"
+		}
+		if !slices.Contains(owner.activityFeatures, clientActivityModelAudioFeature) || profile.kind != expected {
+			return "unavailable"
+		}
+		job.role = profile.role
+	} else if len(a.definition.profiles) != 0 && (m["op"] == "speak" || m["op"] == "preview") {
+		return "unavailable"
+	}
 	switch m["op"] {
+	case "model_audio":
+		return s.beginClientActivityModelAudio(job, request, profileID, m["instructions"].(string), m["input"].(string))
 	case "model":
 		if m["lane"] == "advisory" {
 			job.modelLane = 1
@@ -301,7 +326,7 @@ func (s *voiceService) reserveClientActivitySpeech(job *clientActivityJob, reque
 	g.createDispatch = &providerDispatch{}
 	g.stop()
 	g.deadline, g.stop = s.deadline(32 * time.Second)
-	g.activityOutput = &clientActivityOutput{a, media, turn, request}
+	g.activityOutput = &clientActivityOutput{activity: a, media: media, turn: turn, request: request, role: job.role, modelAudio: job.modelAudio}
 	s.startActivityPlaybackDeadline(media.op)
 	return true
 }
@@ -445,6 +470,9 @@ func (s *voiceService) clientActivityDrained(p *voiceAttachment) {
 		return
 	}
 	d.activityPlayed = true
+	if o.modelAudio != nil {
+		o.modelAudio.finish(-1)
+	}
 	s.stopActivityPlaybackTimer(o.media.op)
 	p.rememberEndedPlayback()
 	o.media.op.interrupt.rememberRetiredPlayback(p.output)
@@ -453,4 +481,7 @@ func (s *voiceService) clientActivityDrained(p *voiceAttachment) {
 		"operation_id": o.media.op.state.id, "turn": strconv.FormatUint(o.turn, 10),
 		"request_id": o.request, "output_id": p.output, "samples": sent,
 	})
+	if o.transcript != nil {
+		s.publishSharedRecord(o.transcript)
+	}
 }

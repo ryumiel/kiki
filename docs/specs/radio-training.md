@@ -238,6 +238,14 @@ marked interrupted without claiming that its full text was heard. Lifecycle and
 media checks cannot guarantee semantic alignment between speech and a structured
 progression decision.
 
+The native owner keeps a logical Instructor session for each Training
+incarnation across media handoffs. Each Instructor request uses the current
+scene, stage, pending prompt, latest attempt and bounded heard history.
+Help and review leave stage and pending work intact. A briefing earns credit
+only after the valid generated terminal and exact playback receipt. End or
+owner loss retires the session. Instructor audio requires negotiated OpenAI
+model-audio support.
+
 Natural coaching and model-led progression are probabilistic: the Host does not
 prove semantic correctness of free coaching or its agreement with the chosen
 action. Instructions constrain it to lesson facts and require current-turn
@@ -301,6 +309,14 @@ to implementation. This drill uses a bounded Scenario Director and Role Voice
 Provider; it does not require a generic scenario engine or additional curriculum.
 
 ## RT-06 — Desktop radio response latency
+
+The isolated live Instructor semantic probe can be rerun from `kiki-rio`.
+Set `KIKI_VERIFY_ACTIVITY_MODEL_AUDIO=1` and use the usual private
+`RIO_CODEX_AUTH_PATH` selector, then run
+`go test ./internal/voice -run '^TestLiveClientActivityModelAudio$' -v -count=1`.
+The probe uses a fictional civilian radio lesson and checks generated audio
+for briefing, help, review and continuation after deletion of unplayed
+output. It drains PCM in software.
 
 For a performance regression investigation or formal desktop qualification,
 measure normal tower/radio responses against an empirical p95 of at most 2.5 seconds

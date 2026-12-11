@@ -162,6 +162,9 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 				if claimed {
 					p.epoch.retiredPlayback = &pendingPlaybackPublication{operation: op, delivery: d, output: p.output}
 				}
+				if audio := d.activityOutput.modelAudio; audio != nil {
+					audio.finish(0)
+				}
 				s.stopActivityPlaybackTimer(op)
 				d.frames.Unlock()
 				if claimed {
@@ -279,6 +282,9 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	}
 	if delivery.itemVerified && delivery.activityOutput == nil {
 		correction.part = delivery.part
+	}
+	if output := delivery.activityOutput; output != nil && output.modelAudio != nil {
+		output.modelAudio.finish(report.samples)
 	}
 	state.current = correction
 	s.observeCorrection(correction)

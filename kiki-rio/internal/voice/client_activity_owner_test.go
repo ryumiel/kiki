@@ -27,7 +27,7 @@ func attachOwnerFixture(t *testing.T, ln net.Listener, observer bool) *ownerFixt
 	return attachActivityFixture(t, ln, observer, true)
 }
 
-func attachActivityFixture(t *testing.T, ln net.Listener, observer, tasks bool) *ownerFixturePeer {
+func attachActivityFixture(t *testing.T, ln net.Listener, observer, tasks bool, extraFeatures ...string) *ownerFixturePeer {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
 	if err != nil {
@@ -39,6 +39,7 @@ func attachActivityFixture(t *testing.T, ln net.Listener, observer, tasks bool) 
 	}
 	p := &ownerFixturePeer{peer: peer{t, conn, bufio.NewReaderSize(conn, maxLine)}, next: 3, activityID: LegacyTrainingActivity}
 	features := []string{capabilityFeature, voiceHandoffFeature, activityFeature, clientActivityFeature, clientActivityOwnerFeature, clientActivityOutputFeature}
+	features = append(features, extraFeatures...)
 	if observer {
 		features = append(features, clientActivityObserverFeature)
 	}
@@ -47,7 +48,8 @@ func attachActivityFixture(t *testing.T, ln net.Listener, observer, tasks bool) 
 	negotiated := hello["optional_features"].([]any)
 	if slices.Contains(negotiated, any(clientActivityOwnerFeature)) != tasks ||
 		slices.Contains(negotiated, any(clientActivityOutputFeature)) != tasks ||
-		slices.Contains(negotiated, any(clientActivityObserverFeature)) != observer {
+		slices.Contains(negotiated, any(clientActivityObserverFeature)) != observer ||
+		slices.Contains(negotiated, any(clientActivityModelAudioFeature)) != slices.Contains(extraFeatures, clientActivityModelAudioFeature) {
 		t.Fatal("unexpected owner task or observer support", hello)
 	}
 	p.conversation = p.until("conversation_ready", nil)["conversation_id"]

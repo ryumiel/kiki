@@ -35,6 +35,7 @@ type clientActivityDefinition struct {
 	publication *capabilityPublication
 	driven      bool
 	tools       map[string]capabilitySelection
+	profiles    map[string]activityOutputProfile
 }
 
 type clientActivity struct {
@@ -54,6 +55,7 @@ type clientActivity struct {
 	modelJobs                          [2]*clientActivityModelLease
 	publicModel                        int
 	publicModelComplete                bool
+	audioSessions                      map[string]*clientActivityAudioLane
 }
 
 func validClientActivityRequest(m object) bool {
@@ -72,7 +74,9 @@ func validClientActivityRequest(m object) bool {
 		_, drivenPresent := m["driven"]
 		revision, revisionPresent := m["activity_revision"]
 		items, ok := m["capability_ids"].([]any)
-		return fields(m, selected+" publication_id instructions capability_ids", "driven activity_revision") &&
+		profiles, declaresProfiles := m["output_profiles"]
+		return fields(m, selected+" publication_id instructions capability_ids", "driven activity_revision output_profiles") &&
+			(!declaresProfiles || m["driven"] == true && decodeActivityOutputProfiles(profiles) != nil) &&
 			(!drivenPresent || m["driven"] == true) && (!revisionPresent || m["driven"] == true && validVoiceRevision(revision)) &&
 			operation(m["publication_id"]) && validDefinition && ok && len(items) <= maxCapabilities && !slices.ContainsFunc(items, func(id any) bool { return !isCapabilityID(id) })
 	case "select", "start":
@@ -85,7 +89,7 @@ func validClientActivityRequest(m object) bool {
 		detail, ok := m["detail"].(string)
 		return fields(m, started+" scope_revision detail", "") && operation(m["incarnation"]) &&
 			relayWireID(m["scope_revision"]) != 0 && ok && utf8.RuneCountInString(detail) <= 2048
-	case "model", "speak", "preview", "finalize", "fault":
+	case "model", "model_audio", "speak", "preview", "finalize", "fault":
 		return validActivityOwnerTask(m, started)
 	case "private_task":
 		args, ok := m["arguments"].(object)
@@ -142,6 +146,9 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 			return "unavailable"
 		}
 		if m["driven"] == true && !slices.Contains(p.activityFeatures, clientActivityOwnerFeature) {
+			return "unavailable"
+		}
+		if m["output_profiles"] != nil && !slices.Contains(p.activityFeatures, clientActivityModelAudioFeature) {
 			return "unavailable"
 		}
 		definition := makeClientActivityDefinition(p, m)
@@ -220,7 +227,7 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 			s.retireActivityVoice()
 		}
 		return "ok"
-	case "model", "speak", "preview", "finalize", "fault":
+	case "model", "model_audio", "speak", "preview", "finalize", "fault":
 		return s.beginClientActivityJob(a, m, reply)
 	case "private_task":
 		return s.runClientActivityTask(p, a, m, reply)
@@ -247,6 +254,7 @@ func makeClientActivityDefinition(p *voiceAttachment, m object) *clientActivityD
 		publication:        p.publication,
 		driven:             m["driven"] == true,
 		tools:              make(map[string]capabilitySelection),
+		profiles:           decodeActivityOutputProfiles(m["output_profiles"]),
 	}
 	for _, id := range m["capability_ids"].([]any) {
 		index := slices.IndexFunc(p.publication.descriptors, func(d object) bool { return d["id"] == id })
