@@ -1201,7 +1201,10 @@ mod tests {
         let core = Arc::new(RwLock::new(core));
         let mut relay = VerifiedCoreRelay::from_local_runtime(instance.clone(), &world, &core);
         let conversation = "conversation";
-        assert!(relay.refresh(conversation, || Some(1)).unwrap().is_none());
+        let initial = relay.refresh(conversation, || Some(99)).unwrap().unwrap();
+        assert_eq!(initial["availability"], "unavailable");
+        assert_eq!(initial["capabilities"], json!([]));
+        relay.receive(conversation,&json!({"type":"core_relay_publish_reply","request_id":99,"result":"ok","provider_id":"provider","publication_id":"initial"})).unwrap();
         world
             .try_write()
             .unwrap()
@@ -1217,6 +1220,8 @@ mod tests {
         }
         let published = relay.refresh(conversation, || Some(1)).unwrap().unwrap();
         assert_eq!(published["source_instance_id"], instance);
+        assert_eq!(published["previous_publication_id"], "initial");
+        assert_ne!(published["context_scope_id"], initial["context_scope_id"]);
         assert_eq!(published["availability"], "available");
         relay
             .receive(
