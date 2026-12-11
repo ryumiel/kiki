@@ -30,6 +30,8 @@ const (
 )
 
 type serviceConfig struct {
+	privateTaskModel          privateTaskModel
+	beforePrivateTaskClaim    func(context.Context)
 	requiredActivity          string
 	activityModel             clientActivityModel
 	activitySpeech            clientActivitySpeech
@@ -126,6 +128,7 @@ func (r *epochRevocation) Store(value bool) {
 
 type deliveryItem struct {
 	message         object
+	privateTask     *privateTaskScope
 	recovery        *sharedRecovery
 	capability      *capabilityCall
 	coreRelay       *coreRelayDelivery
@@ -225,6 +228,8 @@ type voiceAttachment struct {
 	publication              *capabilityPublication
 	clientActivity           *clientActivityDefinition
 	baseSession              bool
+	privateTasks             *privateTaskScope
+	connectionDone           chan struct{}
 	coreRelay                *attachedCoreRelay
 	endedPlayback            *playbackReceipt
 	retiredActivityCapture   *retiredActivityCapture
@@ -449,6 +454,8 @@ type voiceService struct {
 	refresh            *savedCatalogRefresh
 	activities         sharedActivities
 	baseDefinition     *baseDefinition
+	privateTask        *privateTaskJob
+	privateTaskHistory []privateTaskRecord
 	baseRequired       bool
 	operation          *voiceOperation
 	generation         *generation
@@ -564,9 +571,15 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		if op := s.operation; op != nil && op.interrupt.current != nil {
 			correctionExpired = op.interrupt.current.timer
 		}
+		var privateDeadline <-chan struct{}
+		if job := s.privateTask; job != nil && job.status == "pending" {
+			privateDeadline = job.ctx.Done()
+		}
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-privateDeadline:
+			s.expirePrivateTask()
 		case <-pendingDeadline:
 			clearPendingFrontend()
 		case <-inputExpired:
@@ -636,6 +649,12 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				}
 			case activityEnrollmentRevoked:
 				s.revokeActivityEnrollment(e.enrollment)
+			case privateTaskClaim:
+				s.claimPrivateTask(e)
+			case privateTaskFinished:
+				s.finishPrivateTask(e)
+			case privateTaskRevoked:
+				s.retirePrivateTasks(e.owner)
 			case baseAuthorRevoked:
 				s.retireBaseDefinition(e.author)
 			case readEnd:
@@ -790,6 +809,7 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 			s.negotiateCapabilities(p, cmd)
 			s.negotiateActivities(p, cmd)
 			s.negotiateBaseDefinition(p, cmd)
+			s.negotiatePrivateTasks(p, cmd)
 		}
 	}
 	if p.hello && cmd.rejectedPublicationReply != "" {
@@ -806,6 +826,12 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 			} else if p.publication != nil && cmd.data["publication_id"] == p.publication.revision {
 				s.finishSavedRefresh(f, true)
 			}
+		}
+		return
+	}
+	if cmd.kind == privateTaskRequest {
+		if s.handlePrivateTask(p, cmd.data) != nil {
+			s.detach(p)
 		}
 		return
 	}
@@ -965,7 +991,7 @@ func (s *voiceService) attach(conn net.Conn) bool {
 	if paired && !shared {
 		s.shared.open()
 	}
-	p := &voiceAttachment{conn: conn, out: make(chan deliveryItem, deliveryQueueSize), epoch: &deliveryEpoch{}}
+	p := &voiceAttachment{conn: conn, out: make(chan deliveryItem, deliveryQueueSize), epoch: &deliveryEpoch{}, connectionDone: make(chan struct{})}
 	ownedDCS, _ := conn.(*integrationDCSConn)
 	if manualCoreEligible(s.config.dcs, conn, shared) && ownedDCS == nil {
 		p.manualAuthority, p.cancelManualAuthority = context.WithCancel(s.ctx)
@@ -1212,6 +1238,10 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 				return err
 			}
 		} else {
+			if scope := item.privateTask; scope != nil &&
+				(scope.retired.Load() || !p.capabilityEnrollment.active() || pairingRevoked(p.conn) || s.ctx.Err() != nil) {
+				continue
+			}
 			if err := s.writeDeliveryMessage(p, item.message); err != nil {
 				return err
 			}
@@ -1289,6 +1319,10 @@ func (s *voiceService) detach(p *voiceAttachment) {
 	}
 	p.withdrawProgramAuthority()
 	delete(s.peers, p)
+	if p.connectionDone != nil {
+		close(p.connectionDone)
+	}
+	s.retirePrivateTasks(p)
 	if d := s.baseDefinition; d != nil && d.author.peer == p {
 		s.retireBaseDefinition(d.author)
 	}

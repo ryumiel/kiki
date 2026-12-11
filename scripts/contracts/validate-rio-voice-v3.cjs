@@ -64,6 +64,14 @@ function checkCapturedSpan(span, bytes, frameSamples, validateWire, name) {
   return compareClientPcm(span, frames);
 }
 
+function privateTaskText(text, limit) {
+  return (
+    text.isWellFormed() &&
+    Buffer.byteLength(text, "utf8") <= limit &&
+    !text.includes("\0")
+  );
+}
+
 function validateRioVoiceV3Contract() {
   const ajv = new Ajv({ strict: true, allErrors: true });
   addFormats(ajv, ["uuid"]);
@@ -127,6 +135,18 @@ function validateRioVoiceV3Contract() {
       if (message.type === "base_definition_request" && message.definition) {
         const names = message.definition.tools.map((tool) => tool.name);
         accepted = new Set(names).size === names.length;
+      } else if (
+        message.type === "session_private_task_request" &&
+        message.op === "submit"
+      ) {
+        accepted =
+          privateTaskText(message.instructions, 8000) &&
+          privateTaskText(message.input, 16000);
+      } else if (
+        message.type === "session_private_task_reply" &&
+        message.status === "completed"
+      ) {
+        accepted = privateTaskText(message.text, 16000);
       } else if (message.type === "base_definition_admission") {
         accepted = BigInt(message.turn) <= 0xffff_ffff_ffff_ffffn;
       }

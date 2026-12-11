@@ -53,6 +53,8 @@ func sameDarwinSource(a, b os.FileInfo, leaf bool) bool {
 	return !leaf || (a.Size() == b.Size() && a.ModTime().Equal(b.ModTime()) && x.Ctimespec == y.Ctimespec)
 }
 
+const personalSourceSupported = true
+
 func readPlatformPersonalSource(ctx context.Context, path string) (string, error) {
 	return readDarwinPersonalSource(ctx, path, nil)
 }

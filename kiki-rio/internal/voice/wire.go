@@ -200,6 +200,12 @@ func (d relayPayloadPolicy) decodeShared(line []byte, shared bool) (command, err
 	if isActivityCommand(kind) {
 		return d.decodeActivityCommand(line, m, kind, shared)
 	}
+	if kind == privateTaskRequest {
+		if !shared || !uniqueCapabilityFields(line) || !validPrivateTaskRequest(line, m) {
+			return command{}, errWire
+		}
+		return command{kind: kind, data: m}, nil
+	}
 	if kind == baseDefinitionRequest {
 		if !shared || !uniqueCapabilityFields(line) || !validBaseDefinitionRequest(m) {
 			return command{}, errWire

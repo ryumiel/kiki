@@ -15,6 +15,11 @@ pub use client::{
     ClientActivityInvocation, ClientActivityModule, ClientActivityOperation, ClientState,
 };
 
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+pub use client::{
+    PrivateTaskDispatch, PrivateTaskOperation, PrivateTaskOwner, PrivateTaskReply, PrivateTaskStatus,
+};
+
 mod client_state;
 #[cfg(any(windows, target_os = "macos"))]
 mod client_transport;

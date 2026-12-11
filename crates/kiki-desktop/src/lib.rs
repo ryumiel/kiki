@@ -18,6 +18,12 @@ pub use client::{
 };
 
 #[cfg(target_os = "ios")]
+pub use client::{
+    PrivateTaskDispatch, PrivateTaskOperation, PrivateTaskOwner, PrivateTaskReply,
+    PrivateTaskStatus,
+};
+
+#[cfg(target_os = "ios")]
 mod client_state;
 #[cfg(target_os = "ios")]
 mod client_transport;

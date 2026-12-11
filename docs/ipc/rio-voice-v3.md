@@ -307,6 +307,38 @@ An admission records the snapshot bound to accepted input. Provider execution
 and playback have separate evidence. The [shared conversation schema](../../contracts/rio-shared-conversation-v1.schema.json)
 defines the request, reply, and admission frames.
 
+### Session-private model tasks
+
+A protected, device-enrolled attachment can negotiate `session-private-model/1`
+when Rio has an isolated model executor and platform credential support. The
+capability works independently of local speech synthesis, voice selection, and
+activity features. A client submits a frozen text input, reads its status, or
+cancels it through the same attachment. The [shared conversation schema](../../contracts/rio-shared-conversation-v1.schema.json)
+defines the request and reply frames.
+
+The attachment incarnation, logical conversation, and increasing task sequence
+identify each admission. A second attachment querying the same sequence sees
+only its own records. Rio keeps the most recent 64 terminal records in memory.
+An identical submission within that window returns the retained state. A
+changed payload conflicts, and an older sequence outside the window expires.
+Rio has one private executor slot, so a new request receives `busy` while the
+slot is occupied. Admission rejections leave the sequence available for retry.
+
+Voice End and activity changes leave private work running. Attachment loss,
+enrollment revocation, conversation restart, and service shutdown retire the
+scope. A `cancelled` reply confirms that Rio has closed dispatch eligibility for
+that task. A `claimed` receipt means the executor acquired the task before
+that point. On cancellation or timeout, delivery to the provider may remain
+unknown, and the slot stays occupied until the executor exits. Rio preserves
+the first terminal state and discards later results. Retirement also closes
+write eligibility for queued replies from the retired scope. The executor receives
+only the submitted text and a result envelope. Replies stay on the originating
+attachment and are outside public transcripts, playback, and replay.
+
+The submit limits are 8,000 UTF-8 bytes for instructions, 16,000 for input,
+and 60 seconds for the deadline. Results contain up to 16,000 UTF-8 bytes.
+The enclosing line limit also applies.
+
 ### Voice handoff
 
 Shared peers negotiate `voice-handoff/1` in the existing hello exchange.

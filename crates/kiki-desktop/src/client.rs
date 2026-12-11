@@ -14,6 +14,11 @@ pub use crate::client_transport::client_base_definition::{
     StatusTool as BaseDefinitionStatusTool,
 };
 #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+pub use crate::client_transport::client_private_task::{
+    Dispatch as PrivateTaskDispatch, Operation as PrivateTaskOperation, Owner as PrivateTaskOwner,
+    Status as PrivateTaskStatus, TaskReply as PrivateTaskReply,
+};
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 use crate::client_transport::{ClientTransport, Command, Endpoint, OwnedEffectKind};
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
@@ -99,6 +104,60 @@ pub(crate) fn requested_training_change(
 }
 
 impl ClientState {
+    /// Capture the protected attachment and conversation before starting private source work.
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    pub fn private_task_owner(&self) -> Result<PrivateTaskOwner, DesktopCommandError> {
+        self.private_task_attachment().map(|(_, owner)| owner)
+    }
+
+    /// Submit, inspect or cancel a task on its original protected attachment.
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    pub async fn client_private_task(
+        &self,
+        owner: &PrivateTaskOwner,
+        operation: PrivateTaskOperation,
+    ) -> Result<PrivateTaskReply, DesktopCommandError> {
+        let (transport, scope) = self.private_task_attachment()?;
+        if owner != &scope {
+            return Err(denied("The Rio task owner changed"));
+        }
+        let (send, receive) = tokio::sync::oneshot::channel();
+        transport.send(Command::PrivateTask(
+            scope.epoch,
+            scope.conversation,
+            operation,
+            send,
+        ))?;
+        let result = receive
+            .await
+            .map_err(|_| denied("The Rio task owner changed"))?;
+        if owner != &self.private_task_owner()? {
+            return Err(denied("The Rio task owner changed"));
+        }
+        result
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    fn private_task_attachment(
+        &self,
+    ) -> Result<(Arc<ClientTransport>, PrivateTaskOwner), DesktopCommandError> {
+        let selected = self.transport.lock();
+        let transport = selected
+            .as_ref()
+            .ok_or_else(|| denied("Connect to a shared Rio conversation"))?;
+        let (epoch, conversation) = transport
+            .snapshot_source()
+            .authorized_conversation_scope()
+            .ok_or_else(|| denied("Connect to a shared Rio conversation"))?;
+        Ok((
+            Arc::clone(transport),
+            PrivateTaskOwner {
+                epoch,
+                conversation,
+            },
+        ))
+    }
+
     /// Author a base definition on the current protected attachment.
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub async fn client_base_definition(
@@ -1011,6 +1070,15 @@ impl ClientState {
             _ => {}
         }
         *self.transport.lock() = Some(transport);
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn reconnect_protected_fixture(
+        &self,
+        endpoint: Endpoint,
+        settings_path: &std::path::Path,
+    ) -> Result<ClientSnapshot, DesktopCommandError> {
+        self.replace_selected(endpoint, settings_path, None, None, None, None)
     }
 
     #[cfg(all(test, windows))]

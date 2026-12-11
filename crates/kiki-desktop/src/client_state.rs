@@ -166,6 +166,19 @@ impl SnapshotSource {
     }
 
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    pub(crate) fn authorized_conversation_scope(&self) -> Option<(String, String)> {
+        let source = self.0.lock();
+        let epoch = &source.identity.attachment_epoch;
+        if !source.authorized_epoch_matches(epoch) {
+            return None;
+        }
+        Some((
+            epoch.clone(),
+            source.snapshot.shared_conversation_id.clone()?,
+        ))
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub(crate) fn owns_authorized_attachment(&self, epoch: &str) -> bool {
         self.0.lock().authorized_epoch_matches(epoch)
     }
