@@ -286,13 +286,13 @@ impl VerifiedCoreRelay {
         conversation: &str,
         reserve: impl FnOnce() -> Option<u32>,
     ) -> io::Result<Option<Value>> {
-        self.refresh_with_notice_capacity(conversation, true, reserve)
+        self.refresh_with_observation_capacity(conversation, true, reserve)
     }
 
-    pub(crate) fn refresh_with_notice_capacity(
+    pub(crate) fn refresh_with_observation_capacity(
         &mut self,
         conversation: &str,
-        notice_capacity: bool,
+        observation_capacity: bool,
         reserve: impl FnOnce() -> Option<u32>,
     ) -> io::Result<Option<Value>> {
         self.gate.set_conversation(conversation.to_owned());
@@ -311,6 +311,14 @@ impl VerifiedCoreRelay {
                     if current.mission.binding().is_none() {
                         return Ok(None);
                     }
+                    if let Some(delivery) = &mut self.condition_delivery {
+                        if current.freshly_verified {
+                            delivery.observe(reference, &current.alert_observation);
+                        }
+                    }
+                    if !observation_capacity {
+                        return Ok(None);
+                    }
                     if validity_last.as_ref() != Some(&current.observation_validity) {
                         *validity_last = Some(current.observation_validity.clone());
                         return Ok(Some(json!({"type":"core_relay_observation_validity",
@@ -326,15 +334,12 @@ impl VerifiedCoreRelay {
                         return Ok(Some(json!({"type":"core_relay_timer_elapsed",
                             "provider_id":reference.provider,"publication_id":reference.publication,"timer_id":id})));
                     }
-                    if let Some(delivery) = &mut self.condition_delivery {
-                        if current.freshly_verified {
-                            delivery.observe(reference, &current.alert_observation);
-                        }
-                        if notice_capacity {
-                            if let Some(frame) = delivery.next_frame(reference) {
-                                return Ok(Some(frame));
-                            }
-                        }
+                    if let Some(frame) = self
+                        .condition_delivery
+                        .as_mut()
+                        .and_then(|delivery| delivery.next_frame(reference))
+                    {
+                        return Ok(Some(frame));
                     }
                     let mut legacy_observation = current.alert_observation;
                     if self.condition_delivery.is_some() {
@@ -1410,9 +1415,9 @@ mod tests {
         let mut attachment = Attachment::new(1);
         let pump = |relay: &mut VerifiedCoreRelay, attachment: &mut Attachment| {
             if let Some(frame) = relay
-                .refresh_with_notice_capacity(
+                .refresh_with_observation_capacity(
                     "conversation",
-                    attachment.can_queue_core_notice(),
+                    attachment.can_queue_core_observation(),
                     || Some(2),
                 )
                 .unwrap()
@@ -1422,9 +1427,15 @@ mod tests {
         };
         // Simulate repeated refresh ticks without consuming anything from the writer queue.
         for _ in 0..32 {
+            if let Phase::Active {
+                alert_last_sent, ..
+            } = &mut relay.phase
+            {
+                *alert_last_sent = Some(Instant::now() - Duration::from_secs(2));
+            }
             pump(&mut relay, &mut attachment);
         }
-        assert!(!attachment.can_queue_core_notice());
+        assert!(!attachment.can_queue_core_observation());
         assert!(attachment.queue_core_relay(json!({"type":"core_relay_result"})));
 
         let mut sent = Vec::new();
@@ -1438,6 +1449,7 @@ mod tests {
             pump(&mut relay, &mut attachment);
         }
         assert_eq!(sent, expected);
+        assert!(attachment.can_queue_core_relay());
     }
 
     #[test]

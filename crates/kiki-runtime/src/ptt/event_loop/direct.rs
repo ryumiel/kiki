@@ -2446,10 +2446,13 @@ impl Peer {
         else {
             return Ok(());
         };
-        let notice_capacity = self.attachment.can_queue_core_notice();
+        if !self.attachment.can_queue_core_relay() {
+            return Ok(());
+        }
+        let observation_capacity = self.attachment.can_queue_core_observation();
         let frame = admission
             .publish(|| {
-                socket.refresh_core_relay(notice_capacity, || {
+                socket.refresh_core_relay(observation_capacity, || {
                     self.attachment.reserve_capability_request()
                 })
             })

@@ -784,7 +784,7 @@ impl Attachment {
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn queue_core_relay(&mut self, frame: Value) -> bool {
-        if self.queued_core_relay_frames() >= 16 {
+        if !self.can_queue_core_relay() {
             return false;
         }
         self.outgoing.push(frame);
@@ -792,8 +792,13 @@ impl Attachment {
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-    pub(crate) fn can_queue_core_notice(&self) -> bool {
-        // Leave half the transport queue available for replies and Core control.
+    pub(crate) fn can_queue_core_relay(&self) -> bool {
+        self.queued_core_relay_frames() < 16
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn can_queue_core_observation(&self) -> bool {
+        // Reserve space for results and publication control during a data burst.
         self.queued_core_relay_frames() < 8
     }
 

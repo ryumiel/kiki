@@ -917,7 +917,7 @@ impl ProtectedFramed {
 
     pub(super) fn refresh_core_relay(
         &mut self,
-        notice_capacity: bool,
+        observation_capacity: bool,
         reserve: impl FnOnce() -> Option<u32>,
     ) -> io::Result<Option<Value>> {
         let Some((relay, (conversation, _))) = self.core_relay.as_mut().zip(
@@ -927,7 +927,7 @@ impl ProtectedFramed {
         ) else {
             return Ok(None);
         };
-        relay.refresh_with_notice_capacity(conversation, notice_capacity, reserve)
+        relay.refresh_with_observation_capacity(conversation, observation_capacity, reserve)
     }
 
     pub(super) fn reject_expired_core_read(
