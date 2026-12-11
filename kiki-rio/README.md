@@ -6,7 +6,7 @@ can add an explicit LAN listener and admit
 [shared conversation peers](../docs/ipc/rio-voice-v3.md#protected-shared-conversation). Omit `-provider` to use the CLI's deterministic development and
 verification provider. It needs no credentials and returns fixed PCM for each
 completed General Conversation input. Select a live provider explicitly.
-A manual Core connection provides flight and mission reads. Authenticated manual peers and supervised Integration peers can also request Core actions.
+Integration publishes its Core catalog through an authenticated relay.
 Desktop builds bundle this Go service.
 
 ## Build and run
@@ -35,10 +35,8 @@ that conflicts with the running instance returns an error. On Windows use
 `kiki-rio.exe`.
 Managed macOS builds use the installed Apple SDK through cgo. Without cgo,
 the deterministic provider is available through its unmanaged foreground launch.
-OpenAI General also supports unpaired detached launch on Windows. On Windows
-and macOS, a protected General profile supports detached launch with OpenAI
-or Grok. Unpaired Grok, Training and configured DCS use their foreground launch
-paths. See the [local lifecycle guide](../docs/ipc/rio-local-lifecycle.md).
+On Windows and macOS, protected profiles support detached OpenAI and Grok
+launches. Frontend and Integration can also supervise a private child. See the [local lifecycle guide](../docs/ipc/rio-local-lifecycle.md).
 
 ### Isolated deterministic Rio
 
@@ -137,14 +135,8 @@ For Grok, select `-provider grok` with a pairing profile. The same
 [local pairing and LAN controls](#protected-deterministic-rio) apply. Each
 provider starts a session after an explicit General Start. The client uses
 the authenticated v3 stream and the provider credential stays on the host.
-
-### Managed OpenAI General on Windows
-
-For the unpaired loopback service, set the private source described under
-[OpenAI personal route](#openai-personal-route) then run `kiki-rio.exe start -provider openai` from that environment. The
-service verifies source access before reporting Ready. Use the same `status`
-and `stop` commands as for deterministic Rio. A compatible start reuses the
-running instance. To change providers, stop the running service first.
+The native Frontend registers the General definition before starting voice.
+Rio reports `definition_required` until an authorized client supplies one.
 
 ### OpenAI personal route
 
@@ -177,93 +169,11 @@ qualification item.
 
 ### External Markdown memory
 
-For paired native General, configure the native application to read the
-preference and use the standalone Rust CLI for queue operations. The
+Configure preference capture in the native application and operate the queue
+with `kiki-cli memory`. Stop the old worker, transfer its queue, and unset
+`KIKI_RIO_MEMORY_CONFIG` before starting a realtime Rio. The
 [external preference memory runbook](../docs/tools/kiki-cli-memory.md)
-describes transfer from the compatibility worker below and reverse transfer.
-
-#### Foreground OpenAI compatibility
-
-Foreground OpenAI General can read a reply-detail preference from a dedicated
-Git repository. Set `KIKI_RIO_MEMORY_CONFIG` to a private JSON configuration
-file. Use a SHA-1 repository with a non-rewriting branch, a regular UTF-8
-Markdown file of at most 16 KiB, and a state file in a directory accessible
-only to the Rio operator.
-
-```json
-{
-  "repository": "ssh://git@memory.example.net/owner/rio-memory.git",
-  "branch": "main",
-  "path": "preferences/replies.md",
-  "state_file": "/absolute/private/rio-memory.db",
-  "ssh": {
-    "identity_file": "/absolute/private/rio-memory-key",
-    "known_hosts_file": "/absolute/private/rio-memory-known-hosts"
-  }
-}
-```
-
-Use absolute Windows paths in JSON with forward slashes, for example
-`C:/Users/operator/private/rio-memory.db`. For SSH, use the server's
-hostname and provide one dedicated key and a known-hosts file containing
-the server's verified host key. Rio opens a dedicated connection in batch
-mode using those files and strict host-key checking. For a synthetic local
-fixture, use an absolute repository path and omit `ssh`.
-
-Add one `Reply detail: brief` or `Reply detail: detailed` line to the
-configured Markdown file. Rio uses the selected value as a first-response
-style preference for later ordinary General turns. Other Markdown stays in
-Git. Use the usual foreground launch from this directory.
-
-```sh
-go run ./cmd/kiki-rio -provider openai
-```
-
-In a separate terminal with the same configuration, inspect the accepted
-revision, refresh state and snapshot age. List recent turn observations to
-find the source turn and the exact revision it used. Set `SOURCE_TURN` and
-`OBSERVED_COMMIT` to the ID and revision from that observation. Capture the
-correction with a stable candidate ID and its development issue URL.
-
-```sh
-go run ./cmd/kiki-rio memory status
-go run ./cmd/kiki-rio memory observations
-go run ./cmd/kiki-rio memory submit -id reply-detail-1 -base "$OBSERVED_COMMIT" -source "$SOURCE_TURN" -issue https://github.com/example/synthetic/issues/1 -detail detailed
-go run ./cmd/kiki-rio memory status reply-detail-1
-```
-
-The default holds proposals locally while refresh continues. To enable
-automatic publication, add a `publisher` object with `name` and `email`
-to the configuration and restart Rio. These fields label commits. Server
-authentication uses the dedicated SSH identity. The repository owner must
-restrict that identity to the accepted branch and enforce writes to the
-configured Markdown path. Give the worker no write credential for read-only
-deployment. Keep the state file and its worker lock in the same private
-directory across restarts.
-
-Rio keeps up to 64 recent turn observations in private state. Each contains
-the local turn ID, time, source path, accepted revision and selected value.
-The observation queue can drop entries under sustained load. Submit checks
-the base against the retained turn, and submitted candidates retain their
-provenance after the observation ages out. A single worker retains up to 32
-pending candidates and updates the snapshot about every ten seconds when
-Git is available. A failed refresh
-preserves the last accepted revision and its age since last confirmation.
-The worker holds stale proposals and keeps the human revision. The status
-includes a published commit or the current revision associated with a
-held proposal. After three failed attempts and a final reconciliation,
-`unavailable` waits for operator action. Use
-`go run ./cmd/kiki-rio memory retry reply-detail-1` to authorize another
-bounded attempt with the same ID and base. Status retains the unconfirmed revision of an
-inconclusive push through outages, restart and operator retry. Reconsider
-a stale proposal from the new revision before submitting a fresh ID.
-
-The fixture uses a dedicated local repository and a mock Realtime peer.
-These commands print the synthetic revisions and candidate outcomes.
-
-```sh
-go test -v ./internal/externalmemory ./internal/voice -run '^TestExternalMemory'
-```
+covers migration and reverse transfer.
 
 ### Grok Realtime Voice
 
@@ -291,11 +201,11 @@ On Apple Silicon macOS, Go Rio synthesizes tower speech in-process with
 Swift MLX and the Kokoro `am_adam` voice. Configure the
 [OpenAI personal route](#openai-personal-route) for transcription, the Director
 and the Instructor. From the repository root, build the Training distribution
-and start its foreground v3 listener:
+and start its protected General listener:
 
 ```sh
 bash kiki-rio/scripts/build-macos-training.sh "$PWD/target/macos-training"
-target/macos-training/kiki-rio -provider openai -mode training -pairing-profile training -listen 127.0.0.1:7202
+target/macos-training/kiki-rio -provider openai -pairing-profile training -listen 127.0.0.1:7202
 ```
 
 Issue `kiki-rio pair-code` from a second terminal and enroll a
@@ -306,11 +216,10 @@ voice Start. Private assessment runs separately from the public response.
 End, required service loss, or owner detach retires the drill. Reconnection
 requires a new Training Start.
 
-The unpaired `-mode training` listener reports `activity_owner_required` to a
-voice Start. Launch with a pairing profile and enroll a supported Frontend to
-run the drill. A protected listener can become ready before the owner connects
-or a provider credential is configured. The configured provider and local
-synthesis must be available when the client uses voice.
+The Training-enabled executable checks the private credential source when
+starting the protected service. Native Frontend owns the drill and can select
+it after pairing. Voice requires the configured provider and platform role
+synthesis.
 
 The [v3 protocol](../docs/ipc/rio-voice-v3.md#training) describes playback and
 interruption. Synthetic tests establish transport behavior, not live semantic,
@@ -334,45 +243,57 @@ go test ./internal/voice -run '^TestTrainingMeasurement'
 
 ## Configured DCS route
 
-Start Core or Integration with its normal control and state IPC. On the same
-host, set `CORE_WS_URL`, `CORE_HTTP_URL` and `KIKI_IPC_TOKEN` to that Integration's
-loopback endpoints and private IPC token. Configure either the
-[OpenAI personal route](#openai-personal-route) or the
-[Grok API key](#grok-realtime-voice). Start the corresponding provider.
+Use Kiki Integration with its verified supervised Rio or a paired Rio with a
+separately granted Core relay. Select the Integration Core activity. Integration
+publishes the definition, current context and tool catalog. It validates and
+submits scoped calls through the Core it owns. For manual operator diagnostics,
+use the [Core tool contract](../docs/ipc/core-rio.md#shared-dcs-tool-contract).
+See the [protected relay protocol](../docs/ipc/rio-voice-v3.md#dcs-core-relay)
+for publication, dispatch and settlement.
+
+| Previous entry point | Supported replacement |
+| --- | --- |
+| Unpaired OpenAI or Grok, including managed OpenAI | Start with a pairing profile and enroll a native Frontend, or use **Run General Rio** in Frontend. |
+| `--connect-core` | Launch Integration with a verified relay and select its Core activity. |
+| `--mode training` | Start the Training-enabled OpenAI executable with a pairing profile and select **Flight Training** in the native Frontend. |
+| `kiki-rio memory`, `KIKI_RIO_MEMORY_CONFIG` | Transfer state and use [`kiki-cli memory`](../docs/tools/kiki-cli-memory.md). |
+| `kiki-rio flight-notes` | Transfer the retained records and use [`kiki-cli flight-notes`](../docs/tools/integration-flight-notes.md). |
+
+Default and `--isolated` still provide device-free deterministic fixtures.
+Lifecycle and pairing commands continue to manage the protected service.
+
+### Qualify the protected launchers
+
+Build the normal product from the repository root. On Windows, use an
+absolute `KIKI_TEST_RIO_PRODUCT` pointing to this product for the native
+supervision and pairing tests. Run the managed tests from an OS account with
+no active Rio. For native definition checks, set
+`KIKI_TEST_BASE_DEFINITION_FRONTEND` to the built desktop test executable.
 
 ```sh
-go run ./cmd/kiki-rio -provider openai --connect-core
-go run ./cmd/kiki-rio -provider grok --connect-core
+go -C kiki-rio build -mod=readonly ./cmd/kiki-rio
+cargo test --locked -p kiki-desktop --bin kiki-desktop --no-default-features --no-run
+go -C kiki-rio test -mod=readonly -count=1 -v ./cmd/kiki-rio -run '^TestFrontendNativeAcceptedSocketAndPipeEOF$'
+go -C kiki-rio test -mod=readonly -count=1 -v ./cmd/kiki-rio -run '^TestProtectedPairingThroughCLI$'
 ```
 
-With `--connect-core`, a standalone v3 voice client can use the reads that
-Core advertises for the current mission, player and aircraft. For example,
-Rio answers a mission summary question with `query_mission` using
-`{"section":"summary","cursor":null}`. Reads are available by default. A manual voice client that holds the same IPC
-credential as the CLI can authenticate its connection before Start to use all
-tools in the current Core catalog. See the [manual client handshake](../docs/ipc/rio-voice-v3.md#manual-core-client-authentication).
-See the [Core tool contract](../docs/ipc/core-rio.md#shared-dcs-tool-contract)
-and the [v3 protocol lifecycle](../docs/ipc/rio-voice-v3.md).
-
-OpenAI may return one Core tool call alongside a completed assistant audio item.
-Rio waits for streamed audio to finish playback before dispatching the call
-through its usual validation path. Retiring the turn during playback discards
-the pending call. The tool result continues in the same voice operation.
-
-### Verify the standalone command with inert fixtures
-
-Set `KIKI_TEST_STANDALONE_CORE_CLI=1` and run from `kiki-rio/`:
+Build the runtime test executable with `audio-hardware` and set
+`KIKI_TEST_CORE_REPLAY_BINARY` to its absolute path. The replay feeds synthetic
+context, call receipts, and notice and note events through the native module and
+Rio's shared relay.
 
 ```sh
-go test -count=1 -v ./internal/voice -run '^TestStandaloneCoreThroughCLI$'
+cargo test --locked -p kiki-runtime --no-default-features --features audio-hardware --lib --no-run
+go -C kiki-rio test -mod=readonly -count=1 -v ./internal/voice -run '^TestIntegration(ConditionNotice|TimerNotice|FlightNotePagination)NativeReplay$'
 ```
 
-The test builds and launches the CLI with `-provider grok --connect-core`.
-A Go build overlay points the Grok adapter at a loopback fixture. The inert
-Core fixture checks scoped reads, peer credential proof, confirmed and
-rejected requests, and lost-reply settlement. It also drops the Core stream
-inside an active operation and verifies that the replacement binding serves
-the next turn without replaying an earlier effect.
+For the Training owner check, use a Training-enabled product and set
+`KIKI_TEST_CLIENT_ACTIVITY_FRONTEND` to the desktop test executable. Set
+`KIKI_TEST_RIO_TRAINING_AUTH` to an absolute, private synthetic credential file
+containing exactly `{"tokens":{"access_token":"kiki-inert-qualification"}}`.
+Run the protected pairing test with no base-definition fixture selected. The
+Training case checks selection, owner disconnect, and fresh owner admission
+without a model call or media device.
 
 ### Verify with the native Core fixture
 
@@ -547,7 +468,7 @@ MinGW. The normal Go build and the macOS build do not require these tools.
 
 Set `RIO_TRAINING_CUDA_DIR` to the absolute provisioning directory described
 below. Build with `go build -tags training_cuda ./cmd/kiki-rio` and start
-`kiki-rio.exe -provider openai -mode training -pairing-profile training`
+`kiki-rio.exe -provider openai -pairing-profile training`
 with the [Training provider configuration](#fallon-training).
 
 Create a local qualification directory with the following layout.

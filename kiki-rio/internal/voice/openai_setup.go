@@ -64,14 +64,6 @@ func ServeManagedOpenAI(ctx context.Context, ln net.Listener, authPath string, l
 	return serveOpenAIGeneral(ctx, ln, authPath, &lifecycle)
 }
 
-func ServeManagedOpenAIOwnerRequired(ctx context.Context, ln net.Listener, authPath, requiredActivity string, lifecycle Lifecycle) error {
-	return serveOpenAI(ctx, ln, authPath, func(setup personalSetup) serviceConfig {
-		config := setup.serviceConfig(&lifecycle)
-		config.requiredActivity = requiredActivity
-		return config
-	})
-}
-
 func serveOpenAIGeneral(ctx context.Context, ln net.Listener, authPath string, lifecycle *Lifecycle) error {
 	return serveOpenAI(ctx, ln, authPath, func(setup personalSetup) serviceConfig {
 		return setup.serviceConfig(lifecycle)

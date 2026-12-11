@@ -18,7 +18,7 @@ const (
 	coreRelayAlertObservation    = "core_relay_alert_observation"
 	coreRelayObservationValidity = "core_relay_observation_validity"
 	coreRelayNoticeFeature       = "core-relay-notices/1"
-	coreRelayRecordsFeature      = "core-relay-records/1"
+	coreRelayRecordsFeature      = "core-relay-records/2"
 	coreRelayNotice              = "core_relay_notice"
 )
 

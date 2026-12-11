@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,12 +9,15 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+	"github.com/ryumiel/kiki/kiki-rio/internal/corewire"
 )
 
 // These fixtures reproduce the old two-socket integration transport for
@@ -79,7 +83,7 @@ func (d *DCSRoute) readCredential(ctx context.Context) (string, error) {
 }
 
 func (d *DCSRoute) readContext(ctx context.Context) (coreContext, error) {
-	return readCoreContext(ctx, d)
+	return corewire.ReadSnapshot(ctx, d.readJSON)
 }
 func (d *DCSRoute) readJSON(ctx context.Context, path string, request object, limit int64, result any) error {
 	credential, err := d.readCredential(ctx)
@@ -281,3 +285,121 @@ func fixtureCoreTurn(t *dcsTurn) *coremodule.Turn {
 }
 
 type fixtureDirectTurn = coremodule.Turn
+
+func (d *DCSRoute) watchContext(ctx context.Context, start chan<- struct{}, emit func(*coreContext) bool, timer ...func(string, string) bool) {
+	watchCoreContext(ctx, d, start, emit, timer...)
+}
+
+func watchCoreContext(ctx context.Context, route *DCSRoute, initialized chan<- struct{}, emit func(*coreContext) bool, timer ...func(string, string) bool) {
+	first := true
+	for ctx.Err() == nil {
+		initial, stop := context.WithTimeout(ctx, time.Second)
+		snapshot, err := route.readContext(initial)
+		stop()
+		ok := true
+		if err == nil && snapshot.Valid() {
+			ok = emit(&snapshot)
+		}
+		if first {
+			close(initialized)
+			first = false
+		}
+		if !ok || ctx.Err() != nil {
+			break
+		}
+		streamCoreContext(ctx, route, emit, timer...)
+		if ctx.Err() != nil || !emit(nil) {
+			break
+		}
+		retry := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-retry.C:
+		case <-ctx.Done():
+			retry.Stop()
+		}
+	}
+	if first {
+		close(initialized)
+	}
+}
+
+func streamCoreContext(ctx context.Context, route *DCSRoute, emit func(*coreContext) bool, timer ...func(string, string) bool) {
+	response, err := route.openContextStream(ctx)
+	if err != nil {
+		return
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK || !strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
+		return
+	}
+	reader := bufio.NewScanner(response.Body)
+	reader.Buffer(make([]byte, 4096), 4<<20)
+	var sequence uint64
+	var instance string
+	for reader.Scan() {
+		data, found := strings.CutPrefix(reader.Text(), "data:")
+		if !found {
+			continue
+		}
+		var frame struct {
+			Type    string `json:"type"`
+			Payload struct {
+				Kind     string `json:"kind"`
+				Version  int    `json:"version"`
+				Instance string `json:"core_instance_id"`
+				Sequence uint64 `json:"event_sequence"`
+				Event    struct {
+					Kind     string      `json:"kind"`
+					Snapshot coreContext `json:"snapshot"`
+					TimerID  string      `json:"timer_id"`
+				} `json:"event"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal([]byte(data), &frame) != nil {
+			return
+		}
+		event := frame.Payload
+		if frame.Type == "status" && event.Kind == "resync_required" {
+			return
+		}
+		if frame.Type != "event" || event.Kind != "context_event" {
+			continue
+		}
+		if event.Version != 1 || event.Instance == "" {
+			return
+		}
+		if instance == "" {
+			if event.Event.Kind != "snapshot" {
+				return
+			}
+		} else if instance != event.Instance || event.Sequence > sequence+1 {
+			return
+		} else if event.Sequence <= sequence {
+			continue
+		}
+		instance, sequence = event.Instance, event.Sequence
+		if event.Event.Kind == "snapshot" {
+			snapshot := event.Event.Snapshot
+			if !snapshot.Valid() || snapshot.Binding.Instance != instance || !emit(&snapshot) {
+				return
+			}
+		} else if event.Event.Kind == "mission_timer_elapsed" && len(timer) > 0 {
+			if event.Event.TimerID == "" || !timer[0](event.Instance, event.Event.TimerID) {
+				return
+			}
+		}
+	}
+}
+
+func serveCoreGrok(ctx context.Context, ln net.Listener, key string, route coreRoute, credentialDiagnostics bool) error {
+	options, err := dcsGrokOptions(runtime.GOOS, os.Getenv)
+	if err != nil {
+		return err
+	}
+	return serveGrok(ctx, ln, key, options, func(setup grokSetup) serviceConfig {
+		config := grokServiceConfig(setup.connect, nil)
+		config.mode, config.dcs = "dcs", route
+		config.credentialDiagnostics = credentialDiagnostics
+		return config
+	})
+}

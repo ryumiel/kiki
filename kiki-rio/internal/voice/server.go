@@ -30,6 +30,7 @@ const (
 )
 
 type serviceConfig struct {
+	clientPolicy              bool
 	privateTaskModel          privateTaskModel
 	beforePrivateTaskClaim    func(context.Context)
 	requiredActivity          string
@@ -485,13 +486,15 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 	}
 	cfg.foreground, _ = ctx.Value(frontendLifetimeKey{}).(*frontendLifetime)
 	supervisedRelay, _ := ctx.Value(supervisedRelayKey{}).(bool)
-	if supervisedRelay && cfg.foreground == nil {
-		return errors.New("supervised relay requires a verified launcher")
+	supervisedFrontend, _ := ctx.Value(supervisedFrontendKey{}).(bool)
+	if (supervisedFrontend || supervisedRelay) && cfg.foreground == nil {
+		return errors.New("supervised Rio requires a verified launcher")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	s := &voiceService{
 		ctx: ctx, config: cfg, events: make(chan any),
-		peers: make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{}),
+		baseRequired: cfg.clientPolicy,
+		peers:        make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{}),
 		fences: make(map[*deliveryEpoch]*voiceAttachment),
 	}
 	var pendingFrontend net.Conn
@@ -543,6 +546,8 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 			}
 			if supervisedRelay {
 				conn = newSupervisedRelayConn(ctx, conn)
+			} else if supervisedFrontend {
+				conn = newSupervisedFrontendConn(ctx, conn)
 			}
 			if !s.post(ctx, acceptedPeer{conn}) {
 				s.closeConnection(conn)
@@ -1602,7 +1607,7 @@ func (s *voiceService) startProviderSetup(op *voiceOperation) {
 	if dcs != nil {
 		contextDone = make(chan struct{})
 		s.launch(func() {
-			watchCoreContext(op.ctx, dcs, contextDone, func(snapshot *coreContext) bool {
+			dcs.watchContext(op.ctx, contextDone, func(snapshot *coreContext) bool {
 				return s.post(op.ctx, dcsContextUpdate{operation: op, current: snapshot})
 			}, func(instance, id string) bool {
 				return s.post(op.ctx, timerExpired{operation: op, timerID: id, kind: "mission", instance: instance})
@@ -1934,7 +1939,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	var base *baseDefinition
 	if s.baseTurnApplies(p) {
 		base = s.activeBaseDefinition()
-		if base == nil && (s.baseRequired || p.baseSession) {
+		if base == nil && s.baseDefinitionRequired(p) {
 			return false
 		}
 	}

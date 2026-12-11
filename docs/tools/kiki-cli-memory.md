@@ -71,7 +71,9 @@ same evidence. Stale or invalid candidates require a fresh proposal.
 
 ## Transfer legacy Go state
 
-Use a Rio build that supports `memory release` and `memory restore`.
+Build `./cmd/kiki-rio` from the
+[transfer-aware pre-cutover revision](https://github.com/ryumiel/kiki/commit/4debf322a630b64470edecea7e8310a3c218f05a) in a separate checkout.
+Use that executable for the legacy `kiki-rio` commands in both directions.
 Stop the legacy worker and keep its database as a backup. With
 `KIKI_RIO_MEMORY_CONFIG` set to the legacy configuration, inventory
 `kiki-rio memory status` and `kiki-rio memory observations` before release.

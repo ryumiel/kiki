@@ -325,8 +325,8 @@ func validCapabilityArguments(definition, args object) bool {
 	return true
 }
 
-// Core descriptors use the known DCS schemas. Device publications continue to
-// use the primitive capabilityDescriptor contract above.
+// Verified module descriptors can publish structured arguments. Device
+// publications use the primitive capabilityDescriptor contract above.
 // Core revalidates argument types and nested selectors against its own
 // contract. Admission here checks the outer argument names and requirements.
 func validCoreArguments(definition, args object) bool {
@@ -402,11 +402,11 @@ func (d relayPayloadPolicy) descriptors(raw []any, core bool) ([]object, bool) {
 				if d.Purpose == nil {
 					return nil, false
 				}
-				purpose, valid := d.Purpose(purpose)
+				markerName, valid := d.Purpose(purpose)
 				if !valid || definition["readOnly"] != true {
 					return nil, false
 				}
-				marker := "purpose:" + purpose
+				marker := "purpose:" + markerName
 				if seen[marker] {
 					return nil, false
 				}

@@ -907,6 +907,147 @@
       }
     },
     {
+      "id": "core_module_records_metadata",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "request_id": 7,
+        "core_instance_id": "fixture-workspace",
+        "capabilities": [],
+        "context": {},
+        "mission_state": {
+          "status": "current",
+          "binding": {
+            "core_instance_id": "fixture-workspace",
+            "mission_id": "fixture",
+            "generation": 1,
+            "player_revision": 1
+          }
+        },
+        "module_capabilities": [
+          {
+            "capability": {
+              "id": "describe_workspace",
+              "readOnly": false,
+              "tool": {
+                "type": "function",
+                "name": "describe_workspace",
+                "description": "Describe the fixture workspace.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "page": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "read_continuation": true
+          },
+          {
+            "capability": {
+              "id": "discard_workspace_notice",
+              "readOnly": false,
+              "tool": {
+                "type": "function",
+                "name": "discard_workspace_notice",
+                "description": "Describe the fixture workspace.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "reference": {
+                      "type": "string",
+                      "maxLength": 128
+                    }
+                  },
+                  "required": [
+                    "reference"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "notice_discard_digest_argument": "reference"
+          }
+        ]
+      }
+    },
+    {
+      "id": "core_module_records_conflicting_metadata",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "request_id": 7,
+        "core_instance_id": "fixture-workspace",
+        "capabilities": [],
+        "context": {},
+        "mission_state": {
+          "status": "current",
+          "binding": {
+            "core_instance_id": "fixture-workspace",
+            "mission_id": "fixture",
+            "generation": 1,
+            "player_revision": 1
+          }
+        },
+        "module_capabilities": [
+          {
+            "capability": {
+              "id": "describe_workspace",
+              "readOnly": false,
+              "tool": {
+                "type": "function",
+                "name": "describe_workspace",
+                "description": "Describe the fixture workspace.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "page": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "read_continuation": true
+          },
+          {
+            "capability": {
+              "id": "discard_workspace_notice",
+              "readOnly": false,
+              "tool": {
+                "type": "function",
+                "name": "discard_workspace_notice",
+                "description": "Describe the fixture workspace.",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "reference": {
+                      "type": "string",
+                      "maxLength": 128
+                    }
+                  },
+                  "required": [
+                    "reference"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "notice_discard_digest_argument": "reference",
+            "notice_discard_argument": "reference"
+          }
+        ]
+      }
+    },
+    {
       "id": "core_structured_query",
       "direction": "client",
       "valid": true,

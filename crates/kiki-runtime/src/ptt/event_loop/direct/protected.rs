@@ -894,13 +894,15 @@ impl ProtectedFramed {
     }
 
     pub(super) fn confirm_core_relay(&mut self, hello: &Value) -> io::Result<()> {
-        let negotiated = hello["optional_features"]
-            .as_array()
-            .is_some_and(|features| {
-                features.iter().any(|feature| {
-                    feature == crate::protected_rio_transport::verified_core_relay::FEATURE
-                })
-            });
+        use crate::protected_rio_transport::verified_core_relay::{
+            ACTIVITY_FEATURE, FEATURE, NOTICE_FEATURE, RECORDS_FEATURE,
+        };
+        let offered = |feature: &str| {
+            hello["optional_features"]
+                .as_array()
+                .is_some_and(|features| features.iter().any(|id| id == feature))
+        };
+        let negotiated = offered(FEATURE);
         if negotiated && self.core_relay.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -910,6 +912,20 @@ impl ProtectedFramed {
         if !negotiated {
             self.core_relay = None;
         } else if let Some(relay) = self.core_relay.as_mut() {
+            if ![
+                ACTIVITY_FEATURE,
+                kiki_desktop_contracts::activity::MODULE_FEATURE,
+                NOTICE_FEATURE,
+                RECORDS_FEATURE,
+            ]
+            .into_iter()
+            .all(offered)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "Rio does not support client-owned Core relay records. Update Rio.",
+                ));
+            }
             relay.negotiate_activity_definition(hello);
         }
         Ok(())
@@ -1678,12 +1694,14 @@ mod tests {
 
     #[test]
     fn shared_core_relay_requires_grant_and_submits_only_after_publish_reply() {
-        use crate::protected_rio_transport::verified_core_relay::{relay_fixture, FEATURE};
+        use crate::protected_rio_transport::verified_core_relay::{
+            relay_fixture, ACTIVITY_FEATURE, FEATURE, NOTICE_FEATURE, RECORDS_FEATURE,
+        };
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use kiki_desktop_contracts::activity::MODULE_FEATURE;
 
-        let hello = json!({"optional_features":[FEATURE, MODULE_FEATURE, crate::protected_rio_transport::verified_core_relay::ACTIVITY_FEATURE]});
+        let hello = json!({"optional_features":[FEATURE, MODULE_FEATURE, ACTIVITY_FEATURE, NOTICE_FEATURE, RECORDS_FEATURE]});
         let mut ungranted = ProtectedFramed::new(Box::new(EnvelopeFixture::default()));
         assert!(!ungranted.offers_core_relay());
         assert!(ungranted.confirm_core_relay(&hello).is_err());
@@ -1693,6 +1711,11 @@ mod tests {
             writes.clone(),
         )))));
         assert!(peer.offers_core_relay());
+        let old = json!({"optional_features":[FEATURE, MODULE_FEATURE, ACTIVITY_FEATURE, NOTICE_FEATURE]});
+        assert_eq!(
+            peer.confirm_core_relay(&old).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
         peer.confirm_core_relay(&hello).unwrap();
         assert!(peer.refresh_core_relay(true, || Some(4)).unwrap().is_none());
         const CONVERSATION: &str = "0123456789abcdef0123456789abcdef";

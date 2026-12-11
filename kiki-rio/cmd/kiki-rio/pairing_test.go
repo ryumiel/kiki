@@ -570,16 +570,21 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 		})
 	}
 	stop(afterRevoke)
-	if trainingProduct := os.Getenv("KIKI_TEST_RIO_TRAINING_PRODUCT"); trainingProduct != "" {
-		t.Run("StandaloneTrainingOwner", func(t *testing.T) {
+	if authFixture := os.Getenv("KIKI_TEST_RIO_TRAINING_AUTH"); authFixture != "" {
+		t.Run("ProtectedNativeTrainingOwner", func(t *testing.T) {
 			frontend := os.Getenv("KIKI_TEST_CLIENT_ACTIVITY_FRONTEND")
-			if frontend == "" {
-				t.Fatal("set KIKI_TEST_CLIENT_ACTIVITY_FRONTEND to the built native test worker")
+			product := os.Getenv("KIKI_TEST_RIO_PRODUCT")
+			if frontend == "" || product == "" || !filepath.IsAbs(authFixture) {
+				t.Fatal("protected Training requires built Rio and Frontend executables and an absolute synthetic credential source")
 			}
-			process = exec.CommandContext(ctx, trainingProduct, "-provider", "openai", "-mode", "training",
-				"-pairing-profile", hostA, "-listen", original.Address)
-			process.Env = append(process.Environ(), "RIO_CODEX_AUTH_PATH="+filepath.Join(t.TempDir(), "absent.json"))
-			process.Stdout, process.Stderr = io.Discard, os.Stderr
+			const fixture = `{"tokens":{"access_token":"kiki-inert-qualification"}}`
+			if raw, err := os.ReadFile(authFixture); err != nil || string(raw) != fixture {
+				t.Fatal("Training qualification requires the inert credential fixture")
+			}
+			t.Setenv("RIO_CODEX_AUTH_PATH", authFixture)
+			process = command("rio", "-provider", "openai", "-pairing-profile", hostA, "-listen", original.Address)
+			var diagnostics bytes.Buffer
+			process.Stdout, process.Stderr = io.Discard, &diagnostics
 			if err := process.Start(); err != nil {
 				t.Fatal(err)
 			}
@@ -598,45 +603,10 @@ func TestProtectedPairingThroughCLI(t *testing.T) {
 				time.Sleep(25 * time.Millisecond)
 			}
 			if ready.PairingProfile != hostA || ready.Provider != "openai" {
-				t.Fatal("standalone Training did not report protected OpenAI readiness")
+				_ = process.Process.Kill()
+				_ = process.Wait()
+				t.Fatalf("managed Training replacement did not report protected OpenAI readiness: %s", diagnostics.String())
 			}
-			if legacy := os.Getenv("KIKI_TEST_RIO_LEGACY_PRODUCT"); legacy != "" {
-				raw, err := exec.CommandContext(ctx, legacy, "status").Output()
-				var status lifecycle.Status
-				if err != nil || json.Unmarshal(raw, &status) != nil || status.Instance != ready.Instance {
-					t.Fatalf("legacy CLI could not identify the Training instance: %v", err)
-				}
-			}
-			general := command("rio", "-provider", "openai", "-pairing-profile", hostA, "-listen", ready.Address)
-			general.Stderr = nil
-			if _, err := general.Output(); err == nil {
-				t.Fatal("General launch reused the owner-required listener")
-			}
-			raw, err := net.DialTimeout("tcp", ready.Address, time.Second)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = raw.SetDeadline(time.Now().Add(time.Second))
-			_, _ = raw.Write([]byte("{\"type\":\"hello\",\"request_id\":1,\"version\":3}\n"))
-			var response map[string]any
-			err = json.NewDecoder(raw).Decode(&response)
-			_ = raw.Close()
-			if err == nil {
-				t.Fatal("plaintext peer reached the protected application protocol")
-			}
-			withoutOwner, mediaWrite, mediaRead := connectCore(profile)
-			send(mediaWrite, map[string]any{"type": "hello", "request_id": 1, "version": 3})
-			readFrame(mediaRead, "hello_reply")
-			send(mediaWrite, map[string]any{"type": "media_ready", "request_id": 2, "ready": true})
-			if media := readFrame(mediaRead, "reply"); media["request_id"] != float64(2) || media["result"] != "ok" {
-				t.Fatalf("media fixture failed to become ready: %v", media)
-			}
-			send(mediaWrite, map[string]any{"type": "start", "request_id": 3})
-			if start := readFrame(mediaRead, "reply"); start["request_id"] != float64(3) ||
-				start["result"] != "not_ready" || start["reason"] != "activity_owner_required" || start["operation_id"] != nil {
-				t.Fatalf("protected voice started before owner admission: %v", start)
-			}
-			_ = withoutOwner.Close()
 			observer, write, read := connectCore(profile)
 			defer observer.Close()
 			send(write, map[string]any{"type": "hello", "request_id": 1, "version": 3,

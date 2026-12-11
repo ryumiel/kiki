@@ -9,6 +9,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +32,17 @@ func testNativeLauncher(t *testing.T, mode string) {
 	defer cancel()
 	server := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFrontendProcessFixture$")
 	server.Env = append(os.Environ(), frontendProcessFixture+"="+mode)
+	if product := os.Getenv("KIKI_TEST_RIO_PRODUCT"); product != "" {
+		if !filepath.IsAbs(product) {
+			t.Fatal("Rio product must be an absolute build artifact")
+		}
+		flag := "--frontend-supervised"
+		if mode == "relay" {
+			flag = "--integration-supervised-relay"
+		}
+		server = exec.CommandContext(ctx, product, "--provider", "openai", flag)
+		server.Env = append(os.Environ(), "RIO_CODEX_AUTH_PATH="+filepath.Join(t.TempDir(), "absent.json"))
+	}
 	pipe, err := server.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -71,8 +84,68 @@ func testNativeLauncher(t *testing.T, mode string) {
 	if err != nil || !strings.Contains(line, `"type":"hello_reply"`) {
 		t.Fatalf("original launcher did not get Ready on its stream: %q, %v", line, err)
 	}
-	if mode == "relay" && !strings.Contains(line, "dcs-core-relay/2") {
-		t.Fatalf("verified launcher received no relay grant: %s", line)
+	var hello map[string]any
+	if err := json.Unmarshal([]byte(line), &hello); err != nil {
+		t.Fatal(err)
+	}
+	features, _ := hello["optional_features"].([]any)
+	if slices.Contains(features, any("dcs-core-relay/2")) != (mode == "relay") {
+		t.Fatalf("unexpected relay authority: %v", hello)
+	}
+	if !slices.Contains(features, any("general-definition/1")) {
+		t.Fatalf("verified launcher received no client-owned General support: %v", hello)
+	}
+	read := func(kind string) map[string]any {
+		t.Helper()
+		for {
+			var frame map[string]any
+			line, err := reader.ReadBytes('\n')
+			if err != nil || json.Unmarshal(line, &frame) != nil {
+				t.Fatalf("waiting for %s: %v", kind, err)
+			}
+			if frame["type"] == kind {
+				return frame
+			}
+		}
+	}
+	conversation := read("conversation_ready")["conversation_id"]
+	write := json.NewEncoder(conn)
+	base := map[string]any{"type": "base_definition_request", "request_id": 2, "conversation_id": conversation, "op": "status"}
+	if err := write.Encode(base); err != nil {
+		t.Fatal(err)
+	}
+	if got := read("base_definition_reply"); got["result"] != "definition_required" {
+		t.Fatal(got)
+	}
+	base["request_id"], base["op"] = 3, "register"
+	base["definition"] = map[string]any{"instructions": "", "tools": []any{}, "output_profile": "provider_audio"}
+	if err := write.Encode(base); err != nil {
+		t.Fatal(err)
+	}
+	if got := read("base_definition_reply"); got["result"] != "ok" || got["revision"] == nil {
+		t.Fatal(got)
+	}
+	if mode == "relay" {
+		publication := `{"type":"core_relay_publish_v2","request_id":4,
+			"core_instance_id":"fixture-workspace","context":{},
+			"mission_state":{"status":"current","binding":{"core_instance_id":"fixture-workspace",
+				"mission_id":"fixture","generation":1,"player_revision":1}},
+			"activity_definition":{"activity_id":"dcs","definition_revision":"00000000000000000000000000000002",
+				"instructions":"Reflect the fixture workspace state."},
+			"capabilities":[{"id":"workspace_probe","readOnly":true,
+				"tool":{"type":"function","name":"workspace_probe","description":"Read the fixture workspace.",
+					"parameters":{"type":"object","properties":{"selector":{"type":"object"}},
+						"required":["selector"],"additionalProperties":false}}}],
+			"module_capabilities":[{"capability":{"id":"workspace_page","readOnly":false,
+				"tool":{"type":"function","name":"workspace_page","description":"Read another fixture page.",
+					"parameters":{"type":"object","properties":{"page":{"type":"integer","minimum":1}},
+						"required":["page"],"additionalProperties":false}}},"read_continuation":true}]}`
+		if err := write.Encode(json.RawMessage(publication)); err != nil {
+			t.Fatal(err)
+		}
+		if got := read("core_relay_publish_reply"); got["result"] != "ok" || got["publication_id"] == nil {
+			t.Fatal(got)
+		}
 	}
 	if err := pipe.Close(); err != nil {
 		t.Fatal(err)
@@ -91,9 +164,12 @@ func openFrontendTestStream(address string, relay bool) (net.Conn, error) {
 	}
 	if err = conn.SetDeadline(time.Now().Add(time.Second)); err == nil {
 		hello := map[string]any{"type": "hello", "request_id": 1, "version": 3}
+		features := []string{"base-definition/1", "general-definition/1", "voice-handoff/1"}
 		if relay {
-			hello["optional_features"] = []string{"device-capabilities/2", "activity-selection/1", "dcs-core-relay/2", "client-activity/1", "core-activity-registration/1"}
+			features = append(features, "device-capabilities/2", "activity-selection/1", "dcs-core-relay/2", "client-activity/1",
+				"core-activity-registration/1", "core-relay-notices/1", "core-relay-records/2")
 		}
+		hello["optional_features"] = features
 		err = json.NewEncoder(conn).Encode(hello)
 	}
 	if err != nil {
@@ -113,11 +189,8 @@ func TestFrontendProcessFixture(t *testing.T) {
 			t.Fatal(err)
 		}
 	case "server":
-		fixtureProvider := func(ctx context.Context, ln net.Listener, _ string) error {
-			return voice.Serve(ctx, ln, voice.DeterministicReply)
-		}
-		if err := run(context.Background(), []string{"--frontend-supervised", "--provider", "grok"},
-			os.Stdin, os.Stdout, os.Stderr, func(string) string { return "" }, nil, fixtureProvider, nil); err != nil {
+		if err := run(context.Background(), []string{"--frontend-supervised", "--provider", "openai"},
+			os.Stdin, os.Stdout, os.Stderr, func(string) string { return "" }, voice.ServeOpenAI, voice.ServeGrok, nil); err != nil {
 			t.Fatal(err)
 		}
 	default:

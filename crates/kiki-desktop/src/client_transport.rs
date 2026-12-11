@@ -4361,6 +4361,12 @@ impl Worker {
                             .iter()
                             .any(|id| id == client_base_definition::GENERAL_FEATURE)
                     });
+            if self.endpoint.is_owned_general() && !self.base_definition.general {
+                self.disconnect(
+                    "Owned Rio does not support client-owned General definitions. Update Rio.",
+                );
+                return;
+            }
             self.private_task.available = self.shared_stream
                 && !self.endpoint.observes_training()
                 && value["optional_features"]

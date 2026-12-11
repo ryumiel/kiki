@@ -21,9 +21,7 @@ For Fallon Training on Apple Silicon, build and launch the
 [standalone Go Rio Training distribution](../kiki-rio/README.md#fallon-training)
 on the Rio host. It installs the native speech runtime with the foreground Rio
 executable. For a same-Mac listener on port 7202, enroll the Frontend in the
-protected profile and set **Rio Host** to `tls+v3://127.0.0.1:7202`. Select
-**Flight Training** before voice Start. Desktop-managed local Rio uses
-General mode.
+protected profile and set **Rio Host** to `tls+v3://127.0.0.1:7202`. Select **Flight Training** from the protected General attachment before voice Start.
 
 ## Architecture Boundaries
 

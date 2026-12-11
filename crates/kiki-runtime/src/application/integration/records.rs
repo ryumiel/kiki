@@ -366,10 +366,16 @@ pub(super) fn capabilities() -> Vec<Value> {
         (SAVE, "Keep a durable record for this sortie only on explicit request. Kind is note or bookmark. Set quiet only on request.", json!({"kind":{"type":"string"},"text":text,"quiet":quiet}), vec!["kind"]),
         (LIST, "List retained notes for the current or previous sortie. If the result has next_offset, pass it as offset to continue.", json!({"sortie":{"type":"string"},"offset":{"type":"integer"}}), vec!["sortie"]),
         (LANDING, "Keep the landing time and fuel for this sortie or wait for touchdown. Set quiet only on request.", json!({"text":text,"quiet":quiet}), vec![]),
-    ].into_iter().map(|(name, description, properties, required)| json!({"capability":{
-        "id":name,"readOnly":false,"tool":{"type":"function","name":name,"description":description,
-        "parameters":{"type":"object","properties":properties,"required":required,"additionalProperties":false}}
-    }})).collect()
+    ].into_iter().map(|(name, description, properties, required)| {
+        let mut tool = json!({"capability":{
+            "id":name,"readOnly":false,"tool":{"type":"function","name":name,"description":description,
+            "parameters":{"type":"object","properties":properties,"required":required,"additionalProperties":false}}
+        }});
+        if name == LIST {
+            tool["read_continuation"] = json!(true);
+        }
+        tool
+    }).collect()
 }
 
 #[cfg(test)]

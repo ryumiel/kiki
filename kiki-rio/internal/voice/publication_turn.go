@@ -29,9 +29,9 @@ type publicationTurn struct {
 }
 
 type publishedTool struct {
-	descriptor object
-	device     *capabilityPublication
-	noteLookup bool
+	descriptor       object
+	device           *capabilityPublication
+	readContinuation bool
 }
 
 func (relay *attachedCoreRelay) flightBinding() *coreBinding {
@@ -73,7 +73,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 	for _, name := range s.config.turnPolicy.ReservedToolNames {
 		used[name] = true
 	}
-	add := func(d object, device *capabilityPublication, module bool) string {
+	add := func(d object, device *capabilityPublication, module, readContinuation bool) string {
 		tool := maps.Clone(d["tool"].(object))
 		name := tool["name"].(string)
 		for n := 1; used[name] && !(module && noteNames[name] && name == tool["name"]); n++ {
@@ -83,7 +83,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 		tool["name"] = name
 		catalog.tools = append(catalog.tools, tool)
 		catalog.byName[name] = &publishedTool{descriptor: d, device: device,
-			noteLookup: module && d["id"] == "list_flight_notes"}
+			readContinuation: readContinuation}
 		return name
 	}
 	prompts := s.state.prompts
@@ -115,8 +115,8 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 				if d["readOnly"] != true && (!p.activityAccess() || !p.capabilityEnrollment.active()) {
 					continue
 				}
-				_, module := core.moduleTools[d["id"].(string)]
-				name := add(d, nil, module && catalog.moduleOwnsNotes)
+				metadata, module := core.moduleTools[d["id"].(string)]
+				name := add(d, nil, module && catalog.moduleOwnsNotes, metadata.readContinuation)
 				if catalog.registered {
 					continue
 				}
@@ -142,7 +142,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *co
 				if d["readOnly"] != true || d["activity_scoped"] == true || (d["id"] == deviceClockCapability && (!s.config.respondsOnCommit || p != peer || p.deviceClock().publication == nil)) {
 					continue
 				}
-				name := add(d, peer.publication, false)
+				name := add(d, peer.publication, false, false)
 				names = append(names, name)
 				if !catalog.registered && d["id"] == deviceClockCapability {
 					catalog.instructions += "\nUse " + name + " only for the capturing device clock."

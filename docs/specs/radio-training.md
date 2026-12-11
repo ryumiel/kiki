@@ -304,7 +304,7 @@ recordings, learner profiles, or persistent training history.
 | Requirement | Current gap and ownership |
 | --- | --- |
 | Run without Core or DCS | Rio must avoid Core resources, authentication, token lookup, and reconnect attempts. Provider authentication is still required; its failure cannot fall back to Core. |
-| Identify Training accurately | A protected connection displays the selected Flight Training activity. An unpaired standalone Training connection reports Core as not applicable and requires a protected owner for Start. Unknown modes and incompatible peers fail before media. |
+| Identify Training accurately | A protected connection displays the selected Flight Training activity. Start requires a protected native Training owner. Unknown modes and incompatible peers fail before media. |
 | Interpret the current response reliably | The provider boundary carries committed operation/utterance/authority identity. The Training adapter must prove exact input-item and response association; fixture proof does not qualify the live service. |
 | Deliver associated coaching | Verify structured model decisions, lifecycle guards, fixed lesson data, streaming response identity and interruption history. Evaluate spoken semantics with live cases; do not claim a deterministic semantic guarantee. |
 | Remain isolated | DCS tools must be unavailable and unexpected proposals rejected before dispatch, even with Core running. Preserve General/DCS behavior and native peer compatibility checks. |

@@ -11,6 +11,13 @@ import (
 
 type frontendLifetimeKey struct{}
 type supervisedRelayKey struct{}
+type supervisedFrontendKey struct{}
+
+// WithSupervisedFrontend allows only the verified launcher to author a
+// shared General definition, without granting authority to relay Core calls.
+func WithSupervisedFrontend(ctx context.Context) context.Context {
+	return context.WithValue(ctx, supervisedFrontendKey{}, true)
+}
 
 // WithSupervisedRelay enables shared framing only for the native launcher
 // socket admitted by WithFrontendLifetime.
@@ -18,31 +25,40 @@ func WithSupervisedRelay(ctx context.Context) context.Context {
 	return context.WithValue(ctx, supervisedRelayKey{}, true)
 }
 
-// supervisedRelayConn carries one connection-local grant. The listener creates
-// it only after verifying the launcher owns the accepted native socket.
-type supervisedRelayConn struct {
+// supervisedFrontendConn carries one connection-local enrollment. The listener
+// creates it only after verifying that the launcher owns the native socket.
+type supervisedFrontendConn struct {
 	*integrationDCSConn
 	device [16]byte
 }
 
-func newSupervisedRelayConn(ctx context.Context, conn net.Conn) *supervisedRelayConn {
+func newSupervisedFrontendConn(ctx context.Context, conn net.Conn) *supervisedFrontendConn {
 	lifetime, cancel := context.WithCancel(ctx)
-	peer := &supervisedRelayConn{
+	peer := &supervisedFrontendConn{
 		integrationDCSConn: &integrationDCSConn{Conn: conn, ctx: lifetime, cancel: cancel},
 	}
 	rand.Read(peer.device[:])
 	return peer
 }
 
-func (c *supervisedRelayConn) SharedConversation() bool { return true }
-func (c *supervisedRelayConn) PairingRevoked() bool     { return c.ctx.Err() != nil }
-func (c *supervisedRelayConn) ClaimPairingAttachment() bool {
+func (c *supervisedFrontendConn) SharedConversation() bool { return true }
+func (c *supervisedFrontendConn) PairingRevoked() bool     { return c.ctx.Err() != nil }
+func (c *supervisedFrontendConn) ClaimPairingAttachment() bool {
 	return c.ctx.Err() == nil
 }
-func (c *supervisedRelayConn) PairingAttachmentRetired() {}
+func (c *supervisedFrontendConn) PairingAttachmentRetired() {}
 
-func (c *supervisedRelayConn) PairingCapabilityEnrollment() ([16]byte, <-chan struct{}) {
+func (c *supervisedFrontendConn) PairingCapabilityEnrollment() ([16]byte, <-chan struct{}) {
 	return c.device, c.ctx.Done()
+}
+
+// Only an Integration launcher receives a Core relay grant.
+type supervisedRelayConn struct {
+	*supervisedFrontendConn
+}
+
+func newSupervisedRelayConn(ctx context.Context, conn net.Conn) *supervisedRelayConn {
+	return &supervisedRelayConn{newSupervisedFrontendConn(ctx, conn)}
 }
 
 func (c *supervisedRelayConn) ClaimCoreRelay() (string, string, <-chan struct{}, func(func() bool) bool, func()) {
@@ -58,6 +74,8 @@ func supervisedVoiceOwner(conn net.Conn) *integrationDCSConn {
 	switch peer := conn.(type) {
 	case *integrationDCSConn:
 		return peer
+	case *supervisedFrontendConn:
+		return peer.integrationDCSConn
 	case *supervisedRelayConn:
 		return peer.integrationDCSConn
 	default:

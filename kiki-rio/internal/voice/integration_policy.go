@@ -20,12 +20,20 @@ type IntegrationPolicy struct {
 }
 
 type integrationPolicyKey struct{}
+type clientPolicyKey struct{}
+
+// WithClientPolicy requires current owner-authored General and relay definitions
+// on protected realtime launchers.
+func WithClientPolicy(ctx context.Context) context.Context {
+	return context.WithValue(ctx, clientPolicyKey{}, true)
+}
 
 func WithIntegrationPolicy(ctx context.Context, policy IntegrationPolicy) context.Context {
 	return context.WithValue(ctx, integrationPolicyKey{}, policy)
 }
 
 func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
+	cfg.clientPolicy, _ = ctx.Value(clientPolicyKey{}).(bool)
 	if cfg.turnPolicy.Define == nil {
 		cfg.turnPolicy = interaction.PolicyFrom(ctx)
 	}

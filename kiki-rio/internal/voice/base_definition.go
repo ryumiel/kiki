@@ -242,7 +242,8 @@ func (s *voiceService) baseTurnApplies(p *voiceAttachment) bool {
 }
 
 func (s *voiceService) baseDefinitionRequired(p *voiceAttachment) bool {
-	return s.baseTurnApplies(p) && (s.baseRequired || p.baseSession) && s.activeBaseDefinition() == nil
+	_, supervisedFrontend := p.conn.(*supervisedFrontendConn)
+	return s.baseTurnApplies(p) && (supervisedFrontend || s.baseRequired || p.baseSession) && s.activeBaseDefinition() == nil
 }
 
 func (s *voiceService) sendBaseAdmission(d *baseDefinition, turn uint64, input int) {
