@@ -750,14 +750,16 @@ func (s *voiceService) advanceInterruption() {
 	if w.correction != nil {
 		w.correction.consumed = true
 	}
-	state.waiting = nil
 	if reason := s.voiceDefinitionBlock(w.origin); reason != "" {
+		state.waiting = nil
 		if w.origin.reply(w.command, "not_ready", reason) != nil {
 			s.detach(w.origin)
 		}
 		return
 	}
+	// Admission reads the Core binding captured by the waiting request.
 	err := w.origin.grantInput(w.command)
+	state.waiting = nil
 	if err != nil {
 		s.detach(w.origin)
 	}
