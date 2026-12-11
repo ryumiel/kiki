@@ -1,0 +1,6 @@
+{
+  "format": "kiki-memory/1",
+  "transfer_id": "381fb92219ed4a85928c663175d65511",
+  "digest": "356baaf8f5adbabc220d998eccd5e1470c4358ade2cbf19d57f9c50217a7b2b6",
+  "payload": "{\"scope\":\"683517ca31443aebf31f126ef4697408b57cdff3655b5e183765b7ea8b10728f\",\"refresh\":\"available\",\"snapshot\":{\"path\":\"preferences.md\",\"revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"detail\":\"brief\",\"accepted_at\":\"2026-12-11T06:13:16.332789Z\"},\"observations\":[{\"id\":\"turn-1\",\"path\":\"preferences.md\",\"revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"detail\":\"brief\",\"accepted_at\":\"2026-12-11T06:13:16.332789Z\",\"observed_at\":\"2026-12-11T06:13:16.332789Z\"}],\"records\":{\"cross-host-turn\":{\"id\":\"cross-host-turn\",\"base\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"source\":\"turn-1\",\"issue\":\"https://github.com/example/synthetic/issues/1\",\"detail\":\"detailed\",\"observed_turn\":{\"id\":\"turn-1\",\"path\":\"preferences.md\",\"revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"detail\":\"brief\",\"accepted_at\":\"2026-12-11T06:13:16.332789Z\",\"observed_at\":\"2026-12-11T06:13:16.332789Z\"},\"state\":\"queued\",\"attempts\":0}},\"pending\":[\"cross-host-turn\"]}"
+}

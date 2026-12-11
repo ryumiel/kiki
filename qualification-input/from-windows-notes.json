@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "sha256": "35ceba1a4521a04c77bea0da6da2d2e4130c5765c594f003f5a55aa3bf2ff56d",
+  "payload": "{\"source\":\"0f201ff37671bdac2ce9e0ec41b20ad2\",\"target\":\"2b9cce8fa80b41e69143326d8e21ed78\",\"epoch\":1,\"sorties\":[{\"id\":\"fixture-a\",\"notes\":[{\"id\":\"note-A\",\"sortie_id\":\"fixture-a\",\"mission_id\":\"fixture\",\"kind\":\"note\",\"text\":\"synthetic desk checklist\"}]},{\"id\":\"fixture-b\",\"notes\":[{\"id\":\"note-B\",\"sortie_id\":\"fixture-b\",\"mission_id\":\"fixture\",\"kind\":\"bookmark\",\"text\":\"synthetic registration marker\"}]}]}"
+}
