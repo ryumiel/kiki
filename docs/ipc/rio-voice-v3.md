@@ -300,7 +300,10 @@ matching fact to the author over its protected attachment at that point. The
 turn identifier is a decimal unsigned 64-bit value. The fact is outside replay
 history. The native client associates source tokens with
 the exact snapshots it published, indexed by revision within the author
-incarnation. It records each matching turn once and discards unmatched facts.
+incarnation. It records each matching turn once and discards unmatched facts. General's
+configured typed preference uses this same token. Its local observation ID
+uses the native v1 namespace, independently of the legacy worker's local
+turn sequence.
 An admission records the snapshot bound to accepted input. Provider execution
 and playback have separate evidence. The [shared conversation schema](../../contracts/rio-shared-conversation-v1.schema.json)
 defines the request, reply, and admission frames.

@@ -13,17 +13,23 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/externalmemory/testfixture"
 )
 
 func TestNativeBaseDefinitionThroughRealtimeTool(t *testing.T) {
-	testNativeDefinitionThroughRealtimeTool(t, false)
+	testNativeDefinitionThroughRealtimeTool(t, false, false)
 }
 
 func TestNativeGeneralDefinitionThroughRealtimeTool(t *testing.T) {
-	testNativeDefinitionThroughRealtimeTool(t, true)
+	testNativeDefinitionThroughRealtimeTool(t, true, false)
 }
 
-func testNativeDefinitionThroughRealtimeTool(t *testing.T, general bool) {
+func TestNativePreferenceMemoryThroughRealtimeTool(t *testing.T) {
+	testNativeDefinitionThroughRealtimeTool(t, true, true)
+}
+
+func testNativeDefinitionThroughRealtimeTool(t *testing.T, general, memory bool) {
 	worker := os.Getenv("KIKI_TEST_BASE_DEFINITION_FRONTEND")
 	if worker == "" {
 		t.Skip("set KIKI_TEST_BASE_DEFINITION_FRONTEND to the built Windows desktop test executable")
@@ -34,7 +40,7 @@ func testNativeDefinitionThroughRealtimeTool(t *testing.T, general bool) {
 	host := incrementalFixtureHost(t)
 	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
 		return host.Protect(ln, func(admit func() string) string { return admit() })
-	}, nil, nil, realtimeTestTransport{timeout: 25 * time.Second})
+	}, nil, nil, realtimeTestTransport{timeout: 60 * time.Second})
 	code, err := host.IssueCode()
 	if err != nil {
 		t.Fatal(err)
@@ -49,10 +55,54 @@ func testNativeDefinitionThroughRealtimeTool(t *testing.T, general bool) {
 		}
 	}
 	cmd := exec.CommandContext(f.ctx, worker, "--exact", "client_transport::client_transport_file_audio_driver::file_audio_frontend_driver", "--ignored", "--nocapture")
-	cmd.Env = append(os.Environ(), "KIKI_FILE_AUDIO_FRONTEND="+root, "KIKI_FILE_AUDIO_PCM="+filepath.Join(root, "output.pcm"),
+	childEnv := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return strings.EqualFold(key, "KIKI_FIXTURE_PREFERENCE_MEMORY_CONFIG")
+	})
+	cmd.Env = append(childEnv, "KIKI_FILE_AUDIO_FRONTEND="+root, "KIKI_FILE_AUDIO_PCM="+filepath.Join(root, "output.pcm"),
 		"KIKI_FILE_AUDIO_ADDRESS="+f.ln.Addr().String(), "KIKI_FILE_AUDIO_LABEL=A")
 	if general {
 		cmd.Env = append(cmd.Env, "KIKI_FILE_AUDIO_GENERAL_PREFS=1")
+	}
+	var origin testfixture.Repository
+	var base string
+	var capturePath string
+	if memory {
+		origin = testfixture.New(t)
+		base = origin.Head()
+		state := filepath.Join(root, "memory.json")
+		capturePath = state + ".capture"
+		config, err := json.Marshal(object{"repository": origin.Origin, "branch": "main",
+			"path": testfixture.Path, "state_file": state})
+		if err != nil {
+			t.Fatal(err)
+		}
+		configPath := filepath.Join(root, "memory-config.json")
+		if err := os.WriteFile(configPath, config, 0600); err != nil {
+			t.Fatal(err)
+		}
+		cmd.Env = append(cmd.Env, "KIKI_FIXTURE_PREFERENCE_MEMORY_CONFIG="+configPath)
+	}
+	capture := func() object {
+		data, err := os.ReadFile(capturePath)
+		if err != nil {
+			return nil
+		}
+		var view object
+		if err := json.Unmarshal(data, &view); err != nil {
+			t.Fatalf("invalid native capture: %v", err)
+		}
+		return view
+	}
+	waitFor := func(label string, condition func() bool) {
+		t.Helper()
+		for !condition() {
+			select {
+			case <-f.ctx.Done():
+				t.Fatalf("timed out waiting for %s", label)
+			case <-time.After(25 * time.Millisecond):
+			}
+		}
 	}
 	input, err := cmd.StdinPipe()
 	if err != nil {
@@ -119,6 +169,12 @@ func testNativeDefinitionThroughRealtimeTool(t *testing.T, general bool) {
 	} else {
 		request("base empty", "base")
 	}
+	if memory {
+		waitFor("native Git snapshot A", func() bool {
+			current, _ := capture()["snapshot"].(map[string]any)
+			return current["revision"] == base
+		})
+	}
 	request("start", "start")
 	f.watch(f.peers)
 	if !general {
@@ -130,7 +186,21 @@ func testNativeDefinitionThroughRealtimeTool(t *testing.T, general bool) {
 		if status["incarnation"] == nil || status["revision"] == nil {
 			t.Fatalf("ordinary native Start did not author General: %v", status)
 		}
-		request("base general-b", "base")
+		if memory {
+			next := origin.Edit("# Reply preferences\n\nReply detail: detailed\n\nPrivate fixture text.\n")
+			waitFor("native Git snapshot B and replacement definition", func() bool {
+				current, _ := capture()["snapshot"].(map[string]any)
+				if current["revision"] != next {
+					return false
+				}
+				send("base status")
+				frame := read("base")
+				view, _ := frame["result"].(object)
+				return frame["ok"] == true && view["incarnation"] == status["incarnation"] && view["revision"] != status["revision"]
+			})
+		} else {
+			request("base general-b", "base")
+		}
 	} else {
 		request("base replace-b", "base")
 	}
@@ -166,6 +236,11 @@ readInput:
 		!slices.ContainsFunc(tools, func(entry any) bool { return entry.(object)["name"] == alias }) {
 		t.Fatalf("unexpected admitted provider definition: %v", response)
 	}
+	if memory && (!strings.Contains(instructions, "prefer a concise answer") ||
+		strings.Contains(instructions, "Prefer a detailed explanation") ||
+		strings.Contains(instructions, "Private fixture text")) {
+		t.Fatalf("provider received the wrong typed preference: %q", instructions)
+	}
 	turn := response["metadata"].(object)["turn"].(string)
 	f.provider(responseCreated("native-base-response", turn))
 	f.provider(object{"type": "response.done", "response": object{"id": "native-base-response", "status": "completed", "output": []object{
@@ -196,6 +271,26 @@ readInput:
 	snapshot := facts[0].(object)["source_snapshot"].(object)
 	if general && snapshot["user_profile"] != "Snapshot A prefers brief answers." || !general && snapshot["version"] != "replace-a" {
 		t.Fatalf("native provenance did not match the adapter's captured definition: %v", facts)
+	}
+	if memory {
+		waitFor("persisted typed native admission", func() bool {
+			observations, _ := capture()["observations"].([]any)
+			if len(observations) == 0 {
+				return false
+			}
+			if len(observations) != 1 {
+				t.Fatalf("unexpected durable observations: %v", observations)
+			}
+			observed := observations[0].(map[string]any)
+			admission := observed["admission"].(map[string]any)
+			fact := facts[0].(object)
+			if observed["revision"] != base || observed["detail"] != "brief" ||
+				admission["revision"] != fact["revision"] || admission["source_token"] != fact["source_token"] ||
+				admission["incarnation"] != fact["incarnation"] {
+				t.Fatalf("durable observation did not bind the admitted A snapshot: %v", observed)
+			}
+			return true
+		})
 	}
 	request("base retire", "base")
 	t.Log("protected Rust input used the captured definition, invoked the status alias, played its response, and observed the matching source")

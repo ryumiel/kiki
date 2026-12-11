@@ -41,8 +41,8 @@ type Candidate struct {
 
 func (c Candidate) validate() error {
 	if !candidateIDPattern.MatchString(c.ID) || !revisionPattern.MatchString(c.Base) ||
-		!issuePattern.MatchString(c.Issue) || !c.Detail.valid() || observationSequence(c.Source) == 0 {
-		return errors.New("candidate requires a stable ID, full base revision, Rio turn ID, GitHub issue URL and reply detail")
+		!issuePattern.MatchString(c.Issue) || !c.Detail.valid() || !validSource(c.Source) {
+		return errors.New("candidate requires a stable ID, full base revision, observed turn ID, GitHub issue URL and reply detail")
 	}
 	return nil
 }
@@ -213,6 +213,10 @@ func (c Config) saveSnapshot(state string, snapshot *Snapshot) error {
 }
 
 func (c Config) update(apply func(*bolt.Tx) error) error {
+	return c.updateState(false, apply)
+}
+
+func (c Config) updateState(allowReleased bool, apply func(*bolt.Tx) error) error {
 	if err := c.validate(); err != nil {
 		return err
 	}
@@ -240,6 +244,9 @@ func (c Config) update(apply func(*bolt.Tx) error) error {
 			}
 		default:
 			return errors.New("external memory state belongs to a different repository, branch or path")
+		}
+		if !allowReleased && metadata.Get(releasedKey) != nil {
+			return errors.New("memory queue custody has been released; use kiki-cli memory")
 		}
 		return apply(tx)
 	})

@@ -20,7 +20,8 @@ var observationBucket = []byte("observations")
 type Observation struct {
 	ID string `json:"id"`
 	Snapshot
-	ObservedAt time.Time `json:"observed_at"`
+	ObservedAt time.Time  `json:"observed_at"`
+	Admission  *admission `json:"admission,omitempty"`
 }
 
 // Observe records revision provenance without putting database I/O or Git on
@@ -120,7 +121,7 @@ func (c Config) Observations() ([]Observation, error) {
 }
 
 func observedSourceTurn(tx *bolt.Tx, candidate Candidate) (Observation, error) {
-	key := observationKey(observationSequence(candidate.Source))
+	key := storedObservationKey(candidate.Source)
 	data := tx.Bucket(observationBucket).Get(key)
 	if data == nil {
 		return Observation{}, errors.New("candidate source must identify a retained Rio turn")

@@ -1,0 +1,304 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://kiki.local/contracts/memory-transfer-v1.schema.json",
+  "title": "Kiki typed preference memory transfer v1",
+  "description": "The digest is SHA-256 of the exact UTF-8 payload string. It detects damage during transfer. Scope, writer custody and receipt validation are enforced by the import and reconciliation commands.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "transfer_id", "digest", "payload"],
+  "properties": {
+    "format": {
+      "const": "kiki-memory/1"
+    },
+    "transfer_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "parent_transfer_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "payload": {
+      "type": "string",
+      "contentMediaType": "application/json",
+      "contentSchema": {
+        "$ref": "#/$defs/payload"
+      }
+    }
+  },
+  "$defs": {
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "revision", "detail", "accepted_at"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_./-]{0,199}\\.md$"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "detail": {
+          "enum": ["brief", "detailed"]
+        },
+        "accepted_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "path",
+        "revision",
+        "detail",
+        "accepted_at",
+        "observed_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^(turn-[1-9][0-9]*|native-v1-[0-9a-f]{64})$"
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_./-]{0,199}\\.md$"
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "detail": {
+          "enum": ["brief", "detailed"]
+        },
+        "accepted_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "admission": {
+          "$ref": "#/$defs/admission"
+        }
+      },
+      "if": {
+        "properties": {
+          "id": {
+            "pattern": "^native-v1-",
+            "type": "string"
+          }
+        }
+      },
+      "then": {
+        "required": ["admission"]
+      },
+      "else": {
+        "not": {
+          "required": ["admission"]
+        }
+      }
+    },
+    "record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "base",
+        "source",
+        "issue",
+        "detail",
+        "observed_turn",
+        "state",
+        "attempts"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+        },
+        "base": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "source": {
+          "type": "string",
+          "pattern": "^(turn-[1-9][0-9]*|native-v1-[0-9a-f]{64})$"
+        },
+        "issue": {
+          "type": "string",
+          "pattern": "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/[1-9][0-9]*$"
+        },
+        "detail": {
+          "enum": ["brief", "detailed"]
+        },
+        "observed_turn": {
+          "$ref": "#/$defs/observation"
+        },
+        "state": {
+          "enum": [
+            "queued",
+            "reconciling",
+            "published",
+            "held_stale",
+            "held_invalid",
+            "held_id_conflict",
+            "held_no_change",
+            "unavailable"
+          ]
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "unconfirmed_revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        }
+      }
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "refresh",
+        "snapshot",
+        "observations",
+        "records",
+        "pending"
+      ],
+      "properties": {
+        "scope": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "refresh": {
+          "enum": [
+            "",
+            "waiting",
+            "available",
+            "invalid_snapshot",
+            "unavailable"
+          ]
+        },
+        "snapshot": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/snapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/observation"
+          }
+        },
+        "records": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/record"
+          }
+        },
+        "pending": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+          }
+        }
+      }
+    },
+    "admission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "conversation_id",
+        "incarnation",
+        "revision",
+        "source_token",
+        "turn",
+        "input_id"
+      ],
+      "properties": {
+        "conversation_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "incarnation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "source_token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "turn": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*$"
+        },
+        "input_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        }
+      }
+    },
+    "reservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format", "scope", "transfer_id", "digest"],
+      "description": "The destination creates this reservation before release. The digest is the SHA-256 of the compact JSON array of scope and transfer_id, in that order.",
+      "properties": {
+        "format": {
+          "const": "kiki-memory-reservation/1"
+        },
+        "scope": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "transfer_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

@@ -3512,6 +3512,7 @@ dependencies = [
  "hex",
  "kiki-core",
  "kiki-dcs",
+ "kiki-memory",
  "kiki-runtime",
  "kiki-test-util",
  "serde",
@@ -3579,6 +3580,7 @@ dependencies = [
 name = "kiki-desktop"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "async-trait",
  "base64 0.21.7",
  "chrono",
@@ -3588,6 +3590,7 @@ dependencies = [
  "kiki-core",
  "kiki-desktop-app",
  "kiki-desktop-contracts",
+ "kiki-memory",
  "kiki-runtime",
  "kiki-tools",
  "kiki-vr",
@@ -3622,6 +3625,7 @@ dependencies = [
 name = "kiki-desktop-app"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "base64 0.21.7",
  "chrono",
  "cpal",
@@ -3629,6 +3633,7 @@ dependencies = [
  "getrandom 0.3.4",
  "kiki-core",
  "kiki-desktop-contracts",
+ "kiki-memory",
  "kiki-runtime",
  "kiki-tools",
  "kiki-vr",
@@ -3676,6 +3681,25 @@ dependencies = [
  "kiki-runtime",
  "log",
  "tokio",
+]
+
+[[package]]
+name = "kiki-memory"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "hex",
+ "libc",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

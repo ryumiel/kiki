@@ -185,7 +185,7 @@ func (r *Runtime) reconcile(ctx context.Context, repo *gitRepository, c record, 
 		return retry()
 	case detail == c.Detail:
 		return finish("held_no_change", head)
-	case c.Attempts >= maxAttempts:
+	case c.Attempts >= maxAttempts || (c.UnconfirmedRevision != "" && c.State != queued):
 		return finish(unavailable, "")
 	}
 	revision, err = repo.commitCandidate(ctx, c.Candidate, markdown, detail)
