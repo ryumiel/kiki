@@ -539,7 +539,10 @@ fn check_schema(rule: &Value, root: &Value) -> Result<(), CodecError> {
                             | "^[a-z0-9][a-z0-9._/-]*$"
                             | "^[A-Za-z0-9_-]{1,64}$"
                             | "^[1-9][0-9]{0,18}$"
+                            | "^[1-9][0-9]{0,19}$"
+                            | "^[a-z][a-z0-9_]{0,63}$"
                             | "^[^\\u0000]+$"
+                            | "^[^\\u0000]*$"
                             | r"^[^\u0000-\u001f\u007f-\u009f]+$"
                             | "^0{16}(?!0{16}$)[0-9a-f]{16}$"
                     )
@@ -641,10 +644,23 @@ fn pattern_valid(pattern: &str, text: &str) -> bool {
                 && !text.starts_with('0')
                 && text.bytes().all(|b| b.is_ascii_digit())
         }
+        "^[1-9][0-9]{0,19}$" => {
+            !text.starts_with('0')
+                && text.parse::<u64>().is_ok()
+                && text.bytes().all(|b| b.is_ascii_digit())
+        }
+        "^[a-z][a-z0-9_]{0,63}$" => {
+            (1..=64).contains(&text.len())
+                && text.as_bytes()[0].is_ascii_lowercase()
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        }
         r"^[^\u0000-\u001f\u007f-\u009f]+$" => {
             !text.is_empty() && !text.chars().any(char::is_control)
         }
         "^[^\\u0000]+$" => !text.is_empty() && !text.contains('\0'),
+        "^[^\\u0000]*$" => !text.contains('\0'),
         "^0{16}(?!0{16}$)[0-9a-f]{16}$" => {
             format_valid("kiki-hex-id", text, 0)
                 && text.starts_with("0000000000000000")
@@ -839,6 +855,12 @@ fn valid(rule: &Value, value: &Value, contract: &Contract) -> bool {
 fn valid_message(direction: Direction, value: &Value, contract: &Contract) -> bool {
     if !valid(contract.rule(direction), value, contract) {
         return false;
+    }
+    if value["type"] == "base_definition_request" {
+        let mut names = HashSet::new();
+        return value["definition"]["tools"]
+            .as_array()
+            .is_none_or(|tools| tools.iter().all(|tool| names.insert(tool["name"].as_str())));
     }
     if value["type"] != "outcomes_snapshot" {
         return true;

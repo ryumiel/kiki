@@ -46,6 +46,12 @@ func TestNativeClientActivityIncrementalOutput(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
 	defer cancel()
 	advisoryHeld, directorRelease := make(chan struct{}), make(chan struct{})
+	instructor := &fixtureActivityAudio{
+		dispatch: make(chan string, 1), terminal: make(chan struct{}, 1),
+		edit: make(chan int, 1), editAck: make(chan struct{}, 1), samples: phraseSamples,
+	}
+	instructor.terminal <- struct{}{}
+	instructor.editAck <- struct{}{}
 	var calls, syntheses atomic.Int32
 	config := serviceConfig{
 		mode: "general",
@@ -84,6 +90,7 @@ func TestNativeClientActivityIncrementalOutput(t *testing.T) {
 			syntheses.Add(1)
 			return testPCM(phraseSamples, 9), nil
 		},
+		activityAudio: func(context.Context) (activityAudioSession, error) { return instructor, nil },
 	}
 	stop := startTestVoice(t, ctx, func(ctx context.Context) error { return serveTestVoice(ctx, protected, config) })
 	defer stop()
@@ -185,8 +192,22 @@ func TestNativeClientActivityIncrementalOutput(t *testing.T) {
 	for turn := 1; turn <= 3; turn++ {
 		request("press")
 		request("release")
+		if turn == 1 {
+			select {
+			case briefing := <-instructor.dispatch:
+				var input object
+				if json.Unmarshal([]byte(briefing), &input) != nil || input["action"] != "brief" {
+					t.Fatal("fixture did not route the briefing to model audio")
+				}
+			case <-ctx.Done():
+				t.Fatal("fixture did not dispatch the briefing")
+			}
+		}
 		if turn < 3 {
 			waitFor(func(frame object) bool { return played(frame, phraseSamples*turn, turn) })
+			if turn == 1 && syntheses.Load() != 0 {
+				t.Fatal("the Instructor briefing reached the Tower synthesizer")
+			}
 		}
 	}
 	awaitActivityTiming(t, ctx, advisoryHeld, "native private activity model dispatch")

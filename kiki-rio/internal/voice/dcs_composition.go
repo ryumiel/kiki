@@ -59,6 +59,10 @@ func (r *standaloneCoreRoute) composeTurn(input coreTurnInput) *dcsTurn {
 
 func (s *voiceService) composeVoiceTurn(in *inputLease) *dcsTurn {
 	op := s.operation
+	if in.base != nil {
+		ctx, cancel := context.WithCancel(op.ctx)
+		return &dcsTurn{base: in.base, ctx: ctx, cancelCtx: cancel, commonOnly: true}
+	}
 	if in.origin.shared && in.clientTurn == nil {
 		if turn := s.publicationTurnForFlight(in.origin, in.sharedFlightStart); turn != nil {
 			turn.missionVersion = op.dcsMissionVersion

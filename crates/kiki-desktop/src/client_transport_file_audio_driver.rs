@@ -57,9 +57,14 @@ fn file_audio_frontend_driver() {
     let snapshot = Arc::new(SnapshotSource::new(initial));
     let _observation = crate::client_state::Observation::new(&snapshot);
     let worker = ClientTransport::spawn(endpoint, Arc::clone(&snapshot));
+    let mut base_identity = None;
 
     for line in lines {
         let operation = line.expect("read Frontend command");
+        if let Some(op) = operation.strip_prefix("base ") {
+            base_definition_request(&worker, &snapshot, op, &mut base_identity);
+            continue;
+        }
         if operation.starts_with("workspace ") {
             let result = workspace_request(&worker, &snapshot, &operation);
             emit(json!({
@@ -147,6 +152,77 @@ fn file_audio_frontend_driver() {
         }));
     }
     drop(worker);
+}
+
+fn base_definition_request(
+    worker: &ClientTransport,
+    snapshot: &SnapshotSource,
+    op: &str,
+    identity: &mut Option<client_base_definition::Identity>,
+) {
+    use client_base_definition::{Definition, Identity, Operation, StatusTool};
+    let epoch = snapshot.attachment_epoch();
+    let conversation = snapshot
+        .lock()
+        .shared_conversation_id
+        .clone()
+        .expect("shared conversation");
+    if op == "observations" {
+        let (reply, receive) = oneshot::channel();
+        worker
+            .send(Command::BaseObservations(epoch, conversation, reply))
+            .expect("request base observations");
+        let result = receive
+            .blocking_recv()
+            .expect("base observation channel")
+            .expect("read base observations");
+        emit(json!({"event":"base", "observations":result}));
+        return;
+    }
+    let (reply, receive) = oneshot::channel();
+    let empty = Definition {
+        instructions: String::new(),
+        status_tools: vec![],
+        source_snapshot: None,
+    };
+    let requested = match op {
+        "status" => Operation::Status,
+        "empty" => Operation::Register(empty),
+        "replace-a" | "replace-b" => Operation::Replace {
+            expected: identity.clone().expect("registered definition"),
+            definition: Definition {
+                instructions: format!("Read the demo workspace state for {op}."),
+                status_tools: vec![StatusTool {
+                    name: "workspace_status".into(),
+                    description: "Read conversation status".into(),
+                }],
+                source_snapshot: Some(json!({"version":op})),
+            },
+        },
+        "retire" => Operation::Retire(identity.clone().expect("registered definition")),
+        _ => panic!("unknown base fixture operation"),
+    };
+    worker
+        .send(Command::BaseDefinition(
+            epoch,
+            conversation,
+            requested,
+            reply,
+        ))
+        .expect("submit base definition");
+    let result = receive
+        .blocking_recv()
+        .expect("base definition reply channel")
+        .expect("base definition request");
+    if let (Some(incarnation), Some(revision)) =
+        (result["incarnation"].as_str(), result["revision"].as_str())
+    {
+        *identity = Some(Identity {
+            incarnation: incarnation.to_owned(),
+            revision: revision.to_owned(),
+        });
+    }
+    emit(json!({"event":"base", "ok":true, "result":result}));
 }
 
 fn workspace_request(

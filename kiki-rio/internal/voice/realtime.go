@@ -325,6 +325,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if route != nil && route.turnContext().Err() != nil {
 		return nil
 	}
+	dcs, _ := route.(*dcsTurn)
+	if dcs != nil && dcs.base != nil && !dcs.base.author.active() {
+		return context.Canceled
+	}
 	if a.kind == providerCommit {
 		// Relay readings are turn-local, including when the next input
 		// comes from another owner or after a return to General.
@@ -407,6 +411,11 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			return nil
 		}
 	}
+	if p.grok && a.rioResult != nil && dcs != nil && dcs.base != nil {
+		if err := p.configureGrokTurn(ctx, create.eventID()+"-config", create.definition(a)); err != nil {
+			return err
+		}
+	}
 	if started, err := claimRealtimeResponse(a, create.followup); !started {
 		return err
 	}
@@ -418,6 +427,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if a.rioResult != nil {
 		if err := p.writeToolReply(ctx, a.rioResult); err != nil {
 			return err
+		}
+		if dcs != nil && dcs.base != nil && !dcs.base.author.active() {
+			return context.Canceled
 		}
 	}
 	switch a.kind {

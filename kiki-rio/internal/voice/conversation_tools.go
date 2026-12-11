@@ -2,6 +2,8 @@ package voice
 
 import (
 	"encoding/json"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
 func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolCall) {
@@ -13,7 +15,12 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 	}
 	arguments := []byte(call.Arguments)
 	applicationTool := op.application != nil && op.application.OwnsLocalTool(call.Name)
-	if (applicationTool || isRealTimerTool(call.Name) || p.capabilityEnrollment.active()) && uniqueVoiceFields(arguments) &&
+	if g.base != nil {
+		if g.base.author.active() && g.base.definition.LocalProposals[call.Name] == interaction.ConversationProposal &&
+			uniqueVoiceFields(arguments) && json.Unmarshal(arguments, &args) == nil && args != nil && len(args) == 0 {
+			result = object{"result": "ok", "voice_ready": p.ready, "activity": s.activitySnapshot()["selection"]}
+		}
+	} else if (applicationTool || isRealTimerTool(call.Name) || p.capabilityEnrollment.active()) && uniqueVoiceFields(arguments) &&
 		json.Unmarshal(arguments, &args) == nil && args != nil {
 		switch {
 		case isRealTimerTool(call.Name):
@@ -81,7 +88,7 @@ func (s *voiceService) replyRioConversationTool(g *generation, call *dcsToolCall
 		rioResult:        &realtimeToolReply{callID: call.CallID, output: result},
 	}
 	// After End DCS the follow-up uses the normal General instructions.
-	if s.activities.selection.hasCore() {
+	if g.base != nil || s.activities.selection.hasCore() {
 		reply.route = g.dcs.providerRoute()
 	}
 	op.writes <- reply

@@ -255,6 +255,39 @@ connection. See the [shared Rio spec](../specs/shared-rio-conversation.md) for
 the product acceptance and the [local lifecycle guide](rio-local-lifecycle.md)
 for host management.
 
+### Base definition authoring
+
+`base-definition/1` is negotiated in the protected shared hello independently
+of voice handoff, activity ownership, and native speech support. An enrolled
+managed peer or a verified supervised peer can opt into the base definition
+path by sending a base definition request. Registering a definition makes that
+path authoritative for public turns without a selected activity. Before the
+first registration and after retirement, that path reports
+`definition_required`. Existing clients that have yet to adopt base definition
+authoring can use the transitional General path before the first registration.
+
+One authenticated attachment authors the definition for a conversation. A second
+registration conflicts while it is active. The same author can replace or
+retire its definition using its current incarnation and expected revision.
+Replacement returns a new revision within the incarnation. Explicit retirement,
+attachment loss, enrollment revocation, and conversation restart retire that
+incarnation. A subsequent author explicitly registers and receives a fresh
+incarnation. A voice owner can use an active definition without becoming its
+author. The neutral definition has empty instructions and no tools. The initial
+output profile uses existing provider audio, and a definition can bind unique
+aliases to the read-only conversation status primitive. Rio supplies the
+primitive's argument schema and checks the bound alias and arguments at dispatch.
+
+Rio captures the immutable definition when it grants input and returns the
+matching fact to the author over its protected attachment at that point. The
+turn identifier is a decimal unsigned 64-bit value. The fact is outside replay
+history. The native client associates source tokens with
+the exact snapshots it published, indexed by revision within the author
+incarnation. It records each matching turn once and discards unmatched facts.
+An admission records the snapshot bound to accepted input. Provider execution
+and playback have separate evidence. The [shared conversation schema](../../contracts/rio-shared-conversation-v1.schema.json)
+defines the request, reply, and admission frames.
+
 ### Voice handoff
 
 Shared peers negotiate `voice-handoff/1` in the existing hello exchange.

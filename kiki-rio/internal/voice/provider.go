@@ -94,6 +94,7 @@ type providerAction struct {
 	defineInteraction func(*interaction.TurnContext) interaction.Definition
 	dispatch          *providerDispatch
 	cutoff            inputCutoff
+	baseAuthor        *baseAuthor
 	response          string
 	edit              historyEdit
 	probeUntil        time.Time
