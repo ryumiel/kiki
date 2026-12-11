@@ -29,6 +29,15 @@ created by explicit Start. A successor attachment can register a definition
 again and start a fresh incarnation. See the
 [client activity protocol](../ipc/rio-voice-v3.md#client-provided-activity).
 
+The shared conversation can have a base definition author separate from any
+activity owner and any media owner. Its grant comes from an active protected
+enrollment or verified supervised attachment. One attachment holds the
+authoring grant at a time. Replacement requires its current incarnation and
+revision, and retirement leaves the slot vacant until explicit registration.
+Rio admits each eligible input against an immutable revision and only shares
+its source fact with that author. See the
+[base definition protocol](../ipc/rio-voice-v3.md#base-definition-authoring).
+
 ### Provider authority
 
 Core publishes DCS queries and cockpit or radio actions and remains the authority

@@ -2,6 +2,93 @@
   "alpn": "kiki-rio-pair/1+conversation/1",
   "wire_cases": [
     {
+      "id": "base_definition_register_empty",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "base_definition_request",
+        "request_id": 30,
+        "conversation_id": "00000000000000000000000000000001",
+        "op": "register",
+        "definition": { "instructions": "", "tools": [], "output_profile": "provider_audio" }
+      }
+    },
+    {
+      "id": "base_definition_replace_capture",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "base_definition_request",
+        "request_id": 31,
+        "conversation_id": "00000000000000000000000000000001",
+        "op": "replace",
+        "expected_incarnation": "00000000000000000000000000000002",
+        "expected_revision": "00000000000000000000000000000003",
+        "definition": {
+          "instructions": "Summarize the previous conversation.",
+          "tools": [{ "name": "get_status", "description": "Read conversation status", "primitive": "conversation_status" }],
+          "output_profile": "provider_audio",
+          "source_token": "snapshot-α"
+        }
+      }
+    },
+    {
+      "id": "base_definition_replace_requires_revision",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "base_definition_request",
+        "request_id": 32,
+        "conversation_id": "00000000000000000000000000000001",
+        "op": "replace",
+        "expected_incarnation": "00000000000000000000000000000002",
+        "definition": { "instructions": "", "tools": [], "output_profile": "provider_audio" }
+      }
+    },
+    {
+      "id": "base_definition_rejects_unknown_primitive",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "base_definition_request",
+        "request_id": 34,
+        "conversation_id": "00000000000000000000000000000001",
+        "op": "register",
+        "definition": {
+          "instructions": "",
+          "tools": [{ "name": "get_status", "description": "Read conversation status", "primitive": "external" }],
+          "output_profile": "provider_audio"
+        }
+      }
+    },
+    {
+      "id": "base_definition_owner_reply",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "base_definition_reply",
+        "request_id": 31,
+        "conversation_id": "00000000000000000000000000000001",
+        "result": "ok",
+        "incarnation": "00000000000000000000000000000002",
+        "revision": "00000000000000000000000000000004"
+      }
+    },
+    {
+      "id": "base_definition_admission",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "base_definition_admission",
+        "conversation_id": "00000000000000000000000000000001",
+        "turn": "12",
+        "input_id": 1,
+        "incarnation": "00000000000000000000000000000002",
+        "revision": "00000000000000000000000000000004",
+        "source_token": "snapshot-α"
+      }
+    },
+    {
       "id": "driven_activity_register",
       "direction": "client",
       "valid": true,

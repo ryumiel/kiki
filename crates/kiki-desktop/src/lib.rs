@@ -12,7 +12,9 @@ mod audio_status;
 mod client;
 #[cfg(target_os = "ios")]
 pub use client::{
-    ClientActivityInvocation, ClientActivityModule, ClientActivityOperation, ClientState,
+    BaseDefinition, BaseDefinitionIdentity, BaseDefinitionObservation, BaseDefinitionOperation,
+    BaseDefinitionStatusTool, ClientActivityInvocation, ClientActivityModule,
+    ClientActivityOperation, ClientState,
 };
 
 #[cfg(target_os = "ios")]

@@ -124,6 +124,9 @@ func (s *voiceService) restartShared(requester *voiceAttachment, c command) erro
 	shared := &s.shared
 	result := "stale"
 	if c.data["conversation_id"] == shared.id {
+		if d := s.baseDefinition; d != nil {
+			s.retireBaseDefinition(d.author)
+		}
 		s.resetActivities()
 		for _, call := range s.capabilityCalls {
 			s.retireCapability(call, false)

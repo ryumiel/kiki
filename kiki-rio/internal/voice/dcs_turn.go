@@ -9,6 +9,7 @@ import (
 )
 
 type dcsTurn struct {
+	base               *baseDefinition
 	missionVersion     uint64
 	missionEpoch       uint64
 	commonOnly         bool

@@ -222,6 +222,8 @@ type voiceAttachment struct {
 	activityObserver         bool
 	publication              *capabilityPublication
 	clientActivity           *clientActivityDefinition
+	baseCapture              *baseDefinition
+	baseSession              bool
 	coreRelay                *attachedCoreRelay
 	endedPlayback            *playbackReceipt
 	retiredActivityCapture   *retiredActivityCapture
@@ -298,6 +300,7 @@ type providerWriteFailure struct {
 
 type inputLease struct {
 	clientTurn     *clientActivityTurn
+	base           *baseDefinition
 	preference     interaction.Preference
 	token          uint64
 	utterance      int
@@ -369,6 +372,7 @@ type voiceOperation struct {
 }
 
 type generation struct {
+	base                   *baseDefinition
 	cancelActivitySpeech   context.CancelFunc
 	clientTurn             *clientActivityTurn
 	activityOutput         *clientActivityOutput
@@ -438,6 +442,8 @@ type voiceService struct {
 	refreshID          int
 	refresh            *savedCatalogRefresh
 	activities         sharedActivities
+	baseDefinition     *baseDefinition
+	baseRequired       bool
 	operation          *voiceOperation
 	generation         *generation
 	input              *inputLease
@@ -623,6 +629,8 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				}
 			case activityEnrollmentRevoked:
 				s.revokeActivityEnrollment(e.enrollment)
+			case baseAuthorRevoked:
+				s.retireBaseDefinition(e.author)
 			case readEnd:
 				if _, attached := s.peers[e.peer]; attached {
 					s.detach(e.peer)
@@ -773,6 +781,7 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		if cmd.data["version"] == float64(wireVersion) {
 			s.negotiateCapabilities(p, cmd)
 			s.negotiateActivities(p, cmd)
+			s.negotiateBaseDefinition(p, cmd)
 		}
 	}
 	if p.hello && cmd.rejectedPublicationReply != "" {
@@ -789,6 +798,12 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 			} else if p.publication != nil && cmd.data["publication_id"] == p.publication.revision {
 				s.finishSavedRefresh(f, true)
 			}
+		}
+		return
+	}
+	if cmd.kind == baseDefinitionRequest {
+		if s.handleBaseDefinition(p, cmd.data) != nil {
+			s.detach(p)
 		}
 		return
 	}
@@ -864,6 +879,12 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		return
 	}
 
+	if cmd.kind == "utterance_start" && s.operation != nil && cmd.data["operation_id"] == s.state.id && s.baseDefinitionRequired(p) {
+		if p.reply(cmd, "not_ready", "definition_required") != nil {
+			s.detach(p)
+		}
+		return
+	}
 	err := p.handle(cmd)
 	if err == nil && p.shared && cmd.kind == "hello" {
 		p.negotiateConfirmationDefault(cmd)
@@ -1005,11 +1026,13 @@ func (s *voiceService) attach(conn net.Conn) bool {
 		if s.config.immediate == nil {
 			p.rejectedHealthRequests = nil
 			s.admitInput(p, c)
+		} else {
+			p.baseCapture = s.baseForInput(p)
 		}
 	}
+	p.discard = func() { s.retireInput(p, false) }
 	if s.config.immediate == nil {
 		p.stage = s.stageInput
-		p.discard = func() { s.retireInput(p, false) }
 		p.interrupt = func(c command) (bool, error) { return s.handleInterruption(p, c) }
 	}
 	s.peers[p] = struct{}{}
@@ -1266,6 +1289,9 @@ func (s *voiceService) detach(p *voiceAttachment) {
 	}
 	p.withdrawProgramAuthority()
 	delete(s.peers, p)
+	if d := s.baseDefinition; d != nil && d.author.peer == p {
+		s.retireBaseDefinition(d.author)
+	}
 	s.detachCoreRelay(p)
 	s.detachCapabilities(p)
 	if s.current == p {
@@ -1453,7 +1479,10 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 	if s.operation != nil {
 		return p.reply(c, "busy", "operation_active")
 	}
-	if _, supervised := p.conn.(*supervisedRelayConn); supervised {
+	if s.baseDefinitionRequired(p) {
+		return p.reply(c, "not_ready", "definition_required")
+	}
+	if _, supervised := p.conn.(*supervisedRelayConn); supervised && !(s.baseTurnApplies(p) && s.activeBaseDefinition() != nil) {
 		selection := s.activities.selection
 		if !p.corePublicationReady() || !selection.hasCore() || selection.core != p.coreRelay.binding {
 			return p.replyAndStatus(c, "not_ready", "context_changed")
@@ -1735,6 +1764,7 @@ func (s *voiceService) end() {
 	s.finishInput()
 	s.retirePilot()
 	if p := s.current; p != nil {
+		p.baseCapture = nil
 		p.rejectedHealthRequests = nil
 		p.retireAfterBusy = nil
 		p.delivery = nil
@@ -1765,6 +1795,8 @@ func (s *voiceService) end() {
 }
 
 func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
+	base := p.baseCapture
+	p.baseCapture = nil
 	op := s.operation
 	if op == nil || op.provider == nil {
 		return p.reply(c, "not_ready", "provider_unavailable")
@@ -1774,6 +1806,10 @@ func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
 		return p.replyAndStatus(c, "capacity", "output_capacity")
 	}
 	if op.writes != nil {
+		if s.input.base != nil && !s.input.base.author.active() {
+			s.discardStaging(s.input)
+			return p.reply(c, "not_ready", "definition_required")
+		}
 		if s.requiresActivityCaptureEvidence() && (!s.input.captureAudible || s.input.captureBytes < 4800) {
 			if err := p.reply(c, "not_ready", "provider_input_failed"); err != nil {
 				return err
@@ -1782,13 +1818,30 @@ func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
 			return nil
 		}
 		s.input.reply = &c
+		in := s.input
 		s.queueTransition(providerCommit)
+		if s.input == in && in.transition == providerCommit {
+			s.sendBaseAdmission(in.base, in.token, in.utterance)
+		}
 		return nil
 	}
 	s.nextToken++
 	g := s.reserveGeneration(s.nextToken, p)
 	g.reply = &c
-	g.clientTurn = s.clientActivityTurn(p)
+	g.base = base
+	if base != nil {
+		if !base.author.active() {
+			s.finishGeneration()
+			return p.reply(c, "not_ready", "definition_required")
+		}
+		s.sendBaseAdmission(base, g.token, c.num("utterance_id"))
+		if !base.author.active() || s.generation != g {
+			s.finishGeneration()
+			return nil
+		}
+	} else {
+		g.clientTurn = s.clientActivityTurn(p)
+	}
 	if g.clientTurn != nil {
 		s.submitDeterministicActivity(op, g, pcm)
 	} else {
@@ -1829,8 +1882,8 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) {
 	s.retirePilot()
 	s.nextToken++
 	routing, _ := c.data["context"].(map[string]any)
-	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch, routing: routing}
-	if capture := s.config.turnPolicy.Capture; capture != nil && s.config.mode == "general" {
+	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch, routing: routing, base: s.baseForInput(p)}
+	if capture := s.config.turnPolicy.Capture; capture != nil && s.config.mode == "general" && s.input.base == nil {
 		s.input.preference = capture()
 	}
 	waiting := s.operation.interrupt.waiting
@@ -1850,7 +1903,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) {
 			s.operation.observeSharedFlight(current)
 		}
 	}
-	if r := s.programRequest; r != nil && r.armed && p == r.origin && p.epoch == r.epoch {
+	if r := s.programRequest; s.input.base == nil && r != nil && r.armed && p == r.origin && p.epoch == r.epoch {
 		if r.clarification != nil && !s.savedProgramClarificationCurrent(r) {
 			s.programRequest = nil
 			return
@@ -1904,7 +1957,9 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	id := providerActionID{kind: kind, turn: in.token}
 	var dcs *dcsTurn
 	if kind == providerCommit {
-		in.clientTurn = s.clientActivityTurn(in.origin)
+		if in.base == nil {
+			in.clientTurn = s.clientActivityTurn(in.origin)
+		}
 		if owner := s.operation.activityOwner; owner != nil && (in.clientTurn == nil || in.clientTurn.activity != owner) {
 			s.loseReason("activity_owner_required")
 			return
@@ -1973,6 +2028,7 @@ func (s *voiceService) finishDiscard(in *inputLease) {
 }
 
 func (s *voiceService) retireInput(p *voiceAttachment, replying bool) {
+	p.baseCapture = nil
 	if s.pilot != nil && s.pilot.origin == p {
 		s.retirePilot()
 	}
@@ -2070,10 +2126,12 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				s.post(s.ctx, providerFailure{operation: op})
 				return
 			}
-			if op.activityOwner != nil {
+			dcs, _ := action.route.(*dcsTurn)
+			if dcs != nil && dcs.base != nil && (action.kind == providerCommit || action.kind == providerCreate) {
+				action.dispatch.requireAuthorization(func() bool { return op.activityAuthorized() && dcs.base.author.active() })
+			} else if op.activityOwner != nil {
 				action.dispatch.requireAuthorization(op.activityAuthorized)
 			}
-			dcs, _ := action.route.(*dcsTurn)
 			if action.tool != nil && dcs != nil && dcs.actionAuthorityRevoked() {
 				return
 			}
@@ -2245,6 +2303,13 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		}
 		return
 	}
+	if in.base != nil && !in.base.author.active() && !s.config.respondsOnCommit {
+		dcs.retire()
+		if p.reply(*in.reply, "not_ready", "definition_required") != nil {
+			s.detach(p)
+		}
+		return
+	}
 	if err := p.reply(*in.reply, "ok", "output_active"); err != nil {
 		if clientTurn != nil {
 			clientTurn.cancel()
@@ -2266,6 +2331,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		g.activityRevision, g.activityCore, g.activityPublication = dcs.catalog.revision, dcs.catalog.core, dcs.catalog.publication
 	}
 	g.dcs = dcs
+	g.base = in.base
 	g.clientTurn = clientTurn
 	g.programReply = in.programReply
 	if g.programReply != nil {

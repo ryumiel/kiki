@@ -6,7 +6,14 @@ mod bootstrap_file;
 mod bridge;
 mod client;
 #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
-pub use client::{ClientActivityInvocation, ClientActivityModule, ClientActivityOperation, ClientState};
+pub use client::{
+    BaseDefinition, BaseDefinitionIdentity, BaseDefinitionObservation, BaseDefinitionOperation,
+    BaseDefinitionStatusTool,
+};
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+pub use client::{
+    ClientActivityInvocation, ClientActivityModule, ClientActivityOperation, ClientState,
+};
 
 mod client_state;
 #[cfg(any(windows, target_os = "macos"))]

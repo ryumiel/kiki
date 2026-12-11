@@ -200,6 +200,12 @@ func (d relayPayloadPolicy) decodeShared(line []byte, shared bool) (command, err
 	if isActivityCommand(kind) {
 		return d.decodeActivityCommand(line, m, kind, shared)
 	}
+	if kind == baseDefinitionRequest {
+		if !shared || !uniqueCapabilityFields(line) || !validBaseDefinitionRequest(m) {
+			return command{}, errWire
+		}
+		return command{kind: kind, data: m}, nil
+	}
 	if ((shared && kind == "hello") || kind == confirmationGet || kind == confirmationSet || kind == voiceSelect || kind == "manual_core_auth_begin" || kind == "manual_core_auth_prove") && !uniqueVoiceFields(line) {
 		return command{}, errWire
 	}

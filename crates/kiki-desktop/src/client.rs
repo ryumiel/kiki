@@ -8,6 +8,12 @@ pub use crate::client_transport::client_activity_transport::{
     Operation as ClientActivityOperation,
 };
 #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+pub use crate::client_transport::client_base_definition::{
+    Definition as BaseDefinition, Identity as BaseDefinitionIdentity,
+    Observation as BaseDefinitionObservation, Operation as BaseDefinitionOperation,
+    StatusTool as BaseDefinitionStatusTool,
+};
+#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
 use crate::client_transport::{ClientTransport, Command, Endpoint, OwnedEffectKind};
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
@@ -93,6 +99,55 @@ pub(crate) fn requested_training_change(
 }
 
 impl ClientState {
+    /// Author a base definition on the current protected attachment.
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    pub async fn client_base_definition(
+        &self,
+        operation: BaseDefinitionOperation,
+    ) -> Result<serde_json::Value, DesktopCommandError> {
+        let (transport, epoch, conversation) = self.base_definition_attachment()?;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        transport.send(Command::BaseDefinition(
+            epoch,
+            conversation,
+            operation,
+            send,
+        ))?;
+        receive
+            .await
+            .map_err(|_| denied("Rio did not confirm the base definition"))?
+    }
+
+    /// Drain source observations confirmed by the current attachment's admissions.
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    pub async fn take_base_definition_observations(
+        &self,
+    ) -> Result<Vec<BaseDefinitionObservation>, DesktopCommandError> {
+        let (transport, epoch, conversation) = self.base_definition_attachment()?;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        transport.send(Command::BaseObservations(epoch, conversation, send))?;
+        receive
+            .await
+            .map_err(|_| denied("The Rio attachment changed"))?
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
+    fn base_definition_attachment(
+        &self,
+    ) -> Result<(Arc<ClientTransport>, String, String), DesktopCommandError> {
+        let transport = self
+            .transport
+            .lock()
+            .clone()
+            .ok_or_else(|| denied("Connect to a shared Rio conversation"))?;
+        let epoch = self.inner.attachment_epoch();
+        let conversation = self
+            .snapshot()
+            .shared_conversation_id
+            .ok_or_else(|| denied("Connect to a shared Rio conversation"))?;
+        Ok((transport, epoch, conversation))
+    }
+
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub(crate) fn training_owner(&self) -> crate::client_state::TrainingOwner {
         self.inner.training_owner()

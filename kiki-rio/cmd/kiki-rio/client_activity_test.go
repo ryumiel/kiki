@@ -157,6 +157,11 @@ func runClientActivityJourney(t *testing.T, ctx context.Context, profile pairing
 
 func runNativeClientActivityJourney(t *testing.T, frontend string, invitation lifecycle.Invitation, trainingProfile string) string {
 	t.Helper()
+	return runNativeConversationJourney(t, frontend, invitation, trainingProfile, false)
+}
+
+func runNativeConversationJourney(t *testing.T, frontend string, invitation lifecycle.Invitation, trainingProfile string, base bool) string {
+	t.Helper()
 	root := filepath.Join(t.TempDir(), "A")
 	if trainingProfile != "" {
 		root = trainingProfile
@@ -259,6 +264,48 @@ func runNativeClientActivityJourney(t *testing.T, frontend string, invitation li
 		}
 		return view["shared_voice_role"] == "owner" && view["input_ready"] == true && view["output_ready"] == true
 	})
+	if base {
+		want := func(op, result string) map[string]any {
+			t.Helper()
+			frame := request("base "+op, "base")["result"].(map[string]any)
+			if frame["result"] != result {
+				t.Fatalf("base %s = %v, want %s", op, frame, result)
+			}
+			return frame
+		}
+		want("status", "definition_required")
+		write("start")
+		if frame := event("start"); frame["ok"] != false || frame["snapshot"].(map[string]any)["operation_active"] != false {
+			t.Fatalf("voice was admitted without a definition: %v", frame)
+		}
+		want("empty", "ok")
+		request("start", "start")
+		a := want("replace-a", "ok")
+		request("press", "press")
+		want("replace-b", "ok")
+		request("release", "release")
+		waitFor(func(frame map[string]any) bool {
+			return frame["media"].(map[string]any)["played_samples"] == float64(481)
+		})
+		write("base observations")
+		observed := event("base")["observations"].([]any)
+		if len(observed) != 1 {
+			t.Fatalf("native observed %d admissions, want one", len(observed))
+		}
+		fact := observed[0].(map[string]any)
+		if fact["revision"] != a["revision"] || fact["incarnation"] != a["incarnation"] || fact["source_snapshot"].(map[string]any)["version"] != "replace-a" {
+			t.Fatalf("native returned the wrong captured snapshot: %v", fact)
+		}
+		want("retire", "ok")
+		want("status", "definition_required")
+		input.Close()
+		waited = true
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("native base-definition worker: %v", err)
+		}
+		t.Log("built Rio and Rust Frontend exercised empty definition, protected registration, capture across replacement, playback, and retirement")
+		return ""
+	}
 	var incarnation string
 	if trainingProfile != "" {
 		result := request("workspace training-start", "workspace")["result"].(map[string]any)

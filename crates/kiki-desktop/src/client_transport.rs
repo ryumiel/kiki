@@ -12,6 +12,8 @@ use kiki_desktop_contracts::activity::{self, ActivityClient, SnapshotEffect};
 use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
 #[path = "client_activity_transport.rs"]
 pub(crate) mod client_activity_transport;
+#[path = "client_base_definition.rs"]
+pub(crate) mod client_base_definition;
 #[path = "client_training.rs"]
 mod client_training;
 #[cfg(windows)]
@@ -203,6 +205,17 @@ pub(crate) enum Command {
         String,
         client_activity_transport::Operation,
         OwnedReply<Value>,
+    ),
+    BaseDefinition(
+        String,
+        String,
+        client_base_definition::Operation,
+        OwnedReply<Value>,
+    ),
+    BaseObservations(
+        String,
+        String,
+        OwnedReply<Vec<client_base_definition::Observation>>,
     ),
     Activity(
         String,
@@ -826,6 +839,7 @@ struct Worker {
     clock_offset: Option<Option<i32>>,
     catalog_refresh: Option<(i32, String)>,
     activities: ActivityClient,
+    base_definition: client_base_definition::Client,
     activity_exchange: Option<ActivityExchange>,
     #[cfg(windows)]
     catalogs: saved_catalogs::SavedCatalogs,
@@ -962,6 +976,7 @@ impl Worker {
             clock_offset: None,
             catalog_refresh: None,
             activities: ActivityClient::default(),
+            base_definition: client_base_definition::Client::default(),
             activity_exchange: None,
             #[cfg(windows)]
             catalogs: Default::default(),
@@ -1337,7 +1352,8 @@ impl Worker {
                 voice_handoff::FEATURE,
                 activity::FEATURE,
                 device_capabilities::SAVED_PROGRAMS,
-                device_capabilities::SAVED_SHORTCUTS
+                device_capabilities::SAVED_SHORTCUTS,
+                client_base_definition::FEATURE
             ]);
         }
         #[cfg(windows)]
@@ -1425,6 +1441,17 @@ impl Worker {
             }
             Command::ClientActivity(epoch, conversation, operation, reply) => {
                 self.issue_client_activity(&epoch, &conversation, operation, reply);
+            }
+            Command::BaseDefinition(epoch, conversation, operation, reply) => {
+                self.issue_base_definition(&epoch, &conversation, operation, reply);
+            }
+            Command::BaseObservations(epoch, conversation, reply) => {
+                let result = if self.owns_base_conversation(&epoch, &conversation) {
+                    Ok(self.base_definition.take_observations())
+                } else {
+                    Err(unavailable("The displayed Rio conversation changed"))
+                };
+                let _ = reply.send(result);
             }
             Command::Activity(epoch, conversation, operation, reply) => {
                 if reply.is_closed() {
@@ -2474,6 +2501,81 @@ impl Worker {
         }
     }
 
+    fn owns_base_conversation(&self, epoch: &str, conversation: &str) -> bool {
+        self.base_definition.available
+            && self.snapshot.owns_authorized_attachment(epoch)
+            && self
+                .shared_cursor
+                .ready()
+                .is_some_and(|(id, _)| id == conversation)
+    }
+
+    fn issue_base_definition(
+        &mut self,
+        epoch: &str,
+        conversation: &str,
+        operation: client_base_definition::Operation,
+        reply: OwnedReply<Value>,
+    ) {
+        if reply.is_closed() {
+            return;
+        }
+        if !self.owns_base_conversation(epoch, conversation)
+            || self.base_definition.pending.is_some()
+        {
+            let _ = reply.send(Err(unavailable(
+                "Rio base definition authoring is unavailable or busy",
+            )));
+            return;
+        }
+        let (payload, request) = match operation.prepare(conversation) {
+            Ok(prepared) => prepared,
+            Err(reason) => {
+                let _ = reply.send(Err(unavailable(reason)));
+                return;
+            }
+        };
+        match self.issue(client_base_definition::REQUEST, payload, None) {
+            Ok(id) => {
+                self.base_definition.pending =
+                    Some(client_base_definition::Pending { id, reply, request })
+            }
+            Err(()) => {
+                let _ = reply.send(Err(unavailable(
+                    "Could not send the Rio base definition request",
+                )));
+            }
+        }
+    }
+
+    fn receive_base_definition(&mut self, frame: Value) {
+        if !self.base_definition.available
+            || !self
+                .shared_cursor
+                .ready()
+                .is_some_and(|(id, _)| frame["conversation_id"] == id)
+        {
+            return;
+        }
+        if frame["type"] == "base_definition_admission" {
+            self.base_definition.observe(&frame);
+        } else if self
+            .base_definition
+            .pending
+            .as_ref()
+            .is_some_and(|pending| frame["request_id"] == pending.id)
+        {
+            let pending = self
+                .base_definition
+                .pending
+                .take()
+                .expect("matched base request");
+            self.pending.remove(&pending.id);
+            self.base_definition.confirmed(pending.request, &frame);
+            let _ = pending.reply.send(Ok(frame));
+        }
+    }
+
     fn receive_client_activity(&mut self, frame: Value) {
         let Some(id) = frame["request_id"]
             .as_i64()
@@ -2940,8 +3042,13 @@ impl Worker {
             FrameKind::Restart => {
                 self.client_activity.reset_conversation();
                 self.training.reset(false);
-                self.pending
-                    .retain(|_, request| request.kind != client_activity_transport::REQUEST);
+                self.base_definition.reset();
+                self.pending.retain(|_, request| {
+                    !matches!(
+                        request.kind,
+                        client_activity_transport::REQUEST | client_base_definition::REQUEST
+                    )
+                });
                 self.finish_activity(Err(unavailable("The Rio conversation restarted")));
                 self.clear_shared_display(Some(conversation));
                 self.project_shared_operation(&event["state"]);
@@ -3546,6 +3653,9 @@ impl Worker {
             kind if DeviceCapabilities::is_frame(kind) => self.receive_device_capability(&value),
             "activity_state" | "activity_reply" => self.receive_activity(&value),
             "client_activity_reply" => self.receive_client_activity(value),
+            "base_definition_reply" | "base_definition_admission" => {
+                self.receive_base_definition(value)
+            }
             "client_activity_fact" => {
                 if self
                     .shared_cursor
@@ -3876,6 +3986,15 @@ impl Worker {
             self.voice_handoff_negotiated = voice_handoff::negotiated(self.shared_stream, &value);
             self.activities = ActivityClient::from_hello(self.shared_stream, &value);
             self.client_activity.negotiate(self.shared_stream, &value);
+            self.base_definition.available = self.shared_stream
+                && !self.endpoint.observes_training()
+                && value["optional_features"]
+                    .as_array()
+                    .is_some_and(|features| {
+                        features
+                            .iter()
+                            .any(|id| id == client_base_definition::FEATURE)
+                    });
             self.training.negotiate(self.shared_stream, &value);
             if self.endpoint.observes_training()
                 && !value["optional_features"]
@@ -5594,6 +5713,7 @@ impl Worker {
         self.confirmation_available = false;
         self.device_capabilities = DeviceCapabilities::default();
         self.client_activity.disconnected();
+        self.base_definition = client_base_definition::Client::default();
         self.training.reset(true);
         self.catalog_refresh = None;
         self.clock_offset = None;
@@ -5681,6 +5801,7 @@ impl Drop for Worker {
 
 fn recovery_guidance(reason: &str) -> Option<String> {
     match reason {
+        "definition_required" => Some("Register a base definition with Rio before starting conversation.".into()),
         "activity_owner_required" => Some(
             "Connect a Training-capable Frontend to a protected Rio profile and select Flight Training before voice Start.".into(),
         ),

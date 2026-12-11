@@ -19,6 +19,13 @@ func (t *dcsTurn) turnContext() context.Context {
 }
 
 func (t *dcsTurn) interactionContext(first, followup, readFollowup bool) *interaction.TurnContext {
+	if t.base != nil {
+		definition := t.base.definition
+		if !first || followup {
+			definition.Tools, definition.LocalProposals = []object{}, nil
+		}
+		return &interaction.TurnContext{Registered: true, Definition: definition}
+	}
 	tools := t.availableTools(followup, readFollowup)
 	if t.catalog != nil && t.catalog.registered {
 		instructions := t.catalog.instructions
@@ -55,6 +62,9 @@ func (t *dcsTurn) contextUpdate(previous uint64) (uint64, string) {
 }
 
 func (t *dcsTurn) sessionInstructions() (string, bool) {
+	if t.base != nil {
+		return t.base.definition.Instructions, true
+	}
 	if t.catalog != nil {
 		return "", false
 	}
@@ -111,6 +121,9 @@ func (t *dcsTurn) discardResultHistory(call dcsToolCall) bool {
 }
 
 func (t *dcsTurn) bindCall(call *dcsToolCall) bool {
+	if t.base != nil {
+		return false
+	}
 	if t.catalog != nil {
 		return t.catalog.bind(call)
 	}

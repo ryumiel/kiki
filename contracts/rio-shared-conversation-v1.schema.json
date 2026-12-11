@@ -7,6 +7,7 @@
     "client": {
       "oneOf": [
         { "$ref": "#/definitions/activity_request" },
+        { "$ref": "#/definitions/base_definition_request" },
         { "$ref": "#/definitions/client_activity_request" },
         { "$ref": "#/definitions/core_relay_publish_v2" },
         { "$ref": "#/definitions/saved_catalog_refresh_reply" },
@@ -97,6 +98,8 @@
       "oneOf": [
         { "$ref": "#/definitions/activity_reply" },
         { "$ref": "#/definitions/client_activity_reply" },
+        { "$ref": "#/definitions/base_definition_reply" },
+        { "$ref": "#/definitions/base_definition_admission" },
         { "$ref": "#/definitions/client_activity_fact" },
         { "$ref": "#/definitions/activity_state" },
         { "$ref": "#/definitions/core_relay_publish_reply" },
@@ -373,6 +376,141 @@
         "user_profile": { "type": "string", "format": "kiki-prompt-utf8" },
         "ai_persona": { "type": "string", "format": "kiki-prompt-utf8" }
       },
+      "additionalProperties": false
+    },
+    "base_definition_request": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "base_definition_request" },
+        "request_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "conversation_id": { "$ref": "#/definitions/conversation_id" },
+        "op": { "enum": ["status", "register", "replace", "retire"] },
+        "expected_incarnation": { "$ref": "#/definitions/conversation_id" },
+        "expected_revision": { "$ref": "#/definitions/conversation_id" },
+        "definition": { "$ref": "#/definitions/base_definition" }
+      },
+      "required": ["type", "request_id", "conversation_id", "op"],
+      "oneOf": [
+        {
+          "properties": {
+            "op": { "const": "status" },
+            "definition": false,
+            "expected_incarnation": false,
+            "expected_revision": false
+          }
+        },
+        {
+          "properties": {
+            "op": { "const": "register" },
+            "expected_incarnation": false,
+            "expected_revision": false
+          },
+          "required": ["definition"]
+        },
+        {
+          "properties": { "op": { "const": "replace" } },
+          "required": [
+            "definition",
+            "expected_incarnation",
+            "expected_revision"
+          ]
+        },
+        {
+          "properties": { "op": { "const": "retire" }, "definition": false },
+          "required": ["expected_incarnation", "expected_revision"]
+        }
+      ],
+      "additionalProperties": false
+    },
+    "base_definition": {
+      "type": "object",
+      "properties": {
+        "instructions": {
+          "type": "string",
+          "maxLength": 8192,
+          "pattern": "^[^\\u0000]*$"
+        },
+        "tools": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+              "description": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "^[^\\u0000]+$"
+              },
+              "primitive": { "const": "conversation_status" }
+            },
+            "required": ["name", "description", "primitive"],
+            "additionalProperties": false
+          }
+        },
+        "output_profile": { "const": "provider_audio" },
+        "source_token": { "$ref": "#/definitions/base_source_token" }
+      },
+      "required": ["instructions", "tools", "output_profile"],
+      "additionalProperties": false
+    },
+    "base_source_token": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\u0000]+$"
+    },
+    "base_definition_reply": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "base_definition_reply" },
+        "request_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "conversation_id": { "$ref": "#/definitions/conversation_id" },
+        "result": {
+          "enum": ["ok", "definition_required", "conflict", "stale"]
+        },
+        "incarnation": { "$ref": "#/definitions/conversation_id" },
+        "revision": { "$ref": "#/definitions/conversation_id" }
+      },
+      "required": ["type", "request_id", "conversation_id", "result"],
+      "oneOf": [
+        { "properties": { "incarnation": false, "revision": false } },
+        {
+          "properties": { "result": { "const": "ok" } },
+          "required": ["incarnation", "revision"]
+        }
+      ],
+      "additionalProperties": false
+    },
+    "base_definition_admission": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "base_definition_admission" },
+        "conversation_id": { "$ref": "#/definitions/conversation_id" },
+        "turn": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
+        "input_id": { "type": "integer", "minimum": 1, "maximum": 2147483647 },
+        "incarnation": { "$ref": "#/definitions/conversation_id" },
+        "revision": { "$ref": "#/definitions/conversation_id" },
+        "source_token": { "$ref": "#/definitions/base_source_token" }
+      },
+      "required": [
+        "type",
+        "conversation_id",
+        "turn",
+        "input_id",
+        "incarnation",
+        "revision"
+      ],
       "additionalProperties": false
     },
     "client_activity_request": {
