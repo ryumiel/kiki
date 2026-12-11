@@ -98,7 +98,7 @@ func TestTimerResultUsesTurnVersionForSharedAndDirect(t *testing.T) {
 				call.publicationTool = &publishedTool{descriptor: object{"id": "start_mission_timer"}}
 			}
 			op := &voiceOperation{dcsMissionVersion: 1, application: &integrationOperation{Timers: coremodule.MissionTimers[*dcsToolCall]{PendingStarts: map[*dcsToolCall]bool{call: true}}}}
-			g := &generation{retired: true, dcs: &dcsTurn{missionVersion: 0}}
+			g := &generation{retired: true, dcs: &dcsTurn{missionVersion: 0}, tools: toolInvocations{active: call, retired: true}}
 			s := &voiceService{operation: op}
 			op.fixtureApplication()
 			s.onDCSToolResult(dcsToolResult{operation: op, generation: g, call: call, result: object{"outcome": "executed", "timer_id": "new"}})
@@ -107,7 +107,8 @@ func TestTimerResultUsesTurnVersionForSharedAndDirect(t *testing.T) {
 			}
 			op.fixtureApplication().Timers.PendingStarts[call] = true
 			op.changeMission()
-			s.onDCSToolResult(dcsToolResult{operation: op, generation: g, call: call, result: object{"outcome": "executed", "timer_id": "old"}})
+			oldTurn := &generation{retired: true, dcs: g.dcs, tools: toolInvocations{active: call, retired: true}}
+			s.onDCSToolResult(dcsToolResult{operation: op, generation: oldTurn, call: call, result: object{"outcome": "executed", "timer_id": "old"}})
 			if len(op.fixtureApplication().Timers.Reminders) != 0 {
 				t.Fatal("old mission timer was restored after transition")
 			}

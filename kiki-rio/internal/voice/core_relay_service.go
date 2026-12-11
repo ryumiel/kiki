@@ -495,6 +495,9 @@ func (s *voiceService) bindActivityGeneration(g *generation, p *voiceAttachment)
 func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, call *dcsToolCall, reserved bool) {
 	trace := newConversationID()
 	finish := func(result string, output object) {
+		if !g.tools.settle(call) {
+			return
+		}
 		if call.reservesOutcome(g.dcs) && (result == "executed" || result == "unknown") {
 			g.publishedActionSettled = true
 		}
@@ -545,7 +548,7 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 			}
 			return
 		}
-		s.onDCSToolResult(event)
+		s.applyDCSToolResult(event)
 	}
 	registered := call.publicationTool
 	var args object
@@ -555,7 +558,7 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 	}
 	if registered.device != nil {
 		if registered.descriptor["id"] != deviceClockCapability && (s.pilot == nil || !s.pilot.published) && g.deviceReadTimer == nil {
-			g.deviceRead = call
+			g.tools.waitForPilot()
 			g.deviceReadTimer = time.AfterFunc(time.Second, func() { s.post(s.ctx, deviceReadExpired{g, call}) })
 			return
 		}

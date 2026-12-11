@@ -300,7 +300,6 @@ func TestInterruptedTimerStartsSettleOutOfOrder(t *testing.T) {
 	op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*dcsToolCall]{PendingStarts: map[*dcsToolCall]bool{first: true, second: true}}}}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
-	retired := &generation{retired: true, dcs: &dcsTurn{}}
 	for _, id := range []string{"first", "second", "unrelated"} {
 		s.onTimerExpired(timerExpired{operation: op, timerID: id, kind: "mission"})
 	}
@@ -308,6 +307,7 @@ func TestInterruptedTimerStartsSettleOutOfOrder(t *testing.T) {
 		call *dcsToolCall
 		id   string
 	}{{second, "second"}, {first, "first"}} {
+		retired := &generation{retired: true, dcs: &dcsTurn{}, tools: toolInvocations{active: entry.call, retired: true}}
 		s.onDCSToolResult(dcsToolResult{operation: op, generation: retired, call: entry.call, result: object{"outcome": "executed", "timer_id": entry.id}})
 		s.onTimerExpired(timerExpired{operation: op, timerID: entry.id, kind: "mission"})
 	}

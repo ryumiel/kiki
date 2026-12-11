@@ -218,7 +218,7 @@ func TestFailedProofDoesNotFenceNextTurn(t *testing.T) {
 	}
 	op := &voiceOperation{dcsCurrent: &baseline, dcsLast: &baseline}
 	s := &voiceService{operation: op}
-	s.onDCSToolResult(dcsToolResult{operation: op, generation: &generation{dcs: old, retired: true}, call: &call, result: result})
+	s.onDCSToolResult(dcsToolResult{operation: op, generation: &generation{dcs: old, retired: true, tools: toolInvocations{active: &call, retired: true}}, call: &call, result: result})
 	if op.dcsFenced != nil || op.dcsCurrent != &baseline {
 		t.Fatal("malformed proof fenced the current flight")
 	}

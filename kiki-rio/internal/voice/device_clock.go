@@ -111,10 +111,9 @@ type realtimeToolReply struct {
 }
 
 func (s *voiceService) dispatchDeviceClock(g *generation, callID string) {
-	if g.clockUsed || g.terminal || g.base == nil && g.clock.publication == nil {
+	if g.terminal || g.base == nil && g.clock.publication == nil || !g.tools.startClock(callID) {
 		return
 	}
-	g.clockUsed = true
 	// This provider response is already complete. If the capture retires
 	// while waiting for its clock, the next response is still cancellable.
 	g.response = ""
@@ -122,7 +121,7 @@ func (s *voiceService) dispatchDeviceClock(g *generation, callID string) {
 	answer := func(result string, output object) {
 		p := g.origin
 		_, attached := s.peers[p]
-		if !attached || s.operation == nil || s.generation != g || g.retired || s.current != p || p.epoch != g.epoch {
+		if !g.tools.settleClock(callID) || !attached || s.operation == nil || s.generation != g || g.retired || s.current != p || p.epoch != g.epoch {
 			return
 		}
 		response := object{"result": result}
@@ -164,7 +163,7 @@ func (s *voiceService) dispatchDeviceClock(g *generation, callID string) {
 }
 
 func (s *voiceService) retireQueuedClockReads(g *generation) {
-	if !g.clockUsed || g.base == nil {
+	if !g.tools.clockUsed || g.base == nil {
 		return
 	}
 	for _, call := range s.capabilityCalls {
