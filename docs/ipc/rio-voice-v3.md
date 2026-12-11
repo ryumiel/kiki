@@ -262,7 +262,9 @@ Realtime General requires an authorized definition. Before registration and
 after retirement, Rio reports `definition_required`. A legacy attachment that
 negotiates non-shared framing receives `protected_shared_required` in its v3
 hello reply. Pair through a current native Frontend to use realtime voice.
-Deterministic fixtures retain their non-shared transport.
+Deterministic fixtures retain their non-shared transport. If a driven
+activity loses its owner, Rio reports `activity_unavailable` on Start. Select
+a fresh activity or restart the conversation and supply a General definition.
 
 One authenticated attachment authors the definition for a conversation. A second
 registration conflicts while it is active. The same author can replace or

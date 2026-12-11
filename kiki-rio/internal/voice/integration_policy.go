@@ -33,7 +33,9 @@ func WithIntegrationPolicy(ctx context.Context, policy IntegrationPolicy) contex
 }
 
 func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
-	cfg.clientPolicy, _ = ctx.Value(clientPolicyKey{}).(bool)
+	if required, _ := ctx.Value(clientPolicyKey{}).(bool); required {
+		cfg.clientPolicy = true
+	}
 	if cfg.turnPolicy.Define == nil {
 		cfg.turnPolicy = interaction.PolicyFrom(ctx)
 	}

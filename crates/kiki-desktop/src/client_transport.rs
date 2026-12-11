@@ -6228,6 +6228,9 @@ fn recovery_guidance(reason: &str) -> Option<String> {
         "configure_native_provider" | "provider_unavailable" | "PROVIDER_LOST" => Some(format!(
             "Rio provider unavailable ({reason}). Check the provider configuration, credentials/authentication and connection in Rio, then explicitly Start a new operation."
         )),
+        "activity_unavailable" => Some(
+            "Activity owner unavailable. Select an activity or restart the conversation to start General.".into(),
+        ),
         "activity_playback_unavailable" => Some(
             "Activity playback unavailable. Check the activity's voice service, then explicitly Start a new operation.".into(),
         ),

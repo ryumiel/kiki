@@ -1552,6 +1552,10 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		}
 	}
 	activityOwner := s.drivenActivity()
+	if selected := s.activities.client; s.config.clientPolicy &&
+		(s.activities.unavailableClient != "" || selected != nil && selected.definition.driven && activityOwner == nil) {
+		return p.replyAndStatus(c, "not_ready", "activity_unavailable")
+	}
 	if activityOwner != nil && !activityOwner.ownerAuthorized() {
 		return p.replyAndStatus(c, "not_ready", "activity_owner_required")
 	}
