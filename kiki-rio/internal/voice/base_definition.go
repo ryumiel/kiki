@@ -196,12 +196,12 @@ func (s *voiceService) retireBaseDefinition(author *baseAuthor) {
 		if in.transition == 0 {
 			s.abortCapture(in)
 		}
-		s.retireInput(in.origin, true)
-	}
-	if p := s.current; p != nil && p.baseCapture != nil && p.baseCapture.author == author {
-		p.discardInput()
+		if in.transition != providerCommit || in.transitionDispatch.cancel() {
+			s.retireInput(in.origin, true)
+		}
 	}
 	if g := s.generation; g != nil && g.base != nil && g.base.author == author && g.createDispatch != nil && g.createDispatch.cancel() {
+		s.rememberRetiredDCSItem(g.dcsInputItem)
 		s.finishGeneration()
 	}
 }
@@ -212,13 +212,6 @@ func (s *voiceService) baseTurnApplies(p *voiceAttachment) bool {
 
 func (s *voiceService) baseDefinitionRequired(p *voiceAttachment) bool {
 	return s.baseTurnApplies(p) && (s.baseRequired || p.baseSession) && s.activeBaseDefinition() == nil
-}
-
-func (s *voiceService) baseForInput(p *voiceAttachment) *baseDefinition {
-	if s.baseTurnApplies(p) {
-		return s.activeBaseDefinition()
-	}
-	return nil
 }
 
 func (s *voiceService) sendBaseAdmission(d *baseDefinition, turn uint64, input int) {
@@ -234,6 +227,9 @@ func (s *voiceService) sendBaseAdmission(d *baseDefinition, turn uint64, input i
 		event["source_token"] = d.sourceToken
 	}
 	if err := d.author.peer.send(event); err != nil {
-		s.detach(d.author.peer)
+		d.author.retire()
+		// The input grant still owns its reply. Process attachment cleanup
+		// after it has finished enqueueing that reply.
+		s.launch(func() { s.post(s.ctx, readEnd{peer: d.author.peer, err: err}) })
 	}
 }

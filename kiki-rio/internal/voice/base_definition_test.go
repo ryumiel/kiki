@@ -7,9 +7,14 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 func TestBaseDefinitionRejectsUnenrolledVoiceOwner(t *testing.T) {
@@ -39,6 +44,22 @@ func TestBaseDefinitionRejectsUnenrolledVoiceOwner(t *testing.T) {
 	}
 }
 
+func TestBaseDefinitionSelectsOneOfTwoPendingAuthors(t *testing.T) {
+	f := newRealtimeFixture(t, func(ln net.Listener) net.Listener {
+		return &capabilityFixtureListener{Listener: ln}
+	})
+	a, conversation := basePeer(t, f.ln)
+	b, _ := basePeer(t, f.ln)
+	request := object{"type": baseDefinitionRequest, "request_id": 2, "conversation_id": conversation, "op": "register", "definition": baseDefinitionFixture("", "")}
+	a.send(request)
+	b.send(request)
+	aReply, bReply := readBaseFixture(a, "base_definition_reply"), readBaseFixture(b, "base_definition_reply")
+	results := map[any]bool{aReply["result"]: true, bReply["result"]: true}
+	if len(results) != 2 || !results["ok"] || !results["conflict"] {
+		t.Fatalf("competing author requests resolved as %v and %v", aReply, bReply)
+	}
+}
+
 func TestBaseDefinitionRevocationFencesUnsentCreate(t *testing.T) {
 	revoked, queued, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
@@ -65,12 +86,12 @@ func TestBaseDefinitionRevocationFencesUnsentCreate(t *testing.T) {
 	op := readBaseFixture(p, "reply")["operation_id"]
 	f.watch(f.peers)
 	p.send(object{"type": "utterance_start", "request_id": 5, "operation_id": op, "utterance_id": 1, "interruption": object{"kind": "none"}})
-	readBaseFixture(p, "reply")
-	sendInputFrame(p, op, 1, 0, testPCM(4, 1))
-	endInput(p, op, 6, 1, 4)
 	if fact := readBaseFixture(p, "base_definition_admission"); fact["source_token"] != nil {
 		t.Fatal("the neutral definition acquired an unsolicited source token")
 	}
+	readBaseFixture(p, "reply")
+	sendInputFrame(p, op, 1, 0, testPCM(4, 1))
+	endInput(p, op, 6, 1, 4)
 	f.wsCommand("input_audio_buffer.append")
 	session := f.wsCommand("session.update")["session"].(object)
 	if session["instructions"] != "" {
@@ -92,6 +113,156 @@ func TestBaseDefinitionRevocationFencesUnsentCreate(t *testing.T) {
 		}
 	case <-time.After(80 * time.Millisecond):
 	}
+}
+
+func TestBaseDefinitionRetirementFencesGrokCommitAfterSetup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	authorCtx, retire := context.WithCancel(ctx)
+	defer retire()
+	peer := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})}}
+	base := &baseDefinition{author: &baseAuthor{peer: peer, ctx: authorCtx, retire: retire}}
+	base.definition.Revision = "fixture-revision"
+	configured := make(chan struct{})
+	unexpected := make(chan []byte, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		_, raw, err := ws.Read(ctx)
+		var config object
+		if err != nil || json.Unmarshal(raw, &config) != nil || config["type"] != "session.update" {
+			return
+		}
+		retire()
+		close(configured)
+		if _, raw, err = ws.Read(ctx); err == nil {
+			unexpected <- raw
+		}
+	}))
+	defer server.Close()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := newRealtimeProvider(ws)
+	provider.grok = true
+	dispatch := &providerDispatch{}
+	dispatch.requireAuthorization(func() bool {
+		select {
+		case <-configured:
+			return base.author.active()
+		case <-ctx.Done():
+			return false
+		}
+	})
+	action := providerAction{providerActionID: providerActionID{kind: providerCommit, turn: 1}, route: &dcsTurn{base: base, ctx: ctx}, dispatch: dispatch}
+	err = provider.writeAction(ctx, action)
+	provider.close()
+	select {
+	case <-configured:
+	default:
+		t.Fatal("configuration never reached the provider before final claim")
+	}
+	if err != context.Canceled || dispatch.started() {
+		t.Fatalf("retired author claimed generation: %v", err)
+	}
+	select {
+	case frame := <-unexpected:
+		t.Fatalf("retired commit reached the provider: %s", frame)
+	default:
+	}
+}
+
+func TestBaseDefinitionRequiredAtDeferredInputGrant(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var reply object
+	epoch := &deliveryEpoch{}
+	media := &voiceAttachment{attachment: &attachment{shared: true, ready: true, send: func(frame object) error { reply = frame; return nil }}, epoch: epoch}
+	author := &baseAuthor{peer: &voiceAttachment{}, ctx: ctx, retire: cancel}
+	correction := &outputCorrection{}
+	waiting := &waitingUtterance{origin: media, epoch: epoch, correction: correction,
+		command: command{kind: "utterance_start", data: object{"request_id": float64(1), "utterance_id": float64(1)}}}
+	operation := &voiceOperation{writes: make(chan providerAction, 1), interrupt: interruptionState{waiting: waiting}}
+	s := &voiceService{config: serviceConfig{mode: "general"}, current: media, operation: operation,
+		baseDefinition: &baseDefinition{author: author}, baseRequired: true}
+	media.session = &s.state
+	media.admit = func(c command) bool { return s.admitInput(media, c) }
+	s.retireBaseDefinition(author)
+	s.advanceInterruption()
+	if operation.interrupt.waiting != waiting || reply != nil {
+		t.Fatal("retirement must settle the output correction first")
+	}
+	correction.resolved = true
+	s.advanceInterruption()
+	if reply["reason"] != "definition_required" || operation.interrupt.waiting != nil || !correction.consumed || media.input != 0 {
+		t.Fatalf("deferred input survived retirement: %v", reply)
+	}
+}
+
+func TestBaseDefinitionRetirementDeletesUnansweredInput(t *testing.T) {
+	queued, release := make(chan struct{}), make(chan struct{})
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &capabilityFixtureListener{Listener: ln}
+	}, nil, func(cfg *serviceConfig) {
+		firstCreate := true
+		cfg.beforeProviderWrite = func(ctx context.Context, id providerActionID) bool {
+			if id.kind == providerCreate && firstCreate {
+				firstCreate = false
+				close(queued)
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+			return ctx.Err() == nil
+		}
+	})
+	media, conversation := basePeer(t, f.ln)
+	author, _ := basePeer(t, f.ln)
+	definition := object{"definition": baseDefinitionFixture("", "")}
+	registered := baseRequest(author, conversation, 2, "register", "ok", definition)
+	media.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	readBaseFixture(media, "reply")
+	media.send(object{"type": "start", "request_id": 3})
+	op := readBaseFixture(media, "reply")["operation_id"]
+	f.watch(f.peers)
+	input := func(request, utterance int) {
+		t.Helper()
+		media.send(object{"type": "utterance_start", "request_id": request, "operation_id": op, "utterance_id": utterance, "interruption": object{"kind": "none"}})
+		readBaseFixture(author, "base_definition_admission")
+		if reply := readBaseFixture(media, "reply"); reply["result"] != "ok" {
+			t.Fatal(reply)
+		}
+		sendInputFrame(media, op, utterance, 0, testPCM(4, 1))
+		endInput(media, op, request+1, utterance, 4)
+		f.wsCommand("input_audio_buffer.append")
+	}
+	input(4, 1)
+	f.wsCommand("session.update")
+	f.wsCommand("input_audio_buffer.commit")
+	f.provider(f.committed("unanswered-base-input"))
+	select {
+	case <-queued:
+	case <-f.ctx.Done():
+		t.Fatal("old response was never queued")
+	}
+	baseRequest(author, conversation, 3, "retire", "ok", object{"expected_incarnation": registered["incarnation"], "expected_revision": registered["revision"]})
+	close(release)
+	baseRequest(author, conversation, 4, "register", "ok", definition)
+	readBaseFixture(media, "reply") // Original input acknowledgement.
+	input(6, 2)
+	if deletion := f.wsCommand("conversation.item.delete"); deletion["item_id"] != "unanswered-base-input" {
+		t.Fatalf("successor did not clear the exact abandoned item: %v", deletion)
+	}
+	f.provider(object{"type": "conversation.item.deleted", "item_id": "unanswered-base-input"})
+	f.wsCommand("session.update")
+	f.wsCommand("input_audio_buffer.commit")
+	f.provider(f.committed("successor-input"))
+	f.wsCommand("response.create")
 }
 
 func basePeer(t *testing.T, listener net.Listener) (peer, any) {
@@ -187,6 +358,7 @@ func TestBaseDefinitionCapturesRevisionAcrossRealtimeAdapters(t *testing.T) {
 			f.watch(f.peers)
 			operationID := started["operation_id"]
 			p.send(object{"type": "utterance_start", "request_id": 7, "operation_id": operationID, "utterance_id": 1, "interruption": object{"kind": "none"}})
+			fact := readBaseFixture(p, "base_definition_admission")
 			if reply := readBaseFixture(p, "reply"); reply["result"] != "ok" {
 				t.Fatal(reply)
 			}
@@ -199,7 +371,6 @@ func TestBaseDefinitionCapturesRevisionAcrossRealtimeAdapters(t *testing.T) {
 			baseRequest(p, conversation, 9, "replace", "conflict", replace)
 			sendInputFrame(p, operationID, 1, 0, testPCM(4, 1))
 			endInput(p, operationID, 10, 1, 4)
-			fact := readBaseFixture(p, "base_definition_admission")
 			if fact["source_token"] != "snapshot-A" || fact["revision"] != a["revision"] || fact["incarnation"] != a["incarnation"] || fact["conversation_id"] != conversation || fact["input_id"] != float64(1) {
 				t.Fatalf("input used the wrong provenance: %v", fact)
 			}

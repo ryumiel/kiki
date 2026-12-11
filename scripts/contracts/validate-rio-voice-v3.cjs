@@ -122,8 +122,17 @@ function validateRioVoiceV3Contract() {
   ) => {
     const validate = ajv.getSchema(contract.$id + "#/definitions/" + direction);
     assert.ok(validate, direction);
+    let accepted = validate(message);
+    if (accepted && contract === sharedSchema) {
+      if (message.type === "base_definition_request" && message.definition) {
+        const names = message.definition.tools.map((tool) => tool.name);
+        accepted = new Set(names).size === names.length;
+      } else if (message.type === "base_definition_admission") {
+        accepted = BigInt(message.turn) <= 0xffff_ffff_ffff_ffffn;
+      }
+    }
     assert.equal(
-      validate(message),
+      accepted,
       expected,
       name + ": " + ajv.errorsText(validate.errors),
     );

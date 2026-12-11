@@ -326,13 +326,8 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		return nil
 	}
 	dcs, _ := route.(*dcsTurn)
-	baseCommit := a.kind == providerCommit && dcs != nil && dcs.base != nil
-	if baseCommit {
-		// A base commit first writes configuration to the provider, even when
-		// model execution waits for a separate response.create.
-		if started, err := a.dispatch.claimBefore(a.cutoff); !started {
-			return err
-		}
+	if dcs != nil && dcs.base != nil && !dcs.base.author.active() {
+		return context.Canceled
 	}
 	if a.kind == providerCommit {
 		// Relay readings are turn-local, including when the next input
@@ -416,10 +411,13 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			return nil
 		}
 	}
-	if !baseCommit {
-		if started, err := claimRealtimeResponse(a, create.followup); !started {
+	if p.grok && a.rioResult != nil && dcs != nil && dcs.base != nil {
+		if err := p.configureGrokTurn(ctx, create.eventID()+"-config", create.definition(a)); err != nil {
 			return err
 		}
+	}
+	if started, err := claimRealtimeResponse(a, create.followup); !started {
+		return err
 	}
 	if a.clockResult != nil {
 		if err := p.writeToolReply(ctx, a.clockResult); err != nil {
@@ -427,13 +425,11 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		}
 	}
 	if a.rioResult != nil {
-		if p.grok && dcs != nil && dcs.base != nil {
-			if err := p.configureGrokTurn(ctx, create.eventID()+"-config", create.definition(a)); err != nil {
-				return err
-			}
-		}
 		if err := p.writeToolReply(ctx, a.rioResult); err != nil {
 			return err
+		}
+		if dcs != nil && dcs.base != nil && !dcs.base.author.active() {
+			return context.Canceled
 		}
 	}
 	switch a.kind {

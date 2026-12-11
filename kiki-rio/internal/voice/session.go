@@ -41,7 +41,7 @@ type attachment struct {
 	afterDrain                    func()
 	revoke                        func(bool) error
 	submit                        func(command, []byte) error
-	admit                         func(command)
+	admit                         func(command) bool
 	dcs                           coreRoute
 	dcsActions                    bool
 	coreStatus                    func() string
@@ -352,12 +352,12 @@ func directTX4Context(routing object) bool {
 }
 
 func (a *attachment) grantInput(c command) error {
+	if a.admit != nil && !a.admit(c) {
+		return a.reply(c, "not_ready", "definition_required")
+	}
 	id := c.num("utterance_id")
 	a.input = id
 	a.session.nextInput = id + 1
-	if a.admit != nil {
-		a.admit(c)
-	}
 	return a.replyAndStatus(c, "ok", "input_admitted")
 }
 

@@ -274,13 +274,14 @@ attachment loss, enrollment revocation, and conversation restart retire that
 incarnation. A subsequent author explicitly registers and receives a fresh
 incarnation. A voice owner can use an active definition without becoming its
 author. The neutral definition has empty instructions and no tools. The initial
-output profile uses existing provider audio, and a definition can bind aliases
-to the read-only conversation status primitive. Rio supplies the primitive's
-argument schema and checks the bound alias and arguments at dispatch.
+output profile uses existing provider audio, and a definition can bind unique
+aliases to the read-only conversation status primitive. Rio supplies the
+primitive's argument schema and checks the bound alias and arguments at dispatch.
 
-Rio holds the admitted input's immutable definition across updates and returns
-the matching admission fact to the author over its protected attachment. The
-fact is outside replay history. The native client associates source tokens with
+Rio captures the immutable definition when it grants input and returns the
+matching fact to the author over its protected attachment at that point. The
+turn identifier is a decimal unsigned 64-bit value. The fact is outside replay
+history. The native client associates source tokens with
 the exact snapshots it published, indexed by revision within the author
 incarnation. It records each matching turn once and discards unmatched facts.
 An admission records the snapshot bound to accepted input. Provider execution

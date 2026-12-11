@@ -75,6 +75,38 @@
       }
     },
     {
+      "id": "base_definition_rejects_duplicate_alias",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "base_definition_request",
+        "request_id": 35,
+        "conversation_id": "00000000000000000000000000000001",
+        "op": "register",
+        "definition": {
+          "instructions": "",
+          "tools": [
+            { "name": "status", "description": "Read status", "primitive": "conversation_status" },
+            { "name": "status", "description": "Check current status", "primitive": "conversation_status" }
+          ],
+          "output_profile": "provider_audio"
+        }
+      }
+    },
+    {
+      "id": "base_definition_admission_rejects_turn_overflow",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "base_definition_admission",
+        "conversation_id": "00000000000000000000000000000001",
+        "turn": "99999999999999999999",
+        "input_id": 1,
+        "incarnation": "00000000000000000000000000000002",
+        "revision": "00000000000000000000000000000004"
+      }
+    },
+    {
       "id": "base_definition_admission",
       "direction": "server",
       "valid": true,

@@ -222,7 +222,6 @@ type voiceAttachment struct {
 	activityObserver         bool
 	publication              *capabilityPublication
 	clientActivity           *clientActivityDefinition
-	baseCapture              *baseDefinition
 	baseSession              bool
 	coreRelay                *attachedCoreRelay
 	endedPlayback            *playbackReceipt
@@ -1021,15 +1020,7 @@ func (s *voiceService) attach(conn net.Conn) bool {
 		revoke: func(ending bool) error { return s.revoke(p, ending) },
 		submit: func(c command, pcm []byte) error { return s.submit(p, c, pcm) },
 	}
-	p.admit = func(c command) {
-		s.fenceClientActivityCapture(p)
-		if s.config.immediate == nil {
-			p.rejectedHealthRequests = nil
-			s.admitInput(p, c)
-		} else {
-			p.baseCapture = s.baseForInput(p)
-		}
-	}
+	p.admit = func(c command) bool { return s.admitInput(p, c) }
 	p.discard = func() { s.retireInput(p, false) }
 	if s.config.immediate == nil {
 		p.stage = s.stageInput
@@ -1764,7 +1755,6 @@ func (s *voiceService) end() {
 	s.finishInput()
 	s.retirePilot()
 	if p := s.current; p != nil {
-		p.baseCapture = nil
 		p.rejectedHealthRequests = nil
 		p.retireAfterBusy = nil
 		p.delivery = nil
@@ -1795,8 +1785,6 @@ func (s *voiceService) end() {
 }
 
 func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
-	base := p.baseCapture
-	p.baseCapture = nil
 	op := s.operation
 	if op == nil || op.provider == nil {
 		return p.reply(c, "not_ready", "provider_unavailable")
@@ -1818,28 +1806,24 @@ func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
 			return nil
 		}
 		s.input.reply = &c
-		in := s.input
 		s.queueTransition(providerCommit)
-		if s.input == in && in.transition == providerCommit {
-			s.sendBaseAdmission(in.base, in.token, in.utterance)
-		}
 		return nil
 	}
-	s.nextToken++
-	g := s.reserveGeneration(s.nextToken, p)
+	var base *baseDefinition
+	turn := s.nextToken + 1
+	if in := s.input; in != nil && in.origin == p {
+		base, turn = in.base, in.token
+		s.finishInput()
+	} else {
+		s.nextToken = turn
+	}
+	if base != nil && !base.author.active() {
+		return p.reply(c, "not_ready", "definition_required")
+	}
+	g := s.reserveGeneration(turn, p)
 	g.reply = &c
 	g.base = base
-	if base != nil {
-		if !base.author.active() {
-			s.finishGeneration()
-			return p.reply(c, "not_ready", "definition_required")
-		}
-		s.sendBaseAdmission(base, g.token, c.num("utterance_id"))
-		if !base.author.active() || s.generation != g {
-			s.finishGeneration()
-			return nil
-		}
-	} else {
+	if base == nil {
 		g.clientTurn = s.clientActivityTurn(p)
 	}
 	if g.clientTurn != nil {
@@ -1877,12 +1861,25 @@ func (s *voiceService) reserveGeneration(token uint64, p *voiceAttachment) *gene
 	return g
 }
 
-func (s *voiceService) admitInput(p *voiceAttachment, c command) {
+func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
+	var base *baseDefinition
+	if s.baseTurnApplies(p) {
+		base = s.activeBaseDefinition()
+		if base == nil && (s.baseRequired || p.baseSession) {
+			return false
+		}
+	}
+	s.fenceClientActivityCapture(p)
+	if s.config.immediate != nil && base == nil {
+		return true
+	}
+	p.rejectedHealthRequests = nil
 	s.dropSavedRefresh()
 	s.retirePilot()
 	s.nextToken++
 	routing, _ := c.data["context"].(map[string]any)
-	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch, routing: routing, base: s.baseForInput(p)}
+	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch, routing: routing, base: base}
+	s.sendBaseAdmission(base, s.input.token, s.input.utterance)
 	if capture := s.config.turnPolicy.Capture; capture != nil && s.config.mode == "general" && s.input.base == nil {
 		s.input.preference = capture()
 	}
@@ -1906,10 +1903,11 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) {
 	if r := s.programRequest; s.input.base == nil && r != nil && r.armed && p == r.origin && p.epoch == r.epoch {
 		if r.clarification != nil && !s.savedProgramClarificationCurrent(r) {
 			s.programRequest = nil
-			return
+			return true
 		}
 		s.input.programReply = r
 	}
+	return true
 }
 
 func (s *voiceService) requiresActivityCaptureEvidence() bool {
@@ -2028,7 +2026,6 @@ func (s *voiceService) finishDiscard(in *inputLease) {
 }
 
 func (s *voiceService) retireInput(p *voiceAttachment, replying bool) {
-	p.baseCapture = nil
 	if s.pilot != nil && s.pilot.origin == p {
 		s.retirePilot()
 	}
@@ -2297,7 +2294,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		}
 		if dcs != nil {
 			dcs.retire()
-			if !dcs.commonOnly {
+			if !dcs.commonOnly || in.base != nil && !s.config.respondsOnCommit {
 				s.rememberRetiredDCSItem(f.item)
 			}
 		}
@@ -2305,6 +2302,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	}
 	if in.base != nil && !in.base.author.active() && !s.config.respondsOnCommit {
 		dcs.retire()
+		s.rememberRetiredDCSItem(f.item)
 		if p.reply(*in.reply, "not_ready", "definition_required") != nil {
 			s.detach(p)
 		}
@@ -2338,7 +2336,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		g.stop()
 		g.deadline, g.stop = s.deadline(5 * time.Second)
 	}
-	if dcs != nil && !dcs.commonOnly {
+	if dcs != nil && (!dcs.commonOnly || in.base != nil && !s.config.respondsOnCommit) {
 		g.dcsInputItem = f.item
 	}
 	op := s.operation
@@ -2395,7 +2393,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 }
 
 func (s *voiceService) rememberRetiredDCSItem(item string) {
-	if s.generation != nil && s.generation.dcs != nil && s.generation.dcs.commonOnly {
+	if s.generation != nil && s.generation.dcs != nil && s.generation.dcs.commonOnly && s.generation.base == nil {
 		return
 	}
 	if item != "" && s.operation != nil {

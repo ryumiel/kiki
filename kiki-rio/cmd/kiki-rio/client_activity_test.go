@@ -282,7 +282,9 @@ func runNativeConversationJourney(t *testing.T, frontend string, invitation life
 		request("start", "start")
 		a := want("replace-a", "ok")
 		request("press", "press")
-		want("replace-b", "ok")
+		for range 65 {
+			want("replace-b", "ok")
+		}
 		request("release", "release")
 		waitFor(func(frame map[string]any) bool {
 			return frame["media"].(map[string]any)["played_samples"] == float64(481)
