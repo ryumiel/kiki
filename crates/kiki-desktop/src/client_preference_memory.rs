@@ -143,17 +143,28 @@ async fn refresh<'a>(
     if latest.lock().is_none() {
         *latest.lock() = previous.clone();
     }
-    if reader.is_none() {
-        *reader = Some(PreferenceReader::open(config).await?);
+    let result = async {
+        if reader.is_none() {
+            *reader = Some(PreferenceReader::open(config).await?);
+        }
+        reader
+            .as_mut()
+            .expect("initialized preference reader")
+            .refresh(previous.as_ref())
+            .await
     }
-    let accepted = reader
-        .as_mut()
-        .expect("initialized preference reader")
-        .refresh(previous.as_ref())
-        .await?;
-    capture.accept_snapshot(previous.as_ref(), accepted.clone())?;
-    *latest.lock() = Some(accepted);
-    Ok(())
+    .await;
+    match result {
+        Ok(accepted) => {
+            capture.accept_snapshot(previous.as_ref(), accepted.clone())?;
+            *latest.lock() = Some(accepted);
+            Ok(())
+        }
+        Err(error) => {
+            capture.record_refresh_failure(previous.as_ref(), &error)?;
+            Err(error)
+        }
+    }
 }
 
 fn persist_admission(capture: &Capture, (admission, snapshot): AdmittedPreference) {

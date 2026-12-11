@@ -130,6 +130,10 @@ func TestExternalMemoryReconciliation(t *testing.T) {
 	if got := status(proposal.ID).Candidate; got.State != queued || got.UnconfirmedRevision != accepted {
 		t.Fatalf("operator retry erased unconfirmed revision: %+v", got)
 	}
+	run(runtime, repo, noPush)
+	if got := status(proposal.ID).Candidate; got.State != queued || got.UnconfirmedRevision != accepted || got.Attempts != 1 {
+		t.Fatalf("failure before dispatch consumed the explicit retry: %+v", got)
+	}
 	if err := os.Rename(missingAfterPush, fixture.Origin); err != nil {
 		t.Fatal(err)
 	}

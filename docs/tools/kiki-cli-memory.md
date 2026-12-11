@@ -37,7 +37,8 @@ path. Give publisher access to one designated machine during a transfer.
 The reader's capture file sits beside the queue as `<state_file>.capture`.
 
 The reader refreshes in the background and retains the last accepted snapshot
-during a failed refresh. A refresh replaces the General definition for
+during a failed refresh. Queue status shows the reader's latest refresh outcome
+alongside the age of its retained snapshot. A refresh replaces the General definition for
 later admissions. A turn records a preference only when its admission fact
 matches the native author's published revision and source token. The capture
 store retains up to 64 recent observations. Submission pins the observation

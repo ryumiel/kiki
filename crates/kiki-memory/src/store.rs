@@ -134,12 +134,30 @@ impl Record {
         }
     }
 
+    fn record_push_intent(
+        &mut self,
+        revision: String,
+        save: impl FnOnce(Record) -> Result<()>,
+    ) -> Result<()> {
+        let mut intent = self.clone();
+        intent.unconfirmed_revision = Some(revision);
+        intent.state = State::Reconciling;
+        intent.attempts += 1;
+        save(intent.clone())?;
+        *self = intent;
+        Ok(())
+    }
+
     fn unavailable(&mut self) {
         if self.attempts >= MAX_ATTEMPTS {
             self.finish(State::Unavailable, None);
         } else {
             self.attempts += 1;
-            self.state = State::Reconciling;
+            // A queued record with an earlier uncertain push retains the
+            // operator's retry until a new intent is recorded or attempts expire.
+            if self.state != State::Queued || self.unconfirmed_revision.is_none() {
+                self.state = State::Reconciling;
+            }
         }
     }
 }
@@ -370,12 +388,17 @@ impl Queue {
     pub fn status(&self, id: Option<&str>) -> Result<Status> {
         let store = self.load()?;
         let data = store.data;
-        let captured = Capture::new(&self.0).snapshot()?;
-        let snapshot = data
-            .snapshot
-            .into_iter()
-            .chain(captured)
-            .max_by_key(|snapshot| snapshot.accepted_at);
+        let captured = Capture::new(&self.0).load()?;
+        let (refresh, snapshot) = match captured.refresh {
+            Some(refresh) => (refresh.as_str().to_owned(), captured.snapshot),
+            None => (
+                data.refresh,
+                data.snapshot
+                    .into_iter()
+                    .chain(captured.snapshot)
+                    .max_by_key(|snapshot| snapshot.accepted_at),
+            ),
+        };
         let snapshot_age_seconds = snapshot
             .as_ref()
             .map(|snapshot| (Utc::now() - snapshot.accepted_at).num_seconds().max(0));
@@ -388,7 +411,7 @@ impl Queue {
             })
             .transpose()?;
         Ok(Status {
-            refresh: data.refresh,
+            refresh,
             snapshot,
             snapshot_age_seconds,
             pending: data.pending.len(),
@@ -564,10 +587,7 @@ impl Queue {
             return Ok(());
         };
         let revision = git.commit(&record.candidate, &updated).await?;
-        record.unconfirmed_revision = Some(revision.clone());
-        record.state = State::Reconciling;
-        record.attempts += 1;
-        self.settle(store, record.clone())?;
+        record.record_push_intent(revision.clone(), |intent| self.settle(store, intent))?;
         git.push(&head, &revision).await?;
         let accepted = git.fetch(Some(&head)).await?;
         match git.receipt(&accepted, &record.candidate).await? {
@@ -622,10 +642,29 @@ pub struct Capture {
     scope: String,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Refresh {
+    Available,
+    InvalidSnapshot,
+    Unavailable,
+}
+
+impl Refresh {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::InvalidSnapshot => "invalid_snapshot",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 struct CaptureData {
     scope: String,
     snapshot: Option<Snapshot>,
+    refresh: Option<Refresh>,
     observations: VecDeque<Observation>,
 }
 
@@ -657,6 +696,25 @@ impl Capture {
             MemoryError::Conflict("memory snapshot changed during refresh")
         );
         data.snapshot = Some(snapshot);
+        data.refresh = Some(Refresh::Available);
+        write(&self.path, &data, true)
+    }
+
+    pub fn record_refresh_failure(
+        &self,
+        previous: Option<&Snapshot>,
+        error: &MemoryError,
+    ) -> Result<()> {
+        let _lock = self.lock()?;
+        let mut data = self.load()?;
+        require!(
+            data.snapshot.as_ref() == previous,
+            MemoryError::Conflict("memory snapshot changed during refresh")
+        );
+        data.refresh = Some(match error {
+            MemoryError::InvalidSnapshot => Refresh::InvalidSnapshot,
+            _ => Refresh::Unavailable,
+        });
         write(&self.path, &data, true)
     }
 
@@ -690,28 +748,28 @@ impl Capture {
     }
 
     fn load(&self) -> Result<CaptureData> {
-        if !exists(&self.path)? {
-            let snapshot = if exists(&self.queue)? {
-                let store: Store = read(&self.queue)?;
-                require!(
-                    store.format == FORMAT && store.data.scope == self.scope,
-                    MemoryError::Conflict("memory queue belongs to another scope or version")
-                );
-                store.data.snapshot
-            } else {
-                None
-            };
-            return Ok(CaptureData {
+        let mut data = if exists(&self.path)? {
+            read::<CaptureData>(&self.path)?
+        } else {
+            CaptureData {
                 scope: self.scope.clone(),
-                snapshot,
+                snapshot: None,
+                refresh: None,
                 observations: VecDeque::new(),
-            });
-        }
-        let data: CaptureData = read(&self.path)?;
+            }
+        };
         require!(
             data.scope == self.scope,
             MemoryError::Conflict("memory capture belongs to another scope")
         );
+        if data.snapshot.is_none() && exists(&self.queue)? {
+            let store: Store = read(&self.queue)?;
+            require!(
+                store.format == FORMAT && store.data.scope == self.scope,
+                MemoryError::Conflict("memory queue belongs to another scope or version")
+            );
+            data.snapshot = store.data.snapshot;
+        }
         Ok(data)
     }
 }
@@ -740,7 +798,9 @@ fn validate_candidate(candidate: &Candidate) -> Result<()> {
             && is_revision(&candidate.base)
             && ISSUE.is_match(&candidate.issue)
             && valid_source(&candidate.source),
-        MemoryError::InvalidData("candidate requires a stable ID, full base revision, observed source and GitHub issue URL")
+        MemoryError::InvalidData(
+            "candidate requires a stable ID, full base revision, observed source and GitHub issue URL"
+        )
     );
     Ok(())
 }
@@ -996,6 +1056,42 @@ mod tests {
 
         let queue = Queue::new(config.clone());
         queue.initialize().unwrap();
+        assert_eq!(queue.status(None).unwrap().refresh, "available");
+
+        let import_config = Config {
+            state_file: dir.path().join("imported.json"),
+            ..config.clone()
+        };
+        let import_capture = Capture::new(&import_config);
+        import_capture
+            .record_refresh_failure(None, &MemoryError::PublisherDisabled)
+            .unwrap();
+        assert!(import_capture.snapshot().unwrap().is_none());
+        let imported_queue = Queue::new(import_config);
+        let reservation = imported_queue.prepare_import().unwrap();
+        let mut imported_data = queue.load().unwrap().data;
+        imported_data.snapshot = Some(snapshot.clone());
+        imported_data.refresh = "available".into();
+        let payload = serde_json::to_string(&imported_data).unwrap();
+        let transfer = dir.path().join("synthetic-transfer.json");
+        write(
+            &transfer,
+            &Transfer {
+                format: FORMAT.into(),
+                transfer_id: reservation.transfer_id,
+                parent_transfer_id: None,
+                digest: digest(&payload),
+                payload,
+            },
+            false,
+        )
+        .unwrap();
+        imported_queue.import(&transfer).unwrap();
+        assert_eq!(import_capture.snapshot().unwrap(), Some(snapshot.clone()));
+        let seeded = imported_queue.status(None).unwrap();
+        assert_eq!(seeded.refresh, "unavailable");
+        assert_eq!(seeded.snapshot, Some(snapshot.clone()));
+
         let candidate = Candidate {
             id: "a-first".into(),
             base: snapshot.revision.clone(),
@@ -1035,6 +1131,47 @@ mod tests {
         assert_eq!(head(), candidate.base);
 
         queue.retry(&candidate.id).unwrap();
+        let offline = dir.path().join("origin-offline");
+        fs::rename(&origin, &offline).unwrap();
+        let refresh_error = reader.refresh(Some(&snapshot)).await.unwrap_err();
+        capture
+            .record_refresh_failure(Some(&snapshot), &refresh_error)
+            .unwrap();
+        let status = queue.status(Some(&candidate.id)).unwrap();
+        assert_eq!(status.refresh, "unavailable");
+        assert_eq!(status.snapshot, Some(snapshot.clone()));
+        assert!(matches!(
+            queue.reconcile_once().await,
+            Err(MemoryError::Unsettled { .. })
+        ));
+        let pending = queue
+            .status(Some(&candidate.id))
+            .unwrap()
+            .candidate
+            .unwrap();
+        assert_eq!(pending.state, State::Queued);
+        assert_eq!(pending.attempts, 1);
+        assert_eq!(pending.unconfirmed_revision, Some("c".repeat(40)));
+        let mut pending = pending;
+        assert!(matches!(
+            pending.record_push_intent("d".repeat(40), |intent| {
+                assert_eq!(intent.state, State::Reconciling);
+                assert_eq!(intent.unconfirmed_revision, Some("d".repeat(40)));
+                Err(MemoryError::Conflict("synthetic intent save failure"))
+            }),
+            Err(MemoryError::Conflict("synthetic intent save failure"))
+        ));
+        pending.unavailable();
+        queue.settle(&mut queue.load().unwrap(), pending).unwrap();
+        let pending = queue
+            .status(Some(&candidate.id))
+            .unwrap()
+            .candidate
+            .unwrap();
+        assert_eq!(pending.state, State::Queued);
+        assert_eq!(pending.attempts, 2);
+        assert_eq!(pending.unconfirmed_revision, Some("c".repeat(40)));
+        fs::rename(&offline, &origin).unwrap();
         let result = queue.reconcile_once().await.unwrap().candidate.unwrap();
         assert_eq!(result.state, State::Published);
         assert_eq!(result.revision, Some(head()));
@@ -1047,6 +1184,12 @@ mod tests {
         );
         let next = reader.refresh(Some(&snapshot)).await.unwrap();
         assert_eq!(next.detail, Detail::Detailed);
+        capture
+            .accept_snapshot(Some(&snapshot), next.clone())
+            .unwrap();
+        let status = queue.status(None).unwrap();
+        assert_eq!(status.refresh, "available");
+        assert_eq!(status.snapshot, Some(next));
         let stale = queue.reconcile_once().await.unwrap().candidate.unwrap();
         assert_eq!(stale.state, State::HeldStale);
         assert!(matches!(
