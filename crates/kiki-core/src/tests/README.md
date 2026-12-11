@@ -14,6 +14,14 @@ cargo test -p kiki-core context_v2
 cargo test -p kiki-core checklists
 ```
 
+## Fixtures and env vars
+
+The [catalog tests](../intents/catalog.rs) read the repository's
+[intent definitions](../../../../contracts/intents/). Leave
+`INTENT_DEFINITIONS_DIR` unset for default discovery checks. When it is set,
+`test_load_default_resolves_from_nested_working_directory` returns early
+without exercising the nested-directory lookup.
+
 ## Where Tests Live
 
 `kiki-core` does not keep a separate integration harness under `src/tests/`.

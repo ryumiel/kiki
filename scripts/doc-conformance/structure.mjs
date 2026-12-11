@@ -60,8 +60,16 @@ const REQUIRED_HEADING_SETS = [
   },
   {
     kind: "module README",
-    matches: (rel) =>
-      isModuleDoc(rel) && isReadme(rel) && !rel.endsWith("/tests/README.md"),
+    matches: (rel) => moduleEntry(rel) === "README.md",
+    aliases: {
+      "Public API / entry points": [
+        "Public API And Entry Points",
+        "Public API",
+        "Main Entry Points",
+        "Public Entry Point",
+      ],
+      Quickstart: ["Quick Start"],
+    },
     headings: [
       "Purpose",
       "Public API / entry points",
@@ -71,7 +79,12 @@ const REQUIRED_HEADING_SETS = [
   },
   {
     kind: "module architecture",
-    matches: (rel) => isModuleDoc(rel) && rel.endsWith("/architecture.md"),
+    matches: (rel) => moduleEntry(rel) === "architecture.md",
+    aliases: {
+      Ownership: ["Ownership Boundary"],
+      "Key decisions": ["Key Design Decisions"],
+      "Failure modes & observability": ["Failure Modes And Observability"],
+    },
     headings: [
       "Ownership",
       "Data flow",
@@ -82,7 +95,10 @@ const REQUIRED_HEADING_SETS = [
   },
   {
     kind: "module test README",
-    matches: (rel) => isModuleDoc(rel) && rel.endsWith("/tests/README.md"),
+    matches: (rel) => moduleEntry(rel) === "tests/README.md",
+    aliases: {
+      "Scenario notes": ["Coverage Highlights", "What Is Covered"],
+    },
     headings: ["How to run", "Fixtures and env vars", "Scenario notes"],
   },
 ];
@@ -93,6 +109,14 @@ export function isReadme(rel) {
 
 export function isUnder(rel, roots) {
   return roots.some((root) => rel === root || rel.startsWith(`${root}/`));
+}
+
+// AFDS §5.13 focuses on major module entry documents. Nested guides still
+// participate in the independent placeholder and discovery checks.
+function moduleEntry(rel) {
+  return /^(?:crates\/[^/]+|desktop)\/(?:src\/)?(README\.md|architecture\.md|tests\/README\.md)$/.exec(
+    rel,
+  )?.[1];
 }
 
 function isModuleDoc(rel) {
@@ -206,7 +230,10 @@ export function findRequiredHeadingFindings(root, files) {
     const { content } = source;
     const present = extractHeadings(content);
     const missing = rule.headings.filter(
-      (heading) => !present.has(normalizedHeading(heading)),
+      (heading) =>
+        ![heading, ...(rule.aliases?.[heading] ?? [])].some((name) =>
+          present.has(normalizedHeading(name)),
+        ),
     );
 
     if (missing.length === 0) continue;
@@ -217,8 +244,9 @@ export function findRequiredHeadingFindings(root, files) {
       file: rel,
       line: 1,
       message: `${rule.kind} is missing required heading(s): ${missing.join(", ")}`,
-      context:
-        "Compare against docs/guidelines/*-template.md before changing content.",
+      context: rule.aliases
+        ? "Check section coverage against AFDS §5.13. An unmatched title alone does not establish missing content."
+        : "Compare against docs/guidelines/*-template.md before changing content.",
     });
   }
 

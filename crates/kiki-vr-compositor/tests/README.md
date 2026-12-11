@@ -10,6 +10,14 @@ cargo test -p kiki-vr-compositor
 cargo test -p kiki-vr-compositor --test integration
 ```
 
+## Fixtures and env vars
+
+Run the [shared memory round-trip](integration.rs) on Windows. The test
+creates its own mapping using the process ID and a counter. No external
+producer or configured mapping name is needed. On other platforms a
+placeholder replaces that round-trip. The portable widget tests still run,
+so a passing suite there does not verify Windows IPC.
+
 ## What is covered
 
 - Protocol layout checks (sizes, alignments, offsets) for `#[repr(C)]` structs

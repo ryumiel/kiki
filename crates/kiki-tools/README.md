@@ -37,6 +37,12 @@ cargo run -p kiki-tools --bin dcs-backup -- --help
 cargo test -p kiki-tools
 ```
 
+## Dependencies
+
+The tools use [kiki-core](../kiki-core/src/README.md) for application paths
+and the intent catalog. [kiki-dcs](../kiki-dcs/src/vaicom/README.md) supplies
+the VAICOM client, protocol and state re-exported by [the adapter](src/vaicom/mod.rs).
+
 ## Features
 
 The default `scenario-yaml` feature enables YAML-backed VAICOM expectations.

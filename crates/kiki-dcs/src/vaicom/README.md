@@ -77,6 +77,12 @@ Representative entry points are listed below; [the module exports](mod.rs) own t
   precedence; lookup returns the original recipient so execution retains its
   unit ID, radio frequency, and VAICOM category.
 
+## Quickstart
+
+From the workspace root, run `cargo test -p kiki-dcs --test vaicom_integration`
+to exercise the loopback fixtures without a running simulator. See the
+[operational runbooks](#operational-runbooks) for live checks.
+
 ## Automated Test Fixtures
 
 [VaicomClient](client.rs) retains production defaults in `new()` and accepts
