@@ -11,6 +11,9 @@ Unix socket or an explicit TCP endpoint selected by [client_endpoint.rs](client_
 See the [remote client guide](../../../docs/ipc/remote-client.md) for trust and
 configuration requirements. The worker owns the bounded command writer
 and deadlines and calls `native_media.rs` only after matching admission.
+On Windows, the [saved device owner](client_device_work.rs) tracks catalog
+refreshes, program results and shortcut preparation. The worker publishes changes
+and sends replies in order. Disconnect retires pending work before the next attachment.
 React [subscribes to native state](../../../desktop/src/core/nativeStateObservation.ts)
 through `subscribe_native_state` and holds no socket or media authority.
 End, mode change and quit signal local media revocation before remote cleanup.
