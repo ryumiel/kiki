@@ -115,6 +115,78 @@ func TestBaseDefinitionRevocationFencesUnsentCreate(t *testing.T) {
 	}
 }
 
+func TestBaseDefinitionRevocationFencesUnsentPCM(t *testing.T) {
+	revoked, queued, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+		return &capabilityFixtureListener{Listener: ln, enrollment: &capabilityEnrollment{device: [16]byte{1}, revoked: revoked}}
+	}, nil, func(cfg *serviceConfig) {
+		cfg.beforeProviderWrite = func(ctx context.Context, id providerActionID) bool {
+			if id.kind == providerAppend {
+				close(queued)
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+			return ctx.Err() == nil
+		}
+	})
+	media, conversation := basePeer(t, f.ln)
+	author, _ := basePeer(t, f.ln)
+	baseRequest(author, conversation, 2, "register", "ok", object{"definition": baseDefinitionFixture("", "")})
+	media.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	readBaseFixture(media, "reply")
+	media.send(object{"type": "start", "request_id": 3})
+	op := readBaseFixture(media, "reply")["operation_id"]
+	f.watch(f.peers)
+	media.send(object{"type": "utterance_start", "request_id": 4, "operation_id": op, "utterance_id": 1, "interruption": object{"kind": "none"}})
+	readBaseFixture(author, "base_definition_admission")
+	readBaseFixture(media, "reply")
+	sendInputFrame(media, op, 1, 0, testPCM(4, 1))
+	select {
+	case <-queued:
+	case <-f.ctx.Done():
+		t.Fatal("PCM did not reach the writer permit")
+	}
+	close(revoked)
+	close(release)
+	select {
+	case command, ok := <-f.commands:
+		if ok && command["type"] != "input_audio_buffer.clear" {
+			t.Fatalf("retired PCM reached the provider: %v", command)
+		}
+	case <-time.After(80 * time.Millisecond):
+	}
+}
+
+func TestBaseDefinitionFailedInputReplyRetiresCommittedItem(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	conn, remote := net.Pipe()
+	t.Cleanup(func() { conn.Close(); remote.Close() })
+	provider := &realtimeProvider{}
+	op := &voiceOperation{provider: provider}
+	base := &baseDefinition{author: &baseAuthor{peer: &voiceAttachment{}, ctx: ctx, retire: cancel}}
+	media := &voiceAttachment{conn: conn, out: make(chan deliveryItem, 1), epoch: &deliveryEpoch{}}
+	media.out <- deliveryItem{}
+	s := &voiceService{current: media, operation: op, baseDefinition: base, retiring: map[*voiceAttachment]struct{}{},
+		peers: map[*voiceAttachment]struct{}{media: {}}}
+	media.attachment = &attachment{ready: true, session: &s.state, send: func(frame object) error {
+		return media.enqueue(deliveryItem{message: frame})
+	}}
+	dispatch := &providerDispatch{}
+	if !dispatch.start() {
+		t.Fatal("fixture failed to claim commit")
+	}
+	s.input = &inputLease{origin: media, epoch: media.epoch, token: 1, base: base,
+		dcs: &dcsTurn{ctx: ctx, cancelCtx: func() {}, base: base, commonOnly: true}, transition: providerCommit,
+		transitionDispatch: dispatch, reply: &command{kind: "utterance_end", data: object{"request_id": float64(2)}}}
+	s.acknowledgeInput(providerFact{kind: factCommitted, item: "unanswered-base-input", action: providerActionID{kind: providerCommit, turn: 1}})
+	if s.current != nil || s.operation != op || len(provider.dcsHistory) != 1 || provider.dcsHistory[0].part.item != "unanswered-base-input" {
+		t.Fatalf("failed delivery did not preserve exact history cleanup: %v", provider.dcsHistory)
+	}
+}
+
 func TestBaseDefinitionRetirementFencesGrokCommitAfterSetup(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()

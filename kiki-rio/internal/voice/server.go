@@ -1936,7 +1936,11 @@ func (s *voiceService) stageInput(pcm []byte) {
 	}
 	in.queuedAppends++
 	id := providerActionID{kind: providerAppend, turn: in.token, appendIndex: in.queuedAppends}
-	writes <- providerAction{providerActionID: id, pcm: pcm, dispatch: &providerDispatch{}}
+	action := providerAction{providerActionID: id, pcm: pcm, dispatch: &providerDispatch{}}
+	if in.base != nil {
+		action.baseAuthor = in.base.author
+	}
+	writes <- action
 }
 
 func (s *voiceService) queueTransition(kind providerActionKind) {
@@ -2124,8 +2128,12 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				return
 			}
 			dcs, _ := action.route.(*dcsTurn)
+			author := action.baseAuthor
 			if dcs != nil && dcs.base != nil && (action.kind == providerCommit || action.kind == providerCreate) {
-				action.dispatch.requireAuthorization(func() bool { return op.activityAuthorized() && dcs.base.author.active() })
+				author = dcs.base.author
+			}
+			if author != nil {
+				action.dispatch.requireAuthorization(func() bool { return op.activityAuthorized() && author.active() })
 			} else if op.activityOwner != nil {
 				action.dispatch.requireAuthorization(op.activityAuthorized)
 			}
@@ -2285,39 +2293,34 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		g.epoch = in.epoch
 		g.clientTurn = clientTurn
 	}
-	if s.current != p || p.epoch != in.epoch || !p.ready || in.reply == nil || dcs != nil && dcs.ctx.Err() != nil {
-		if g != nil {
-			g.retired = true
-		}
+	keepInputID := dcs != nil && (!dcs.commonOnly || in.base != nil && !s.config.respondsOnCommit)
+	retireTurn := func() {
 		if clientTurn != nil {
 			clientTurn.cancel()
 		}
 		if dcs != nil {
 			dcs.retire()
-			if !dcs.commonOnly || in.base != nil && !s.config.respondsOnCommit {
-				s.rememberRetiredDCSItem(f.item)
-			}
 		}
+		if keepInputID {
+			s.rememberRetiredDCSItem(f.item)
+		}
+	}
+	if s.current != p || p.epoch != in.epoch || !p.ready || in.reply == nil || dcs != nil && dcs.ctx.Err() != nil {
+		if g != nil {
+			g.retired = true
+		}
+		retireTurn()
 		return
 	}
 	if in.base != nil && !in.base.author.active() && !s.config.respondsOnCommit {
-		dcs.retire()
-		s.rememberRetiredDCSItem(f.item)
+		retireTurn()
 		if p.reply(*in.reply, "not_ready", "definition_required") != nil {
 			s.detach(p)
 		}
 		return
 	}
 	if err := p.reply(*in.reply, "ok", "output_active"); err != nil {
-		if clientTurn != nil {
-			clientTurn.cancel()
-		}
-		if dcs != nil {
-			dcs.retire()
-			if !dcs.commonOnly {
-				s.rememberRetiredDCSItem(f.item)
-			}
-		}
+		retireTurn()
 		s.detach(p)
 		return
 	}
@@ -2336,7 +2339,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		g.stop()
 		g.deadline, g.stop = s.deadline(5 * time.Second)
 	}
-	if dcs != nil && (!dcs.commonOnly || in.base != nil && !s.config.respondsOnCommit) {
+	if keepInputID {
 		g.dcsInputItem = f.item
 	}
 	op := s.operation
