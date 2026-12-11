@@ -1067,9 +1067,18 @@ func (r *savedProgramRequest) settingCurrent() bool {
 	return ok && current == r.confirmation
 }
 
+func (s *voiceService) expireSavedProgramProposal(g *generation) {
+	if g.base != nil && !g.base.author.active() {
+		s.settleRetiredBaseResponse(g, true)
+		return
+	}
+	s.finishGeneration()
+	s.programFailure(g.origin, g.programProposal.command, "request_not_explicit")
+}
+
 func (s *voiceService) proposeSavedProgram(g *generation, proposal *savedProgramProposal) {
 	if g.base != nil && !g.base.author.active() {
-		s.finishGeneration()
+		s.settleRetiredBaseResponse(g, true)
 		return
 	}
 	p := g.origin

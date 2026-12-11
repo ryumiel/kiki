@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -173,5 +174,80 @@ func TestGeneralReplacementProgramUsesCapturedDefinition(t *testing.T) {
 		}
 	default:
 		t.Fatal("no response was queued for the replacement")
+	}
+}
+
+func TestRetiredGeneralDefinitionReconcilesAbandonedProviderHistory(t *testing.T) {
+	for _, scenario := range []string{
+		"initial_write_failure_first", "initial_retirement_first", "continuation_write_failure",
+		"deferred_proposal_retirement", "deferred_proposal_transcript_first", "deferred_proposal_expiry_first",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, retire := context.WithCancel(t.Context())
+			defer retire()
+			revoked := make(chan struct{})
+			author := &baseAuthor{ctx: ctx, retire: retire,
+				peer: &voiceAttachment{capabilityEnrollment: capabilityEnrollment{revoked: revoked}}}
+			base := &baseDefinition{author: author, general: true}
+			media := &voiceAttachment{epoch: &deliveryEpoch{}}
+			provider := &realtimeProvider{}
+			op := &voiceOperation{provider: provider, writes: make(chan providerAction, 2)}
+			firstCreate := &providerDispatch{}
+			g := &generation{origin: media, epoch: media.epoch, token: 1, response: "old-response",
+				base: base, createDispatch: firstCreate, baseInitialCreate: firstCreate,
+				dcsInputItem: "original-input", stop: func() {}}
+			s := &voiceService{baseDefinition: base, generation: g, current: media, operation: op}
+			media.attachment = &attachment{session: &s.state, send: func(object) error { return nil }}
+			failure := providerWriteFailure{op: op, id: providerActionID{kind: providerCreate, turn: g.token},
+				baseRetired: true, unsent: true, dispatch: firstCreate}
+			want := []string{"original-input"}
+			switch scenario {
+			case "initial_write_failure_first":
+				close(revoked)
+				s.providerWriteFailed(failure)
+				s.retireBaseDefinition(author)
+			case "initial_retirement_first":
+				s.retireBaseDefinition(author)
+				s.providerWriteFailed(failure)
+			case "continuation_write_failure":
+				firstCreate.start()
+				g.createDispatch = &providerDispatch{}
+				failure.dispatch = g.createDispatch
+				close(revoked)
+				s.providerWriteFailed(failure)
+				s.retireBaseDefinition(author)
+				want = nil
+			default:
+				firstCreate.start()
+				g.programChoices = []capabilitySelection{{}}
+				s.onProvider(providerFact{kind: factSavedProgram, token: g.token, response: g.response,
+					program: &savedProgramProposal{command: "report_display_status"}, terminalIDs: []string{"abandoned-call"}})
+				if g.programProposal == nil || s.generation != g {
+					t.Fatal("fixture did not defer the proposal until the transcript")
+				}
+				want = append(want, "abandoned-call")
+				close(revoked)
+				switch scenario {
+				case "deferred_proposal_transcript_first":
+					s.proposeSavedProgram(g, g.programProposal)
+				case "deferred_proposal_expiry_first":
+					s.expireSavedProgramProposal(g)
+				}
+				s.retireBaseDefinition(author)
+			}
+			if s.operation != op || s.generation != nil || len(op.writes) != 0 {
+				t.Fatal("retirement changed the media operation or scheduled another provider write")
+			}
+			var got []string
+			for _, edit := range provider.dcsHistory {
+				if edit.kind != providerDelete {
+					t.Fatalf("unexpected history edit: %v", edit)
+				}
+				got = append(got, edit.part.item)
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("provider history edits = %v, want %v", got, want)
+			}
+		})
 	}
 }

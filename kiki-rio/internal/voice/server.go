@@ -298,6 +298,7 @@ type providerWriteFailure struct {
 	id          providerActionID
 	unsent      bool
 	baseRetired bool
+	dispatch    *providerDispatch
 }
 
 type inputLease struct {
@@ -423,7 +424,8 @@ type generation struct {
 	cancelWrite                  *providerDispatch
 	assistantItems               map[string]struct{}
 
-	createDispatch *providerDispatch
+	createDispatch    *providerDispatch
+	baseInitialCreate *providerDispatch
 
 	deadline <-chan time.Time
 	stop     func()
@@ -583,8 +585,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 					s.answerSavedProgram(g, savedProgramUnclear)
 				}
 			} else if g != nil && g.programProposal != nil && !g.retired {
-				s.finishGeneration()
-				s.programFailure(g.origin, g.programProposal.command, "request_not_explicit")
+				s.expireSavedProgramProposal(g)
 			} else if s.generation != nil && s.generation.activityOutput != nil {
 				s.loseReason(s.operation.activityPlaybackFailureReason())
 			} else {
@@ -2207,7 +2208,7 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				unsent := !action.dispatch.started()
 				baseRetired := id.kind == providerCreate && author != nil && !author.active() &&
 					(errors.Is(err, errBaseContinuationRetired) || unsent && errors.Is(err, context.Canceled))
-				s.post(op.ctx, providerWriteFailure{op: op, id: id, unsent: unsent, baseRetired: baseRetired})
+				s.post(op.ctx, providerWriteFailure{op: op, id: id, unsent: unsent, baseRetired: baseRetired, dispatch: action.dispatch})
 			}
 		}
 	}
@@ -2253,7 +2254,8 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 func (s *voiceService) providerWriteFailed(e providerWriteFailure) {
 	if e.baseRetired {
 		if g := s.generation; g != nil && g.token == e.id.turn {
-			s.settleRetiredBaseResponse(g, false)
+			unsentInitial := e.unsent && e.dispatch != nil && e.dispatch == g.baseInitialCreate
+			s.settleRetiredBaseResponse(g, unsentInitial)
 		}
 		return
 	}
@@ -2381,6 +2383,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	g.base = in.base
 	if g.base != nil {
 		g.activityRevision, g.clock = in.activityRevision, in.clock
+		g.baseInitialCreate = g.createDispatch
 	}
 	g.clientTurn = clientTurn
 	g.programReply = in.programReply
@@ -2878,6 +2881,7 @@ func (s *voiceService) onProvider(f providerFact) {
 				s.proposeSavedProgram(g, f.program)
 			} else {
 				g.programProposal = f.program
+				g.dcsTerminalItems = f.terminalIDs
 				g.terminal = true
 			}
 		} else if !g.terminal {

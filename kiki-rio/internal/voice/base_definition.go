@@ -227,9 +227,13 @@ func (s *voiceService) retireBaseDefinition(author *baseAuthor) {
 			s.retireInput(in.origin, true)
 		}
 	}
-	if g := s.generation; g != nil && g.base != nil && g.base.author == author && g.createDispatch != nil && g.createDispatch.cancel() {
-		s.rememberRetiredDCSItem(g.dcsInputItem)
-		s.finishGeneration()
+	if g := s.generation; g != nil && g.base != nil && g.base.author == author {
+		if g.programProposal != nil {
+			s.settleRetiredBaseResponse(g, true)
+		} else if g.createDispatch != nil && g.createDispatch.cancel() {
+			s.rememberRetiredDCSItem(g.dcsInputItem)
+			s.finishGeneration()
+		}
 	}
 }
 
