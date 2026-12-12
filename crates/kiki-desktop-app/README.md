@@ -14,4 +14,5 @@ harness. The iOS library takes its own entry path in that crate.
 
 To run the assembly, follow the [Desktop quickstart](../kiki-desktop/src/README.md#quickstart).
 Use the [product binary harness](../kiki-desktop/src/README.md#native-test-diagnostics)
-for native tests. This [library](Cargo.toml) has no test target of its own.
+for startup tests. This package separately owns the
+[Windows integration tests for saved programs](tests/windows_saved_programs.rs).
