@@ -139,7 +139,7 @@ class Session:
                 if obs is not None:
                     candidates.append(obs)
         items = [
-            (seq * 8 + i, label, *p, confidence, dist, support)
+            (1 + ((seq - 1) % 536870911) * 8 + i, label, *p, confidence, dist, support)
             for i, (label, p, _, confidence, dist, support) in enumerate(candidates)
         ]
         header = struct.pack("<4sIQQII", b"KSA1", epoch, seq, t, len(items), 0)

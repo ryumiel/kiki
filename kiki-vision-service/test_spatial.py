@@ -62,6 +62,11 @@ class TestStereo(unittest.TestCase):
         with self.assertRaises(ValueError):
             state.process(fixture(4)[:-1])
 
+    def test_wide_sequence(self):
+        response = Session(detect).process(fixture(1 << 29))
+        self.assertEqual(len(response), 288)
+        self.assertNotEqual(ENTRY.unpack_from(response, 32)[0], 0)
+
     def test_loopback(self):
         with socket.socket() as server:
             server.bind(("127.0.0.1", 0))
