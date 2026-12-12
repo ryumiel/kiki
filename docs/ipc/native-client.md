@@ -368,6 +368,12 @@ Rounding and a complete-range rule can delay progress, never advance it beyond
 measured delivery. A matching final count completes only after all pending audio
 and measured ranges drain; empty output can complete at zero.
 
+On Windows, the CPAL callback clock must advance. A smaller WASAPI buffer
+can move the estimated playback start earlier than the previous estimate.
+The desktop client checks each range in submission order and advances only
+when the callback clock has passed its estimated last-frame deadline and
+all preceding ranges have cleared. An earlier estimate cannot skip pending audio.
+
 The output callback counts missing device frames after startup admission and
 before the final count is published. Startup reserve and final tail silence are
 excluded. Control threads report cumulative starvation events and frames with

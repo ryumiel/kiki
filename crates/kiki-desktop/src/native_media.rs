@@ -196,6 +196,7 @@ struct PlaybackQueue {
     last_clock: Option<u64>,
     #[cfg(any(target_os = "macos", test))]
     last_device_sample: Option<f64>,
+    #[cfg(any(target_os = "macos", test))]
     last_callback_ns: Option<u64>,
 }
 
@@ -218,6 +219,7 @@ impl PlaybackQueue {
             last_clock: None,
             #[cfg(any(target_os = "macos", test))]
             last_device_sample: None,
+            #[cfg(any(target_os = "macos", test))]
             last_callback_ns: None,
         })
     }
@@ -318,6 +320,7 @@ impl PlaybackQueue {
             return self.fail(MediaError::Timing);
         }
         self.accounting = Some(accounting.clone());
+        self.last_callback_ns = Some(delivery.callback_ns);
         let delay = accounting
             .delay_frames()?
             .checked_add(u64::from(delivery.buffer_frames))
@@ -327,8 +330,10 @@ impl PlaybackQueue {
 
     #[cfg(windows)]
     fn record_estimated_delivery(&mut self, delivery: Delivery) -> Result<(), MediaError> {
-        // Match the cockpit's EstimatedPlayback deadline for the last
-        // delivered frame. The timestamp is CPAL's estimated playback start.
+        // The stream callback checks the actual clock. Here callback_ns is
+        // CPAL's playback estimate, which can move earlier on smaller buffers.
+        // poll_delivered drains in submission order, so an earlier deadline
+        // cannot advance the cursor past a pending predecessor.
         self.record_delivery_deadline(delivery, u64::from(delivery.frames))
     }
 
@@ -340,13 +345,6 @@ impl PlaybackQueue {
         if self.policy.revoked {
             return Err(self.policy.fault.unwrap_or(MediaError::Retired));
         }
-        if self
-            .last_callback_ns
-            .is_some_and(|last| delivery.callback_ns < last)
-        {
-            return self.fail(MediaError::Timing);
-        }
-        self.last_callback_ns = Some(delivery.callback_ns);
         self.device_consumed = self
             .device_consumed
             .checked_add(u64::from(delivery.frames))
@@ -2634,6 +2632,70 @@ mod tests {
                 cursor: 480,
                 complete: true
             })
+        );
+    }
+
+    #[cfg(windows)]
+    fn windows_shrinking_buffers() -> PlaybackSession {
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        for i in 0..4 {
+            session.queue(OP, "1", i * 480, &[500; 480]).unwrap();
+        }
+        session.done(OP, "1", 1920).unwrap();
+        let callback = session.callback();
+        // Captured WASAPI pair. The callback clock advanced 9.0142 ms while
+        // the writable buffer duration fell from 20 ms to 10 ms.
+        callback.render(&mut [0.0; 1920], 2, 1_020_000_000);
+        callback.render(&mut [0.0; 960], 2, 1_019_014_200);
+        session
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_smaller_buffer_can_move_the_playback_estimate_back() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let session = windows_shrinking_buffers();
+        for now in [1_009_014_200, 1_029_014_201, 1_040_000_000] {
+            assert_eq!(
+                session.poll_estimated(now),
+                Ok(Progress {
+                    cursor: 0,
+                    complete: false
+                })
+            );
+        }
+        assert_eq!(session.poll_estimated(1_040_000_001).unwrap().cursor, 720);
+        session
+            .callback()
+            .render(&mut [0.0; 4800], 2, 1_060_000_000);
+        assert_eq!(session.poll_estimated(1_110_000_000).unwrap().cursor, 720);
+        assert_eq!(
+            session.poll_estimated(1_110_000_001),
+            Ok(Progress {
+                cursor: 1920,
+                complete: true
+            })
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_earlier_estimate_cannot_skip_pending_audio_on_interrupt() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let mut session = windows_shrinking_buffers();
+        assert_eq!(session.poll_estimated(1_030_000_000).unwrap().cursor, 0);
+        assert_eq!(session.interrupt(OP, "1"), Ok(0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_rejects_regressing_clock_even_with_valid_playback_estimates() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let session = delivered_windows_output();
+        assert_eq!(session.poll_estimated(1_020_000_000).unwrap().cursor, 0);
+        assert_eq!(
+            session.poll_estimated(1_019_000_000),
+            Err(MediaError::Timing)
         );
     }
 
