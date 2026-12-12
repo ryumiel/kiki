@@ -113,8 +113,20 @@ struct Session {
   uint32_t epoch = 0;
   bool broken = false, reset = true, pendingReset = false;
   Slot* writing = nullptr;
-  uint32_t capacity = 0;
+  XrSwapchain markerChain{};
+  std::vector<XrSwapchainImageD3D11KHR> textures;
+  std::vector<const XrCompositionLayerBaseHeader*> layers;
+  XrCompositionLayerQuad quad{XR_TYPE_COMPOSITION_LAYER_QUAD};
+  XrFrameEndInfo output{};
+  bool pending = false;
+  uint32_t markerIndex = 0;
+  Reply reply{};
+  int px[2]{}, py[2]{}, patches = 0;
+  bool guarding = false;
+  int leftSlot = 0;
+  uint32_t guardId = 0;
   ~Session() {
+    if (markerChain && destroy) destroy(markerChain);
     if (box) UnmapViewOfFile(box);
     if (mapping) CloseHandle(mapping);
   }
@@ -128,7 +140,10 @@ struct Session {
       InterlockedExchange(&box->lock, 0);
     }
     reset = true;
+    reply = {};
+    guarding = false;
     writing = nullptr;
+    patches = 0;
     for (auto& s : slots) {
       s.queued = false;
       s.mask = 0;
@@ -185,6 +200,7 @@ void main(uint3 p:SV_DispatchThreadID){
                        "cs_5_0", 0, 0, &blob, nullptr));
     checked(dev->CreateComputeShader(blob->GetBufferPointer(),
                                      blob->GetBufferSize(), nullptr, &shader));
+    initGate();
   }
   void execute() {
     ComPtr<ID3D11CommandList> list;
@@ -200,6 +216,13 @@ void main(uint3 p:SV_DispatchThreadID){
     }
     eye.released = true;
     auto* tex = eye.images[index].texture;
+    if (guarding) {
+      const int eyeIndex = i ^ leftSlot;
+      D3D11_BOX b{UINT(px[eyeIndex] - 12), UINT(py[eyeIndex] - 12), 0,
+                  UINT(px[eyeIndex] + 13), UINT(py[eyeIndex] + 13), 1};
+      ctx->CopySubresourceRegion(samples.Get(), 0, eyeIndex * 25, 0, 0, tex, 0, &b);
+      patches |= 1 << i;
+    }
     auto tick = GetTickCount64();
     if (!writing && tick - lastCapture >= 95) {
       for (auto& s : slots)
@@ -255,10 +278,11 @@ void main(uint3 p:SV_DispatchThreadID){
         s.queued = false;
       }
   }
+#include "spatial_marker.inl"
   const XrFrameEndInfo* frame(const XrFrameEndInfo* app,
                               const XrFrameEndInfo* hud) {
     const XrCompositionLayerProjection* layer = nullptr;
-    if (app->layers && app->layerCount <= capacity)
+    if (app->layers && app->layerCount <= layers.size())
       for (unsigned j = 0; j < app->layerCount; j++) {
         auto h = app->layers[j];
         if (!h || h->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION) continue;
@@ -278,6 +302,7 @@ void main(uint3 p:SV_DispatchThreadID){
     if (space != layer->space) {
       space = layer->space;
       reset = true;
+      guarding = false;
     }
     Header h{{'K', 'S', 'F', '1'}, 0, ++sequence, app->displayTime, 0};
     for (int i = 0; i < 2; i++) {
@@ -327,6 +352,7 @@ void main(uint3 p:SV_DispatchThreadID){
         box->reply = {};
         reset = pendingReset = false;
       }
+      reply = box->reply;
       InterlockedExchange(&box->lock, 0);
     } else if (reset) {
       invalidate();
@@ -343,7 +369,12 @@ void main(uint3 p:SV_DispatchThreadID){
       writing->queued = true;
     }
     writing = nullptr;
-    return hud;
+    // Samples were taken using the previous submission's eye mapping.
+    const int submittedLeft = layer->views[0].subImage.swapchain == eyes[1].chain ? 1 : 0;
+    auto mask = submittedLeft == leftSlot ? patches : 0;
+    leftSlot = submittedLeft;
+    patches = 0;
+    return project(h, hud, mask, app->layerCount);
   }
 };
 #include "spatial_dispatch.inl"

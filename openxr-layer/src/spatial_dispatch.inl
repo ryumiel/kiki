@@ -179,13 +179,23 @@ Owner start(XrInstance instance, XrSession session, ID3D11Device* device,
     xr(next(instance, method, reinterpret_cast<PFN_xrVoidFunction*>(&ptr)));
     if (!ptr) throw std::runtime_error("missing runtime method");
   };
+  PFN_xrCreateSwapchain create{};
+  fetch(create, "xrCreateSwapchain");
   fetch(s->enumerate, "xrEnumerateSwapchainImages");
   fetch(s->destroy, "xrDestroySwapchain");
   fetch(s->acquire, "xrAcquireSwapchainImage");
   fetch(s->release, "xrReleaseSwapchainImage");
   fetch(s->wait, "xrWaitSwapchainImage");
   s->init();
-  s->capacity = capacity;
+  s->layers.resize(capacity);
+  XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+  info.usageFlags =
+      XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+  info.width = info.height = 128;
+  info.format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+  info.faceCount = info.sampleCount = info.mipCount = info.arraySize = 1;
+  xr(create(session, &info, &s->markerChain));
+  s->textures = s->images(s->markerChain);
   std::lock_guard lock(registry);
   if (!active.expired() || (instanceId && instance != instanceId)) return {};
   instanceId = instance;
