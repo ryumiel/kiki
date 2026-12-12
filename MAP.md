@@ -106,7 +106,7 @@
 - Where is the iOS client build/run and physical qualification procedure? → [docs/ipc/remote-client.md](docs/ipc/remote-client.md#ios-build-install-and-run)
 - Where is the desktop backend documented? → [Desktop backend](crates/kiki-desktop/src/README.md) and [Windows native checks](crates/kiki-desktop/src/README.md#native-test-diagnostics)
 - Where is the iOS client and native-media module documented? → [crates/kiki-desktop/src/README.md](crates/kiki-desktop/src/README.md#ios-client-and-native-media)
-- Where is the private desktop Rio attachment worker? → [crates/kiki-desktop/src/client_transport.rs](crates/kiki-desktop/src/client_transport.rs)
+- Where does the desktop Rio client handle attachment and media? → [Socket worker](crates/kiki-desktop/src/client_transport.rs), [capture and upload](crates/kiki-desktop/src/client_input.rs), and [playback receipts](crates/kiki-desktop/src/client_output.rs).
 - Where is serialized settings ownership and revision admission implemented? → [configuration authority](crates/kiki-runtime/README.md#configuration-authority)
 - Where is the runtime services crate documented? → [crates/kiki-runtime/README.md](crates/kiki-runtime/README.md)
 - Where is the common local Integration adapter and macOS process proof? → [local administration](docs/ipc/integration-admin.md#common-adapter-and-reproducible-macos-proof) and [kiki-api](crates/kiki-api/README.md).

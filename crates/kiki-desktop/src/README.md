@@ -85,6 +85,10 @@ The [socket worker](client_transport.rs) selects private Unix or explicit TCP
 through [client_endpoint.rs](client_endpoint.rs); the
 [remote guide](../../../docs/ipc/remote-client.md) owns configuration, trust and
 separate qualification. Both use the same bounded worker, codec and device owner.
+The worker orders device calls and wire writes. Its [input state](client_input.rs)
+tracks press admission and advances the upload cursor after each queued frame.
+Its [output state](client_output.rs) buffers pending samples and derives playback
+receipts from the device cursor for the active output.
 The worker grants initial Start after matching
 handshake and acknowledged device readiness, independently of Core and before
 provider operation readiness. Start and reattachment do not capture audio.
