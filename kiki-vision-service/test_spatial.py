@@ -1,0 +1,80 @@
+import hashlib
+import socket
+import threading
+import unittest
+
+import numpy as np
+
+from spatial import ENTRY, FRAME, Session, disparity
+from worker import serve
+
+
+def fixture(seq=1):
+    a = np.random.default_rng(42).integers(256, size=(384, 640), dtype=np.uint8)
+    b = np.zeros_like(a)
+    b[:, :-20] = a[:, 20:]
+    lens = [0, 0, 0, 0, 0, 1, 400, 400, 320, 192]
+    return (
+        FRAME.pack(b"KSF1", 1, seq, 9000, 1000, -0.032, *lens, 0.032, *lens)
+        + a.tobytes()
+        + b.tobytes()
+    )
+
+
+def detect(image):
+    return [
+        {"coco_index": c, "confidence": 0.91, "xyxy": [x, 110, x + 80, 200]}
+        for c, x in [(41, 180), (15, 410)]
+    ]
+
+
+class TestStereo(unittest.TestCase):
+    def test_mac_fixture(self):
+        payload = fixture()[120:]
+        self.assertEqual(
+            hashlib.sha256(payload).hexdigest(),
+            "98de6915ccd1643304ea6340cc5a9ed074d78f5ddff16966a693cbaf0726acd8",
+        )
+        self.assertAlmostEqual(
+            float(
+                np.median(
+                    disparity(*np.frombuffer(payload, np.uint8).reshape(2, 384, 640))[
+                        :, 100:500
+                    ]
+                )
+            ),
+            20,
+            delta=0.2,
+        )
+
+    def test_depth_and_loss(self):
+        state = Session(detect)
+        data = state.process(fixture())
+        self.assertEqual(len(data), 288)
+        self.assertEqual(data[24], 2)
+        self.assertAlmostEqual(ENTRY.unpack_from(data, 32)[4], -1.28, places=2)
+        state.detect = lambda _: []
+        self.assertEqual(state.process(fixture(2))[24], 0)
+        state.detect = detect
+        self.assertEqual(state.process(fixture(3))[24], 2)
+        with self.assertRaises(ValueError):
+            state.process(fixture(3))
+        with self.assertRaises(ValueError):
+            state.process(fixture(4)[:-1])
+
+    def test_loopback(self):
+        with socket.socket() as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            with (
+                socket.create_connection(server.getsockname(), timeout=3) as client,
+                server.accept()[0] as conn,
+            ):
+                thread = threading.Thread(target=serve, args=(conn, detect))
+                thread.start()
+                client.sendall(fixture())
+                client.shutdown(socket.SHUT_WR)
+                with client.makefile("rb") as f:
+                    self.assertEqual(f.read(288)[24], 2)
+                thread.join(2)
+                self.assertFalse(thread.is_alive())
