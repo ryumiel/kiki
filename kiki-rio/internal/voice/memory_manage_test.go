@@ -137,6 +137,55 @@ type beforeRead func()
 
 func (f beforeRead) Read([]byte) (int, error) { f(); return 0, io.EOF }
 
+func TestMemoryPendingReservation(t *testing.T) {
+	for _, kind := range []string{"symlink", "worktree"} {
+		for _, first := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/primaryFirst=%t", kind, first), func(t *testing.T) {
+				a := memoryStation(t, "notes", "original")
+				a.Kind, a.Permission = "git", "read_write"
+				memoryGit(t, a.Root, "init", "-q")
+				memoryGit(t, a.Root, "add", "guide.md")
+				memoryGit(t, a.Root, "commit", "-qm", "seed")
+				head := memoryGit(t, a.Root, "rev-parse", "HEAD")
+				p := &memorySource{ID: "away", Kind: "primary", Root: filepath.Join(t.TempDir(), "away"), Disabled: true}
+				sources := []*memorySource{a, p}
+				if first {
+					sources[0], sources[1] = p, a
+				}
+				name := memoryConfig(t, sources...)
+				rev := sourceSnapshot(t, name).Revision
+				path := filepath.Join(a.Root, "guide.md")
+				before, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				args := []string{"edit", a.ID, rev, "guide.md", fmt.Sprintf("%x", sha256.Sum256(before))}
+				changed := false
+				in := beforeRead(func() {
+					if kind == "symlink" {
+						if err := os.Symlink(a.Root, p.Root); err != nil {
+							t.Skipf("directory symlink unavailable: %v", err)
+						}
+					} else {
+						memoryGit(t, a.Root, "worktree", "add", "--detach", p.Root)
+					}
+					changed = true
+				})
+				if err := ManageSources(t.Context(), name, args, in, io.Discard); err == nil || !changed {
+					t.Fatal("expected conflict after input")
+				}
+				sourceCommand(t, name, false, "retry", args...)
+				if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) || memoryGit(t, a.Root, "rev-parse", "HEAD") != head {
+					t.Fatal("pending edit changed the original")
+				}
+				sourceCommand(t, name, true, "", "remove", p.ID)
+				args[2] = sourceSnapshot(t, name).Revision
+				sourceCommand(t, name, true, "permitted", args...)
+			})
+		}
+	}
+}
+
 func TestMemoryPendingPolicy(t *testing.T) {
 	for _, args := range [][]string{{"disable", "a"}, {"permission", "a", "read_only"}, {"remove", "a"}} {
 		a := memoryStation(t, "a", "first")

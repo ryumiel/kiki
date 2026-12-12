@@ -15,8 +15,11 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	if op != "create" && op != "edit" && op != "delete" || !s.writable(false) || s.Kind == "primary" || s.Activity != "" || !s.permits(path) || !r.current() {
 		return errMemory
 	}
-	baseRevision, err := s.revision(ctx)
-	if err != nil {
+	initial, cancel := context.WithTimeout(ctx, generationTimeout)
+	baseRevision, err := s.revision(initial)
+	expired := initial.Err() != nil
+	cancel()
+	if err != nil || expired {
 		return errMemory
 	}
 	dir, base := filepath.Split(filepath.FromSlash(path))
@@ -43,7 +46,14 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		if !r.current() || !s.writable(false) || ctx.Err() != nil {
 			return false
 		}
-		if now, err := s.revision(ctx); err != nil || now != baseRevision {
+		// A disabled root can return as an alias while input is pending,
+		// without a registry edit or a change to this checkout's HEAD.
+		access, cancel := context.WithTimeout(ctx, generationTimeout)
+		defer cancel()
+		if !r.reservationsValid(access) || access.Err() != nil {
+			return false
+		}
+		if now, err := s.revision(access); err != nil || now != baseRevision {
 			return false
 		}
 		if real, err := filepath.EvalSymlinks(parent); err != nil || real != parent {
@@ -59,7 +69,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		}
 		info, err := root.Lstat(base)
 		if op == "create" {
-			return expected == "new" && os.IsNotExist(err)
+			return expected == "new" && os.IsNotExist(err) && access.Err() == nil && r.current()
 		}
 		if err != nil || os.SameFile(info, r.file) {
 			return false
@@ -69,8 +79,8 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		} else if !os.SameFile(original, info) || original.Mode() != info.Mode() {
 			return false
 		}
-		_, version, err := local.document(ctx, path, "", r.Limits.Scan)
-		return err == nil && version == expected
+		_, version, err := local.document(access, path, "", r.Limits.Scan)
+		return err == nil && version == expected && access.Err() == nil && r.current()
 	}
 	if !check() {
 		return errMemory

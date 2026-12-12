@@ -85,15 +85,6 @@ func ManageSources(ctx context.Context, name string, args []string, in io.Reader
 	if err != nil {
 		return err
 	}
-	// A withdrawal never requires access to the files being withdrawn.
-	if args[0] == "add" || args[0] == "enable" {
-		if args[0] == "add" {
-			candidate.Sources[len(candidate.Sources)-1].Disabled = false
-		}
-		if err := candidate.bindSources(ctx); err != nil {
-			return err
-		}
-	}
 	f, err := os.CreateTemp(filepath.Dir(name), ".sources-*")
 	if err != nil {
 		return err
@@ -105,7 +96,22 @@ func ManageSources(ctx context.Context, name string, args []string, in io.Reader
 	if closeErr := f.Close(); err != nil || closeErr != nil {
 		return errMemory
 	}
-	return r.commit(ctx, func() error { return os.Rename(f.Name(), name) })
+	return r.commit(ctx, func() error {
+		// Resolve the proposed roots under the publication lock. Withdrawals
+		// and permission changes must remain possible with an offline root.
+		if args[0] == "add" || args[0] == "enable" {
+			if args[0] == "add" {
+				candidate.Sources[len(candidate.Sources)-1].Disabled = false
+			}
+			if err := candidate.bindSources(ctx); err != nil {
+				return err
+			}
+		}
+		if ctx.Err() != nil || !r.current() {
+			return errMemory
+		}
+		return os.Rename(f.Name(), name)
+	})
 }
 
 // Serialize the final policy check and publication across host CLI processes.
