@@ -42,9 +42,17 @@ the existing ClientSnapshot shape. The
 owns ordering, source replacement and invalidation semantics; these DTOs do not
 change the Rio protocol or authorize media.
 
+The [shared Feedback contract](rio-shared-conversation-v1.schema.json)
+uses the [Rio serializer](../kiki-rio/internal/voice/feedback_store.go) for
+immutable record IDs, UTC times and exact Markdown. The
+[wire rules](../docs/ipc/rio-voice-v3.md#feedback-outbox) define the
+`kiki-feedback-*` formats for text, title, byte limits, cursor and time.
+The [fixtures](fixtures/rio-shared-conversation-v1.json) include the original
+bytes and separate voice status key.
+
 The [feedback types](../crates/kiki-desktop-contracts/src/feedback.rs) own the
 desktop capture draft and local receipt. The [native serializer](../crates/kiki-desktop/src/feedback.rs)
-owns versioned Markdown bytes, record identity, and the full-file digest.
+owns desktop-local versioned Markdown bytes, record identity, and the full-file digest.
 [External intake](../docs/tools/feedback-publication.md) preserves those bytes.
 
 The [Markdown inspector types](../crates/kiki-desktop-contracts/src/markdown_inspector.rs)

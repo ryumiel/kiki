@@ -213,6 +213,13 @@ func (s *voiceService) activitySelectionChanged() {
 	}
 	a := &s.activities
 	a.selectionRevision++
+	// Retire queued conversational reports and clarification context.
+	// Dedicated forms and previously durable reservations are independent.
+	for peer := range s.peers {
+		if peer.feedback != nil {
+			peer.feedback.restart()
+		}
+	}
 	if a.stopWatching != nil {
 		close(a.stopWatching)
 		a.stopWatching = nil

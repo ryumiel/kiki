@@ -66,6 +66,9 @@ func serveGrok(ctx context.Context, ln net.Listener, key string, options grokOpt
 
 func (s grokSetup) serviceConfig(lifecycle *Lifecycle) serviceConfig {
 	config := grokServiceConfig(s.connect, nil)
+	if s.key != "" {
+		config.textModel = s.grokText
+	}
 	config.lifecycle = lifecycle
 	return config
 }

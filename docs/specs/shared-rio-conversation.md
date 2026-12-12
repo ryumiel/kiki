@@ -24,6 +24,9 @@ running after the last client closes. The host and local clients offer **Stop Ri
 Before stopping, they show which clients are connected and explain that stopping Rio
 ends the shared conversation for everyone. Remote clients can connect and disconnect.
 
+Before upgrading or pairing, review [whole-Outbox access](../getting-started.md#shared-rio-feedback).
+Every paired installation can read all past and future feedback.
+
 Rio supports same-machine and same-LAN connections. On the Rio host, select
 **Add client** to display the numeric address with its port and an eight-character
 code in `XXXX-XXXX` form. Use the host's enabled LAN address when pairing from

@@ -134,6 +134,9 @@ When a profile was supplied, it must also match the ready service.
 
 ## Issue a pairing code
 
+Before issuing a code or upgrading Rio, [review shared Feedback access](../getting-started.md#shared-rio-feedback).
+Pairing allows the installation to read all earlier and future reports.
+
 On the verified same-user connection, query status and send the schema's
 pair-code request with the ready instance observed on that connection. A ready
 protected Rio returns its bound loopback address and a newly issued uppercase
