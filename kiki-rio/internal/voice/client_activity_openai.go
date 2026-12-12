@@ -22,16 +22,7 @@ func (s personalSetup) runPrivateTextModel(ctx context.Context, toolName, instru
 	if err != nil {
 		return nil, err
 	}
-	format := object{"type": "audio/pcm", "rate": personalRate}
-	session := object{
-		"type": "realtime", "model": personalModel, "instructions": instructions,
-		"tools":     []object{{"type": "function", "name": toolName, "parameters": schema}},
-		"reasoning": object{"effort": "minimal"}, "output_modalities": []string{"text"},
-		"audio": object{
-			"input":  object{"format": format, "transcription": nil, "turn_detection": nil},
-			"output": object{"format": format, "voice": personalVoice},
-		},
-	}
+	session := personalTextSession(instructions, []object{{"type": "function", "name": toolName, "parameters": schema}})
 	conn, err := s.openActivityText(ctx, access, session)
 	if err != nil {
 		return nil, err
@@ -88,4 +79,17 @@ func synthesizeClientActivity(ctx context.Context, text string, slow bool) ([]by
 	}
 	defer voice.Close()
 	return voice.Synthesize(ctx, text, slow)
+}
+
+func personalTextSession(instructions string, tools []object) object {
+	format := object{"type": "audio/pcm", "rate": personalRate}
+	return object{
+		"type": "realtime", "model": personalModel, "instructions": instructions,
+		"tools":     tools,
+		"reasoning": object{"effort": "minimal"}, "output_modalities": []string{"text"},
+		"audio": object{
+			"input":  object{"format": format, "transcription": nil, "turn_detection": nil},
+			"output": object{"format": format, "voice": personalVoice},
+		},
+	}
 }

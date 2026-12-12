@@ -167,6 +167,34 @@ transcripts and the final Rio transcript for the second turn. The test drained
 output into a software sink. Device playback is a separate client
 qualification item.
 
+### Independent text turns
+
+Rio can run a text turn before voice Start or while a voice session is
+active. The internal [text interface](internal/voice/text_turn.go) uses the
+selected service provider. It has no client command of its own.
+
+- OpenAI uses the personal credential source above where platform support
+  is built. Each exchange opens an isolated `gpt-realtime-2.1` connection
+  with text output and `conversation: none`. It never sends microphone audio.
+- Grok uses the same host `XAI_API_KEY` and the fixed `grok-4.7` model on
+  [xAI Responses](https://docs.x.ai/developers/rest-api-reference/inference/responses).
+  Voice settings do not select the text model. Rio sets `store: false`
+  and supplies context directly, without a previous response ID.
+
+Both providers receive the supplied messages, instructions and offered tool
+schema. A continuation also sends the call and its approved result. Rio
+does not save this exchange to history or Memory. Provider logging and
+retention policies still apply. Account access and model availability can
+vary. Missing credentials, unsupported providers and transport failures
+return an unavailable error. Each request has a 30-second ceiling and
+honors earlier cancellation. Invalid, ambiguous or stale replies fail closed.
+Rio never retries on another provider.
+
+Run `go test ./internal/voice -run 'Test(GrokReportProblem|OpenAITextTurn|TextTurn)'`
+from this directory. The tests use a synthetic HTTP transport and a local
+WebSocket peer. They exercise a proposed report without submitting one.
+Live access, model judgment and answer quality remain unverified.
+
 ### External Markdown memory
 
 Configure preference capture in the native application and operate the queue
