@@ -13,27 +13,33 @@ func (p *realtimeProvider) acceptDCSTool(create realtimeCreate, settlement *real
 		!slices.ContainsFunc(definition.Tools, func(tool object) bool { return tool["name"] == call.Name }) {
 		return false
 	}
-	if create.route != nil {
+	memory := create.memoryOffered && memoryName(call.Name)
+	if create.memoryFollowup && !memory {
+		return false
+	}
+	if create.route != nil && !memory {
 		// This settlement also carries Rio-local tools. Only Core catalog
 		// entries acquire Core's read-only classification.
 		create.route.classifyCall(call)
 	}
-	if !(create.dcsFirst || create.readFollowup && create.route.allowsFollowupRead(call)) || len(seenCalls) >= maxRealtimeResponses ||
+	if !(create.dcsFirst || create.readFollowup && (memory || create.route.allowsFollowupRead(call))) || len(seenCalls) >= maxRealtimeResponses ||
 		(settlement.audioPart.item != "" && settlement.audioPart != fact.part) {
 		return false
 	}
-	if _, duplicate := seenCalls[call.CallID]; duplicate && !create.route.hasOwnedRead(*call) {
+	if _, duplicate := seenCalls[call.CallID]; duplicate && (memory || !create.route.hasOwnedRead(*call)) {
 		return false
 	}
 	seenCalls[call.CallID] = struct{}{}
-	if create.route.isTurnLocalRead(call) {
+	if !memory && create.route.isTurnLocalRead(call) {
 		p.relayReadHistoryPending.Store(true)
 	}
 	settlement.terminal = true
 	if settlement.audioPart.item != "" && fact.part != settlement.donePart {
 		settlement.lateAudio = fact.part
 	}
-	p.rememberDCSHistory(call.ItemID)
+	if !memory {
+		p.rememberDCSHistory(call.ItemID)
+	}
 	fact.kind = factScopedTool
 	return true
 }

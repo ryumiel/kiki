@@ -105,6 +105,7 @@ func decodeDeviceClockTerminal(raw []byte, f *providerFact) bool {
 }
 
 type realtimeToolReply struct {
+	memoryID    string
 	turnLocalID string
 	callID      string
 	output      object
@@ -188,6 +189,9 @@ func (p *realtimeProvider) writeToolReply(ctx context.Context, reply *realtimeTo
 		return err
 	}
 	item := object{"type": "function_call_output", "call_id": reply.callID, "output": string(output)}
+	if reply.memoryID != "" {
+		item["id"] = reply.memoryID
+	}
 	if reply.turnLocalID != "" {
 		item["id"] = reply.turnLocalID
 	}

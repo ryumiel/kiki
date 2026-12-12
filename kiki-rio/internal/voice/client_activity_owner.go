@@ -486,6 +486,7 @@ func (s *voiceService) clientActivityDrained(p *voiceAttachment) {
 		"request_id": o.request, "output_id": p.output, "samples": sent,
 	})
 	if o.transcript != nil {
-		s.publishSharedRecord(o.transcript)
+		// Playback confirms delivery, not permission to reuse a live briefing.
+		s.publishMemoryRecord(o.transcript, o.media.op.memoryContext)
 	}
 }

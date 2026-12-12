@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -302,5 +303,30 @@ func TestProtectedRealtimeRejectsLegacyMemoryConfig(t *testing.T) {
 		}, unreachableProvider, unreachableProvider)
 	if err == nil || !strings.Contains(err.Error(), "unset "+legacyMemoryConfig) {
 		t.Fatalf("retired memory configuration returned %v", err)
+	}
+}
+
+func TestProtectedMemorySources(t *testing.T) {
+	// Exercise registry admission without connecting a client or a model.
+	t.Setenv(legacyMemoryConfig, "")
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", t.TempDir())
+	for _, provider := range []string{"openai", "grok"} {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		err := run(ctx, []string{"--provider", provider, "--pairing-profile", "fixture"}, strings.NewReader(""), io.Discard, io.Discard, os.Getenv, unreachableProvider, unreachableProvider,
+			func(ctx context.Context, config lifecycle.Config, _ string, _ func(string)) error {
+				ln, err := net.Listen("tcp", "127.0.0.1:0")
+				if err != nil {
+					return err
+				}
+				defer ln.Close()
+				if config.Provider == "openai" {
+					return voice.ServeManagedOpenAI(ctx, ln, "", voice.Lifecycle{})
+				}
+				return voice.ServeManagedGrok(ctx, ln, "", voice.Lifecycle{})
+			})
+		cancel()
+		if err == nil || !strings.Contains(err.Error(), "invalid or unavailable Rio memory source") {
+			t.Fatalf("%s did not validate registration: %v", provider, err)
+		}
 	}
 }

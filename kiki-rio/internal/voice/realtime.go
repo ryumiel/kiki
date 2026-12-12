@@ -83,9 +83,13 @@ type realtimeProvider struct {
 	beforeResultHistory func()
 	contextRevision     uint64
 
-	expected                atomic.Pointer[realtimeCreate]
-	dcsHistoryMu            sync.Mutex
-	dcsHistory              []historyEdit
+	expected             atomic.Pointer[realtimeCreate]
+	dcsHistoryMu         sync.Mutex
+	dcsHistory           []historyEdit
+	memoryHistoryPending atomic.Bool
+	// Writer-owned, bounded by the operation's unique interruption edit keys.
+	interruptionDeletes     map[string]chan struct{}
+	memoryOutputs           []string // Only the writer records successfully submitted Activity results.
 	relayReadHistoryPending atomic.Bool
 	dcsEditing              atomic.Pointer[realtimeDCSHistoryEdit]
 	inputDispatch           atomic.Pointer[realtimeInputWrite]
@@ -95,20 +99,21 @@ type realtimeProvider struct {
 }
 
 type realtimeCreate struct {
-	route                realtimeTurnRoute
-	token                uint64
-	dcsFirst             bool
-	followup             bool
-	readFollowup         bool
-	sequence             uint8
-	endTool              bool
-	clockTool            bool
-	clockResult          bool
-	localProposals       map[string]interaction.ProposalCategory
-	registeredDefinition *interaction.Definition
-	rioResult            bool
-	programTool          bool
-	announcement         bool
+	memoryOffered, memoryFollowup bool
+	route                         realtimeTurnRoute
+	token                         uint64
+	dcsFirst                      bool
+	followup                      bool
+	readFollowup                  bool
+	sequence                      uint8
+	endTool                       bool
+	clockTool                     bool
+	clockResult                   bool
+	localProposals                map[string]interaction.ProposalCategory
+	registeredDefinition          *interaction.Definition
+	rioResult                     bool
+	programTool                   bool
+	announcement                  bool
 }
 
 func (c *realtimeCreate) definition(action providerAction) interaction.Definition {
@@ -129,6 +134,9 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 		c.registeredDefinition = &definition
 	} else if action.defineInteraction != nil {
 		definition = action.defineInteraction(admitted)
+	}
+	if action.memory != nil && (admitted == nil || !admitted.Registered || definition.Revision != "" || admitted.AllowApplicationOffers) {
+		c.memoryOffered = memoryOffers(&definition, c.memoryFollowup, action.memoryEnabled && action.memory.scope.valid())
 	}
 	c.endTool, c.clockTool = definition.End, definition.Clock
 	c.programTool = c.programTool || definition.Program
@@ -185,6 +193,7 @@ type realtimeDCSSettlement struct {
 }
 
 type realtimeEdit struct {
+	deleted      chan struct{}
 	id           providerActionID
 	writeSettled bool
 }
@@ -195,6 +204,10 @@ func newRealtimeProvider(conn *websocket.Conn) *realtimeProvider {
 }
 
 func (p *realtimeProvider) close() { p.conn.CloseNow() }
+
+func (a providerAction) memoryValid() bool {
+	return (a.dispatch == nil || a.dispatch.inherited.valid()) && (a.memory == nil || a.memory.scope.valid())
+}
 
 func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) error {
 	if a.isInterruption() {
@@ -212,6 +225,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		return p.writeToolReply(ctx, &realtimeToolReply{callID: a.programReceipt, output: object{"result": "proposal_only"}})
 	}
 	route := a.route
+	if !a.memoryValid() {
+		return context.Canceled
+	}
 	m := object{"event_id": inputEventID(a.providerActionID)}
 	create := realtimeCreate{route: route, token: a.turn,
 		dcsFirst: route != nil && a.tool == nil && a.clockResult == nil && a.rioResult == nil, followup: a.tool != nil}
@@ -222,6 +238,11 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if a.rioResult != nil {
 		create.rioResult = true
 		create.sequence = 2
+		if a.memory != nil {
+			create.memoryFollowup = true
+			create.sequence = a.memorySequence
+			create.readFollowup = a.memoryEnabled
+		}
 	}
 	resultScope := unscopedResult
 	if create.followup && route != nil {
@@ -272,6 +293,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		}
 		if create.rioResult {
 			metadata["rio_tool_result"] = "true"
+			if create.memoryFollowup {
+				metadata["memory_sequence"] = memorySequence(create.sequence)
+			}
 			response["tool_choice"] = "none"
 		}
 		if route != nil {
@@ -329,6 +353,16 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	dcs, _ := route.(*dcsTurn)
 	if dcs != nil && dcs.base != nil && !dcs.base.author.active() {
 		return context.Canceled
+	}
+	if (a.kind == providerCommit || a.kind == providerCreate) && p.memoryHistoryPending.Swap(false) {
+		for _, id := range p.memoryOutputs {
+			p.rememberDCSHistory(id)
+		}
+		p.memoryOutputs = nil
+		if err := p.clearDCSHistory(ctx); err != nil {
+			p.close()
+			return err
+		}
 	}
 	if a.kind == providerCommit {
 		// Relay readings are turn-local, including when the next input
@@ -412,12 +446,36 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			return nil
 		}
 	}
-	if p.grok && a.rioResult != nil && dcs != nil && dcs.base != nil {
+	if p.grok && a.rioResult != nil && (a.memory != nil || dcs != nil && dcs.base != nil) {
 		if err := p.configureGrokTurn(ctx, create.eventID()+"-config", create.definition(a)); err != nil {
 			return err
 		}
 	}
-	if started, err := claimRealtimeResponse(a, create.followup); !started {
+	if !a.memoryValid() {
+		return context.Canceled
+	}
+	// Configuration and history cleanup can block on transport. Validate
+	// versions after those writes and before dispatching the tool result.
+	exhausted := false
+	if a.memory != nil && a.rioResult != nil {
+		if !a.memory.lookup.verifyReply(a.memory.ctx, a.rioResult.output) || !a.memory.scope.valid() {
+			return context.Canceled
+		}
+		if a.memoryEnabled && !a.memory.lookup.available() {
+			exhausted = true
+			a.memoryEnabled = false
+			create.readFollowup = false
+			if !p.grok {
+				response := m["response"].(object)
+				response["tools"], response["tool_choice"] = create.definition(a).Tools, "none"
+				raw, err = json.Marshal(m)
+				if err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if started, err := claimRealtimeResponse(a, create.followup || create.memoryFollowup); !started {
 		return err
 	}
 	if a.clockResult != nil {
@@ -426,8 +484,19 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		}
 	}
 	if a.rioResult != nil {
+		if !a.memoryValid() {
+			return context.Canceled
+		}
 		if err := p.writeToolReply(ctx, a.rioResult); err != nil {
 			return err
+		}
+		if a.memory != nil && a.memory.scope.activity != "" {
+			p.memoryOutputs = append(p.memoryOutputs, a.rioResult.memoryID)
+		}
+		if exhausted && p.grok {
+			if err := p.configureGrokTurn(ctx, create.eventID()+"-exhausted", create.definition(a)); err != nil {
+				return err
+			}
 		}
 		if dcs != nil && dcs.base != nil && !dcs.base.author.active() {
 			return errBaseContinuationRetired
@@ -435,8 +504,14 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	}
 	switch a.kind {
 	case providerCreate:
+		if !a.memoryValid() {
+			return context.Canceled
+		}
 		p.expected.Store(&create)
 	case providerCommit, providerClear:
+		if !a.memoryValid() {
+			return context.Canceled
+		}
 		if p.grok && a.kind == providerCommit {
 			p.expected.Store(&create)
 		}
@@ -495,6 +570,16 @@ func (p *realtimeProvider) clearDCSHistory(ctx context.Context) error {
 	p.dcsHistory = nil
 	p.dcsHistoryMu.Unlock()
 	for _, edit := range history {
+		// An interruption may already have submitted this exact delete.
+		// Reuse its receipt even when expiry races the acknowledgement.
+		if ack := p.interruptionDeletes[edit.part.item]; edit.kind == providerDelete && ack != nil {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ack:
+				continue
+			}
+		}
 		pending := &realtimeDCSHistoryEdit{edit: edit, ack: make(chan struct{}, 1)}
 		p.dcsEditing.Store(pending)
 		message := object{"type": "conversation.item.delete", "item_id": edit.part.item}
@@ -588,13 +673,23 @@ func (p *realtimeProvider) writeInterruption(ctx context.Context, a providerActi
 		return p.conn.Write(ctx, websocket.MessageText, raw)
 	}
 	p.editMu.Lock()
-	edits := p.historyEditsWith(a.edit, realtimeEdit{id: a.providerActionID})
+	binding := realtimeEdit{id: a.providerActionID}
+	if a.kind == providerDelete {
+		binding.deleted = make(chan struct{})
+	}
+	edits := p.historyEditsWith(a.edit, binding)
 	// After preparation, arbitrate the original cutoff and withdrawal at
 	// the writer's single commitment to call the library. The reader can
 	// now retain this immutable receipt lookup independently of the owner.
 	if ctx.Err() != nil || !a.dispatch.startBefore(a.cutoff) {
 		p.editMu.Unlock()
 		return context.DeadlineExceeded
+	}
+	if binding.deleted != nil {
+		if p.interruptionDeletes == nil {
+			p.interruptionDeletes = make(map[string]chan struct{})
+		}
+		p.interruptionDeletes[a.edit.part.item] = binding.deleted
 	}
 	p.edits.Store(&edits)
 	p.editMu.Unlock()
@@ -609,7 +704,9 @@ func (p *realtimeProvider) markHistoryEditWritten(edit historyEdit, id providerA
 	p.editMu.Lock()
 	defer p.editMu.Unlock()
 	if current := p.edits.Load(); current != nil && (*current)[edit].id == id {
-		next := p.historyEditsWith(edit, realtimeEdit{id: id, writeSettled: true})
+		binding := (*current)[edit]
+		binding.writeSettled = true
+		next := p.historyEditsWith(edit, binding)
 		p.edits.Store(&next)
 	}
 }
@@ -678,6 +775,14 @@ func (p *realtimeProvider) historyAcknowledgment(raw []byte, kind providerAction
 		p.editEvents[ack.EventID] = struct{}{}
 	}
 	binding := receipts[edit]
+	if binding.deleted != nil {
+		// Only the reader processes receipts. Repeated events may share a key.
+		select {
+		case <-binding.deleted:
+		default:
+			close(binding.deleted)
+		}
+	}
 	return providerFact{kind: factHistoryEdited, action: binding.id, edit: edit, afterWrite: binding.writeSettled}
 }
 
@@ -1099,7 +1204,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				if json.Unmarshal(h.Response.Metadata, &metadata) != nil || metadata["turn"] != strconv.FormatUint(expected, 10) ||
 					(metadata["dcs_tool_result"] == "true") != create.followup ||
 					(metadata["device_clock_result"] == "true") != create.clockResult ||
-					(metadata["rio_tool_result"] == "true") != create.rioResult ||
+					(metadata["rio_tool_result"] == "true") != create.rioResult || create.memoryFollowup && metadata["memory_sequence"] != memorySequence(create.sequence) ||
 					(!create.clockResult && !create.rioResult && !create.matchesReadSequence(metadata)) {
 					continue
 				}
@@ -1209,6 +1314,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 						if (!local && !create.route.bindCall(fact.tool)) || !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
 							fact.kind = factInvalid
 						} else if local {
+							fact.memoryCall = create.memoryOffered && memoryName(fact.tool.Name)
 							fact.kind = factRioConversationTool
 						}
 					}
@@ -1216,6 +1322,8 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				} else if grokReply.decode(raw, h, grokItems, inputHistory.items, &fact) != nil ||
 					(dcs && fact.kind == factPCM && !rememberRealtimeDCSItem(dcsItems, inputHistory.items, fact.part.item, response, "message")) {
 					fact.kind = factInvalid
+				} else if fact.kind == factTerminal && grokReply.item != "" {
+					fact.terminalIDs = []string{grokReply.item}
 				}
 				break
 			}
@@ -1223,6 +1331,13 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				continue
 			}
 			if h.Type == "response.done" && len(create.localProposals) != 0 && decodeLocalProposal(raw, &fact, create.localProposals) {
+				if !dcs && create.memoryOffered && memoryName(fact.tool.Name) {
+					if _, duplicate := seenCalls[fact.tool.CallID]; duplicate || len(seenCalls) >= maxRealtimeResponses {
+						fact.kind = factInvalid
+						break
+					}
+					seenCalls[fact.tool.CallID] = struct{}{}
+				}
 				if dcs {
 					ids, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items)
 					if err != nil || settlement.terminal || !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
@@ -1231,6 +1346,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					}
 					fact.terminalIDs = ids
 				}
+				fact.memoryCall = create.memoryOffered && memoryName(fact.tool.Name)
 				fact.kind = factRioConversationTool
 				clockTerminalAccepted = true
 				break
@@ -1294,7 +1410,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				fact.kind = factInvalid
 				break
 			}
-			if dcsTerminal && (create.dcsFirst || create.readFollowup) && terminalStatus != "cancelled" {
+			if dcsTerminal && !create.memoryFollowup && (create.dcsFirst || create.readFollowup) && terminalStatus != "cancelled" {
 				call, err := decodeRealtimeCall(raw, &fact, create.route.bindCall)
 				if err != nil {
 					fact.kind = factInvalid
@@ -1425,7 +1541,7 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 		(m["turn"] != strconv.FormatUint(create.token, 10) ||
 			(m["dcs_tool_result"] == "true") != create.followup ||
 			(m["device_clock_result"] == "true") != create.clockResult ||
-			(m["rio_tool_result"] == "true") != create.rioResult ||
+			(m["rio_tool_result"] == "true") != create.rioResult || create.memoryFollowup && m["memory_sequence"] != memorySequence(create.sequence) ||
 			(!create.clockResult && !create.rioResult && !create.matchesReadSequence(m))) {
 		return nil, errRealtime
 	}
