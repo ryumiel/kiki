@@ -7,6 +7,10 @@ import type { MarkdownInspectorView } from "../contracts/MarkdownInspectorView";
 import type { NativeOwnedEffectKind } from "../contracts/NativeOwnedEffectKind";
 import type { NativeOwnedEffectRequest } from "../contracts/NativeOwnedEffectRequest";
 import type { NativeOwnedEffectReservation } from "../contracts/NativeOwnedEffectReservation";
+import type {
+  Request as CharacterRequest,
+  CharacterState,
+} from "./characterReceiver";
 import { integrationTargetChanged } from "./dcsObservation";
 import { invokeCommand } from "./invoke";
 
@@ -38,6 +42,16 @@ export const restartClientConversation = (
   invokeCommand<ClientSnapshot>("client_restart_conversation", {
     epoch,
     conversationId,
+  });
+export const characterRequest = (
+  epoch: string,
+  conversationId: string,
+  request: CharacterRequest,
+) =>
+  invokeCommand<CharacterState>("client_character", {
+    epoch,
+    conversationId,
+    request,
   });
 export const clientPtt = (pressed: boolean) =>
   invokeCommand<ClientSnapshot>("client_ptt", { pressed });

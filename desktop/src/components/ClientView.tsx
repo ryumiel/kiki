@@ -35,6 +35,7 @@ import {
 } from "../core/nativeStateObservation";
 import { useSettingsSession } from "../core/useSettingsSession";
 import { AudioStatusPanel } from "./AudioStatusPanel";
+import { CharacterPlayer } from "./CharacterPlayer";
 import { ConversationView } from "./ConversationView";
 import { conversationDisplay } from "./conversationDisplay";
 import { DeploymentSettings } from "./DeploymentSettings";
@@ -534,7 +535,30 @@ export function ClientView({
       starting={starting}
       error={error ?? connection.error}
       recovery={recovery}
-      audioStatus={eligible ? <AudioStatusPanel /> : null}
+      audioStatus={
+        eligible ? (
+          <>
+            <AudioStatusPanel />
+            {desktopFrontend &&
+              surfaceVisible &&
+              rioSettingsEpoch &&
+              sharedConversation &&
+              client?.shared_voice_role === "owner" &&
+              client.operation_active &&
+              client.conversation_mode === "general" && (
+                <CharacterPlayer
+                  key={JSON.stringify([
+                    rioSettingsEpoch,
+                    sharedConversation,
+                    client.operation_generation,
+                  ])}
+                  epoch={rioSettingsEpoch}
+                  conversationId={sharedConversation}
+                />
+              )}
+          </>
+        ) : null
+      }
       privateInspector={
         !ios && eligible && rioSettingsEpoch && sharedConversation ? (
           <MarkdownInspector

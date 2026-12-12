@@ -626,6 +626,7 @@ fn run_product_with_runtime(
                 client::client_activity,
                 client::client_markdown_inspector,
                 client::get_integration_activity,
+                client::client_character,
                 client::client_ptt,
                 client::client_select_device,
                 frontend_preferences::get_frontend_selection,
