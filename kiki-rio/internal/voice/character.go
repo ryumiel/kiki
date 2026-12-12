@@ -61,6 +61,9 @@ func (target *characterEndpoint) feature() string {
 }
 
 func (p *voiceAttachment) characterState(state string) {
+	if p == nil || p.epoch == nil {
+		return
+	}
 	if c := p.epoch.character; c != nil && c.persistent && c.phase != "opening" && c.phase != "offered" && c.phase != "answered" {
 		c.submit(object{"type": "state", "state": state})
 	}
