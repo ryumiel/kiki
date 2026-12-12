@@ -101,19 +101,25 @@ thread.
 
 ## Ownership
 
-For a production desktop build, [main.rs](main.rs) passes the binary name to
-[run_desktop](lib.rs). The product library supplies a factory for its Tauri
-context to [kiki-desktop-app](../../kiki-desktop-app/src/lib.rs), which
-includes [desktop_app.rs](desktop_app.rs) and exposes `run_desktop_with_context`.
+The [desktop targets](../Cargo.toml) pass their binary names to
+[run_desktop](lib.rs). Both explicit roles use [role_main.rs](role_main.rs).
+The compatibility binary uses [main.rs](main.rs) and
+[selects Integration](bootstrap.rs).
 
 ```text
-main.rs → lib.rs → desktop_app.rs
-                   ├─ Register the Tauri invoke handler
-                   └─ Set up the selected role
-                      ├─ frontend_lifecycle.rs → Rio client state
-                      └─ integration_lifecycle.rs → runtime and platform-specific tray
+role_main.rs (kiki-frontend, kiki-integration) ─┐
+main.rs (kiki-desktop) ────────────────────────┴→ lib.rs
+
+lib.rs → desktop_app.rs
+         ├─ Register the Tauri invoke handler
+         └─ Set up the selected role
+            ├─ frontend_lifecycle.rs → Rio client state
+            └─ integration_lifecycle.rs → runtime and platform-specific tray
 ```
 
+The product library supplies the Tauri context factory to
+[run_desktop_with_context](desktop_app.rs) in
+[kiki-desktop-app](../../kiki-desktop-app/src/lib.rs).
 [desktop_app.rs](desktop_app.rs) owns the desktop command registry.
 The [Frontend lifecycle](frontend_lifecycle.rs) installs the Rio client state.
 The [Integration lifecycle](integration_lifecycle.rs) starts the application
