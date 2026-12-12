@@ -331,6 +331,7 @@ func feedbackIdentity(m object) feedbackIntent {
 // The attachment, conversation and input are captured on the service lane.
 // Moving playback does not change the identity of a committed utterance.
 type feedbackAdmission struct {
+	dialogue     uint64
 	job          feedbackJob
 	conversation string
 	item         string
@@ -395,8 +396,8 @@ func (s *voiceService) admitVoiceReport(p *voiceAttachment, op string, n int, it
 	if pending != nil && (pending.operation != op || p.feedback.contextActivity != s.activities.selectionRevision) {
 		pending = nil
 	}
-	return &feedbackAdmission{operation: op, pending: pending, conversation: s.shared.id, item: item, activity: s.activities.selectionRevision,
-		job: feedbackJob{peer: p, retired: p.feedback.retired, intent: feedbackIntent{operation: op, utterance: n}, request: object{"type": "feedback_voice_result"}}}
+	return &feedbackAdmission{dialogue: p.feedback.dialogue, operation: op, pending: pending, conversation: s.shared.id, item: item, activity: s.activities.selectionRevision,
+		job: feedbackJob{peer: p, retired: p.feedback.retired, coreRevoked: s.activities.selection.core.enrollment, intent: feedbackIntent{operation: op, utterance: n}, request: object{"type": "feedback_voice_result"}}}
 }
 
 // The completed provider call is bound to the same committed audio item as
@@ -441,6 +442,10 @@ func (s *voiceService) reportProblem(a *feedbackAdmission, call *dcsToolCall) ob
 		j.intent = *a.pending
 	}
 	if observation == "" {
+		if a.dialogue != p.feedback.dialogue {
+			s.deliverFeedback(j.reply(feedbackError("unavailable")))
+			return feedbackError("unavailable")
+		}
 		p.feedback.clarification = &j.intent
 		p.feedback.contextActivity = a.activity
 		s.deliverFeedback(j.reply(object{"result": "needs_observation"}))
@@ -542,11 +547,14 @@ type feedbackTextResult struct {
 // nor competes with the voice generation for a realtime response.
 func (s *voiceService) feedbackTextAllowed(j feedbackJob) bool {
 	_, attached := s.peers[j.peer]
-	return attached && j.eligible() && s.config.textModel != nil &&
-		(s.operation == nil || s.operation.activityOwner == nil) &&
-		s.activities.unavailableClient == "" &&
-		(s.activities.client == nil || !s.activities.client.definition.driven && s.activities.client.ctx != nil) &&
-		s.voiceDefinitionBlock(j.peer) == ""
+	if !attached || !j.eligible() || s.config.textModel == nil || s.activities.unavailableClient != "" ||
+		s.operation != nil && s.operation.activityOwner != nil {
+		return false
+	}
+	// A private turn has its own fixed offer. General voice registration
+	// governs realtime media, while a selected Activity still owns its route.
+	a := s.activities.client
+	return a == nil || !a.definition.driven && a.ctx != nil && a.ownerAuthorized() && (!s.config.clientPolicy || j.peer.clientActivityAccess())
 }
 
 func (s *voiceService) beginFeedbackText(j feedbackJob, text string) bool {

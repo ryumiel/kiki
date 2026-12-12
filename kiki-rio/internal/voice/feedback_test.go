@@ -978,7 +978,11 @@ func TestFeedbackConversationalText(t *testing.T) {
 func TestFeedbackOpenAITextWithoutVoice(t *testing.T) {
 	provider := newSetupFixture(t, setupFixtureOptions{})
 	dir := t.TempDir()
-	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.feedbackDir = dir; c.textModel = provider.setup.openAIText })
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+		c.feedbackDir = dir
+		c.clientPolicy = true
+		c.textModel = provider.setup.openAIText
+	})
 	observer := feedbackClient(t, f.ln)
 	key := newConversationID()
 	observer.send(object{"type": "feedback_submit", "request_id": 2, "intent_id": key, "text": "Report the blank page."})
@@ -1020,7 +1024,12 @@ func TestFeedbackGrokTextWithoutVoice(t *testing.T) {
 		b, _ := json.Marshal(textTerminal(item))
 		return peerResponse(200, string(b)), nil
 	}).config.textModel
-	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.feedbackDir = dir; c.textModel = model; c.respondsOnCommit = true })
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+		c.feedbackDir = dir
+		c.clientPolicy = true
+		c.textModel = model
+		c.respondsOnCommit = true
+	})
 	observer := feedbackClient(t, f.ln)
 	key := newConversationID()
 	for n := 2; n <= 3; n++ {
@@ -1084,26 +1093,54 @@ func TestFeedbackRetiredVoiceResult(t *testing.T) {
 	}
 }
 
-func TestFeedbackQueuedActivityChange(t *testing.T) {
-	store := openFeedbackTest(t, t.TempDir())
-	p := &voiceAttachment{feedback: &feedbackSession{revoked: make(chan struct{}), retired: make(chan struct{})}}
+func TestFeedbackLateVoiceClarification(t *testing.T) {
+	var result object
+	p := &voiceAttachment{attachment: &attachment{shared: true, send: func(m object) error { result = m; return nil }}, feedback: &feedbackSession{revoked: make(chan struct{}), retired: make(chan struct{})}}
+	p.hello = true
 	op := newConversationID()
-	s := &voiceService{operation: &voiceOperation{state: conversation{id: op}}, peers: map[*voiceAttachment]struct{}{p: {}}, feedbackJobs: make(chan feedbackJob, 1)}
+	s := &voiceService{operation: &voiceOperation{state: conversation{id: op}}, peers: map[*voiceAttachment]struct{}{p: {}}, feedbackJobs: make(chan feedbackJob, 2)}
 	s.shared.open()
-	a := s.admitVoiceReport(p, op, 1, "committed")
-	r := s.reportProblem(a, &dcsToolCall{Name: reportProblemName, Arguments: "{\"observation\":\"Blank page.\"}"})
-	if r["result"] != "pending" {
-		t.Fatal(r)
+	a := s.admitVoiceReport(p, op, 1, "first")
+	s.handleFeedback(p, object{"type": "feedback_submit", "intent_id": newConversationID(), "request_id": 2, "title": "Window", "observation": "No contents."})
+	<-s.feedbackJobs
+	r := s.reportProblem(a, &dcsToolCall{Name: reportProblemName, Arguments: "{}"})
+	if r["result"] == "needs_observation" || result["result"] == "needs_observation" || s.admitVoiceReport(p, op, 2, "next").pending != nil {
+		t.Fatal("revived retired clarification")
 	}
-	// Hold the worker until the service changes Activity. Even a stale
-	// worker admission cannot create a reservation in the transaction.
-	s.activitySelectionChanged()
-	j := <-s.feedbackJobs
-	if j.eligible() || j.execute(store)["reason"] != "unavailable" {
-		t.Fatal("retired job claimed")
-	}
-	if store.lookup(j.intent.key(), false)["result"] != "unknown" || len(store.list(&feedbackPage{}, 1, "")["items"].([]object)) != 0 {
-		t.Fatal("retired report reserved")
+}
+
+func TestFeedbackQueuedActivityChange(t *testing.T) {
+	for _, scenario := range []string{"selection change", "core revoked"} {
+		t.Run(scenario, func(t *testing.T) {
+			store := openFeedbackTest(t, t.TempDir())
+			p := &voiceAttachment{feedback: &feedbackSession{revoked: make(chan struct{}), retired: make(chan struct{})}}
+			op := newConversationID()
+			s := &voiceService{operation: &voiceOperation{state: conversation{id: op}}, peers: map[*voiceAttachment]struct{}{p: {}}, feedbackJobs: make(chan feedbackJob, 1)}
+			s.shared.open()
+			revoked := make(chan struct{})
+			if scenario == "core revoked" {
+				s.activities.selection.core.enrollment = revoked
+			}
+			a := s.admitVoiceReport(p, op, 1, "committed")
+			r := s.reportProblem(a, &dcsToolCall{Name: reportProblemName, Arguments: "{\"observation\":\"Blank page.\"}"})
+			if r["result"] != "pending" {
+				t.Fatal(r)
+			}
+			// Hold the worker until the service changes Activity. Even a stale
+			// worker admission cannot create a reservation in the transaction.
+			if scenario == "core revoked" {
+				close(revoked)
+			} else {
+				s.activitySelectionChanged()
+			}
+			j := <-s.feedbackJobs
+			if j.eligible() || j.execute(store)["reason"] != "unavailable" {
+				t.Fatal("retired job claimed")
+			}
+			if store.lookup(j.intent.key(), false)["result"] != "unknown" || len(store.list(&feedbackPage{}, 1, "")["items"].([]object)) != 0 {
+				t.Fatal("retired report reserved")
+			}
+		})
 	}
 }
 
