@@ -83,6 +83,16 @@ int main() {
     std::fputs("invalid layer input must fail before forwarding\n", stderr);
     return 1;
   }
+  spatial::OriginBarrier origin;
+  XrEventDataReferenceSpaceChangePending change{
+      XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING};
+  auto owner = reinterpret_cast<XrSession>(1);
+  change.changeTime = 100;
+  if (origin.schedule(owner, change) || !origin.accepts(90)) return 1;
+  change.session = owner;
+  if (!origin.schedule(owner, change) || origin.accepts(99) || !origin.accepts(100)) return 1;
+  change.changeTime = 80;
+  if (!origin.schedule(owner, change) || origin.accepts(90)) return 1;
   XrFrameEndInfo app{XR_TYPE_FRAME_END_INFO}, hud{XR_TYPE_FRAME_END_INFO};
   if (spatial::compose({}, &app, &hud) != &hud) return 1;
   XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};

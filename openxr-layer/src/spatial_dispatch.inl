@@ -84,6 +84,7 @@ XrResult XRAPI_CALL locateViews(XrSession session, const XrViewLocateInfo* info,
   auto rc = locateNext.load()(session, info, state, cap, n, views);
   update([&](Session& s) {
     if (s.session != session) return;
+    if (rc == XR_SUCCESS && cap == 0) return;
     if (rc == XR_SUCCESS && info && state &&
         (state->viewStateFlags & 15) == 15 && n && *n == 2 && views &&
         cap >= 2) {
@@ -100,7 +101,9 @@ XrResult XRAPI_CALL pollEvent(XrInstance instance, XrEventDataBuffer* event) {
   auto rc = pollNext.load()(instance, event);
   if (rc == XR_SUCCESS && event &&
       event->type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING)
-    update([](Session& s) {
+    update([&](Session& s) {
+      auto& change = *reinterpret_cast<const XrEventDataReferenceSpaceChangePending*>(event);
+      if (!s.origin.schedule(s.session, change)) return;
       s.invalidate();
       s.located = 0;
     });
@@ -157,10 +160,23 @@ Owner start(XrInstance instance, XrSession session, ID3D11Device* device,
   s->capacity = capacity;
   std::lock_guard lock(registry);
   if (!active.expired() || (instanceId && instance != instanceId)) return {};
+  instanceId = instance;
   active = s;
   return s;
 } catch (...) {
   return {};
+}
+void retire(XrInstance instance) noexcept {
+  std::lock_guard lock(registry);
+  if (instanceId != instance) return;
+  if (auto s = active.lock()) {
+    s->invalidate();
+    s->broken = true;
+    // The runtime already destroyed all child handles with the instance.
+    s->destroy = nullptr;
+    active.reset();
+  }
+  instanceId = {};
 }
 void stop(XrSession session) noexcept {
   std::lock_guard lock(registry);

@@ -103,11 +103,12 @@ struct Session {
   ComPtr<ID3D11ComputeShader> shader;
   std::array<Slot, 3> slots;
   Eye eyes[2];
+  OriginBarrier origin;
   XrTime located = 0;
   XrSpace space{}, locatedSpace{};
   uint64_t sequence = 0, lastCapture = 0;
   uint32_t epoch = 0;
-  bool broken = false, reset = true;
+  bool broken = false, reset = true, pendingReset = false;
   Slot* writing = nullptr;
   uint32_t capacity = 0;
   ~Session() {
@@ -115,7 +116,9 @@ struct Session {
     if (mapping) CloseHandle(mapping);
   }
   void invalidate() {
-    if (!reset && box && InterlockedCompareExchange(&box->lock, 1, 0) == 0) {
+    pendingReset = pendingReset || !reset;
+    if (pendingReset && box && InterlockedCompareExchange(&box->lock, 1, 0) == 0) {
+      pendingReset = false;
       ++box->epoch;
       box->ready = 0;
       box->reply = {};
@@ -261,7 +264,7 @@ void main(uint3 p:SV_DispatchThreadID){
         }
         layer = reinterpret_cast<const XrCompositionLayerProjection*>(h);
       }
-    if (!layer || !layer->space || layer->viewCount != 2 || !layer->views ||
+    if (!origin.accepts(app->displayTime) || !layer || !layer->space || layer->viewCount != 2 || !layer->views ||
         layer->space != locatedSpace || app->displayTime != located ||
         !located) {
       invalidate();
@@ -317,7 +320,7 @@ void main(uint3 p:SV_DispatchThreadID){
         epoch = ++box->epoch;
         box->ready = 0;
         box->reply = {};
-        reset = false;
+        reset = pendingReset = false;
       }
       InterlockedExchange(&box->lock, 0);
     } else if (reset) {

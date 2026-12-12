@@ -12,6 +12,17 @@ inline bool supported(const XrSwapchainCreateInfo& info) noexcept {
          !info.createFlags && (info.usageFlags & XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT) &&
          info.format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 }
+// Drop projections from the old origin until all announced changes apply.
+struct OriginBarrier {
+  XrTime until = 0;
+  bool schedule(XrSession owner, const XrEventDataReferenceSpaceChangePending& e) {
+    if (owner != e.session) return false;
+    if (e.changeTime > until) until = e.changeTime;
+    return true;
+  }
+  bool accepts(XrTime display) const { return display >= until; }
+};
+void retire(XrInstance instance) noexcept;
 struct Session;
 using Owner = std::shared_ptr<Session>;
 void intercept(XrInstance instance, const char* name,

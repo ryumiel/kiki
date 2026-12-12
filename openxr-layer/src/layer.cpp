@@ -398,9 +398,19 @@ XrResult XRAPI_CALL xrDestroyInstance(XrInstance instance) {
 
   logMessage("xrDestroyInstance: forwarding and cleaning up state");
   const XrResult result = nextDestroyInstance(instance);
+  if (XR_FAILED(result)) return result;
+  spatial::retire(instance);
 
   {
     std::lock_guard<std::mutex> lock(g_stateMutex);
+    for (auto it = g_sessionOwners.begin(); it != g_sessionOwners.end();) {
+      if (it->second == toInstanceKey(instance)) {
+        g_sessionState.erase(it->first);
+        it = g_sessionOwners.erase(it);
+      } else {
+        ++it;
+      }
+    }
     g_instanceDispatch.erase(toInstanceKey(instance));
   }
 
