@@ -111,7 +111,7 @@ type realtimeToolReply struct {
 }
 
 func (s *voiceService) dispatchDeviceClock(g *generation, callID string) {
-	if g.terminal || g.base == nil && g.clock.publication == nil || !g.tools.startClock(callID) {
+	if g.progress.terminal || g.base == nil && g.clock.publication == nil || !g.tools.startClock(callID) {
 		return
 	}
 	// This provider response is already complete. If the capture retires

@@ -90,7 +90,7 @@ func (s *voiceService) beginClientActivityModelAudio(job clientActivityJob, requ
 	}
 	g := job.audioGen
 	g.cancelActivitySpeech = func() {
-		if !g.terminal {
+		if !g.progress.terminal {
 			job.modelAudio.stop()
 			if !job.modelAudio.awaitsFence {
 				job.modelAudio.finish(0)
@@ -207,7 +207,7 @@ func (s *voiceService) receiveClientActivityAudio(e clientActivityAudioEvent) {
 	if current {
 		job.reply["result"] = "unavailable"
 		if e.err == nil && e.fact.kind == factTerminal && !e.fact.cancelled && e.fact.response == g.response &&
-			g.part.item != "" && e.fact.part == g.part && g.donePart == g.part &&
+			g.progress.part.item != "" && e.fact.part == g.progress.part && g.progress.donePart == g.progress.part &&
 			!s.activityPlaybackTimedOut() {
 			e.fact.token = g.token
 			job.reply["output"] = object{"output_id": job.media.peer.output, "transcript": e.fact.text}

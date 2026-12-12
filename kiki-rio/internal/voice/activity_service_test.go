@@ -164,6 +164,12 @@ func TestCoreRelayReadSpeechRetiresWithPublication(t *testing.T) {
 	}
 }
 
+func TestRelayStopHistoryAcrossOwnerDisconnect(t *testing.T) {
+	for _, stage := range []string{"unclaimed_stop", "claimed_stop"} {
+		t.Run(stage, func(t *testing.T) { testSelectedActivityTool(t, "query_flight_state", stage) })
+	}
+}
+
 func TestCoreRelayConfirmedWriteSurvivesObservationLoss(t *testing.T) {
 	testSelectedActivityTool(t, "execute_checklist", "confirmed_write_survives_outage")
 }
@@ -205,6 +211,23 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		return capabilities
 	}, nil, func(c *serviceConfig) {
 		c.clientPolicy = live
+		if stage == "claimed_stop" {
+			newInterruptionClock().configure(c)
+		}
+		if stage == "unclaimed_stop" {
+			c.beforeProviderWrite = func(ctx context.Context, id providerActionID) bool {
+				if id.kind != providerTruncate {
+					return true
+				}
+				close(writerEntered)
+				select {
+				case <-ctx.Done():
+					return false
+				case <-writerRelease:
+					return true
+				}
+			}
+		}
 		c.mode = "general"
 		if stage != "" {
 			c.afterDCSRetirement = func() { retired <- struct{}{} }
@@ -743,10 +766,23 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 			fixtureReadUntil(p, "status", func(m object) bool { return m["reason"] == "playback_progress" })
 		}
 	}
-	if stage == "owner_detach_during_playback" {
+	if stage == "owner_detach_during_playback" || stage == "unclaimed_stop" || stage == "claimed_stop" {
 		observer, _ := savedProgramPeer(t, f.ln, false, activityFeature, voiceHandoffFeature)
+		var claimedEdit object
+		if stage != "owner_detach_during_playback" {
+			stopPlayback(p, op, estimatedStop(output["output_id"], 24))
+			if stage == "unclaimed_stop" {
+				waitSignal(t, f.ctx, writerEntered)
+			} else {
+				claimedEdit = assertEdit(f, "conversation.item.truncate", "assistant-"+answer, 1)
+			}
+		}
 		p.c.Close()
 		paused := fixtureReadUntil(observer, voiceStateType, func(m object) bool { return m["role"] == "paused" })
+		if claimedEdit != nil {
+			f.provider(editACK(claimedEdit, "heard-prefix"))
+		}
+		releaseWriter()
 		endRelayReadActivity(t, observer, call["conversation_id"])
 		observer.send(object{"type": voiceSelect, "request_id": 30, "conversation_id": call["conversation_id"], "voice_revision": paused["voice_revision"]})
 		if reply := fixtureReadUntil(observer, voiceSelectReply, nil); reply["result"] != "ok" {
@@ -756,7 +792,14 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 		if reply := fixtureReadUntil(observer, "reply", func(m object) bool { return m["request_id"] == float64(31) }); reply["result"] != "ok" {
 			t.Fatal(reply)
 		}
-		verifyVoiceAfterRetiredRelayRead(t, f, observer, op, 3, item["id"])
+		truncated := verifyVoiceAfterRetiredRelayRead(t, f, observer, op, 3, item["id"])
+		want := []string{"assistant-" + answer}
+		if stage == "claimed_stop" {
+			want = nil
+		}
+		if !slices.Equal(truncated, want) {
+			t.Fatalf("recovered truncations %v, want %v", truncated, want)
+		}
 		return
 	}
 	if stage == "validity_withdrawal_during_playback" {
@@ -838,7 +881,7 @@ func endRelayReadActivity(t *testing.T, p peer, conversationID any) {
 	}
 }
 
-func verifyVoiceAfterRetiredRelayRead(t *testing.T, f *realtimeFixture, p peer, op any, utterance int, resultItem any) {
+func verifyVoiceAfterRetiredRelayRead(t *testing.T, f *realtimeFixture, p peer, op any, utterance int, resultItem any) []string {
 	t.Helper()
 	p.send(object{"type": "utterance_start", "request_id": 24, "operation_id": op, "utterance_id": utterance, "interruption": object{"kind": "none"}})
 	if reply := fixtureReadUntil(p, "reply", func(m object) bool { return m["request_id"] == float64(24) }); reply["result"] != "ok" {
@@ -849,6 +892,7 @@ func verifyVoiceAfterRetiredRelayRead(t *testing.T, f *realtimeFixture, p peer, 
 	endInput(p, op, 25, utterance, len(pcm)/2)
 	f.wsCommand("input_audio_buffer.append")
 	var removedResult bool
+	var truncated []string
 	for {
 		select {
 		case command := <-f.commands:
@@ -861,6 +905,7 @@ func verifyVoiceAfterRetiredRelayRead(t *testing.T, f *realtimeFixture, p peer, 
 				removedResult = removedResult || command["item_id"] == resultItem
 				f.provider(object{"type": "conversation.item.deleted", "item_id": command["item_id"]})
 			case "conversation.item.truncate":
+				truncated = append(truncated, command["item_id"].(string))
 				if command["audio_end_ms"] != float64(1) {
 					t.Fatal(command)
 				}
@@ -879,7 +924,7 @@ func verifyVoiceAfterRetiredRelayRead(t *testing.T, f *realtimeFixture, p peer, 
 				if !strings.Contains(response["instructions"].(string), "General profile") {
 					t.Fatal(response)
 				}
-				return
+				return truncated
 			default:
 				t.Fatal(command)
 			}

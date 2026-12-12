@@ -44,7 +44,7 @@ func (s *voiceService) runBasePrimitive(g *generation, call *dcsToolCall, args o
 			return s.runConversationActivity(g, args, g.base.primitives[call.Name] == "activity_select")
 		}
 	case "device_clock":
-		if len(args) == 0 && !g.tools.clockUsed && !g.terminal {
+		if len(args) == 0 && !g.tools.clockUsed && !g.progress.terminal {
 			s.dispatchDeviceClock(g, call.CallID)
 			return nil
 		}

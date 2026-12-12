@@ -309,7 +309,7 @@ func TestRetiredVoiceEndUsesConfirmedHistoryItem(t *testing.T) {
 		{name: "previously confirmed item", verified: streamed, want: streamed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g := &generation{token: 1, response: "reply", part: streamed, retired: true, stop: func() {}}
+			g := &generation{token: 1, response: "reply", progress: responseProgress{part: streamed}, retired: true, stop: func() {}}
 			correction := &outputCorrection{
 				delivery: &deliveryState{token: g.token, part: streamed},
 				part:     tc.verified,
