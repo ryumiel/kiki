@@ -348,7 +348,6 @@ type inputLease struct {
 }
 
 type pilotTurn struct {
-	utterance   int
 	origin      *voiceAttachment
 	epoch       *deliveryEpoch
 	delivery    *deliveryEpoch
@@ -364,10 +363,10 @@ type voiceOperation struct {
 	realTimers         map[string]*time.Timer
 	pendingTimerSpeech []timerExpired
 
-	sharedID                     string
-	programASR                   bool // The provider session was set up to request ASR evidence.
-	programRetired               atomic.Bool
-	handoffFeedback              map[string]*pilotTurn
+	sharedID       string
+	programASR     bool // The provider session was set up to request ASR evidence.
+	programRetired atomic.Bool
+
 	handoffPilotFinals           map[string]bool // false until the final is recorded for display
 	dcsLast, dcsCurrent          *coreContext
 	dcsConfirmed                 *coreContext
@@ -393,6 +392,7 @@ type voiceOperation struct {
 }
 
 type generation struct {
+	feedback               *feedbackAdmission
 	base                   *baseDefinition
 	cancelActivitySpeech   context.CancelFunc
 	clientTurn             *clientActivityTurn
@@ -2490,7 +2490,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		g.dcsInputItem = f.item
 	}
 	op := s.operation
-	pilot := &pilotTurn{utterance: in.utterance, origin: p, epoch: in.epoch, delivery: &deliveryEpoch{}, item: f.item}
+	pilot := &pilotTurn{origin: p, epoch: in.epoch, delivery: &deliveryEpoch{}, item: f.item}
 	s.pilot = pilot
 	if text, ok := in.provisional[f.item]; ok {
 		s.receivePilotFinal(providerFact{item: f.item, text: text, reliableASR: in.provisionalASR[f.item]})
@@ -2535,6 +2535,10 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok {
 			action.rioTools = offers
 		}
+	}
+	if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && p.feedbackActive() && f.item != "" && (g.base == nil || g.base.general && g.base.primitives[reportProblemName] == "") {
+		g.feedback = s.admitVoiceReport(p, op.state.id, in.utterance, f.item)
+		action.feedbackTool = feedbackTool(g.feedback.pending != nil)
 	}
 	if action.route == nil && in.preference.Observe != nil {
 		action.preference = in.preference
@@ -2675,10 +2679,6 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 		if published, retained := op.handoffPilotFinals[f.item]; retained {
 			if !published && op.sharedID == s.shared.id {
 				op.handoffPilotFinals[f.item] = true
-				if pilot := op.handoffFeedback[f.item]; pilot != nil {
-					delete(op.handoffFeedback, f.item)
-					s.feedbackFinal(pilot, op.state.id, f.text)
-				}
 				s.publishSharedRecord(object{"type": "transcript", "operation_id": op.state.id, "speaker": "pilot", "text": f.text, "final": true})
 			}
 			return
@@ -2709,7 +2709,7 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	pilot.published = true
 	pilot.text = f.text
 	pilot.reliableASR = f.reliableASR
-	s.feedbackFinal(pilot, pilot.origin.id(), f.text)
+
 	m := object{"type": "transcript", "operation_id": pilot.origin.id(), "speaker": "pilot", "text": f.text, "final": true}
 	if g := s.generation; g != nil && g.origin == pilot.origin && g.epoch == pilot.epoch && s.handleSavedProgramReply(g, pilot, m) {
 		return
@@ -2780,7 +2780,11 @@ func (s *voiceService) finishGeneration() {
 		}
 		s.generation.retireTools()
 		s.generation.stop()
+		a := s.generation.feedback
 		s.generation = nil
+		if a != nil && a.typed() && !a.consumed {
+			s.deliverFeedback(a.job.reply(feedbackError("unavailable")))
+		}
 	}
 }
 
@@ -2932,6 +2936,10 @@ func (s *voiceService) onProvider(f providerFact) {
 				s.finishGeneration()
 			}
 		}
+		return
+	}
+	if a := g.feedback; a != nil && a.typed() {
+		s.finishFeedbackText(a, f)
 		return
 	}
 	if g.program.clarifying() && f.kind != factSavedProgram {

@@ -96,6 +96,27 @@
       }
     },
     {
+      "id": "feedback_text_ignored",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "feedback_submit_reply",
+        "request_id": 2,
+        "result": "ignored"
+      }
+    },
+    {
+      "id": "feedback_text_unavailable",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "feedback_submit_reply",
+        "request_id": 2,
+        "result": "error",
+        "reason": "unavailable"
+      }
+    },
+    {
       "id": "feedback_submit_saved",
       "direction": "server",
       "valid": true,

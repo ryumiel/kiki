@@ -226,15 +226,38 @@ func TestFeedbackSharedRestart(t *testing.T) {
 		sendTurn(p, op, 4, 1, pcm)
 		f.commit(pcm)
 		f.provider(f.committed("pilot-1"))
-		f.provider(responseCreated("r1", f.responseCreate()))
+		response := f.wsCommand("response.create")["response"].(object)
+		if !strings.Contains(feedbackText(response, "instructions"), "personalization only") {
+			t.Fatal("missing feedback instructions")
+		}
+		count := 0
+		for _, tool := range response["tools"].([]any) {
+			if tool.(object)["name"] == reportProblemName {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatal("missing or duplicated offer")
+		}
+		f.provider(responseCreated("first-1", response["metadata"].(object)["turn"].(string)))
 		p.reply(5)
-		f.provider(pilotFinal("pilot-1", "Report that the panel went blank."))
-		f.provider(pilotFinal("pilot-1", "Report that the panel went blank."))
+		terminal := dcsToolTerminal("1", reportProblemName, "{\"observation\":\"the panel went blank.\"}")
+		f.provider(terminal)
+		receipt := f.wsCommand("conversation.item.create")["item"].(object)
+		if receipt["call_id"] != "call-1" || !strings.Contains(feedbackText(receipt, "output"), "pending") {
+			t.Fatal(receipt)
+		}
+		f.provider(terminal)
+		f.provider(pilotFinal("pilot-1", "화면이 빈 상태로 바뀐 문제를 신고해 줘."))
+		f.provider(pilotFinal("pilot-1", "duplicate"))
 		// Do not read the private result. Observe commit from a different
 		// attachment before discarding the submitting socket and its unread bytes.
 		other := feedbackClient(t, f.ln)
-		for id == nil {
-			other.send(object{"type": "feedback_status", "request_id": 10, "operation_id": op, "utterance_id": 1})
+		for attempt := 0; id == nil; attempt++ {
+			if attempt > 500 {
+				t.Fatal("missing durable voice receipt")
+			}
+			other.send(object{"type": "feedback_status", "request_id": 100 + attempt, "operation_id": op, "utterance_id": 1})
 			status := readBaseFixture(other, "feedback_status_reply")
 			if status["result"] == "saved" {
 				id = status["record_id"]
@@ -245,6 +268,7 @@ func TestFeedbackSharedRestart(t *testing.T) {
 			}
 			time.Sleep(time.Millisecond)
 		}
+		f.noCreate()
 		p.c.Close()
 		original = read(other)
 		if !strings.HasSuffix(original.(string), "the panel went blank.\n") {
@@ -288,27 +312,20 @@ func TestFeedbackIntentAndRestart(t *testing.T) {
 	if r := readBaseFixture(p, "feedback_submit_reply"); r["reason"] != "invalid" {
 		t.Fatal(r)
 	}
-	submit("Report that the screen froze. Actually, don’t file that report.", "ignored")
-	submit("The settings panel went blank.", "ignored")
-	submit("Rio suggested that I report a problem.", "ignored")
-	submit("Report a problem.", "needs_observation")
+	for _, text := range []string{"Report that the panel froze.", "The panel froze."} {
+		if got := submit(text, "error"); got["reason"] != "unavailable" {
+			t.Fatal(got)
+		}
+	}
 	p.send(object{"type": "feedback_status", "request_id": 30, "intent_id": key})
 	if readBaseFixture(p, "feedback_status_reply")["result"] != "unknown" {
-		t.Fatal("reserved without facts")
+		t.Fatal("reserved without model")
 	}
 	p.send(restartRequest(10, ready))
 	if readBaseFixture(p, "conversation_restart_reply")["result"] != "ok" {
 		t.Fatal("restart")
 	}
-	submit("What happened was the screen went blank.", "ignored")
-	submit("Report a problem", "needs_observation")
-	id := submit("Observation: the screen went blank.", "saved")["record_id"]
-	if submit("Report that the screen went blank.", "saved")["record_id"] != id {
-		t.Fatal("duplicated report")
-	}
-	if submit("Report that something changed.", "error")["reason"] != "conflict" {
-		t.Fatal("changed retry")
-	}
+	f.noCreate()
 	key = newConversationID()
 	p.send(object{"type": "feedback_submit", "request_id": 20, "intent_id": key, "title": "Title", "observation": "A\r\nB\rC "})
 	form := readBaseFixture(p, "feedback_submit_reply")
@@ -317,27 +334,13 @@ func TestFeedbackIntentAndRestart(t *testing.T) {
 		t.Fatal("form bytes")
 	}
 	other := openFeedbackTest(t, t.TempDir())
-	if other.lookup(key, false)["result"] != "unknown" || other.lookup(id.(string), true)["reason"] != "not_found" {
+	if other.lookup(key, false)["result"] != "unknown" || other.lookup(form["record_id"].(string), true)["reason"] != "not_found" {
 		t.Fatal("cross-host lookup")
 	}
 }
 
 func TestFeedbackVoiceAuthorization(t *testing.T) {
 	p := &feedbackSession{}
-	first := feedbackIntent{operation: newConversationID(), utterance: 1}
-	next := feedbackIntent{operation: first.operation, utterance: 2}
-	if _, _, result := p.recognizeReport(first, "The panel went blank."); result != "ignored" {
-		t.Fatal(result)
-	}
-	if _, _, result := p.recognizeReport(first, "Report a problem."); result != "needs_observation" {
-		t.Fatal(result)
-	}
-	if i, obs, result := p.recognizeReport(next, "What happened was it froze."); i != first || obs != "it froze." || result != "" {
-		t.Fatal(i, obs, result)
-	}
-	if _, _, result := p.recognizeReport(next, "What happened was it froze."); result != "ignored" {
-		t.Fatal("consumed twice")
-	}
 	revoked := make(chan struct{})
 	peer := &voiceAttachment{attachment: &attachment{shared: true, hello: true}}
 	s := &voiceService{}
@@ -368,6 +371,35 @@ func TestFeedbackStorageFailure(t *testing.T) {
 	if s.open() == nil {
 		t.Fatal("file accepted as directory")
 	}
+}
+
+func TestFeedbackNoConversationalModel(t *testing.T) {
+	dir := t.TempDir()
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+		c.feedbackDir = dir
+		c.immediate = &responderProvider{slot: make(chan struct{}, 1), respond: DeterministicReply}
+	})
+	p := feedbackClient(t, f.ln)
+	p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	p.reply(2)
+	p.status(nil, false, false)
+	p.send(object{"type": "start", "request_id": 3})
+	op := p.reply(3)["operation_id"]
+	p.status(op, false, false)
+	p.read("conversation_event")
+	sendTurn(p, op, 4, 1, testPCM(17, 41))
+	p.reply(5)
+	readBaseFixture(p, "output_done")
+	observer := feedbackClient(t, f.ln)
+	observer.send(object{"type": "feedback_status", "request_id": 2, "operation_id": op, "utterance_id": 1})
+	if r := readBaseFixture(observer, "feedback_status_reply"); r["result"] != "unknown" {
+		t.Fatal(r)
+	}
+	observer.send(object{"type": "feedback_list", "request_id": 3, "limit": 50})
+	if len(readBaseFixture(observer, "feedback_list_reply")["items"].([]any)) != 0 {
+		t.Fatal("unexpected report")
+	}
+	f.noCreate()
 }
 
 func TestFeedbackNoImplicitVoice(t *testing.T) {
@@ -451,5 +483,258 @@ func TestFeedbackDirectorySyncRetry(t *testing.T) {
 	s.syncDir = nil
 	if s.save(key, f)["result"] != "saved" {
 		t.Fatal("retry failed")
+	}
+}
+
+func TestFeedbackStatusNeverResumesReservations(t *testing.T) {
+	s := openFeedbackTest(t, t.TempDir())
+	key := newConversationID()
+	s.fault = func(string) error { return os.ErrPermission }
+	if s.save(key, feedbackFields{Title: "Problem", Observation: "A"})["reason"] != "unavailable" {
+		t.Fatal("reservation failed")
+	}
+	s.fault = nil
+	for _, id := range []string{newConversationID(), key} {
+		job := feedbackJob{intent: feedbackIntent{id: id}, request: object{"type": "feedback_status"}}
+		want := "unknown"
+		if id == key {
+			want = "pending"
+		}
+		if got := job.execute(s)["result"]; got != want {
+			t.Fatalf("status = %v, want %v", got, want)
+		}
+	}
+	files, err := filepath.Glob(filepath.Join(s.dir, "*.md"))
+	if err != nil || len(files) != 0 {
+		t.Fatalf("status published an original: %v %v", files, err)
+	}
+	s.close()
+	recovered := openFeedbackTest(t, s.dir)
+	files, err = filepath.Glob(filepath.Join(s.dir, "*.md"))
+	if err != nil || len(files) != 1 || recovered.lookup(key, false)["result"] != "saved" {
+		t.Fatal("startup did not recover the reservation")
+	}
+}
+
+// These are user turns, not model proposals. The second attachment has no
+// voice generation. Its own prior observation may supply a referent.
+func TestFeedbackObserverFormWithoutModel(t *testing.T) {
+	dir := t.TempDir()
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.feedbackDir = dir })
+	owner, observer := feedbackClient(t, f.ln), feedbackClient(t, f.ln)
+	key := newConversationID()
+	observer.send(object{"type": "feedback_submit", "request_id": 2, "intent_id": key, "text": "Report that the panel froze."})
+	if r := readBaseFixture(observer, "feedback_submit_reply"); r["reason"] != "unavailable" {
+		t.Fatal(r)
+	}
+	var id any
+	for n := 3; n <= 5; n++ {
+		observation := "Panel froze."
+		if n == 5 {
+			observation = "Other problem."
+		}
+		observer.send(object{"type": "feedback_submit", "request_id": n, "intent_id": key, "title": "Panel", "observation": observation})
+		r := readBaseFixture(observer, "feedback_submit_reply")
+		if n == 5 {
+			if r["reason"] != "conflict" {
+				t.Fatal(r)
+			}
+		} else if r["result"] != "saved" || id != nil && r["record_id"] != id {
+			t.Fatal(r)
+		} else {
+			id = r["record_id"]
+		}
+	}
+	owner.send(object{"type": "feedback_list", "request_id": 2, "limit": 50})
+	if len(readBaseFixture(owner, "feedback_list_reply")["items"].([]any)) != 1 {
+		t.Fatal("wrong count")
+	}
+	f.noCreate()
+}
+
+// Scripted model output checks dispatch, not the provider's interpretation.
+func TestFeedbackConversationalText(t *testing.T) {
+	dir := t.TempDir()
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.feedbackDir = dir })
+	owner := feedbackClient(t, f.ln)
+	owner.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	owner.reply(2)
+	owner.status(nil, false, false)
+	owner.send(object{"type": "start", "request_id": 3})
+	op := owner.reply(3)["operation_id"]
+	owner.status(op, false, false)
+	owner.read("conversation_event")
+	f.watch(f.peers)
+	observer := feedbackClient(t, f.ln)
+	key := newConversationID()
+	n := 1
+	turn := func(text, args, want string) object {
+		t.Helper()
+		n++
+		observer.send(object{"type": "feedback_submit", "request_id": n, "intent_id": key, "text": text})
+		r := f.wsCommand("response.create")["response"].(object)
+		input := r["input"].([]any)
+		if r["conversation"] != "none" || len(r["tools"].([]any)) != 1 || r["tools"].([]any)[0].(object)["name"] != reportProblemName || input[len(input)-1].(object)["content"].([]any)[0].(object)["text"] != text {
+			t.Fatal(r)
+		}
+		if n == 3 && len(input) != 2 {
+			t.Fatal("missing prior observation")
+		}
+		token := r["metadata"].(object)["turn"].(string)
+		f.provider(responseCreated("first-"+token, token))
+		if args != "" {
+			terminal := dcsToolTerminal(token, reportProblemName, args)
+			f.provider(terminal)
+			f.provider(terminal)
+		} else {
+			f.provider(object{"type": "response.done", "response": object{"id": "first-" + token, "status": "completed", "output": []object{{"id": "answer", "type": "message", "role": "assistant", "status": "completed", "content": []object{{"type": "output_text", "text": "You could report that."}}}}}})
+		}
+		result := readBaseFixture(observer, "feedback_submit_reply")
+		if result["result"] != want || result["request_id"] != float64(n) {
+			t.Fatal(result)
+		}
+		f.noCreate()
+		return result
+	}
+	turn("설정 화면이 안 보여.", "", "ignored")
+	key = newConversationID()
+	args := "{\"observation\":\"설정 화면이 안 보여.\"}"
+	id := turn("방금 말한 문제를 신고해 줘.", args, "saved")["record_id"]
+	if turn("Report the blank panel.", args, "saved")["record_id"] != id {
+		t.Fatal("retry")
+	}
+	if turn("Report another problem.", "{\"observation\":\"Other.\"}", "error")["reason"] != "conflict" {
+		t.Fatal("conflicting content")
+	}
+	key = newConversationID()
+	turn("Report a problem.", "{}", "needs_observation")
+	turn("The window is blank.", "{\"continuation\":true,\"observation\":\"The window is blank.\"}", "saved")
+	observer.send(object{"type": "feedback_list", "request_id": 30, "limit": 50})
+	if len(readBaseFixture(observer, "feedback_list_reply")["items"].([]any)) != 2 {
+		t.Fatal("wrong count")
+	}
+}
+
+func TestFeedbackAdmissionLifetime(t *testing.T) {
+	for _, scenario := range []string{"handoff", "restart", "revoked", "disconnected", "expired", "activity changed", "queued restart"} {
+		t.Run(scenario, func(t *testing.T) {
+			revoked := make(chan struct{})
+			p := &voiceAttachment{connectionDone: make(chan struct{}), feedback: &feedbackSession{revoked: revoked, retired: make(chan struct{})}}
+			s := &voiceService{feedbackJobs: make(chan feedbackJob, 2), peers: map[*voiceAttachment]struct{}{p: {}}}
+			s.shared.open()
+			id := feedbackIntent{operation: newConversationID(), utterance: 7}
+			s.operation = &voiceOperation{state: conversation{id: id.operation}}
+			a := s.admitVoiceReport(p, id.operation, id.utterance, "item")
+			switch scenario {
+			case "handoff":
+				s.current = &voiceAttachment{}
+			case "restart":
+				p.feedback.restart()
+			case "revoked":
+				close(revoked)
+			case "disconnected":
+				close(p.connectionDone)
+			case "activity changed":
+				s.activities.selectionRevision++
+			case "expired":
+				s.shared.restart()
+			}
+			s.reportProblem(a, &dcsToolCall{Name: reportProblemName, Arguments: "{\"observation\":\"화면이 멈춤\"}"})
+			s.reportProblem(a, &dcsToolCall{Name: reportProblemName, Arguments: "{\"observation\":\"화면이 멈춤\"}"})
+			if scenario == "queued restart" {
+				p.feedback.restart()
+			}
+			if scenario == "handoff" || scenario == "queued restart" {
+				if len(s.feedbackJobs) != 1 {
+					t.Fatal("missing or duplicate delivery")
+				}
+				j := <-s.feedbackJobs
+				if j.intent != id || j.peer != p || j.eligible() != (scenario == "handoff") {
+					t.Fatal("wrong binding at commit")
+				}
+			} else if len(s.feedbackJobs) != 0 {
+				t.Fatal("stale admission")
+			}
+		})
+	}
+}
+
+// This directly paired client carries no device capability enrollment.
+type feedbackOnlyConn struct {
+	sharedFixtureConn
+	revoked <-chan struct{}
+}
+
+func (p feedbackOnlyConn) PairingFeedbackEnrollment() ([32]byte, <-chan struct{}) {
+	return [32]byte{9}, p.revoked
+}
+
+type feedbackOnlyListener struct {
+	net.Listener
+	revoked <-chan struct{}
+}
+
+func (l feedbackOnlyListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return feedbackOnlyConn{sharedFixtureConn{Conn: c}, l.revoked}, nil
+}
+
+func TestFeedbackPairedWithoutDeviceID(t *testing.T) {
+	dir := t.TempDir()
+	revoked := make(chan struct{})
+	f := newRealtimeFixtureWithConfig(t, func(l net.Listener) net.Listener { return feedbackOnlyListener{l, revoked} }, nil, func(c *serviceConfig) { c.feedbackDir = dir })
+	first := feedbackClient(t, f.ln)
+	observer := feedbackClient(t, f.ln)
+	id := newConversationID()
+	observer.send(object{"type": "feedback_submit", "request_id": 2, "intent_id": id, "title": "제목", "observation": "패널이 비어 있음."})
+	r := readBaseFixture(observer, "feedback_submit_reply")
+	if r["result"] != "saved" {
+		t.Fatal(r)
+	}
+	first.send(object{"type": "feedback_status", "request_id": 2, "intent_id": id})
+	if status := readBaseFixture(first, "feedback_status_reply"); status["result"] != "saved" || status["record_id"] != r["record_id"] {
+		t.Fatal(status)
+	}
+	close(revoked)
+	first.send(object{"type": "feedback_read", "request_id": 3, "record_id": r["record_id"]})
+	if line, err := readLine(first.r); err == nil {
+		t.Fatalf("revoked client received %s", line)
+	}
+}
+
+func TestFeedbackVoiceCallBoundsAndContinuation(t *testing.T) {
+	var response object
+	p := &voiceAttachment{attachment: &attachment{send: func(m object) error { response = m; return nil }}, feedback: &feedbackSession{revoked: make(chan struct{}), retired: make(chan struct{})}}
+	op := newConversationID()
+	s := &voiceService{operation: &voiceOperation{state: conversation{id: op}}, peers: map[*voiceAttachment]struct{}{p: {}}, feedbackJobs: make(chan feedbackJob, 2)}
+	s.shared.open()
+	call := func(n int, raw string) string {
+		a := s.admitVoiceReport(p, op, n, "item")
+		return s.reportProblem(a, &dcsToolCall{Name: reportProblemName, Arguments: raw})["result"].(string)
+	}
+	for _, args := range []string{"null", "{\"observation\":5}", "{\"observation\":\" \"}", "{\"observation\":\"A\",\"path\":\"folder\"}", "{\"observation\":\"A\",\"observation\":\"B\"}", "{\"continuation\":true,\"observation\":\"A\"}", "{\"observation\":\"\\ud800\"}"} {
+		if got := call(1, args); got != "invalid" {
+			t.Fatalf("%q: %s", args, got)
+		}
+	}
+	if got := call(2, "{}"); got != "needs_observation" || response["utterance_id"] != 2 || len(s.feedbackJobs) != 0 {
+		t.Fatal(got, response)
+	}
+	if got := call(3, "{\"continuation\":true,\"observation\":\"화면이 비어 있어요\"}"); got != "pending" {
+		t.Fatal(got)
+	}
+	job := <-s.feedbackJobs
+	if job.intent.utterance != 2 || job.fields.Observation != "화면이 비어 있어요" {
+		t.Fatal(job.intent)
+	}
+	if got := call(4, "{}"); got != "needs_observation" {
+		t.Fatal(got)
+	}
+	p.feedback.restart()
+	if got := call(5, "{\"continuation\":true,\"observation\":\"A\"}"); got != "invalid" || len(s.feedbackJobs) != 0 {
+		t.Fatal(got)
 	}
 }

@@ -213,13 +213,6 @@ func testSharedVoiceLatePilotFinal(t *testing.T, disconnect, saturated bool) {
 	}
 	s.shared.open()
 	op.sharedID = s.shared.id
-	late := "late final"
-	if !disconnect {
-		old.feedback = &feedbackSession{revoked: make(chan struct{})}
-		s.pilot.utterance = 1
-		s.feedbackJobs = make(chan feedbackJob, 2)
-		late = "Report that the screen froze."
-	}
 	if saturated {
 		op.handoffPilotFinals = make(map[string]bool, maxRealtimeResponses)
 		for n := 1; n < maxRealtimeResponses; n++ {
@@ -258,7 +251,7 @@ func testSharedVoiceLatePilotFinal(t *testing.T, disconnect, saturated bool) {
 		}
 	}
 	if !disconnect || saturated {
-		s.receivePilotFinal(providerFact{item: "old-item", text: late})
+		s.receivePilotFinal(providerFact{item: "old-item", text: "late final"})
 	}
 
 	next.ready = true
@@ -277,22 +270,13 @@ func testSharedVoiceLatePilotFinal(t *testing.T, disconnect, saturated bool) {
 	if text, ok := s.input.provisional["new-item"]; !ok || text != "fresh final" || len(s.input.provisional) != 1 {
 		t.Fatalf("retired pilot reached the current provisional commit: %v", s.input.provisional)
 	}
-	if !disconnect {
-		if len(s.feedbackJobs) != 1 {
-			t.Fatal("late final lost or duplicated")
-		}
-		j := <-s.feedbackJobs
-		if j.peer != old || j.intent.operation != op.state.id || j.intent.utterance != 1 {
-			t.Fatal("misrouted handoff")
-		}
-	}
 	history := s.shared.snapshot().history
 	if len(history) != 1 {
 		t.Fatalf("expected exactly one history record for the retired pilot: %v", history)
 	}
 	record := history[0]
 	if record.id != op.sharedID || record.seq != 1 || record.payload["type"] != "transcript" ||
-		record.payload["operation_id"] != op.state.id || record.payload["text"] != late ||
+		record.payload["operation_id"] != op.state.id || record.payload["text"] != "late final" ||
 		record.payload["speaker"] != "pilot" || record.payload["final"] != true {
 		t.Fatalf("incorrect late-final history record: %v", record)
 	}

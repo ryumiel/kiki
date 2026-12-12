@@ -484,6 +484,7 @@
               "$ref": "#/definitions/feedback_id"
             },
             "text": {
+              "description": "Conversational input only. Requires an available model and an offered report_problem call to save.",
               "allOf": [
                 {
                   "$ref": "#/definitions/feedback_text"

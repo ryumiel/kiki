@@ -649,8 +649,7 @@ inherit another installation’s access. This feature grants no control of
 other tools or device settings and no external forwarding.
 
 A paired client is trusted to send a form only on explicit user submission.
-For voice and text Rio checks the actual user input before accepting any
-model proposal. Read-only tools, page content and media ownership cannot
+For voice Rio binds the tool offer to an admitted user turn. Read-only tools, page content and media ownership cannot
 authorize a report. Recheck pairing at admission and delivery. Drop stale
 replies on both ends after disconnect, revocation or host change. An admitted
 write can still finish.
@@ -674,11 +673,26 @@ dispatch and retains it with the pinned Rio identity. Submit either the
 form below or a single nonblank `text` field up to 16,384 UTF-8 bytes.
 
 For voice send ordinary [v3 input](../../contracts/fixtures/rio-voice-v3.json).
-Never send a candidate frame. Rio binds the committed pilot final to its
-existing operation and utterance IDs. Only the first matching final can
-invoke the internal `report_problem` tool. Model arguments and assistant
-speech are never sources. A voice observation produces no Feedback frame.
-A typed observation returns `ignored`. Neither creates a reservation.
+Never send a candidate frame. Rio offers `report_problem` on the existing
+conversational response for a committed audio item. The operation and
+utterance IDs come from that input. The model selects the tool and supplies
+the observation. Rio admits one matching call for the original attachment,
+conversation and Activity. Neither a delayed transcript nor a duplicate
+terminal event can trigger another save. With no call, ordinary voice
+produces no Feedback frame.
+A form submits directly even without an active voice operation. Typed input
+instead uses one text-only response on the live conversation connection.
+It includes only the sender’s current input and eligible preceding text or
+clarification from the same session. Only `report_problem` is offered.
+An ordinary answer returns `ignored`. No separate intent inference runs.
+
+Conversational reporting requires a provider supporting per-response tool
+offers. A busy or absent provider returns `error` with `unavailable` for
+text. Deterministic playback and automatic commit responses without these
+offers leave voice reporting unavailable. Ordinary audio still uses its
+normal replies. No report or reservation is created. Tool arguments must
+fit the existing 2,048-byte provider call limit. Use a form for longer
+observations. Never convert chat to form submission automatically.
 
 The following exchange omits audio and ordinary acknowledgements. After
 “Report that the settings panel went blank”, Rio returns a private result.
@@ -716,8 +730,8 @@ same binding across duplicate calls. Keep only the key and pinned host
 for recovery. Never automatically replay input or transfer it to another Rio.
 
 For `needs_observation` prompt for the missing fact without reserving a
-file. Answer on the same attachment with “What happened was …” or
-“Observation: …”. Keep the same intent for text. A voice answer uses
+file. Check that the answer on the same attachment supplies the missing
+observation for the pending report. Keep the same intent for text. A voice answer uses
 ordinary input and completes the first utterance’s binding. An unrelated
 turn, an independent report, restart or disconnect retires clarification.
 Recover an uncertain outcome by status only. Inspect the list if the

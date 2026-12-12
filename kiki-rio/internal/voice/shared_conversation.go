@@ -142,7 +142,7 @@ func (s *voiceService) restartShared(requester *voiceAttachment, c command) erro
 		s.retirePrivateTasks(nil)
 		for peer := range s.peers {
 			if peer.feedback != nil {
-				peer.feedback.clarification = nil
+				peer.feedback.restart()
 			}
 		}
 		if d := s.baseDefinition; d != nil {

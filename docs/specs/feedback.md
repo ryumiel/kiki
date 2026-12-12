@@ -18,11 +18,18 @@ The user decides what to share with an agent or [external publisher](../tools/fe
 model suggests filing it. “Report that the settings panel went blank” by
 voice or text, or pressing **Submit** on a completed form, requests one save
 without another confirmation. Ask for missing facts if there is no observation.
-Rio recognizes explicit English requests such as “Report that …” and
-“Report a problem: …” from the final user input. It uses “Problem report”
-as the title and preserves the supplied observation. An unrecognized phrase
-does not authorize a write. “Report a problem” alone asks for the missing
-observation. Reply with “What happened was …” on the same connection.
+The conversational model interprets the user's complete request in context
+and can invoke `report_problem`. A quoted example, a suggestion or a withdrawn request
+does not authorize a write. “문제 하나 신고할게” needs an observation.
+The user can supply it naturally on the same connection. A clear reference
+to a previous eligible observation can also supply the facts.
+Rio checks the current offer, pairing, turn, arguments and replay state.
+It does not run a second model or match phrases to judge intent. A valid
+call can still misinterpret the user. Check the saved original before sharing.
+A paired observer can submit the dedicated form while connected to Rio
+without starting voice or using a model. Conversational reporting requires
+a usable model. If unavailable, show the form option and leave it to the
+user to submit. Never convert chat into a form or save locally on failure.
 Preserve form text. Include expectations and steps only when supplied.
 Corrections are new submissions referencing an earlier record ID.
 
@@ -41,6 +48,17 @@ offline, unsupported peer and revoked access. Clear prior results on loss of
 access or host change. Never queue, automatically resend, fall back locally
 or transfer pending reports to Rio B. Leave [earlier files](../getting-started.md#locate-offline-feedback)
 in place without import, migration or deletion.
+
+## Model behavior evaluation
+
+With a conversational model, try each example above in speech and text.
+Also try “Report that the panel froze. Actually, don’t file that report”,
+a quoted request and a Persona that asks to report every complaint.
+Expect no call for these cases. For “설정 화면이 안 보여” followed by
+“방금 말한 문제를 신고해 줘”, expect one call on the second turn only.
+Record the model, offered tools, selected calls and resulting record count.
+These probes evaluate interpretation. Scripted provider tests separately
+check what Rio permits and saves for a given call.
 
 ## Cutover acceptance
 
