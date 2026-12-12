@@ -529,7 +529,7 @@ func (a providerAction) baseResultAuthorized() bool {
 	if a.rioResult == nil || dcs == nil || dcs.base == nil {
 		return true
 	}
-	return dcs.base.author.active() && (!dcs.base.general || dcs.baseSpeakerActive != nil && dcs.baseSpeakerActive())
+	return dcs.base.author.active() && dcs.baseSpeakerActive != nil && dcs.baseSpeakerActive()
 }
 
 // Publishing the tool result and requesting continuation are independent writes.

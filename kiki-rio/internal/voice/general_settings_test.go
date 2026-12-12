@@ -193,20 +193,36 @@ func TestGeneralUnavailableAtGrant(t *testing.T) {
 	}
 }
 
+type statusSpeakerConn struct {
+	sharedFixtureConn
+	revoked bool
+}
+
+func (c *statusSpeakerConn) PairingRevoked() bool { return c.revoked }
+
 func TestGeneralQueuedSpeakerRevoked(t *testing.T) {
-	for _, which := range []string{"enrollment", "epoch"} {
+	for _, which := range []string{"enrollment", "epoch", "status-only"} {
 		t.Run(which, func(t *testing.T) {
 			revoked := make(chan struct{})
 			media := &voiceAttachment{epoch: &deliveryEpoch{}, capabilityEnrollment: capabilityEnrollment{revoked: revoked}}
 			author := &baseAuthor{ctx: t.Context(), peer: &voiceAttachment{capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})}}}
 			s := &voiceService{operation: &voiceOperation{ctx: t.Context()}}
-			route := s.composeVoiceTurn(&inputLease{origin: media, epoch: media.epoch, base: &baseDefinition{author: author, general: true}})
+			conn := &statusSpeakerConn{}
+			callID := "clock"
+			if which == "status-only" {
+				media.conn = conn
+				media.capabilityEnrollment = capabilityEnrollment{}
+				callID = "status"
+			}
+			route := s.composeVoiceTurn(&inputLease{origin: media, epoch: media.epoch, base: &baseDefinition{author: author, general: which != "status-only"}})
 			defer route.cancelCtx()
-			a := providerAction{route: route, rioResult: &realtimeToolReply{callID: "clock"}, dispatch: &providerDispatch{}}
+			a := providerAction{route: route, rioResult: &realtimeToolReply{callID: callID}, dispatch: &providerDispatch{}}
 			if ok, err := claimRealtimeResponse(a, true); !ok || err != nil {
 				t.Fatal(ok, err)
 			}
-			if which == "epoch" {
+			if which == "status-only" {
+				conn.revoked = true
+			} else if which == "epoch" {
 				media.epoch.revoked.Store(true)
 			} else {
 				close(revoked)
