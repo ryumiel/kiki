@@ -1,4 +1,3 @@
-import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import type { CommsChangedPayload } from "../contracts/CommsChangedPayload";
 import type { ConnectivityChangedPayload } from "../contracts/ConnectivityChangedPayload";
@@ -11,6 +10,7 @@ import * as pttApi from "../core/pttApi";
 import * as statusApi from "../core/statusApi";
 import { useConnectivityStore } from "./connectivityStore";
 import { useFlightStore } from "./flightStore";
+import { createListenerScope } from "./listenerScope";
 import { showToast } from "./toastStore";
 import type { AudioHealthPayload } from "./types";
 import { useWorldStore } from "./worldStore";
@@ -221,9 +221,10 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     set(initialState);
   },
 
+  // Registration failure disposes this attempt. Once registered, snapshot
+  // failures retry until recovery or caller cleanup.
   initialize: async () => {
     const sessionId = ++activeInitializeSession;
-    const unlisteners: (() => void)[] = [];
     let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
     let firstHeartbeatReceived = false;
     let disposed = false;
@@ -405,131 +406,114 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       }
     }
 
-    unlisteners.push(
-      await listen<null>("core-heartbeat", () => {
-        if (!ownsSession()) {
-          return;
-        }
-        if (!firstHeartbeatReceived) {
-          firstHeartbeatReceived = true;
-        }
-        resetHeartbeatTimer();
-      }),
-    );
+    const { subscribe, cleanup } = createListenerScope(disposeSession);
+    await subscribe<null>("core-heartbeat", () => {
+      if (!ownsSession()) {
+        return;
+      }
+      if (!firstHeartbeatReceived) {
+        firstHeartbeatReceived = true;
+      }
+      resetHeartbeatTimer();
+    });
 
-    unlisteners.push(
-      await listen<UnifiedState>("world-model-changed", (event) => {
-        applyOrBuffer(
-          (payload) => {
-            commitRawStateWithFocusedEffects(payload);
-          },
-          (pending, payload) => {
-            pending.rawState = payload;
-          },
-          event.payload,
-        );
-      }),
-    );
-
-    unlisteners.push(
-      await listen<ConnectivityChangedPayload>(
-        "connectivity-changed",
-        (event) => {
-          applyOrBuffer(
-            (payload) =>
-              useConnectivityStore
-                .getState()
-                .applyConnectivityEvent(payload, true),
-            (pending, payload) => {
-              pending.connectivity = payload;
-            },
-            event.payload,
-          );
+    await subscribe<UnifiedState>("world-model-changed", (event) => {
+      applyOrBuffer(
+        (payload) => {
+          commitRawStateWithFocusedEffects(payload);
         },
-      ),
-    );
-
-    unlisteners.push(
-      await listen<processApi.ProcessStatus[]>(
-        "process-status-changed",
-        (event) => {
-          applyOrBuffer(
-            (payload) =>
-              useConnectivityStore
-                .getState()
-                .applyProcessStatusEvent(payload, true),
-            (pending, payload) => {
-              pending.processStatus = payload;
-            },
-            event.payload,
-          );
+        (pending, payload) => {
+          pending.rawState = payload;
         },
-      ),
-    );
+        event.payload,
+      );
+    });
 
-    unlisteners.push(
-      await listen<CommsChangedPayload>("comms-changed", (event) => {
-        applyOrBuffer(
-          (payload) => useFlightStore.getState().applyCommsEvent(payload, true),
-          (pending, payload) => {
-            pending.comms = payload;
-          },
-          event.payload,
-        );
-      }),
-    );
-
-    unlisteners.push(
-      await listen<FlightContextChangedPayload>(
-        "flight-context-changed",
-        (event) => {
-          applyOrBuffer(
-            (payload) =>
-              useFlightStore.getState().applyFlightContextEvent(payload, true),
-            (pending, payload) => {
-              pending.flightContext = payload;
-            },
-            event.payload,
-          );
-        },
-      ),
-    );
-
-    unlisteners.push(
-      await listen<PttState>("ptt-state-changed", (event) => {
+    await subscribe<ConnectivityChangedPayload>(
+      "connectivity-changed",
+      (event) => {
         applyOrBuffer(
           (payload) =>
-            useFlightStore.getState().applyPttStateEvent(payload, true),
+            useConnectivityStore
+              .getState()
+              .applyConnectivityEvent(payload, true),
           (pending, payload) => {
-            pending.pttState = payload;
+            pending.connectivity = payload;
           },
           event.payload,
         );
-      }),
+      },
     );
 
-    unlisteners.push(
-      await listen<AudioHealthPayload>("audio-health", (event) => {
-        // Audio is useful once connected but is not part of the required
-        // hydration tuple, so buffering it here must never gate Core lifecycle.
+    await subscribe<processApi.ProcessStatus[]>(
+      "process-status-changed",
+      (event) => {
         applyOrBuffer(
-          (payload) => useFlightStore.getState().applyAudioHealthEvent(payload),
+          (payload) =>
+            useConnectivityStore
+              .getState()
+              .applyProcessStatusEvent(payload, true),
           (pending, payload) => {
-            pending.audioHealth = payload;
+            pending.processStatus = payload;
           },
           event.payload,
         );
-      }),
+      },
     );
 
-    unlisteners.push(
-      await listen<CapturedBinding>("ptt-binding-captured", (event) => {
-        if (!ownsSession()) {
-          return;
-        }
-        void useFlightStore.getState().persistCapturedBinding(event.payload);
-      }),
+    await subscribe<CommsChangedPayload>("comms-changed", (event) => {
+      applyOrBuffer(
+        (payload) => useFlightStore.getState().applyCommsEvent(payload, true),
+        (pending, payload) => {
+          pending.comms = payload;
+        },
+        event.payload,
+      );
+    });
+
+    await subscribe<FlightContextChangedPayload>(
+      "flight-context-changed",
+      (event) => {
+        applyOrBuffer(
+          (payload) =>
+            useFlightStore.getState().applyFlightContextEvent(payload, true),
+          (pending, payload) => {
+            pending.flightContext = payload;
+          },
+          event.payload,
+        );
+      },
     );
+
+    await subscribe<PttState>("ptt-state-changed", (event) => {
+      applyOrBuffer(
+        (payload) =>
+          useFlightStore.getState().applyPttStateEvent(payload, true),
+        (pending, payload) => {
+          pending.pttState = payload;
+        },
+        event.payload,
+      );
+    });
+
+    await subscribe<AudioHealthPayload>("audio-health", (event) => {
+      // Audio is useful once connected but is not part of the required
+      // hydration tuple, so buffering it here must never gate Core lifecycle.
+      applyOrBuffer(
+        (payload) => useFlightStore.getState().applyAudioHealthEvent(payload),
+        (pending, payload) => {
+          pending.audioHealth = payload;
+        },
+        event.payload,
+      );
+    });
+
+    await subscribe<CapturedBinding>("ptt-binding-captured", (event) => {
+      if (!ownsSession()) {
+        return;
+      }
+      void useFlightStore.getState().persistCapturedBinding(event.payload);
+    });
 
     generation++;
     const connected = await hydrateActiveGeneration(generation, false);
@@ -537,7 +521,9 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       startReconnectionLoop();
     }
 
-    return () => {
+    return cleanup;
+
+    function disposeSession() {
       disposed = true;
       generation++;
       phase = "idle";
@@ -555,9 +541,6 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       } else {
         ownedRetryController?.abort();
       }
-      unlisteners.forEach((unlisten) => {
-        unlisten();
-      });
-    };
+    }
   },
 }));
