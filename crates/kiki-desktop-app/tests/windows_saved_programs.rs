@@ -397,17 +397,20 @@ fn changed_prepared_shortcut_posts_no_keys_and_new_registration_posts_new_keys()
     let prepared = first.prepare("cue", &Map::new(), deadline()).unwrap();
     save(120);
     assert_eq!(
-        prepared.dispatch(),
+        prepared.verify_for_dispatch().dispatch(),
         Err(saved_shortcuts::DispatchError::DefinitionChanged)
     );
     assert!(keys().is_empty());
-    let current = saved_shortcut_catalog::ShortcutCatalog::load_file(path, &[]).unwrap();
-    current
+    let current = saved_shortcut_catalog::ShortcutCatalog::load_file(path.clone(), &[]).unwrap();
+    let checked = current
         .prepare("cue", &Map::new(), deadline())
         .unwrap()
-        .dispatch()
-        .unwrap();
+        .verify_for_dispatch();
+    // A successful check keeps the exact manifest open until dispatch.
+    assert!(fs::write(&path, b"replacement").is_err());
+    checked.dispatch().unwrap();
     assert_eq!(keys(), vec![(WM_KEYDOWN, 120), (WM_KEYUP, 120)]);
+    fs::write(&path, b"replacement").unwrap();
     // SAFETY: this thread created and exclusively owns the window.
     unsafe { DestroyWindow(window) }.unwrap();
 }

@@ -8,7 +8,7 @@ use super::{
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::HashMap, path::PathBuf, time::Instant};
+use std::{collections::HashMap, fs::File, path::PathBuf, time::Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 
 #[derive(Deserialize)]
@@ -54,11 +54,27 @@ pub(super) struct ShortcutInvocation {
 }
 
 impl ShortcutInvocation {
-    pub(super) fn dispatch(self) -> Result<(), DispatchError> {
-        let _guard = verify_source(&self.source, self.digest).map_err(|err| match err {
+    pub(super) fn verify_for_dispatch(self) -> CheckedShortcut {
+        let source = verify_source(&self.source, self.digest).map_err(|err| match err {
             ProgramError::DefinitionChanged => DispatchError::DefinitionChanged,
             _ => DispatchError::Unavailable,
-        })?;
+        });
+        CheckedShortcut {
+            prepared: self.prepared,
+            source,
+        }
+    }
+}
+
+pub(super) struct CheckedShortcut {
+    prepared: PreparedShortcut,
+    source: Result<File, DispatchError>,
+}
+
+impl CheckedShortcut {
+    pub(super) fn dispatch(self) -> Result<(), DispatchError> {
+        // Keep the verified manifest pinned through dispatch.
+        let _guard = self.source?;
         self.prepared.dispatch()
     }
 }

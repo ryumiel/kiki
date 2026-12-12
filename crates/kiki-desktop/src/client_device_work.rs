@@ -54,7 +54,7 @@ struct ProgramLaunchPause {
     resume: Option<mpsc::Receiver<()>>,
 }
 
-type Preparation = Result<saved_shortcut_catalog::ShortcutInvocation, ProgramError>;
+type Preparation = Result<saved_shortcut_catalog::CheckedShortcut, ProgramError>;
 
 struct PendingShortcut {
     call: SavedProgramCall,
@@ -333,7 +333,9 @@ impl Owner {
             .name("kiki-saved-shortcut".into())
             .spawn(move || {
                 let _work = work;
-                let prepared = catalog.prepare(&id, &arguments, deadline);
+                let prepared = catalog
+                    .prepare(&id, &arguments, deadline)
+                    .map(saved_shortcut_catalog::ShortcutInvocation::verify_for_dispatch);
                 let _ = send.send(prepared);
             })
             .is_ok()
