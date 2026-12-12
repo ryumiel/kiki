@@ -157,6 +157,7 @@ Start without Primary.
 | Switch Activity or revoke Blue during retrieval. Join client B during playback in a separate run. Reconnect A and deliver an old reply. | No expired model input, output, replay, log content or provider reuse. B gets no earlier Activity excerpt. Ordinary conversation survives. |
 | Ask “Is the lobby open now?” with Module telemetry unavailable. | Report unknown current status even if the guide lists hours. |
 | Add a Primary, then try a second Primary, a nested directory and an alias of the first. | Reject each conflicting registration. No secondary route exposes Primary. |
+| Reconnect an offline disabled root as an alias or linked worktree of an active source without changing its revision. | Reject new reads and withhold old matches, delayed replies and queued output. An unrelated offline root does not prevent fresh lookup. |
 | Sync direct edits and a deletion. Switch provider, start a new conversation and reconnect a clean clone. | Only current Markdown qualifies. Unpublished content stays out. |
 | Correct or forget offline, restart and retry stale work. | Withhold the old text and derived history through failed sync. Reject a remaining alias. Preserve Git history. |
 | Disable or downgrade a writable Primary while a change is pending. | No retry can publish under the old grant. A writable Secondary never takes over. |

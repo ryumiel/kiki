@@ -281,7 +281,7 @@ func (h workingHistory) restore(ctx context.Context, p *realtimeProvider) error 
 	if h.text == "" {
 		return nil
 	}
-	if ctx.Err() != nil || !h.scope.valid() {
+	if ctx.Err() != nil || !h.scope.accessCurrent(ctx) {
 		return context.Canceled
 	}
 	return writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.create", "item": object{

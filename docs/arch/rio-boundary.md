@@ -295,7 +295,11 @@ pending withdrawals in the host checkout's Git metadata, outside the
 searchable tree. Only the explicitly configured local branch supplies
 Primary context. A branch change or pending withdrawal invalidates dependent
 provider items, queued delivery and history. Rio checks the branch ref at
-delivery without launching Git for each audio frame. Synchronization and
+delivery without launching Git for each audio frame. Lookup and provider
+workers recheck disabled source reservations before access and reuse.
+Queued delivery checks directory identity and worktree metadata. A confirmed
+overlap retires the registration. A cancelled check rejects only the attempt.
+Synchronization and
 remote publication remain separate from recall.
 
 The [turn adapter](../../kiki-rio/internal/voice/memory_turn.go) adds eligible
