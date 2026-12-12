@@ -193,14 +193,20 @@ three fields and the revision and require an exact match with B.
   the next unrestricted turn still uses B's profile, persona and Detailed.
 
 Exercise the [mixed-peer rules](../ipc/rio-voice-v3.md#proposed-shared-general-settings)
-with the shipped native client. First attempt cutover while a legacy
-definition is live. Verify activation defers without displacing the author.
-Have that author explicitly retire the definition, then activate with the
-slot vacant. Reconnect, negotiate, register from the compatible client and
-verify the first input succeeds with Rio's settings and no legacy prompt.
-Repeat using an explicit conversation restart to free the slot. Check that
-a racing legacy registration either delays activation or fails to acquire
-the slot after activation.
+with distinct activation and definition actors. Once an activation entry
+point is approved, try it as a paired peer without activation authority
+with a vacant slot and a compatible client ready. Require denial. Verify
+the mode remains disabled after restart and legacy registration and voice
+still work. A settings request must never enable the feature.
+
+With a legacy definition live, have the authorized operator attempt
+activation. Verify deferral without displacing the author. Use a protected
+author fixture to retire its own definition, then have the operator retry
+with the slot vacant. Reconnect, negotiate, register from the compatible
+client and verify the first input succeeds with Rio's settings and no
+legacy prompt. Repeat using the shipped native client's conversation
+restart to free the slot. Check that a racing legacy registration either
+delays activation or fails to acquire the slot after activation.
 
 With shared settings enabled and B saved, test Start and Restore separately.
 

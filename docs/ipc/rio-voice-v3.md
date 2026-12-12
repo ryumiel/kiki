@@ -382,9 +382,16 @@ a compatible author registers. Recheck compatibility at input admission.
 Neither reply grants authority. Never install legacy instructions, accept
 a legacy replacement or import prompts into the settings record.
 
-Activate shared settings for the whole Rio only at explicit cutover with a
-compatible client ready to author. Until then omit the feature and keep
-today's behavior, including for the initial Rio-only rollout. Require a
+**Open for #1184 approval.** Decide who may initiate Rio-wide activation,
+which management entry point accepts it and how Rio verifies the caller.
+Keep activation disabled until those decisions are approved. Pairing,
+settings access, feature negotiation, definition ownership and freeing
+the slot confer no activation authority. The proposed settings frames
+cannot change the mode.
+
+Require an explicit authorized activation with a compatible client ready
+to author. Until then omit the feature and keep today's behavior,
+including for the initial Rio-only rollout. Require a
 vacant definition slot at activation. If occupied, defer cutover until the
 current author retires its definition with the matching incarnation and
 revision or the user explicitly restarts the conversation. Recheck vacancy
