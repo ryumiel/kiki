@@ -71,6 +71,9 @@ func checkPinned(t *testing.T, m object, marker, detail string) {
 			t.Fatalf("missing or duplicated %q in %q", part, instructions)
 		}
 	}
+	if strings.Contains(instructions, "get_kiki_status") || !strings.Contains(instructions, "Kiki status") {
+		t.Fatal("General status routing must describe the offered tool without assuming its alias")
+	}
 	if strings.Contains(instructions, "legacy") || strings.Contains(instructions, "Keep responses brief") ||
 		marker == "B" && (strings.Contains(instructions, "profile-A") || strings.Contains(instructions, "persona-A") || strings.Contains(instructions, "a brief answer")) {
 		t.Fatal(instructions)
@@ -293,7 +296,7 @@ func TestGeneralPairedReaderWithoutDevice(t *testing.T) {
 				sendInputFrame(p, op, 1, 0, testPCM(4, 1))
 				endInput(p, op, 5, 1, 4)
 				f.wsCommand("input_audio_buffer.append")
-				f.wsCommand("session.update")
+				session := f.wsCommand("session.update")["session"].(object)
 				f.wsCommand("input_audio_buffer.commit")
 				if grok {
 					f.provider(object{"type": "input_audio_buffer.committed", "item_id": "reader-pilot"})
@@ -301,8 +304,15 @@ func TestGeneralPairedReaderWithoutDevice(t *testing.T) {
 					f.provider(object{"type": "response.function_call_arguments.done", "response_id": "reader-response", "name": name, "call_id": "reader-call", "arguments": args})
 				} else {
 					f.provider(f.committed("reader-pilot"))
-					f.wsCommand("response.create")
+					session = f.wsCommand("response.create")["response"].(object)
 					f.provider(responseCreated("reader-response", fact["turn"].(string)))
+				}
+				if name == "workspace_status" {
+					tools, _ := session["tools"].([]any)
+					if len(tools) != 1 || tools[0].(object)["name"] != name {
+						t.Fatal("expected the registered status alias", tools)
+					}
+					checkPinned(t, session, "A", "brief")
 				}
 				f.provider(object{"type": "response.done", "response_id": "reader-response", "response": object{"id": "reader-response", "status": "completed", "output": []object{{"id": "reader-item", "type": "function_call", "status": "completed", "call_id": "reader-call", "name": name, "arguments": args}}}})
 				if grok {
