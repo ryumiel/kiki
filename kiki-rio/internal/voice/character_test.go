@@ -119,6 +119,8 @@ func characterOwnerOutput(t *testing.T, mode string) {
 		t.Errorf("unknown %s frame %v", sender, m["type"])
 	}
 	drop := make(chan struct{})
+	closed := make(chan websocket.StatusCode, 1)
+	idle := make(chan struct{})
 	received := make(chan object, 1)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token {
@@ -219,10 +221,11 @@ func characterOwnerOutput(t *testing.T, mode string) {
 					t.Error("response identity")
 				}
 				progress(read("output_done"))
-				if read("state")["state"] != "idle" {
-					t.Error("missing idle")
-				}
 			}
+			if read("state")["state"] != "idle" {
+				t.Error("missing idle")
+			}
+			close(idle)
 		}
 		if mode == "lost" {
 			select {
@@ -231,7 +234,8 @@ func characterOwnerOutput(t *testing.T, mode string) {
 			}
 			return
 		}
-		conn.Read(ctx)
+		_, _, err = conn.Read(ctx)
+		closed <- websocket.CloseStatus(err)
 	}))
 	t.Cleanup(server.Close)
 	f := newRealtimeFixtureWithConfig(t, func(l net.Listener) net.Listener { return &sharedFixtureListener{Listener: l} }, nil, func(cfg *serviceConfig) {
@@ -353,6 +357,16 @@ func characterOwnerOutput(t *testing.T, mode string) {
 			p.read("character_drained")
 			p.send(object{"type": "playback", "operation_id": op, "output_id": second["output_id"], "state": "complete", "played_samples": 48})
 			p.status(op, false, false)
+			p.send(object{"type": "character_leave", "session_id": sid})
+			p.read("character_closed")
+			select {
+			case code := <-closed:
+				if code != websocket.StatusNormalClosure {
+					t.Fatalf("close status %v", code)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("publisher still connected")
+			}
 			return
 		}
 		fallback := p.read("output_audio")
@@ -365,6 +379,13 @@ func characterOwnerOutput(t *testing.T, mode string) {
 		p.read("conversation_event")
 		p.send(object{"type": "playback", "operation_id": op, "output_id": fallback["output_id"], "state": "complete", "played_samples": 48})
 		p.status(op, false, false)
+		if persistent {
+			select {
+			case <-idle:
+			case <-time.After(2 * time.Second):
+				t.Fatal("missing idle after fallback")
+			}
+		}
 		return
 	}
 	p.send(object{"type": "playback", "state": "complete", "operation_id": op, "output_id": final["output_id"], "played_samples": 681})

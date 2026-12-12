@@ -1,5 +1,33 @@
 import { expect, it } from "vitest";
-import { PlayoutClock, PressGate, QuietBoundary } from "./characterReceiver";
+import {
+  PlayoutClock,
+  PressGate,
+  QuietBoundary,
+  SpeechOnset,
+} from "./characterReceiver";
+
+it("does not count advancing idle RTP when playing and drain overtake speech", () => {
+  const onset = new SpeechOnset();
+  const clock = new PlayoutClock();
+  let time = 0;
+  const poll = (energy: number, active = true) => {
+    time += 0.05;
+    const audible = onset.observe(
+      { time, source: 1, rtp: time * 48000, energy, duration: time },
+      active,
+    );
+    return clock.observe(time, time, audible ? 480 : 0, true);
+  };
+  expect(poll(4, false)).toBe(0);
+  for (let i = 0; i < 10; i++) expect(poll(4)).toBe(0);
+  expect(poll(4.1)).toBe(480);
+  expect(
+    onset.observe(
+      { source: 1, time, rtp: 72000, energy: 4.1, duration: time },
+      false,
+    ),
+  ).toBe(false);
+});
 
 it("requires continuous quiet playout after cancellation across RTP wrap", () => {
   const gate = new QuietBoundary();

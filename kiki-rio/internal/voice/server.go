@@ -1087,6 +1087,8 @@ func (s *voiceService) attach(conn net.Conn) bool {
 				} else {
 					p.closeCharacter()
 				}
+			} else {
+				p.characterState("idle")
 			}
 			s.clientActivityDrained(p)
 			s.programReadBackDrained(p)
@@ -2215,6 +2217,9 @@ func (s *voiceService) discardStaging(in *inputLease) {
 func (s *voiceService) finishDiscard(in *inputLease) {
 	s.finishInput()
 	p := in.origin
+	if s.current == p && p.epoch == in.epoch {
+		p.characterState("idle")
+	}
 	if in.reportInactive && s.current == p && p.epoch == in.epoch {
 		if err := p.status("input_discarded"); err != nil {
 			s.detach(p)
@@ -3149,6 +3154,7 @@ func (s *voiceService) onProvider(f providerFact) {
 				s.programRequest = nil
 			}
 			s.finishGeneration()
+			p.characterState("idle")
 			if p.status("response_completed") != nil {
 				s.detach(p)
 			}

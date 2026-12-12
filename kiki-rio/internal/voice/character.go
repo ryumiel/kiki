@@ -130,14 +130,16 @@ func (s *voiceService) connectCharacter(p *voiceAttachment, c *characterSession)
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(maxLine - 1)
-	ctx, end := context.WithCancel(c.ctx)
+	// Keep the reader alive for a close handshake on orderly retirement.
+	// Writes and event forwarding remain fenced by the subscription.
+	ctx, end := context.WithCancel(context.WithoutCancel(c.ctx))
 	defer end()
 	write := func(m object) error {
 		data, err := json.Marshal(m)
 		if err != nil || len(data) >= maxLine {
 			return errWire
 		}
-		t, cancel := context.WithTimeout(ctx, 3*time.Second)
+		t, cancel := context.WithTimeout(c.ctx, 3*time.Second)
 		defer cancel()
 		return conn.Write(t, websocket.MessageText, data)
 	}
@@ -155,7 +157,7 @@ func (s *voiceService) connectCharacter(p *voiceAttachment, c *characterSession)
 		for {
 			typ, data, err := conn.Read(ctx)
 			var m object
-			if err != nil || typ != websocket.MessageText || !uniqueVoiceFields(data) || json.Unmarshal(data, &m) != nil || !s.post(ctx, characterEvent{p, c, m}) {
+			if err != nil || typ != websocket.MessageText || !uniqueVoiceFields(data) || json.Unmarshal(data, &m) != nil || !s.post(c.ctx, characterEvent{p, c, m}) {
 				return
 			}
 		}
@@ -166,6 +168,9 @@ func (s *voiceService) connectCharacter(p *voiceAttachment, c *characterSession)
 	defer timer.Stop()
 	for {
 		select {
+		case <-c.ctx.Done():
+			_ = conn.Close(websocket.StatusNormalClosure, "")
+			return
 		case <-ctx.Done():
 			return
 		case <-timer.C:

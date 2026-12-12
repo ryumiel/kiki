@@ -542,7 +542,10 @@ conversation as its voice owner. Selecting Character uses the WebView system
 audio output. Voice Only retains the native device selection. One media element
 plays the synchronized tracks. The local media clock and observed audio source
 changes estimate the original 24 kHz position. This is a best-effort estimate
-with no guarantee of acoustic playback. The first observation includes at most
+with no guarantee of acoustic playback. In v2, advancing idle RTP alone
+cannot start an estimate. The receiver waits for a rise in decoded audio
+energy during the output. Quiet lead-ins can delay the estimate and a fully
+silent response can time out. The first observation includes at most
 one preceding poll interval. At confirmed drain the moving media clock can
 bridge up to two missing 40 ms intervals at the tail. A short response can
 also finish if its entire duration fits in the observed media time since

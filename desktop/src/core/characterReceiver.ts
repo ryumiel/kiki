@@ -1,5 +1,6 @@
 export interface CharacterState {
   enabled?: boolean;
+  persistent?: boolean;
   pending?: number;
   cancelled?: boolean;
   offer?: string;
@@ -112,6 +113,26 @@ type Observation = {
   energy: number;
   duration: number;
 };
+const quietPower = 0.002 ** 2;
+
+// A persistent RTP source advances even while the sender is idle. Require
+// decoded signal during this output before using the media clock.
+export class SpeechOnset {
+  private previous?: Observation;
+  started = false;
+  observe(next: Observation, active: boolean) {
+    const prev = this.previous;
+    this.previous = next;
+    if (!active) this.started = false;
+    else if (prev && prev.source === next.source && next.time > prev.time) {
+      const dt = next.duration - prev.duration;
+      if (dt > 0 && dt <= 0.25 && next.energy - prev.energy > dt * quietPower)
+        this.started = true;
+    }
+    return this.started;
+  }
+}
+
 export class QuietBoundary {
   private previous?: Observation;
   private quiet = 0;
@@ -125,7 +146,7 @@ export class QuietBoundary {
     if (
       next.source !== prev.source ||
       !(ticks > 0 && ticks <= 12000) ||
-      !(dt > 0 && dt <= 0.25 && energy >= 0 && energy <= dt * 0.000004) ||
+      !(dt > 0 && dt <= 0.25 && energy >= 0 && energy <= dt * quietPower) ||
       !(next.time > prev.time)
     ) {
       this.quiet = 0;
@@ -134,25 +155,26 @@ export class QuietBoundary {
     this.quiet += Math.min(next.time - prev.time, dt, ticks / 48000);
     return this.quiet >= 0.16;
   }
-  async check(pc: RTCPeerConnection, video: HTMLVideoElement) {
-    const receiver = pc.getReceivers().find((r) => r.track.kind === "audio");
-    if (!receiver || video.paused || video.readyState < 2) return false;
-    const stats = await receiver.getStats();
-    const source = receiver.getSynchronizationSources()[0];
-    if (!source) return false;
-    let quiet = false;
-    stats.forEach((r) => {
-      if (r.type === "inbound-rtp" && r.ssrc === source.source)
-        quiet = this.observe({
-          source: source.source,
-          rtp: source.rtpTimestamp,
-          time: video.currentTime,
-          energy: r.totalAudioEnergy,
-          duration: r.totalSamplesDuration,
-        });
-    });
-    return quiet;
-  }
+}
+
+async function observeAudio(pc: RTCPeerConnection, video: HTMLVideoElement) {
+  const receiver = pc.getReceivers().find((r) => r.track.kind === "audio");
+  if (!receiver || video.paused || video.readyState < 2) return;
+  const stats = await receiver.getStats();
+  const source = receiver.getSynchronizationSources()[0];
+  if (!source) return;
+  let observation: Observation | undefined;
+  stats.forEach((r) => {
+    if (r.type === "inbound-rtp" && r.ssrc === source.source)
+      observation = {
+        source: source.source,
+        rtp: source.rtpTimestamp,
+        time: video.currentTime,
+        energy: r.totalAudioEnergy,
+        duration: r.totalSamplesDuration,
+      };
+  });
+  return observation;
 }
 
 export async function receiveCharacter(
@@ -170,6 +192,7 @@ export async function receiveCharacter(
     });
     const stream = new MediaStream();
     let clock = new PlayoutClock();
+    let onset = new SpeechOnset();
     let boundary: QuietBoundary | undefined;
     let state: CharacterState = {};
     let cursor = 0;
@@ -200,12 +223,22 @@ export async function receiveCharacter(
             throw Error("Character timed out");
         } else progress = performance.now();
         if (!video.paused && !video.muted && video.readyState >= 2) {
+          if (state.persistent && !onset.started) {
+            const sample = await observeAudio(pc, video);
+            if (signal.aborted) return;
+            if (sample && !video.muted) onset.observe(sample, !!state.output);
+          }
           const audio = pc.getReceivers().find((r) => r.track.kind === "audio");
           const source = audio?.getSynchronizationSources()[0];
           const next = clock.observe(
             video.currentTime,
             source?.timestamp,
-            state.playing && state.output ? (state.count ?? 0) : 0,
+            state.playing &&
+              state.output &&
+              !video.muted &&
+              (!state.persistent || onset.started)
+              ? (state.count ?? 0)
+              : 0,
             state.drained,
           );
           if (next > cursor) progress = performance.now();
@@ -229,12 +262,14 @@ export async function receiveCharacter(
           clock = new PlayoutClock();
           progress = performance.now();
           boundary = undefined;
+          if (prior.output || state.pending) onset = new SpeechOnset();
         }
         if (state.pending) {
           video.muted = true;
           if (state.cancelled) {
             boundary ??= new QuietBoundary();
-            if ((await boundary.check(pc, video)) && !signal.aborted) {
+            const sample = await observeAudio(pc, video);
+            if (sample && boundary.observe(sample) && !signal.aborted) {
               await call({ op: "resume", session, output: state.pending });
             }
           }

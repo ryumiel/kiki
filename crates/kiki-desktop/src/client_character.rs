@@ -150,7 +150,7 @@ impl Worker {
         let output = s.output;
         let playing = s.playing;
         let drained = s.drained;
-        let mut result = json!({"pending":s.pending,"cancelled":s.cancelled,"offer":s.offer,"ready":s.ready,"output":output,"playing":playing});
+        let mut result = json!({"persistent":self.character.persistent,"pending":s.pending,"cancelled":s.cancelled,"offer":s.offer,"ready":s.ready,"output":output,"playing":playing});
         if let Some(out) = self.playback.active().filter(|o| Some(o.id) == output) {
             let oid = out.id;
             result["count"] = json!(out.count);
