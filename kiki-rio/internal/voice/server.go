@@ -2294,6 +2294,12 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				action = s.providerInteraction(op, action)
 			}
 			err := stream.writeAction(op.ctx, action)
+			if err != nil && (id.kind == providerCommit || id.kind == providerCreate) {
+				if scope := action.dispatch.inherited; scope != nil && !scope.registry.current() {
+					s.post(op.ctx, providerFailure{operation: op})
+					return
+				}
+			}
 			if observe := s.config.afterProviderWrite; observe != nil {
 				observe(id, action.dispatch.started())
 			}
@@ -2331,6 +2337,9 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 
 func (s *voiceService) beginProviderWrite(action providerAction) bool {
 	id := action.providerActionID
+	if id.kind == providerCommit || id.kind == providerCreate {
+		action.dispatch.inherited = s.operation.memoryContext
+	}
 	if action.isInterruption() {
 		return s.beginInterruptionWrite(action)
 	}

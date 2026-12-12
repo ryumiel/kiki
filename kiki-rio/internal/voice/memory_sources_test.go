@@ -820,3 +820,55 @@ func TestMemoryInterruptedGeneralBeforeActivity(t *testing.T) {
 		t.Fatal("provider context still eligible after General registration replacement")
 	}
 }
+
+func TestMemoryWithdrawalBeforeProviderDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind providerActionKind
+	}{{"GrokCommit", providerCommit}, {"OpenAICreate", providerCreate}} {
+		t.Run(tc.name, func(t *testing.T) {
+			connected := make(chan *realtimeProvider, 1)
+			f := newRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) {
+				setup := cfg.setup
+				cfg.setup = func(ctx context.Context, o object) (streamingProvider, error) {
+					provider, err := setup(ctx, o)
+					if err == nil {
+						p := provider.(*realtimeProvider)
+						p.grok = tc.kind == providerCommit
+						connected <- p
+					}
+					return provider, err
+				}
+			})
+			beginOperation(realPeer(t, f.ln))
+			f.watch(f.peers)
+			provider := <-connected
+			r := memoryFixture(t, memoryStation(t, "green", "clock"))
+			scope := &memoryScope{registry: r}
+			peer := &voiceAttachment{attachment: &attachment{}, epoch: &deliveryEpoch{}}
+			peer.ready = true
+			op := &voiceOperation{provider: provider, memoryContext: scope, generalMemory: scope}
+			s := &voiceService{operation: op, memory: r, current: peer, config: serviceConfig{mode: "general"}}
+			a := providerAction{providerActionID: providerActionID{kind: tc.kind, turn: 1}, dispatch: &providerDispatch{}}
+			in := &inputLease{origin: peer, token: 1, transition: providerCommit, transitionDispatch: a.dispatch, commitContext: scope}
+			if !scope.valid() {
+				t.Fatal("ineligible at utterance start")
+			}
+			memoryWrite(t, r.config, "{}")
+			if s.admitMemory(in) != nil {
+				t.Fatal("withdrawn registry offered")
+			}
+			if tc.kind == providerCommit {
+				s.input = in
+			} else {
+				s.generation = &generation{origin: peer, epoch: peer.epoch, token: 1, memoryContext: scope}
+			}
+			if !s.beginProviderWrite(a) {
+				t.Fatal("expected writer handoff")
+			}
+			if err := provider.writeAction(f.ctx, a); err != context.Canceled || a.dispatch.started() {
+				t.Fatalf("withdrawn provider context dispatched: %v", err)
+			}
+		})
+	}
+}

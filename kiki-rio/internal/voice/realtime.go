@@ -205,6 +205,10 @@ func newRealtimeProvider(conn *websocket.Conn) *realtimeProvider {
 
 func (p *realtimeProvider) close() { p.conn.CloseNow() }
 
+func (a providerAction) memoryValid() bool {
+	return (a.dispatch == nil || a.dispatch.inherited.valid()) && (a.memory == nil || a.memory.scope.valid())
+}
+
 func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) error {
 	if a.isInterruption() {
 		return p.writeInterruption(ctx, a)
@@ -221,7 +225,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		return p.writeToolReply(ctx, &realtimeToolReply{callID: a.programReceipt, output: object{"result": "proposal_only"}})
 	}
 	route := a.route
-	if a.memory != nil && !a.memory.scope.valid() {
+	if !a.memoryValid() {
 		return context.Canceled
 	}
 	m := object{"event_id": inputEventID(a.providerActionID)}
@@ -447,7 +451,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			return err
 		}
 	}
-	if a.memory != nil && !a.memory.scope.valid() {
+	if !a.memoryValid() {
 		return context.Canceled
 	}
 	// Configuration and history cleanup can block on transport. Validate
@@ -480,7 +484,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		}
 	}
 	if a.rioResult != nil {
-		if a.memory != nil && !a.memory.scope.valid() {
+		if !a.memoryValid() {
 			return context.Canceled
 		}
 		if err := p.writeToolReply(ctx, a.rioResult); err != nil {
@@ -500,11 +504,14 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	}
 	switch a.kind {
 	case providerCreate:
-		if a.memory != nil && !a.memory.scope.valid() {
+		if !a.memoryValid() {
 			return context.Canceled
 		}
 		p.expected.Store(&create)
 	case providerCommit, providerClear:
+		if !a.memoryValid() {
+			return context.Canceled
+		}
 		if p.grok && a.kind == providerCommit {
 			p.expected.Store(&create)
 		}
