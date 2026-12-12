@@ -782,18 +782,18 @@ The Core provides a high-efficiency state and telemetry stream using Server-Sent
 
 ### SSE Endpoint: `GET /v1/stream`
 
-The stream is organized into **lanes** (SSE `event` types). Each event contains a JSON [StreamFrame](../../contracts/stream-frame.schema.json).
+Direct Core clients can subscribe to **lanes** (SSE `event` types). Each event contains a JSON [StreamFrame](../../contracts/stream-frame.schema.json).
 Every outer frame uses that schema's shared `schemaVersion` definition; nested
 DCS-BIOS delta payloads use their own schema's `version` default.
 
 `GET /v1/stream` also accepts optional query parameters:
-- `subscribe`: comma-separated initial DCS-BIOS control IDs for per-client delta delivery. The exact value `context` selects the context-only stream. Manual and supervised Go Rio both use this subscription. It delivers a bootstrap snapshot, context events (snapshots, captured radio records and mission timer completions), and resync notices. On disconnect, a sequence gap or a resync notice, Rio fetches a fresh snapshot and reconnects. This restores current context. Recovering missed radio records requires the separate radio history replay protocol.
+- `subscribe`: comma-separated initial DCS-BIOS control IDs for per-client delta delivery. The exact value `context` selects the context-only stream. It delivers a bootstrap snapshot, context events (snapshots, captured radio records and mission timer completions), and resync notices. On disconnect, a sequence gap or a resync notice, a direct context client should fetch a fresh snapshot from `GET /v1/state` and reconnect. This restores current context. Recovering missed radio records requires the separate radio history replay protocol.
 - `client_id`: caller-supplied SSE client identifier. If omitted, the Core generates one.
 
 Use the same `client_id` when calling `POST /v1/subscriptions` for incremental updates.
 
 #### Lanes
-- **telemetry**: High-frequency (4Hz) kinematic and flight phase updates. Payload is a flat `ContextSnapshotV2` serialization (`bios` / `gauges` / `lua` / `derived`); the `derived` object carries `phase` (PascalCase `FlightPhaseName`), `phase_confidence`, and `power_state`. Constrained by `urn:kiki:telemetry-payload`. `gauges` carries source-bound cockpit indications separately from physical Lua telemetry, including raw outputs, units, provenance and explicit unavailable states. Optional `categorical_state` carries named display states; `reading_bracket` carries adjacent painted marks in reading units. Expiry or disconnect clears both alongside numeric readings. Clients must replace this batch on updates and clear it when a legacy payload omits it. Rio prompt context uses qualified primary fuel-total (`lb`) and IAS (`knots IAS`) readings only when the batch source matches, DCS-BIOS is connected and non-stale, and the batch and output are available. It preserves cockpit-indication and supported estimate qualifications, with Lua IAS taking precedence as physical telemetry. Missing or invalid readings omit that contribution; managed raw BIOS numerics do not provide a fallback. The literal BINGO warning boolean remains independent.
+- **telemetry**: High-frequency (4Hz) kinematic and flight phase updates. Payload is a flat `ContextSnapshotV2` serialization (`bios` / `gauges` / `lua` / `derived`); the `derived` object carries `phase` (PascalCase `FlightPhaseName`), `phase_confidence`, and `power_state`. Constrained by `urn:kiki:telemetry-payload`. `gauges` carries source-bound cockpit indications separately from physical Lua telemetry, including raw outputs, units, provenance and explicit unavailable states. Optional `categorical_state` carries named display states; `reading_bracket` carries adjacent painted marks in reading units. Expiry or disconnect clears both alongside numeric readings. Clients must replace this batch on updates and clear it when a legacy payload omits it. Clients that build prompt context should use qualified primary fuel-total (`lb`) and IAS (`knots IAS`) readings only when the batch source matches, DCS-BIOS is connected and non-stale, and the batch and output are available. Preserve cockpit-indication and supported estimate qualifications, with Lua IAS taking precedence as physical telemetry. Missing or invalid readings omit that contribution; managed raw BIOS numerics do not provide a fallback. The literal BINGO warning boolean remains independent.
 - **state**: Differential updates to the cockpit state or communications context. Each payload carries a `kind` discriminator:
   - `kind: "comms"` — VAICOM communications context update (schema: `urn:kiki:state-comms-payload`). Optional `roster_observed` is true when the current VAICOM snapshot contains a recipient field, even an empty map; absence from an older producer means unknown. Source or mission replacement clears the observation. Strict older consumers must update their schema to accept the new field.
   - `kind: "dcs_bios_delta"` — per-client DCS-BIOS subscription delta (schema: `urn:kiki:state-delta-payload`)
@@ -812,9 +812,10 @@ Clients can update their subscribed DCS-BIOS control IDs without reconnecting th
 When `capability_stream_v1` is enabled on both peers, the command socket also carries a lightweight
 mirror of current callability state.
 
-In the current `rio` implementation, `RioCoordinator` keeps a local capability mirror,
-requests a fresh snapshot on session start, and asks for resync if snapshot/delta sequence
-numbers become invalid.
+Direct clients that maintain a capability mirror should request a snapshot at
+session start and request another if snapshot or delta sequence numbers become
+invalid. Go Rio receives scoped capabilities and context in Integration's
+[DCS Core publications](rio-voice-v3.md#dcs-core-relay).
 
 - `capability_request` asks Core to send a fresh snapshot.
 - `capability_snapshot` publishes the full current set of `CallabilityEntry` records.
@@ -833,28 +834,34 @@ channels, or other state copies. History duration depends on payload size: full
 gauge batches can require reconnecting clients to fetch a snapshot sooner.
 Clients request replay with the `Last-Event-ID` HTTP header.
 
-Rio also refreshes `GET /v1/state` on `source_connected` and `source_stale`
-notifications from [`emit_status`](../../crates/kiki-api/src/stream.rs), and on
-`resync_required`. It withdraws cached numeric and categorical gauge readings
-before consumer callbacks while synchronization is pending; telemetry arrival
-and human status messages do not establish source health. A validated snapshot
-installs source status and gauges together. Buffered health notifications
-already covered by that snapshot do not trigger another fetch. Coverage accounts
-for source status as well as revision: staleness can change with time at the same
-revision. Unrepresented health and resync notifications require a snapshot
-requested after their receipt before any buffered state is published. Transient
-events retain delivery and acknowledgement ordering across these barriers.
-Failed snapshots and obsolete connections cannot restore withdrawn readings;
-a fresh synchronization on the current connection restores eligible readings.
+Direct clients that cache gauge readings should refresh `GET /v1/state` on
+`source_connected`, `source_stale` and `resync_required`. Withdraw numeric and
+categorical readings before callbacks until a validated snapshot installs
+source health and gauges together. Telemetry and human-readable messages
+cannot establish source health. A failed fetch or an obsolete connection
+cannot restore readings.
 
-`source_epoch_changed` reports ordinary progress:
+Skip buffered health notifications only when the snapshot covers both source
+status and revision. Staleness can change at the same revision. For uncovered
+health or resync notices, obtain a snapshot requested after receipt before
+publishing buffered state. Preserve transient event delivery and acknowledgement
+order across refreshes.
+
+`source_epoch_changed` from [`emit_status`](../../crates/kiki-api/src/stream.rs)
+reports ordinary progress.
 [`touch_source`](../../crates/kiki-api/src/world_model/mod.rs) increments the
-source epoch on every update. Rio delivers and logs these frames without
+source epoch on every update. Direct clients can deliver and log these frames without
 starting or extending synchronization, withdrawing readings, or delaying
-acknowledgement. Epoch progress after a snapshot was captured does not prevent
-its installation; newer buffered telemetry can follow it while source health
-continues to come from the validated snapshot. Synchronization can therefore
-complete while ordinary source updates continue.
+acknowledgement. Epoch progress does not invalidate a pending snapshot.
+Newer buffered telemetry can follow it while the snapshot supplies source health.
+
+Go Rio does not open this SSE stream or fetch Core snapshots. After attachment
+loss, Integration authenticates a new connection and publishes freshly verified
+context and capabilities. Recovery never replays invocations. See the
+[DCS Core relay](rio-voice-v3.md#dcs-core-relay) for withdrawal and replacement
+on a surviving attachment.
+
+Direct SSE clients use these replay rules with `Last-Event-ID`.
 
 - If the requested ID is retained, the Core replays the following retained frames
   in order.

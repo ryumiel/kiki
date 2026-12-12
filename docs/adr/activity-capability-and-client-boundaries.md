@@ -164,10 +164,11 @@ A new owner starts a fresh drill so delayed results cannot advance a new scene.
 
 ## Consequences
 
-The [Rio boundary](../arch/rio-boundary.md) describes how the CLI composes
-Core policy into the authenticated manual, paired, and supervised routes.
-Each route keeps its own authority checks. OpenAI and Grok use the same
-activity and provider checks. Wire
+Integration holds the verified Core connection and interprets simulator
+bindings. Rio owns activity selection and routes calls to the authorized
+provider. Core validates and executes simulator requests. See the
+[Rio boundary](../arch/rio-boundary.md) for these responsibilities.
+OpenAI and Grok use the same activity and provider checks. Wire
 definitions and verification belong with their implementing changes. The
 [training specification](../specs/radio-training.md) owns drill acceptance
 criteria. The [Training state ownership decision](standalone-training-state-ownership.md)
