@@ -112,6 +112,7 @@ func (s *voiceService) selectVoice(p *voiceAttachment, c command) error {
 		previous.epochID++
 		previous.resetMedia()
 	}
+	s.checkMemoryAudience(p)
 	p.mediaOwner, p.ready = true, false
 	p.resetMedia()
 	s.programRequest = nil
@@ -138,9 +139,9 @@ func (s *voiceService) retainHandoffPilotFinal(previous *voiceAttachment) bool {
 			return false
 		}
 		if op.handoffPilotFinals == nil {
-			op.handoffPilotFinals = make(map[string]bool)
+			op.handoffPilotFinals = make(map[string]handoffFinal)
 		}
-		op.handoffPilotFinals[pilot.item] = pilot.published
+		op.handoffPilotFinals[pilot.item] = handoffFinal{published: pilot.published, generalExchange: pilot.generalExchange}
 	}
 	s.retirePilot()
 	return true

@@ -214,9 +214,9 @@ func testSharedVoiceLatePilotFinal(t *testing.T, disconnect, saturated bool) {
 	s.shared.open()
 	op.sharedID = s.shared.id
 	if saturated {
-		op.handoffPilotFinals = make(map[string]bool, maxRealtimeResponses)
+		op.handoffPilotFinals = make(map[string]handoffFinal, maxRealtimeResponses)
 		for n := 1; n < maxRealtimeResponses; n++ {
-			op.handoffPilotFinals[fmt.Sprint(n)] = true
+			op.handoffPilotFinals[fmt.Sprint(n)] = handoffFinal{published: true}
 		}
 	}
 	if disconnect {

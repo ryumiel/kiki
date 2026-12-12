@@ -703,10 +703,16 @@ func (s *voiceService) finishCapability(call *capabilityCall, result, reason str
 	call.timer.Stop()
 	delete(s.capabilityCalls, call.id)
 	if publish && call.conversation == s.shared.id && (call.activity == nil || !call.activity.private) {
-		s.publishSharedRecord(object{"type": "outcome", "record": object{
+		// Only the public settlement of a current Activity turn qualifies.
+		// Its tool payload and any spoken live state never enter restored context.
+		var turn uint64
+		if g := s.generation; result == "executed" && call.activity != nil && g != nil && !g.retired && g.clientTurn != nil && g.clientTurn == call.activity.turn && g.clientTurn.observationCurrent() && (g.memoryContext == nil || g.memoryContext.activity == "") {
+			turn = g.token
+		}
+		s.recordExchange(object{"type": "outcome", "record": object{
 			"operation_id": call.operation, "trace_id": "capability-" + call.id, "intent_id": call.selection.definition["id"],
 			"result": result, "reason": reason,
-		}})
+		}}, nil, turn)
 	}
 	if publish && call.settle != nil {
 		call.settle(result, reason, output)

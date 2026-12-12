@@ -19,6 +19,7 @@ type assistantPart struct {
 }
 
 type providerFact struct {
+	memoryCall  bool
 	kind        providerFactKind
 	token       uint64
 	response    string
@@ -88,7 +89,10 @@ type providerActionID struct {
 }
 
 type providerAction struct {
-	general *general.Snapshot
+	general        *general.Snapshot
+	memory         *memoryTurn
+	memoryEnabled  bool
+	memorySequence uint8
 	providerActionID
 	pcm               []byte
 	instructions      string
@@ -137,6 +141,9 @@ func (c inputCutoff) expired() bool {
 }
 
 type providerDispatch struct {
+	// Set by the owner before it grants the writer permission. A new turn
+	// may inherit provider history without offering any Memory tools.
+	inherited *memoryScope
 	mu        sync.Mutex
 	state     uint8
 	authorize func() bool

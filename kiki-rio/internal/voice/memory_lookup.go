@@ -1,0 +1,462 @@
+package voice
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+type memoryHit struct {
+	Match      int    `json:"match"`
+	Source     string `json:"source"`
+	Generation string `json:"generation"`
+	Path       string `json:"path"`
+	Version    string `json:"version"`
+	Title      string `json:"title"`
+	Section    string `json:"section"`
+	First      int    `json:"first"`
+	Last       int    `json:"last"`
+	source     *memorySource
+}
+
+type memoryLookup struct {
+	registry *memoryRegistry
+	sources  []*memorySource
+	left     memoryLimits
+	timeLeft time.Duration
+	hits     []memoryHit
+	visited  map[*memorySource]bool
+}
+
+func (r *memoryRegistry) lookup(activity string) *memoryLookup {
+	if !r.current() {
+		return nil
+	}
+	m := &memoryLookup{registry: r, left: r.Limits, timeLeft: time.Duration(r.Limits.Millis) * time.Millisecond, visited: make(map[*memorySource]bool)}
+	for _, s := range r.Sources {
+		if s.Kind != "primary" && s.Activity == activity {
+			m.sources = append(m.sources, s)
+		}
+	}
+	if len(m.sources) == 0 {
+		return nil
+	}
+	return m
+}
+
+func (m *memoryLookup) visit(s *memorySource) bool {
+	if !m.visited[s] {
+		if m.left.Sources == 0 {
+			return false
+		}
+		m.left.Sources--
+		m.visited[s] = true
+	}
+	return true
+}
+
+func (m *memoryLookup) available() bool {
+	return m != nil && m.left.Calls > 0 && m.left.Output >= 32 && m.timeLeft > 0
+}
+
+func (m *memoryLookup) call(parent context.Context, name, args string) object {
+	if parent.Err() != nil || !m.available() || !m.registry.current() {
+		return object{"partial": true}
+	}
+	m.left.Calls--
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(parent, m.timeLeft)
+	defer cancel()
+	before := len(m.hits)
+	result := m.run(ctx, name, []byte(args))
+	m.timeLeft -= time.Since(start)
+	if ctx.Err() != nil || !m.registry.current() {
+		result = object{"partial": true}
+		m.hits = m.hits[:before]
+	}
+	size := memorySize(result)
+	if size > m.left.Output {
+		result = object{"partial": true}
+		m.hits = m.hits[:before]
+		size = memorySize(result)
+	}
+	m.left.Output -= size
+	return result
+}
+
+func memorySize(v any) int { b, _ := json.Marshal(v); return len(b) }
+
+// A memoryProposal resolves turn-local arguments without touching a source.
+// An omitted optional argument may use its default. An explicit null,
+// empty source ID or zero line must never widen the requested scope.
+type memoryProposal struct {
+	operation string
+	target    string
+	query     string
+	hit       memoryHit
+}
+
+func (m *memoryLookup) proposal(name string, args []byte) (memoryProposal, bool) {
+	p := memoryProposal{operation: name}
+	switch name {
+	case "memory_list":
+		return p, decodeMemory(args, &struct{}{})
+	case "memory_search":
+		var a struct {
+			Query  string
+			Source json.RawMessage
+		}
+		if !decodeMemory(args, &a) || strings.TrimSpace(a.Query) == "" || len(a.Query) > m.left.Query {
+			return p, false
+		}
+		p.query = strings.ToLower(a.Query)
+		if a.Source == nil {
+			return p, true
+		}
+		if json.Unmarshal(a.Source, &p.target) != nil || p.target == "" {
+			return p, false
+		}
+		for _, source := range m.sources {
+			if source.ID == p.target {
+				return p, true
+			}
+		}
+	case "memory_read":
+		var a struct {
+			Match       int
+			First, Last json.RawMessage
+		}
+		if !decodeMemory(args, &a) || a.Match < 1 || a.Match > len(m.hits) {
+			return p, false
+		}
+		h := m.hits[a.Match-1]
+		if h.source == nil || h.Match != a.Match {
+			return p, false
+		}
+		p.target, p.hit = h.Source, h
+		line := func(raw json.RawMessage, dst *int) bool {
+			if raw == nil {
+				return true
+			}
+			*dst = 0
+			return json.Unmarshal(raw, dst) == nil && *dst >= h.First && *dst <= h.Last
+		}
+		ok := line(a.First, &p.hit.First) && line(a.Last, &p.hit.Last) && p.hit.First <= p.hit.Last
+		return p, ok
+	}
+	return p, false
+}
+
+func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object {
+	p, ok := m.proposal(name, args)
+	if !ok {
+		return object{"error": "invalid"}
+	}
+	switch p.operation {
+	case "memory_list":
+		sources := []object{}
+		for _, s := range m.sources {
+			entry := object{"source": s.ID, "generation": s.generation}
+			if !m.visit(s) || memorySize(sources)+memorySize(entry)+32 > m.left.Output {
+				return object{"sources": sources, "partial": true}
+			}
+			sources = append(sources, entry)
+		}
+		return object{"sources": sources}
+	case "memory_search":
+		return m.search(ctx, p.target, p.query)
+	case "memory_read":
+		h := p.hit
+		src := h.source
+		rev, err := src.revision(ctx)
+		stale := object{"error": "stale"}
+		if err != nil || src.generation != h.Generation || rev != "" && rev != h.Version {
+			m.hits[h.Match-1] = memoryHit{}
+			return stale
+		}
+		b, version, err := src.document(ctx, h.Path, rev, m.left.Scan)
+		m.left.Scan -= len(b)
+		if err == errScanLimit {
+			m.left.Scan = 0
+		}
+		if err != nil {
+			return object{"partial": true, "error": "unavailable"}
+		}
+		if current, e := src.revision(ctx); e != nil || current != rev || version != h.Version {
+			m.hits[h.Match-1] = memoryHit{}
+			return stale
+		}
+		lines := strings.Split(string(b), "\n")
+		return object{"citation": h, "text": strings.Join(lines[h.First-1:h.Last], "\n")}
+	}
+	return object{"error": "invalid"}
+}
+
+func (m *memoryLookup) search(ctx context.Context, id, query string) object {
+	start := len(m.hits)
+	partial, found := false, false
+	remaining := m.left.Output - 48
+	for _, s := range m.sources {
+		if ctx.Err() != nil {
+			partial = true
+			break
+		}
+		if id != "" && s.ID != id {
+			continue
+		}
+		if !m.visit(s) || m.left.Hits == 0 || remaining <= 0 {
+			partial = true
+			break
+		}
+		found = true
+		rev, err := s.revision(ctx)
+		if err != nil {
+			partial = true
+			continue
+		}
+		prior := len(m.hits)
+		err = m.enumerate(ctx, s, rev, func(path string) error {
+			if !s.permits(path) {
+				return nil
+			}
+			b, version, err := s.document(ctx, path, rev, m.left.Scan)
+			m.left.Scan -= len(b)
+			if err == errScanLimit {
+				m.left.Scan = 0
+				return err
+			}
+			if err != nil || !utf8.Valid(b) {
+				partial = true
+				return nil
+			}
+			title, section := filepath.Base(path), ""
+			lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+			for idx, raw := range lines {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				line := idx + 1
+				text := strings.TrimSpace(raw)
+				if strings.HasPrefix(text, "# ") {
+					title = strings.TrimSpace(text[2:])
+					section = ""
+				} else if strings.HasPrefix(text, "##") {
+					section = strings.TrimSpace(strings.TrimLeft(text, "#"))
+				}
+				if !strings.Contains(strings.ToLower(text), query) {
+					continue
+				}
+				hit := memoryHit{len(m.hits) + 1, s.ID, s.generation, path, version, title, section, line, line, s}
+				if strings.HasPrefix(text, "#") {
+					for hit.Last < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[hit.Last]), "#") {
+						hit.Last++
+					}
+				}
+				remaining -= memorySize(hit) + 1
+				if remaining < 0 || m.left.Hits == 0 {
+					return errMemory
+				}
+				m.left.Hits--
+				m.hits = append(m.hits, hit)
+			}
+			return nil
+		})
+		if err != nil {
+			partial = true
+		}
+		if now, e := s.revision(ctx); e != nil || now != rev {
+			m.hits = m.hits[:prior]
+			partial = true
+		}
+	}
+	out := object{"matches": append([]memoryHit{}, m.hits[start:]...)}
+	if partial || !found {
+		out["partial"] = true
+	}
+	return out
+}
+
+func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev string, visit func(string) error) error {
+	if m.left.Entries <= 0 || m.left.Scan <= 0 {
+		return errMemory
+	}
+	if rev != "" {
+		args := []string{"ls-tree", "-r", "-z", "--name-only", rev, "--"}
+		if s.Prefix != "" {
+			args = append(args, s.Prefix+"/")
+		}
+		paths, err := s.git(ctx, m.left.Scan, args...)
+		if err == errScanLimit {
+			m.left.Scan = 0
+		}
+		if err != nil {
+			return err
+		}
+		m.left.Scan -= len(paths)
+		for path := range bytes.SplitSeq(paths, []byte{0}) {
+			if len(path) == 0 {
+				continue
+			}
+			if m.left.Entries == 0 || m.left.Scan <= 0 || ctx.Err() != nil {
+				return errMemory
+			}
+			m.left.Entries--
+			if err := visit(string(path)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	root, err := os.OpenRoot(s.Root)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	var walk func(string) error
+	walk = func(dir string) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		f, err := root.Open(dir)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		for {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			entries, err := f.ReadDir(1)
+			if err == io.EOF {
+				return nil
+			}
+			if err != nil || ctx.Err() != nil || m.left.Entries == 0 || m.left.Scan <= 0 {
+				return errMemory
+			}
+			m.left.Entries--
+			e := entries[0]
+			path := filepath.ToSlash(filepath.Join(dir, e.Name()))
+			if e.Type()&fs.ModeSymlink != 0 || !memoryPath(path) {
+				continue
+			}
+			if e.IsDir() {
+				if _, e := root.Lstat(filepath.Join(path, ".git")); !os.IsNotExist(e) {
+					continue
+				}
+				if s.Prefix != "" && path != s.Prefix && !strings.HasPrefix(path, s.Prefix+"/") && !strings.HasPrefix(s.Prefix, path+"/") {
+					continue
+				}
+				if err := walk(path); err != nil {
+					return err
+				}
+			} else if err := visit(path); err != nil {
+				return err
+			}
+		}
+	}
+	return walk(".")
+}
+
+// The writer can be delayed after the lookup worker returns. Validate
+// the exact versions in this reply immediately before model input.
+func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(parent, m.timeLeft)
+	defer cancel()
+	defer func() { m.timeLeft -= time.Since(start) }()
+	hits, search := result["matches"].([]memoryHit)
+	var verified []memoryHit
+	partial := func() bool {
+		clear(result)
+		if search && len(verified) > 0 {
+			result["matches"] = verified
+		}
+		result["partial"] = true
+		m.timeLeft = 0
+		return parent.Err() == nil && m.registry.current()
+	}
+	if h, ok := result["citation"].(memoryHit); ok {
+		if h.Match < 1 || h.Match > len(m.hits) || m.hits[h.Match-1].source != h.source {
+			return false
+		}
+		hits = []memoryHit{h}
+	}
+	revisions := map[*memorySource]string{}
+	versions := map[string]string{}
+	// Match numbers are stable. Only restore slots actually included in
+	// the verified search response, including a budget-limited prefix.
+	if search {
+		for _, h := range hits {
+			if h.Match < 1 || h.Match > len(m.hits) || m.hits[h.Match-1] != h {
+				return false
+			}
+			m.hits[h.Match-1] = memoryHit{}
+		}
+	}
+	verified = hits[:0]
+	for _, h := range hits {
+		s := h.source
+		if s == nil || h.Generation != s.generation || !s.permits(h.Path) {
+			return false
+		}
+		rev, ok := revisions[s]
+		if !ok {
+			var err error
+			rev, err = s.revision(ctx)
+			if ctx.Err() != nil {
+				return partial()
+			}
+			if err != nil {
+				continue
+			}
+			revisions[s] = rev
+		}
+		version := rev
+		if rev == "" {
+			key := s.ID + "/" + h.Path
+			version, ok = versions[key]
+			if !ok {
+				if m.left.Scan <= 0 {
+					return partial()
+				}
+				data, current, err := s.document(ctx, h.Path, rev, m.left.Scan)
+				m.left.Scan -= len(data)
+				if err == errScanLimit || ctx.Err() != nil {
+					return partial()
+				}
+				if err != nil {
+					continue
+				}
+				version = current
+				versions[key] = version
+			}
+		}
+		if version == h.Version {
+			if search {
+				m.hits[h.Match-1] = h
+			}
+			verified = append(verified, h)
+		}
+	}
+	if ctx.Err() != nil {
+		return partial()
+	}
+	if len(verified) != len(hits) {
+		clear(result)
+		if search {
+			result["matches"] = verified
+			result["partial"] = true
+		} else {
+			m.hits[hits[0].Match-1] = memoryHit{}
+			result["error"] = "stale"
+		}
+	}
+	return m.registry.current()
+}
