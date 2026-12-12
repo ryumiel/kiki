@@ -33,11 +33,11 @@ func TestRetiredGeneralDefinitionDiscardsLateProposals(t *testing.T) {
 			switch scenario {
 			case "end", "end_with_playback":
 				if scenario == "end_with_playback" {
-					g.part = assistantPart{item: "assistant-response"}
+					g.progress.part = assistantPart{item: "assistant-response"}
 					media.output = 1
-					media.delivery = &deliveryState{token: g.token, mediaEpoch: media.epoch, part: g.part}
+					media.delivery = &deliveryState{token: g.token, mediaEpoch: media.epoch, part: g.progress.part}
 				}
-				s.onProvider(providerFact{kind: factEndConversation, token: g.token, response: g.response, part: g.part})
+				s.onProvider(providerFact{kind: factEndConversation, token: g.token, response: g.response, part: g.progress.part})
 			case "alias":
 				s.onProvider(providerFact{kind: factRioConversationTool, token: g.token, response: g.response,
 					tool: &dcsToolCall{Name: "workshop_status", Arguments: "{}"}})
@@ -47,7 +47,7 @@ func TestRetiredGeneralDefinitionDiscardsLateProposals(t *testing.T) {
 			case "saved_program":
 				s.onProvider(providerFact{kind: factSavedProgram, token: g.token, response: g.response, program: proposal})
 			default:
-				g.terminal = true
+				g.progress.terminal = true
 				g.program.offerPrograms([]capabilitySelection{{}}, nil)
 				g.program.propose(proposal)
 				s.settleSavedProgramProposal(g)

@@ -411,18 +411,15 @@ type generation struct {
 	dcsTerminalItems       []string
 	program                savedProgramTurn
 
-	reply                        *command
-	token                        uint64
-	origin                       *voiceAttachment
-	epoch                        *deliveryEpoch
-	response                     string
-	part, donePart, terminalPart assistantPart
-	finalTranscript              string
-	terminal                     bool
-	completionSent               bool
-	retired                      bool
-	cancelWrite                  *providerDispatch
-	assistantItems               map[string]struct{}
+	reply          *command
+	token          uint64
+	origin         *voiceAttachment
+	epoch          *deliveryEpoch
+	response       string
+	progress       responseProgress
+	retired        bool
+	cancelWrite    *providerDispatch
+	assistantItems map[string]struct{}
 
 	createDispatch    *providerDispatch
 	baseInitialCreate *providerDispatch
@@ -692,14 +689,9 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 					break
 				}
 				if p := s.current; p == e.peer && p.delivery == e.state && p.output != 0 && e.state.drainPending {
-					if e.state.programReadBack != nil || e.state.activityOutput != nil {
-						e.state.frames.Lock()
-						sent := e.state.sent
-						e.state.frames.Unlock()
-						if sent != p.outputSamples {
-							s.detach(p)
-							break
-						}
+					if !e.state.validFinal(p.outputSamples) {
+						s.detach(p)
+						break
 					}
 					if p.completePlayback() != nil {
 						s.detach(p)
@@ -1026,32 +1018,18 @@ func (s *voiceService) attach(conn net.Conn) bool {
 		busy:               s.admissionBlocked,
 		completing: func() bool {
 			g := s.generation
-			return g != nil && (!g.tools.waitingForAudio() || !g.terminal || g.donePart != g.terminalPart)
+			return g != nil && (!g.tools.waitingForAudio() || !g.progress.complete())
 		},
 		onDrain: func() {
 			s.clientActivityDrained(p)
 			s.programReadBackDrained(p)
 			s.resumeToolAfterAudio(p)
 		},
-		afterDrain: s.refreshSavedProgramIfChanged,
-		validateDrain: func(n int) bool {
-			d := p.delivery
-			if d == nil || (d.programReadBack == nil && d.activityOutput == nil) {
-				return true
-			}
-			d.frames.Lock()
-			defer d.frames.Unlock()
-			return n <= max(d.sent, d.inFlightEnd)
-		},
-		deferDrain: func() bool {
-			if p.delivery == nil || p.delivery.complete.Load() {
-				return false
-			}
-			p.delivery.drainPending = true
-			return true
-		},
-		revoke: func(ending bool) error { return s.revoke(p, ending) },
-		submit: func(c command, pcm []byte) error { return s.submit(p, c, pcm) },
+		afterDrain:    s.refreshSavedProgramIfChanged,
+		validateDrain: func(n int) bool { return p.delivery.validDrain(n) },
+		deferDrain:    func() bool { return p.delivery.deferDrain() },
+		revoke:        func(ending bool) error { return s.revoke(p, ending) },
+		submit:        func(c command, pcm []byte) error { return s.submit(p, c, pcm) },
 	}
 	p.admit = func(c command) bool { return s.admitInput(p, c) }
 	p.discard = func() { s.retireInput(p, false) }
@@ -1445,13 +1423,13 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 		g.dcs.retire()
 		// A provider create write alone does not make an acknowledged
 		// utterance part of completed discussion. A sent Core action does.
-		if g.dcsRetirement == nil && g.part.item == "" && !g.dcs.dispatch.started() {
+		if g.dcsRetirement == nil && g.progress.part.item == "" && !g.dcs.dispatch.started() {
 			s.rememberRetiredDCSItem(g.dcsInputItem)
 			g.dcsUnanswered = true
 		}
 	}
 	unsent := g.createDispatch != nil && g.createDispatch.cancel()
-	if g.terminal || unsent {
+	if g.progress.terminal || unsent {
 		s.finishDCSRetirement(g, g.dcsTerminalItems)
 		// A completed response or one fenced before dispatch has no further
 		// provider evidence to await. The writer retires independently.
@@ -2545,7 +2523,7 @@ func (g *generation) outputHistory(op *voiceOperation, items []string) *dcsOutpu
 		// Core send. Retire that pair if the follow-up is abandoned.
 		items = slices.Concat(items, []string{g.dcsActionItem, dcsResultItemID(g.token)})
 	}
-	return &dcsOutputHistory{owner: owner, pilotItem: g.dcsInputItem, items: items, part: g.part,
+	return &dcsOutputHistory{owner: owner, pilotItem: g.dcsInputItem, items: items, part: g.progress.part,
 		observation: g.dcs.currentObservation(), actionSent: actionSent}
 }
 
@@ -2572,7 +2550,7 @@ func (s *voiceService) prepareDCSExplicitCorrection(c *outputCorrection) {
 	owner := dcsOutputOwner{operation: s.operation, peer: c.origin, epoch: c.epoch}
 	g := s.generation
 	ownedGeneration := g != nil && g.dcs != nil && g.origin == c.origin && g.epoch == c.epoch &&
-		g.token == c.delivery.token && g.response == c.delivery.response && g.part == c.delivery.part
+		g.token == c.delivery.token && g.response == c.delivery.response && g.progress.part == c.delivery.part
 	if !ownedGeneration && (history == nil || history.owner != owner || history.part != c.delivery.part) {
 		return
 	}
@@ -2586,7 +2564,7 @@ func (s *voiceService) prepareDCSExplicitCorrection(c *outputCorrection) {
 }
 
 func (s *voiceService) correctRetiredDCSCorrection(r *dcsOutputRetirement) {
-	history, correction := r.history, r.correction
+	history := r.history
 	if !r.extrasHandled {
 		if !r.delivery.complete.Load() {
 			for _, item := range history.items {
@@ -2599,16 +2577,9 @@ func (s *voiceService) correctRetiredDCSCorrection(r *dcsOutputRetirement) {
 	}
 	// Wire completion can precede playback drain. A published answer can
 	// still have an explicit, unclaimed audio edit after the peer leaves.
-	if !r.recoverAudio || history.part != correction.delivery.part ||
-		!slices.Contains(history.items, history.part.item) {
-		return
+	if report, ok := r.takeRecoveredStop(); ok {
+		s.rememberDCSStopEdit(history.part, report)
 	}
-	r.recoverAudio = false
-	report := correction.report
-	r.delivery.frames.Lock()
-	report.samples = min(report.samples, r.delivery.sent)
-	r.delivery.frames.Unlock()
-	s.rememberDCSStopEdit(history.part, report)
 }
 
 func (s *voiceService) rememberDCSStopEdit(part assistantPart, report stopReport) {
@@ -2637,9 +2608,7 @@ func (s *voiceService) correctRetiredDCSHistory(r *dcsOutputRetirement) {
 		if r.delivery.complete.Load() && r.delivery.coreRelaySpeech == (coreRelayReadSpeech{}) {
 			return
 		}
-		r.delivery.frames.Lock()
-		played = min(r.reported, r.delivery.sent)
-		r.delivery.frames.Unlock()
+		played = r.delivery.confirmedPlayback(r.reported)
 	}
 	r.history = nil
 	if played == 0 && !history.actionSent {
@@ -2727,7 +2696,7 @@ func (s *voiceService) settleRetiredBaseResponse(g *generation, abandonedProposa
 	p := g.origin
 	current := s.current == p && p.epoch == g.epoch && !g.retired
 	if current && p.output != 0 && p.delivery != nil && p.delivery.token == g.token {
-		g.terminal = true
+		g.progress.terminal = true
 		s.withdrawDCSOutput(p)
 		return
 	}
@@ -2907,7 +2876,7 @@ func (s *voiceService) onProvider(f providerFact) {
 		}
 		if f.kind == factTerminal || f.kind == factScopedTool || f.kind == factDeviceClock ||
 			f.kind == factSavedProgram || f.kind == factRioConversationTool {
-			if g.part.item != "" && g.part != f.part && (!f.cancelled || f.part.item != "") {
+			if g.progress.part.item != "" && g.progress.part != f.part && (!f.cancelled || f.part.item != "") {
 				s.lose()
 			} else {
 				s.finishDCSRetirement(g, f.terminalIDs)
@@ -2928,24 +2897,24 @@ func (s *voiceService) onProvider(f providerFact) {
 	}
 	switch f.kind {
 	case factSavedProgram:
-		if !g.terminal && g.part.item == "" && f.part.item == "" && g.program.propose(f.program) {
+		if !g.progress.terminal && g.progress.part.item == "" && f.part.item == "" && g.program.propose(f.program) {
 			if s.pilot != nil && s.pilot.published {
 				s.settleSavedProgramProposal(g)
 			} else {
 				g.dcsTerminalItems = f.terminalIDs
-				g.terminal = true
+				g.progress.terminal = true
 			}
-		} else if !g.terminal {
+		} else if !g.progress.terminal {
 			s.lose()
 		}
 		return
 	case factEndConversation:
-		if g.terminal {
+		if g.progress.terminal {
 			return
 		}
 		// End uses the delivered playback state, even if the provider
 		// omits already streamed audio from the terminal.
-		g.terminal = true
+		g.progress.terminal = true
 		err := s.revoke(p, true)
 		if err == nil {
 			p.rememberEndedPlayback()
@@ -2959,21 +2928,19 @@ func (s *voiceService) onProvider(f providerFact) {
 	case factObservationWithdrawn:
 		s.withdrawDCSOutput(p)
 	case factPCM:
-		if g.terminal || g.donePart.item != "" || (g.part.item != "" && g.part != f.part) || len(f.pcm)/2 > maxID-p.outputSamples {
+		if len(f.pcm)/2 > maxID-p.outputSamples || !g.progress.acceptPCM(f.part) {
 			s.lose()
 			return
 		}
-		g.part = f.part
 		if err := s.outputPCM(p, g, f.pcm); err != nil {
 			s.detach(p)
 		}
 	case factPartDone:
-		if g.part.item == "" || g.part != f.part {
+		if !g.progress.finishPart(f.part) {
 			return
 		}
-		g.donePart = f.part
 	case factRioConversationTool:
-		if f.tool == nil || g.part.item != "" || g.terminal {
+		if f.tool == nil || g.progress.part.item != "" || g.progress.terminal {
 			s.lose()
 			return
 		}
@@ -2985,10 +2952,10 @@ func (s *voiceService) onProvider(f providerFact) {
 			return
 		}
 		if f.kind == factDeviceClock {
-			if g.terminal {
+			if g.progress.terminal {
 				return
 			}
-			if g.part.item == "" {
+			if g.progress.part.item == "" {
 				s.dispatchDeviceClock(g, f.clockCall)
 				return
 			}
@@ -2996,15 +2963,15 @@ func (s *voiceService) onProvider(f providerFact) {
 				return
 			}
 		} else {
-			if g.terminal {
+			if g.progress.terminal {
 				return
 			}
-			if g.dcs == nil || f.tool == nil || (g.part.item != "" && g.part != f.part) ||
-				!g.tools.admit(f.tool, g.dcs.allowsFollowupRead, g.part.item != "") {
+			if g.dcs == nil || f.tool == nil || (g.progress.part.item != "" && g.progress.part != f.part) ||
+				!g.tools.admit(f.tool, g.dcs.allowsFollowupRead, g.progress.part.item != "") {
 				s.lose()
 				return
 			}
-			if g.part.item == "" {
+			if g.progress.part.item == "" {
 				// The terminal identifies the item but supplies no PCM.
 				s.rememberRetiredDCSItem(f.part.item)
 				s.dispatchDCSTool(g, f.tool)
@@ -3013,10 +2980,10 @@ func (s *voiceService) onProvider(f providerFact) {
 		}
 		fallthrough
 	case factTerminal:
-		if g.terminal {
+		if g.progress.terminal {
 			return
 		}
-		if f.cancelled || g.part != f.part {
+		if f.cancelled || g.progress.part != f.part {
 			s.lose()
 			return
 		}
@@ -3036,12 +3003,10 @@ func (s *voiceService) onProvider(f providerFact) {
 				s.programRequest = nil
 			}
 		}
-		g.terminal, g.terminalPart = true, f.part
+		g.progress.finish(f.part, f.text)
 		g.dcsTerminalItems = f.terminalIDs
-		g.finalTranscript = f.text
 	}
-	if s.current == p && g.terminal && !g.completionSent && g.donePart == g.terminalPart {
-		g.completionSent = true
+	if s.current == p && g.progress.takeCompletion() {
 		if g.dcs != nil && p.delivery != nil {
 			p.delivery.dcsHistory = g.outputHistory(s.operation, g.dcsTerminalItems)
 		}
@@ -3049,10 +3014,10 @@ func (s *voiceService) onProvider(f providerFact) {
 			epoch: g.epoch, completed: p.delivery,
 			message: object{"type": "output_done", "operation_id": p.id(), "output_id": p.output, "final_samples": p.outputSamples},
 		}
-		if d := p.delivery; !g.program.readingBack() && g.finalTranscript != "" && p.ready && p.output != 0 &&
-			d != nil && d.token == g.token && d.response == g.response && d.part == g.terminalPart {
+		if d := p.delivery; !g.program.readingBack() && g.progress.finalTranscript != "" && p.ready && p.output != 0 &&
+			d != nil && d.token == g.token && d.response == g.response && d.part == g.progress.terminalPart {
 			completion.transcript = object{"type": "transcript", "operation_id": p.id(),
-				"speaker": "rio", "text": g.finalTranscript, "final": true}
+				"speaker": "rio", "text": g.progress.finalTranscript, "final": true}
 			if output := g.activityOutput; output != nil && output.role != "" {
 				completion.transcript["speaker_role"] = output.role
 				if output.modelAudio != nil {
@@ -3123,9 +3088,8 @@ func (s *voiceService) resumeToolAfterAudio(p *voiceAttachment) {
 	call, clockCall := g.tools.drainAudio()
 	// The pilot item belongs to the discussion already heard in the first output.
 	g.dcsInputItem = ""
-	g.part, g.donePart, g.terminalPart = assistantPart{}, assistantPart{}, assistantPart{}
-	g.completionSent = false
-	g.terminal, g.dcsTerminalItems, g.finalTranscript = false, nil, ""
+	g.progress = responseProgress{}
+	g.dcsTerminalItems = nil
 	p.delivery = nil
 	if call != nil {
 		s.dispatchDCSTool(g, call)
@@ -3175,7 +3139,7 @@ func (s *voiceService) withdrawDCSOutput(p *voiceAttachment) {
 		// The allocated output is retired even if its first write has not yet
 		// recorded publication. An in-flight frame can still reach playback.
 		s.operation.interrupt.rememberRetiredPlayback(p.output)
-		p.output, p.outputSamples, p.played, p.delivery = 0, 0, 0, nil
+		p.retirePlayback()
 	}
 	if s.revokeDelivery(p) != nil || p.status("context_changed") != nil {
 		s.detach(p)
@@ -3195,9 +3159,9 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 		}
 		s.state.lastOutput++
 		p.output = s.state.lastOutput
-		_, verified := g.assistantItems[g.part.item]
+		_, verified := g.assistantItems[g.progress.part.item]
 		p.delivery = &deliveryState{mediaEpoch: g.epoch, token: g.token,
-			response: g.response, part: g.part, itemVerified: verified, coreRelaySpeech: g.coreRelaySpeech, relayProofs: g.relayProofs}
+			response: g.response, part: g.progress.part, itemVerified: verified, coreRelaySpeech: g.coreRelaySpeech, relayProofs: g.relayProofs}
 		if g.clientTurn != nil {
 			p.delivery.clientActivity = g.clientTurn.activity
 			p.delivery.activityOutput = g.activityOutput

@@ -449,7 +449,7 @@ func TestSharedTranscriptSurvivesFullMediaQueue(t *testing.T) {
 				part := assistantPart{item: "assistant-1"}
 				s.generation = &generation{
 					origin: media, epoch: media.epoch, token: 1, stop: func() {},
-					response: "response-1", part: part, donePart: part,
+					response: "response-1", progress: responseProgress{part: part, donePart: part},
 				}
 				media.output, media.outputSamples = 1, 16
 				media.delivery = &deliveryState{token: 1, response: "response-1", part: part}

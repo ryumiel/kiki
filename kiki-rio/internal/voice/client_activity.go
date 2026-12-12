@@ -450,7 +450,7 @@ func (s *voiceService) runClientActivityTask(p *voiceAttachment, a *clientActivi
 }
 
 func (s *voiceService) admitClientActivityTool(g *generation, tool *dcsToolCall) {
-	if g.part.item != "" || g.terminal || !g.tools.admit(tool, nil, false) {
+	if g.progress.part.item != "" || g.progress.terminal || !g.tools.admit(tool, nil, false) {
 		s.lose()
 		return
 	}

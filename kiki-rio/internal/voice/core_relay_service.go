@@ -365,11 +365,7 @@ func (s *voiceService) retirePublishedReadSpeech(key coreRelayReadSpeech) {
 	if _, attached := s.peers[p]; !attached || s.operation == nil || key == (coreRelayReadSpeech{}) {
 		return
 	}
-	g, d := s.generation, p.delivery
-	generating := g != nil && !g.retired && g.origin == p && g.epoch == p.epoch && g.coreRelaySpeech == key
-	// The provider can finish the generation before client playback drains.
-	playing := p.output != 0 && d != nil && d.mediaEpoch == p.epoch && d.coreRelaySpeech == key
-	if generating || playing {
+	if d := p.playingDelivery(); s.generation.readSpeechMatches(p, key) || d != nil && d.coreRelaySpeech == key {
 		s.withdrawDCSOutput(p)
 	}
 }
@@ -383,11 +379,11 @@ func (s *voiceService) retireInvalidCoreRelayReadSpeech(relay *attachedCoreRelay
 	current := func(proof *relayProofNode) bool {
 		return proof != nil && (binding == nil || !proof.matches(*binding, relay.validity))
 	}
-	if g := s.generation; g != nil && g.origin == p && g.activityCore == relay && current(g.relayProofs) {
+	if g := s.generation; g != nil && !g.retired && g.origin == p && g.epoch == p.epoch && g.activityCore == relay && current(g.relayProofs) {
 		s.withdrawDCSOutput(p)
 		return
 	}
-	if d := p.delivery; d != nil && d.coreRelaySpeech.relay == relay && current(d.relayProofs) {
+	if d := p.playingDelivery(); d != nil && d.coreRelaySpeech.relay == relay && current(d.relayProofs) {
 		s.withdrawDCSOutput(p)
 		return
 	}

@@ -175,7 +175,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 						return true, err
 					}
 				}
-				p.output, p.outputSamples, p.played, p.delivery = 0, 0, 0, nil
+				p.retirePlayback()
 			}
 			if err := s.revokeDelivery(p); err != nil {
 				return true, err
@@ -258,19 +258,13 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 		return reply("busy", "media_active")
 	}
 	delivery := p.delivery
-	delivery.frames.Lock()
-	if !report.delete && (report.samples < p.played || report.samples > max(delivery.sent, delivery.inFlightEnd)) {
-		delivery.frames.Unlock()
+	published, inFlight, valid := delivery.interruptAt(p.epoch, p.played, report)
+	if !valid {
 		return reply("invalid", "invalid_playback_position")
 	}
-	// The writer cannot claim the next queued PCM frame after this report wins.
-	p.epoch.revoked.Store(true)
 	if delivery.activityOutput != nil {
 		s.stopActivityPlaybackTimer(op)
 	}
-	published := delivery.sent > 0
-	inFlight := delivery.inFlightEnd > 0
-	delivery.frames.Unlock()
 	if published {
 		state.rememberRetiredPlayback(p.output)
 	} else if inFlight {
@@ -294,7 +288,7 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	state.current = correction
 	s.observeCorrection(correction)
 	s.prepareDCSExplicitCorrection(correction)
-	p.output, p.outputSamples, p.played, p.delivery = 0, 0, 0, nil
+	p.retirePlayback()
 	s.retirePilot()
 	if err := s.revokeDelivery(p); err != nil {
 		return true, err
