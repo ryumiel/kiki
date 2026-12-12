@@ -123,7 +123,7 @@ func TestGeneralEnvelopeRequiresSharedTransportAndUniqueFields(t *testing.T) {
 // These are execution checks. The recording provider selects a tool, so the
 // test makes no claim about a live model's understanding of the transcript.
 func TestGeneralExecutionChecks(t *testing.T) {
-	for _, scenario := range []string{"valid", "unoffered", "bounds", "extra", "revoked", "retired", "stale", "duplicate"} {
+	for _, scenario := range []string{"valid", "unoffered", "bounds", "extra", "revoked", "paired-no-device", "retired", "stale", "duplicate"} {
 		t.Run(scenario, func(t *testing.T) {
 			revoked := make(chan struct{})
 			p := &voiceAttachment{epoch: &deliveryEpoch{}, attachment: &attachment{shared: true, hello: true, ready: true}, capabilityEnrollment: capabilityEnrollment{revoked: revoked}}
@@ -143,6 +143,10 @@ func TestGeneralExecutionChecks(t *testing.T) {
 				call.Arguments = "{\"duration_seconds\":300,\"extra\":true}"
 			case "revoked":
 				close(revoked)
+			case "paired-no-device":
+				base.author.peer = &voiceAttachment{capabilityEnrollment: p.capabilityEnrollment}
+				p.conn = sharedFixtureConn{}
+				p.capabilityEnrollment = capabilityEnrollment{}
 			case "retired":
 				g.retired = true
 			case "stale":
@@ -215,5 +219,89 @@ func TestGeneralQueuedSpeakerRevoked(t *testing.T) {
 				t.Fatalf("revoked speaker claimed follow-up: %v %v", ok, err)
 			}
 		})
+	}
+}
+
+// The device-aware author registers the definition, but the first peer owns
+// voice and has only an installation lifetime. Neither read needs its clock.
+type generalReaderListener struct{ *settingsListener }
+
+func (l generalReaderListener) Accept() (net.Conn, error) {
+	c, err := l.settingsListener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	p := c.(settingsConn)
+	if p.device[0] == 1 {
+		p.device = [16]byte{}
+		p.revoked = nil
+	}
+	return p, nil
+}
+
+func TestGeneralPairedReaderWithoutDevice(t *testing.T) {
+	for _, adapter := range []string{"OpenAI", "Grok"} {
+		for _, name := range []string{"workspace_status", "memory_search"} {
+			t.Run(adapter+"/"+name, func(t *testing.T) {
+				grok := adapter == "Grok"
+				args := "{}"
+				if name == "memory_search" {
+					r := memoryFixture(t, memoryStation(t, "green", "green clock"))
+					t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
+					args = `{"query":"clock"}`
+				}
+				wrap := func(ln net.Listener) net.Listener {
+					return generalReaderListener{settingsFixture(ln).(*settingsListener)}
+				}
+				var f *realtimeFixture
+				if grok {
+					f = newGrokFixtureWithListener(t, nil, nil, wrap, nil)
+				} else {
+					f = newRealtimeFixture(t, wrap)
+				}
+				p, snap := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+				expectSharedFrame(p, "conversation_ready", snap, "0")
+				author, conversation := basePeer(t, f.ln, baseGeneralFeature, generalFeature)
+				definition := baseDefinitionFixture("", "", object{"name": "workspace_status", "description": "Read status", "primitive": baseStatusPrimitive})
+				baseRequest(author, conversation, 2, "register", "ok", object{"definition": definition})
+				p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+				readBaseFixture(p, "reply")
+				p.send(object{"type": "start", "request_id": 3})
+				op := readBaseFixture(p, "reply")["operation_id"]
+				f.watch(f.peers)
+				p.send(object{"type": "utterance_start", "request_id": 4, "operation_id": op, "utterance_id": 1, "interruption": object{"kind": "none"}})
+				fact := readBaseFixture(author, "base_definition_admission")
+				if reply := readBaseFixture(p, "reply"); reply["result"] != "ok" {
+					t.Fatal(reply)
+				}
+				sendInputFrame(p, op, 1, 0, testPCM(4, 1))
+				endInput(p, op, 5, 1, 4)
+				f.wsCommand("input_audio_buffer.append")
+				f.wsCommand("session.update")
+				f.wsCommand("input_audio_buffer.commit")
+				if grok {
+					f.provider(object{"type": "input_audio_buffer.committed", "item_id": "reader-pilot"})
+					f.provider(object{"type": "response.created", "response": object{"id": "reader-response"}})
+					f.provider(object{"type": "response.function_call_arguments.done", "response_id": "reader-response", "name": name, "call_id": "reader-call", "arguments": args})
+				} else {
+					f.provider(f.committed("reader-pilot"))
+					f.wsCommand("response.create")
+					f.provider(responseCreated("reader-response", fact["turn"].(string)))
+				}
+				f.provider(object{"type": "response.done", "response_id": "reader-response", "response": object{"id": "reader-response", "status": "completed", "output": []object{{"id": "reader-item", "type": "function_call", "status": "completed", "call_id": "reader-call", "name": name, "arguments": args}}}})
+				if grok {
+					f.wsCommand("session.update")
+				}
+				item := f.wsCommand("conversation.item.create")["item"].(object)
+				want := "rio_connected"
+				if name == "memory_search" {
+					want = "green"
+				}
+				if item["call_id"] != "reader-call" || !strings.Contains(item["output"].(string), want) {
+					t.Fatal(item)
+				}
+				f.wsCommand("response.create")
+			})
+		}
 	}
 }

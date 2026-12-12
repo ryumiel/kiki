@@ -21,7 +21,7 @@ func (s *voiceService) composeVoiceTurn(in *inputLease) *dcsTurn {
 		speaker, epoch := in.origin, in.epoch
 		return &dcsTurn{base: in.base, ctx: ctx, cancelCtx: cancel, commonOnly: true,
 			baseSpeakerActive: func() bool {
-				return epoch != nil && !epoch.revoked.Load() && speaker.capabilityEnrollment.active() && !pairingRevoked(speaker.conn)
+				return epoch != nil && !epoch.revoked.Load() && speaker.baseSpeakerActive()
 			}}
 	}
 	if in.origin.shared && in.clientTurn == nil {

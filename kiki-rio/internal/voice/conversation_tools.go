@@ -6,6 +6,19 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
+// A paired speaker need not have a routing device. Keep any existing
+// device lifetime as a revocation fence. Each primitive checks its own grants.
+func (p *voiceAttachment) baseSpeakerActive() bool {
+	if pairingRevoked(p.conn) {
+		return false
+	}
+	if p.capabilityEnrollment.revoked != nil {
+		return p.capabilityEnrollment.active()
+	}
+	_, paired := p.conn.(protectedAttachment)
+	return paired
+}
+
 func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolCall) {
 	var args object
 	result := object{"result": "invalid"}
@@ -22,7 +35,7 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 			return
 		}
 		g.baseCallHandled = true
-		if p.capabilityEnrollment.active() && !pairingRevoked(p.conn) && g.base.author.active() && g.base.definition.LocalProposals[call.Name] == interaction.ConversationProposal &&
+		if p.baseSpeakerActive() && g.base.author.active() && g.base.definition.LocalProposals[call.Name] == interaction.ConversationProposal &&
 			uniqueVoiceFields(arguments) && json.Unmarshal(arguments, &args) == nil && args != nil {
 			if reply := s.runBasePrimitive(g, call, args); reply != nil {
 				result = reply
