@@ -1,6 +1,10 @@
 import { create } from "zustand";
 import type { UnifiedState } from "../core/coreApi";
 
+export function coreId(state: UnifiedState | null) {
+  return state?.context?.lifecycle.core_instance_id || undefined;
+}
+
 export interface WorldState {
   coreState: UnifiedState | null;
   _worldRevision: number;
@@ -8,6 +12,7 @@ export interface WorldState {
   commitRawState: (
     coreState: UnifiedState,
     beforeCommit?: () => void,
+    source?: "snapshot" | "event",
   ) => boolean;
   reset: () => void;
 }
@@ -20,8 +25,14 @@ const initialState = {
 export const useWorldStore = create<WorldState>((set, get) => ({
   ...initialState,
 
-  commitRawState: (coreState, beforeCommit) => {
-    if (coreState.revision >= get()._worldRevision) {
+  commitRawState: (coreState, beforeCommit, source = "event") => {
+    const current = coreId(get().coreState);
+    const incoming = coreId(coreState);
+    const accepted =
+      incoming === current
+        ? coreState.revision >= get()._worldRevision
+        : source === "snapshot" && incoming !== undefined;
+    if (accepted) {
       beforeCommit?.();
       set({
         coreState,

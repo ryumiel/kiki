@@ -202,8 +202,13 @@ Tauri IPC is the primary production surface for the desktop launcher.
   VAICOM source snapshot, including an explicit empty map. Missing flags from
   older producers are unknown. Mission or source replacement clears the flag;
   recipient routing still uses the existing roster data.
-- `world-model-changed` continues to replace the raw `UnifiedState` in `useWorldStore`; raw world
-  state is not rebuilt from `useConnectivityStore` or `useFlightStore`.
+- `useWorldStore` accepts equal or higher raw revisions within a Core instance. A new
+  `context.lifecycle.core_instance_id` starts its own revision sequence only after
+  `get_core_state` confirms it. An unfamiliar `world-model-changed` event triggers a lookup
+  even while heartbeats continue. During hydration the connection store keeps the highest
+  buffered revision for each instance. Rejected raw updates cannot clear comms or seed audio.
+  Legacy snapshots and events without an ID use revision ordering until the first confirmed
+  ID. After that, unidentified input is ignored. Focused stores never reconstruct raw state.
 
 Representative feedback/event channels include:
 
