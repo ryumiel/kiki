@@ -12,12 +12,63 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 )
+
+func TestCharacterBusyUpgrade(t *testing.T) {
+	for _, tc := range []struct{ status, limit, want int }{{503, 2, 3}, {503, 9, 4}, {401, 1, 1}} {
+		var calls atomic.Int32
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if int(calls.Add(1)) <= tc.limit {
+				w.WriteHeader(tc.status)
+				return
+			}
+			conn, err := websocket.Accept(w, r, nil)
+			if err == nil {
+				conn.CloseNow()
+			}
+		}))
+		endpoint := characterEndpoint{"wss" + strings.TrimPrefix(server.URL, "https"), strings.Repeat("x", 32), server.Client()}
+		conn, err := endpoint.dial(t.Context())
+		if conn != nil {
+			conn.CloseNow()
+		}
+		server.Close()
+		if int(calls.Load()) != tc.want || (err == nil) != (tc.want > tc.limit) {
+			t.Fatalf("status %d: %d calls, err %v", tc.status, calls.Load(), err)
+		}
+	}
+}
+
+func TestCharacterNativeGeneralRoute(t *testing.T) {
+	s := voiceService{operation: &voiceOperation{ctx: context.Background()}}
+	base := &baseDefinition{general: true}
+	turn := s.composeVoiceTurn(&inputLease{base: base})
+	defer turn.retire()
+	g := generation{generalExchange: 1, base: base, dcs: turn}
+	if !g.characterEligible() {
+		t.Fatal("native General authoring must retain character playback")
+	}
+	g.generalExchange = 0
+	if g.characterEligible() {
+		t.Fatal("missing General admission")
+	}
+	g.generalExchange = 2
+	base.general = false
+	if g.characterEligible() {
+		t.Fatal("custom activity")
+	}
+	base.general = true
+	turn.commonOnly = false
+	if g.characterEligible() {
+		t.Fatal("flight turn")
+	}
+}
 
 func TestCharacterOwnerOutput(t *testing.T) {
 	for _, mode := range []string{"complete", "leave", "lost", "interrupt"} {

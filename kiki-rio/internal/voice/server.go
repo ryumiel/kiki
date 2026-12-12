@@ -3319,7 +3319,7 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 			p.delivery.clientActivity = g.clientTurn.activity
 			p.delivery.activityOutput = g.activityOutput
 		}
-		if c := p.epoch.character; c != nil && c.phase == "ready" && g.clientTurn == nil && g.activityOutput == nil && g.dcs == nil && !g.program.readingBack() {
+		if c := p.epoch.character; c != nil && c.phase == "ready" && g.characterEligible() {
 			p.delivery.character = c
 			c.phase = "busy"
 			c.output = p.output

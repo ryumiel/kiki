@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,6 +17,13 @@ import (
 )
 
 const characterFeature = "character-av/1"
+
+// Native General definitions also use a dcsTurn for shared orchestration.
+// The admission token identifies General speech independently of the adapter.
+func (g *generation) characterEligible() bool {
+	return g.generalExchange != 0 && g.clientTurn == nil && g.activityOutput == nil &&
+		(g.base == nil || g.base.general) && (g.dcs == nil || g.dcs.commonOnly) && !g.program.readingBack()
+}
 
 type characterEndpoint struct {
 	address string
@@ -72,11 +80,29 @@ func (c *characterSession) submit(m object) {
 	}
 }
 
+// A single-publisher service may still be releasing the preceding output.
+// Retry only a rejected upgrade, never a session that may have received PCM.
+func (target *characterEndpoint) dial(ctx context.Context) (*websocket.Conn, error) {
+	opts := &websocket.DialOptions{HTTPClient: target.client, HTTPHeader: http.Header{"Authorization": {"Bearer " + target.token}}}
+	for attempt := 0; ; attempt++ {
+		conn, response, err := websocket.Dial(ctx, target.address, opts)
+		if err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable || attempt >= 3 {
+			return conn, err
+		}
+		log.Printf("character publisher busy (503), retry %d", attempt+1)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond << attempt):
+		}
+	}
+}
+
 func (s *voiceService) connectCharacter(p *voiceAttachment, c *characterSession) {
 	defer s.post(c.ctx, characterEvent{p, c, nil})
 	target := s.config.character
 	dial, stop := context.WithTimeout(c.ctx, 15*time.Second)
-	conn, _, err := websocket.Dial(dial, target.address, &websocket.DialOptions{HTTPClient: target.client, HTTPHeader: http.Header{"Authorization": {"Bearer " + target.token}}})
+	conn, err := target.dial(dial)
 	stop()
 	if err != nil {
 		return
