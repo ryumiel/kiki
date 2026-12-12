@@ -832,11 +832,10 @@ listing, reading or acknowledging. Originals are immutable.
 The [shared schema](../../contracts/rio-shared-conversation-v1.schema.json)
 and [bidirectional fixtures](../../contracts/fixtures/rio-shared-conversation-v1.json)
 cover negotiation and private frames. The [registry](../../contracts/README.md)
-distinguishes Rio and desktop serialization. From `kiki-rio`, run
+records Rio serialization and the desktop bridge. From `kiki-rio`, run
 `go test ./internal/voice -run TestFeedbackSharedRestart -count=1` to replay
 ordinary input, observer access and same-host recovery for client cutover.
-Keep the [cutover matrix](../specs/feedback.md#cutover-acceptance) for the
-desktop switch.
+See the [desktop acceptance matrix](../specs/feedback.md#cutover-acceptance).
 
 ### Shared activity selection
 
@@ -943,7 +942,9 @@ Other clients can still act as the selected media device. This path uses the
 same register, select, Start and End admission as a read-only module. An owner
 that only hosts the activity can also negotiate `client-activity-observer/1`.
 An authenticated observer is ineligible to acquire the media slot even when
-private model or speech adapters are unavailable. Its empty publication binds
+private model or speech adapters are unavailable. Integration can keep this
+observer connection for negotiated Feedback without activity model support.
+Its empty publication binds
 only the activity owner and can coexist with the same enrollment's device
 publication. Reconnecting either role leaves the other role's authority intact.
 
