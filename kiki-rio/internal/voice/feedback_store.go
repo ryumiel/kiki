@@ -69,7 +69,20 @@ func (s *feedbackStore) checkDirectory() error {
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || s.directory != nil && !os.SameFile(s.directory, info) {
 		return os.ErrInvalid
 	}
-	s.directory = info
+	if s.directory == nil {
+		// Windows Lstat can defer identity lookup until SameFile.
+		// Capture it from an open handle before accepting the first job.
+		d, err := os.Open(s.dir)
+		if err != nil {
+			return err
+		}
+		defer d.Close()
+		pinned, err := d.Stat()
+		if err != nil || !os.SameFile(pinned, info) {
+			return os.ErrInvalid
+		}
+		s.directory = pinned
+	}
 	return nil
 }
 

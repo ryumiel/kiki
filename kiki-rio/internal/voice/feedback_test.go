@@ -628,6 +628,14 @@ func TestFeedbackHostDirectoryCannotRedirectIntoMemory(t *testing.T) {
 func TestFeedbackMissingConfigPreservesMemory(t *testing.T) {
 	guide := memoryStation(t, "ordinary", "visible reference")
 	r := memoryFixture(t, guide)
+	dir := filepath.Join(guide.Root, "Kiki", "Rio", "Feedback", strings.Repeat("a", 64))
+	store := openFeedbackTest(t, dir)
+	saved := store.save(newConversationID(), feedbackFields{Title: "Private", Observation: "visible only in Feedback"})
+	path, err := filepath.Rel(guide.Root, filepath.Join(dir, saved["record_id"].(string)+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.close()
 	for _, name := range []string{"APPDATA", "XDG_CONFIG_HOME", "HOME"} {
 		t.Setenv(name, "")
 	}
@@ -636,6 +644,9 @@ func TestFeedbackMissingConfigPreservesMemory(t *testing.T) {
 	}
 	if out := r.lookup("").call(t.Context(), "memory_search", `{"query":"visible"}`); len(out["matches"].([]memoryHit)) != 1 {
 		t.Fatal(out)
+	}
+	if _, _, err := r.Sources[0].document(t.Context(), filepath.ToSlash(path), "", feedbackLimit); err == nil {
+		t.Fatal("previous Outbox read without current config")
 	}
 	if _, _, err := r.Sources[0].document(t.Context(), "guide.md", "", feedbackLimit); err != nil {
 		t.Fatal(err)
@@ -926,6 +937,56 @@ func TestFeedbackConversationalText(t *testing.T) {
 	token := f.responseCreate()
 	owner.reply(5)
 	finishEmptyResponse(f, owner, op, "after-feedback", token)
+}
+
+func TestFeedbackHostDirectoryReplacement(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "host")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store := feedbackStore{dir: dir}
+	if err := store.checkDirectory(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir, dir+"-previous"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if store.checkDirectory() == nil {
+		t.Fatal("replaced directory accepted")
+	}
+}
+
+func TestFeedbackRetiredVoiceResult(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	var reply object
+	p := &voiceAttachment{attachment: &attachment{send: func(m object) error { reply = m; return nil }}, feedback: &feedbackSession{revoked: make(chan struct{}), retired: make(chan struct{})}}
+	s := &voiceService{ctx: ctx, events: make(chan any, 1), peers: map[*voiceAttachment]struct{}{p: {}}, feedbackJobs: make(chan feedbackJob, 1), config: serviceConfig{feedbackDir: t.TempDir()}}
+	defer func() { cancel(); s.workers.Wait() }()
+	id := feedbackIntent{operation: newConversationID(), utterance: 3}
+	s.feedbackJobs <- feedbackJob{peer: p, retired: p.feedback.retired, intent: id, request: object{"type": "feedback_voice_result"}}
+	s.activitySelectionChanged()
+	s.launch(s.runFeedback)
+	select {
+	case event := <-s.events:
+		s.finishFeedbackResult(event.(feedbackResult))
+	case <-ctx.Done():
+		t.Fatal("missing private failure")
+	}
+	s.feedbackJobs <- feedbackJob{peer: p, request: object{"type": "feedback_status", "request_id": 2}, intent: id}
+	select {
+	case event := <-s.events:
+		if result := event.(feedbackResult).message; result["result"] != "unknown" {
+			t.Fatal(result)
+		}
+	case <-ctx.Done():
+		t.Fatal("missing status")
+	}
+	if reply["reason"] != "unavailable" || reply["type"] != "feedback_voice_result" || feedbackIdentity(reply) != id {
+		t.Fatal(reply)
+	}
 }
 
 func TestFeedbackQueuedActivityChange(t *testing.T) {

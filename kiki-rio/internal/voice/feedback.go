@@ -241,14 +241,10 @@ func (s *voiceService) runFeedback() {
 		case <-s.ctx.Done():
 			return
 		case j := <-s.feedbackJobs:
-			if !j.eligible() {
-				if j.candidate != nil {
-					s.post(s.ctx, j.reply(feedbackError("unavailable")))
-				}
-				continue
-			}
+			// A retired queued report still needs a private outcome if its
+			// original paired attachment remains connected.
 			result := feedbackError("unavailable")
-			if store.open() == nil && j.eligible() {
+			if j.eligible() && store.open() == nil && j.eligible() {
 				if j.candidate != nil && j.fields.Title == "" {
 					result = store.replayText(j.intent.id, j.fields.TextDigest)
 				} else {

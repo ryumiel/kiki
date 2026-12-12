@@ -291,22 +291,25 @@ func (s *memorySource) revision(ctx context.Context) (string, error) {
 // installation. Check the live directory identity on traversal and read,
 // including when a configured parent resolves through a filesystem alias.
 func insideFeedback(dir string) bool {
-	root := feedbackRoot()
-	if root == "" {
-		// Without a config root Rio cannot create an Outbox here.
-		return false
-	}
-	private, err := os.Stat(root)
-	if os.IsNotExist(err) {
-		return false
-	}
-	if err != nil {
-		return true
+	// The configuration root can move or be unavailable after a restart.
+	// A host ledger still identifies a private store under its original path.
+	var private os.FileInfo
+	if root := feedbackRoot(); root != "" {
+		private, _ = os.Stat(root)
 	}
 	for p := dir; ; p = filepath.Dir(p) {
-		info, err := os.Stat(p)
-		if err != nil || os.SameFile(info, private) {
-			return true
+		if private != nil {
+			info, err := os.Stat(p)
+			if err != nil || os.SameFile(info, private) {
+				return true
+			}
+		}
+		if name := filepath.Base(p); len(name) == 2*sha256.Size {
+			if _, err := hex.DecodeString(name); err == nil {
+				if _, err = os.Lstat(filepath.Join(p, "outbox.db")); !os.IsNotExist(err) {
+					return true
+				}
+			}
 		}
 		if filepath.Dir(p) == p {
 			return false
