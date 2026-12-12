@@ -314,6 +314,7 @@ pub(super) struct ProtectedFramed {
     restart_control: Option<ConversationRestart>,
     pending_restart: Option<(u32, RestartRequest)>,
     feedback: Option<crate::protected_rio_transport::FeedbackSink>,
+    feedback_start: Option<(u64, String, i32)>,
     voice_negotiated: bool,
     activities: ActivityClient,
     activity_epoch: String,
@@ -380,6 +381,7 @@ impl ProtectedFramed {
         Self {
             launch: None,
             feedback: stream.feedback_sink(),
+            feedback_start: None,
             reader: BufReader::new(PlainReader(stream)),
             incoming: Vec::new(),
             shared,
@@ -893,14 +895,14 @@ impl ProtectedFramed {
         }
     }
 
-    pub(super) fn feedback_started(&self, frame: &Value) {
-        if frame["type"] == "utterance_start" {
-            if let (Some(sink), Some(op), Some(id)) = (
-                &self.feedback,
+    pub(super) fn feedback_started(&mut self, frame: &Value) {
+        if self.feedback.is_some() && frame["type"] == "utterance_start" {
+            if let (Some(request), Some(op), Some(id)) = (
+                frame["request_id"].as_u64(),
                 frame["operation_id"].as_str(),
                 frame["utterance_id"].as_i64(),
             ) {
-                sink(op, id as i32, None);
+                self.feedback_start = Some((request, op.to_owned(), id as i32));
             }
         }
     }
@@ -1099,6 +1101,26 @@ impl ProtectedFramed {
             return Ok(false);
         };
         match message["type"].as_str() {
+            Some("reply")
+                if self
+                    .feedback_start
+                    .as_ref()
+                    .is_some_and(|(request, _, _)| message["request_id"] == *request) =>
+            {
+                // The turn number belongs to this installation only after admission.
+                super::validate_server(message).map_err(io::Error::other)?;
+                if let (Some(sink), Some((_, op, id))) =
+                    (&self.feedback, self.feedback_start.take())
+                {
+                    if message["result"] == "ok"
+                        && message["reason"] == "input_admitted"
+                        && message["operation_id"] == op
+                    {
+                        sink(&op, id, None);
+                    }
+                }
+                Ok(false)
+            }
             Some("feedback_voice_result") => {
                 let sink = self
                     .feedback
@@ -1885,8 +1907,14 @@ mod tests {
         socket.offer_feedback(true, &mut features);
         assert_eq!(features, ["feedback-outbox/1"]);
         socket.negotiate_capabilities(&json!({"optional_features":features}));
-        let start = json!({"type":"utterance_start","operation_id":result["operation_id"],"utterance_id":7});
+        let mut start = json!({"type":"utterance_start","request_id":2,"operation_id":result["operation_id"],"utterance_id":7});
         socket.feedback_started(&start);
+        assert!(events.try_recv().is_err());
+        assert!(!socket.accept_shared(&json!({"type":"reply","request_id":2,"operation_id":result["operation_id"],"result":"not_ready","reason":"media_not_ready"})).unwrap());
+        assert!(events.try_recv().is_err());
+        start["request_id"] = json!(3);
+        socket.feedback_started(&start);
+        assert!(!socket.accept_shared(&json!({"type":"reply","request_id":3,"operation_id":result["operation_id"],"result":"ok","reason":"input_admitted"})).unwrap());
         assert!(socket.accept_shared(&result).unwrap());
         let op = result["operation_id"].as_str().unwrap().to_owned();
         assert_eq!(events.try_recv().unwrap(), (op.clone(), 7, None));

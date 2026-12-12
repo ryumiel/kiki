@@ -56,6 +56,7 @@ pub(super) struct Client {
     pub(super) available: bool,
     pub(super) clarification: Option<String>,
     intent: Option<String>,
+    last_saved: Option<String>,
     pending: Option<Exchange>,
     recent: VecDeque<(String, i32)>,
     voice: Option<String>,
@@ -117,6 +118,7 @@ impl Client {
             uncertain: self.available && self.intent.is_some(),
             voice: self.voice.clone(),
             voice_record: self.voice_record.clone(),
+            status_check: self.available && self.last_saved.is_some(),
             voice_check: self.available && !self.recent.is_empty(),
             ..Default::default()
         }
@@ -128,7 +130,7 @@ impl Client {
         }
         self.voice = text(frame, "result");
         self.voice_record = text(frame, "record_id");
-        if matches!(self.voice.as_deref(), Some("saved" | "ignored")) {
+        if self.voice.as_deref() == Some("ignored") {
             self.recent.retain(|entry| entry != key);
         }
     }
@@ -249,7 +251,7 @@ impl Worker {
                 ("feedback_read", json!({"record_id": record_id}))
             }
             FeedbackDraft::Status => {
-                let Some(id) = &client.intent else {
+                let Some(id) = client.intent.as_ref().or(client.last_saved.as_ref()) else {
                     let _ = reply.send(Err(unavailable("Inspect the Outbox for earlier reports.")));
                     return;
                 };
@@ -299,6 +301,7 @@ impl Worker {
         match self.issue(kind, fields, None) {
             Ok(id) => {
                 if submission.is_some() {
+                    self.feedback.last_saved = None;
                     self.feedback.intent = submission;
                     self.feedback.clarification = None;
                 }
@@ -355,7 +358,7 @@ impl Worker {
         let result = text(&frame, "result").unwrap_or_default();
         if let Some(key) = exchange.voice {
             self.feedback.voice_result(&key, &frame);
-            if result == "unknown" && self.feedback.recent.back() == Some(&key) {
+            if self.feedback.recent.back() == Some(&key) {
                 self.feedback.recent.rotate_right(1);
             }
         } else if matches!(exchange.kind, "feedback_submit" | "feedback_status") {
@@ -367,6 +370,12 @@ impl Worker {
                         .is_some_and(|(id, _)| Some(id) == exchange.conversation.as_deref()) =>
                 {
                     self.feedback.clarification = self.feedback.intent.take()
+                }
+                "saved" => {
+                    // An epoch change can still prevent the receipt reaching the webview.
+                    if let Some(id) = self.feedback.intent.take() {
+                        self.feedback.last_saved = Some(id);
+                    }
                 }
                 "pending" => (),
                 "error"

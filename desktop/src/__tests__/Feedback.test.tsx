@@ -26,6 +26,7 @@ const ready: FeedbackReply = {
   items: [],
   next_cursor: null,
   uncertain: false,
+  status_check: false,
   voice: null,
   voice_record: null,
   voice_check: false,
@@ -151,6 +152,27 @@ it("keeps an ambiguous form locked until status confirms its original", async ()
   expect(
     api.mock.calls.filter(([a]) => typeof a === "object" && "Submit" in a),
   ).toHaveLength(1);
+});
+
+it("retires a clarification when another client restarts conversation", async () => {
+  let current = ready;
+  api.mockImplementation(async (action) =>
+    action === "Inspect" ? current : { ...ready, result: "needs_observation" },
+  );
+  open("Integration");
+  fireEvent.change(await screen.findByLabelText("Message"), {
+    target: { value: "Report this" },
+  });
+  fireEvent.click(screen.getByText("Send message"));
+  await screen.findByText(/Reply in the same conversation/);
+  fireEvent.change(screen.getByLabelText("Message"), {
+    target: { value: "Earlier clarification" },
+  });
+  current = { ...ready, conversation: "chat-B" };
+  await screen.findByText(/conversation changed/i, {}, { timeout: 2500 });
+  expect(screen.queryByDisplayValue("Earlier clarification")).toBeNull();
+  expect(screen.queryByText(/Reply in the same conversation/)).toBeNull();
+  expect(screen.getByText("Send message").matches(":disabled")).toBe(true);
 });
 
 it("keeps model input separate and clears stale data on host replacement", async () => {

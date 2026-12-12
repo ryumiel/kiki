@@ -2,16 +2,68 @@ package voice
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"os"
 	"testing"
 	"time"
 )
 
+// Only the first connection uses the real Integration TLS adapter. Other
+// peers use the existing authorized worker fixture on the same Rio service.
+type feedbackPTTListener struct {
+	net.Listener
+	config *tls.Config
+}
+
+func (l *feedbackPTTListener) Accept() (net.Conn, error) {
+	socket, err := l.Listener.Accept()
+	if err != nil || l.config == nil {
+		return socket, err
+	}
+	paired := tls.Server(socket, l.config)
+	l.config = nil
+	paired.SetDeadline(time.Now().Add(5 * time.Second))
+	var reconnect object
+	if err = json.NewDecoder(paired).Decode(&reconnect); err == nil && reconnect["type"] == "reconnect" {
+		_, err = fmt.Fprintln(paired, `{"type":"reconnect","status":"ok"}`)
+		if err == nil {
+			return paired, nil
+		}
+	}
+	paired.Close()
+	return nil, fmt.Errorf("fixture reconnect failed: %v", err)
+}
+
+func feedbackPTTIdentity(t *testing.T) (*tls.Config, string) {
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, pub, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spki, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin := sha256.Sum256(spki)
+	return &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, NextProtos: []string{"kiki-rio-pair/1+conversation/1"}}, base64.StdEncoding.EncodeToString(pin[:])
+}
+
 // TestFeedbackDesktopPeers coordinates the Windows native worker fixture.
-// The only information sent to the client process is the loopback address.
+// The control channel sends only loopback addresses and the test TLS pin.
 func TestFeedbackDesktopPeers(t *testing.T) {
 	port := os.Getenv("KIKI_FEEDBACK_FIXTURE_PORT")
 	if port == "" {
@@ -23,9 +75,18 @@ func TestFeedbackDesktopPeers(t *testing.T) {
 	}
 	defer conn.Close()
 	dir := t.TempDir()
-	for _, name := range []string{"write", "restart", "voice", "recover"} {
+	for _, name := range []string{"write", "restart", "voice", "recover", "lost", "recoverLost"} {
 		if !t.Run(name, func(t *testing.T) {
-			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+			listener := privateTaskFixtureListener
+			var pin string
+			if name == "voice" || name == "lost" {
+				config, identity := feedbackPTTIdentity(t)
+				pin = identity
+				listener = func(ln net.Listener) net.Listener {
+					return privateTaskFixtureListener(&feedbackPTTListener{ln, config})
+				}
+			}
+			f := newRealtimeFixtureWithConfig(t, listener, nil, func(c *serviceConfig) {
 				c.feedbackDir = dir
 				if name == "restart" {
 					// Script an ordinary answer, then an explicit report tool call.
@@ -45,7 +106,10 @@ func TestFeedbackDesktopPeers(t *testing.T) {
 			if _, err := fmt.Fprintln(conn, f.ln.Addr().String()); err != nil {
 				t.Fatal(err)
 			}
-			if name == "voice" {
+			if pin != "" {
+				if _, err := fmt.Fprintln(conn, pin); err != nil {
+					t.Fatal(err)
+				}
 				f.watch(f.peers)
 				f.commit(testPCM(17, 41))
 				f.provider(f.committed("pilot-1"))

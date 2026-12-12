@@ -70,6 +70,20 @@ function Outbox({ state }: { state: FeedbackReply }) {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [text, setText] = useState("");
+  const [draftConversation, setDraftConversation] = useState(
+    state.conversation,
+  );
+  const [clarification, setClarification] = useState<string>();
+  if (draftConversation !== state.conversation) {
+    setDraftConversation(state.conversation);
+    if (text || clarification) {
+      setText("");
+      setClarification(undefined);
+      setNotice(
+        "The conversation changed. Review your request before sending another message.",
+      );
+    }
+  }
   const [draft, setDraft] = useState({
     title: "",
     observation: "",
@@ -83,6 +97,8 @@ function Outbox({ state }: { state: FeedbackReply }) {
     setBusy(true);
     setError("");
     setNotice("");
+    if (typeof action === "object" && "Text" in action)
+      setClarification(undefined);
     try {
       const result = await rioFeedback(action, connection);
       if (result.connection !== connection)
@@ -115,6 +131,12 @@ function Outbox({ state }: { state: FeedbackReply }) {
             steps: "",
             corrects: "",
           });
+      } else if (
+        result.result === "needs_observation" &&
+        typeof action === "object" &&
+        "Text" in action
+      ) {
+        setClarification(action.Text.conversation);
       } else if (result.result === "ok") {
         if (result.markdown !== null) setOriginal(result);
         else {
@@ -186,9 +208,12 @@ function Outbox({ state }: { state: FeedbackReply }) {
             : (messages[state.voice] ?? "Check the Outbox.")}
         </p>
       )}
-      {state.voice_check && state.voice === "unknown" && (
-        <p>Check again to look up the preceding voice turn.</p>
-      )}
+      {state.voice_check &&
+        (state.voice === "unknown" ||
+          state.voice === "error" ||
+          state.voice === "pending") && (
+          <p>Check again to look up the preceding voice turn.</p>
+        )}
       {state.voice_check && (
         <button
           type="button"
@@ -198,7 +223,7 @@ function Outbox({ state }: { state: FeedbackReply }) {
           Check recent voice report
         </button>
       )}
-      {(state.uncertain || pending) && (
+      {(state.uncertain || pending || state.status_check) && (
         <button
           type="button"
           disabled={busy}
@@ -240,6 +265,13 @@ function Outbox({ state }: { state: FeedbackReply }) {
             Requires a conversation model. Ask explicitly to record a problem.
             Sending a message never submits the form.
           </p>
+          {clarification && (
+            <p role="status">
+              {clarification === state.conversation
+                ? messages.needs_observation
+                : "The conversation changed. Start a new request."}
+            </p>
+          )}
           <label>
             Message
             <textarea

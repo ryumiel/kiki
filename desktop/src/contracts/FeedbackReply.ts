@@ -13,6 +13,7 @@ export type FeedbackReply = {
   items: Array<FeedbackRecord>;
   next_cursor: string | null;
   uncertain: boolean;
+  status_check: boolean;
   voice: string | null;
   voice_record: string | null;
   voice_check: boolean;

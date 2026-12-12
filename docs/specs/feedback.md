@@ -37,8 +37,9 @@ In Integration, the paired PTT stream negotiates `feedback-outbox/1`
 independently of the observer that serves the Feedback panel. Rio can
 process an explicit voice report with the panel closed. Only the requesting
 stream receives the private reply. Desktop retains up to 16 recent turn
-keys in memory for status checks on the same authenticated Rio. A check
-that returns **unknown** makes the preceding turn available. Handoff or a
+keys in memory for status checks on the same authenticated Rio. Only a
+turn admitted by Rio is eligible. An unresolved status check makes the
+preceding turn available without discarding the unresolved key. Handoff or a
 new conversation does not transfer these keys to another client. All
 authorized clients can still read the saved original by ID.
 
@@ -120,12 +121,12 @@ run the following command from the repository root to exchange originals
 between both native workers and a separate Rio fixture across restart.
 The fixture supplies enrollment, scripted text results and a loopback
 socket. A synthetic PCM turn exercises Rio's report tool with the panel
-closed. The fixture drops the private reply, switches voice to Frontend,
-restarts the conversation and checks the original from both workers. After
-Rio restarts, Integration recovers by operation and utterance ID. The
-fixture drives the voice wire directly and uses the desktop receipt callback.
-The runtime test below checks negotiation and delivery separately.
-Neither test exercises physical devices or the pairing UI.
+closed. The fixture uses the Windows test build's runtime dial, paired TLS adapter
+and PTT writer. It checks both a delivered and a dropped private reply,
+switches voice to Frontend, restarts the conversation and compares the
+original from both workers. After Rio restarts, Integration recovers by
+operation and utterance ID. The test supplies enrollment and bypasses
+physical devices, the desktop credential store and the pairing UI.
 
 ```sh
 cargo test --locked -p kiki-runtime --lib feedback_private_voice

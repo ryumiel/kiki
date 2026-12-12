@@ -172,12 +172,7 @@ pub(super) fn connector(app: &tauri::AppHandle, address: SocketAddr) -> Protecte
                     .await
                     .map_err(|error| ProtectedRioConnectError::Transport(io::Error::other(error)))?
                     .map_err(connect_error)?;
-            let feedback = authenticated.feedback_identity().zip(inbox).map(|(host,inbox)| inbox.sink(host));
-            IntegrationRioTls::from_authenticated(authenticated)
-                .map(|mut stream| {
-                    stream.feedback = feedback;
-                    Box::new(stream) as ProtectedRioStream
-                })
+            IntegrationRioTls::paired(authenticated,inbox)
                 .map_err(ProtectedRioConnectError::Transport)
         })
     })
@@ -203,6 +198,16 @@ pub(super) struct IntegrationRioTls {
 }
 
 impl IntegrationRioTls {
+    pub(super) fn paired(
+        authenticated: AuthenticatedStream,
+        inbox: Option<crate::client_transport::VoiceInbox>,
+    ) -> io::Result<ProtectedRioStream> {
+        let feedback = authenticated.feedback_identity().zip(inbox).map(|(host, inbox)| inbox.sink(host));
+        let mut stream = Self::from_authenticated(authenticated)?;
+        stream.feedback = feedback;
+        Ok(Box::new(stream))
+    }
+
     pub(super) fn from_authenticated(authenticated: AuthenticatedStream) -> io::Result<Self> {
         let shared = authenticated.shared_conversation();
         let shared_contract = shared

@@ -33,7 +33,7 @@ pub enum ProtectedRioConnectError {
 }
 
 /// An installation-private callback bound by Desktop to the authenticated Rio.
-/// None marks a submitted utterance start. Some carries its validated private reply.
+/// None marks a Rio-admitted utterance. Some carries its validated private reply.
 pub type FeedbackSink = std::sync::Arc<dyn Fn(&str, i32, Option<&serde_json::Value>) + Send + Sync>;
 
 /// Owns a verified connection and the complete unread v3 byte stream.

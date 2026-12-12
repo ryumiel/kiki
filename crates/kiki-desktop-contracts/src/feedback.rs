@@ -49,6 +49,7 @@ pub struct FeedbackReply {
     pub items: Vec<FeedbackRecord>,
     pub next_cursor: Option<String>,
     pub uncertain: bool,
+    pub status_check: bool,
     pub voice: Option<String>,
     pub voice_record: Option<String>,
     pub voice_check: bool,

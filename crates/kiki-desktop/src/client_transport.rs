@@ -2207,12 +2207,6 @@ impl Worker {
             }
             return Err(());
         }
-        #[cfg(any(windows, target_os = "macos"))]
-        if kind == "ptt_press" && self.feedback.available {
-            if let (Some(op), Some(utterance)) = (&operation_id, utterance_id) {
-                self.feedback.started(op, utterance);
-            }
-        }
         self.pending.insert(
             id,
             Pending {
@@ -4300,6 +4294,17 @@ impl Worker {
             if result == "ok" && operation != self.operation {
                 self.disconnect("Rio admission reply had the wrong operation");
                 return;
+            }
+            // A rejected press leaves the same utterance number for another owner.
+            #[cfg(any(windows, target_os = "macos"))]
+            if self.feedback.available
+                && result == "ok"
+                && value["reason"] == "input_admitted"
+                && pending.operation_id == operation
+            {
+                if let (Some(op), Some(id)) = (&operation, pending.utterance_id) {
+                    self.feedback.started(op, id);
+                }
             }
             if admission == client_input::Admission::Denied {
                 self.retire_v3_input("Rio declined input", false);

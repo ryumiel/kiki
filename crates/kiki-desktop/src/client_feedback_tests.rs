@@ -106,6 +106,28 @@ fn feedback_voice_requires_local_turn_and_confirmed_result() {
 }
 
 #[test]
+fn feedback_closed_panel_preserves_an_earlier_confirmed_key() {
+    let (mut w, _selected) = client(true);
+    let sink = w.feedback.inbox.sink([1; 32]);
+    sink(SHARED_OPERATION, 1, None);
+    sink(
+        SHARED_OPERATION,
+        1,
+        Some(&json!({"result":"saved","record_id":SHARED_CONVERSATION})),
+    );
+    sink(SHARED_OPERATION, 2, None);
+    let _inspect = begin(&mut w, Action::Inspect);
+    let _request = begin(&mut w, Action::VoiceStatus);
+    let latest = frames(&w, "feedback_status").pop().unwrap();
+    w.receive(json!({"type":"feedback_status_reply","request_id":latest["request_id"],"result":"unknown"}));
+    let _prior = begin(&mut w, Action::VoiceStatus);
+    assert_eq!(
+        frames(&w, "feedback_status").pop().unwrap()["utterance_id"],
+        1
+    );
+}
+
+#[test]
 fn feedback_closed_integration_only_collects_its_paired_turns() {
     let (mut w, _selected) = client(true);
     let sink = w.feedback.inbox.sink([1; 32]);
@@ -132,6 +154,53 @@ fn feedback_closed_integration_only_collects_its_paired_turns() {
         .is_err());
     assert!(frames(&w, "feedback_status").is_empty());
     assert!(frames(&w, "feedback_submit").is_empty());
+}
+
+#[test]
+fn feedback_saved_before_disconnect_remains_recoverable_only_here() {
+    for voice in [true, false] {
+        let (mut w, _selected) = client(false);
+        let action = || {
+            if voice {
+                Action::VoiceStatus
+            } else {
+                Action::Status
+            }
+        };
+        let mut saved = json!({"result":"saved","record_id":SHARED_CONVERSATION,"created_at":"2026-12-12T03:04:05Z"});
+        let mut key = json!({});
+        if voice {
+            w.feedback.started(SHARED_OPERATION, 1);
+            saved["type"] = json!("feedback_voice_result");
+            saved["operation_id"] = json!(SHARED_OPERATION);
+            saved["utterance_id"] = json!(1);
+        } else {
+            let delivery = begin(&mut w, form("Panel"));
+            let submit = frames(&w, "feedback_submit").pop().unwrap();
+            key = submit["intent_id"].clone();
+            saved["type"] = json!("feedback_submit_reply");
+            saved["request_id"] = submit["request_id"].clone();
+            drop(delivery);
+        }
+        w.receive(saved);
+        w.feedback.disconnect();
+        w.feedback.attach(Some([1; 32]));
+        w.feedback.available = true;
+        let _query = begin(&mut w, action());
+        let frame = frames(&w, "feedback_status")
+            .pop()
+            .expect("recover an undelivered receipt");
+        if voice {
+            assert_eq!(frame["operation_id"], SHARED_OPERATION);
+            assert_eq!(frame["utterance_id"], 1);
+        } else {
+            assert_eq!(frame["intent_id"], key);
+        }
+        w.feedback.attach(Some([2; 32]));
+        w.feedback.available = true;
+        assert!(begin(&mut w, action()).try_recv().unwrap().is_err());
+        assert_eq!(frames(&w, "feedback_status").len(), 1);
+    }
 }
 
 #[test]
@@ -191,6 +260,43 @@ fn feedback_restart_retires_unsent_text() {
 }
 
 #[test]
+fn feedback_rejected_input_never_owns_the_next_speakers_key() {
+    for accepted in [false, true] {
+        let (mut w, _selected) = client(false);
+        w.operation = Some(SHARED_OPERATION.to_owned());
+        let request=w.issue("ptt_press",json!({"operation_id":SHARED_OPERATION,"utterance_id":1,"interruption":{"kind":"none"}}),None).unwrap();
+        let inspect = |worker: &mut Worker| {
+            begin(worker, Action::Inspect)
+                .try_recv()
+                .unwrap()
+                .unwrap()
+                .voice_check
+        };
+        assert!(!inspect(&mut w));
+        let (result, reason) = if accepted {
+            ("ok", "input_admitted")
+        } else {
+            ("not_ready", "media_not_ready")
+        };
+        w.receive(json!({"type":"reply","request_id":request,"result":result,"reason":reason,"operation_id":SHARED_OPERATION}));
+        assert_eq!(inspect(&mut w), accepted);
+    }
+}
+
+#[test]
+fn feedback_failed_status_does_not_hide_an_earlier_report() {
+    let (mut w, _selected) = client(false);
+    w.feedback.started(SHARED_OPERATION, 1);
+    w.feedback.started(SHARED_OPERATION, 2);
+    for expected in [2, 1, 2] {
+        let _pending = begin(&mut w, Action::VoiceStatus);
+        let last = frames(&w, "feedback_status").pop().unwrap();
+        assert_eq!(last["utterance_id"], expected);
+        w.receive(json!({"type":"feedback_status_reply","request_id":last["request_id"],"result":"error","reason":"unavailable"}));
+    }
+}
+
+#[test]
 fn feedback_status_reaches_earlier_voice_turn() {
     let (mut w, _selected) = client(false);
     w.feedback.started(SHARED_OPERATION, 1);
@@ -236,9 +342,17 @@ struct Peer {
 }
 impl Peer {
     fn connect(address: &str, observer: bool, previous: Option<(Worker, Observation)>) -> Self {
+        Self::connect_pinned(address, observer, previous, [1; 32])
+    }
+    fn connect_pinned(
+        address: &str,
+        observer: bool,
+        previous: Option<(Worker, Observation)>,
+        pin: [u8; 32],
+    ) -> Self {
         let (mut worker, selected) = previous.unwrap_or_else(|| client(observer));
         worker.disconnect("test reconnect");
-        worker.feedback.attach(Some([1; 32]));
+        worker.feedback.attach(Some(pin));
         worker.shared_stream = true;
         worker.send_hello();
         let socket = TcpStream::connect(address).unwrap();
@@ -439,13 +553,13 @@ fn feedback_remote_rio() {
         drop(integration);
         control.get_mut().write_all(b"1").unwrap();
     }
-    feedback_handoff(&mut control);
+    feedback_handoff(&mut control, false);
+    feedback_handoff(&mut control, true);
     assert!(go.wait().unwrap().success());
 }
 
-// Drive the paired voice wire with deterministic PCM instead of hardware.
-// The observer receives only the same callback used by IntegrationRioTls.
-fn feedback_handoff(control: &mut BufReader<TcpStream>) {
+// Send synthetic PCM through the paired runtime and hold its socket over handoff.
+fn feedback_handoff(control: &mut BufReader<TcpStream>, drop_receipt: bool) {
     let address = |control: &mut BufReader<TcpStream>| {
         let mut address = String::new();
         control.read_line(&mut address).unwrap();
@@ -454,66 +568,65 @@ fn feedback_handoff(control: &mut BufReader<TcpStream>) {
         endpoint.to_string()
     };
     let target = address(control);
-    let mut direct = BufReader::new(TcpStream::connect(&target).unwrap());
-    direct
-        .get_mut()
-        .set_read_timeout(Some(Duration::from_secs(5)))
+    let mut encoded = String::new();
+    control.read_line(&mut encoded).unwrap();
+    let pin: [u8; 32] = STANDARD.decode(encoded.trim()).unwrap().try_into().unwrap();
+    let inbox = VoiceInbox::default();
+    let paired = inbox.clone();
+    use crate::{
+        desktop_rio_profile::CredentialSubmission,
+        integration_protected_rio::IntegrationRioTls,
+        protected_rio::{reconnect_integration, InstallationPairing},
+    };
+    use kiki_runtime::protected_rio_transport::{ProtectedRioConnectError, ProtectedRioConnector};
+    let endpoint = target.parse().unwrap();
+    let connect: ProtectedRioConnector = Arc::new(move |admission| {
+        let inbox = paired.clone();
+        Box::pin(async move {
+            let authenticated = tokio::task::spawn_blocking(move || {
+                CredentialSubmission::fixture(&admission, |submission| {
+                    reconnect_integration(
+                        endpoint,
+                        &InstallationPairing {
+                            pin,
+                            installation: [1; 16],
+                            credential: [2; 32],
+                            address: endpoint.to_string(),
+                        },
+                        || Ok([53; 16]),
+                        submission,
+                    )
+                })
+            })
+            .await
+            .unwrap()
+            .map_err(crate::integration_protected_rio::connect_error)?;
+            IntegrationRioTls::paired(authenticated, Some(inbox))
+                .map_err(ProtectedRioConnectError::Transport)
+        })
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
         .unwrap();
-    let send = |peer: &mut BufReader<TcpStream>, frame: Value| {
-        writeln!(peer.get_mut(), "{frame}").unwrap()
-    };
-    let until = |peer: &mut BufReader<TcpStream>, kind: &str| loop {
-        let mut line = String::new();
-        assert!(peer.read_line(&mut line).unwrap() > 0, "waiting for {kind}");
-        let frame: Value = serde_json::from_str(&line).unwrap();
-        if frame["type"] == kind {
-            break frame;
-        }
-    };
-    send(
-        &mut direct,
-        json!({"type":"hello","request_id":1,"version":3,"optional_features":[voice_handoff::FEATURE,client_feedback::FEATURE]}),
-    );
-    let hello = until(&mut direct, "hello_reply");
-    assert!(hello["optional_features"]
-        .as_array()
+    let samples: Vec<i16> = (0..17).map(|i| i * 41 + 17).collect();
+    let (direct, receipt) = runtime.block_on(async {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            kiki_runtime::ptt::event_loop::protected_feedback_fixture(
+                connect,
+                &samples,
+                drop_receipt,
+            ),
+        )
+        .await
         .unwrap()
-        .contains(&json!(client_feedback::FEATURE)));
-    assert_eq!(until(&mut direct, voice_handoff::STATE)["role"], "owner");
-    let mut observer = Peer::connect(&target, true, None);
-    let sink = observer.worker.feedback.inbox.sink([1; 32]);
-    send(
-        &mut direct,
-        json!({"type":"media_ready","request_id":2,"ready":true}),
-    );
-    assert_eq!(until(&mut direct, "reply")["result"], "ok");
-    send(&mut direct, json!({"type":"start","request_id":3}));
-    let start = until(&mut direct, "reply");
-    let op = start["operation_id"].as_str().unwrap();
-    until(&mut direct, "conversation_event");
-    send(
-        &mut direct,
-        json!({"type":"utterance_start","request_id":4,"operation_id":op,"utterance_id":1,"interruption":{"kind":"none"}}),
-    );
-    sink(op, 1, None);
-    assert_eq!(until(&mut direct, "reply")["result"], "ok");
-    let pcm: Vec<u8> = (0..17u16)
-        .flat_map(|i| (i * 41 + 17).to_le_bytes())
-        .collect();
-    send(
-        &mut direct,
-        json!({"type":"input_audio","operation_id":op,"utterance_id":1,"start_sample":0,"pcm_base64":STANDARD.encode(pcm)}),
-    );
-    send(
-        &mut direct,
-        json!({"type":"utterance_end","request_id":5,"operation_id":op,"utterance_id":1,"final_samples":17}),
-    );
-    // Lose the private reply before Desktop sees it.
-    let lost = until(&mut direct, "feedback_voice_result");
-    assert_eq!(lost["result"], "saved");
-    assert_eq!(lost["operation_id"], op);
-    assert_eq!(lost["utterance_id"], 1);
-    let id = lost["record_id"].as_str().unwrap();
+        .unwrap()
+    });
+    assert_eq!(receipt["result"], "saved");
+    let id = receipt["record_id"].as_str().unwrap();
+    let mut observer = Peer::connect_pinned(&target, true, None, pin);
+    observer.worker.feedback.inbox = inbox;
     let mut frontend = Peer::connect(&target, false, None);
     while frontend.worker.voice_state.is_none() {
         frontend.read();
@@ -560,20 +673,26 @@ fn feedback_handoff(control: &mut BufReader<TcpStream>) {
     assert!(original.ends_with("the panel went blank.\n"));
     assert_eq!(observer.request(read()).markdown.as_ref(), Some(&original));
     let view = observer.request(Action::Inspect);
-    assert!(view.voice_check && view.voice.is_none());
+    assert!(view.voice_check);
+    assert_eq!(view.voice_record.as_deref(), (!drop_receipt).then_some(id));
     drop(direct);
     drop(frontend);
     drop(observer.socket);
     control.get_mut().write_all(b"1").unwrap();
     let target = address(control);
-    let mut observer = Peer::connect(&target, true, Some((observer.worker, observer._selected)));
+    let mut observer = Peer::connect_pinned(
+        &target,
+        true,
+        Some((observer.worker, observer._selected)),
+        pin,
+    );
     let status = observer.request(Action::VoiceStatus);
     assert_eq!(status.result, "saved");
     assert_eq!(status.record_id.as_deref(), Some(id));
     assert_eq!(observer.request(read()).markdown.as_ref(), Some(&original));
     assert_eq!(
         observer.request(Action::List { cursor: None }).items.len(),
-        5
+        if drop_receipt { 6 } else { 5 }
     );
     control.get_mut().write_all(b"1").unwrap();
 }
