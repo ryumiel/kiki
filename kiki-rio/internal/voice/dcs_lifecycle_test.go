@@ -721,9 +721,12 @@ func TestDCSLateRejectionFencesLastBindingAcrossGap(t *testing.T) {
 	defer func() { cancel(); service.workers.Wait() }()
 	turn := &dcsTurn{}
 	fixtureCoreTurn(turn).Baseline.Store(&old)
-	g := &generation{dcs: turn, retired: true, origin: &voiceAttachment{}}
+	call := &dcsToolCall{CallID: "late-rejection"}
+	g := &generation{dcs: turn, origin: &voiceAttachment{}}
+	g.tools.admit(call, nil, false)
+	g.retire()
 	result := object{"outcome": "blocked", "reason": "context_changed", "trace_id": "one", "intent": "COMMS.TANKER_REQUEST_REFUEL"}
-	service.onDCSToolResult(dcsToolResult{operation: op, generation: g, result: result})
+	service.onDCSToolResult(dcsToolResult{operation: op, generation: g, call: call, result: result})
 	service.updateDCSContext(op, &old)
 	if op.dcsCurrent != nil || op.dcsFenced == nil || !old.Binding.Matches(*op.dcsFenced) {
 		t.Fatal("same Binding reclaimed authority after gap-first Core rejection")
@@ -734,7 +737,11 @@ func TestDCSLateRejectionFencesLastBindingAcrossGap(t *testing.T) {
 	replacement := old
 	replacement.Binding.Revision++
 	service.updateDCSContext(op, &replacement)
-	service.onDCSToolResult(dcsToolResult{operation: op, generation: g, result: object{"reason": "context_changed"}})
+	other := &generation{dcs: turn, origin: g.origin}
+	otherCall := &dcsToolCall{CallID: "other-old-rejection"}
+	other.tools.admit(otherCall, nil, false)
+	other.retire()
+	service.onDCSToolResult(dcsToolResult{operation: op, generation: other, call: otherCall, result: object{"reason": "context_changed"}})
 	if service.operation != op || op.dcsCurrent != &replacement || op.dcsFenced != nil {
 		t.Fatal("old rejection withdrew a newer same-mission seat")
 	}

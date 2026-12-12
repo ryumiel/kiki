@@ -450,11 +450,10 @@ func (s *voiceService) runClientActivityTask(p *voiceAttachment, a *clientActivi
 }
 
 func (s *voiceService) admitClientActivityTool(g *generation, tool *dcsToolCall) {
-	if tool == nil || g.dcsToolUsed || g.part.item != "" || g.terminal {
+	if g.part.item != "" || g.terminal || !g.tools.admit(tool, nil, false) {
 		s.lose()
 		return
 	}
-	g.dcsToolUsed = true
 	g.response = ""
 	g.createDispatch = &providerDispatch{}
 	op, turn := s.operation, g.clientTurn
@@ -464,7 +463,7 @@ func (s *voiceService) admitClientActivityTool(g *generation, tool *dcsToolCall)
 		args = nil
 	}
 	finish := func(result, reason string, output object) {
-		if s.operation != op || s.generation != g || g.retired || g.epoch.revoked.Load() || turn.ctx.Err() != nil {
+		if !g.tools.settle(tool) || s.operation != op || s.generation != g || g.retired || g.epoch.revoked.Load() || turn.ctx.Err() != nil {
 			return
 		}
 		body := object{"result": result, "reason": reason}
@@ -498,14 +497,18 @@ func (s *voiceService) submitDeterministicActivity(op *voiceOperation, g *genera
 		s.submitDeterministicReply(op, g, pcm)
 		return
 	}
-	selected := turn.activity.definition.tools[turn.tools[0]["name"].(string)]
+	call := &dcsToolCall{Name: turn.tools[0]["name"].(string)}
+	if !g.tools.admit(call, nil, false) {
+		return
+	}
+	selected := turn.activity.definition.tools[call.Name]
 	finish := func(_, _ string, _ object) {
-		if s.operation == op && s.generation == g && !g.retired && !g.epoch.revoked.Load() {
+		if g.tools.settle(call) && s.operation == op && s.generation == g && !g.retired && !g.epoch.revoked.Load() {
 			s.submitDeterministicReply(op, g, pcm)
 		}
 	}
 	if !s.invokeCapabilityCall(selected, s.shared.id, op.state.id, object{}, finish, nil, &clientActivityCall{turn: turn}) {
-		s.submitDeterministicReply(op, g, pcm)
+		finish("rejected", "capability_unavailable", nil)
 	}
 }
 

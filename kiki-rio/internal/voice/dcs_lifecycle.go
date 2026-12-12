@@ -217,9 +217,17 @@ func (s *voiceService) publishDCSHealth() {
 }
 
 func (s *voiceService) onDCSToolResult(event dcsToolResult) {
-	s.settleDCSOutcome(event)
 	g := event.generation
-	op := event.operation
+	if !g.tools.settle(event.call) {
+		return
+	}
+	s.applyDCSToolResult(event)
+}
+
+// The generation has claimed this exact result before any domain or provider effects.
+func (s *voiceService) applyDCSToolResult(event dcsToolResult) {
+	s.settleDCSOutcome(event)
+	g, op := event.generation, event.operation
 	defer op.finishApplicationTool(event.call)
 	if s.operation != op || g.dcs.actionAuthorityRevoked() {
 		return
@@ -261,7 +269,7 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 		op.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 			dispatch:         g.createDispatch, route: g.dcs.providerRoute(), tool: event.call, toolResult: event.result,
-			dcsResultSequence: g.dcsToolCount,
+			dcsResultSequence: g.tools.count,
 		}
 	}
 }

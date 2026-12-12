@@ -231,8 +231,7 @@ type deviceReadExpired struct {
 }
 
 func (s *voiceService) resumeDeviceRead(g *generation) {
-	call := g.deviceRead
-	g.deviceRead = nil
+	call := g.tools.resumeAfterPilot()
 	g.deviceReadTimer.Stop()
 	if s.current != g.origin || s.operation == nil || g.retired {
 		return
