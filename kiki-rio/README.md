@@ -279,50 +279,10 @@ a Git root. Duplicate or overlapping registrations fail startup. Keep the
 configuration in its own private directory outside source roots. Start with
 `{}` for an empty registry. Use one configuration path for all commands.
 
-### Manage sources on the Rio host
-
-With the same `KIKI_RIO_MEMORY_SOURCES` setting, run these commands in
-PowerShell or a POSIX shell. Replace the example root with an existing
-directory. Use `kind` of `git` for an existing checkout.
-
-```sh
-kiki-rio sources add '{"id":"notes","kind":"directory","root":"/srv/notes"}'
-kiki-rio sources list
-kiki-rio sources disable notes
-kiki-rio sources permission notes read_write
-kiki-rio sources enable notes
-```
-
-List shows the registration revision, roots, restrictions, disabled flags
-and permissions. Omitted or empty permission means `read_only`. Changing
-permission never enables a disabled source. Configuration changes persist
-across restarts. Rio checks for replacements once a second. A replacement
-invalidates old results immediately and may end the affected voice session.
-Restart voice and search again after the new registry loads.
-
-To change an unrestricted Secondary, copy the current `revision` from list
-and use it in place of REV below. For edit or delete, substitute the current
-lowercase SHA-256 of the working file for HASH. Compute it with
-`Get-FileHash` or `sha256sum` before each change. These POSIX examples
-read the complete new UTF-8 Markdown from standard input.
-
-```sh
-kiki-rio sources create notes REV entry.md new < draft.md
-kiki-rio sources edit notes REV entry.md HASH < revised.md
-kiki-rio sources delete notes REV entry.md HASH
-kiki-rio sources permission notes read_only
-kiki-rio sources remove notes
-```
-
-Use existing directories and paths inside the prefix. Keep content within
-the scan budget. Git changes stay in the working tree until you commit them
-yourself. Remove only unregisters the source. It leaves original files and
-Git history intact. See [source management](../docs/specs/rio-memory-sources.md#source-management)
-for access rules.
-
-Avoid concurrent manual edits. After a conflict, inspect the registry and
-file again before retrying. If a crash leaves a sibling `.lock` directory,
-verify no source command is active before removing that empty directory.
+See [Manage Rio sources](../docs/tools/kiki-rio-sources.md) to inspect
+and change registrations or edit a writable Secondary. Rio checks for
+registry replacements once a second. A replacement invalidates old results
+and may end an affected voice session.
 
 The example shows the defaults. Omit any limits to use their defaults.
 Calls include retries and follow-ups. Set `calls` to 3 for a shorter

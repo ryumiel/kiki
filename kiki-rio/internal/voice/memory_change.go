@@ -38,6 +38,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	// checks as a directory read, even in a Git checkout.
 	local := *s
 	local.Kind = "directory"
+	var original os.FileInfo
 	check := func() bool {
 		if !r.current() || !s.writable(false) || ctx.Err() != nil {
 			return false
@@ -61,6 +62,11 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 			return expected == "new" && os.IsNotExist(err)
 		}
 		if err != nil || os.SameFile(info, r.file) {
+			return false
+		}
+		if original == nil {
+			original = info
+		} else if !os.SameFile(original, info) || original.Mode() != info.Mode() {
 			return false
 		}
 		_, version, err := local.document(ctx, path, "", r.Limits.Scan)
@@ -87,7 +93,10 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		return err
 	}
 	defer root.Remove(temp)
-	if _, err = f.Write(data); err == nil {
+	if _, err = f.Write(data); err == nil && op == "edit" {
+		err = f.Chmod(original.Mode().Perm())
+	}
+	if err == nil {
 		err = f.Sync()
 	}
 	if closeErr := f.Close(); err != nil || closeErr != nil {

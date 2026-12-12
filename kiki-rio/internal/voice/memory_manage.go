@@ -22,7 +22,7 @@ func ManageSources(ctx context.Context, name string, args []string, in io.Reader
 	if err != nil || !info.Mode().IsRegular() {
 		return errMemory
 	}
-	r, err := loadMemory(ctx, name)
+	r, err := readRegistrations(name)
 	if err != nil || !r.current() {
 		return errMemory
 	}
@@ -54,6 +54,9 @@ func ManageSources(ctx context.Context, name string, args []string, in io.Reader
 			if len(args) != 5 || args[2] != r.Revision {
 				return errSourceUsage
 			}
+			if err := r.bindSources(ctx); err != nil {
+				return err
+			}
 			return r.changeDocument(ctx, src, args[0], args[3], args[4], in)
 		case "permission":
 			if len(args) != 3 || args[2] != "read_only" && args[2] != "read_write" {
@@ -78,8 +81,18 @@ func ManageSources(ctx context.Context, name string, args []string, in io.Reader
 	if err != nil || len(data) > 1<<20 {
 		return errMemory
 	}
-	if _, err = parseRegistry(ctx, name, r.file, data); err != nil {
+	candidate, err := parseRegistry(name, r.file, data)
+	if err != nil {
 		return err
+	}
+	// A withdrawal never requires access to the files being withdrawn.
+	if args[0] == "add" || args[0] == "enable" {
+		if args[0] == "add" {
+			candidate.Sources[len(candidate.Sources)-1].Disabled = false
+		}
+		if err := candidate.bindSources(ctx); err != nil {
+			return err
+		}
 	}
 	f, err := os.CreateTemp(filepath.Dir(name), ".sources-*")
 	if err != nil {
@@ -103,7 +116,8 @@ func (r *memoryRegistry) commit(ctx context.Context, publish func() error) error
 		return err
 	}
 	defer os.Remove(lock)
-	if ctx.Err() != nil || !r.current() {
+	fresh, err := readRegistrations(r.config)
+	if err != nil || fresh.snapshot != r.snapshot || ctx.Err() != nil || !r.current() {
 		return errMemory
 	}
 	return publish()

@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -99,7 +100,7 @@ func TestMemoryExplicitChanges(t *testing.T) {
 	a, b := memoryStation(t, "a", "first"), memoryStation(t, "b", "second")
 	a.Permission = "read_write"
 	name := memoryConfig(t, a, b)
-	sourceCommand(t, name, false, "text", "create", "b", "initial", "new.md", "new")
+	sourceCommand(t, name, false, "text", "create", "b", sourceSnapshot(t, name).Revision, "new.md", "new")
 	sourceCommand(t, name, true, "", "permission", "b", "read_write")
 	r := sourceSnapshot(t, name)
 	for _, src := range r.Sources {
@@ -143,7 +144,7 @@ func TestMemoryPendingPolicy(t *testing.T) {
 		name := memoryConfig(t, a)
 		pending := sourceSnapshot(t, name)
 		in := beforeRead(func() { sourceCommand(t, name, true, "", args...) })
-		if err := ManageSources(t.Context(), name, []string{"create", "a", "initial", "new.md", "new"}, in, io.Discard); err == nil {
+		if err := ManageSources(t.Context(), name, []string{"create", "a", pending.Revision, "new.md", "new"}, in, io.Discard); err == nil {
 			t.Fatal("stale create")
 		}
 		if _, err := os.Stat(filepath.Join(a.Root, "new.md")); !os.IsNotExist(err) {
@@ -152,7 +153,7 @@ func TestMemoryPendingPolicy(t *testing.T) {
 		if err := pending.commit(t.Context(), func() error { t.Fatal("stale commit"); return nil }); err == nil {
 			t.Fatal("stale policy")
 		}
-		sourceCommand(t, name, false, "retry", "create", "a", "initial", "new.md", "new")
+		sourceCommand(t, name, false, "retry", "create", "a", pending.Revision, "new.md", "new")
 	}
 }
 
@@ -224,8 +225,112 @@ func TestMemoryGitWorkingChange(t *testing.T) {
 	a.Permission = "read_write"
 	name := memoryConfig(t, a)
 	head := memoryGit(t, a.Root, "rev-parse", "HEAD")
-	sourceCommand(t, name, true, "more", "create", "guide", "initial", "next.md", "new")
+	sourceCommand(t, name, true, "more", "create", "guide", sourceSnapshot(t, name).Revision, "next.md", "new")
 	if memoryGit(t, a.Root, "rev-parse", "HEAD") != head || memoryGit(t, a.Root, "status", "--porcelain") != "?? next.md" {
 		t.Fatal("Git publication or unexpected changes")
+	}
+}
+
+func TestMemoryOfflineRecovery(t *testing.T) {
+	a, b := memoryStation(t, "a", "first"), memoryStation(t, "b", "second")
+	name := memoryConfig(t, a, b)
+	if err := os.Rename(a.Root, filepath.Join(t.TempDir(), "offline")); err != nil {
+		t.Fatal(err)
+	}
+	var listing memoryRegistry
+	if err := json.Unmarshal([]byte(sourceCommand(t, name, true, "", "list")), &listing); err != nil || len(listing.Sources) != 2 {
+		t.Fatal("missing registration")
+	}
+	sourceCommand(t, name, true, "", "disable", "a")
+	r := sourceSnapshot(t, name)
+	if !r.Sources[0].Disabled || len(r.lookup("").sources) != 1 || r.lookup("").sources[0].ID != "b" {
+		t.Fatal("offline registration affected other source")
+	}
+	nested := filepath.Join(a.Root, "new")
+	if err := os.MkdirAll(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(memorySource{ID: "nested", Root: nested, Kind: "directory"})
+	sourceCommand(t, name, false, "", "add", string(data))
+	if err := os.Remove(nested); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(a.Root); err != nil {
+		t.Fatal(err)
+	}
+	sourceCommand(t, name, false, "", "enable", "a")
+	if !r.current() {
+		t.Fatal("published invalid enable")
+	}
+	sourceCommand(t, name, true, "", "remove", "a")
+	if len(sourceSnapshot(t, name).Sources) != 1 {
+		t.Fatal("remove")
+	}
+	data, _ = json.Marshal(a)
+	sourceCommand(t, name, false, "", "add", string(data))
+}
+
+func TestMemoryExactWriteToken(t *testing.T) {
+	a, b := memoryStation(t, "notes", "first"), memoryStation(t, "notes", "second")
+	a.Permission = "read_write"
+	b.Permission = "read_write"
+	for _, rev := range []string{"", "copied"} {
+		name := memoryConfig(t)
+		install := func(src *memorySource) {
+			raw, _ := json.Marshal(object{"sources": []*memorySource{src}, "revision": rev})
+			memoryWrite(t, name, string(raw))
+		}
+		install(a)
+		var listing memoryRegistry
+		if err := json.Unmarshal([]byte(sourceCommand(t, name, true, "", "list")), &listing); err != nil {
+			t.Fatal(err)
+		}
+		install(b)
+		sourceCommand(t, name, false, "text", "create", "notes", listing.Revision, "new.md", "new")
+		if _, err := os.Stat(filepath.Join(b.Root, "new.md")); !os.IsNotExist(err) {
+			t.Fatal("stale create")
+		}
+	}
+}
+
+func TestMemoryLockedPolicyBytes(t *testing.T) {
+	a := memoryStation(t, "notes", "first")
+	a.Permission = "read_write"
+	name := memoryConfig(t, a)
+	old := sourceSnapshot(t, name)
+	raw, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, name, strings.Replace(string(raw), "notes", "other", 1))
+	if err := os.Chtimes(name, old.file.ModTime(), old.file.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.commit(t.Context(), func() error { t.Fatal("published from different bytes"); return nil }); err == nil {
+		t.Fatal("expected rejection")
+	}
+}
+
+func TestMemoryEditPermissions(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits")
+	}
+	a := memoryStation(t, "notes", "first")
+	a.Permission = "read_write"
+	name := memoryConfig(t, a)
+	rev := sourceSnapshot(t, name).Revision
+	path := filepath.Join(a.Root, "guide.md")
+	for _, mode := range []os.FileMode{0644, 0755} {
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sourceCommand(t, name, true, "edited", "edit", "notes", rev, "guide.md", fmt.Sprintf("%x", sha256.Sum256(raw)))
+		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != mode {
+			t.Fatalf("lost %o", mode)
+		}
 	}
 }
