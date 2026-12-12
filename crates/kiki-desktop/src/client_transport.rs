@@ -725,6 +725,11 @@ fn unavailable(message: impl Into<String>) -> DesktopCommandError {
     DesktopCommandError::state(DesktopErrorCode::ClientUnavailable, message)
 }
 
+enum QueueError {
+    Encoding,
+    Full,
+}
+
 struct Line {
     bytes: Vec<u8>,
     sent: usize,
@@ -1019,12 +1024,7 @@ impl Worker {
             self.pump_client_training();
             self.refresh_preference_definition();
             self.refresh_device_clock();
-            while let Some((id, frame)) = self.client_activity.next_result() {
-                if self.queue(frame, false).is_err() {
-                    break;
-                }
-                self.client_activity.result_queued(id);
-            }
+            self.pump_activity_results();
             #[cfg(windows)]
             self.poll_device_work();
             if self.endpoint.is_v3() {
@@ -2190,6 +2190,10 @@ impl Worker {
         Ok(id)
     }
     fn queue(&mut self, value: Value, media: bool) -> Result<(), ()> {
+        self.try_queue(&value, media).map_err(|_| ())
+    }
+
+    fn try_queue(&mut self, value: &Value, media: bool) -> Result<(), QueueError> {
         let end = value["type"] == "end";
         let device_reply = matches!(
             value["type"].as_str(),
@@ -2212,17 +2216,17 @@ impl Worker {
             .flatten();
         let bytes = native_client::encode_stream(
             Direction::Client,
-            &value,
+            value,
             self.endpoint.is_v3(),
             self.shared_stream,
         )
-        .map_err(|_| ())?;
+        .map_err(|_| QueueError::Encoding)?;
         let length = bytes.len();
         if self.media_bytes + self.control_bytes + length > TOTAL_LIMIT
             || (media && self.media_bytes + length > MEDIA_LIMIT)
             || (!media && self.control_bytes + length > CONTROL_LIMIT - if end { 0 } else { 256 })
         {
-            return Err(());
+            return Err(QueueError::Full);
         }
         if media {
             self.media_bytes += length;
@@ -3522,6 +3526,16 @@ impl Worker {
         }
     }
 
+    fn pump_activity_results(&mut self) {
+        while let Some((id, frame)) = self.client_activity.next_result() {
+            // Encoding is deterministic. Only capacity can recover on a later tick.
+            if matches!(self.try_queue(&frame, false), Err(QueueError::Full)) {
+                break;
+            }
+            self.client_activity.retire_result(id);
+        }
+    }
+
     fn receive_device_capability(&mut self, frame: &Value) {
         if !self.device_capabilities.negotiated() {
             self.disconnect("Rio sent an unnegotiated device capability frame");
@@ -3530,11 +3544,13 @@ impl Worker {
         if frame["type"] == "capability_invoke" && frame["activity_incarnation"].is_string() {
             let conversation = self.shared_cursor.ready().map(|(id, _)| id);
             let publication = self.device_capabilities.activity_publication();
-            if let Some(reply) = self
+            if let Some((id, reply)) = self
                 .client_activity
                 .invoke(frame, conversation, publication)
             {
-                let _ = self.queue(reply, false);
+                if matches!(self.try_queue(&reply, false), Err(QueueError::Full)) {
+                    self.client_activity.defer_rejection(id, reply);
+                }
             }
             return;
         }
@@ -6433,6 +6449,160 @@ mod managed_windows_tests {
         worker.receive(json!({
             "type": "conversation_ready", "conversation_id": SHARED_CONVERSATION, "seq": "0"
         }));
+    }
+
+    fn activity_fixture() -> (
+        Worker,
+        mpsc::Receiver<client_activity_transport::Invocation>,
+        Value,
+    ) {
+        use client_activity_transport::{Effect, Module};
+        let mut w = shared_settings_fixture(None);
+        let hello = json!({"optional_features":[device_capabilities::FEATURE,client_activity_transport::FEATURE]});
+        w.device_capabilities.negotiate(true, &hello);
+        w.client_activity.negotiate(true, &hello);
+        ready_device_fixture(&mut w);
+        let publication = frames(&w, "capability_publish_v2").pop().unwrap();
+        let provider = "22222222222222222222222222222222";
+        let revision = "33333333333333333333333333333333";
+        let incarnation = "44444444444444444444444444444444";
+        w.receive(
+            json!({"type":"capability_publish_reply","request_id":publication["request_id"],
+            "result":"ok","provider_id":provider,"publication_id":revision}),
+        );
+        let (calls, rx) = mpsc::sync_channel(1);
+        assert!(w.client_activity.install(Module {
+            id: "activity".into(),
+            revision: "definition".into(),
+            instructions: "report status".into(),
+            capabilities: vec![json!({"id":"status","readOnly":true})],
+            calls
+        }));
+        let (tx, _) = oneshot::channel();
+        w.client_activity.expect(1, Effect::Start, tx);
+        w.client_activity.receive(
+            1,
+            json!({"conversation_id":SHARED_CONVERSATION,"result":"ok","incarnation":incarnation}),
+            Some(SHARED_CONVERSATION),
+        );
+        let invoke = json!({"type":"capability_invoke","conversation_id":SHARED_CONVERSATION,
+            "provider_id":provider,"publication_id":revision,"activity_incarnation":incarnation,
+            "definition_revision":"definition","scope_revision":"1","call_id":"1",
+            "capability_id":"status","read_only":true,"arguments":{}});
+        (w, rx, invoke)
+    }
+
+    fn fill_activity_writer(w: &mut Worker, invoke: &Value) {
+        let filler = json!({"type":"capability_result","conversation_id":SHARED_CONVERSATION,
+            "provider_id":invoke["provider_id"],"publication_id":invoke["publication_id"],
+            "call_id":"9","result":"rejected"});
+        while w.queue(filler.clone(), false).is_ok() {}
+        assert!(w.control_bytes > CONTROL_LIMIT - 1024);
+    }
+
+    #[test]
+    fn activity_rejection_survives_full_writer_once() {
+        let (mut w, rx, invoke) = activity_fixture();
+        fill_activity_writer(&mut w, &invoke);
+        w.receive(invoke.clone());
+        w.pump_activity_results();
+        w.receive(invoke.clone());
+        assert!(rx.try_recv().is_err());
+        assert!(w.shared_stream);
+        w.writer.clear();
+        w.control_bytes = 0;
+        w.pump_activity_results();
+        w.receive(invoke.clone());
+        w.pump_activity_results();
+        assert_eq!(
+            frames(&w, "capability_result"),
+            vec![json!({"type":"capability_result",
+            "conversation_id":SHARED_CONVERSATION,"provider_id":invoke["provider_id"],
+            "publication_id":invoke["publication_id"],"call_id":"1","result":"rejected"})]
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn activity_rejections_are_bounded_separately_from_module_calls() {
+        use client_activity_transport::MAX_CALLS;
+        let (mut w, rx, mut invoke) = activity_fixture();
+        invoke["scope_revision"] = json!("0");
+        let mut calls = Vec::new();
+        for id in 1..=MAX_CALLS {
+            invoke["call_id"] = json!(id.to_string());
+            w.receive(invoke.clone());
+            calls.push(rx.try_recv().unwrap());
+        }
+        fill_activity_writer(&mut w, &invoke);
+        for id in MAX_CALLS + 1..=MAX_CALLS * 4 {
+            invoke["call_id"] = json!(id.to_string());
+            w.receive(invoke.clone());
+        }
+        assert!(rx.try_recv().is_err());
+        for call in calls {
+            call.result.send(Some(json!({"ok":true}))).unwrap();
+        }
+        w.pump_activity_results();
+        w.writer.clear();
+        w.control_bytes = 0;
+        w.pump_activity_results();
+        w.receive(invoke.clone());
+        w.pump_activity_results();
+        let results = frames(&w, "capability_result");
+        assert_eq!(results.len(), MAX_CALLS * 2);
+        for id in 1..=MAX_CALLS * 2 {
+            let expected = id.to_string();
+            let result = results.iter().find(|f| f["call_id"] == expected).unwrap();
+            assert_eq!(
+                result["result"],
+                if id <= MAX_CALLS {
+                    "executed"
+                } else {
+                    "rejected"
+                }
+            );
+        }
+        assert!(rx.try_recv().is_err());
+        invoke["call_id"] = json!((MAX_CALLS * 4 + 1).to_string());
+        w.receive(invoke);
+        assert_eq!(
+            rx.try_recv().unwrap().call_id,
+            (MAX_CALLS * 4 + 1).to_string()
+        );
+    }
+
+    #[test]
+    fn activity_rejections_retire_with_their_conversation_or_connection() {
+        for disconnect in [false, true] {
+            let (mut w, _rx, invoke) = activity_fixture();
+            fill_activity_writer(&mut w, &invoke);
+            w.receive(invoke);
+            assert!(w.client_activity.next_result().is_some());
+            if disconnect {
+                w.disconnect("test disconnect");
+            } else {
+                w.client_activity.reset_conversation();
+            }
+            assert!(w.client_activity.next_result().is_none());
+        }
+    }
+
+    #[test]
+    fn activity_encoding_failure_does_not_block_next_result() {
+        let (mut w, _rx, mut invoke) = activity_fixture();
+        w.client_activity
+            .defer_rejection(1, json!({"type":"capability_result"}));
+        fill_activity_writer(&mut w, &invoke);
+        invoke["call_id"] = json!("2");
+        w.receive(invoke);
+        w.writer.clear();
+        w.control_bytes = 0;
+        w.pump_activity_results();
+        let results = frames(&w, "capability_result");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0]["call_id"], "2");
+        assert!(w.client_activity.next_result().is_none());
     }
 
     #[test]
