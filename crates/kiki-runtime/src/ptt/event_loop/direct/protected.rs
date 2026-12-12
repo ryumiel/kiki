@@ -302,6 +302,7 @@ impl AsyncRead for PlainReader {
 }
 
 pub(super) struct ProtectedFramed {
+    general: Option<kiki_desktop_contracts::general_settings::Channel>,
     pub(super) launch: Option<RioLaunchRetirement>,
     reader: BufReader<PlainReader>,
     incoming: Vec<u8>,
@@ -391,6 +392,7 @@ impl ProtectedFramed {
             observes_only: false,
             connection: Arc::new(()),
             restart_control: None,
+            general: None,
             pending_restart: None,
             voice_negotiated: false,
             activities: ActivityClient::default(),
@@ -429,6 +431,7 @@ impl ProtectedFramed {
                 .and_then(|shared| shared.cursor.ready()),
         ) {
             control.publish(Some(ConversationRef {
+                general: self.general.as_ref().map(|g| g.editor.clone()),
                 connection: Arc::clone(&self.connection),
                 id: id.to_owned(),
                 voice: self.voice_state,
@@ -887,6 +890,26 @@ impl ProtectedFramed {
         self.shared.is_some()
     }
 
+    pub(super) fn dispatch_general(&mut self, attachment: &mut Attachment) {
+        if self
+            .shared
+            .as_ref()
+            .and_then(|s| s.cursor.ready())
+            .is_none()
+        {
+            return;
+        }
+        if let Some(channel) = &mut self.general {
+            channel.dispatch(|kind, mut frame| {
+                let id = attachment.reserve_capability_request()?;
+                frame["request_id"] = serde_json::json!(id);
+                frame["type"] = serde_json::json!(kind);
+                attachment.queue_activity(frame);
+                Some(id)
+            });
+        }
+    }
+
     pub(super) fn offer_feedback(&mut self, standalone: bool, features: &mut Vec<&'static str>) {
         if standalone && self.shared() && self.feedback.is_some() {
             features.push("feedback-outbox/1");
@@ -908,6 +931,12 @@ impl ProtectedFramed {
     }
 
     pub(super) fn negotiate_capabilities(&mut self, reply: &Value) {
+        if self.shared() && self.launch.is_none() {
+            self.general = kiki_desktop_contracts::general_settings::Channel::negotiated(
+                self.reader.get_ref().0.settings_identity(),
+                reply,
+            );
+        }
         if !reply["optional_features"]
             .as_array()
             .is_some_and(|list| list.iter().any(|id| id == "feedback-outbox/1"))
@@ -1101,6 +1130,16 @@ impl ProtectedFramed {
             return Ok(false);
         };
         match message["type"].as_str() {
+            Some(kiki_desktop_contracts::general_settings::REPLY) => {
+                self.reader
+                    .get_ref()
+                    .0
+                    .validate_shared_server_frame(message)?;
+                if let Some(channel) = &mut self.general {
+                    channel.receive(message);
+                }
+                Ok(true)
+            }
             Some("reply")
                 if self
                     .feedback_start
@@ -1327,6 +1366,7 @@ impl ProtectedFramed {
     }
 
     pub(super) fn abort(&mut self) {
+        self.general = None;
         self.core_relay = None;
         if let Some(control) = self.restart_control.take() {
             control.withdraw(&self.connection);

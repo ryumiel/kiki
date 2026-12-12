@@ -71,8 +71,8 @@ test("Windows Integration preserves prompt drafts and reopens saved prompts", as
   await expect(profile).not.toBeVisible();
   await provider.click();
   await expect(profile).toHaveValue("Synthetic unsaved profile");
-  await page.getByRole("button", { name: "Save prompts" }).click();
-  await expect(page.getByText("Prompts saved.")).toBeVisible();
+  await page.getByRole("button", { name: "Save to Rio" }).click();
+  await expect(page.getByText("Saved to Rio.")).toBeVisible();
   await nav
     .getByRole("button", { name: "Comms & Transcripts", exact: true })
     .click();
@@ -91,7 +91,7 @@ test("Windows Frontend saves its local prompts through its own Settings grant", 
   });
   await conversation.click();
   const dcs = page.getByRole("group", { name: "DCS", exact: true });
-  const settings = page.getByRole("button", { name: "Conversation prompts" });
+  const settings = page.getByRole("button", { name: "Settings", exact: true });
   const openedGrants = () =>
     page.evaluate(
       () =>
@@ -104,12 +104,10 @@ test("Windows Frontend saves its local prompts through its own Settings grant", 
   await settings.click();
   const persona = dcs.getByLabel("AI Persona");
   await persona.fill("Synthetic Frontend persona");
-  await page.getByRole("button", { name: "Save prompts" }).click();
-  await expect(page.getByText("Prompts saved.")).toBeVisible();
+  await page.getByRole("button", { name: "Save DCS prompts" }).click();
+  await expect(page.getByText("DCS prompts saved.")).toBeVisible();
   expect(await openedGrants()).toBe(1);
-  await page
-    .getByRole("button", { name: "Close conversation prompts" })
-    .click();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
   await settings.click();
   await expect(persona).toHaveValue("Synthetic Frontend persona");
   expect(await openedGrants()).toBe(2);

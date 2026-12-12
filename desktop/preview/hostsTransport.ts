@@ -52,9 +52,12 @@ export function installSettingsHostScenario() {
   let target = "target-A";
   let sessionSerial = 0;
   let frontendPresentation: string | undefined;
-  let savedPrompts: unknown = {
-    general: { user_profile: "", ai_persona: "" },
-    dcs: { user_profile: "", ai_persona: "" },
+  let savedPrompts: unknown = { user_profile: "", ai_persona: "" };
+  let revision = 1;
+  let general: unknown = {
+    user_profile: "",
+    ai_persona: "",
+    response_detail: "brief",
   };
   const acquired = (status: LeaseStatus) =>
     ({
@@ -317,6 +320,8 @@ export function installSettingsHostScenario() {
                 ? "fixture/settings.json"
                 : "fixture/frontend.json",
           };
+        case "get_integration_activity":
+          return null;
         case "get_frontend_selection":
           return { last_view: host === "frontend" ? "native" : "observation" };
         case "close_frontend_settings":
@@ -338,6 +343,24 @@ export function installSettingsHostScenario() {
         case "open_frontend_settings":
           frontendPresentation = `${target}-presentation-${args.viewGeneration}`;
           return frontendPresentation;
+        case "general_settings_target":
+          return { rio: "preview", connection: "local" };
+        case "general_settings_request": {
+          const { update } = args as {
+            update?: { expected_revision: string; settings: unknown };
+          };
+          if (update) {
+            if (update.expected_revision !== String(revision))
+              return { result: "conflict" };
+            general = structuredClone(update.settings);
+            revision++;
+          }
+          return {
+            result: "ok",
+            settings: general,
+            revision: String(revision),
+          };
+        }
         case "conversation_prompt_settings": {
           const { session } = args;
           if (

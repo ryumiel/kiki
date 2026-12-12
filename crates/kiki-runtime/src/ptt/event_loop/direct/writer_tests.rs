@@ -660,6 +660,10 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
         (Some(json!([])), true),
         (Some(json!(["future-feature/7"])), true),
         (Some(json!([device_capabilities::FEATURE])), true),
+        (
+            Some(json!([kiki_desktop_contracts::general_settings::FEATURE])),
+            true,
+        ),
         (Some(json!(["repeat", "repeat"])), false),
         (Some(json!(["WrongCase"])), false),
         (Some(Value::Null), false),
@@ -720,6 +724,7 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
             json!([
                 device_capabilities::FEATURE,
                 voice_handoff::FEATURE,
+                kiki_desktop_contracts::general_settings::FEATURE,
                 kiki_desktop_contracts::activity::FEATURE,
                 device_capabilities::SAVED_PROGRAMS
             ])
@@ -841,6 +846,32 @@ async fn device_clock_and_verified_core_replace_independently_on_one_peer() {
         .as_str()
         .unwrap()
         .ends_with("+01:00"));
+}
+
+#[tokio::test]
+async fn general_requests_survive_voice_changes_once_on_the_same_connection() {
+    use kiki_desktop_contracts::general_settings::{GET, PUT};
+    for kind in [PUT, GET] {
+        let mut fixture = WriterFixture::connect().await;
+        let attachment = &mut fixture.peer.attachment;
+        let sink = fixture.peer.sink.as_ref();
+        let id = attachment.reserve_capability_request().unwrap();
+        let mut frame = json!({"type":kind, "request_id":id});
+        if kind == PUT {
+            frame["expected_revision"] = json!(OPERATION);
+            frame["settings"] =
+                json!({"user_profile":"A","ai_persona":"B","response_detail":"brief"});
+        }
+        attachment.queue_activity(frame.clone());
+        attachment.demote_shared_voice(sink);
+        assert_eq!(attachment.outgoing_front(), Some(&frame));
+        attachment.status(Some(OPERATION.into()), None);
+        attachment.shared_conversation_restarted(sink);
+        attachment.retire_runtime_media(sink);
+        assert_eq!(attachment.outgoing_front(), Some(&frame));
+        attachment.acknowledge_write();
+        assert!(attachment.outgoing_front().is_none());
+    }
 }
 
 #[tokio::test]

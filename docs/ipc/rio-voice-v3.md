@@ -434,12 +434,12 @@ exchange. An owner disconnect pauses shared voice until another explicit
 selection. Shared history, provider permissions and already-bound calls keep
 their existing owners.
 
-The first accepted shared voice Start can send both prompt pairs in
-`prompt_sets.general` and `prompt_sets.dcs`. Rio keeps the pair snapshot for
-the conversation. Rejoining, editing local prompts or selecting a different
-voice device leaves the snapshot intact. Restarting the conversation clears
-the snapshot while preserving voice selection. Peers without handoff support
-continue to use the existing Start prompt field.
+The first accepted shared voice Start sends the local DCS prompt pair in
+`prompt_sets.dcs` and an empty object in `prompt_sets.general`. Rio retains
+the DCS snapshot through rejoining, local edits and voice handoff. Restarting
+the conversation clears the snapshot while preserving voice selection and
+[shared General settings](#shared-general-settings). Without handoff, the
+existing Start prompt field carries DCS prompts only.
 
 ### Command confirmation default
 

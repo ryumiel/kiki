@@ -93,8 +93,8 @@ owns replay and coverage limits.
 The configured branch and literal Markdown path supply a typed reply
 preference under the
 [external memory decision](../adr/external-markdown-memory-authority.md).
-The native client still has a legacy preference reader. Its local
-snapshot cannot supply or change Rio's General settings. Rio rejects
+Native clients no longer start the legacy preference reader. Existing
+snapshots cannot supply or change Rio's General settings. Rio rejects
 General definitions containing preference tokens or instructions.
 
 The CLI keeps candidate custody separate from native capture. Explicit

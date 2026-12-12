@@ -22,7 +22,9 @@ pub(crate) use direct::DirectTestControls;
     feature = "audio-hardware",
     feature = "desktop-lifecycle-test"
 ))]
-pub use direct::{protected_feedback_fixture, protected_rio_dial_fixture};
+pub use direct::{
+    integration_general_fixture, protected_feedback_fixture, protected_rio_dial_fixture,
+};
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 pub(crate) use direct::{
     run_selected_desktop_ptt_event_loop, CoreRelaySource, DirectDesktopInput,

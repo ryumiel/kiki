@@ -241,12 +241,16 @@ impl FrontendPreferences {
         let paths = self.paths.clone();
         Arc::new(move |mode| {
             Self::read_conversation_prompts(&paths).map(|prompts| match mode {
-                Some(ConversationMode::General) => prompts.snapshot("general"),
+                Some(ConversationMode::General) => None,
                 Some(ConversationMode::Dcs) => prompts.snapshot("dcs"),
                 Some(ConversationMode::Training) => None,
-                None => Some(serde_json::json!(prompts)),
+                None => Some(serde_json::json!({"general":{},"dcs":prompts.dcs})),
             })
         })
+    }
+
+    pub(crate) fn settings_active(&self, session: Uuid) -> bool {
+        self.current.lock().settings_target(session).is_ok()
     }
 
     pub(crate) fn conversation_prompts(
@@ -865,6 +869,11 @@ mod prompt_storage_tests {
         let session = preferences.open_settings(1).unwrap();
         let prompts = preferences.conversation_prompts(session, None).unwrap();
         assert_eq!(prompts.general.user_profile, "Synthetic profile");
+        let source = preferences.prompt_source();
+        assert!(source(Some(crate::client::ConversationMode::General)).unwrap().is_none());
+        let sets = source(None).unwrap().unwrap();
+        assert_eq!(sets["general"], serde_json::json!({}));
+        assert!(!sets.to_string().contains("Synthetic profile"));
 
         for invalid in [
             br#"[1,null,null,null,{"last_view":"native"},{}]"#.as_slice(),
