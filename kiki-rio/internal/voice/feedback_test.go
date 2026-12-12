@@ -21,6 +21,10 @@ func (p capabilityFixtureConn) PairingFeedbackEnrollment() ([32]byte, <-chan str
 	return [32]byte{1}, p.revoked
 }
 
+func (s *feedbackStore) save(key string, f feedbackFields) object {
+	return s.reserveAndSave(key, f, func() bool { return true })
+}
+
 func openFeedbackTest(t *testing.T, dir string) *feedbackStore {
 	t.Helper()
 	s := &feedbackStore{dir: dir}
@@ -602,6 +606,42 @@ func TestFeedbackLedgerSyncBeforeAdmission(t *testing.T) {
 	}
 }
 
+func TestFeedbackHostDirectoryCannotRedirectIntoMemory(t *testing.T) {
+	guide := memoryStation(t, "ordinary", "visible reference")
+	dir := filepath.Join(t.TempDir(), "host")
+	if err := os.Symlink(guide.Root, dir); err != nil {
+		t.Skipf("directory links unavailable: %v", err)
+	}
+	store := feedbackStore{dir: dir}
+	defer store.close()
+	if store.open() == nil {
+		t.Fatal("followed redirected host directory")
+	}
+	if _, err := os.Stat(filepath.Join(guide.Root, "outbox.db")); !os.IsNotExist(err) {
+		t.Fatal("opened ledger in a Memory source")
+	}
+	if out := memoryFixture(t, guide).lookup("").call(t.Context(), "memory_search", `{"query":"visible"}`); len(out["matches"].([]memoryHit)) != 1 {
+		t.Fatal(out)
+	}
+}
+
+func TestFeedbackMissingConfigPreservesMemory(t *testing.T) {
+	guide := memoryStation(t, "ordinary", "visible reference")
+	r := memoryFixture(t, guide)
+	for _, name := range []string{"APPDATA", "XDG_CONFIG_HOME", "HOME"} {
+		t.Setenv(name, "")
+	}
+	if root := feedbackRoot(); root != "" {
+		t.Skip("host supplies config independently of environment")
+	}
+	if out := r.lookup("").call(t.Context(), "memory_search", `{"query":"visible"}`); len(out["matches"].([]memoryHit)) != 1 {
+		t.Fatal(out)
+	}
+	if _, _, err := r.Sources[0].document(t.Context(), "guide.md", "", feedbackLimit); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestFeedbackExcludedFromDirectoryMemory(t *testing.T) {
 	parent := t.TempDir()
 	for _, name := range []string{"APPDATA", "XDG_CONFIG_HOME", "HOME"} {
@@ -886,6 +926,29 @@ func TestFeedbackConversationalText(t *testing.T) {
 	token := f.responseCreate()
 	owner.reply(5)
 	finishEmptyResponse(f, owner, op, "after-feedback", token)
+}
+
+func TestFeedbackQueuedActivityChange(t *testing.T) {
+	store := openFeedbackTest(t, t.TempDir())
+	p := &voiceAttachment{feedback: &feedbackSession{revoked: make(chan struct{}), retired: make(chan struct{})}}
+	op := newConversationID()
+	s := &voiceService{operation: &voiceOperation{state: conversation{id: op}}, peers: map[*voiceAttachment]struct{}{p: {}}, feedbackJobs: make(chan feedbackJob, 1)}
+	s.shared.open()
+	a := s.admitVoiceReport(p, op, 1, "committed")
+	r := s.reportProblem(a, &dcsToolCall{Name: reportProblemName, Arguments: "{\"observation\":\"Blank page.\"}"})
+	if r["result"] != "pending" {
+		t.Fatal(r)
+	}
+	// Hold the worker until the service changes Activity. Even a stale
+	// worker admission cannot create a reservation in the transaction.
+	s.activitySelectionChanged()
+	j := <-s.feedbackJobs
+	if j.eligible() || j.execute(store)["reason"] != "unavailable" {
+		t.Fatal("retired job claimed")
+	}
+	if store.lookup(j.intent.key(), false)["result"] != "unknown" || len(store.list(&feedbackPage{}, 1, "")["items"].([]object)) != 0 {
+		t.Fatal("retired report reserved")
+	}
 }
 
 func TestFeedbackAdmissionLifetime(t *testing.T) {

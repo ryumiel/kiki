@@ -269,7 +269,7 @@ func (j feedbackJob) execute(store *feedbackStore) object {
 	case "feedback_status":
 		return store.lookup(j.intent.key(), false)
 	default:
-		return store.save(j.intent.key(), j.fields)
+		return store.reserveAndSave(j.intent.key(), j.fields, j.eligible)
 	}
 }
 

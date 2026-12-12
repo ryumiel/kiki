@@ -293,7 +293,8 @@ func (s *memorySource) revision(ctx context.Context) (string, error) {
 func insideFeedback(dir string) bool {
 	root := feedbackRoot()
 	if root == "" {
-		return true
+		// Without a config root Rio cannot create an Outbox here.
+		return false
 	}
 	private, err := os.Stat(root)
 	if os.IsNotExist(err) {

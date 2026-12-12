@@ -45,10 +45,11 @@ func (r feedbackRecord) render() string {
 // The ledger owns the exact bytes even across a crash between file publication
 // and the transaction making the receipt visible.
 type feedbackStore struct {
-	dir     string
-	db      *bolt.DB
-	fault   func(string) error
-	syncDir func(string) error
+	dir       string
+	directory os.FileInfo
+	db        *bolt.DB
+	fault     func(string) error
+	syncDir   func(string) error
 }
 
 var (
@@ -58,14 +59,31 @@ var (
 	reservations = []byte("reservations")
 )
 
+// Never follow a per-host link into a document source. Verify the
+// original directory before each worker operation, including reuse.
+func (s *feedbackStore) checkDirectory() error {
+	info, err := os.Lstat(s.dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || s.directory != nil && !os.SameFile(s.directory, info) {
+		return os.ErrInvalid
+	}
+	s.directory = info
+	return nil
+}
+
 func (s *feedbackStore) open() error {
 	if s.db != nil {
-		return nil
+		return s.checkDirectory()
 	}
 	if s.dir == "" {
 		return os.ErrInvalid
 	}
 	if err := os.MkdirAll(s.dir, 0700); err != nil {
+		return err
+	}
+	if err := s.checkDirectory(); err != nil {
 		return err
 	}
 	// Persist the names of newly created ancestors too, including on retry.
@@ -246,7 +264,7 @@ func (s *feedbackStore) replayText(key, digest string) object {
 	return s.lookup(key, false)
 }
 
-func (s *feedbackStore) save(key string, f feedbackFields) object {
+func (s *feedbackStore) reserveAndSave(key string, f feedbackFields, current func() bool) object {
 	reason := "unavailable"
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		old, err := lookupFeedback(tx, key)
@@ -283,6 +301,11 @@ func (s *feedbackStore) save(key string, f feedbackFields) object {
 		raw, err := json.Marshal(r)
 		if err != nil {
 			return err
+		}
+		// Claim the first write with the original admission still live.
+		// Recovery of an existing reservation never needs a new model call.
+		if !current() {
+			return os.ErrPermission
 		}
 		if err = ids.Put([]byte(r.ID), []byte(key)); err != nil {
 			return err
