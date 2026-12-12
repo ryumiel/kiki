@@ -189,6 +189,59 @@ func TestMemoryReconciledSecondary(t *testing.T) {
 	}
 }
 
+func TestMemoryObservedRevision(t *testing.T) {
+	p := primaryFixture(t)
+	notes := &memorySource{ID: "notes", Kind: "git", Root: p.Root}
+	other := primaryFixture(t)
+	other.Kind, other.ID, other.Branch = "git", "other", ""
+	r := memoryFixture(t, p, notes, other)
+	r.Limits.Millis = 60000
+	lookup := r.lookup("")
+	result := lookup.call(t.Context(), "memory_search", `{"source":"notes","query":"bench"}`)
+	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: lookup}
+	if !turn.bindPrimary() || !lookup.verifyReply(t.Context(), result) || len(lookup.hits) != 1 || turn.scope.primary != nil {
+		t.Fatal(result)
+	}
+	memoryGit(t, other.Root, "commit", "--allow-empty", "-qm", "unrelated")
+	if !turn.scope.valid() {
+		t.Fatal("unrelated checkout invalidated result")
+	}
+	memoryGit(t, p.Root, "rm", "guide.md")
+	memoryGit(t, p.Root, "commit", "-qm", "external deletion")
+	if turn.scope.valid() {
+		t.Fatal("stale Secondary answer")
+	}
+	fresh := r.lookup("")
+	fresh.call(t.Context(), "memory_search", `{"source":"notes","query":"bench"}`)
+	if len(fresh.hits) != 0 {
+		t.Fatal("fresh search returned removed text")
+	}
+}
+
+func TestMemoryReconciledRewind(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	r := memoryFixture(t, p)
+	src := r.Sources[0]
+	turn := primarySearch(t, r, "bench", 1)
+	base := turn.scope.revision
+	delayed := turn.lookup.call(t.Context(), "memory_read", `{"match":1}`)
+	w, err := src.withdraw(t.Context(), base, "guide.md", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryGit(t, p.Root, "rm", "guide.md")
+	memoryGit(t, p.Root, "commit", "-qm", "forget")
+	if err := src.reconcile(t.Context(), w, memoryGit(t, p.Root, "rev-parse", "HEAD")); err != nil {
+		t.Fatal(err)
+	}
+	memoryGit(t, p.Root, "update-ref", "refs/heads/main", base)
+	if turn.scope.valid() || turn.lookup.verifyReply(t.Context(), delayed) || turn.lookup.call(t.Context(), "memory_read", `{"match":1}`)["text"] != nil {
+		t.Fatal("old handle or context revived")
+	}
+	primarySearch(t, r, "bench", 1)
+}
+
 func TestMemoryDetachedSecondary(t *testing.T) {
 	p := primaryFixture(t)
 	p.Permission = "read_write"

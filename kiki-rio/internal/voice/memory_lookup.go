@@ -29,6 +29,7 @@ type memoryHit struct {
 type memoryReference struct {
 	source     *memorySource
 	generation string
+	revision   string
 }
 
 func (ref memoryReference) valid() bool {
@@ -38,7 +39,7 @@ func (ref memoryReference) valid() bool {
 		return false
 	}
 	gen, ok := s.recoveryGeneration()
-	return ok && gen == ref.generation
+	return ok && gen == ref.generation && (ref.revision == "" || s.headMatches(ref.revision))
 }
 
 type memoryLookup struct {
@@ -60,7 +61,7 @@ func (r *memoryRegistry) lookup(activity string) *memoryLookup {
 	m := &memoryLookup{registry: r, left: r.Limits, timeLeft: time.Duration(r.Limits.Millis) * time.Millisecond, visited: make(map[*memorySource]bool)}
 	for _, s := range r.Sources {
 		if s.readable() && s.Activity == activity {
-			if s.primary == nil && s.common != "" {
+			if s.common != "" {
 				generation, ok := s.recoveryGeneration()
 				if !ok {
 					continue
@@ -68,7 +69,7 @@ func (r *memoryRegistry) lookup(activity string) *memoryLookup {
 				if m.refs == nil {
 					m.refs = make(map[*memorySource]memoryReference)
 				}
-				m.refs[s] = memoryReference{s, generation}
+				m.refs[s] = memoryReference{source: s, generation: generation}
 			}
 			m.sources = append(m.sources, s)
 		}
@@ -431,7 +432,7 @@ func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev strin
 // The writer can be delayed after the lookup worker returns. Validate
 // the exact versions in this reply immediately before model input.
 func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
-	if !m.registry.current() || m.primary != nil && !m.primary.primaryCurrent(m.revision) {
+	if !m.registry.current() || m.primary != nil && (!m.eligible(m.primary) || !m.primary.primaryCurrent(m.revision)) {
 		clear(result)
 		return false
 	}

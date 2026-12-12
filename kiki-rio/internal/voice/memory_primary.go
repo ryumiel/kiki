@@ -61,11 +61,11 @@ type primaryStore struct {
 // Resolve the small Git pointer files again at use, including for a
 // linked worktree. Checking the two directories separately misses retargeting.
 func (s *memorySource) checkoutBound() bool {
-	admin, info := checkoutIdentity(s.Root, s.Kind == "directory")
+	admin, info, _ := checkoutIdentity(s.Root, s.Kind == "directory")
 	return admin != nil && s.checkoutInfo != nil && os.SameFile(admin, s.checkoutInfo) && info != nil && s.commonInfo != nil && os.SameFile(info, s.commonInfo)
 }
 
-func checkoutIdentity(root string, allowParent bool) (fs.FileInfo, fs.FileInfo) {
+func checkoutIdentity(root string, allowParent bool) (fs.FileInfo, fs.FileInfo, string) {
 	dir := filepath.Join(root, ".git")
 	info, err := os.Lstat(dir)
 	for allowParent && os.IsNotExist(err) && filepath.Dir(root) != root {
@@ -74,37 +74,38 @@ func checkoutIdentity(root string, allowParent bool) (fs.FileInfo, fs.FileInfo) 
 		info, err = os.Lstat(dir)
 	}
 	if err != nil {
-		return nil, nil
+		return nil, nil, ""
 	}
 	if info.Mode().IsRegular() {
 		data, err := readMetadata(dir, 32768)
 		name, ok := strings.CutPrefix(strings.TrimRight(string(data), "\r\n"), "gitdir: ")
 		if err != nil || !ok || name == "" {
-			return nil, nil
+			return nil, nil, ""
 		}
 		dir = resolveGitPath(root, name)
 	} else if !info.IsDir() {
-		return nil, nil
+		return nil, nil, ""
 	}
+	adminPath := dir
 	admin, err := os.Stat(dir)
 	if err != nil || !admin.IsDir() {
-		return nil, nil
+		return nil, nil, ""
 	}
 	data, err := readMetadata(filepath.Join(dir, "commondir"), 32768)
 	if err == nil {
 		name := strings.TrimRight(string(data), "\r\n")
 		if name == "" {
-			return nil, nil
+			return nil, nil, ""
 		}
 		dir = resolveGitPath(dir, name)
 	} else if !os.IsNotExist(err) {
-		return nil, nil
+		return nil, nil, ""
 	}
 	info, err = os.Stat(dir)
 	if err != nil {
-		return nil, nil
+		return nil, nil, ""
 	}
-	return admin, info
+	return admin, info, adminPath
 }
 
 func resolveGitPath(dir, name string) string {
@@ -163,7 +164,25 @@ func (s *memorySource) primaryHead(rev string) bool {
 	if err != nil || !os.SameFile(info, s.primary.identity) || !s.checkoutBound() {
 		return false
 	}
-	ref := "refs/heads/" + s.Branch
+	return s.refMatches("refs/heads/"+s.Branch, rev)
+}
+
+// Retained Git results follow the selected worktree's HEAD, including
+// detached checkouts. Delivery never starts a Git process.
+func (s *memorySource) headMatches(rev string) bool {
+	data, err := readMetadata(filepath.Join(s.adminPath, "HEAD"), 32768)
+	if err != nil {
+		return false
+	}
+	head := strings.TrimSpace(string(data))
+	ref, symbolic := strings.CutPrefix(head, "ref: ")
+	if !symbolic {
+		return head == rev
+	}
+	return strings.HasPrefix(ref, "refs/") && memoryPath(ref) && s.refMatches(ref, rev)
+}
+
+func (s *memorySource) refMatches(ref, rev string) bool {
 	data, err := s.metadata(ref, 128)
 	if err == nil {
 		return strings.TrimSpace(string(data)) == rev

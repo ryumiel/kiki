@@ -209,8 +209,14 @@ func (t *memoryTurn) bindPrimary() bool {
 			return false
 		}
 	}
+	if ref, ok := m.refs[m.primary]; ok {
+		t.scope.retainReference(ref)
+	}
 	for _, hit := range m.hits {
 		if ref, ok := m.refs[hit.source]; ok {
+			if hit.source.Kind == "git" {
+				ref.revision = hit.Version
+			}
 			t.scope.retainReference(ref)
 		}
 	}

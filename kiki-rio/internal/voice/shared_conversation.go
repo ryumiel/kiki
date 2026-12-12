@@ -270,6 +270,11 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 			}
 		}
 	}
+	if history.scope != nil {
+		if held := history.scope.references.Load(); held != nil && slices.Equal(*held, references) {
+			references = nil // The selected scope already carries the entire dependency set.
+		}
+	}
 	if len(references) > 0 {
 		// Bind the restored context to every included checkout while
 		// keeping the original events independent.

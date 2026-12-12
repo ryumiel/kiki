@@ -45,6 +45,7 @@ type memorySource struct {
 	common       string
 	commonInfo   fs.FileInfo
 	checkoutInfo fs.FileInfo
+	adminPath    string
 }
 
 type memoryRegistry struct {
@@ -156,7 +157,7 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 			return nil, errMemory
 		}
 		if s.common != "" {
-			s.checkoutInfo, s.commonInfo = checkoutIdentity(s.Root, s.Kind == "directory")
+			s.checkoutInfo, s.commonInfo, s.adminPath = checkoutIdentity(s.Root, s.Kind == "directory")
 			expected, err := os.Stat(s.common)
 			if err != nil || s.commonInfo == nil || !os.SameFile(expected, s.commonInfo) {
 				return nil, errMemory
@@ -187,7 +188,7 @@ func (r *memoryRegistry) detectOverlaps() {
 		if s.Disabled {
 			if real, err := filepath.EvalSymlinks(roots[i]); err == nil {
 				roots[i] = real
-				_, common[i] = checkoutIdentity(real, s.Kind == "directory")
+				_, common[i], _ = checkoutIdentity(real, s.Kind == "directory")
 			}
 		}
 	}
