@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"strconv"
@@ -21,10 +22,18 @@ type memoryScope struct {
 func (m *memoryScope) valid() bool { return m == nil || !m.expired.Load() && m.registry.current() }
 
 type memoryTurn struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
 	scope   *memoryScope
 	lookup  *memoryLookup
 	pending bool
 	calls   int
+}
+
+func (t *memoryTurn) stopLookup() {
+	if t != nil && t.cancel != nil {
+		t.cancel()
+	}
 }
 
 type memoryCompletion struct {
@@ -116,7 +125,10 @@ func (s *voiceService) startMemory(g *generation, call *dcsToolCall) {
 	t.pending = true
 	t.calls++
 	g.response = ""
-	ctx := s.operation.ctx
+	if t.ctx == nil {
+		t.ctx, t.cancel = context.WithCancel(s.operation.ctx)
+	}
+	ctx := t.ctx
 	s.launch(func() {
 		result := t.lookup.call(ctx, call.Name, call.Arguments)
 		s.post(ctx, memoryCompletion{t, g, call, result})
@@ -168,6 +180,9 @@ func (s *voiceService) expireMemoryActivity() {
 	}
 	g := s.generation
 	active := g != nil && (g.memoryContext == scope || g.memory != nil && g.memory.scope == scope && g.memory.calls > 0)
+	if active {
+		g.memory.stopLookup()
+	}
 	if active && g.memory != nil && g.memory.pending {
 		// The proposal is terminal, and no continuation was submitted.
 		s.finishGeneration()
@@ -192,9 +207,6 @@ func (s *voiceService) expireMemoryActivity() {
 
 func (s *voiceService) rememberMemoryAnswer(g *generation, f providerFact) {
 	if m := g.memoryContext; m != nil && f.kind == factTerminal && !f.cancelled {
-		if f.part.item != "" && m.activity != "" {
-			s.rememberMemoryItem(g, f.part.item)
-		}
 		if m.activity == "" {
 			s.operation.generalMemory = m
 		}

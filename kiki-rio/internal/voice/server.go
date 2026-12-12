@@ -352,6 +352,10 @@ type inputLease struct {
 	cutoff             inputCutoff
 }
 
+type handoffFinal struct {
+	published, generalExchange bool
+}
+
 type pilotTurn struct {
 	generalExchange bool
 	origin          *voiceAttachment
@@ -374,7 +378,7 @@ type voiceOperation struct {
 	sharedID                     string
 	programASR                   bool // The provider session was set up to request ASR evidence.
 	programRetired               atomic.Bool
-	handoffPilotFinals           map[string]bool // false until the final is recorded for display
+	handoffPilotFinals           map[string]handoffFinal
 	dcsLast, dcsCurrent          *coreContext
 	dcsConfirmed                 *coreContext
 	dcsRetiredInstances          map[string]bool
@@ -1438,6 +1442,7 @@ func (g *generation) retireTools() {
 }
 
 func (g *generation) retire() {
+	g.memory.stopLookup()
 	g.retireTools()
 	g.retired = true
 }
@@ -2698,10 +2703,11 @@ func (s *voiceService) retirePilot() {
 
 func (s *voiceService) receivePilotFinal(f providerFact) {
 	if op := s.operation; op != nil {
-		if published, retained := op.handoffPilotFinals[f.item]; retained {
-			if !published && op.sharedID == s.shared.id {
-				op.handoffPilotFinals[f.item] = true
-				s.publishSharedRecord(object{"type": "transcript", "operation_id": op.state.id, "speaker": "pilot", "text": f.text, "final": true})
+		if pending, retained := op.handoffPilotFinals[f.item]; retained {
+			if !pending.published && op.sharedID == s.shared.id {
+				pending.published = true
+				op.handoffPilotFinals[f.item] = pending
+				s.recordExchange(object{"type": "transcript", "operation_id": op.state.id, "speaker": "pilot", "text": f.text, "final": true}, nil, pending.generalExchange)
 			}
 			return
 		}
@@ -2780,6 +2786,7 @@ func (s *voiceService) settleRetiredBaseResponse(g *generation, abandonedProposa
 
 func (s *voiceService) finishGeneration() {
 	if s.generation != nil {
+		s.generation.memory.stopLookup()
 		s.retireQueuedClockReads(s.generation)
 		if s.generation.clientTurn != nil {
 			s.generation.clientTurn.cancel()
@@ -2889,8 +2896,15 @@ func (s *voiceService) onProvider(f providerFact) {
 		s.lose()
 		return
 	}
-	if g.retired && g.response == f.response && f.kind == factTerminal {
-		s.rememberMemoryItem(g, f.part.item)
+	// Provider history includes text-only and cancelled items even when
+	// there is no audio part. Capture them before any terminal early return.
+	if g.response != "" && g.response == f.response && f.kind != factInvalid {
+		for _, id := range f.terminalIDs {
+			s.rememberMemoryItem(g, id)
+		}
+		if f.kind == factTerminal {
+			s.rememberMemoryItem(g, f.part.item)
+		}
 	}
 	if g.dcsRetirement != nil && g.retired && g.response != "" && g.response == f.response && f.terminalIDs != nil {
 		part := f.part

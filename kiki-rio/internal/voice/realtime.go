@@ -222,7 +222,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	}
 	route := a.route
 	if a.memory != nil && a.rioResult != nil {
-		if !a.memory.scope.valid() || !a.memory.lookup.verifyReply(ctx, a.rioResult.output) {
+		if !a.memory.scope.valid() || !a.memory.lookup.verifyReply(a.memory.ctx, a.rioResult.output) {
 			return context.Canceled
 		}
 		a.memoryEnabled = a.memory.lookup.available()
@@ -1292,6 +1292,8 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				} else if grokReply.decode(raw, h, grokItems, inputHistory.items, &fact) != nil ||
 					(dcs && fact.kind == factPCM && !rememberRealtimeDCSItem(dcsItems, inputHistory.items, fact.part.item, response, "message")) {
 					fact.kind = factInvalid
+				} else if fact.kind == factTerminal && grokReply.item != "" {
+					fact.terminalIDs = []string{grokReply.item}
 				}
 				break
 			}

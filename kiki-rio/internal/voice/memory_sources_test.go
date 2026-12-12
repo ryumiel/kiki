@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func memoryWrite(t *testing.T, path, text string) {
@@ -65,6 +66,8 @@ func TestMemorySnapshots(t *testing.T) {
 		s.Kind = "git"
 	}
 	r := memoryFixture(t, blue, green)
+	// Keep this snapshot identity test independent of Git process startup under CI load.
+	r.Limits.Millis = 60000
 	m := r.lookup("")
 	ctx := t.Context()
 	m.left.Calls = 3
@@ -74,7 +77,7 @@ func TestMemorySnapshots(t *testing.T) {
 	}
 	memoryWrite(t, filepath.Join(green.Root, "guide.md"), "uncommitted")
 	out := m.call(ctx, "memory_search", `{"query":"Lobby"}`)
-	hits := out["matches"].([]memoryHit)
+	hits, _ := out["matches"].([]memoryHit)
 	if len(hits) != 2 || hits[0].Title != "Station" || hits[1].Section != "Lobby" || hits[1].Source != "green" || hits[1].Path != "guide.md" || hits[1].Version != memoryGit(t, green.Root, "rev-parse", "HEAD") || hits[0].Version == hits[1].Version {
 		t.Fatal(out)
 	}
@@ -92,7 +95,8 @@ func TestMemorySnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	out = r.lookup("").call(ctx, "memory_search", `{"query":"bench"}`)
-	if out["partial"] != true || len(out["matches"].([]memoryHit)) != 1 {
+	hits, _ = out["matches"].([]memoryHit)
+	if out["partial"] != true || len(hits) != 1 {
 		t.Fatal(out)
 	}
 }
@@ -555,7 +559,7 @@ func TestMemoryReplacementContext(t *testing.T) {
 	transcript := func(speaker, text string) object {
 		return object{"type": "transcript", "speaker": speaker, "text": text, "final": true}
 	}
-	s.recordExchange(transcript("pilot", "Find the station document."), nil, true)
+
 	s.recordExchange(transcript("rio", "The station guide describes a green clock."), ordinary, true)
 	s.publishSharedRecord(object{"type": "outcome", "record": object{"text": "raw tool result"}})
 	s.recordExchange(transcript("rio", "obsolete detail"), scoped, true)
@@ -566,6 +570,18 @@ func TestMemoryReplacementContext(t *testing.T) {
 	a := &clientActivity{incarnation: newConversationID(), ctx: f.ctx, definition: &clientActivityDefinition{publication: &capabilityPublication{peer: p}}, detail: "live detail"}
 	a.media = clientActivityMedia{op: op, peer: p, epoch: p.epoch, id: 1}
 	s.current, s.operation, s.activities.client = p, op, a
+	op.sharedID = s.shared.id
+	for _, late := range []struct {
+		id, text string
+		general  bool
+	}{{"general", "Find the station document.", true}, {"scoped", "late detail", false}} {
+		s.pilot = &pilotTurn{origin: p, epoch: p.epoch, item: late.id, delivery: &deliveryEpoch{}, generalExchange: late.general}
+		if !s.retainHandoffPilotFinal(p) {
+			t.Fatal("handoff rejected")
+		}
+		s.receivePilotFinal(providerFact{item: late.id, text: late.text})
+		s.receivePilotFinal(providerFact{item: late.id, text: "duplicate detail"})
+	}
 	p.delivery = &deliveryState{sent: 4, itemVerified: true, activityOutput: &clientActivityOutput{activity: a, media: a.media, transcript: transcript("rio", "Tour completed.")}}
 	p.delivery.complete.Store(true)
 	s.clientActivityDrained(p)
@@ -637,5 +653,65 @@ func TestMemoryReplacementContext(t *testing.T) {
 	s.shared.restart()
 	if h := s.workingHistory(&voiceOperation{origin: p, sharedID: s.shared.id}); h.text != "" {
 		t.Fatal("New Conversation restored old context")
+	}
+}
+
+func TestMemoryVerifiedPrefix(t *testing.T) {
+	first := memoryStation(t, "blue", "blue bench")
+	lookup := memoryFixture(t, first, memoryStation(t, "green", "green bench")).lookup("")
+	out := lookup.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	info, err := os.Stat(filepath.Join(first.Root, "guide.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookup.left.Scan = int(info.Size())
+	ok := lookup.verifyReply(t.Context(), out)
+	hits, _ := out["matches"].([]memoryHit)
+	if !ok || out["partial"] != true || len(hits) != 1 || hits[0].Source != "blue" {
+		t.Fatal(out)
+	}
+}
+
+func TestMemoryGrokTextOnlyExpiry(t *testing.T) {
+	for _, retired := range []bool{false, true} {
+		m := &memoryScope{registry: memoryFixture(t), activity: "tour"}
+		adapter := &realtimeProvider{grok: true}
+		p := &voiceAttachment{attachment: &attachment{session: &conversation{}, send: func(object) error { return nil }}, epoch: &deliveryEpoch{}}
+		g := &generation{origin: p, epoch: p.epoch, token: 1, response: "reply", memoryContext: m, stop: func() {}, retired: retired}
+		s := &voiceService{current: p, generation: g, memoryScope: m, operation: &voiceOperation{memoryContext: m, provider: adapter}}
+		raw := []byte(`{"type":"response.done","response":{"id":"reply","status":"completed","output":[{"type":"message","id":"derived","role":"assistant","content":[{"type":"text","text":"scoped"}]}]}}`)
+		f := providerFact{token: 1, response: "reply"}
+		if err := new(grokResponse).finishDCS(raw, map[string]string{}, map[string]struct{}{}, &f); err != nil {
+			t.Fatal(err)
+		}
+		s.onProvider(f)
+		s.expireMemoryActivity()
+		if len(adapter.dcsHistory) != 1 || adapter.dcsHistory[0].part.item != "derived" {
+			t.Fatalf("retired=%v cleanup=%v", retired, adapter.dcsHistory)
+		}
+	}
+}
+
+func TestMemoryWorkerLifetime(t *testing.T) {
+	source := memoryStation(t, "blue", "blue bench")
+	source.Activity = "tour"
+	r := memoryFixture(t, source)
+	m := &memoryScope{registry: r, activity: "tour"}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	g := &generation{memory: &memoryTurn{lookup: r.lookup("tour"), scope: m}, stop: func() {}}
+	s := &voiceService{memoryScope: m, operation: &voiceOperation{ctx: ctx}, generation: g}
+	// No receiver for completion. Expiry alone must release the worker.
+	s.startMemory(g, &dcsToolCall{Name: "memory_search", Arguments: `{"query":"bench"}`, ItemID: "call"})
+	s.expireMemoryActivity()
+	done := make(chan struct{})
+	go func() { s.workers.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("lookup still waiting on operation lifetime")
+	}
+	if ctx.Err() != nil {
+		t.Fatal("closed operation")
 	}
 }

@@ -270,13 +270,14 @@ directories on the host.
 
 Use unique IDs of 1–64 letters, digits, underscores or hyphens. Omit
 `activity` for General. Supply an Activity ID for access only during that
-selection. A prefix selects one subtree. A Git root must be a checkout
-with Git on the host path and its own object store. Rio rejects linked object
-directories, linked object files and Git alternates. It reads the local HEAD
-commit and ignores uncommitted edits. A `primary` entry only reserves a Git root. Duplicate
-or overlapping registrations fail startup. Replace the configuration file
-atomically and restart Rio to apply new registrations. Replacement withdraws
-the running registry.
+selection. A prefix selects one subtree. For a checkout, install Git with
+`--no-lazy-fetch` support on the host path. Rio requires that option to
+keep object reads local. Use an independent object store without linked
+directories, linked object files or Git alternates. Rio reads the local
+HEAD commit and ignores uncommitted edits. A `primary` entry only reserves
+a Git root. Duplicate or overlapping registrations fail startup. Replace
+the configuration file atomically and restart Rio to apply new registrations.
+Replacement withdraws the running registry.
 
 The example shows the defaults. Omit any limits to use their defaults.
 Calls include retries and follow-ups. Set `calls` to 3 for a shorter

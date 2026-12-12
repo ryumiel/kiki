@@ -67,7 +67,7 @@ func (m *memoryLookup) available() bool {
 }
 
 func (m *memoryLookup) call(parent context.Context, name, args string) object {
-	if !m.available() || !m.registry.current() {
+	if parent.Err() != nil || !m.available() || !m.registry.current() {
 		return object{"partial": true}
 	}
 	m.left.Calls--
@@ -164,6 +164,10 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 	partial, found := false, false
 	remaining := m.left.Output - 48
 	for _, s := range m.sources {
+		if ctx.Err() != nil {
+			partial = true
+			break
+		}
 		if id != "" && s.ID != id {
 			continue
 		}
@@ -277,12 +281,18 @@ func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev strin
 	defer root.Close()
 	var walk func(string) error
 	walk = func(dir string) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		f, err := root.Open(dir)
 		if err != nil {
 			return err
 		}
 		defer f.Close()
 		for {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			entries, err := f.ReadDir(1)
 			if err == io.EOF {
 				return nil
@@ -321,19 +331,23 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 	ctx, cancel := context.WithTimeout(parent, m.timeLeft)
 	defer cancel()
 	defer func() { m.timeLeft -= time.Since(start) }()
+	hits, search := result["matches"].([]memoryHit)
+	var verified []memoryHit
 	partial := func() bool {
 		clear(result)
+		if search && len(verified) > 0 {
+			result["matches"] = verified
+		}
 		result["partial"] = true
 		m.timeLeft = 0
 		return parent.Err() == nil && m.registry.current()
 	}
-	hits, search := result["matches"].([]memoryHit)
 	if h, ok := result["citation"].(memoryHit); ok {
 		hits = []memoryHit{h}
 	}
 	revisions := map[*memorySource]string{}
 	versions := map[string]string{}
-	verified := hits[:0]
+	verified = hits[:0]
 	for _, h := range hits {
 		s := h.source
 		if s == nil || h.Generation != s.generation || !s.permits(h.Path) {

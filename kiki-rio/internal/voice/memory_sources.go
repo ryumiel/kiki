@@ -166,7 +166,7 @@ func (s *memorySource) permits(p string) bool {
 }
 
 func (s *memorySource) git(ctx context.Context, limit int, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-replace-objects", "--literal-pathspecs", "-C", s.Root}, args...)...)
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-lazy-fetch", "--no-replace-objects", "--literal-pathspecs", "-C", s.Root}, args...)...)
 	cmd.Env = []string{}
 	for _, v := range os.Environ() {
 		if !strings.HasPrefix(strings.ToUpper(v), "GIT_") {
@@ -241,6 +241,9 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 }
 
 func (s *memorySource) revision(ctx context.Context) (string, error) {
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
 	info, err := os.Stat(s.Root)
 	if err != nil || !os.SameFile(info, s.identity) || s.Kind == "primary" {
 		return "", errMemory
@@ -282,6 +285,9 @@ func (s *memorySource) document(ctx context.Context, path, rev string, limit int
 	var before fs.FileInfo
 	var name string
 	for part := range strings.SplitSeq(path, "/") {
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
 		name = filepath.Join(name, part)
 		info, err := root.Lstat(name)
 		before = info
@@ -294,6 +300,9 @@ func (s *memorySource) document(ctx context.Context, path, rev string, limit int
 			return nil, "", errMemory
 		}
 	}
+	if ctx.Err() != nil {
+		return nil, "", ctx.Err()
+	}
 	f, err := root.Open(name)
 	if err != nil {
 		return nil, "", errMemory
@@ -305,6 +314,9 @@ func (s *memorySource) document(ctx context.Context, path, rev string, limit int
 	}
 	if err != nil || !info.Mode().IsRegular() || !memorySingleLink(f, info) {
 		return nil, "", errMemory
+	}
+	if ctx.Err() != nil {
+		return nil, "", ctx.Err()
 	}
 	b, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	after, e := root.Lstat(name)
