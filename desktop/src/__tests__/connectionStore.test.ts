@@ -357,6 +357,75 @@ describe("connectionStore lifecycle and staged hydration", () => {
     expect(useFlightStore.getState().audioHealth?.rms_level).toBe(0.7);
   });
 
+  it.each([
+    "early",
+    "delayed",
+    "reconnect A",
+    "reconnect B",
+  ])("keeps the latest effect per field across B2 and B3 (%s)", async (mode) => {
+    mockHydration();
+    const lookup = deferred<UnifiedState>();
+    const b1 = instance("B", 1);
+    const b3 = { ...instance("B", 3), comms: makeRawComms() };
+    mockedGetState
+      .mockResolvedValueOnce(instance("A", 100))
+      .mockReturnValueOnce(lookup.promise)
+      .mockResolvedValue(b1);
+    cleanup = await useConnectionStore.getState().initialize();
+    if (mode.startsWith("reconnect")) {
+      emitEvent("core-heartbeat", null);
+      await vi.advanceTimersByTimeAsync(30_000);
+    }
+    emitEvent("world-model-changed", b1);
+    if (mode === "early") {
+      lookup.resolve(b1);
+      await flushPromises();
+    }
+    emitEvent("comms-changed", makeComms("Earlier"));
+    emitEvent("audio-health", makeAudioHealth(0.9));
+    emitEvent("world-model-changed", {
+      ...instance("B", 2),
+      audio: makeRawAudio(),
+    });
+    emitEvent("world-model-changed", b3);
+    if (mode !== "early")
+      lookup.resolve(mode === "reconnect A" ? instance("A", 100) : b1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useWorldStore.getState().coreState).toBe(b3);
+    expect(useFlightStore.getState().comms).toBeNull();
+    expect(useFlightStore.getState().audioHealth?.rms_level).toBe(0.7);
+  });
+
+  it.each([
+    false,
+    true,
+  ])("ignores the effects of a lower buffered revision (reconnect %s)", async (reconnect) => {
+    mockHydration();
+    const lookup = deferred<UnifiedState>();
+    const b3 = { ...instance("B", 3), audio: makeRawAudio({ rms_level: 0.6 }) };
+    mockedGetState
+      .mockResolvedValueOnce(instance("A", 100))
+      .mockReturnValueOnce(lookup.promise)
+      .mockResolvedValue(b3);
+    cleanup = await useConnectionStore.getState().initialize();
+    if (reconnect) {
+      emitEvent("core-heartbeat", null);
+      await vi.advanceTimersByTimeAsync(30_000);
+    }
+    emitEvent("world-model-changed", instance("B", 1));
+    emitEvent("comms-changed", makeComms("Focused"));
+    emitEvent("audio-health", makeAudioHealth(0.9));
+    emitEvent("world-model-changed", {
+      ...instance("B", 2),
+      audio: makeRawAudio(),
+    });
+    lookup.resolve(reconnect ? instance("A", 100) : b3);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useWorldStore.getState().coreState).toBe(b3);
+    expect(useFlightStore.getState().comms?.radios[0]?.name).toBe("Focused");
+    expect(useFlightStore.getState().audioHealth?.rms_level).toBe(0.9);
+  });
+
   it("orders focused effects around newer events from the replacement", async () => {
     mockHydration();
     const lookup = deferred<UnifiedState>();

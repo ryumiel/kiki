@@ -22,7 +22,7 @@ const MAX_RETRY_DELAY_MS = 30_000;
 type Phase = "idle" | "hydrating" | "connected" | "reconnecting";
 
 interface FocusedEvents {
-  comms?: CommsChangedPayload;
+  comms?: CommsChangedPayload | null;
   audioHealth?: AudioHealthPayload;
 }
 
@@ -131,16 +131,24 @@ function commitRawStateWithFocusedEffects(
 
 function bufferRaw(pending: PendingEvents, raw: UnifiedState) {
   const id = coreId(raw);
+  const current = useWorldStore.getState().coreState;
+  if (current && id === coreId(current) && raw.revision < current.revision)
+    return;
   pending.rawStates ??= new Map();
   const previous = pending.rawStates.get(id);
   if (previous && raw.revision < previous.raw.revision) return;
-  // Each instance keeps only focused fields its accepted event did not update.
-  // Legacy hydration keeps the original focused-event precedence.
-  pending.rawStates.set(id, {
+  // Fold effects in arrival order. A later raw event may leave either field
+  // untouched. Only the selected instance can publish the accumulated values.
+  const candidate = previous ?? {
     raw,
-    comms: !id || raw.comms ? pending.comms : undefined,
-    audioHealth: !id || !raw.audio ? pending.audioHealth : undefined,
-  });
+    comms: pending.comms,
+    audioHealth: pending.audioHealth,
+  };
+  candidate.raw = raw;
+  if (id && !raw.comms) candidate.comms = null;
+  if (id && raw.audio)
+    candidate.audioHealth = adaptAudioHealthSnapshot(raw.audio);
+  pending.rawStates.set(id, candidate);
 }
 
 function bufferFocused(pending: PendingEvents, update: FocusedEvents) {
@@ -149,6 +157,18 @@ function bufferFocused(pending: PendingEvents, update: FocusedEvents) {
   for (const candidate of pending.rawStates?.values() ?? []) {
     Object.assign(candidate, update);
   }
+}
+
+function commitBufferedRaw(
+  candidate: FocusedEvents & { raw: UnifiedState },
+  source: "snapshot" | "event",
+) {
+  const replay = () => applyPendingFocusedEvents(candidate);
+  // Legacy hydration gives focused events precedence over raw effects.
+  if (!coreId(candidate.raw)) {
+    return commitRawStateWithFocusedEffects(candidate.raw, source, replay);
+  }
+  return useWorldStore.getState().commitRawState(candidate.raw, replay, source);
 }
 
 function applyPendingEvents(
@@ -170,9 +190,8 @@ function applyPendingEvents(
   );
   if (candidate) {
     pendingFocusedAppliedBeforeRawCommit =
-      commitRawStateWithFocusedEffects(candidate.raw, "event", () =>
-        applyPendingFocusedEvents(candidate),
-      ) || pendingFocusedAppliedBeforeRawCommit;
+      commitBufferedRaw(candidate, "event") ||
+      pendingFocusedAppliedBeforeRawCommit;
   }
   if (pending.connectivity) {
     connectivityStore.applyConnectivityEvent(pending.connectivity, true);
@@ -196,7 +215,9 @@ function applyPendingEvents(
 
 function applyPendingFocusedEvents(pending: FocusedEvents) {
   const flightStore = useFlightStore.getState();
-  if (pending.comms) {
+  if (pending.comms === null) {
+    flightStore.clearComms();
+  } else if (pending.comms) {
     flightStore.applyCommsEvent(pending.comms, true);
   }
   if (pending.audioHealth) {
@@ -277,15 +298,13 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       const id = coreId(snapshot);
       if (!id || id === coreId(useWorldStore.getState().coreState)) return;
       const candidate = pending.rawStates?.get(id);
-      const next =
-        candidate && candidate.raw.revision >= snapshot.revision
-          ? candidate.raw
-          : snapshot;
-      // The displayed owner keeps its normal raw effects until a switch is
-      // confirmed. Replay focused events only for the replacement.
-      commitRawStateWithFocusedEffects(next, "snapshot", () => {
-        applyPendingFocusedEvents(candidate ?? pending);
-      });
+      if (candidate && candidate.raw.revision >= snapshot.revision) {
+        commitBufferedRaw(candidate, "snapshot");
+      } else {
+        commitRawStateWithFocusedEffects(snapshot, "snapshot", () =>
+          applyPendingFocusedEvents(pending),
+        );
+      }
     }
 
     function receiveRaw(raw: UnifiedState) {
