@@ -18,6 +18,7 @@ type assistantPart struct {
 }
 
 type providerFact struct {
+	memoryCall  bool
 	kind        providerFactKind
 	token       uint64
 	response    string
@@ -87,6 +88,9 @@ type providerActionID struct {
 }
 
 type providerAction struct {
+	memory         *memoryTurn
+	memoryEnabled  bool
+	memorySequence uint8
 	providerActionID
 	pcm               []byte
 	instructions      string

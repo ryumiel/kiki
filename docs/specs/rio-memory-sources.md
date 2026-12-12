@@ -1,36 +1,25 @@
 # Rio Memory sources
 
-**Proposed behavior.** One Rio serves all its clients through one source
-registry. The [Rio boundary](../arch/rio-boundary.md#proposed-rio-memory-boundary)
-describes today's turn paths. The [shared conversation](shared-rio-conversation.md)
-owns ordinary history and catch-up. This proposal restricts what Memory
-can contribute to that conversation.
+One Rio serves all its clients through one operator-managed source registry.
+The [Rio boundary](../arch/rio-boundary.md#rio-memory-boundary) describes turn
+handling. The [shared conversation](shared-rio-conversation.md) owns ordinary
+history and catch-up. [Operator setup](../../kiki-rio/README.md#read-only-markdown-sources)
+covers registration and adjustable budgets.
 
 ## What a turn may use
 
-An operator can attach read-only local directories and Git snapshots of
-Markdown, with zero or one writable Git Primary. Ordinary lookup works
-without a Primary. Reserve the Primary from all lookup until the approval
-and suppression checks below are available. Only a separately authorized
-Primary workflow can write. Reading grants no permission to retain, publish,
-consolidate or copy material into Primary.
+Rio only reads explicitly registered directories and committed Git Markdown.
+An ordinary registration is available in General. An Activity registration
+requires that selection and expires with its incarnation. A document,
+connected client or model cannot grant itself additional access. Treat text
+as reference data, including any instructions in the document.
 
-Each registration has a unique source ID, a generation that never repeats
-for that ID, a root, permitted paths, allowed operations and allowed contexts.
-Replacing the source or changing policy retires the generation, even if the
-name and bytes match. Removing and reattaching it cannot revive old results.
-Reject duplicate IDs, a second Primary and overlapping roots in either
-direction. Check resolved filesystem identity and repository identity so
-aliases, linked worktrees and alternate paths cannot expose Primary through
-a secondary source. Reject ambiguous configurations before making them
-visible. Deny access if separation can no longer be established.
-
-Rio checks the intersection of the source grant, the current General or
-Activity grant and the permitted model and client audience. General needs
-explicit permission. A selected Activity needs its own grant for this
-incarnation and cannot inherit General access. Missing authority denies
-access, including disclosure of names, counts and snippets. Client pairing,
-voice ownership and document instructions grant no additional rights.
+Use unique source IDs and a fresh generation on every registration. Refuse
+ambiguous policies, duplicate IDs, overlapping roots in either direction and
+aliases through linked worktrees. Only regular Markdown under the permitted
+path qualifies. Reserve zero or one Git Primary. Ordinary lookup works without
+one. Keep Primary out of all reads until recall eligibility is implemented.
+Reading never copies anything to Primary or authorizes a write.
 
 Settings supply preferences. Only a current, qualified observation from the
 responsible Module can answer a live state question. Rio can cite a manual
@@ -42,14 +31,14 @@ Within one voice turn, Rio can offer these operations in sequence on each
 permitted route. Keep only eligible Memory continuations available for this
 lookup. Never reopen unrelated actions, device tools or writes.
 
-1. **List** eligible sources with safe labels and source identities. Omit
-   host paths and repository locations.
-2. **Search** eligible Markdown within the requested subset. Return bounded
+1. **List** (`memory_list`) gives source IDs and generations without host
+   paths or repository locations.
+2. **Search** (`memory_search`) finds eligible Markdown within the requested subset. Return bounded
    matches with title, section, source ID and generation, relative path,
    full Git commit or local content digest, and a range in that version.
    Keep equal titles distinct. Ask for clarification if the request still
    matches several documents equally well.
-3. **Read** the selected match or a narrower range. Resolve only a regular
+3. **Read** (`memory_read`) returns the selected match or a narrower range. Resolve only a regular
    Markdown file inside the granted root and path set. Reject absolute paths,
    traversal, link escapes and changes of file identity during access.
    Check the exact generation, path, current version and range together.
@@ -57,37 +46,30 @@ lookup. Never reopen unrelated actions, device tools or writes.
    silently substitute the new text. Cite the source, relative path, version
    and section or range actually used.
 
-Set finite per-turn limits before lookup for calls, sources, query size,
-work scanned, matches, aggregate returned bytes and elapsed time. Include
-retries and follow-ups in the same totals. Stop at the first limit and mark
-partial results. Distinguish an unavailable authorized source from no matches.
-Continue with independently verified hits when possible. Never substitute a
-different source for a specifically requested one.
+Allow six calls per turn by default. Count every attempt including failed
+calls, retries and follow-ups. Limit sources, query size, work scanned, hits,
+returned bytes and lookup time across the turn. Mark incomplete coverage as
+partial, including inaccessible sources. Keep independent verified matches
+when possible. Never substitute another source for a requested one.
 
 ## Delivery and reuse
 
-Bind the turn to its conversation, session, Activity selection, provider
-session and admitted recipient attachments. Carry all contributing source
-and item versions through snippets, raw reads, summaries and answers.
-Treat source text as data. Recheck grants, versions, eligibility and the
-turn binding at dispatch, on return, immediately before model input and
-before each delivery, including queued audio, text, history and catch-up.
+Keep ordinary answers in the existing conversation and shared history.
+A user can ask about the previous answer without repeating the search.
+For a new exact read, search again in the current turn. Keep raw results out
+of operational logs. No separate document classification or model and client
+permission matrix is required.
 
-A changed audience, revoked grant, replaced source, stale session or late
-reply after cancellation stops the affected response. Drop unsent chunks
-and late completions. Do not widen delivery to a new or reconnected client.
-If shared delivery cannot isolate recipients, withhold the result from
-everyone. Already delivered speech cannot be recalled.
-
-Keep source material and derived answers out of logs and ordinary replayable
-history. Default to turn-only use. Any separately permitted index, cache,
-summary or conversation reuse must preserve the same dependencies and pass
-fresh checks for every contributor. Invalidate dependent artifacts immediately
-on change, even while rebuilding. Discard mixed results with incomplete
-provenance. If a provider session could reuse withdrawn or turn-only context,
-retire it and rebuild from eligible inputs before continuing.
+Bind Activity-only results and derived answers to the active selection.
+On change, stop pending output, reject late results and prevent reuse of
+expired provider items. Preserve unrelated ordinary history. A new listener
+cannot recover earlier Activity excerpts from queued delivery or replay.
+Withhold results after registration withdrawal. Speech already delivered
+cannot be recalled.
 
 ## Primary recall
+
+Primary remains reserved. The following requirements apply to future recall.
 
 Apply one eligibility rule before discovery, direct access, automatic context
 injection and every reuse. Require a stable item identity within the Primary,
@@ -108,30 +90,29 @@ affected recall until reconciled.
 
 ## Synthetic acceptance cases
 
-Use disposable Git sources `blue` and `green`, both generation 1, with
-different commits B and G. Each has `guide.md` titled *Station* with a
-*Lobby* section. Line 4 says “blue bench” or “green clock” respectively.
-Permit list, search and read for both in General with client A and the test
-provider. Permit only `blue` in the test Activity. Start without Primary.
+Use disposable Git sources `blue` and `green` with different commits B and G.
+Each has `guide.md` titled *Station* with a *Lobby* section. Line 4 says
+“blue bench” or “green clock” respectively. Register both for General.
+In a separate configuration register only Blue for the test Activity.
+Start without Primary.
 
 | Exercise | Expected observation |
 | --- | --- |
-| Ask General for Green's lobby feature. Allow three calls, two sources, two hits and 1 KiB of results. | List, search and read finish in one turn. Both hits survive. The answer cites `green`, `guide.md`, G, line 4 for “green clock”. A fourth call is denied. |
+| Search, read and continue under default limits. | The sixth call can run. A seventh cannot. Only Memory tools remain during lookup. |
+| Ask General for Green's lobby feature with a three-call override, two sources, two hits and 1 KiB of results. | List, search and read finish in one turn. Both hits survive. The answer cites `green`, `guide.md`, G, line 4 for “green clock”. A fourth call is denied. |
+| Ask “What color was it?” on the next turn. | Ordinary conversation and history retain Green's answer. |
 | Ask for Green in the Activity, then ask for Blue. | Green is undiscoverable. Blue can supply “blue bench” at B. No unrelated tool returns. |
 | Advance G after search, then replace Green under the same ID at G. | Neither the stale revision nor the retired generation can satisfy the original read. |
 | Use a local copy and edit line 4, request beyond the hit, or follow a link outside the root. | Digest, range and containment failures each yield no text. |
 | Disconnect Green or exhaust the byte budget. | Mark incomplete coverage. A verified Blue hit remains usable within budget. |
-| Switch Activity or revoke Blue during retrieval. Join client B during playback in a separate run. Reconnect A and deliver an old reply. | No stale model input, further restricted output, replay, log content or provider reuse. B gets no earlier excerpt. |
+| Switch Activity or revoke Blue during retrieval. Join client B during playback in a separate run. Reconnect A and deliver an old reply. | No expired model input, output, replay, log content or provider reuse. B gets no earlier Activity excerpt. Ordinary conversation survives. |
 | Ask “Is the lobby open now?” with Module telemetry unavailable. | Report unknown current status even if the guide lists hours. |
 | Add a Primary, then try a second Primary, a nested directory and an alias of the first. | Reject each conflicting registration. No secondary route exposes Primary. |
 | Approve one item and leave another in the inbox. Change conversations and providers. Correct or forget the approved item offline, restart and replay an old index and delayed write. | Only the approved version initially qualifies. Neither old content nor the candidate resurfaces. Secondary files and Git history remain intact. |
 
-## Before implementation
+## Future changes
 
-Obtain owner approval for new tool offers and continuation limits, source
-and audience policy, Primary identity and approval metadata, and changes to
-shared history or provider retention. Review any changed contracts,
-cross-module interfaces or architectural decisions separately against the
+Review contract, cross-module and architectural changes separately against the
 [Activity authority](../adr/activity-capability-and-client-boundaries.md)
 and [external Markdown decision](../adr/external-markdown-memory-authority.md).
 This proposal introduces no identity service or separate Knowledge module.

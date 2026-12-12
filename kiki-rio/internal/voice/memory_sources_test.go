@@ -1,0 +1,337 @@
+package voice
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func memoryWrite(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func memoryConfig(t *testing.T, sources ...*memorySource) string {
+	t.Helper()
+	name := filepath.Join(t.TempDir(), "sources.json")
+	raw, err := json.Marshal(object{"sources": sources})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, name, string(raw))
+	return name
+}
+
+func memoryFixture(t *testing.T, sources ...*memorySource) *memoryRegistry {
+	t.Helper()
+	r, err := loadMemory(t.Context(), memoryConfig(t, sources...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func memoryGit(t *testing.T, root string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
+	b, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("fixture git %v: %s", err, b)
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func memoryStation(t *testing.T, id, text string) *memorySource {
+	root := t.TempDir()
+	memoryWrite(t, filepath.Join(root, "guide.md"), "# Station\n\n## Lobby\n"+text+"\n")
+	return &memorySource{ID: id, Root: root, Kind: "directory"}
+}
+
+func TestMemorySnapshots(t *testing.T) {
+	blue := memoryStation(t, "blue", "blue bench")
+	green := memoryStation(t, "green", "green clock")
+	for _, s := range []*memorySource{blue, green} {
+		memoryGit(t, s.Root, "init", "-q")
+		memoryGit(t, s.Root, "add", "guide.md")
+		memoryGit(t, s.Root, "commit", "-qm", "station")
+		s.Kind = "git"
+	}
+	r := memoryFixture(t, blue, green)
+	m := r.lookup("")
+	ctx := t.Context()
+	m.left.Calls = 3
+	m.left.Output = 1024
+	if out := m.call(ctx, "memory_list", "{}"); len(out["sources"].([]object)) != 2 {
+		t.Fatal(out)
+	}
+	memoryWrite(t, filepath.Join(green.Root, "guide.md"), "uncommitted")
+	out := m.call(ctx, "memory_search", `{"query":"Lobby"}`)
+	hits := out["matches"].([]memoryHit)
+	if len(hits) != 2 || hits[0].Title != "Station" || hits[1].Section != "Lobby" || hits[1].Source != "green" || hits[1].Path != "guide.md" || hits[1].Version != memoryGit(t, green.Root, "rev-parse", "HEAD") || hits[0].Version == hits[1].Version {
+		t.Fatal(out)
+	}
+	out = m.call(ctx, "memory_read", `{"match":2,"first":4,"last":4}`)
+	if out["text"] != "green clock" || m.available() {
+		t.Fatal(out)
+	}
+	m = r.lookup("")
+	m.call(ctx, "memory_search", `{"source":"green","query":"clock"}`)
+	memoryGit(t, green.Root, "commit", "-qam", "changed")
+	if out = m.call(ctx, "memory_read", `{"match":1}`); out["error"] != "stale" {
+		t.Fatal(out)
+	}
+	if err := os.RemoveAll(filepath.Join(green.Root, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	out = r.lookup("").call(ctx, "memory_search", `{"query":"bench"}`)
+	if out["partial"] != true || len(out["matches"].([]memoryHit)) != 1 {
+		t.Fatal(out)
+	}
+}
+
+func TestMemoryBoundsAndRetirement(t *testing.T) {
+	s := memoryStation(t, "blue", "blue bench")
+	r := memoryFixture(t, s)
+	ctx := t.Context()
+	for _, limit := range []int{6, 3} {
+		m := r.lookup("")
+		if limit == 3 {
+			m.left.Calls = 3
+		}
+		for i := 0; i < limit; i++ {
+			if !m.available() {
+				t.Fatal(i)
+			}
+			if i == 0 {
+				m.call(ctx, "memory_search", "{}")
+			} else if m.call(ctx, "memory_list", "{}")["sources"] == nil {
+				t.Fatal(i)
+			}
+		}
+		if m.available() || m.call(ctx, "memory_list", "{}")["sources"] != nil {
+			t.Fatal("excess call")
+		}
+	}
+	m := r.lookup("")
+	m.left.Hits = 1
+	if out := m.call(ctx, "memory_search", `{"query":"o"}`); out["partial"] != true || len(m.hits) != 1 {
+		t.Fatal(out)
+	}
+	m = r.lookup("")
+	m.call(ctx, "memory_search", `{"query":"bench"}`)
+	if len(m.hits) != 1 || len(m.hits[0].Version) != 64 {
+		t.Fatal(m.hits)
+	}
+	if out := m.call(ctx, "memory_read", `{"match":1,"last":5}`); out["text"] != nil {
+		t.Fatal(out)
+	}
+	memoryWrite(t, filepath.Join(s.Root, "guide.md"), "replaced")
+	if out := m.call(ctx, "memory_read", `{"match":1}`); out["error"] != "stale" {
+		t.Fatal(out)
+	}
+	for _, path := range []string{"../guide.md", "/guide.md", "C:/guide.md", "test/../guide.md", ".git/guide.md"} {
+		if _, _, err := r.Sources[0].document(ctx, path, "", 128); err == nil {
+			t.Fatal(path)
+		}
+	}
+	if err := os.Symlink(filepath.Join(s.Root, "guide.md"), filepath.Join(s.Root, "alias.md")); err == nil {
+		if _, _, err := r.Sources[0].document(ctx, "alias.md", "", 128); err == nil {
+			t.Fatal("link")
+		}
+	}
+	outside := memoryStation(t, "outside", "hidden")
+	if err := os.Link(filepath.Join(outside.Root, "guide.md"), filepath.Join(s.Root, "hard.md")); err == nil {
+		if _, _, err := r.Sources[0].document(ctx, "hard.md", "", 128); err == nil {
+			t.Fatal("hard link")
+		}
+	}
+	memoryWrite(t, r.config, "{}")
+	if out := m.call(ctx, "memory_list", "{}"); out["sources"] != nil {
+		t.Fatal(out)
+	}
+}
+
+func TestMemoryPrimary(t *testing.T) {
+	p := memoryStation(t, "primary", "reserved")
+	p.Kind = "primary"
+	memoryGit(t, p.Root, "init", "-q")
+	memoryGit(t, p.Root, "add", "guide.md")
+	memoryGit(t, p.Root, "commit", "-qm", "reserved")
+	if memoryFixture(t, p).lookup("") != nil {
+		t.Fatal("exposed primary")
+	}
+	linked := filepath.Join(t.TempDir(), "linked")
+	memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
+	nested := filepath.Join(p.Root, "notes")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []*memorySource{{Kind: "primary", Root: linked, ID: "two"}, {Kind: "directory", Root: linked, ID: "linked"}, {Kind: "directory", Root: nested, ID: "nested"}, {Kind: "directory", Root: p.Root, ID: "alias"}} {
+		if _, err := loadMemory(t.Context(), memoryConfig(t, p, other)); err == nil {
+			t.Fatal(other)
+		}
+	}
+}
+
+func TestMemoryActivityExpiry(t *testing.T) {
+	activity := memoryStation(t, "blue", "bench")
+	activity.Activity = "tour"
+	r := memoryFixture(t, activity, memoryStation(t, "green", "clock"))
+	if r.lookup("").sources[0].ID != "green" || r.lookup("tour").sources[0].ID != "blue" || r.lookup("other") != nil {
+		t.Fatal("wrong grant")
+	}
+	p := &realtimeProvider{}
+	ordinary := &memoryScope{registry: r}
+	scoped := &memoryScope{registry: r, activity: "tour"}
+	op := &voiceOperation{provider: p, memoryItems: []string{"tool", "result", "answer"}, memoryContext: scoped, generalMemory: ordinary}
+	s := &voiceService{memory: r, memoryScope: scoped, operation: op}
+	s.shared.open()
+	s.publishMemoryRecord(object{"type": "transcript", "text": "clock"}, ordinary)
+	s.publishMemoryRecord(object{"type": "transcript", "text": "bench"}, scoped)
+	snapshot := s.shared.snapshot()
+	s.activitySelectionChanged()
+	if scoped.valid() || !ordinary.valid() || op.memoryContext != ordinary || len(p.dcsHistory) != 3 || !p.relayReadHistoryPending.Load() {
+		t.Fatal("provider context not pruned")
+	}
+	for i, event := range snapshot.history {
+		text := event.wire("conversation_history")["event"].(object)["text"]
+		if i == 0 && text != "clock" || i == 1 && text == "bench" {
+			t.Fatal(text)
+		}
+	}
+}
+
+func TestMemoryRealtime(t *testing.T) {
+	r := memoryFixture(t, memoryStation(t, "green", "green clock"))
+	t.Setenv("KIKI_RIO_MEMORY_CONFIG", r.config)
+	f := newRealtimeFixture(t, nil)
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	pcm := testPCM(4, 1)
+	sendTurn(p, op, 4, 1, pcm)
+	f.commit(pcm)
+	f.provider(f.committed("pilot-1"))
+	response := f.wsCommand("response.create")["response"].(object)
+	for i, name := range []string{"memory_search", "memory_read", "memory_list", "memory_list", "memory_list", "memory_list"} {
+		id := fmt.Sprintf("mem-%d", i)
+		args := "{}"
+		if i == 0 {
+			args = `{"query":"clock"}`
+		} else if i == 1 {
+			args = `{"match":1}`
+		}
+		f.provider(object{"type": "response.created", "response": object{"id": id, "metadata": response["metadata"]}})
+		f.provider(object{"type": "response.done", "response": object{"id": id, "status": "completed", "output": []object{{"id": "item-" + id, "type": "function_call", "status": "completed", "call_id": "call-" + id, "name": name, "arguments": args}}}})
+		item := f.wsCommand("conversation.item.create")["item"].(object)
+		if i == 1 && !strings.Contains(item["output"].(string), "green clock") {
+			t.Fatal(item)
+		}
+		response = f.wsCommand("response.create")["response"].(object)
+		tools, _ := response["tools"].([]any)
+		if i < 5 && len(tools) != 3 || i == 5 && len(tools) != 0 {
+			t.Fatal(response)
+		}
+		for _, tool := range tools {
+			if !memoryName(tool.(object)["name"].(string)) {
+				t.Fatal(tool)
+			}
+		}
+	}
+	p.reply(5)
+	f.provider(object{"type": "response.created", "response": object{"id": "answer", "metadata": response["metadata"]}})
+	f.provider(responsePCM("answer", pcm))
+	p.status(op, false, true)
+	id := p.read("output_audio")["output_id"]
+	f.provider(responsePartDone("answer"))
+	terminal := responseTerminal("answer")
+	terminal["response"].(object)["output"].([]object)[0]["content"].([]object)[0]["transcript"] = "The lobby has a green clock."
+	f.provider(terminal)
+	p.read("transcript")
+	p.read("output_done")
+	p.send(object{"type": "playback", "operation_id": op, "output_id": id, "state": "complete", "played_samples": 4})
+	p.status(op, false, false)
+	sendTurn(p, op, 6, 2, pcm)
+	f.create(pcm)
+	p.reply(7)
+}
+
+func TestMemoryGrokConfiguredOverride(t *testing.T) {
+	source := memoryStation(t, "green", "green clock")
+	name := memoryConfig(t, source)
+	raw, _ := json.Marshal(object{"sources": []*memorySource{source}, "limits": object{"calls": 3}})
+	memoryWrite(t, name, string(raw))
+	t.Setenv("KIKI_RIO_MEMORY_CONFIG", name)
+	f := newGrokFixture(t, nil, nil)
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	sendTurn(p, op, 4, 1, testPCM(4, 1))
+	f.wsCommand("input_audio_buffer.append")
+	f.wsCommand("session.update")
+	f.wsCommand("input_audio_buffer.commit")
+	f.provider(object{"type": "input_audio_buffer.committed", "item_id": "pilot"})
+	for i, tool := range []string{"memory_list", "memory_search", "memory_read"} {
+		id := fmt.Sprintf("m-%d", i)
+		args := []string{"{}", `{"query":"clock"}`, `{"match":1}`}[i]
+		f.provider(object{"type": "response.created", "response": object{"id": id}})
+		f.provider(object{"type": "response.function_call_arguments.done", "response_id": id, "name": tool, "call_id": "call-" + id, "arguments": args})
+		f.provider(object{"type": "response.done", "response_id": id, "response": object{"id": id, "status": "completed", "output": []object{{"id": "item-" + id, "type": "function_call", "status": "completed", "call_id": "call-" + id, "name": tool, "arguments": args}}}})
+		session := f.wsCommand("session.update")["session"].(object)
+		tools := session["tools"].([]any)
+		if i == 2 && len(tools) != 0 || i < 2 && len(tools) != 3 {
+			t.Fatal(session)
+		}
+		result := f.wsCommand("conversation.item.create")["item"].(object)
+		if i == 2 && !strings.Contains(result["output"].(string), "green clock") {
+			t.Fatal(result)
+		}
+		f.wsCommand("response.create")
+	}
+}
+
+func TestMemoryQueuedResultAndJoin(t *testing.T) {
+	source := memoryStation(t, "blue", "blue bench")
+	source.Activity = "tour"
+	r := memoryFixture(t, source)
+	s := &voiceService{memory: r, peers: make(map[*voiceAttachment]struct{})}
+	s.activities.selection.id = "tour"
+	s.config.mode = "general"
+	s.shared.open()
+	peer := func() *voiceAttachment {
+		p := &voiceAttachment{attachment: &attachment{}, out: make(chan deliveryItem, 2)}
+		p.hello = true
+		p.shared = true
+		s.peers[p] = struct{}{}
+		return p
+	}
+	original := peer()
+	turn := s.admitMemory(&inputLease{})
+	lookup := turn.lookup
+	ctx := t.Context()
+	lookup.call(ctx, "memory_search", `{"query":"bench"}`)
+	reply := lookup.call(ctx, "memory_read", `{"match":1}`)
+	if !lookup.verifyReply(ctx, reply) {
+		t.Fatal(reply)
+	}
+	joining := peer()
+	s.publishMemoryRecord(object{"type": "transcript", "text": "blue bench"}, turn.scope)
+	if (<-original.out).message["event"].(object)["text"] != "blue bench" || (<-joining.out).message["event"].(object)["text"] == "blue bench" {
+		t.Fatal("audience changed")
+	}
+	snapshot := s.shared.snapshot()
+	memoryWrite(t, filepath.Join(source.Root, "guide.md"), "changed")
+	if lookup.verifyReply(ctx, reply) {
+		t.Fatal("stale result entered provider")
+	}
+	memoryWrite(t, r.config, "{}")
+	if turn.scope.valid() || snapshot.history[0].wire("conversation_history")["event"].(object)["text"] == "blue bench" {
+		t.Fatal("retired registration replayed")
+	}
+}

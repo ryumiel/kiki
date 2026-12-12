@@ -43,6 +43,7 @@ func (s sharedState) wire() object {
 }
 
 type sharedEvent struct {
+	memory    *memoryScope
 	id        string
 	seq       uint64
 	payload   object
@@ -50,6 +51,9 @@ type sharedEvent struct {
 }
 
 func (e sharedEvent) wire(kind string) object {
+	if !e.memory.valid() || e.memory != nil && e.memory.activity != "" && kind == "conversation_history" {
+		e.payload = expiredMemoryTranscript(e.payload)
+	}
 	return object{"type": kind, "conversation_id": e.id, "seq": strconv.FormatUint(e.seq, 10), "event": e.payload}
 }
 

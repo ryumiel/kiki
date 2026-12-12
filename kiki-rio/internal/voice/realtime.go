@@ -95,20 +95,21 @@ type realtimeProvider struct {
 }
 
 type realtimeCreate struct {
-	route                realtimeTurnRoute
-	token                uint64
-	dcsFirst             bool
-	followup             bool
-	readFollowup         bool
-	sequence             uint8
-	endTool              bool
-	clockTool            bool
-	clockResult          bool
-	localProposals       map[string]interaction.ProposalCategory
-	registeredDefinition *interaction.Definition
-	rioResult            bool
-	programTool          bool
-	announcement         bool
+	memoryOffered, memoryFollowup bool
+	route                         realtimeTurnRoute
+	token                         uint64
+	dcsFirst                      bool
+	followup                      bool
+	readFollowup                  bool
+	sequence                      uint8
+	endTool                       bool
+	clockTool                     bool
+	clockResult                   bool
+	localProposals                map[string]interaction.ProposalCategory
+	registeredDefinition          *interaction.Definition
+	rioResult                     bool
+	programTool                   bool
+	announcement                  bool
 }
 
 func (c *realtimeCreate) definition(action providerAction) interaction.Definition {
@@ -129,6 +130,9 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 		c.registeredDefinition = &definition
 	} else if action.defineInteraction != nil {
 		definition = action.defineInteraction(admitted)
+	}
+	if action.memory != nil && (admitted == nil || !admitted.Registered || definition.Revision != "" || admitted.AllowApplicationOffers) {
+		c.memoryOffered = memoryOffers(&definition, c.memoryFollowup, action.memoryEnabled && action.memory.scope.valid())
 	}
 	c.endTool, c.clockTool = definition.End, definition.Clock
 	c.programTool = c.programTool || definition.Program
@@ -222,6 +226,11 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if a.rioResult != nil {
 		create.rioResult = true
 		create.sequence = 2
+		if a.memory != nil {
+			create.memoryFollowup = true
+			create.sequence = a.memorySequence
+			create.readFollowup = a.memoryEnabled
+		}
 	}
 	resultScope := unscopedResult
 	if create.followup && route != nil {
@@ -272,6 +281,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		}
 		if create.rioResult {
 			metadata["rio_tool_result"] = "true"
+			if create.memoryFollowup {
+				metadata["memory_sequence"] = memorySequence(create.sequence)
+			}
 			response["tool_choice"] = "none"
 		}
 		if route != nil {
@@ -412,12 +424,15 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			return nil
 		}
 	}
-	if p.grok && a.rioResult != nil && dcs != nil && dcs.base != nil {
+	if p.grok && a.rioResult != nil && (a.memory != nil || dcs != nil && dcs.base != nil) {
 		if err := p.configureGrokTurn(ctx, create.eventID()+"-config", create.definition(a)); err != nil {
 			return err
 		}
 	}
-	if started, err := claimRealtimeResponse(a, create.followup); !started {
+	if a.memory != nil && !a.memory.scope.valid() {
+		return context.Canceled
+	}
+	if started, err := claimRealtimeResponse(a, create.followup || create.memoryFollowup); !started {
 		return err
 	}
 	if a.clockResult != nil {
@@ -426,6 +441,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		}
 	}
 	if a.rioResult != nil {
+		if a.memory != nil && (!a.memory.lookup.verifyReply(ctx, a.rioResult.output) || !a.memory.scope.valid()) {
+			return context.Canceled
+		}
 		if err := p.writeToolReply(ctx, a.rioResult); err != nil {
 			return err
 		}
@@ -435,6 +453,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	}
 	switch a.kind {
 	case providerCreate:
+		if a.memory != nil && !a.memory.scope.valid() {
+			return context.Canceled
+		}
 		p.expected.Store(&create)
 	case providerCommit, providerClear:
 		if p.grok && a.kind == providerCommit {
@@ -1099,7 +1120,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				if json.Unmarshal(h.Response.Metadata, &metadata) != nil || metadata["turn"] != strconv.FormatUint(expected, 10) ||
 					(metadata["dcs_tool_result"] == "true") != create.followup ||
 					(metadata["device_clock_result"] == "true") != create.clockResult ||
-					(metadata["rio_tool_result"] == "true") != create.rioResult ||
+					(metadata["rio_tool_result"] == "true") != create.rioResult || create.memoryFollowup && metadata["memory_sequence"] != memorySequence(create.sequence) ||
 					(!create.clockResult && !create.rioResult && !create.matchesReadSequence(metadata)) {
 					continue
 				}
@@ -1209,6 +1230,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 						if (!local && !create.route.bindCall(fact.tool)) || !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
 							fact.kind = factInvalid
 						} else if local {
+							fact.memoryCall = create.memoryOffered && memoryName(fact.tool.Name)
 							fact.kind = factRioConversationTool
 						}
 					}
@@ -1231,6 +1253,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					}
 					fact.terminalIDs = ids
 				}
+				fact.memoryCall = create.memoryOffered && memoryName(fact.tool.Name)
 				fact.kind = factRioConversationTool
 				clockTerminalAccepted = true
 				break
@@ -1294,7 +1317,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				fact.kind = factInvalid
 				break
 			}
-			if dcsTerminal && (create.dcsFirst || create.readFollowup) && terminalStatus != "cancelled" {
+			if dcsTerminal && !create.memoryFollowup && (create.dcsFirst || create.readFollowup) && terminalStatus != "cancelled" {
 				call, err := decodeRealtimeCall(raw, &fact, create.route.bindCall)
 				if err != nil {
 					fact.kind = factInvalid
@@ -1425,7 +1448,7 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 		(m["turn"] != strconv.FormatUint(create.token, 10) ||
 			(m["dcs_tool_result"] == "true") != create.followup ||
 			(m["device_clock_result"] == "true") != create.clockResult ||
-			(m["rio_tool_result"] == "true") != create.rioResult ||
+			(m["rio_tool_result"] == "true") != create.rioResult || create.memoryFollowup && m["memory_sequence"] != memorySequence(create.sequence) ||
 			(!create.clockResult && !create.rioResult && !create.matchesReadSequence(m))) {
 		return nil, errRealtime
 	}

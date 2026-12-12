@@ -56,8 +56,16 @@ func (s *voiceService) subscribeShared(peer *voiceAttachment) error {
 	return peer.enqueue(deliveryItem{recovery: recovery})
 }
 
-func (s *voiceService) publishSharedRecord(payload object) {
+func expiredMemoryTranscript(payload object) object {
+	p := maps.Clone(payload)
+	p["text"] = "[Memory unavailable]"
+	return p
+}
+func (s *voiceService) publishSharedRecord(payload object) { s.publishMemoryRecord(payload, nil) }
+func (s *voiceService) publishMemoryRecord(payload object, m *memoryScope) {
 	if event, ok := s.shared.append(payload); ok {
+		event.memory = m
+		s.shared.history[len(s.shared.history)-1].memory = m
 		s.deliverSharedEvent(event)
 	}
 }
@@ -67,7 +75,16 @@ func (s *voiceService) deliverSharedEvent(event sharedEvent) {
 	for peer := range s.peers {
 		if peer.shared && peer.hello {
 			message := event.forPeer(peer.activityModelAudio()).wire("conversation_event")
-			if err := peer.send(message); err != nil {
+			var err error
+			if event.memory != nil {
+				if event.memory.activity != "" && !event.memory.audience[peer] {
+					message["event"] = expiredMemoryTranscript(event.payload)
+				}
+				err = peer.enqueue(deliveryItem{message: message, sharedMemory: event.memory})
+			} else {
+				err = peer.send(message)
+			}
+			if err != nil {
 				failed = append(failed, peer)
 			}
 		}
