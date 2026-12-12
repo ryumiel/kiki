@@ -178,6 +178,7 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 		rev, err := src.revision(ctx)
 		stale := object{"error": "stale"}
 		if err != nil || src.generation != h.Generation || rev != "" && rev != h.Version {
+			m.hits[h.Match-1] = memoryHit{}
 			return stale
 		}
 		b, version, err := src.document(ctx, h.Path, rev, m.left.Scan)
@@ -189,6 +190,7 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 			return object{"partial": true, "error": "unavailable"}
 		}
 		if current, e := src.revision(ctx); e != nil || current != rev || version != h.Version {
+			m.hits[h.Match-1] = memoryHit{}
 			return stale
 		}
 		lines := strings.Split(string(b), "\n")
@@ -381,6 +383,9 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 		return parent.Err() == nil && m.registry.current()
 	}
 	if h, ok := result["citation"].(memoryHit); ok {
+		if h.Match < 1 || h.Match > len(m.hits) || m.hits[h.Match-1].source != h.source {
+			return false
+		}
 		hits = []memoryHit{h}
 	}
 	revisions := map[*memorySource]string{}
@@ -449,6 +454,7 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 			result["matches"] = verified
 			result["partial"] = true
 		} else {
+			m.hits[hits[0].Match-1] = memoryHit{}
 			result["error"] = "stale"
 		}
 	}
