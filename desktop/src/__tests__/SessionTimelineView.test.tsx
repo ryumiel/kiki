@@ -369,49 +369,134 @@ describe("SessionTimelineView — filter chips", () => {
 });
 
 describe("SessionTimelineView — search", () => {
-  it("filters events by search query", async () => {
-    const evt1 = makeActionEvent("tool_dispatched", {
-      trace_id: "t1",
-      intent_id: "COMMS.REQUEST_TAKEOFF",
-    });
-    const evt2 = makeActionEvent("tool_dispatched", {
-      trace_id: "t2",
-      intent_id: "ATC.TAXI_TO_RUNWAY",
-    });
-    await act(async () => {
-      useSessionStore.setState({ actionOutcomeEvents: [evt1, evt2] });
-    });
-    render(<SessionTimelineView />);
+  type Page = Awaited<ReturnType<typeof getSessionEvents>>;
+  const more = "Load more historical events";
+  const loading = "Loading historical events...";
 
-    fireEvent.change(screen.getByPlaceholderText("Search timeline..."), {
-      target: { value: "COMMS" },
-    });
-
-    // Both events should initially be visible; after debounce (or direct state update),
-    // only COMMS should show. We test that the search input updates correctly.
-    const input = screen.getByPlaceholderText(
-      "Search timeline...",
-    ) as HTMLInputElement;
-    expect(input.value).toBe("COMMS");
+  beforeEach(() => {
+    vi.useFakeTimers();
   });
 
-  it("shows no-results message when search matches nothing", async () => {
-    const evt = makeActionEvent("tool_dispatched", {
-      trace_id: "t99",
-      intent_id: "COMMS.FOO",
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function page(label: string, count = 1): Page {
+    return Array.from({ length: count }, (_, i) => ({
+      kind: "Error",
+      message: label + "-" + i,
+      timestamp_ms: 1000 + i,
+    }));
+  }
+
+  function nextRequest() {
+    let resolve!: (rows: Page) => void;
+    let reject!: (reason: Error) => void;
+    const promise = new Promise<Page>((done, fail) => {
+      resolve = done;
+      reject = fail;
     });
-    await act(async () => {
-      useSessionStore.setState({ actionOutcomeEvents: [evt] });
+    vi.mocked(getSessionEvents).mockReturnValueOnce(promise);
+    return { resolve, reject };
+  }
+
+  async function search(query: string) {
+    const request = nextRequest();
+    fireEvent.change(screen.getByPlaceholderText("Search timeline..."), {
+      target: { value: query },
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(getSessionEvents).toHaveBeenLastCalledWith(undefined, query, 0, 50);
+    return request;
+  }
+
+  it("filters live events and shows the empty state after debounce", async () => {
+    useSessionStore.setState({
+      actionOutcomeEvents: [
+        makeActionEvent("tool_dispatched", {
+          trace_id: "t1",
+          intent_id: "COMMS.FOO",
+        }),
+        makeActionEvent("tool_dispatched", {
+          trace_id: "t2",
+          intent_id: "ATC.BAR",
+        }),
+      ],
     });
     render(<SessionTimelineView />);
-    fireEvent.change(screen.getByPlaceholderText("Search timeline..."), {
-      target: { value: "xyzzy-no-match-12345" },
-    });
-    // After debounce, debouncedSearch updates — for test we just check input updates
-    const input = screen.getByPlaceholderText(
-      "Search timeline...",
-    ) as HTMLInputElement;
-    expect(input.value).toBe("xyzzy-no-match-12345");
+    expect(screen.getByText(/ATC.BAR/)).toBeDefined();
+    const first = await search("COMMS");
+    await act(async () => first.resolve([]));
+    expect(screen.getByText(/COMMS.FOO/)).toBeDefined();
+    expect(screen.queryByText(/ATC.BAR/)).toBeNull();
+    const second = await search("absent");
+    await act(async () => second.resolve([]));
+    expect(screen.getByText("No events match your search.")).toBeDefined();
+  });
+
+  it("keeps the latest full page and offset after a stale first page", async () => {
+    render(<SessionTimelineView />);
+    const a = await search("alpha");
+    const b = await search("beta");
+    await act(async () => b.resolve(page("beta", 50)));
+    await act(async () => a.resolve(page("alpha")));
+    expect(screen.getByText(/beta-49/)).toBeDefined();
+    expect(screen.getByText(/Showing 50 historical events/)).toBeDefined();
+    const last = nextRequest();
+    fireEvent.click(screen.getByText(more));
+    expect(getSessionEvents).toHaveBeenLastCalledWith(
+      undefined,
+      "beta",
+      50,
+      50,
+    );
+    await act(async () => last.resolve(page("beta-last")));
+    expect(screen.getByText(/beta-last/)).toBeDefined();
+    expect(screen.queryByText(more)).toBeNull();
+  });
+
+  it("keeps loading through stale failures and reports the current failure", async () => {
+    render(<SessionTimelineView />);
+    const a = await search("alpha");
+    const b = await search("beta");
+    await act(async () => a.reject(new Error("old failure")));
+    expect(screen.queryByText(/old failure/)).toBeNull();
+    expect(screen.getByText(loading)).toBeDefined();
+    await act(async () => b.reject(new Error("current failure")));
+    expect(screen.getByText(/current failure/)).toBeDefined();
+    expect(screen.queryByText(loading)).toBeNull();
+  });
+
+  it("discards an older search's pending additional page", async () => {
+    render(<SessionTimelineView />);
+    const a = await search("alpha");
+    await act(async () => a.resolve(page("alpha", 50)));
+    const append = nextRequest();
+    fireEvent.click(screen.getByText(more));
+    expect(getSessionEvents).toHaveBeenLastCalledWith(
+      undefined,
+      "alpha",
+      50,
+      50,
+    );
+    const b = await search("beta");
+    await act(async () => b.resolve(page("beta", 50)));
+    await act(async () => append.resolve(page("alpha-beta-stale")));
+    expect(screen.queryByText(/alpha-beta-stale/)).toBeNull();
+    expect(screen.getByText(/beta-49/)).toBeDefined();
+    expect(screen.getByText(more)).toBeDefined();
+  });
+
+  it("distinguishes repeated searches for the same text", async () => {
+    render(<SessionTimelineView />);
+    const first = await search("alpha");
+    const middle = await search("beta");
+    const last = await search("alpha");
+    await act(async () => last.resolve(page("alpha-new")));
+    await act(async () => middle.resolve([]));
+    await act(async () => first.resolve(page("alpha-old")));
+    expect(screen.getByText(/alpha-new/)).toBeDefined();
+    expect(screen.queryByText(/alpha-old/)).toBeNull();
   });
 });
 

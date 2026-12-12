@@ -383,9 +383,13 @@ export const SessionTimelineView: React.FC = () => {
     };
   }, [searchQuery]);
 
-  // Load historical events (initial + paginated)
+  // Only the latest request may update history, including errors and loading.
+  // A repeated search term or a pending older page must not reclaim ownership.
+  const latestRequest = useRef<symbol | null>(null);
   const loadHistorical = useCallback(
     async (offset: number, reset: boolean) => {
+      const request = Symbol();
+      latestRequest.current = request;
       setLoadingHistorical(true);
       setHistoricalError(null);
       try {
@@ -395,15 +399,16 @@ export const SessionTimelineView: React.FC = () => {
           offset,
           PAGE_SIZE,
         );
+        if (latestRequest.current !== request) return;
         setHistoricalEvents((prev) =>
           reset ? results : [...prev, ...results],
         );
         setHasMore(results.length === PAGE_SIZE);
         setHistoricalOffset(offset + results.length);
       } catch (e) {
-        setHistoricalError(String(e));
+        if (latestRequest.current === request) setHistoricalError(String(e));
       } finally {
-        setLoadingHistorical(false);
+        if (latestRequest.current === request) setLoadingHistorical(false);
       }
     },
     [debouncedSearch],
@@ -415,6 +420,9 @@ export const SessionTimelineView: React.FC = () => {
     setHistoricalEvents([]);
     setHasMore(true);
     loadHistorical(0, true);
+    return () => {
+      latestRequest.current = null;
+    };
   }, [loadHistorical]);
 
   // Convert live session events to timeline entries.
