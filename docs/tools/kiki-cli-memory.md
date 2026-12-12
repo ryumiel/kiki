@@ -150,13 +150,18 @@ test process. No preference repository or publisher is required.
 
 ```sh
 cargo test --locked -p kiki-desktop --bin kiki-desktop typed_preference_admission_keeps_snapshot_a_after_snapshot_b_refresh
+# Windows only
+cargo test --locked -p kiki-desktop --bin kiki-desktop owned_start_keeps_its_token_across_general_registration
+# macOS only
 cargo test --locked -p kiki-desktop --bin kiki-desktop v3_start_snapshots_prompts_for_general_and_dcs_only
+# Both platforms
 go -C kiki-rio test ./cmd/kiki-rio -run 'Test(CommandProtectedProviderDispatch|ProtectedRealtimeRejectsLegacyMemoryConfig|RetiredLaunchersRejectBeforeProviderSetup)$' -v
 ```
 
-Check that each Rust filter runs one test. The first supplies synthetic
-revisions and checks that admission retains A after refresh to B. The second
-checks prompt capture at Start. The Go tests exercise provider dispatch with
+Check that each applicable Rust filter runs one test. The first supplies
+synthetic revisions and checks that admission retains A after refresh to B.
+Windows checks the Start token across General registration. macOS checks
+prompt capture at Start. The Go tests exercise provider dispatch with
 injected configuration, rejection of the legacy realtime setting and the
 retired command diagnostic. These tests do not exercise app persistence.
 
