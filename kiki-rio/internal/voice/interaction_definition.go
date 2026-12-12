@@ -43,6 +43,9 @@ func (s *voiceService) providerInteraction(op *voiceOperation, action providerAc
 			route, _ := action.route.(*dcsTurn)
 			if action.route == nil || route != nil && (route.base != nil || route.catalog != nil && route.catalog.generalActivity && !route.catalog.registered) {
 				d.Instructions = kikiapp.GeneralInstructions(action.general.Settings)
+				if route != nil && route.previousTimerID != "" && admitted != nil && admitted.First {
+					d.Instructions += "\nThe preceding turn started an elapsed timer with timer_id " + route.previousTimerID + "."
+				}
 			} else {
 				d.Instructions += kikiapp.ActivityDetail(action.general.Settings)
 			}

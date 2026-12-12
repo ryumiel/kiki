@@ -32,6 +32,7 @@ type providerFact struct {
 	edit        historyEdit
 	afterWrite  bool
 	tool        *dcsToolCall
+	endCall     string
 	clockCall   string
 	program     *savedProgramProposal
 	reliableASR bool

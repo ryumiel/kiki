@@ -27,6 +27,9 @@ func DCSInstructions(turn DCSContext) string {
 	if turn.Personal {
 		policy = PersonalInstructions
 	}
+	if turn.Preferences["user_profile"] != nil || turn.Preferences["ai_persona"] != nil {
+		policy += "\n" + personalToolPolicy
+	}
 	for _, preference := range []struct{ key, title string }{{"user_profile", "User profile"}, {"ai_persona", "AI persona"}} {
 		if value, _ := turn.Preferences[preference.key].(string); value != "" {
 			policy += "\n" + preference.title + ":\n" + value

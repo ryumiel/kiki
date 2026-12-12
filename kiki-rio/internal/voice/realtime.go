@@ -1346,12 +1346,9 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				continue
 			}
 			if h.Type == "response.done" && len(create.localProposals) != 0 && decodeLocalProposal(raw, &fact, create.localProposals) {
-				if !dcs && create.memoryOffered && memoryName(fact.tool.Name) {
-					if _, duplicate := seenCalls[fact.tool.CallID]; duplicate || len(seenCalls) >= maxRealtimeResponses {
-						fact.kind = factInvalid
-						break
-					}
-					seenCalls[fact.tool.CallID] = struct{}{}
+				if !dcs && !claimCallID(seenCalls, fact.tool.CallID) {
+					fact.kind = factInvalid
+					break
 				}
 				if dcs {
 					ids, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items)
@@ -1374,6 +1371,17 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				if _, reused := endAssistantItems[fact.item]; reused ||
 					(fact.item != "" && len(endAssistantItems) == maxRealtimeResponses) {
 					continue
+				}
+				// Scoped clock and program calls are claimed by acceptDCSTool below.
+				id := fact.endCall
+				if !dcs && fact.kind == factDeviceClock {
+					id = fact.clockCall
+				} else if !dcs && fact.kind == factSavedProgram {
+					id = fact.program.callID
+				}
+				if id != "" && !claimCallID(seenCalls, id) {
+					fact.kind = factInvalid
+					break
 				}
 				if dcs {
 					if settlement.terminal {
@@ -1640,6 +1648,16 @@ func decodeOfferedCall(raw []byte, fact *providerFact, admit func(*dcsToolCall) 
 		}
 	}
 	return nil, nil
+}
+
+// Unscoped calls cannot reuse an earlier result. Scoped reads have their
+// own cache and replay rules in acceptDCSTool.
+func claimCallID(seen map[string]struct{}, id string) bool {
+	if _, spent := seen[id]; spent || len(seen) >= maxRealtimeResponses || !validRealtimeID(id) {
+		return false
+	}
+	seen[id] = struct{}{}
+	return true
 }
 
 func decodeLocalProposal(raw []byte, fact *providerFact, proposals map[string]interaction.ProposalCategory) bool {

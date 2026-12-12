@@ -260,6 +260,32 @@ These checks establish whether a proposed operation can run. A valid,
 authorized proposal can still misinterpret the speaker. Evaluate model
 behavior separately from deterministic execution checks.
 
+For a registered General timer, Rio carries the preceding successful
+start ID into the next committed input only when cancellation is offered
+and the speaker, author, Activity revision and live operation still match.
+The model must clarify an ambiguous reference. Dispatch requires an
+explicit ID that still exists in the operation, even if a timer expired
+after the offer. Rio never substitutes another timer.
+
+Use the [multilingual evaluation cases](../specs/shared-rio-conversation.md)
+to score interpretation. The following controlled tests in
+[voice](../../kiki-rio/internal/voice/) exercise the execution boundary.
+OpenAI supplies completed calls and Grok can supply arguments separately.
+Both must settle the admitted response before execution.
+
+| Entry point | Execution checks and dispatch tests |
+| --- | --- |
+| Realtime proposal and continuation | Match the offer, revision, response and call ID. Only an owned read may reuse a cached result. See `TestGenericInteractionDefinitionAcrossAdapters`, `TestLocalTimerReplayAcrossResponses` and `TestDCSGrokToolContinuation`. |
+| General status, Activity list, selection and end | Check speaker and author lifetime, primitive binding, Activity access and selection revision for changes. See `TestBaseDefinitionCapturesRevisionAcrossRealtimeAdapters` and `TestGeneralActivityMutationUsesInputGrantRevision`. |
+| Elapsed timers and device clock | Validate duration, operation ID ownership and the capturing device publication. See `TestGeneralContextualCancellationAcrossRealtimeAdapters`, `TestTimerDispatchChecksCurrentAuthorityAndTarget` and `TestGeneralClockRejectsPublicationReplacedWhileHeld`. |
+| End conversation and saved programs | Require the current terminal identity or a bound program offer with its required confirmation. See `TestPersonalSetupVoiceEndRetiresOnlyCurrentConversation` and `TestSavedProgramProtectedVoiceConfirmation`. |
+| Local conditions and notes | Apply the operation's domain policy against current observations. See `TestConditionalAlertVoicePath` and `TestFlightNoteQuietAtProviderBoundary`. |
+| Memory search, list and read | Recheck source grants, match version, turn budget and delivery scope. See `TestMemoryRealtime`, `TestMemoryDuplicateCall` and `TestMemoryWithdrawalBeforeProviderDispatch`. |
+| Feedback by voice or text | Bind the report to the admitted dialogue and Activity, consume clarification once and retain Outbox replay protection. See `TestFeedbackVoiceCallBoundsAndContinuation`, `TestFeedbackConversationalText` and `TestTextContinuationRequiresOriginalAuthority`. |
+| Core, Module and device forwarding | Match catalog, publication, target, action permission and observation scope. See `TestOwnedDCSUsesCoreCatalogAndCallsOnce`, `TestSharedRelayForwardsStructuredSelectors`, `TestPublishedDeviceReadAtRealtimeBoundary` and `TestSharedDCSFollowupRejectsOtherPublicationsAndDeviceReads`. |
+| [Client Activity](../../kiki-rio/internal/voice/client_activity.go) and deterministic adapter | Require a scoped read, current owner, incarnation, arguments and writer claim. See `TestClientActivityRealtimeAdapters`, `TestClientActivityRevocationFencesQueuedCapabilityAtWriter` and `TestDeterministicActivityOwnsItsPendingInvocation`. |
+| Explicit private tasks | Keep owner requests on their own authority path. Bind module reads to the Activity and private model results to the requesting session. See `TestClientActivityPrivateDispatch` and `TestSessionPrivateTaskCancelAtDispatchClaim`. |
+
 ### Model input by route
 
 | Path | Instruction and tool ownership |

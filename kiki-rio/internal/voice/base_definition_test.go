@@ -551,6 +551,10 @@ func TestGeneralDefinitionCapturesRevisionAcrossRealtimeAdapters(t *testing.T) {
 	testDefinitionRevisionAcrossRealtimeAdapters(t, "elapsed_timer_start")
 }
 
+func TestGeneralContextualCancellationAcrossRealtimeAdapters(t *testing.T) {
+	testDefinitionRevisionAcrossRealtimeAdapters(t, "elapsed_timer_cancel")
+}
+
 func TestGeneralClockCapturesDeviceAcrossRealtimeAdapters(t *testing.T) {
 	testDefinitionRevisionAcrossRealtimeAdapters(t, "device_clock")
 }
@@ -560,6 +564,10 @@ func TestGeneralClockRejectsPublicationReplacedWhileHeld(t *testing.T) {
 }
 
 func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string) {
+	cancel := primitive == "elapsed_timer_cancel"
+	if cancel {
+		primitive = "elapsed_timer_start"
+	}
 	general := primitive != baseStatusPrimitive
 	republished := primitive == "device_clock_republished"
 	clock := primitive == "device_clock" || republished
@@ -640,6 +648,9 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 			if general {
 				saveDuringInput(t, observer)
 				replace["definition"] = baseDefinitionFixture("", "")
+			}
+			if cancel {
+				replace["definition"] = baseDefinitionFixture("", "", object{"name": "undo_timer", "description": "Cancel an elapsed timer by ID", "primitive": "elapsed_timer_cancel"})
 			}
 			baseRequest(observer, conversation, 3, "replace", "conflict", replace)
 			b := baseRequest(p, conversation, 8, "replace", "ok", replace)
@@ -746,7 +757,7 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 				for readBaseFixture(p, "status")["reason"] != "response_completed" {
 				}
 				speaker := p
-				if !clock {
+				if !clock && !cancel {
 					speaker = observer
 					speaker.send(selectVoiceRequest(observed, 60))
 					if got := readBaseFixture(speaker, voiceSelectReply); got["result"] != "ok" {
@@ -758,7 +769,7 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 					}
 				}
 				speaker.send(object{"type": "utterance_start", "operation_id": operationID, "request_id": 62, "utterance_id": 2, "interruption": object{"kind": "none"}})
-				readBaseFixture(p, "base_definition_admission")
+				next := readBaseFixture(p, "base_definition_admission")
 				if reply := readBaseFixture(speaker, "reply"); reply["result"] != "ok" {
 					t.Fatal(reply)
 				}
@@ -781,12 +792,18 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 					second = f.wsCommand("response.create")["response"].(object)
 				}
 				checkPinned(t, second, "B", "detailed")
+				if cancel {
+					checkContextualCancel(t, f, grok, next, second, result["timer_id"].(string))
+				}
 				select {
 				case <-f.peers:
 					t.Fatal("unexpected additional provider connection")
 				default:
 				}
 				if !clock {
+					if !cancel && strings.Contains(second["instructions"].(string), result["timer_id"].(string)) {
+						t.Fatal("timer context crossed a speaker handoff")
+					}
 					return
 				} // The clock cases also exercise author disconnect and Restore.
 			}
@@ -813,5 +830,35 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 				}
 			}
 		})
+	}
+}
+
+// The peer supplies the model proposal. The dispatch assertion is independent
+// of transcription timing and does not score natural-language understanding.
+func checkContextualCancel(t *testing.T, f *realtimeFixture, grok bool, admission, session object, id string) {
+	t.Helper()
+	text := session["instructions"].(string)
+	if !strings.Contains(text, "timer_id "+id) || !strings.Contains(text, "ask which timer") || session["tools"].([]any)[0].(object)["name"] != "undo_timer" {
+		t.Fatalf("missing cancellation context: %v", session)
+	}
+	args := `{"timer_id":"` + id + `"}`
+	request := "Cancel the one I just set"
+	if grok {
+		request = "방금 설정한 거 취소해"
+		f.provider(object{"type": "input_audio_buffer.committed", "item_id": "second-input"})
+		f.provider(object{"type": "response.created", "response": object{"id": "cancel-response"}})
+		f.provider(object{"type": "response.function_call_arguments.done", "response_id": "cancel-response", "name": "undo_timer", "arguments": args, "call_id": "undo"})
+	} else {
+		f.provider(responseCreated("cancel-response", admission["turn"].(string)))
+	}
+	f.provider(pilotFinal("second-input", request))
+	f.provider(object{"type": "response.done", "response_id": "cancel-response", "response": object{"id": "cancel-response", "status": "completed", "output": []object{{"id": "cancel-item", "type": "function_call", "status": "completed", "name": "undo_timer", "arguments": args, "call_id": "undo"}}}})
+	if grok {
+		f.wsCommand("session.update")
+	}
+	item := f.wsCommand("conversation.item.create")["item"].(object)
+	var result object
+	if item["call_id"] != "undo" || json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result["result"] != "ok" || result["timer_id"] != id {
+		t.Fatalf("wrong cancellation: %v", item)
 	}
 }
