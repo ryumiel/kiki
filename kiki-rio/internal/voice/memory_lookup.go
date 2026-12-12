@@ -41,7 +41,7 @@ func (r *memoryRegistry) lookup(activity string) *memoryLookup {
 	}
 	m := &memoryLookup{registry: r, left: r.Limits, timeLeft: time.Duration(r.Limits.Millis) * time.Millisecond, visited: make(map[*memorySource]bool)}
 	for _, s := range r.Sources {
-		if s.Kind != "primary" && s.Activity == activity {
+		if s.readable() && s.Activity == activity {
 			m.sources = append(m.sources, s)
 		}
 	}
@@ -162,12 +162,25 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 	switch p.operation {
 	case "memory_list":
 		sources := []object{}
+		partial := false
 		for _, s := range m.sources {
+			if !m.visit(s) {
+				return object{"sources": sources, "partial": true}
+			}
+			if s.primary != nil {
+				if _, err := s.revision(ctx); err != nil {
+					partial = true
+					continue
+				}
+			}
 			entry := object{"source": s.ID, "generation": s.generation}
-			if !m.visit(s) || memorySize(sources)+memorySize(entry)+32 > m.left.Output {
+			if memorySize(sources)+memorySize(entry)+32 > m.left.Output {
 				return object{"sources": sources, "partial": true}
 			}
 			sources = append(sources, entry)
+		}
+		if partial {
+			return object{"sources": sources, "partial": true}
 		}
 		return object{"sources": sources}
 	case "memory_search":

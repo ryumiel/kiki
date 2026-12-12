@@ -1,0 +1,255 @@
+package voice
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+)
+
+// Local recovery belongs to the checkout's common Git directory. It survives
+// re-registration and linked worktrees but is never copied into a commit.
+const pendingName = "rio-primary-pending.json"
+
+type primaryStore struct {
+	identity fs.FileInfo
+	registry *memoryRegistry
+	mu       sync.Mutex
+	failed   atomic.Bool
+}
+
+func primaryPath(path string) bool {
+	for part := range strings.SplitSeq(path, "/") {
+		if strings.HasPrefix(part, ".") {
+			return false
+		}
+		switch strings.ToLower(part) {
+		case "inbox", "pending", "drafts":
+			return false
+		}
+	}
+	return true
+}
+
+// Delivery can run on every audio frame. Check the files backend directly
+// without starting Git or scanning the object store on the voice loop.
+func (s *memorySource) primaryCurrent(rev string) bool {
+	return s.primary != nil && !s.primary.failed.Load() && s.primaryHead(rev) && s.unblocked()
+}
+
+func (s *memorySource) unblocked() bool {
+	_, err := os.Lstat(filepath.Join(s.common, pendingName))
+	return os.IsNotExist(err)
+}
+
+func (s *memorySource) primaryHead(rev string) bool {
+	if !s.readable() || (len(rev) != 40 && len(rev) != 64) || !s.primary.registry.current() {
+		return false
+	}
+	root, err := os.Stat(s.Root)
+	if err != nil || !os.SameFile(root, s.identity) {
+		return false
+	}
+	info, err := os.Stat(s.common)
+	if err != nil || !os.SameFile(info, s.primary.identity) {
+		return false
+	}
+	ref := "refs/heads/" + s.Branch
+	data, err := s.metadata(ref, 128)
+	if err == nil {
+		return strings.TrimSpace(string(data)) == rev
+	}
+	if !os.IsNotExist(err) {
+		return false
+	}
+	data, err = s.metadata("packed-refs", 1<<20)
+	if err != nil {
+		return false
+	}
+	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
+		if string(line) == rev+" "+ref {
+			// Loose refs take precedence, including one installed during this read.
+			_, err = os.Lstat(filepath.Join(s.common, ref))
+			return os.IsNotExist(err)
+		}
+	}
+	return false
+}
+
+func (s *memorySource) metadata(name string, limit int64) ([]byte, error) {
+	path := filepath.Join(s.common, name)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, errMemory
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, errMemory
+	}
+	defer f.Close()
+	now, err := f.Stat()
+	if err != nil || !os.SameFile(now, info) {
+		return nil, errMemory
+	}
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(b)) != info.Size() {
+		return nil, errMemory
+	}
+	return b, nil
+}
+
+// A single in-flight withdrawal quarantines the whole Primary. A rename,
+// duplicate blob or derived summary cannot bypass a path-only tombstone.
+// Replacement is the expected Git blob ID, empty for deletion.
+type primaryWithdrawal struct {
+	Branch, Base, Path, Original, Replacement string
+}
+
+// Keep a torn record or a corrupted target from authorizing a retry.
+type withdrawalRecord struct {
+	Change   primaryWithdrawal
+	Checksum [sha256.Size]byte
+}
+
+func (w primaryWithdrawal) record() withdrawalRecord {
+	data, _ := json.Marshal(w)
+	return withdrawalRecord{w, sha256.Sum256(data)}
+}
+
+func syncPrimaryDirectory(path string) error {
+	if runtime.GOOS == "windows" {
+		// FlushFileBuffers applies to the file on Windows.
+		return nil
+	}
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
+func (s *memorySource) maintainable() bool {
+	return s.primary != nil && s.readable() && s.Permission == "read_write" && s.primary.registry.current()
+}
+
+func (s *memorySource) withdraw(ctx context.Context, base, path, replacement string) (primaryWithdrawal, error) {
+	var empty primaryWithdrawal
+	if !s.maintainable() || !s.permits(path) {
+		return empty, errMemory
+	}
+	s.primary.mu.Lock()
+	defer s.primary.mu.Unlock()
+	rev, err := s.revision(ctx)
+	if err != nil || rev != base {
+		return empty, errMemory
+	}
+	if _, _, err := s.document(ctx, path, base, s.primary.registry.Limits.Scan); err != nil {
+		return empty, errMemory
+	}
+	blob, err := s.git(ctx, 128, "rev-parse", "--verify", base+":"+path)
+	original := strings.TrimSpace(string(blob))
+	if err != nil || original == replacement || replacement != "" && (len(replacement) != len(base) || strings.Trim(replacement, "0123456789abcdef") != "") {
+		return empty, errMemory
+	}
+	w := primaryWithdrawal{s.Branch, base, path, original, replacement}
+	if !s.maintainable() || !s.primaryCurrent(base) || ctx.Err() != nil {
+		return empty, errMemory
+	}
+	f, err := os.OpenFile(filepath.Join(s.common, pendingName), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		s.primary.failed.Store(true)
+		return empty, errMemory
+	}
+	err = json.NewEncoder(f).Encode(w.record())
+	if err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); e != nil || err != nil || syncPrimaryDirectory(s.common) != nil || !s.primaryHead(base) {
+		return empty, errMemory
+	}
+	if !s.canPublish(w) {
+		return empty, errMemory
+	}
+	return w, nil
+}
+
+func (s *memorySource) pending() (primaryWithdrawal, error) {
+	var w primaryWithdrawal
+	if !s.maintainable() {
+		return w, errMemory
+	}
+	data, err := s.metadata(pendingName, 64<<10)
+	var record withdrawalRecord
+	if err != nil || json.Unmarshal(data, &record) != nil || record != record.Change.record() {
+		return w, errMemory
+	}
+	w = record.Change
+	if w.Branch != s.Branch || !s.permits(w.Path) || w.Original == "" || w.Base == "" {
+		return primaryWithdrawal{}, errMemory
+	}
+	return w, nil
+}
+
+// The publisher must still perform a conditional remote update. This local
+// check rejects work from before a withdrawal or a change of registration.
+func (s *memorySource) canPublish(w primaryWithdrawal) bool {
+	pending, err := s.pending()
+	return err == nil && pending == w && s.primaryHead(w.Base)
+}
+
+// The caller supplies the confirmed remote commit, never a local queue
+// acknowledgement. Require the same branch tip and exact intended effect.
+func (s *memorySource) reconcile(ctx context.Context, w primaryWithdrawal, confirmed string) error {
+	if !s.maintainable() {
+		return errMemory
+	}
+	s.primary.mu.Lock()
+	defer s.primary.mu.Unlock()
+	current, err := s.pending()
+	if err != nil || current != w || confirmed == w.Base || !s.primaryHead(confirmed) {
+		return errMemory
+	}
+	if _, err = s.git(ctx, 128, "merge-base", "--is-ancestor", w.Base, confirmed); err != nil {
+		return errMemory
+	}
+	tree, err := s.git(ctx, s.primary.registry.Limits.Scan, "ls-tree", "-rz", confirmed)
+	if err != nil {
+		return errMemory
+	}
+	seen := ""
+	for line := range bytes.SplitSeq(tree, []byte{0}) {
+		if len(line) == 0 {
+			continue
+		}
+		meta, path, ok := strings.Cut(string(line), "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 3 || fields[2] == w.Original {
+			return errMemory
+		}
+		if path == w.Path {
+			if !strings.HasPrefix(fields[0], "100") {
+				return errMemory
+			}
+			seen = fields[2]
+		}
+	}
+	if current, err = s.pending(); err != nil || current != w || seen != w.Replacement || !s.primaryHead(confirmed) || ctx.Err() != nil {
+		return errMemory
+	}
+	if err := os.Remove(filepath.Join(s.common, pendingName)); err != nil || syncPrimaryDirectory(s.common) != nil {
+		return errMemory
+	}
+	return nil
+}

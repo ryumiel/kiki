@@ -36,6 +36,10 @@ type memorySource struct {
 	Kind       string `json:"kind"`
 	Activity   string `json:"activity"`
 	Prefix     string `json:"prefix"`
+	Disabled   bool   `json:"disabled,omitempty"`
+	Permission string `json:"permission,omitempty"`
+	Branch     string `json:"branch,omitempty"`
+	primary    *primaryStore
 	generation string
 	identity   fs.FileInfo
 	common     string
@@ -109,13 +113,19 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 		if s == nil || !isCapabilityID(s.ID) || s.Activity != "" && !isCapabilityID(s.Activity) || !filepath.IsAbs(s.Root) || s.Prefix != "" && !memoryPath(s.Prefix) {
 			return nil, errMemory
 		}
+		if s.Permission != "" && s.Permission != "read_only" && s.Permission != "read_write" {
+			return nil, errMemory
+		}
 		switch s.Kind {
 		case "primary":
-			if primary || s.Activity != "" || s.Prefix != "" {
+			if primary || s.Activity != "" || s.Prefix != "" || s.Branch != "" && !memoryPath(s.Branch) {
 				return nil, errMemory
 			}
 			primary = true
 		case "git", "directory":
+			if s.Branch != "" {
+				return nil, errMemory
+			}
 		default:
 			return nil, errMemory
 		}
@@ -131,6 +141,16 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 		s.common, err = s.repository(ctx)
 		if err != nil {
 			return nil, errMemory
+		}
+		if s.Kind == "primary" && s.Branch != "" {
+			if _, err = s.git(ctx, 128, "check-ref-format", "refs/heads/"+s.Branch); err != nil {
+				return nil, errMemory
+			}
+			info, err := os.Stat(s.common)
+			if err != nil {
+				return nil, errMemory
+			}
+			s.primary = &primaryStore{identity: info, registry: r}
 		}
 		for _, other := range r.Sources[:i] {
 			if other.ID == s.ID || memoryOverlap(s.Root, other.Root) || s.common != "" && other.common != "" && memoryOverlap(s.common, other.common) || s.common != "" && memoryOverlap(s.common, other.Root) || other.common != "" && memoryOverlap(other.common, s.Root) {
@@ -186,8 +206,19 @@ func memoryPath(p string) bool {
 	return true
 }
 
+func (s *memorySource) readable() bool {
+	if s.Disabled {
+		return false
+	}
+	if s.Kind == "primary" {
+		return s.primary != nil
+	}
+	// Re-registering the same checkout as a reference must not bypass a hold.
+	return s.common == "" || s.unblocked()
+}
+
 func (s *memorySource) permits(p string) bool {
-	return s.Kind != "primary" && memoryPath(p) && strings.EqualFold(filepath.Ext(p), ".md") && (s.Prefix == "" || strings.HasPrefix(p, s.Prefix+"/"))
+	return s.readable() && (s.Kind != "primary" || primaryPath(p)) && memoryPath(p) && strings.EqualFold(filepath.Ext(p), ".md") && (s.Prefix == "" || strings.HasPrefix(p, s.Prefix+"/"))
 }
 
 func (s *memorySource) git(ctx context.Context, limit int, args ...string) ([]byte, error) {
@@ -247,7 +278,7 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 		if e != nil || resolved != objects {
 			return "", errMemory
 		}
-		if s.Kind == "git" && !memoryObjectStore(ctx, objects) {
+		if !memoryObjectStore(ctx, objects) {
 			return "", errMemory
 		}
 		if _, e = os.Lstat(filepath.Join(objects, "info", "alternates")); !os.IsNotExist(e) {
@@ -266,11 +297,14 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 }
 
 func (s *memorySource) revision(ctx context.Context) (string, error) {
+	if !s.readable() {
+		return "", errMemory
+	}
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
 	info, err := os.Stat(s.Root)
-	if err != nil || !os.SameFile(info, s.identity) || s.Kind == "primary" {
+	if err != nil || !os.SameFile(info, s.identity) {
 		return "", errMemory
 	}
 	if common, err := s.repository(ctx); err != nil || common != s.common {
@@ -279,9 +313,16 @@ func (s *memorySource) revision(ctx context.Context) (string, error) {
 	if s.Kind == "directory" {
 		return "", nil
 	}
-	data, err := s.git(ctx, 128, "rev-parse", "--verify", "HEAD^{commit}")
+	ref := "HEAD"
+	if s.primary != nil {
+		ref = "refs/heads/" + s.Branch
+	}
+	data, err := s.git(ctx, 128, "rev-parse", "--verify", ref+"^{commit}")
 	rev := strings.TrimSpace(string(data))
 	if _, e := hex.DecodeString(rev); err != nil || e != nil || len(rev) != 40 && len(rev) != 64 {
+		return "", errMemory
+	}
+	if s.primary != nil && !s.primaryCurrent(rev) {
 		return "", errMemory
 	}
 	return rev, nil
@@ -291,7 +332,10 @@ func (s *memorySource) document(ctx context.Context, path, rev string, limit int
 	if !s.permits(path) || limit < 1 || ctx.Err() != nil {
 		return nil, "", errMemory
 	}
-	if s.Kind == "git" {
+	if s.primary != nil && !s.primaryCurrent(rev) {
+		return nil, "", errMemory
+	}
+	if s.Kind != "directory" {
 		entry, err := s.git(ctx, 32768, "ls-tree", "-z", rev, "--", path)
 		if err != nil || !bytes.HasPrefix(entry, []byte("100")) || !bytes.HasSuffix(entry, []byte("\t"+path+"\x00")) {
 			return nil, "", errMemory

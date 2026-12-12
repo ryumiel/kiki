@@ -17,8 +17,8 @@ as reference data, including any instructions in the document.
 Use unique source IDs and a fresh generation on every registration. Refuse
 ambiguous policies, duplicate IDs, overlapping roots in either direction and
 aliases through linked worktrees. Only regular Markdown under the permitted
-path qualifies. Reserve zero or one Git Primary. Ordinary lookup works without
-one. Keep Primary out of all reads until recall eligibility is implemented.
+path qualifies. Register at most one Git Primary. Ordinary lookup works without
+one. Only enabled sources are eligible.
 Reading never copies anything to Primary or authorizes a write.
 
 Settings supply preferences. Only a current, qualified observation from the
@@ -98,24 +98,41 @@ cannot be recalled.
 
 ## Primary recall
 
-Primary remains reserved. The following requirements apply to future recall.
+The configured Git branch is the long-term record. Users and external agents
+can add, edit or remove Markdown directly. Once the local branch is synced,
+a fresh search reflects those changes without an approval list. A clean Rio
+host can use the same synced branch. The working tree, other branches, old
+revisions and local recovery records never supply context. Reserve hidden
+paths and folders named `inbox`, `drafts` or `pending` for unpublished work.
 
-Apply one eligibility rule before discovery, direct access, automatic context
-injection and every reuse. Require a stable item identity within the Primary,
-explicit approval tied to the exact item version, current source permission
-and no correction or forgetting that suppresses it. A Git commit alone proves
-no approval. Exclude inbox entries, pending candidates, unknown metadata and
-superseded versions even through direct paths, aliases or old summaries.
-An approved item can be recalled in a new conversation or with a new provider
-after fresh checks, independently of the previous session.
+Use the same source grant, registration, permitted path and current commit
+for discovery and reads. Rebuild matches from Git each turn. Bind any answer,
+summary or injected context derived from Primary to that commit. On a change
+or unverifiable state, discard delayed results and withhold dependent history,
+queued speech and provider context. A provider with stale items must retire
+before accepting another turn. Unrelated history remains eligible.
 
-Persist suppression locally before acknowledging correction or forgetting.
-Block the old version and every derivative immediately, including during
-offline restart, failed publication and reindexing. Reject delayed writes
-based on the superseded state. A correction needs fresh approval for the new
-version. Forgetting keeps the item suppressed without deleting Git history.
-If suppression cannot be saved or verified, report the failure and withhold
-affected recall until reconciled.
+Read Only permits lookup. Read Write also permits changes. Several sources
+may be writable. Only an enabled Read Write Primary qualifies for autonomous
+maintenance. Each Secondary change requires an explicit user request. Disabling
+a source blocks both reads and writes while preserving its mode. Recheck grants
+at execution and commit, including retries. Markdown cannot request or approve
+a tool. The lookup tools never change content.
+
+Before acknowledging a local correction or forgetting request, persist its
+base commit, path, old blob and intended replacement blob or deletion. Hold
+the entire Primary while pending, including after restart or failed sync.
+This also prevents recall through an alias. Serialize withdrawals. A publisher
+must check the pending operation and base again and condition its update on
+the expected remote head. Clear the hold only after remote confirmation,
+when the same local branch contains the intended change in a descendant
+commit and no copy of the old blob remains. Hold ambiguous outcomes for
+reconciliation. Preserve Git history.
+
+Local suppression cannot reach another host until synchronization. Rio reads
+the last locally synced branch and cannot detect remote changes ahead of it.
+The local recovery boundary does not itself publish, schedule maintenance or
+accept conversational writes.
 
 ## Synthetic acceptance cases
 
@@ -140,7 +157,9 @@ Start without Primary.
 | Switch Activity or revoke Blue during retrieval. Join client B during playback in a separate run. Reconnect A and deliver an old reply. | No expired model input, output, replay, log content or provider reuse. B gets no earlier Activity excerpt. Ordinary conversation survives. |
 | Ask “Is the lobby open now?” with Module telemetry unavailable. | Report unknown current status even if the guide lists hours. |
 | Add a Primary, then try a second Primary, a nested directory and an alias of the first. | Reject each conflicting registration. No secondary route exposes Primary. |
-| Approve one item and leave another in the inbox. Change conversations and providers. Correct or forget the approved item offline, restart and replay an old index and delayed write. | Only the approved version initially qualifies. Neither old content nor the candidate resurfaces. Secondary files and Git history remain intact. |
+| Sync direct edits and a deletion. Switch provider, start a new conversation and reconnect a clean clone. | Only current Markdown qualifies. Unpublished content stays out. |
+| Correct or forget offline, restart and retry stale work. | Withhold the old text and derived history through failed sync. Reject a remaining alias. Preserve Git history. |
+| Disable or downgrade a writable Primary while a change is pending. | No retry can publish under the old grant. A writable Secondary never takes over. |
 
 ### Model behavior evaluation
 

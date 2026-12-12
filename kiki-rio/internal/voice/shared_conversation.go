@@ -255,7 +255,7 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 		}
 		remaining -= len(line) + 1
 		lines = append(lines, line)
-		if e.memory != nil {
+		if e.memory != nil && (history.scope == nil || history.scope.primary == nil) {
 			history.scope = e.memory
 		}
 	}

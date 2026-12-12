@@ -274,10 +274,30 @@ selection. A prefix selects one subtree. For a checkout, install Git with
 `--no-lazy-fetch` support on the host path. Rio requires that option to
 keep object reads local. Use an independent object store without linked
 directories, linked object files or Git alternates. Rio reads the local
-HEAD commit and ignores uncommitted edits. A `primary` entry only reserves
-a Git root. Duplicate or overlapping registrations fail startup. Replace
+HEAD commit for ordinary Git sources and ignores uncommitted edits.
+Duplicate or overlapping registrations fail startup. Replace
 the configuration file atomically and restart Rio to apply new registrations.
 Replacement withdraws the running registry.
+
+To recall long-term memories, add one entry to `sources` like this one.
+
+```json
+{ "id": "personal", "kind": "primary", "root": "/srv/personal", "branch": "main" }
+```
+
+Use a full checkout with ordinary Git files refs. Supply the short local
+branch name. A missing branch setting keeps an old reservation unreadable.
+Sync that branch externally before relying on changes from another host.
+An unavailable branch or unverifiable ref prevents recall. Keep packed refs
+within 1 MiB. Leave out `activity` and `prefix` on Primary.
+
+Set `disabled` to `true` to retain a registration without access. The
+default is enabled. Set `permission` to `read_only` (default) or explicitly
+grant `read_write`. Lookup never writes. Only a writable, enabled Primary
+is eligible for autonomous maintenance. Preserve `rio-primary-pending.json`
+in the common Git directory during recovery. A pending withdrawal blocks
+Primary until verified reconciliation. A fresh clone cannot recover local
+unpublished changes.
 
 The example shows the defaults. Omit any limits to use their defaults.
 Calls include retries and follow-ups. Set `calls` to 3 for a shorter
