@@ -196,10 +196,7 @@ struct PlaybackQueue {
     last_clock: Option<u64>,
     #[cfg(any(target_os = "macos", test))]
     last_device_sample: Option<f64>,
-    #[cfg(any(target_os = "macos", test))]
     last_callback_ns: Option<u64>,
-    #[cfg(windows)]
-    next_buffer_ns: u64,
 }
 
 impl PlaybackQueue {
@@ -221,10 +218,7 @@ impl PlaybackQueue {
             last_clock: None,
             #[cfg(any(target_os = "macos", test))]
             last_device_sample: None,
-            #[cfg(any(target_os = "macos", test))]
             last_callback_ns: None,
-            #[cfg(windows)]
-            next_buffer_ns: 0,
         })
     }
     fn fail<T>(&mut self, error: MediaError) -> Result<T, MediaError> {
@@ -324,7 +318,6 @@ impl PlaybackQueue {
             return self.fail(MediaError::Timing);
         }
         self.accounting = Some(accounting.clone());
-        self.last_callback_ns = Some(delivery.callback_ns);
         let delay = accounting
             .delay_frames()?
             .checked_add(u64::from(delivery.buffer_frames))
@@ -333,23 +326,10 @@ impl PlaybackQueue {
     }
 
     #[cfg(windows)]
-    fn record_estimated_delivery(&mut self, mut delivery: Delivery) -> Result<(), MediaError> {
-        // The stream callback checks the actual clock. Here callback_ns is
-        // CPAL's playback estimate, which can move earlier on smaller buffers.
-        // Padding delays the next buffer but never extends the valid audio
-        // in this one, even when its range has already been retired.
-        delivery.callback_ns = delivery.callback_ns.max(self.next_buffer_ns);
-        self.next_buffer_ns =
-            self.deadline_ns(delivery.callback_ns, u64::from(delivery.buffer_frames))?;
+    fn record_estimated_delivery(&mut self, delivery: Delivery) -> Result<(), MediaError> {
+        // Match the cockpit's EstimatedPlayback deadline for the last
+        // delivered frame. The timestamp is CPAL's estimated playback start.
         self.record_delivery_deadline(delivery, u64::from(delivery.frames))
-    }
-
-    fn deadline_ns(&self, start: u64, frames: u64) -> Result<u64, MediaError> {
-        let ns = frames
-            .checked_mul(1_000_000_000)
-            .ok_or(MediaError::Timing)?
-            .div_ceil(u64::from(self.rate));
-        start.checked_add(ns).ok_or(MediaError::Timing)
     }
 
     fn record_delivery_deadline(
@@ -360,6 +340,13 @@ impl PlaybackQueue {
         if self.policy.revoked {
             return Err(self.policy.fault.unwrap_or(MediaError::Retired));
         }
+        if self
+            .last_callback_ns
+            .is_some_and(|last| delivery.callback_ns < last)
+        {
+            return self.fail(MediaError::Timing);
+        }
+        self.last_callback_ns = Some(delivery.callback_ns);
         self.device_consumed = self
             .device_consumed
             .checked_add(u64::from(delivery.frames))
@@ -381,7 +368,16 @@ impl PlaybackQueue {
             if self.ranges.len() == RANGE_CAP {
                 return self.fail(MediaError::Overflow);
             }
-            let deadline_ns = self.deadline_ns(delivery.callback_ns, delay)?;
+            let ns = delay
+                .checked_mul(1_000_000_000)
+                .ok_or(MediaError::Timing)?
+                .checked_add(u64::from(self.rate) - 1)
+                .ok_or(MediaError::Timing)?
+                / u64::from(self.rate);
+            let deadline_ns = delivery
+                .callback_ns
+                .checked_add(ns)
+                .ok_or(MediaError::Timing)?;
             self.ranges.push_back(SubmittedRange {
                 end_wire,
                 deadline_ns,
@@ -1048,6 +1044,7 @@ pub(crate) fn available_devices(input: bool) -> Vec<String> {
 #[derive(Clone, Copy)]
 struct Delivery {
     frames: u32,
+    #[cfg(any(target_os = "macos", test))]
     buffer_frames: u32,
     callback_ns: u64,
 }
@@ -1132,6 +1129,7 @@ impl PlaybackCallback {
         channels: usize,
         stamp: cpal::OutputStreamTimestamp,
         clock: &AtomicU64,
+        next_buffer_ns: &mut u64,
     ) {
         let zero = cpal::StreamInstant::new(0, 0);
         let observed = stamp
@@ -1146,7 +1144,25 @@ impl PlaybackCallback {
             (Some(observed), Some(playback))
                 if playback >= observed && observed > clock.load(Ordering::Acquire) =>
             {
-                self.render(data, channels, playback);
+                // WASAPI can report an earlier playback estimate when the
+                // writable buffer shrinks. Serialize full buffers, including
+                // silence, but let render report only valid audio frames.
+                let start = playback.max(*next_buffer_ns);
+                let end = data
+                    .len()
+                    .checked_div(channels)
+                    .and_then(|frames| u32::try_from(frames).ok())
+                    .and_then(|frames| {
+                        let ns = (u64::from(frames) * 1_000_000_000).div_ceil(u64::from(self.rate));
+                        start.checked_add(ns)
+                    });
+                let Some(end) = end else {
+                    data.fill(0.0);
+                    mark_callback_error(&self.faulted, &self.fault_code, MediaError::Timing);
+                    return;
+                };
+                *next_buffer_ns = end;
+                self.render(data, channels, start);
                 clock.store(observed, Ordering::Release);
             }
             _ => {
@@ -1236,6 +1252,7 @@ impl PlaybackCallback {
                 || deliveries
                     .try_push(Delivery {
                         frames: frames as u32,
+                        #[cfg(any(target_os = "macos", test))]
                         buffer_frames: (buffer.len() / channels) as u32,
                         callback_ns,
                     })
@@ -1376,10 +1393,19 @@ impl PlaybackSession {
         let callback = session.callback();
         let stream_faulted = Arc::clone(&session.faulted);
         let stream_code = Arc::clone(&session.fault_code);
+        let mut next_buffer_ns = 0;
         let stream = device
             .build_output_stream(
                 &config,
-                move |data, info| callback.render_windows(data, channels, info.timestamp(), &clock),
+                move |data, info| {
+                    callback.render_windows(
+                        data,
+                        channels,
+                        info.timestamp(),
+                        &clock,
+                        &mut next_buffer_ns,
+                    )
+                },
                 move |_| mark_callback_error(&stream_faulted, &stream_code, MediaError::Stream),
                 None,
             )
@@ -2644,17 +2670,40 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn windows_output_driver(session: &PlaybackSession) -> impl FnMut(usize, u64) {
+        let callback = session.callback();
+        let clock = AtomicU64::new(0);
+        let mut next_buffer_ns = 0;
+        move |frames, observed_ns| {
+            let observed = cpal::StreamInstant::new(0, 0)
+                .add(Duration::from_nanos(observed_ns))
+                .unwrap();
+            let duration = Duration::from_nanos(frames as u64 * 1_000_000_000 / 48_000);
+            callback.render_windows(
+                &mut vec![0.0; frames * 2],
+                2,
+                cpal::OutputStreamTimestamp {
+                    callback: observed,
+                    playback: observed.add(duration).unwrap(),
+                },
+                &clock,
+                &mut next_buffer_ns,
+            );
+        }
+    }
+
+    #[cfg(windows)]
     fn windows_shrinking_buffers() -> PlaybackSession {
         let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
         for i in 0..4 {
             session.queue(OP, "1", i * 480, &[500; 480]).unwrap();
         }
         session.done(OP, "1", 1920).unwrap();
-        let callback = session.callback();
+        let mut render = windows_output_driver(&session);
         // Captured WASAPI pair. The callback clock advanced 9.0142 ms while
         // the writable buffer duration fell from 20 ms to 10 ms.
-        callback.render(&mut [0.0; 1920], 2, 1_020_000_000);
-        callback.render(&mut [0.0; 960], 2, 1_019_014_200);
+        render(960, 1_000_000_000);
+        render(480, 1_009_014_200);
         session
     }
 
@@ -2688,21 +2737,26 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn windows_partial_buffers() -> PlaybackSession {
+    fn windows_partial_buffers(silent: bool) -> PlaybackSession {
         let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
-        // Fill the startup reserve, then leave one wire sample in the ring.
+        // Drain the startup reserve with zero or one wire sample left.
         session.queue(OP, "1", 0, &[500; 480]).unwrap();
         session.queue(OP, "1", 480, &[500; 480]).unwrap();
-        session.queue(OP, "1", 960, &[500]).unwrap();
-        let callback = session.callback();
-        callback.render(&mut [0.0; 1920], 2, 940_000_000);
-        callback.render(&mut [0.0; 1920], 2, 960_000_000);
+        if !silent {
+            session.queue(OP, "1", 960, &[500]).unwrap();
+        }
+        let mut render = windows_output_driver(&session);
+        render(960, 920_000_000);
+        render(480, 960_000_000);
+        render(480, 989_496_600);
 
-        // Each buffer now contains two valid frames followed by silence.
-        callback.render(&mut [0.0; 1920], 2, 1_020_000_000);
-        session.queue(OP, "1", 961, &[500]).unwrap();
-        session.done(OP, "1", 962).unwrap();
-        callback.render(&mut [0.0; 960], 2, 1_019_593_300);
+        // The 960-frame buffer may be entirely silent before the final sample.
+        render(960, 1_000_000_000);
+        let start = if silent { 960 } else { 961 };
+        session.queue(OP, "1", start, &[500]).unwrap();
+        session.done(OP, "1", start + 1).unwrap();
+        render(480, 1_009_593_300);
+        render(480, 1_020_133_700);
         session
     }
 
@@ -2710,7 +2764,7 @@ mod tests {
     #[test]
     fn windows_partial_buffers_keep_padding_out_of_the_played_prefix() {
         let _guard = TEST_MEDIA_LOCK.lock();
-        let session = windows_partial_buffers();
+        let session = windows_partial_buffers(false);
         assert_eq!(
             session.poll_estimated(1_020_133_700),
             Ok(Progress {
@@ -2737,7 +2791,12 @@ mod tests {
         let mut session = windows_shrinking_buffers();
         assert_eq!(session.poll_estimated(1_030_000_000).unwrap().cursor, 0);
         assert_eq!(session.interrupt(OP, "1"), Ok(0));
-        let mut partial = windows_partial_buffers();
+        let mut silent = windows_partial_buffers(true);
+        let pending = silent.poll_estimated(1_020_133_700).unwrap();
+        assert!(!pending.complete);
+        assert_eq!(pending.cursor, 960);
+        assert_eq!(silent.interrupt(OP, "1"), Ok(960));
+        let mut partial = windows_partial_buffers(false);
         assert_eq!(partial.poll_estimated(1_020_133_700).unwrap().cursor, 961);
         assert_eq!(partial.interrupt(OP, "1"), Ok(961));
     }
@@ -2758,6 +2817,7 @@ mod tests {
                     playback: cpal::StreamInstant::new(1, 50_000_000),
                 },
                 &clock,
+                &mut 0,
             );
             assert!(buffer.iter().all(|&x| x == 0.0));
             assert_eq!(clock.load(Ordering::Acquire), 1_020_000_000);
