@@ -1,6 +1,7 @@
 {
   "version": 3,
   "framing": "ndjson",
+  "general_settings_feature": "general-settings/1",
   "audio": {
     "encoding": "pcm_s16le",
     "channels": 1,

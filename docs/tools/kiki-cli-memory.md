@@ -140,7 +140,9 @@ cargo test -p kiki-memory
 
 The commands above describe the current Git-backed implementation.
 [General response detail](../specs/shared-rio-conversation.md#general-response-detail)
-specifies the proposed replacement and its turn-by-turn acceptance test.
+specifies Rio's durable settings and their turn-by-turn acceptance test.
+The existing native preference code remains until client migration. Rio
+never imports those values or accepts them in a General definition.
 
 ### Reproduce the current baseline
 
@@ -163,32 +165,17 @@ Check that each applicable Rust filter runs one test. The first supplies
 synthetic revisions and checks that admission retains A after refresh to B.
 The [realtime adapter test](../../kiki-rio/internal/voice/base_definition_test.go)
 replaces A with B after admission. Check both OpenAI and Grok subtests for
-the original source token and instructions. The platform checks cover
-separate behavior. Windows follows the Start operation through registration
-and cancellation. macOS checks the legacy Start prompt payload.
-The command tests exercise provider dispatch with
-injected configuration, rejection of the legacy realtime setting and the
-retired command diagnostic. These tests do not exercise app persistence.
-
-For a Windows startup check without a Git source, build the native test
-binary and set `KIKI_TEST_BASE_DEFINITION_FRONTEND` to the absolute
-executable path Cargo prints. A skipped test gives no evidence.
+the original settings during the tool continuation. To verify persistence
+and stale writes without a provider account, run the following from the
+repository root.
 
 ```sh
-cargo test --locked -p kiki-desktop --bin kiki-desktop --no-run
-go -C kiki-rio test -count=1 -v ./internal/voice -run '^TestNativeGeneralDefinitionThroughRealtimeTool$'
+go -C kiki-rio test -count=1 ./internal/pairing -run '^Test(GeneralPersistenceAndEnrollment|ProtectedGeneralEditors)$'
 ```
 
-The [protected native fixture](../../kiki-rio/internal/voice/base_definition_windows_test.go)
-pairs a fresh client in a temporary directory named `A` and omits the Git
-configuration. It checks the captured profile in `response.create` and the
-matching source after playback. To inspect the default, break at the
-`instructions` assertion and look for `Keep responses brief` separately
-from the profile text. Inspect `root` before fixture cleanup for absence of
-`memory-config.json`, `memory.json`, `memory.json.capture` and a Git checkout.
-After cutover, repeat with Git absent from the child process search path
-and a saved Detailed choice. Assert the first response uses Detailed and
-the same files remain absent.
+Use the [paired wire fixture](../ipc/rio-voice-v3.md#shared-general-settings)
+for editor integration. The old native prompt and Git registration fixtures
+describe the client before migration and cannot qualify shared settings.
 
 ### Proposed removal after settings cutover
 

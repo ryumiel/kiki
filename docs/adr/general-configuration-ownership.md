@@ -22,7 +22,10 @@ confers no rights. Revocation ends access.
 
 Editing grants no access to other devices' local settings or provider
 credentials. It confers no voice, definition, Activity or execution grant.
-Saved text can guide personalization but cannot authorize an action.
+The model treats saved text as personalization only. Rio checks each
+[proposed operation](../arch/rio-boundary.md#tool-selection-and-execution)
+against execution authority. These checks cannot guarantee that the model
+understood the request.
 The [Activity and Capability decision](activity-capability-and-client-boundaries.md)
 governs those separate grants. Activity providers retain their own prompts.
 Learned Memory and explicit configuration remain independent.
@@ -54,10 +57,10 @@ Pairing a module exposes the full profile to it and allows it to change
 future replies for everyone using that Rio. A separate Rio has its own
 record. Revoking a peer cannot retract information it has already read.
 
-The [shipped native path](../arch/rio-boundary.md#proposed-general-configuration)
-still uses client-authored prompts and can include a Git preference.
-Implementing this decision requires Rio persistence, admission and
-composition changes and compatible clients. The [proposed exchange and
-cutover](../ipc/rio-voice-v3.md#proposed-shared-general-settings) require
-separate interface approval. Keep the [preference retirement gate](../tools/kiki-cli-memory.md#proposed-removal-after-settings-cutover)
+Rio initializes the [record](../arch/rio-boundary.md#general-configuration)
+before the first client attaches. An author can register tools or Restore
+without supplying prompts. The [editing protocol](../ipc/rio-voice-v3.md#shared-general-settings)
+does not control ownership. Clients still publishing instructions must
+update before using realtime General. Existing files remain untouched.
+Keep the [preference retirement gate](../tools/kiki-cli-memory.md#proposed-removal-after-settings-cutover)
 until the shared path has been verified.

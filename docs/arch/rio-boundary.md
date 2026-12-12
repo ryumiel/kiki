@@ -24,9 +24,7 @@ shared-session membership follow the [shared voice contract](../ipc/rio-voice-v3
 
 In the shared-service design, Frontend is the general client and Integration
 is the specialized Windows DCS/VR client. Each owns its UI, devices and local
-settings. Today both also store prompt preferences. The [proposed General
-configuration](#proposed-general-configuration) moves General prompts to
-Rio. Core supplies DCS readings and executes DCS
+settings. Rio owns [General configuration](#general-configuration). Core supplies DCS readings and executes DCS
 actions. Integration verifies and relays the Core it runs. Rio uses Core readings
 to answer flight-status questions, and Frontend displays the answer. Rio
 owns conversation history, activity selection, provider sessions and shareable
@@ -95,11 +93,9 @@ owns replay and coverage limits.
 The configured branch and literal Markdown path supply a typed reply
 preference under the
 [external memory decision](../adr/external-markdown-memory-authority.md).
-Native General shares the Rust reader with the standalone memory CLI.
-The client publishes the typed preference as part of its definition and
-records the exact local snapshot when the protected admission fact confirms
-the corresponding token. A refresh can change later admissions while prior
-turns retain their observed revision.
+The native client still has a legacy preference reader. Its local
+snapshot cannot supply or change Rio's General settings. Rio rejects
+General definitions containing preference tokens or instructions.
 
 The CLI keeps candidate custody separate from native capture. Explicit
 reconciliation verifies the accepted history and original candidate binding
@@ -124,7 +120,7 @@ offers authorized at that stage.
 | Policy | Owner and source |
 | --- | --- |
 | Registered instructions and capabilities | The [client activity owner](../../kiki-rio/internal/voice/client_activity.go) or the [Integration publication](../../crates/kiki-runtime/src/application/integration/activity.rs) supplies the definition and catalog. |
-| General conversation and application tools | The [native Frontend](../../crates/kiki-desktop/src/client_base_definition.rs) publishes preferences and the General definition. Rio validates primitive bindings and captures the admitted revision. |
+| General conversation and application tools | The [native Frontend](../../crates/kiki-desktop/src/client_base_definition.rs) publishes tool bindings and the output profile with empty instructions. Rio validates primitive bindings and captures the admitted revision. |
 | Pilot alerts, flight notes and mission reminders | The [Integration module](../../crates/kiki-runtime/src/application/integration/verified_core_relay.rs) owns operation-scoped policy and retained notes. Core supplies mission time and executes verified timer calls. Rio carries scoped results and schedules notices. |
 | Training composition | The [native Training owner](../../crates/kiki-desktop/src/client_training.rs) owns role inputs, scene and progression. Rio runs model tasks, speech synthesis and playback receipt validation. |
 | Provider encoding and settlement | The OpenAI and Grok codecs own event shape, correlation and history edits. The client activity model task forwards correlated argument deltas only for opted-in public output. Rio owns cancellation and settles already dispatched effects under their original authority. |
@@ -140,8 +136,7 @@ operation. See the [protected relay contract](../ipc/rio-voice-v3.md#dcs-core-re
 The [provider input type](../../kiki-rio/internal/interaction/definition.go)
 carries the admitted revision inside Rio. The adapters encode instructions and
 offers for the provider and use the admitted route for proposal correlation.
-Core remains the authority for execution and observation validity. The native
-Frontend captures external reply preferences through the General definition.
+Core remains the authority for execution and observation validity. Rio captures General settings independently of the tool definition.
 
 Offline adapter fixtures verify neutral device context, intent arguments,
 publication replacement, and suppression of replayed timer calls. Live model
@@ -226,20 +221,18 @@ adapter when launching OpenAI.
 Integration Settings and the supervisor handle only the path. The credential stays under
 the existing Rio adapter's ownership.
 
-## Proposed General configuration
+## General configuration
 
-The [ownership decision](../adr/general-configuration-ownership.md)
-explains why Rio keeps General settings across clients.
-The [shared conversation spec](../specs/shared-rio-conversation.md#general-response-detail)
-owns the settings and precedence rules. The [proposed protocol](../ipc/rio-voice-v3.md#proposed-shared-general-settings)
-owns editor access and save outcomes. Today the native author publishes
-[complete instructions](../../crates/kiki-desktop/src/client_base_definition.rs).
-The [registered path](../../kiki-rio/internal/voice/dcs_interaction.go)
-can reuse them as session instructions. The [fallback composer](../../kiki-rio/internal/kikiapp/interaction.go)
-can supply its own role, Brief default and personal preferences. Appending
-new settings to either would leave competing instructions.
+The [ownership decision](../adr/general-configuration-ownership.md) and
+[behavior spec](../specs/shared-rio-conversation.md#general-response-detail)
+define the record and precedence. The [editing protocol](../ipc/rio-voice-v3.md#shared-general-settings)
+defines access and reconciliation. The [pairing host](../../kiki-rio/internal/pairing/general.go)
+initializes the record in the private profile database before accepting
+connections. A single transaction compares and replaces it under the
+enrollment lock. A possible commit failure forces a reopen before reuse.
+The voice service serializes requests with input grants.
 
-Under the proposal Rio captures an immutable settings record alongside
+Rio captures an immutable settings record alongside
 the route, definition and device bindings when it grants input. Retain it
 through transcription, provider retries and tool follow-ups until completion
 or cancellation. A later save cannot alter an open turn. Keep mutable
@@ -248,17 +241,28 @@ effective instructions for each model call using that turn's snapshot.
 Grok's turn-specific session updates must use this snapshot through the
 continuation and replace it for the next turn.
 
-Treat profile and persona as personalization subordinate to Rio policy.
-Neither field can request or confirm an action. For every tool call,
-including follow-ups, derive the allowed operation, target and arguments
-from the admitted speaker's request and authorized context independently
-of saved text and the model proposal. Check before dispatch, including
-device and provider reads as well as state changes. Reject a call if
-the request does not authorize it. Keep all existing binding, permission
-and confirmation checks. This proposed check goes beyond the
-[current primitive checks](../../kiki-rio/internal/voice/base_primitives.go).
+### Tool selection and execution
 
-| Path | Instruction and tool ownership after cutover |
+The conversational model interprets the speaker's actual request and
+eligible context, then proposes a tool and arguments. Profile and persona
+guide personalization only. They cannot request or approve a call. Rio
+uses no second intent inference, language-specific phrase list or keyword
+gate.
+
+Before each read, mutation or continuation, Rio checks the current
+registration and admitted offers, permissions, session and Activity
+bindings, arguments and bounds, target state, replay and any required
+confirmation. Core and Activity owners retain their domain checks.
+The [General dispatcher](../../kiki-rio/internal/voice/conversation_tools.go)
+consumes a turn's single offer before [executing a primitive](../../kiki-rio/internal/voice/base_primitives.go).
+A later response may use its result but cannot repeat the execution.
+These checks establish whether a proposed operation can run. A valid,
+authorized proposal can still misinterpret the speaker. Evaluate model
+behavior separately from deterministic execution checks.
+
+### Model input by route
+
+| Path | Instruction and tool ownership |
 | --- | --- |
 | Registered General | The native author registers aliases, tool descriptions and output profile. Rio supplies the General role, language, routing, profile, persona and detail policy once. Omit native prompt copies, hard-coded Brief and Git preference fragments. |
 | General fallback where already permitted | Rio uses the same composer and captured record, skipping legacy Start preferences and the old fallback default. Retain only tools allowed by that route. Realtime still requires registration. |

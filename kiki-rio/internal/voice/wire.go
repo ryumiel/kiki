@@ -213,6 +213,13 @@ func (d relayPayloadPolicy) decodeShared(line []byte, shared bool) (command, err
 		}
 		return command{kind: kind, data: m}, nil
 	}
+	if kind == generalGet || kind == generalPut {
+		if !shared || !integer(m["request_id"], 1, maxID) || !uniqueCapabilityFields(line) ||
+			!realtimeTranscript(line).hasPairedSurrogates() || kind == generalPut && !operation(m["expected_revision"]) {
+			return command{}, errWire
+		}
+		return command{kind: kind, data: m}, nil
+	}
 	if kind == baseDefinitionRequest {
 		if !shared || !uniqueCapabilityFields(line) || !validBaseDefinitionRequest(m) {
 			return command{}, errWire

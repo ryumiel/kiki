@@ -42,6 +42,7 @@ type attachment struct {
 	revoke                        func(bool) error
 	submit                        func(command, []byte) error
 	admit                         func(command) bool
+	admissionFailure              string
 	dcs                           coreRoute
 	dcsActions                    bool
 	coreStatus                    func() string
@@ -352,8 +353,9 @@ func directTX4Context(routing object) bool {
 }
 
 func (a *attachment) grantInput(c command) error {
+	a.admissionFailure = "definition_required"
 	if a.admit != nil && !a.admit(c) {
-		return a.reply(c, "not_ready", "definition_required")
+		return a.reply(c, "not_ready", a.admissionFailure)
 	}
 	id := c.num("utterance_id")
 	a.input = id

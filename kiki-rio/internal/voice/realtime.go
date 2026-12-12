@@ -128,6 +128,9 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 		case definition.Revision == "" && !admitted.AllowApplicationOffers:
 			// A withdrawn definition cannot offer its old tools.
 			definition = interaction.Definition{Tools: []object{}}
+		case !admitted.AllowApplicationOffers && action.general != nil && action.defineInteraction != nil:
+			// Keep the registered offers unchanged when only personalization applies.
+			definition.Instructions = action.defineInteraction(admitted).Instructions
 		case admitted.AllowApplicationOffers && action.defineInteraction != nil:
 			definition = action.defineInteraction(admitted)
 		}
@@ -498,7 +501,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				return err
 			}
 		}
-		if dcs != nil && dcs.base != nil && !dcs.base.author.active() {
+		if !a.baseResultAuthorized() {
 			return errBaseContinuationRetired
 		}
 	}
@@ -520,9 +523,21 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	return p.conn.Write(ctx, websocket.MessageText, raw)
 }
 
+// The author and the device that supplied a result can be different peers.
+func (a providerAction) baseResultAuthorized() bool {
+	dcs, _ := a.route.(*dcsTurn)
+	if a.rioResult == nil || dcs == nil || dcs.base == nil {
+		return true
+	}
+	return dcs.base.author.active() && dcs.baseSpeakerActive != nil && dcs.baseSpeakerActive()
+}
+
 // Publishing the tool result and requesting continuation are independent writes.
 // Revocation after the first claim must still fence a pending response.
 func claimRealtimeResponse(a providerAction, followup bool) (bool, error) {
+	if !a.baseResultAuthorized() {
+		return false, context.Canceled
+	}
 	turn, activity := a.route.(*clientActivityTurn)
 	if !activity || !followup {
 		return a.dispatch.claimBefore(a.cutoff)
