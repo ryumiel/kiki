@@ -2543,7 +2543,8 @@ func (s *voiceService) settleDCSWriterFence(peer *voiceAttachment, epoch *delive
 }
 
 func (s *voiceService) prepareDCSExplicitCorrection(c *outputCorrection) {
-	if s.config.dcs == nil || c.epoch.dcsRetirement != nil {
+	// A protected relay read carries its own publication even in General mode.
+	if (s.config.dcs == nil && c.delivery.coreRelaySpeech.relay == nil) || c.epoch.dcsRetirement != nil {
 		return
 	}
 	history := c.delivery.dcsHistory
