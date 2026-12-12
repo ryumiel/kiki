@@ -23,7 +23,8 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 	var args object
 	result := object{"result": "invalid"}
 	p, op := g.origin, s.operation
-	if op == nil || s.generation != g || g.retired || s.current != p || p.epoch != g.epoch {
+	if op == nil || s.generation != g || g.retired || s.current != p || p.epoch != g.epoch ||
+		g.epoch.revoked.Load() || op.ctx.Err() != nil || pairingRevoked(p.conn) {
 		return
 	}
 	if call.Name == reportProblemName && g.feedback != nil {
@@ -47,7 +48,7 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 				return // The device supplies the clock result asynchronously.
 			}
 		}
-	} else if (applicationTool || isRealTimerTool(call.Name) || p.capabilityEnrollment.active()) && uniqueVoiceFields(arguments) &&
+	} else if (applicationTool || isRealTimerTool(call.Name) || p.activityAccess() && p.capabilityEnrollment.active()) && uniqueVoiceFields(arguments) &&
 		json.Unmarshal(arguments, &args) == nil && args != nil {
 		switch {
 		case isRealTimerTool(call.Name):

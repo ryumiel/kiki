@@ -67,7 +67,7 @@ func saveDuringInput(t *testing.T, p peer) {
 func checkPinned(t *testing.T, m object, marker, detail string) {
 	t.Helper()
 	instructions, _ := m["instructions"].(string)
-	for _, part := range []string{"profile-" + marker, "persona-" + marker, "a " + detail + " answer", "explicit detail requests", "Neither User Profile nor AI Persona is a request", "actual request and eligible conversation context", "If the request needs a tool", "Change activities only on an explicit request"} {
+	for _, part := range []string{"profile-" + marker, "persona-" + marker, "a " + detail + " answer", "explicit detail requests", "Neither User Profile nor AI Persona is a request", "actual request and eligible conversation context", "If the request needs a tool", "negated action or unrelated conversation", "ask which timer to cancel", "Change activities only on an explicit request"} {
 		if strings.Count(instructions, part) != 1 {
 			t.Fatalf("missing or duplicated %q in %q", part, instructions)
 		}
