@@ -189,10 +189,20 @@ three fields and the revision and require an exact match with B.
   with no instruction to expand it. End the Activity and verify the next
   unrestricted turn uses Detailed without the Activity instructions.
 - Ask for a brief answer in General. Verify Brief governs only this turn,
-  then verify Detailed governs the next unrestricted turn. Repeat on the
-  supported fallback path and check each General marker appears once.
+  then verify Detailed governs the next unrestricted turn. Check that
+  each General marker appears once in each effective input.
 - Correct a learned Memory, then forget it. After each operation verify
   the next unrestricted turn still uses B's profile, persona and Detailed.
+
+On both realtime adapters, withhold registration and verify that General
+input is denied and no model call occurs. Exercise fallback composition
+separately in a [composer fixture](../../kiki-rio/internal/kikiapp/interaction.go).
+Supply a synthetic turn with no registered context, General instructions
+enabled and an immutable copy of B. Inspect the resulting instructions for
+one copy of each marker, the Detailed default and the one-turn override
+rule. Repeat through a continuation with a newer live revision and require
+B throughout. This checks composition only. The deterministic audio
+responder cannot provide model-input evidence.
 
 Exercise the [mixed-peer rules](../ipc/rio-voice-v3.md#proposed-shared-general-settings)
 with distinct activation and definition actors. Once an activation entry

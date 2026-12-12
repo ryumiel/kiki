@@ -411,8 +411,9 @@ Before changing the schema, approve this exchange, the cutover rule and the
 together. The Rio slice needs shared schema, [v3 contract](../../contracts/rio-voice-v3.json)
 and [test vector](../../contracts/fixtures/rio-voice-v3.json)
 coverage for negotiation, validation, revocation, competing writes, crash
-recovery and mixed peers. Provide a two-connection fixture that exercises
-both instruction paths before client cutover. The client slice needs both
+recovery and mixed peers. Provide a two-connection fixture for registered
+realtime General and denial without registration. Use a separate composer
+fixture for fallback instructions. The client slice needs both
 native editors, compatible registration and the
 [end-to-end cutover checks](../specs/shared-rio-conversation.md#verify-a-change-during-speech).
 Merging this proposal alone authorizes neither change.
