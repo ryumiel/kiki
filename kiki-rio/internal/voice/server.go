@@ -1329,6 +1329,12 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			if item.epoch.revoked.Load() {
 				continue
 			}
+			if !item.memory.valid() {
+				if item.completed != nil && !s.post(s.ctx, memoryOutputExpired{p, item.completed}) {
+					return s.ctx.Err()
+				}
+				continue
+			}
 			if d := item.completed; d != nil && d.activityOutput != nil && !d.activityOutput.authorized() {
 				continue
 			}

@@ -562,7 +562,27 @@ func TestMemoryExactPrimaryBranch(t *testing.T) {
 	}
 }
 
+type memoryTranscriptConn struct {
+	net.Conn
+	onWrite func()
+	written strings.Builder
+}
+
+func (c *memoryTranscriptConn) Write(b []byte) (int, error) {
+	if c.onWrite != nil {
+		c.onWrite()
+		c.onWrite = nil
+	}
+	return c.written.Write(b)
+}
+
 func TestMemorySuppressedCompletion(t *testing.T) {
+	t.Run("queued", func(t *testing.T) { checkMemoryCompletion(t, false, false) })
+	t.Run("during transcript", func(t *testing.T) { checkMemoryCompletion(t, true, false) })
+	t.Run("ordinary update", func(t *testing.T) { checkMemoryCompletion(t, true, true) })
+}
+
+func checkMemoryCompletion(t *testing.T, duringTranscript, advance bool) {
 	p := primaryFixture(t)
 	r := memoryFixture(t, p)
 	turn := primarySearch(t, r, "bench", 1)
@@ -580,14 +600,43 @@ func TestMemorySuppressedCompletion(t *testing.T) {
 	peer.admit = func(c command) bool { return s.admitInput(peer, c) }
 	s.current = peer
 	// The generation has already finished. Only the writer holds completion.
-	peer.out <- deliveryItem{epoch: epoch, completed: state, memory: turn.scope, message: object{"type": "output_done"}}
+	item := deliveryItem{epoch: epoch, completed: state, memory: turn.scope, message: object{"type": "output_done"}}
+	pending := filepath.Join(p.Root, ".git", pendingName)
+	wire := &memoryTranscriptConn{}
+	if duringTranscript {
+		conn, other := net.Pipe()
+		defer conn.Close()
+		defer other.Close()
+		wire.Conn = conn
+		wire.onWrite = func() {
+			if advance {
+				memoryGit(t, p.Root, "commit", "--allow-empty", "-qm", "ordinary update")
+			} else {
+				memoryWrite(t, pending, "pending")
+			}
+		}
+		peer.conn = wire
+		item.transcript = object{"type": "transcript"}
+	} else {
+		memoryWrite(t, pending, "pending")
+	}
+	peer.out <- item
 	close(peer.out)
-	memoryWrite(t, filepath.Join(p.Root, ".git", pendingName), "pending")
 	if err := s.writeDelivery(peer); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.events) != 1 || reply != nil {
-		t.Fatal("dropped completion left playback busy")
+	got := wire.written.String()
+	if strings.Contains(got, "transcript") != duringTranscript || strings.Contains(got, "output_done") != advance {
+		t.Fatalf("unexpected delivery %q", got)
+	}
+	if advance {
+		if !state.complete.Load() || len(s.events) != 1 || (<-s.events).(writerFinal).state != state {
+			t.Fatal("ordinary branch update interrupted completion")
+		}
+		return
+	}
+	if len(s.events) != 1 || reply != nil || state.complete.Load() {
+		t.Fatal("expected suppressed completion to request retirement")
 	}
 	event := (<-s.events).(memoryOutputExpired)
 	peer.out = make(chan deliveryItem, 4)
