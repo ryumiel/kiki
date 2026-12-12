@@ -1331,6 +1331,13 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				continue
 			}
 			if h.Type == "response.done" && len(create.localProposals) != 0 && decodeLocalProposal(raw, &fact, create.localProposals) {
+				if !dcs && create.memoryOffered && memoryName(fact.tool.Name) {
+					if _, duplicate := seenCalls[fact.tool.CallID]; duplicate || len(seenCalls) >= maxRealtimeResponses {
+						fact.kind = factInvalid
+						break
+					}
+					seenCalls[fact.tool.CallID] = struct{}{}
+				}
 				if dcs {
 					ids, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items)
 					if err != nil || settlement.terminal || !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {

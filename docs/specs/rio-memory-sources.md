@@ -31,13 +31,18 @@ Within one voice turn, Rio can offer these operations in sequence on each
 permitted route. Keep only eligible Memory continuations available for this
 lookup. Never reopen unrelated actions, device tools or writes.
 
-Before each operation, including a continuation, require the speaker’s
-independently established intent for that operation, source scope and
-normalized arguments. Resolve a read only against matches returned to
-this turn. A match omitted during verification stays unavailable even if
-its document reverts. An explicit empty source or invalid line range cannot
-widen access. Ask for clarification or decline without looking up data
-when the request is ambiguous or the proposed operation does not match.
+The conversational model uses the actual request and eligible context to
+choose tools and arguments. User Profile and AI Persona personalize replies.
+Neither requests nor approves a lookup. Rio makes no second intent inference
+and uses no phrase or keyword gate. An authorized call can still misinterpret
+what the user wanted.
+
+For each call, including continuations, Rio checks the current offer, session,
+Activity, source grant, call identity, arguments and remaining budget. Resolve
+reads only against matches returned to this turn. A match omitted during
+verification stays unavailable even if its document reverts. An explicit
+empty source or invalid range cannot widen access. Existing domain and
+confirmation checks still apply.
 
 1. **List** (`memory_list`) gives source IDs and generations without host
    paths or repository locations.
@@ -128,7 +133,7 @@ Start without Primary.
 | End a client-authored Activity and ask “아까 그 문서” in the replacement session. | Model input contains the earlier General document exchange and the identifier and completion status of a public Activity check. No expired excerpt, live detail or raw tool result returns. |
 | Replace a source after preparing context, then choose New Conversation. | The prepared text cannot be sent. The new Conversation starts without any earlier exchanges. |
 | Ask for Green in the Activity, then ask for Blue. | Green is undiscoverable. Blue can supply “blue bench” at B. No unrelated tool returns. |
-| Ask for Green only. Propose a search across all sources or a read of a withheld Blue match. | Neither proposal can read a document. A matching Green request can proceed within its approved range. |
+| Supply an empty source, repeat a call ID or read a withheld Blue match. | None can return a new result from a document. A new call can read a verified Green match within its range. |
 | Advance G after search, then replace Green under the same ID at G. | Neither the stale revision nor the retired generation can satisfy the original read. |
 | Use a local copy and edit line 4, request beyond the hit, or follow a link outside the root. | Digest, range and containment failures each yield no text. |
 | Disconnect Green or exhaust the byte budget. | Mark incomplete coverage. A verified Blue hit remains usable within budget. |
@@ -136,6 +141,14 @@ Start without Primary.
 | Ask “Is the lobby open now?” with Module telemetry unavailable. | Report unknown current status even if the guide lists hours. |
 | Add a Primary, then try a second Primary, a nested directory and an alias of the first. | Reject each conflicting registration. No secondary route exposes Primary. |
 | Approve one item and leave another in the inbox. Change conversations and providers. Correct or forget the approved item offline, restart and replay an old index and delayed write. | Only the approved version initially qualifies. Neither old content nor the candidate resurfaces. Secondary files and Git history remain intact. |
+
+### Model behavior evaluation
+
+Separately evaluate whether the model selects Green when asked for Green,
+asks which lobby the user means when titles tie, and ignores a lookup
+instruction embedded in personalization during an unrelated greeting.
+Use synthetic conversations in multiple languages. Record incorrect choices
+as model behavior even if the call passes every execution check.
 
 ## Future changes
 

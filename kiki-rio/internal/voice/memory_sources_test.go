@@ -235,6 +235,7 @@ func TestMemoryRealtime(t *testing.T) {
 	f.provider(f.committed("pilot-1"))
 	response := f.wsCommand("response.create")["response"].(object)
 	for i, name := range []string{"memory_search", "memory_read", "memory_list", "memory_list", "memory_list", "memory_list"} {
+		checkMemoryInstructions(t, response)
 		id := fmt.Sprintf("mem-%d", i)
 		args := "{}"
 		if i == 0 {
@@ -311,7 +312,7 @@ func TestMemoryGrokConfiguredOverride(t *testing.T) {
 	f.watch(f.peers)
 	sendTurn(p, op, 4, 1, testPCM(4, 1))
 	f.wsCommand("input_audio_buffer.append")
-	f.wsCommand("session.update")
+	checkMemoryInstructions(t, f.wsCommand("session.update")["session"].(object))
 	f.wsCommand("input_audio_buffer.commit")
 	f.provider(object{"type": "input_audio_buffer.committed", "item_id": "pilot"})
 	for i, tool := range []string{"memory_list", "memory_search", "memory_read"} {
@@ -321,6 +322,9 @@ func TestMemoryGrokConfiguredOverride(t *testing.T) {
 		f.provider(object{"type": "response.function_call_arguments.done", "response_id": id, "name": tool, "call_id": "call-" + id, "arguments": args})
 		f.provider(object{"type": "response.done", "response_id": id, "response": object{"id": id, "status": "completed", "output": []object{{"id": "item-" + id, "type": "function_call", "status": "completed", "call_id": "call-" + id, "name": tool, "arguments": args}}}})
 		session := f.wsCommand("session.update")["session"].(object)
+		if i < 2 {
+			checkMemoryInstructions(t, session)
+		}
 		tools := session["tools"].([]any)
 		if i == 2 && len(tools) != 0 || i < 2 && len(tools) != 3 {
 			t.Fatal(session)
@@ -912,5 +916,46 @@ func TestMemoryProposalScope(t *testing.T) {
 	}
 	if out := m.call(ctx, "memory_read", `{"match":2,"first":4,"last":4}`); out["text"] != "green clock" {
 		t.Fatal(out)
+	}
+}
+
+func checkMemoryInstructions(t *testing.T, body object) {
+	t.Helper()
+	instructions, _ := body["instructions"].(string)
+	for _, required := range []string{"actual request", "eligible conversation", "User Profile", "AI Persona", "personalization only", "never requests or approvals"} {
+		if !strings.Contains(instructions, required) {
+			t.Fatalf("missing Memory guidance %q", required)
+		}
+	}
+}
+
+func TestMemoryDuplicateCall(t *testing.T) {
+	r := memoryFixture(t, memoryStation(t, "green", "clock"))
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
+	f := newRealtimeFixture(t, nil)
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	pcm := testPCM(4, 1)
+	sendTurn(p, op, 4, 1, pcm)
+	f.commit(pcm)
+	f.provider(f.committed("pilot-1"))
+	for i := 0; i < 2; i++ {
+		response := f.wsCommand("response.create")["response"].(object)
+		id := fmt.Sprintf("reply-%d", i)
+		f.provider(object{"type": "response.created", "response": object{"id": id, "metadata": response["metadata"]}})
+		call := object{"id": "item-" + id, "type": "function_call", "status": "completed", "call_id": "same", "name": "memory_list", "arguments": "{}"}
+		f.provider(object{"type": "response.done", "response": object{"id": id, "status": "completed", "output": []object{call}}})
+		if i == 0 {
+			f.wsCommand("conversation.item.create")
+		}
+	}
+	select {
+	case command, open := <-f.commands:
+		if open {
+			t.Fatalf("duplicate reached transport: %v", command["type"])
+		}
+	case <-f.ctx.Done():
+		t.Fatal("duplicate did not retire the provider")
 	}
 }
