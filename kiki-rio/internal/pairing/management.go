@@ -211,6 +211,12 @@ func (c *installationConn) SharedConversation() bool { return c.shared }
 
 func (c *installationConn) PairingEnrollment() EnrollmentIdentity { return c.identity }
 
+// PairingFeedbackEnrollment binds report access to the pinned host and
+// installation lifetime. Supervised sockets have no such enrollment.
+func (c *installationConn) PairingFeedbackEnrollment() ([32]byte, <-chan struct{}) {
+	return c.host.pin, c.identity.Revoked
+}
+
 // PairingCapabilityEnrollment exposes only device-aware enrollments to voice.
 func (c *installationConn) PairingCapabilityEnrollment() ([16]byte, <-chan struct{}) {
 	if !c.identity.HasDeviceID {

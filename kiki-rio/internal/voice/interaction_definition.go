@@ -1,6 +1,10 @@
 package voice
 
-import "github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+import (
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"maps"
+	"slices"
+)
 
 // providerInteraction captures application offers for the adapter to combine
 // with the admitted route definition at write time.
@@ -27,7 +31,17 @@ func (s *voiceService) providerInteraction(op *voiceOperation, action providerAc
 	action.defineInteraction = func(admitted *interaction.TurnContext) interaction.Definition {
 		input := turn
 		input.Context = admitted
-		return define(input)
+		d := define(input)
+		if action.feedbackTool != nil && (admitted == nil || admitted.First && (!admitted.Registered || admitted.AllowApplicationOffers)) {
+			d.Tools = slices.Concat(d.Tools, []object{action.feedbackTool})
+			d.LocalProposals = maps.Clone(d.LocalProposals)
+			if d.LocalProposals == nil {
+				d.LocalProposals = map[string]interaction.ProposalCategory{}
+			}
+			d.LocalProposals[reportProblemName] = interaction.ConversationProposal
+			d.Instructions += "\n" + feedbackInstructions
+		}
+		return d
 	}
 	return action
 }

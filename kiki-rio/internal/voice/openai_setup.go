@@ -83,6 +83,8 @@ func (s personalSetup) installPrivateTaskModel(config *serviceConfig) {
 	if personalSourceSupported {
 		s.source.slot = make(chan struct{}, 1)
 		config.privateTaskModel = s.runSessionPrivateModel
+		s.source.slot = make(chan struct{}, 1)
+		config.textModel = s.openAIText
 	}
 }
 

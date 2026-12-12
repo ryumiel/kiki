@@ -1014,6 +1014,21 @@ editor on the original device. They stay outside the shared list. For new
 reports, pair with the intended Rio, check its name in Feedback and submit
 while connected. Reconnect to that Rio to inspect an uncertain save.
 
+### Shared Rio Feedback
+
+Before pairing or upgrading, review all existing pairings. Every paired
+installation, including an external module, can negotiate access to submit
+and read **all** originals. Revoke unwanted pairings first. Supervision
+alone grants no access. See [Feedback](specs/feedback.md#shared-outbox).
+
+Rio stores the ledger and Markdown together under `Kiki/Rio/Feedback/<host-pin>` in
+the host account’s configuration directory (`%APPDATA%` on Windows,
+`~/Library/Application Support` on macOS or `$XDG_CONFIG_HOME`, default
+`~/.config`, on Linux). Keep that directory private and outside Memory
+sources. Stop Rio before backing up the entire directory. If a save is
+uncertain, reconnect to the same host and check status. Inspect missing
+or changed originals without editing or recreating them.
+
 ### Private Markdown summaries
 
 Use a protected, paired connection that offers `session-private-model/1`.
