@@ -64,6 +64,42 @@ func TestMemoryDisabledPrimaryAliases(t *testing.T) {
 	})
 }
 
+func TestMemoryDisabledRootCase(t *testing.T) {
+	base := t.TempDir()
+	root, variant := filepath.Join(base, "Notes"), filepath.Join(base, "notes")
+	nested := filepath.Join(root, "private")
+	for _, dir := range []string{nested, filepath.Join(variant, "private")} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	memoryWrite(t, filepath.Join(nested, "draft.md"), "unpublished")
+	a, err := os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.Stat(variant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	same := os.SameFile(a, b)
+	memoryGit(t, root, "init", "-q", "-b", "main")
+	memoryGit(t, root, "add", "private/draft.md")
+	memoryGit(t, root, "commit", "-qm", "initial")
+	linked := filepath.Join(base, "linked")
+	memoryGit(t, root, "worktree", "add", "--detach", linked)
+	for _, roots := range [][2]string{{variant, nested}, {filepath.Join(variant, "private"), root}, {variant, linked}} {
+		p := &memorySource{ID: "personal", Kind: "primary", Branch: "main", Root: roots[0], Disabled: true}
+		other := &memorySource{ID: "other", Kind: "directory", Root: roots[1]}
+		for _, sources := range [][]*memorySource{{p, other}, {other, p}} {
+			_, err := loadMemory(t.Context(), memoryConfig(t, sources...))
+			if (err != nil) != same {
+				t.Errorf("roots %v with %s first, same directory %t, got %v", roots, sources[0].ID, same, err)
+			}
+		}
+	}
+}
+
 func TestMemoryPrimaryGuard(t *testing.T) {
 	t.Run("disabled offline", func(t *testing.T) {
 		p := &memorySource{ID: "away", Root: filepath.Join(t.TempDir(), "offline"), Branch: "main", Kind: "primary", Disabled: true}
