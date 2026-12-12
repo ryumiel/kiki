@@ -314,6 +314,49 @@ describe("connectionStore lifecycle and staged hydration", () => {
     expect(useFlightStore.getState().audioHealth?.rms_level).toBe(0.9);
   });
 
+  it("preserves focused events when only the snapshot identifies the replacement", async () => {
+    mockHydration();
+    const lookup = deferred<UnifiedState>();
+    mockedGetState
+      .mockResolvedValueOnce(instance("A", 100))
+      .mockReturnValueOnce(lookup.promise);
+    cleanup = await useConnectionStore.getState().initialize();
+    emitEvent("world-model-changed", instance("retired", 20));
+    emitEvent("comms-changed", makeComms("Focused"));
+    emitEvent("audio-health", makeAudioHealth(0.9));
+    const b = { ...instance("B", 1), audio: makeRawAudio() };
+    lookup.resolve(b);
+    await flushPromises();
+    expect(useWorldStore.getState().coreState).toBe(b);
+    expect(useFlightStore.getState().comms?.radios[0]?.name).toBe("Focused");
+    expect(useFlightStore.getState().audioHealth?.rms_level).toBe(0.9);
+  });
+
+  it.each([
+    "A",
+    "B",
+  ])("orders reconnect effects when hydration reads %s", async (id) => {
+    mockHydration();
+    const lookup = deferred<UnifiedState>();
+    const b = { ...instance("B", 2), audio: makeRawAudio() };
+    mockedGetState
+      .mockResolvedValueOnce(instance("A", 100))
+      .mockReturnValueOnce(lookup.promise)
+      .mockResolvedValue(b);
+    cleanup = await useConnectionStore.getState().initialize();
+    emitEvent("core-heartbeat", null);
+    await vi.advanceTimersByTimeAsync(30_000);
+    emitEvent("world-model-changed", instance("B", 1));
+    emitEvent("comms-changed", makeComms("Earlier"));
+    emitEvent("audio-health", makeAudioHealth(0.9));
+    emitEvent("world-model-changed", b);
+    lookup.resolve(instance(id, id === "A" ? 100 : 1));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useWorldStore.getState().coreState).toBe(b);
+    expect(useFlightStore.getState().comms).toBeNull();
+    expect(useFlightStore.getState().audioHealth?.rms_level).toBe(0.7);
+  });
+
   it("orders focused effects around newer events from the replacement", async () => {
     mockHydration();
     const lookup = deferred<UnifiedState>();

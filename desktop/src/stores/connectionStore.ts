@@ -21,15 +21,18 @@ const MAX_RETRY_DELAY_MS = 30_000;
 
 type Phase = "idle" | "hydrating" | "connected" | "reconnecting";
 
-interface PendingEvents {
+interface FocusedEvents {
+  comms?: CommsChangedPayload;
+  audioHealth?: AudioHealthPayload;
+}
+
+interface PendingEvents extends FocusedEvents {
   generation: number;
-  rawStates?: Map<string | undefined, UnifiedState>;
+  rawStates?: Map<string | undefined, FocusedEvents & { raw: UnifiedState }>;
   connectivity?: ConnectivityChangedPayload;
   processStatus?: processApi.ProcessStatus[];
-  comms?: CommsChangedPayload;
   flightContext?: FlightContextChangedPayload;
   pttState?: PttState;
-  audioHealth?: AudioHealthPayload;
 }
 
 interface HydrationSnapshot {
@@ -126,13 +129,26 @@ function commitRawStateWithFocusedEffects(
   );
 }
 
-function bufferRaw(
-  states: Map<string | undefined, UnifiedState>,
-  raw: UnifiedState,
-) {
+function bufferRaw(pending: PendingEvents, raw: UnifiedState) {
   const id = coreId(raw);
-  const previous = states.get(id);
-  if (!previous || raw.revision >= previous.revision) states.set(id, raw);
+  pending.rawStates ??= new Map();
+  const previous = pending.rawStates.get(id);
+  if (previous && raw.revision < previous.raw.revision) return;
+  // Each instance keeps only focused fields its accepted event did not update.
+  // Legacy hydration keeps the original focused-event precedence.
+  pending.rawStates.set(id, {
+    raw,
+    comms: !id || raw.comms ? pending.comms : undefined,
+    audioHealth: !id || !raw.audio ? pending.audioHealth : undefined,
+  });
+}
+
+function bufferFocused(pending: PendingEvents, update: FocusedEvents) {
+  // A snapshot may identify an instance that has not sent a raw event yet.
+  Object.assign(pending, update);
+  for (const candidate of pending.rawStates?.values() ?? []) {
+    Object.assign(candidate, update);
+  }
 }
 
 function applyPendingEvents(
@@ -149,24 +165,13 @@ function applyPendingEvents(
   let pendingFocusedAppliedBeforeRawCommit =
     pendingFocusedAppliedDuringHydration;
 
-  const applyPendingRawFocusedEffects = () => {
-    if (pending.comms) {
-      flightStore.applyCommsEvent(pending.comms, true);
-    }
-    if (pending.audioHealth) {
-      flightStore.applyAudioHealthEvent(pending.audioHealth);
-    }
-  };
-
-  const raw = pending.rawStates?.get(
+  const candidate = pending.rawStates?.get(
     coreId(useWorldStore.getState().coreState),
   );
-  if (raw) {
+  if (candidate) {
     pendingFocusedAppliedBeforeRawCommit =
-      commitRawStateWithFocusedEffects(
-        raw,
-        "event",
-        applyPendingRawFocusedEffects,
+      commitRawStateWithFocusedEffects(candidate.raw, "event", () =>
+        applyPendingFocusedEvents(candidate),
       ) || pendingFocusedAppliedBeforeRawCommit;
   }
   if (pending.connectivity) {
@@ -189,7 +194,7 @@ function applyPendingEvents(
   }
 }
 
-function applyPendingFocusedEvents(pending: PendingEvents) {
+function applyPendingFocusedEvents(pending: FocusedEvents) {
   const flightStore = useFlightStore.getState();
   if (pending.comms) {
     flightStore.applyCommsEvent(pending.comms, true);
@@ -254,28 +259,10 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     let pendingEvents: PendingEvents | null = null;
     let retryLoopRunning = false;
     let ownedRetryController: AbortController | null = null;
-    let confirmation: {
-      states: Map<string | undefined, UnifiedState>;
-      focused: Map<string | undefined, PendingEvents>;
-    } | null = null;
+    let confirmation: { pending: PendingEvents } | null = null;
 
-    async function confirmInstance(
-      states: Map<string | undefined, UnifiedState>,
-      focused?: PendingEvents,
-    ) {
-      // Each candidate can supersede a different subset of focused events.
-      const replay =
-        confirmation?.focused ?? new Map<string | undefined, PendingEvents>();
-      for (const id of states.keys()) {
-        if (!replay.has(id)) {
-          replay.set(id, {
-            generation,
-            comms: focused?.comms,
-            audioHealth: focused?.audioHealth,
-          });
-        }
-      }
-      const request = { states, focused: replay };
+    async function confirmInstance(pending: PendingEvents) {
+      const request = { pending };
       confirmation = request;
       let snapshot: UnifiedState;
       try {
@@ -289,14 +276,15 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       confirmation = null;
       const id = coreId(snapshot);
       if (!id || id === coreId(useWorldStore.getState().coreState)) return;
-      const pending = states.get(id);
+      const candidate = pending.rawStates?.get(id);
       const next =
-        pending && pending.revision >= snapshot.revision ? pending : snapshot;
+        candidate && candidate.raw.revision >= snapshot.revision
+          ? candidate.raw
+          : snapshot;
       // The displayed owner keeps its normal raw effects until a switch is
       // confirmed. Replay focused events only for the replacement.
-      const events = replay.get(id);
       commitRawStateWithFocusedEffects(next, "snapshot", () => {
-        if (events) applyPendingFocusedEvents(events);
+        applyPendingFocusedEvents(candidate ?? pending);
       });
     }
 
@@ -306,17 +294,10 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
         commitRawStateWithFocusedEffects(raw, "event");
         return;
       }
-      const states = confirmation?.states ?? new Map();
-      const events = confirmation?.focused.get(id);
-      bufferRaw(states, raw);
-      if (!events) {
-        void confirmInstance(states);
-      } else if (states.get(id) === raw) {
-        // Only a non-regressing event from this instance can replace an
-        // earlier focused value, and only for fields it actually updates.
-        if (!raw.comms) events.comms = undefined;
-        if (raw.audio) events.audioHealth = undefined;
-      }
+      const pending = confirmation?.pending ?? { generation };
+      const alreadyChecking = pending.rawStates?.has(id);
+      bufferRaw(pending, raw);
+      if (!alreadyChecking) void confirmInstance(pending);
     }
 
     function ownsSession() {
@@ -398,7 +379,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
           states &&
           Array.from(states.keys()).some((id) => id && id !== current)
         ) {
-          void confirmInstance(states, buffered);
+          void confirmInstance(buffered);
         }
         set({
           coreConnected: true,
@@ -515,14 +496,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
 
     unlisteners.push(
       await listen<UnifiedState>("world-model-changed", (event) => {
-        applyOrBuffer(
-          receiveRaw,
-          (pending, payload) => {
-            pending.rawStates ??= new Map();
-            bufferRaw(pending.rawStates, payload);
-          },
-          event.payload,
-        );
+        applyOrBuffer(receiveRaw, bufferRaw, event.payload);
       }),
     );
 
@@ -564,13 +538,12 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
 
     unlisteners.push(
       await listen<CommsChangedPayload>("comms-changed", (event) => {
-        for (const events of confirmation?.focused.values() ?? []) {
-          events.comms = event.payload;
-        }
+        if (confirmation)
+          bufferFocused(confirmation.pending, { comms: event.payload });
         applyOrBuffer(
           (payload) => useFlightStore.getState().applyCommsEvent(payload, true),
           (pending, payload) => {
-            pending.comms = payload;
+            bufferFocused(pending, { comms: payload });
           },
           event.payload,
         );
@@ -608,15 +581,14 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
 
     unlisteners.push(
       await listen<AudioHealthPayload>("audio-health", (event) => {
-        for (const events of confirmation?.focused.values() ?? []) {
-          events.audioHealth = event.payload;
-        }
+        if (confirmation)
+          bufferFocused(confirmation.pending, { audioHealth: event.payload });
         // Audio is useful once connected but is not part of the required
         // hydration tuple, so buffering it here must never gate Core lifecycle.
         applyOrBuffer(
           (payload) => useFlightStore.getState().applyAudioHealthEvent(payload),
           (pending, payload) => {
-            pending.audioHealth = payload;
+            bufferFocused(pending, { audioHealth: payload });
           },
           event.payload,
         );
