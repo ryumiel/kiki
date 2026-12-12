@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { coreContext } from "./coreContext";
 
 const eventHandlers: Record<string, ((event: { payload: unknown }) => void)[]> =
   {};
@@ -234,6 +235,10 @@ function makeRawAudio(
   };
 }
 
+function instance(id: string, revision: number): UnifiedState {
+  return { ...makeUnifiedState(revision), context: coreContext(id) };
+}
+
 function mockHydration(revision = 1) {
   mockedGetState.mockResolvedValue(
     makeUnifiedState(revision, { comms: makeRawComms() }),
@@ -266,6 +271,84 @@ describe("connectionStore lifecycle and staged hydration", () => {
     vi.clearAllTimers();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it("confirms a live replacement and ignores late lookups and rejected raw effects", async () => {
+    mockHydration();
+    const late = deferred<UnifiedState>();
+    const current = deferred<UnifiedState>();
+    const b = { ...instance("B", 1), audio: makeRawAudio() };
+    mockedGetState
+      .mockResolvedValueOnce(instance("A", 100))
+      .mockReturnValueOnce(late.promise)
+      .mockReturnValueOnce(current.promise)
+      .mockResolvedValue(b);
+    cleanup = await useConnectionStore.getState().initialize();
+    emitEvent("world-model-changed", instance("other", 201));
+    emitEvent("world-model-changed", b);
+    emitEvent("world-model-changed", instance("B", 0));
+    expect(useWorldStore.getState().coreState?.revision).toBe(100);
+    emitEvent("comms-changed", makeComms("Focused"));
+    emitEvent("audio-health", makeAudioHealth(0.9));
+    current.resolve(instance("B", 0));
+    await flushPromises();
+    expect(useWorldStore.getState().coreState).toBe(b);
+    late.resolve(instance("A", 101));
+    await flushPromises();
+    emitEvent("world-model-changed", {
+      ...instance("A", 101),
+      audio: makeRawAudio(),
+    });
+    emitEvent(
+      "world-model-changed",
+      makeUnifiedState(300, { audio: makeRawAudio() }),
+    );
+    emitEvent("world-model-changed", instance("B", 0));
+    await flushPromises();
+    expect(useWorldStore.getState().coreState).toBe(b);
+    expect(useFlightStore.getState().comms?.radios[0]?.name).toBe("Focused");
+    expect(useFlightStore.getState().audioHealth?.rms_level).toBe(0.9);
+  });
+
+  it.each([
+    "A",
+    "B",
+  ])("keeps buffered B when reconnect initially reads %s", async (snapshotId) => {
+    mockHydration();
+    const reconnect = deferred<UnifiedState>();
+    const b = instance("B", 1);
+    mockedGetState
+      .mockResolvedValueOnce(instance("A", 100))
+      .mockReturnValueOnce(reconnect.promise)
+      .mockResolvedValue(b);
+    cleanup = await useConnectionStore.getState().initialize();
+    emitEvent("core-heartbeat", null);
+    await vi.advanceTimersByTimeAsync(30_000);
+    emitEvent("world-model-changed", b);
+    emitEvent("world-model-changed", instance("B", 0));
+    emitEvent("world-model-changed", instance("A", 101));
+    emitEvent("comms-changed", makeComms("Buffered"));
+    reconnect.resolve(instance(snapshotId, snapshotId === "A" ? 100 : 0));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useWorldStore.getState().coreState).toBe(b);
+    expect(useFlightStore.getState().comms?.radios[0]?.name).toBe("Buffered");
+  });
+
+  it("keeps legacy input until a lookup identifies the current runtime", async () => {
+    mockHydration(100);
+    cleanup = await useConnectionStore.getState().initialize();
+    emitEvent("world-model-changed", makeUnifiedState(101));
+    const b = instance("B", 1);
+    mockedGetState
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValue(b);
+    emitEvent("world-model-changed", b);
+    await flushPromises();
+    expect(useWorldStore.getState().coreState?.revision).toBe(101);
+    emitEvent("world-model-changed", b);
+    await flushPromises();
+    emitEvent("world-model-changed", makeUnifiedState(102));
+    expect(useWorldStore.getState().coreState).toBe(b);
   });
 
   it("does not arm the heartbeat watchdog before the first heartbeat", async () => {
