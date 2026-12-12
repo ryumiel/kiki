@@ -150,6 +150,7 @@ test process. No preference repository or publisher is required.
 
 ```sh
 cargo test --locked -p kiki-desktop --bin kiki-desktop typed_preference_admission_keeps_snapshot_a_after_snapshot_b_refresh
+go -C kiki-rio test -count=1 -v ./internal/voice -run '^TestGeneralDefinitionCapturesRevisionAcrossRealtimeAdapters$'
 # Windows only
 cargo test --locked -p kiki-desktop --bin kiki-desktop owned_start_keeps_its_token_across_general_registration
 # macOS only
@@ -160,17 +161,34 @@ go -C kiki-rio test ./cmd/kiki-rio -run 'Test(CommandProtectedProviderDispatch|P
 
 Check that each applicable Rust filter runs one test. The first supplies
 synthetic revisions and checks that admission retains A after refresh to B.
-Windows checks the Start token across General registration. macOS checks
-prompt capture at Start. The Go tests exercise provider dispatch with
+The [realtime adapter test](../../kiki-rio/internal/voice/base_definition_test.go)
+replaces A with B after admission. Check both OpenAI and Grok subtests for
+the original source token and instructions. The platform checks cover
+separate behavior. Windows follows the Start operation through registration
+and cancellation. macOS checks the legacy Start prompt payload.
+The command tests exercise provider dispatch with
 injected configuration, rejection of the legacy realtime setting and the
 retired command diagnostic. These tests do not exercise app persistence.
 
-For a startup smoke test, launch the paired app and Rio using the
-[General setup](../getting-started.md#terminal-2-rio) with both variables still unset.
-Start General and confirm the brief instruction in the native definition.
-After cutover, repeat with a saved Detailed choice and no Git executable
-on the launched processes' search path. Check that the first turn uses
-Detailed and that no preference checkout or queue appears.
+For a Windows startup check without a Git source, build the native test
+binary and set `KIKI_TEST_BASE_DEFINITION_FRONTEND` to the absolute
+executable path Cargo prints. A skipped test gives no evidence.
+
+```sh
+cargo test --locked -p kiki-desktop --bin kiki-desktop --no-run
+go -C kiki-rio test -count=1 -v ./internal/voice -run '^TestNativeGeneralDefinitionThroughRealtimeTool$'
+```
+
+The [protected native fixture](../../kiki-rio/internal/voice/base_definition_windows_test.go)
+pairs a fresh client in a temporary directory named `A` and omits the Git
+configuration. It checks the captured profile in `response.create` and the
+matching source after playback. To inspect the default, break at the
+`instructions` assertion and look for `Keep responses brief` separately
+from the profile text. Inspect `root` before fixture cleanup for absence of
+`memory-config.json`, `memory.json`, `memory.json.capture` and a Git checkout.
+After cutover, repeat with Git absent from the child process search path
+and a saved Detailed choice. Assert the first response uses Detailed and
+the same files remain absent.
 
 ### Proposed removal after settings cutover
 

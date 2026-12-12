@@ -141,8 +141,12 @@ activity restores the General default.
 #### Verify a change during speech
 
 Use the [settings test](../../desktop/src/__tests__/ConversationPromptSettings.test.tsx)
-to check save and reload. Extend the [native transport tests](../../crates/kiki-desktop/src/client_transport.rs)
-with a controlled peer that pauses between capture and completion. Record
+to check the control and save request. It mocks the native commands.
+For each of Frontend and Integration, run the real settings loader and
+writer in a separate temporary installation. Reopen that same directory
+in a fresh process for the restart step and feed the loaded values through
+the [native transport](../../crates/kiki-desktop/src/client_transport.rs)
+to a controlled peer that pauses between capture and completion. Record
 the instruction associated with each turn's definition token. Reply length
 alone cannot establish which setting the client supplied.
 
