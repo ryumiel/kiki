@@ -32,6 +32,10 @@ pub enum ProtectedRioConnectError {
     Transport(#[source] io::Error),
 }
 
+/// An installation-private callback bound by Desktop to the authenticated Rio.
+/// None marks a Rio-admitted utterance. Some carries its validated private reply.
+pub type FeedbackSink = std::sync::Arc<dyn Fn(&str, i32, Option<&serde_json::Value>) + Send + Sync>;
+
 /// Owns a verified connection and the complete unread v3 byte stream.
 pub trait ProtectedRioIo: Send {
     fn settings_identity(&self) -> Option<String> {
@@ -39,6 +43,10 @@ pub trait ProtectedRioIo: Send {
     }
 
     fn alpn(&self) -> ProtectedRioAlpn;
+
+    fn feedback_sink(&self) -> Option<FeedbackSink> {
+        None
+    }
 
     /// Observe the installation's local clock availability independently of Core.
     fn device_clock(&self) -> Option<chrono::DateTime<chrono::FixedOffset>> {

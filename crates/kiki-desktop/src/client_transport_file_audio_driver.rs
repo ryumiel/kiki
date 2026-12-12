@@ -60,7 +60,8 @@ fn file_audio_frontend_driver() {
 
     if std::env::var_os("KIKI_FILE_AUDIO_INTEGRATION").is_some() {
         let control = kiki_runtime::protected_rio_transport::ConversationRestart::default();
-        let connector = crate::integration_protected_rio::profile_connector(Some(profile), address);
+        let connector =
+            crate::integration_protected_rio::profile_connector(Some(profile), address, None);
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let (mic, commands) = tokio::sync::mpsc::channel(1);
         let driver = runtime.spawn(kiki_runtime::ptt::event_loop::integration_general_fixture(

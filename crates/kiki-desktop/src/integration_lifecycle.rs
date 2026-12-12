@@ -96,6 +96,10 @@ impl IntegrationLifecycle {
         {
             *setup_stage = "Runtime";
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        if protected_rio.is_some() {
+            app.manage(crate::client_transport::VoiceInbox::default());
+        }
         let application = wiring::start_application(
             app.handle(),
             &self.host,
@@ -113,7 +117,9 @@ impl IntegrationLifecycle {
         if let Some(target) = protected_rio {
             let folder = crate::desktop_rio_profile::folder(app.handle())
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
-            let (client, losses) = crate::client::ClientState::training_observer(target.address, folder)?;
+            let (client, losses) = crate::client::ClientState::training_observer(
+                target.address, folder, app.state::<crate::client_transport::VoiceInbox>().inner().clone(),
+            )?;
             app.manage(client);
             super::integration_protected_rio::observe_training_loss(app.handle(), losses);
         }
