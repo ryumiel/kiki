@@ -1,10 +1,54 @@
-# Offline problem reports
+# Feedback
 
-Frontend and Integration users can record an observation while disconnected,
-keep the original and later inspect an external interpretation. This applies
-to the main desktop window. It requires no Rio session, Activity or model.
+Today, each desktop app saves its own [local originals](#current-desktop-behavior).
+The proposed cutover replaces app-local capture with one persistent Markdown
+Outbox on the selected Rio. It supersedes the earlier proposal to write back
+to the originating app. Neither Rio protocol ships today.
 
-## Capture and recovery
+## Shared Outbox (proposed)
+
+A paired Frontend or Integration can submit, browse and copy the same reports
+on Rio A, even when another device handles playback. Show the selected Rio
+and newest saved records first. Open an ID to view its complete original as
+inert text. Copy only on user action. The user decides what to share with an
+agent or [external publisher](../tools/feedback-publication.md).
+
+“The settings panel went blank” is an observation. Save nothing, even if the
+model suggests filing it. “Report that the settings panel went blank” by
+voice or text, or pressing **Submit** on a completed form, requests one save
+without another confirmation. Ask for missing facts if there is no observation.
+Rio can summarize only user-supplied facts into a title and observation.
+Preserve form text. Include expectations and steps only when supplied.
+Corrections are new submissions referencing an earlier record ID.
+
+Never attach audio, transcripts, inferred causes or automatic diagnostics.
+Do not create Memory entries or candidates, publish to Git or GitHub, forward
+to an agent or infer that a problem is fixed. The separate private summary
+workflow below retains its own authority.
+
+Show **Saved on Rio** with the record ID only after a durable result. For an
+uncertain save, check [status on the same Rio](../ipc/rio-voice-v3.md#feedback-outbox-proposed)
+before retrying. If continuity is lost, inspect the list. A second explicit
+report creates a new original even when its text matches.
+
+When disconnected, disable authoring, submission and browsing. Distinguish
+offline, unsupported peer and revoked access. Clear prior results on loss of
+access or host change. Never queue, automatically resend, fall back locally
+or transfer pending reports to Rio B. Leave [earlier files](../getting-started.md#locate-offline-feedback)
+in place without import, migration or deletion.
+
+## Cutover acceptance
+
+| Exercise | Required observation |
+| --- | --- |
+| Speak the observation, then explicitly report it in Frontend on A. Switch playback to Integration during save. | Zero then one original. Both clients list the same ID and copy identical Markdown. |
+| Submit a form from Integration as observer. Repeat as a distinct text request. | Frontend sees two new IDs. No app writes a local report. |
+| Lose the reply, restart A and reconnect. Race equal and changed retries. | Status recovers the original ID. Equal submissions converge and changed content conflicts. |
+| Page during insertion, then open a record. Revoke access mid-read. | Stable pages, exact original, no stale reply displayed after revocation. |
+| Switch to B, disconnect and try an older peer. | No data from A, fallback or replay. Other negotiated features still work. |
+| End Activity, restart conversation and forget Memory. Inspect both old app directories. | A retains all originals. Earlier files remain byte-identical. No Memory or external effects. |
+
+## Current desktop behavior
 
 Choose **Report a problem**, enter a title and observation, then save locally.
 Only explicit input belongs in the record. Kiki never attaches conversations,
@@ -26,7 +70,7 @@ ID. Identical bytes return the same receipt. Different bytes at the same ID
 must fail without overwriting anything. Use a new correction for an existing
 record. No automatic archival, deletion or publication occurs.
 
-## Authority and observable outcomes
+### Private summaries and publication
 
 - **Saved locally** confirms only local persistence. Expand a record to copy
   its [external handoff](../tools/feedback-publication.md). The outbox stays
@@ -43,32 +87,7 @@ record. No automatic archival, deletion or publication occurs.
   authority. An external claim of a fix needs separate verification evidence.
   There is no automatic per-record publication or resolution status.
 
-## Reporting through Rio (proposed)
-
-Today, users save reports manually. The proposed voice and text flow keeps
-that offline option in both apps.
-
-“The settings panel went blank” is an observation and saves nothing.
-“Report that the settings panel went blank” asks Rio to compose and save
-one local report without a second confirmation. Rio may summarize the
-user's stated facts into a title and observation. Include expected behavior
-or reproduction steps only when supplied. Never infer a cause, attach
-diagnostics, a transcript or audio, create a Memory entry, commit or publish
-to Git, or forward the report to an agent or GitHub.
-
-If Frontend and Integration share a conversation, a request entered in
-Frontend goes only to Frontend, even if Integration takes over playback.
-If the destination is unclear, ask the user to submit from the intended
-app. If it lacks support, offer manual entry there. Neither case saves
-anything through Rio.
-
-Rio may say **Saved locally** and give the record ID only after receiving
-the [originating app's receipt](../ipc/rio-voice-v3.md#feedback-writes-proposed).
-If the reply is lost, say the save is unconfirmed. Recover the same request
-or check **Local originals** before creating another report. A retry must
-never produce a second original.
-
-## Verification
+### Existing coverage
 
 The [desktop tests](../../desktop/src/__tests__/Feedback.test.tsx) exercise both
 shells offline, lost replies and private result visibility. The [native tests](../../crates/kiki-desktop/src/feedback.rs)

@@ -995,11 +995,18 @@ delivery. Physical audio routing requires its usual platform check.
 
 ### Locate offline feedback
 
-Open Feedback in the app that recorded the report. Frontend and Integration
+In current builds, open **Feedback → Local originals** in the app that
+recorded the report. Frontend and Integration
 use separate local outboxes. Follow the path on the receipt to find the
 original under that app’s local data directory in `feedback/`. Changing
 `KIKI_DATA_DIR` does not move these originals. See [Feedback](specs/feedback.md)
 for publication and recovery.
+
+Keep each app’s local data directory when upgrading. After the proposed
+cutover, open earlier `feedback/<record-id>.md` files directly in a text
+editor on the original device. They stay outside the shared list. For new
+reports, pair with the intended Rio, check its name in Feedback and submit
+while connected. Reconnect to that Rio to inspect an uncertain save.
 
 ### Private Markdown summaries
 

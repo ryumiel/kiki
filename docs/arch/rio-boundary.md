@@ -224,6 +224,16 @@ adapter when launching OpenAI.
 Integration Settings and the supervisor handle only the path. The credential stays under
 the existing Rio adapter's ownership.
 
+## Proposed Feedback boundary
+
+Rio owns the [shared Outbox](../specs/feedback.md#shared-outbox-proposed)
+and serializes submissions from conversation and connected forms through
+one durable store. Keep its private directory and recovery data outside
+Memory roots, conversation history and Activity state. Exclude them from
+indexing and model retrieval. Only the [paired Feedback exchange](../ipc/rio-voice-v3.md#feedback-outbox-proposed)
+serves originals to clients. Core, media ownership, read-only tools and
+Private Task confer no report authority.
+
 ## Proposed Rio Memory boundary
 
 The [Memory source specification](../specs/rio-memory-sources.md) would give
