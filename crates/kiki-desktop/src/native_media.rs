@@ -1122,6 +1122,56 @@ struct PlaybackCallback {
     rate: u32,
 }
 impl PlaybackCallback {
+    #[cfg(windows)]
+    fn render_windows(
+        &self,
+        data: &mut [f32],
+        channels: usize,
+        stamp: cpal::OutputStreamTimestamp,
+        clock: &AtomicU64,
+        next_buffer_ns: &mut u64,
+    ) {
+        let zero = cpal::StreamInstant::new(0, 0);
+        let observed = stamp
+            .callback
+            .duration_since(&zero)
+            .and_then(|d| u64::try_from(d.as_nanos()).ok());
+        let playback = stamp
+            .playback
+            .duration_since(&zero)
+            .and_then(|d| u64::try_from(d.as_nanos()).ok());
+        match (observed, playback) {
+            (Some(observed), Some(playback))
+                if playback >= observed && observed > clock.load(Ordering::Acquire) =>
+            {
+                // WASAPI can report an earlier playback estimate when the
+                // writable buffer shrinks. Serialize full buffers, including
+                // silence, but let render report only valid audio frames.
+                let start = playback.max(*next_buffer_ns);
+                let end = data
+                    .len()
+                    .checked_div(channels)
+                    .and_then(|frames| u32::try_from(frames).ok())
+                    .and_then(|frames| {
+                        let ns = (u64::from(frames) * 1_000_000_000).div_ceil(u64::from(self.rate));
+                        start.checked_add(ns)
+                    });
+                let Some(end) = end else {
+                    data.fill(0.0);
+                    mark_callback_error(&self.faulted, &self.fault_code, MediaError::Timing);
+                    return;
+                };
+                *next_buffer_ns = end;
+                self.render(data, channels, start);
+                clock.store(observed, Ordering::Release);
+            }
+            _ => {
+                data.fill(0.0);
+                mark_callback_error(&self.faulted, &self.fault_code, MediaError::Timing);
+            }
+        }
+    }
+
     fn render(&self, buffer: &mut [f32], channels: usize, callback_ns: u64) {
         buffer.fill(0.0);
         if self.generation.load(Ordering::Acquire) != self.token
@@ -1343,36 +1393,18 @@ impl PlaybackSession {
         let callback = session.callback();
         let stream_faulted = Arc::clone(&session.faulted);
         let stream_code = Arc::clone(&session.fault_code);
+        let mut next_buffer_ns = 0;
         let stream = device
             .build_output_stream(
                 &config,
-                move |data: &mut [f32], info| {
-                    let stamp = info.timestamp();
-                    let zero = cpal::StreamInstant::new(0, 0);
-                    let observed = stamp
-                        .callback
-                        .duration_since(&zero)
-                        .and_then(|d| u64::try_from(d.as_nanos()).ok());
-                    let playback = stamp
-                        .playback
-                        .duration_since(&zero)
-                        .and_then(|d| u64::try_from(d.as_nanos()).ok());
-                    match (observed, playback) {
-                        (Some(observed), Some(playback))
-                            if playback >= observed && observed > clock.load(Ordering::Acquire) =>
-                        {
-                            callback.render(data, channels, playback);
-                            clock.store(observed, Ordering::Release);
-                        }
-                        _ => {
-                            data.fill(0.0);
-                            mark_callback_error(
-                                &callback.faulted,
-                                &callback.fault_code,
-                                MediaError::Timing,
-                            );
-                        }
-                    }
+                move |data, info| {
+                    callback.render_windows(
+                        data,
+                        channels,
+                        info.timestamp(),
+                        &clock,
+                        &mut next_buffer_ns,
+                    )
                 },
                 move |_| mark_callback_error(&stream_faulted, &stream_code, MediaError::Stream),
                 None,
@@ -2635,6 +2667,165 @@ mod tests {
                 complete: true
             })
         );
+    }
+
+    #[cfg(windows)]
+    fn windows_output_driver(session: &PlaybackSession) -> impl FnMut(usize, u64) {
+        let callback = session.callback();
+        let clock = AtomicU64::new(0);
+        let mut next_buffer_ns = 0;
+        move |frames, observed_ns| {
+            let observed = cpal::StreamInstant::new(0, 0)
+                .add(Duration::from_nanos(observed_ns))
+                .unwrap();
+            let duration = Duration::from_nanos(frames as u64 * 1_000_000_000 / 48_000);
+            callback.render_windows(
+                &mut vec![0.0; frames * 2],
+                2,
+                cpal::OutputStreamTimestamp {
+                    callback: observed,
+                    playback: observed.add(duration).unwrap(),
+                },
+                &clock,
+                &mut next_buffer_ns,
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    fn windows_shrinking_buffers() -> PlaybackSession {
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        for i in 0..4 {
+            session.queue(OP, "1", i * 480, &[500; 480]).unwrap();
+        }
+        session.done(OP, "1", 1920).unwrap();
+        let mut render = windows_output_driver(&session);
+        // Captured WASAPI pair. The callback clock advanced 9.0142 ms while
+        // the writable buffer duration fell from 20 ms to 10 ms.
+        render(960, 1_000_000_000);
+        render(480, 1_009_014_200);
+        session
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_smaller_buffer_can_move_the_playback_estimate_back() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let session = windows_shrinking_buffers();
+        for now in [1_009_014_200, 1_029_014_201, 1_040_000_000] {
+            assert_eq!(
+                session.poll_estimated(now),
+                Ok(Progress {
+                    cursor: 0,
+                    complete: false
+                })
+            );
+        }
+        assert_eq!(session.poll_estimated(1_040_000_001).unwrap().cursor, 480);
+        assert_eq!(session.poll_estimated(1_050_000_001).unwrap().cursor, 720);
+        session
+            .callback()
+            .render(&mut [0.0; 4800], 2, 1_060_000_000);
+        assert_eq!(session.poll_estimated(1_110_000_000).unwrap().cursor, 720);
+        assert_eq!(
+            session.poll_estimated(1_110_000_001),
+            Ok(Progress {
+                cursor: 1920,
+                complete: true
+            })
+        );
+    }
+
+    #[cfg(windows)]
+    fn windows_partial_buffers(silent: bool) -> PlaybackSession {
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        // Drain the startup reserve with zero or one wire sample left.
+        session.queue(OP, "1", 0, &[500; 480]).unwrap();
+        session.queue(OP, "1", 480, &[500; 480]).unwrap();
+        if !silent {
+            session.queue(OP, "1", 960, &[500]).unwrap();
+        }
+        let mut render = windows_output_driver(&session);
+        render(960, 920_000_000);
+        render(480, 960_000_000);
+        render(480, 989_496_600);
+
+        // The 960-frame buffer may be entirely silent before the final sample.
+        render(960, 1_000_000_000);
+        let start = if silent { 960 } else { 961 };
+        session.queue(OP, "1", start, &[500]).unwrap();
+        session.done(OP, "1", start + 1).unwrap();
+        render(480, 1_009_593_300);
+        render(480, 1_020_133_700);
+        session
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_partial_buffers_keep_padding_out_of_the_played_prefix() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let session = windows_partial_buffers(false);
+        assert_eq!(
+            session.poll_estimated(1_020_133_700),
+            Ok(Progress {
+                cursor: 961,
+                complete: false
+            })
+        );
+        // The second buffer starts after the first buffer's padding. Its
+        // own trailing silence does not count toward its last valid frame.
+        assert_eq!(session.poll_estimated(1_040_041_667).unwrap().cursor, 961);
+        assert_eq!(
+            session.poll_estimated(1_040_041_668),
+            Ok(Progress {
+                cursor: 962,
+                complete: true
+            })
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_earlier_estimate_cannot_skip_pending_audio_on_interrupt() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let mut session = windows_shrinking_buffers();
+        assert_eq!(session.poll_estimated(1_030_000_000).unwrap().cursor, 0);
+        assert_eq!(session.interrupt(OP, "1"), Ok(0));
+        let mut silent = windows_partial_buffers(true);
+        let pending = silent.poll_estimated(1_020_133_700).unwrap();
+        assert!(!pending.complete);
+        assert_eq!(pending.cursor, 960);
+        assert_eq!(silent.interrupt(OP, "1"), Ok(960));
+        let mut partial = windows_partial_buffers(false);
+        assert_eq!(partial.poll_estimated(1_020_133_700).unwrap().cursor, 961);
+        assert_eq!(partial.interrupt(OP, "1"), Ok(961));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_rejects_stale_callback_clock_even_with_later_playback_estimates() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        for nanos in [19_000_000, 20_000_000] {
+            let session = delivered_windows_output();
+            let clock = AtomicU64::new(1_020_000_000);
+            let mut buffer = [1.0; 960];
+            session.callback().render_windows(
+                &mut buffer,
+                2,
+                cpal::OutputStreamTimestamp {
+                    callback: cpal::StreamInstant::new(1, nanos),
+                    playback: cpal::StreamInstant::new(1, 50_000_000),
+                },
+                &clock,
+                &mut 0,
+            );
+            assert!(buffer.iter().all(|&x| x == 0.0));
+            assert_eq!(clock.load(Ordering::Acquire), 1_020_000_000);
+            assert_eq!(
+                session.poll_estimated(1_060_000_000),
+                Err(MediaError::Timing)
+            );
+        }
     }
 
     #[cfg(windows)]
