@@ -27,7 +27,7 @@ type memoryHit struct {
 }
 
 type memoryLookup struct {
-	reservations []reservationStamp
+	reservations reservationSnapshot
 	registry     *memoryRegistry
 	sources      []*memorySource
 	left         memoryLimits
@@ -78,14 +78,18 @@ func (m *memoryLookup) call(parent context.Context, name, args string) object {
 	ctx, cancel := context.WithTimeout(parent, m.timeLeft)
 	defer cancel()
 	before := len(m.hits)
+	var watch reservationSnapshot
 	if m.reservations == nil {
-		m.reservations = m.registry.reservationStamps()
+		watch = make(reservationSnapshot)
 	}
 	result := object{"partial": true}
-	if m.registry.accessCurrent(ctx) && reservationsUnchanged(m.reservations) {
+	if m.registry.checkAccess(ctx, watch) && m.reservations.unchanged() && watch.unchanged() {
+		if watch != nil {
+			m.reservations = watch
+		}
 		result = m.run(ctx, name, []byte(args))
 	}
-	if ctx.Err() != nil || !m.registry.current() || !reservationsUnchanged(m.reservations) {
+	if ctx.Err() != nil || !m.registry.current() || !m.reservations.unchanged() {
 		result = object{"partial": true}
 		m.hits = m.hits[:before]
 	}
@@ -401,7 +405,7 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 	ctx, cancel := context.WithTimeout(parent, m.timeLeft)
 	defer cancel()
 	defer func() { m.timeLeft -= time.Since(start) }()
-	if len(m.reservations) > 0 && (!m.registry.accessCurrent(ctx) || !reservationsUnchanged(m.reservations)) {
+	if len(m.reservations) > 0 && (!m.registry.accessCurrent(ctx) || !m.reservations.unchanged()) {
 		clear(result)
 		return false
 	}
@@ -414,7 +418,7 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 		}
 		result["partial"] = true
 		m.timeLeft = 0
-		return parent.Err() == nil && m.registry.current() && reservationsUnchanged(m.reservations)
+		return parent.Err() == nil && m.registry.current() && m.reservations.unchanged()
 	}
 	if h, ok := result["citation"].(memoryHit); ok {
 		if h.Match < 1 || h.Match > len(m.hits) || m.hits[h.Match-1].source != h.source {
@@ -492,5 +496,5 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 			result["error"] = "stale"
 		}
 	}
-	return m.registry.current() && reservationsUnchanged(m.reservations)
+	return m.registry.current() && m.reservations.unchanged()
 }

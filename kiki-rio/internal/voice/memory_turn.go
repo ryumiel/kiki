@@ -17,7 +17,7 @@ type memoryScope struct {
 	activity     string
 	audience     map[*voiceAttachment]bool
 	expired      atomic.Bool
-	reservations atomic.Pointer[[]reservationStamp]
+	reservations atomic.Pointer[reservationSnapshot]
 	primary      *memorySource
 	revision     string
 }
@@ -29,7 +29,7 @@ func (m *memoryScope) valid() bool {
 	if m.expired.Load() || !m.registry.current() {
 		return false
 	}
-	if stamps := m.reservations.Load(); stamps != nil && !reservationsUnchanged(*stamps) {
+	if stamps := m.reservations.Load(); stamps != nil && !stamps.unchanged() {
 		m.expired.Store(true)
 		return false
 	}

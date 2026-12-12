@@ -138,6 +138,39 @@ func TestMemoryReservationAfterBinding(t *testing.T) {
 	}
 }
 
+func TestMemoryCheckoutMove(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		t.Run(map[bool]string{false: "checkout", true: "linked"}[linked], func(t *testing.T) {
+			s := primaryFixture(t)
+			s.Kind, s.Branch = "git", ""
+			p := &memorySource{ID: "away", Kind: "primary", Disabled: true, Root: t.TempDir(), Branch: "main"}
+			away := filepath.Join(t.TempDir(), "away")
+			if linked {
+				memoryGit(t, s.Root, "worktree", "add", "--detach", away)
+			}
+			r := memoryFixture(t, p, s)
+			turn := primarySearch(t, r, "bench", 1)
+			nested := filepath.Join(p.Root, "nested")
+			if linked {
+				memoryGit(t, s.Root, "worktree", "move", away, nested)
+			} else {
+				if err := os.Rename(s.Root, nested); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(nested, s.Root); err != nil {
+					t.Skip(err)
+				}
+			}
+			if turn.scope.valid() {
+				t.Error("queued output survived checkout move")
+			}
+			if r.accessCurrent(t.Context()) || !r.retired.Load() {
+				t.Error("worker accepted moved checkout")
+			}
+		})
+	}
+}
+
 func TestMemoryReservationRecovery(t *testing.T) {
 	p := primaryFixture(t)
 	p.Permission = "read_write"

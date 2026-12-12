@@ -193,6 +193,10 @@ func configuredOverlap(a, b string) bool {
 
 // Recheck reservations on lookup and provider workers, never on the audio path.
 func (r *memoryRegistry) accessCurrent(ctx context.Context) bool {
+	return r.checkAccess(ctx, nil)
+}
+
+func (r *memoryRegistry) checkAccess(ctx context.Context, watch reservationSnapshot) bool {
 	if ctx.Err() != nil || !r.current() {
 		return false
 	}
@@ -200,7 +204,7 @@ func (r *memoryRegistry) accessCurrent(ctx context.Context) bool {
 		if source.Disabled {
 			ctx, cancel := context.WithTimeout(ctx, providerIOTimeout)
 			defer cancel()
-			return r.reservationsValid(ctx) && ctx.Err() == nil && r.current()
+			return r.checkReservations(ctx, watch) && ctx.Err() == nil && r.current()
 		}
 	}
 	return true
@@ -209,6 +213,10 @@ func (r *memoryRegistry) accessCurrent(ctx context.Context) bool {
 // A linked worktree may be outside the disabled registration's path.
 // Ask only the enabled checkout for its aliases, in either registration order.
 func (r *memoryRegistry) reservationsValid(ctx context.Context) bool {
+	return r.checkReservations(ctx, nil)
+}
+
+func (r *memoryRegistry) checkReservations(ctx context.Context, watch reservationSnapshot) bool {
 	// A failed Git command or an expired deadline rejects this attempt only.
 	conflict := func() bool {
 		if ctx.Err() == nil {
@@ -219,6 +227,7 @@ func (r *memoryRegistry) reservationsValid(ctx context.Context) bool {
 	var disabled, reachable []string
 	for _, s := range r.Sources {
 		if s.Disabled {
+			watch.record(s.Root, disabledRoot)
 			disabled = append(disabled, s.Root)
 			// Keep the configured reservation even when its target is offline.
 			if real, err := filepath.EvalSymlinks(filepath.Clean(s.Root)); err == nil {
@@ -264,19 +273,27 @@ func (r *memoryRegistry) reservationsValid(ctx context.Context) bool {
 		if s.Disabled {
 			continue
 		}
+		watch.record(s.Root, checkoutRoot)
 		if reserved(s.Root) {
 			return conflict()
 		}
 		if s.common == "" {
 			continue
 		}
+		watch.record(filepath.Join(s.common, "worktrees"), worktreeList)
 		data, err := s.git(ctx, 1<<20, "worktree", "list", "--porcelain", "-z")
 		if err != nil {
 			return false
 		}
 		for field := range bytes.SplitSeq(data, []byte{0}) {
-			if path, ok := strings.CutPrefix(string(field), "worktree "); ok && reserved(path) {
-				return conflict()
+			if ctx.Err() != nil {
+				return false
+			}
+			if path, ok := strings.CutPrefix(string(field), "worktree "); ok {
+				watch.record(filepath.FromSlash(path), checkoutRoot)
+				if reserved(path) {
+					return conflict()
+				}
 			}
 		}
 	}
@@ -285,42 +302,50 @@ func (r *memoryRegistry) reservationsValid(ctx context.Context) bool {
 
 // Queued output can outlive the worker's last reservation check. Watch
 // disabled directory identity and enabled worktree membership using metadata.
+type reservationPath uint8
+
+const (
+	disabledRoot reservationPath = iota
+	checkoutRoot
+	worktreeList
+)
+
 type reservationStamp struct {
-	path      string
-	info      fs.FileInfo
-	worktrees bool
+	kind reservationPath
+	info fs.FileInfo
 }
 
-func (r *memoryRegistry) reservationStamps() []reservationStamp {
-	var stamps []reservationStamp
-	for _, s := range r.Sources {
-		if s.Disabled {
-			info, _ := os.Stat(s.Root)
-			stamps = append(stamps, reservationStamp{path: s.Root, info: info})
-		}
+type reservationSnapshot map[string]reservationStamp
+
+func (kind reservationPath) stat(path string) fs.FileInfo {
+	// A link replacing a checkout can still point at the same moved folder.
+	if kind == checkoutRoot {
+		info, _ := os.Lstat(path)
+		return info
 	}
-	if len(stamps) > 0 {
-		for _, s := range r.Sources {
-			if !s.Disabled && s.common != "" {
-				path := filepath.Join(s.common, "worktrees")
-				info, _ := os.Stat(path)
-				stamps = append(stamps, reservationStamp{path: path, info: info, worktrees: true})
-			}
-		}
-	}
-	return stamps
+	info, _ := os.Stat(path)
+	return info
 }
 
-func reservationsUnchanged(stamps []reservationStamp) bool {
-	for _, stamp := range stamps {
-		now, _ := os.Stat(stamp.path)
+func (watch reservationSnapshot) record(path string, kind reservationPath) {
+	if watch == nil {
+		return
+	}
+	if _, seen := watch[path]; !seen {
+		watch[path] = reservationStamp{kind, kind.stat(path)}
+	}
+}
+
+func (watch reservationSnapshot) unchanged() bool {
+	for path, stamp := range watch {
+		now := stamp.kind.stat(path)
 		if now == nil || stamp.info == nil {
 			if now != stamp.info {
 				return false
 			}
 			continue
 		}
-		if !os.SameFile(now, stamp.info) || stamp.worktrees && !now.ModTime().Equal(stamp.info.ModTime()) {
+		if !os.SameFile(now, stamp.info) || stamp.kind == worktreeList && !now.ModTime().Equal(stamp.info.ModTime()) {
 			return false
 		}
 	}
