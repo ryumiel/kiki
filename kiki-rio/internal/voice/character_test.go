@@ -71,7 +71,7 @@ func TestCharacterNativeGeneralRoute(t *testing.T) {
 }
 
 func TestCharacterOwnerOutput(t *testing.T) {
-	for _, mode := range []string{"complete", "leave", "lost", "interrupt"} {
+	for _, mode := range []string{"complete", "leave", "lost", "interrupt", "persistent", "unconfirmed"} {
 		t.Run(mode, func(t *testing.T) { characterOwnerOutput(t, mode) })
 	}
 }
@@ -80,7 +80,12 @@ func characterOwnerOutput(t *testing.T, mode string) {
 	const sdp = "v=0\r\na=candidate:1 1 udp 123 127.0.0.1 1 typ host\r\n"
 	output := testPCM(681, 37)
 	token := strings.Repeat("x", 32)
-	data, err := os.ReadFile("../../../contracts/character-av-v1.json")
+	persistent := mode == "persistent" || mode == "unconfirmed"
+	feature, path, file := characterFeature, "", "character-av-v1.json"
+	if persistent {
+		feature, path, file = persistentCharacter, "/"+persistentCharacter, "character-av-v2.json"
+	}
+	data, err := os.ReadFile("../../../contracts/" + file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +155,16 @@ func characterOwnerOutput(t *testing.T, mode string) {
 			return
 		}
 		send(object{"type": "ready"})
-		if read("context")["state"] != "speaking" {
+		if persistent {
+			for _, state := range []string{"idle", "listening", "thinking"} {
+				if read("state")["state"] != state {
+					t.Error("wrong state")
+					return
+				}
+			}
+		}
+		contextFrame := read("context")
+		if contextFrame["state"] != "speaking" {
 			return
 		}
 		var pcm []byte
@@ -169,8 +183,47 @@ func characterOwnerOutput(t *testing.T, mode string) {
 		}
 		done := read("output_done")
 		received <- done
-		send(object{"type": "playing", "output_id": done["output_id"]})
-		send(object{"type": "drained", "output_id": done["output_id"], "final_samples": done["final_samples"]})
+		progress := func(done object) {
+			for _, kind := range []string{"playing", "drained"} {
+				m := object{"type": kind, "output_id": done["output_id"]}
+				if persistent {
+					m["operation_id"] = done["operation_id"]
+				}
+				if kind == "drained" {
+					m["final_samples"] = done["final_samples"]
+				}
+				send(m)
+			}
+		}
+		progress(done)
+		if persistent {
+			cancelFrame := read("cancel")
+			if cancelFrame["operation_id"] != contextFrame["operation_id"] || cancelFrame["output_id"] != contextFrame["output_id"] {
+				t.Error("wrong cancellation")
+				return
+			}
+			select {
+			case <-drop:
+			case <-ctx.Done():
+				return
+			}
+			progress(done)
+			cancelFrame["type"] = "cancelled"
+			send(cancelFrame)
+			read("state")
+			read("state")
+			if mode == "persistent" {
+				next := read("context")
+				frame := read("output_audio")
+				if next["operation_id"] != done["operation_id"] || next["output_id"] == done["output_id"] || frame["start_sample"] != float64(0) {
+					t.Error("response identity")
+				}
+				progress(read("output_done"))
+				if read("state")["state"] != "idle" {
+					t.Error("missing idle")
+				}
+			}
+		}
 		if mode == "lost" {
 			select {
 			case <-drop:
@@ -182,7 +235,7 @@ func characterOwnerOutput(t *testing.T, mode string) {
 	}))
 	t.Cleanup(server.Close)
 	f := newRealtimeFixtureWithConfig(t, func(l net.Listener) net.Listener { return &sharedFixtureListener{Listener: l} }, nil, func(cfg *serviceConfig) {
-		cfg.character = &characterEndpoint{"wss" + strings.TrimPrefix(server.URL, "https"), token, server.Client()}
+		cfg.character = &characterEndpoint{"wss" + strings.TrimPrefix(server.URL, "https") + path, token, server.Client()}
 	})
 	join := func() (peer, object) {
 		conn, err := net.DialTimeout("tcp", f.ln.Addr().String(), time.Second)
@@ -192,7 +245,7 @@ func characterOwnerOutput(t *testing.T, mode string) {
 		t.Cleanup(func() { conn.Close() })
 		conn.SetDeadline(time.Now().Add(6 * time.Second))
 		p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
-		p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{voiceHandoffFeature, characterFeature}})
+		p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{voiceHandoffFeature, feature}})
 		if len(p.read("hello_reply")["optional_features"].([]any)) != 2 {
 			t.Fatal("missing negotiated feature")
 		}
@@ -247,21 +300,30 @@ func characterOwnerOutput(t *testing.T, mode string) {
 	if mode != "complete" {
 		p.send(object{"type": "playback", "state": "playing", "operation_id": op, "output_id": final["output_id"], "played_samples": 240})
 		p.status(op, false, true)
-		if mode == "interrupt" {
+		if mode == "interrupt" || persistent {
 			stopAndStart(p, op, 6, 2, estimatedStop(final["output_id"], 240))
 		} else if mode == "leave" {
 			p.send(object{"type": "character_leave", "session_id": sid})
 		} else {
 			close(drop)
 		}
-		if mode != "interrupt" {
+		if mode != "interrupt" && !persistent {
 			p.read("character_closed")
 		}
 		p.status(op, false, false)
+		if persistent {
+			close(drop)
+			if p.read("character_cancelled")["output_id"] != final["output_id"] {
+				t.Fatal("wrong acknowledgement")
+			}
+			if mode == "persistent" {
+				p.send(object{"type": "character_resumed", "output_id": final["output_id"], "session_id": sid})
+			}
+		}
 		change := assertEdit(f, "conversation.item.truncate", "assistant-r1", 10)
 		f.provider(editACK(change, "history-1"))
 		f.wsBarrier()
-		if mode != "interrupt" {
+		if mode != "interrupt" && !persistent {
 			stopAndStart(p, op, 6, 2, object{"kind": "none"})
 		}
 		p.reply(6)
@@ -278,6 +340,21 @@ func characterOwnerOutput(t *testing.T, mode string) {
 		original := testPCM(48, 9)
 		f.provider(responsePCM("r2", original))
 		p.status(op, false, true)
+		if mode == "persistent" {
+			second := p.read("character_audio")
+			if second["session_id"] != sid || second["samples"] != float64(48) {
+				t.Fatal(second)
+			}
+			f.provider(responsePartDone("r2"))
+			f.provider(assistantTerminalText("r2", "Second."))
+			p.read("output_done")
+			p.read("conversation_event")
+			p.read("character_playing")
+			p.read("character_drained")
+			p.send(object{"type": "playback", "operation_id": op, "output_id": second["output_id"], "state": "complete", "played_samples": 48})
+			p.status(op, false, false)
+			return
+		}
 		fallback := p.read("output_audio")
 		if fallback["output_id"] == final["output_id"] || fallback["pcm_base64"] != base64.StdEncoding.EncodeToString(original) {
 			t.Fatal("wrong fallback")

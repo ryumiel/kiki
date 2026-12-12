@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -50,17 +51,34 @@ func configuredCharacter() *characterEndpoint {
 	return &characterEndpoint{address, token, &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
-// Lifetime is one subscription and at most one output. Only the voice loop
+const persistentCharacter = "character-av/2"
+
+func (target *characterEndpoint) feature() string {
+	if strings.HasSuffix(target.address, "/"+persistentCharacter) {
+		return persistentCharacter
+	}
+	return characterFeature
+}
+
+func (p *voiceAttachment) characterState(state string) {
+	if c := p.epoch.character; c != nil && c.persistent && c.phase != "opening" && c.phase != "offered" && c.phase != "answered" {
+		c.submit(object{"type": "state", "state": state})
+	}
+}
+
+// V2 spans multiple outputs on one subscription. Only the voice loop
 // changes the phase. The attachment writer only submits immutable packets.
 type characterSession struct {
-	id     string
-	ctx    context.Context
-	cancel context.CancelFunc
-	out    chan object
-	failed chan struct{}
-	ready  chan struct{}
-	phase  string
-	output int
+	persistent bool
+	retired    atomic.Int64
+	id         string
+	ctx        context.Context
+	cancel     context.CancelFunc
+	out        chan object
+	failed     chan struct{}
+	ready      chan struct{}
+	phase      string
+	output     int
 }
 type characterEvent struct {
 	peer    *voiceAttachment
@@ -120,7 +138,11 @@ func (s *voiceService) connectCharacter(p *voiceAttachment, c *characterSession)
 		defer cancel()
 		return conn.Write(t, websocket.MessageText, data)
 	}
-	if write(object{"type": "open", "version": 1, "session_id": c.id}) != nil {
+	version := 1
+	if c.persistent {
+		version = 2
+	}
+	if write(object{"type": "open", "version": version, "session_id": c.id}) != nil {
 		return
 	}
 	stopped := make(chan struct{})
@@ -154,10 +176,13 @@ func (s *voiceService) connectCharacter(p *voiceAttachment, c *characterSession)
 		case <-c.failed:
 			return
 		case m := <-c.out:
+			if id, ok := m["output_id"].(int); ok && int64(id) <= c.retired.Load() && m["type"] != "cancel" {
+				continue
+			}
 			if write(m) != nil {
 				return
 			}
-			if m["type"] != "answer" {
+			if !c.persistent && m["type"] != "answer" {
 				waitingForAudio = false
 				timer.Reset(90 * time.Second)
 			}
@@ -193,7 +218,7 @@ func (s *voiceService) stopCharacter(p *voiceAttachment) error {
 }
 
 func (s *voiceService) characterCommand(p *voiceAttachment, cmd command) error {
-	if !p.hello || !p.shared || !p.characterEnabled || s.config.character == nil {
+	if !p.hello || !p.shared || p.characterFeature == "" || s.config.character == nil {
 		return errWire
 	}
 	id := cmd.data["session_id"].(string)
@@ -204,7 +229,7 @@ func (s *voiceService) characterCommand(p *voiceAttachment, cmd command) error {
 			return closed()
 		}
 		ctx, cancel := context.WithCancel(s.ctx)
-		c := &characterSession{id: id, ctx: ctx, cancel: cancel, out: make(chan object, 256), failed: make(chan struct{}, 1), ready: make(chan struct{}, 1), phase: "opening"}
+		c := &characterSession{persistent: p.characterFeature == persistentCharacter, id: id, ctx: ctx, cancel: cancel, out: make(chan object, 2048), failed: make(chan struct{}, 1), ready: make(chan struct{}, 1), phase: "opening"}
 		p.epoch.character = c
 		s.launch(func() { s.connectCharacter(p, c) })
 		return nil
@@ -218,6 +243,12 @@ func (s *voiceService) characterCommand(p *voiceAttachment, cmd command) error {
 			return err
 		}
 		return closed()
+	}
+	if cmd.kind == "character_resumed" && c.persistent {
+		if c.phase == "muted" && cmd.num("output_id") == c.output {
+			c.phase, c.output = "ready", 0
+		}
+		return nil
 	}
 	if cmd.kind != "character_answer" || c.phase != "offered" {
 		return errWire
@@ -242,6 +273,13 @@ func (s *voiceService) characterUpdate(e characterEvent) {
 		return
 	}
 	next := object{"session_id": c.id}
+	if c.persistent && (m["type"] == "playing" || m["type"] == "drained" || m["type"] == "cancelled") {
+		if m["operation_id"] != p.id() || !integer(m["output_id"], 1, maxID) {
+			m = nil
+		} else if m["type"] != "cancelled" && m["output_id"].(float64) <= float64(c.retired.Load()) {
+			return
+		}
+	}
 	switch {
 	case m["type"] == "offer" && c.phase == "opening" && validCharacterSDP(m["sdp"]):
 		next["type"], next["sdp"] = "character_offer", m["sdp"]
@@ -250,6 +288,10 @@ func (s *voiceService) characterUpdate(e characterEvent) {
 		next["type"] = "character_ready"
 		c.phase = "ready"
 		c.ready <- struct{}{}
+		p.characterState("idle")
+	case c.persistent && m["type"] == "cancelled" && c.phase == "cancelling" && m["output_id"] == float64(c.output):
+		next["type"], next["output_id"] = "character_cancelled", c.output
+		c.phase = "muted"
 	case m["type"] == "playing" && c.phase == "busy" && m["output_id"] == float64(c.output):
 		next["type"], next["output_id"] = "character_playing", c.output
 		c.phase = "playing"
@@ -282,6 +324,8 @@ func characterFrame(line []byte, m object, kind string, shared bool) (command, e
 		valid = fields(m, "type session_id conversation_id voice_revision", "") && operation(m["conversation_id"]) && validVoiceRevision(m["voice_revision"])
 	case "character_answer":
 		valid = fields(m, "type session_id sdp", "") && validCharacterSDP(m["sdp"])
+	case "character_resumed":
+		valid = fields(m, "type session_id output_id", "") && integer(m["output_id"], 1, maxID)
 	case "character_leave":
 		valid = fields(m, "type session_id", "")
 	}

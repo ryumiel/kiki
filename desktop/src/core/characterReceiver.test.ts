@@ -1,5 +1,29 @@
 import { expect, it } from "vitest";
-import { PlayoutClock, PressGate } from "./characterReceiver";
+import { PlayoutClock, PressGate, QuietBoundary } from "./characterReceiver";
+
+it("requires continuous quiet playout after cancellation across RTP wrap", () => {
+  const gate = new QuietBoundary();
+  let rtp = 0xffffefff,
+    time = 0,
+    energy = 0;
+  const sample = (noise = 0, source = 1, advance = true) => {
+    time += 0.05;
+    energy += noise;
+    if (advance) rtp = (rtp + 2400) >>> 0;
+    return gate.observe({ source, rtp, time, energy, duration: time });
+  };
+  expect(sample()).toBe(false);
+  for (const reset of [
+    () => sample(0.001),
+    () => sample(0, 2),
+    () => sample(0, 1, false),
+  ]) {
+    for (let i = 0; i < 3; i++) expect(sample()).toBe(false);
+    expect(reset()).toBe(false);
+  }
+  for (let i = 0; i < 3; i++) expect(sample()).toBe(false);
+  expect(sample()).toBe(true);
+});
 
 it("holds mute through rapid PTT release until a fresh live poll", () => {
   const press = new PressGate();

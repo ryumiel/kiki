@@ -4,9 +4,12 @@ use super::*;
 
 pub(super) const FEATURE: &str = "character-av/1";
 
+pub(super) const PERSISTENT: &str = "character-av/2";
+
 #[derive(Default)]
 pub(super) struct Character {
     pub(super) enabled: bool,
+    pub(super) persistent: bool,
     session: Option<Session>,
     last_finished: Option<String>,
 }
@@ -18,6 +21,8 @@ struct Session {
     output: Option<i32>,
     playing: bool,
     drained: Option<u64>,
+    pending: Option<i32>,
+    cancelled: bool,
     seen: Instant,
 }
 
@@ -34,7 +39,16 @@ impl Character {
         self.session = None;
         self.last_finished = None;
     }
-    pub(super) fn finish(&mut self) {
+    pub(super) fn finish(&mut self, interrupted: bool) {
+        if self.persistent {
+            if let Some(s) = self.session.as_mut() {
+                s.pending = s.output.take().filter(|_| interrupted);
+                s.cancelled = false;
+                s.playing = false;
+                s.drained = None;
+            }
+            return;
+        }
         self.last_finished = self.session.take().map(|s| s.id);
     }
 }
@@ -89,6 +103,8 @@ impl Worker {
                 output: None,
                 playing: false,
                 drained: None,
+                pending: None,
+                cancelled: false,
                 seen: Instant::now(),
             });
             return Ok(json!({}));
@@ -116,13 +132,25 @@ impl Worker {
                 .map_err(|_| stale())?;
                 return Ok(json!({}));
             }
+            "resume"
+                if s.cancelled && s.pending.is_some() && request["output"] == json!(s.pending) =>
+            {
+                let output = s.pending.take();
+                s.cancelled = false;
+                self.queue(
+                    json!({"type":"character_resumed","session_id":id,"output_id":output}),
+                    false,
+                )
+                .map_err(|_| stale())?;
+                return Ok(json!({}));
+            }
             "poll" => {}
             _ => return Err(stale()),
         }
         let output = s.output;
         let playing = s.playing;
         let drained = s.drained;
-        let mut result = json!({"offer":s.offer,"ready":s.ready,"output":output,"playing":playing});
+        let mut result = json!({"pending":s.pending,"cancelled":s.cancelled,"offer":s.offer,"ready":s.ready,"output":output,"playing":playing});
         if let Some(out) = self.playback.active().filter(|o| Some(o.id) == output) {
             let oid = out.id;
             result["count"] = json!(out.count);
@@ -148,7 +176,10 @@ impl Worker {
                     }
                     if receipt.complete {
                         self.playback.retire();
-                        self.character.finish();
+                        self.character.finish(false);
+                        if self.character.persistent {
+                            return Ok(json!({"ready":true}));
+                        }
                         return Ok(json!({"closed":true,"renew":true}));
                     }
                 }
@@ -190,6 +221,11 @@ impl Worker {
                 }
                 self.character.session = None;
             }
+            Some("character_cancelled") if output.is_some() && output == s.pending => {
+                s.cancelled = true
+            }
+            Some("character_playing" | "character_drained")
+                if output.is_some_and(|id| self.playback.is_retired(id)) => {}
             Some("character_playing") if output == s.output => s.playing = true,
             Some("character_drained") if output == s.output => {
                 s.drained = v["final_samples"].as_u64()
@@ -199,6 +235,10 @@ impl Worker {
             {
                 let Some(id) = output else { return };
                 if self.playback.is_retired(id) {
+                    return;
+                }
+                if s.pending.is_some() {
+                    self.leave_character();
                     return;
                 }
                 if self.playback.active().is_none() && s.output.is_none() {

@@ -1,5 +1,7 @@
 export interface CharacterState {
   enabled?: boolean;
+  pending?: number;
+  cancelled?: boolean;
   offer?: string;
   ready?: boolean;
   playing?: boolean;
@@ -10,7 +12,7 @@ export interface CharacterState {
   renew?: boolean;
 }
 export type Request = {
-  op: "probe" | "open" | "answer" | "poll" | "leave";
+  op: "probe" | "open" | "answer" | "poll" | "resume" | "leave";
   session?: string;
   sdp?: string;
   output?: number;
@@ -101,6 +103,58 @@ export class PressGate {
   }
 }
 
+// After publisher cancellation, observe advancing Opus playout and quiet
+// decoded audio together. A wall clock timeout alone never reopens the gate.
+type Observation = {
+  source: number;
+  rtp: number;
+  time: number;
+  energy: number;
+  duration: number;
+};
+export class QuietBoundary {
+  private previous?: Observation;
+  private quiet = 0;
+  observe(next: Observation) {
+    const prev = this.previous;
+    this.previous = next;
+    if (!prev) return false;
+    const ticks = (next.rtp - prev.rtp) >>> 0;
+    const dt = next.duration - prev.duration;
+    const energy = next.energy - prev.energy;
+    if (
+      next.source !== prev.source ||
+      !(ticks > 0 && ticks <= 12000) ||
+      !(dt > 0 && dt <= 0.25 && energy >= 0 && energy <= dt * 0.000004) ||
+      !(next.time > prev.time)
+    ) {
+      this.quiet = 0;
+      return false;
+    }
+    this.quiet += Math.min(next.time - prev.time, dt, ticks / 48000);
+    return this.quiet >= 0.16;
+  }
+  async check(pc: RTCPeerConnection, video: HTMLVideoElement) {
+    const receiver = pc.getReceivers().find((r) => r.track.kind === "audio");
+    if (!receiver || video.paused || video.readyState < 2) return false;
+    const stats = await receiver.getStats();
+    const source = receiver.getSynchronizationSources()[0];
+    if (!source) return false;
+    let quiet = false;
+    stats.forEach((r) => {
+      if (r.type === "inbound-rtp" && r.ssrc === source.source)
+        quiet = this.observe({
+          source: source.source,
+          rtp: source.rtpTimestamp,
+          time: video.currentTime,
+          energy: r.totalAudioEnergy,
+          duration: r.totalSamplesDuration,
+        });
+    });
+    return quiet;
+  }
+}
+
 export async function receiveCharacter(
   video: HTMLVideoElement,
   call: (r: Request) => Promise<CharacterState>,
@@ -115,7 +169,8 @@ export async function receiveCharacter(
       bundlePolicy: "max-bundle",
     });
     const stream = new MediaStream();
-    const clock = new PlayoutClock();
+    let clock = new PlayoutClock();
+    let boundary: QuietBoundary | undefined;
     let state: CharacterState = {};
     let cursor = 0;
     let progress = performance.now();
@@ -140,7 +195,7 @@ export async function receiveCharacter(
           stream.getTracks().some((t) => t.readyState === "ended")
         )
           throw Error("Media lost");
-        if (!state.ready || state.output) {
+        if (!state.ready || state.output || state.pending) {
           if (performance.now() - progress > (state.ready ? 5000 : 30000))
             throw Error("Character timed out");
         } else progress = performance.now();
@@ -157,6 +212,7 @@ export async function receiveCharacter(
           cursor = next;
         }
         const revision = press.beginPoll();
+        const prior = state;
         state = await call({
           op: "poll",
           session,
@@ -168,7 +224,21 @@ export async function receiveCharacter(
           if (state.renew) break;
           throw Error("Character closed");
         }
-        press.confirm(video, revision);
+        if (prior.output !== state.output || prior.pending !== state.pending) {
+          cursor = 0;
+          clock = new PlayoutClock();
+          progress = performance.now();
+          boundary = undefined;
+        }
+        if (state.pending) {
+          video.muted = true;
+          if (state.cancelled) {
+            boundary ??= new QuietBoundary();
+            if ((await boundary.check(pc, video)) && !signal.aborted) {
+              await call({ op: "resume", session, output: state.pending });
+            }
+          }
+        } else press.confirm(video, revision);
         if (state.offer && !started) {
           started = true;
           pc.ontrack = (e) => stream.addTrack(e.track);
