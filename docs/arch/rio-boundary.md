@@ -272,6 +272,25 @@ replaces a definition nor extends a retired binding. The
 [external memory decision](../adr/external-markdown-memory-authority.md)
 continues to govern its own sources.
 
+## Independent text turns
+
+The [service text interface](../../kiki-rio/README.md#independent-text-turns)
+runs one conversational inference for a text input. Rio does not replay a
+voice turn through it or ask another model to decide intent. The caller
+supplies fixed instructions, up to 16 eligible user or assistant messages
+(including any pending clarification), and the current user message.
+The combined messages fit in 32 KiB. Each text field is limited to 16,000
+UTF-8 bytes. Private Task and Activity results stay on their own paths.
+
+A caller may offer one function with an argument validator. The response
+is plain text or a single proposal. Rio checks the original binding through
+the caller's validity check before sending and before returning a result.
+The caller must still check current state, authority, confirmation and
+duplicate execution atomically at dispatch. Only the matching call ID
+can carry one approved result into a tool-free continuation. The caller
+owns settlement and any decision to retain a public exchange. This path
+does not publish events, change playback or authorize Feedback submission.
+
 ## Feedback boundary
 
 Under the [Feedback ownership decision](../adr/feedback-outbox-ownership.md),

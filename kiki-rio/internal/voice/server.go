@@ -31,6 +31,7 @@ const (
 )
 
 type serviceConfig struct {
+	textModel                 textModel
 	clientPolicy              bool
 	privateTaskModel          privateTaskModel
 	beforePrivateTaskClaim    func(context.Context)
