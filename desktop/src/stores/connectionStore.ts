@@ -263,7 +263,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
           return;
         }
         heartbeatTimer = null;
-        if (get().coreConnected) {
+        if (phase === "connected" && get().coreConnected) {
           generation++;
           pendingEvents = { generation };
           phase = "reconnecting";

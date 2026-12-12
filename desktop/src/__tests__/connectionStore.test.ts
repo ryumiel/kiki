@@ -768,6 +768,25 @@ describe("connectionStore lifecycle and staged hydration", () => {
     expect(mockedGetState).not.toHaveBeenCalled();
   });
 
+  it("does not reconnect a pending replacement using the prior connected state", async () => {
+    mockHydration();
+    cleanup = await useConnectionStore.getState().initialize();
+    expect(useConnectionStore.getState().coreConnected).toBe(true);
+    const gate = deferred<never>();
+    pendingRegistration = { channel: "ptt-binding-captured", gate };
+    const replacement = useConnectionStore.getState().initialize();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pendingRegistration).toBeUndefined();
+    emitEvent("core-heartbeat", null);
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    const failure = new Error("replacement failed");
+    gate.reject(failure);
+    await expect(replacement).rejects.toBe(failure);
+    expect(mockedGetState).toHaveBeenCalledTimes(1);
+    expect(mockedShowToast).not.toHaveBeenCalled();
+  });
+
   it("preserves newer listeners and hydration retry when an old registration fails", async () => {
     const gate = deferred<never>();
     pendingRegistration = { channel: "ptt-binding-captured", gate };
