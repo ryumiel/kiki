@@ -163,7 +163,8 @@ func (s *memorySource) writeBound() bool {
 		return false
 	}
 	info, err := os.Stat(s.common)
-	return err == nil && os.SameFile(info, s.primary.identity) && s.checkoutBound()
+	// Check the registry last because a linked checkout reads pointer files.
+	return err == nil && os.SameFile(info, s.primary.identity) && s.checkoutBound() && s.maintainable()
 }
 
 func (s *memorySource) checkPrimaryHead(rev string, resolve func(context.Context) (string, error)) bool {

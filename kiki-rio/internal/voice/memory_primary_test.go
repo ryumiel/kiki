@@ -576,8 +576,9 @@ func TestMemoryGrantDuringResolution(t *testing.T) {
 	r := memoryFixture(t, p)
 	s := r.Sources[0]
 	head := memoryGit(t, p.Root, "rev-parse", "HEAD")
-	if !s.primaryHead(head) {
-		t.Fatal("initial write grant missing")
+	w, err := s.withdraw(t.Context(), head, "guide.md", "")
+	if err != nil || !s.canPublish(w) {
+		t.Fatal("initial write grant missing", err)
 	}
 	checked := false
 	ok := s.checkPrimaryHead(head, func(ctx context.Context) (string, error) {
@@ -592,8 +593,19 @@ func TestMemoryGrantDuringResolution(t *testing.T) {
 		checked = true
 		return rev, nil
 	})
-	if !checked || ok {
+	if !checked || ok || s.canPublish(w) {
 		t.Fatal("grant replacement did not stop recovery")
+	}
+	memoryGit(t, p.Root, "rm", "guide.md")
+	memoryGit(t, p.Root, "commit", "-qm", "forget")
+	confirmed := memoryGit(t, p.Root, "rev-parse", "HEAD")
+	if s.reconcile(t.Context(), w, confirmed) == nil || s.unblocked() {
+		t.Fatal("retired registration removed pending withdrawal")
+	}
+	p.Disabled = false
+	fresh := memoryFixture(t, p).Sources[0]
+	if err := fresh.reconcile(t.Context(), w, confirmed); err != nil || !fresh.unblocked() {
+		t.Fatal("current registration could not finish recovery", err)
 	}
 }
 
