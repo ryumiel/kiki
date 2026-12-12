@@ -10,8 +10,9 @@ Kiki can be built, versioned, and distributed to users through an automated pipe
 ## Why This Is A Roadmap Item
 
 The manual [Release Candidate Qualification workflow](../../.github/workflows/release-qualification.yml)
-checks a candidate. Packaging, signing, publication and updates still need
-a reproducible release process. Build tuning is a separate decision.
+builds and checks a candidate with the existing Cargo release profile.
+Packaging, signing, publication and updates still need a reproducible
+release process.
 
 ## Current Status
 
@@ -47,8 +48,8 @@ a reproducible release process. Build tuning is a separate decision.
 
 ## Dependencies
 
-- [Tech debt: no-cargo-release-profiles](../tech-debt/no-cargo-release-profiles.md) — must be resolved before release builds
-- [CI architecture](../ci/pipeline-architecture.md) covers existing validation and qualification.
+- [RC qualification](../ci/pipeline-architecture.md#apple-qualification-workload) can run before profile tuning.
+- Complete [Cargo release profile tuning](../tech-debt/no-cargo-release-profiles.md#cleanup-trigger) ([#88](https://github.com/ryumiel/kiki/issues/88)) before releasing or distributing binaries to users.
 
 ## Exit Criteria
 
