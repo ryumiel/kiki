@@ -226,6 +226,7 @@ the existing Rio adapter's ownership.
 
 ## Proposed Feedback boundary
 
+Under the [Feedback ownership decision](../adr/feedback-outbox-ownership.md),
 Rio owns the [shared Outbox](../specs/feedback.md#shared-outbox-proposed)
 and serializes submissions from conversation and connected forms through
 one durable store. Keep its private directory and recovery data outside
