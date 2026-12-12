@@ -512,15 +512,23 @@ func TestFeedbackTextReplayAfterRestartWithoutModel(t *testing.T) {
 	key := newConversationID()
 	store.fault = func(string) error { return os.ErrPermission }
 	fields := feedbackFields{Title: "Problem report", Observation: "The panel froze.", TextDigest: hex.EncodeToString(digest[:])}
-	if store.save(key, fields)["reason"] != "unavailable" || store.replayText(key, fields.TextDigest)["result"] != "pending" || store.replayText(key, "other")["reason"] != "conflict" {
-		t.Fatal("pending replay")
+	if store.save(key, fields)["reason"] != "unavailable" || store.replayText(key, fields.TextDigest)["reason"] != "unavailable" {
+		t.Fatal("acknowledged failed publication")
+	}
+	store.fault = nil
+	if store.replayText(key, "other")["reason"] != "conflict" || store.lookup(key, false)["result"] != "pending" {
+		t.Fatal("changed retry or status published the reservation")
+	}
+	replay := store.replayText(key, fields.TextDigest)
+	if replay["result"] != "saved" {
+		t.Fatal(replay)
 	}
 	store.close()
 	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.feedbackDir = dir })
 	p := feedbackClient(t, f.ln)
 	p.send(object{"type": "feedback_submit", "request_id": 2, "intent_id": key, "text": text})
 	r := readBaseFixture(p, "feedback_submit_reply")
-	if r["result"] != "saved" {
+	if r["result"] != "saved" || r["record_id"] != replay["record_id"] {
 		t.Fatal(r)
 	}
 	p.send(object{"type": "feedback_status", "request_id": 3, "intent_id": key})
@@ -724,6 +732,25 @@ func TestFeedbackConversationalText(t *testing.T) {
 	if retry("Report another problem.")["reason"] != "conflict" {
 		t.Fatal("conflicting content")
 	}
+	for _, failure := range []string{"rejected", "incomplete", "timeout"} {
+		n++
+		observer.send(object{"type": "feedback_submit", "request_id": n, "intent_id": newConversationID(), "text": "Report the blank panel."})
+		request := f.wsCommand("response.create")
+		token := request["response"].(object)["metadata"].(object)["turn"].(string)
+		switch failure {
+		case "rejected":
+			f.provider(providerCommandError(request))
+		case "incomplete":
+			f.provider(responseCreated("first-"+token, token))
+			f.provider(object{"type": "response.done", "response": object{"id": "first-" + token, "status": "incomplete", "output": []object{}}})
+		case "timeout":
+			f.deadline <- time.Now()
+		}
+		if r := readBaseFixture(observer, "feedback_submit_reply"); r["reason"] != "unavailable" || r["request_id"] != float64(n) {
+			t.Fatal(failure, r)
+		}
+		heartbeat(owner)
+	}
 	key = newConversationID()
 	if oversized := turn("Report this.", "{\"observation\":\""+strings.Repeat("x", 3000)+"\"}", "error"); oversized["reason"] != "too_large" {
 		t.Fatal(oversized)
@@ -735,6 +762,13 @@ func TestFeedbackConversationalText(t *testing.T) {
 	if len(readBaseFixture(observer, "feedback_list_reply")["items"].([]any)) != 2 {
 		t.Fatal("wrong count")
 	}
+	pcm := testPCM(19, 47)
+	sendTurn(owner, op, 4, 1, pcm)
+	f.commit(pcm)
+	f.provider(f.committed("still-active"))
+	token := f.responseCreate()
+	owner.reply(5)
+	finishEmptyResponse(f, owner, op, "after-feedback", token)
 }
 
 func TestFeedbackAdmissionLifetime(t *testing.T) {

@@ -237,6 +237,12 @@ func (s *feedbackStore) replayText(key, digest string) object {
 	if r.Fields.TextDigest != digest {
 		return feedbackError("conflict")
 	}
+	// Only an explicit matching submit retries publication. Status stays read-only.
+	if !r.Saved {
+		if err := s.finish(key); err != nil {
+			return feedbackError("unavailable")
+		}
+	}
 	return s.lookup(key, false)
 }
 

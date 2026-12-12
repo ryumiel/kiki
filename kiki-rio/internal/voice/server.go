@@ -592,6 +592,10 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		case <-setupExpired:
 			s.setupFailed(s.operation, nil)
 		case <-expired:
+			if g := s.generation; g != nil && g.feedback != nil && g.feedback.typed() {
+				s.finishGeneration()
+				break
+			}
 			if g := s.generation; g != nil && !g.retired && s.expireSavedProgram(g) {
 				break
 			}
@@ -2889,7 +2893,11 @@ func (s *voiceService) onProvider(f providerFact) {
 		return
 	}
 	if f.kind == factInvalid {
-		if !g.retired && g.program.clarifying() {
+		// A correlated error on an out-of-conversation text request
+		// belongs to the submitting peer. The shared transport is live.
+		if g.feedback != nil && g.feedback.typed() {
+			s.finishGeneration()
+		} else if !g.retired && g.program.clarifying() {
 			s.retrySavedProgramClarification(g)
 		} else {
 			s.lose()
