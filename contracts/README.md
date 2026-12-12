@@ -54,6 +54,9 @@ The [feedback types](../crates/kiki-desktop-contracts/src/feedback.rs) own the
 generated desktop action, summary and reply shapes. The [main-window command](../crates/kiki-desktop/src/feedback.rs)
 binds each operation to the current attachment. The [worker](../crates/kiki-desktop/src/client_feedback.rs)
 checks response identity and hashes decoded Markdown before display.
+The [paired Integration stream](../crates/kiki-desktop/src/integration_protected_rio.rs)
+binds the [runtime callback](../crates/kiki-runtime/src/protected_rio_transport.rs)
+to Rio's authenticated identity for voice turn keys and private receipts.
 [External intake](../docs/tools/feedback-publication.md) preserves those bytes.
 
 The [Markdown inspector types](../crates/kiki-desktop-contracts/src/markdown_inspector.rs)

@@ -33,6 +33,15 @@ user to submit. Never convert chat into a form or save locally on failure.
 Preserve form text. Include expectations and steps only when supplied.
 Corrections are new submissions referencing an earlier record ID.
 
+In Integration, the paired PTT stream negotiates `feedback-outbox/1`
+independently of the observer that serves the Feedback panel. Rio can
+process an explicit voice report with the panel closed. Only the requesting
+stream receives the private reply. Desktop retains up to 16 recent turn
+keys in memory for status checks on the same authenticated Rio. A check
+that returns **unknown** makes the preceding turn available. Handoff or a
+new conversation does not transfer these keys to another client. All
+authorized clients can still read the saved original by ID.
+
 Never attach audio, transcripts, inferred causes or automatic diagnostics.
 Do not create Memory entries or candidates, publish to Git or GitHub, forward
 to an agent or infer that a problem is fixed. The separate private summary
@@ -110,9 +119,16 @@ exercise connection changes and request identity. On Windows with Go,
 run the following command from the repository root to exchange originals
 between both native workers and a separate Rio fixture across restart.
 The fixture supplies enrollment, scripted text results and a loopback
-socket. It does not test physical devices or the pairing UI.
+socket. A synthetic PCM turn exercises Rio's report tool with the panel
+closed. The fixture drops the private reply, switches voice to Frontend,
+restarts the conversation and checks the original from both workers. After
+Rio restarts, Integration recovers by operation and utterance ID. The
+fixture drives the voice wire directly and uses the desktop receipt callback.
+The runtime test below checks negotiation and delivery separately.
+Neither test exercises physical devices or the pairing UI.
 
 ```sh
+cargo test --locked -p kiki-runtime --lib feedback_private_voice
 cargo test --locked -p kiki-desktop --bin kiki-desktop feedback_remote_rio -- --ignored
 ```
 

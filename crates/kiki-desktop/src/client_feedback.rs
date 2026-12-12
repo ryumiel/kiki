@@ -7,17 +7,51 @@ use std::collections::VecDeque;
 
 pub(super) const FEATURE: &str = "feedback-outbox/1";
 
+// Integration's PTT and authorized observer use distinct paired sockets.
+// Keep only local turn identifiers and validated private receipts, even when
+// the webview is closed. Never enqueue report inputs or issue a network call.
+struct VoiceEvent {
+    host: [u8; 32],
+    key: (String, i32),
+    receipt: Option<Value>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct VoiceInbox(std::sync::Arc<parking_lot::Mutex<VecDeque<VoiceEvent>>>);
+
+impl VoiceInbox {
+    pub(crate) fn sink(
+        &self,
+        host: [u8; 32],
+    ) -> kiki_runtime::protected_rio_transport::FeedbackSink {
+        let inbox = self.clone();
+        std::sync::Arc::new(move |op, id, result| {
+            let mut queue = inbox.0.lock();
+            if queue.len() >= 32 {
+                queue.pop_front();
+            }
+            queue.push_back(VoiceEvent {
+                host,
+                key: (op.to_owned(), id),
+                receipt: result.cloned(),
+            });
+        })
+    }
+}
+
 struct Exchange {
     id: i32,
     epoch: String,
     kind: &'static str,
     record: Option<String>,
+    conversation: Option<String>,
     voice: Option<(String, i32)>,
     reply: OwnedReply<FeedbackReply>,
 }
 
 #[derive(Default)]
 pub(super) struct Client {
+    pub(super) inbox: VoiceInbox,
     pub(super) host: Option<[u8; 32]>,
     pub(super) available: bool,
     pub(super) clarification: Option<String>,
@@ -32,9 +66,24 @@ impl Client {
     pub(super) fn attach(&mut self, host: Option<[u8; 32]>) {
         if host.is_none() || self.host != host {
             *self = Self {
+                inbox: self.inbox.clone(),
                 host,
                 ..Default::default()
             };
+        }
+    }
+
+    fn collect_voice(&mut self) {
+        let events = std::mem::take(&mut *self.inbox.0.lock());
+        for event in events {
+            if self.host != Some(event.host) {
+                continue;
+            }
+            if let Some(frame) = event.receipt {
+                self.voice_result(&event.key, &frame);
+            } else {
+                self.started(&event.key.0, event.key.1);
+            }
         }
     }
 
@@ -96,6 +145,36 @@ fn intent() -> Option<String> {
 }
 
 impl Worker {
+    pub(super) fn retire_feedback_text(&mut self) {
+        self.feedback.clarification = None;
+        let Some(exchange) = self
+            .feedback
+            .pending
+            .as_ref()
+            .filter(|e| e.conversation.is_some())
+        else {
+            return;
+        };
+        let id = exchange.id;
+        // Only withdraw a complete unsent line. A dispatched turn needs its receipt.
+        if let Some(index) = self
+            .writer
+            .iter()
+            .position(|line| line.request_id == Some(id) && line.sent == 0)
+        {
+            if let Some(line) = self.writer.remove(index) {
+                self.control_bytes -= line.bytes.len();
+            }
+            self.pending.remove(&id);
+            self.feedback.intent = None;
+            if let Some(exchange) = self.feedback.pending.take() {
+                let _ = exchange.reply.send(Err(unavailable(
+                    "The conversation restarted. Review your message.",
+                )));
+            }
+        }
+    }
+
     pub(super) fn issue_feedback(
         &mut self,
         epoch: String,
@@ -111,14 +190,36 @@ impl Worker {
             return;
         }
         let client = &mut self.feedback;
+        if client.available {
+            client.collect_voice();
+        }
         if matches!(action, FeedbackDraft::Inspect) || !client.available {
-            let _ = reply.send(Ok(client.view(epoch, self.endpoint.label())));
+            let mut view = client.view(epoch, self.endpoint.label());
+            if let Some((id, _)) = self.shared_cursor.ready() {
+                view.conversation = id.to_owned();
+            }
+            let _ = reply.send(Ok(view));
             return;
         }
         if client.pending.is_some() {
             let _ = reply.send(Err(unavailable("Wait for the current Feedback request.")));
             return;
         }
+        let conversation = if let FeedbackDraft::Text { conversation, .. } = &action {
+            if !self
+                .shared_cursor
+                .ready()
+                .is_some_and(|(id, _)| id == conversation)
+            {
+                let _ = reply.send(Err(unavailable(
+                    "The conversation changed. Review your message.",
+                )));
+                return;
+            }
+            Some(conversation.clone())
+        } else {
+            None
+        };
         let mut record = None;
         let intent_id = match action {
             FeedbackDraft::Text { .. } => client.clarification.clone().or_else(intent),
@@ -165,7 +266,7 @@ impl Worker {
                     json!({"operation_id":op,"utterance_id":utterance}),
                 )
             }
-            FeedbackDraft::Text { text } => (
+            FeedbackDraft::Text { text, .. } => (
                 "feedback_submit",
                 json!({"intent_id":intent_id, "text":text}),
             ),
@@ -206,6 +307,7 @@ impl Worker {
                     epoch,
                     kind,
                     record,
+                    conversation,
                     voice,
                     reply,
                 });
@@ -253,11 +355,25 @@ impl Worker {
         let result = text(&frame, "result").unwrap_or_default();
         if let Some(key) = exchange.voice {
             self.feedback.voice_result(&key, &frame);
+            if result == "unknown" && self.feedback.recent.back() == Some(&key) {
+                self.feedback.recent.rotate_right(1);
+            }
         } else if matches!(exchange.kind, "feedback_submit" | "feedback_status") {
             match result.as_str() {
-                "needs_observation" => self.feedback.clarification = self.feedback.intent.take(),
+                "needs_observation"
+                    if self
+                        .shared_cursor
+                        .ready()
+                        .is_some_and(|(id, _)| Some(id) == exchange.conversation.as_deref()) =>
+                {
+                    self.feedback.clarification = self.feedback.intent.take()
+                }
                 "pending" => (),
-                "error" if exchange.kind == "feedback_status" => (),
+                "error"
+                    if exchange.kind == "feedback_status" || frame["reason"] == "unavailable" =>
+                {
+                    // The durable result may still arrive. Preserve the status key.
+                }
                 _ => self.feedback.intent = None,
             }
         }

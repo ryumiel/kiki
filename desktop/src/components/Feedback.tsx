@@ -77,6 +77,7 @@ function Outbox({ state }: { state: FeedbackReply }) {
     steps: "",
     corrects: "",
   });
+  const [pending, setPending] = useState<"form" | "text">();
   const connection = state.connection;
   async function run(action: FeedbackDraft) {
     setBusy(true);
@@ -86,14 +87,27 @@ function Outbox({ state }: { state: FeedbackReply }) {
       const result = await rioFeedback(action, connection);
       if (result.connection !== connection)
         throw new Error("Rio connection changed.");
-      if (result.result === "error")
+      if (typeof action === "object" && result.uncertain) {
+        if ("Submit" in action) setPending("form");
+        if ("Text" in action) setPending("text");
+      }
+      if (action === "Status" && !result.uncertain) setPending(undefined);
+      if (result.result === "error" && result.uncertain)
+        setError(
+          "Save not confirmed. Check submission status on this Rio first. If no model is available and no report was saved, use the form.",
+        );
+      else if (result.result === "error")
         setError(
           messages[result.reason ?? ""] ??
             "Rio could not complete this request.",
         );
       else if (result.result === "saved" && result.record_id) {
         setNotice(`Saved on Rio · ${result.record_id}`);
-        if (typeof action === "object" && "Submit" in action)
+        if (action === "Status" && pending === "text") setText("");
+        if (
+          (typeof action === "object" && "Submit" in action) ||
+          (action === "Status" && pending === "form")
+        )
           setDraft({
             title: "",
             observation: "",
@@ -114,6 +128,7 @@ function Outbox({ state }: { state: FeedbackReply }) {
       if (
         typeof action === "object" &&
         "Text" in action &&
+        !result.uncertain &&
         result.result !== "error"
       )
         setText("");
@@ -171,6 +186,9 @@ function Outbox({ state }: { state: FeedbackReply }) {
             : (messages[state.voice] ?? "Check the Outbox.")}
         </p>
       )}
+      {state.voice_check && state.voice === "unknown" && (
+        <p>Check again to look up the preceding voice turn.</p>
+      )}
       {state.voice_check && (
         <button
           type="button"
@@ -180,7 +198,7 @@ function Outbox({ state }: { state: FeedbackReply }) {
           Check recent voice report
         </button>
       )}
-      {state.uncertain && (
+      {(state.uncertain || pending) && (
         <button
           type="button"
           disabled={busy}
@@ -189,7 +207,7 @@ function Outbox({ state }: { state: FeedbackReply }) {
           Check submission status
         </button>
       )}
-      <fieldset disabled={busy || state.uncertain}>
+      <fieldset disabled={busy || state.uncertain || !!pending}>
         <legend>Report a problem</legend>
         {field("title", "Title")}
         {field("observation", "What happened?", true)}
@@ -232,7 +250,9 @@ function Outbox({ state }: { state: FeedbackReply }) {
           <button
             type="button"
             disabled={!text.trim()}
-            onClick={() => void run({ Text: { text } })}
+            onClick={() =>
+              void run({ Text: { conversation: state.conversation, text } })
+            }
           >
             Send message
           </button>

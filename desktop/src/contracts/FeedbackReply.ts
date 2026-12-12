@@ -4,6 +4,7 @@ import type { FeedbackRecord } from "./FeedbackRecord";
 export type FeedbackReply = {
   connection: string;
   host: string;
+  conversation: string;
   result: string;
   reason: string | null;
   record_id: string | null;

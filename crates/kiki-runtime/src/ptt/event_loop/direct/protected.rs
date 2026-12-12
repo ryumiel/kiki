@@ -313,6 +313,7 @@ pub(super) struct ProtectedFramed {
     connection: Arc<()>,
     restart_control: Option<ConversationRestart>,
     pending_restart: Option<(u32, RestartRequest)>,
+    feedback: Option<crate::protected_rio_transport::FeedbackSink>,
     voice_negotiated: bool,
     activities: ActivityClient,
     activity_epoch: String,
@@ -378,6 +379,7 @@ impl ProtectedFramed {
             .and_then(|_| stream.take_verified_core_relay());
         Self {
             launch: None,
+            feedback: stream.feedback_sink(),
             reader: BufReader::new(PlainReader(stream)),
             incoming: Vec::new(),
             shared,
@@ -883,7 +885,33 @@ impl ProtectedFramed {
         self.shared.is_some()
     }
 
+    pub(super) fn offer_feedback(&mut self, standalone: bool, features: &mut Vec<&'static str>) {
+        if standalone && self.shared() && self.feedback.is_some() {
+            features.push("feedback-outbox/1");
+        } else {
+            self.feedback = None;
+        }
+    }
+
+    pub(super) fn feedback_started(&self, frame: &Value) {
+        if frame["type"] == "utterance_start" {
+            if let (Some(sink), Some(op), Some(id)) = (
+                &self.feedback,
+                frame["operation_id"].as_str(),
+                frame["utterance_id"].as_i64(),
+            ) {
+                sink(op, id as i32, None);
+            }
+        }
+    }
+
     pub(super) fn negotiate_capabilities(&mut self, reply: &Value) {
+        if !reply["optional_features"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|id| id == "feedback-outbox/1"))
+        {
+            self.feedback = None;
+        }
         self.device_capabilities.negotiate(self.shared(), reply);
         self.voice_negotiated = voice_handoff::negotiated(self.shared(), reply);
         self.activities = ActivityClient::from_hello(self.shared(), reply);
@@ -1071,6 +1099,24 @@ impl ProtectedFramed {
             return Ok(false);
         };
         match message["type"].as_str() {
+            Some("feedback_voice_result") => {
+                let sink = self
+                    .feedback
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("Unnegotiated Rio feedback result"))?;
+                self.reader
+                    .get_ref()
+                    .0
+                    .validate_shared_server_frame(message)?;
+                let (Some(op), Some(id)) = (
+                    message["operation_id"].as_str(),
+                    message["utterance_id"].as_i64(),
+                ) else {
+                    return Err(io::Error::other("Invalid Rio feedback result"));
+                };
+                sink(op, id as i32, Some(message));
+                Ok(true)
+            }
             Some("activity_state" | "activity_reply") => {
                 if !self.activities.enabled() || shared.cursor.ready().is_none() {
                     return Err(io::Error::other(
@@ -1821,6 +1867,34 @@ mod tests {
                 "event": {"type": "state"}
             }))
             .unwrap());
+    }
+
+    #[test]
+    fn feedback_private_voice_requires_negotiation_and_local_input() {
+        let mut socket = ProtectedFramed::new(Box::new(EnvelopeFixture::default()));
+        for kind in ["status", "conversation_snapshot", "conversation_ready"] {
+            socket.accept_shared(&json!({"type":kind,"conversation_id":"0123456789abcdef0123456789abcdef","seq":"0"})).unwrap();
+        }
+        let result = json!({"type":"feedback_voice_result","operation_id":"123456789abcdef0123456789abcdef0","utterance_id":7,"result":"ignored"});
+        assert!(socket.accept_shared(&result).is_err());
+        let (send, events) = std::sync::mpsc::channel();
+        socket.feedback = Some(Arc::new(move |op, id, reply| {
+            send.send((op.to_owned(), id, reply.cloned())).unwrap()
+        }));
+        let mut features = vec![];
+        socket.offer_feedback(true, &mut features);
+        assert_eq!(features, ["feedback-outbox/1"]);
+        socket.negotiate_capabilities(&json!({"optional_features":features}));
+        let start = json!({"type":"utterance_start","operation_id":result["operation_id"],"utterance_id":7});
+        socket.feedback_started(&start);
+        assert!(socket.accept_shared(&result).unwrap());
+        let op = result["operation_id"].as_str().unwrap().to_owned();
+        assert_eq!(events.try_recv().unwrap(), (op.clone(), 7, None));
+        assert_eq!(events.try_recv().unwrap(), (op, 7, Some(result.clone())));
+        socket.negotiate_capabilities(&json!({}));
+        socket.feedback_started(&start);
+        assert!(events.try_recv().is_err());
+        assert!(socket.accept_shared(&result).is_err());
     }
 
     #[tokio::test]

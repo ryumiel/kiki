@@ -17,6 +17,8 @@ pub(crate) mod client_base_definition;
 #[cfg(any(windows, target_os = "macos"))]
 #[path = "client_feedback.rs"]
 mod client_feedback;
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) use client_feedback::VoiceInbox;
 #[path = "client_input.rs"]
 mod client_input;
 #[path = "client_output.rs"]
@@ -350,8 +352,9 @@ impl ClientTransport {
         path: Endpoint,
         snapshot: Arc<SnapshotSource>,
         loss_notice: tokio::sync::watch::Sender<u64>,
+        inbox: VoiceInbox,
     ) -> std::io::Result<Self> {
-        Self::spawn_with_socket(path, snapshot, None, None, None, Some(loss_notice))
+        Self::spawn_with_socket(path, snapshot, None, None, None, Some((loss_notice, inbox)))
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -381,9 +384,10 @@ impl ClientTransport {
         prompt_source: Option<PromptSource>,
         #[cfg(any(windows, target_os = "macos"))] expected_instance: Option<String>,
         #[cfg(any(windows, target_os = "macos"))] initial_general: Option<ClientStream>,
-        #[cfg(any(windows, target_os = "macos"))] loss_notice: Option<
+        #[cfg(any(windows, target_os = "macos"))] observer: Option<(
             tokio::sync::watch::Sender<u64>,
-        >,
+            VoiceInbox,
+        )>,
         #[cfg(target_os = "ios")] foreground: Option<crate::ios_rio_profile::ForegroundActivity>,
     ) -> std::io::Result<Self> {
         let v3 = path.is_v3();
@@ -422,7 +426,10 @@ impl ClientTransport {
                 #[cfg(any(windows, target_os = "macos"))]
                 {
                     worker.initial_general = initial_general;
-                    worker.training.loss_notice = loss_notice;
+                    if let Some((loss_notice, inbox)) = observer {
+                        worker.training.loss_notice = Some(loss_notice);
+                        worker.feedback.inbox = inbox;
+                    }
                 }
                 #[cfg(target_os = "ios")]
                 {
@@ -3400,7 +3407,7 @@ impl Worker {
                 self.base_definition.reset();
                 #[cfg(any(windows, target_os = "macos"))]
                 {
-                    self.feedback.clarification = None;
+                    self.retire_feedback_text();
                 }
                 self.retire_private_task_request("The Rio conversation restarted");
                 self.pending.retain(|_, request| {
@@ -4220,6 +4227,8 @@ impl Worker {
                     })
             {
                 self.stopped.store(true, Ordering::Release);
+                #[cfg(any(windows, target_os = "macos"))]
+                self.snapshot.mark_feedback_unsupported();
                 self.disconnect("Rio does not support the Integration Training observer");
                 return;
             }

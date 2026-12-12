@@ -118,7 +118,12 @@ impl ClientState {
         use kiki_desktop_contracts::feedback::{FeedbackDraft, FeedbackReply};
         let inspect = matches!(action, FeedbackDraft::Inspect);
         let Ok((transport, scope)) = self.private_task_attachment() else {
-            let snapshot = self.inner.lock();
+            let selected = self.transport.lock().clone();
+            let source = selected.as_ref().map(|owner| owner.snapshot_source());
+            let unsupported = source.as_ref().is_some_and(|s| s.feedback_unsupported());
+            let snapshot = selected
+                .as_ref()
+                .map_or_else(|| self.snapshot(), |owner| owner.snapshot());
             let recovery = snapshot.recovery.to_lowercase();
             let revoked = recovery.contains("revoked")
                 || recovery.contains("rejected this installation")
@@ -126,7 +131,7 @@ impl ClientState {
             return Ok(FeedbackReply {
                 result: if revoked {
                     "revoked"
-                } else if snapshot.authorized {
+                } else if unsupported || snapshot.authorized {
                     "unsupported"
                 } else {
                     "offline"
@@ -147,7 +152,15 @@ impl ClientState {
         let result = receive
             .await
             .map_err(|_| denied("Rio disconnected. Check status before submitting again."))?;
-        self.require_private_task_owner(&scope)?;
+        // A saved original belongs to the attachment, independent of conversation.
+        if !self.transport.lock().as_ref().is_some_and(|owner| {
+            Arc::ptr_eq(owner, &transport)
+                && owner
+                    .snapshot_source()
+                    .owns_authorized_attachment(&scope.epoch)
+        }) {
+            return Err(denied("The Rio connection changed"));
+        }
         result
     }
 
@@ -341,14 +354,19 @@ impl ClientState {
     pub(crate) fn training_observer(
         address: std::net::SocketAddr,
         folder: PathBuf,
+        inbox: crate::client_transport::VoiceInbox,
     ) -> Result<(Self, tokio::sync::watch::Receiver<u64>), DesktopCommandError> {
         let endpoint = Endpoint::TrainingObserver(address, folder);
         let state = Self::with_inventory(endpoint.label(), vec![], vec![]);
         state.inner.set_target(state.target_id(&endpoint));
         let (notice, losses) = tokio::sync::watch::channel(0);
-        let transport =
-            ClientTransport::spawn_training_observer(endpoint, Arc::clone(&state.inner), notice)
-                .map_err(|_| denied("Cannot start the Integration Training client"))?;
+        let transport = ClientTransport::spawn_training_observer(
+            endpoint,
+            Arc::clone(&state.inner),
+            notice,
+            inbox,
+        )
+        .map_err(|_| denied("Cannot start the Integration Training client"))?;
         *state.transport.lock() = Some(Arc::new(transport));
         Ok((state, losses))
     }

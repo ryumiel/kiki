@@ -14,6 +14,7 @@ pub enum FeedbackDraft {
         corrects: Option<String>,
     },
     Text {
+        conversation: String,
         text: String,
     },
     List {
@@ -39,6 +40,7 @@ pub struct FeedbackRecord {
 pub struct FeedbackReply {
     pub connection: String,
     pub host: String,
+    pub conversation: String,
     pub result: String,
     pub reason: Option<String>,
     pub record_id: Option<String>,

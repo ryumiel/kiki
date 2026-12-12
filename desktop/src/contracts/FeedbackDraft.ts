@@ -11,7 +11,7 @@ export type FeedbackDraft =
         corrects: string | null;
       };
     }
-  | { Text: { text: string } }
+  | { Text: { conversation: string; text: string } }
   | { List: { cursor: string | null } }
   | { Read: { record_id: string } }
   | "Status"

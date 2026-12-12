@@ -17,6 +17,7 @@ afterEach(() => {
 const ready: FeedbackReply = {
   connection: "epoch-A",
   host: "Rio A",
+  conversation: "chat-A",
   result: "ready",
   reason: null,
   record_id: null,
@@ -122,6 +123,36 @@ it("checks an uncertain operation without replaying its contents", async () => {
   await screen.findByText(/Saved on Rio · original/);
   expect(api).toHaveBeenLastCalledWith("Status", "epoch-A");
 });
+it("keeps an ambiguous form locked until status confirms its original", async () => {
+  api.mockImplementation(async (action) => {
+    if (action === "Inspect") return ready;
+    if (action === "Status")
+      return { ...ready, result: "saved", record_id: "first" };
+    return {
+      ...ready,
+      result: "error",
+      reason: "unavailable",
+      uncertain: true,
+    };
+  });
+  open("Integration");
+  fireEvent.change(await screen.findByLabelText("Title"), {
+    target: { value: "Panel" },
+  });
+  fireEvent.change(screen.getByLabelText("What happened?"), {
+    target: { value: "Blank" },
+  });
+  fireEvent.click(screen.getByText("Submit to Rio"));
+  await screen.findByRole("alert");
+  expect(screen.getByText("Submit to Rio").matches(":disabled")).toBe(true);
+  fireEvent.click(screen.getByText("Check submission status"));
+  await screen.findByText(/Saved on Rio · first/);
+  expect(screen.queryByDisplayValue("Blank")).toBeNull();
+  expect(
+    api.mock.calls.filter(([a]) => typeof a === "object" && "Submit" in a),
+  ).toHaveLength(1);
+});
+
 it("keeps model input separate and clears stale data on host replacement", async () => {
   let current = ready;
   api.mockImplementation(async (action) =>
@@ -136,7 +167,7 @@ it("keeps model input separate and clears stale data on host replacement", async
   fireEvent.click(screen.getByText("Send message"));
   await screen.findByRole("alert");
   expect(api).toHaveBeenLastCalledWith(
-    { Text: { text: "Something broke" } },
+    { Text: { conversation: "chat-A", text: "Something broke" } },
     "epoch-A",
   );
   current = { ...ready, connection: "epoch-B", host: "Rio B" };
