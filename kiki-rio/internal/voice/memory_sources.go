@@ -189,13 +189,18 @@ func configuredOverlap(a, b string) bool {
 // A linked worktree may be outside the disabled registration's path.
 // Ask only the enabled checkout for its aliases, in either registration order.
 func (r *memoryRegistry) reservationsValid(ctx context.Context) bool {
-	var disabled []string
+	var disabled, reachable []string
 	for _, s := range r.Sources {
 		if s.Disabled {
 			disabled = append(disabled, s.Root)
 			// Keep the configured reservation even when its target is offline.
-			if real, err := filepath.EvalSymlinks(filepath.Clean(s.Root)); err == nil && real != s.Root {
-				disabled = append(disabled, real)
+			if real, err := filepath.EvalSymlinks(filepath.Clean(s.Root)); err == nil {
+				if real != s.Root {
+					disabled = append(disabled, real)
+				}
+				if _, err := os.Stat(real); err == nil {
+					reachable = append(reachable, real)
+				}
 			}
 		}
 	}
@@ -206,6 +211,23 @@ func (r *memoryRegistry) reservationsValid(ctx context.Context) bool {
 		for _, root := range disabled {
 			if configuredOverlap(path, root) {
 				return true
+			}
+		}
+		// Case-insensitive volumes can have different native spellings for
+		// one directory. Only compare physical ancestors for reachable paths,
+		// since memoryOverlap treats missing metadata as a conflict.
+		if len(reachable) > 0 {
+			real, err := filepath.EvalSymlinks(filepath.Clean(path))
+			if err != nil {
+				return false
+			}
+			if _, err := os.Stat(real); err != nil {
+				return false
+			}
+			for _, root := range reachable {
+				if memoryOverlap(real, root) {
+					return true
+				}
 			}
 		}
 		return false

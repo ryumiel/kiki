@@ -381,3 +381,49 @@ func TestMemoryCaseSensitiveRoots(t *testing.T) {
 		t.Fatal("lost distinct roots")
 	}
 }
+func TestMemoryReservationPhysicalAliases(t *testing.T) {
+	parent := t.TempDir()
+	real := filepath.Join(parent, "real")
+	child := filepath.Join(real, "child")
+	if err := os.MkdirAll(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(parent, "alternate")
+	if err := os.Symlink(real, alias); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+	// Git can return a different spelling of a worktree. Feed the alias
+	// directly to the reservation check before any source canonicalization.
+	for _, pair := range [][2]string{{alias, real}, {alias, child}, {filepath.Join(alias, "child"), real}} {
+		active := &memorySource{Root: pair[0]}
+		disabled := &memorySource{Root: pair[1], Disabled: true}
+		for _, sources := range [][]*memorySource{{active, disabled}, {disabled, active}} {
+			if (&memoryRegistry{Sources: sources}).reservationsValid(t.Context()) {
+				t.Fatal("missed alias", pair)
+			}
+		}
+	}
+}
+
+func TestMemoryReservationCaseVariants(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "Notes")
+	alternate := filepath.Join(parent, "notes")
+	if err := os.MkdirAll(filepath.Join(root, "child"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(alternate); os.IsNotExist(err) {
+		t.Skip("case-sensitive filesystem")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]string{{root, alternate}, {filepath.Join(root, "child"), alternate}, {root, filepath.Join(alternate, "child")}} {
+		active := &memorySource{ID: "active", Kind: "directory", Root: pair[0]}
+		disabled := &memorySource{ID: "offline", Kind: "directory", Root: pair[1], Disabled: true}
+		for _, sources := range [][]*memorySource{{active, disabled}, {disabled, active}} {
+			if _, err := loadMemory(t.Context(), memoryConfig(t, sources...)); err == nil {
+				t.Fatal("missed case alias", pair)
+			}
+		}
+	}
+}
