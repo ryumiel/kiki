@@ -125,7 +125,9 @@ no separate saved detail control.
 
 **Accepted direction, pending implementation.** One Rio keeps one durable
 General User Profile, AI Persona and **Response Detail** for everyone paired
-with it. Both Frontend and Integration can edit all three together, even
+with it. Pairing a third-party module directly gives it the same access
+to the full profile, persona and detail as Frontend and Integration once
+both peers negotiate support. Any of them can edit all three together, even
 while another device speaks. Show the connected Rio and its last confirmed
 values. A fresh Rio starts with empty prompts and **Brief**. The other choice
 is **Detailed**. This supersedes the installation-local design in
@@ -167,13 +169,49 @@ alone cannot prove admission or persistence.
 | Stop Rio, start a fresh process on the same directory and reconnect both clients. Then switch one to a fresh second Rio. | Both read the same B revision and use B on the first Rio. The second starts empty and Brief. Its saves and drafts stay separate. |
 | Race two edits based on B. Inject a failed store commit, then drop a successful reply and reconnect. | One writer wins the race. Keep the losing draft. Failure preserves the prior revision across restart. Re-read after reply loss without replaying the write. |
 
-Repeat the composition check on the supported fallback path. Exercise a
-fixed-format Activity, a one-turn brevity request, Memory correction and
-forgetting, then an unrestricted turn. Verify the saved default returns.
-Try the older peers in the exchange matrix and confirm Start and Restore
-cannot import legacy prompts or change Rio's record. Keep the
+Run these cases independently from saved Detailed (B). Inspect the effective
+model input at each grant and follow-up. After each step, read back all
+three fields and the revision and require an exact match with B.
+
+- Start an Activity requiring a single fixed line. Ask for a detailed
+  explanation. Verify that the required line format governs the response
+  with no instruction to expand it. End the Activity and verify the next
+  unrestricted turn uses Detailed without the Activity instructions.
+- Ask for a brief answer in General. Verify Brief governs only this turn,
+  then verify Detailed governs the next unrestricted turn. Repeat on the
+  supported fallback path and check each General marker appears once.
+- Correct a learned Memory, then forget it. After each operation verify
+  the next unrestricted turn still uses B's profile, persona and Detailed.
+
+Exercise the [mixed-peer rules](../ipc/rio-voice-v3.md#proposed-shared-general-settings)
+with the shipped native client. With another author active and compatible,
+transfer voice to the old client. Check that registration for Start and
+Restore returns `conflict`, that voice can proceed using B, and that the
+author and bindings stay unchanged. Disconnect the author and repeat with
+a vacant slot. Require `definition_required` and no General model call until
+a compatible author registers. An incompatible definition must also block
+access. In every case reject legacy replacement and verify no legacy prompt
+enters the model input or changes B or its revision. Keep the
 [current baseline](../tools/kiki-cli-memory.md#preference-retirement)
 until these checks pass.
+
+#### Verify paired access
+
+Pair a third-party module directly under its own label. Negotiate the
+feature and read all three fields. Save new values with the read revision
+and confirm both native editors see the new record. Repeat with a different
+app label. Neither label changes access. Verify the module receives no
+provider credential values and cannot change another device's settings,
+take voice, replace the author's definition or execute a tool through a
+settings request. Confirm the existing owners and bindings remain intact.
+
+Pause a write before commit and revoke the module. Require no commit,
+no subsequent reads or writes and no successful reconnect with the old
+enrollment. Confirm unchanged values and revision from a paired editor.
+Try both operations unpaired and with supervision alone, including a
+client claiming the Frontend label. Neither may obtain values or change
+the record. Verify a paired peer without mutual feature support exchanges
+no settings frames.
 
 ## Conversation, voice and activities
 

@@ -319,13 +319,19 @@ is accepted. The following feature, frames, limits, registration rules and
 mixed-peer behavior are proposals. None is a shipped extension to the
 [shared schema](../../contracts/rio-shared-conversation-v1.schema.json).
 
-Offer `general-settings/1` in both protected shared hellos. After
-`conversation_ready`, an actively paired Frontend or Integration can read
-and edit without voice, Activity or definition ownership. Recheck enrollment
-on each read and at commit. Supervision alone confers no editing or reading
-grant. Keep replies private to the requesting connection, outside snapshots,
-history and logs. Return only General fields and protocol metadata. Never
-expose host credentials or other settings.
+Use `general-settings/1` only when both protected shared hellos advertise it.
+After `conversation_ready`, any explicitly paired connection with a current
+valid enrollment can read all three fields and submit version-checked edits.
+This includes directly paired third-party modules. Pairing is the trust
+decision. App labels have no effect and there is no separate editor role
+or host designation.
+
+Check enrollment on each read and again at write commit. Deny unpaired,
+supervision-only and revoked connections even if they claim a known app
+name or offer the feature. Keep replies private to the requesting connection,
+outside snapshots, history and logs. Return only General fields and protocol
+metadata. This access grants no control over device settings, provider
+credentials, voice, definition authoring, Activity ownership or tool execution.
 
 | Proposed frame | Contents |
 | --- | --- |
@@ -361,10 +367,20 @@ carry drafts to another Rio. Ignore replies from retired connections.
 
 | Connection | Proposed behavior |
 | --- | --- |
-| Both negotiate | Enable editing. With `base-definition/1` and `general-definition/1`, register or Restore with empty instructions, no preference source token and the existing tool bindings and output profile. Reject prompt-bearing General registrations. Ignore General Start prompts. |
+| Both negotiate | Allow reads and edits with valid pairing. With `base-definition/1` and `general-definition/1`, an authorized author registers or Restores with empty instructions, no preference source token and the existing tool bindings and output profile. Reject prompt-bearing General registrations. Ignore General Start prompts. |
 | New client, old Rio | Show shared settings unavailable. Send no settings frames. Use existing local General authoring if negotiated, keeping the shared draft separate. |
-| Old client, new Rio | Keep shared observation and eligible voice using an active compatible definition. Ignore General Start prompts. Refuse legacy General registration or Restore with `definition_required`. A current author must register before realtime General can proceed. |
+| Old client, new Rio | Keep shared observation. Ignore General Start prompts. Use the registration rules below for legacy Start and Restore. |
 | Both old | Existing Start, authoring and Restore behavior continues. |
+
+A [legacy native client](../../crates/kiki-desktop/src/client_transport.rs)
+attempts registration before Start or Restore. If another attachment holds
+an active, compatible General definition, return `conflict` without author
+credentials. The client can proceed using that definition subject to the
+usual voice and input checks. If the slot is vacant or the definition is
+incompatible, return `definition_required` and block realtime General until
+a compatible author registers. Recheck compatibility at input admission.
+Neither reply grants authority. Never install legacy instructions, accept
+a legacy replacement or import prompts into the settings record.
 
 Activate shared settings for the whole Rio only at explicit cutover with a
 compatible author available. Until then omit the feature and keep today's

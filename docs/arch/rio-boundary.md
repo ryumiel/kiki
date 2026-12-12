@@ -252,11 +252,12 @@ effective instructions for each model call using that turn's snapshot.
 
 The [Activity and Capability decision](../adr/activity-capability-and-client-boundaries.md)
 keeps one definition author and separate media, Activity and dispatch
-grants. An editor receives none of these grants or the author's admission
+grants. Editing alone confers none of these grants or the author's admission
 facts. Restore re-registers tools under the existing checks. Saving neither
-replaces a definition nor extends a retired binding. Review the new paired
-editor grant and transfer of General instruction ownership against that
-decision and the [external memory decision](../adr/external-markdown-memory-authority.md)
+replaces a definition nor extends a retired binding. Review the use of
+existing pairing for settings access and the transfer of General instruction
+ownership against that decision and the
+[external memory decision](../adr/external-markdown-memory-authority.md)
 before implementation. Record any required supersession separately.
 
 ## Proposed Rio Memory boundary
