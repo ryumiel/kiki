@@ -283,39 +283,37 @@ indexing and model retrieval. Only the [paired Feedback exchange](../ipc/rio-voi
 serves originals to clients. Core, media ownership, read-only tools and
 Private Task confer no report authority.
 
-## Proposed Rio Memory boundary
+## Rio Memory boundary
 
-The [Memory source specification](../specs/rio-memory-sources.md) would give
-Rio one registry across clients and responsibility for checking each read,
-model input and audience. The existing preference reader supplies no such
-grant. Settings remain separate and Modules retain authority for live facts.
+The voice service owns [read-only Markdown lookup](../specs/rio-memory-sources.md).
+[Operator registration](../../kiki-rio/README.md#read-only-markdown-sources)
+supplies local roots. Rio reads the Git commit or local file directly.
+No Module, Core transport or preference reader registers a source.
 
-Current turn construction explains where a multi-step lookup would stop.
-The [realtime adapter](../../kiki-rio/internal/voice/realtime.go) requests
-the admitted route's interaction context for each response.
+The [turn adapter](../../kiki-rio/internal/voice/memory_turn.go) adds eligible
+Memory proposals to a General or selected Activity definition. The
+[realtime adapter](../../kiki-rio/internal/voice/realtime.go) gives each local
+result a continuation sequence. Only Memory proposals remain during lookup.
+The relay's ordinary read rules and the client's own tools stay separate.
 
-- **General with a base definition.** Rio
-  [validates and installs](../../kiki-rio/internal/voice/base_definition.go)
-  the author's definition. [Input admission](../../kiki-rio/internal/voice/server.go)
-  captures the active definition on the lease. In
-  [dcsTurn.interactionContext](../../kiki-rio/internal/voice/dcs_interaction.go),
-  the base branch clears definition tools and local proposals after the
-  first request or on follow-up.
-- **Registered relay Activity.** The same function calls `availableTools`.
-  A read follow-up can retain non-device catalog entries marked read-only
-  or eligible for read continuation. `allowsFollowupRead` checks the bound
-  publication entry. Ordinary relay follow-ups get no relay tools.
-- **Client-authored Activity.** The
-  [client Activity route](../../kiki-rio/internal/voice/client_activity.go)
-  clears its tools on follow-up and rejects follow-up reads.
+The voice owner dispatches [lookup](../../kiki-rio/internal/voice/memory_lookup.go)
+off the delivery loop. A late result must still belong to the active generation.
+Ordinary answers use normal provider context and transcript retention.
+Activity retirement stops affected delivery and cancels outstanding lookup.
+Rio requires acknowledged cleanup of affected provider items before conversation
+reuse, including queued announcements and voice handoff to a new listener.
+Rio owns working context across mandatory provider retirement. The
+[shared conversation owner](../../kiki-rio/internal/voice/shared_conversation.go)
+orders eligible General exchanges by admitted turn, independently of
+transcript arrival. For a public Activity check it may include the
+capability ID and completion status. It excludes the tool payload and
+Activity speech, which can describe live state.
+The replacement receives a bounded, quoted transcript before accepting
+input. Source-dependent answers keep their registration lifetime. A new
+Conversation clears this context with the shared history.
 
-To check the current baseline, run the following in `kiki-rio/` and inspect
-the three branches above. The tests cover captured revisions and relay
-exclusions. They do not exercise the proposed Memory operations.
-
-```sh
-go test ./internal/voice -run 'Test(BaseDefinitionCapturesRevisionAcrossRealtimeAdapters|SharedDCSFollowupRejectsOtherPublicationsAndDeviceReads)$' -count=1
-```
+Run `go test ./internal/voice -run '^TestMemory' -count=1` in `kiki-rio/`
+to exercise synthetic repositories and realtime continuation.
 
 ## Intended Activity and Capability transition
 

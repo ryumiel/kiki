@@ -244,6 +244,62 @@ against a synthetic peer:
 go test ./internal/voice -run '^TestTrainingMeasurement'
 ```
 
+## Read-only Markdown sources
+
+Set `KIKI_RIO_MEMORY_SOURCES` to a JSON file on the Rio host before starting
+the realtime service. Leave it unset to disable lookup. Use absolute roots
+and forward slashes in relative prefixes. For example, on Windows use
+`D:/Reference/Library` for a root. Adapt these sample paths to existing
+directories on the host.
+
+```json
+{
+  "sources": [
+    { "id": "library", "kind": "directory", "root": "/srv/library" },
+    { "id": "guide", "kind": "git", "root": "/srv/guide", "prefix": "content", "activity": "tour" }
+  ],
+  "limits": {
+    "calls": 6,
+    "sources": 8,
+    "query_bytes": 256,
+    "entries": 4096,
+    "scan_bytes": 8388608,
+    "hits": 16,
+    "result_bytes": 16384,
+    "timeout_ms": 5000
+  }
+}
+```
+
+Use unique IDs of 1–64 letters, digits, underscores or hyphens. Omit
+`activity` for General. Supply an Activity ID for access only during that
+selection. A prefix selects one subtree. For a checkout, install Git with
+`--no-lazy-fetch` support on the host path. Rio requires that option to
+keep object reads local. Use an independent object store without linked
+directories, linked object files or Git alternates. Rio reads the local
+HEAD commit and ignores uncommitted edits. A `primary` entry only reserves
+a Git root. Duplicate or overlapping registrations fail startup. Replace
+the configuration file atomically and restart Rio to apply new registrations.
+Replacement withdraws the running registry.
+
+The example shows the defaults. Omit any limits to use their defaults.
+Calls include retries and follow-ups. Set `calls` to 3 for a shorter
+list, search and read exchange. Budgets cover distinct sources, bytes per
+query, entries visited, bytes scanned, matches, aggregate result bytes and
+elapsed lookup milliseconds. A partial result means incomplete coverage.
+Check the source and retry with a narrower query. A stale read requires
+another search.
+
+Ask about a section, then ask a follow-up in the same conversation.
+On replacement, a realtime session receives up to 16 KiB of recent eligible
+conversation entries. A completed public Activity check contributes only
+its identifier and success status. Activity speech, instructions, raw
+tools and expired material stay out. Choose
+**New Conversation** to start with empty working context.
+
+[Memory source behavior](../docs/specs/rio-memory-sources.md) describes
+history, Activity expiry and the synthetic verification cases.
+
 ## Configured DCS route
 
 Use Kiki Integration with its verified supervised Rio or a paired Rio with a

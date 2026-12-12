@@ -474,6 +474,7 @@ func (s *voiceService) verifyAssistantItem(f providerFact) {
 	if g == nil || g.token != f.token || g.response != f.response || g.retired {
 		return
 	}
+	s.rememberMemoryItem(g, f.item)
 	if g.assistantItems == nil {
 		g.assistantItems = make(map[string]struct{})
 	}
