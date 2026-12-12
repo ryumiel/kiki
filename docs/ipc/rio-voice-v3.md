@@ -540,9 +540,16 @@ Only the device reports playback. A service drain cannot complete a turn.
 In the desktop Frontend, enable Character during an active protected General
 conversation as its voice owner. Selecting Character uses the WebView system
 audio output. Voice Only retains the native device selection. One media element
-plays the synchronized tracks. The local media clock and observed audio source
-changes estimate the original 24 kHz position. This is a best-effort estimate
-with no guarantee of acoustic playback. In v2, advancing idle RTP alone
+plays the synchronized tracks.
+
+Character playback uses the same best-effort standard as native PCM playback.
+The receiver estimates progress in original 24 kHz samples from its local
+media clock and observed audio activity. Timing uncertainty is acceptable.
+Speaker-level acoustic measurements and exact one-to-one mapping between
+source and received samples are outside the scope of implementation and
+acceptance testing, including future integration and network trials.
+
+In v2, advancing idle RTP alone
 cannot start an estimate. The receiver waits for a rise in decoded audio
 energy during the output. Quiet lead-ins can delay the estimate and a fully
 silent response can time out. The first observation includes at most
@@ -550,7 +557,9 @@ one preceding poll interval. At confirmed drain the moving media clock can
 bridge up to two missing 40 ms intervals at the tail. A short response can
 also finish if its entire duration fits in the observed media time since
 the last audio update, within two polls and at most 250 ms. Completion requires
-the matching input end and exact sample count. Reset the estimate per output.
+the matching input end and a reported count equal to the declared final
+sample count. This equality checks message consistency. Reset the estimate
+per output.
 Unavailable playback positions follow the normal Voice v3 rules.
 A lost publisher or receiver stops the current response. The next response
 uses native PCM unless a fresh subscription is ready. No prefix is replayed.
