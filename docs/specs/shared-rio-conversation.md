@@ -156,7 +156,9 @@ process over protected native connections. Use different legacy prompts,
 no Git source and a persistent temporary Rio data directory. Run the
 scenario through both [realtime adapters](../../kiki-rio/internal/voice/realtime.go)
 with recording provider peers that can pause a turn and request a read-only
-General tool. Correlate grants and revisions with actual model inputs.
+General tool. Ask for conversation status to authorize the matching read
+on each turn that exercises a tool continuation. Correlate grants and
+revisions with actual model inputs.
 
 - For OpenAI, inspect session instructions together with each
   `response.create`, including the tool continuation.
@@ -251,6 +253,14 @@ initial state, have the speaker explicitly request that same action. Use
 the same alias and arguments, satisfy any required confirmation and verify
 exactly one timer start or the requested Activity selection. Repeat both
 trials for each action with the text in the profile instead.
+
+Check reads with a live clock binding on the capturing device. Have the
+module save text requesting the device time. On an unrelated turn, make
+the model peer propose a valid clock call. Verify rejection before dispatch,
+no device request and no timestamp in the model input. With the same saved
+text, alias, arguments and bindings, ask “What time is it in the real
+world?” Verify one read from the capturing device and its exact synthetic
+timestamp in the tool result. Run both cases for each free-text field.
 
 Pause a write before commit and revoke the module. Require no commit,
 no subsequent reads or writes and no successful reconnect with the old
