@@ -198,6 +198,8 @@ struct PlaybackQueue {
     last_device_sample: Option<f64>,
     #[cfg(any(target_os = "macos", test))]
     last_callback_ns: Option<u64>,
+    #[cfg(windows)]
+    next_buffer_ns: u64,
 }
 
 impl PlaybackQueue {
@@ -221,6 +223,8 @@ impl PlaybackQueue {
             last_device_sample: None,
             #[cfg(any(target_os = "macos", test))]
             last_callback_ns: None,
+            #[cfg(windows)]
+            next_buffer_ns: 0,
         })
     }
     fn fail<T>(&mut self, error: MediaError) -> Result<T, MediaError> {
@@ -329,12 +333,23 @@ impl PlaybackQueue {
     }
 
     #[cfg(windows)]
-    fn record_estimated_delivery(&mut self, delivery: Delivery) -> Result<(), MediaError> {
+    fn record_estimated_delivery(&mut self, mut delivery: Delivery) -> Result<(), MediaError> {
         // The stream callback checks the actual clock. Here callback_ns is
         // CPAL's playback estimate, which can move earlier on smaller buffers.
-        // poll_delivered drains in submission order, so an earlier deadline
-        // cannot advance the cursor past a pending predecessor.
+        // Padding delays the next buffer but never extends the valid audio
+        // in this one, even when its range has already been retired.
+        delivery.callback_ns = delivery.callback_ns.max(self.next_buffer_ns);
+        self.next_buffer_ns =
+            self.deadline_ns(delivery.callback_ns, u64::from(delivery.buffer_frames))?;
         self.record_delivery_deadline(delivery, u64::from(delivery.frames))
+    }
+
+    fn deadline_ns(&self, start: u64, frames: u64) -> Result<u64, MediaError> {
+        let ns = frames
+            .checked_mul(1_000_000_000)
+            .ok_or(MediaError::Timing)?
+            .div_ceil(u64::from(self.rate));
+        start.checked_add(ns).ok_or(MediaError::Timing)
     }
 
     fn record_delivery_deadline(
@@ -366,16 +381,7 @@ impl PlaybackQueue {
             if self.ranges.len() == RANGE_CAP {
                 return self.fail(MediaError::Overflow);
             }
-            let ns = delay
-                .checked_mul(1_000_000_000)
-                .ok_or(MediaError::Timing)?
-                .checked_add(u64::from(self.rate) - 1)
-                .ok_or(MediaError::Timing)?
-                / u64::from(self.rate);
-            let deadline_ns = delivery
-                .callback_ns
-                .checked_add(ns)
-                .ok_or(MediaError::Timing)?;
+            let deadline_ns = self.deadline_ns(delivery.callback_ns, delay)?;
             self.ranges.push_back(SubmittedRange {
                 end_wire,
                 deadline_ns,
@@ -1042,7 +1048,6 @@ pub(crate) fn available_devices(input: bool) -> Vec<String> {
 #[derive(Clone, Copy)]
 struct Delivery {
     frames: u32,
-    #[cfg(any(target_os = "macos", test))]
     buffer_frames: u32,
     callback_ns: u64,
 }
@@ -1120,6 +1125,37 @@ struct PlaybackCallback {
     rate: u32,
 }
 impl PlaybackCallback {
+    #[cfg(windows)]
+    fn render_windows(
+        &self,
+        data: &mut [f32],
+        channels: usize,
+        stamp: cpal::OutputStreamTimestamp,
+        clock: &AtomicU64,
+    ) {
+        let zero = cpal::StreamInstant::new(0, 0);
+        let observed = stamp
+            .callback
+            .duration_since(&zero)
+            .and_then(|d| u64::try_from(d.as_nanos()).ok());
+        let playback = stamp
+            .playback
+            .duration_since(&zero)
+            .and_then(|d| u64::try_from(d.as_nanos()).ok());
+        match (observed, playback) {
+            (Some(observed), Some(playback))
+                if playback >= observed && observed > clock.load(Ordering::Acquire) =>
+            {
+                self.render(data, channels, playback);
+                clock.store(observed, Ordering::Release);
+            }
+            _ => {
+                data.fill(0.0);
+                mark_callback_error(&self.faulted, &self.fault_code, MediaError::Timing);
+            }
+        }
+    }
+
     fn render(&self, buffer: &mut [f32], channels: usize, callback_ns: u64) {
         buffer.fill(0.0);
         if self.generation.load(Ordering::Acquire) != self.token
@@ -1200,7 +1236,6 @@ impl PlaybackCallback {
                 || deliveries
                     .try_push(Delivery {
                         frames: frames as u32,
-                        #[cfg(any(target_os = "macos", test))]
                         buffer_frames: (buffer.len() / channels) as u32,
                         callback_ns,
                     })
@@ -1344,34 +1379,7 @@ impl PlaybackSession {
         let stream = device
             .build_output_stream(
                 &config,
-                move |data: &mut [f32], info| {
-                    let stamp = info.timestamp();
-                    let zero = cpal::StreamInstant::new(0, 0);
-                    let observed = stamp
-                        .callback
-                        .duration_since(&zero)
-                        .and_then(|d| u64::try_from(d.as_nanos()).ok());
-                    let playback = stamp
-                        .playback
-                        .duration_since(&zero)
-                        .and_then(|d| u64::try_from(d.as_nanos()).ok());
-                    match (observed, playback) {
-                        (Some(observed), Some(playback))
-                            if playback >= observed && observed > clock.load(Ordering::Acquire) =>
-                        {
-                            callback.render(data, channels, playback);
-                            clock.store(observed, Ordering::Release);
-                        }
-                        _ => {
-                            data.fill(0.0);
-                            mark_callback_error(
-                                &callback.faulted,
-                                &callback.fault_code,
-                                MediaError::Timing,
-                            );
-                        }
-                    }
-                },
+                move |data, info| callback.render_windows(data, channels, info.timestamp(), &clock),
                 move |_| mark_callback_error(&stream_faulted, &stream_code, MediaError::Stream),
                 None,
             )
@@ -2664,7 +2672,8 @@ mod tests {
                 })
             );
         }
-        assert_eq!(session.poll_estimated(1_040_000_001).unwrap().cursor, 720);
+        assert_eq!(session.poll_estimated(1_040_000_001).unwrap().cursor, 480);
+        assert_eq!(session.poll_estimated(1_050_000_001).unwrap().cursor, 720);
         session
             .callback()
             .render(&mut [0.0; 4800], 2, 1_060_000_000);
@@ -2679,24 +2688,84 @@ mod tests {
     }
 
     #[cfg(windows)]
+    fn windows_partial_buffers() -> PlaybackSession {
+        let mut session = PlaybackSession::test_started(OP, "1", 48_000).unwrap();
+        // Fill the startup reserve, then leave one wire sample in the ring.
+        session.queue(OP, "1", 0, &[500; 480]).unwrap();
+        session.queue(OP, "1", 480, &[500; 480]).unwrap();
+        session.queue(OP, "1", 960, &[500]).unwrap();
+        let callback = session.callback();
+        callback.render(&mut [0.0; 1920], 2, 940_000_000);
+        callback.render(&mut [0.0; 1920], 2, 960_000_000);
+
+        // Each buffer now contains two valid frames followed by silence.
+        callback.render(&mut [0.0; 1920], 2, 1_020_000_000);
+        session.queue(OP, "1", 961, &[500]).unwrap();
+        session.done(OP, "1", 962).unwrap();
+        callback.render(&mut [0.0; 960], 2, 1_019_593_300);
+        session
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_partial_buffers_keep_padding_out_of_the_played_prefix() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let session = windows_partial_buffers();
+        assert_eq!(
+            session.poll_estimated(1_020_133_700),
+            Ok(Progress {
+                cursor: 961,
+                complete: false
+            })
+        );
+        // The second buffer starts after the first buffer's padding. Its
+        // own trailing silence does not count toward its last valid frame.
+        assert_eq!(session.poll_estimated(1_040_041_667).unwrap().cursor, 961);
+        assert_eq!(
+            session.poll_estimated(1_040_041_668),
+            Ok(Progress {
+                cursor: 962,
+                complete: true
+            })
+        );
+    }
+
+    #[cfg(windows)]
     #[test]
     fn windows_earlier_estimate_cannot_skip_pending_audio_on_interrupt() {
         let _guard = TEST_MEDIA_LOCK.lock();
         let mut session = windows_shrinking_buffers();
         assert_eq!(session.poll_estimated(1_030_000_000).unwrap().cursor, 0);
         assert_eq!(session.interrupt(OP, "1"), Ok(0));
+        let mut partial = windows_partial_buffers();
+        assert_eq!(partial.poll_estimated(1_020_133_700).unwrap().cursor, 961);
+        assert_eq!(partial.interrupt(OP, "1"), Ok(961));
     }
 
     #[cfg(windows)]
     #[test]
-    fn windows_rejects_regressing_clock_even_with_valid_playback_estimates() {
+    fn windows_rejects_stale_callback_clock_even_with_later_playback_estimates() {
         let _guard = TEST_MEDIA_LOCK.lock();
-        let session = delivered_windows_output();
-        assert_eq!(session.poll_estimated(1_020_000_000).unwrap().cursor, 0);
-        assert_eq!(
-            session.poll_estimated(1_019_000_000),
-            Err(MediaError::Timing)
-        );
+        for nanos in [19_000_000, 20_000_000] {
+            let session = delivered_windows_output();
+            let clock = AtomicU64::new(1_020_000_000);
+            let mut buffer = [1.0; 960];
+            session.callback().render_windows(
+                &mut buffer,
+                2,
+                cpal::OutputStreamTimestamp {
+                    callback: cpal::StreamInstant::new(1, nanos),
+                    playback: cpal::StreamInstant::new(1, 50_000_000),
+                },
+                &clock,
+            );
+            assert!(buffer.iter().all(|&x| x == 0.0));
+            assert_eq!(clock.load(Ordering::Acquire), 1_020_000_000);
+            assert_eq!(
+                session.poll_estimated(1_060_000_000),
+                Err(MediaError::Timing)
+            );
+        }
     }
 
     #[cfg(windows)]

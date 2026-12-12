@@ -370,9 +370,10 @@ and measured ranges drain; empty output can complete at zero.
 
 On Windows, the CPAL callback clock must advance. A smaller WASAPI buffer
 can move the estimated playback start earlier than the previous estimate.
-The desktop client checks each range in submission order and advances only
-when the callback clock has passed its estimated last-frame deadline and
-all preceding ranges have cleared. An earlier estimate cannot skip pending audio.
+The desktop client schedules each delivered buffer no earlier than the
+estimated end of its predecessor, including any trailing silence. The cursor
+advances in submission order only after the callback clock has passed the
+estimated end of the valid audio in each buffer. Silence contributes no samples.
 
 The output callback counts missing device frames after startup admission and
 before the final count is published. Startup reserve and final tail silence are
