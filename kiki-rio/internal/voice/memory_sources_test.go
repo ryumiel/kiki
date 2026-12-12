@@ -211,7 +211,7 @@ func TestMemoryActivityExpiry(t *testing.T) {
 
 func TestMemoryRealtime(t *testing.T) {
 	r := memoryFixture(t, memoryStation(t, "green", "green clock"))
-	t.Setenv("KIKI_RIO_MEMORY_CONFIG", r.config)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
 	f := newRealtimeFixture(t, func(ln net.Listener) net.Listener { return &sharedFixtureListener{Listener: ln} })
 	hello := object{"type": "hello", "request_id": 1, "version": 3}
 	p, snap := joinShared(t, f.ln, hello)
@@ -299,7 +299,7 @@ func TestMemoryGrokConfiguredOverride(t *testing.T) {
 	name := memoryConfig(t, source)
 	raw, _ := json.Marshal(object{"sources": []*memorySource{source}, "limits": object{"calls": 3}})
 	memoryWrite(t, name, string(raw))
-	t.Setenv("KIKI_RIO_MEMORY_CONFIG", name)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", name)
 	f := newGrokFixture(t, nil, nil)
 	p := realPeer(t, f.ln)
 	op := beginOperation(p)
@@ -359,7 +359,7 @@ func TestMemoryQueuedResultAndJoin(t *testing.T) {
 	}
 	snapshot := s.shared.snapshot()
 	memoryWrite(t, filepath.Join(source.Root, "guide.md"), "changed")
-	if lookup.verifyReply(ctx, reply) {
+	if !lookup.verifyReply(ctx, reply) || reply["error"] != "stale" || len(reply) != 1 {
 		t.Fatal("stale result entered provider")
 	}
 	memoryWrite(t, r.config, "{}")
@@ -438,12 +438,18 @@ func TestMemoryAnnouncementBarrier(t *testing.T) {
 	f.watch(f.peers)
 	adapter := <-connected
 	scope := &memoryScope{registry: memoryFixture(t), activity: "tour"}
-	s := &voiceService{memoryScope: scope, operation: &voiceOperation{provider: adapter, memoryContext: scope, memoryItems: []string{"expired"}}}
+	edit := historyEdit{kind: providerDelete, part: assistantPart{item: "interrupted"}}
+	if err := adapter.writeAction(f.ctx, providerAction{providerActionID: providerActionID{kind: providerDelete, turn: 2}, dispatch: &providerDispatch{}, edit: edit}); err != nil {
+		t.Fatal(err)
+	}
+	f.wsCommand("conversation.item.delete")
+	s := &voiceService{memoryScope: scope, operation: &voiceOperation{provider: adapter, memoryContext: scope, memoryItems: []string{"interrupted", "expired"}}}
 	s.expireMemoryActivity()
 	done := make(chan error, 1)
 	go func() {
 		done <- adapter.writeAction(f.ctx, providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, announcement: true, dispatch: &providerDispatch{}})
 	}()
+	f.provider(object{"type": "conversation.item.deleted", "item_id": "interrupted", "event_id": "deleted"})
 	if msg := f.wsCommand("conversation.item.delete"); msg["item_id"] != "expired" {
 		t.Fatal(msg)
 	}
@@ -464,5 +470,172 @@ func TestMemoryInterruptedItem(t *testing.T) {
 	s.expireMemoryActivity()
 	if len(p.dcsHistory) != 1 || p.dcsHistory[0].part.item != "prefix" {
 		t.Fatal("retained interrupted prefix")
+	}
+}
+
+func TestMemoryAutomaticClaim(t *testing.T) {
+	m := &memoryScope{registry: memoryFixture(t), activity: "tour"}
+	op := &voiceOperation{provider: &realtimeProvider{}, memoryContext: m}
+	s := &voiceService{operation: op, memoryScope: m}
+	p := &voiceAttachment{attachment: &attachment{hello: true, shared: true}}
+	s.admitSharedHello(p)
+	if s.current != p || m.valid() || op.memoryContext != nil {
+		t.Fatal("automatic claim retained prior audience")
+	}
+}
+
+func TestMemoryCommitBeforeExpiry(t *testing.T) {
+	r := memoryFixture(t)
+	m := &memoryScope{registry: r, activity: "tour"}
+	ordinary := &memoryScope{registry: r}
+	p := &voiceAttachment{attachment: &attachment{session: &conversation{}, send: func(object) error { return nil }}, epoch: &deliveryEpoch{}}
+	p.ready = true
+	op := &voiceOperation{ctx: t.Context(), provider: &realtimeProvider{grok: true}, memoryContext: m, generalMemory: ordinary, writes: make(chan providerAction, 2)}
+	in := &inputLease{origin: p, epoch: p.epoch, token: 1, reply: &command{data: object{"request_id": float64(1)}}}
+	s := &voiceService{ctx: t.Context(), operation: op, current: p, input: in, memoryScope: m, config: serviceConfig{respondsOnCommit: true}}
+	s.queueTransition(providerCommit)
+	a := <-op.writes
+	if !a.dispatch.start() {
+		t.Fatal("commit not sent")
+	}
+	s.expireMemoryActivity()
+	s.acknowledgeInput(providerFact{kind: factCommitted, action: a.providerActionID, item: "input"})
+	g := s.generation
+	if g == nil || !g.retired || g.memoryContext != m || op.memoryContext != ordinary {
+		t.Fatal("automatic reply reused expired input")
+	}
+	g.stop()
+}
+
+func TestMemoryQueuedPartial(t *testing.T) {
+	blue := memoryStation(t, "blue", "blue bench")
+	green := memoryStation(t, "green", "green bench")
+	m := memoryFixture(t, blue, green).lookup("")
+	result := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	memoryWrite(t, filepath.Join(blue.Root, "guide.md"), "changed")
+	if !m.verifyReply(t.Context(), result) || result["partial"] != true {
+		t.Fatal(result)
+	}
+	hits := result["matches"].([]memoryHit)
+	if len(hits) != 1 || hits[0].Source != "green" {
+		t.Fatal(hits)
+	}
+	if read := m.call(t.Context(), "memory_read", fmt.Sprintf(`{"match":%d}`, hits[0].Match)); read["citation"] == nil {
+		t.Fatal(read)
+	}
+}
+
+func TestMemoryLinkedObject(t *testing.T) {
+	source := memoryStation(t, "blue", "blue bench")
+	source.Kind = "git"
+	memoryGit(t, source.Root, "init", "-q")
+	memoryGit(t, source.Root, "add", "guide.md")
+	memoryGit(t, source.Root, "commit", "-qm", "fixture")
+	registered := memoryFixture(t, source).Sources[0]
+	alias := filepath.Join(source.Root, ".git", "objects", "pack", "outside.pack")
+	if err := os.Link(filepath.Join(source.Root, "guide.md"), alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := registered.revision(t.Context()); err == nil {
+		t.Fatal("accepted linked object after registration")
+	}
+	if _, err := loadMemory(t.Context(), memoryConfig(t, source)); err == nil {
+		t.Fatal("accepted linked object on registration")
+	}
+}
+
+func TestMemoryReplacementContext(t *testing.T) {
+	configs := make(chan serviceConfig, 1)
+	f := newRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) { configs <- *cfg })
+	s := &voiceService{ctx: f.ctx, config: <-configs, events: make(chan any, 4)}
+	s.config.mode = "general"
+	s.shared.open()
+	ordinary := &memoryScope{registry: memoryFixture(t)}
+	scoped := &memoryScope{registry: ordinary.registry, activity: "tour"}
+	transcript := func(speaker, text string) object {
+		return object{"type": "transcript", "speaker": speaker, "text": text, "final": true}
+	}
+	s.recordExchange(transcript("pilot", "Find the station document."), nil, true)
+	s.recordExchange(transcript("rio", "The station guide describes a green clock."), ordinary, true)
+	s.publishSharedRecord(object{"type": "outcome", "record": object{"text": "raw tool result"}})
+	s.recordExchange(transcript("rio", "obsolete detail"), scoped, true)
+	s.memoryScope = scoped
+	op := &voiceOperation{cancel: func() {}, state: conversation{id: newConversationID()}}
+	p := &voiceAttachment{epoch: &deliveryEpoch{}, capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})},
+		attachment: &attachment{shared: true, session: &op.state, output: 1, played: 4, outputSamples: 4}}
+	a := &clientActivity{incarnation: newConversationID(), ctx: f.ctx, definition: &clientActivityDefinition{publication: &capabilityPublication{peer: p}}, detail: "live detail"}
+	a.media = clientActivityMedia{op: op, peer: p, epoch: p.epoch, id: 1}
+	s.current, s.operation, s.activities.client = p, op, a
+	p.delivery = &deliveryState{sent: 4, itemVerified: true, activityOutput: &clientActivityOutput{activity: a, media: a.media, transcript: transcript("rio", "Tour completed.")}}
+	p.delivery.complete.Store(true)
+	s.clientActivityDrained(p)
+	s.current = nil
+	s.retireClientActivityOwner(p, false)
+	if s.operation != nil || scoped.valid() {
+		t.Fatal("activity operation survived End")
+	}
+	p.resetMedia()
+	if err := s.beginVoiceOperation(p, command{}, conversation{id: newConversationID()}); err != nil {
+		t.Fatal(err)
+	}
+	f.watch(f.peers)
+	var result setupResult
+	select {
+	case event := <-s.events:
+		result = event.(setupResult)
+	case <-f.ctx.Done():
+		t.Fatal("setup timed out")
+	}
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+	defer result.provider.close()
+	defer s.end()
+	item := f.wsCommand("conversation.item.create")["item"].(object)
+	text := item["content"].([]any)[0].(object)["text"].(string)
+	if item["role"] != "user" || !strings.Contains(text, "station document") || !strings.Contains(text, "green clock") || !strings.Contains(text, "Tour completed.") || strings.Contains(text, "detail") || strings.Contains(text, "raw tool") {
+		t.Fatal(item)
+	}
+	if s.operation.memoryContext != ordinary {
+		t.Fatal("lost restored source provenance")
+	}
+	s.current = p
+	s.pilot = &pilotTurn{delivery: &deliveryEpoch{}, generalExchange: true, origin: p, epoch: p.epoch, item: "question"}
+	// The same replacement socket receives the next spoken question.
+	pcm := testPCM(4, 1)
+	for _, kind := range []providerActionKind{providerAppend, providerCommit} {
+		action := providerAction{providerActionID: providerActionID{kind: kind, turn: 1}, dispatch: &providerDispatch{}}
+		if kind == providerAppend {
+			action.pcm = pcm
+			action.appendIndex = 1
+		}
+		if err := result.provider.writeAction(f.ctx, action); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.commit(pcm)
+	f.provider(f.committed("question"))
+	f.provider(pilotFinal("question", "아까 그 문서"))
+	err := result.provider.run(f.ctx, func(fact providerFact) bool {
+		if fact.kind == factCommitted {
+			return true
+		}
+		s.receivePilotFinal(fact)
+		return false
+	})
+	if err != nil && s.pilot.text == "" {
+		t.Fatal(err)
+	}
+	if s.pilot.text != "아까 그 문서" {
+		t.Fatal("missing follow-up")
+	}
+	history := s.workingHistory(s.operation)
+	memoryWrite(t, ordinary.registry.config, "{}")
+	if history.restore(f.ctx, result.provider.(*realtimeProvider)) == nil || strings.Contains(s.workingHistory(s.operation).text, "green clock") {
+		t.Fatal("replayed replaced source")
+	}
+	s.shared.restart()
+	if h := s.workingHistory(&voiceOperation{origin: p, sharedID: s.shared.id}); h.text != "" {
+		t.Fatal("New Conversation restored old context")
 	}
 }

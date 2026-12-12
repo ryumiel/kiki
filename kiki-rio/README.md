@@ -243,7 +243,7 @@ go test ./internal/voice -run '^TestTrainingMeasurement'
 
 ## Read-only Markdown sources
 
-Set `KIKI_RIO_MEMORY_CONFIG` to a JSON file on the Rio host before starting
+Set `KIKI_RIO_MEMORY_SOURCES` to a JSON file on the Rio host before starting
 the realtime service. Leave it unset to disable lookup. Use absolute roots
 and forward slashes in relative prefixes. For example, on Windows use
 `D:/Reference/Library` for a root. Adapt these sample paths to existing
@@ -272,8 +272,8 @@ Use unique IDs of 1–64 letters, digits, underscores or hyphens. Omit
 `activity` for General. Supply an Activity ID for access only during that
 selection. A prefix selects one subtree. A Git root must be a checkout
 with Git on the host path and its own object store. Rio rejects linked object
-directories and Git alternates. It reads the local HEAD commit and ignores
-uncommitted edits. A `primary` entry only reserves a Git root. Duplicate
+directories, linked object files and Git alternates. It reads the local HEAD
+commit and ignores uncommitted edits. A `primary` entry only reserves a Git root. Duplicate
 or overlapping registrations fail startup. Replace the configuration file
 atomically and restart Rio to apply new registrations. Replacement withdraws
 the running registry.
@@ -287,6 +287,11 @@ Check the source and retry with a narrower query. A stale read requires
 another search.
 
 Ask about a section, then ask a follow-up in the same conversation.
+On replacement, a realtime session receives up to 16 KiB of recent eligible
+transcript entries, including fully played public Activity results. Activity
+instructions, raw tools and expired material stay out. Choose
+**New Conversation** to start with empty working context.
+
 [Memory source behavior](../docs/specs/rio-memory-sources.md) describes
 history, Activity expiry and the synthetic verification cases.
 

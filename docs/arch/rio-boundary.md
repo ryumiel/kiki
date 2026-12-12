@@ -243,7 +243,12 @@ Ordinary answers use normal provider context and transcript retention.
 Activity retirement stops affected delivery and cancels outstanding lookup.
 Rio requires acknowledged cleanup of affected provider items before conversation
 reuse, including queued announcements and voice handoff to a new listener.
-Ordinary conversation remains available.
+Rio owns working context across mandatory provider retirement. The
+[shared conversation owner](../../kiki-rio/internal/voice/shared_conversation.go)
+selects eligible final exchanges and fully played public Activity results.
+The replacement receives a bounded, quoted transcript before accepting
+input. Source-dependent answers keep their registration lifetime. A new
+Conversation clears this context with the shared history.
 
 Run `go test ./internal/voice -run '^TestMemory' -count=1` in `kiki-rio/`
 to exercise synthetic repositories and realtime continuation.

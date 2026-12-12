@@ -54,11 +54,25 @@ when possible. Never substitute another source for a requested one.
 
 ## Delivery and reuse
 
-Keep ordinary answers in the existing conversation and shared history.
+Rio owns the Conversation. A model session can be replaced without ending
+it. Keep ordinary answers in the existing conversation and shared history.
 A user can ask about the previous answer without repeating the search.
 For a new exact read, search again in the current turn. Keep raw results out
 of operational logs. No separate document classification or model and client
 permission matrix is required.
+
+Retire provider operations when Activity Start, End or owner loss requires
+it. Before using a replacement session, restore recent eligible General
+exchanges from that Conversation as quoted history. Rio may also retain a
+public Activity result once playback is confirmed. Exclude Activity-only
+instructions, live state, tool calls and results, private assessments and
+content derived from expired or replaced sources. Never repeat an action.
+New Conversation clears working context.
+
+A future Supporting Task could summarize eligible conversation history
+under the same expiry rules. Such a summary would be working context.
+This implementation neither summarizes automatically nor writes long-term
+Memory.
 
 Bind Activity-only results and derived answers to the active selection.
 On change, stop pending output, reject late results and prevent reuse of
@@ -101,6 +115,8 @@ Start without Primary.
 | Search, read and continue under default limits. | The sixth call can run. A seventh cannot. Only Memory tools remain during lookup. |
 | Ask General for Green's lobby feature with a three-call override, two sources, two hits and 1 KiB of results. | List, search and read finish in one turn. Both hits survive. The answer cites `green`, `guide.md`, G, line 4 for “green clock”. A fourth call is denied. |
 | Ask “What color was it?” on the next turn. | Ordinary conversation and history retain Green's answer. |
+| End a client-authored Activity and ask “아까 그 문서” in the replacement session. | Model input contains the earlier General document exchange and a fully played public result. No expired excerpt, live detail or raw tool result returns. |
+| Replace a source after preparing context, then choose New Conversation. | The prepared text cannot be sent. The new Conversation starts without any earlier exchanges. |
 | Ask for Green in the Activity, then ask for Blue. | Green is undiscoverable. Blue can supply “blue bench” at B. No unrelated tool returns. |
 | Advance G after search, then replace Green under the same ID at G. | Neither the stale revision nor the retired generation can satisfy the original read. |
 | Use a local copy and edit line 4, request beyond the hit, or follow a link outside the root. | Digest, range and containment failures each yield no text. |

@@ -220,3 +220,9 @@ func (s *voiceService) rememberMemoryItem(g *generation, id string) {
 		op.memoryItems = append(op.memoryItems, id)
 	}
 }
+
+func (s *voiceService) checkMemoryAudience(p *voiceAttachment) {
+	if scope := s.memoryScope; scope != nil && scope.activity != "" && !scope.audience[p] {
+		s.expireMemoryActivity()
+	}
+}

@@ -112,9 +112,7 @@ func (s *voiceService) selectVoice(p *voiceAttachment, c command) error {
 		previous.epochID++
 		previous.resetMedia()
 	}
-	if scope := s.memoryScope; scope != nil && scope.activity != "" && !scope.audience[p] {
-		s.expireMemoryActivity()
-	}
+	s.checkMemoryAudience(p)
 	p.mediaOwner, p.ready = true, false
 	p.resetMedia()
 	s.programRequest = nil

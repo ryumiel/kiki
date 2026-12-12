@@ -43,6 +43,7 @@ func (s sharedState) wire() object {
 }
 
 type sharedEvent struct {
+	working   bool // Rio-local eligibility, never serialized.
 	memory    *memoryScope
 	id        string
 	seq       uint64

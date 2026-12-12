@@ -83,10 +83,12 @@ type realtimeProvider struct {
 	beforeResultHistory func()
 	contextRevision     uint64
 
-	expected                atomic.Pointer[realtimeCreate]
-	dcsHistoryMu            sync.Mutex
-	dcsHistory              []historyEdit
-	memoryHistoryPending    atomic.Bool
+	expected             atomic.Pointer[realtimeCreate]
+	dcsHistoryMu         sync.Mutex
+	dcsHistory           []historyEdit
+	memoryHistoryPending atomic.Bool
+	// Writer-owned, bounded by the operation's unique interruption edit keys.
+	interruptionDeletes     map[string]chan struct{}
 	memoryOutputs           []string // Only the writer records successfully submitted Activity results.
 	relayReadHistoryPending atomic.Bool
 	dcsEditing              atomic.Pointer[realtimeDCSHistoryEdit]
@@ -191,6 +193,7 @@ type realtimeDCSSettlement struct {
 }
 
 type realtimeEdit struct {
+	deleted      chan struct{}
 	id           providerActionID
 	writeSettled bool
 }
@@ -537,6 +540,16 @@ func (p *realtimeProvider) clearDCSHistory(ctx context.Context) error {
 	p.dcsHistory = nil
 	p.dcsHistoryMu.Unlock()
 	for _, edit := range history {
+		// An interruption may already have submitted this exact delete.
+		// Reuse its receipt even when expiry races the acknowledgement.
+		if ack := p.interruptionDeletes[edit.part.item]; edit.kind == providerDelete && ack != nil {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ack:
+				continue
+			}
+		}
 		pending := &realtimeDCSHistoryEdit{edit: edit, ack: make(chan struct{}, 1)}
 		p.dcsEditing.Store(pending)
 		message := object{"type": "conversation.item.delete", "item_id": edit.part.item}
@@ -630,13 +643,23 @@ func (p *realtimeProvider) writeInterruption(ctx context.Context, a providerActi
 		return p.conn.Write(ctx, websocket.MessageText, raw)
 	}
 	p.editMu.Lock()
-	edits := p.historyEditsWith(a.edit, realtimeEdit{id: a.providerActionID})
+	binding := realtimeEdit{id: a.providerActionID}
+	if a.kind == providerDelete {
+		binding.deleted = make(chan struct{})
+	}
+	edits := p.historyEditsWith(a.edit, binding)
 	// After preparation, arbitrate the original cutoff and withdrawal at
 	// the writer's single commitment to call the library. The reader can
 	// now retain this immutable receipt lookup independently of the owner.
 	if ctx.Err() != nil || !a.dispatch.startBefore(a.cutoff) {
 		p.editMu.Unlock()
 		return context.DeadlineExceeded
+	}
+	if binding.deleted != nil {
+		if p.interruptionDeletes == nil {
+			p.interruptionDeletes = make(map[string]chan struct{})
+		}
+		p.interruptionDeletes[a.edit.part.item] = binding.deleted
 	}
 	p.edits.Store(&edits)
 	p.editMu.Unlock()
@@ -651,7 +674,9 @@ func (p *realtimeProvider) markHistoryEditWritten(edit historyEdit, id providerA
 	p.editMu.Lock()
 	defer p.editMu.Unlock()
 	if current := p.edits.Load(); current != nil && (*current)[edit].id == id {
-		next := p.historyEditsWith(edit, realtimeEdit{id: id, writeSettled: true})
+		binding := (*current)[edit]
+		binding.writeSettled = true
+		next := p.historyEditsWith(edit, binding)
 		p.edits.Store(&next)
 	}
 }
@@ -720,6 +745,14 @@ func (p *realtimeProvider) historyAcknowledgment(raw []byte, kind providerAction
 		p.editEvents[ack.EventID] = struct{}{}
 	}
 	binding := receipts[edit]
+	if binding.deleted != nil {
+		// Only the reader processes receipts. Repeated events may share a key.
+		select {
+		case <-binding.deleted:
+		default:
+			close(binding.deleted)
+		}
+	}
 	return providerFact{kind: factHistoryEdited, action: binding.id, edit: edit, afterWrite: binding.writeSettled}
 }
 

@@ -222,6 +222,9 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 		if e != nil || resolved != objects {
 			return "", errMemory
 		}
+		if s.Kind == "git" && !memoryObjectStore(ctx, objects) {
+			return "", errMemory
+		}
 		if _, e = os.Lstat(filepath.Join(objects, "info", "alternates")); !os.IsNotExist(e) {
 			return "", errMemory
 		}
@@ -310,4 +313,31 @@ func (s *memorySource) document(ctx context.Context, path, rev string, limit int
 	}
 	sum := sha256.Sum256(b)
 	return b, hex.EncodeToString(sum[:]), nil
+}
+
+// Git can follow links below objects even for a regular Markdown tree entry.
+// Inspect metadata only, without following directory links or opening blobs for reading.
+func memoryObjectStore(ctx context.Context, root string) bool {
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || ctx.Err() != nil || entry.Type()&os.ModeSymlink != 0 {
+			return errMemory
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		before, err := entry.Info()
+		if err != nil || !before.Mode().IsRegular() {
+			return errMemory
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return errMemory
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil || !os.SameFile(before, info) || !memorySingleLink(f, info) {
+			return errMemory
+		}
+		return nil
+	}) == nil
 }

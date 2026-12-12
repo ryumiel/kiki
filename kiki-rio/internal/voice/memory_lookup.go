@@ -327,18 +327,19 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 		m.timeLeft = 0
 		return parent.Err() == nil && m.registry.current()
 	}
-	hits, _ := result["matches"].([]memoryHit)
+	hits, search := result["matches"].([]memoryHit)
 	if h, ok := result["citation"].(memoryHit); ok {
 		hits = []memoryHit{h}
 	}
-	seen := map[*memorySource]string{}
-	checked := map[string]bool{}
+	revisions := map[*memorySource]string{}
+	versions := map[string]string{}
+	verified := hits[:0]
 	for _, h := range hits {
 		s := h.source
 		if s == nil || h.Generation != s.generation || !s.permits(h.Path) {
 			return false
 		}
-		rev, ok := seen[s]
+		rev, ok := revisions[s]
 		if !ok {
 			var err error
 			rev, err = s.revision(ctx)
@@ -346,35 +347,45 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 				return partial()
 			}
 			if err != nil {
-				return false
+				continue
 			}
-			seen[s] = rev
+			revisions[s] = rev
 		}
-		if rev != "" {
-			if rev != h.Version {
-				return false
+		version := rev
+		if rev == "" {
+			key := s.ID + "/" + h.Path
+			version, ok = versions[key]
+			if !ok {
+				if m.left.Scan <= 0 {
+					return partial()
+				}
+				data, current, err := s.document(ctx, h.Path, rev, m.left.Scan)
+				m.left.Scan -= len(data)
+				if err == errScanLimit || ctx.Err() != nil {
+					return partial()
+				}
+				if err != nil {
+					continue
+				}
+				version = current
+				versions[key] = version
 			}
-			continue
 		}
-		key := s.ID + "/" + h.Path
-		if checked[key] {
-			continue
-		}
-		checked[key] = true
-		if m.left.Scan <= 0 {
-			return partial()
-		}
-		data, version, err := s.document(ctx, h.Path, rev, m.left.Scan)
-		m.left.Scan -= len(data)
-		if err == errScanLimit || ctx.Err() != nil {
-			return partial()
-		}
-		if err != nil || version != h.Version {
-			return false
+		if version == h.Version {
+			verified = append(verified, h)
 		}
 	}
 	if ctx.Err() != nil {
 		return partial()
+	}
+	if len(verified) != len(hits) {
+		clear(result)
+		if search {
+			result["matches"] = verified
+			result["partial"] = true
+		} else {
+			result["error"] = "stale"
+		}
 	}
 	return m.registry.current()
 }
