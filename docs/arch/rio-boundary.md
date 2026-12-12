@@ -228,6 +228,8 @@ the existing Rio adapter's ownership.
 
 ## Proposed General configuration
 
+The [ownership decision](../adr/general-configuration-ownership.md)
+explains why Rio keeps General settings across clients.
 The [shared conversation spec](../specs/shared-rio-conversation.md#general-response-detail)
 owns the settings and precedence rules. The [proposed protocol](../ipc/rio-voice-v3.md#proposed-shared-general-settings)
 owns editor access and save outcomes. Today the native author publishes
@@ -264,11 +266,9 @@ The [Activity and Capability decision](../adr/activity-capability-and-client-bou
 keeps one definition author and separate media, Activity and dispatch
 grants. Editing alone confers none of these grants or the author's admission
 facts. Restore re-registers tools under the existing checks. Saving neither
-replaces a definition nor extends a retired binding. Review the use of
-existing pairing for settings access and the transfer of General instruction
-ownership against that decision and the
+replaces a definition nor extends a retired binding. The
 [external memory decision](../adr/external-markdown-memory-authority.md)
-before implementation. Record any required supersession separately.
+continues to govern its own sources.
 
 ## Proposed Rio Memory boundary
 

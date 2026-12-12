@@ -123,7 +123,8 @@ asks for brief replies in English. A configured [Git preference](../tools/kiki-c
 can select brief or detailed replies when the request permits. The app has
 no separate saved detail control.
 
-**Accepted direction, pending implementation.** One Rio keeps one durable
+**[Accepted direction](../adr/general-configuration-ownership.md), pending implementation.**
+One Rio keeps one durable
 General User Profile, AI Persona and **Response Detail** for everyone paired
 with it. Pairing a third-party module directly gives it the same access
 to the full profile, persona and detail as Frontend and Integration once
