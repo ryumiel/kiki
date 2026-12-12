@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"context"
 	"net"
 	"strings"
 	"testing"
@@ -164,6 +165,54 @@ func TestGeneralExecutionChecks(t *testing.T) {
 			}
 			if scenario == "stale" && (<-op.writes).rioResult.output["result"] != "not_found" {
 				t.Fatal("stale timer accepted")
+			}
+		})
+	}
+}
+
+type unavailableGeneralConn struct{ net.Conn }
+
+func (unavailableGeneralConn) GeneralSettings(*general.Snapshot) (general.Snapshot, string) {
+	return general.Snapshot{}, "unavailable"
+}
+
+func TestGeneralUnavailableAtGrant(t *testing.T) {
+	var reply object
+	author := &baseAuthor{ctx: t.Context(), peer: &voiceAttachment{capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})}}}
+	base := &baseDefinition{author: author, general: true}
+	s := &voiceService{config: serviceConfig{mode: "general"}, baseRequired: true, baseDefinition: base}
+	p := &voiceAttachment{conn: unavailableGeneralConn{}, attachment: &attachment{shared: true, session: &s.state, send: func(m object) error { reply = m; return nil }}}
+	p.admit = func(c command) bool { return s.admitInput(p, c) }
+	err := p.grantInput(command{data: object{"request_id": float64(1), "utterance_id": float64(1)}})
+	if err != nil || reply["reason"] != "provider_unavailable" || reply["result"] != "not_ready" || s.baseDefinition != base || s.input != nil || p.input != 0 {
+		t.Fatal(reply, err)
+	}
+}
+
+func TestGeneralQueuedSpeakerRevoked(t *testing.T) {
+	for _, which := range []string{"enrollment", "epoch"} {
+		t.Run(which, func(t *testing.T) {
+			revoked := make(chan struct{})
+			media := &voiceAttachment{epoch: &deliveryEpoch{}, capabilityEnrollment: capabilityEnrollment{revoked: revoked}}
+			author := &baseAuthor{ctx: t.Context(), peer: &voiceAttachment{capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})}}}
+			s := &voiceService{operation: &voiceOperation{ctx: t.Context()}}
+			route := s.composeVoiceTurn(&inputLease{origin: media, epoch: media.epoch, base: &baseDefinition{author: author, general: true}})
+			defer route.cancelCtx()
+			a := providerAction{route: route, rioResult: &realtimeToolReply{callID: "clock"}, dispatch: &providerDispatch{}}
+			if ok, err := claimRealtimeResponse(a, true); !ok || err != nil {
+				t.Fatal(ok, err)
+			}
+			if which == "epoch" {
+				media.epoch.revoked.Store(true)
+			} else {
+				close(revoked)
+			}
+			if a.baseResultAuthorized() {
+				t.Fatal("revocation between result and continuation was ignored")
+			}
+			a.dispatch = &providerDispatch{}
+			if ok, err := claimRealtimeResponse(a, true); ok || err != context.Canceled {
+				t.Fatalf("revoked speaker claimed follow-up: %v %v", ok, err)
 			}
 		})
 	}

@@ -10,6 +10,7 @@ import (
 
 type dcsTurn struct {
 	base               *baseDefinition
+	baseSpeakerActive  func() bool
 	missionVersion     uint64
 	missionEpoch       uint64
 	commonOnly         bool

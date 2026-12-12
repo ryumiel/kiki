@@ -1962,6 +1962,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	if store, ok := p.conn.(generalStore); ok && p.shared {
 		current, result := store.GeneralSettings(nil)
 		if result != "ok" {
+			p.admissionFailure = "provider_unavailable"
 			return false
 		}
 		captured = &current
@@ -2294,7 +2295,7 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				}
 			} else if err != nil && op.ctx.Err() == nil {
 				unsent := !action.dispatch.started()
-				baseRetired := id.kind == providerCreate && author != nil && !author.active() &&
+				baseRetired := id.kind == providerCreate && author != nil && (!author.active() || !action.baseResultAuthorized()) &&
 					(errors.Is(err, errBaseContinuationRetired) || unsent && errors.Is(err, context.Canceled))
 				s.post(op.ctx, providerWriteFailure{op: op, id: id, unsent: unsent, baseRetired: baseRetired, dispatch: action.dispatch})
 			}

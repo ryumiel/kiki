@@ -192,6 +192,10 @@ func (h *Host) available() bool {
 	if err != nil {
 		return false
 	}
+	if h.generalWriteUnknown && recoverGeneral(db, db.Sync) != nil {
+		_ = db.Close()
+		return false
+	}
 	if err := h.store.reopen(boltBackend{db}); err != nil {
 		_ = db.Close()
 		return false

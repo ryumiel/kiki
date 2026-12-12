@@ -45,6 +45,9 @@ func TestGeneralPersistenceAndEnrollment(t *testing.T) {
 	if _, result = left.GeneralSettings(&invalid); result != "invalid" {
 		t.Fatal(result)
 	}
+	if err := recoverGeneral(host.db, func() error { return ErrUnavailable }); err != ErrUnavailable {
+		t.Fatal("failed sync must suspend recovery", err)
+	}
 	host.generalWriteUnknown = true
 	if current, result := left.GeneralSettings(nil); current != saved || result != "ok" || host.generalWriteUnknown {
 		t.Fatal(current, result)
@@ -83,6 +86,10 @@ func TestGeneralPersistenceAndEnrollment(t *testing.T) {
 	}
 	if _, result = right.GeneralSettings(&saved); result != "unavailable" {
 		t.Fatal(result)
+	}
+	host.generalWriteUnknown = true
+	if host.available() || !host.generalWriteUnknown {
+		t.Fatal("uncertain recovery accepted corrupt General record")
 	}
 }
 

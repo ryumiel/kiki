@@ -54,6 +54,22 @@ func initializeGeneral(db *bolt.DB) error {
 	})
 }
 
+// A failed metadata flush may leave a valid revision visible in the OS cache.
+// Do not admit it until the reopened database has synchronized successfully.
+func recoverGeneral(db *bolt.DB, syncDB func() error) error {
+	if err := syncDB(); err != nil {
+		return err
+	}
+	return db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket([]byte(snapshotBucket))
+		if b == nil {
+			return ErrUnavailable
+		}
+		_, err := readGeneral(b)
+		return err
+	})
+}
+
 // GeneralSettings orders reads and conditional replacement with enrollment
 // retirement. Only this connection's host can select the backing store.
 func (c *installationConn) GeneralSettings(next *general.Snapshot) (general.Snapshot, string) {
