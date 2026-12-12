@@ -224,16 +224,16 @@ function historicalToEntry(
   };
 }
 
-function historicalTerminalIsLive(
+function findLiveReplacement(
   historical: TimelineEntry,
   liveActions: TimelineEntry[],
-): boolean {
-  if (historical.kind !== "ToolExecuted" || !historical.traceId) return false;
+): TimelineEntry | undefined {
+  if (historical.kind !== "ToolExecuted" || !historical.traceId) return;
 
   const record = historical.raw as SessionEventRecord;
-  if (!record.intent || typeof record.executed !== "boolean") return false;
+  if (!record.intent || typeof record.executed !== "boolean") return;
 
-  return liveActions.some((live) => {
+  return liveActions.find((live) => {
     if (
       live.traceId !== historical.traceId ||
       (live.kind !== "tool_queued" &&
@@ -454,10 +454,14 @@ export const SessionTimelineView: React.FC = () => {
     return historicalEvents.map((rec, idx) => historicalToEntry(rec, idx));
   }, [historicalEvents]);
 
-  const visibleHistoricalEntries = useMemo<TimelineEntry[]>(() => {
-    return historicalEntries.filter(
-      (historical) => !historicalTerminalIsLive(historical, liveActionEntries),
-    );
+  const { visibleHistoricalEntries, replacements } = useMemo(() => {
+    const replacements = new Set<TimelineEntry>();
+    const visibleHistoricalEntries = historicalEntries.filter((historical) => {
+      const replacement = findLiveReplacement(historical, liveActionEntries);
+      if (replacement) replacements.add(replacement);
+      return !replacement;
+    });
+    return { visibleHistoricalEntries, replacements };
   }, [historicalEntries, liveActionEntries]);
 
   // Merge and sort all entries
@@ -479,21 +483,22 @@ export const SessionTimelineView: React.FC = () => {
     visibleHistoricalEntries,
   ]);
 
-  // Apply category filters and text search
-  const filteredEntries = useMemo<TimelineEntry[]>(() => {
+  const searchResults = useMemo(() => {
     const q = debouncedSearch.toLowerCase();
-    return allEntries.filter((entry) => {
-      if (!filters[entry.category]) return false;
-      if (q && !entry.summary.toLowerCase().includes(q)) return false;
-      return true;
-    });
-  }, [allEntries, filters, debouncedSearch]);
+    if (!q) return allEntries;
+    return allEntries.filter(
+      (entry) =>
+        entry.summary.toLowerCase().includes(q) ||
+        ((entry.isHistorical || replacements.has(entry)) &&
+          entry.traceId?.toLowerCase().includes(q)),
+    );
+  }, [allEntries, replacements, debouncedSearch]);
 
-  const hiddenByCategory = allEntries.some(
-    (entry) =>
-      !filters[entry.category] &&
-      entry.summary.toLowerCase().includes(debouncedSearch.toLowerCase()),
+  const filteredEntries = useMemo(
+    () => searchResults.filter((entry) => filters[entry.category]),
+    [searchResults, filters],
   );
+  const hiddenByCategory = filteredEntries.length < searchResults.length;
 
   // Group entries by traceId for visual linking
   const traceGroups = useMemo<Map<string, string[]>>(() => {
