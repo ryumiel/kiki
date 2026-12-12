@@ -116,6 +116,52 @@ request. Prompt text guides forms of address, tone, and explanations. The servic
 contract governs tool availability and execution authority. Core supplies the
 readings for flight reports.
 
+### General response detail
+
+**Current behavior.** The [native General definition](../../crates/kiki-desktop/src/client_base_definition.rs)
+asks for brief replies in English. A configured [Git preference](../tools/kiki-cli-memory.md)
+can select brief or detailed replies when the request permits. The app has
+no separate saved detail control.
+
+**Proposed for [#1172](https://github.com/ryumiel/kiki/issues/1172).**
+Each Frontend and Integration installation saves **Response detail** beside
+its General User Profile and AI Persona. Offer **Brief** and **Detailed**.
+An installation with no saved choice uses Brief, including when opening
+older settings. Save all three values locally and preserve the DCS prompts.
+Only an explicit settings change replaces the saved choice. Reload it on
+app startup without consulting Git. Other installations keep their own values.
+
+The client authoring General supplies the default. Apply any active activity's
+required response format first. Within that format, honor a request such as
+“explain this step in detail” for that turn, then use the saved detail when
+the user gives no direction. Profile and persona still guide address and
+tone. Neither an activity nor a spoken request writes settings. Leaving the
+activity restores the General default.
+
+#### Verify a change during speech
+
+Use the [settings test](../../desktop/src/__tests__/ConversationPromptSettings.test.tsx)
+to check the control and save request. It mocks the native commands.
+For each of Frontend and Integration, run the real settings loader and
+writer in a separate temporary installation. Reopen that same directory
+in a fresh process for the restart step and feed the loaded values through
+the [native transport](../../crates/kiki-desktop/src/client_transport.rs)
+to a controlled peer that pauses between capture and completion. Record
+the instruction associated with each turn's definition token. Reply length
+alone cannot establish which setting the client supplied.
+
+| Step in the proposed test | Required observation |
+| --- | --- |
+| Start with an older settings file and no Git source. Begin speaking with Brief (A). | The captured definition asks for a brief reply. |
+| While still speaking, save Detailed (B), then finish the turn. | The settings store reads B. The original token still resolves to A through completion. |
+| Speak again in the same conversation. | The next capture uses B without a manual restore or conversation restart. |
+| Quit the app, reopen the same installation and start a fresh General turn. | Both the control and the first capture show B with the original profile and persona. |
+
+Repeat with a one-turn request for brevity and an activity that requires
+a fixed format. Check each override and a subsequent unrestricted turn
+using B. The [current baseline and retirement checks](../tools/kiki-cli-memory.md#preference-retirement)
+identify which parts already have coverage.
+
 ## Conversation, voice and activities
 
 All connected, paired clients participate in the same conversation. On joining or

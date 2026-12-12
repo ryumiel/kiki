@@ -135,3 +135,77 @@ exercises an isolated Git repository and synthetic records with
 go -C kiki-rio test ./internal/externalmemory -run '^TestLegacyMemoryNativeMigration$'
 cargo test -p kiki-memory
 ```
+
+## Preference retirement
+
+The commands above describe the current Git-backed implementation.
+[General response detail](../specs/shared-rio-conversation.md#general-response-detail)
+specifies the proposed replacement and its turn-by-turn acceptance test.
+
+### Reproduce the current baseline
+
+From the repository root with the [build prerequisites](../getting-started.md)
+installed, unset `KIKI_MEMORY_CONFIG` and `KIKI_RIO_MEMORY_CONFIG` in the
+test process. No preference repository or publisher is required.
+
+```sh
+cargo test --locked -p kiki-desktop --bin kiki-desktop typed_preference_admission_keeps_snapshot_a_after_snapshot_b_refresh
+go -C kiki-rio test -count=1 -v ./internal/voice -run '^TestGeneralDefinitionCapturesRevisionAcrossRealtimeAdapters$'
+# Windows only
+cargo test --locked -p kiki-desktop --bin kiki-desktop owned_start_keeps_its_token_across_general_registration
+# macOS only
+cargo test --locked -p kiki-desktop --bin kiki-desktop v3_start_snapshots_prompts_for_general_and_dcs_only
+# Both platforms
+go -C kiki-rio test ./cmd/kiki-rio -run 'Test(CommandProtectedProviderDispatch|ProtectedRealtimeRejectsLegacyMemoryConfig|RetiredLaunchersRejectBeforeProviderSetup)$' -v
+```
+
+Check that each applicable Rust filter runs one test. The first supplies
+synthetic revisions and checks that admission retains A after refresh to B.
+The [realtime adapter test](../../kiki-rio/internal/voice/base_definition_test.go)
+replaces A with B after admission. Check both OpenAI and Grok subtests for
+the original source token and instructions. The platform checks cover
+separate behavior. Windows follows the Start operation through registration
+and cancellation. macOS checks the legacy Start prompt payload.
+The command tests exercise provider dispatch with
+injected configuration, rejection of the legacy realtime setting and the
+retired command diagnostic. These tests do not exercise app persistence.
+
+For a Windows startup check without a Git source, build the native test
+binary and set `KIKI_TEST_BASE_DEFINITION_FRONTEND` to the absolute
+executable path Cargo prints. A skipped test gives no evidence.
+
+```sh
+cargo test --locked -p kiki-desktop --bin kiki-desktop --no-run
+go -C kiki-rio test -count=1 -v ./internal/voice -run '^TestNativeGeneralDefinitionThroughRealtimeTool$'
+```
+
+The [protected native fixture](../../kiki-rio/internal/voice/base_definition_windows_test.go)
+pairs a fresh client in a temporary directory named `A` and omits the Git
+configuration. It checks the captured profile in `response.create` and the
+matching source after playback. To inspect the default, break at the
+`instructions` assertion and look for `Keep responses brief` separately
+from the profile text. Inspect `root` before fixture cleanup for absence of
+`memory-config.json`, `memory.json`, `memory.json.capture` and a Git checkout.
+After cutover, repeat with Git absent from the child process search path
+and a saved Detailed choice. Assert the first response uses Detailed and
+the same files remain absent.
+
+### Proposed removal after settings cutover
+
+Once the settings test passes, [#1173](https://github.com/ryumiel/kiki/issues/1173)
+can retire the following consumers together. Obtain approval before changing
+interfaces, contracts or validation pipelines, or deleting existing files.
+
+| Surface | Retirement and retained coverage |
+| --- | --- |
+| Desktop | Disconnect `KIKI_MEMORY_CONFIG`, the [reader](../../crates/kiki-desktop/src/client_preference_memory.rs), refresh worker and admission recorder. Replace Git snapshot tests with local detail capture tests. Keep General authoring, handoff, prompt and activity tests. |
+| Desktop App and workspace | Drop `kiki-memory` from Desktop, Desktop App and CLI manifests and both workspace member lists. Retire the crate and its queue tests, then regenerate the lockfile. |
+| CLI | Remove [memory dispatch](../../crates/kiki-cli/src/main.rs) and the [command family](../../crates/kiki-cli/src/memory.rs), including `--config`, `submit --detail`, observation, publication, retry and transfer operations. Retain unrelated commands. |
+| Rio | Retire the [startup](../../kiki-rio/cmd/kiki-rio/main.go) check for `KIKI_RIO_MEMORY_CONFIG` and the `kiki-rio memory` migration hint. Replace the two memory rejection cases with startup coverage for an ignored stale variable. Keep protected provider dispatch and unrelated launcher rejections. |
+| Integration tests | Replace the Windows `TestNativePreferenceMemoryThroughRealtimeTool` fixture and `KIKI_FIXTURE_PREFERENCE_MEMORY_CONFIG` with saved-settings coverage. Keep native General and base definition tests. Retire Go `internal/externalmemory`, its `KIKI_NATIVE_MEMORY_CLI` transfer test and the [MemoryPolicy adapter](../../kiki-rio/internal/riocomposition/external_memory.go) used by the [legacy voice test](../../kiki-rio/internal/voice/external_memory_test.go). Keep the independent [reconciliation fixture](../../scripts/external-memory-reconciliation.test.mjs) as decision evidence. |
+| Contracts and operations | Review the transfer schema, fixture, [contract index](../../contracts/README.md) and [validator](../../scripts/contracts/validate-contracts.js) as one removal. Update this runbook, its [index](README.md), [setup](../getting-started.md), [Rio guidance](../../kiki-rio/README.md), [runtime boundary](../arch/rio-boundary.md#external-markdown-memory) and [navigation](../../MAP.md) together. Preserve the [decision history](../adr/external-markdown-memory-authority.md). |
+
+Leave existing repositories, Markdown, configuration, keys, captures, queues
+and transfer bundles untouched. Do not read them to seed settings, migrate
+them or delete them automatically. Session-private tasks and
+[manual feedback](../specs/feedback.md) retain their own storage and tests.
