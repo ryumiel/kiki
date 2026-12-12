@@ -552,6 +552,11 @@ fn check_schema(rule: &Value, root: &Value) -> Result<(), CodecError> {
             }
             "format"
                 if ![
+                    "kiki-feedback-title",
+                    "kiki-feedback-text",
+                    "kiki-feedback-bytes",
+                    "kiki-feedback-time",
+                    "kiki-feedback-cursor",
                     "kiki-hex-id",
                     "kiki-pcm-base64",
                     "kiki-safe-text",
@@ -597,6 +602,27 @@ fn lowercase_hex(text: &str, len: usize) -> bool {
 
 fn format_valid(name: &str, text: &str, max_frame: usize) -> bool {
     match name {
+        "kiki-feedback-bytes" => text.len() <= 16_384,
+        "kiki-feedback-cursor" => {
+            (1..=256).contains(&text.len()) && text.bytes().all(|b| (32..=126).contains(&b))
+        }
+        "kiki-feedback-time" => {
+            let shape = b"0000-00-00T00:00:00Z";
+            text.len() == shape.len()
+                && text.bytes().zip(shape).all(|(b, &expected)| {
+                    if expected == b'0' {
+                        b.is_ascii_digit()
+                    } else {
+                        b == expected
+                    }
+                })
+        }
+        "kiki-feedback-title" | "kiki-feedback-text" => {
+            !text.trim().is_empty()
+                && text.bytes().all(|b| b >= 32 || b"\t\r\n".contains(&b))
+                && (name != "kiki-feedback-title"
+                    || (text.len() <= 256 && !text.contains(['\r', '\n'])))
+        }
         "kiki-hex-id" => lowercase_hex(text, 32),
         "kiki-safe-text" => text
             .bytes()

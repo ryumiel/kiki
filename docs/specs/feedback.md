@@ -1,11 +1,10 @@
 # Feedback
 
 Today, each desktop app saves its own [local originals](#current-desktop-behavior).
-The proposed cutover replaces app-local capture with one persistent Markdown
-Outbox on the selected Rio. It supersedes the earlier proposal to write back
-to the originating app. Neither Rio protocol ships today.
+Rio now serves one persistent Markdown Outbox to negotiated clients.
+The desktop switch to connected capture remains pending.
 
-## Shared Outbox (proposed)
+## Shared Outbox
 
 Every explicitly paired client, including a directly paired module, can
 submit, browse and copy the same reports on Rio A, even when another
@@ -19,7 +18,11 @@ The user decides what to share with an agent or [external publisher](../tools/fe
 model suggests filing it. “Report that the settings panel went blank” by
 voice or text, or pressing **Submit** on a completed form, requests one save
 without another confirmation. Ask for missing facts if there is no observation.
-Rio can summarize only user-supplied facts into a title and observation.
+Rio recognizes explicit English requests such as “Report that …” and
+“Report a problem: …” from the final user input. It uses “Problem report”
+as the title and preserves the supplied observation. An unrecognized phrase
+does not authorize a write. “Report a problem” alone asks for the missing
+observation. Reply with “What happened was …” on the same connection.
 Preserve form text. Include expectations and steps only when supplied.
 Corrections are new submissions referencing an earlier record ID.
 
@@ -29,7 +32,7 @@ to an agent or infer that a problem is fixed. The separate private summary
 workflow below retains its own authority.
 
 Show **Saved on Rio** with the record ID only after a durable result. For an
-uncertain save, check [status on the same Rio](../ipc/rio-voice-v3.md#feedback-outbox-proposed)
+uncertain save, check [status on the same Rio](../ipc/rio-voice-v3.md#feedback-outbox)
 without resubmitting. If continuity is lost, inspect the list. A second explicit
 report creates a new original even when its text matches.
 

@@ -2,6 +2,259 @@
   "alpn": "kiki-rio-pair/1+conversation/1",
   "wire_cases": [
     {
+      "id": "feedback_form",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "feedback_submit",
+        "request_id": 2,
+        "intent_id": "9a13bfe7815c4980aa22e63d6ce128ef",
+        "title": "Settings",
+        "observation": "Panel went blank."
+      }
+    },
+    {
+      "id": "feedback_text",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "feedback_submit",
+        "request_id": 2,
+        "intent_id": "9a13bfe7815c4980aa22e63d6ce128ef",
+        "text": "Report that the panel went blank."
+      }
+    },
+    {
+      "id": "feedback_candidate",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "feedback_submit",
+        "request_id": 2,
+        "intent_id": "9a13bfe7815c4980aa22e63d6ce128ef",
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "utterance_id": 1
+      }
+    },
+    {
+      "id": "feedback_path",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "feedback_submit",
+        "request_id": 2,
+        "intent_id": "9a13bfe7815c4980aa22e63d6ce128ef",
+        "title": "Test",
+        "observation": "X",
+        "path": "file"
+      }
+    },
+    {
+      "id": "feedback_submit_saved",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "feedback_submit_reply",
+        "request_id": 2,
+        "result": "saved",
+        "record_id": "2b930ec948fe435ea88ed416e2830b07",
+        "created_at": "2026-12-12T03:04:05Z"
+      }
+    },
+    {
+      "id": "feedback_false_saved",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "feedback_submit_reply",
+        "request_id": 2,
+        "result": "saved"
+      }
+    },
+    {
+      "id": "feedback_voice",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "feedback_voice_result",
+        "result": "saved",
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "utterance_id": 1,
+        "record_id": "2b930ec948fe435ea88ed416e2830b07",
+        "created_at": "2026-12-12T03:04:05Z"
+      }
+    },
+    {
+      "id": "feedback_voice_missing",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "feedback_voice_result",
+        "result": "saved",
+        "record_id": "2b930ec948fe435ea88ed416e2830b07",
+        "created_at": "2026-12-12T03:04:05Z"
+      }
+    },
+    {
+      "id": "feedback_page",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "feedback_list",
+        "request_id": 2,
+        "limit": 50
+      }
+    },
+    {
+      "id": "feedback_bad_page",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "feedback_list",
+        "request_id": 2,
+        "limit": 51
+      }
+    },
+    {
+      "id": "feedback_summaries",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "feedback_list_reply",
+        "request_id": 2,
+        "result": "ok",
+        "items": [
+          {
+            "title": "Settings",
+            "record_id": "2b930ec948fe435ea88ed416e2830b07",
+            "created_at": "2026-12-12T03:04:05Z"
+          }
+        ],
+        "next_cursor": null
+      }
+    },
+    {
+      "id": "feedback_bad_summaries",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "feedback_list_reply",
+        "request_id": 2,
+        "result": "ok",
+        "items": []
+      }
+    },
+    {
+      "id": "feedback_read",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "feedback_read",
+        "request_id": 2,
+        "record_id": "2b930ec948fe435ea88ed416e2830b07"
+      }
+    },
+    {
+      "id": "feedback_bad_read",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "feedback_read",
+        "request_id": 2,
+        "record_id": "bad"
+      }
+    },
+    {
+      "id": "feedback_markdown",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "feedback_read_reply",
+        "request_id": 2,
+        "result": "ok",
+        "record_id": "2b930ec948fe435ea88ed416e2830b07",
+        "markdown": "# Settings\n\nRecord: 2b930ec948fe435ea88ed416e2830b07\nCreated: 2026-12-12T03:04:05Z\n\n## Observation\n\nPanel went blank.\n"
+      }
+    },
+    {
+      "id": "feedback_bad_markdown",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "feedback_read_reply",
+        "request_id": 2,
+        "result": "ok",
+        "record_id": "2b930ec948fe435ea88ed416e2830b07"
+      }
+    },
+    {
+      "id": "feedback_recover",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "feedback_status",
+        "request_id": 2,
+        "intent_id": "9a13bfe7815c4980aa22e63d6ce128ef"
+      }
+    },
+    {
+      "id": "feedback_recover_voice",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "feedback_status",
+        "request_id": 2,
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "utterance_id": 1
+      }
+    },
+    {
+      "id": "feedback_mixed",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "feedback_status",
+        "request_id": 2,
+        "intent_id": "9a13bfe7815c4980aa22e63d6ce128ef",
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "utterance_id": 1
+      }
+    },
+    {
+      "id": "feedback_receipt",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "feedback_status_reply",
+        "request_id": 2,
+        "result": "saved",
+        "record_id": "2b930ec948fe435ea88ed416e2830b07",
+        "created_at": "2026-12-12T03:04:05Z"
+      }
+    },
+    {
+      "id": "feedback_pending_id",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "feedback_status_reply",
+        "request_id": 2,
+        "result": "pending",
+        "record_id": "2b930ec948fe435ea88ed416e2830b07"
+      }
+    },
+    {
+      "id": "feedback_error",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "feedback_status_reply",
+        "request_id": 2,
+        "result": "error",
+        "reason": "unavailable"
+      }
+    },
+    {
       "id": "core_owner_notice_rejects_leading_zero",
       "direction": "client",
       "valid": false,
