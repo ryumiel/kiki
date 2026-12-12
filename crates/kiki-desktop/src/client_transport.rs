@@ -201,6 +201,7 @@ pub(crate) enum Command {
     #[cfg(any(windows, target_os = "macos"))]
     Feedback(
         String,
+        Arc<AtomicBool>,
         Box<kiki_desktop_contracts::feedback::FeedbackDraft>,
         OwnedReply<kiki_desktop_contracts::feedback::FeedbackReply>,
     ),
@@ -1449,7 +1450,9 @@ impl Worker {
                 self.issue_client_activity(&epoch, &conversation, operation, reply);
             }
             #[cfg(any(windows, target_os = "macos"))]
-            Command::Feedback(epoch, action, reply) => self.issue_feedback(epoch, *action, reply),
+            Command::Feedback(epoch, delivered, action, reply) => {
+                self.issue_feedback(epoch, delivered, *action, reply)
+            }
             Command::PrivateTask(epoch, conversation, operation, reply) => {
                 self.issue_private_task(epoch, &conversation, operation, reply);
             }

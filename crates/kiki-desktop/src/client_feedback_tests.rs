@@ -22,6 +22,7 @@ fn begin(
     let (send, receive) = oneshot::channel();
     w.command(Command::Feedback(
         w.snapshot.attachment_epoch(),
+        Arc::new(AtomicBool::new(true)),
         Box::new(action),
         send,
     ));
@@ -226,6 +227,48 @@ fn restart(w: &mut Worker) {
 }
 
 #[tokio::test]
+async fn feedback_lost_command_delivery_blocks_a_fresh_submit() {
+    let (mut w, _selected) = client(false);
+    let (send, commands) = mpsc::sync_channel(1);
+    let state = crate::client::ClientState::transport_fixture("fixture".into());
+    state.set_transport_fixture(test_transport(&w, &send, &send, true));
+    let request = state.feedback(w.snapshot.attachment_epoch(), form("A"));
+    tokio::pin!(request);
+    tokio::select! {biased; _=&mut request=>panic!("request returned early"), _=tokio::task::yield_now()=>{}}
+    w.command(commands.try_recv().unwrap());
+    let frame = frames(&w, "feedback_submit").pop().unwrap();
+    w.receive(json!({"type":"feedback_submit_reply","request_id":frame["request_id"],"result":"saved","record_id":SHARED_CONVERSATION,"created_at":"2026-12-12T03:04:05Z"}));
+    w.disconnect("EOF");
+    assert!(request.await.is_err());
+    let (mut reconnected, _new_selection) = client(false);
+    reconnected.feedback = std::mem::take(&mut w.feedback);
+    reconnected.feedback.attach(Some([1; 32]));
+    reconnected.feedback.available = true;
+    assert!(
+        begin(&mut reconnected, Action::Inspect)
+            .try_recv()
+            .unwrap()
+            .unwrap()
+            .uncertain
+    );
+    assert!(begin(&mut reconnected, form("A"))
+        .try_recv()
+        .unwrap()
+        .is_err());
+    let _status = begin(&mut reconnected, Action::Status);
+    let query = frames(&reconnected, "feedback_status").pop().unwrap();
+    assert_eq!(query["intent_id"], frame["intent_id"]);
+    reconnected.receive(json!({"type":"feedback_status_reply","request_id":query["request_id"],"result":"saved","record_id":SHARED_CONVERSATION,"created_at":"2026-12-12T03:04:05Z"}));
+    assert!(
+        !begin(&mut reconnected, Action::Inspect)
+            .try_recv()
+            .unwrap()
+            .unwrap()
+            .uncertain
+    );
+}
+
+#[tokio::test]
 async fn feedback_restart_preserves_confirmed_save() {
     let (mut w, _selected) = client(false);
     let (send, commands) = mpsc::sync_channel(1);
@@ -293,6 +336,41 @@ fn feedback_failed_status_does_not_hide_an_earlier_report() {
         let last = frames(&w, "feedback_status").pop().unwrap();
         assert_eq!(last["utterance_id"], expected);
         w.receive(json!({"type":"feedback_status_reply","request_id":last["request_id"],"result":"error","reason":"unavailable"}));
+    }
+}
+
+#[test]
+fn feedback_status_order_never_evicts_a_recent_turn() {
+    for checks in [1, 3] {
+        let (mut w, _selected) = client(false);
+        for id in 1..=16 {
+            w.feedback.started(SHARED_OPERATION, id);
+        }
+        for expected in [16, 15, 14].into_iter().take(checks) {
+            let _check = begin(&mut w, Action::VoiceStatus);
+            let last = frames(&w, "feedback_status").pop().unwrap();
+            assert_eq!(last["utterance_id"], expected);
+            w.receive(json!({"type":"feedback_status_reply","request_id":last["request_id"],"result":"unknown"}));
+        }
+        w.feedback.started(SHARED_OPERATION, 17);
+        let result = |id| json!({"type":"feedback_voice_result","operation_id":SHARED_OPERATION,"utterance_id":id,"result":"saved","record_id":SHARED_CONVERSATION,"created_at":"2026-12-12T03:04:05Z"});
+        let inspect = |w: &mut Worker| {
+            begin(w, Action::Inspect)
+                .try_recv()
+                .unwrap()
+                .unwrap()
+                .voice_record
+        };
+        w.receive(result(16));
+        assert_eq!(inspect(&mut w).as_deref(), Some(SHARED_CONVERSATION));
+        w.receive(json!({"type":"feedback_voice_result","operation_id":SHARED_OPERATION,"utterance_id":1,"result":"ignored"}));
+        assert_eq!(inspect(&mut w).as_deref(), Some(SHARED_CONVERSATION));
+        for expected in [17, 16, 15] {
+            let _check = begin(&mut w, Action::VoiceStatus);
+            let next = frames(&w, "feedback_status").pop().unwrap();
+            assert_eq!(next["utterance_id"], expected);
+            w.receive(json!({"type":"feedback_status_reply","request_id":next["request_id"],"result":"unknown"}));
+        }
     }
 }
 

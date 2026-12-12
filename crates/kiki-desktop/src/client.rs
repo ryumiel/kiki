@@ -144,8 +144,10 @@ impl ClientState {
             return Err(denied("The Rio connection changed"));
         }
         let (send, receive) = tokio::sync::oneshot::channel();
+        let delivered = Arc::new(std::sync::atomic::AtomicBool::new(false));
         transport.send(Command::Feedback(
             scope.epoch.clone(),
+            delivered.clone(),
             Box::new(action),
             send,
         ))?;
@@ -161,6 +163,7 @@ impl ClientState {
         }) {
             return Err(denied("The Rio connection changed"));
         }
+        delivered.store(true, std::sync::atomic::Ordering::Release);
         result
     }
 

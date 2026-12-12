@@ -50,7 +50,9 @@ workflow below retains its own authority.
 
 Show **Saved on Rio** with the record ID only after a durable result. For an
 uncertain save, check [status on the same Rio](../ipc/rio-voice-v3.md#feedback-outbox)
-without resubmitting. If continuity is lost, inspect the list. A second explicit
+without resubmitting. If the selected connection closes before the desktop
+command can return a receipt, require that check before another submission
+on the same Rio. If continuity is lost, inspect the list. A second explicit
 report creates a new original even when its text matches.
 
 When disconnected, disable authoring, submission and browsing. Distinguish

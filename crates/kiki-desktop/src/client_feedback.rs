@@ -4,6 +4,10 @@ use kiki_desktop_contracts::feedback::{FeedbackDraft, FeedbackRecord, FeedbackRe
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 pub(super) const FEATURE: &str = "feedback-outbox/1";
 
@@ -40,6 +44,7 @@ impl VoiceInbox {
 }
 
 struct Exchange {
+    delivered: Arc<AtomicBool>,
     id: i32,
     epoch: String,
     kind: &'static str,
@@ -57,8 +62,10 @@ pub(super) struct Client {
     pub(super) clarification: Option<String>,
     intent: Option<String>,
     last_saved: Option<String>,
+    delivery: Option<Arc<AtomicBool>>,
     pending: Option<Exchange>,
     recent: VecDeque<(String, i32)>,
+    next_voice: Option<(String, i32)>,
     voice: Option<String>,
     voice_record: Option<String>,
 }
@@ -99,10 +106,19 @@ impl Client {
     pub(super) fn started(&mut self, op: &str, utterance: i32) {
         self.voice = None;
         self.voice_record = None;
+        self.next_voice = None;
         self.recent.push_back((op.into(), utterance));
         if self.recent.len() > 16 {
             self.recent.pop_front();
         }
+    }
+
+    fn uncertain(&self) -> bool {
+        self.intent.is_some()
+            || self
+                .delivery
+                .as_ref()
+                .is_some_and(|delivered| !delivered.load(Ordering::Acquire))
     }
 
     fn view(&self, epoch: String, label: String) -> FeedbackReply {
@@ -115,13 +131,33 @@ impl Client {
                 "unsupported"
             }
             .into(),
-            uncertain: self.available && self.intent.is_some(),
+            uncertain: self.available && self.uncertain(),
             voice: self.voice.clone(),
             voice_record: self.voice_record.clone(),
             status_check: self.available && self.last_saved.is_some(),
             voice_check: self.available && !self.recent.is_empty(),
             ..Default::default()
         }
+    }
+
+    fn voice_target(&self) -> Option<&(String, i32)> {
+        self.next_voice
+            .as_ref()
+            .filter(|key| self.recent.contains(key))
+            .or_else(|| self.recent.back())
+    }
+
+    // Traverse newest to oldest without disturbing admission order for eviction.
+    fn advance_voice(&mut self, key: &(String, i32)) {
+        if self.voice_target() != Some(key) {
+            return;
+        }
+        self.next_voice = self
+            .recent
+            .iter()
+            .position(|entry| entry == key)
+            .and_then(|position| position.checked_sub(1))
+            .and_then(|position| self.recent.get(position).cloned());
     }
 
     fn voice_result(&mut self, key: &(String, i32), frame: &Value) {
@@ -180,6 +216,7 @@ impl Worker {
     pub(super) fn issue_feedback(
         &mut self,
         epoch: String,
+        delivered: Arc<AtomicBool>,
         action: FeedbackDraft,
         reply: OwnedReply<FeedbackReply>,
     ) {
@@ -258,7 +295,7 @@ impl Worker {
                 ("feedback_status", json!({"intent_id":id}))
             }
             FeedbackDraft::VoiceStatus => {
-                let Some((op, utterance)) = client.recent.back() else {
+                let Some((op, utterance)) = client.voice_target() else {
                     let _ = reply.send(Err(unavailable("No recent voice request.")));
                     return;
                 };
@@ -294,7 +331,7 @@ impl Worker {
             }
         };
         let submission = intent_id;
-        if submission.is_some() && client.intent.is_some() {
+        if submission.is_some() && client.uncertain() {
             let _ = reply.send(Err(unavailable("Check the previous submission first.")));
             return;
         }
@@ -302,10 +339,12 @@ impl Worker {
             Ok(id) => {
                 if submission.is_some() {
                     self.feedback.last_saved = None;
+                    self.feedback.delivery = None;
                     self.feedback.intent = submission;
                     self.feedback.clarification = None;
                 }
                 self.feedback.pending = Some(Exchange {
+                    delivered,
                     id,
                     epoch,
                     kind,
@@ -356,11 +395,10 @@ impl Worker {
         let exchange = self.feedback.pending.take().unwrap();
         self.pending.remove(&exchange.id);
         let result = text(&frame, "result").unwrap_or_default();
+        let voice_lookup = exchange.voice.is_some();
         if let Some(key) = exchange.voice {
+            self.feedback.advance_voice(&key);
             self.feedback.voice_result(&key, &frame);
-            if self.feedback.recent.back() == Some(&key) {
-                self.feedback.recent.rotate_right(1);
-            }
         } else if matches!(exchange.kind, "feedback_submit" | "feedback_status") {
             match result.as_str() {
                 "needs_observation"
@@ -373,6 +411,7 @@ impl Worker {
                 }
                 "saved" => {
                     // An epoch change can still prevent the receipt reaching the webview.
+                    self.feedback.delivery = Some(exchange.delivered);
                     if let Some(id) = self.feedback.intent.take() {
                         self.feedback.last_saved = Some(id);
                     }
@@ -387,6 +426,9 @@ impl Worker {
             }
         }
         let mut view = self.feedback.view(exchange.epoch, self.endpoint.label());
+        if result == "saved" && !voice_lookup {
+            view.uncertain = false;
+        }
         view.result = result;
         view.reason = text(&frame, "reason");
         view.record_id = text(&frame, "record_id");
