@@ -148,11 +148,13 @@ impl SavedPrograms {
     }
 
     /// The configuration owner serializes this check and spawn with edits.
+    /// The caller authorizes launch after validation, while the target is pinned.
     /// Waiting for a result can then happen outside the configuration lock.
     pub(super) fn launch(
         &self,
         prepared: PreparedProgram,
         deadline: Instant,
+        may_launch: impl FnOnce() -> bool,
     ) -> Result<ProgramInvocation, ProgramError> {
         let current = self
             .registrations
@@ -185,6 +187,9 @@ impl SavedPrograms {
         check_deadline(deadline)?;
         // This opens the pinned target directly under this app's Windows token.
         // Keep the file and namespace handles alive until spawn returns.
+        if !may_launch() {
+            return Err(ProgramError::Unavailable);
+        }
         let child = command.spawn().map_err(|_| ProgramError::StartFailed)?;
         Ok(ProgramInvocation {
             child,

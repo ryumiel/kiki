@@ -232,11 +232,12 @@ impl ProgramCatalog {
         id: &str,
         arguments: &Map<String, Value>,
         deadline: Instant,
+        may_launch: impl FnOnce() -> bool,
     ) -> Result<ProgramInvocation, ProgramError> {
         let _source = verify_source(&self.source, self.digest)?;
         // Keep the original local configuration pinned through the spawn call.
         self.programs
-            .launch(self.programs.prepare(id, arguments)?, deadline)
+            .launch(self.programs.prepare(id, arguments)?, deadline, may_launch)
     }
 }
 
