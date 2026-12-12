@@ -5,6 +5,9 @@
 use kiki_desktop_lib::run_desktop;
 
 fn main() -> std::process::ExitCode {
+    #[cfg(windows)]
+    let _spatial =
+        (env!("CARGO_BIN_NAME") == "kiki-integration").then(kiki_runtime::spatial::start);
     run_desktop(env!("CARGO_BIN_NAME"))
 }
 

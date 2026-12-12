@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/kiki-spatial",
     "crates/kiki-core",
     "crates/kiki-speech",
     "crates/kiki-dcs",
@@ -16,6 +17,7 @@ members = [
     "crates/kiki-test-util",
 ]
 default-members = [
+    "crates/kiki-spatial",
     "crates/kiki-core",
     "crates/kiki-speech",
     "crates/kiki-dcs",
