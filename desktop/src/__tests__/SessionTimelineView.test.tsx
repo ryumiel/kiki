@@ -433,8 +433,10 @@ describe("SessionTimelineView — search", () => {
       screen.getByText(/Events are hidden by category filters/),
     ).toBeDefined();
     expect(screen.getByText("Export 0 visible events as JSON")).toBeDefined();
+    expect(screen.queryByText(/Showing .* historical event/)).toBeNull();
     fireEvent.click(actions);
     expect(screen.getByText(/Historical.*COMMS.FOO/)).toBeDefined();
+    expect(screen.getByText(/Showing 1 historical event/)).toBeDefined();
     expect(screen.getByText("1 event")).toBeDefined();
     expect(screen.getByText("Export 1 visible event as JSON")).toBeDefined();
   });

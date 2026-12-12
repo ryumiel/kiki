@@ -499,6 +499,9 @@ export const SessionTimelineView: React.FC = () => {
     [searchResults, filters],
   );
   const hiddenByCategory = filteredEntries.length < searchResults.length;
+  const historicalCount = filteredEntries.filter(
+    (entry) => entry.isHistorical,
+  ).length;
 
   // Group entries by traceId for visual linking
   const traceGroups = useMemo<Map<string, string[]>>(() => {
@@ -629,11 +632,11 @@ export const SessionTimelineView: React.FC = () => {
       </div>
 
       {/* Historical data notice */}
-      {visibleHistoricalEntries.length > 0 && (
+      {historicalCount > 0 && (
         <div className="timeline-historical-notice">
-          Showing {visibleHistoricalEntries.length} historical event
-          {visibleHistoricalEntries.length !== 1 ? "s" : ""} (ToolExecuted +
-          Error only — voice/PTT data is live-session only)
+          Showing {historicalCount} historical event
+          {historicalCount !== 1 ? "s" : ""} (ToolExecuted + Error only —
+          voice/PTT data is live-session only)
         </div>
       )}
 
