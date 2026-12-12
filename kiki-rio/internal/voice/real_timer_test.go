@@ -197,7 +197,7 @@ func TestGrokRealTimerVoiceTool(t *testing.T) {
 }
 
 func TestTimerDispatchChecksCurrentAuthorityAndTarget(t *testing.T) {
-	for _, scenario := range []string{"valid", "revoked", "unoffered", "invalid", "duplicate field", "stale", "missing target"} {
+	for _, scenario := range []string{"valid", "revoked", "unoffered", "invalid", "duplicate field", "stale", "missing target", "selection during input", "selection after offer"} {
 		t.Run(scenario, func(t *testing.T) {
 			revoked := make(chan struct{})
 			p := &voiceAttachment{epoch: &deliveryEpoch{}, capabilityEnrollment: capabilityEnrollment{revoked: revoked}}
@@ -213,8 +213,21 @@ func TestTimerDispatchChecksCurrentAuthorityAndTarget(t *testing.T) {
 			}
 			older, id := start(), start()
 			op.previousTimer = timerReference{id, p.epoch, base.author, 0}
-			route := &dcsTurn{base: base}
-			s.operation.bindPreviousTimer(&inputLease{origin: p, epoch: p.epoch}, route)
+			s.input = &inputLease{origin: p, epoch: p.epoch, base: base}
+			if scenario == "selection during input" {
+				s.activities.selectionRevision++
+			}
+			s.queueTransition(providerCommit)
+			defer s.input.stop()
+			route := (<-op.writes).route.(*dcsTurn)
+			defer route.retire()
+			if scenario == "selection during input" {
+				if route.previousTimerID != "" || op.previousTimer.id != "" {
+					t.Fatal("held input carried stale timer context")
+				}
+				return
+			}
+			g.dcs = route
 			if route.previousTimerID != id || op.previousTimer.id != "" {
 				t.Fatal("preceding start not uniquely bound")
 			}
@@ -222,6 +235,9 @@ func TestTimerDispatchChecksCurrentAuthorityAndTarget(t *testing.T) {
 			call := &dcsToolCall{CallID: "one", Name: "undo", Arguments: string(args)}
 			want := "invalid"
 			switch scenario {
+			case "selection after offer":
+				s.activities.selectionRevision++
+				want = "stale"
 			case "valid":
 				want = "ok"
 			case "revoked":
@@ -246,7 +262,7 @@ func TestTimerDispatchChecksCurrentAuthorityAndTarget(t *testing.T) {
 			if got := (<-op.writes).rioResult.output["result"]; got != want {
 				t.Fatalf("result %v, want %s", got, want)
 			}
-			if op.realTimers[older] == nil || (op.realTimers[id] != nil) != (want == "invalid") {
+			if op.realTimers[older] == nil || (op.realTimers[id] != nil) != (want == "invalid" || want == "stale") {
 				t.Fatal("unexpected timer effect")
 			}
 		})

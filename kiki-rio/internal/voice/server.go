@@ -2178,7 +2178,11 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	}
 	if kind == providerCommit {
 		dcs = s.composeVoiceTurn(in)
-		s.operation.bindPreviousTimer(in, dcs)
+		if in.activityRevision == s.activities.selectionRevision {
+			s.operation.bindPreviousTimer(in, dcs)
+		} else {
+			s.operation.previousTimer = timerReference{}
+		}
 		in.dcs = dcs
 		in.memory = s.admitMemory(in)
 		in.commitContext = s.operation.memoryContext

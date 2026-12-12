@@ -58,6 +58,9 @@ func (s *voiceService) runBasePrimitive(g *generation, call *dcsToolCall, args o
 		}
 	case "elapsed_timer_cancel":
 		if enrolled {
+			if g.activityRevision != s.activities.selectionRevision {
+				return object{"result": "stale"}
+			}
 			return s.handleRealTimer(s.operation, "cancel_real_timer", args)
 		}
 	}
