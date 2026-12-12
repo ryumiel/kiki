@@ -18,7 +18,9 @@ The General editor commands use `Target`, `Update` and `Reply` from
 `crates/kiki-desktop-contracts/src/general_settings.rs`. Their generated
 TypeScript bindings describe the Tauri command payloads. The
 [shared conversation schema](rio-shared-conversation-v1.schema.json)
-owns the Rio transport envelopes.
+owns the Rio transport envelopes. The separate local DCS editor command
+uses `DcsPromptPair` from `crates/kiki-desktop-contracts/src/settings.rs`
+and its generated TypeScript binding.
 
 Desktop deployment and fixture presentation types are code-originated:
 `crates/kiki-desktop/src/bootstrap.rs` owns `DeploymentMode` and

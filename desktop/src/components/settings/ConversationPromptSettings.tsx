@@ -1,11 +1,11 @@
 import { useEffect, useReducer, useRef, useState } from "react";
+import type { DcsPromptPair as Pair } from "../../contracts/DcsPromptPair";
 import type { GeneralReply as Reply } from "../../contracts/GeneralReply";
 import type { GeneralSettings as General } from "../../contracts/GeneralSettings";
 import type { GeneralTarget as Target } from "../../contracts/GeneralTarget";
 import type { GeneralUpdate } from "../../contracts/GeneralUpdate";
 import { invokeCommand } from "../../core/invoke";
 
-type Pair = Pick<General, "user_profile" | "ai_persona">;
 type RecordValue = Extract<Reply, { result: "ok" }>;
 type Draft = {
   confirmed: RecordValue;

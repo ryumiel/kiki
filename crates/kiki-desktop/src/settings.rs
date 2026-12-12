@@ -1,6 +1,7 @@
 //! Direct host adapter for the shared Integration-owned configuration authority.
 use crate::error::DesktopCommandError;
-use kiki_core::conversation_prompts::ConversationPrompts;
+use kiki_core::conversation_prompts::{ConversationPrompts, PromptPair};
+use kiki_desktop_contracts::settings::DcsPromptPair;
 use kiki_runtime::configuration::*;
 pub use kiki_runtime::settings::{PttBindingConfig, Settings};
 
@@ -208,8 +209,8 @@ pub async fn general_settings_request(
 pub fn conversation_prompt_settings(
     window: WebviewWindow,
     session: Uuid,
-    update: Option<kiki_core::conversation_prompts::PromptPair>,
-) -> Result<kiki_core::conversation_prompts::PromptPair, &'static str> {
+    update: Option<DcsPromptPair>,
+) -> Result<DcsPromptPair, &'static str> {
     require_settings_window(&window, None)?;
     let local = |change: Option<ConversationPrompts>| {
         if let Some(frontend) = window.try_state::<FrontendPreferences>() {
@@ -222,10 +223,54 @@ pub fn conversation_prompt_settings(
     };
     let mut prompts = local(None)?;
     if let Some(dcs) = update {
-        prompts.dcs = dcs;
+        prompts.dcs = local_pair(dcs);
         prompts = local(Some(prompts))?;
     }
-    Ok(prompts.dcs)
+    Ok(editor_pair(prompts.dcs))
+}
+
+fn local_pair(
+    DcsPromptPair::Fields {
+        user_profile,
+        ai_persona,
+    }: DcsPromptPair,
+) -> PromptPair {
+    PromptPair {
+        user_profile,
+        ai_persona,
+    }
+}
+
+fn editor_pair(pair: PromptPair) -> DcsPromptPair {
+    DcsPromptPair::Fields {
+        user_profile: pair.user_profile,
+        ai_persona: pair.ai_persona,
+    }
+}
+
+#[test]
+fn dcs_prompt_pair_matches_local_storage_and_round_trips() {
+    use serde_json::{from_value, json, to_value};
+    for input in [
+        json!({}),
+        json!({"ai_persona":"B"}),
+        json!({"user_profile":"A"}),
+        json!({"user_profile":"한","ai_persona":"B"}),
+        json!({"general":{}}),
+        json!({"ai_persona":null}),
+        json!(["A", "B"]),
+        json!(null),
+    ] {
+        let native = from_value::<PromptPair>(input.clone());
+        let editor = from_value::<DcsPromptPair>(input.clone());
+        assert_eq!(native.is_ok(), editor.is_ok(), "{input}");
+        if let (Ok(native), Ok(editor)) = (native, editor) {
+            let expected = to_value(native).unwrap();
+            let local = local_pair(editor);
+            assert_eq!(to_value(&local).unwrap(), expected);
+            assert_eq!(to_value(editor_pair(local)).unwrap(), expected);
+        }
+    }
 }
 
 pub(crate) fn retire_active_view(app: &tauri::AppHandle) {
