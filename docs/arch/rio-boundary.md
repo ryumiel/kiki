@@ -23,8 +23,10 @@ defines End, detachment and recovery for that connection. Managed attachment and
 shared-session membership follow the [shared voice contract](../ipc/rio-voice-v3.md).
 
 In the shared-service design, Frontend is the general client and Integration
-is the specialized Windows DCS/VR client. Each owns its UI, devices, prompt
-preferences and local settings. Core supplies DCS readings and executes DCS
+is the specialized Windows DCS/VR client. Each owns its UI, devices and local
+settings. Today both also store prompt preferences. The [proposed General
+configuration](#proposed-general-configuration) moves General prompts to
+Rio. Core supplies DCS readings and executes DCS
 actions. Integration verifies and relays the Core it runs. Rio uses Core readings
 to answer flight-status questions, and Frontend displays the answer. Rio
 owns conversation history, activity selection, provider sessions and shareable
@@ -223,6 +225,52 @@ the OpenAI auth file path with the provider choice and passes it to the existing
 adapter when launching OpenAI.
 Integration Settings and the supervisor handle only the path. The credential stays under
 the existing Rio adapter's ownership.
+
+## Proposed General configuration
+
+The [ownership decision](../adr/general-configuration-ownership.md)
+explains why Rio keeps General settings across clients.
+The [shared conversation spec](../specs/shared-rio-conversation.md#general-response-detail)
+owns the settings and precedence rules. The [proposed protocol](../ipc/rio-voice-v3.md#proposed-shared-general-settings)
+owns editor access and save outcomes. Today the native author publishes
+[complete instructions](../../crates/kiki-desktop/src/client_base_definition.rs).
+The [registered path](../../kiki-rio/internal/voice/dcs_interaction.go)
+can reuse them as session instructions. The [fallback composer](../../kiki-rio/internal/kikiapp/interaction.go)
+can supply its own role, Brief default and personal preferences. Appending
+new settings to either would leave competing instructions.
+
+Under the proposal Rio captures an immutable settings record alongside
+the route, definition and device bindings when it grants input. Retain it
+through transcription, provider retries and tool follow-ups until completion
+or cancellation. A later save cannot alter an open turn. Keep mutable
+settings out of reusable session instructions. Supply them once in the
+effective instructions for each model call using that turn's snapshot.
+Grok's turn-specific session updates must use this snapshot through the
+continuation and replace it for the next turn.
+
+Treat profile and persona as personalization subordinate to Rio policy.
+Neither field can request or confirm an action. For every tool call,
+including follow-ups, derive the allowed operation, target and arguments
+from the admitted speaker's request and authorized context independently
+of saved text and the model proposal. Check before dispatch, including
+device and provider reads as well as state changes. Reject a call if
+the request does not authorize it. Keep all existing binding, permission
+and confirmation checks. This proposed check goes beyond the
+[current primitive checks](../../kiki-rio/internal/voice/base_primitives.go).
+
+| Path | Instruction and tool ownership after cutover |
+| --- | --- |
+| Registered General | The native author registers aliases, tool descriptions and output profile. Rio supplies the General role, language, routing, profile, persona and detail policy once. Omit native prompt copies, hard-coded Brief and Git preference fragments. |
+| General fallback where already permitted | Rio uses the same composer and captured record, skipping legacy Start preferences and the old fallback default. Retain only tools allowed by that route. Realtime still requires registration. |
+| Activity | The provider owns its specific prompts and format. Rio applies the captured detail policy only where the format allows. Never inject a second General role or replace Activity prompts. |
+
+The [Activity and Capability decision](../adr/activity-capability-and-client-boundaries.md)
+keeps one definition author and separate media, Activity and dispatch
+grants. Editing alone confers none of these grants or the author's admission
+facts. Restore re-registers tools under the existing checks. Saving neither
+replaces a definition nor extends a retired binding. The
+[external memory decision](../adr/external-markdown-memory-authority.md)
+continues to govern its own sources.
 
 ## Proposed Feedback boundary
 

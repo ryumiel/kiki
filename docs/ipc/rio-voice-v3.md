@@ -311,6 +311,113 @@ An admission records the snapshot bound to accepted input. Provider execution
 and playback have separate evidence. The [shared conversation schema](../../contracts/rio-shared-conversation-v1.schema.json)
 defines the request, reply, and admission frames.
 
+### Proposed shared General settings
+
+**Approval required before [#1184](https://github.com/ryumiel/kiki/issues/1184).**
+The [ownership change](../specs/shared-rio-conversation.md#general-response-detail)
+is accepted. The following feature, frames, limits, registration rules and
+mixed-peer behavior are proposals. None is a shipped extension to the
+[shared schema](../../contracts/rio-shared-conversation-v1.schema.json).
+
+Use `general-settings/1` only when both protected shared hellos advertise it.
+After `conversation_ready`, any explicitly paired connection with a current
+valid enrollment can read all three fields and submit version-checked edits.
+This includes directly paired third-party modules. Pairing is the trust
+decision. App labels have no effect and there is no separate editor role
+or host designation.
+
+Check enrollment on each read and again at write commit. Deny unpaired,
+supervision-only and revoked connections even if they claim a known app
+name or offer the feature. Keep replies private to the requesting connection,
+outside snapshots, history and logs. Return only General fields and protocol
+metadata. This access grants no control over device settings, provider
+credentials, voice, definition authoring, Activity ownership or tool execution.
+
+| Proposed frame | Contents |
+| --- | --- |
+| `general_settings_get` | A fresh `request_id` using the base request ID range. |
+| `general_settings_put` | A fresh `request_id`, the last read `expected_revision` and the complete `settings` object. |
+| `general_settings_reply` | Echo `request_id` and return `result`. Only `ok` includes `revision` and the full committed `settings`. Other results are `invalid`, `forbidden`, `conflict` or `unavailable`. |
+
+Require exactly `user_profile` and `ai_persona` (UTF-8 strings, each at most
+2,048 bytes, empty clears, no NUL) and `response_detail` (`brief` or
+`detailed`). Reject malformed fields, duplicates and unknown keys without
+partial application or truncation. Use a fresh opaque revision (32 lowercase
+hex digits from 16 random bytes) on initialization and every accepted write.
+Compare for equality only within the pinned Rio. Conversation IDs, definition
+revisions and admission facts cannot substitute for this token.
+
+Serialize writes with reads and input grants. Validate the request and
+compare the expected revision under that ordering. A stale writer gets
+`conflict`. Atomically persist all fields and the new revision in Rio's
+private store, publish that snapshot to admissions, then acknowledge.
+An earlier grant keeps its [captured instructions](../arch/rio-boundary.md#proposed-general-configuration).
+A definite storage failure leaves the old snapshot intact. If commit status
+is uncertain, suspend affected grants and return `unavailable` until durable
+state is recovered. Reload before serving after restart. Initialize defaults
+only for a new store. Never reset unreadable or corrupt data silently.
+
+Refresh on editor open, focus, explicit reload and reconnect. Keep dirty
+or offline drafts and their original base revision separate per pinned Rio.
+On conflict show both versions and require explicit reconciliation and save
+against a fresh read. On timeout, disconnect or uncertain outcome, show
+unconfirmed and read again from the same Rio. Matching values confirm current
+state only. Never claim the lost write succeeded, retry automatically or
+carry drafts to another Rio. Ignore replies from retired connections.
+
+| Connection | Proposed behavior |
+| --- | --- |
+| Both negotiate | Allow reads and edits with valid pairing. With `base-definition/1` and `general-definition/1`, an authorized author registers or Restores with empty instructions, no preference source token and the existing tool bindings and output profile. Reject prompt-bearing General registrations. Ignore General Start prompts. |
+| New client, old Rio | Show shared settings unavailable. Send no settings frames. Use existing local General authoring if negotiated, keeping the shared draft separate. |
+| Old client, new Rio | Keep shared observation. Ignore General Start prompts. Use the registration rules below for legacy Start and Restore. |
+| Both old | Existing Start, authoring and Restore behavior continues. |
+
+A [legacy native client](../../crates/kiki-desktop/src/client_transport.rs)
+attempts registration before Start or Restore. If another attachment holds
+an active, compatible General definition, return `conflict` without author
+credentials. The client can proceed using that definition subject to the
+usual voice and input checks. If the slot is vacant or the definition is
+incompatible, return `definition_required` and block realtime General until
+a compatible author registers. Recheck compatibility at input admission.
+Neither reply grants authority. Never install legacy instructions, accept
+a legacy replacement or import prompts into the settings record.
+
+**Open for #1184 approval.** Decide who may initiate Rio-wide activation,
+which management entry point accepts it and how Rio verifies the caller.
+Keep activation disabled until those decisions are approved. Pairing,
+settings access, feature negotiation, definition ownership and freeing
+the slot confer no activation authority. The proposed settings frames
+cannot change the mode.
+
+Require an explicit authorized activation with a compatible client ready
+to author. Until then omit the feature and keep today's behavior,
+including for the initial Rio-only rollout. Require a
+vacant definition slot at activation. If occupied, defer cutover until the
+current author retires its definition with the matching incarnation and
+revision or the user explicitly restarts the conversation. Recheck vacancy
+atomically with activation so a racing registration cannot be displaced.
+
+Persist the enabled mode across restarts. Renegotiate on fresh connections
+and register a compatible definition before admitting realtime General.
+Apply the old-client rule to every attachment without mutual negotiation.
+If an incompatible definition ever blocks registration, use the same
+authorized retirement or restart before retrying. Cutover gives no peer
+the right to evict another author. Preserve DCS prompt transport and
+existing neutral base-only fixtures. A definition acknowledgement never
+confirms a save.
+
+Before changing the schema, approve this exchange, the cutover rule and the
+[authority implications](../arch/rio-boundary.md#proposed-general-configuration)
+together. The Rio slice needs shared schema, [v3 contract](../../contracts/rio-voice-v3.json)
+and [test vector](../../contracts/fixtures/rio-voice-v3.json)
+coverage for negotiation, validation, revocation, competing writes, crash
+recovery and mixed peers. Provide a two-connection fixture for registered
+realtime General and denial without registration. Use a separate composer
+fixture for fallback instructions. The client slice needs both
+native editors, compatible registration and the
+[end-to-end cutover checks](../specs/shared-rio-conversation.md#verify-a-change-during-speech).
+Merging this proposal alone authorizes neither change.
+
 ### Session-private model tasks
 
 A protected, device-enrolled attachment can negotiate `session-private-model/1`

@@ -192,13 +192,19 @@ the same files remain absent.
 
 ### Proposed removal after settings cutover
 
-Once the settings test passes, [#1173](https://github.com/ryumiel/kiki/issues/1173)
-can retire the following consumers together. Obtain approval before changing
-interfaces, contracts or validation pipelines, or deleting existing files.
+Before [#1173](https://github.com/ryumiel/kiki/issues/1173) retires these
+consumers, require the [two-client cutover test](../specs/shared-rio-conversation.md#verify-a-change-during-speech)
+on the implemented shared path without Git. Require separate OpenAI and
+Grok model-input captures at the initial response and tool continuation.
+Check both adapters across handoff, Restore and a Rio process restart,
+plus isolation from a second Rio. Local settings round trips alone cannot
+qualify removal.
+Obtain approval before changing interfaces, contracts or validation
+pipelines, or deleting existing files.
 
 | Surface | Retirement and retained coverage |
 | --- | --- |
-| Desktop | Disconnect `KIKI_MEMORY_CONFIG`, the [reader](../../crates/kiki-desktop/src/client_preference_memory.rs), refresh worker and admission recorder. Replace Git snapshot tests with local detail capture tests. Keep General authoring, handoff, prompt and activity tests. |
+| Desktop | Disconnect `KIKI_MEMORY_CONFIG`, the [reader](../../crates/kiki-desktop/src/client_preference_memory.rs), refresh worker and admission recorder. Replace Git snapshot tests with shared Rio admission tests. Keep General authoring, handoff, prompt and activity tests. |
 | Desktop App and workspace | Drop `kiki-memory` from Desktop, Desktop App and CLI manifests and both workspace member lists. Retire the crate and its queue tests, then regenerate the lockfile. |
 | CLI | Remove [memory dispatch](../../crates/kiki-cli/src/main.rs) and the [command family](../../crates/kiki-cli/src/memory.rs), including `--config`, `submit --detail`, observation, publication, retry and transfer operations. Retain unrelated commands. |
 | Rio | Retire the [startup](../../kiki-rio/cmd/kiki-rio/main.go) check for `KIKI_RIO_MEMORY_CONFIG` and the `kiki-rio memory` migration hint. Replace the two memory rejection cases with startup coverage for an ignored stale variable. Keep protected provider dispatch and unrelated launcher rejections. |

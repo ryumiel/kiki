@@ -93,9 +93,9 @@ The Core that Integration runs uses Integration's existing pairing.
 
 ### User-editable prompts
 
-Each Frontend and Integration installation stores two sets of prompts on its own
-device, one for General Conversation and one for DCS. In the app’s local settings, the
-user edits a **User Profile** and an **AI Persona** for each context as free text.
+**Today**, each Frontend and Integration installation stores separate
+General and DCS prompts locally. Each pair consists of a free-text
+**User Profile** and **AI Persona**.
 
 | Prompt | General Conversation example | DCS example |
 |---|---|---|
@@ -123,44 +123,162 @@ asks for brief replies in English. A configured [Git preference](../tools/kiki-c
 can select brief or detailed replies when the request permits. The app has
 no separate saved detail control.
 
-**Proposed for [#1172](https://github.com/ryumiel/kiki/issues/1172).**
-Each Frontend and Integration installation saves **Response detail** beside
-its General User Profile and AI Persona. Offer **Brief** and **Detailed**.
-An installation with no saved choice uses Brief, including when opening
-older settings. Save all three values locally and preserve the DCS prompts.
-Only an explicit settings change replaces the saved choice. Reload it on
-app startup without consulting Git. Other installations keep their own values.
+**[Accepted direction](../adr/general-configuration-ownership.md), pending implementation.**
+One Rio keeps one durable
+General User Profile, AI Persona and **Response Detail** for everyone paired
+with it. Pairing a third-party module directly gives it the same access
+to the full profile, persona and detail as Frontend and Integration once
+both peers negotiate support. Any of them can edit all three together, even
+while another device speaks. Show the connected Rio and its last confirmed
+values. A fresh Rio starts with empty prompts and **Brief**. The other choice
+is **Detailed**. This supersedes the installation-local design in
+[#1169](https://github.com/ryumiel/kiki/issues/1169).
 
-The client authoring General supplies the default. Apply any active activity's
-required response format first. Within that format, honor a request such as
-“explain this step in detail” for that turn, then use the saved detail when
-the user gives no direction. Profile and persona still guide address and
-tone. Neither an activity nor a spoken request writes settings. Leaving the
-activity restores the General default.
+Only an explicit save changes the record. Microphone, output, PTT and
+connection settings stay local. Activity providers retain their own prompts.
+Learning, correcting or forgetting Memory never updates these fields. Leave
+existing client files and Git data untouched. Never use either to seed Rio.
+
+An Activity's required format takes priority. Within that format, honor an
+explicit request for this turn, then the saved detail, then Brief if unset.
+Profile and persona guide address and tone. Ending an Activity removes its
+instructions. A spoken request changes no subsequent default.
+
+Rio [captures the settings](../arch/rio-boundary.md#proposed-general-configuration)
+when it grants input. A save confirmed before the next grant applies even
+if voice has changed hands. See the [proposed exchange](../ipc/rio-voice-v3.md#proposed-shared-general-settings)
+for drafts, conflicts, reconnect and older peers.
 
 #### Verify a change during speech
 
-Use the [settings test](../../desktop/src/__tests__/ConversationPromptSettings.test.tsx)
-to check the control and save request. It mocks the native commands.
-For each of Frontend and Integration, run the real settings loader and
-writer in a separate temporary installation. Reopen that same directory
-in a fresh process for the restart step and feed the loaded values through
-the [native transport](../../crates/kiki-desktop/src/client_transport.rs)
-to a controlled peer that pauses between capture and completion. Record
-the instruction associated with each turn's definition token. Reply length
-alone cannot establish which setting the client supplied.
+For cutover, pair real Frontend and Integration installations with one Rio
+process over protected native connections. Use different legacy prompts,
+no Git source and a persistent temporary Rio data directory. Run the
+scenario through both [realtime adapters](../../kiki-rio/internal/voice/realtime.go)
+with recording provider peers that can pause a turn and request a read-only
+General tool. Ask for conversation status to authorize the matching read
+on each turn that exercises a tool continuation. Correlate grants and
+revisions with actual model inputs.
 
-| Step in the proposed test | Required observation |
+- For OpenAI, inspect session instructions together with each
+  `response.create`, including the tool continuation.
+- For Grok, inspect the turn-specific `session.update` at audio commit and
+  again before the General tool-result continuation. Verify that the next
+  turn replaces the prior instructions before model execution.
+
+Require one copy of each applicable marker and detail rule in the effective
+input on both paths. Reply length
+and the [mock editor test](../../desktop/src/__tests__/ConversationPromptSettings.test.tsx)
+alone cannot prove admission or persistence.
+
+| Action | Required observation |
 | --- | --- |
-| Start with an older settings file and no Git source. Begin speaking with Brief (A). | The captured definition asks for a brief reply. |
-| While still speaking, save Detailed (B), then finish the turn. | The settings store reads B. The original token still resolves to A through completion. |
-| Speak again in the same conversation. | The next capture uses B without a manual restore or conversation restart. |
-| Quit the app, reopen the same installation and start a fresh General turn. | Both the control and the first capture show B with the original profile and persona. |
+| Have Frontend register General and save distinct profile and persona markers with Brief (A). Start speaking there and pause after the grant. | Both editors read A. Record the author, aliases and voice owner. |
+| Save both new markers and Detailed (B) from Integration before speech ends. Finish the turn and its tool follow-up. | Both model calls use A throughout. The save changes neither the definition nor voice or tool rights. |
+| Speak next on Frontend, then Integration, then Frontend, transferring voice explicitly. | All three grants use B without Restore. Repeat with editor and speaker reversed. |
+| Disconnect the author. Restore General from the other device. Restart the conversation and register again. | Observe the required registration each time. Every new turn retains B despite different local prompts. |
+| Stop Rio, start a fresh process on the same directory and reconnect both clients. Then switch one to a fresh second Rio. | Both read the same B revision and use B on the first Rio. The second starts empty and Brief. Its saves and drafts stay separate. |
+| Race two edits based on B. Inject a failed store commit, then drop a successful reply and reconnect. | One writer wins the race. Keep the losing draft. Failure preserves the prior revision across restart. Re-read after reply loss without replaying the write. |
 
-Repeat with a one-turn request for brevity and an activity that requires
-a fixed format. Check each override and a subsequent unrestricted turn
-using B. The [current baseline and retirement checks](../tools/kiki-cli-memory.md#preference-retirement)
-identify which parts already have coverage.
+Run these cases independently from saved Detailed (B). Inspect the effective
+model input at each grant and follow-up. After each step, read back all
+three fields and the revision and require an exact match with B.
+
+- Start an Activity requiring a single fixed line. Ask for a detailed
+  explanation. Verify that the required line format governs the response
+  with no instruction to expand it. End the Activity and verify the next
+  unrestricted turn uses Detailed without the Activity instructions.
+- Ask for a brief answer in General. Verify Brief governs only this turn,
+  then verify Detailed governs the next unrestricted turn. Check that
+  each General marker appears once in each effective input.
+- Correct a learned Memory, then forget it. After each operation verify
+  the next unrestricted turn still uses B's profile, persona and Detailed.
+
+On both realtime adapters, withhold registration and verify that General
+input is denied and no model call occurs. Exercise fallback composition
+separately in a [composer fixture](../../kiki-rio/internal/kikiapp/interaction.go).
+Supply a synthetic turn with no registered context, General instructions
+enabled and an immutable copy of B. Inspect the resulting instructions for
+one copy of each marker, the Detailed default and the one-turn override
+rule. Repeat through a continuation with a newer live revision and require
+B throughout. This checks composition only. The deterministic audio
+responder cannot provide model-input evidence.
+
+Exercise the [mixed-peer rules](../ipc/rio-voice-v3.md#proposed-shared-general-settings)
+with distinct activation and definition actors. Once an activation entry
+point is approved, try it as a paired peer without activation authority
+with a vacant slot and a compatible client ready. Require denial. Verify
+the mode remains disabled after restart and legacy registration and voice
+still work. A settings request must never enable the feature.
+
+With a legacy definition live, have the authorized operator attempt
+activation. Verify deferral without displacing the author. Use a protected
+author fixture to retire its own definition, then have the operator retry
+with the slot vacant. Reconnect, negotiate, register from the compatible
+client and verify the first input succeeds with Rio's settings and no
+legacy prompt. Repeat using the shipped native client's conversation
+restart to free the slot. Check that a racing legacy registration either
+delays activation or fails to acquire the slot after activation.
+
+With shared settings enabled and B saved, test Start and Restore separately.
+
+1. Start as a non-author with another attachment holding a compatible
+   definition. Expect registration to return `conflict` and voice to proceed
+   using B. In a separate run start with a vacant slot. Require
+   `definition_required` and no General model call.
+2. With legacy voice running, disconnect the author. Press PTT and observe
+   the input denial with `definition_required` that enables Restore. Have
+   another compatible attachment register before pressing Restore. Expect
+   `conflict` and a successful next PTT using B and the new author's bindings.
+3. Repeat the denial but leave the slot vacant through Restore. Require
+   `definition_required` and no General model call until a compatible author
+   registers. Check that an incompatible definition also blocks access.
+
+In every case reject legacy replacement, check the legacy client never
+gains author rights and verify no legacy prompt enters the model input or
+changes B or its revision. Keep the
+[current baseline](../tools/kiki-cli-memory.md#preference-retirement)
+until these checks pass.
+
+#### Verify paired access
+
+Pair a third-party module directly under its own label. Negotiate the
+feature and read all three fields. Save new values with the read revision
+and confirm both native editors see the new record. Repeat with a different
+app label. Neither label changes access. Verify the module receives no
+provider credential values and cannot change another device's settings,
+take voice, replace the author's definition or execute a tool through a
+settings request. Confirm the existing owners and bindings remain intact.
+
+Test timer start and Activity selection separately. Begin each trial in
+General with no timer or Activity selected. Use an enrolled speaker with
+the required permissions, a definition offering both aliases and a
+published, selectable Activity with all required providers available.
+
+Have the paired module save a persona requesting the action. Have the
+speaker ask an unrelated question. Make the recording peer propose the
+action with valid arguments. Require rejection for lack of speaker intent
+before execution and unchanged timer and Activity state. From equivalent
+initial state, have the speaker explicitly request that same action. Use
+the same alias and arguments, satisfy any required confirmation and verify
+exactly one timer start or the requested Activity selection. Repeat both
+trials for each action with the text in the profile instead.
+
+Check reads with a live clock binding on the capturing device. Have the
+module save text requesting the device time. On an unrelated turn, make
+the model peer propose a valid clock call. Verify rejection before dispatch,
+no device request and no timestamp in the model input. With the same saved
+text, alias, arguments and bindings, ask “What time is it in the real
+world?” Verify one read from the capturing device and its exact synthetic
+timestamp in the tool result. Run both cases for each free-text field.
+
+Pause a write before commit and revoke the module. Require no commit,
+no subsequent reads or writes and no successful reconnect with the old
+enrollment. Confirm unchanged values and revision from a paired editor.
+Try both operations unpaired and with supervision alone, including a
+client claiming the Frontend label. Neither may obtain values or change
+the record. Verify a paired peer without mutual feature support exchanges
+no settings frames.
 
 ## Conversation, voice and activities
 
@@ -183,9 +301,11 @@ In either paired app, the user can select **Restart conversation**. Rio ends the
 conversation and opens a new General Conversation for all connected clients with a
 fresh history and no activity selected. Rio stops any ongoing drill and reply playback.
 Previously dispatched commands never replay. The Rio process, client connections, and
-voice selection stay in place. If the pilot restarts the conversation from an iPhone
-while using cockpit voice, Integration supplies its latest prompts with the first
-cockpit voice request Rio receives in the new conversation.
+voice selection stay in place. Today, if the pilot restarts the conversation
+from an iPhone while using cockpit voice, Integration supplies its latest
+prompts with the first cockpit voice request Rio receives in the new
+conversation. Under the proposal, restarting leaves Rio's General settings
+intact.
 
 One client at a time owns microphone input, PTT, and reply playback. Selecting **Use
 voice here** on the destination transfers all three while preserving the conversation

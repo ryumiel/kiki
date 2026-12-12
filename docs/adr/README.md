@@ -29,6 +29,7 @@ current registry so that `git log --follow` can recover prior history (AFDS §8.
 | [external-markdown-memory-authority.md](external-markdown-memory-authority.md) | Adopt an external Git branch as memory authority with a scoped worker and revision-conditional publication. |
 | [feedback-outbox-ownership.md](feedback-outbox-ownership.md) | Rio owns shared originals and receipts across paired clients. Users control external sharing. |
 | [gauge-denormalization-tuning.md](gauge-denormalization-tuning.md) | Hot-reload gauge LUTs at runtime with CLI tuning commands and standalone calibration workflow. |
+| [general-configuration-ownership.md](general-configuration-ownership.md) | Rio owns one General configuration across paired clients and binds a revision to each admitted turn. |
 | [headless-core-composition.md](headless-core-composition.md) | Extract runtime services into `kiki-runtime` and add `kiki-headless` without creating a dependency cycle. |
 | [http-cross-origin-policy.md](http-cross-origin-policy.md) | Deny-all CORS middleware as outermost HTTP layer to block browser-based confused deputy attacks. |
 | [intent-routing-radio-gating.md](intent-routing-radio-gating.md) | Make Core-owned routing and radio gating rules the canonical validation model for comms execution. |
