@@ -31,19 +31,20 @@ type memoryLimits struct {
 }
 
 type memorySource struct {
-	ID         string `json:"id"`
-	Root       string `json:"root"`
-	Kind       string `json:"kind"`
-	Activity   string `json:"activity"`
-	Prefix     string `json:"prefix"`
-	Disabled   bool   `json:"disabled,omitempty"`
-	Permission string `json:"permission,omitempty"`
-	Branch     string `json:"branch,omitempty"`
-	primary    *primaryStore
-	generation string
-	identity   fs.FileInfo
-	common     string
-	commonInfo fs.FileInfo
+	ID           string `json:"id"`
+	Root         string `json:"root"`
+	Kind         string `json:"kind"`
+	Activity     string `json:"activity"`
+	Prefix       string `json:"prefix"`
+	Disabled     bool   `json:"disabled,omitempty"`
+	Permission   string `json:"permission,omitempty"`
+	Branch       string `json:"branch,omitempty"`
+	primary      *primaryStore
+	generation   string
+	identity     fs.FileInfo
+	common       string
+	commonInfo   fs.FileInfo
+	checkoutInfo fs.FileInfo
 }
 
 type memoryRegistry struct {
@@ -155,8 +156,9 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 			return nil, errMemory
 		}
 		if s.common != "" {
-			s.commonInfo, err = os.Stat(s.common)
-			if err != nil {
+			s.checkoutInfo, s.commonInfo = checkoutIdentity(s.Root, s.Kind == "directory")
+			expected, err := os.Stat(s.common)
+			if err != nil || s.commonInfo == nil || !os.SameFile(expected, s.commonInfo) {
 				return nil, errMemory
 			}
 		}
@@ -185,7 +187,7 @@ func (r *memoryRegistry) detectOverlaps() {
 		if s.Disabled {
 			if real, err := filepath.EvalSymlinks(roots[i]); err == nil {
 				roots[i] = real
-				common[i] = checkoutIdentity(real, s.Kind == "directory")
+				_, common[i] = checkoutIdentity(real, s.Kind == "directory")
 			}
 		}
 	}
@@ -357,7 +359,7 @@ func (s *memorySource) revision(ctx context.Context) (string, error) {
 	if err != nil || !os.SameFile(info, s.identity) {
 		return "", errMemory
 	}
-	if common, err := s.repository(ctx); err != nil || common != s.common {
+	if common, err := s.repository(ctx); err != nil || common != s.common || common != "" && !s.checkoutBound() {
 		return "", errMemory
 	}
 	if s.Kind == "directory" {

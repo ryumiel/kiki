@@ -140,6 +140,11 @@ when the same local branch contains the intended change in a descendant
 commit and no copy of the old blob remains. Hold ambiguous outcomes for
 reconciliation. Preserve Git history.
 
+After reconciliation, a fresh query through an independently authorized
+Git Secondary reads its own current HEAD, including a detached checkout.
+That checkout can still contain a document removed from Primary. Cite the
+Secondary and its revision. Earlier handles and queued answers stay expired.
+
 Local suppression cannot reach another host until synchronization. Rio reads
 the last locally synced branch and cannot detect remote changes ahead of it.
 The local recovery boundary does not itself publish, schedule maintenance or

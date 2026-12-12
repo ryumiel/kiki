@@ -108,6 +108,11 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 		}
 		return &memoryTurn{scope: scope, lookup: m}
 	}
+	// A replacement provider may resume the same Activity after a hold.
+	// Keep old queued output on its expired scope.
+	if s.memoryScope != nil && !s.memoryScope.valid() {
+		s.expireMemoryActivity()
+	}
 	if s.memoryScope == nil || s.memoryScope.activity != id {
 		s.memoryScope = &memoryScope{registry: s.memory, activity: id, audience: make(map[*voiceAttachment]bool)}
 		if s.operation != nil && s.operation.generalMemory != nil {

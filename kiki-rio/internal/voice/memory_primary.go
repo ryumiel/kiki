@@ -61,11 +61,11 @@ type primaryStore struct {
 // Resolve the small Git pointer files again at use, including for a
 // linked worktree. Checking the two directories separately misses retargeting.
 func (s *memorySource) checkoutBound() bool {
-	info := checkoutIdentity(s.Root, s.Kind == "directory")
-	return info != nil && s.commonInfo != nil && os.SameFile(info, s.commonInfo)
+	admin, info := checkoutIdentity(s.Root, s.Kind == "directory")
+	return admin != nil && s.checkoutInfo != nil && os.SameFile(admin, s.checkoutInfo) && info != nil && s.commonInfo != nil && os.SameFile(info, s.commonInfo)
 }
 
-func checkoutIdentity(root string, allowParent bool) fs.FileInfo {
+func checkoutIdentity(root string, allowParent bool) (fs.FileInfo, fs.FileInfo) {
 	dir := filepath.Join(root, ".git")
 	info, err := os.Lstat(dir)
 	for allowParent && os.IsNotExist(err) && filepath.Dir(root) != root {
@@ -74,33 +74,37 @@ func checkoutIdentity(root string, allowParent bool) fs.FileInfo {
 		info, err = os.Lstat(dir)
 	}
 	if err != nil {
-		return nil
+		return nil, nil
 	}
 	if info.Mode().IsRegular() {
 		data, err := readMetadata(dir, 32768)
 		name, ok := strings.CutPrefix(strings.TrimRight(string(data), "\r\n"), "gitdir: ")
 		if err != nil || !ok || name == "" {
-			return nil
+			return nil, nil
 		}
 		dir = resolveGitPath(root, name)
 	} else if !info.IsDir() {
-		return nil
+		return nil, nil
+	}
+	admin, err := os.Stat(dir)
+	if err != nil || !admin.IsDir() {
+		return nil, nil
 	}
 	data, err := readMetadata(filepath.Join(dir, "commondir"), 32768)
 	if err == nil {
 		name := strings.TrimRight(string(data), "\r\n")
 		if name == "" {
-			return nil
+			return nil, nil
 		}
 		dir = resolveGitPath(dir, name)
 	} else if !os.IsNotExist(err) {
-		return nil
+		return nil, nil
 	}
 	info, err = os.Stat(dir)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	return info
+	return admin, info
 }
 
 func resolveGitPath(dir, name string) string {

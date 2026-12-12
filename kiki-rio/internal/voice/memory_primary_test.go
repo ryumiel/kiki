@@ -151,9 +151,12 @@ func TestMemoryReconciledSecondary(t *testing.T) {
 	ref := &memorySource{ID: "notes", Kind: "git", Root: p.Root, Activity: "tour"}
 	r := memoryFixture(t, p, ref)
 	r.Limits.Millis = 60000
-	m := r.lookup("tour")
+	service := &voiceService{memory: r}
+	service.config.mode = "general"
+	service.activities.selection.id = "tour"
+	turn := service.admitMemory(&inputLease{})
+	m := turn.lookup
 	out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
-	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
 	if !turn.bindPrimary() || !m.verifyReply(t.Context(), out) || len(m.hits) != 1 {
 		t.Fatal(out)
 	}
@@ -176,8 +179,53 @@ func TestMemoryReconciledSecondary(t *testing.T) {
 	if provider.memoryValid() || turn.scope.valid() || m.verifyReply(t.Context(), delayed) || delayed["text"] != nil {
 		t.Fatal("old answer revived")
 	}
-	if r.lookup("tour") == nil {
-		t.Fatal("new lookup blocked")
+	fresh := service.admitMemory(&inputLease{})
+	if fresh == nil || fresh.scope == turn.scope || !fresh.scope.valid() {
+		t.Fatal("expired Activity scope reused")
+	}
+	result := fresh.lookup.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	if !fresh.bindPrimary() || !fresh.lookup.verifyReply(t.Context(), result) || len(fresh.lookup.hits) != 0 {
+		t.Fatal("fresh Activity lookup failed")
+	}
+}
+
+func TestMemoryDetachedSecondary(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	linked := filepath.Join(t.TempDir(), "linked")
+	memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
+	s := &memorySource{ID: "independent", Kind: "git", Root: linked}
+	r := memoryFixture(t, p, s)
+	base := memoryGit(t, p.Root, "rev-parse", "HEAD")
+	w, err := r.Sources[0].withdraw(t.Context(), base, "guide.md", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := r.lookup(""); m != nil {
+		for _, candidate := range m.sources {
+			if candidate.ID == s.ID {
+				t.Fatal("pending Secondary available")
+			}
+		}
+	}
+	memoryGit(t, p.Root, "rm", "guide.md")
+	memoryGit(t, p.Root, "commit", "-qm", "forget")
+	if err := r.Sources[0].reconcile(t.Context(), w, memoryGit(t, p.Root, "rev-parse", "HEAD")); err != nil {
+		t.Fatal(err)
+	}
+	turn := primarySearch(t, r, "bench", 1)
+	if hit := turn.lookup.hits[0]; hit.Source != s.ID || hit.Version != base {
+		t.Fatal("incorrect detached provenance")
+	}
+	another := filepath.Join(t.TempDir(), "another")
+	memoryGit(t, p.Root, "worktree", "add", "--detach", another)
+	pointer, err := os.ReadFile(filepath.Join(another, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, filepath.Join(linked, ".git"), string(pointer))
+	if _, err := r.Sources[1].revision(t.Context()); err == nil || turn.scope.valid() {
+		t.Fatal("switched worktree within same repository")
 	}
 }
 
