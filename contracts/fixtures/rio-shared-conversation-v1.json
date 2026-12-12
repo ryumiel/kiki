@@ -2,6 +2,86 @@
   "alpn": "kiki-rio-pair/1+conversation/1",
   "wire_cases": [
     {
+      "id": "general_settings_get",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "general_settings_get",
+        "request_id": 1
+      }
+    },
+    {
+      "id": "general_settings_put",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "general_settings_put",
+        "request_id": 2,
+        "expected_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "settings": {
+          "user_profile": "Call me Min",
+          "ai_persona": "Friendly",
+          "response_detail": "detailed"
+        }
+      }
+    },
+    {
+      "id": "general_settings_ok",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "general_settings_reply",
+        "request_id": 2,
+        "result": "ok",
+        "revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "settings": {
+          "user_profile": "Call me Min",
+          "ai_persona": "Friendly",
+          "response_detail": "detailed"
+        }
+      }
+    },
+    {
+      "id": "general_settings_conflict",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "general_settings_reply",
+        "request_id": 3,
+        "result": "conflict"
+      }
+    },
+    {
+      "id": "general_settings_private",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "general_settings_reply",
+        "request_id": 3,
+        "result": "forbidden",
+        "settings": {
+          "user_profile": "Call me Min",
+          "ai_persona": "Friendly",
+          "response_detail": "detailed"
+        }
+      }
+    },
+    {
+      "id": "general_settings_bad_revision",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "general_settings_put",
+        "request_id": 2,
+        "expected_revision": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "settings": {
+          "user_profile": "Call me Min",
+          "ai_persona": "Friendly",
+          "response_detail": "detailed"
+        }
+      }
+    },
+    {
       "id": "core_owner_notice_rejects_leading_zero",
       "direction": "client",
       "valid": false,

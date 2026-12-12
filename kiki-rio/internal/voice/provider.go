@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/general"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
@@ -87,6 +88,7 @@ type providerActionID struct {
 }
 
 type providerAction struct {
+	general *general.Snapshot
 	providerActionID
 	pcm               []byte
 	instructions      string

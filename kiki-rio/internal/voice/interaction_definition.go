@@ -1,6 +1,9 @@
 package voice
 
-import "github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+import (
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+)
 
 // providerInteraction captures application offers for the adapter to combine
 // with the admitted route definition at write time.
@@ -27,7 +30,20 @@ func (s *voiceService) providerInteraction(op *voiceOperation, action providerAc
 	action.defineInteraction = func(admitted *interaction.TurnContext) interaction.Definition {
 		input := turn
 		input.Context = admitted
-		return define(input)
+		if action.general == nil {
+			return define(input)
+		}
+		input.Preferences = nil
+		input.Preference = interaction.Preference{}
+		input.UseGeneralInstructions = false
+		d := define(input)
+		route, _ := action.route.(*dcsTurn)
+		if action.route == nil || route != nil && (route.base != nil || route.catalog != nil && route.catalog.generalActivity && !route.catalog.registered) {
+			d.Instructions = kikiapp.GeneralInstructions(action.general.Settings)
+		} else {
+			d.Instructions += kikiapp.ActivityDetail(action.general.Settings)
+		}
+		return d
 	}
 	return action
 }

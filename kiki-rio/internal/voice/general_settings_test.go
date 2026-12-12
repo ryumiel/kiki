@@ -1,0 +1,170 @@
+package voice
+
+import (
+	"net"
+	"strings"
+	"testing"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/general"
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+)
+
+type settingsListener struct {
+	*capabilityFixtureListener
+	current general.Snapshot
+}
+
+type settingsConn struct {
+	capabilityFixtureConn
+	store *settingsListener
+}
+
+func (l *settingsListener) Accept() (net.Conn, error) {
+	c, err := l.capabilityFixtureListener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return settingsConn{c.(capabilityFixtureConn), l}, nil
+}
+
+// Invoked only on the serialized voice service lane.
+func (c settingsConn) GeneralSettings(next *general.Snapshot) (general.Snapshot, string) {
+	if next != nil {
+		if next.Revision != c.store.current.Revision {
+			return general.Snapshot{}, "conflict"
+		}
+		c.store.current = general.Snapshot{Settings: next.Settings, Revision: newConversationID()}
+	}
+	return c.store.current, "ok"
+}
+
+func settingsFixture(ln net.Listener) net.Listener {
+	return &settingsListener{&capabilityFixtureListener{Listener: ln}, general.Snapshot{Revision: newConversationID(), Settings: general.Settings{Profile: "profile-A", Persona: "persona-A", Detail: "brief"}}}
+}
+
+func saveDuringInput(t *testing.T, p peer) {
+	t.Helper()
+	p.send(object{"type": generalGet, "request_id": 51})
+	a := readBaseFixture(p, "general_settings_reply")
+	if a["result"] != "ok" || a["settings"].(object)["ai_persona"] != "persona-A" {
+		t.Fatal(a)
+	}
+	b := object{"type": generalPut, "request_id": 52, "expected_revision": a["revision"], "settings": object{"user_profile": "profile-B", "ai_persona": "persona-B", "response_detail": "detailed"}}
+	p.send(b)
+	saved := readBaseFixture(p, "general_settings_reply")
+	if saved["result"] != "ok" || saved["revision"] == a["revision"] {
+		t.Fatal(saved)
+	}
+	b["request_id"] = 53
+	p.send(b)
+	if stale := readBaseFixture(p, "general_settings_reply"); stale["result"] != "conflict" || len(stale) != 3 {
+		t.Fatal(stale)
+	}
+}
+
+func checkPinned(t *testing.T, m object, marker, detail string) {
+	t.Helper()
+	instructions, _ := m["instructions"].(string)
+	for _, part := range []string{"profile-" + marker, "persona-" + marker, "a " + detail + " answer", "explicit detail requests", "Neither User Profile nor AI Persona is a request", "actual request and eligible conversation context", "If the request needs a tool", "Change activities only on an explicit request"} {
+		if strings.Count(instructions, part) != 1 {
+			t.Fatalf("missing or duplicated %q in %q", part, instructions)
+		}
+	}
+	if strings.Contains(instructions, "legacy") || strings.Contains(instructions, "Keep responses brief") ||
+		marker == "B" && (strings.Contains(instructions, "profile-A") || strings.Contains(instructions, "persona-A") || strings.Contains(instructions, "a brief answer")) {
+		t.Fatal(instructions)
+	}
+}
+
+func TestGeneralFallbackIgnoresClientSettings(t *testing.T) {
+	s := &voiceService{config: serviceConfig{mode: "general", generalInstructions: true}}
+	op := &voiceOperation{state: conversation{prompts: object{"user_profile": "legacy"}}}
+	value := general.Snapshot{Revision: newConversationID(), Settings: general.Settings{Profile: "profile-B", Persona: "persona-B", Detail: "detailed"}}
+	for _, result := range []*realtimeToolReply{nil, {callID: "continue"}} {
+		action := s.providerInteraction(op, providerAction{general: &value, rioResult: result})
+		d := action.defineInteraction(nil)
+		checkPinned(t, object{"instructions": d.Instructions}, "B", "detailed")
+	}
+}
+
+func TestGeneralInvalidUpdates(t *testing.T) {
+	revision := newConversationID()
+	for _, bad := range []object{
+		{"user_profile": "x", "ai_persona": "", "response_detail": "verbose"},
+		{"user_profile": nil, "ai_persona": "", "response_detail": "brief"},
+		{"user_profile": "", "response_detail": "brief"},
+		{"user_profile": "", "ai_persona": "a\x00b", "response_detail": "brief"},
+		{"user_profile": "", "ai_persona": strings.Repeat("가", 683), "response_detail": "brief"},
+		{"user_profile": "", "ai_persona": "", "response_detail": "brief", "extra": true},
+	} {
+		if _, ok := decodeGeneralUpdate(object{"type": generalPut, "request_id": 1, "expected_revision": revision, "settings": bad}); ok {
+			t.Fatal("accepted invalid settings")
+		}
+	}
+}
+
+func TestGeneralEnvelopeRequiresSharedTransportAndUniqueFields(t *testing.T) {
+	get := []byte("{\"type\":\"general_settings_get\",\"request_id\":1}")
+	if _, err := decodeShared(get, false); err == nil {
+		t.Fatal("accepted outside the shared transport")
+	}
+	for _, raw := range []string{
+		"{\"type\":\"general_settings_get\",\"request_id\":1,\"request_id\":2}",
+		"{\"type\":\"general_settings_put\",\"request_id\":2,\"expected_revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"settings\":{\"ai_persona\":\"a\",\"ai_persona\":\"b\"}}",
+		"{\"type\":\"general_settings_put\",\"request_id\":2,\"expected_revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"settings\":{\"ai_persona\":\"\\ud800\"}}",
+	} {
+		if _, err := decodeShared([]byte(raw), true); err == nil {
+			t.Fatal("accepted malformed request")
+		}
+	}
+}
+
+// These are execution checks. The recording provider selects a tool, so the
+// test makes no claim about a live model's understanding of the transcript.
+func TestGeneralExecutionChecks(t *testing.T) {
+	for _, scenario := range []string{"valid", "unoffered", "bounds", "extra", "revoked", "retired", "stale", "duplicate"} {
+		t.Run(scenario, func(t *testing.T) {
+			revoked := make(chan struct{})
+			p := &voiceAttachment{epoch: &deliveryEpoch{}, attachment: &attachment{shared: true, hello: true, ready: true}, capabilityEnrollment: capabilityEnrollment{revoked: revoked}}
+			op := &voiceOperation{ctx: t.Context(), writes: make(chan providerAction, 2)}
+			base := &baseDefinition{author: &baseAuthor{ctx: t.Context(), peer: p}, general: true,
+				primitives: map[string]string{"start": "elapsed_timer_start", "stop": "elapsed_timer_cancel"},
+				definition: interaction.Definition{LocalProposals: map[string]interaction.ProposalCategory{"start": interaction.ConversationProposal, "stop": interaction.ConversationProposal}}}
+			g := &generation{base: base, origin: p, epoch: p.epoch}
+			s := &voiceService{operation: op, current: p, generation: g}
+			call := &dcsToolCall{CallID: "first", Name: "start", Arguments: "{\"duration_seconds\":300}"}
+			switch scenario {
+			case "unoffered":
+				call.Name = "other"
+			case "bounds":
+				call.Arguments = "{\"duration_seconds\":0}"
+			case "extra":
+				call.Arguments = "{\"duration_seconds\":300,\"extra\":true}"
+			case "revoked":
+				close(revoked)
+			case "retired":
+				g.retired = true
+			case "stale":
+				call.Name = "stop"
+				call.Arguments = "{\"timer_id\":\"retired\"}"
+			}
+			s.dispatchRioConversationTool(g, call)
+			if scenario == "duplicate" {
+				s.dispatchRioConversationTool(g, call)
+			}
+			for _, timer := range op.realTimers {
+				timer.Stop()
+			}
+			if scenario == "valid" || scenario == "duplicate" {
+				if len(op.realTimers) != 1 || len(op.writes) != 1 {
+					t.Fatal("timer was not executed exactly once")
+				}
+			} else if len(op.realTimers) != 0 {
+				t.Fatal("denied proposal created a timer")
+			}
+			if scenario == "stale" && (<-op.writes).rioResult.output["result"] != "not_found" {
+				t.Fatal("stale timer accepted")
+			}
+		})
+	}
+}

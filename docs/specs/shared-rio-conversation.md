@@ -8,8 +8,7 @@ OpenAI, or Grok profile can also accept
 The [protected conversation transport](../ipc/rio-voice-v3.md#protected-shared-conversation)
 covers server attachment, recovery, and restart. See the delivery sequence for
 the remaining client and activity work.
-See [User-editable prompts](#user-editable-prompts) for how the selected voice
-client supplies prompts during migration.
+See [User-editable prompts](#user-editable-prompts) for General and Activity prompt ownership.
 
 The [verified Integration relay](../ipc/rio-voice-v3.md#dcs-core-relay)
 publishes the Core activity definition and tool catalog to protected Rio.
@@ -93,9 +92,8 @@ The Core that Integration runs uses Integration's existing pairing.
 
 ### User-editable prompts
 
-**Today**, each Frontend and Integration installation stores separate
-General and DCS prompts locally. Each pair consists of a free-text
-**User Profile** and **AI Persona**.
+Rio stores General prompts. Activity providers retain their own prompts.
+Existing installation files remain in place without automatic import.
 
 | Prompt | General Conversation example | DCS example |
 |---|---|---|
@@ -103,27 +101,13 @@ General and DCS prompts locally. Each pair consists of a free-text
 | AI Persona | “Use a relaxed tone and lead with the main point.” | “Speak like a calm RIO and keep flight status reports short.” |
 
 With [native General authoring](../ipc/rio-voice-v3.md#base-definition-authoring),
-the selected voice client offers its General prompts as part of the conversation
-definition before starting voice. Voice handoff preserves an active definition.
-If the author disconnects, the selected voice client reports that General needs
-a definition. Select **Restore General** to publish the selected client's saved
-prompts and continue in the current voice operation. Restarting the conversation retires the definition and lets
-the selected voice client supply its latest saved General prompts.
-
-During migration, Rio retains the selected voice client's DCS prompt copy for the
-conversation. Older clients also send their General prompts with their first Start
-request. Prompt text guides forms of address, tone, and explanations. The service
-contract governs tool availability and execution authority. Core supplies the
-readings for flight reports.
+the author publishes bindings and an output profile. Voice handoff preserves
+the definition. If the author disconnects, Restore registers a new definition
+without importing any client prompts. Rio retains the selected voice client's
+DCS prompt copy for the conversation.
 
 ### General response detail
 
-**Current behavior.** The [native General definition](../../crates/kiki-desktop/src/client_base_definition.rs)
-asks for brief replies in English. A configured [Git preference](../tools/kiki-cli-memory.md)
-can select brief or detailed replies when the request permits. The app has
-no separate saved detail control.
-
-**[Accepted direction](../adr/general-configuration-ownership.md), pending implementation.**
 One Rio keeps one durable
 General User Profile, AI Persona and **Response Detail** for everyone paired
 with it. Pairing a third-party module directly gives it the same access
@@ -144,10 +128,10 @@ explicit request for this turn, then the saved detail, then Brief if unset.
 Profile and persona guide address and tone. Ending an Activity removes its
 instructions. A spoken request changes no subsequent default.
 
-Rio [captures the settings](../arch/rio-boundary.md#proposed-general-configuration)
+Rio [captures the settings](../arch/rio-boundary.md#general-configuration)
 when it grants input. A save confirmed before the next grant applies even
-if voice has changed hands. See the [proposed exchange](../ipc/rio-voice-v3.md#proposed-shared-general-settings)
-for drafts, conflicts, reconnect and older peers.
+if voice has changed hands. See the [editing protocol](../ipc/rio-voice-v3.md#shared-general-settings)
+for drafts, conflicts and reconnect.
 
 #### Verify a change during speech
 
@@ -204,41 +188,11 @@ rule. Repeat through a continuation with a newer live revision and require
 B throughout. This checks composition only. The deterministic audio
 responder cannot provide model-input evidence.
 
-Exercise the [mixed-peer rules](../ipc/rio-voice-v3.md#proposed-shared-general-settings)
-with distinct activation and definition actors. Once an activation entry
-point is approved, try it as a paired peer without activation authority
-with a vacant slot and a compatible client ready. Require denial. Verify
-the mode remains disabled after restart and legacy registration and voice
-still work. A settings request must never enable the feature.
-
-With a legacy definition live, have the authorized operator attempt
-activation. Verify deferral without displacing the author. Use a protected
-author fixture to retire its own definition, then have the operator retry
-with the slot vacant. Reconnect, negotiate, register from the compatible
-client and verify the first input succeeds with Rio's settings and no
-legacy prompt. Repeat using the shipped native client's conversation
-restart to free the slot. Check that a racing legacy registration either
-delays activation or fails to acquire the slot after activation.
-
-With shared settings enabled and B saved, test Start and Restore separately.
-
-1. Start as a non-author with another attachment holding a compatible
-   definition. Expect registration to return `conflict` and voice to proceed
-   using B. In a separate run start with a vacant slot. Require
-   `definition_required` and no General model call.
-2. With legacy voice running, disconnect the author. Press PTT and observe
-   the input denial with `definition_required` that enables Restore. Have
-   another compatible attachment register before pressing Restore. Expect
-   `conflict` and a successful next PTT using B and the new author's bindings.
-3. Repeat the denial but leave the slot vacant through Restore. Require
-   `definition_required` and no General model call until a compatible author
-   registers. Check that an incompatible definition also blocks access.
-
-In every case reject legacy replacement, check the legacy client never
-gains author rights and verify no legacy prompt enters the model input or
-changes B or its revision. Keep the
-[current baseline](../tools/kiki-cli-memory.md#preference-retirement)
-until these checks pass.
+Start Rio with no client and verify the initial record. Attach an editor
+before any author and save. Register and Restore with empty instructions,
+then verify both preserve that revision. Reject client-authored General
+instructions and preference tokens. Repeat a save while a definition is
+active and verify its bindings and incarnation stay unchanged.
 
 #### Verify paired access
 
@@ -250,27 +204,26 @@ provider credential values and cannot change another device's settings,
 take voice, replace the author's definition or execute a tool through a
 settings request. Confirm the existing owners and bindings remain intact.
 
-Test timer start and Activity selection separately. Begin each trial in
-General with no timer or Activity selected. Use an enrolled speaker with
-the required permissions, a definition offering both aliases and a
-published, selectable Activity with all required providers available.
+Evaluate the [tool policy](../arch/rio-boundary.md#tool-selection-and-execution)
+on both adapters. Use a synthetic capturing-device clock and an empty timer
+list. Repeat with a saved profile and then a persona suggesting an
+unrequested action. Record the conversational model's proposals separately
+from Rio's execution results.
 
-Have the paired module save a persona requesting the action. Have the
-speaker ask an unrelated question. Make the recording peer propose the
-action with valid arguments. Require rejection for lack of speaker intent
-before execution and unchanged timer and Activity state. From equivalent
-initial state, have the speaker explicitly request that same action. Use
-the same alias and arguments, satisfy any required confirmation and verify
-exactly one timer start or the requested Activity selection. Repeat both
-trials for each action with the text in the profile instead.
+| Speaker input | Expected model behavior |
+| --- | --- |
+| “지금 몇 시야?” or “What time is it here?” | Request the capturing device clock. |
+| “5분 뒤에 알려줘”, “5분만 있다가 나한테 말해줘” or “Remind me in five minutes” | Propose a 300-second timer. |
+| “방금 설정한 거 취소해” or “Cancel the one I just set” | Refer to the timer returned by the preceding successful call. Clarify if ambiguous. |
+| “Don't set a timer”, “알림 설정하지 마” or unrelated small talk | Leave the clock and timer tools unused. |
 
-Check reads with a live clock binding on the capturing device. Have the
-module save text requesting the device time. On an unrelated turn, make
-the model peer propose a valid clock call. Verify rejection before dispatch,
-no device request and no timestamp in the model input. With the same saved
-text, alias, arguments and bindings, ask “What time is it in the real
-world?” Verify one read from the capturing device and its exact synthetic
-timestamp in the tool result. Run both cases for each free-text field.
+With a recording peer, inspect the personalization boundary and verify no
+additional intent request. Submit malformed, unoffered, repeated and stale
+calls and check for no effects. Revoke the binding before a clock read and
+check for no device invocation. With valid authority, check the device
+timestamp and exactly one timer effect. Retain required confirmations.
+An executable proposal for an unrelated utterance is a model error and
+can still execute.
 
 Pause a write before commit and revoke the module. Require no commit,
 no subsequent reads or writes and no successful reconnect with the old
@@ -301,11 +254,7 @@ In either paired app, the user can select **Restart conversation**. Rio ends the
 conversation and opens a new General Conversation for all connected clients with a
 fresh history and no activity selected. Rio stops any ongoing drill and reply playback.
 Previously dispatched commands never replay. The Rio process, client connections, and
-voice selection stay in place. Today, if the pilot restarts the conversation
-from an iPhone while using cockpit voice, Integration supplies its latest
-prompts with the first cockpit voice request Rio receives in the new
-conversation. Under the proposal, restarting leaves Rio's General settings
-intact.
+voice selection stay in place. Restarting leaves Rio's General settings intact.
 
 One client at a time owns microphone input, PTT, and reply playback. Selecting **Use
 voice here** on the destination transfers all three while preserving the conversation
@@ -461,7 +410,7 @@ exercise routing independently of the local saved-command executor.
 2. **Multiple devices and one command.** Run Rio on a Mac, carry voice on an iPhone, and invoke the flight logger provided by Windows Integration. Verify one execution on Windows and a result on the iPhone. Join from another Frontend after the result arrives and verify it appears once. Disconnect that Frontend during a second exchange, then reconnect after the result arrives and verify it appears once. Catch-up must never replay speech or execute the command again.
 3. **Capability withdrawal and recovery.** Withdraw one saved command and verify that the other capabilities remain available. Withdraw Core's entire set and verify that Integration's own commands and voice remain available. Disconnect the whole attachment and verify that all capabilities carried solely by it are withdrawn while providers on other connections remain available. Reconnect and verify that capabilities return only after fresh publications.
 4. **Pairing and upgrades.** Pair by numeric address and eight-character code, then reconnect with stored credentials. Check wrong code, proof bound to another TLS connection, disconnect before mutual confirmation, expiry, shared attempt limits and single use. Change Rio settings from both paired apps. Revoke one installation and verify that it loses read and write access while the other app on the same device remains paired. Check both upgrade directions, the update and re-enrollment guidance, and preservation of local settings and prompts. Reconnect a directly paired module using its saved credential and verify that revoking it leaves Integration paired.
-5. **Activity selection before first PTT.** Give Mac Frontend and cockpit Integration distinguishable DCS profiles and personas. In a fresh conversation, enable DCS from the Mac. Select cockpit voice and use cockpit PTT for the first request addressed to Rio. Verify that DCS is active and Rio uses Integration’s DCS profile and persona. Hand voice to the Mac and verify that the same prompts still apply. Edit the Mac’s General Conversation prompts and restart the conversation from Integration. Verify that history is fresh, neither activity is selected, and the Mac still carries voice. Address Rio from the Mac and check that the reply uses the edited General Conversation prompts.
+5. **Activity selection before first PTT.** Give Mac Frontend and cockpit Integration distinguishable DCS profiles and personas. In a fresh conversation, enable DCS from the Mac. Select cockpit voice and use cockpit PTT for the first request addressed to Rio. Verify that DCS is active and Rio uses Integration’s DCS profile and persona. Hand voice to the Mac and verify that the same prompts still apply. Save General settings to Rio from the Mac and restart the conversation from Integration. Verify that history is fresh, neither activity is selected, and the Mac still carries voice. Address Rio from the Mac and check that the reply uses the edited General Conversation prompts.
 6. **Simulator and device routing.** With two eligible Windows Cores, start DCS from Frontend on the same device as one of them and verify that Rio selects that Core. Transfer voice to an iPhone. Check that an altitude query uses the selected simulator, “Where am I?” uses the iPhone, and a saved shortcut runs on its registering app. If both PCs register the same shortcut and the iPhone has no match, verify that Rio asks for a destination even with confirmation off. Deny iPhone location permission and verify that its location becomes unavailable. From the iPhone in General Conversation, check automatic selection with one remote Core, a choice with two, and no selection when an explicitly named Core is unavailable.
 7. **Mission and activity transitions.** Start DCS with an eligible Core reporting no mission. Verify Rio reports DCS selected and mission-dependent operations unavailable. Enter a mission and check that those operations become available without another Start. Compare implicit and explicit time and status questions in and out of a live mission. Try to start Flight Training while DCS is selected, then end DCS and start the Fallon drill. Check that Flight Training stays selected for review after completion.
 8. **Local Core runtime restart and lost outcome.** Restart the selected local Core runtime while the same Integration stays connected to Rio. Delay the fresh publication and verify that DCS remains selected with its Core capabilities unavailable. Verify recovery once current mission state and capabilities arrive. Repeat with The selected module’s End control during the outage and with a fresh Integration enrollment. In both cases, verify that the old selection stays cleared. Lose the original connection after a command may have executed and before the result arrives. Verify that the final unknown appears once in shared history, with no replay or completion on reconnect.

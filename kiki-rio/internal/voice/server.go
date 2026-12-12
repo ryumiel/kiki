@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/general"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
@@ -313,6 +314,7 @@ type providerWriteFailure struct {
 }
 
 type inputLease struct {
+	general          *general.Snapshot
 	clientTurn       *clientActivityTurn
 	base             *baseDefinition
 	activityRevision uint64
@@ -388,6 +390,7 @@ type voiceOperation struct {
 }
 
 type generation struct {
+	baseCallHandled        bool
 	base                   *baseDefinition
 	cancelActivitySpeech   context.CancelFunc
 	clientTurn             *clientActivityTurn
@@ -819,6 +822,12 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 	}
 	if cmd.kind == privateTaskRequest {
 		if s.handlePrivateTask(p, cmd.data) != nil {
+			s.detach(p)
+		}
+		return
+	}
+	if cmd.kind == generalGet || cmd.kind == generalPut {
+		if p.handleGeneral(cmd) != nil {
 			s.detach(p)
 		}
 		return
@@ -1556,6 +1565,10 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 			state.prompts, _ = s.shared.promptSets[s.config.mode].(object)
 		}
 	}
+	if _, paired := p.conn.(generalStore); s.config.mode == "general" && (paired || s.config.clientPolicy) {
+		state.prompts = nil
+		delete(s.shared.promptSets, "general")
+	}
 	p.rejectedHealthRequests = nil
 	lifetime := s.ctx
 	if activityOwner != nil {
@@ -1945,6 +1958,16 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	if s.baseTurnApplies(p) {
 		base = s.activeBaseDefinition()
 	}
+	var captured *general.Snapshot
+	if store, ok := p.conn.(generalStore); ok && p.shared {
+		current, result := store.GeneralSettings(nil)
+		if result != "ok" {
+			return false
+		}
+		captured = &current
+	} else if s.config.clientPolicy || base != nil && base.general {
+		captured = &general.Snapshot{Settings: general.Settings{Detail: "brief"}}
+	}
 	s.fenceClientActivityCapture(p)
 	if s.config.immediate != nil && base == nil {
 		return true
@@ -1955,12 +1978,12 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	s.nextToken++
 	routing, _ := c.data["context"].(map[string]any)
 	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch,
-		routing: routing, base: base, activityRevision: s.activities.selectionRevision}
+		general: captured, routing: routing, base: base, activityRevision: s.activities.selectionRevision}
 	if base != nil && base.general && p.capabilityAccess() {
 		s.input.clock = p.deviceClock()
 	}
 	s.sendBaseAdmission(base, s.input.token, s.input.utterance)
-	if capture := s.config.turnPolicy.Capture; capture != nil && s.config.mode == "general" && s.input.base == nil {
+	if capture := s.config.turnPolicy.Capture; captured == nil && capture != nil && s.config.mode == "general" && s.input.base == nil {
 		s.input.preference = capture()
 	}
 	waiting := s.operation.interrupt.waiting
@@ -2062,7 +2085,7 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	}
 	// Commit-driven providers receive the admitted turn's tools before input is released.
 	s.operation.writes <- providerAction{
-		providerActionID: id, dispatch: in.transitionDispatch, cutoff: in.cutoff, route: route,
+		general: in.general, providerActionID: id, dispatch: in.transitionDispatch, cutoff: in.cutoff, route: route,
 		timerTools: dcs != nil && dcs.base == nil && s.config.respondsOnCommit,
 	}
 }
@@ -2177,6 +2200,9 @@ func (s *voiceService) expireInput() {
 }
 
 func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvider) {
+	// The ordered provider lane owns one committed input across its continuations.
+	var pinned *general.Snapshot
+	var turn uint64
 	for {
 		select {
 		case <-op.ctx.Done():
@@ -2232,6 +2258,12 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				return
 			}
 			if action.kind == providerCreate || action.kind == providerCommit {
+				if action.kind == providerCommit {
+					turn, pinned = action.turn, action.general
+				}
+				if action.turn == turn {
+					action.general = pinned
+				}
 				action = s.providerInteraction(op, action)
 			}
 			err := stream.writeAction(op.ctx, action)

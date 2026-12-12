@@ -123,6 +123,9 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 		case definition.Revision == "" && !admitted.AllowApplicationOffers:
 			// A withdrawn definition cannot offer its old tools.
 			definition = interaction.Definition{Tools: []object{}}
+		case !admitted.AllowApplicationOffers && action.general != nil && action.defineInteraction != nil:
+			// Keep the registered offers unchanged when only personalization applies.
+			definition.Instructions = action.defineInteraction(admitted).Instructions
 		case admitted.AllowApplicationOffers && action.defineInteraction != nil:
 			definition = action.defineInteraction(admitted)
 		}

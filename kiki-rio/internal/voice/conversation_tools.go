@@ -16,7 +16,13 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 	arguments := []byte(call.Arguments)
 	applicationTool := op.application != nil && op.application.OwnsLocalTool(call.Name)
 	if g.base != nil {
-		if g.base.author.active() && g.base.definition.LocalProposals[call.Name] == interaction.ConversationProposal &&
+		// The registered definition offers its primitives only on the initial
+		// response. Consume the offer before any effect or asynchronous read.
+		if g.baseCallHandled {
+			return
+		}
+		g.baseCallHandled = true
+		if p.capabilityEnrollment.active() && !pairingRevoked(p.conn) && g.base.author.active() && g.base.definition.LocalProposals[call.Name] == interaction.ConversationProposal &&
 			uniqueVoiceFields(arguments) && json.Unmarshal(arguments, &args) == nil && args != nil {
 			if reply := s.runBasePrimitive(g, call, args); reply != nil {
 				result = reply
