@@ -221,11 +221,8 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		return p.writeToolReply(ctx, &realtimeToolReply{callID: a.programReceipt, output: object{"result": "proposal_only"}})
 	}
 	route := a.route
-	if a.memory != nil && a.rioResult != nil {
-		if !a.memory.scope.valid() || !a.memory.lookup.verifyReply(a.memory.ctx, a.rioResult.output) {
-			return context.Canceled
-		}
-		a.memoryEnabled = a.memory.lookup.available()
+	if a.memory != nil && !a.memory.scope.valid() {
+		return context.Canceled
 	}
 	m := object{"event_id": inputEventID(a.providerActionID)}
 	create := realtimeCreate{route: route, token: a.turn,
@@ -453,6 +450,27 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if a.memory != nil && !a.memory.scope.valid() {
 		return context.Canceled
 	}
+	// Configuration and history cleanup can block on transport. Validate
+	// versions after those writes and before dispatching the tool result.
+	exhausted := false
+	if a.memory != nil && a.rioResult != nil {
+		if !a.memory.lookup.verifyReply(a.memory.ctx, a.rioResult.output) || !a.memory.scope.valid() {
+			return context.Canceled
+		}
+		if a.memoryEnabled && !a.memory.lookup.available() {
+			exhausted = true
+			a.memoryEnabled = false
+			create.readFollowup = false
+			if !p.grok {
+				response := m["response"].(object)
+				response["tools"], response["tool_choice"] = create.definition(a).Tools, "none"
+				raw, err = json.Marshal(m)
+				if err != nil {
+					return err
+				}
+			}
+		}
+	}
 	if started, err := claimRealtimeResponse(a, create.followup || create.memoryFollowup); !started {
 		return err
 	}
@@ -470,6 +488,11 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		}
 		if a.memory != nil && a.memory.scope.activity != "" {
 			p.memoryOutputs = append(p.memoryOutputs, a.rioResult.memoryID)
+		}
+		if exhausted && p.grok {
+			if err := p.configureGrokTurn(ctx, create.eventID()+"-exhausted", create.definition(a)); err != nil {
+				return err
+			}
 		}
 		if dcs != nil && dcs.base != nil && !dcs.base.author.active() {
 			return errBaseContinuationRetired

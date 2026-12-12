@@ -318,7 +318,7 @@ type providerWriteFailure struct {
 }
 
 type inputLease struct {
-	generalExchange  bool
+	generalExchange  uint64
 	commitContext    *memoryScope
 	memory           *memoryTurn
 	clientTurn       *clientActivityTurn
@@ -353,11 +353,12 @@ type inputLease struct {
 }
 
 type handoffFinal struct {
-	published, generalExchange bool
+	published       bool
+	generalExchange uint64
 }
 
 type pilotTurn struct {
-	generalExchange bool
+	generalExchange uint64
 	origin          *voiceAttachment
 	epoch           *deliveryEpoch
 	delivery        *deliveryEpoch
@@ -403,7 +404,7 @@ type voiceOperation struct {
 }
 
 type generation struct {
-	generalExchange        bool
+	generalExchange        uint64
 	memory                 *memoryTurn
 	memoryContext          *memoryScope
 	base                   *baseDefinition
@@ -2110,7 +2111,9 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 		in.dcs = dcs
 		in.memory = s.admitMemory(in)
 		in.commitContext = s.operation.memoryContext
-		in.generalExchange = s.config.mode == "general" && in.origin.shared && s.activities.selection.id == "" && in.clientTurn == nil && s.activities.unavailableClient == ""
+		if s.config.mode == "general" && in.origin.shared && s.activities.selection.id == "" && in.clientTurn == nil && s.activities.unavailableClient == "" {
+			in.generalExchange = in.token
+		}
 	}
 	route := dcs.providerRoute()
 	if in.clientTurn != nil {

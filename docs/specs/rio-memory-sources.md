@@ -63,8 +63,10 @@ permission matrix is required.
 
 Retire provider operations when Activity Start, End or owner loss requires
 it. Before using a replacement session, restore recent eligible General
-exchanges from that Conversation as quoted history. Rio may also retain a
-public Activity result once playback is confirmed. Exclude Activity-only
+exchanges from that Conversation in admitted turn order. Even a fully
+played Activity briefing can contain live details. For a successful public
+Activity check, restore only the capability identifier and its historical
+completion status. Exclude Activity speech, Activity-only
 instructions, live state, tool calls and results, private assessments and
 content derived from expired or replaced sources. Never repeat an action.
 New Conversation clears working context.
@@ -115,7 +117,7 @@ Start without Primary.
 | Search, read and continue under default limits. | The sixth call can run. A seventh cannot. Only Memory tools remain during lookup. |
 | Ask General for Green's lobby feature with a three-call override, two sources, two hits and 1 KiB of results. | List, search and read finish in one turn. Both hits survive. The answer cites `green`, `guide.md`, G, line 4 for “green clock”. A fourth call is denied. |
 | Ask “What color was it?” on the next turn. | Ordinary conversation and history retain Green's answer. |
-| End a client-authored Activity and ask “아까 그 문서” in the replacement session. | Model input contains the earlier General document exchange and a fully played public result. No expired excerpt, live detail or raw tool result returns. |
+| End a client-authored Activity and ask “아까 그 문서” in the replacement session. | Model input contains the earlier General document exchange and the identifier and completion status of a public Activity check. No expired excerpt, live detail or raw tool result returns. |
 | Replace a source after preparing context, then choose New Conversation. | The prepared text cannot be sent. The new Conversation starts without any earlier exchanges. |
 | Ask for Green in the Activity, then ask for Blue. | Green is undiscoverable. Blue can supply “blue bench” at B. No unrelated tool returns. |
 | Advance G after search, then replace Green under the same ID at G. | Neither the stale revision nor the retired generation can satisfy the original read. |

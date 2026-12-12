@@ -486,8 +486,7 @@ func (s *voiceService) clientActivityDrained(p *voiceAttachment) {
 		"request_id": o.request, "output_id": p.output, "samples": sent,
 	})
 	if o.transcript != nil {
-		// Only the public, fully played result is a conversational outcome.
-		// Keep its source provenance even if the operation is later replaced.
-		s.recordExchange(o.transcript, o.media.op.memoryContext, true)
+		// Playback confirms delivery, not permission to reuse a live briefing.
+		s.publishMemoryRecord(o.transcript, o.media.op.memoryContext)
 	}
 }

@@ -43,12 +43,12 @@ func (s sharedState) wire() object {
 }
 
 type sharedEvent struct {
-	working   bool // Rio-local eligibility, never serialized.
-	memory    *memoryScope
-	id        string
-	seq       uint64
-	payload   object
-	wireBytes int
+	workingTurn uint64 // Admitted order for model context only. Zero excludes the event.
+	memory      *memoryScope
+	id          string
+	seq         uint64
+	payload     object
+	wireBytes   int
 }
 
 func (e sharedEvent) wire(kind string) object {

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -560,9 +561,10 @@ func TestMemoryReplacementContext(t *testing.T) {
 		return object{"type": "transcript", "speaker": speaker, "text": text, "final": true}
 	}
 
-	s.recordExchange(transcript("rio", "The station guide describes a green clock."), ordinary, true)
+	s.recordExchange(transcript("rio", "The station guide describes a green clock."), ordinary, 1)
+	s.recordExchange(transcript("pilot", "Next question"), nil, 2)
 	s.publishSharedRecord(object{"type": "outcome", "record": object{"text": "raw tool result"}})
-	s.recordExchange(transcript("rio", "obsolete detail"), scoped, true)
+	s.recordExchange(transcript("rio", "obsolete detail"), scoped, 3)
 	s.memoryScope = scoped
 	op := &voiceOperation{cancel: func() {}, state: conversation{id: newConversationID()}}
 	p := &voiceAttachment{epoch: &deliveryEpoch{}, capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})},
@@ -573,8 +575,8 @@ func TestMemoryReplacementContext(t *testing.T) {
 	op.sharedID = s.shared.id
 	for _, late := range []struct {
 		id, text string
-		general  bool
-	}{{"general", "Find the station document.", true}, {"scoped", "late detail", false}} {
+		general  uint64
+	}{{"general", "Find the station document.", 1}, {"scoped", "late detail", 0}} {
 		s.pilot = &pilotTurn{origin: p, epoch: p.epoch, item: late.id, delivery: &deliveryEpoch{}, generalExchange: late.general}
 		if !s.retainHandoffPilotFinal(p) {
 			t.Fatal("handoff rejected")
@@ -582,9 +584,14 @@ func TestMemoryReplacementContext(t *testing.T) {
 		s.receivePilotFinal(providerFact{item: late.id, text: late.text})
 		s.receivePilotFinal(providerFact{item: late.id, text: "duplicate detail"})
 	}
-	p.delivery = &deliveryState{sent: 4, itemVerified: true, activityOutput: &clientActivityOutput{activity: a, media: a.media, transcript: transcript("rio", "Tour completed.")}}
+	p.delivery = &deliveryState{sent: 4, itemVerified: true, activityOutput: &clientActivityOutput{activity: a, media: a.media, transcript: transcript("rio", "live detail in a briefing")}}
 	p.delivery.complete.Store(true)
 	s.clientActivityDrained(p)
+	turn := &clientActivityTurn{activity: a, ctx: f.ctx}
+	s.generation = &generation{token: 3, clientTurn: turn, stop: func() {}}
+	call := &capabilityCall{activity: &clientActivityCall{turn: turn}, conversation: s.shared.id, operation: op.state.id, id: "1", selection: capabilitySelection{definition: object{"id": "tour-check"}}, timer: time.NewTimer(time.Minute)}
+	s.finishCapability(call, "executed", "capability_executed", object{"text": "raw tool detail"}, true)
+	s.generation = nil
 	s.current = nil
 	s.retireClientActivityOwner(p, false)
 	if s.operation != nil || scoped.valid() {
@@ -609,14 +616,17 @@ func TestMemoryReplacementContext(t *testing.T) {
 	defer s.end()
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	text := item["content"].([]any)[0].(object)["text"].(string)
-	if item["role"] != "user" || !strings.Contains(text, "station document") || !strings.Contains(text, "green clock") || !strings.Contains(text, "Tour completed.") || strings.Contains(text, "detail") || strings.Contains(text, "raw tool") {
+	if item["role"] != "user" || !strings.Contains(text, "station document") || !strings.Contains(text, "green clock") || !strings.Contains(text, "tour-check") || !strings.Contains(text, "executed") || strings.Contains(text, "detail") || strings.Contains(text, "raw tool") {
 		t.Fatal(item)
+	}
+	if strings.Index(text, "station document") > strings.Index(text, "green clock") || strings.Index(text, "green clock") > strings.Index(text, "Next question") {
+		t.Fatal("out of order", text)
 	}
 	if s.operation.memoryContext != ordinary {
 		t.Fatal("lost restored source provenance")
 	}
 	s.current = p
-	s.pilot = &pilotTurn{delivery: &deliveryEpoch{}, generalExchange: true, origin: p, epoch: p.epoch, item: "question"}
+	s.pilot = &pilotTurn{delivery: &deliveryEpoch{}, generalExchange: 4, origin: p, epoch: p.epoch, item: "question"}
 	// The same replacement socket receives the next spoken question.
 	pcm := testPCM(4, 1)
 	for _, kind := range []providerActionKind{providerAppend, providerCommit} {
@@ -713,5 +723,67 @@ func TestMemoryWorkerLifetime(t *testing.T) {
 	}
 	if ctx.Err() != nil {
 		t.Fatal("closed operation")
+	}
+}
+
+func TestMemoryAmbiguousGrant(t *testing.T) {
+	source := memoryStation(t, "blue", "blue bench")
+	name := memoryConfig(t, source)
+	memoryWrite(t, name, fmt.Sprintf(`{"sources":[{"id":"blue","root":%q,"kind":"directory","activity":"tour","Activity":""}]}`, source.Root))
+	if _, err := loadMemory(t.Context(), name); err == nil {
+		t.Fatal("ambiguous Activity became General")
+	}
+}
+
+type memoryEditSocket struct {
+	net.Conn
+	armed *atomic.Bool
+	path  string
+}
+
+func (c memoryEditSocket) Write(b []byte) (int, error) {
+	if c.armed.Swap(false) {
+		if err := os.WriteFile(c.path, []byte("changed"), 0600); err != nil {
+			return 0, err
+		}
+	}
+	return c.Conn.Write(b)
+}
+func TestMemoryGrokEditDuringConfiguration(t *testing.T) {
+	source := memoryStation(t, "blue", "blue bench")
+	r := memoryFixture(t, source)
+	m := r.lookup("")
+	m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	reply := m.call(t.Context(), "memory_read", `{"match":1}`)
+	if reply["citation"] == nil {
+		t.Fatal(reply)
+	}
+	connected := make(chan *realtimeProvider, 1)
+	var armed atomic.Bool
+	f := newRealtimeTransportFixture(t, nil, nil, func(cfg *serviceConfig) {
+		setup := cfg.setup
+		cfg.setup = func(ctx context.Context, o object) (streamingProvider, error) {
+			provider, err := setup(ctx, o)
+			if err == nil {
+				p := provider.(*realtimeProvider)
+				p.grok = true
+				connected <- p
+			}
+			return provider, err
+		}
+	}, realtimeTestTransport{wrapSocket: func(c net.Conn) net.Conn { return memoryEditSocket{c, &armed, filepath.Join(source.Root, "guide.md")} }})
+	beginOperation(realPeer(t, f.ln))
+	f.watch(f.peers)
+	p := <-connected
+	armed.Store(true)
+	turn := &memoryTurn{ctx: f.ctx, lookup: m, scope: &memoryScope{registry: r}}
+	err := p.writeAction(f.ctx, providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, memory: turn, memoryEnabled: true, memorySequence: 2, dispatch: &providerDispatch{}, rioResult: &realtimeToolReply{callID: "lookup", output: reply}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.wsCommand("session.update")
+	item := f.wsCommand("conversation.item.create")["item"].(object)
+	if item["output"] != `{"error":"stale"}` {
+		t.Fatal(item)
 	}
 }

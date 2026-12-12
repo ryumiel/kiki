@@ -289,8 +289,9 @@ another search.
 
 Ask about a section, then ask a follow-up in the same conversation.
 On replacement, a realtime session receives up to 16 KiB of recent eligible
-transcript entries, including fully played public Activity results. Activity
-instructions, raw tools and expired material stay out. Choose
+conversation entries. A completed public Activity check contributes only
+its identifier and success status. Activity speech, instructions, raw
+tools and expired material stay out. Choose
 **New Conversation** to start with empty working context.
 
 [Memory source behavior](../docs/specs/rio-memory-sources.md) describes

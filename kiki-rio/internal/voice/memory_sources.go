@@ -49,10 +49,35 @@ type memoryRegistry struct {
 	retired atomic.Bool
 }
 
+// Go's JSON struct binding folds names even with DisallowUnknownFields.
+// The operator and tool schemas use only lowercase ASCII keys. Check the
+// decoded names (including escaped letters) before binding any policy.
+func canonicalMemoryKeys(value any) bool {
+	switch v := value.(type) {
+	case map[string]any:
+		for key, child := range v {
+			if key == "" || strings.Trim(key, "abcdefghijklmnopqrstuvwxyz_") != "" || !canonicalMemoryKeys(child) {
+				return false
+			}
+		}
+	case []any:
+		for _, child := range v {
+			if !canonicalMemoryKeys(child) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func decodeMemory(data []byte, dst any) bool {
+	var fields map[string]any
+	if json.Unmarshal(data, &fields) != nil || fields == nil || !canonicalMemoryKeys(fields) {
+		return false
+	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	return uniqueVoiceFields(data) && uniqueCapabilityFields(data) && d.Decode(dst) == nil && d.Decode(new(any)) == io.EOF
+	return uniqueCapabilityFields(data) && d.Decode(dst) == nil
 }
 
 func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {

@@ -245,7 +245,10 @@ Rio requires acknowledged cleanup of affected provider items before conversation
 reuse, including queued announcements and voice handoff to a new listener.
 Rio owns working context across mandatory provider retirement. The
 [shared conversation owner](../../kiki-rio/internal/voice/shared_conversation.go)
-selects eligible final exchanges and fully played public Activity results.
+orders eligible General exchanges by admitted turn, independently of
+transcript arrival. For a public Activity check it may include the
+capability ID and completion status. It excludes the tool payload and
+Activity speech, which can describe live state.
 The replacement receives a bounded, quoted transcript before accepting
 input. Source-dependent answers keep their registration lifetime. A new
 Conversation clears this context with the shared history.

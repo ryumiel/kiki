@@ -248,6 +248,11 @@ func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 	if replacementOperation == nil || replacementOperation == operation {
 		t.Fatal("replacement did not receive a fresh voice operation")
 	}
+	restored := f.wsCommand("conversation.item.create")["item"].(object)
+	history := restored["content"].([]any)[0].(object)["text"].(string)
+	if restored["role"] != "user" || !strings.Contains(history, "workspace-status") || !strings.Contains(history, "executed") || strings.Contains(history, "clean") || strings.Contains(history, "workspace-call") || strings.Contains(history, "Use the published") {
+		t.Fatal(restored)
+	}
 	p.send(object{"type": "utterance_start", "request_id": 19, "operation_id": replacementOperation, "utterance_id": 2,
 		"interruption": object{"kind": "none"}})
 	read("reply", 19)
