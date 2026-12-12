@@ -165,17 +165,15 @@ func (s *voiceService) startMemory(g *generation, call *dcsToolCall) {
 	})
 }
 
-// Only the lookup worker can add hits. Bind before the first result
-// leaves the owner, then keep the same immutable revision for follow-ups.
+// A list or a negative search also depends on the current Primary.
+// Preserve this dependency when the provider continues or is replaced.
 func (t *memoryTurn) bindPrimary() bool {
-	for _, h := range t.lookup.hits {
-		if h.source == nil || h.source.primary == nil {
-			continue
-		}
+	m := t.lookup
+	if m.primary != nil {
 		if t.scope.primary == nil {
-			t.scope = &memoryScope{registry: t.scope.registry, primary: h.source, revision: h.Version}
+			t.scope = &memoryScope{registry: t.scope.registry, primary: m.primary, revision: m.revision}
 		}
-		if t.scope.primary != h.source || t.scope.revision != h.Version {
+		if t.scope.primary != m.primary || t.scope.revision != m.revision {
 			return false
 		}
 	}

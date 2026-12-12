@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 func primaryFixture(t *testing.T) *memorySource {
@@ -27,6 +29,86 @@ func primarySearch(t *testing.T, r *memoryRegistry, query string, want int) *mem
 		t.Fatalf("search %s: %v", query, out)
 	}
 	return turn
+}
+
+func TestMemoryPrimaryGuard(t *testing.T) {
+	t.Run("disabled offline", func(t *testing.T) {
+		p := &memorySource{ID: "away", Root: filepath.Join(t.TempDir(), "offline"), Branch: "main", Kind: "primary", Disabled: true}
+		r := memoryFixture(t, p, memoryStation(t, "other", "safe"))
+		primarySearch(t, r, "safe", 1)
+	})
+	t.Run("worktree pointer", func(t *testing.T) {
+		p := primaryFixture(t)
+		linked := filepath.Join(t.TempDir(), "linked")
+		memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
+		p.Root = linked
+		turn := primarySearch(t, memoryFixture(t, p), "bench", 1)
+		other := primaryFixture(t)
+		memoryWrite(t, filepath.Join(linked, ".git"), "gitdir: "+filepath.ToSlash(filepath.Join(other.Root, ".git"))+"\n")
+		if turn.scope.valid() {
+			t.Fatal("old checkout still eligible")
+		}
+	})
+	t.Run("shared lock", func(t *testing.T) {
+		p := primaryFixture(t)
+		p.Permission = "read_write"
+		a := memoryFixture(t, p).Sources[0]
+		b := memoryFixture(t, p).Sources[0]
+		base := memoryGit(t, p.Root, "rev-parse", "HEAD")
+		w, err := a.withdraw(t.Context(), base, "guide.md", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		memoryGit(t, p.Root, "rm", "guide.md")
+		memoryGit(t, p.Root, "commit", "-qm", "remove")
+		head := memoryGit(t, p.Root, "rev-parse", "HEAD")
+		lock, err := bolt.Open(filepath.Join(a.common, pendingName+".lock"), 0600, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = b.reconcile(t.Context(), w, head)
+		if e := lock.Close(); e != nil {
+			t.Fatal(e)
+		}
+		if err == nil || b.primaryCurrent(head) {
+			t.Fatal("concurrent reconciler cleared hold")
+		}
+		if err = a.reconcile(t.Context(), w, head); err != nil {
+			t.Fatal(err)
+		}
+		memoryWrite(t, filepath.Join(p.Root, "next.md"), "next")
+		memoryGit(t, p.Root, "add", ".")
+		memoryGit(t, p.Root, "commit", "-qm", "next")
+		next, err := a.withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "next.md", "")
+		if err != nil || b.reconcile(t.Context(), w, head) == nil || !a.canPublish(next) {
+			t.Fatal("newer hold lost", err)
+		}
+	})
+	t.Run("delayed list", func(t *testing.T) {
+		p := primaryFixture(t)
+		p.Permission = "read_write"
+		r := memoryFixture(t, p)
+		m := r.lookup("")
+		list := m.call(t.Context(), "memory_list", "{}")
+		turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
+		if !turn.bindPrimary() || len(list["sources"].([]object)) != 1 {
+			t.Fatal(list)
+		}
+		_, err := r.Sources[0].withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "guide.md", "")
+		if err != nil || turn.scope.valid() || m.verifyReply(t.Context(), list) {
+			t.Fatal("withdrawn list", err)
+		}
+	})
+	t.Run("empty search", func(t *testing.T) {
+		p := primaryFixture(t)
+		r := memoryFixture(t, p)
+		turn := primarySearch(t, r, "added", 0)
+		memoryWrite(t, filepath.Join(p.Root, "guide.md"), "added")
+		memoryGit(t, p.Root, "commit", "-qam", "sync")
+		if turn.scope.valid() {
+			t.Fatal("replayed empty result")
+		}
+	})
 }
 
 func TestMemoryPrimarySync(t *testing.T) {
@@ -64,7 +146,7 @@ func TestMemoryPrimarySync(t *testing.T) {
 	}
 	memoryWrite(t, filepath.Join(root, "guide.md"), "green clock")
 	memoryGit(t, root, "commit", "-qam", "user edit")
-	if history.restore(t.Context(), nil) == nil || turn.scope.valid() || !turn.lookup.verifyReply(t.Context(), result) || result["text"] != nil {
+	if history.restore(t.Context(), nil) == nil || turn.scope.valid() || turn.lookup.verifyReply(t.Context(), result) || result["text"] != nil {
 		t.Fatal("replayed a stale result")
 	}
 	if h := s.workingHistory(op); strings.Contains(h.text, "red") || !strings.Contains(h.text, "other") {

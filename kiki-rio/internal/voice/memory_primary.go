@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"sync/atomic"
+	"time"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 // Local recovery belongs to the checkout's common Git directory. It survives
@@ -22,8 +24,60 @@ const pendingName = "rio-primary-pending.json"
 type primaryStore struct {
 	identity fs.FileInfo
 	registry *memoryRegistry
-	mu       sync.Mutex
-	failed   atomic.Bool
+
+	failed atomic.Bool
+}
+
+// Resolve the small Git pointer files again at use, including for a
+// linked worktree. Checking the two directories separately misses retargeting.
+func (s *memorySource) checkoutBound() bool {
+	dir := filepath.Join(s.Root, ".git")
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return false
+	}
+	if info.Mode().IsRegular() {
+		data, err := readMetadata(dir, 32768)
+		name, ok := strings.CutPrefix(strings.TrimRight(string(data), "\r\n"), "gitdir: ")
+		if err != nil || !ok || name == "" {
+			return false
+		}
+		dir = resolveGitPath(s.Root, name)
+	} else if !info.IsDir() {
+		return false
+	}
+	data, err := readMetadata(filepath.Join(dir, "commondir"), 32768)
+	if err == nil {
+		name := strings.TrimRight(string(data), "\r\n")
+		if name == "" {
+			return false
+		}
+		dir = resolveGitPath(dir, name)
+	} else if !os.IsNotExist(err) {
+		return false
+	}
+	info, err = os.Stat(dir)
+	return err == nil && os.SameFile(info, s.primary.identity)
+}
+
+func resolveGitPath(dir, name string) string {
+	if filepath.IsAbs(name) {
+		return filepath.Clean(name)
+	}
+	return filepath.Join(dir, name)
+}
+
+// All Rio processes using this common Git directory must serialize
+// creation and compare-and-remove, even across registry replacement.
+func (s *memorySource) lockRecovery() (*bolt.DB, error) {
+	if !s.maintainable() || !s.checkoutBound() {
+		return nil, errMemory
+	}
+	path := filepath.Join(s.common, pendingName+".lock")
+	if info, err := os.Lstat(path); err == nil && !info.Mode().IsRegular() || err != nil && !os.IsNotExist(err) {
+		return nil, errMemory
+	}
+	return bolt.Open(path, 0600, &bolt.Options{Timeout: 250 * time.Millisecond})
 }
 
 func primaryPath(path string) bool {
@@ -59,7 +113,7 @@ func (s *memorySource) primaryHead(rev string) bool {
 		return false
 	}
 	info, err := os.Stat(s.common)
-	if err != nil || !os.SameFile(info, s.primary.identity) {
+	if err != nil || !os.SameFile(info, s.primary.identity) || !s.checkoutBound() {
 		return false
 	}
 	ref := "refs/heads/" + s.Branch
@@ -85,7 +139,10 @@ func (s *memorySource) primaryHead(rev string) bool {
 }
 
 func (s *memorySource) metadata(name string, limit int64) ([]byte, error) {
-	path := filepath.Join(s.common, name)
+	return readMetadata(filepath.Join(s.common, name), limit)
+}
+
+func readMetadata(path string, limit int64) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
@@ -149,8 +206,11 @@ func (s *memorySource) withdraw(ctx context.Context, base, path, replacement str
 	if !s.maintainable() || !s.permits(path) {
 		return empty, errMemory
 	}
-	s.primary.mu.Lock()
-	defer s.primary.mu.Unlock()
+	lock, err := s.lockRecovery()
+	if err != nil {
+		return empty, errMemory
+	}
+	defer lock.Close()
 	rev, err := s.revision(ctx)
 	if err != nil || rev != base {
 		return empty, errMemory
@@ -215,8 +275,11 @@ func (s *memorySource) reconcile(ctx context.Context, w primaryWithdrawal, confi
 	if !s.maintainable() {
 		return errMemory
 	}
-	s.primary.mu.Lock()
-	defer s.primary.mu.Unlock()
+	lock, err := s.lockRecovery()
+	if err != nil {
+		return errMemory
+	}
+	defer lock.Close()
 	current, err := s.pending()
 	if err != nil || current != w || confirmed == w.Base || !s.primaryHead(confirmed) {
 		return errMemory

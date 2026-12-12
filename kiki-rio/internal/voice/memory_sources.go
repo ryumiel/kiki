@@ -129,6 +129,16 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 		default:
 			return nil, errMemory
 		}
+		for _, other := range r.Sources[:i] {
+			if other.ID == s.ID || strings.EqualFold(filepath.Clean(other.Root), filepath.Clean(s.Root)) {
+				return nil, errMemory
+			}
+		}
+		// A disabled checkout may be offline. Validate its actual repository
+		// and aliases only when a new registration enables it.
+		if s.Disabled {
+			continue
+		}
 		s.Root, err = filepath.EvalSymlinks(filepath.Clean(s.Root))
 		if err != nil {
 			return nil, errMemory
@@ -151,9 +161,15 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 				return nil, errMemory
 			}
 			s.primary = &primaryStore{identity: info, registry: r}
+			if !s.checkoutBound() {
+				return nil, errMemory
+			}
 		}
 		for _, other := range r.Sources[:i] {
-			if other.ID == s.ID || memoryOverlap(s.Root, other.Root) || s.common != "" && other.common != "" && memoryOverlap(s.common, other.common) || s.common != "" && memoryOverlap(s.common, other.Root) || other.common != "" && memoryOverlap(other.common, s.Root) {
+			if other.Disabled {
+				continue
+			}
+			if memoryOverlap(s.Root, other.Root) || s.common != "" && other.common != "" && memoryOverlap(s.common, other.common) || s.common != "" && memoryOverlap(s.common, other.Root) || other.common != "" && memoryOverlap(other.common, s.Root) {
 				return nil, errMemory
 			}
 		}

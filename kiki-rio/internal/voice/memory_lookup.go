@@ -33,6 +33,8 @@ type memoryLookup struct {
 	timeLeft time.Duration
 	hits     []memoryHit
 	visited  map[*memorySource]bool
+	primary  *memorySource
+	revision string
 }
 
 func (r *memoryRegistry) lookup(activity string) *memoryLookup {
@@ -168,10 +170,12 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 				return object{"sources": sources, "partial": true}
 			}
 			if s.primary != nil {
-				if _, err := s.revision(ctx); err != nil {
+				rev, err := s.revision(ctx)
+				if err != nil {
 					partial = true
 					continue
 				}
+				m.primary, m.revision = s, rev
 			}
 			entry := object{"source": s.ID, "generation": s.generation}
 			if memorySize(sources)+memorySize(entry)+32 > m.left.Output {
@@ -287,6 +291,8 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 		if now, e := s.revision(ctx); e != nil || now != rev {
 			m.hits = m.hits[:prior]
 			partial = true
+		} else if s.primary != nil {
+			m.primary, m.revision = s, rev
 		}
 	}
 	out := object{"matches": append([]memoryHit{}, m.hits[start:]...)}
@@ -380,6 +386,10 @@ func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev strin
 // The writer can be delayed after the lookup worker returns. Validate
 // the exact versions in this reply immediately before model input.
 func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
+	if m.primary != nil && !m.primary.primaryCurrent(m.revision) {
+		clear(result)
+		return false
+	}
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(parent, m.timeLeft)
 	defer cancel()

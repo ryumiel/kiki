@@ -555,17 +555,24 @@ func TestMemoryLinkedObject(t *testing.T) {
 }
 
 func TestMemoryReplacementContext(t *testing.T) {
+	primary := primaryFixture(t)
+	registry := memoryFixture(t, primary)
+	stale := primarySearch(t, registry, "bench", 1)
+	memoryWrite(t, filepath.Join(primary.Root, "guide.md"), "green clock")
+	memoryGit(t, primary.Root, "commit", "-qam", "sync")
+	current := primarySearch(t, registry, "clock", 1)
 	configs := make(chan serviceConfig, 1)
 	f := newRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) { configs <- *cfg })
 	s := &voiceService{ctx: f.ctx, config: <-configs, events: make(chan any, 4)}
 	s.config.mode = "general"
 	s.shared.open()
-	ordinary := &memoryScope{registry: memoryFixture(t)}
+	ordinary := current.scope
 	scoped := &memoryScope{registry: ordinary.registry, activity: "tour"}
 	transcript := func(speaker, text string) object {
 		return object{"type": "transcript", "speaker": speaker, "text": text, "final": true}
 	}
 
+	s.recordExchange(transcript("rio", "red bench"), stale.scope, 1)
 	s.recordExchange(transcript("rio", "The station guide describes a green clock."), ordinary, 1)
 	s.recordExchange(transcript("pilot", "Next question"), nil, 2)
 	s.publishSharedRecord(object{"type": "outcome", "record": object{"text": "raw tool result"}})
@@ -621,7 +628,7 @@ func TestMemoryReplacementContext(t *testing.T) {
 	defer s.end()
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	text := item["content"].([]any)[0].(object)["text"].(string)
-	if item["role"] != "user" || !strings.Contains(text, "station document") || !strings.Contains(text, "green clock") || !strings.Contains(text, "tour-check") || !strings.Contains(text, "executed") || strings.Contains(text, "detail") || strings.Contains(text, "raw tool") {
+	if item["role"] != "user" || strings.Contains(text, "red bench") || !strings.Contains(text, "Next question") || !strings.Contains(text, "station document") || !strings.Contains(text, "green clock") || !strings.Contains(text, "tour-check") || !strings.Contains(text, "executed") || strings.Contains(text, "detail") || strings.Contains(text, "raw tool") {
 		t.Fatal(item)
 	}
 	if strings.Index(text, "station document") > strings.Index(text, "green clock") || strings.Index(text, "green clock") > strings.Index(text, "Next question") {
