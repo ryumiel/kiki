@@ -191,6 +191,49 @@ func TestMemoryReconciledSecondary(t *testing.T) {
 	}
 }
 
+func TestMemoryWorktreeLocalHead(t *testing.T) {
+	p := primaryFixture(t)
+	root := filepath.Join(t.TempDir(), "linked")
+	memoryGit(t, p.Root, "worktree", "add", "-q", "--detach", root, "HEAD")
+	memoryGit(t, root, "update-ref", "refs/worktree/memory", "HEAD")
+	memoryGit(t, root, "symbolic-ref", "HEAD", "refs/worktree/memory")
+	r := memoryFixture(t, &memorySource{ID: "notes", Kind: "git", Root: root})
+	turn := primarySearch(t, r, "bench", 1)
+	out := turn.lookup.call(t.Context(), "memory_read", `{"match":1}`)
+	if !turn.lookup.verifyReply(t.Context(), out) || out["text"] == nil || len(*turn.scope.references.Load()) != 1 {
+		t.Fatal("repeated read lost or duplicated dependency", out)
+	}
+	memoryGit(t, root, "commit", "--allow-empty", "-qm", "advance")
+	if turn.scope.valid() {
+		t.Fatal("worktree ref advanced")
+	}
+	primarySearch(t, r, "bench", 1)
+}
+
+func TestMemoryStagedSecondaryHits(t *testing.T) {
+	a, b := primaryFixture(t), primaryFixture(t)
+	a.Kind, a.ID, a.Branch = "git", "blue", ""
+	b.Kind, b.ID, b.Branch = "git", "green", ""
+	r := memoryFixture(t, a, b)
+	r.Limits.Millis = 60000
+	m := r.lookup("")
+	m.scope = &memoryScope{registry: r}
+	out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	hits := out["matches"].([]memoryHit)
+	if len(hits) != 2 {
+		t.Fatal(out)
+	}
+	clear(m.hits)
+	heads := map[*memorySource]*gitHeadSnapshot{}
+	heads[hits[0].source] = hits[0].source.snapshotHead()
+	memoryGit(t, hits[0].source.Root, "commit", "--allow-empty", "-qm", "advance")
+	heads[hits[1].source] = hits[1].source.snapshotHead()
+	kept := m.retainVerified(hits, heads, true)
+	if len(kept) != 1 || kept[0].Match != 2 || m.hits[0] != (memoryHit{}) || !m.scope.valid() {
+		t.Fatal(kept)
+	}
+}
+
 func TestMemorySecondaryPartialReply(t *testing.T) {
 	a, b := primaryFixture(t), primaryFixture(t)
 	a.Kind, a.ID, a.Branch = "git", "blue", ""

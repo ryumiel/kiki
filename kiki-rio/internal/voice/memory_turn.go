@@ -27,8 +27,15 @@ type memoryScope struct {
 func (m *memoryScope) retainReference(s memoryReference) {
 	var refs []memoryReference
 	if prior := m.references.Load(); prior != nil {
-		if slices.Contains(*prior, s) {
-			return
+		for _, held := range *prior {
+			// Keep the original dependency. A later observation cannot
+			// refresh a stale scope or multiply delivery checks.
+			if held.source == s.source && held.generation == s.generation && (held.head == nil) == (s.head == nil) {
+				if !held.valid() || !s.valid() {
+					m.expired.Store(true)
+				}
+				return
+			}
 		}
 		refs = slices.Clone(*prior)
 	}

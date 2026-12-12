@@ -458,7 +458,11 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 	}
 	hits, search := result["matches"].([]memoryHit)
 	var verified []memoryHit
+	heads := map[*memorySource]*gitHeadSnapshot{}
 	partial := func() bool {
+		if search {
+			verified = m.retainVerified(verified, heads, true)
+		}
 		clear(result)
 		if search && len(verified) > 0 {
 			result["matches"] = verified
@@ -485,7 +489,6 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 			m.hits[h.Match-1] = memoryHit{}
 		}
 	}
-	heads := map[*memorySource]*gitHeadSnapshot{}
 	verified = hits[:0]
 	for _, h := range hits {
 		s := h.source
@@ -539,22 +542,13 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 			}
 		}
 		if version == h.Version {
-			if ref, ok := m.refs[s]; ok && m.scope != nil && s != m.primary {
-				ref.head = heads[s]
-				if ref.head != nil && !ref.head.current() {
-					continue
-				}
-				m.scope.retainReference(ref)
-			}
-			if search {
-				m.hits[h.Match-1] = h
-			}
 			verified = append(verified, h)
 		}
 	}
 	if ctx.Err() != nil {
 		return partial()
 	}
+	verified = m.retainVerified(verified, heads, search)
 	if len(verified) != len(hits) {
 		clear(result)
 		if search {
@@ -566,4 +560,24 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 		}
 	}
 	return m.registry.current()
+}
+
+// Check the staged candidates together after the last slow Git operation.
+// Prior provider dependencies stay attached even if a new hit drops out.
+func (m *memoryLookup) retainVerified(hits []memoryHit, heads map[*memorySource]*gitHeadSnapshot, search bool) []memoryHit {
+	kept := hits[:0]
+	for _, h := range hits {
+		if ref, ok := m.refs[h.source]; ok && m.scope != nil && h.source != m.primary {
+			ref.head = heads[h.source]
+			if !ref.valid() {
+				continue
+			}
+			m.scope.retainReference(ref)
+		}
+		if search {
+			m.hits[h.Match-1] = h
+		}
+		kept = append(kept, h)
+	}
+	return kept
 }

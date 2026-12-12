@@ -219,7 +219,12 @@ func (s *memorySource) snapshotHead() *gitHeadSnapshot {
 		if !strings.HasPrefix(ref, "refs/") || !memoryPath(ref) {
 			return nil
 		}
-		path = filepath.Join(s.common, ref)
+		// Git keeps these loose refs private to each linked worktree.
+		root := s.common
+		if strings.HasPrefix(ref, "refs/worktree/") || strings.HasPrefix(ref, "refs/bisect/") || strings.HasPrefix(ref, "refs/rewritten/") {
+			root = s.adminPath
+		}
+		path = filepath.Join(root, ref)
 		if !h.watch(path) {
 			return nil
 		}
