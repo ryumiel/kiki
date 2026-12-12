@@ -10,6 +10,7 @@ pub const REPLY: &str = "general_settings_reply";
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(rename = "GeneralTarget"))]
 pub struct Target {
     pub rio: String,
     pub connection: String,
@@ -17,6 +18,7 @@ pub struct Target {
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(rename = "GeneralSettings"))]
 pub struct Settings {
     user_profile: String,
     ai_persona: String,
@@ -25,6 +27,7 @@ pub struct Settings {
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(rename = "GeneralDetail"))]
 enum Detail {
     Brief,
     Detailed,
@@ -32,6 +35,7 @@ enum Detail {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(rename = "GeneralUpdate"))]
 pub struct Update {
     expected_revision: String,
     settings: Settings,
@@ -39,6 +43,7 @@ pub struct Update {
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "lowercase")]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(rename = "GeneralReply"))]
 pub enum Reply {
     Ok {
         revision: String,

@@ -849,6 +849,32 @@ async fn device_clock_and_verified_core_replace_independently_on_one_peer() {
 }
 
 #[tokio::test]
+async fn general_requests_survive_voice_changes_once_on_the_same_connection() {
+    use kiki_desktop_contracts::general_settings::{GET, PUT};
+    for kind in [PUT, GET] {
+        let mut fixture = WriterFixture::connect().await;
+        let attachment = &mut fixture.peer.attachment;
+        let sink = fixture.peer.sink.as_ref();
+        let id = attachment.reserve_capability_request().unwrap();
+        let mut frame = json!({"type":kind, "request_id":id});
+        if kind == PUT {
+            frame["expected_revision"] = json!(OPERATION);
+            frame["settings"] =
+                json!({"user_profile":"A","ai_persona":"B","response_detail":"brief"});
+        }
+        attachment.queue_activity(frame.clone());
+        attachment.demote_shared_voice(sink);
+        assert_eq!(attachment.outgoing_front(), Some(&frame));
+        attachment.status(Some(OPERATION.into()), None);
+        attachment.shared_conversation_restarted(sink);
+        attachment.retire_runtime_media(sink);
+        assert_eq!(attachment.outgoing_front(), Some(&frame));
+        attachment.acknowledge_write();
+        assert!(attachment.outgoing_front().is_none());
+    }
+}
+
+#[tokio::test]
 async fn device_frames_survive_media_reset_and_drain_with_bounded_queue() {
     let mut fixture = WriterFixture::connect().await;
     let attachment = &mut fixture.peer.attachment;

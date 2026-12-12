@@ -1,13 +1,12 @@
 import { useEffect, useReducer, useRef, useState } from "react";
+import type { GeneralReply as Reply } from "../../contracts/GeneralReply";
+import type { GeneralSettings as General } from "../../contracts/GeneralSettings";
+import type { GeneralTarget as Target } from "../../contracts/GeneralTarget";
+import type { GeneralUpdate } from "../../contracts/GeneralUpdate";
 import { invokeCommand } from "../../core/invoke";
 
-type Pair = { user_profile: string; ai_persona: string };
-type General = Pair & { response_detail: "brief" | "detailed" };
-type Target = { rio: string; connection: string };
-type RecordValue = { revision: string; settings: General };
-type Reply =
-  | ({ result: "ok" } & RecordValue)
-  | { result: "invalid" | "forbidden" | "conflict" | "unavailable" };
+type Pair = Pick<General, "user_profile" | "ai_persona">;
+type RecordValue = Extract<Reply, { result: "ok" }>;
 type Draft = {
   confirmed: RecordValue;
   base: string;
@@ -174,7 +173,10 @@ function GeneralEditor({ session }: { session: string }) {
     const reply = await invokeCommand<Reply>("general_settings_request", {
       session,
       target,
-      update: { expected_revision: draft.base, settings: submitted },
+      update: {
+        expected_revision: draft.base,
+        settings: submitted,
+      } satisfies GeneralUpdate,
     }).catch(() => null);
     if (draft.pending !== request) return;
     draft.pending = undefined;

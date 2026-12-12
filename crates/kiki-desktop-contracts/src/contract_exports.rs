@@ -31,6 +31,9 @@ macro_rules! roots {
             $action!(contracts::settings_session::SettingsSession);
             $action!(contracts::settings_session::SettingsAction);
             $action!(contracts::settings_session::SettingsOutcome);
+            $action!(contracts::general_settings::Target);
+            $action!(contracts::general_settings::Update);
+            $action!(contracts::general_settings::Reply);
             $action!(contracts::feedback::FeedbackDraft);
             $action!(contracts::feedback::FeedbackRecord);
             $action!(contracts::feedback::FeedbackReply);

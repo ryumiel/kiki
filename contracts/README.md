@@ -14,6 +14,12 @@ clients. The contract check also validates the
 
 Authoritative artifact: the Rust type. `#[derive(TS)]` exports are registered in `crates/kiki-desktop-contracts/src/contract_exports.rs`. Ordinary Rust tests exercise those roots and their dependencies in private temporary directories; they never publish bindings. `npm run validate:tsrs` freshly exports, injects imports and formats in staging, then compares with `desktop/src/contracts/`. `npm run generate:tsrs` explicitly publishes normalized exports there. Both commands discover emitted files and compare them with repository files carrying the ts-rs banner, so missing, new and obsolete outputs are checked as well as content changes. See [generation architecture](../docs/arch/contracts.md) for registration and platform coverage. Wire-format field naming follows [wire-format-naming-convention.md](../docs/adr/wire-format-naming-convention.md).
 
+The General editor commands use `Target`, `Update` and `Reply` from
+`crates/kiki-desktop-contracts/src/general_settings.rs`. Their generated
+TypeScript bindings describe the Tauri command payloads. The
+[shared conversation schema](rio-shared-conversation-v1.schema.json)
+owns the Rio transport envelopes.
+
 Desktop deployment and fixture presentation types are code-originated:
 `crates/kiki-desktop/src/bootstrap.rs` owns `DeploymentMode` and
 `BootstrapSnapshot`; `crates/kiki-desktop/src/client.rs` owns `ClientSnapshot`, including its inline `TranscriptEntry` and
