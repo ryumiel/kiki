@@ -496,6 +496,68 @@ conversation outcome record carries settlement metadata. Snapshot, history,
 and reconnect never invoke a provider or play earlier audio. Conversation
 restart retires old calls and prevents their results from entering new history.
 
+### Feedback writes (proposed)
+
+This proposal for [explicit problem reports](../specs/feedback.md#reporting-through-rio-proposed)
+defines no current wire messages. The existing read-only capability cannot
+save Feedback. A separate write operation requires interface approval and
+negotiated support on both peers before implementation. Older peers keep
+manual entry.
+
+1. **Bind the request at input.** The originating app durably assigns one
+   opaque request ID per explicit report before submission. Carry it through
+   input replay, model retries and reconnects. Separate explicit requests
+   get distinct IDs even for identical text. Rio takes the origin from the
+   authenticated input, never from model arguments or the active speaker.
+2. **Authorize one report.** Require a dedicated app grant bound to that
+   request, conversation, enrollment, protected attachment and acknowledged
+   provider publication. The app checks the binding again at admission.
+   Ambiguous origin, unsupported peers and missing grants block dispatch.
+   Disconnect, revocation or registration replacement retires dispatch and
+   result authority. Never transfer a grant to another app. A save already
+   admitted may finish locally even if its reply can no longer be accepted.
+3. **Reserve before saving.** Serialize concurrent admissions by enrollment
+   and request ID. In one durable local transaction, bind that key to the
+   native record ID, its embedded creation time and the exact
+   [native file bytes](../../contracts/README.md#code-originated-cross-boundary-types).
+   Validate the full UTF-8/LF representation including headers before commit.
+   Reject invalid or oversized input without publishing or truncating it.
+   The first committed reservation wins. Compare duplicates using the
+   winning ID and time. Equal bytes join the same save or replay its receipt.
+   Different bytes conflict, even while pending. A new model call ID grants
+   no new attempt with different content. Keep the binding across restarts
+   and reject unknown or expired retries instead of allocating another ID.
+4. **Publish and acknowledge.** Only after reservation, stage and publish
+   without replacement. Verify the final bytes and persist the native receipt
+   against the reservation before replying. Accept results only on the
+   current authorized exchange for that request. Return only the outcome
+   and record ID when assigned. Keep paths, hashes, file contents and local
+   errors in the app. Dispatch, timeout and a record ID alone prove no save.
+
+#### Restart and lost replies
+
+On reconnect, require fresh protected authentication as the same enrollment,
+a new acknowledged registration and a fresh grant scoped to recovery of the
+original request. The app must match its durable input to that request and
+distinguish a pending input from a committed reservation. A device name,
+shared conversation, copied ID or replacement
+registration alone proves no continuity. With missing or inconsistent evidence
+leave the result unconfirmed and direct the user to local inspection. Never
+recompose a report to resolve an uncertain save.
+
+| Interruption or boundary                                    | Required outcome                                                                                                                                 | Native fixture in [feedback.rs](../../crates/kiki-desktop/src/feedback.rs)           |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| Crash before reservation commits                            | No file could have been published. Resume only with the original input binding and unchanged submission, otherwise stop.                         | Requires new admission tests.                                                        |
+| Complete file is 16 KiB or one byte larger                  | Accept the limit and reject the extra byte.                                                                                                      | `feedback_limits_and_staging_failure`                                                |
+| Reserved, but staging fails or a crash leaves no final file | Ignore staging debris and retry only the reserved bytes under the same ID.                                                                       | `feedback_limits_and_staging_failure` and `feedback_restart_lost_reply_and_conflict` |
+| Published before receipt commit, or reply lost after commit | Match the final bytes, reconstruct or replay the same receipt. A mismatch conflicts. A missing previously acknowledged file requires inspection. | `feedback_restart_lost_reply_and_conflict`                                           |
+
+These fixtures exercise local storage only. Implementation tests must also
+race equal and conflicting submissions, interrupt each durable transition,
+and verify receipt filtering, two-app isolation, stale replies and restart
+with and without continuity. The existing main-window check in
+`feedback_error_wire_shape` supplies no Rio write authority.
+
 ### Shared activity selection
 
 Paired shared peers can negotiate `activity-selection/2` in hello. Both a
