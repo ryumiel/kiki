@@ -505,6 +505,9 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		if err != nil {
 			return err
 		}
+		if registry != nil && len(registry.overlaps) > 0 {
+			log.Printf("warning: memory sources share material %v", registry.overlaps)
+		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	s := &voiceService{memory: registry,

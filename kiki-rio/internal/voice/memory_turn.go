@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"maps"
+	"os"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -13,13 +14,30 @@ import (
 // A scope travels with provider items, retained events and queued media.
 // Provider item IDs belong to the individual operation.
 type memoryScope struct {
-	registry     *memoryRegistry
-	activity     string
-	audience     map[*voiceAttachment]bool
-	expired      atomic.Bool
-	reservations atomic.Pointer[reservationSnapshot]
-	primary      *memorySource
-	revision     string
+	registry   *memoryRegistry
+	activity   string
+	audience   map[*voiceAttachment]bool
+	expired    atomic.Bool
+	references atomic.Pointer[[]*memorySource]
+	primary    *memorySource
+	revision   string
+}
+
+// The voice owner extends dependencies. Writers and queued delivery see
+// immutable snapshots, including when an Activity retains the same scope.
+func (m *memoryScope) retainReference(s *memorySource) {
+	if s == nil || s.primary != nil || s.common == "" {
+		return
+	}
+	var refs []*memorySource
+	if prior := m.references.Load(); prior != nil {
+		if slices.Contains(*prior, s) {
+			return
+		}
+		refs = slices.Clone(*prior)
+	}
+	refs = append(refs, s)
+	m.references.Store(&refs)
 }
 
 func (m *memoryScope) valid() bool {
@@ -29,19 +47,20 @@ func (m *memoryScope) valid() bool {
 	if m.expired.Load() || !m.registry.current() {
 		return false
 	}
-	if stamps := m.reservations.Load(); stamps != nil && !stamps.unchanged() {
-		m.expired.Store(true)
-		return false
+	if refs := m.references.Load(); refs != nil {
+		for _, s := range *refs {
+			info, err := os.Stat(s.Root)
+			if err != nil || !os.SameFile(info, s.identity) || !s.readable() {
+				m.expired.Store(true)
+				return false
+			}
+		}
 	}
 	if m.primary != nil && !m.primary.primaryCurrent(m.revision) {
 		m.expired.Store(true)
 		return false
 	}
 	return true
-}
-
-func (m *memoryScope) accessCurrent(ctx context.Context) bool {
-	return m == nil || m.registry.accessCurrent(ctx) && m.valid()
 }
 
 type memoryTurn struct {
@@ -90,19 +109,16 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 		if s.operation != nil && s.operation.generalMemory != nil {
 			prior := s.operation.generalMemory
 			scope.primary, scope.revision = prior.primary, prior.revision
-			scope.reservations.Store(prior.reservations.Load())
+			scope.references.Store(prior.references.Load())
 		}
 		return &memoryTurn{scope: scope, lookup: m}
-	}
-	if s.memoryScope != nil && s.memoryScope.expired.Load() {
-		s.expireMemoryActivity()
 	}
 	if s.memoryScope == nil || s.memoryScope.activity != id {
 		s.memoryScope = &memoryScope{registry: s.memory, activity: id, audience: make(map[*voiceAttachment]bool)}
 		if s.operation != nil && s.operation.generalMemory != nil {
 			prior := s.operation.generalMemory
 			s.memoryScope.primary, s.memoryScope.revision = prior.primary, prior.revision
-			s.memoryScope.reservations.Store(prior.reservations.Load())
+			s.memoryScope.references.Store(prior.references.Load())
 		}
 		for p := range s.peers {
 			if p.hello {
@@ -185,15 +201,16 @@ func (t *memoryTurn) bindPrimary() bool {
 	m := t.lookup
 	if m.primary != nil {
 		if t.scope.primary == nil {
-			t.scope = &memoryScope{registry: t.scope.registry, primary: m.primary, revision: m.revision}
+			prior := t.scope
+			t.scope = &memoryScope{registry: prior.registry, primary: m.primary, revision: m.revision}
+			t.scope.references.Store(prior.references.Load())
 		}
 		if t.scope.primary != m.primary || t.scope.revision != m.revision {
 			return false
 		}
 	}
-	if len(m.reservations) > 0 {
-		stamps := m.reservations
-		t.scope.reservations.CompareAndSwap(nil, &stamps)
+	for _, hit := range m.hits {
+		t.scope.retainReference(hit.source)
 	}
 	return t.scope.valid()
 }

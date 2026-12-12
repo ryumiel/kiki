@@ -27,15 +27,14 @@ type memoryHit struct {
 }
 
 type memoryLookup struct {
-	reservations reservationSnapshot
-	registry     *memoryRegistry
-	sources      []*memorySource
-	left         memoryLimits
-	timeLeft     time.Duration
-	hits         []memoryHit
-	visited      map[*memorySource]bool
-	primary      *memorySource
-	revision     string
+	registry *memoryRegistry
+	sources  []*memorySource
+	left     memoryLimits
+	timeLeft time.Duration
+	hits     []memoryHit
+	visited  map[*memorySource]bool
+	primary  *memorySource
+	revision string
 }
 
 func (r *memoryRegistry) lookup(activity string) *memoryLookup {
@@ -78,22 +77,12 @@ func (m *memoryLookup) call(parent context.Context, name, args string) object {
 	ctx, cancel := context.WithTimeout(parent, m.timeLeft)
 	defer cancel()
 	before := len(m.hits)
-	var watch reservationSnapshot
-	if m.reservations == nil {
-		watch = make(reservationSnapshot)
-	}
-	result := object{"partial": true}
-	if m.registry.checkAccess(ctx, watch) && m.reservations.unchanged() && watch.unchanged() {
-		if watch != nil {
-			m.reservations = watch
-		}
-		result = m.run(ctx, name, []byte(args))
-	}
-	if ctx.Err() != nil || !m.registry.current() || !m.reservations.unchanged() {
+	result := m.run(ctx, name, []byte(args))
+	m.timeLeft -= time.Since(start)
+	if ctx.Err() != nil || !m.registry.current() {
 		result = object{"partial": true}
 		m.hits = m.hits[:before]
 	}
-	m.timeLeft -= time.Since(start)
 	size := memorySize(result)
 	if size > m.left.Output {
 		result = object{"partial": true}
@@ -397,7 +386,7 @@ func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev strin
 // The writer can be delayed after the lookup worker returns. Validate
 // the exact versions in this reply immediately before model input.
 func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
-	if m.primary != nil && !m.primary.primaryCurrent(m.revision) {
+	if !m.registry.current() || m.primary != nil && !m.primary.primaryCurrent(m.revision) {
 		clear(result)
 		return false
 	}
@@ -405,10 +394,6 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 	ctx, cancel := context.WithTimeout(parent, m.timeLeft)
 	defer cancel()
 	defer func() { m.timeLeft -= time.Since(start) }()
-	if len(m.reservations) > 0 && (!m.registry.accessCurrent(ctx) || !m.reservations.unchanged()) {
-		clear(result)
-		return false
-	}
 	hits, search := result["matches"].([]memoryHit)
 	var verified []memoryHit
 	partial := func() bool {
@@ -418,7 +403,7 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 		}
 		result["partial"] = true
 		m.timeLeft = 0
-		return parent.Err() == nil && m.registry.current() && m.reservations.unchanged()
+		return parent.Err() == nil && m.registry.current()
 	}
 	if h, ok := result["citation"].(memoryHit); ok {
 		if h.Match < 1 || h.Match > len(m.hits) || m.hits[h.Match-1].source != h.source {
@@ -442,6 +427,7 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 	for _, h := range hits {
 		s := h.source
 		if s == nil || h.Generation != s.generation || !s.permits(h.Path) {
+			clear(result)
 			return false
 		}
 		rev, ok := revisions[s]
@@ -496,5 +482,5 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 			result["error"] = "stale"
 		}
 	}
-	return m.registry.current() && m.reservations.unchanged()
+	return m.registry.current()
 }

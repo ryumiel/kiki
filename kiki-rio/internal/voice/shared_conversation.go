@@ -231,6 +231,7 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 		return cmp.Compare(exchangePhase(a), exchangePhase(b))
 	})
 	var lines []json.RawMessage
+	var references []*memorySource
 	remaining := (16 << 10) - 1 // Include the enclosing JSON array and separators.
 	for i := len(events) - 1; i >= 0; i-- {
 		e := events[i]
@@ -255,8 +256,22 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 		}
 		remaining -= len(line) + 1
 		lines = append(lines, line)
-		if e.memory != nil && (history.scope == nil || history.scope.primary == nil) {
-			history.scope = e.memory
+		if e.memory != nil {
+			if history.scope == nil || history.scope.primary == nil {
+				history.scope = e.memory
+			}
+			if refs := e.memory.references.Load(); refs != nil {
+				references = append(references, (*refs)...)
+			}
+		}
+	}
+	if len(references) > 0 {
+		// Bind the restored context to every included checkout while
+		// keeping the original events independent.
+		prior := history.scope
+		history.scope = &memoryScope{registry: prior.registry, primary: prior.primary, revision: prior.revision}
+		for _, s := range references {
+			history.scope.retainReference(s)
 		}
 	}
 	if len(lines) > 0 {
@@ -281,7 +296,7 @@ func (h workingHistory) restore(ctx context.Context, p *realtimeProvider) error 
 	if h.text == "" {
 		return nil
 	}
-	if ctx.Err() != nil || !h.scope.accessCurrent(ctx) {
+	if ctx.Err() != nil || !h.scope.valid() {
 		return context.Canceled
 	}
 	return writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.create", "item": object{

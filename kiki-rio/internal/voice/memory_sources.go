@@ -46,11 +46,12 @@ type memorySource struct {
 }
 
 type memoryRegistry struct {
-	Sources []*memorySource `json:"sources"`
-	Limits  memoryLimits    `json:"limits"`
-	config  string
-	file    fs.FileInfo
-	retired atomic.Bool
+	Sources  []*memorySource `json:"sources"`
+	Limits   memoryLimits    `json:"limits"`
+	config   string
+	file     fs.FileInfo
+	retired  atomic.Bool
+	overlaps [][2]string
 }
 
 // Go's JSON struct binding folds names even with DisallowUnknownFields.
@@ -130,11 +131,12 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 			return nil, errMemory
 		}
 		for _, other := range r.Sources[:i] {
-			if other.ID == s.ID || configuredOverlap(other.Root, s.Root) {
+			if other.ID == s.ID {
 				return nil, errMemory
 			}
 		}
-		// Retain the configured path even if the disabled store is offline.
+		// A disabled checkout may be offline. Validate its actual repository
+		// and aliases only when a new registration enables it.
 		if s.Disabled {
 			continue
 		}
@@ -164,192 +166,69 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 				return nil, errMemory
 			}
 		}
-		for _, other := range r.Sources[:i] {
-			if other.Disabled {
-				continue
-			}
-			if memoryOverlap(s.Root, other.Root) || s.common != "" && other.common != "" && memoryOverlap(s.common, other.common) || s.common != "" && memoryOverlap(s.common, other.Root) || other.common != "" && memoryOverlap(other.common, s.Root) {
-				return nil, errMemory
-			}
-		}
 	}
-	if !r.reservationsValid(ctx) {
-		return nil, errMemory
-	}
+	r.detectOverlaps(ctx)
 	return r, nil
 }
 
-// Preserve configured paths when physical identity is unavailable.
-func configuredOverlap(a, b string) bool {
-	for _, pair := range [][2]string{{a, b}, {b, a}} {
-		if rel, err := filepath.Rel(filepath.Clean(pair[0]), filepath.Clean(pair[1])); err == nil && filepath.IsLocal(rel) {
-			// Windows Rel folds case even on case-sensitive directories.
-			// Missing metadata keeps the lexical reservation in force.
-			return filepath.Join(pair[0], rel) == filepath.Clean(pair[1]) || memoryOverlap(pair[0], pair[1])
-		}
-	}
-	return false
-}
-
-// Recheck reservations on lookup and provider workers, never on the audio path.
-func (r *memoryRegistry) accessCurrent(ctx context.Context) bool {
-	return r.checkAccess(ctx, nil)
-}
-
-func (r *memoryRegistry) checkAccess(ctx context.Context, watch reservationSnapshot) bool {
-	if ctx.Err() != nil || !r.current() {
-		return false
-	}
-	for _, source := range r.Sources {
-		if source.Disabled {
-			ctx, cancel := context.WithTimeout(ctx, providerIOTimeout)
-			defer cancel()
-			return r.checkReservations(ctx, watch) && ctx.Err() == nil && r.current()
-		}
-	}
-	return true
-}
-
-// A linked worktree may be outside the disabled registration's path.
-// Ask only the enabled checkout for its aliases, in either registration order.
-func (r *memoryRegistry) reservationsValid(ctx context.Context) bool {
-	return r.checkReservations(ctx, nil)
-}
-
-func (r *memoryRegistry) checkReservations(ctx context.Context, watch reservationSnapshot) bool {
-	// A failed Git command or an expired deadline rejects this attempt only.
-	conflict := func() bool {
-		if ctx.Err() == nil {
-			r.retired.Store(true)
-		}
-		return false
-	}
-	var disabled, reachable []string
-	for _, s := range r.Sources {
+// Duplicate material is advisory. Lookup and recovery use the selected
+// registration's own identity and grants, never this list.
+func (r *memoryRegistry) detectOverlaps(ctx context.Context) {
+	roots := make([]string, len(r.Sources))
+	disabled := false
+	for i, s := range r.Sources {
+		roots[i] = filepath.Clean(s.Root)
 		if s.Disabled {
-			watch.record(s.Root, disabledRoot)
-			disabled = append(disabled, s.Root)
-			// Keep the configured reservation even when its target is offline.
-			if real, err := filepath.EvalSymlinks(filepath.Clean(s.Root)); err == nil {
-				if real != s.Root {
-					disabled = append(disabled, real)
+			disabled = true
+			if real, err := filepath.EvalSymlinks(roots[i]); err == nil {
+				roots[i] = real
+			}
+		}
+	}
+	// Enabled checkouts can identify a disabled linked worktree without
+	// running Git in a disabled source. Offline registrations keep their path.
+	linked := make(map[string][]string)
+	if disabled {
+		for _, s := range r.Sources {
+			if s.Disabled || s.common == "" {
+				continue
+			}
+			if _, ok := linked[s.common]; ok {
+				continue
+			}
+			data, err := s.git(ctx, 1<<20, "worktree", "list", "--porcelain", "-z")
+			if err != nil {
+				continue
+			}
+			for field := range bytes.SplitSeq(data, []byte{0}) {
+				if path, ok := strings.CutPrefix(string(field), "worktree "); ok {
+					linked[s.common] = append(linked[s.common], filepath.FromSlash(path))
 				}
-				if _, err := os.Stat(real); err != nil {
-					continue
-				}
-				for _, other := range reachable {
-					if memoryOverlap(real, other) {
-						return conflict()
+			}
+		}
+	}
+	for i, s := range r.Sources {
+		for j, other := range r.Sources[:i] {
+			shared := s.common != "" && other.common != "" && memoryOverlap(s.common, other.common)
+			if !shared && (s.Disabled || other.Disabled) {
+				for _, path := range linked[s.common] {
+					if memoryOverlap(path, roots[j]) {
+						shared = true
+						break
 					}
 				}
-				reachable = append(reachable, real)
-			}
-		}
-	}
-	if len(disabled) == 0 {
-		return true
-	}
-	reserved := func(path string) bool {
-		for _, root := range disabled {
-			if configuredOverlap(path, root) {
-				return true
-			}
-		}
-		// A listed Git worktree may be offline. Compare reachable paths by
-		// identity because resolving links need not normalize their case.
-		if real, err := filepath.EvalSymlinks(filepath.Clean(path)); err == nil {
-			if _, err := os.Stat(real); err != nil {
-				return false
-			}
-			for _, root := range reachable {
-				if memoryOverlap(real, root) {
-					return true
+				for _, path := range linked[other.common] {
+					if memoryOverlap(path, roots[i]) {
+						shared = true
+						break
+					}
 				}
 			}
-		}
-		return false
-	}
-	for _, s := range r.Sources {
-		if s.Disabled {
-			continue
-		}
-		watch.record(s.Root, checkoutRoot)
-		if reserved(s.Root) {
-			return conflict()
-		}
-		if s.common == "" {
-			continue
-		}
-		watch.record(filepath.Join(s.common, "worktrees"), worktreeList)
-		data, err := s.git(ctx, 1<<20, "worktree", "list", "--porcelain", "-z")
-		if err != nil {
-			return false
-		}
-		for field := range bytes.SplitSeq(data, []byte{0}) {
-			if ctx.Err() != nil {
-				return false
-			}
-			if path, ok := strings.CutPrefix(string(field), "worktree "); ok {
-				watch.record(filepath.FromSlash(path), checkoutRoot)
-				if reserved(path) {
-					return conflict()
-				}
+			if shared || memoryOverlap(roots[i], roots[j]) {
+				r.overlaps = append(r.overlaps, [2]string{other.ID, s.ID})
 			}
 		}
 	}
-	return true
-}
-
-// Queued output can outlive the worker's last reservation check. Watch
-// disabled directory identity and enabled worktree membership using metadata.
-type reservationPath uint8
-
-const (
-	disabledRoot reservationPath = iota
-	checkoutRoot
-	worktreeList
-)
-
-type reservationStamp struct {
-	kind reservationPath
-	info fs.FileInfo
-}
-
-type reservationSnapshot map[string]reservationStamp
-
-func (kind reservationPath) stat(path string) fs.FileInfo {
-	// A link replacing a checkout can still point at the same moved folder.
-	if kind == checkoutRoot {
-		info, _ := os.Lstat(path)
-		return info
-	}
-	info, _ := os.Stat(path)
-	return info
-}
-
-func (watch reservationSnapshot) record(path string, kind reservationPath) {
-	if watch == nil {
-		return
-	}
-	if _, seen := watch[path]; !seen {
-		watch[path] = reservationStamp{kind, kind.stat(path)}
-	}
-}
-
-func (watch reservationSnapshot) unchanged() bool {
-	for path, stamp := range watch {
-		now := stamp.kind.stat(path)
-		if now == nil || stamp.info == nil {
-			if now != stamp.info {
-				return false
-			}
-			continue
-		}
-		if !os.SameFile(now, stamp.info) || stamp.kind == worktreeList && !now.ModTime().Equal(stamp.info.ModTime()) {
-			return false
-		}
-	}
-	return true
 }
 
 // A configuration is a single registration lifetime. Replacing the file
@@ -368,13 +247,25 @@ func (r *memoryRegistry) current() bool {
 
 func memoryOverlap(a, b string) bool {
 	for _, pair := range [][2]string{{a, b}, {b, a}} {
+		// A missing volume still permits an exact or nested path warning.
+		rel, relErr := filepath.Rel(pair[0], pair[1])
+		lexical := relErr == nil && filepath.IsLocal(rel)
 		root, err := os.Stat(pair[0])
 		if err != nil {
-			return true
+			if lexical {
+				return true
+			}
+			continue
 		}
 		for p := pair[1]; ; p = filepath.Dir(p) {
 			info, err := os.Stat(p)
-			if err != nil || os.SameFile(info, root) {
+			if err != nil {
+				if lexical {
+					return true
+				}
+				break
+			}
+			if os.SameFile(info, root) {
 				return true
 			}
 			if filepath.Dir(p) == p {

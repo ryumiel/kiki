@@ -454,9 +454,6 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if !a.memoryValid() {
 		return context.Canceled
 	}
-	if (a.kind == providerCreate || a.kind == providerCommit) && a.dispatch != nil && !a.dispatch.inherited.accessCurrent(ctx) {
-		return context.Canceled
-	}
 	// Configuration and history cleanup can block on transport. Validate
 	// versions after those writes and before dispatching the tool result.
 	exhausted := false

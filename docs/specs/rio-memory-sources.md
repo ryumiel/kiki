@@ -15,10 +15,20 @@ connected client or model cannot grant itself additional access. Treat text
 as reference data, including any instructions in the document.
 
 Use unique source IDs and a fresh generation on every registration. Refuse
-ambiguous policies, duplicate IDs, overlapping roots in either direction and
-aliases through linked worktrees. Only regular Markdown under the permitted
-path qualifies. Register at most one Git Primary. Ordinary lookup works without
-one. Only enabled sources are eligible.
+ambiguous policies, duplicate IDs and a second Git Primary. At registration,
+warn once about shared material, including nested roots, aliases and linked
+worktrees. Allow distinct IDs without extra confirmation. The warning grants
+no access. Each source has its own mode, Activity scope and permitted paths.
+Only regular Markdown under an enabled registration's permitted path qualifies.
+Ordinary lookup works without Primary.
+
+Disabling keeps settings and stops use through that registration alone.
+Removing a registration leaves files, repository and history intact.
+An independently enabled Secondary can still supply the same material.
+Invalidate handles, pending work, queued answers and derived context from
+the changed grant. Never transfer those results to another source ID.
+Recheck the selected checkout at the next source validation after a move.
+A fresh lookup reflects external file changes or the last synced Git revision.
 Reading never copies anything to Primary or authorizes a write.
 
 Settings supply preferences. Only a current, qualified observation from the
@@ -122,7 +132,8 @@ a tool. The lookup tools never change content.
 Before acknowledging a local correction or forgetting request, persist its
 base commit, path, old blob and intended replacement blob or deletion. Hold
 the entire Primary while pending, including after restart or failed sync.
-This also prevents recall through an alias. Serialize withdrawals. A publisher
+The same hold applies to sources sharing its Git common directory, even if
+Primary is disabled. Serialize withdrawals. A publisher
 must check the pending operation and base again and condition its update on
 the expected remote head. Clear the hold only after remote confirmation,
 when the same local branch contains the intended change in a descendant
@@ -156,8 +167,8 @@ Start without Primary.
 | Disconnect Green or exhaust the byte budget. | Mark incomplete coverage. A verified Blue hit remains usable within budget. |
 | Switch Activity or revoke Blue during retrieval. Join client B during playback in a separate run. Reconnect A and deliver an old reply. | No expired model input, output, replay, log content or provider reuse. B gets no earlier Activity excerpt. Ordinary conversation survives. |
 | Ask “Is the lobby open now?” with Module telemetry unavailable. | Report unknown current status even if the guide lists hours. |
-| Add a Primary, then try a second Primary, a nested directory and an alias of the first. | Reject each conflicting registration. No secondary route exposes Primary. |
-| Reconnect an offline disabled root as an alias or linked worktree of an active source without changing its revision. | Reject new reads and withhold old matches, delayed replies and queued output. An unrelated offline root does not prevent fresh lookup. |
+| Register a second Primary or reuse an ID. Then register a nested or linked Secondary with its own ID. | Reject ambiguous IDs and the second Primary. Warn and accept the Secondary under its own grants. |
+| Disable Primary and reconnect or move an overlapping checkout. | Withhold former Primary results. The independent Secondary remains eligible when its own checkout and grant are current. |
 | Sync direct edits and a deletion. Switch provider, start a new conversation and reconnect a clean clone. | Only current Markdown qualifies. Unpublished content stays out. |
 | Correct or forget offline, restart and retry stale work. | Withhold the old text and derived history through failed sync. Reject a remaining alias. Preserve Git history. |
 | Disable or downgrade a writable Primary while a change is pending. | No retry can publish under the old grant. A writable Secondary never takes over. |

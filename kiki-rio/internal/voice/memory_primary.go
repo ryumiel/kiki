@@ -203,7 +203,7 @@ func (s *memorySource) maintainable() bool {
 
 func (s *memorySource) withdraw(ctx context.Context, base, path, replacement string) (primaryWithdrawal, error) {
 	var empty primaryWithdrawal
-	if !s.maintainable() || !s.permits(path) || !s.primary.registry.accessCurrent(ctx) {
+	if !s.maintainable() || !s.permits(path) {
 		return empty, errMemory
 	}
 	lock, err := s.lockRecovery()
@@ -224,7 +224,7 @@ func (s *memorySource) withdraw(ctx context.Context, base, path, replacement str
 		return empty, errMemory
 	}
 	w := primaryWithdrawal{s.Branch, base, path, original, replacement}
-	if !s.maintainable() || !s.primary.registry.accessCurrent(ctx) || !s.primaryCurrent(base) || ctx.Err() != nil {
+	if !s.maintainable() || !s.primaryCurrent(base) || ctx.Err() != nil {
 		return empty, errMemory
 	}
 	f, err := os.OpenFile(filepath.Join(s.common, pendingName), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -239,15 +239,15 @@ func (s *memorySource) withdraw(ctx context.Context, base, path, replacement str
 	if e := f.Close(); e != nil || err != nil || syncPrimaryDirectory(s.common) != nil || !s.primaryHead(base) {
 		return empty, errMemory
 	}
-	if !s.canPublish(ctx, w) {
+	if !s.canPublish(w) {
 		return empty, errMemory
 	}
 	return w, nil
 }
 
-func (s *memorySource) pending(ctx context.Context) (primaryWithdrawal, error) {
+func (s *memorySource) pending() (primaryWithdrawal, error) {
 	var w primaryWithdrawal
-	if !s.maintainable() || !s.primary.registry.accessCurrent(ctx) {
+	if !s.maintainable() {
 		return w, errMemory
 	}
 	data, err := s.metadata(pendingName, 64<<10)
@@ -264,15 +264,15 @@ func (s *memorySource) pending(ctx context.Context) (primaryWithdrawal, error) {
 
 // The publisher must still perform a conditional remote update. This local
 // check rejects work from before a withdrawal or a change of registration.
-func (s *memorySource) canPublish(ctx context.Context, w primaryWithdrawal) bool {
-	pending, err := s.pending(ctx)
+func (s *memorySource) canPublish(w primaryWithdrawal) bool {
+	pending, err := s.pending()
 	return err == nil && pending == w && s.primaryHead(w.Base)
 }
 
 // The caller supplies the confirmed remote commit, never a local queue
 // acknowledgement. Require the same branch tip and exact intended effect.
 func (s *memorySource) reconcile(ctx context.Context, w primaryWithdrawal, confirmed string) error {
-	if !s.maintainable() || !s.primary.registry.accessCurrent(ctx) {
+	if !s.maintainable() {
 		return errMemory
 	}
 	lock, err := s.lockRecovery()
@@ -280,7 +280,7 @@ func (s *memorySource) reconcile(ctx context.Context, w primaryWithdrawal, confi
 		return errMemory
 	}
 	defer lock.Close()
-	current, err := s.pending(ctx)
+	current, err := s.pending()
 	if err != nil || current != w || confirmed == w.Base || !s.primaryHead(confirmed) {
 		return errMemory
 	}
@@ -308,7 +308,7 @@ func (s *memorySource) reconcile(ctx context.Context, w primaryWithdrawal, confi
 			seen = fields[2]
 		}
 	}
-	if current, err = s.pending(ctx); err != nil || current != w || seen != w.Replacement || !s.primaryHead(confirmed) || ctx.Err() != nil {
+	if current, err = s.pending(); err != nil || current != w || seen != w.Replacement || !s.primaryHead(confirmed) || ctx.Err() != nil {
 		return errMemory
 	}
 	if err := os.Remove(filepath.Join(s.common, pendingName)); err != nil || syncPrimaryDirectory(s.common) != nil {

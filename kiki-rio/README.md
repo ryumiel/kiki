@@ -275,11 +275,12 @@ selection. A prefix selects one subtree. For a checkout, install Git with
 keep object reads local. Use an independent object store without linked
 directories, linked object files or Git alternates. Rio reads the local
 HEAD commit for ordinary Git sources and ignores uncommitted edits.
-Duplicate or overlapping registrations fail startup. Replace
-the configuration file atomically and restart Rio to apply new registrations.
-Replacement withdraws the running registry. If a reconnected root overlaps
-another source, resolve the overlap and restart Rio to register the sources
-again.
+Use a unique ID for each registration and at most one Primary. Rio warns
+once at startup about shared material, including nested or linked checkouts.
+Each ID keeps its own permissions. Disabling one leaves other registrations
+eligible. Removing an entry preserves its files and Git history. Replace the
+configuration file atomically and restart Rio to apply new registrations.
+Replacement withdraws the running registry.
 
 To recall long-term memories, add one entry to `sources` like this one.
 
