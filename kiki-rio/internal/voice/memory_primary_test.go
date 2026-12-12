@@ -2,6 +2,7 @@ package voice
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -485,6 +486,59 @@ func TestMemorySecondaryListHold(t *testing.T) {
 	}
 	if after := m.call(t.Context(), "memory_list", "{}"); after["partial"] != true || len(after["sources"].([]object)) != 0 {
 		t.Fatal(after)
+	}
+}
+
+func TestMemoryLinkedDelivery(t *testing.T) {
+	p := primaryFixture(t)
+	main := p.Root
+	linked, other := filepath.Join(t.TempDir(), "linked"), filepath.Join(t.TempDir(), "other")
+	for _, root := range []string{linked, other} {
+		memoryGit(t, main, "worktree", "add", "--detach", root)
+	}
+	p.Root = linked
+	notes := &memorySource{ID: "notes", Kind: "git", Root: main, Activity: "tour"}
+	r := memoryFixture(t, p, notes)
+	turn := primarySearch(t, r, "bench", 1)
+	continuation := providerAction{dispatch: &providerDispatch{inherited: turn.scope}}
+	audio := &deliveryPCM{pcm: testPCM(4, 1), state: &deliveryState{memory: turn.scope}}
+	epoch := &deliveryEpoch{}
+	queue := make(chan deliveryItem, 1)
+	queue <- deliveryItem{memory: turn.scope, epoch: epoch, transcript: object{"type": "transcript"}}
+	close(queue)
+
+	independent := r.lookup("tour")
+	result := independent.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	unaffected := &memoryTurn{scope: &memoryScope{registry: r, activity: "tour"}, lookup: independent}
+	if !unaffected.bindSources() || !independent.verifyReply(t.Context(), result) || len(independent.hits) != 1 {
+		t.Fatal(result)
+	}
+	memoryGit(t, main, "commit", "--allow-empty", "-qm", "ordinary update")
+	if !continuation.memoryValid() || !audio.state.memory.valid() {
+		t.Fatal("moving the branch interrupted pinned delivery")
+	}
+
+	// Keep both worktrees and the original common directory intact.
+	pointer, err := os.ReadFile(filepath.Join(other, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, filepath.Join(linked, ".git"), string(pointer))
+	// A closed pipe makes any attempted write an observable failure.
+	conn, peer := net.Pipe()
+	conn.Close()
+	peer.Close()
+	if err := writeAudio(conn, epoch, audio); err != nil {
+		t.Error("attempted stale audio", err)
+	}
+	if err := (&voiceService{}).writeDelivery(&voiceAttachment{conn: conn, out: queue}); err != nil {
+		t.Error("attempted stale transcript", err)
+	}
+	if continuation.memoryValid() {
+		t.Error("continued with a different worktree")
+	}
+	if !unaffected.scope.valid() {
+		t.Error("retired an independent checkout")
 	}
 }
 

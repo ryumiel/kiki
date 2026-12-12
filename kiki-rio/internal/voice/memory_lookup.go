@@ -38,9 +38,9 @@ func (ref memoryReference) valid() bool {
 	if err != nil || !os.SameFile(info, s.identity) || !s.readable() || !s.unblocked() {
 		return false
 	}
-	// Missing markers only mean "clear" inside the original recovery store.
-	common, err := os.Stat(s.common)
-	if err != nil || !os.SameFile(common, s.commonInfo) {
+	// Follow the registered checkout to its recovery store. The original
+	// directories can still exist after a linked worktree is retargeted.
+	if !s.checkoutBound() {
 		return false
 	}
 	gen, ok := s.recoveryGeneration()
@@ -112,7 +112,7 @@ func (r *memoryRegistry) lookupAt(activity string, pins memorySnapshot) *memoryL
 
 func (m *memoryLookup) eligible(s *memorySource) bool {
 	ref, ok := m.refs[s]
-	return s.readable() && (s.common == "" || ok && ref.valid() && s.checkoutBound())
+	return s.readable() && (s.common == "" || ok && ref.valid())
 }
 
 func (m *memoryLookup) version(ctx context.Context, s *memorySource) (string, error) {

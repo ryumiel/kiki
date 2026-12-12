@@ -123,6 +123,12 @@ a search, finish that turn and its queued or streaming audio on the original
 snapshot. After a failed sync, use the last verified local commit only while
 the checkout, registration, grants and recovery state remain valid.
 
+A branch advance keeps the same checkout. Retargeting a linked worktree's
+`.git` pointer can change the checkout even if its root and shared Git
+directory still exist. Stop affected queued audio, transcripts and provider
+continuations as soon as the registered checkout identity no longer matches.
+Other registrations keep their own bindings.
+
 Before reuse, compare each retained answer, summary and provider context
 with the new turn's commits. Withhold stale derivatives and retire a provider
 with stale items before admitting the next input. Preserve unrelated history.
