@@ -26,9 +26,15 @@ interface FocusedEvents {
   audioHealth?: AudioHealthPayload;
 }
 
+interface BufferedRaw {
+  raw: UnifiedState;
+  clearCommsAt?: number;
+  audio?: { revision: number; value: AudioHealthSnapshot };
+}
+
 interface PendingEvents extends FocusedEvents {
   generation: number;
-  rawStates?: Map<string | undefined, FocusedEvents & { raw: UnifiedState }>;
+  rawStates?: Map<string | undefined, BufferedRaw>;
   connectivity?: ConnectivityChangedPayload;
   processStatus?: processApi.ProcessStatus[];
   flightContext?: FlightContextChangedPayload;
@@ -139,15 +145,11 @@ function bufferRaw(pending: PendingEvents, raw: UnifiedState) {
   if (previous && raw.revision < previous.raw.revision) return;
   // Fold effects in arrival order. A later raw event may leave either field
   // untouched. Only the selected instance can publish the accumulated values.
-  const candidate = previous ?? {
-    raw,
-    comms: pending.comms,
-    audioHealth: pending.audioHealth,
-  };
+  const candidate = previous ?? { raw };
   candidate.raw = raw;
-  if (id && !raw.comms) candidate.comms = null;
+  if (id && !raw.comms) candidate.clearCommsAt = raw.revision;
   if (id && raw.audio)
-    candidate.audioHealth = adaptAudioHealthSnapshot(raw.audio);
+    candidate.audio = { revision: raw.revision, value: raw.audio };
   pending.rawStates.set(id, candidate);
 }
 
@@ -155,20 +157,47 @@ function bufferFocused(pending: PendingEvents, update: FocusedEvents) {
   // A snapshot may identify an instance that has not sent a raw event yet.
   Object.assign(pending, update);
   for (const candidate of pending.rawStates?.values() ?? []) {
-    Object.assign(candidate, update);
+    if (update.comms) candidate.clearCommsAt = undefined;
+    if (update.audioHealth) candidate.audio = undefined;
   }
 }
 
 function commitBufferedRaw(
-  candidate: FocusedEvents & { raw: UnifiedState },
-  source: "snapshot" | "event",
+  candidate: BufferedRaw,
+  pending: PendingEvents,
+  snapshot?: UnifiedState,
 ) {
-  const replay = () => applyPendingFocusedEvents(candidate);
   // Legacy hydration gives focused events precedence over raw effects.
   if (!coreId(candidate.raw)) {
-    return commitRawStateWithFocusedEffects(candidate.raw, source, replay);
+    return commitRawStateWithFocusedEffects(candidate.raw, "event", () =>
+      applyPendingFocusedEvents(pending),
+    );
   }
-  return useWorldStore.getState().commitRawState(candidate.raw, replay, source);
+  // A qualifying final revision can carry effects from an earlier event.
+  // Check each one against the same baseline as the raw state.
+  const world = useWorldStore.getState();
+  const floor = snapshot?.revision ?? world._worldRevision;
+  return world.commitRawState(
+    candidate.raw,
+    () => {
+      const clear =
+        candidate.clearCommsAt !== undefined && candidate.clearCommsAt >= floor;
+      const audio = candidate.audio;
+      applyPendingFocusedEvents({
+        comms: clear
+          ? null
+          : (pending.comms ?? (snapshot && !snapshot.comms ? null : undefined)),
+        audioHealth:
+          audio && audio.revision >= floor
+            ? adaptAudioHealthSnapshot(audio.value)
+            : (pending.audioHealth ??
+              (snapshot?.audio
+                ? adaptAudioHealthSnapshot(snapshot.audio)
+                : undefined)),
+      });
+    },
+    snapshot ? "snapshot" : "event",
+  );
 }
 
 function applyPendingEvents(
@@ -190,7 +219,7 @@ function applyPendingEvents(
   );
   if (candidate) {
     pendingFocusedAppliedBeforeRawCommit =
-      commitBufferedRaw(candidate, "event") ||
+      commitBufferedRaw(candidate, pending) ||
       pendingFocusedAppliedBeforeRawCommit;
   }
   if (pending.connectivity) {
@@ -299,7 +328,7 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
       if (!id || id === coreId(useWorldStore.getState().coreState)) return;
       const candidate = pending.rawStates?.get(id);
       if (candidate && candidate.raw.revision >= snapshot.revision) {
-        commitBufferedRaw(candidate, "snapshot");
+        commitBufferedRaw(candidate, pending, snapshot);
       } else {
         commitRawStateWithFocusedEffects(snapshot, "snapshot", () =>
           applyPendingFocusedEvents(pending),
