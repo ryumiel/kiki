@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 
@@ -328,6 +329,47 @@ func TestGeneralPairedReaderWithoutDevice(t *testing.T) {
 				}
 				f.wsCommand("response.create")
 			})
+		}
+	}
+}
+
+func TestGeneralFeedbackOffer(t *testing.T) {
+	s := &voiceService{}
+	base := &baseDefinition{general: true, definition: interaction.Definition{
+		Revision: "registered", Tools: []object{{"name": "workspace_status"}},
+		LocalProposals: map[string]interaction.ProposalCategory{"workspace_status": interaction.ConversationProposal},
+	}}
+	route := &dcsTurn{base: base}
+	snapshot := general.Snapshot{Settings: general.Settings{Profile: "profile-A", Persona: "persona-A", Detail: "brief"}}
+	for _, enabled := range []bool{true, false} {
+		action := providerAction{general: &snapshot, route: route}
+		if enabled {
+			action.feedbackTool = feedbackTool(false)
+		}
+		action = s.providerInteraction(&voiceOperation{}, action)
+		for _, first := range []bool{true, false} {
+			create := realtimeCreate{route: route, dcsFirst: first, followup: !first}
+			d := create.definition(action)
+			checkPinned(t, object{"instructions": d.Instructions}, "A", "brief")
+			want := enabled && first
+			_, offered := d.LocalProposals[reportProblemName]
+			if offered != want || strings.Contains(d.Instructions, feedbackInstructions) != want {
+				t.Fatal("feedback policy and offer must follow admission", enabled, first)
+			}
+			var names []string
+			for _, tool := range d.Tools {
+				names = append(names, tool["name"].(string))
+			}
+			var expected []string
+			if first {
+				expected = append(expected, "workspace_status")
+			}
+			if want {
+				expected = append(expected, reportProblemName)
+			}
+			if !slices.Equal(names, expected) {
+				t.Fatal("unexpected registered tools", d.Tools)
+			}
 		}
 	}
 }

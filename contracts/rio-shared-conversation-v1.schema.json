@@ -6,6 +6,7 @@
   "definitions": {
     "client": {
       "oneOf": [
+        { "$ref": "#/definitions/feedback_request" },
         { "$ref": "#/definitions/activity_request" },
         { "$ref": "#/definitions/base_definition_request" },
         { "$ref": "#/definitions/general_settings_get" },
@@ -98,6 +99,7 @@
     },
     "server": {
       "oneOf": [
+        { "$ref": "#/definitions/feedback_reply" },
         { "$ref": "#/definitions/activity_reply" },
         { "$ref": "#/definitions/base_definition_reply" },
         { "$ref": "#/definitions/general_settings_reply" },
@@ -415,6 +417,568 @@
         "ai_persona": { "type": "string", "format": "kiki-prompt-utf8" }
       },
       "additionalProperties": false
+    },
+    "feedback_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "feedback_title": {
+      "type": "string",
+      "maxLength": 256,
+      "format": "kiki-feedback-title"
+    },
+    "feedback_text": {
+      "type": "string",
+      "format": "kiki-feedback-text"
+    },
+    "feedback_request": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_submit"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "intent_id": {
+              "$ref": "#/definitions/feedback_id"
+            },
+            "title": {
+              "$ref": "#/definitions/feedback_title"
+            },
+            "observation": {
+              "$ref": "#/definitions/feedback_text"
+            },
+            "steps": {
+              "$ref": "#/definitions/feedback_text"
+            },
+            "expected": {
+              "$ref": "#/definitions/feedback_text"
+            },
+            "corrects": {
+              "$ref": "#/definitions/feedback_id"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "intent_id",
+            "title",
+            "observation"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_submit"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "intent_id": {
+              "$ref": "#/definitions/feedback_id"
+            },
+            "text": {
+              "description": "Conversational input only. Requires an available model and an offered report_problem call to save.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/feedback_text"
+                },
+                {
+                  "type": "string",
+                  "maxLength": 16384,
+                  "format": "kiki-feedback-bytes"
+                }
+              ]
+            }
+          },
+          "required": ["type", "request_id", "intent_id", "text"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_list"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            },
+            "cursor": {
+              "type": "string",
+              "format": "kiki-feedback-cursor"
+            }
+          },
+          "required": ["type", "request_id", "limit"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_read"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "record_id": {
+              "$ref": "#/definitions/feedback_id"
+            }
+          },
+          "required": ["type", "request_id", "record_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_status"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "intent_id": {
+              "$ref": "#/definitions/feedback_id"
+            }
+          },
+          "required": ["type", "request_id", "intent_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_status"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "operation_id": {
+              "$ref": "#/definitions/feedback_id"
+            },
+            "utterance_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          "required": ["type", "request_id", "operation_id", "utterance_id"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "feedback_summary": {
+      "type": "object",
+      "properties": {
+        "record_id": {
+          "$ref": "#/definitions/feedback_id"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "kiki-feedback-time"
+        },
+        "title": {
+          "$ref": "#/definitions/feedback_title"
+        }
+      },
+      "required": ["record_id", "created_at", "title"],
+      "additionalProperties": false
+    },
+    "feedback_reply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_submit_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "const": "error"
+            },
+            "reason": {
+              "enum": [
+                "invalid",
+                "too_large",
+                "conflict",
+                "invalid_cursor",
+                "not_found",
+                "denied",
+                "unavailable"
+              ]
+            }
+          },
+          "required": ["type", "request_id", "result", "reason"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_submit_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "const": "saved"
+            },
+            "record_id": {
+              "$ref": "#/definitions/feedback_id"
+            },
+            "created_at": {
+              "type": "string",
+              "format": "kiki-feedback-time"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "result",
+            "record_id",
+            "created_at"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_submit_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "enum": ["pending", "unknown", "needs_observation", "ignored"]
+            }
+          },
+          "required": ["type", "request_id", "result"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_status_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "const": "error"
+            },
+            "reason": {
+              "enum": [
+                "invalid",
+                "too_large",
+                "conflict",
+                "invalid_cursor",
+                "not_found",
+                "denied",
+                "unavailable"
+              ]
+            }
+          },
+          "required": ["type", "request_id", "result", "reason"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_status_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "const": "saved"
+            },
+            "record_id": {
+              "$ref": "#/definitions/feedback_id"
+            },
+            "created_at": {
+              "type": "string",
+              "format": "kiki-feedback-time"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "result",
+            "record_id",
+            "created_at"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_status_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "enum": ["pending", "unknown"]
+            }
+          },
+          "required": ["type", "request_id", "result"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_voice_result"
+            },
+            "operation_id": {
+              "$ref": "#/definitions/feedback_id"
+            },
+            "utterance_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "const": "error"
+            },
+            "reason": {
+              "enum": [
+                "invalid",
+                "too_large",
+                "conflict",
+                "invalid_cursor",
+                "not_found",
+                "denied",
+                "unavailable"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "operation_id",
+            "utterance_id",
+            "result",
+            "reason"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_voice_result"
+            },
+            "operation_id": {
+              "$ref": "#/definitions/feedback_id"
+            },
+            "utterance_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "const": "saved"
+            },
+            "record_id": {
+              "$ref": "#/definitions/feedback_id"
+            },
+            "created_at": {
+              "type": "string",
+              "format": "kiki-feedback-time"
+            }
+          },
+          "required": [
+            "type",
+            "operation_id",
+            "utterance_id",
+            "result",
+            "record_id",
+            "created_at"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_voice_result"
+            },
+            "operation_id": {
+              "$ref": "#/definitions/feedback_id"
+            },
+            "utterance_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "enum": ["pending", "unknown", "needs_observation"]
+            }
+          },
+          "required": ["type", "operation_id", "utterance_id", "result"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_read_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "const": "error"
+            },
+            "reason": {
+              "enum": [
+                "invalid",
+                "too_large",
+                "conflict",
+                "invalid_cursor",
+                "not_found",
+                "denied",
+                "unavailable"
+              ]
+            }
+          },
+          "required": ["type", "request_id", "result", "reason"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_read_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "const": "ok"
+            },
+            "record_id": {
+              "$ref": "#/definitions/feedback_id"
+            },
+            "markdown": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 16384,
+              "format": "kiki-feedback-bytes"
+            }
+          },
+          "required": ["type", "request_id", "result", "record_id", "markdown"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_list_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "const": "error"
+            },
+            "reason": {
+              "enum": [
+                "invalid",
+                "too_large",
+                "conflict",
+                "invalid_cursor",
+                "not_found",
+                "denied",
+                "unavailable"
+              ]
+            }
+          },
+          "required": ["type", "request_id", "result", "reason"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "feedback_list_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "const": "ok"
+            },
+            "items": {
+              "type": "array",
+              "maxItems": 50,
+              "items": {
+                "$ref": "#/definitions/feedback_summary"
+              }
+            },
+            "next_cursor": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "kiki-feedback-cursor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": ["type", "request_id", "result", "items", "next_cursor"],
+          "additionalProperties": false
+        }
+      ]
     },
     "session_private_task_request": {
       "type": "object",

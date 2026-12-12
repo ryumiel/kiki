@@ -287,6 +287,36 @@ func (s *memorySource) revision(ctx context.Context) (string, error) {
 	return rev, nil
 }
 
+// A directory source may predate the Outbox or point directly at one
+// installation. Check the live directory identity on traversal and read,
+// including when a configured parent resolves through a filesystem alias.
+func insideFeedback(dir string) bool {
+	// The configuration root can move or be unavailable after a restart.
+	// A host ledger still identifies a private store under its original path.
+	var private os.FileInfo
+	if root := feedbackRoot(); root != "" {
+		private, _ = os.Stat(root)
+	}
+	for p := dir; ; p = filepath.Dir(p) {
+		if private != nil {
+			info, err := os.Stat(p)
+			if err != nil || os.SameFile(info, private) {
+				return true
+			}
+		}
+		if name := filepath.Base(p); len(name) == 2*sha256.Size {
+			if _, err := hex.DecodeString(name); err == nil {
+				if _, err = os.Lstat(filepath.Join(p, "outbox.db")); !os.IsNotExist(err) {
+					return true
+				}
+			}
+		}
+		if filepath.Dir(p) == p {
+			return false
+		}
+	}
+}
+
 func (s *memorySource) document(ctx context.Context, path, rev string, limit int) ([]byte, string, error) {
 	if !s.permits(path) || limit < 1 || ctx.Err() != nil {
 		return nil, "", errMemory
@@ -337,7 +367,7 @@ func (s *memorySource) document(ctx context.Context, path, rev string, limit int
 	if err == nil && info.Size() > int64(limit) {
 		return nil, "", errScanLimit
 	}
-	if err != nil || !info.Mode().IsRegular() || !memorySingleLink(f, info) {
+	if err != nil || !info.Mode().IsRegular() || !memorySingleLink(f, info) || insideFeedback(filepath.Dir(filepath.Join(s.Root, path))) {
 		return nil, "", errMemory
 	}
 	if ctx.Err() != nil {

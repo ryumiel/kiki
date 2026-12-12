@@ -46,8 +46,7 @@ The shared Outbox requires a connection to the selected Rio. A paired
 module can see earlier reports, so users must understand that access when
 they pair it. Pairing does not grant general file access.
 
-The desktop apps still save separate offline originals. The
-[connected Feedback workflow](../specs/feedback.md#shared-outbox-proposed)
-and [negotiated exchange](../ipc/rio-voice-v3.md#feedback-outbox-proposed)
-remain unimplemented. At cutover, leave [existing files](../getting-started.md#locate-offline-feedback)
+Rio serves the [negotiated exchange](../ipc/rio-voice-v3.md#feedback-outbox).
+The desktop apps still save separate offline originals pending the
+[connected Feedback workflow](../specs/feedback.md#shared-outbox). At cutover, leave [existing files](../getting-started.md#locate-offline-feedback)
 in place without importing or deleting them.

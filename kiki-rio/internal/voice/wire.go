@@ -151,6 +151,7 @@ func route(v any) bool {
 }
 
 type command struct {
+	feedbackFailure          string
 	kind                     string
 	data                     object
 	pcm                      []byte
@@ -199,6 +200,12 @@ func (d relayPayloadPolicy) decodeShared(line []byte, shared bool) (command, err
 	}
 	if isActivityCommand(kind) {
 		return d.decodeActivityCommand(line, m, kind, shared)
+	}
+	if feedbackRequest(kind) {
+		if !shared || len(line)+1 > maxLine || !uniqueVoiceFields(line) || !realtimeTranscript(line).hasPairedSurrogates() || !validFeedback(m) {
+			return command{}, errWire
+		}
+		return command{kind: kind, data: m}, nil
 	}
 	if kind == privateTaskRequest {
 		if !shared || !uniqueCapabilityFields(line) || !validPrivateTaskRequest(line, m) {
@@ -449,6 +456,14 @@ func publicationRequestID(raw json.RawMessage) (uint64, bool) {
 }
 
 func encode(w io.Writer, m object) error {
+	if strings.HasPrefix(feedbackText(m, "type"), "feedback_") {
+		b, err := feedbackLine(m)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(w, bytes.NewReader(b))
+		return err
+	}
 	b, err := json.Marshal(m)
 	if err != nil {
 		return err

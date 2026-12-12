@@ -295,14 +295,14 @@ can carry one approved result into a tool-free continuation. The caller
 owns settlement and any decision to retain a public exchange. This path
 does not publish events, change playback or authorize Feedback submission.
 
-## Proposed Feedback boundary
+## Feedback boundary
 
 Under the [Feedback ownership decision](../adr/feedback-outbox-ownership.md),
-Rio owns the [shared Outbox](../specs/feedback.md#shared-outbox-proposed)
+Rio owns the [shared Outbox](../specs/feedback.md#shared-outbox)
 and serializes submissions from conversation and connected forms through
 one durable store. Keep its private directory and recovery data outside
 Memory roots, conversation history and Activity state. Exclude them from
-indexing and model retrieval. Only the [paired Feedback exchange](../ipc/rio-voice-v3.md#feedback-outbox-proposed)
+indexing and model retrieval. Only the [paired Feedback exchange](../ipc/rio-voice-v3.md#feedback-outbox)
 serves originals to clients. Core, media ownership, read-only tools and
 Private Task confer no report authority.
 

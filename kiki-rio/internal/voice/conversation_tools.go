@@ -26,6 +26,10 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 	if op == nil || s.generation != g || g.retired || s.current != p || p.epoch != g.epoch {
 		return
 	}
+	if call.Name == reportProblemName && g.feedback != nil {
+		s.dispatchReportProblem(g, call)
+		return
+	}
 	arguments := []byte(call.Arguments)
 	applicationTool := op.application != nil && op.application.OwnsLocalTool(call.Name)
 	if g.base != nil {
