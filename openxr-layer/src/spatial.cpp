@@ -113,6 +113,8 @@ struct Session {
   uint32_t epoch = 0;
   bool broken = false, reset = true, pendingReset = false;
   Slot* writing = nullptr;
+  PFN_xrCreateSwapchain create{};
+  bool markerAttempted = false;
   XrSwapchain markerChain{};
   std::vector<XrSwapchainImageD3D11KHR> textures;
   std::vector<const XrCompositionLayerBaseHeader*> layers;
@@ -200,7 +202,6 @@ void main(uint3 p:SV_DispatchThreadID){
                        "cs_5_0", 0, 0, &blob, nullptr));
     checked(dev->CreateComputeShader(blob->GetBufferPointer(),
                                      blob->GetBufferSize(), nullptr, &shader));
-    initGate();
   }
   void execute() {
     ComPtr<ID3D11CommandList> list;
@@ -374,6 +375,25 @@ void main(uint3 p:SV_DispatchThreadID){
     auto mask = submittedLeft == leftSlot ? patches : 0;
     leftSlot = submittedLeft;
     patches = 0;
+    if (hud->layerCount >= layers.size()) return hud;
+    if (!markerAttempted) {
+      markerAttempted = true;
+      try {
+        initGate();
+        XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+        info.usageFlags =
+            XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        info.width = info.height = 128;
+        info.format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        info.faceCount = info.sampleCount = info.mipCount = info.arraySize = 1;
+        xr(create(session, &info, &markerChain));
+        textures = images(markerChain);
+      } catch (...) {
+        if (markerChain) destroy(markerChain);
+        markerChain = {};
+        return hud;
+      }
+    }
     return project(h, hud, mask, app->layerCount);
   }
 };
