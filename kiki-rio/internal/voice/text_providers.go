@@ -64,8 +64,11 @@ func (s personalSetup) openAIText(ctx context.Context, turn textRequest) (object
 	raw, err := json.Marshal(object{"type": "response.create", "event_id": request, "response": object{
 		"conversation": "none", "metadata": object{"request": request}, "output_modalities": []string{"text"},
 		"max_output_tokens": 1800, "input": input,
+		"instructions": turn.instructions, "tools": turn.tools,
 	}})
-	session := personalTextSession(turn.instructions, turn.tools)
+	// Minting and upgrading may outlive the binding. Keep setup neutral and
+	// send all caller data together after the final authority check.
+	session := personalTextSession("Reply in text.", []object{})
 	config, configErr := json.Marshal(session)
 	if err != nil || configErr != nil || len(raw) > maxLine || len(config) > maxLine {
 		return nil, errTextInvalid
@@ -89,6 +92,17 @@ func (s personalSetup) openAIText(ctx context.Context, turn textRequest) (object
 		return nil, errTextUnavailable
 	}
 	var responseID, itemID, callID string
+	observeCall := func(fields object) bool {
+		observed, ok := fields["call_id"]
+		if !ok {
+			return true
+		}
+		if !textID(observed) || (callID != "" && callID != observed) {
+			return false
+		}
+		callID = observed.(string)
+		return true
+	}
 	for {
 		kind, data, err := conn.Read(ctx)
 		if err != nil {
@@ -137,14 +151,11 @@ func (s personalSetup) openAIText(ctx context.Context, turn textRequest) (object
 				return nil, errTextInvalid
 			}
 			itemID = item["id"].(string)
-			if observed, ok := item["call_id"]; ok {
-				if !textID(observed) || (callID != "" && callID != observed) {
-					return nil, errTextInvalid
-				}
-				callID = observed.(string)
+			if !observeCall(item) {
+				return nil, errTextInvalid
 			}
 		case "response.content_part.added", "response.content_part.done", "response.output_text.delta", "response.output_text.done", "response.function_call_arguments.delta", "response.function_call_arguments.done":
-			if responseID == "" || event["response_id"] != responseID || !textID(event["item_id"]) || (itemID != "" && event["item_id"] != itemID) {
+			if !observeCall(event) || responseID == "" || event["response_id"] != responseID || !textID(event["item_id"]) || (itemID != "" && event["item_id"] != itemID) {
 				return nil, errTextInvalid
 			}
 			itemID = event["item_id"].(string)

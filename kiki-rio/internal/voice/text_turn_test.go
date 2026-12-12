@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,7 +117,7 @@ func TestGrokReportProblem(t *testing.T) {
 }
 
 func TestOpenAITextTurn(t *testing.T) {
-	for _, mode := range []string{"plain", "call", "wrong request", "wrong response", "wrong item", "wrong call"} {
+	for _, mode := range []string{"plain", "call", "wrong request", "wrong response", "wrong item", "wrong call", "wrong argument call"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newSetupFixture(t, setupFixtureOptions{})
 			s := &voiceService{config: serviceConfig{textModel: f.setup.openAIText}}
@@ -155,13 +156,16 @@ func TestOpenAITextTurn(t *testing.T) {
 					}
 				}
 				session := read("session.update")["session"].(object)
-				if session["model"] != personalModel || session["output_modalities"].([]any)[0] != "text" || len(session["tools"].([]any)) != 1-i {
+				if session["model"] != personalModel || session["output_modalities"].([]any)[0] != "text" || len(session["tools"].([]any)) != 0 {
 					t.Fatal("unexpected session")
 				}
 				send(object{"type": "session.updated", "session": session})
 				create := read("response.create")
 				req := create["response"].(object)
 				input := req["input"].([]any)
+				if req["instructions"] != turn.Instructions || len(req["tools"].([]any)) != 1-i {
+					t.Fatal("incorrect request authority")
+				}
 				if req["conversation"] != "none" || input[1].(object)["role"] != "assistant" || input[2].(object)["content"].([]any)[0].(object)["text"] != turn.Input {
 					t.Fatal("unexpected history")
 				}
@@ -171,8 +175,15 @@ func TestOpenAITextTurn(t *testing.T) {
 				send(object{"type": "response.created", "response": object{"id": "response", "metadata": req["metadata"]}})
 				send(object{"type": "response.output_item.added", "response_id": "response", "item": object{"id": "item"}})
 				item := textAnswer()
-				if (mode == "call" || mode == "wrong call") && i == 0 {
+				if (mode == "call" || mode == "wrong call" || mode == "wrong argument call") && i == 0 {
 					item = reportCall()
+				}
+				if item["type"] == "function_call" {
+					callID := "call1"
+					if mode == "wrong argument call" {
+						callID = "contradiction"
+					}
+					send(object{"type": "response.function_call_arguments.done", "response_id": "response", "item_id": "item", "call_id": callID, "arguments": item["arguments"]})
 				}
 				send(object{"type": "response.output_item.done", "response_id": "response", "item": item})
 				response := textTerminal(item)
@@ -322,5 +333,38 @@ func TestTextContinuationRequiresOriginalAuthority(t *testing.T) {
 				t.Fatal("invalid continuation", err, requests)
 			}
 		})
+	}
+}
+
+func TestOpenAITextTurnRevokedDuringUpgrade(t *testing.T) {
+	var revoked atomic.Bool
+	f := newSetupFixture(t, setupFixtureOptions{lateUpgrade: func(*http.Response) { revoked.Store(true) }})
+	turn := feedbackTurn()
+	turn.Current = func() bool { return !revoked.Load() }
+	s := &voiceService{config: serviceConfig{textModel: f.setup.openAIText}}
+	done := make(chan error, 1)
+	go func() { _, err := s.runTextTurn(f.ctx, turn); done <- err }()
+	select {
+	case peer := <-f.peers:
+		defer peer.CloseNow()
+		_, raw, err := peer.Read(f.ctx)
+		if err == nil {
+			var event object
+			if json.Unmarshal(raw, &event) != nil || event["type"] != "session.update" {
+				t.Fatal("unexpected configuration")
+			}
+			session := event["session"].(object)
+			if session["instructions"] == turn.Instructions || len(session["tools"].([]any)) != 0 {
+				t.Fatal("revoked instructions or offer sent during upgrade")
+			}
+			if err := writeRealtime(f.ctx, peer, object{"type": "session.updated", "session": session}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := <-done; err != errTextRevoked {
+			t.Fatal("unexpected settlement", err)
+		}
+	case <-f.ctx.Done():
+		t.Fatal("no upgrade")
 	}
 }
