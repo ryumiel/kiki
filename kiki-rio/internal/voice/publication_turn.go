@@ -131,6 +131,9 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *re
 		for _, peer := range devices {
 			var names []string
 			for _, d := range peer.publication.descriptors {
+				if d["id"] == spatialCapability && peer != p {
+					continue
+				}
 				if d["readOnly"] != true || d["activity_scoped"] == true || (d["id"] == deviceClockCapability && (!s.config.respondsOnCommit || p != peer || p.deviceClock().publication == nil)) {
 					continue
 				}

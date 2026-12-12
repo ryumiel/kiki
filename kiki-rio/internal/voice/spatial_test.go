@@ -7,6 +7,18 @@ import (
 	"testing"
 )
 
+func TestSpatialCaptureOwner(t *testing.T) {
+	origin := new(voiceAttachment)
+	g := &generation{origin: origin, spatialOperation: "op", spatialUtterance: 1}
+	if g.spatialArgs(new(voiceAttachment), "op") != nil || g.spatialArgs(origin, "old") != nil {
+		t.Fatal("accepted another device or operation")
+	}
+	g.spatialUtterance = 0
+	if g.spatialArgs(origin, "op") != nil {
+		t.Fatal("accepted nonvoice generation")
+	}
+}
+
 // The voice provider and microphone are fixtures, the Rio attachment is real.
 func TestSpatialObservationRoundTrip(t *testing.T) {
 	for _, state := range []string{"current", "last_seen", "unavailable"} {
@@ -51,6 +63,9 @@ func TestSpatialObservationRoundTrip(t *testing.T) {
 			f.provider(object{"type": "response.done", "response": object{"id": "spatial-response", "status": "completed", "output": []object{{"id": "selection", "type": "function_call", "status": "completed", "call_id": "spatial-call", "name": "read_selected_object", "arguments": "{}"}}}})
 			f.provider(savedProgramFinal("spatial-input", "Where is the selected object?", -.1))
 			call := fixtureReadUntil(p, "capability_invoke", nil)
+			if !reflect.DeepEqual(call["arguments"], object{"operation_id": op, "utterance_id": float64(1)}) {
+				t.Fatal(call)
+			}
 			if call["conversation_id"] != initial["conversation_id"] || call["provider_id"] != pub["provider_id"] || call["publication_id"] != pub["publication_id"] || call["capability_id"] != "spatial-observation" || call["read_only"] != true {
 				t.Fatal(call)
 			}

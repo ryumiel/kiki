@@ -315,7 +315,15 @@ impl DeviceCapabilities {
         }
         let mut result = self.claim(frame, conversation, false)?;
         if frame["read_only"] == true
-            && frame["arguments"].as_object().is_some_and(|a| a.is_empty())
+            && frame["arguments"].as_object().is_some_and(|a| {
+                a.len() == 2
+                    && a.get("operation_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !id.is_empty())
+                    && a.get("utterance_id")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|id| (1..=u32::MAX as u64).contains(&id))
+            })
         {
             result["result"] = json!("executed");
             result["output"] = read();
@@ -397,7 +405,7 @@ mod tests {
         peer.set_local_catalog(&json!({"capabilities":items}));
         peer.expect_publication(1);
         peer.receive(&json!({"type":"capability_publish_reply","request_id":1,"result":"ok","provider_id":"p","publication_id":"v"}),Some("c"),||None);
-        let mut call = json!({"type":"capability_invoke","conversation_id":"c","provider_id":"p","publication_id":"v","capability_id":SPATIAL,"read_only":true,"call_id":"1","arguments":{}});
+        let mut call = json!({"type":"capability_invoke","conversation_id":"c","provider_id":"p","publication_id":"v","capability_id":SPATIAL,"read_only":true,"call_id":"1","arguments":{"operation_id":"op","utterance_id":1}});
         assert!(peer.receive_spatial(&call, "c", || panic!()).is_none());
         peer.receive(&json!({"type":"capability_availability","conversation_id":"c","providers":[{"provider_id":"p","capabilities":items}]}),Some("c"),||None);
         assert!(peer.receive_spatial(&call, "other", || panic!()).is_none());

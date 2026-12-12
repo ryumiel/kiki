@@ -553,6 +553,10 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 		return
 	}
 	if registered.device != nil {
+		if registered.descriptor["id"] == spatialCapability && (s.generation != g || registered.device.peer != g.origin || g.spatialUtterance <= 0 || len(args) != 0) {
+			finish("rejected", nil)
+			return
+		}
 		if registered.descriptor["id"] != deviceClockCapability && (s.pilot == nil || !s.pilot.published) && g.deviceReadTimer == nil {
 			g.tools.waitForPilot()
 			g.deviceReadTimer = time.AfterFunc(time.Second, func() { s.post(s.ctx, deviceReadExpired{g, call}) })
