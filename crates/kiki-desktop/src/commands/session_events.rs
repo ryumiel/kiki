@@ -1,6 +1,7 @@
 use crate::error::{DesktopCommandError, DesktopErrorCode};
 use crate::RuntimeState;
 use kiki_core::session_log::open_history_file;
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 
 /// A single session event returned by `get_session_events`.
@@ -27,6 +28,11 @@ pub struct SessionEventDto {
 ///
 /// Only `ToolExecuted` and `Error` events are persisted; voice/PTT/transcript
 /// data is available only in the live `useSessionStore` ring buffer.
+///
+/// Pages visit session filenames in descending order and matching records
+/// in reverse append order within each file. Increasing the offset retrieves
+/// older matches while the logs are unchanged. The timeline sorts loaded
+/// records chronologically for display.
 ///
 /// Parameters:
 /// - `filter`: optional kind filter: `"ToolExecuted"` or `"Error"`. `None` returns both.
@@ -115,13 +121,12 @@ fn read_session_events(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let offset = offset as usize;
+    let mut remaining_skip = offset as usize;
     let search_lower = search.map(str::to_lowercase);
     let filter_kind = filter;
     let mut result: Vec<SessionEventDto> = Vec::new();
-    let mut skipped: usize = 0;
 
-    'outer: for path in &jsonl_files {
+    for path in &jsonl_files {
         let file = open_history_file(path).map_err(|e| {
             DesktopCommandError::io(
                 DesktopErrorCode::ReadSessionLogsDir,
@@ -129,6 +134,10 @@ fn read_session_events(
             )
         })?;
 
+        // Logs append oldest first. Keep only the suffix that could contribute
+        // to this page, without preallocating from a caller-supplied offset.
+        let window = remaining_skip.saturating_add(limit - result.len());
+        let mut tail = VecDeque::new();
         let reader = BufReader::new(file);
         for line in reader.lines() {
             let line = match line {
@@ -192,13 +201,10 @@ fn read_session_events(
                 }
             }
 
-            // Skip-then-collect: increment skipped until offset reached
-            if skipped < offset {
-                skipped += 1;
-                continue;
+            if tail.len() == window {
+                tail.pop_front();
             }
-
-            result.push(SessionEventDto {
+            tail.push_back(SessionEventDto {
                 timestamp_ms,
                 kind,
                 intent,
@@ -214,10 +220,13 @@ fn read_session_events(
                 trace_id,
                 message,
             });
+        }
 
-            if result.len() >= limit {
-                break 'outer;
-            }
+        let skip = remaining_skip.min(tail.len());
+        remaining_skip -= skip;
+        result.extend(tail.into_iter().rev().skip(skip));
+        if result.len() == limit {
+            break;
         }
     }
 
@@ -446,34 +455,57 @@ mod tests {
     }
 
     #[test]
-    fn test_skip_then_collect_pagination() {
-        // Verifies skip-then-collect: offset skips exactly N matched events,
-        // then collects up to limit without over-reading.
+    fn newest_page_then_older_tail_in_one_session() {
         let dir = make_temp_dir();
-        let logs_dir = dir.path().join("session-logs");
-        std::fs::create_dir_all(&logs_dir).unwrap();
-        // 20 events in a single file
-        let lines: Vec<String> = (0..20_u64)
-            .map(|i| {
-                format!(
-                    r#"{{"timestamp_ms":{i},"kind":"ToolExecuted","intent":"INTENT.{i}","executed":true,"trace_id":null}}"#
-                )
-            })
+        let lines: Vec<_> = (1..=60)
+            .map(|i| format!(r#"{{"timestamp_ms":{i},"kind":"Error"}}"#))
             .collect();
-        let line_refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        write_jsonl(&logs_dir, "2000000-hh.jsonl", &line_refs);
+        let refs: Vec<_> = lines.iter().map(String::as_str).collect();
+        write_jsonl(dir.path(), "2000-a.jsonl", &refs);
 
-        // offset=5, limit=5 should return events at positions 5..9
-        let page = read_events(&logs_dir, None, None, 5, 5);
-        assert_eq!(page.len(), 5);
-        assert_eq!(page[0].timestamp_ms, 5);
-        assert_eq!(page[4].timestamp_ms, 9);
+        let page = |offset| {
+            read_events_with_session(dir.path(), None, None, offset, 50, Some("2000-a"))
+                .into_iter()
+                .map(|event| event.timestamp_ms)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(page(0), (11..=60).rev().collect::<Vec<_>>());
+        assert_eq!(page(50), (1..=10).rev().collect::<Vec<_>>());
+        assert!(page(60).is_empty());
+    }
 
-        // offset=18, limit=5 — only 2 events remain
-        let tail = read_events(&logs_dir, None, None, 18, 5);
-        assert_eq!(tail.len(), 2);
-        assert_eq!(tail[0].timestamp_ms, 18);
-        assert_eq!(tail[1].timestamp_ms, 19);
+    #[test]
+    fn filtered_pages_cross_files_in_reverse_append_order() {
+        let dir = make_temp_dir();
+        write_jsonl(
+            dir.path(),
+            "2000-b.jsonl",
+            &[
+                r#"{"timestamp_ms":1,"kind":"Error","message":"match A"}"#,
+                r#"{"timestamp_ms":1,"kind":"Error","message":"MATCH B"}"#,
+                r#"{"timestamp_ms":2,"kind":"ToolExecuted","intent":"match"}"#,
+                r#"{"timestamp_ms":3,"kind":"Error","message":"other"}"#,
+            ],
+        );
+        write_jsonl(
+            dir.path(),
+            "1000-a.jsonl",
+            &[
+                r#"{"timestamp_ms":4,"kind":"Error","message":"match C"}"#,
+                r#"{"timestamp_ms":5,"kind":"Error","message":"match D"}"#,
+            ],
+        );
+
+        let page = |offset, session| {
+            read_events_with_session(dir.path(), Some("error"), Some("Match"), offset, 3, session)
+                .into_iter()
+                .map(|event| event.message.unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(page(0, None), ["MATCH B", "match A", "match D"]);
+        assert_eq!(page(3, None), ["match C"]);
+        assert_eq!(page(1, Some("1000-a")), ["match C"]);
+        assert!(page(u32::MAX, None).is_empty());
     }
 
     #[test]
@@ -544,10 +576,10 @@ mod tests {
         let events = read_session_events(Some(&session_dir), None, None, 0, 50, None).unwrap();
 
         assert_eq!(events.len(), 2);
-        assert_eq!(events[0].intent.as_deref(), Some("COMMS.REQUEST_TAKEOFF"));
-        assert_eq!(events[0].trace_id.as_deref(), Some("trace-alpha"));
-        assert_eq!(events[0].outcome.as_deref(), Some("queued"));
-        assert_eq!(events[1].message.as_deref(), Some("radio unavailable"));
+        assert_eq!(events[1].intent.as_deref(), Some("COMMS.REQUEST_TAKEOFF"));
+        assert_eq!(events[1].trace_id.as_deref(), Some("trace-alpha"));
+        assert_eq!(events[1].outcome.as_deref(), Some("queued"));
+        assert_eq!(events[0].message.as_deref(), Some("radio unavailable"));
     }
 
     #[test]
@@ -606,7 +638,11 @@ mod tests {
     fn production_reader_ignores_jsonl_directories_but_keeps_regular_entries() {
         let dir = make_temp_dir();
         std::fs::create_dir(dir.path().join("9000000-directory.jsonl")).unwrap();
-        write_jsonl(dir.path(), "1000000-readable.jsonl", &[r#"{"kind":"Error","message":"regular"}"#]);
+        write_jsonl(
+            dir.path(),
+            "1000000-readable.jsonl",
+            &[r#"{"kind":"Error","message":"regular"}"#],
+        );
         let events = read_session_events(Some(dir.path()), None, None, 0, 50, None).unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].message.as_deref(), Some("regular"));
@@ -618,9 +654,18 @@ mod tests {
         let dir = make_temp_dir();
         let history = dir.path().join("history");
         std::fs::create_dir(&history).unwrap();
-        write_jsonl(dir.path(), "outside.jsonl", &[r#"{"kind":"Error","message":"outside"}"#]);
-        write_jsonl(&history, "inside.jsonl", &[r#"{"kind":"Error","message":"inside"}"#]);
-        std::os::unix::fs::symlink(dir.path().join("outside.jsonl"), history.join("link.jsonl")).unwrap();
+        write_jsonl(
+            dir.path(),
+            "outside.jsonl",
+            &[r#"{"kind":"Error","message":"outside"}"#],
+        );
+        write_jsonl(
+            &history,
+            "inside.jsonl",
+            &[r#"{"kind":"Error","message":"inside"}"#],
+        );
+        std::os::unix::fs::symlink(dir.path().join("outside.jsonl"), history.join("link.jsonl"))
+            .unwrap();
         let events = read_session_events(Some(&history), None, None, 0, 50, None).unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].message.as_deref(), Some("inside"));
