@@ -383,11 +383,21 @@ Neither reply grants authority. Never install legacy instructions, accept
 a legacy replacement or import prompts into the settings record.
 
 Activate shared settings for the whole Rio only at explicit cutover with a
-compatible author available. Until then omit the feature and keep today's
-behavior, including for the initial Rio-only rollout. Once enabled, persist
-that mode across restarts. Apply the old-client rule whenever an enabled Rio
-lacks mutual negotiation. Preserve DCS prompt transport and existing neutral
-base-only fixtures. A definition acknowledgement never confirms a save.
+compatible client ready to author. Until then omit the feature and keep
+today's behavior, including for the initial Rio-only rollout. Require a
+vacant definition slot at activation. If occupied, defer cutover until the
+current author retires its definition with the matching incarnation and
+revision or the user explicitly restarts the conversation. Recheck vacancy
+atomically with activation so a racing registration cannot be displaced.
+
+Persist the enabled mode across restarts. Renegotiate on fresh connections
+and register a compatible definition before admitting realtime General.
+Apply the old-client rule to every attachment without mutual negotiation.
+If an incompatible definition ever blocks registration, use the same
+authorized retirement or restart before retrying. Cutover gives no peer
+the right to evict another author. Preserve DCS prompt transport and
+existing neutral base-only fixtures. A definition acknowledgement never
+confirms a save.
 
 Before changing the schema, approve this exchange, the cutover rule and the
 [authority implications](../arch/rio-boundary.md#proposed-general-configuration)

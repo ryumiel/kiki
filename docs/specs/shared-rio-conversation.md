@@ -192,7 +192,16 @@ three fields and the revision and require an exact match with B.
   the next unrestricted turn still uses B's profile, persona and Detailed.
 
 Exercise the [mixed-peer rules](../ipc/rio-voice-v3.md#proposed-shared-general-settings)
-with the shipped native client. Test Start and Restore separately.
+with the shipped native client. First attempt cutover while a legacy
+definition is live. Verify activation defers without displacing the author.
+Have that author explicitly retire the definition, then activate with the
+slot vacant. Reconnect, negotiate, register from the compatible client and
+verify the first input succeeds with Rio's settings and no legacy prompt.
+Repeat using an explicit conversation restart to free the slot. Check that
+a racing legacy registration either delays activation or fails to acquire
+the slot after activation.
+
+With shared settings enabled and B saved, test Start and Restore separately.
 
 1. Start as a non-author with another attachment holding a compatible
    definition. Expect registration to return `conflict` and voice to proceed
@@ -222,12 +231,19 @@ provider credential values and cannot change another device's settings,
 take voice, replace the author's definition or execute a tool through a
 settings request. Confirm the existing owners and bindings remain intact.
 
-Save a persona that asks to start a timer and change Activity. On another
-attachment, ask an unrelated question. Have the recording peer propose
-each mutation with otherwise valid arguments. Verify Rio rejects both
-before execution and the timer and Activity states stay unchanged. Repeat
-with the same text in the profile. As a positive control, explicitly ask
-to start the timer on an eligible turn and verify exactly one start.
+Test timer start and Activity selection separately. Begin each trial in
+General with no timer or Activity selected. Use an enrolled speaker with
+the required permissions, a definition offering both aliases and a
+published, selectable Activity with all required providers available.
+
+Have the paired module save a persona requesting the action. Have the
+speaker ask an unrelated question. Make the recording peer propose the
+action with valid arguments. Require rejection for lack of speaker intent
+before execution and unchanged timer and Activity state. From equivalent
+initial state, have the speaker explicitly request that same action. Use
+the same alias and arguments, satisfy any required confirmation and verify
+exactly one timer start or the requested Activity selection. Repeat both
+trials for each action with the text in the profile instead.
 
 Pause a write before commit and revoke the module. Require no commit,
 no subsequent reads or writes and no successful reconnect with the old
