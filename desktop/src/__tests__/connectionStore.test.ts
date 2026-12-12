@@ -314,6 +314,25 @@ describe("connectionStore lifecycle and staged hydration", () => {
     expect(useFlightStore.getState().audioHealth?.rms_level).toBe(0.9);
   });
 
+  it("orders focused effects around newer events from the replacement", async () => {
+    mockHydration();
+    const lookup = deferred<UnifiedState>();
+    const b = { ...instance("B", 2), audio: makeRawAudio() };
+    mockedGetState
+      .mockResolvedValueOnce(instance("A", 100))
+      .mockReturnValueOnce(lookup.promise);
+    cleanup = await useConnectionStore.getState().initialize();
+    emitEvent("world-model-changed", instance("B", 1));
+    emitEvent("comms-changed", makeComms("Earlier"));
+    emitEvent("audio-health", makeAudioHealth(0.9));
+    emitEvent("world-model-changed", b);
+    lookup.resolve(b);
+    await flushPromises();
+    expect(useWorldStore.getState().coreState).toBe(b);
+    expect(useFlightStore.getState().comms).toBeNull();
+    expect(useFlightStore.getState().audioHealth?.rms_level).toBe(0.7);
+  });
+
   it("keeps current raw effects when a late event triggers a lookup", async () => {
     mockHydration();
     const lookup = deferred<UnifiedState>();

@@ -254,22 +254,28 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     let pendingEvents: PendingEvents | null = null;
     let retryLoopRunning = false;
     let ownedRetryController: AbortController | null = null;
-    let confirmation:
-      | (PendingEvents & {
-          states: Map<string | undefined, UnifiedState>;
-        })
-      | null = null;
+    let confirmation: {
+      states: Map<string | undefined, UnifiedState>;
+      focused: Map<string | undefined, PendingEvents>;
+    } | null = null;
 
     async function confirmInstance(
       states: Map<string | undefined, UnifiedState>,
       focused?: PendingEvents,
     ) {
-      const request = {
-        states,
-        generation,
-        comms: focused?.comms ?? confirmation?.comms,
-        audioHealth: focused?.audioHealth ?? confirmation?.audioHealth,
-      };
+      // Each candidate can supersede a different subset of focused events.
+      const replay =
+        confirmation?.focused ?? new Map<string | undefined, PendingEvents>();
+      for (const id of states.keys()) {
+        if (!replay.has(id)) {
+          replay.set(id, {
+            generation,
+            comms: focused?.comms,
+            audioHealth: focused?.audioHealth,
+          });
+        }
+      }
+      const request = { states, focused: replay };
       confirmation = request;
       let snapshot: UnifiedState;
       try {
@@ -288,9 +294,10 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
         pending && pending.revision >= snapshot.revision ? pending : snapshot;
       // The displayed owner keeps its normal raw effects until a switch is
       // confirmed. Replay focused events only for the replacement.
-      commitRawStateWithFocusedEffects(next, "snapshot", () =>
-        applyPendingFocusedEvents(request),
-      );
+      const events = replay.get(id);
+      commitRawStateWithFocusedEffects(next, "snapshot", () => {
+        if (events) applyPendingFocusedEvents(events);
+      });
     }
 
     function receiveRaw(raw: UnifiedState) {
@@ -300,9 +307,16 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
         return;
       }
       const states = confirmation?.states ?? new Map();
-      const alreadyChecking = states.has(id);
+      const events = confirmation?.focused.get(id);
       bufferRaw(states, raw);
-      if (!alreadyChecking) void confirmInstance(states);
+      if (!events) {
+        void confirmInstance(states);
+      } else if (states.get(id) === raw) {
+        // Only a non-regressing event from this instance can replace an
+        // earlier focused value, and only for fields it actually updates.
+        if (!raw.comms) events.comms = undefined;
+        if (raw.audio) events.audioHealth = undefined;
+      }
     }
 
     function ownsSession() {
@@ -550,7 +564,9 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
 
     unlisteners.push(
       await listen<CommsChangedPayload>("comms-changed", (event) => {
-        if (confirmation) confirmation.comms = event.payload;
+        for (const events of confirmation?.focused.values() ?? []) {
+          events.comms = event.payload;
+        }
         applyOrBuffer(
           (payload) => useFlightStore.getState().applyCommsEvent(payload, true),
           (pending, payload) => {
@@ -592,7 +608,9 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
 
     unlisteners.push(
       await listen<AudioHealthPayload>("audio-health", (event) => {
-        if (confirmation) confirmation.audioHealth = event.payload;
+        for (const events of confirmation?.focused.values() ?? []) {
+          events.audioHealth = event.payload;
+        }
         // Audio is useful once connected but is not part of the required
         // hydration tuple, so buffering it here must never gate Core lifecycle.
         applyOrBuffer(
