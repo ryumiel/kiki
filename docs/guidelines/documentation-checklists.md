@@ -141,12 +141,15 @@ Check these Kiki-specific impact areas:
   nothing else in the record, with every reference repointed. Verify retrieval
   through Git, reporting shallow or unavailable history as a limitation; no
   copied history or embedded absorption/rename entry is required (AFDS §5.7, §8.1).
-- **Record disclosure (manual):** compare the diff with the first summary
-  item and the checked Documentation Impact line. Both must name each record
-  and action (creation, update, replacement, or deletion). For a combined PR, verify that the
-  author explains why the code, specification, contract, or architecture
-  change directly requires each action. A shared topic or issue alone does
-  not qualify. Other record changes require their own PR (AFDS §7.2).
+- **Required records and disclosure (manual):** start with the code,
+  specification, contract, or architecture change. Identify the record actions
+  it requires under AFDS §§5.7 and 7.2 and verify that the diff includes them,
+  even if the author left the decision record box unchecked. Compare the diff
+  with the first summary item and the checked Documentation Impact line.
+  Both must name each record and action (creation, update, replacement, or
+  deletion). For a combined PR, verify that the author explains why the change
+  directly requires each action. A shared topic or issue alone does not qualify.
+  Other record changes require their own PR.
 - **Rule change is the PR subject:** a change to a rule in `AGENTS.md`,
   `CONTRIBUTING.md`, or `docs/guidelines/` is the PR's stated subject (title
   scope and first summary item), or is not in the PR (AFDS §7.2).
