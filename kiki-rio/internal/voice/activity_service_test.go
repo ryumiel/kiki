@@ -211,6 +211,9 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		return capabilities
 	}, nil, func(c *serviceConfig) {
 		c.clientPolicy = live
+		if stage == "claimed_stop" {
+			newInterruptionClock().configure(c)
+		}
 		if stage == "unclaimed_stop" {
 			c.beforeProviderWrite = func(ctx context.Context, id providerActionID) bool {
 				if id.kind != providerTruncate {
@@ -765,17 +768,20 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 	}
 	if stage == "owner_detach_during_playback" || stage == "unclaimed_stop" || stage == "claimed_stop" {
 		observer, _ := savedProgramPeer(t, f.ln, false, activityFeature, voiceHandoffFeature)
+		var claimedEdit object
 		if stage != "owner_detach_during_playback" {
 			stopPlayback(p, op, estimatedStop(output["output_id"], 24))
 			if stage == "unclaimed_stop" {
 				waitSignal(t, f.ctx, writerEntered)
 			} else {
-				edit := assertEdit(f, "conversation.item.truncate", "assistant-"+answer, 1)
-				f.provider(editACK(edit, "heard-prefix"))
+				claimedEdit = assertEdit(f, "conversation.item.truncate", "assistant-"+answer, 1)
 			}
 		}
 		p.c.Close()
 		paused := fixtureReadUntil(observer, voiceStateType, func(m object) bool { return m["role"] == "paused" })
+		if claimedEdit != nil {
+			f.provider(editACK(claimedEdit, "heard-prefix"))
+		}
 		releaseWriter()
 		endRelayReadActivity(t, observer, call["conversation_id"])
 		observer.send(object{"type": voiceSelect, "request_id": 30, "conversation_id": call["conversation_id"], "voice_revision": paused["voice_revision"]})
