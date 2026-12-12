@@ -603,10 +603,9 @@ conversation outcome record carries settlement metadata. Snapshot, history,
 and reconnect never invoke a provider or play earlier audio. Conversation
 restart retires old calls and prevents their results from entering new history.
 
-### Feedback Outbox (proposed)
+### Feedback Outbox
 
-This proposal replaces app-bound writes. The current shared schema omits
-these operations. Follow the [Feedback rules](../specs/feedback.md#shared-outbox-proposed)
+Rio serves the optional `feedback-outbox/1` extension. Follow the [Feedback rules](../specs/feedback.md#shared-outbox)
 for user intent and disclosure.
 
 #### Admission and identity
@@ -650,16 +649,15 @@ inherit another installation’s access. This feature grants no control of
 other tools or device settings and no external forwarding.
 
 A paired client is trusted to send a form only on explicit user submission.
-For voice and text Rio checks the actual user input before accepting any
-model proposal. Read-only tools, page content and media ownership cannot
+For voice Rio binds the tool offer to an admitted user turn. Read-only tools, page content and media ownership cannot
 authorize a report. Recheck pairing at admission and delivery. Drop stale
 replies on both ends after disconnect, revocation or host change. An admitted
 write can still finish.
 
-Use the shared positive integer `request_id` per exchange. Match the reply
+Use the shared positive integer `request_id` per client request. Match the reply
 type, ID and live connection. Send replies privately through the shared
 writer without history events or conversation sequence numbers. Separately,
-`intent_id` is the durable request ID. Intent and record IDs are independent
+`intent_id` is the durable request ID for forms and text. Intent and record IDs are independent
 random 128-bit values encoded as 32 lowercase hex digits.
 
 Encode every Feedback request and reply as compact UTF-8 JSON. Escape
@@ -670,80 +668,80 @@ A client must be able to read any accepted original in one reply.
 
 #### Conversational input
 
-Before a form dispatch or a new conversational input, the connected client
-allocates an intent ID. Rio binds it to authenticated input before model
-processing. Reuse it across input replay, tool calls and retries. Never derive
-it from wording or model arguments. Keep the pending ID and pinned Rio
-identity across reconnects, without queuing report content.
+For a form or typed request the client creates a random `intent_id` before
+dispatch and retains it with the pinned Rio identity. Submit either the
+form below or a single nonblank `text` field up to 16,384 UTF-8 bytes.
 
-Each `feedback_submit` has exactly one payload variant. The form fields
-below, a nonblank `text` string up to 16,384 UTF-8 bytes, or a voice reference
-with both `operation_id` and `utterance_id` select the variant. A text or
-voice submission supplies a candidate only. The following independent
-examples show an explicit spoken report and a typed observation. Ordinary
-media frames and voice acknowledgements are omitted.
+For voice send ordinary [v3 input](../../contracts/fixtures/rio-voice-v3.json).
+Never send a candidate frame. Rio offers `report_problem` on the existing
+conversational response for a committed audio item. The operation and
+utterance IDs come from that input. The model selects the tool and supplies
+the observation. Rio admits one matching call for the original attachment,
+conversation and Activity. Neither a delayed transcript nor a duplicate
+terminal event can trigger another save. With no call, ordinary voice
+produces no Feedback frame.
+A form submits directly even without an active voice operation. Typed input
+uses one [private text turn](../../kiki-rio/README.md#independent-text-turns)
+on OpenAI or Grok, including for observers before voice Start. The text
+interface accepts up to 16,000 UTF-8 bytes. Longer wire-valid inputs return
+`too_large` without inference. Rio sends only the sender’s current input and
+eligible preceding text or clarification from the same session. Only
+`report_problem` is offered. An ordinary answer returns `ignored`. No
+separate intent inference or tool continuation runs. Private input and
+results stay out of shared history, restoration and Activity Memory.
+
+For voice, OpenAI receives the offer on the response. Grok receives it
+before the audio commit that starts its automatic response.
+A driven Activity owns response decisions and cannot accept a separate
+General chat request. With a busy, absent or incompatible model, typed
+requests return `error` with `unavailable`. Deterministic playback and
+owner-controlled voice turns without an offer keep their normal replies.
+No report or reservation is created. Tool arguments must
+fit the 2,048-byte provider call limit, with at most 2,000 observation
+characters. Use a form for longer observations. Never convert chat to form submission automatically.
+
+The following exchange omits audio and ordinary acknowledgements. After
+“Report that the settings panel went blank”, Rio returns a private result.
+If it is lost, reconnect to the same Rio and use the last frame.
 
 ```json
 [
-  {
-    "type": "feedback_submit",
-    "request_id": 7,
-    "intent_id": "9a13bfe7815c4980aa22e63d6ce128ef",
-    "operation_id": "0123456789abcdef0123456789abcdef",
-    "utterance_id": 1
-  },
   {
     "type": "utterance_start",
     "request_id": 8,
     "operation_id": "0123456789abcdef0123456789abcdef",
     "utterance_id": 1,
-    "interruption": {
-      "kind": "position_unavailable",
-      "output_id": 7
-    }
+    "interruption": { "kind": "none" }
   },
   {
-    "type": "feedback_submit_reply",
-    "request_id": 7,
+    "type": "feedback_voice_result",
+    "operation_id": "0123456789abcdef0123456789abcdef",
+    "utterance_id": 1,
     "result": "saved",
     "record_id": "2b930ec948fe435ea88ed416e2830b07",
     "created_at": "2026-12-12T03:04:05Z"
   },
   {
-    "type": "feedback_submit",
-    "request_id": 9,
-    "intent_id": "7133950f0544428ca882616f973e400c",
-    "text": "The settings panel went blank."
-  },
-  {
-    "type": "feedback_submit_reply",
-    "request_id": 9,
-    "result": "ignored"
+    "type": "feedback_status",
+    "request_id": 2,
+    "operation_id": "0123456789abcdef0123456789abcdef",
+    "utterance_id": 1
   }
 ]
 ```
 
-Send the voice reference immediately before the unchanged v3
-`utterance_start` on the same stream. Rio accepts it only for the media
-owner’s current operation and next utterance. Consume it once on a matching
-start. Reject mismatches, cancellation before completion and abandoned
-references as `invalid` while connected. Missing reference prevents capture
-as Feedback but leaves ordinary voice intact. Return the outcome privately
-on the submit request ID, independent of playback handoff. Text uses the
-same reply directly. For a plain observation return `ignored` with no ID
-besides correlation and discard the candidate.
+A status request selects exactly one key, either the original voice pair
+or the form or text intent ID. Never derive keys from wording. Reuse the
+same binding across duplicate calls. Keep only the key and pinned host
+for recovery. Never automatically replay input or transfer it to another Rio.
 
-If a report lacks facts, return `needs_observation` without reserving a file.
-Keep the original intent pending on that attachment. Ask for the observation
-and send its answer as a new text or voice exchange under the **same**
-intent. Bind the first answer once. Replays use the completed input and
-cannot create another report. Cancel the clarification on disconnect,
-abandonment or a new independent request. Never attach unrelated input.
-
-Race duplicate submissions only under the live original authorization.
-After reconnect, recover by status only, never by automatic or reconstructed
-submission. An ID alone grants no new write. If the binding is lost, inspect
-the list. A different Rio, even at the same address, cannot inherit a request.
+For `needs_observation` prompt for the missing fact without reserving a
+file. Check that the answer on the same attachment supplies the missing
+observation for the pending report. Keep the same intent for text. A voice answer uses
+ordinary input and completes the first utterance’s binding. An unrelated
+turn, an independent report, restart or disconnect retires clarification.
+Recover an uncertain outcome by status only. Inspect the list if the
+binding is lost.
 
 #### Request and reply examples
 
@@ -829,10 +827,11 @@ After losing reply 2, use request 5 on a fresh connection to the same Rio.
   and nonblank observation. Optional nonblank `expected` and `steps` strings
   and a same-store `corrects` record ID are the only additions. Rio validates
   that reference. Reject unknown fields. Normalize CRLF and CR to LF, reject
-  other C0 controls except tab and reject invalid Unicode. Preserve remaining
+  other C0 controls except tab and reject invalid Unicode. Nonblank requires
+  a scalar outside the Unicode `White_Space` property. Preserve remaining
   text.
 - **List** accepts `limit` from 1 to 50 and an optional opaque `cursor`
-  (1–256 ASCII characters). Return at most that many saved summaries in
+  (1–256 printable ASCII characters). Return at most that many saved summaries in
   descending durable commit order. Pass a non-null `next_cursor` unchanged
   with the same limit. Bind it to the store, attachment, first page high
   water mark and last returned position. Exclude later inserts. End with
@@ -864,8 +863,9 @@ including headers, separators and final LF. Accept 16,384 bytes and reject
 Serialize admission per Rio store and intent. Atomically reserve normalized
 fields, ID, timestamp and exact bytes before any file write. Compare fields
 as well as bytes using the winning metadata. Concurrent equals join or
-replay. Different content conflicts even while pending. Retain the binding
-across restarts. Publish a flushed staging file without replacement, ensure
+replay. Different content conflicts even while pending. For typed input bind a SHA-256 digest of the LF-normalized text that
+completed the report. Check this before inference on retries. Retain the
+binding across restarts. Publish a flushed staging file without replacement, ensure
 durable publication, verify final bytes and commit the receipt before
 listing, reading or acknowledging. Originals are immutable.
 
@@ -879,22 +879,14 @@ listing, reading or acknowledging. Originals are immutable.
 
 #### Contract handoff
 
-Before enabling this feature, extend the [shared schema](../../contracts/rio-shared-conversation-v1.schema.json)
+The [shared schema](../../contracts/rio-shared-conversation-v1.schema.json)
 and [bidirectional fixtures](../../contracts/fixtures/rio-shared-conversation-v1.json)
-including the voice reference paired with an unchanged [v3 start vector](../../contracts/fixtures/rio-voice-v3.json)
-and update the [registry](../../contracts/README.md). Add positive and negative
-vectors for each pair, omitted features, errors and bounds. Test Go and Rust
-against the same vectors and golden Markdown bytes. Include a 16,384-byte
-original filled out with HTML punctuation, quotes and backslashes, and a
-50-item page of maximum-length titles with a full cursor. Check both
-encoded line lengths and exact decoded contents. Rio owns serialization
-and fault injection. The Rust shared transports in `kiki-runtime` and
-`kiki-desktop` consume the wire shapes. Register new UI DTOs in
-`kiki-desktop-contracts` and regenerate their TypeScript mirrors at client
-cutover. The [existing desktop types](../../crates/kiki-desktop-contracts/src/feedback.rs)
-and [local serializer tests](../../crates/kiki-desktop/src/feedback.rs)
-cover prior files only. Exercise the [cutover matrix](../specs/feedback.md#cutover-acceptance)
-in addition to the crash cases.
+cover negotiation and private frames. The [registry](../../contracts/README.md)
+distinguishes Rio and desktop serialization. From `kiki-rio`, run
+`go test ./internal/voice -run TestFeedbackSharedRestart -count=1` to replay
+ordinary input, observer access and same-host recovery for client cutover.
+Keep the [cutover matrix](../specs/feedback.md#cutover-acceptance) for the
+desktop switch.
 
 ### Shared activity selection
 

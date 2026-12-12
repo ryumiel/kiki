@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -44,6 +45,8 @@ type serviceConfig struct {
 	beforeActivityPCM         func()
 
 	turnPolicy               interaction.Policy
+	feedbackDir              string
+	feedbackFault            func(string) error
 	noteStoreDir             string
 	credentialDiagnostics    bool
 	mode                     string
@@ -239,6 +242,7 @@ type voiceAttachment struct {
 	publication              *capabilityPublication
 	clientActivity           *clientActivityDefinition
 	baseSession              bool
+	feedback                 *feedbackSession
 	privateTasks             *privateTaskScope
 	connectionDone           chan struct{}
 	coreRelay                *attachedCoreRelay
@@ -319,6 +323,7 @@ type providerWriteFailure struct {
 }
 
 type inputLease struct {
+	feedback         *feedbackAdmission
 	generalExchange  uint64
 	commitContext    *memoryScope
 	memory           *memoryTurn
@@ -405,6 +410,7 @@ type voiceOperation struct {
 }
 
 type generation struct {
+	feedback               *feedbackAdmission
 	generalExchange        uint64
 	memory                 *memoryTurn
 	memoryContext          *memoryScope
@@ -468,6 +474,10 @@ type voiceService struct {
 	refresh            *savedCatalogRefresh
 	activities         sharedActivities
 	baseDefinition     *baseDefinition
+	feedbackHost       [32]byte
+	feedbackJobs       chan feedbackJob
+	feedbackTurnActive bool
+	feedbackCandidates map[string]*feedbackCandidate
 	privateTask        *privateTaskJob
 	privateTaskHistory []privateTaskRecord
 	baseRequired       bool
@@ -666,6 +676,10 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				}
 			case activityEnrollmentRevoked:
 				s.revokeActivityEnrollment(e.enrollment)
+			case feedbackTextResult:
+				s.finishFeedbackText(e)
+			case feedbackResult:
+				s.finishFeedbackResult(e)
 			case privateTaskClaim:
 				s.claimPrivateTask(e)
 			case privateTaskFinished:
@@ -830,6 +844,7 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 			s.negotiateActivities(p, cmd)
 			s.negotiateBaseDefinition(p, cmd)
 			s.negotiatePrivateTasks(p, cmd)
+			s.negotiateFeedback(p, cmd)
 		}
 	}
 	if p.hello && cmd.rejectedPublicationReply != "" {
@@ -846,6 +861,18 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 			} else if p.publication != nil && cmd.data["publication_id"] == p.publication.revision {
 				s.finishSavedRefresh(f, true)
 			}
+		}
+		return
+	}
+	if feedbackRequest(cmd.kind) {
+		if cmd.feedbackFailure != "" {
+			if !p.feedbackActive() || !p.hello {
+				s.detach(p)
+				return
+			}
+			s.deliverFeedback(feedbackJob{peer: p, request: cmd.data}.reply(feedbackError(cmd.feedbackFailure)))
+		} else {
+			s.handleFeedback(p, cmd.data)
 		}
 		return
 	}
@@ -1153,6 +1180,12 @@ func (d relayPayloadPolicy) readVoiceCommands(conn net.Conn, shared, requireShar
 			return err
 		}
 		c, err := d.decodeShared(line, shared)
+		if err != nil && shared && !first {
+			if invalid, ok := invalidFeedbackRequest(line); ok {
+				c = invalid
+				err = nil
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -1294,6 +1327,17 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 }
 
 func (s *voiceService) writeDeliveryMessage(p *voiceAttachment, message object) error {
+	if strings.HasPrefix(feedbackText(message, "type"), "feedback_") {
+		if !p.feedbackActive() {
+			return net.ErrClosed
+		}
+		select {
+		case <-p.connectionDone:
+			return net.ErrClosed
+		default:
+		}
+
+	}
 	if message["type"] != "hello_reply" || p.managedHello == nil {
 		return writeMessage(p.conn, message, voiceWriteTimeout)
 	}
@@ -2121,7 +2165,14 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 		route = in.clientTurn
 	}
 	// Commit-driven providers receive the admitted turn's tools before input is released.
+	var report object
+	if kind == providerCommit && s.config.respondsOnCommit && dcs != nil && in.clientTurn == nil &&
+		in.programReply == nil && canOfferFeedback(in.origin, in.base) {
+		in.feedback = s.admitVoiceReport(in.origin, s.operation.state.id, in.utterance, "")
+		report = feedbackTool(in.feedback.pending != nil)
+	}
 	s.operation.writes <- providerAction{
+		feedbackTool:     report,
 		providerActionID: id, dispatch: in.transitionDispatch, cutoff: in.cutoff, route: route, memory: in.memory, memoryEnabled: in.memory != nil,
 		timerTools: dcs != nil && dcs.base == nil && s.config.respondsOnCommit,
 	}
@@ -2510,6 +2561,10 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		g.activityRevision, g.activityCore, g.activityPublication = dcs.catalog.revision, dcs.catalog.core, dcs.catalog.publication
 	}
 	g.dcs = dcs
+	if in.feedback != nil {
+		in.feedback.item = f.item
+		g.feedback = in.feedback
+	}
 	g.memory = in.memory
 	g.generalExchange = in.generalExchange
 	// A commit-driven response already has its provider context. Never
@@ -2579,6 +2634,10 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok {
 			action.rioTools = offers
 		}
+	}
+	if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && f.item != "" && canOfferFeedback(p, g.base) {
+		g.feedback = s.admitVoiceReport(p, op.state.id, in.utterance, f.item)
+		action.feedbackTool = feedbackTool(g.feedback.pending != nil)
 	}
 	if action.route == nil && in.preference.Observe != nil {
 		action.preference = in.preference
@@ -2750,6 +2809,7 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	pilot.published = true
 	pilot.text = f.text
 	pilot.reliableASR = f.reliableASR
+
 	m := object{"type": "transcript", "operation_id": pilot.origin.id(), "speaker": "pilot", "text": f.text, "final": true}
 	if g := s.generation; g != nil && g.origin == pilot.origin && g.epoch == pilot.epoch && s.handleSavedProgramReply(g, pilot, m) {
 		return

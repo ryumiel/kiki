@@ -5,11 +5,20 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"testing"
 	"time"
 )
 
 func joinVoiceHandoff(t *testing.T, ln net.Listener, role string) (peer, object) {
+	t.Helper()
+	return joinHandoffFeatures(t, ln, role, []string{voiceHandoffFeature})
+}
+func joinFeedbackHandoff(t *testing.T, ln net.Listener, role string) (peer, object) {
+	t.Helper()
+	return joinHandoffFeatures(t, ln, role, []string{voiceHandoffFeature, feedbackFeature})
+}
+func joinHandoffFeatures(t *testing.T, ln net.Listener, role string, offered []string) (peer, object) {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
 	if err != nil {
@@ -20,15 +29,19 @@ func joinVoiceHandoff(t *testing.T, ln net.Listener, role string) (peer, object)
 		t.Fatal(err)
 	}
 	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
-	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{voiceHandoffFeature}})
+	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": offered})
 	h := p.read("hello_reply")
 	features, _ := h["optional_features"].([]any)
-	if len(features) != 1 || features[0] != voiceHandoffFeature {
+	if len(features) != len(offered) || !slices.Contains(features, any(voiceHandoffFeature)) || len(offered) == 2 && !slices.Contains(features, any(feedbackFeature)) {
 		t.Fatalf("voice handoff negotiation: %v", h)
 	}
 	p.read("status")
 	snapshot := p.read("conversation_snapshot")
-	p.read("conversation_ready")
+	if len(offered) > 1 {
+		readBaseFixture(p, "conversation_ready")
+	} else {
+		p.read("conversation_ready")
+	}
 	state := p.read(voiceStateType)
 	if state["role"] != role || state["conversation_id"] != snapshot["conversation_id"] {
 		t.Fatalf("expected %s for current conversation: %v", role, state)
