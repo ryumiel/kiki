@@ -109,6 +109,48 @@ pub(crate) fn requested_training_change(
 }
 
 impl ClientState {
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) async fn feedback(
+        &self,
+        connection: String,
+        action: kiki_desktop_contracts::feedback::FeedbackDraft,
+    ) -> Result<kiki_desktop_contracts::feedback::FeedbackReply, DesktopCommandError> {
+        use kiki_desktop_contracts::feedback::{FeedbackDraft, FeedbackReply};
+        let inspect = matches!(action, FeedbackDraft::Inspect);
+        let Ok((transport, scope)) = self.private_task_attachment() else {
+            let snapshot = self.inner.lock();
+            let recovery = snapshot.recovery.to_lowercase();
+            let revoked = recovery.contains("revoked")
+                || recovery.contains("rejected this installation")
+                || recovery.contains("fresh code");
+            return Ok(FeedbackReply {
+                result: if revoked {
+                    "revoked"
+                } else if snapshot.authorized {
+                    "unsupported"
+                } else {
+                    "offline"
+                }
+                .into(),
+                ..Default::default()
+            });
+        };
+        if !inspect && connection != scope.epoch {
+            return Err(denied("The Rio connection changed"));
+        }
+        let (send, receive) = tokio::sync::oneshot::channel();
+        transport.send(Command::Feedback(
+            scope.epoch.clone(),
+            Box::new(action),
+            send,
+        ))?;
+        let result = receive
+            .await
+            .map_err(|_| denied("Rio disconnected. Check status before submitting again."))?;
+        self.require_private_task_owner(&scope)?;
+        result
+    }
+
     /// Capture the protected attachment and conversation before starting private source work.
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub fn private_task_owner(&self) -> Result<PrivateTaskOwner, DesktopCommandError> {
@@ -1846,9 +1888,7 @@ pub(crate) fn command_allowed(command: &str, has_client: bool, role: Application
         | "show_window"
         | "hide_window"
         | "log_frontend_error" => true,
-        "begin_feedback"
-        | "save_feedback"
-        | "list_feedback"
+        "rio_feedback"
         | "client_markdown_inspector"
         | "get_client_snapshot"
         | "client_command_confirmation_default"
@@ -2423,9 +2463,7 @@ mod tests {
             );
         }
         for command in [
-            "begin_feedback",
-            "save_feedback",
-            "list_feedback",
+            "rio_feedback",
             "client_markdown_inspector",
             "open_frontend_settings",
             "close_frontend_settings",

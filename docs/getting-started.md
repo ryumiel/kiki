@@ -995,10 +995,8 @@ delivery. Physical audio routing requires its usual platform check.
 
 ### Locate offline feedback
 
-In current builds, open **Feedback → Local originals** in the app that
-recorded the report. Frontend and Integration
-use separate local outboxes. Follow the path on the receipt to find the
-original under that app’s local data directory in `feedback/`. Changing
+Earlier releases saved originals in separate application directories.
+Follow the path on the old receipt if available. Changing
 `KIKI_DATA_DIR` does not move these originals. See [Feedback](specs/feedback.md)
 for publication and recovery.
 
@@ -1008,8 +1006,8 @@ Without a receipt, start at `%LOCALAPPDATA%` on Windows,
 `com.kiki.desktop/feedback/` for Frontend and
 `com.kiki.integration/feedback/` for Integration.
 
-Keep each app’s local data directory when upgrading. After the proposed
-cutover, open earlier `feedback/<record-id>.md` files directly in a text
+Keep each app’s local data directory when upgrading. Open earlier
+`feedback/<record-id>.md` files directly in a text
 editor on the original device. They stay outside the shared list. For new
 reports, pair with the intended Rio, check its name in Feedback and submit
 while connected. Reconnect to that Rio to inspect an uncertain save.
@@ -1020,6 +1018,14 @@ Before pairing or upgrading, review all existing pairings. Every paired
 installation, including an external module, can negotiate access to submit
 and read **all** originals. Revoke unwanted pairings first. Supervision
 alone grants no access. See [Feedback](specs/feedback.md#shared-outbox).
+
+In Frontend or Integration, open **Report a problem** and verify the
+connected address. Use **Submit to Rio** for a form even without a model.
+For conversational requests use voice or **Ask Rio in conversation**.
+After a lost reply, use **Check submission status** or **Check recent voice
+report** on the same Rio. If the key is gone, choose **Browse reports**
+and inspect the original before submitting anything else. **Copy original
+Markdown** copies only that report. No shared folder is required.
 
 Rio stores the ledger and Markdown together under `Kiki/Rio/Feedback/<host-pin>` in
 the host account’s configuration directory (`%APPDATA%` on Windows,

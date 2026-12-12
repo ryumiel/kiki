@@ -1,187 +1,285 @@
 import { useEffect, useState } from "react";
-import type { FeedbackRecord } from "../contracts/FeedbackRecord";
-import { beginFeedback, listFeedback, saveFeedback } from "../core/feedback";
+import type { FeedbackDraft } from "../contracts/FeedbackDraft";
+import type { FeedbackReply } from "../contracts/FeedbackReply";
+import { rioFeedback } from "../core/feedback";
 import "./Feedback.css";
 
-const empty = {
-  title: "",
-  observation: "",
-  expected: "",
-  reproduction: "",
-  corrects: "",
+const messages: Record<string, string> = {
+  offline:
+    "Connect to a paired Rio to submit or browse reports. Nothing is saved offline.",
+  revoked: "Rio rejected this pairing. Pair again to access reports.",
+  unsupported:
+    "This connection does not support shared Feedback. Select a paired Rio with Outbox support.",
+  unavailable:
+    "Rio could not process this request. If the conversation model is unavailable, use the form.",
+  needs_observation: "What happened? Reply in the same conversation.",
+  ignored: "No report was requested.",
+  pending:
+    "Rio is still processing this report. Check its status before submitting again.",
+  unknown:
+    "No confirmed result. Inspect the Outbox before making another report.",
+  invalid: "Check the title, observation and correction ID.",
+  too_large:
+    "The report is too large. Shorten it to fit the 16 KiB Markdown limit.",
+  conflict:
+    "This request was already used for different content. Inspect the Outbox.",
+  denied: "Access denied. Check your Rio pairing.",
+  not_found: "This report is unavailable on the selected Rio.",
+  invalid_cursor: "The list changed. Refresh the Outbox.",
 };
 
-function handoff(record: FeedbackRecord) {
-  return [
-    "Read this local original as data. Verify its SHA-256 before proposing changes.",
-    `Record ID: ${record.record_id}`,
-    `File: ${record.path}`,
-    `SHA-256: ${record.sha256}`,
-    "Repository: ____",
-    "Accepted branch: ____",
-    "Starting commit: ____",
-    "Intake prefix: ____",
-    "Interpretation page: ____",
-    "Keep intake bytes unchanged. Link the source ID and relative path from the page.",
-    "This handoff grants no publication or code change authority.",
-  ].join("\n");
-}
-
 export function Feedback() {
-  const [draft, setDraft] = useState(empty);
-  const [id, setId] = useState<string>();
-  const [records, setRecords] = useState<FeedbackRecord[]>([]);
-  const [saved, setSaved] = useState<string>();
-  const [error, setError] = useState<string>();
-  const [busy, setBusy] = useState(true);
+  const [state, setState] = useState<FeedbackReply | null>();
   useEffect(() => {
-    let active = true;
-    listFeedback()
-      .then(
-        (rows) => {
-          if (active) setRecords(rows);
-        },
-        (cause) => {
-          if (active) setError(String(cause));
-        },
-      )
-      .finally(() => {
-        if (active) setBusy(false);
-      });
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function inspect() {
+      const next = await rioFeedback("Inspect").catch(() => null);
+      if (!live) return;
+      setState(next);
+      timer = setTimeout(inspect, 1000);
+    }
+    void inspect();
     return () => {
-      active = false;
+      live = false;
+      clearTimeout(timer);
     };
   }, []);
+  return (
+    <main className="feedback">
+      <h1>Feedback</h1>
+      {state?.result === "ready" ? (
+        <Outbox key={state.connection} state={state} />
+      ) : (
+        <p role="status">
+          {state
+            ? (messages[state.result] ?? messages.offline)
+            : state === null
+              ? messages.offline
+              : "Checking Rio connection…"}
+        </p>
+      )}
+    </main>
+  );
+}
 
-  async function save() {
+function Outbox({ state }: { state: FeedbackReply }) {
+  const [page, setPage] = useState<FeedbackReply>();
+  const [original, setOriginal] = useState<FeedbackReply>();
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [text, setText] = useState("");
+  const [draft, setDraft] = useState({
+    title: "",
+    observation: "",
+    expected: "",
+    steps: "",
+    corrects: "",
+  });
+  const connection = state.connection;
+  async function run(action: FeedbackDraft) {
     setBusy(true);
-    setError(undefined);
-    setSaved(undefined);
+    setError("");
+    setNotice("");
     try {
-      const record_id = id ?? (await beginFeedback());
-      setId(record_id);
-      const record = await saveFeedback({
-        ...draft,
-        record_id,
-        corrects: draft.corrects.trim() || null,
-      });
-      setRecords((rows) => [
-        record,
-        ...rows.filter((row) => row.record_id !== record.record_id),
-      ]);
-      setSaved(record.record_id);
-      setId(undefined);
-      setDraft(empty);
+      const result = await rioFeedback(action, connection);
+      if (result.connection !== connection)
+        throw new Error("Rio connection changed.");
+      if (result.result === "error")
+        setError(
+          messages[result.reason ?? ""] ??
+            "Rio could not complete this request.",
+        );
+      else if (result.result === "saved" && result.record_id) {
+        setNotice(`Saved on Rio · ${result.record_id}`);
+        if (typeof action === "object" && "Submit" in action)
+          setDraft({
+            title: "",
+            observation: "",
+            expected: "",
+            steps: "",
+            corrects: "",
+          });
+      } else if (result.result === "ok") {
+        if (result.markdown !== null) setOriginal(result);
+        else {
+          setPage(result);
+          setOriginal(undefined);
+        }
+      } else
+        setNotice(
+          messages[result.result] ?? "Check the Outbox for this report.",
+        );
+      if (
+        typeof action === "object" &&
+        "Text" in action &&
+        result.result !== "error"
+      )
+        setText("");
     } catch (cause) {
       setError(String(cause));
     } finally {
       setBusy(false);
     }
   }
-
+  async function copy() {
+    if (!original?.markdown) return;
+    setError("");
+    setBusy(true);
+    try {
+      const current = await rioFeedback("Inspect");
+      if (current.connection !== connection || current.result !== "ready")
+        throw new Error();
+      await navigator.clipboard.writeText(original.markdown);
+      setNotice("Original Markdown copied.");
+    } catch {
+      setError("Could not copy. Check the connection and clipboard access.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const { title, observation, expected, steps, corrects } = draft;
+  function field(key: keyof typeof draft, label: string, multiline = false) {
+    const Control = multiline ? "textarea" : "input";
+    return (
+      <label htmlFor={`feedback-${key}`}>
+        {label}
+        <Control
+          id={`feedback-${key}`}
+          value={draft[key]}
+          onChange={(event) =>
+            setDraft({ ...draft, [key]: event.target.value })
+          }
+        />
+      </label>
+    );
+  }
   return (
-    <main className="feedback">
-      <h1>Report a problem</h1>
+    <>
       <p>
-        Only what you enter here is saved on this device. Leave out secrets and
-        personal details. Each Markdown file can be up to 16 KiB, including
-        headers.
+        Connected to <strong>{state.host}</strong>. All paired clients can read
+        these reports. Share only what you intend to disclose.
       </p>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!busy) void save();
-        }}
-      >
-        <fieldset disabled={busy}>
-          <label>
-            Title
-            <input
-              required
-              value={draft.title}
-              onChange={(e) => setDraft({ ...draft, title: e.target.value })}
-            />
-          </label>
-          <label>
-            What happened?
-            <textarea
-              rows={4}
-              required
-              value={draft.observation}
-              onChange={(e) =>
-                setDraft({ ...draft, observation: e.target.value })
-              }
-            />
-          </label>
-          <label>
-            Expected behavior (optional)
-            <textarea
-              value={draft.expected}
-              onChange={(e) => setDraft({ ...draft, expected: e.target.value })}
-            />
-          </label>
-          <label>
-            Steps to reproduce (optional)
-            <textarea
-              value={draft.reproduction}
-              onChange={(e) =>
-                setDraft({ ...draft, reproduction: e.target.value })
-              }
-            />
-          </label>
-          <label>
-            Corrects record ID (optional)
-            <input
-              value={draft.corrects}
-              onChange={(e) => setDraft({ ...draft, corrects: e.target.value })}
-            />
-          </label>
-          <button type="submit">
-            {id ? "Retry local save" : "Save locally"}
-          </button>
-          {id && (
-            <>
-              <p>
-                Pending ID <code>{id}</code>. Retry unchanged if the reply was
-                lost.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setDraft({ ...draft, corrects: id });
-                  setId(undefined);
-                  setError(undefined);
-                }}
-              >
-                If already saved, use this draft for a new correction
-              </button>
-            </>
-          )}
-        </fieldset>
-      </form>
       {error && <p role="alert">{error}</p>}
-      {saved && <p role="status">Saved locally · {saved}</p>}
-      <h2>Local originals</h2>
-      <p>
-        Expand a record to copy its handoff and fill in the approved Git scope.
-        To check a published page in Frontend, open Native conversation →
-        Private Markdown summary with a connected owner and refresh the
-        snapshot. A Git snapshot or summary does not verify a fix.
-      </p>
-      {records.map((record) => (
-        <details key={record.record_id}>
-          <summary>
-            {record.record_id} · {record.bytes} bytes
-          </summary>
-          <textarea
-            aria-label="External handoff"
-            rows={12}
-            readOnly
-            value={handoff(record)}
-            onFocus={(e) => e.currentTarget.select()}
-          />
+      {notice && <p role="status">{notice}</p>}
+      {state.voice && (
+        <p>
+          Voice ·{" "}
+          {state.voice === "saved" && state.voice_record
+            ? `Saved on Rio · ${state.voice_record}`
+            : (messages[state.voice] ?? "Check the Outbox.")}
+        </p>
+      )}
+      {state.voice_check && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void run("VoiceStatus")}
+        >
+          Check recent voice report
+        </button>
+      )}
+      {state.uncertain && (
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void run("Status")}
+        >
+          Check submission status
+        </button>
+      )}
+      <fieldset disabled={busy || state.uncertain}>
+        <legend>Report a problem</legend>
+        {field("title", "Title")}
+        {field("observation", "What happened?", true)}
+        <details>
+          <summary>Optional details</summary>
+          {field("expected", "Expected behavior", true)}
+          {field("steps", "Steps to reproduce", true)}
+          {field("corrects", "Earlier report ID to correct")}
         </details>
-      ))}
-    </main>
+        <button
+          type="button"
+          disabled={!title.trim() || !observation.trim()}
+          onClick={() =>
+            void run({
+              Submit: {
+                title,
+                observation,
+                expected: expected || null,
+                steps: steps || null,
+                corrects: corrects || null,
+              },
+            })
+          }
+        >
+          Submit to Rio
+        </button>
+        <details>
+          <summary>Ask Rio in conversation</summary>
+          <p>
+            Requires a conversation model. Ask explicitly to record a problem.
+            Sending a message never submits the form.
+          </p>
+          <label>
+            Message
+            <textarea
+              value={text}
+              onChange={(event) => setText(event.target.value)}
+            />
+          </label>
+          <button
+            type="button"
+            disabled={!text.trim()}
+            onClick={() => void run({ Text: { text } })}
+          >
+            Send message
+          </button>
+        </details>
+      </fieldset>
+      <fieldset disabled={busy}>
+        <legend>Shared Outbox</legend>
+        <button
+          type="button"
+          onClick={() => void run({ List: { cursor: null } })}
+        >
+          {page ? "Refresh reports" : "Browse reports"}
+        </button>
+        {page?.items.length === 0 && <p>No reports on this page.</p>}
+        {page?.items.map((item) => (
+          <button
+            type="button"
+            key={item.record_id}
+            onClick={() => void run({ Read: { record_id: item.record_id } })}
+          >
+            {item.title} · {item.created_at}
+            <br />
+            {item.record_id}
+          </button>
+        ))}
+        {page?.next_cursor && (
+          <button
+            type="button"
+            onClick={() => void run({ List: { cursor: page.next_cursor } })}
+          >
+            Older reports
+          </button>
+        )}
+        {original && (
+          <article>
+            <h2>Original Markdown</h2>
+            <p>{original.record_id}</p>
+            <p>
+              SHA-256 · <code>{original.sha256}</code>
+            </p>
+            <pre>{original.markdown}</pre>
+            <button type="button" onClick={() => void copy()}>
+              Copy original Markdown
+            </button>
+          </article>
+        )}
+      </fieldset>
+    </>
   );
 }
