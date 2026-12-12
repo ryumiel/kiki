@@ -30,6 +30,10 @@ impl Character {
             .as_ref()
             .is_some_and(|s| s.seen.elapsed() > Duration::from_secs(12))
     }
+    pub(super) fn reset(&mut self) {
+        self.session = None;
+        self.last_finished = None;
+    }
     pub(super) fn finish(&mut self) {
         self.last_finished = self.session.take().map(|s| s.id);
     }
@@ -47,7 +51,9 @@ impl Worker {
             .voice_state
             .filter(|v| v.role == VoiceRole::Owner)
             .ok_or_else(stale)?;
-        if !self.snapshot.owns_authorized_attachment(epoch)
+        if self.operation.is_none()
+            || self.end_fenced
+            || !self.snapshot.owns_authorized_attachment(epoch)
             || !self
                 .shared_cursor
                 .ready()
@@ -75,6 +81,7 @@ impl Worker {
                 return Err(stale());
             }
             self.queue(json!({"type":"character_subscribe","conversation_id":conversation,"voice_revision":owner.revision.to_string(),"session_id":id}),false).map_err(|_|stale())?;
+            self.character.last_finished = None;
             self.character.session = Some(Session {
                 id: id.into(),
                 offer: None,
@@ -119,6 +126,7 @@ impl Worker {
         if let Some(out) = self.playback.active().filter(|o| Some(o.id) == output) {
             let oid = out.id;
             result["count"] = json!(out.count);
+            result["drained"] = json!(out.done && drained == Some(out.count));
             if playing && request["output"] == oid {
                 if let Some(cursor) = request["cursor"].as_u64() {
                     let progress = crate::media_policy::Progress {

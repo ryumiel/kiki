@@ -20,7 +20,7 @@ import (
 )
 
 func TestCharacterOwnerOutput(t *testing.T) {
-	for _, mode := range []string{"complete", "leave", "lost"} {
+	for _, mode := range []string{"complete", "leave", "lost", "interrupt"} {
 		t.Run(mode, func(t *testing.T) { characterOwnerOutput(t, mode) })
 	}
 }
@@ -196,18 +196,47 @@ func characterOwnerOutput(t *testing.T, mode string) {
 	if mode != "complete" {
 		p.send(object{"type": "playback", "state": "playing", "operation_id": op, "output_id": final["output_id"], "played_samples": 240})
 		p.status(op, false, true)
-		if mode == "leave" {
+		if mode == "interrupt" {
+			stopAndStart(p, op, 6, 2, estimatedStop(final["output_id"], 240))
+		} else if mode == "leave" {
 			p.send(object{"type": "character_leave", "session_id": sid})
 		} else {
 			close(drop)
 		}
-		p.read("character_closed")
+		if mode != "interrupt" {
+			p.read("character_closed")
+		}
 		p.status(op, false, false)
 		change := assertEdit(f, "conversation.item.truncate", "assistant-r1", 10)
 		f.provider(editACK(change, "history-1"))
 		f.wsBarrier()
-		stopAndStart(p, op, 6, 2, object{"kind": "none"})
+		if mode != "interrupt" {
+			stopAndStart(p, op, 6, 2, object{"kind": "none"})
+		}
 		p.reply(6)
+		p.status(op, true, false)
+		// A delayed report cannot complete or advance the replacement output.
+		p.send(object{"type": "playback", "operation_id": op, "output_id": final["output_id"], "state": "complete", "played_samples": 681})
+		heartbeat(p)
+		pcm := testPCM(30, 7)
+		sendInputFrame(p, op, 2, 0, pcm)
+		endInput(p, op, 7, 2, len(pcm)/2)
+		f.provider(responseCreated("r2", f.create(pcm)))
+		p.reply(7)
+		f.provider(assistantItem("r2", "assistant-r2"))
+		original := testPCM(48, 9)
+		f.provider(responsePCM("r2", original))
+		p.status(op, false, true)
+		fallback := p.read("output_audio")
+		if fallback["output_id"] == final["output_id"] || fallback["pcm_base64"] != base64.StdEncoding.EncodeToString(original) {
+			t.Fatal("wrong fallback")
+		}
+		f.provider(responsePartDone("r2"))
+		f.provider(assistantTerminalText("r2", "Voice only."))
+		p.read("output_done")
+		p.read("conversation_event")
+		p.send(object{"type": "playback", "operation_id": op, "output_id": fallback["output_id"], "state": "complete", "played_samples": 48})
+		p.status(op, false, false)
 		return
 	}
 	p.send(object{"type": "playback", "state": "complete", "operation_id": op, "output_id": final["output_id"], "played_samples": 681})

@@ -527,6 +527,19 @@ service receives `output_done` with the original final count and optional
 `transcript`. No semantic intent is inferred from speech. Rio relays
 `playing` and `drained` as `character_playing` and `character_drained`.
 Only the device reports playback. A service drain cannot complete a turn.
+
+In the desktop Frontend, enable Character during an active protected General
+conversation as its voice owner. Selecting Character uses the WebView system
+audio output. Voice Only retains the native device selection. One media element
+plays the synchronized tracks. The local media clock and observed audio source
+changes estimate the original 24 kHz position. This is a best-effort estimate
+with no guarantee of acoustic playback. The first observation includes at most
+one preceding poll interval. At confirmed drain the moving media clock can
+bridge up to two missing 40 ms intervals at the tail. Completion also requires
+the matching input end and exact sample count. An interruption retires the
+subscription. Unavailable playback positions follow the normal Voice v3 rules.
+A lost publisher or receiver stops the current response. The next response
+uses native PCM unless a fresh subscription is ready. No prefix is replayed.
 Leave, retirement and connection loss terminate this single-use session.
 Discard stale reports and media. Never replay a partial output on a new route.
 

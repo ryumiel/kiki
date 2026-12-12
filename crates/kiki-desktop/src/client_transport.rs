@@ -5641,7 +5641,7 @@ impl Worker {
         available
     }
     fn local_end_inner(&mut self) -> bool {
-        self.character.finish();
+        self.character.reset();
         self.readiness_request = None;
         let mut cleanup_confirmed = true;
         if let Some(media) = self.media.as_mut() {
@@ -6285,6 +6285,54 @@ mod managed_windows_tests {
         assert_eq!(request(&mut w, poll)["renew"], true);
         assert_eq!(frames(&w, "playback")[1]["state"], "complete");
         assert!(w.playback.is_retired(1));
+    }
+
+    #[test]
+    fn character_interruption_fences_stale_reports_and_audio() {
+        let mut w = character_fixture();
+        let _observation = crate::client_state::Observation::new(&w.snapshot);
+        let epoch = w.snapshot.attachment_epoch();
+        let request =
+            |w: &mut Worker, v| w.character_request(&epoch, SHARED_CONVERSATION, v).unwrap();
+        let old = SHARED_OPERATION;
+        let new = SHARED_CONVERSATION;
+        let open = json!({"op":"open","session":old});
+        assert!(w
+            .character_request("retired", SHARED_CONVERSATION, open.clone())
+            .is_err());
+        request(&mut w, open);
+        w.receive(json!({"type":"character_ready","session_id":old}));
+        let range = json!({"type":"character_audio","session_id":old,"operation_id":SHARED_OPERATION,"output_id":1,"start_sample":0,"samples":480});
+        w.receive(range.clone());
+        w.receive(json!({"type":"character_playing","session_id":old,"output_id":1}));
+        request(
+            &mut w,
+            json!({"op":"poll","session":old,"output":1,"cursor":240}),
+        );
+        w.issue_v3_press(SHARED_OPERATION, 2).unwrap();
+        let start = frames(&w, "utterance_start");
+        assert_eq!(
+            start[0]["interruption"],
+            json!({"kind":"position_estimated","output_id":1,"played_samples":240})
+        );
+        request(&mut w, json!({"op":"open","session":new}));
+        w.receive(range);
+        w.receive(json!({"type":"character_closed","session_id":old}));
+        w.receive(json!({"type":"output_done","operation_id":SHARED_OPERATION,"output_id":1,"final_samples":480}));
+        assert!(w.playback.active().is_none());
+        assert_eq!(
+            request(
+                &mut w,
+                json!({"op":"poll","session":old,"output":1,"cursor":480})
+            )["closed"],
+            true
+        );
+        w.receive(json!({"type":"character_ready","session_id":new}));
+        assert_eq!(
+            request(&mut w, json!({"op":"poll","session":new}))["ready"],
+            true
+        );
+        assert_eq!(frames(&w, "playback").len(), 1);
     }
 
     #[test]

@@ -50,6 +50,7 @@ type characterSession struct {
 	cancel context.CancelFunc
 	out    chan object
 	failed chan struct{}
+	ready  chan struct{}
 	phase  string
 	output int
 }
@@ -109,6 +110,7 @@ func (s *voiceService) connectCharacter(p *voiceAttachment, c *characterSession)
 		}
 	}()
 	defer func() { end(); <-stopped }()
+	waitingForAudio := true
 	timer := time.NewTimer(45 * time.Second)
 	defer timer.Stop()
 	for {
@@ -117,13 +119,22 @@ func (s *voiceService) connectCharacter(p *voiceAttachment, c *characterSession)
 			return
 		case <-timer.C:
 			return
+		case <-c.ready:
+			// A prepared publisher may wait for the user for an arbitrary time.
+			// An audio write may already have won the select after ready.
+			if waitingForAudio {
+				timer.Stop()
+			}
 		case <-c.failed:
 			return
 		case m := <-c.out:
 			if write(m) != nil {
 				return
 			}
-			timer.Reset(90 * time.Second)
+			if m["type"] != "answer" {
+				waitingForAudio = false
+				timer.Reset(90 * time.Second)
+			}
 		}
 	}
 }
@@ -167,7 +178,7 @@ func (s *voiceService) characterCommand(p *voiceAttachment, cmd command) error {
 			return closed()
 		}
 		ctx, cancel := context.WithCancel(s.ctx)
-		c := &characterSession{id: id, ctx: ctx, cancel: cancel, out: make(chan object, 256), failed: make(chan struct{}, 1), phase: "opening"}
+		c := &characterSession{id: id, ctx: ctx, cancel: cancel, out: make(chan object, 256), failed: make(chan struct{}, 1), ready: make(chan struct{}, 1), phase: "opening"}
 		p.epoch.character = c
 		s.launch(func() { s.connectCharacter(p, c) })
 		return nil
@@ -212,6 +223,7 @@ func (s *voiceService) characterUpdate(e characterEvent) {
 	case m["type"] == "ready" && c.phase == "answered":
 		next["type"] = "character_ready"
 		c.phase = "ready"
+		c.ready <- struct{}{}
 	case m["type"] == "playing" && c.phase == "busy" && m["output_id"] == float64(c.output):
 		next["type"], next["output_id"] = "character_playing", c.output
 		c.phase = "playing"

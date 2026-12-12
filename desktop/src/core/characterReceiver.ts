@@ -3,6 +3,7 @@ export interface CharacterState {
   offer?: string;
   ready?: boolean;
   playing?: boolean;
+  drained?: boolean;
   output?: number;
   count?: number;
   closed?: boolean;
@@ -16,25 +17,60 @@ export type Request = {
   cursor?: number;
 };
 
-// Anchor at the first local audio observation after the publisher starts.
-// Use media time only while audio is being delivered. Warm-up never counts.
+// The publisher and WebView clocks are independent. Bracket onset by the
+// last local poll, and only bridge a short tail after confirmed drain.
+const pollMs = 40;
+const pollSeconds = pollMs / 1000;
 export class PlayoutClock {
+  private previous?: number;
   private anchor?: number;
   private lastSource?: number;
+  private lastAudio?: number;
+  private recent?: number;
   private cursor = 0;
-  observe(seconds: number, source: number | undefined, count: number) {
+  observe(
+    seconds: number,
+    source: number | undefined,
+    count: number,
+    drained = false,
+  ) {
+    if (!Number.isFinite(seconds)) return this.cursor;
+    const previous = this.previous;
+    if (source !== undefined) this.previous = seconds;
+    const fresh = source !== undefined && source !== this.lastSource;
+    if (fresh) {
+      this.lastSource = source;
+      this.recent = seconds;
+    }
+    if (!count) return this.cursor;
     if (
-      source === undefined ||
-      source === this.lastSource ||
-      !Number.isFinite(seconds)
-    )
+      !fresh &&
+      drained &&
+      this.anchor === undefined &&
+      this.recent !== undefined &&
+      seconds - this.recent <= pollSeconds &&
+      count <= pollSeconds * 24000
+    ) {
+      // A sub-poll response can end before the first playing notification.
+      this.anchor = this.recent;
+      this.lastAudio = this.recent;
+    }
+    if (fresh) {
+      this.anchor ??= Math.max(
+        seconds - pollSeconds,
+        Math.min(previous ?? seconds, seconds),
+      );
+      this.lastAudio = seconds;
+    }
+    if (this.anchor === undefined || this.lastAudio === undefined)
       return this.cursor;
-    this.lastSource = source;
-    this.anchor ??= seconds;
-    this.cursor = Math.max(
-      this.cursor,
-      Math.min(count, Math.floor((seconds - this.anchor) * 24000)),
-    );
+    // A stalled element cannot advance. Do not extrapolate a lost stream.
+    const end = this.anchor + count / 24000;
+    if (!fresh && (!drained || end - this.lastAudio > 2 * pollSeconds))
+      return this.cursor;
+    const estimate =
+      seconds >= end ? count : Math.floor((seconds - this.anchor) * 24000);
+    this.cursor = Math.max(this.cursor, Math.min(count, estimate));
     return this.cursor;
   }
 }
@@ -83,19 +119,14 @@ export async function receiveCharacter(
           if (performance.now() - progress > (state.ready ? 5000 : 30000))
             throw Error("Character timed out");
         } else progress = performance.now();
-        if (
-          state.playing &&
-          state.output &&
-          state.count &&
-          !video.paused &&
-          video.readyState >= 2
-        ) {
+        if (!video.paused && !video.muted && video.readyState >= 2) {
           const audio = pc.getReceivers().find((r) => r.track.kind === "audio");
           const source = audio?.getSynchronizationSources()[0];
           const next = clock.observe(
             video.currentTime,
             source?.timestamp,
-            state.count,
+            state.playing && state.output ? (state.count ?? 0) : 0,
+            state.drained,
           );
           if (next > cursor) progress = performance.now();
           cursor = next;
@@ -139,7 +170,7 @@ export async function receiveCharacter(
           if (video.paused) void video.play().catch(stop);
           ready(!video.paused);
         }
-        await delay(40);
+        await delay(pollMs);
       }
     } finally {
       signal.removeEventListener("abort", stop);

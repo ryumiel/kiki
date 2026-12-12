@@ -547,6 +547,7 @@ export function ClientView({
               client.operation_active &&
               client.conversation_mode === "general" && (
                 <CharacterPlayer
+                  interrupting={pressing || client.ptt_pressed}
                   key={JSON.stringify([
                     rioSettingsEpoch,
                     sharedConversation,

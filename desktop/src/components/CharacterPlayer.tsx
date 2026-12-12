@@ -3,9 +3,11 @@ import { receiveCharacter } from "../core/characterReceiver";
 import { characterRequest } from "../core/deploymentApi";
 
 export function CharacterPlayer({
+  interrupting,
   epoch,
   conversationId,
 }: {
+  interrupting: boolean;
   epoch: string;
   conversationId: string;
 }) {
@@ -57,10 +59,10 @@ export function CharacterPlayer({
         {enabled ? "Use Voice Only" : "Enable Character (system audio output)"}
       </button>
       {enabled && (
-        // biome-ignore lint/a11y/useMediaCaption: Live Rio transcripts appear in the adjacent conversation view.
         <video
           ref={video}
           aria-label="Live character"
+          muted={interrupting}
           playsInline
           autoPlay
           style={{
