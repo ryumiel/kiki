@@ -1002,6 +1002,12 @@ original under that app’s local data directory in `feedback/`. Changing
 `KIKI_DATA_DIR` does not move these originals. See [Feedback](specs/feedback.md)
 for publication and recovery.
 
+Without a receipt, start at `%LOCALAPPDATA%` on Windows,
+`~/Library/Application Support` on macOS or `$XDG_DATA_HOME` on Linux
+(default `~/.local/share`). Under that root, look in
+`com.kiki.desktop/feedback/` for Frontend and
+`com.kiki.integration/feedback/` for Integration.
+
 Keep each app’s local data directory when upgrading. After the proposed
 cutover, open earlier `feedback/<record-id>.md` files directly in a text
 editor on the original device. They stay outside the shared list. For new

@@ -532,16 +532,22 @@ unavailable and base conversation intact. Send no probe or fallback write.
 ]
 ```
 
-Each currently paired Frontend or Integration, including an observer, can
-list and read the whole selected Rio Outbox. Explain that visibility before
-pairing. Status requires that same access. Submission additionally requires
-a dedicated Feedback action from an explicit user request on that connection.
-Trusted client UI gates form submission. Rio checks conversational intent
-against the actual user input before admitting a model proposal. A read
-capability, page content, model call, device name or media role cannot grant
-a write. Reject unpaired, unnegotiated or revoked access before lookup.
-Recheck at admission and delivery. Drop stale replies on both ends after
-disconnect, revocation or host change. An admitted write can still finish.
+Every explicitly paired installation with a valid enrollment and negotiated
+support can list, read, check status and submit. This includes Frontend,
+Integration, observers and directly paired external modules. Pairing is the
+trust decision, including for existing pairings. Explain whole-Outbox access
+at pairing and to existing users before upgrade. No additional designation
+or app-label check applies. Reject unpaired, supervision-only, unnegotiated
+or revoked access before lookup. A module without its own pairing cannot
+inherit another installation’s access. This feature grants no control of
+other tools or device settings and no external forwarding.
+
+A paired client is trusted to send a form only on explicit user submission.
+For voice and text Rio checks the actual user input before accepting any
+model proposal. Read-only tools, page content and media ownership cannot
+authorize a report. Recheck pairing at admission and delivery. Drop stale
+replies on both ends after disconnect, revocation or host change. An admitted
+write can still finish.
 
 Use the shared positive integer `request_id` per exchange. Match the reply
 type, ID and live connection. Send replies privately through the shared
@@ -549,23 +555,88 @@ writer without history events or conversation sequence numbers. Separately,
 `intent_id` is the durable request ID. Intent and record IDs are independent
 random 128-bit values encoded as 32 lowercase hex digits.
 
-- The connected client generates one candidate before form dispatch or
-  before starting a voice or text input. For negotiated conversation input,
-  extend the initial input frame with the same field, for example
-  `"intent_id":"9a13bfe7815c4980aa22e63d6ce128ef"`. Rio binds it to the
-  authenticated input before model processing. Reuse it across input replay,
-  tool calls and retries. Never derive it from wording or model arguments.
-  Discard unused candidates for non-reports. Missing identity blocks only
-  reporting. Both paths enter the same admission procedure.
-- Keep the pending ID with the authenticated Rio identity across reconnects.
-  Keep only recovery metadata locally, never a report queue. If the binding is lost, inspect the shared list.
-  A newly paired client can inspect originals independently. A different
-  Rio, even at the same address, cannot inherit the request.
+#### Conversational input
+
+Before a form dispatch or a new conversational input, the connected client
+allocates an intent ID. Rio binds it to authenticated input before model
+processing. Reuse it across input replay, tool calls and retries. Never derive
+it from wording or model arguments. Keep the pending ID and pinned Rio
+identity across reconnects, without queuing report content.
+
+Each `feedback_submit` has exactly one payload variant. The form fields
+below, a nonblank `text` string up to 16,384 UTF-8 bytes, or a voice reference
+with both `operation_id` and `utterance_id` select the variant. A text or
+voice submission supplies a candidate only. The following independent
+examples show an explicit spoken report and a typed observation. Ordinary
+media frames and voice acknowledgements are omitted.
+
+```json
+[
+  {
+    "type": "feedback_submit",
+    "request_id": 7,
+    "intent_id": "9a13bfe7815c4980aa22e63d6ce128ef",
+    "operation_id": "0123456789abcdef0123456789abcdef",
+    "utterance_id": 1
+  },
+  {
+    "type": "utterance_start",
+    "request_id": 8,
+    "operation_id": "0123456789abcdef0123456789abcdef",
+    "utterance_id": 1,
+    "interruption": {
+      "kind": "position_unavailable",
+      "output_id": 7
+    }
+  },
+  {
+    "type": "feedback_submit_reply",
+    "request_id": 7,
+    "result": "saved",
+    "record_id": "2b930ec948fe435ea88ed416e2830b07",
+    "created_at": "2026-12-12T03:04:05Z"
+  },
+  {
+    "type": "feedback_submit",
+    "request_id": 9,
+    "intent_id": "7133950f0544428ca882616f973e400c",
+    "text": "The settings panel went blank."
+  },
+  {
+    "type": "feedback_submit_reply",
+    "request_id": 9,
+    "result": "ignored"
+  }
+]
+```
+
+Send the voice reference immediately before the unchanged v3
+`utterance_start` on the same stream. Rio accepts it only for the media
+owner’s current operation and next utterance. Consume it once on a matching
+start. Reject mismatches, cancellation before completion and abandoned
+references as `invalid` while connected. Missing reference prevents capture
+as Feedback but leaves ordinary voice intact. Return the outcome privately
+on the submit request ID, independent of playback handoff. Text uses the
+same reply directly. For a plain observation return `ignored` with no ID
+besides correlation and discard the candidate.
+
+If a report lacks facts, return `needs_observation` without reserving a file.
+Keep the original intent pending on that attachment. Ask for the observation
+and send its answer as a new text or voice exchange under the **same**
+intent. Bind the first answer once. Replays use the completed input and
+cannot create another report. Cancel the clarification on disconnect,
+abandonment or a new independent request. Never attach unrelated input.
+
+Race duplicate submissions only under the live original authorization.
+After reconnect, recover by status only, never by automatic or reconstructed
+submission. An ID alone grants no new write. If the binding is lost, inspect
+the list. A different Rio, even at the same address, cannot inherit a request.
 
 #### Request and reply examples
 
-Each adjacent pair below represents separate frames. The status example
-uses a fresh connection to the same Rio after losing the submit reply.
+This separate form scenario starts after hello. Each adjacent pair shows
+two frames. Race request 6 with request 2 on the original connection.
+After losing reply 2, use request 5 on a fresh connection to the same Rio.
 
 ```json
 [
@@ -641,7 +712,7 @@ uses a fresh connection to the same Rio after losing the submit reply.
 ]
 ```
 
-- **Submit** requires a nonblank single-line title (up to 256 UTF-8 bytes)
+- **Form submit** requires a nonblank single-line title (up to 256 UTF-8 bytes)
   and nonblank observation. Optional nonblank `expected` and `steps` strings
   and a same-store `corrects` record ID are the only additions. Rio validates
   that reference. Reject unknown fields. Normalize CRLF and CR to LF, reject
@@ -698,6 +769,7 @@ listing, reading or acknowledging. Originals are immutable.
 
 Before enabling this feature, extend the [shared schema](../../contracts/rio-shared-conversation-v1.schema.json)
 and [bidirectional fixtures](../../contracts/fixtures/rio-shared-conversation-v1.json)
+including the voice reference paired with an unchanged [v3 start vector](../../contracts/fixtures/rio-voice-v3.json)
 and update the [registry](../../contracts/README.md). Add positive and negative
 vectors for each pair, omitted features, errors and bounds. Test Go and Rust
 against the same vectors and golden Markdown bytes. Rio owns serialization

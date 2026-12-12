@@ -3,9 +3,10 @@
 For the proposed shared Outbox, select the intended Rio, open the record by
 ID and copy its original manually. Stop here for a personal handoff. No app
 sends it onward. For an authorized Git proposal, save the complete text as
-UTF-8 without BOM, preserving LF and the final newline. Compare the file
-with a fresh original read, including its ID and exact bytes, then record
-its SHA-256. Stop if the clipboard or editor changed the text. Use this file
+UTF-8 without BOM, preserving LF and the final newline. Reopen the
+same ID on that Rio and compare the displayed SHA-256, computed before
+copying, with the saved file’s SHA-256. Stop if the clipboard or editor
+changed the text. Use this file
 and digest in place of the local path and receipt below. Never give an
 external tool access to the Rio store.
 

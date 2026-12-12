@@ -7,11 +7,13 @@ to the originating app. Neither Rio protocol ships today.
 
 ## Shared Outbox (proposed)
 
-A paired Frontend or Integration can submit, browse and copy the same reports
-on Rio A, even when another device handles playback. Show the selected Rio
+Every explicitly paired client, including a directly paired module, can
+submit, browse and copy the same reports on Rio A, even when another
+device handles playback. Show the selected Rio
 and newest saved records first. Open an ID to view its complete original as
-inert text. Copy only on user action. The user decides what to share with an
-agent or [external publisher](../tools/feedback-publication.md).
+inert text. Display its SHA-256 computed from the decoded UTF-8 Markdown
+before clipboard or display transformations. Copy only on user action.
+The user decides what to share with an agent or [external publisher](../tools/feedback-publication.md).
 
 “The settings panel went blank” is an observation. Save nothing, even if the
 model suggests filing it. “Report that the settings panel went blank” by
@@ -28,7 +30,7 @@ workflow below retains its own authority.
 
 Show **Saved on Rio** with the record ID only after a durable result. For an
 uncertain save, check [status on the same Rio](../ipc/rio-voice-v3.md#feedback-outbox-proposed)
-before retrying. If continuity is lost, inspect the list. A second explicit
+without resubmitting. If continuity is lost, inspect the list. A second explicit
 report creates a new original even when its text matches.
 
 When disconnected, disable authoring, submission and browsing. Distinguish
@@ -43,7 +45,10 @@ in place without import, migration or deletion.
 | --- | --- |
 | Speak the observation, then explicitly report it in Frontend on A. Switch playback to Integration during save. | Zero then one original. Both clients list the same ID and copy identical Markdown. |
 | Submit a form from Integration as observer. Repeat as a distinct text request. | Frontend sees two new IDs. No app writes a local report. |
-| Lose the reply, restart A and reconnect. Race equal and changed retries. | Status recovers the original ID. Equal submissions converge and changed content conflicts. |
+| Race equal and changed retries on the original connection. Lose the reply, restart A and reconnect. | Equals converge, changes conflict. Status alone recovers the original ID after reconnect. |
+| Request a report without facts. Answer the clarification and replay it. | One original under the first intent. Unrelated observations create none. |
+| Pair an external module directly, submit, list and read. Revoke it and try again. | Full access while paired, then no operations or stale results. Supervision alone never qualifies. |
+| Copy a report with trailing spaces and alter a newline. | The file hash differs from the original view and publication stops. |
 | Page during insertion, then open a record. Revoke access mid-read. | Stable pages, exact original, no stale reply displayed after revocation. |
 | Switch to B, disconnect and try an older peer. | No data from A, fallback or replay. Other negotiated features still work. |
 | End Activity, restart conversation and forget Memory. Inspect both old app directories. | A retains all originals. Earlier files remain byte-identical. No Memory or external effects. |
