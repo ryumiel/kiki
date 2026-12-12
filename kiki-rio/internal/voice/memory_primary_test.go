@@ -31,6 +31,27 @@ func primarySearch(t *testing.T, r *memoryRegistry, query string, want int) *mem
 	return turn
 }
 
+func TestMemoryDisabledPrimaryAliases(t *testing.T) {
+	p := primaryFixture(t)
+	p.Disabled = true
+	nested := filepath.Join(p.Root, "notes")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, filepath.Join(nested, "draft.md"), "unpublished")
+	linked := filepath.Join(t.TempDir(), "linked")
+	memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
+	for _, paths := range [][2]string{{p.Root, nested}, {p.Root, linked}, {linked, p.Root}} {
+		p.Root = paths[0]
+		other := &memorySource{ID: "other", Kind: "directory", Root: paths[1]}
+		for _, sources := range [][]*memorySource{{p, other}, {other, p}} {
+			if _, err := loadMemory(t.Context(), memoryConfig(t, sources...)); err == nil {
+				t.Errorf("accepted %v with %s first", paths, sources[0].ID)
+			}
+		}
+	}
+}
+
 func TestMemoryPrimaryGuard(t *testing.T) {
 	t.Run("disabled offline", func(t *testing.T) {
 		p := &memorySource{ID: "away", Root: filepath.Join(t.TempDir(), "offline"), Branch: "main", Kind: "primary", Disabled: true}

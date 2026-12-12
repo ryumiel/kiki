@@ -130,12 +130,11 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 			return nil, errMemory
 		}
 		for _, other := range r.Sources[:i] {
-			if other.ID == s.ID || strings.EqualFold(filepath.Clean(other.Root), filepath.Clean(s.Root)) {
+			if other.ID == s.ID || configuredOverlap(other.Root, s.Root) {
 				return nil, errMemory
 			}
 		}
-		// A disabled checkout may be offline. Validate its actual repository
-		// and aliases only when a new registration enables it.
+		// Retain the configured path even if the disabled store is offline.
 		if s.Disabled {
 			continue
 		}
@@ -174,7 +173,63 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 			}
 		}
 	}
+	if !r.reservationsValid(ctx) {
+		return nil, errMemory
+	}
 	return r, nil
+}
+
+// Check configured paths without opening an offline source.
+func configuredOverlap(a, b string) bool {
+	for _, pair := range [][2]string{{a, b}, {b, a}} {
+		if rel, err := filepath.Rel(filepath.Clean(pair[0]), filepath.Clean(pair[1])); err == nil && filepath.IsLocal(rel) {
+			return true
+		}
+	}
+	return false
+}
+
+// A linked worktree may be outside the disabled registration's path.
+// Ask only the enabled checkout for its aliases, in either registration order.
+func (r *memoryRegistry) reservationsValid(ctx context.Context) bool {
+	var disabled []string
+	for _, s := range r.Sources {
+		if s.Disabled {
+			disabled = append(disabled, s.Root)
+		}
+	}
+	if len(disabled) == 0 {
+		return true
+	}
+	reserved := func(path string) bool {
+		for _, root := range disabled {
+			if configuredOverlap(path, root) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, s := range r.Sources {
+		if s.Disabled {
+			continue
+		}
+		if reserved(s.Root) {
+			return false
+		}
+		if s.common == "" {
+			continue
+		}
+		data, err := s.git(ctx, 1<<20, "worktree", "list", "--porcelain", "-z")
+		if err != nil {
+			return false
+		}
+		for field := range bytes.SplitSeq(data, []byte{0}) {
+			if path, ok := strings.CutPrefix(string(field), "worktree "); ok && reserved(path) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // A configuration is a single registration lifetime. Replacing the file
