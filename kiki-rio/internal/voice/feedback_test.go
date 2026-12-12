@@ -970,7 +970,28 @@ func TestFeedbackConversationalText(t *testing.T) {
 	if r := retry(strings.Repeat("x", activityTextArgumentLimit+1)); r["reason"] != "too_large" {
 		t.Fatal(r)
 	}
-	if calls.Load() != 8 {
+	key = newConversationID()
+	turn("Report a problem.", "{}", "needs_observation")
+	n++
+	observer.send(object{"type": "feedback_submit", "request_id": n, "intent_id": key, "text": "Blank page."})
+	if r := request(); len(r.messages) != 2 || r.messages[0].Role != "assistant" {
+		t.Fatal("missing clarification")
+	}
+	observer.send(object{"type": "feedback_submit", "request_id": 40, "intent_id": newConversationID(), "title": "Another report", "observation": "No audio."})
+	if r := readBaseFixture(observer, "feedback_submit_reply"); r["result"] != "saved" {
+		t.Fatal(r)
+	}
+	item := reportCall()
+	item["arguments"] = `{"continuation":true,"observation":"Blank page."}`
+	replies <- textTerminal(item)
+	if r := readBaseFixture(observer, "feedback_submit_reply"); r["reason"] != "unavailable" {
+		t.Fatal(r)
+	}
+	observer.send(object{"type": "feedback_status", "request_id": 41, "intent_id": key})
+	if r := readBaseFixture(observer, "feedback_status_reply"); r["result"] != "unknown" {
+		t.Fatal(r)
+	}
+	if calls.Load() != 10 {
 		t.Fatal("unexpected inference count", calls.Load())
 	}
 }
@@ -1106,6 +1127,20 @@ func TestFeedbackLateVoiceClarification(t *testing.T) {
 	r := s.reportProblem(a, &dcsToolCall{Name: reportProblemName, Arguments: "{}"})
 	if r["result"] == "needs_observation" || result["result"] == "needs_observation" || s.admitVoiceReport(p, op, 2, "next").pending != nil {
 		t.Fatal("revived retired clarification")
+	}
+
+	first := s.admitVoiceReport(p, op, 3, "request")
+	s.reportProblem(first, &dcsToolCall{Name: reportProblemName, Arguments: "{}"})
+	answer := s.admitVoiceReport(p, op, 4, "answer")
+	if answer.pending == nil {
+		t.Fatal("missing pending report")
+	}
+	s.handleFeedback(p, object{"type": "feedback_submit", "intent_id": newConversationID(), "request_id": 3, "title": "Another report", "observation": "No audio."})
+	<-s.feedbackJobs
+	result = nil
+	r = s.reportProblem(answer, &dcsToolCall{Name: reportProblemName, Arguments: `{"continuation":true,"observation":"Blank page."}`})
+	if len(s.feedbackJobs) != 0 || result["reason"] != "unavailable" || r["result"] == "pending" {
+		t.Fatal("saved retired voice continuation", r, result)
 	}
 }
 

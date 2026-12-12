@@ -438,14 +438,14 @@ func (s *voiceService) reportProblem(a *feedbackAdmission, call *dcsToolCall) ob
 	if !valid {
 		return object{"result": "invalid"}
 	}
+	if (follow || observation == "") && a.dialogue != p.feedback.dialogue {
+		s.deliverFeedback(j.reply(feedbackError("unavailable")))
+		return feedbackError("unavailable")
+	}
 	if follow {
 		j.intent = *a.pending
 	}
 	if observation == "" {
-		if a.dialogue != p.feedback.dialogue {
-			s.deliverFeedback(j.reply(feedbackError("unavailable")))
-			return feedbackError("unavailable")
-		}
 		p.feedback.clarification = &j.intent
 		p.feedback.contextActivity = a.activity
 		s.deliverFeedback(j.reply(object{"result": "needs_observation"}))
@@ -644,11 +644,13 @@ func (s *voiceService) finishFeedbackText(r feedbackTextResult) {
 		s.deliverFeedback(j.reply(feedbackError("invalid")))
 		return
 	}
+	// A typed answer keeps the pending intent ID even if the provider
+	// omits the optional continuation flag.
+	if (r.clarifying || observation == "") && session.dialogue != r.dialogue {
+		s.deliverFeedback(j.reply(feedbackError("unavailable")))
+		return
+	}
 	if observation == "" {
-		if session.dialogue != r.dialogue {
-			s.deliverFeedback(j.reply(feedbackError("unavailable")))
-			return
-		}
 		session.pendingText = j.intent.id
 		s.deliverFeedback(j.reply(object{"result": "needs_observation"}))
 		return
