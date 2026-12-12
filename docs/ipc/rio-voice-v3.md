@@ -496,67 +496,298 @@ conversation outcome record carries settlement metadata. Snapshot, history,
 and reconnect never invoke a provider or play earlier audio. Conversation
 restart retires old calls and prevents their results from entering new history.
 
-### Feedback writes (proposed)
+### Feedback Outbox (proposed)
 
-This proposal for [explicit problem reports](../specs/feedback.md#reporting-through-rio-proposed)
-defines no current wire messages. The existing read-only capability cannot
-save Feedback. A separate write operation requires interface approval and
-negotiated support on both peers before implementation. Older peers keep
-manual entry.
+This proposal replaces app-bound writes. The current shared schema omits
+these operations. Follow the [Feedback rules](../specs/feedback.md#shared-outbox-proposed)
+for user intent and disclosure.
 
-1. **Bind the request at input.** The originating app durably assigns one
-   opaque request ID per explicit report before submission. Carry it through
-   input replay, model retries and reconnects. Separate explicit requests
-   get distinct IDs even for identical text. Rio takes the origin from the
-   authenticated input, never from model arguments or the active speaker.
-2. **Authorize one report.** Require a dedicated app grant bound to that
-   request, conversation, enrollment, protected attachment and acknowledged
-   provider publication. The app checks the binding again at admission.
-   Ambiguous origin, unsupported peers and missing grants block dispatch.
-   Disconnect, revocation or registration replacement retires dispatch and
-   result authority. Never transfer a grant to another app. A save already
-   admitted may finish locally even if its reply can no longer be accepted.
-3. **Reserve before saving.** Serialize concurrent admissions by enrollment
-   and request ID. In one durable local transaction, bind that key to the
-   native record ID, its embedded creation time and the exact
-   [native file bytes](../../contracts/README.md#code-originated-cross-boundary-types).
-   Validate the full UTF-8/LF representation including headers before commit.
-   Reject invalid or oversized input without publishing or truncating it.
-   The first committed reservation wins. Compare duplicates using the
-   winning ID and time. Equal bytes join the same save or replay its receipt.
-   Different bytes conflict, even while pending. A new model call ID grants
-   no new attempt with different content. Keep the binding across restarts
-   and reject unknown or expired retries instead of allocating another ID.
-4. **Publish and acknowledge.** Only after reservation, stage and publish
-   without replacement. Verify the final bytes and persist the native receipt
-   against the reservation before replying. Accept results only on the
-   current authorized exchange for that request. Return only the outcome
-   and record ID when assigned. Keep paths, hashes, file contents and local
-   errors in the app. Dispatch, timeout and a record ID alone prove no save.
+#### Admission and identity
 
-#### Restart and lost replies
+Use the protected shared connection. A successful mutual offer enables these
+frames after snapshot admission. Omission on either side leaves Feedback
+unavailable and base conversation intact. Send no probe or fallback write.
 
-On reconnect, require fresh protected authentication as the same enrollment,
-a new acknowledged registration and a fresh grant scoped to recovery of the
-original request. The app must match its durable input to that request and
-distinguish a pending input from a committed reservation. A device name,
-shared conversation, copied ID or replacement
-registration alone proves no continuity. With missing or inconsistent evidence
-leave the result unconfirmed and direct the user to local inspection. Never
-recompose a report to resolve an uncertain save.
+```json
+[
+  {
+    "type": "hello",
+    "request_id": 1,
+    "version": 3,
+    "optional_features": [
+      "feedback-outbox/1"
+    ]
+  },
+  {
+    "type": "hello_reply",
+    "request_id": 1,
+    "version": 3,
+    "result": "ok",
+    "mode": "general",
+    "reason": "version_accepted",
+    "optional_features": [
+      "feedback-outbox/1"
+    ]
+  }
+]
+```
 
-| Interruption or boundary                                    | Required outcome                                                                                                                                 | Native fixture in [feedback.rs](../../crates/kiki-desktop/src/feedback.rs)           |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
-| Crash before reservation commits                            | No file could have been published. Resume only with the original input binding and unchanged submission, otherwise stop.                         | Requires new admission tests.                                                        |
-| Complete file is 16 KiB or one byte larger                  | Accept the limit and reject the extra byte.                                                                                                      | `feedback_limits_and_staging_failure`                                                |
-| Reserved, but staging fails or a crash leaves no final file | Ignore staging debris and retry only the reserved bytes under the same ID.                                                                       | `feedback_limits_and_staging_failure` and `feedback_restart_lost_reply_and_conflict` |
-| Published before receipt commit, or reply lost after commit | Match the final bytes, reconstruct or replay the same receipt. A mismatch conflicts. A missing previously acknowledged file requires inspection. | `feedback_restart_lost_reply_and_conflict`                                           |
+Every explicitly paired installation with a valid enrollment and negotiated
+support can list, read, check status and submit. This includes Frontend,
+Integration, observers and directly paired external modules. Pairing is the
+trust decision, including for existing pairings. Explain whole-Outbox access
+at pairing and to existing users before upgrade. No additional designation
+or app-label check applies. Reject unpaired, supervision-only, unnegotiated
+or revoked access before lookup. A module without its own pairing cannot
+inherit another installation’s access. This feature grants no control of
+other tools or device settings and no external forwarding.
 
-These fixtures exercise local storage only. Implementation tests must also
-race equal and conflicting submissions, interrupt each durable transition,
-and verify receipt filtering, two-app isolation, stale replies and restart
-with and without continuity. The existing main-window check in
-`feedback_error_wire_shape` supplies no Rio write authority.
+A paired client is trusted to send a form only on explicit user submission.
+For voice and text Rio checks the actual user input before accepting any
+model proposal. Read-only tools, page content and media ownership cannot
+authorize a report. Recheck pairing at admission and delivery. Drop stale
+replies on both ends after disconnect, revocation or host change. An admitted
+write can still finish.
+
+Use the shared positive integer `request_id` per exchange. Match the reply
+type, ID and live connection. Send replies privately through the shared
+writer without history events or conversation sequence numbers. Separately,
+`intent_id` is the durable request ID. Intent and record IDs are independent
+random 128-bit values encoded as 32 lowercase hex digits.
+
+Encode every Feedback request and reply as compact UTF-8 JSON. Escape
+only characters JSON requires, using short escapes where available.
+Leave `<`, `>` and `&` literal. The 65,536-byte line limit includes the
+terminating LF. Check encoded size separately from the Markdown limit.
+A client must be able to read any accepted original in one reply.
+
+#### Conversational input
+
+Before a form dispatch or a new conversational input, the connected client
+allocates an intent ID. Rio binds it to authenticated input before model
+processing. Reuse it across input replay, tool calls and retries. Never derive
+it from wording or model arguments. Keep the pending ID and pinned Rio
+identity across reconnects, without queuing report content.
+
+Each `feedback_submit` has exactly one payload variant. The form fields
+below, a nonblank `text` string up to 16,384 UTF-8 bytes, or a voice reference
+with both `operation_id` and `utterance_id` select the variant. A text or
+voice submission supplies a candidate only. The following independent
+examples show an explicit spoken report and a typed observation. Ordinary
+media frames and voice acknowledgements are omitted.
+
+```json
+[
+  {
+    "type": "feedback_submit",
+    "request_id": 7,
+    "intent_id": "9a13bfe7815c4980aa22e63d6ce128ef",
+    "operation_id": "0123456789abcdef0123456789abcdef",
+    "utterance_id": 1
+  },
+  {
+    "type": "utterance_start",
+    "request_id": 8,
+    "operation_id": "0123456789abcdef0123456789abcdef",
+    "utterance_id": 1,
+    "interruption": {
+      "kind": "position_unavailable",
+      "output_id": 7
+    }
+  },
+  {
+    "type": "feedback_submit_reply",
+    "request_id": 7,
+    "result": "saved",
+    "record_id": "2b930ec948fe435ea88ed416e2830b07",
+    "created_at": "2026-12-12T03:04:05Z"
+  },
+  {
+    "type": "feedback_submit",
+    "request_id": 9,
+    "intent_id": "7133950f0544428ca882616f973e400c",
+    "text": "The settings panel went blank."
+  },
+  {
+    "type": "feedback_submit_reply",
+    "request_id": 9,
+    "result": "ignored"
+  }
+]
+```
+
+Send the voice reference immediately before the unchanged v3
+`utterance_start` on the same stream. Rio accepts it only for the media
+owner’s current operation and next utterance. Consume it once on a matching
+start. Reject mismatches, cancellation before completion and abandoned
+references as `invalid` while connected. Missing reference prevents capture
+as Feedback but leaves ordinary voice intact. Return the outcome privately
+on the submit request ID, independent of playback handoff. Text uses the
+same reply directly. For a plain observation return `ignored` with no ID
+besides correlation and discard the candidate.
+
+If a report lacks facts, return `needs_observation` without reserving a file.
+Keep the original intent pending on that attachment. Ask for the observation
+and send its answer as a new text or voice exchange under the **same**
+intent. Bind the first answer once. Replays use the completed input and
+cannot create another report. Cancel the clarification on disconnect,
+abandonment or a new independent request. Never attach unrelated input.
+
+Race duplicate submissions only under the live original authorization.
+After reconnect, recover by status only, never by automatic or reconstructed
+submission. An ID alone grants no new write. If the binding is lost, inspect
+the list. A different Rio, even at the same address, cannot inherit a request.
+
+#### Request and reply examples
+
+This separate form scenario starts after hello. Each adjacent pair shows
+two frames. Race request 6 with request 2 on the original connection.
+After losing reply 2, use request 5 on a fresh connection to the same Rio.
+
+```json
+[
+  {
+    "type": "feedback_submit",
+    "request_id": 2,
+    "intent_id": "9a13bfe7815c4980aa22e63d6ce128ef",
+    "title": "Settings",
+    "observation": "Panel went blank."
+  },
+  {
+    "type": "feedback_submit_reply",
+    "request_id": 2,
+    "result": "saved",
+    "record_id": "2b930ec948fe435ea88ed416e2830b07",
+    "created_at": "2026-12-12T03:04:05Z"
+  },
+  {
+    "type": "feedback_list",
+    "request_id": 3,
+    "limit": 1
+  },
+  {
+    "type": "feedback_list_reply",
+    "request_id": 3,
+    "result": "ok",
+    "items": [
+      {
+        "record_id": "2b930ec948fe435ea88ed416e2830b07",
+        "created_at": "2026-12-12T03:04:05Z",
+        "title": "Settings"
+      }
+    ],
+    "next_cursor": null
+  },
+  {
+    "type": "feedback_read",
+    "request_id": 4,
+    "record_id": "2b930ec948fe435ea88ed416e2830b07"
+  },
+  {
+    "type": "feedback_read_reply",
+    "request_id": 4,
+    "result": "ok",
+    "record_id": "2b930ec948fe435ea88ed416e2830b07",
+    "markdown": "# Settings\n\nRecord: 2b930ec948fe435ea88ed416e2830b07\nCreated: 2026-12-12T03:04:05Z\n\n## Observation\n\nPanel went blank.\n"
+  },
+  {
+    "type": "feedback_status",
+    "request_id": 5,
+    "intent_id": "9a13bfe7815c4980aa22e63d6ce128ef"
+  },
+  {
+    "type": "feedback_status_reply",
+    "request_id": 5,
+    "result": "saved",
+    "record_id": "2b930ec948fe435ea88ed416e2830b07",
+    "created_at": "2026-12-12T03:04:05Z"
+  },
+  {
+    "type": "feedback_submit",
+    "request_id": 6,
+    "intent_id": "9a13bfe7815c4980aa22e63d6ce128ef",
+    "title": "Settings",
+    "observation": "Changed."
+  },
+  {
+    "type": "feedback_submit_reply",
+    "request_id": 6,
+    "result": "error",
+    "reason": "conflict"
+  }
+]
+```
+
+- **Form submit** requires a nonblank single-line title (up to 256 UTF-8 bytes)
+  and nonblank observation. Optional nonblank `expected` and `steps` strings
+  and a same-store `corrects` record ID are the only additions. Rio validates
+  that reference. Reject unknown fields. Normalize CRLF and CR to LF, reject
+  other C0 controls except tab and reject invalid Unicode. Preserve remaining
+  text.
+- **List** accepts `limit` from 1 to 50 and an optional opaque `cursor`
+  (1–256 ASCII characters). Return at most that many saved summaries in
+  descending durable commit order. Pass a non-null `next_cursor` unchanged
+  with the same limit. Bind it to the store, attachment, first page high
+  water mark and last returned position. Exclude later inserts. End with
+  null, including for an empty list. Restart from page one on invalidation.
+- **Read** accepts only a record ID besides framing. Return the complete
+  verified Markdown as one string. No paths, directory access, range reads,
+  staging files or partial text. Missing IDs return `not_found`.
+- **Status** looks up one intent without writing. Submit and status return
+  `saved` with record ID and UTC time only after durable completion.
+  `pending` means reserved, `unknown` means no reliable outcome. Neither
+  carries receipt fields. Status never composes or retries a report.
+- All four operations use `result: "error"` plus only a bounded `reason` on
+  failure. Use `invalid` for malformed fields, `too_large` for excess bytes,
+  `conflict` for changed intent content, `invalid_cursor` for stale or
+  foreign pagination, `not_found` for absent records, `denied` for missing
+  authority and `unavailable` for storage errors. Close an unauthorized
+  stream if a reply is unsafe. Never expose paths or internal exceptions.
+
+#### Persistence and recovery
+
+Rio's serializer produces the exact read example above, substituting the
+title, Rio-assigned ID, UTC creation time (whole seconds) and observation.
+Insert optional `Corrects: <id>` directly after the Created line. Append
+optional Expected and Steps sections in that order using the Observation
+heading and blank-line pattern. End with one added LF. Count every byte,
+including headers, separators and final LF. Accept 16,384 bytes and reject
+16,385 without truncation. Use UTF-8 without BOM.
+
+Serialize admission per Rio store and intent. Atomically reserve normalized
+fields, ID, timestamp and exact bytes before any file write. Compare fields
+as well as bytes using the winning metadata. Concurrent equals join or
+replay. Different content conflicts even while pending. Retain the binding
+across restarts. Publish a flushed staging file without replacement, ensure
+durable publication, verify final bytes and commit the receipt before
+listing, reading or acknowledging. Originals are immutable.
+
+| Fault injected | Recovery on the same Rio |
+| --- | --- |
+| Before reservation or status unknown | No proof of success. Inspect the list. Never automatically resubmit or recompose. |
+| Disk failure or restart after reservation | Hide debris. Resume only from the durable reservation with identical bytes. |
+| Crash after publish | Verify the final file against the reservation and complete the receipt once. |
+| Lost reply after commit | Reauthenticate, negotiate again and query status. Return the same verified receipt. |
+| Changed file or missing acknowledged original | Withhold success, report unavailable and require inspection. Never replace or recreate it. |
+
+#### Contract handoff
+
+Before enabling this feature, extend the [shared schema](../../contracts/rio-shared-conversation-v1.schema.json)
+and [bidirectional fixtures](../../contracts/fixtures/rio-shared-conversation-v1.json)
+including the voice reference paired with an unchanged [v3 start vector](../../contracts/fixtures/rio-voice-v3.json)
+and update the [registry](../../contracts/README.md). Add positive and negative
+vectors for each pair, omitted features, errors and bounds. Test Go and Rust
+against the same vectors and golden Markdown bytes. Include a 16,384-byte
+original filled out with HTML punctuation, quotes and backslashes, and a
+50-item page of maximum-length titles with a full cursor. Check both
+encoded line lengths and exact decoded contents. Rio owns serialization
+and fault injection. The Rust shared transports in `kiki-runtime` and
+`kiki-desktop` consume the wire shapes. Register new UI DTOs in
+`kiki-desktop-contracts` and regenerate their TypeScript mirrors at client
+cutover. The [existing desktop types](../../crates/kiki-desktop-contracts/src/feedback.rs)
+and [local serializer tests](../../crates/kiki-desktop/src/feedback.rs)
+cover prior files only. Exercise the [cutover matrix](../specs/feedback.md#cutover-acceptance)
+in addition to the crash cases.
 
 ### Shared activity selection
 
