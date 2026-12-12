@@ -290,6 +290,9 @@ The voice service owns [read-only Markdown lookup](../specs/rio-memory-sources.m
 supplies local roots. Rio reads the Git commit or local file directly.
 The [host command](../../kiki-rio/internal/voice/memory_manage.go)
 serializes configuration replacement with explicit Secondary file changes.
+Registration warnings identify overlapping material. Rio checks access
+against the selected source, including when another ID for the same
+material is disabled. A result keeps its original source and generation.
 No Module, Core transport or preference reader registers a source.
 The voice service reloads a replacement outside its event loop. Old
 registrations fail closed during validation. The replacement can retire a

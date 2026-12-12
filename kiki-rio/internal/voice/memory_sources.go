@@ -32,18 +32,19 @@ type memoryLimits struct {
 }
 
 type memorySource struct {
-	ID         string `json:"id"`
-	Root       string `json:"root"`
-	Kind       string `json:"kind"`
-	Activity   string `json:"activity"`
-	Prefix     string `json:"prefix"`
-	Branch     string `json:"branch,omitempty"`
-	Disabled   bool   `json:"disabled"`
-	Permission string `json:"permission,omitempty"`
-	generation string
-	identity   fs.FileInfo
-	common     string
-	registry   *memoryRegistry
+	ID             string `json:"id"`
+	Root           string `json:"root"`
+	Kind           string `json:"kind"`
+	Activity       string `json:"activity"`
+	Prefix         string `json:"prefix"`
+	Branch         string `json:"branch,omitempty"`
+	Disabled       bool   `json:"disabled"`
+	Permission     string `json:"permission,omitempty"`
+	generation     string
+	configuredRoot string
+	identity       fs.FileInfo
+	common         string
+	registry       *memoryRegistry
 }
 
 type memoryRegistry struct {
@@ -54,6 +55,7 @@ type memoryRegistry struct {
 	file     fs.FileInfo
 	retired  atomic.Bool
 	snapshot string
+	overlaps [][2]string
 }
 
 // Go's JSON struct binding folds names even with DisallowUnknownFields.
@@ -179,102 +181,49 @@ func configuredOverlap(a, b string) bool {
 	for _, pair := range [][2]string{{a, b}, {b, a}} {
 		if rel, err := filepath.Rel(filepath.Clean(pair[0]), filepath.Clean(pair[1])); err == nil && filepath.IsLocal(rel) {
 			// Windows Rel folds case even on case-sensitive directories.
-			// Missing metadata keeps the lexical reservation in force.
+			// Keep the possible overlap warning if metadata is missing.
 			return filepath.Join(pair[0], rel) == filepath.Clean(pair[1]) || memoryOverlap(pair[0], pair[1])
 		}
 	}
 	return false
 }
 
-// A linked worktree may be outside the disabled registration's path.
-// Ask only the enabled checkout for its aliases, in either registration order.
-func (r *memoryRegistry) reservationsValid(ctx context.Context) bool {
-	var disabled, reachable []string
-	for _, s := range r.Sources {
-		if s.Disabled {
-			disabled = append(disabled, s.Root)
-			// Keep the configured reservation even when its target is offline.
-			if real, err := filepath.EvalSymlinks(filepath.Clean(s.Root)); err == nil {
-				if real != s.Root {
-					disabled = append(disabled, real)
-				}
-				if _, err := os.Stat(real); err != nil {
-					continue
-				}
-				for _, other := range reachable {
-					if memoryOverlap(real, other) {
-						return false
-					}
-				}
-				reachable = append(reachable, real)
-			}
-		}
-	}
-	if len(disabled) == 0 {
+// Registration diagnostics use IDs only and never participate in access.
+func registrationOverlap(ctx context.Context, a, b *memorySource) bool {
+	if configuredOverlap(a.Root, b.Root) {
 		return true
 	}
-	reserved := func(path string) bool {
-		for _, root := range disabled {
-			if configuredOverlap(path, root) {
-				return true
-			}
+	if left, err := filepath.EvalSymlinks(a.Root); err == nil {
+		if right, err := filepath.EvalSymlinks(b.Root); err == nil && memoryOverlap(left, right) {
+			return true
 		}
-		// Case-insensitive volumes can have different native spellings for
-		// one directory. Only compare physical ancestors for reachable paths,
-		// since memoryOverlap treats missing metadata as a conflict.
-		if len(reachable) > 0 {
-			real, err := filepath.EvalSymlinks(filepath.Clean(path))
-			if err != nil {
-				return false
-			}
-			if _, err := os.Stat(real); err != nil {
-				return false
-			}
-			for _, root := range reachable {
-				if memoryOverlap(real, root) {
-					return true
-				}
-			}
-		}
+	}
+	if a.common != "" && b.common != "" {
+		return memoryOverlap(a.common, b.common)
+	}
+	if a.Disabled {
+		a, b = b, a
+	}
+	if a.common == "" || !b.Disabled {
 		return false
 	}
-	for _, s := range r.Sources {
-		if s.Disabled {
-			continue
-		}
-		if reserved(s.Root) {
-			return false
-		}
-		if s.common == "" {
-			continue
-		}
-		data, err := s.git(ctx, 1<<20, "worktree", "list", "--porcelain", "-z")
-		if err != nil {
-			return false
-		}
-		for field := range bytes.SplitSeq(data, []byte{0}) {
-			if path, ok := strings.CutPrefix(string(field), "worktree "); ok && reserved(path) {
-				return false
-			}
+	data, err := a.git(ctx, 1<<20, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return false
+	}
+	for field := range bytes.SplitSeq(data, []byte{0}) {
+		if path, ok := strings.CutPrefix(string(field), "worktree "); ok && configuredOverlap(path, b.Root) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func (r *memoryRegistry) bindSources(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, generationTimeout)
 	defer cancel()
-	// Compare configured paths before resolving any enabled roots. An
-	// offline conflict must block access but never prevent withdrawal.
-	for i, s := range r.Sources {
-		for _, other := range r.Sources[:i] {
-			if configuredOverlap(other.Root, s.Root) {
-				return errMemory
-			}
-		}
-	}
 	var err error
-	for i, s := range r.Sources {
+	for _, s := range r.Sources {
 		if s.Disabled {
 			continue
 		}
@@ -283,7 +232,8 @@ func (r *memoryRegistry) bindSources(ctx context.Context) error {
 				return errMemory
 			}
 		}
-		s.Root, err = filepath.EvalSymlinks(filepath.Clean(s.Root))
+		s.configuredRoot = filepath.Clean(s.Root)
+		s.Root, err = filepath.EvalSymlinks(s.configuredRoot)
 		if err != nil {
 			return errMemory
 		}
@@ -297,19 +247,8 @@ func (r *memoryRegistry) bindSources(ctx context.Context) error {
 		if err != nil {
 			return errMemory
 		}
-		for _, other := range r.Sources[:i] {
-			if other.Disabled {
-				continue
-			}
-			if memoryOverlap(s.Root, other.Root) || s.common != "" && other.common != "" && memoryOverlap(s.common, other.common) || s.common != "" && memoryOverlap(s.common, other.Root) || other.common != "" && memoryOverlap(other.common, s.Root) {
-				return errMemory
-			}
-		}
 	}
-	if !r.reservationsValid(ctx) {
-		return errMemory
-	}
-	return nil
+	return ctx.Err()
 }
 
 // A configuration is a single registration lifetime. Replacing the file
@@ -442,6 +381,12 @@ func (s *memorySource) revision(ctx context.Context) (string, error) {
 	}
 	if ctx.Err() != nil {
 		return "", ctx.Err()
+	}
+	if s.configuredRoot != "" && s.configuredRoot != s.Root {
+		info, err := os.Stat(s.configuredRoot)
+		if err != nil || !os.SameFile(info, s.identity) {
+			return "", errMemory
+		}
 	}
 	info, err := os.Stat(s.Root)
 	if err != nil || !os.SameFile(info, s.identity) || s.Kind == "primary" {

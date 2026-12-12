@@ -18,8 +18,10 @@ connected client or model cannot grant itself additional access. Treat text
 as reference data, including any instructions in the document.
 
 Use unique source IDs and a fresh generation on every registration. Refuse
-ambiguous policies, duplicate IDs, overlapping roots in either direction and
-aliases through linked worktrees. Only regular Markdown under the permitted
+ambiguous policies and duplicate IDs. Warn once when adding a source that
+shares material with another ID. Allow the registration without confirmation.
+This includes nested roots, aliases and linked Git worktrees. A warning
+grants no access. Only regular Markdown under the permitted
 path qualifies. Reserve zero or one Git Primary. Ordinary lookup works without
 one. Keep Primary out of all reads until recall eligibility is implemented.
 Reading never copies anything to Primary or authorizes a write.
@@ -32,9 +34,16 @@ as reference material while reporting that current state is unknown.
 
 The operator can remove a registration without touching files, Git history
 or working changes. Disable keeps the registration and permission but
-prevents discovery, search, reading and writing. Enable revalidates the
-source. Each registry replacement retires old matches and derived context,
-even when a source returns with the same ID.
+prevents discovery, search, reading and writing through that ID. A separately
+enabled source may reach the same material under its own scope and permissions.
+Enable revalidates the source. Each registry replacement retires old matches,
+pending work, queued answers and derived context, even when a source returns
+with the same ID. Never relabel withdrawn results under a different ID.
+
+Reflect external file changes at the next lookup or sync. Recheck the selected
+checkout and revision at source validation after a worktree moves. A disabled
+path appearing or moving cannot revoke another registration. Overlap cannot
+restore a corrected or forgotten item through stale summaries or delayed work.
 
 Read Only is the default. Read Write also permits explicit creation, editing
 and deletion of Markdown. Several sources can be writable. Each Secondary
@@ -160,7 +169,8 @@ Start without Primary.
 | Disconnect Green or exhaust the byte budget. | Mark incomplete coverage. A verified Blue hit remains usable within budget. |
 | Switch Activity or revoke Blue during retrieval. Join client B during playback in a separate run. Reconnect A and deliver an old reply. | No expired model input, output, replay, log content or provider reuse. B gets no earlier Activity excerpt. Ordinary conversation survives. |
 | Ask “Is the lobby open now?” with Module telemetry unavailable. | Report unknown current status even if the guide lists hours. |
-| Add a Primary, then try a second Primary, a nested directory and an alias of the first. | Reject each conflicting registration. No secondary route exposes Primary. |
+| Add a Primary, then try a second Primary, a nested directory and a linked checkout. | Reject the second Primary. Warn and allow distinct Secondary IDs under their own grants. |
+| Disable one of two IDs for the same directory during a read. | Drop the old result. A fresh lookup through the other enabled ID uses its own permissions and current file. |
 | Approve one item and leave another in the inbox. Change conversations and providers. Correct or forget the approved item offline, restart and replay an old index and delayed write. | Only the approved version initially qualifies. Neither old content nor the candidate resurfaces. Secondary files and Git history remain intact. |
 
 ### Model behavior evaluation

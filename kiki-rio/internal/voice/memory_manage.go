@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -96,7 +97,7 @@ func ManageSources(ctx context.Context, name string, args []string, in io.Reader
 	if closeErr := f.Close(); err != nil || closeErr != nil {
 		return errMemory
 	}
-	return r.commit(ctx, func() error {
+	err = r.commit(ctx, func() error {
 		// Resolve the proposed roots under the publication lock. Withdrawals
 		// and permission changes must remain possible with an offline root.
 		if args[0] == "add" || args[0] == "enable" {
@@ -106,12 +107,38 @@ func ManageSources(ctx context.Context, name string, args []string, in io.Reader
 			if err := candidate.bindSources(ctx); err != nil {
 				return err
 			}
+			if args[0] == "add" {
+				last := len(candidate.Sources) - 1
+				added := candidate.Sources[last]
+				diagnostic, cancel := context.WithTimeout(ctx, generationTimeout)
+				defer cancel()
+				for _, other := range candidate.Sources[:last] {
+					if registrationOverlap(diagnostic, other, added) {
+						candidate.overlaps = append(candidate.overlaps, [2]string{other.ID, added.ID})
+						break
+					}
+				}
+			}
 		}
 		if ctx.Err() != nil || !r.current() {
 			return errMemory
 		}
 		return os.Rename(f.Name(), name)
 	})
+	if err != nil || args[0] != "add" {
+		return err
+	}
+	// Report only overlaps involving this Add, once and outside the lock.
+	added := candidate.Sources[len(candidate.Sources)-1].ID
+	for _, pair := range candidate.overlaps {
+		if pair[0] == added || pair[1] == added {
+			if _, err := fmt.Fprintf(out, "warning: registered %s with overlapping material (%s, %s). Each source keeps its own permissions.\n", added, pair[0], pair[1]); err != nil {
+				return fmt.Errorf("source registered but warning output failed: %w", err)
+			}
+			break
+		}
+	}
+	return nil
 }
 
 // Serialize the final policy check and publication across host CLI processes.

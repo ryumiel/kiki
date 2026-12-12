@@ -26,6 +26,12 @@ In a POSIX shell, pass the JSON in single quotes.
 kiki-rio sources add '{"id":"notes","kind":"directory","root":"/srv/notes"}'
 ```
 
+Use a unique ID. If the root shares material with another registration,
+Add warns once and registers the source without asking for confirmation.
+Check both IDs with `sources list`. Each has its own permissions. Disabling
+one leaves the other available under its existing scope. To stop all access
+to shared material, review each registration that can reach it.
+
 Inspect the registration, disable it, grant write permission and enable it
 again. Changing permission alone leaves the disabled flag in place.
 The default permission is `read_only`.
@@ -72,7 +78,9 @@ kiki-rio sources remove notes
 Run `kiki-rio sources list` and check the ID, root, disabled flag and
 permission. Inspect any changed files directly. After the registry reloads,
 restart voice if needed and start a fresh search in General. Disabled and
-removed registrations should be absent from results.
+removed IDs should be absent from results. Run a fresh lookup after an
+external edit. If you move a checkout, verify its configured path before
+retrying. Register its new path if the old path is no longer valid.
 
 ## Recover
 

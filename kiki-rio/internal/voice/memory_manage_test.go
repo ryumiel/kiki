@@ -50,7 +50,6 @@ func TestMemorySourceManagement(t *testing.T) {
 	add(b, true)
 	old := sourceSnapshot(t, name)
 	add(a, false)
-	add(&memorySource{Root: a.Root, ID: "alias", Kind: "directory"}, false)
 	add(&memorySource{Root: a.Root, ID: "bad", Permission: "maybe", Kind: "directory"}, false)
 	if !old.current() {
 		t.Fatal("failed update replaced registration")
@@ -137,7 +136,7 @@ type beforeRead func()
 
 func (f beforeRead) Read([]byte) (int, error) { f(); return 0, io.EOF }
 
-func TestMemoryPendingReservation(t *testing.T) {
+func TestMemoryPendingIndependentEdit(t *testing.T) {
 	for _, kind := range []string{"symlink", "worktree"} {
 		for _, first := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/primaryFirst=%t", kind, first), func(t *testing.T) {
@@ -171,16 +170,16 @@ func TestMemoryPendingReservation(t *testing.T) {
 					}
 					changed = true
 				})
-				if err := ManageSources(t.Context(), name, args, in, io.Discard); err == nil || !changed {
-					t.Fatal("expected conflict after input")
+				if err := ManageSources(t.Context(), name, args, io.MultiReader(in, strings.NewReader("allowed")), io.Discard); err != nil || !changed {
+					t.Fatalf("independent edit blocked: %v", err)
 				}
-				sourceCommand(t, name, false, "retry", args...)
-				if after, err := os.ReadFile(path); err != nil || !bytes.Equal(before, after) || memoryGit(t, a.Root, "rev-parse", "HEAD") != head {
-					t.Fatal("pending edit changed the original")
+				sourceCommand(t, name, false, "stale retry", args...)
+				if after, err := os.ReadFile(path); err != nil || string(after) != "allowed" || memoryGit(t, a.Root, "rev-parse", "HEAD") != head {
+					t.Fatal("unexpected working file or HEAD")
 				}
-				sourceCommand(t, name, true, "", "remove", p.ID)
-				args[2] = sourceSnapshot(t, name).Revision
-				sourceCommand(t, name, true, "permitted", args...)
+				if got := sourceSnapshot(t, name).lookup("").sources; len(got) != 1 || got[0].ID != a.ID {
+					t.Fatal("returning disabled path changed eligibility")
+				}
 			})
 		}
 	}
@@ -203,6 +202,74 @@ func TestMemoryPendingPolicy(t *testing.T) {
 			t.Fatal("stale policy")
 		}
 		sourceCommand(t, name, false, "retry", "create", "a", pending.Revision, "new.md", "new")
+	}
+}
+
+func TestMemoryMovedWorktreeEdit(t *testing.T) {
+	repo := memoryStation(t, "repo", "original")
+	memoryGit(t, repo.Root, "init", "-q")
+	memoryGit(t, repo.Root, "add", "guide.md")
+	memoryGit(t, repo.Root, "commit", "-qm", "seed")
+	root := t.TempDir()
+	linked, moved := filepath.Join(root, "linked"), filepath.Join(root, "moved")
+	memoryGit(t, repo.Root, "worktree", "add", "--detach", linked)
+	a := &memorySource{ID: "notes", Kind: "git", Root: linked, Permission: "read_write"}
+	name := memoryConfig(t, a)
+	r := sourceSnapshot(t, name)
+	m := r.lookup("")
+	reply := m.call(t.Context(), "memory_search", `{"query":"original"}`)
+	if len(reply["matches"].([]memoryHit)) != 1 {
+		t.Fatal("missing original result")
+	}
+	memoryGit(t, repo.Root, "worktree", "move", linked, moved)
+	if m.call(t.Context(), "memory_read", `{"match":1}`)["text"] != nil {
+		t.Fatal("stale worktree result")
+	}
+	sourceCommand(t, name, false, "stale", "create", a.ID, r.Revision, "new.md", "new")
+	if _, err := os.Stat(filepath.Join(moved, "new.md")); !os.IsNotExist(err) {
+		t.Fatal("followed moved worktree")
+	}
+	sourceCommand(t, name, true, "", "remove", a.ID)
+	a.Root = moved
+	data, _ := json.Marshal(a)
+	sourceCommand(t, name, true, "", "add", string(data))
+	sourceCommand(t, name, true, "fresh", "create", a.ID, sourceSnapshot(t, name).Revision, "new.md", "new")
+}
+
+func TestMemorySelectedAliasMoved(t *testing.T) {
+	a, b := memoryStation(t, "notes", "previous"), memoryStation(t, "other", "replacement")
+	link := filepath.Join(t.TempDir(), "current")
+	if err := os.Symlink(a.Root, link); err != nil {
+		t.Skipf("directory symlink unavailable: %v", err)
+	}
+	name := memoryConfig(t, &memorySource{ID: a.ID, Kind: "directory", Root: link, Permission: "read_write"})
+	r := sourceSnapshot(t, name)
+	m := r.lookup("")
+	reply := m.call(t.Context(), "memory_search", `{"query":"previous"}`)
+	if len(reply["matches"].([]memoryHit)) != 1 {
+		t.Fatal("missing original result")
+	}
+	moved := false
+	in := beforeRead(func() {
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(b.Root, link); err != nil {
+			t.Fatal(err)
+		}
+		moved = true
+	})
+	args := []string{"create", a.ID, r.Revision, "new.md", "new"}
+	if err := ManageSources(t.Context(), name, args, in, io.Discard); err == nil || !moved {
+		t.Fatal("expected a stale write after the selected alias moved")
+	}
+	if m.call(t.Context(), "memory_read", `{"match":1}`)["text"] != nil {
+		t.Fatal("served old alias result")
+	}
+	for _, src := range []*memorySource{a, b} {
+		if _, err := os.Stat(filepath.Join(src.Root, "new.md")); !os.IsNotExist(err) {
+			t.Fatal("wrote through a stale alias")
+		}
 	}
 }
 
@@ -300,7 +367,9 @@ func TestMemoryOfflineRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, _ := json.Marshal(memorySource{ID: "nested", Root: nested, Kind: "directory"})
-	sourceCommand(t, name, false, "", "add", string(data))
+	checkSourceWarning(t, sourceCommand(t, name, true, "", "add", string(data)), "a", "nested")
+	sourceCommand(t, name, true, "", "remove", "nested")
+	r = sourceSnapshot(t, name)
 	if err := os.Remove(nested); err != nil {
 		t.Fatal(err)
 	}
@@ -383,32 +452,89 @@ func TestMemoryEditPermissions(t *testing.T) {
 		}
 	}
 }
-func TestMemoryDisabledPrimaryReservation(t *testing.T) {
-	primary := memoryStation(t, "private", "reserved")
-	primary.Kind = "primary"
-	primary.Disabled = true
-	memoryGit(t, primary.Root, "init", "-q")
-	memoryGit(t, primary.Root, "add", "guide.md")
-	memoryGit(t, primary.Root, "commit", "-qm", "seed")
-	linked := filepath.Join(t.TempDir(), "linked")
-	memoryGit(t, primary.Root, "worktree", "add", "--detach", linked)
-	alias := &memorySource{ID: "reference", Kind: "git", Root: linked}
-	name := memoryConfig(t, primary)
-	before := sourceSnapshot(t, name)
-	raw, _ := json.Marshal(alias)
-	sourceCommand(t, name, false, "", "add", string(raw))
-	if !before.current() {
-		t.Fatal("published conflicting add")
+func checkSourceWarning(t *testing.T, warning, a, b string) {
+	t.Helper()
+	if strings.Count(warning, "warning:") != 1 || !strings.Contains(warning, a) || !strings.Contains(warning, b) {
+		t.Fatalf("expected one overlap warning for %s and %s, got %q", a, b, warning)
 	}
-	for _, sources := range [][]*memorySource{{primary, alias}, {alias, primary}} {
-		name = memoryConfig(t, sources...)
-		if _, err := loadMemory(t.Context(), name); err == nil {
-			t.Fatal("enabled linked alias")
+}
+
+func TestMemoryIndependentRegistrations(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		a := memoryStation(t, "first", "original")
+		b := &memorySource{ID: "second", Root: a.Root, Kind: "directory", Permission: "read_write"}
+		pair := []*memorySource{a, b}
+		if first {
+			pair[0], pair[1] = b, a
 		}
-		sourceCommand(t, name, true, "", "disable", "reference")
-		sourceCommand(t, name, false, "", "enable", "reference")
-		if sourceSnapshot(t, name).lookup("") != nil {
-			t.Fatal("published conflicting enable")
+		name := memoryConfig(t, pair[0])
+		raw, _ := json.Marshal(pair[1])
+		checkSourceWarning(t, sourceCommand(t, name, true, "", "add", string(raw)), a.ID, b.ID)
+		sourceCommand(t, name, false, "", "add", string(raw))
+		r := sourceSnapshot(t, name)
+		sourceCommand(t, name, false, "denied", "create", a.ID, r.Revision, "denied.md", "new")
+		m := r.lookup("")
+		reply := m.call(t.Context(), "memory_search", `{"query":"original"}`)
+		hits := reply["matches"].([]memoryHit)
+		if len(hits) != 2 {
+			t.Fatal("missing independently granted results")
+		}
+		sourceCommand(t, name, true, "", "disable", a.ID)
+		if m.verifyReply(t.Context(), reply) || (&memoryScope{registry: r}).valid() || m.call(t.Context(), "memory_read", `{"match":1}`)["text"] != nil {
+			t.Fatal("reused stale result")
+		}
+		r = sourceSnapshot(t, name)
+		if got := r.lookup("").sources; len(got) != 1 || got[0].ID != b.ID {
+			t.Fatal("wrong source")
+		}
+		path := filepath.Join(a.Root, "guide.md")
+		memoryWrite(t, path, "external")
+		m = r.lookup("")
+		fresh := m.call(t.Context(), "memory_search", `{"query":"external"}`)["matches"].([]memoryHit)
+		if len(fresh) != 1 || fresh[0].source.ID != b.ID {
+			t.Fatal("external update or attribution lost")
+		}
+		hash := fmt.Sprintf("%x", sha256.Sum256([]byte("external")))
+		sourceCommand(t, name, true, "updated", "edit", b.ID, r.Revision, "guide.md", hash)
+		sourceCommand(t, name, true, "", "remove", a.ID)
+		if data, err := os.ReadFile(path); err != nil || string(data) != "updated" {
+			t.Fatal("registration removal changed content")
+		}
+	}
+}
+
+func TestMemoryAddWarningScope(t *testing.T) {
+	a := memoryStation(t, "original", "text")
+	name := memoryConfig(t, a, &memorySource{ID: "existing", Root: a.Root, Kind: "directory"})
+	raw, _ := json.Marshal(memoryStation(t, "unrelated", "other"))
+	if out := sourceCommand(t, name, true, "", "add", string(raw)); out != "" {
+		t.Fatalf("unrelated warning: %q", out)
+	}
+	raw, _ = json.Marshal(memorySource{ID: "third", Kind: "directory", Root: a.Root, Disabled: true})
+	out := sourceCommand(t, name, true, "", "add", string(raw))
+	if strings.Count(out, "warning:") != 1 || !strings.Contains(out, "third") || strings.Contains(out, a.Root) {
+		t.Fatalf("expected one warning without paths: %q", out)
+	}
+	if !sourceSnapshot(t, name).Sources[3].Disabled {
+		t.Fatal("warning enabled source")
+	}
+}
+
+func TestMemoryLinkedRegistrationWarning(t *testing.T) {
+	p := memoryStation(t, "private", "reference")
+	p.Kind, p.Disabled = "primary", true
+	memoryGit(t, p.Root, "init", "-q")
+	memoryGit(t, p.Root, "add", "guide.md")
+	memoryGit(t, p.Root, "commit", "-qm", "seed")
+	linked := filepath.Join(t.TempDir(), "linked")
+	memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
+	a := &memorySource{ID: "other", Kind: "git", Root: linked}
+	for _, pair := range [][2]*memorySource{{p, a}, {a, p}} {
+		name := memoryConfig(t, pair[0])
+		raw, _ := json.Marshal(pair[1])
+		checkSourceWarning(t, sourceCommand(t, name, true, "", "add", string(raw)), a.ID, p.ID)
+		if got := sourceSnapshot(t, name).lookup("").sources; len(got) != 1 || got[0].ID != a.ID {
+			t.Fatal("wrong linked grant")
 		}
 	}
 }
@@ -433,73 +559,15 @@ func TestMemoryCaseSensitiveRoots(t *testing.T) {
 	}
 }
 
-func TestMemoryOfflineConflictWithdrawal(t *testing.T) {
-	root := t.TempDir()
-	offline := &memorySource{ID: "away", Kind: "directory", Root: filepath.Join(root, "offline"), Disabled: true}
-	other := &memorySource{ID: "other", Kind: "directory", Root: root}
-	for _, sources := range [][]*memorySource{{offline, other}, {other, offline}} {
-		name := memoryConfig(t, sources...)
-		if _, err := loadMemory(t.Context(), name); err == nil {
-			t.Fatal("allowed overlapping roots")
-		}
-		sourceCommand(t, name, true, "", "list")
-		sourceCommand(t, name, true, "", "disable", "other")
-		sourceCommand(t, name, true, "", "remove", "away")
-		r := sourceSnapshot(t, name)
-		if len(r.Sources) != 1 || r.Sources[0].ID != "other" || !r.Sources[0].Disabled || r.lookup("") != nil {
-			t.Fatal("withdrawal failed")
-		}
-	}
-}
-
-func TestMemoryReservationPhysicalAliases(t *testing.T) {
-	parent := t.TempDir()
-	real := filepath.Join(parent, "real")
-	child := filepath.Join(real, "child")
-	if err := os.MkdirAll(child, 0700); err != nil {
-		t.Fatal(err)
-	}
-	alias := filepath.Join(parent, "alternate")
+func TestMemoryAliasWarning(t *testing.T) {
+	real := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
 	if err := os.Symlink(real, alias); err != nil {
 		t.Skipf("directory symlink unavailable: %v", err)
 	}
-	// Git can return a different spelling of a worktree. Feed the alias
-	// directly to the reservation check before any source canonicalization.
-	for _, pair := range [][2]string{{alias, real}, {alias, child}, {filepath.Join(alias, "child"), real}} {
-		active := &memorySource{Root: pair[0]}
-		disabled := &memorySource{Root: pair[1], Disabled: true}
-		for _, sources := range [][]*memorySource{{active, disabled}, {disabled, active}} {
-			if (&memoryRegistry{Sources: sources}).reservationsValid(t.Context()) {
-				t.Fatal("missed alias", pair)
-			}
-			active.Disabled = true
-			if (&memoryRegistry{Sources: sources}).reservationsValid(t.Context()) {
-				t.Fatal("missed disabled alias", pair)
-			}
-			active.Disabled = false
-		}
-	}
-}
-
-func TestMemoryReservationCaseVariants(t *testing.T) {
-	parent := t.TempDir()
-	root := filepath.Join(parent, "Notes")
-	alternate := filepath.Join(parent, "notes")
-	if err := os.MkdirAll(filepath.Join(root, "child"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(alternate); os.IsNotExist(err) {
-		t.Skip("case-sensitive filesystem")
-	} else if err != nil {
-		t.Fatal(err)
-	}
-	for _, pair := range [][2]string{{root, alternate}, {filepath.Join(root, "child"), alternate}, {root, filepath.Join(alternate, "child")}} {
-		active := &memorySource{ID: "active", Kind: "directory", Root: pair[0]}
-		disabled := &memorySource{ID: "offline", Kind: "directory", Root: pair[1], Disabled: true}
-		for _, sources := range [][]*memorySource{{active, disabled}, {disabled, active}} {
-			if _, err := loadMemory(t.Context(), memoryConfig(t, sources...)); err == nil {
-				t.Fatal("missed case alias", pair)
-			}
-		}
+	for _, pair := range [][2]string{{real, alias}, {alias, real}} {
+		name := memoryConfig(t, &memorySource{ID: "original", Root: pair[0], Kind: "directory", Disabled: true})
+		raw, _ := json.Marshal(memorySource{ID: "copy", Root: pair[1], Kind: "directory"})
+		checkSourceWarning(t, sourceCommand(t, name, true, "", "add", string(raw)), "original", "copy")
 	}
 }

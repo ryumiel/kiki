@@ -46,13 +46,8 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		if !r.current() || !s.writable(false) || ctx.Err() != nil {
 			return false
 		}
-		// A disabled root can return as an alias while input is pending,
-		// without a registry edit or a change to this checkout's HEAD.
 		access, cancel := context.WithTimeout(ctx, generationTimeout)
 		defer cancel()
-		if !r.reservationsValid(access) || access.Err() != nil {
-			return false
-		}
 		if now, err := s.revision(access); err != nil || now != baseRevision {
 			return false
 		}

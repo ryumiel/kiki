@@ -275,8 +275,9 @@ selection. A prefix selects one subtree. For a checkout, install Git with
 keep object reads local. Use an independent object store without linked
 directories, linked object files or Git alternates. Rio reads the local
 HEAD commit and ignores uncommitted edits. A `primary` entry only reserves
-a Git root. Duplicate or overlapping registrations fail startup. Keep the
-configuration in its own private directory outside source roots. Start with
+a Git root. Duplicate IDs fail validation. Distinct IDs can share material.
+Adding an overlapping source issues a warning and keeps each grant separate.
+Keep the configuration in its own private directory outside source roots. Start with
 `{}` for an empty registry. Use one configuration path for all commands.
 
 See [Manage Rio sources](../docs/tools/kiki-rio-sources.md) to inspect
