@@ -41,7 +41,7 @@ func (r *memoryRegistry) lookup(activity string) *memoryLookup {
 	}
 	m := &memoryLookup{registry: r, left: r.Limits, timeLeft: time.Duration(r.Limits.Millis) * time.Millisecond, visited: make(map[*memorySource]bool)}
 	for _, s := range r.Sources {
-		if s.Kind != "primary" && s.Activity == activity {
+		if !s.Disabled && s.Kind != "primary" && s.Activity == activity {
 			m.sources = append(m.sources, s)
 		}
 	}
@@ -284,7 +284,7 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 }
 
 func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev string, visit func(string) error) error {
-	if m.left.Entries <= 0 || m.left.Scan <= 0 {
+	if !m.registry.current() || m.left.Entries <= 0 || m.left.Scan <= 0 {
 		return errMemory
 	}
 	if rev != "" {
@@ -333,6 +333,9 @@ func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev strin
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			if !m.registry.current() {
+				return errMemory
+			}
 			entries, err := f.ReadDir(1)
 			if err == io.EOF {
 				return nil
@@ -367,6 +370,9 @@ func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev strin
 // The writer can be delayed after the lookup worker returns. Validate
 // the exact versions in this reply immediately before model input.
 func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
+	if !m.registry.current() {
+		return false
+	}
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(parent, m.timeLeft)
 	defer cancel()

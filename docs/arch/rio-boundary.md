@@ -288,7 +288,13 @@ Private Task confer no report authority.
 The voice service owns [read-only Markdown lookup](../specs/rio-memory-sources.md).
 [Operator registration](../../kiki-rio/README.md#read-only-markdown-sources)
 supplies local roots. Rio reads the Git commit or local file directly.
+The [host command](../../kiki-rio/internal/voice/memory_manage.go)
+serializes configuration replacement with explicit Secondary file changes.
 No Module, Core transport or preference reader registers a source.
+The voice service reloads a replacement outside its event loop. Old
+registrations fail closed during validation. The replacement can retire a
+provider operation carrying withdrawn context. A new operation can use the
+remaining eligible sources.
 
 The [turn adapter](../../kiki-rio/internal/voice/memory_turn.go) adds eligible
 Memory proposals to a General or selected Activity definition. The

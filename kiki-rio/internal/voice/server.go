@@ -513,6 +513,9 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		peers:        make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{}),
 		fences: make(map[*deliveryEpoch]*voiceAttachment),
 	}
+	if registry != nil {
+		s.launch(func() { s.watchMemory(registry) })
+	}
 	var pendingFrontend net.Conn
 	var pendingDeadline <-chan time.Time
 	clearPendingFrontend := func() {
@@ -748,6 +751,14 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				}
 			case dcsWriterWithdrawal:
 				s.retireDCSWriterTurn(e)
+			case *memoryRegistry:
+				if e.current() {
+					s.memory = e
+					s.memoryScope = nil
+					if s.operation != nil && !s.operation.memoryContext.valid() {
+						s.lose()
+					}
+				}
 			case memoryCompletion:
 				s.finishMemory(e)
 			case dcsToolResult:

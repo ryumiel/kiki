@@ -1,0 +1,105 @@
+package voice
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"path/filepath"
+	"unicode/utf8"
+)
+
+// Secondary changes target working files. A Git reference continues to
+// serve its committed tree until the operator commits the working change.
+func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op, path, expected string, in io.Reader) error {
+	if op != "create" && op != "edit" && op != "delete" || !s.writable(false) || s.Kind == "primary" || s.Activity != "" || !s.permits(path) || !r.current() {
+		return errMemory
+	}
+	baseRevision, err := s.revision(ctx)
+	if err != nil {
+		return errMemory
+	}
+	dir, base := filepath.Split(filepath.FromSlash(path))
+	parent := filepath.Join(s.Root, dir)
+	resolved, err := filepath.EvalSymlinks(parent)
+	if err != nil || resolved != parent {
+		return errMemory
+	}
+	root, err := os.OpenRoot(parent)
+	if err != nil {
+		return errMemory
+	}
+	defer root.Close()
+	identity, err := root.Stat(".")
+	if err != nil {
+		return errMemory
+	}
+	// Validate the working file with the same regular-file, link and digest
+	// checks as a directory read, even in a Git checkout.
+	local := *s
+	local.Kind = "directory"
+	check := func() bool {
+		if !r.current() || !s.writable(false) || ctx.Err() != nil {
+			return false
+		}
+		if now, err := s.revision(ctx); err != nil || now != baseRevision {
+			return false
+		}
+		if real, err := filepath.EvalSymlinks(parent); err != nil || real != parent {
+			return false
+		}
+		if info, err := os.Stat(parent); err != nil || !os.SameFile(identity, info) {
+			return false
+		}
+		for p := parent; p != s.Root; p = filepath.Dir(p) {
+			if _, err := os.Lstat(filepath.Join(p, ".git")); !os.IsNotExist(err) {
+				return false
+			}
+		}
+		info, err := root.Lstat(base)
+		if op == "create" {
+			return expected == "new" && os.IsNotExist(err)
+		}
+		if err != nil || os.SameFile(info, r.file) {
+			return false
+		}
+		_, version, err := local.document(ctx, path, "", r.Limits.Scan)
+		return err == nil && version == expected
+	}
+	if !check() {
+		return errMemory
+	}
+	if op == "delete" {
+		return r.commit(ctx, func() error {
+			if !check() {
+				return errMemory
+			}
+			return root.Remove(base)
+		})
+	}
+	data, err := io.ReadAll(io.LimitReader(in, int64(r.Limits.Scan)+1))
+	if err != nil || len(data) > r.Limits.Scan || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 || !check() {
+		return errMemory
+	}
+	temp := ".rio-" + newConversationID()
+	f, err := root.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(temp)
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		return errMemory
+	}
+	return r.commit(ctx, func() error {
+		if !check() {
+			return errMemory
+		}
+		if op == "create" {
+			return root.Link(temp, base)
+		}
+		return root.Rename(temp, base)
+	})
+}

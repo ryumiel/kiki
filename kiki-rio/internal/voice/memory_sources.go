@@ -36,17 +36,22 @@ type memorySource struct {
 	Kind       string `json:"kind"`
 	Activity   string `json:"activity"`
 	Prefix     string `json:"prefix"`
+	Branch     string `json:"branch,omitempty"`
+	Disabled   bool   `json:"disabled"`
+	Permission string `json:"permission,omitempty"`
 	generation string
 	identity   fs.FileInfo
 	common     string
+	registry   *memoryRegistry
 }
 
 type memoryRegistry struct {
-	Sources []*memorySource `json:"sources"`
-	Limits  memoryLimits    `json:"limits"`
-	config  string
-	file    fs.FileInfo
-	retired atomic.Bool
+	Sources  []*memorySource `json:"sources"`
+	Limits   memoryLimits    `json:"limits"`
+	Revision string          `json:"revision,omitempty"`
+	config   string
+	file     fs.FileInfo
+	retired  atomic.Bool
 }
 
 // Go's JSON struct binding folds names even with DisallowUnknownFields.
@@ -94,19 +99,33 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 		return nil, errMemory
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, 1<<20))
-	r := &memoryRegistry{config: name, file: info, Limits: memoryLimits{6, 8, 256, 8 << 20, 4096, 16, 16 << 10, 5000}}
-	if err != nil || !decodeMemory(raw, r) {
+	if err != nil {
 		return nil, errMemory
+	}
+	return parseRegistry(ctx, name, info, raw)
+}
+
+func parseRegistry(ctx context.Context, name string, info fs.FileInfo, raw []byte) (*memoryRegistry, error) {
+	r := &memoryRegistry{config: name, file: info, Limits: memoryLimits{6, 8, 256, 8 << 20, 4096, 16, 16 << 10, 5000}}
+	if !decodeMemory(raw, r) {
+		return nil, errMemory
+	}
+	if r.Revision == "" {
+		r.Revision = "initial"
 	}
 	l := r.Limits
 	if l.Calls < 1 || l.Calls > 254 || l.Sources < 1 || l.Query < 1 || l.Scan < 1 || l.Scan > 1<<30 || l.Entries < 1 || l.Hits < 1 || l.Output < 64 || l.Output > maxLine/2 || l.Millis < 1 || l.Millis > 60000 {
 		return nil, errMemory
 	}
+	var err error
 	primary := false
 	ctx, cancel := context.WithTimeout(ctx, generationTimeout)
 	defer cancel()
 	for i, s := range r.Sources {
 		if s == nil || !isCapabilityID(s.ID) || s.Activity != "" && !isCapabilityID(s.Activity) || !filepath.IsAbs(s.Root) || s.Prefix != "" && !memoryPath(s.Prefix) {
+			return nil, errMemory
+		}
+		if s.Permission != "" && s.Permission != "read_only" && s.Permission != "read_write" || s.Branch != "" && s.Kind != "primary" {
 			return nil, errMemory
 		}
 		switch s.Kind {
@@ -115,6 +134,14 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 				return nil, errMemory
 			}
 			primary = true
+			if s.Branch != "" {
+				if strings.HasPrefix(s.Branch, "-") || strings.HasPrefix(s.Branch, "refs/") {
+					return nil, errMemory
+				}
+				if _, err := s.git(ctx, 128, "check-ref-format", "refs/heads/"+s.Branch); err != nil {
+					return nil, errMemory
+				}
+			}
 		case "git", "directory":
 		default:
 			return nil, errMemory
@@ -128,6 +155,7 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 			return nil, errMemory
 		}
 		s.generation = newConversationID()
+		s.registry = r
 		s.common, err = s.repository(ctx)
 		if err != nil {
 			return nil, errMemory
@@ -187,7 +215,7 @@ func memoryPath(p string) bool {
 }
 
 func (s *memorySource) permits(p string) bool {
-	return s.Kind != "primary" && memoryPath(p) && strings.EqualFold(filepath.Ext(p), ".md") && (s.Prefix == "" || strings.HasPrefix(p, s.Prefix+"/"))
+	return !s.Disabled && s.Kind != "primary" && memoryPath(p) && strings.EqualFold(filepath.Ext(p), ".md") && (s.Prefix == "" || strings.HasPrefix(p, s.Prefix+"/"))
 }
 
 func (s *memorySource) git(ctx context.Context, limit int, args ...string) ([]byte, error) {
@@ -247,7 +275,7 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 		if e != nil || resolved != objects {
 			return "", errMemory
 		}
-		if s.Kind == "git" && !memoryObjectStore(ctx, objects) {
+		if !s.Disabled && s.Kind == "git" && !memoryObjectStore(ctx, objects) {
 			return "", errMemory
 		}
 		if _, e = os.Lstat(filepath.Join(objects, "info", "alternates")); !os.IsNotExist(e) {
@@ -266,6 +294,9 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 }
 
 func (s *memorySource) revision(ctx context.Context) (string, error) {
+	if s.Disabled || s.registry != nil && !s.registry.current() {
+		return "", errMemory
+	}
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
@@ -288,7 +319,7 @@ func (s *memorySource) revision(ctx context.Context) (string, error) {
 }
 
 func (s *memorySource) document(ctx context.Context, path, rev string, limit int) ([]byte, string, error) {
-	if !s.permits(path) || limit < 1 || ctx.Err() != nil {
+	if s.registry != nil && !s.registry.current() || !s.permits(path) || limit < 1 || ctx.Err() != nil {
 		return nil, "", errMemory
 	}
 	if s.Kind == "git" {
