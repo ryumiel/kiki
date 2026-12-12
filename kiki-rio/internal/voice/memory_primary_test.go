@@ -61,6 +61,18 @@ func TestMemoryDisabledPrimaryAliases(t *testing.T) {
 			t.Skipf("directory symlink unavailable: %v", err)
 		}
 		check(t, alias, nested)
+		// Git still lists the worktree after its directory goes offline.
+		vault := t.TempDir()
+		link := filepath.Join(t.TempDir(), "vault")
+		if err := os.Symlink(vault, link); err != nil {
+			t.Fatal(err)
+		}
+		offline := filepath.Join(vault, "offline")
+		memoryGit(t, root, "worktree", "add", "--detach", offline)
+		if err := os.Rename(offline, filepath.Join(vault, "away")); err != nil {
+			t.Fatal(err)
+		}
+		check(t, link, root)
 	})
 }
 
@@ -97,6 +109,21 @@ func TestMemoryDisabledRootCase(t *testing.T) {
 				t.Errorf("roots %v with %s first, same directory %t, got %v", roots, sources[0].ID, same, err)
 			}
 		}
+	}
+}
+
+func TestMemoryOfflineVolume(t *testing.T) {
+	const volume = "X:\\"
+	if !filepath.IsAbs(volume) {
+		t.Skip("requires Windows drive paths")
+	}
+	if _, err := os.Stat(volume); !os.IsNotExist(err) {
+		t.Skip("drive is not absent")
+	}
+	p := &memorySource{ID: "away", Kind: "primary", Disabled: true, Root: volume, Branch: "main"}
+	other := memoryStation(t, "other", "safe")
+	for _, sources := range [][]*memorySource{{p, other}, {other, p}} {
+		primarySearch(t, memoryFixture(t, sources...), "safe", 1)
 	}
 }
 

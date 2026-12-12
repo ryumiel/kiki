@@ -179,11 +179,13 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 	return r, nil
 }
 
-// Check configured paths without opening an offline source.
+// Preserve configured paths when physical identity is unavailable.
 func configuredOverlap(a, b string) bool {
 	for _, pair := range [][2]string{{a, b}, {b, a}} {
 		if rel, err := filepath.Rel(filepath.Clean(pair[0]), filepath.Clean(pair[1])); err == nil && filepath.IsLocal(rel) {
-			return true
+			// Windows Rel folds case even on case-sensitive directories.
+			// Missing metadata keeps the lexical reservation in force.
+			return filepath.Join(pair[0], rel) == filepath.Clean(pair[1]) || memoryOverlap(pair[0], pair[1])
 		}
 	}
 	return false
@@ -198,6 +200,12 @@ func (r *memoryRegistry) reservationsValid(ctx context.Context) bool {
 			disabled = append(disabled, s.Root)
 			// Keep the configured reservation even when its target is offline.
 			if real, err := filepath.EvalSymlinks(filepath.Clean(s.Root)); err == nil {
+				if real != s.Root {
+					disabled = append(disabled, real)
+				}
+				if _, err := os.Stat(real); err != nil {
+					continue
+				}
 				for _, other := range reachable {
 					if memoryOverlap(real, other) {
 						return false
@@ -219,6 +227,9 @@ func (r *memoryRegistry) reservationsValid(ctx context.Context) bool {
 		// A listed Git worktree may be offline. Compare reachable paths by
 		// identity because resolving links need not normalize their case.
 		if real, err := filepath.EvalSymlinks(filepath.Clean(path)); err == nil {
+			if _, err := os.Stat(real); err != nil {
+				return false
+			}
 			for _, root := range reachable {
 				if memoryOverlap(real, root) {
 					return true
