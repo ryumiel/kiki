@@ -71,7 +71,7 @@ func TestCharacterNativeGeneralRoute(t *testing.T) {
 }
 
 func TestCharacterOwnerOutput(t *testing.T) {
-	for _, mode := range []string{"complete", "leave", "lost", "interrupt", "persistent", "unconfirmed"} {
+	for _, mode := range []string{"complete", "leave", "lost", "malformed", "interrupt", "persistent", "unconfirmed"} {
 		t.Run(mode, func(t *testing.T) { characterOwnerOutput(t, mode) })
 	}
 }
@@ -240,9 +240,18 @@ func characterOwnerOutput(t *testing.T, mode string) {
 				close(idle)
 			}
 		}
-		if mode == "lost" {
+		if mode == "lost" || mode == "malformed" {
 			select {
 			case <-drop:
+				if mode == "malformed" {
+					if err := conn.Write(ctx, websocket.MessageBinary, []byte{1}); err != nil {
+						t.Error(err)
+					}
+					// Keep the publisher connected until Rio fences it.
+					if _, _, err := conn.Read(ctx); err == nil || ctx.Err() != nil {
+						t.Error("publisher not fenced")
+					}
+				}
 			case <-ctx.Done():
 			}
 			return

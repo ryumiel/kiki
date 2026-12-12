@@ -134,12 +134,16 @@ func (s *voiceService) connectCharacter(p *voiceAttachment, c *characterSession)
 	// Writes and event forwarding remain fenced by the subscription.
 	ctx, end := context.WithCancel(context.WithoutCancel(c.ctx))
 	defer end()
+	// Media must stop on both loss of authority and reader failure, even
+	// if the publisher leaves the socket open after a protocol error.
+	media, stopMedia := context.WithCancel(c.ctx)
+	defer stopMedia()
 	write := func(m object) error {
 		data, err := json.Marshal(m)
 		if err != nil || len(data) >= maxLine {
 			return errWire
 		}
-		writeCtx := c.ctx
+		writeCtx := media
 		// An idle update can race an immediate leave after playback completion.
 		// Let only an in-flight state write finish before the close handshake.
 		if m["type"] == "state" {
@@ -160,6 +164,7 @@ func (s *voiceService) connectCharacter(p *voiceAttachment, c *characterSession)
 	go func() {
 		defer close(stopped)
 		defer end()
+		defer stopMedia()
 		for {
 			typ, data, err := conn.Read(ctx)
 			var m object
@@ -195,7 +200,7 @@ func (s *voiceService) connectCharacter(p *voiceAttachment, c *characterSession)
 		case <-c.failed:
 			return
 		case m := <-c.out:
-			if c.ctx.Err() != nil {
+			if media.Err() != nil || ctx.Err() != nil {
 				return
 			}
 			if id, ok := m["output_id"].(int); ok && int64(id) <= c.retired.Load() && m["type"] != "cancel" {
