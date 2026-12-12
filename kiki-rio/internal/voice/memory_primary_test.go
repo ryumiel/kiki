@@ -576,6 +576,34 @@ func (c *memoryTranscriptConn) Write(b []byte) (int, error) {
 	return c.written.Write(b)
 }
 
+func TestMemoryEndBeforeCompletion(t *testing.T) {
+	turn := primarySearch(t, memoryFixture(t, primaryFixture(t)), "bench", 1)
+	epoch := &deliveryEpoch{}
+	state := &deliveryState{mediaEpoch: epoch, memory: turn.scope}
+	conn, other := net.Pipe()
+	defer conn.Close()
+	defer other.Close()
+	wire := &memoryTranscriptConn{Conn: conn}
+	peer := &voiceAttachment{conn: wire, epoch: epoch, delivery: state, out: make(chan deliveryItem, 1), attachment: &attachment{}}
+	s := &voiceService{ctx: t.Context(), current: peer, events: make(chan any, 1), fences: make(map[*deliveryEpoch]*voiceAttachment)}
+	peer.out <- deliveryItem{epoch: epoch, completed: state, memory: turn.scope,
+		transcript: object{"type": "transcript"}, message: object{"type": "output_done"}}
+	close(peer.out)
+	s.config.beforeWriterFinal = func() {
+		// The writer is draining its original queue. Let End enqueue its fence.
+		peer.out = make(chan deliveryItem, 1)
+		if err := s.revoke(peer, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.writeDelivery(peer); err != nil {
+		t.Fatal(err)
+	}
+	if !epoch.revoked.Load() || state.complete.Load() || len(s.events) != 0 || strings.TrimSpace(wire.written.String()) != `{"type":"transcript"}` {
+		t.Fatalf("retired=%v complete=%v sent=%q", epoch.revoked.Load(), state.complete.Load(), wire.written.String())
+	}
+}
+
 func TestMemorySuppressedCompletion(t *testing.T) {
 	t.Run("queued", func(t *testing.T) { checkMemoryCompletion(t, false, false) })
 	t.Run("during transcript", func(t *testing.T) { checkMemoryCompletion(t, true, false) })

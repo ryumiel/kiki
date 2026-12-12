@@ -71,6 +71,7 @@ type serviceConfig struct {
 	beforeProviderFact       func(context.Context, providerFact)
 	inputNow                 func() time.Time
 	writerSettled            func(net.Conn)
+	beforeWriterFinal        func()
 	afterWriterFinal         func(*deliveryState)
 	correctionNow            func() time.Time
 	correctionTimer          func(time.Duration) (<-chan time.Time, func())
@@ -1321,6 +1322,10 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			continue
 		}
 		if item.transcript != nil {
+			// End can revoke playback during filesystem-backed memory checks.
+			if item.epoch.revoked.Load() {
+				continue
+			}
 			if err := writeMessage(p.conn, item.transcript, voiceWriteTimeout); err != nil {
 				return err
 			}
@@ -1353,6 +1358,12 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			}
 			if !item.sharedMemory.valid() {
 				item.message["event"] = expiredMemoryTranscript(item.message["event"].(object))
+			}
+			if before := s.config.beforeWriterFinal; item.completed != nil && before != nil {
+				before()
+			}
+			if item.epoch != nil && item.epoch.revoked.Load() {
+				continue
 			}
 			if err := s.writeDeliveryMessage(p, item.message); err != nil {
 				return err
