@@ -184,7 +184,7 @@ func TestGeneralUnavailableAtGrant(t *testing.T) {
 	p := &voiceAttachment{conn: unavailableGeneralConn{}, attachment: &attachment{shared: true, session: &s.state, send: func(m object) error { reply = m; return nil }}}
 	p.admit = func(c command) bool { return s.admitInput(p, c) }
 	err := p.grantInput(command{data: object{"request_id": float64(1), "utterance_id": float64(1)}})
-	if err != nil || reply["reason"] != "provider_unavailable" || reply["result"] != "not_ready" || s.baseDefinition != base || s.input != nil || p.input != 0 {
+	if err != nil || reply["reason"] != "general_settings_unavailable" || reply["result"] != "not_ready" || s.baseDefinition != base || s.input != nil || p.input != 0 {
 		t.Fatal(reply, err)
 	}
 }

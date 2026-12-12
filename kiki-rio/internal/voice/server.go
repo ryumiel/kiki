@@ -1962,7 +1962,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	if store, ok := p.conn.(generalStore); ok && p.shared {
 		current, result := store.GeneralSettings(nil)
 		if result != "ok" {
-			p.admissionFailure = "provider_unavailable"
+			p.admissionFailure = "general_settings_unavailable"
 			return false
 		}
 		captured = &current
