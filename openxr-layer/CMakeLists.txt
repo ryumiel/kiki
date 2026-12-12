@@ -18,6 +18,7 @@ add_library(KikiVROverlay SHARED
   src/app_filter.cpp
   src/atlas_upload.cpp
   src/layer.cpp
+  src/spatial.cpp
   src/overlay_renderer.cpp
   src/quad_math.cpp
   src/shmem_reader.cpp
@@ -99,6 +100,7 @@ add_executable(app_activation_test
   src/app_filter.cpp
   src/atlas_upload.cpp
   src/layer.cpp
+  src/spatial.cpp
   src/overlay_renderer.cpp
   src/quad_math.cpp
   src/shmem_reader.cpp

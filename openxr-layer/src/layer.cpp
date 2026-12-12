@@ -1,4 +1,5 @@
 #include "layer.h"
+#include "spatial.h"
 
 #include "app_filter.h"
 #include "overlay_renderer.h"
@@ -40,6 +41,7 @@ struct InstanceDispatch {
 };
 
 struct SessionRuntimeState {
+  spatial::Owner spatialOwner;
   ID3D11Device* d3d11Device{nullptr};
   ID3D11DeviceContext* d3d11DeviceContext{nullptr};
   XrSwapchain overlaySwapchain{XR_NULL_HANDLE};
@@ -333,7 +335,9 @@ extern "C" XrResult XRAPI_CALL xrGetInstanceProcAddr(
     return XR_ERROR_INITIALIZATION_FAILED;
   }
 
-  return forwardGipa(instance, name, function);
+  auto result = forwardGipa(instance, name, function);
+  if (result == XR_SUCCESS) spatial::intercept(instance, name, function);
+  return result;
 }
 
 XrResult XRAPI_CALL xrCreateInstance(const XrInstanceCreateInfo* createInfo, XrInstance* instance) {
@@ -645,6 +649,7 @@ XrResult XRAPI_CALL xrCreateSession(
   state.selectedFormat = selectedFormat;
   state.maxLayerCount = maxLayerCount;
   state.swapchainTextures = std::move(swapchainTextures);
+  state.spatialOwner = spatial::start(instance, *session, d3d11Device, dispatch.getInstanceProcAddr, maxLayerCount);
   state.shmReader = std::make_shared<ShmReader>();
   state.overlayRenderer = std::make_shared<OverlayRenderer>(
       state.d3d11Device,
@@ -704,6 +709,8 @@ XrResult XRAPI_CALL xrDestroySession(XrSession session) {
     return XR_ERROR_INITIALIZATION_FAILED;
   }
 
+  spatial::stop(session);
+  state.spatialOwner.reset();
   if (state.viewSpace != XR_NULL_HANDLE && nextDestroySpace != nullptr) {
     nextDestroySpace(state.viewSpace);
     state.viewSpace = XR_NULL_HANDLE;
@@ -736,6 +743,7 @@ XrResult XRAPI_CALL xrEndFrame(XrSession session, const XrFrameEndInfo* frameEnd
   }
 
   InstanceKey ownerInstance = 0;
+  spatial::Owner spatialOwner;
   std::shared_ptr<ShmReader> shmReader;
   std::shared_ptr<OverlayRenderer> overlayRenderer;
   {
@@ -747,6 +755,7 @@ XrResult XRAPI_CALL xrEndFrame(XrSession session, const XrFrameEndInfo* frameEnd
 
     const auto stateIt = g_sessionState.find(toSessionKey(session));
     if (stateIt != g_sessionState.end()) {
+      spatialOwner = stateIt->second.spatialOwner;
       shmReader = stateIt->second.shmReader;
       overlayRenderer = stateIt->second.overlayRenderer;
     }
@@ -772,7 +781,7 @@ XrResult XRAPI_CALL xrEndFrame(XrSession session, const XrFrameEndInfo* frameEnd
   }
 
   if (!shmReader->is_open() && !shmReader->open("Local\\KikiVROverlay")) {
-    return nextEndFrame(session, frameEndInfo);
+    return nextEndFrame(session, spatial::compose(spatialOwner, frameEndInfo, frameEndInfo));
   }
 
   const XrFrameEndInfo* forwardedFrameEndInfo = overlayRenderer->render_frame(*shmReader, frameEndInfo);
@@ -780,7 +789,7 @@ XrResult XRAPI_CALL xrEndFrame(XrSession session, const XrFrameEndInfo* frameEnd
     forwardedFrameEndInfo = frameEndInfo;
   }
 
-  return nextEndFrame(session, forwardedFrameEndInfo);
+  return nextEndFrame(session, spatial::compose(spatialOwner, frameEndInfo, forwardedFrameEndInfo));
 }
 
 extern "C" __declspec(dllexport) XrResult XRAPI_CALL xrNegotiateLoaderApiLayerInterface(

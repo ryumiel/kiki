@@ -1,5 +1,6 @@
 #include "app_filter.h"
 #include "layer.h"
+#include "spatial.h"
 
 #include <cstdio>
 #include <cstring>
@@ -82,6 +83,24 @@ int main() {
     std::fputs("invalid layer input must fail before forwarding\n", stderr);
     return 1;
   }
+  XrFrameEndInfo app{XR_TYPE_FRAME_END_INFO}, hud{XR_TYPE_FRAME_END_INFO};
+  if (spatial::compose({}, &app, &hud) != &hud) return 1;
+  XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+  info.width = 1280;
+  info.height = 768;
+  info.sampleCount = info.arraySize = info.mipCount = info.faceCount = 1;
+  info.format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+  if (spatial::supported(info)) return 1;
+  info.usageFlags = XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
+  if (!spatial::supported(info)) return 1;
+  info.createFlags = XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT;
+  if (spatial::supported(info)) return 1;
+  info.createFlags = 0;
+  info.sampleCount = 4;
+  if (spatial::supported(info)) return 1;
+  info.sampleCount = 1;
+  info.arraySize = 2;
+  if (spatial::supported(info)) return 1;
   std::puts("app_activation_test passed");
   return 0;
 }
