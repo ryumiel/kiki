@@ -48,18 +48,18 @@ export class PlayoutClock {
     if (
       !fresh &&
       drained &&
-      this.anchor === undefined &&
       this.recent !== undefined &&
       // IPC and scheduling add time to each poll. Bound the age by
       // observations as well as elapsed time so a suspended tab cannot
       // use a stale warm-up packet.
       this.pollsSinceAudio <= 2 &&
       seconds - this.recent <= 0.25 &&
-      count <= pollSeconds * 24000
+      seconds >= this.recent + count / 24000
     ) {
-      // A sub-poll response can end before the first playing notification.
-      this.anchor = this.recent;
-      this.lastAudio = this.recent;
+      // An entire short response fits in the observed media interval.
+      // This also handles drain arriving before the first playing poll.
+      this.cursor = count;
+      return this.cursor;
     }
     if (fresh) {
       this.anchor ??= Math.max(

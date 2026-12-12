@@ -535,7 +535,9 @@ plays the synchronized tracks. The local media clock and observed audio source
 changes estimate the original 24 kHz position. This is a best-effort estimate
 with no guarantee of acoustic playback. The first observation includes at most
 one preceding poll interval. At confirmed drain the moving media clock can
-bridge up to two missing 40 ms intervals at the tail. Completion also requires
+bridge up to two missing 40 ms intervals at the tail. A short response can
+also finish if its entire duration fits in the observed media time since
+the last audio update, within two polls and at most 250 ms. Completion requires
 the matching input end and exact sample count. An interruption retires the
 subscription. Unavailable playback positions follow the normal Voice v3 rules.
 A lost publisher or receiver stops the current response. The next response

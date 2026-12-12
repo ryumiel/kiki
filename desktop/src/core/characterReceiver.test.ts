@@ -48,6 +48,16 @@ it.each([
   stale.observe(1, 5, 0);
   expect(stale.observe(2, 5, 480, true)).toBe(0);
 });
+it.each([
+  960, 961, 1440, 2040, 2041, 6000, 6001,
+])("bounds a %i sample response by observed media time", (count) => {
+  for (const playing of [false, true]) {
+    const c = new PlayoutClock();
+    c.observe(2, 10, playing ? count : 0);
+    expect(c.observe(2.085, 10, count, true)).toBe(count <= 2040 ? count : 0);
+    expect(c.observe(2.25, 10, count, true)).toBe(count <= 6000 ? count : 0);
+  }
+});
 it("bridges only a bounded drain tail with a moving media clock", () => {
   const c = new PlayoutClock();
   c.observe(0, 1, 24000);
