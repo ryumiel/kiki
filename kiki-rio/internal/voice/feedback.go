@@ -217,13 +217,18 @@ func (p *voiceAttachment) feedbackActive() bool {
 	}
 }
 
+func feedbackRoot() string {
+	root, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(root, "Kiki", "Rio", "Feedback")
+}
+
 func (s *voiceService) runFeedback() {
 	dir := s.config.feedbackDir
 	if dir == "" {
-		root, err := os.UserConfigDir()
-		if err == nil {
-			dir = filepath.Join(root, "Kiki", "Rio", "Feedback")
-		}
+		dir = feedbackRoot()
 	}
 	if dir != "" {
 		dir = filepath.Join(dir, hex.EncodeToString(s.feedbackHost[:]))
@@ -376,6 +381,10 @@ func feedbackTool(clarifying bool) object {
 	return dcsTool(reportProblemName, desc, props)
 }
 
+func canOfferFeedback(p *voiceAttachment, base *baseDefinition) bool {
+	return p.feedbackActive() && (base == nil || base.general && base.primitives[reportProblemName] == "")
+}
+
 func (s *voiceService) admitVoiceReport(p *voiceAttachment, op string, n int, item string) *feedbackAdmission {
 	pending := p.feedback.clarification
 	p.feedback.clarification = nil
@@ -521,7 +530,7 @@ func (a *feedbackAdmission) typed() bool { return a.job.intent.id != "" }
 func (s *voiceService) beginFeedbackText(j feedbackJob, text string) bool {
 	op, owner := s.operation, s.current
 	if op == nil || owner == nil || !owner.ready || owner.input != 0 || owner.output != 0 ||
-		s.input != nil || s.admissionBlocked() || !op.activityAuthorized() || op.activityOwner != nil ||
+		s.input != nil || s.admissionBlocked() || op.activityOwner != nil ||
 		s.voiceDefinitionBlock(owner) != "" || s.config.respondsOnCommit {
 		return false
 	}
@@ -548,6 +557,9 @@ func (s *voiceService) beginFeedbackText(j feedbackJob, text string) bool {
 	appendMessage("user", text)
 	s.nextToken++
 	g := s.reserveGeneration(s.nextToken, owner)
+	// Private responses use conversation:none. Their output IDs never
+	// enter provider history and must not be deleted on Activity expiry.
+	g.memoryContext = nil
 	g.feedback = a
 	g.createDispatch.requireAuthorization(j.eligible)
 	op.writes <- providerAction{providerActionID: providerActionID{kind: providerCreate, turn: g.token},

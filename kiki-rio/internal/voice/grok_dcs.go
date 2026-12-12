@@ -33,10 +33,10 @@ type grokToolEvents struct {
 	scoped    bool
 }
 
-func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, seenCalls map[string]struct{}) error {
+func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, seenCalls map[string]struct{}, feedbackOffered bool) error {
 	var event grokFunctionArguments
 	if json.Unmarshal(raw, &event) != nil || !validRealtimeID(event.CallID) ||
-		!validRealtimeID(event.Name) || len(event.Arguments) > 2048 ||
+		!validRealtimeID(event.Name) || (len(event.Arguments) > 2048 && !(feedbackOffered && event.Name == reportProblemName)) ||
 		(event.ItemID != "" && !validRealtimeID(event.ItemID)) {
 		return errRealtime
 	}

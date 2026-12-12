@@ -686,14 +686,16 @@ It includes only the sender’s current input and eligible preceding text or
 clarification from the same session. Only `report_problem` is offered.
 An ordinary answer returns `ignored`. No separate intent inference runs.
 
-Conversational reporting requires a provider supporting per-response tool
-offers. A busy or absent provider returns `error` with `unavailable` for
-text. Deterministic playback and automatic commit responses without these
-offers leave voice reporting unavailable. Ordinary audio still uses its
-normal replies. No report or reservation is created. Tool arguments must
+Conversational reporting requires an eligible tool offer. OpenAI receives
+the offer on the response. Grok receives it before the audio commit that
+starts its automatic response. Its adapter has no private text-only turn.
+A driven Activity owns response decisions and cannot accept a separate
+General chat request. With a busy, absent or incompatible model, typed
+requests return `error` with `unavailable`. Deterministic playback and
+owner-controlled voice turns without an offer keep their normal replies.
+No report or reservation is created. Tool arguments must
 fit the 2,048-byte provider call limit, with at most 2,000 observation
-characters. Use a form for longer
-observations. Never convert chat to form submission automatically.
+characters. Use a form for longer observations. Never convert chat to form submission automatically.
 
 The following exchange omits audio and ordinary acknowledgements. After
 “Report that the settings panel went blank”, Rio returns a private result.

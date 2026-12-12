@@ -322,6 +322,7 @@ type providerWriteFailure struct {
 }
 
 type inputLease struct {
+	feedback         *feedbackAdmission
 	generalExchange  uint64
 	commitContext    *memoryScope
 	memory           *memoryTurn
@@ -2164,7 +2165,14 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 		route = in.clientTurn
 	}
 	// Commit-driven providers receive the admitted turn's tools before input is released.
+	var report object
+	if kind == providerCommit && s.config.respondsOnCommit && dcs != nil && in.clientTurn == nil &&
+		in.programReply == nil && canOfferFeedback(in.origin, in.base) {
+		in.feedback = s.admitVoiceReport(in.origin, s.operation.state.id, in.utterance, "")
+		report = feedbackTool(in.feedback.pending != nil)
+	}
 	s.operation.writes <- providerAction{
+		feedbackTool:     report,
 		providerActionID: id, dispatch: in.transitionDispatch, cutoff: in.cutoff, route: route, memory: in.memory, memoryEnabled: in.memory != nil,
 		timerTools: dcs != nil && dcs.base == nil && s.config.respondsOnCommit,
 	}
@@ -2381,7 +2389,7 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 
 func (s *voiceService) beginProviderWrite(action providerAction) bool {
 	id := action.providerActionID
-	if id.kind == providerCommit || id.kind == providerCreate {
+	if id.kind == providerCommit || (id.kind == providerCreate && action.feedbackInput == nil) {
 		action.dispatch.inherited = s.operation.memoryContext
 	}
 	if action.isInterruption() {
@@ -2553,6 +2561,10 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		g.activityRevision, g.activityCore, g.activityPublication = dcs.catalog.revision, dcs.catalog.core, dcs.catalog.publication
 	}
 	g.dcs = dcs
+	if in.feedback != nil {
+		in.feedback.item = f.item
+		g.feedback = in.feedback
+	}
 	g.memory = in.memory
 	g.generalExchange = in.generalExchange
 	// A commit-driven response already has its provider context. Never
@@ -2623,7 +2635,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 			action.rioTools = offers
 		}
 	}
-	if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && p.feedbackActive() && f.item != "" && (g.base == nil || g.base.general && g.base.primitives[reportProblemName] == "") {
+	if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && f.item != "" && canOfferFeedback(p, g.base) {
 		g.feedback = s.admitVoiceReport(p, op.state.id, in.utterance, f.item)
 		action.feedbackTool = feedbackTool(g.feedback.pending != nil)
 	}

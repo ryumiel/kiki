@@ -405,6 +405,52 @@ func TestFeedbackStorageFailure(t *testing.T) {
 	}
 }
 
+func TestFeedbackGrokCommitOffer(t *testing.T) {
+	dir := t.TempDir()
+	f := newGrokFixtureWithListener(t, func(c *serviceConfig) { c.feedbackDir = dir }, nil, privateTaskFixtureListener, nil)
+	p := feedbackClient(t, f.ln)
+	p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	p.reply(2)
+	p.status(nil, false, false)
+	p.send(object{"type": "start", "request_id": 3})
+	op := p.reply(3)["operation_id"]
+	p.status(op, false, false)
+	p.read("conversation_event")
+	f.watch(f.peers)
+	p.send(object{"type": "feedback_submit", "request_id": 4, "intent_id": newConversationID(), "text": "Report the blank page."})
+	if r := readBaseFixture(p, "feedback_submit_reply"); r["reason"] != "unavailable" {
+		t.Fatal(r)
+	}
+	f.noCreate()
+	sendTurn(p, op, 5, 1, testPCM(8, 13))
+	f.wsCommand("input_audio_buffer.append")
+	update := f.wsCommand("session.update")["session"].(object)
+	if !slices.ContainsFunc(update["tools"].([]any), func(tool any) bool { return tool.(object)["name"] == reportProblemName }) {
+		t.Fatal("missing offer")
+	}
+	f.wsCommand("input_audio_buffer.commit")
+	f.provider(f.committed("grok-pilot"))
+	p.reply(6)
+	f.provider(object{"type": "response.created", "response": object{"id": "grok-feedback"}})
+	f.provider(object{"type": "response.function_call_arguments.done", "call_id": "report-call", "name": reportProblemName, "arguments": "{\"observation\":\"Blank page.\"}"})
+	f.provider(object{"type": "response.done", "response_id": "grok-feedback", "response": object{"status": "completed", "output": []object{{"type": "function_call", "id": "report-item", "call_id": "report-call"}}}})
+	if item := f.wsCommand("conversation.item.create")["item"].(object); item["call_id"] != "report-call" {
+		t.Fatal(item)
+	}
+	if r := readBaseFixture(p, "feedback_voice_result"); r["result"] != "saved" || r["operation_id"] != op || r["utterance_id"] != float64(1) {
+		t.Fatal(r)
+	}
+	f.noCreate()
+}
+
+func TestFeedbackDrivenActivityRetainsResponseOwnership(t *testing.T) {
+	op := &voiceOperation{activityOwner: &clientActivity{}, provider: &realtimeProvider{}}
+	s := voiceService{current: &voiceAttachment{attachment: &attachment{ready: true}}, operation: op}
+	if s.beginFeedbackText(feedbackJob{}, "Report the blank page.") || s.generation != nil {
+		t.Fatal("bypassed Activity owner")
+	}
+}
+
 func TestFeedbackNoConversationalModel(t *testing.T) {
 	dir := t.TempDir()
 	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
@@ -553,6 +599,77 @@ func TestFeedbackLedgerSyncBeforeAdmission(t *testing.T) {
 	store.syncDir = nil
 	if err := store.open(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestFeedbackExcludedFromDirectoryMemory(t *testing.T) {
+	parent := t.TempDir()
+	for _, name := range []string{"APPDATA", "XDG_CONFIG_HOME", "HOME"} {
+		t.Setenv(name, parent)
+	}
+	root := feedbackRoot()
+	if rel, err := filepath.Rel(parent, root); err != nil || !filepath.IsLocal(rel) {
+		t.Fatal("expected private test root")
+	}
+	guide := &memorySource{ID: "notes", Root: parent, Kind: "directory"}
+	memoryWrite(t, filepath.Join(parent, "guide.md"), "visible reference")
+	registry := memoryFixture(t, guide)
+	dir := filepath.Join(root, "host")
+	store := openFeedbackTest(t, dir)
+	saved := store.save(newConversationID(), feedbackFields{Title: "Private", Observation: "private reference"})
+	id := saved["record_id"].(string)
+	for _, r := range []*memoryRegistry{registry, memoryFixture(t, &memorySource{ID: "nested", Root: dir, Kind: "directory"})} {
+		s := r.Sources[0]
+		path, err := filepath.Rel(s.Root, filepath.Join(dir, id+".md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.document(t.Context(), filepath.ToSlash(path), "", feedbackLimit); err == nil {
+			t.Fatal("Memory read a private original")
+		}
+		out := r.lookup("").call(t.Context(), "memory_search", `{"query":"reference"}`)
+		hits := out["matches"].([]memoryHit)
+		if r == registry && (len(hits) != 1 || hits[0].Path != "guide.md") || r != registry && len(hits) != 0 {
+			t.Fatal(out)
+		}
+	}
+}
+
+func TestFeedbackPrivateResponseOutsideMemory(t *testing.T) {
+	owner := &voiceAttachment{attachment: &attachment{ready: true, shared: true}}
+	var result object
+	p := &voiceAttachment{attachment: &attachment{shared: true, send: func(m object) error { result = m; return nil }}, feedback: &feedbackSession{revoked: make(chan struct{}), retired: make(chan struct{})}}
+	scope := &memoryScope{activity: "test"}
+	op := &voiceOperation{state: conversation{id: newConversationID()}, memoryContext: scope,
+		provider: &realtimeProvider{}, writes: make(chan providerAction, 1)}
+	s := &voiceService{operation: op, current: owner, memoryScope: scope, peers: map[*voiceAttachment]struct{}{p: {}}}
+	s.shared.open()
+	s.config.mode = "general"
+	op.origin, op.sharedID = owner, s.shared.id
+	j := feedbackJob{peer: p, request: object{"type": "feedback_submit", "text": "The settings page is blank.", "request_id": 2}, intent: feedbackIntent{id: newConversationID()}}
+	if !s.beginFeedbackText(j, "The settings page is blank.") {
+		t.Fatal("no text dispatch")
+	}
+	action := <-op.writes
+	if !s.beginProviderWrite(action) || action.dispatch.inherited != nil {
+		t.Fatal("inherited Memory scope")
+	}
+	g := s.generation
+	g.response = "private"
+	s.verifyAssistantItem(providerFact{token: g.token, response: g.response, item: "out-of-conversation"})
+	if len(op.memoryItems) != 0 {
+		t.Fatal("private item entered shared history")
+	}
+	s.onProvider(providerFact{kind: factTerminal, token: g.token, response: g.response, text: "Private answer.", terminalIDs: []string{"out-of-conversation"}})
+	if result["result"] != "ignored" || s.generation != nil {
+		t.Fatal(result)
+	}
+	if len(s.shared.history) != 0 || s.workingHistory(op).text != "" {
+		t.Fatal("private text or result entered shared restoration")
+	}
+	s.expireMemoryActivity()
+	if len(op.provider.(*realtimeProvider).dcsHistory) != 0 || s.workingHistory(op).text != "" {
+		t.Fatal("queued private deletion")
 	}
 }
 
