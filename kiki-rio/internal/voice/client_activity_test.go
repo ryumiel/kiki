@@ -24,6 +24,10 @@ func TestClientActivityRealtimeAdapters(t *testing.T) {
 	}
 }
 
+func TestClientActivityPrivateDispatch(t *testing.T) {
+	testClientActivityAdapter(t, false, "private_task")
+}
+
 func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 	wrap := func(ln net.Listener) net.Listener { return &capabilityFixtureListener{Listener: ln} }
 	var f *realtimeFixture
@@ -126,6 +130,33 @@ func testClientActivityAdapter(t *testing.T, grok bool, proposal string) {
 		t.Fatal("no voice operation")
 	}
 	request(8, "context", object{"incarnation": started["incarnation"], "scope_revision": "1", "detail": "clean fixture"})
+	if proposal == "private_task" {
+		task := object{"type": clientActivityRequest, "request_id": 9, "op": "private_task", "conversation_id": conversation,
+			"activity_id": "workspace-external", "definition_revision": definitionRevision, "incarnation": started["incarnation"],
+			"capability_id": "workspace-status", "arguments": object{"extra": true}}
+		p.send(task)
+		if reply := read("client_activity_reply", 9); reply["result"] != "unavailable" {
+			t.Fatal(reply)
+		}
+		task["arguments"], task["request_id"] = object{}, 10
+		p.send(task)
+		invocation := read("capability_invoke", 0)
+		if invocation["activity_incarnation"] != started["incarnation"] || invocation["scope_revision"] != "1" ||
+			invocation["capability_id"] != "workspace-status" || invocation["read_only"] != true {
+			t.Fatal(invocation)
+		}
+		p.send(object{"type": capabilityResult, "conversation_id": conversation, "provider_id": invocation["provider_id"],
+			"publication_id": invocation["publication_id"], "call_id": invocation["call_id"], "result": "executed", "output": object{"private": true}})
+		if reply := read("client_activity_reply", 10); reply["result"] != "executed" || reply["output"].(object)["private"] != true {
+			t.Fatal(reply)
+		}
+		select {
+		case m := <-f.commands:
+			t.Fatalf("private task reached public provider: %v", m["type"])
+		default:
+		}
+		return
+	}
 	select {
 	case m := <-f.commands:
 		t.Fatalf("context update generated a provider request: %v", m)

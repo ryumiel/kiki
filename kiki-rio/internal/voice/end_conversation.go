@@ -87,6 +87,9 @@ func decodeEndConversationTerminal(raw []byte, f *providerFact) bool {
 	}
 	f.kind = factEndConversation
 	f.item = event.Response.Output[callIndex].ID
+	if !cancelled {
+		f.endCall = event.Response.Output[callIndex].CallID
+	}
 	f.part = part
 	if cancelled {
 		f.kind, f.cancelled = factTerminal, true
