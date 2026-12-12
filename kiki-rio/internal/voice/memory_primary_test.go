@@ -210,6 +210,44 @@ func TestMemoryWorktreeLocalHead(t *testing.T) {
 	primarySearch(t, r, "bench", 1)
 }
 
+func TestMemoryRecoveryStoreIdentity(t *testing.T) {
+	p := primaryFixture(t)
+	r := memoryFixture(t, p)
+	turn := primarySearch(t, r, "bench", 1)
+	other := primarySearch(t, r, "bench", 1)
+	dir := filepath.Join(p.Root, ".git")
+	if err := os.Rename(dir, filepath.Join(p.Root, "detached-store")); err != nil {
+		t.Fatal(err)
+	}
+	if turn.scope.valid() {
+		t.Fatal("missing recovery store accepted")
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if other.scope.valid() {
+		t.Fatal("replacement recovery store accepted")
+	}
+}
+
+func TestMemoryIncompleteSearch(t *testing.T) {
+	p := primaryFixture(t)
+	memoryWrite(t, filepath.Join(p.Root, "guide.md"), "\xff")
+	memoryGit(t, p.Root, "commit", "-qam", "invalid Markdown")
+	r := memoryFixture(t, p, memoryStation(t, "green", "green bench"))
+	r.Limits.Millis = 60000
+	m := r.lookup("")
+	out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
+	if !turn.bindSources() || !m.verifyReply(t.Context(), out) || out["partial"] != true || len(m.hits) != 1 || m.hits[0].Source != "green" {
+		t.Fatal(out)
+	}
+	memoryWrite(t, filepath.Join(p.Root, ".git", pendingName), "pending")
+	if !turn.scope.valid() || turn.scope.references.Load() != nil {
+		t.Fatal("incomplete source invalidated independent hit")
+	}
+}
+
 func TestMemoryIndependentPartialTurn(t *testing.T) {
 	for _, scenario := range []string{"offline", "store changed"} {
 		t.Run(scenario, func(t *testing.T) {

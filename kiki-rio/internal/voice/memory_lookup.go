@@ -38,6 +38,11 @@ func (ref memoryReference) valid() bool {
 	if err != nil || !os.SameFile(info, s.identity) || !s.readable() || !s.unblocked() {
 		return false
 	}
+	// Missing markers only mean "clear" inside the original recovery store.
+	common, err := os.Stat(s.common)
+	if err != nil || !os.SameFile(common, s.commonInfo) {
+		return false
+	}
 	gen, ok := s.recoveryGeneration()
 	return ok && gen == ref.generation && s.unblocked()
 }
@@ -313,6 +318,7 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 			partial = true
 			continue
 		}
+		complete := true
 		prior := len(m.hits)
 		err = m.enumerate(ctx, s, rev, func(path string) error {
 			if !s.permits(path) {
@@ -325,6 +331,7 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 				return err
 			}
 			if err != nil || !utf8.Valid(b) {
+				complete = false
 				partial = true
 				return nil
 			}
@@ -366,7 +373,7 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 		if now, e := m.version(ctx, s); e != nil || now != rev {
 			m.hits = m.hits[:prior]
 			partial = true
-		} else if err == nil && len(m.hits) == prior && s.common != "" {
+		} else if err == nil && complete && len(m.hits) == prior && s.common != "" {
 			m.negative = append(m.negative, s)
 		}
 	}
