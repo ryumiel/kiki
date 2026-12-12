@@ -52,7 +52,7 @@ export interface SessionEventRecord {
  *
  * @param filter    - Optional kind filter: "ToolExecuted" or "Error"
  * @param search    - Optional case-insensitive text search (intent, message, trace_id)
- * @param offset    - Pagination offset (default 0)
+ * @param offset    - Skip matching events by descending session filename, newest append first within each file (default 0)
  * @param limit     - Max events to return (default 100, capped at 500 server-side)
  * @param sessionId - JSONL filename stem, e.g. '1709654321000-a1b2'. No frontend consumer yet.
  */
