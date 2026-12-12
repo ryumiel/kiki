@@ -1,5 +1,19 @@
 import { expect, it } from "vitest";
-import { PlayoutClock } from "./characterReceiver";
+import { PlayoutClock, PressGate } from "./characterReceiver";
+
+it("holds mute through rapid PTT release until a fresh live poll", () => {
+  const press = new PressGate();
+  const video = document.createElement("video");
+  const pending = press.beginPoll();
+  press.change(true, video);
+  const during = press.beginPoll();
+  press.change(false, video);
+  press.confirm(video, pending);
+  press.confirm(video, during);
+  expect(video.muted).toBe(true);
+  press.confirm(video, press.beginPoll());
+  expect(video.muted).toBe(false);
+});
 
 it("anchors after warm-up and advances only with new audio observations", () => {
   const clock = new PlayoutClock();
@@ -20,6 +34,19 @@ it("completes a drained short response without trailing audio packets", () => {
   const cold = new PlayoutClock();
   expect(cold.observe(0, 1, 480, true)).toBe(0);
   expect(cold.observe(0.025, 1, 480, true)).toBe(480);
+});
+it.each([
+  0.045, 0.085,
+])("allows IPC latency of a %s second poll around drain", (interval) => {
+  for (const delayed of [true, false]) {
+    const c = new PlayoutClock();
+    c.observe(1, 5, 0);
+    if (delayed) expect(c.observe(1 + interval, 5, 480)).toBe(0);
+    expect(c.observe(1 + interval * (delayed ? 2 : 1), 5, 480, true)).toBe(480);
+  }
+  const stale = new PlayoutClock();
+  stale.observe(1, 5, 0);
+  expect(stale.observe(2, 5, 480, true)).toBe(0);
 });
 it("bridges only a bounded drain tail with a moving media clock", () => {
   const c = new PlayoutClock();

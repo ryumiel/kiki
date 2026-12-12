@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { receiveCharacter } from "../core/characterReceiver";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { PressGate, receiveCharacter } from "../core/characterReceiver";
 import { characterRequest } from "../core/deploymentApi";
 
 export function CharacterPlayer({
@@ -12,6 +12,10 @@ export function CharacterPlayer({
   conversationId: string;
 }) {
   const video = useRef<HTMLVideoElement>(null);
+  const [press] = useState(() => new PressGate());
+  useLayoutEffect(() => {
+    press.change(interrupting, video.current);
+  }, [press, interrupting]);
   const [available, setAvailable] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [ready, setReady] = useState(false);
@@ -36,6 +40,7 @@ export function CharacterPlayer({
       (r) => characterRequest(epoch, conversationId, r),
       controller.signal,
       setReady,
+      press,
     ).catch(() => {
       if (!controller.signal.aborted) {
         setFailed(true);
@@ -43,7 +48,7 @@ export function CharacterPlayer({
       }
     });
     return () => controller.abort();
-  }, [enabled, epoch, conversationId]);
+  }, [enabled, epoch, conversationId, press]);
   if (!available) return null;
   return (
     <section aria-label="Character playback">
@@ -62,7 +67,7 @@ export function CharacterPlayer({
         <video
           ref={video}
           aria-label="Live character"
-          muted={interrupting}
+          muted
           playsInline
           autoPlay
           style={{

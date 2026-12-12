@@ -1788,11 +1788,15 @@ pub async fn client_activity<R: tauri::Runtime>(
 #[cfg(not(target_os = "ios"))]
 #[tauri::command]
 pub async fn client_character(
+    window: tauri::Webview,
     epoch: String,
     conversation_id: String,
     request: serde_json::Value,
     state: State<'_, ClientState>,
 ) -> Result<serde_json::Value, DesktopCommandError> {
+    if window.label() != "main" {
+        return Err(denied("Use Character from the main window"));
+    }
     #[cfg(any(windows, target_os = "macos"))]
     {
         let transport = state

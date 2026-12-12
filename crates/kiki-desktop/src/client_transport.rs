@@ -8558,7 +8558,12 @@ mod managed_windows_tests {
         send: &mpsc::SyncSender<Command>,
         end: &mpsc::SyncSender<Command>,
     ) {
-        for command in ["client_owned_effect", "client_start", "client_ptt"] {
+        for command in [
+            "client_owned_effect",
+            "client_start",
+            "client_ptt",
+            "client_character",
+        ] {
             assert!(command_allowed(command, true, ApplicationRole::Frontend));
             assert!(!command_allowed(command, false, ApplicationRole::Frontend));
             assert!(!command_allowed(

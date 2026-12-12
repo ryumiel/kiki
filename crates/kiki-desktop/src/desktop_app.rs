@@ -772,6 +772,7 @@ fn run_product_with_runtime(
                         | "client_restart_conversation"
                         | "client_select_voice"
                         | "client_activity"
+                        | "client_character"
                         | "client_ptt"
                         | "client_select_device"
                         | "get_frontend_selection"

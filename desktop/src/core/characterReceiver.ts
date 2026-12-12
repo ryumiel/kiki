@@ -27,6 +27,7 @@ export class PlayoutClock {
   private lastSource?: number;
   private lastAudio?: number;
   private recent?: number;
+  private pollsSinceAudio = 0;
   private cursor = 0;
   observe(
     seconds: number,
@@ -41,14 +42,19 @@ export class PlayoutClock {
     if (fresh) {
       this.lastSource = source;
       this.recent = seconds;
-    }
+      this.pollsSinceAudio = 0;
+    } else this.pollsSinceAudio++;
     if (!count) return this.cursor;
     if (
       !fresh &&
       drained &&
       this.anchor === undefined &&
       this.recent !== undefined &&
-      seconds - this.recent <= pollSeconds &&
+      // IPC and scheduling add time to each poll. Bound the age by
+      // observations as well as elapsed time so a suspended tab cannot
+      // use a stale warm-up packet.
+      this.pollsSinceAudio <= 2 &&
+      seconds - this.recent <= 0.25 &&
       count <= pollSeconds * 24000
     ) {
       // A sub-poll response can end before the first playing notification.
@@ -77,11 +83,30 @@ export class PlayoutClock {
 const delay = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+// Keep a retired stream silent across a quick press and release. Only a
+// poll started after release may confirm the same session is still live.
+export class PressGate {
+  private revision = 0;
+  private held = false;
+  change(held: boolean, video: HTMLVideoElement | null) {
+    this.held = held;
+    this.revision++;
+    if (held && video) video.muted = true;
+  }
+  beginPoll() {
+    return this.revision;
+  }
+  confirm(video: HTMLVideoElement, revision: number) {
+    if (!this.held && revision === this.revision) video.muted = false;
+  }
+}
+
 export async function receiveCharacter(
   video: HTMLVideoElement,
   call: (r: Request) => Promise<CharacterState>,
   signal: AbortSignal,
   ready: (value: boolean) => void,
+  press = new PressGate(),
 ) {
   while (!signal.aborted) {
     const session = crypto.randomUUID().replace(/-/g, "");
@@ -131,6 +156,7 @@ export async function receiveCharacter(
           if (next > cursor) progress = performance.now();
           cursor = next;
         }
+        const revision = press.beginPoll();
         state = await call({
           op: "poll",
           session,
@@ -142,6 +168,7 @@ export async function receiveCharacter(
           if (state.renew) break;
           throw Error("Character closed");
         }
+        press.confirm(video, revision);
         if (state.offer && !started) {
           started = true;
           pc.ontrack = (e) => stream.addTrack(e.track);
