@@ -1,7 +1,9 @@
 package voice
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -186,6 +188,71 @@ func TestMemoryReconciledSecondary(t *testing.T) {
 	result := fresh.lookup.call(t.Context(), "memory_search", `{"query":"bench"}`)
 	if !fresh.bindPrimary() || !fresh.lookup.verifyReply(t.Context(), result) || len(fresh.lookup.hits) != 0 {
 		t.Fatal("fresh Activity lookup failed")
+	}
+}
+
+func TestMemorySecondaryPartialReply(t *testing.T) {
+	a, b := primaryFixture(t), primaryFixture(t)
+	a.Kind, a.ID, a.Branch = "git", "blue", ""
+	b.Kind, b.ID, b.Branch = "git", "green", ""
+	r := memoryFixture(t, a, b)
+	r.Limits.Millis = 60000
+	m := r.lookup("")
+	out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	if len(m.hits) != 2 {
+		t.Fatal(out)
+	}
+	memoryGit(t, a.Root, "commit", "--allow-empty", "-qm", "change")
+	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
+	if !turn.bindPrimary() || !m.verifyReply(t.Context(), out) || out["partial"] != true {
+		t.Fatal(out)
+	}
+	hits := out["matches"].([]memoryHit)
+	if len(hits) != 1 || hits[0].Source != "green" || m.hits[0] != (memoryHit{}) || !turn.scope.valid() {
+		t.Fatal(out, m.hits)
+	}
+	memoryGit(t, a.Root, "commit", "--allow-empty", "-qm", "unrelated")
+	if !turn.scope.valid() {
+		t.Fatal("filtered match retained")
+	}
+	memoryGit(t, b.Root, "commit", "--allow-empty", "-qm", "observed")
+	if turn.scope.valid() {
+		t.Fatal("verified match lost revision binding")
+	}
+}
+
+func TestMemorySecondaryRefStorage(t *testing.T) {
+	for _, format := range []string{"reftable", "packed"} {
+		t.Run(format, func(t *testing.T) {
+			s := memoryStation(t, "notes", "red bench")
+			s.Kind = "git"
+			if format == "reftable" {
+				if err := exec.Command("git", "-C", s.Root, "init", "-q", "-b", "main", "--ref-format=reftable").Run(); err != nil {
+					t.Skipf("Git lacks reftable support: %v", err)
+				}
+			} else {
+				memoryGit(t, s.Root, "init", "-q", "-b", "main")
+			}
+			memoryGit(t, s.Root, "add", "guide.md")
+			memoryGit(t, s.Root, "commit", "-qm", "start")
+			if format == "packed" {
+				sha := memoryGit(t, s.Root, "rev-parse", "HEAD")
+				memoryGit(t, s.Root, "pack-refs", "--all")
+				var packed strings.Builder
+				fmt.Fprintf(&packed, "%s refs/heads/main\n", sha)
+				for i := 0; packed.Len() <= 1<<20; i++ {
+					fmt.Fprintf(&packed, "%s refs/tags/item%06d\n", sha, i)
+				}
+				memoryWrite(t, filepath.Join(s.Root, ".git", "packed-refs"), packed.String())
+			}
+			r := memoryFixture(t, s)
+			turn := primarySearch(t, r, "bench", 1)
+			memoryGit(t, s.Root, "commit", "--allow-empty", "-qm", "advance")
+			if turn.scope.valid() {
+				t.Fatal("queued result survived HEAD change")
+			}
+			primarySearch(t, r, "bench", 1)
+		})
 	}
 }
 

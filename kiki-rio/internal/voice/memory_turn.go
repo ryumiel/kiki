@@ -22,7 +22,7 @@ type memoryScope struct {
 	revision   string
 }
 
-// The voice owner extends dependencies. Writers and queued delivery see
+// The owner and reply writer extend dependencies in sequence. Readers see
 // immutable snapshots, including when an Activity retains the same scope.
 func (m *memoryScope) retainReference(s memoryReference) {
 	var refs []memoryReference
@@ -212,14 +212,8 @@ func (t *memoryTurn) bindPrimary() bool {
 	if ref, ok := m.refs[m.primary]; ok {
 		t.scope.retainReference(ref)
 	}
-	for _, hit := range m.hits {
-		if ref, ok := m.refs[hit.source]; ok {
-			if hit.source.Kind == "git" {
-				ref.revision = hit.Version
-			}
-			t.scope.retainReference(ref)
-		}
-	}
+	// The writer binds only hits that survive reply verification.
+	m.scope = t.scope
 	return t.scope.valid()
 }
 

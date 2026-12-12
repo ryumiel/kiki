@@ -167,19 +167,70 @@ func (s *memorySource) primaryHead(rev string) bool {
 	return s.refMatches("refs/heads/"+s.Branch, rev)
 }
 
-// Retained Git results follow the selected worktree's HEAD, including
-// detached checkouts. Delivery never starts a Git process.
-func (s *memorySource) headMatches(rev string) bool {
-	data, err := readMetadata(filepath.Join(s.adminPath, "HEAD"), 32768)
-	if err != nil {
+// Git resolves Secondary HEAD at reply verification. Pin the metadata
+// around that read so queued delivery needs neither a Git process nor a
+// scan of packed refs. Git replaces the table list on reftable updates.
+type gitHeadSnapshot map[string]fs.FileInfo
+
+func (h gitHeadSnapshot) watch(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil && !os.IsNotExist(err) || info != nil && !info.Mode().IsRegular() {
 		return false
 	}
-	head := strings.TrimSpace(string(data))
-	ref, symbolic := strings.CutPrefix(head, "ref: ")
-	if !symbolic {
-		return head == rev
+	h[path] = info
+	return true
+}
+
+func (h gitHeadSnapshot) current() bool {
+	for path, prior := range h {
+		now, err := os.Lstat(path)
+		if prior == nil && os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || prior == nil || !os.SameFile(now, prior) || now.Size() != prior.Size() || !now.ModTime().Equal(prior.ModTime()) {
+			return false
+		}
 	}
-	return strings.HasPrefix(ref, "refs/") && memoryPath(ref) && s.refMatches(ref, rev)
+	return true
+}
+
+func (s *memorySource) snapshotHead() *gitHeadSnapshot {
+	h := gitHeadSnapshot{}
+	path := filepath.Join(s.adminPath, "HEAD")
+	tables := filepath.Join(s.common, "reftable", "tables.list")
+	if !h.watch(path) || !h.watch(tables) {
+		return nil
+	}
+	if h[tables] != nil {
+		if !h.watch(filepath.Join(s.adminPath, "reftable", "tables.list")) {
+			return nil
+		}
+		return &h
+	}
+	for range 6 {
+		data, err := readMetadata(path, 32768)
+		if err != nil {
+			return nil
+		}
+		ref, symbolic := strings.CutPrefix(strings.TrimSpace(string(data)), "ref: ")
+		if !symbolic {
+			return &h
+		}
+		if !strings.HasPrefix(ref, "refs/") || !memoryPath(ref) {
+			return nil
+		}
+		path = filepath.Join(s.common, ref)
+		if !h.watch(path) {
+			return nil
+		}
+		if h[path] == nil {
+			if !h.watch(filepath.Join(s.common, "packed-refs")) {
+				return nil
+			}
+			return &h
+		}
+	}
+	return nil
 }
 
 func (s *memorySource) refMatches(ref, rev string) bool {

@@ -29,7 +29,7 @@ type memoryHit struct {
 type memoryReference struct {
 	source     *memorySource
 	generation string
-	revision   string
+	head       *gitHeadSnapshot
 }
 
 func (ref memoryReference) valid() bool {
@@ -39,10 +39,11 @@ func (ref memoryReference) valid() bool {
 		return false
 	}
 	gen, ok := s.recoveryGeneration()
-	return ok && gen == ref.generation && (ref.revision == "" || s.headMatches(ref.revision))
+	return ok && gen == ref.generation && (ref.head == nil || ref.head.current())
 }
 
 type memoryLookup struct {
+	scope    *memoryScope
 	refs     map[*memorySource]memoryReference
 	registry *memoryRegistry
 	sources  []*memorySource
@@ -484,15 +485,29 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 			m.hits[h.Match-1] = memoryHit{}
 		}
 	}
+	heads := map[*memorySource]*gitHeadSnapshot{}
 	verified = hits[:0]
 	for _, h := range hits {
 		s := h.source
-		if s == nil || h.Generation != s.generation || !m.eligible(s) || !s.permits(h.Path) {
+		if s == nil || h.Generation != s.generation {
+			clear(result)
+			return false
+		}
+		if !m.eligible(s) || !s.permits(h.Path) {
+			if search && s != m.primary {
+				continue
+			}
 			clear(result)
 			return false
 		}
 		rev, ok := revisions[s]
 		if !ok {
+			if s.Kind == "git" && m.scope != nil {
+				heads[s] = s.snapshotHead()
+				if heads[s] == nil {
+					continue
+				}
+			}
 			var err error
 			rev, err = s.revision(ctx)
 			if ctx.Err() != nil {
@@ -524,6 +539,13 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 			}
 		}
 		if version == h.Version {
+			if ref, ok := m.refs[s]; ok && m.scope != nil && s != m.primary {
+				ref.head = heads[s]
+				if ref.head != nil && !ref.head.current() {
+					continue
+				}
+				m.scope.retainReference(ref)
+			}
 			if search {
 				m.hits[h.Match-1] = h
 			}
