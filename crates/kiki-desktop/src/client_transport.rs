@@ -3370,6 +3370,8 @@ impl Worker {
                 return true;
             }
             FrameKind::Restart => {
+                #[cfg(windows)]
+                self.device_work.retire_program_authority();
                 self.client_activity.reset_conversation();
                 self.training.reset(false);
                 if let Some(pending) = &self.base_definition.pending {
@@ -3604,7 +3606,11 @@ impl Worker {
         if let Some(call) =
             conversation.and_then(|id| self.device_capabilities.claim_saved_program(frame, id))
         {
-            let outcome = self.device_work.execute(call);
+            let stopped = self.stopped.clone();
+            let owned = self.owned.clone();
+            let outcome = self.device_work.execute(call, move || {
+                !owned.lock().retiring && !stopped.load(Ordering::Acquire)
+            });
             self.send_device_outcome(outcome);
             return;
         }
@@ -5890,6 +5896,8 @@ impl Worker {
     fn disconnect_inner(&mut self, reason: &str, deadline_expired: bool) {
         #[cfg(target_os = "ios")]
         self.stopped.store(true, Ordering::Release);
+        #[cfg(windows)]
+        self.device_work.retire();
         // Revoke the public attachment projection before cleanup or socket loss.
         {
             let mut s = self.snapshot.lock();
@@ -5911,8 +5919,6 @@ impl Worker {
         self.clock_offset = None;
         self.activities = ActivityClient::default();
         self.finish_activity(Err(unavailable(reason)));
-        #[cfg(windows)]
-        self.device_work.retire();
         self.shared_cursor = Cursor::default();
         self.shared_operation_active = false;
         self.mode = None;
@@ -6707,6 +6713,86 @@ mod managed_windows_tests {
         (exe, receipt)
     }
 
+    #[test]
+    fn delayed_saved_program_allows_media_and_reconnect_retires_launch() {
+        let _guard = crate::native_media::TEST_MEDIA_LOCK.lock();
+        let root = tempfile::tempdir().unwrap();
+        let (exe, receipt) = compile_saved_probe(&root);
+        let slot = |value| json!({"type":"fixed","value":value});
+        let catalog = json!({"device":"Desk","programs":[{"id":"probe","description":"Record start",
+            "executable":exe,"allow_paired_invocation":true,"confirmation":"always","success":"completed",
+            "arguments":[slot(receipt.to_str().unwrap()),slot(""),slot("0")]}]});
+        std::fs::write(
+            root.path().join("commands.json"),
+            serde_json::to_vec(&catalog).unwrap(),
+        )
+        .unwrap();
+
+        let mut w = shared_settings_fixture(None);
+        w.device_work.set_catalog_root(root.path());
+        let hello = json!({"optional_features":[device_capabilities::FEATURE,device_capabilities::SAVED_PROGRAMS]});
+        w.device_capabilities.negotiate(true, &hello);
+        w.device_capabilities.negotiate_saved_commands(true, &hello);
+        ready_device_fixture(&mut w);
+        let provider = "22222222222222222222222222222222";
+        let publication = "33333333333333333333333333333333";
+        let accept = |w: &mut Worker, revision: &str| {
+            let p = frames(w, "capability_publish_v2").pop().unwrap();
+            w.receive(json!({"type":"capability_publish_reply","request_id":p["request_id"],"result":"ok","provider_id":provider,"publication_id":revision}));
+            w.receive(json!({"type":"capability_availability","conversation_id":SHARED_CONVERSATION,"providers":[{"provider_id":provider,"capabilities":p["capabilities"]}]}));
+        };
+        accept(&mut w, "11111111111111111111111111111111");
+        finish_file_reads(&mut w);
+        accept(&mut w, publication);
+
+        let (entered, resume) = w.device_work.pause_program_launch();
+        w.receive(
+            json!({"type":"capability_invoke","conversation_id":SHARED_CONVERSATION,
+            "provider_id":provider,"publication_id":publication,"capability_id":"probe",
+            "arguments":{},"call_id":"1","read_only":false}),
+        );
+        entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        let mut media = DeviceMedia::test_ready();
+        media
+            .begin_output_test(SHARED_CONVERSATION, "1", 48_000)
+            .unwrap();
+        w.operation = Some(SHARED_CONVERSATION.into());
+        w.media = Some(media);
+        let last_report = Instant::now() - Duration::from_secs(1);
+        w.last_progress = last_report;
+        w.output = Some(Output {
+            id: 1,
+            count: 480,
+            played: 0,
+            done: false,
+            last_report,
+        });
+        w.poll_media();
+        assert_eq!(frames(&w, "playback")[0]["state"], "playing");
+        w.receive(
+            json!({"type":"conversation_event", "conversation_id":SHARED_CONVERSATION,
+            "seq":"1", "event":{"type":"state","state":{"operation_id":null,"activity":null}}}),
+        );
+        assert_eq!(w.shared_cursor.ready(), Some((SHARED_CONVERSATION, 1)));
+        w.disconnect("fixture attachment replaced");
+        shared_hello(&mut w, None);
+        ready_device_fixture(&mut w);
+        assert_eq!(w.shared_cursor.ready(), Some((SHARED_CONVERSATION, 0)));
+        resume
+            .send(())
+            .expect("transport must progress before validation resumes");
+        assert_eq!(
+            entered.recv_timeout(Duration::from_secs(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        w.poll_device_work();
+        assert!(frames(&w, "capability_result").is_empty());
+        assert!(
+            !receipt.with_extension("starts").exists(),
+            "retired call started a process"
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn replay_saved_file_on_live_rio() {
@@ -6839,6 +6925,12 @@ mod managed_windows_tests {
         accept(&mut w, first_id);
         save("second value");
         invoke(&mut w, first_id, "1");
+        let limit = Instant::now() + Duration::from_secs(5);
+        while w.device_work.program_pending() {
+            assert!(Instant::now() < limit);
+            w.poll_device_work();
+            thread::yield_now();
+        }
         assert_eq!(
             frames(&w, "capability_result").last().unwrap()["reason"],
             "definition_changed_before_execution"

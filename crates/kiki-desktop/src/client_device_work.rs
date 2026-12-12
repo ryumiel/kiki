@@ -7,7 +7,10 @@ use kiki_desktop_contracts::device_capabilities::{DeviceCapabilities, SavedProgr
 use serde_json::{json, Value};
 use std::{
     path::PathBuf,
-    sync::{mpsc, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -28,7 +31,27 @@ pub(super) struct Owner {
     catalog_refresh: Option<(i32, String)>,
     refresh_needs_read: bool,
     shortcut_outcome: Option<PendingShortcut>,
-    saved_outcome: Option<mpsc::Receiver<Value>>,
+    saved_outcome: Option<PendingProgram>,
+    program_preparation: Arc<Semaphore>,
+    #[cfg(test)]
+    before_program_launch: Option<ProgramLaunchPause>,
+}
+
+struct PendingProgram {
+    reply: mpsc::Receiver<Value>,
+    may_launch: Arc<AtomicBool>,
+}
+
+impl Drop for PendingProgram {
+    fn drop(&mut self) {
+        self.may_launch.store(false, Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+struct ProgramLaunchPause {
+    entered: mpsc::Sender<()>,
+    resume: Option<mpsc::Receiver<()>>,
 }
 
 type Preparation = Result<saved_shortcut_catalog::ShortcutInvocation, ProgramError>;
@@ -54,19 +77,28 @@ impl Owner {
             refresh_needs_read: false,
             shortcut_outcome: None,
             saved_outcome: None,
+            program_preparation: Arc::new(Semaphore::new(1)),
+            #[cfg(test)]
+            before_program_launch: None,
         }
     }
 
     // Drop the old result channels even if the same conversation reconnects.
     // Keep the permit pool so retiring work still counts against the limit.
     pub(super) fn retire(&mut self) {
+        self.saved_outcome = None;
         self.catalogs = Default::default();
         self.catalog_load = None;
         self.next_catalog_scan = Instant::now();
         self.catalog_refresh = None;
         self.refresh_needs_read = false;
         self.shortcut_outcome = None;
-        self.saved_outcome = None;
+    }
+
+    pub(super) fn retire_program_authority(&mut self) {
+        if let Some(pending) = &self.saved_outcome {
+            pending.may_launch.store(false, Ordering::Release);
+        }
     }
 
     pub(super) fn extend_catalog(&self, publication: &mut Value) {
@@ -190,7 +222,11 @@ impl Owner {
         }
     }
 
-    pub(super) fn execute(&mut self, call: SavedProgramCall) -> Option<Outcome> {
+    pub(super) fn execute(
+        &mut self,
+        call: SavedProgramCall,
+        attachment_active: impl FnOnce() -> bool + Send + 'static,
+    ) -> Option<Outcome> {
         if let Some(catalog) = self
             .catalogs
             .shortcuts
@@ -200,52 +236,70 @@ impl Owner {
         {
             self.run_shortcut(catalog, call)
         } else {
-            self.run_saved_program(call)
+            self.run_saved_program(call, attachment_active)
         }
     }
 
-    fn run_saved_program(&mut self, call: SavedProgramCall) -> Option<Outcome> {
-        let invocation = if self.saved_outcome.is_some() {
-            Err(ProgramError::Unavailable)
-        } else {
-            self.catalogs
-                .programs
-                .as_ref()
-                .ok_or(ProgramError::Unavailable)
-                .and_then(|catalog| {
-                    catalog.launch(
-                        &call.id,
-                        &call.arguments,
-                        Instant::now() + Duration::from_secs(4),
-                    )
-                })
+    fn run_saved_program(
+        &mut self,
+        call: SavedProgramCall,
+        attachment_active: impl FnOnce() -> bool + Send + 'static,
+    ) -> Option<Outcome> {
+        let unavailable = |reply| {
+            Outcome::Program(saved_program_catalog::settle(
+                reply,
+                Err(ProgramError::Unavailable),
+            ))
         };
-        match invocation {
-            Ok(invocation) => {
-                let (send, outcome) = mpsc::sync_channel(1);
-                if thread::Builder::new()
-                    .name("kiki-saved-program".into())
-                    .spawn(move || {
-                        let _ = send.send(saved_program_catalog::settle(
-                            call.reply,
-                            Ok(invocation.observe()),
-                        ));
-                    })
-                    .is_ok()
-                {
-                    self.saved_outcome = Some(outcome);
-                }
-                None
-            }
-            Err(error) => Some(Outcome::Program(saved_program_catalog::settle(
-                call.reply,
-                Err(error),
-            ))),
+        if self.saved_outcome.is_some() {
+            return Some(unavailable(call.reply));
         }
+        let Some(catalog) = self.catalogs.programs.clone() else {
+            return Some(unavailable(call.reply));
+        };
+        // The old attachment can still be validating. Keep one preparation
+        // slot across replacement, independently of process observation.
+        let Ok(preparation) = self.program_preparation.clone().try_acquire_owned() else {
+            return Some(unavailable(call.reply));
+        };
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let may_launch = Arc::new(AtomicBool::new(true));
+        let launch = may_launch.clone();
+        let (send, reply) = mpsc::sync_channel(1);
+        let failure_reply = call.reply.clone();
+        #[cfg(test)]
+        let mut pause = self.before_program_launch.take();
+        if thread::Builder::new()
+            .name("kiki-saved-program".into())
+            .spawn(move || {
+                #[cfg(test)]
+                if let Some(pause) = &mut pause {
+                    pause.entered.send(()).unwrap();
+                    let _ = pause
+                        .resume
+                        .take()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(2));
+                }
+                let invocation = catalog.launch(&call.id, &call.arguments, deadline, || {
+                    attachment_active() && launch.swap(false, Ordering::AcqRel)
+                });
+                drop(preparation);
+                let result = invocation.map(|child| child.observe());
+                let _ = send.send(saved_program_catalog::settle(call.reply, result));
+                #[cfg(test)]
+                drop(pause);
+            })
+            .is_err()
+        {
+            return Some(unavailable(failure_reply));
+        }
+        self.saved_outcome = Some(PendingProgram { reply, may_launch });
+        None
     }
 
     pub(super) fn poll_program(&mut self, conversation: Option<&str>) -> Option<Outcome> {
-        let outcome = self.saved_outcome.as_ref()?.try_recv();
+        let outcome = self.saved_outcome.as_ref()?.reply.try_recv();
         if matches!(outcome, Err(mpsc::TryRecvError::Empty)) {
             return None;
         }
@@ -368,6 +422,16 @@ impl Owner {
         self.catalog_load.is_some() || self.refresh_needs_read
     }
 
+    pub(super) fn pause_program_launch(&mut self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (entered, started) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        self.before_program_launch = Some(ProgramLaunchPause {
+            entered,
+            resume: Some(paused),
+        });
+        (started, resume)
+    }
+
     pub(super) fn program_pending(&self) -> bool {
         self.saved_outcome.is_some()
     }
@@ -404,7 +468,11 @@ mod tests {
     fn retirement_drops_program_and_catalog_results_but_keeps_the_work_limit() {
         let mut owner = Owner::new();
         let (program, result) = mpsc::sync_channel(1);
-        owner.saved_outcome = Some(result);
+        let may_launch = Arc::new(AtomicBool::new(true));
+        owner.saved_outcome = Some(PendingProgram {
+            reply: result,
+            may_launch: may_launch.clone(),
+        });
         let (scan, catalog) = mpsc::sync_channel(1);
         owner.catalog_load = Some(catalog);
         let _permit = owner.workers.clone().try_acquire_owned().unwrap();
@@ -412,6 +480,7 @@ mod tests {
         program.send(json!({"conversation_id":"same"})).unwrap();
 
         owner.retire();
+        assert!(!may_launch.load(Ordering::Acquire));
         assert_eq!(owner.workers.available_permits(), 1);
         assert!(!owner.reading());
         assert!(scan.send((SavedCatalogs::default(), true)).is_err());

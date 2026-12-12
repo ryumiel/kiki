@@ -194,7 +194,10 @@ fn completion_preserves_individual_arguments_and_the_windows_user() {
             })),
         )
         .unwrap();
-    let outcome = programs.launch(prepared, deadline()).unwrap().observe();
+    let outcome = programs
+        .launch(prepared, deadline(), || true)
+        .unwrap()
+        .observe();
     assert_eq!(outcome, ProgramOutcome::Confirmed(SuccessProof::Completed));
     let expected = [
         probe::windows_user().unwrap(),
@@ -245,7 +248,12 @@ fn provider_manifest_publishes_only_opted_in_commands_and_fences_edits() {
     assert_eq!(description["saved_program"]["feedback"], "quiet");
     assert!(!description.to_string().contains("local probe.exe"));
     let args = inputs(json!({"label":"two words"}));
-    let invocation = catalog.launch("probe", &args, deadline()).unwrap();
+    assert_eq!(
+        catalog.launch("probe", &args, deadline(), || false).err(),
+        Some(ProgramError::Unavailable)
+    );
+    assert_eq!(fixture.starts(), 0);
+    let invocation = catalog.launch("probe", &args, deadline(), || true).unwrap();
     let result =
         saved_program_catalog::settle(json!({"result":"rejected"}), Ok(invocation.observe()));
     assert_eq!(
@@ -261,14 +269,14 @@ fn provider_manifest_publishes_only_opted_in_commands_and_fences_edits() {
             .open(&path)
             .unwrap();
         assert_eq!(
-            catalog.launch("probe", &args, deadline()).err(),
+            catalog.launch("probe", &args, deadline(), || true).err(),
             Some(ProgramError::Unavailable)
         );
     }
     document["programs"][1]["allow_paired_invocation"] = json!(false);
     fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
     assert_eq!(
-        catalog.launch("probe", &args, deadline()).err(),
+        catalog.launch("probe", &args, deadline(), || true).err(),
         Some(ProgramError::DefinitionChanged)
     );
     assert_eq!(fixture.starts(), 1);
@@ -307,7 +315,7 @@ fn shortcuts_keep_the_program_manifest_readable_and_accept_no_call_arguments() {
     assert_eq!(legacy.descriptions().len(), 1);
     assert_eq!(legacy.descriptions()[0]["id"], "log");
     assert_eq!(
-        legacy.launch("cue", &Map::new(), deadline()).err(),
+        legacy.launch("cue", &Map::new(), deadline(), || true).err(),
         Some(ProgramError::Unavailable),
     );
 
@@ -453,7 +461,10 @@ fn start_can_be_confirmed_while_the_process_is_still_held() {
         .unwrap();
     let prepared = programs.prepare(ID, &Map::new()).unwrap();
     assert_eq!(
-        programs.launch(prepared, deadline()).unwrap().observe(),
+        programs
+            .launch(prepared, deadline(), || true)
+            .unwrap()
+            .observe(),
         ProgramOutcome::Confirmed(SuccessProof::Started)
     );
     assert!(!fixture.release.exists());
@@ -472,7 +483,10 @@ fn completion_distinguishes_nonzero_exit_from_confirmation() {
         .unwrap();
     let prepared = programs.prepare(ID, &Map::new()).unwrap();
     assert_eq!(
-        programs.launch(prepared, deadline()).unwrap().observe(),
+        programs
+            .launch(prepared, deadline(), || true)
+            .unwrap()
+            .observe(),
         ProgramOutcome::FailedExit(Some(7))
     );
 }
@@ -490,7 +504,7 @@ fn kernel_rejection_is_reported_as_start_failure() {
         .unwrap();
     let prepared = programs.prepare(ID, &Map::new()).unwrap();
     assert_eq!(
-        programs.launch(prepared, deadline()).err(),
+        programs.launch(prepared, deadline(), || true).err(),
         Some(ProgramError::StartFailed)
     );
     assert!(!fixture.receipt.exists());
@@ -508,7 +522,7 @@ fn completion_timeout_is_final_even_if_the_original_process_can_finish() {
         .unwrap();
     let prepared = programs.prepare(ID, &Map::new()).unwrap();
     let invocation = programs
-        .launch(prepared, Instant::now() + Duration::from_secs(2))
+        .launch(prepared, Instant::now() + Duration::from_secs(2), || true)
         .unwrap();
     let receipt = fixture.receipt();
     assert_eq!(
@@ -551,18 +565,18 @@ fn opt_in_definition_edits_and_deadlines_gate_spawn() {
         )
         .unwrap();
     assert_eq!(
-        programs.launch(before_edit, deadline()).err(),
+        programs.launch(before_edit, deadline(), || true).err(),
         Some(ProgramError::DefinitionChanged)
     );
     let expired = programs.prepare(ID, &Map::new()).unwrap();
     assert_eq!(
-        programs.launch(expired, Instant::now()).err(),
+        programs.launch(expired, Instant::now(), || true).err(),
         Some(ProgramError::DeadlineElapsed)
     );
     let removed = programs.prepare(ID, &Map::new()).unwrap();
     let empty_catalog = SavedPrograms::default();
     assert_eq!(
-        empty_catalog.launch(removed, deadline()).err(),
+        empty_catalog.launch(removed, deadline(), || true).err(),
         Some(ProgramError::DefinitionChanged)
     );
     assert!(!fixture.receipt.exists());
@@ -609,7 +623,7 @@ fn invalid_inputs_and_changed_or_unsupported_targets_never_spawn() {
     fs::rename(&fixture.executable, fixture.root.join("old.exe")).unwrap();
     fs::copy(fixture.root.join("old.exe"), &fixture.executable).unwrap();
     assert_eq!(
-        programs.launch(prepared, deadline()).err(),
+        programs.launch(prepared, deadline(), || true).err(),
         Some(ProgramError::TargetChanged)
     );
     for target in [
