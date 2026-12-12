@@ -30,14 +30,15 @@ type interruptionState struct {
 }
 
 type outputCorrection struct {
-	dcsRetirement  *dcsOutputRetirement
-	origin         *voiceAttachment
-	epoch          *deliveryEpoch
-	delivery       *deliveryState
-	output         int
-	report         stopReport
-	part           assistantPart
-	previousPlayed int
+	dcsRetirement      *dcsOutputRetirement
+	origin             *voiceAttachment
+	epoch              *deliveryEpoch
+	delivery           *deliveryState
+	output             int
+	report             stopReport
+	part               assistantPart
+	previousPlayed     int
+	publisherStopLimit int
 
 	fenced, resolved, consumed                                bool
 	confirmed, lateConfirmed                                  bool
@@ -241,6 +242,15 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 		report.samples = int(m["played_samples"].(float64))
 	}
 	if prior != nil && report.output == prior.output {
+		// The publisher can fail after the owner samples its cursor but
+		// before PTT reaches Rio. Admit that first press without revising
+		// the correction already committed at the last reported position.
+		if start && prior.origin == p && !prior.consumed && state.waiting == nil &&
+			prior.publisherStopLimit > 0 && !report.delete && report.samples >= prior.previousPlayed &&
+			report.samples <= prior.publisherStopLimit {
+			state.waiting = s.waitingInput(p, c, prior)
+			return true, nil
+		}
 		if prior.report != report {
 			return reply("invalid", "interruption_conflict")
 		}
@@ -281,6 +291,11 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	correction := &outputCorrection{
 		origin: p, epoch: p.epoch, delivery: delivery, output: p.output,
 		report: report, previousPlayed: p.played,
+	}
+	if !start && delivery.character != nil && p.epoch.character == nil {
+		delivery.frames.Lock()
+		correction.publisherStopLimit = max(delivery.sent, delivery.inFlightEnd)
+		delivery.frames.Unlock()
 	}
 	if delivery.itemVerified && delivery.activityOutput == nil {
 		correction.part = delivery.part

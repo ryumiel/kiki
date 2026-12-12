@@ -71,7 +71,7 @@ func TestCharacterNativeGeneralRoute(t *testing.T) {
 }
 
 func TestCharacterOwnerOutput(t *testing.T) {
-	for _, mode := range []string{"complete", "leave", "lost", "malformed", "interrupt", "persistent", "unconfirmed"} {
+	for _, mode := range []string{"complete", "leave", "lost", "lost-ptt", "malformed", "interrupt", "persistent", "unconfirmed"} {
 		t.Run(mode, func(t *testing.T) { characterOwnerOutput(t, mode) })
 	}
 }
@@ -240,7 +240,7 @@ func characterOwnerOutput(t *testing.T, mode string) {
 				close(idle)
 			}
 		}
-		if mode == "lost" || mode == "malformed" {
+		if mode == "lost" || mode == "lost-ptt" || mode == "malformed" {
 			select {
 			case <-drop:
 				if mode == "malformed" {
@@ -347,9 +347,15 @@ func characterOwnerOutput(t *testing.T, mode string) {
 			}
 		}
 		change := assertEdit(f, "conversation.item.truncate", "assistant-r1", 10)
+		if mode == "lost-ptt" {
+			// PTT was issued before the worker observed character_closed. Its
+			// cursor is newer than the last report used for the pending edit.
+			stopAndStart(p, op, 6, 2, estimatedStop(final["output_id"], 480))
+			heartbeat(p)
+		}
 		f.provider(editACK(change, "history-1"))
 		f.wsBarrier()
-		if mode != "interrupt" && !persistent {
+		if mode != "interrupt" && mode != "lost-ptt" && !persistent {
 			stopAndStart(p, op, 6, 2, object{"kind": "none"})
 		}
 		p.reply(6)

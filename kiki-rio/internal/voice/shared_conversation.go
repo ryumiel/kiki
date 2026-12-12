@@ -166,6 +166,11 @@ func (s *voiceService) restartShared(requester *voiceAttachment, c command) erro
 	result := "stale"
 	if c.data["conversation_id"] == shared.id {
 		s.retirePrivateTasks(nil)
+		for peer := range s.peers {
+			if peer.feedback != nil {
+				peer.feedback.restart()
+			}
+		}
 		if d := s.baseDefinition; d != nil {
 			s.retireBaseDefinition(d.author)
 		}

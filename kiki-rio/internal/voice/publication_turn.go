@@ -50,7 +50,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *re
 		return nil
 	}
 	catalog := &publicationTurn{generalActivity: !s.activities.selection.hasCore(), revision: s.activities.selectionRevision, byName: make(map[string]*publishedTool), tools: []object{}}
-	used := map[string]bool{endConversationToolName: true, savedProgramToolName: true, deviceClockCapability: true}
+	used := map[string]bool{reportProblemName: true, endConversationToolName: true, savedProgramToolName: true, deviceClockCapability: true}
 	noteNames := make(map[string]bool, len(s.config.integration.Notes))
 	for _, tool := range s.config.integration.Notes {
 		noteNames[tool["name"].(string)] = true

@@ -329,6 +329,9 @@ func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev strin
 			return err
 		}
 		defer f.Close()
+		if insideFeedback(filepath.Join(s.Root, dir)) {
+			return nil
+		}
 		for {
 			if ctx.Err() != nil {
 				return ctx.Err()
