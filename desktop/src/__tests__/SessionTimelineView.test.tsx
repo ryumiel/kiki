@@ -410,6 +410,97 @@ describe("SessionTimelineView — search", () => {
     return request;
   }
 
+  const traced = {
+    kind: "ToolExecuted",
+    timestamp_ms: 1000,
+    intent: "COMMS.FOO",
+    executed: true,
+    trace_id: "Trace-ABC",
+  } as const;
+
+  it.each([
+    "trace-abc",
+    "Ce-aB",
+  ])("keeps historical trace match %s through category changes", async (query) => {
+    render(<SessionTimelineView />);
+    const request = await search(query);
+    await act(async () => request.resolve([traced]));
+    expect(screen.getByText(/Historical.*COMMS.FOO/)).toBeDefined();
+    expect(screen.queryByText("No events match your search.")).toBeNull();
+    const actions = screen.getByRole("button", { name: "actions" });
+    fireEvent.click(actions);
+    expect(
+      screen.getByText(/Events are hidden by category filters/),
+    ).toBeDefined();
+    expect(screen.getByText("Export 0 visible events as JSON")).toBeDefined();
+    expect(screen.queryByText(/Showing .* historical event/)).toBeNull();
+    fireEvent.click(actions);
+    expect(screen.getByText(/Historical.*COMMS.FOO/)).toBeDefined();
+    expect(screen.getByText(/Showing 1 historical event/)).toBeDefined();
+    expect(screen.getByText("1 event")).toBeDefined();
+    expect(screen.getByText("Export 1 visible event as JSON")).toBeDefined();
+  });
+
+  it("keeps only the live replacement of a trace match", async () => {
+    render(<SessionTimelineView />);
+    const request = await search("trace-abc");
+    await act(async () => request.resolve([traced]));
+    act(() =>
+      useSessionStore.setState({
+        actionOutcomeEvents: [
+          makeActionEvent("tool_completed", {
+            trace_id: traced.trace_id,
+            intent_id: traced.intent,
+          }),
+          makeActionEvent("tool_completed", {
+            trace_id: traced.trace_id,
+            intent_id: "OTHER",
+          }),
+        ],
+      }),
+    );
+    expect(screen.getByText("Completed: COMMS.FOO")).toBeDefined();
+    expect(screen.getByText("1 event")).toBeDefined();
+    const blob = vi.spyOn(window, "Blob");
+    const click = vi
+      .spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(() => {});
+    vi.stubGlobal(
+      "URL",
+      class extends URL {
+        static createObjectURL = () => "blob:test";
+        static revokeObjectURL = vi.fn();
+      },
+    );
+    try {
+      fireEvent.click(screen.getByText("Export 1 visible event as JSON"));
+      expect(JSON.parse(String(blob.mock.calls[0][0]?.[0]))).toEqual([
+        expect.objectContaining({
+          kind: "tool_completed",
+          traceId: traced.trace_id,
+        }),
+      ]);
+    } finally {
+      blob.mockRestore();
+      click.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("still searches intent and error text without a trace ID", async () => {
+    render(<SessionTimelineView />);
+    const rows: Page = [{ ...traced, trace_id: undefined }, ...page("Timeout")];
+    for (const [query, result] of [
+      ["foo", /Historical.*COMMS.FOO/],
+      ["TIME", /Timeout/],
+      ["trace-abc", /No events match your search/],
+    ] as const) {
+      const request = await search(query);
+      await act(async () => request.resolve(rows));
+      expect(screen.getByText(result)).toBeDefined();
+    }
+  });
+
   it("filters live events and shows the empty state after debounce", async () => {
     useSessionStore.setState({
       actionOutcomeEvents: [
@@ -501,6 +592,39 @@ describe("SessionTimelineView — search", () => {
 });
 
 describe("SessionTimelineView — historical events", () => {
+  it("includes the latest persisted event on page one and displays both pages chronologically", async () => {
+    const records = Array.from({ length: 60 }, (_, index) => ({
+      timestamp_ms: 60 - index,
+      kind: "Error" as const,
+      message: `record ${60 - index}`,
+    }));
+    vi.mocked(getSessionEvents)
+      .mockResolvedValueOnce(records.slice(0, 50))
+      .mockResolvedValueOnce(records.slice(50));
+
+    render(<SessionTimelineView />);
+    const summaries = () =>
+      screen
+        .getAllByText(/Historical.*Error: record/)
+        .map((row) => row.textContent);
+    const chronological = records
+      .reverse()
+      .map((record) => `[Historical] Error: ${record.message}`);
+    await screen.findByText(/Historical.*Error: record 60$/);
+    expect(getSessionEvents).toHaveBeenCalledWith(undefined, undefined, 0, 50);
+    expect(summaries()).toEqual(chronological.slice(10));
+
+    fireEvent.click(screen.getByText("Load more historical events"));
+    await screen.findByText(/Historical.*Error: record 1$/);
+    expect(getSessionEvents).toHaveBeenLastCalledWith(
+      undefined,
+      undefined,
+      50,
+      50,
+    );
+    expect(summaries()).toEqual(chronological);
+  });
+
   it("calls getSessionEvents on mount", async () => {
     const coreApi = await import("../core/coreApi");
     render(<SessionTimelineView />);

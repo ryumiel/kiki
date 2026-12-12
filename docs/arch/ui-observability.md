@@ -168,7 +168,7 @@ This split matches the launcher store structure under `desktop/src/stores/`:
 | --- | --- | --- |
 | Dashboard, launch readiness, header and source indicators | Status reads readiness, source health, flight phase and PTT through `dcs_observation`. Retry attaches to the selected target and hydrates again. | Start/Stop Rio, runtime restart and ordinary capture stay with the runtime host. |
 | Radio Panel | Status reuses the mission, player, radio and contact presentation with projected comms data. | DCS radio and input hardware behavior remain Windows qualifications. |
-| Comms, Voice HUD, Action Feedback and Session Timeline | Conversation and history displays bounded live transcript, voice and action entries. Captured radio uses the current ledger and `history` for retained coverage. Traced action history uses the current session log. Search, category filters and export are local. | Developer PTT stays in the runtime host. Unavailable legacy recovery is tracked separately from [#277](https://github.com/ryumiel/kiki/issues/277). |
+| Comms, Voice HUD, Action Feedback and Session Timeline | Conversation and history displays bounded live transcript, voice and action entries. Captured radio uses the current ledger and `history` for retained coverage. Traced action history uses the current session log. History search matches intent, error message and trace ID by case-insensitive substring. A matching live action can replace a historical result. Category filters and export apply locally to the displayed results. | Developer PTT stays in the runtime host. Unavailable legacy recovery is tracked separately from [#277](https://github.com/ryumiel/kiki/issues/277). |
 | Telemetry and System Health | Diagnostics displays process/audio status and bounded raw telemetry with inspect/copy controls. | Verify actual audio, devices and VR health on Windows. |
 | Callability and Intent Testing | Diagnostics uses projected callability entries for class and text filtering. | Recognition by device or WAV and intent test execution stay in the runtime-host developer view. |
 | Runtime, environment and aircraft settings | Integration Settings uses the local settings and application-state operations with revision checks. The Frontend's explicit target choice selects its read-only observation source. | Device list/test, binding capture, runtime application and qualified Windows binding go to [#527](https://github.com/ryumiel/kiki/issues/527). |
@@ -202,8 +202,13 @@ Tauri IPC is the primary production surface for the desktop launcher.
   VAICOM source snapshot, including an explicit empty map. Missing flags from
   older producers are unknown. Mission or source replacement clears the flag;
   recipient routing still uses the existing roster data.
-- `world-model-changed` continues to replace the raw `UnifiedState` in `useWorldStore`; raw world
-  state is not rebuilt from `useConnectivityStore` or `useFlightStore`.
+- `useWorldStore` accepts equal or higher raw revisions within a Core instance. A new
+  `context.lifecycle.core_instance_id` starts its own revision sequence only after
+  `get_core_state` confirms it. An unfamiliar `world-model-changed` event triggers a lookup
+  even while heartbeats continue. During hydration the connection store keeps the highest
+  buffered revision for each instance. Rejected raw updates cannot clear comms or seed audio.
+  Legacy snapshots and events without an ID use revision ordering until the first confirmed
+  ID. After that, unidentified input is ignored. Focused stores never reconstruct raw state.
 
 Representative feedback/event channels include:
 
