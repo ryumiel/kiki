@@ -149,8 +149,8 @@ installed, unset `KIKI_MEMORY_CONFIG` and `KIKI_RIO_MEMORY_CONFIG` in the
 test process. No preference repository or publisher is required.
 
 ```sh
-cargo test --locked -p kiki-desktop --lib typed_preference_admission_keeps_snapshot_a_after_snapshot_b_refresh
-cargo test --locked -p kiki-desktop --lib v3_start_snapshots_prompts_for_general_and_dcs_only
+cargo test --locked -p kiki-desktop --bin kiki-desktop typed_preference_admission_keeps_snapshot_a_after_snapshot_b_refresh
+cargo test --locked -p kiki-desktop --bin kiki-desktop v3_start_snapshots_prompts_for_general_and_dcs_only
 go -C kiki-rio test ./cmd/kiki-rio -run 'Test(CommandProtectedProviderDispatch|ProtectedRealtimeRejectsLegacyMemoryConfig|RetiredLaunchersRejectBeforeProviderSetup)$' -v
 ```
 
