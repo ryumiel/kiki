@@ -1,9 +1,11 @@
 package voice
 
 import (
-	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 	"maps"
 	"slices"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
 // providerInteraction captures application offers for the adapter to combine
@@ -31,7 +33,20 @@ func (s *voiceService) providerInteraction(op *voiceOperation, action providerAc
 	action.defineInteraction = func(admitted *interaction.TurnContext) interaction.Definition {
 		input := turn
 		input.Context = admitted
+		if action.general != nil {
+			input.Preferences = nil
+			input.Preference = interaction.Preference{}
+			input.UseGeneralInstructions = false
+		}
 		d := define(input)
+		if action.general != nil {
+			route, _ := action.route.(*dcsTurn)
+			if action.route == nil || route != nil && (route.base != nil || route.catalog != nil && route.catalog.generalActivity && !route.catalog.registered) {
+				d.Instructions = kikiapp.GeneralInstructions(action.general.Settings)
+			} else {
+				d.Instructions += kikiapp.ActivityDetail(action.general.Settings)
+			}
+		}
 		if action.feedbackTool != nil && (admitted == nil || admitted.First && (!admitted.Registered || admitted.AllowApplicationOffers)) {
 			d.Tools = slices.Concat(d.Tools, []object{action.feedbackTool})
 			d.LocalProposals = maps.Clone(d.LocalProposals)

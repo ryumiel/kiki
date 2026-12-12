@@ -13,8 +13,9 @@ func TestSharedWireProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	var profile struct {
-		Version int
-		Audio   struct {
+		GeneralFeature string `json:"general_settings_feature"`
+		Version        int
+		Audio          struct {
 			MaxFrame int `json:"max_frame_samples"`
 		}
 		Limits struct {
@@ -25,6 +26,9 @@ func TestSharedWireProfile(t *testing.T) {
 	}
 	if err := json.Unmarshal(data, &profile); err != nil {
 		t.Fatal(err)
+	}
+	if profile.GeneralFeature != generalFeature {
+		t.Fatal(profile.GeneralFeature)
 	}
 	for _, field := range []struct {
 		name      string

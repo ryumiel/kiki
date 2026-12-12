@@ -37,6 +37,7 @@ type Host struct {
 	pendingRevocation *EnrollmentRef
 	lanWriteUnknown   bool
 
+	generalWriteUnknown      bool
 	confirmationWriteUnknown bool
 	confirmationClaim        commandConfirmationClaim
 	shortInvite              *shortInvitation
@@ -90,6 +91,9 @@ func OpenHost(profile Profile) (*Host, error) {
 	}
 	if err == nil {
 		err = s.discardLegacyInvitation()
+	}
+	if err == nil {
+		err = initializeGeneral(db)
 	}
 	if err != nil {
 		_ = db.Close()
@@ -166,7 +170,7 @@ func (h *Host) available() bool {
 	if h.db == nil {
 		return false
 	}
-	if h.store.pending == nil && !h.lanWriteUnknown && !h.confirmationWriteUnknown {
+	if h.store.pending == nil && !h.lanWriteUnknown && !h.confirmationWriteUnknown && !h.generalWriteUnknown {
 		return true
 	}
 	defer func() {
@@ -188,6 +192,10 @@ func (h *Host) available() bool {
 	if err != nil {
 		return false
 	}
+	if h.generalWriteUnknown && recoverGeneral(db, db.Sync) != nil {
+		_ = db.Close()
+		return false
+	}
 	if err := h.store.reopen(boltBackend{db}); err != nil {
 		_ = db.Close()
 		return false
@@ -201,6 +209,7 @@ func (h *Host) available() bool {
 		h.pendingRevocation = nil
 	}
 	h.lanWriteUnknown = false
+	h.generalWriteUnknown = false
 	h.confirmationWriteUnknown = false
 	return true
 }
