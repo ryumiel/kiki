@@ -169,6 +169,7 @@
 - Where is the desktop app, settings, and toolchain note? → [crates/kiki-desktop/src/desktop-settings-and-toolchain.md](crates/kiki-desktop/src/desktop-settings-and-toolchain.md)
 - Where is the Vosk recognizer design note? → [crates/kiki-speech/vosk-intent-recognizer.md](crates/kiki-speech/vosk-intent-recognizer.md)
 - Where is the VR system architecture note? → [docs/arch/vr-system.md](docs/arch/vr-system.md)
+- How do spatial observations reach Integration? → [Spatial IPC](docs/ipc/spatial.md), [local runtime](crates/kiki-spatial/README.md), [vision worker](kiki-vision-service/README.md)
 - Where is the VR widget zone layout note? → [crates/kiki-vr/vr-widget-zone-layout.md](crates/kiki-vr/vr-widget-zone-layout.md)
 - Where are system actions implementation notes? → [docs/arch/system-actions-flow.md](docs/arch/system-actions-flow.md)
 - Where are VAICOM debugging case studies? → [docs/knowledge/vaicom-debugging-case-studies.md](docs/knowledge/vaicom-debugging-case-studies.md)

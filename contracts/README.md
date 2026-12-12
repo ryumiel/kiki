@@ -105,6 +105,9 @@ documented in the [CLI guide](../docs/tools/integration-lifecycle-cli.md).
 
 ### Consumer-facing data contracts
 
+[Spatial v1](spatial-v1.json) owns the binary layout and limits for local stereo
+frames and anchors. See [Spatial IPC](../docs/ipc/spatial.md) for sequencing.
+
 [`flight-note-transfer-v1.schema.json`](flight-note-transfer-v1.schema.json)
 owns the portable retained-note envelope and its decoded payload between Rio
 and Integration. Both codecs verify the UTF-8 payload digest and check

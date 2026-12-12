@@ -11,6 +11,15 @@ translating `OverlayPayload` messages into zone-aware widget state.
 
 This note complements the canonical protocol and architecture docs in [../ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md) and [overview.md](overview.md), plus the supporting subsystem note [../../crates/kiki-vr/vr-widget-zone-layout.md](../../crates/kiki-vr/vr-widget-zone-layout.md) and [../../crates/kiki-vr-compositor/README.md](../../crates/kiki-vr-compositor/README.md). It keeps the implementation details, failure modes, and preview/settings patterns that would overload those canonical docs.
 
+## Optional spatial capture
+
+The [spatial runtime](../../crates/kiki-spatial/README.md) owns a separate
+session mapping for stereo keyframes and observations. The D3D11 layer
+downscales eligible scene images before release and associates them with the
+projection at frame submission. A dedicated marker swapchain leaves HUD
+atlas ownership unchanged. If a frame has no free layer slot, keep the HUD
+and omit the marker. See [spatial IPC](../ipc/spatial.md).
+
 ## Key Learnings
 
 ### 1. Shared-Memory Protocol
