@@ -17,9 +17,10 @@ Every PR must choose either the update path or the no-update path.
   navigation stayed aligned.
 - **No-update path:** write `No doc/spec/contract update needed because...`
   with a short rationale in the PR description.
-- **Disclosure:** if the PR edits, deletes, or replaces a decision record
-  because its code change requires it, name the record first in the PR summary
-  and tick the decision-record line in the Documentation Impact section.
+- **Disclosure:** for each decision record created, updated, replaced, or
+  deleted, name the record and action first in the PR summary and again on
+  the checked Documentation Impact line. For a combined PR, explain why the code, specification,
+  contract, or architecture change requires that action.
 
 Check these Kiki-specific impact areas:
 
@@ -140,9 +141,15 @@ Check these Kiki-specific impact areas:
   nothing else in the record, with every reference repointed. Verify retrieval
   through Git, reporting shallow or unavailable history as a limitation; no
   copied history or embedded absorption/rename entry is required (AFDS §5.7, §8.1).
-- **Record change disclosed:** a record change riding on a code PR is causally
-  required by that code change, is named first in the PR summary, and is ticked
-  in Documentation Impact; any other record change is its own PR (AFDS §7.2).
+- **Required records and disclosure (manual):** start with the code,
+  specification, contract, or architecture change. Identify the record actions
+  it requires under AFDS §§5.7 and 7.2 and verify that the diff includes them,
+  even if the author left the decision record box unchecked. Compare the diff
+  with the first summary item and the checked Documentation Impact line.
+  Both must name each record and action (creation, update, replacement, or
+  deletion). For a combined PR, verify that the author explains why the change
+  directly requires each action. A shared topic or issue alone does not qualify.
+  Other record changes require their own PR.
 - **Rule change is the PR subject:** a change to a rule in `AGENTS.md`,
   `CONTRIBUTING.md`, or `docs/guidelines/` is the PR's stated subject (title
   scope and first summary item), or is not in the PR (AFDS §7.2).

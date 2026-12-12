@@ -25,7 +25,7 @@
 
 - [ ] Architecture or module docs: `docs/arch/`, module `README.md`, or `architecture.md`
 - [ ] Specs or roadmap: `docs/specs/`, `docs/roadmap/`
-- [ ] Decision record edited, deleted, or replaced because this change required it (named first in Summary): `docs/adr/`
+- [ ] Decision record created, updated, replaced, or deleted. Name each record and action here and first in Summary. For a combined PR, explain why the code, specification, contract, or architecture change directly requires it.
 - [ ] Tech debt: `docs/tech-debt/`
 - [ ] Shipped tool or CI workflow docs: `docs/tools/`, `docs/ci/`
 - [ ] Rule change in `AGENTS.md`, `CONTRIBUTING.md`, or `docs/guidelines/` (this PR's subject; verification updated, see [AFDS §7.2](https://github.com/ryumiel/kiki/blob/main/docs/guidelines/documentation-standard.md#72-same-pr-update-rules))

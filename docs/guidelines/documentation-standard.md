@@ -291,6 +291,7 @@ The rationale for the split between code-originated and data-originated sources 
 
 **Rules:**
 
+- **When to include a record.** A code, specification, contract, or architecture change that establishes or changes a durable decision must include the required record changes in the same PR (§7.2). For example, when a specification assigns cross-module ownership, record the choice and rationale in the ADR. Keep intended behavior in the specification and wire details in the contract. Editorial changes alone require no ADR.
 - **Identity is the slug.** Files are named `docs/adr/<slug>.md` with no numeric prefix (§8.1). A slug is stable; a rename follows §8.1.
 - **One topic per record.** Two records share a topic if either `## Decision` cannot be applied without reading the other; decisions that can change independently are separate records.
 - **Absorption.** When one record absorbs another, integrate the still-applicable decision, rationale, consequences, and relevant alternatives into the absorbing record. Delete and list the absorbed record in the same PR (below); the registry points to the successor. Do not copy history entries or add an absorption log to the record.
@@ -537,7 +538,7 @@ A PR must update docs when it changes:
 
 **Rule changes are their own subject.** A PR that changes a rule in `AGENTS.md`, `CONTRIBUTING.md`, or `docs/guidelines/` states that change as its subject, or leaves it out. Stating it means a title scope naming the docs or guidelines area, with the change listed first in the summary. Rule changes do not ride on feature PRs.
 
-**Record changes are disclosed.** A decision-record edit or deletion follows the same rule unless the PR's own code change makes it necessary under the list above. A causally required record change rides in that PR and is disclosed first in the summary and in the PR template's Documentation Impact section, naming the record and whether it was edited, deleted, or replaced. A record change with no such cause is its own PR.
+**Record changes are disclosed.** Include a record creation, update, replacement, or deletion in a code, specification, contract, or architecture PR only when the change directly requires that action under §5.7. A shared issue or topic alone is insufficient. Name each affected record and action first in the PR summary and again in Documentation Impact. Explain what changed and why it requires that action. Other record changes require their own PR. Renames follow the dedicated PR rule in §8.1.
 
 **A rule change updates its verification.** A PR that adds, loosens, or removes a mandatory rule updates the rule's check or checklist item in the same PR.
 
