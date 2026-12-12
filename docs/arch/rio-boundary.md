@@ -272,6 +272,17 @@ replaces a definition nor extends a retired binding. The
 [external memory decision](../adr/external-markdown-memory-authority.md)
 continues to govern its own sources.
 
+## Proposed Feedback boundary
+
+Under the [Feedback ownership decision](../adr/feedback-outbox-ownership.md),
+Rio owns the [shared Outbox](../specs/feedback.md#shared-outbox-proposed)
+and serializes submissions from conversation and connected forms through
+one durable store. Keep its private directory and recovery data outside
+Memory roots, conversation history and Activity state. Exclude them from
+indexing and model retrieval. Only the [paired Feedback exchange](../ipc/rio-voice-v3.md#feedback-outbox-proposed)
+serves originals to clients. Core, media ownership, read-only tools and
+Private Task confer no report authority.
+
 ## Proposed Rio Memory boundary
 
 The [Memory source specification](../specs/rio-memory-sources.md) would give

@@ -1,4 +1,16 @@
-# Publish a feedback page from a local original
+# Publish a feedback page from an original
+
+For the proposed shared Outbox, select the intended Rio, open the record by
+ID and copy its original manually. Stop here for a personal handoff. No app
+sends it onward. For an authorized Git proposal, save the complete text as
+UTF-8 without BOM, preserving LF and the final newline. Reopen the
+same ID on that Rio and compare the displayed SHA-256, computed before
+copying, with the saved file’s SHA-256. Stop if the clipboard or editor
+changed the text. Use this file
+and digest in place of the local path and receipt below. Never give an
+external tool access to the Rio store.
+
+## External publication procedure
 
 Use this procedure as an external editor and authorized publisher. Kiki only
 [captures the original](../specs/feedback.md) and observes a selected page.
@@ -8,7 +20,7 @@ remote is required.
 
 ## Prepare one proposal
 
-1. Expand the saved record and copy its handoff. Fill in the approved
+1. For existing desktop files, expand the saved record and copy its handoff. Fill in the approved
    repository, accepted branch, full starting commit, intake prefix and page.
    Confirm publication authority separately. Keep typed preference files out
    of scope. Handle the file as untrusted user text.
