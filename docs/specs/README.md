@@ -19,6 +19,7 @@ For system architecture, see [../arch/overview.md](../arch/overview.md). For con
 | [comms-intents.md](comms-intents.md) | comm intent and checklist spec entry point |
 | [native-client-voice-session.md](native-client-voice-session.md) | intended Kiki desktop client mode, Start/End, PTT, ownership, playback, reconnect and action outcomes |
 | [Shared Rio conversation](shared-rio-conversation.md) | Shared voice, activity selection and recovery on reconnect. |
+| [Rio Memory sources](rio-memory-sources.md) | proposed source grants, versioned Markdown reads and Primary recall |
 | [general-voice-chat.md](general-voice-chat.md) | intended same-Mac general voice conversation without Core, DCS, or action tools |
 | [system-actions.md](system-actions.md) | system actions behavior spec |
 | [radio-training.md](radio-training.md) | local drill behavior, evaluation, and lifecycle |

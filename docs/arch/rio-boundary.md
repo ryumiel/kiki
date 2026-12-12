@@ -224,6 +224,40 @@ adapter when launching OpenAI.
 Integration Settings and the supervisor handle only the path. The credential stays under
 the existing Rio adapter's ownership.
 
+## Proposed Rio Memory boundary
+
+The [Memory source specification](../specs/rio-memory-sources.md) would give
+Rio one registry across clients and responsibility for checking each read,
+model input and audience. The existing preference reader supplies no such
+grant. Settings remain separate and Modules retain authority for live facts.
+
+Current turn construction explains where a multi-step lookup would stop.
+The [realtime adapter](../../kiki-rio/internal/voice/realtime.go) requests
+the admitted route's interaction context for each response.
+
+- **General with a base definition.** Rio
+  [validates and installs](../../kiki-rio/internal/voice/base_definition.go)
+  the author's definition. [Input admission](../../kiki-rio/internal/voice/server.go)
+  captures the active definition on the lease. In
+  [dcsTurn.interactionContext](../../kiki-rio/internal/voice/dcs_interaction.go),
+  the base branch clears definition tools and local proposals after the
+  first request or on follow-up.
+- **Registered relay Activity.** The same function calls `availableTools`.
+  A read follow-up can retain non-device catalog entries marked read-only
+  or eligible for read continuation. `allowsFollowupRead` checks the bound
+  publication entry. Ordinary relay follow-ups get no relay tools.
+- **Client-authored Activity.** The
+  [client Activity route](../../kiki-rio/internal/voice/client_activity.go)
+  clears its tools on follow-up and rejects follow-up reads.
+
+To check the current baseline, run the following in `kiki-rio/` and inspect
+the three branches above. The tests cover captured revisions and relay
+exclusions. They do not exercise the proposed Memory operations.
+
+```sh
+go test ./internal/voice -run 'Test(BaseDefinitionCapturesRevisionAcrossRealtimeAdapters|SharedDCSFollowupRejectsOtherPublicationsAndDeviceReads)$' -count=1
+```
+
 ## Intended Activity and Capability transition
 
 [Activity and Capability Authorization](../adr/activity-capability-and-client-boundaries.md)
