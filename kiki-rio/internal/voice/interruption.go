@@ -222,6 +222,12 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 		return reply("busy", "media_active")
 	}
 	prior := state.current
+	// When the publisher closed, the receiver no longer has an output to
+	// name. Join the pending correction exactly like a repeated stop report.
+	if start && m["kind"] == "none" && prior != nil && !prior.consumed && prior.origin == p && prior.delivery.character != nil && state.waiting == nil {
+		state.waiting = s.waitingInput(p, c, prior)
+		return true, nil
+	}
 	if start && m["kind"] == "none" {
 		if state.waiting != nil || p.output != 0 || s.generation != nil ||
 			len(s.fences) != 0 || (prior != nil && !prior.consumed) {

@@ -5,9 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,10 +20,49 @@ import (
 )
 
 func TestCharacterOwnerOutput(t *testing.T) {
+	for _, mode := range []string{"complete", "leave", "lost"} {
+		t.Run(mode, func(t *testing.T) { characterOwnerOutput(t, mode) })
+	}
+}
+func characterOwnerOutput(t *testing.T, mode string) {
 	const sid = "123456789abcdef0123456789abcdef0"
 	const sdp = "v=0\r\na=candidate:1 1 udp 123 127.0.0.1 1 typ host\r\n"
 	output := testPCM(681, 37)
 	token := strings.Repeat("x", 32)
+	data, err := os.ReadFile("../../../contracts/character-av-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Frames []struct {
+			Sender   string
+			Required object `json:"required_example"`
+			Optional []string
+		}
+	}
+	if err := json.Unmarshal(data, &table); err != nil {
+		t.Fatal(err)
+	}
+	check := func(sender string, m object) {
+		for _, frame := range table.Frames {
+			if frame.Sender != sender || frame.Required["type"] != m["type"] {
+				continue
+			}
+			for k := range frame.Required {
+				if m[k] == nil {
+					t.Errorf("missing %s on %s", k, m["type"])
+				}
+			}
+			for k := range m {
+				if frame.Required[k] == nil && !slices.Contains(frame.Optional, k) {
+					t.Errorf("unknown %s on %s", k, m["type"])
+				}
+			}
+			return
+		}
+		t.Errorf("unknown %s frame %v", sender, m["type"])
+	}
+	drop := make(chan struct{})
 	received := make(chan object, 1)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token {
@@ -40,16 +82,23 @@ func TestCharacterOwnerOutput(t *testing.T) {
 				t.Errorf("expected %s: %v", kind, err)
 				return object{}
 			}
+			check("rio", m)
 			return m
+		}
+		send := func(m object) {
+			check("publisher", m)
+			if err := wsjson.Write(ctx, conn, m); err != nil {
+				t.Error(err)
+			}
 		}
 		if read("open")["session_id"] != sid {
 			return
 		}
-		wsjson.Write(ctx, conn, object{"type": "offer", "sdp": sdp})
+		send(object{"type": "offer", "sdp": sdp})
 		if read("answer")["sdp"] != sdp {
 			return
 		}
-		wsjson.Write(ctx, conn, object{"type": "ready"})
+		send(object{"type": "ready"})
 		if read("context")["state"] != "speaking" {
 			return
 		}
@@ -69,8 +118,15 @@ func TestCharacterOwnerOutput(t *testing.T) {
 		}
 		done := read("output_done")
 		received <- done
-		wsjson.Write(ctx, conn, object{"type": "playing", "output_id": done["output_id"]})
-		wsjson.Write(ctx, conn, object{"type": "drained", "output_id": done["output_id"], "final_samples": done["final_samples"]})
+		send(object{"type": "playing", "output_id": done["output_id"]})
+		send(object{"type": "drained", "output_id": done["output_id"], "final_samples": done["final_samples"]})
+		if mode == "lost" {
+			select {
+			case <-drop:
+			case <-ctx.Done():
+			}
+			return
+		}
 		conn.Read(ctx)
 	}))
 	t.Cleanup(server.Close)
@@ -136,6 +192,23 @@ func TestCharacterOwnerOutput(t *testing.T) {
 	p.read("character_drained")
 	if m := <-received; m["transcript"] != "Twelve thirty." || m["final_samples"] != float64(681) {
 		t.Fatal(m)
+	}
+	if mode != "complete" {
+		p.send(object{"type": "playback", "state": "playing", "operation_id": op, "output_id": final["output_id"], "played_samples": 240})
+		p.status(op, false, true)
+		if mode == "leave" {
+			p.send(object{"type": "character_leave", "session_id": sid})
+		} else {
+			close(drop)
+		}
+		p.read("character_closed")
+		p.status(op, false, false)
+		change := assertEdit(f, "conversation.item.truncate", "assistant-r1", 10)
+		f.provider(editACK(change, "history-1"))
+		f.wsBarrier()
+		stopAndStart(p, op, 6, 2, object{"kind": "none"})
+		p.reply(6)
+		return
 	}
 	p.send(object{"type": "playback", "state": "complete", "operation_id": op, "output_id": final["output_id"], "played_samples": 681})
 	p.status(op, false, false)

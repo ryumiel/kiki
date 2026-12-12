@@ -135,6 +135,26 @@ func (p *voiceAttachment) closeCharacter() {
 	}
 }
 
+// A lost publisher cannot provide the rest of this output. Fence its writer
+// and correct provider history using only the last owner observation.
+func (s *voiceService) stopCharacter(p *voiceAttachment) error {
+	c := p.epoch.character
+	p.closeCharacter()
+	if c == nil || p.output == 0 || p.delivery == nil || p.delivery.character != c {
+		return nil
+	}
+	stop := object{"kind": "position_unavailable", "output_id": float64(p.output)}
+	if p.played > 0 {
+		stop["kind"] = "position_estimated"
+		stop["played_samples"] = float64(p.played)
+	}
+	_, err := s.handleInterruption(p, command{kind: "playback", data: object{"state": "aborted", "interruption": stop}})
+	if err != nil || p.output != 0 {
+		return errWire
+	}
+	return nil
+}
+
 func (s *voiceService) characterCommand(p *voiceAttachment, cmd command) error {
 	if !p.hello || !p.shared || !p.characterEnabled || s.config.character == nil {
 		return errWire
@@ -157,7 +177,9 @@ func (s *voiceService) characterCommand(p *voiceAttachment, cmd command) error {
 		return nil
 	}
 	if cmd.kind == "character_leave" {
-		p.closeCharacter()
+		if err := s.stopCharacter(p); err != nil {
+			return err
+		}
 		return closed()
 	}
 	if cmd.kind != "character_answer" || c.phase != "offered" {
@@ -198,7 +220,10 @@ func (s *voiceService) characterUpdate(e characterEvent) {
 		c.phase = "drained"
 	default:
 		next["type"] = "character_closed"
-		p.closeCharacter()
+		if s.stopCharacter(p) != nil {
+			s.detach(p)
+			return
+		}
 	}
 	if b, err := json.Marshal(next); err != nil || len(b) >= maxLine {
 		p.closeCharacter()

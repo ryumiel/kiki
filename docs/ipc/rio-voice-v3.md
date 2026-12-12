@@ -511,6 +511,14 @@ version 1 and that session ID. The service returns `offer`. Rio relays
 Both SDPs include gathered ICE candidates. The service sends `ready` and Rio
 relays `character_ready`. The service sends WebRTC A/V directly to the owner.
 
+The [publisher frame table](../../contracts/character-av-v1.json) gives the
+required fields by sender. A session carries one output. Both SDP messages
+include gathered candidates. The publisher echoes the positive output ID
+in both progress events and the exact original final count in `drained`.
+On transport loss Rio interrupts at the latest owner estimate, or removes
+the unheard item if the position is unavailable. The next PTT waits for
+the correction. Closing the socket also cancels the publisher.
+
 Rio selects a ready session at the first eligible General response frame.
 Other outputs keep Voice Only for their whole lifetime. Rio sends the
 service a speaking `context` and contiguous Voice v3 `output_audio` frames.

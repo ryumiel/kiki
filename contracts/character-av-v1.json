@@ -1,0 +1,92 @@
+{
+  "protocol": "character-av/1",
+  "transport": "WSS",
+  "max_text_bytes": 65535,
+  "frames": [
+    {
+      "sender": "rio",
+      "required_example": {
+        "type": "open",
+        "version": 1,
+        "session_id": "123456789abcdef0123456789abcdef0"
+      },
+      "optional": []
+    },
+    {
+      "sender": "publisher",
+      "required_example": {
+        "type": "offer",
+        "sdp": "v=0\r\na=candidate:1 1 udp 123 127.0.0.1 1 typ host\r\n"
+      },
+      "optional": []
+    },
+    {
+      "sender": "rio",
+      "required_example": {
+        "type": "answer",
+        "sdp": "v=0\r\na=candidate:1 1 udp 123 127.0.0.1 1 typ host\r\n"
+      },
+      "optional": []
+    },
+    {
+      "sender": "publisher",
+      "required_example": {
+        "type": "ready"
+      },
+      "optional": []
+    },
+    {
+      "sender": "rio",
+      "required_example": {
+        "type": "context",
+        "state": "speaking"
+      },
+      "optional": ["intent"]
+    },
+    {
+      "sender": "rio",
+      "required_example": {
+        "type": "output_audio",
+        "operation_id": "123456789abcdef0123456789abcdef0",
+        "output_id": 1,
+        "start_sample": 0,
+        "pcm_base64": "AAA="
+      },
+      "optional": []
+    },
+    {
+      "sender": "publisher",
+      "required_example": {
+        "type": "playing",
+        "output_id": 1
+      },
+      "optional": []
+    },
+    {
+      "sender": "rio",
+      "required_example": {
+        "type": "output_done",
+        "operation_id": "123456789abcdef0123456789abcdef0",
+        "output_id": 1,
+        "final_samples": 1
+      },
+      "optional": ["transcript"]
+    },
+    {
+      "sender": "publisher",
+      "required_example": {
+        "type": "drained",
+        "output_id": 1,
+        "final_samples": 1
+      },
+      "optional": []
+    },
+    {
+      "sender": "rio",
+      "required_example": {
+        "type": "cancel"
+      },
+      "optional": []
+    }
+  ]
+}
