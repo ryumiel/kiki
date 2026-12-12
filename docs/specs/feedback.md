@@ -43,6 +43,31 @@ record. No automatic archival, deletion or publication occurs.
   authority. An external claim of a fix needs separate verification evidence.
   There is no automatic per-record publication or resolution status.
 
+## Reporting through Rio (proposed)
+
+Today, users save reports manually. The proposed voice and text flow keeps
+that offline option in both apps.
+
+“The settings panel went blank” is an observation and saves nothing.
+“Report that the settings panel went blank” asks Rio to compose and save
+one local report without a second confirmation. Rio may summarize the
+user's stated facts into a title and observation. Include expected behavior
+or reproduction steps only when supplied. Never infer a cause, attach
+diagnostics, a transcript or audio, create a Memory entry, commit or publish
+to Git, or forward the report to an agent or GitHub.
+
+If Frontend and Integration share a conversation, a request entered in
+Frontend goes only to Frontend, even if Integration takes over playback.
+If the destination is unclear, ask the user to submit from the intended
+app. If it lacks support, offer manual entry there. Neither case saves
+anything through Rio.
+
+Rio may say **Saved locally** and give the record ID only after receiving
+the [originating app's receipt](../ipc/rio-voice-v3.md#feedback-writes-proposed).
+If the reply is lost, say the save is unconfirmed. Recover the same request
+or check **Local originals** before creating another report. A retry must
+never produce a second original.
+
 ## Verification
 
 The [desktop tests](../../desktop/src/__tests__/Feedback.test.tsx) exercise both
