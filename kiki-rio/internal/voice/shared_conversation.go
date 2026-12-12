@@ -228,6 +228,7 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 	}
 	// Shared display order is receipt order. A pilot final can arrive after
 	// its answer or after a handoff, so sort a separate model snapshot.
+	pins := op.start.memoryPins
 	events := slices.Clone(s.shared.history)
 	slices.SortStableFunc(events, func(a, b sharedEvent) int {
 		if n := cmp.Compare(a.workingTurn, b.workingTurn); n != 0 {
@@ -240,7 +241,10 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 	remaining := (16 << 10) - 1 // Include the enclosing JSON array and separators.
 	for i := len(events) - 1; i >= 0; i-- {
 		e := events[i]
-		if e.workingTurn == 0 || e.id != op.sharedID || !e.memory.valid() || e.memory != nil && e.memory.activity != "" {
+		if pins == nil && e.memory != nil {
+			pins = e.memory.registry.snapshot(context.Background(), "", false)
+		}
+		if e.workingTurn == 0 || e.id != op.sharedID || !e.memory.reusable(pins) || e.memory != nil && e.memory.activity != "" {
 			continue
 		}
 		speaker, _ := e.payload["speaker"].(string)
@@ -262,7 +266,7 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 		remaining -= len(line) + 1
 		lines = append(lines, line)
 		if e.memory != nil {
-			if history.scope == nil || history.scope.primary == nil {
+			if history.scope == nil {
 				history.scope = e.memory
 			}
 			if refs := e.memory.references.Load(); refs != nil {
@@ -279,7 +283,7 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 		// Bind the restored context to every included checkout while
 		// keeping the original events independent.
 		prior := history.scope
-		history.scope = &memoryScope{registry: prior.registry, primary: prior.primary, revision: prior.revision}
+		history.scope = &memoryScope{registry: prior.registry}
 		for _, s := range references {
 			history.scope.retainReference(s)
 		}

@@ -18,24 +18,15 @@ type memoryScope struct {
 	audience   map[*voiceAttachment]bool
 	expired    atomic.Bool
 	references atomic.Pointer[[]memoryReference]
-	primary    *memorySource
-	revision   string
 }
 
-// The owner and reply writer extend dependencies in sequence. Readers see
+// The voice owner extends dependencies. Readers see
 // immutable snapshots, including when an Activity retains the same scope.
 func (m *memoryScope) retainReference(s memoryReference) {
 	var refs []memoryReference
 	if prior := m.references.Load(); prior != nil {
-		for _, held := range *prior {
-			// Keep the original dependency. A later observation cannot
-			// refresh a stale scope or multiply delivery checks.
-			if held.source == s.source && held.generation == s.generation && (held.head == nil) == (s.head == nil) {
-				if !held.valid() || !s.valid() {
-					m.expired.Store(true)
-				}
-				return
-			}
+		if slices.Contains(*prior, s) {
+			return
 		}
 		refs = slices.Clone(*prior)
 	}
@@ -58,9 +49,23 @@ func (m *memoryScope) valid() bool {
 			}
 		}
 	}
-	if m.primary != nil && !m.primary.primaryCurrent(m.revision) {
-		m.expired.Store(true)
+	return true
+}
+
+// Ordinary edits affect reuse, never the preceding turn's queued delivery.
+func (m *memoryScope) reusable(pins memorySnapshot) bool {
+	if m == nil {
+		return true
+	}
+	if !m.valid() {
 		return false
+	}
+	if refs := m.references.Load(); refs != nil {
+		for _, ref := range *refs {
+			if pins[ref.source] != ref {
+				return false
+			}
+		}
 	}
 	return true
 }
@@ -100,7 +105,11 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 	} else if s.activities.client != nil || s.activities.unavailableClient != "" {
 		return nil
 	}
-	m := s.memory.lookup(id)
+	pins := in.memoryPins
+	if pins == nil {
+		pins = s.memory.snapshot(context.Background(), id, false)
+	}
+	m := s.memory.lookupAt(id, pins)
 	if m == nil {
 		return nil
 	}
@@ -110,21 +119,19 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 		scope := &memoryScope{registry: s.memory}
 		if s.operation != nil && s.operation.generalMemory != nil {
 			prior := s.operation.generalMemory
-			scope.primary, scope.revision = prior.primary, prior.revision
 			scope.references.Store(prior.references.Load())
 		}
 		return &memoryTurn{scope: scope, lookup: m}
 	}
 	// A replacement provider may resume the same Activity after a hold.
 	// Keep old queued output on its expired scope.
-	if s.memoryScope != nil && !s.memoryScope.valid() {
+	if s.memoryScope != nil && !s.memoryScope.reusable(pins) {
 		s.expireMemoryActivity()
 	}
 	if s.memoryScope == nil || s.memoryScope.activity != id {
 		s.memoryScope = &memoryScope{registry: s.memory, activity: id, audience: make(map[*voiceAttachment]bool)}
 		if s.operation != nil && s.operation.generalMemory != nil {
 			prior := s.operation.generalMemory
-			s.memoryScope.primary, s.memoryScope.revision = prior.primary, prior.revision
 			s.memoryScope.references.Store(prior.references.Load())
 		}
 		for p := range s.peers {
@@ -202,25 +209,14 @@ func (s *voiceService) startMemory(g *generation, call *dcsToolCall) {
 	})
 }
 
-// A list or a negative search also depends on the current Primary.
-// Preserve this dependency when the provider continues or is replaced.
-func (t *memoryTurn) bindPrimary() bool {
-	m := t.lookup
-	if m.primary != nil {
-		if t.scope.primary == nil {
-			prior := t.scope
-			t.scope = &memoryScope{registry: prior.registry, primary: m.primary, revision: m.revision}
-			t.scope.references.Store(prior.references.Load())
-		}
-		if t.scope.primary != m.primary || t.scope.revision != m.revision {
-			return false
+// Even a negative search or list can influence the provider's next answer.
+// Retain only sources visited by this turn, including their recovery state.
+func (t *memoryTurn) bindSources() bool {
+	for s := range t.lookup.visited {
+		if ref, ok := t.lookup.refs[s]; ok {
+			t.scope.retainReference(ref)
 		}
 	}
-	if ref, ok := m.refs[m.primary]; ok {
-		t.scope.retainReference(ref)
-	}
-	// The writer binds only hits that survive reply verification.
-	m.scope = t.scope
 	return t.scope.valid()
 }
 
@@ -230,7 +226,7 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 		return
 	}
 	t.pending = false
-	if !t.scope.valid() || !t.bindPrimary() {
+	if !t.bindSources() {
 		s.lose()
 		return
 	}

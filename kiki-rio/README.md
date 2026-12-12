@@ -319,11 +319,13 @@ To recall long-term memories, add one entry to `sources` like this one.
 { "id": "personal", "kind": "primary", "root": "/srv/personal", "branch": "main" }
 ```
 
-Use a full checkout with ordinary Git files refs. Supply the short local
-branch name. A missing branch setting keeps an old reservation unreadable.
-Sync that branch externally before relying on changes from another host.
-An unavailable branch or unverifiable ref prevents recall. Keep packed refs
-within 1 MiB. Leave out `activity` and `prefix` on Primary.
+Use a full checkout and supply the short local branch name. A missing
+branch setting keeps an old reservation unreadable. Leave out `activity` and
+`prefix` on Primary. Sync externally to pick up changes from another host.
+Rio asks Git for local commits at startup and each turn. A branch update
+takes effect next turn. In-flight replies use the original commit. A failed
+sync leaves the last verifiable local commit available within current grants
+and recovery limits. An unavailable branch prevents recall.
 
 Set `disabled` to `true` to retain a registration without access. The
 default is enabled. Set `permission` to `read_only` (default) or explicitly

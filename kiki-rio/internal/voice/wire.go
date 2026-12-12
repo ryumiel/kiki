@@ -151,6 +151,7 @@ func route(v any) bool {
 }
 
 type command struct {
+	memoryPins               memorySnapshot // Local admission only, never decoded from the wire.
 	feedbackFailure          string
 	kind                     string
 	data                     object

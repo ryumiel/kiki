@@ -89,7 +89,7 @@ func TestMemorySnapshots(t *testing.T) {
 	m = r.lookup("")
 	m.call(ctx, "memory_search", `{"source":"green","query":"clock"}`)
 	memoryGit(t, green.Root, "commit", "-qam", "changed")
-	if out = m.call(ctx, "memory_read", `{"match":1}`); out["error"] != "stale" {
+	if out = m.call(ctx, "memory_read", `{"match":1}`); out["text"] != "green clock" {
 		t.Fatal(out)
 	}
 	if err := os.RemoveAll(filepath.Join(green.Root, ".git")); err != nil {
@@ -234,7 +234,19 @@ func TestMemoryActivityExpiry(t *testing.T) {
 }
 
 func TestMemoryRealtime(t *testing.T) {
-	r := memoryFixture(t, memoryStation(t, "green", "green clock"))
+	t.Run("directory", func(t *testing.T) { memoryRealtime(t, false) })
+	t.Run("git snapshot", func(t *testing.T) { memoryRealtime(t, true) })
+}
+
+func memoryRealtime(t *testing.T, git bool) {
+	source := memoryStation(t, "green", "green clock")
+	if git {
+		source.Kind, source.Branch = "primary", "main"
+		memoryGit(t, source.Root, "init", "-q", "-b", "main")
+		memoryGit(t, source.Root, "add", "guide.md")
+		memoryGit(t, source.Root, "commit", "-qm", "initial")
+	}
+	r := memoryFixture(t, source)
 	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
 	f := newRealtimeFixture(t, func(ln net.Listener) net.Listener { return &sharedFixtureListener{Listener: ln} })
 	hello := object{"type": "hello", "request_id": 1, "version": 3}
@@ -253,6 +265,10 @@ func TestMemoryRealtime(t *testing.T) {
 	f.commit(pcm)
 	f.provider(f.committed("pilot-1"))
 	response := f.wsCommand("response.create")["response"].(object)
+	if git {
+		memoryWrite(t, filepath.Join(source.Root, "guide.md"), "blue lamp")
+		memoryGit(t, source.Root, "commit", "-qam", "external change before search")
+	}
 	for i, name := range []string{"memory_search", "memory_read", "memory_list", "memory_list", "memory_list", "memory_list"} {
 		checkMemoryInstructions(t, response)
 		id := fmt.Sprintf("mem-%d", i)
@@ -295,6 +311,14 @@ func TestMemoryRealtime(t *testing.T) {
 	}
 	p.send(object{"type": "playback", "operation_id": op, "output_id": id, "state": "complete", "played_samples": 4})
 	p.status(op, false, false)
+	if git {
+		p.send(object{"type": "utterance_start", "request_id": 6, "operation_id": op, "utterance_id": 2, "interruption": object{"kind": "none"}})
+		if reply := p.read("reply"); reply["result"] != "not_ready" || reply["reason"] != "operation_ended" {
+			t.Fatal("provider reused stale context", reply)
+		}
+		primarySearch(t, r, "blue lamp", 1)
+		return
+	}
 	sendTurn(p, op, 6, 2, pcm)
 	token := f.create(pcm)
 	p.reply(7)

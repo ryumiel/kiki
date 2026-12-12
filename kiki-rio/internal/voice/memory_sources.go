@@ -45,7 +45,6 @@ type memorySource struct {
 	common       string
 	commonInfo   fs.FileInfo
 	checkoutInfo fs.FileInfo
-	adminPath    string
 }
 
 type memoryRegistry struct {
@@ -157,7 +156,7 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 			return nil, errMemory
 		}
 		if s.common != "" {
-			s.checkoutInfo, s.commonInfo, s.adminPath = checkoutIdentity(s.Root, s.Kind == "directory")
+			s.checkoutInfo, s.commonInfo = checkoutIdentity(s.Root, s.Kind == "directory")
 			expected, err := os.Stat(s.common)
 			if err != nil || s.commonInfo == nil || !os.SameFile(expected, s.commonInfo) {
 				return nil, errMemory
@@ -174,6 +173,7 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 		}
 	}
 	r.detectOverlaps()
+	r.snapshot(ctx, "", true)
 	return r, nil
 }
 
@@ -188,7 +188,7 @@ func (r *memoryRegistry) detectOverlaps() {
 		if s.Disabled {
 			if real, err := filepath.EvalSymlinks(roots[i]); err == nil {
 				roots[i] = real
-				_, common[i], _ = checkoutIdentity(real, s.Kind == "directory")
+				_, common[i] = checkoutIdentity(real, s.Kind == "directory")
 			}
 		}
 	}
@@ -264,7 +264,7 @@ func (s *memorySource) readable() bool {
 		return false
 	}
 	if s.Kind == "primary" {
-		return s.primary != nil
+		return s.primary != nil && !s.primary.failed.Load()
 	}
 	// Re-registering the same checkout as a reference must not bypass a hold.
 	return s.common == "" || s.unblocked()
@@ -350,7 +350,7 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 }
 
 func (s *memorySource) revision(ctx context.Context) (string, error) {
-	if !s.readable() {
+	if !s.readable() || s.primary != nil && !s.unblocked() {
 		return "", errMemory
 	}
 	if ctx.Err() != nil {
@@ -375,7 +375,7 @@ func (s *memorySource) revision(ctx context.Context) (string, error) {
 	if _, e := hex.DecodeString(rev); err != nil || e != nil || len(rev) != 40 && len(rev) != 64 {
 		return "", errMemory
 	}
-	if s.primary != nil && !s.primaryCurrent(rev) {
+	if !s.readable() || s.primary != nil && !s.unblocked() {
 		return "", errMemory
 	}
 	return rev, nil
@@ -412,10 +412,7 @@ func insideFeedback(dir string) bool {
 }
 
 func (s *memorySource) document(ctx context.Context, path, rev string, limit int) ([]byte, string, error) {
-	if !s.permits(path) || limit < 1 || ctx.Err() != nil {
-		return nil, "", errMemory
-	}
-	if s.primary != nil && !s.primaryCurrent(rev) {
+	if !s.permits(path) || s.primary != nil && !s.unblocked() || limit < 1 || ctx.Err() != nil {
 		return nil, "", errMemory
 	}
 	if s.Kind != "directory" {

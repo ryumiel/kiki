@@ -259,6 +259,10 @@ type voiceAttachment struct {
 
 type acceptedPeer struct{ net.Conn }
 type listenerEnd struct{ error }
+type memoryPreparation struct {
+	peer  *voiceAttachment
+	ready chan memorySnapshot
+}
 type readCommand struct {
 	peer *voiceAttachment
 	cmd  command
@@ -324,6 +328,7 @@ type providerWriteFailure struct {
 }
 
 type inputLease struct {
+	memoryPins       memorySnapshot
 	general          *general.Snapshot
 	feedback         *feedbackAdmission
 	generalExchange  uint64
@@ -654,6 +659,15 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 					return nil
 				}
 				return e.error
+			case memoryPreparation:
+				// Let the connection reader preserve input order while Git runs
+				// outside the voice owner and provider delivery loops.
+				registry, activity := s.memory, s.activities.selection.id
+				if registry == nil || e.peer != s.current || !e.peer.hello || s.config.mode != "general" {
+					e.ready <- memorySnapshot{}
+					continue
+				}
+				s.launch(func() { e.ready <- registry.snapshot(s.ctx, activity, false) })
 			case readCommand:
 				s.handleReadCommand(e)
 			case deviceReadExpired:
@@ -973,7 +987,7 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 	}
 
 	if cmd.kind == "utterance_start" && s.operation != nil && cmd.data["operation_id"] == s.state.id {
-		if !s.operation.memoryContext.valid() {
+		if !s.operation.memoryContext.reusable(cmd.memoryPins) {
 			if p.reply(cmd, "not_ready", "operation_ended") != nil {
 				s.detach(p)
 			}
@@ -1129,6 +1143,17 @@ func (s *voiceService) attach(conn net.Conn) bool {
 
 func (s *voiceService) readAttachment(p *voiceAttachment, shared bool) {
 	err := s.config.relayPayload.readVoiceCommands(p.conn, shared, s.config.clientPolicy, func(c command) bool {
+		if s.memory != nil && (c.kind == "start" || c.kind == "utterance_start") {
+			ready := make(chan memorySnapshot, 1)
+			if !s.post(s.ctx, memoryPreparation{p, ready}) {
+				return false
+			}
+			select {
+			case c.memoryPins = <-ready:
+			case <-s.ctx.Done():
+				return false
+			}
+		}
 		if !s.post(s.ctx, readCommand{p, c}) {
 			return false
 		}
@@ -2081,7 +2106,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	s.nextToken++
 	routing, _ := c.data["context"].(map[string]any)
 	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch,
-		general: captured, routing: routing, base: base, activityRevision: s.activities.selectionRevision}
+		memoryPins: c.memoryPins, general: captured, routing: routing, base: base, activityRevision: s.activities.selectionRevision}
 	if base != nil && base.general && p.capabilityAccess() {
 		s.input.clock = p.deviceClock()
 	}

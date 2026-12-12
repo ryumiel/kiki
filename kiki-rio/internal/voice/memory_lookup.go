@@ -29,21 +29,20 @@ type memoryHit struct {
 type memoryReference struct {
 	source     *memorySource
 	generation string
-	head       *gitHeadSnapshot
+	revision   string
 }
 
 func (ref memoryReference) valid() bool {
 	s := ref.source
 	info, err := os.Stat(s.Root)
-	if err != nil || !os.SameFile(info, s.identity) || !s.readable() || !s.checkoutBound() {
+	if err != nil || !os.SameFile(info, s.identity) || !s.readable() {
 		return false
 	}
 	gen, ok := s.recoveryGeneration()
-	return ok && gen == ref.generation && (ref.head == nil || ref.head.current())
+	return ok && gen == ref.generation && s.unblocked()
 }
 
 type memoryLookup struct {
-	scope    *memoryScope
 	refs     map[*memorySource]memoryReference
 	registry *memoryRegistry
 	sources  []*memorySource
@@ -51,26 +50,49 @@ type memoryLookup struct {
 	timeLeft time.Duration
 	hits     []memoryHit
 	visited  map[*memorySource]bool
-	primary  *memorySource
-	revision string
+}
+
+// Resolve each relevant source once before model input. Git reads keep
+// the immutable commit even if the checkout advances during this turn.
+type memorySnapshot map[*memorySource]memoryReference
+
+func (r *memoryRegistry) snapshot(parent context.Context, activity string, startup bool) memorySnapshot {
+	pins := memorySnapshot{}
+	if !r.current() {
+		return pins
+	}
+	ctx, cancel := context.WithTimeout(parent, time.Duration(r.Limits.Millis)*time.Millisecond)
+	defer cancel()
+	for _, s := range r.Sources {
+		if !s.readable() || s.common == "" || !startup && s.Activity != "" && s.Activity != activity {
+			continue
+		}
+		gen, ok := s.recoveryGeneration()
+		if !ok || !s.unblocked() {
+			continue
+		}
+		rev, err := s.revision(ctx)
+		ref := memoryReference{source: s, generation: gen, revision: rev}
+		if err == nil && ref.valid() {
+			pins[s] = ref
+		}
+	}
+	return pins
 }
 
 func (r *memoryRegistry) lookup(activity string) *memoryLookup {
+	return r.lookupAt(activity, r.snapshot(context.Background(), activity, false))
+}
+
+func (r *memoryRegistry) lookupAt(activity string, pins memorySnapshot) *memoryLookup {
 	if !r.current() {
 		return nil
 	}
-	m := &memoryLookup{registry: r, left: r.Limits, timeLeft: time.Duration(r.Limits.Millis) * time.Millisecond, visited: make(map[*memorySource]bool)}
+	m := &memoryLookup{registry: r, refs: pins, left: r.Limits, timeLeft: time.Duration(r.Limits.Millis) * time.Millisecond, visited: make(map[*memorySource]bool)}
 	for _, s := range r.Sources {
 		if s.readable() && s.Activity == activity {
-			if s.common != "" {
-				generation, ok := s.recoveryGeneration()
-				if !ok {
-					continue
-				}
-				if m.refs == nil {
-					m.refs = make(map[*memorySource]memoryReference)
-				}
-				m.refs[s] = memoryReference{source: s, generation: generation}
+			if s.common != "" && !s.unblocked() {
+				continue
 			}
 			m.sources = append(m.sources, s)
 		}
@@ -83,7 +105,17 @@ func (r *memoryRegistry) lookup(activity string) *memoryLookup {
 
 func (m *memoryLookup) eligible(s *memorySource) bool {
 	ref, ok := m.refs[s]
-	return s.readable() && (!ok || ref.valid())
+	return s.readable() && (s.common == "" || ok && ref.valid() && s.checkoutBound())
+}
+
+func (m *memoryLookup) version(ctx context.Context, s *memorySource) (string, error) {
+	if !m.eligible(s) {
+		return "", errMemory
+	}
+	if s.Kind == "directory" {
+		return s.revision(ctx)
+	}
+	return m.refs[s].revision, nil
 }
 
 func (m *memoryLookup) visit(s *memorySource) bool {
@@ -206,14 +238,6 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 				partial = true
 				continue
 			}
-			if s.primary != nil {
-				rev, err := s.revision(ctx)
-				if err != nil {
-					partial = true
-					continue
-				}
-				m.primary, m.revision = s, rev
-			}
 			entry := object{"source": s.ID, "generation": s.generation}
 			if memorySize(sources)+memorySize(entry)+32 > m.left.Output {
 				return object{"sources": sources, "partial": true}
@@ -232,7 +256,7 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 		if !m.eligible(src) {
 			return object{"error": "stale"}
 		}
-		rev, err := src.revision(ctx)
+		rev, err := m.version(ctx, src)
 		stale := object{"error": "stale"}
 		if err != nil || src.generation != h.Generation || rev != "" && rev != h.Version {
 			m.hits[h.Match-1] = memoryHit{}
@@ -246,7 +270,7 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 		if err != nil {
 			return object{"partial": true, "error": "unavailable"}
 		}
-		if current, e := src.revision(ctx); e != nil || current != rev || version != h.Version {
+		if current, e := m.version(ctx, src); e != nil || current != rev || version != h.Version {
 			m.hits[h.Match-1] = memoryHit{}
 			return stale
 		}
@@ -277,7 +301,7 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 			partial = true
 			continue
 		}
-		rev, err := s.revision(ctx)
+		rev, err := m.version(ctx, s)
 		if err != nil {
 			partial = true
 			continue
@@ -332,11 +356,9 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 		if err != nil {
 			partial = true
 		}
-		if now, e := s.revision(ctx); e != nil || now != rev {
+		if now, e := m.version(ctx, s); e != nil || now != rev {
 			m.hits = m.hits[:prior]
 			partial = true
-		} else if s.primary != nil {
-			m.primary, m.revision = s, rev
 		}
 	}
 	out := object{"matches": append([]memoryHit{}, m.hits[start:]...)}
@@ -433,7 +455,7 @@ func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev strin
 // The writer can be delayed after the lookup worker returns. Validate
 // the exact versions in this reply immediately before model input.
 func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
-	if !m.registry.current() || m.primary != nil && (!m.eligible(m.primary) || !m.primary.primaryCurrent(m.revision)) {
+	if !m.registry.current() {
 		clear(result)
 		return false
 	}
@@ -441,6 +463,12 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 	ctx, cancel := context.WithTimeout(parent, m.timeLeft)
 	defer cancel()
 	defer func() { m.timeLeft -= time.Since(start) }()
+	for s := range m.visited {
+		if _, pinned := m.refs[s]; pinned && s.primary != nil && !m.eligible(s) {
+			clear(result)
+			return false
+		}
+	}
 	if listed, ok := result["sources"].([]object); ok {
 		valid := listed[:0]
 		for _, entry := range listed {
@@ -458,11 +486,7 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 	}
 	hits, search := result["matches"].([]memoryHit)
 	var verified []memoryHit
-	heads := map[*memorySource]*gitHeadSnapshot{}
 	partial := func() bool {
-		if search {
-			verified = m.retainVerified(verified, heads, true)
-		}
 		clear(result)
 		if search && len(verified) > 0 {
 			result["matches"] = verified
@@ -497,7 +521,7 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 			return false
 		}
 		if !m.eligible(s) || !s.permits(h.Path) {
-			if search && s != m.primary {
+			if search && s.primary == nil {
 				continue
 			}
 			clear(result)
@@ -505,14 +529,8 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 		}
 		rev, ok := revisions[s]
 		if !ok {
-			if s.Kind == "git" && m.scope != nil {
-				heads[s] = s.snapshotHead()
-				if heads[s] == nil {
-					continue
-				}
-			}
 			var err error
-			rev, err = s.revision(ctx)
+			rev, err = m.version(ctx, s)
 			if ctx.Err() != nil {
 				return partial()
 			}
@@ -542,13 +560,15 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 			}
 		}
 		if version == h.Version {
+			if search {
+				m.hits[h.Match-1] = h
+			}
 			verified = append(verified, h)
 		}
 	}
 	if ctx.Err() != nil {
 		return partial()
 	}
-	verified = m.retainVerified(verified, heads, search)
 	if len(verified) != len(hits) {
 		clear(result)
 		if search {
@@ -560,24 +580,4 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 		}
 	}
 	return m.registry.current()
-}
-
-// Check the staged candidates together after the last slow Git operation.
-// Prior provider dependencies stay attached even if a new hit drops out.
-func (m *memoryLookup) retainVerified(hits []memoryHit, heads map[*memorySource]*gitHeadSnapshot, search bool) []memoryHit {
-	kept := hits[:0]
-	for _, h := range hits {
-		if ref, ok := m.refs[h.source]; ok && m.scope != nil && h.source != m.primary {
-			ref.head = heads[h.source]
-			if !ref.valid() {
-				continue
-			}
-			m.scope.retainReference(ref)
-		}
-		if search {
-			m.hits[h.Match-1] = h
-		}
-		kept = append(kept, h)
-	}
-	return kept
 }

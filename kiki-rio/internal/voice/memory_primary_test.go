@@ -27,7 +27,7 @@ func primarySearch(t *testing.T, r *memoryRegistry, query string, want int) *mem
 	m := r.lookup("")
 	out := m.call(t.Context(), "memory_search", `{"query":"`+query+`"}`)
 	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
-	if !turn.bindPrimary() || !m.verifyReply(t.Context(), out) || len(m.hits) != want || want > 0 && m.hits[0].source == nil {
+	if !turn.bindSources() || !m.verifyReply(t.Context(), out) || len(m.hits) != want || want > 0 && m.hits[0].source == nil {
 		t.Fatalf("search %s: %v", query, out)
 	}
 	return turn
@@ -133,7 +133,7 @@ func TestMemorySharedPending(t *testing.T) {
 	m := r.lookup("")
 	out := m.call(t.Context(), "memory_search", `{"query":"bench","source":"notes"}`)
 	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
-	if !turn.bindPrimary() || !m.verifyReply(t.Context(), out) || len(m.hits) != 1 || m.hits[0].Source != "notes" {
+	if !turn.bindSources() || !m.verifyReply(t.Context(), out) || len(m.hits) != 1 || m.hits[0].Source != "notes" {
 		t.Fatal(out)
 	}
 	delayed := m.call(t.Context(), "memory_read", `{"match":1}`)
@@ -159,7 +159,7 @@ func TestMemoryReconciledSecondary(t *testing.T) {
 	turn := service.admitMemory(&inputLease{})
 	m := turn.lookup
 	out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
-	if !turn.bindPrimary() || !m.verifyReply(t.Context(), out) || len(m.hits) != 1 {
+	if !turn.bindSources() || !m.verifyReply(t.Context(), out) || len(m.hits) != 1 {
 		t.Fatal(out)
 	}
 	delayed := m.call(t.Context(), "memory_read", `{"match":1}`)
@@ -186,7 +186,7 @@ func TestMemoryReconciledSecondary(t *testing.T) {
 		t.Fatal("expired Activity scope reused")
 	}
 	result := fresh.lookup.call(t.Context(), "memory_search", `{"query":"bench"}`)
-	if !fresh.bindPrimary() || !fresh.lookup.verifyReply(t.Context(), result) || len(fresh.lookup.hits) != 0 {
+	if !fresh.bindSources() || !fresh.lookup.verifyReply(t.Context(), result) || len(fresh.lookup.hits) != 0 {
 		t.Fatal("fresh Activity lookup failed")
 	}
 }
@@ -204,64 +204,48 @@ func TestMemoryWorktreeLocalHead(t *testing.T) {
 		t.Fatal("repeated read lost or duplicated dependency", out)
 	}
 	memoryGit(t, root, "commit", "--allow-empty", "-qm", "advance")
-	if turn.scope.valid() {
-		t.Fatal("worktree ref advanced")
+	if !turn.scope.valid() || turn.scope.reusable(r.snapshot(t.Context(), "", false)) {
+		t.Fatal("worktree ref refresh")
 	}
 	primarySearch(t, r, "bench", 1)
 }
 
-func TestMemoryStagedSecondaryHits(t *testing.T) {
-	a, b := primaryFixture(t), primaryFixture(t)
-	a.Kind, a.ID, a.Branch = "git", "blue", ""
-	b.Kind, b.ID, b.Branch = "git", "green", ""
-	r := memoryFixture(t, a, b)
+func TestMemoryPinnedTurn(t *testing.T) {
+	p := primaryFixture(t)
+	notes := &memorySource{ID: "notes", Kind: "git", Root: p.Root}
+	r := memoryFixture(t, p, notes)
 	r.Limits.Millis = 60000
-	m := r.lookup("")
-	m.scope = &memoryScope{registry: r}
+	base := memoryGit(t, p.Root, "rev-parse", "HEAD")
+	pins := r.snapshot(t.Context(), "", false)
+	update := func(text string) {
+		memoryWrite(t, filepath.Join(p.Root, "guide.md"), text)
+		memoryGit(t, p.Root, "commit", "-qam", text)
+	}
+	update("external edit")
+	service := &voiceService{memory: r, config: serviceConfig{mode: "general"}}
+	turn := service.admitMemory(&inputLease{memoryPins: pins})
+	m := turn.lookup
 	out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
-	hits := out["matches"].([]memoryHit)
-	if len(hits) != 2 {
+	update("supporting task")
+	if !turn.bindSources() || !m.verifyReply(t.Context(), out) || len(m.hits) != 2 {
 		t.Fatal(out)
 	}
-	clear(m.hits)
-	heads := map[*memorySource]*gitHeadSnapshot{}
-	heads[hits[0].source] = hits[0].source.snapshotHead()
-	memoryGit(t, hits[0].source.Root, "commit", "--allow-empty", "-qm", "advance")
-	heads[hits[1].source] = hits[1].source.snapshotHead()
-	kept := m.retainVerified(hits, heads, true)
-	if len(kept) != 1 || kept[0].Match != 2 || m.hits[0] != (memoryHit{}) || !m.scope.valid() {
-		t.Fatal(kept)
+	for i, h := range m.hits {
+		if h.Version != base {
+			t.Fatal("mixed revisions", h)
+		}
+		read := m.call(t.Context(), "memory_read", fmt.Sprintf(`{"match":%d}`, i+1))
+		update(fmt.Sprintf("advance %d", i))
+		if !m.verifyReply(t.Context(), read) || read["text"] != "red bench" {
+			t.Fatal(read)
+		}
 	}
-}
-
-func TestMemorySecondaryPartialReply(t *testing.T) {
-	a, b := primaryFixture(t), primaryFixture(t)
-	a.Kind, a.ID, a.Branch = "git", "blue", ""
-	b.Kind, b.ID, b.Branch = "git", "green", ""
-	r := memoryFixture(t, a, b)
-	r.Limits.Millis = 60000
-	m := r.lookup("")
-	out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
-	if len(m.hits) != 2 {
-		t.Fatal(out)
+	action := providerAction{dispatch: &providerDispatch{inherited: turn.scope}}
+	update("queued")
+	if !action.memoryValid() || !turn.scope.valid() || turn.scope.reusable(r.snapshot(t.Context(), "", false)) {
+		t.Fatal("wrong delivery or next-turn eligibility")
 	}
-	memoryGit(t, a.Root, "commit", "--allow-empty", "-qm", "change")
-	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
-	if !turn.bindPrimary() || !m.verifyReply(t.Context(), out) || out["partial"] != true {
-		t.Fatal(out)
-	}
-	hits := out["matches"].([]memoryHit)
-	if len(hits) != 1 || hits[0].Source != "green" || m.hits[0] != (memoryHit{}) || !turn.scope.valid() {
-		t.Fatal(out, m.hits)
-	}
-	memoryGit(t, a.Root, "commit", "--allow-empty", "-qm", "unrelated")
-	if !turn.scope.valid() {
-		t.Fatal("filtered match retained")
-	}
-	memoryGit(t, b.Root, "commit", "--allow-empty", "-qm", "observed")
-	if turn.scope.valid() {
-		t.Fatal("verified match lost revision binding")
-	}
+	primarySearch(t, r, "queued", 2)
 }
 
 func TestMemorySecondaryRefStorage(t *testing.T) {
@@ -291,8 +275,8 @@ func TestMemorySecondaryRefStorage(t *testing.T) {
 			r := memoryFixture(t, s)
 			turn := primarySearch(t, r, "bench", 1)
 			memoryGit(t, s.Root, "commit", "--allow-empty", "-qm", "advance")
-			if turn.scope.valid() {
-				t.Fatal("queued result survived HEAD change")
+			if !turn.scope.valid() || turn.scope.reusable(r.snapshot(t.Context(), "", false)) {
+				t.Fatal("HEAD change timing")
 			}
 			primarySearch(t, r, "bench", 1)
 		})
@@ -309,16 +293,16 @@ func TestMemoryObservedRevision(t *testing.T) {
 	lookup := r.lookup("")
 	result := lookup.call(t.Context(), "memory_search", `{"source":"notes","query":"bench"}`)
 	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: lookup}
-	if !turn.bindPrimary() || !lookup.verifyReply(t.Context(), result) || len(lookup.hits) != 1 || turn.scope.primary != nil {
+	if !turn.bindSources() || !lookup.verifyReply(t.Context(), result) || len(lookup.hits) != 1 || len(*turn.scope.references.Load()) != 1 {
 		t.Fatal(result)
 	}
 	memoryGit(t, other.Root, "commit", "--allow-empty", "-qm", "unrelated")
-	if !turn.scope.valid() {
+	if !turn.scope.reusable(r.snapshot(t.Context(), "", false)) {
 		t.Fatal("unrelated checkout invalidated result")
 	}
 	memoryGit(t, p.Root, "rm", "guide.md")
 	memoryGit(t, p.Root, "commit", "-qm", "external deletion")
-	if turn.scope.valid() {
+	if !turn.scope.valid() || turn.scope.reusable(r.snapshot(t.Context(), "", false)) {
 		t.Fatal("stale Secondary answer")
 	}
 	fresh := r.lookup("")
@@ -334,7 +318,7 @@ func TestMemoryReconciledRewind(t *testing.T) {
 	r := memoryFixture(t, p)
 	src := r.Sources[0]
 	turn := primarySearch(t, r, "bench", 1)
-	base := turn.scope.revision
+	base := turn.lookup.hits[0].Version
 	delayed := turn.lookup.call(t.Context(), "memory_read", `{"match":1}`)
 	w, err := src.withdraw(t.Context(), base, "guide.md", "")
 	if err != nil {
@@ -387,7 +371,7 @@ func TestMemoryDetachedSecondary(t *testing.T) {
 		t.Fatal(err)
 	}
 	memoryWrite(t, filepath.Join(linked, ".git"), string(pointer))
-	if _, err := r.Sources[1].revision(t.Context()); err == nil || turn.scope.valid() {
+	if _, err := r.Sources[1].revision(t.Context()); err == nil || turn.scope.reusable(r.snapshot(t.Context(), "", false)) {
 		t.Fatal("switched worktree within same repository")
 	}
 }
@@ -405,7 +389,7 @@ func TestMemorySecondaryPointer(t *testing.T) {
 	turn := primarySearch(t, memoryFixture(t, s), "bench", 1)
 	other := primaryFixture(t)
 	memoryWrite(t, filepath.Join(linked, ".git"), "gitdir: "+filepath.ToSlash(filepath.Join(other.Root, ".git"))+"\n")
-	if turn.scope.valid() {
+	if turn.scope.reusable(turn.scope.registry.snapshot(t.Context(), "", false)) {
 		t.Fatal("retargeted checkout retained")
 	}
 }
@@ -445,7 +429,7 @@ func TestMemoryPrimaryGuard(t *testing.T) {
 		turn := primarySearch(t, memoryFixture(t, p), "bench", 1)
 		other := primaryFixture(t)
 		memoryWrite(t, filepath.Join(linked, ".git"), "gitdir: "+filepath.ToSlash(filepath.Join(other.Root, ".git"))+"\n")
-		if turn.scope.valid() {
+		if turn.scope.reusable(turn.scope.registry.snapshot(t.Context(), "", false)) {
 			t.Fatal("old checkout still eligible")
 		}
 	})
@@ -491,7 +475,7 @@ func TestMemoryPrimaryGuard(t *testing.T) {
 		m := r.lookup("")
 		list := m.call(t.Context(), "memory_list", "{}")
 		turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
-		if !turn.bindPrimary() || len(list["sources"].([]object)) != 1 {
+		if !turn.bindSources() || len(list["sources"].([]object)) != 1 {
 			t.Fatal(list)
 		}
 		_, err := r.Sources[0].withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "guide.md", "")
@@ -505,7 +489,7 @@ func TestMemoryPrimaryGuard(t *testing.T) {
 		turn := primarySearch(t, r, "added", 0)
 		memoryWrite(t, filepath.Join(p.Root, "guide.md"), "added")
 		memoryGit(t, p.Root, "commit", "-qam", "sync")
-		if turn.scope.valid() {
+		if !turn.scope.valid() || turn.scope.reusable(r.snapshot(t.Context(), "", false)) {
 			t.Fatal("replayed empty result")
 		}
 	})
@@ -546,8 +530,8 @@ func TestMemoryPrimarySync(t *testing.T) {
 	}
 	memoryWrite(t, filepath.Join(root, "guide.md"), "green clock")
 	memoryGit(t, root, "commit", "-qam", "user edit")
-	if history.restore(t.Context(), nil) == nil || turn.scope.valid() || turn.lookup.verifyReply(t.Context(), result) || result["text"] != nil {
-		t.Fatal("replayed a stale result")
+	if history.scope.reusable(r.snapshot(t.Context(), "", false)) || !turn.scope.valid() || !turn.lookup.verifyReply(t.Context(), result) || result["text"] != "red bench" {
+		t.Fatal("external edit changed the current turn or failed to retire history")
 	}
 	if h := s.workingHistory(op); strings.Contains(h.text, "red") || !strings.Contains(h.text, "other") {
 		t.Fatal(h)
@@ -567,7 +551,7 @@ func TestMemoryPrimarySync(t *testing.T) {
 	}
 	freshTurn := s.admitMemory(&inputLease{})
 	freshTurn.lookup.call(t.Context(), "memory_search", `{"query":"silver lamp"}`)
-	if !freshTurn.bindPrimary() || freshTurn.scope.primary == nil {
+	if !freshTurn.bindSources() || freshTurn.scope.references.Load() == nil {
 		t.Fatal("fresh lookup")
 	}
 	s.recordExchange(transcript("silver lamp"), freshTurn.scope, 1)
@@ -587,10 +571,10 @@ func TestMemoryPrimarySync(t *testing.T) {
 	memoryGit(t, root, "rm", "guide.md")
 	memoryGit(t, root, "commit", "-qm", "delete")
 	memoryGit(t, clone, "pull", "--ff-only")
-	if (providerAction{dispatch: &providerDispatch{inherited: replacement.scope}}).memoryValid() {
+	if replacement.scope.reusable(r.snapshot(t.Context(), "", false)) {
 		t.Fatal("stale provider dispatch")
 	}
-	if delayed.scope.valid() || delayed.lookup.call(t.Context(), "memory_read", `{"match":1}`)["text"] != nil {
+	if !delayed.scope.valid() || delayed.lookup.call(t.Context(), "memory_read", `{"match":1}`)["text"] != "silver lamp" {
 		t.Fatal("stale match")
 	}
 	primarySearch(t, fresh, "silver lamp", 0)
@@ -673,7 +657,7 @@ func TestMemoryPrimaryAccess(t *testing.T) {
 		p.Permission = permission
 		r := memoryFixture(t, p)
 		turn := primarySearch(t, r, "bench", 1)
-		if _, err := r.Sources[0].withdraw(t.Context(), turn.scope.revision, "guide.md", ""); err == nil {
+		if _, err := r.Sources[0].withdraw(t.Context(), turn.lookup.hits[0].Version, "guide.md", ""); err == nil {
 			t.Fatal("read-only mutation")
 		}
 	}
@@ -685,7 +669,7 @@ func TestMemoryPrimaryAccess(t *testing.T) {
 	r := memoryFixture(t, p)
 	old := r.Sources[0]
 	turn := primarySearch(t, r, "bench", 1)
-	w, err := old.withdraw(t.Context(), turn.scope.revision, "guide.md", "")
+	w, err := old.withdraw(t.Context(), turn.lookup.hits[0].Version, "guide.md", "")
 	if err != nil {
 		t.Fatal(err)
 	}

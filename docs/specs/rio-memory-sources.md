@@ -28,7 +28,7 @@ An independently enabled Secondary can still supply the same material.
 Invalidate handles, pending work, queued answers and derived context from
 the changed grant. Never transfer those results to another source ID.
 Recheck the selected checkout at the next source validation after a move.
-A fresh lookup reflects external file changes or the last synced Git revision.
+Refresh plain files on lookup and Git commits at the start of each turn.
 Reading never copies anything to Primary or authorizes a write.
 
 Settings supply preferences. Only a current, qualified observation from the
@@ -64,7 +64,7 @@ confirmation checks still apply.
 3. **Read** (`memory_read`) returns the selected match or a narrower range. Resolve only a regular
    Markdown file inside the granted root and path set. Reject absolute paths,
    traversal, link escapes and changes of file identity during access.
-   Check the exact generation, path, current version and range together.
+   Check generation, path, range and the turn's commit or live file digest.
    On mismatch discard the result and search again within budget. Never
    silently substitute the new text. Cite the source, relative path, version
    and section or range actually used.
@@ -115,12 +115,20 @@ host can use the same synced branch. The working tree, other branches, old
 revisions and local recovery records never supply context. Reserve hidden
 paths and folders named `inbox`, `drafts` or `pending` for unpublished work.
 
-Use the same source grant, registration, permitted path and current commit
-for discovery and reads. Rebuild matches from Git each turn. Bind any answer,
-summary or injected context derived from Primary to that commit. On a change
-or unverifiable state, discard delayed results and withhold dependent history,
-queued speech and provider context. A provider with stale items must retire
-before accepting another turn. Unrelated history remains eligible.
+Resolve local Git commits at startup and again for relevant sources at the
+start of each turn. Pin one commit per source for discovery, search, follow-up
+reads, inference and delivery. Direct Git edits and ordinary Supporting Task
+updates take effect next turn after local sync. Even if a branch moves during
+a search, finish that turn and its queued or streaming audio on the original
+snapshot. After a failed sync, use the last verified local commit only while
+the checkout, registration, grants and recovery state remain valid.
+
+Before reuse, compare each retained answer, summary and provider context
+with the new turn's commits. Withhold stale derivatives and retire a provider
+with stale items before admitting the next input. Preserve unrelated history.
+Disable, revoked access and explicit Rio correction or forgetting immediately
+stop affected work and queued output. Writes always check the live branch
+and current permissions, including on retry.
 
 Read Only permits lookup. Read Write also permits changes. Several sources
 may be writable. Only an enabled Read Write Primary qualifies for autonomous
@@ -167,7 +175,7 @@ Start without Primary.
 | Replace a source after preparing context, then choose New Conversation. | The prepared text cannot be sent. The new Conversation starts without any earlier exchanges. |
 | Ask for Green in the Activity, then ask for Blue. | Green is undiscoverable. Blue can supply “blue bench” at B. No unrelated tool returns. |
 | Supply an empty source, repeat a call ID or read a withheld Blue match. | None can return a new result from a document. A new call can read a verified Green match within its range. |
-| Advance G after search, then replace Green under the same ID at G. | Neither the stale revision nor the retired generation can satisfy the original read. |
+| Advance G after search, during inference or during playback. | Follow-up reads and delivery stay on G. The next turn sees the new commit and excludes prior model context. Replacing the registration immediately retires the old handle. |
 | Use a local copy and edit line 4, request beyond the hit, or follow a link outside the root. | Digest, range and containment failures each yield no text. |
 | Disconnect Green or exhaust the byte budget. | Mark incomplete coverage. A verified Blue hit remains usable within budget. |
 | Switch Activity or revoke Blue during retrieval. Join client B during playback in a separate run. Reconnect A and deliver an old reply. | No expired model input, output, replay, log content or provider reuse. B gets no earlier Activity excerpt. Ordinary conversation survives. |

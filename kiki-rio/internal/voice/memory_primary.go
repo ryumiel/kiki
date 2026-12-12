@@ -61,11 +61,11 @@ type primaryStore struct {
 // Resolve the small Git pointer files again at use, including for a
 // linked worktree. Checking the two directories separately misses retargeting.
 func (s *memorySource) checkoutBound() bool {
-	admin, info, _ := checkoutIdentity(s.Root, s.Kind == "directory")
+	admin, info := checkoutIdentity(s.Root, s.Kind == "directory")
 	return admin != nil && s.checkoutInfo != nil && os.SameFile(admin, s.checkoutInfo) && info != nil && s.commonInfo != nil && os.SameFile(info, s.commonInfo)
 }
 
-func checkoutIdentity(root string, allowParent bool) (fs.FileInfo, fs.FileInfo, string) {
+func checkoutIdentity(root string, allowParent bool) (fs.FileInfo, fs.FileInfo) {
 	dir := filepath.Join(root, ".git")
 	info, err := os.Lstat(dir)
 	for allowParent && os.IsNotExist(err) && filepath.Dir(root) != root {
@@ -74,38 +74,37 @@ func checkoutIdentity(root string, allowParent bool) (fs.FileInfo, fs.FileInfo, 
 		info, err = os.Lstat(dir)
 	}
 	if err != nil {
-		return nil, nil, ""
+		return nil, nil
 	}
 	if info.Mode().IsRegular() {
 		data, err := readMetadata(dir, 32768)
 		name, ok := strings.CutPrefix(strings.TrimRight(string(data), "\r\n"), "gitdir: ")
 		if err != nil || !ok || name == "" {
-			return nil, nil, ""
+			return nil, nil
 		}
 		dir = resolveGitPath(root, name)
 	} else if !info.IsDir() {
-		return nil, nil, ""
+		return nil, nil
 	}
-	adminPath := dir
 	admin, err := os.Stat(dir)
 	if err != nil || !admin.IsDir() {
-		return nil, nil, ""
+		return nil, nil
 	}
 	data, err := readMetadata(filepath.Join(dir, "commondir"), 32768)
 	if err == nil {
 		name := strings.TrimRight(string(data), "\r\n")
 		if name == "" {
-			return nil, nil, ""
+			return nil, nil
 		}
 		dir = resolveGitPath(dir, name)
 	} else if !os.IsNotExist(err) {
-		return nil, nil, ""
+		return nil, nil
 	}
 	info, err = os.Stat(dir)
 	if err != nil {
-		return nil, nil, ""
+		return nil, nil
 	}
-	return admin, info, adminPath
+	return admin, info
 }
 
 func resolveGitPath(dir, name string) string {
@@ -141,8 +140,7 @@ func primaryPath(path string) bool {
 	return true
 }
 
-// Delivery can run on every audio frame. Check the files backend directly
-// without starting Git or scanning the object store on the voice loop.
+// Writes compare the live branch even when the conversation pinned an older commit.
 func (s *memorySource) primaryCurrent(rev string) bool {
 	return s.primary != nil && !s.primary.failed.Load() && s.primaryHead(rev) && s.unblocked()
 }
@@ -164,100 +162,10 @@ func (s *memorySource) primaryHead(rev string) bool {
 	if err != nil || !os.SameFile(info, s.primary.identity) || !s.checkoutBound() {
 		return false
 	}
-	return s.refMatches("refs/heads/"+s.Branch, rev)
-}
-
-// Git resolves Secondary HEAD at reply verification. Pin the metadata
-// around that read so queued delivery needs neither a Git process nor a
-// scan of packed refs. Git replaces the table list on reftable updates.
-type gitHeadSnapshot map[string]fs.FileInfo
-
-func (h gitHeadSnapshot) watch(path string) bool {
-	info, err := os.Lstat(path)
-	if err != nil && !os.IsNotExist(err) || info != nil && !info.Mode().IsRegular() {
-		return false
-	}
-	h[path] = info
-	return true
-}
-
-func (h gitHeadSnapshot) current() bool {
-	for path, prior := range h {
-		now, err := os.Lstat(path)
-		if prior == nil && os.IsNotExist(err) {
-			continue
-		}
-		if err != nil || prior == nil || !os.SameFile(now, prior) || now.Size() != prior.Size() || !now.ModTime().Equal(prior.ModTime()) {
-			return false
-		}
-	}
-	return true
-}
-
-func (s *memorySource) snapshotHead() *gitHeadSnapshot {
-	h := gitHeadSnapshot{}
-	path := filepath.Join(s.adminPath, "HEAD")
-	tables := filepath.Join(s.common, "reftable", "tables.list")
-	if !h.watch(path) || !h.watch(tables) {
-		return nil
-	}
-	if h[tables] != nil {
-		if !h.watch(filepath.Join(s.adminPath, "reftable", "tables.list")) {
-			return nil
-		}
-		return &h
-	}
-	for range 6 {
-		data, err := readMetadata(path, 32768)
-		if err != nil {
-			return nil
-		}
-		ref, symbolic := strings.CutPrefix(strings.TrimSpace(string(data)), "ref: ")
-		if !symbolic {
-			return &h
-		}
-		if !strings.HasPrefix(ref, "refs/") || !memoryPath(ref) {
-			return nil
-		}
-		// Git keeps these loose refs private to each linked worktree.
-		root := s.common
-		if strings.HasPrefix(ref, "refs/worktree/") || strings.HasPrefix(ref, "refs/bisect/") || strings.HasPrefix(ref, "refs/rewritten/") {
-			root = s.adminPath
-		}
-		path = filepath.Join(root, ref)
-		if !h.watch(path) {
-			return nil
-		}
-		if h[path] == nil {
-			if !h.watch(filepath.Join(s.common, "packed-refs")) {
-				return nil
-			}
-			return &h
-		}
-	}
-	return nil
-}
-
-func (s *memorySource) refMatches(ref, rev string) bool {
-	data, err := s.metadata(ref, 128)
-	if err == nil {
-		return strings.TrimSpace(string(data)) == rev
-	}
-	if !os.IsNotExist(err) {
-		return false
-	}
-	data, err = s.metadata("packed-refs", 1<<20)
-	if err != nil {
-		return false
-	}
-	for line := range bytes.SplitSeq(data, []byte{'\n'}) {
-		if string(line) == rev+" "+ref {
-			// Loose refs take precedence, including one installed during this read.
-			_, err = os.Lstat(filepath.Join(s.common, ref))
-			return os.IsNotExist(err)
-		}
-	}
-	return false
+	ctx, cancel := context.WithTimeout(context.Background(), generationTimeout)
+	defer cancel()
+	current, err := s.git(ctx, 128, "rev-parse", "--verify", "refs/heads/"+s.Branch+"^{commit}")
+	return err == nil && strings.TrimSpace(string(current)) == rev
 }
 
 func (s *memorySource) metadata(name string, limit int64) ([]byte, error) {
@@ -320,7 +228,7 @@ func syncPrimaryDirectory(path string) error {
 }
 
 func (s *memorySource) maintainable() bool {
-	return s.primary != nil && s.readable() && s.Permission == "read_write" && s.primary.registry.current()
+	return s.primary != nil && !s.Disabled && s.Permission == "read_write" && s.primary.registry.current()
 }
 
 func (s *memorySource) withdraw(ctx context.Context, base, path, replacement string) (primaryWithdrawal, error) {
