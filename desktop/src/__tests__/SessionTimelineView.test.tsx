@@ -592,6 +592,39 @@ describe("SessionTimelineView — search", () => {
 });
 
 describe("SessionTimelineView — historical events", () => {
+  it("includes the latest persisted event on page one and displays both pages chronologically", async () => {
+    const records = Array.from({ length: 60 }, (_, index) => ({
+      timestamp_ms: 60 - index,
+      kind: "Error" as const,
+      message: `record ${60 - index}`,
+    }));
+    vi.mocked(getSessionEvents)
+      .mockResolvedValueOnce(records.slice(0, 50))
+      .mockResolvedValueOnce(records.slice(50));
+
+    render(<SessionTimelineView />);
+    const summaries = () =>
+      screen
+        .getAllByText(/Historical.*Error: record/)
+        .map((row) => row.textContent);
+    const chronological = records
+      .reverse()
+      .map((record) => `[Historical] Error: ${record.message}`);
+    await screen.findByText(/Historical.*Error: record 60$/);
+    expect(getSessionEvents).toHaveBeenCalledWith(undefined, undefined, 0, 50);
+    expect(summaries()).toEqual(chronological.slice(10));
+
+    fireEvent.click(screen.getByText("Load more historical events"));
+    await screen.findByText(/Historical.*Error: record 1$/);
+    expect(getSessionEvents).toHaveBeenLastCalledWith(
+      undefined,
+      undefined,
+      50,
+      50,
+    );
+    expect(summaries()).toEqual(chronological);
+  });
+
   it("calls getSessionEvents on mount", async () => {
     const coreApi = await import("../core/coreApi");
     render(<SessionTimelineView />);

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 pub use kiki_desktop_contracts::activity::MODULE_FEATURE as FEATURE;
 pub(super) const REQUEST: &str = "client_activity_request";
-const MAX_CALLS: usize = 16;
+pub(super) const MAX_CALLS: usize = 16;
 const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RESULT_BYTES: usize = 4096;
 
@@ -80,6 +80,7 @@ pub(super) struct Owner {
     scope_revision: u64,
     replies: BTreeMap<i32, Request>,
     calls: BTreeMap<u64, Call>,
+    rejections: BTreeMap<u64, Value>,
 }
 
 impl Owner {
@@ -113,6 +114,7 @@ impl Owner {
         self.scope_revision = 0;
         self.activity_revision = None;
         self.calls.clear();
+        self.rejections.clear();
         for (_, request) in std::mem::take(&mut self.replies) {
             let _ = request
                 .reply
@@ -250,7 +252,7 @@ impl Owner {
         message: &Value,
         conversation: Option<&str>,
         publication: Option<(&str, &str)>,
-    ) -> Option<Value> {
+    ) -> Option<(u64, Value)> {
         let (owner, revision) = publication?;
         let module = self.module.as_ref()?;
         let id = message["call_id"].as_str()?.parse::<u64>().ok()?;
@@ -287,7 +289,7 @@ impl Owner {
             || message["activity_incarnation"].as_str() != self.incarnation.as_deref()
             || !module.capabilities.iter().any(|d| d["id"] == capability)
         {
-            return Some(rejected);
+            return Some((id, rejected));
         }
         let (send, result) = oneshot::channel();
         if module
@@ -300,7 +302,7 @@ impl Owner {
             })
             .is_err()
         {
-            return Some(rejected);
+            return Some((id, rejected));
         }
         self.calls.insert(
             id,
@@ -311,6 +313,15 @@ impl Owner {
             },
         );
         None
+    }
+
+    // Reserve one extra burst of MAX_CALLS even when all module slots are busy.
+    // On overflow keep older results and let Rio time out the newest rejection.
+    // Its ID remains consumed, so a replay cannot dispatch it after recovery.
+    pub(super) fn defer_rejection(&mut self, id: u64, frame: Value) {
+        if self.rejections.len() < MAX_CALLS {
+            self.rejections.insert(id, frame);
+        }
     }
 
     // Keep a ready result until the shared writer accepts it. A full control
@@ -339,11 +350,14 @@ impl Owner {
             }
             return Some((id, call.frame.clone()));
         }
-        None
+        self.rejections
+            .first_key_value()
+            .map(|(&id, frame)| (id, frame.clone()))
     }
 
-    pub(super) fn result_queued(&mut self, id: u64) {
+    pub(super) fn retire_result(&mut self, id: u64) {
         self.calls.remove(&id);
+        self.rejections.remove(&id);
     }
 }
 
@@ -373,7 +387,7 @@ mod tests {
             "conversation_id":"conversation","provider_id":"owner","publication_id":"publication",
             "activity_incarnation":"incarnation","definition_revision":"definition","scope_revision":"0",
             "call_id":id.to_string(),"capability_id":"status","read_only":true,"arguments":{}
-        }), Some("conversation"), Some(("owner", "publication")))
+        }), Some("conversation"), Some(("owner", "publication"))).map(|(_,frame)| frame)
     }
 
     #[test]
@@ -421,7 +435,7 @@ mod tests {
         for _ in 0..MAX_CALLS {
             let (id, expired) = owner.next_result().unwrap();
             assert_eq!(expired["result"], "unknown");
-            owner.result_queued(id);
+            owner.retire_result(id);
         }
         assert!(owner.next_result().is_none());
         assert!(call(&mut owner, MAX_CALLS + 2).is_none());
@@ -444,7 +458,7 @@ mod tests {
         assert_eq!(result["result"], "unknown");
         assert_eq!(result["publication_id"], "publication");
         assert_eq!(owner.next_result().unwrap(), (id, result));
-        owner.result_queued(id);
+        owner.retire_result(id);
         assert!(owner.next_result().is_none());
     }
 }
