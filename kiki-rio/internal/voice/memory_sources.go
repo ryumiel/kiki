@@ -43,6 +43,7 @@ type memorySource struct {
 	generation string
 	identity   fs.FileInfo
 	common     string
+	commonInfo fs.FileInfo
 }
 
 type memoryRegistry struct {
@@ -153,77 +154,44 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 		if err != nil {
 			return nil, errMemory
 		}
+		if s.common != "" {
+			s.commonInfo, err = os.Stat(s.common)
+			if err != nil {
+				return nil, errMemory
+			}
+		}
 		if s.Kind == "primary" && s.Branch != "" {
 			if _, err = s.git(ctx, 128, "check-ref-format", "refs/heads/"+s.Branch); err != nil {
 				return nil, errMemory
 			}
-			info, err := os.Stat(s.common)
-			if err != nil {
-				return nil, errMemory
-			}
-			s.primary = &primaryStore{identity: info, registry: r}
+			s.primary = &primaryStore{identity: s.commonInfo, registry: r}
 			if !s.checkoutBound() {
 				return nil, errMemory
 			}
 		}
 	}
-	r.detectOverlaps(ctx)
+	r.detectOverlaps()
 	return r, nil
 }
 
 // Duplicate material is advisory. Lookup and recovery use the selected
 // registration's own identity and grants, never this list.
-func (r *memoryRegistry) detectOverlaps(ctx context.Context) {
+func (r *memoryRegistry) detectOverlaps() {
 	roots := make([]string, len(r.Sources))
-	disabled := false
+	common := make([]fs.FileInfo, len(r.Sources))
 	for i, s := range r.Sources {
 		roots[i] = filepath.Clean(s.Root)
+		common[i] = s.commonInfo
 		if s.Disabled {
-			disabled = true
 			if real, err := filepath.EvalSymlinks(roots[i]); err == nil {
 				roots[i] = real
-			}
-		}
-	}
-	// Enabled checkouts can identify a disabled linked worktree without
-	// running Git in a disabled source. Offline registrations keep their path.
-	linked := make(map[string][]string)
-	if disabled {
-		for _, s := range r.Sources {
-			if s.Disabled || s.common == "" {
-				continue
-			}
-			if _, ok := linked[s.common]; ok {
-				continue
-			}
-			data, err := s.git(ctx, 1<<20, "worktree", "list", "--porcelain", "-z")
-			if err != nil {
-				continue
-			}
-			for field := range bytes.SplitSeq(data, []byte{0}) {
-				if path, ok := strings.CutPrefix(string(field), "worktree "); ok {
-					linked[s.common] = append(linked[s.common], filepath.FromSlash(path))
-				}
+				common[i] = checkoutIdentity(real, s.Kind == "directory")
 			}
 		}
 	}
 	for i, s := range r.Sources {
 		for j, other := range r.Sources[:i] {
-			shared := s.common != "" && other.common != "" && memoryOverlap(s.common, other.common)
-			if !shared && (s.Disabled || other.Disabled) {
-				for _, path := range linked[s.common] {
-					if memoryOverlap(path, roots[j]) {
-						shared = true
-						break
-					}
-				}
-				for _, path := range linked[other.common] {
-					if memoryOverlap(path, roots[i]) {
-						shared = true
-						break
-					}
-				}
-			}
+			shared := common[i] != nil && common[j] != nil && os.SameFile(common[i], common[j])
 			if shared || memoryOverlap(roots[i], roots[j]) {
 				r.overlaps = append(r.overlaps, [2]string{other.ID, s.ID})
 			}

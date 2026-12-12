@@ -26,7 +26,23 @@ type memoryHit struct {
 	source     *memorySource
 }
 
+type memoryReference struct {
+	source     *memorySource
+	generation string
+}
+
+func (ref memoryReference) valid() bool {
+	s := ref.source
+	info, err := os.Stat(s.Root)
+	if err != nil || !os.SameFile(info, s.identity) || !s.readable() || !s.checkoutBound() {
+		return false
+	}
+	gen, ok := s.recoveryGeneration()
+	return ok && gen == ref.generation
+}
+
 type memoryLookup struct {
+	refs     map[*memorySource]memoryReference
 	registry *memoryRegistry
 	sources  []*memorySource
 	left     memoryLimits
@@ -44,6 +60,16 @@ func (r *memoryRegistry) lookup(activity string) *memoryLookup {
 	m := &memoryLookup{registry: r, left: r.Limits, timeLeft: time.Duration(r.Limits.Millis) * time.Millisecond, visited: make(map[*memorySource]bool)}
 	for _, s := range r.Sources {
 		if s.readable() && s.Activity == activity {
+			if s.primary == nil && s.common != "" {
+				generation, ok := s.recoveryGeneration()
+				if !ok {
+					continue
+				}
+				if m.refs == nil {
+					m.refs = make(map[*memorySource]memoryReference)
+				}
+				m.refs[s] = memoryReference{s, generation}
+			}
 			m.sources = append(m.sources, s)
 		}
 	}
@@ -51,6 +77,11 @@ func (r *memoryRegistry) lookup(activity string) *memoryLookup {
 		return nil
 	}
 	return m
+}
+
+func (m *memoryLookup) eligible(s *memorySource) bool {
+	ref, ok := m.refs[s]
+	return s.readable() && (!ok || ref.valid())
 }
 
 func (m *memoryLookup) visit(s *memorySource) bool {
@@ -169,6 +200,10 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 			if !m.visit(s) {
 				return object{"sources": sources, "partial": true}
 			}
+			if !m.eligible(s) {
+				partial = true
+				continue
+			}
 			if s.primary != nil {
 				rev, err := s.revision(ctx)
 				if err != nil {
@@ -192,6 +227,9 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 	case "memory_read":
 		h := p.hit
 		src := h.source
+		if !m.eligible(src) {
+			return object{"error": "stale"}
+		}
 		rev, err := src.revision(ctx)
 		stale := object{"error": "stale"}
 		if err != nil || src.generation != h.Generation || rev != "" && rev != h.Version {
@@ -233,6 +271,10 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 			break
 		}
 		found = true
+		if !m.eligible(s) {
+			partial = true
+			continue
+		}
 		rev, err := s.revision(ctx)
 		if err != nil {
 			partial = true
@@ -397,6 +439,21 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 	ctx, cancel := context.WithTimeout(parent, m.timeLeft)
 	defer cancel()
 	defer func() { m.timeLeft -= time.Since(start) }()
+	if listed, ok := result["sources"].([]object); ok {
+		valid := listed[:0]
+		for _, entry := range listed {
+			for _, s := range m.sources {
+				if entry["source"] == s.ID && entry["generation"] == s.generation && m.eligible(s) {
+					valid = append(valid, entry)
+					break
+				}
+			}
+		}
+		if len(valid) != len(listed) {
+			result["sources"] = valid
+			result["partial"] = true
+		}
+	}
 	hits, search := result["matches"].([]memoryHit)
 	var verified []memoryHit
 	partial := func() bool {
@@ -429,7 +486,7 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 	verified = hits[:0]
 	for _, h := range hits {
 		s := h.source
-		if s == nil || h.Generation != s.generation || !s.permits(h.Path) {
+		if s == nil || h.Generation != s.generation || !m.eligible(s) || !s.permits(h.Path) {
 			clear(result)
 			return false
 		}

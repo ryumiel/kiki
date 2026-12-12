@@ -236,7 +236,7 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 		return cmp.Compare(exchangePhase(a), exchangePhase(b))
 	})
 	var lines []json.RawMessage
-	var references []*memorySource
+	var references []memoryReference
 	remaining := (16 << 10) - 1 // Include the enclosing JSON array and separators.
 	for i := len(events) - 1; i >= 0; i-- {
 		e := events[i]

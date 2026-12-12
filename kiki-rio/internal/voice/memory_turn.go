@@ -3,7 +3,6 @@ package voice
 import (
 	"context"
 	"maps"
-	"os"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -18,18 +17,15 @@ type memoryScope struct {
 	activity   string
 	audience   map[*voiceAttachment]bool
 	expired    atomic.Bool
-	references atomic.Pointer[[]*memorySource]
+	references atomic.Pointer[[]memoryReference]
 	primary    *memorySource
 	revision   string
 }
 
 // The voice owner extends dependencies. Writers and queued delivery see
 // immutable snapshots, including when an Activity retains the same scope.
-func (m *memoryScope) retainReference(s *memorySource) {
-	if s == nil || s.primary != nil || s.common == "" {
-		return
-	}
-	var refs []*memorySource
+func (m *memoryScope) retainReference(s memoryReference) {
+	var refs []memoryReference
 	if prior := m.references.Load(); prior != nil {
 		if slices.Contains(*prior, s) {
 			return
@@ -49,8 +45,7 @@ func (m *memoryScope) valid() bool {
 	}
 	if refs := m.references.Load(); refs != nil {
 		for _, s := range *refs {
-			info, err := os.Stat(s.Root)
-			if err != nil || !os.SameFile(info, s.identity) || !s.readable() {
+			if !s.valid() {
 				m.expired.Store(true)
 				return false
 			}
@@ -210,7 +205,9 @@ func (t *memoryTurn) bindPrimary() bool {
 		}
 	}
 	for _, hit := range m.hits {
-		t.scope.retainReference(hit.source)
+		if ref, ok := m.refs[hit.source]; ok {
+			t.scope.retainReference(ref)
+		}
 	}
 	return t.scope.valid()
 }

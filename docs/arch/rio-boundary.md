@@ -314,7 +314,9 @@ another source. Retained answers keep their original source dependencies.
 
 [Primary recovery](../../kiki-rio/internal/voice/memory_primary.go) keeps
 pending withdrawals in the host checkout's Git metadata, outside the
-searchable tree. Only the explicitly configured local branch supplies
+searchable tree. Reconciliation advances a local generation before releasing
+the hold. Shared checkout results retain that generation so a delayed
+answer cannot skip the entire withdrawal. Only the configured branch supplies
 Primary context. A branch change or pending withdrawal invalidates dependent
 provider items, queued delivery and history. Rio checks the branch ref at
 delivery without launching Git for each audio frame. Synchronization and

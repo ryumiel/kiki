@@ -20,6 +20,36 @@ import (
 // Local recovery belongs to the checkout's common Git directory. It survives
 // re-registration and linked worktrees but is never copied into a commit.
 const pendingName = "rio-primary-pending.json"
+const recoveryGenerationName = "rio-memory-generation"
+
+// Advance an opaque generation before clearing the hold. Even an answer
+// that never saw the pending file must not revive after reconciliation.
+func (s *memorySource) advanceRecoveryGeneration() error {
+	f, err := os.CreateTemp(s.common, "rio-generation-*")
+	if err != nil {
+		return errMemory
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(newConversationID())
+	if err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); e != nil || err != nil {
+		return errMemory
+	}
+	if err := os.Rename(f.Name(), filepath.Join(s.common, recoveryGenerationName)); err != nil {
+		return errMemory
+	}
+	return syncPrimaryDirectory(s.common)
+}
+
+func (s *memorySource) recoveryGeneration() (string, bool) {
+	data, err := s.metadata(recoveryGenerationName, 64)
+	if os.IsNotExist(err) {
+		return "", true
+	}
+	return string(data), err == nil && len(data) > 0
+}
 
 type primaryStore struct {
 	identity fs.FileInfo
@@ -31,33 +61,46 @@ type primaryStore struct {
 // Resolve the small Git pointer files again at use, including for a
 // linked worktree. Checking the two directories separately misses retargeting.
 func (s *memorySource) checkoutBound() bool {
-	dir := filepath.Join(s.Root, ".git")
+	info := checkoutIdentity(s.Root, s.Kind == "directory")
+	return info != nil && s.commonInfo != nil && os.SameFile(info, s.commonInfo)
+}
+
+func checkoutIdentity(root string, allowParent bool) fs.FileInfo {
+	dir := filepath.Join(root, ".git")
 	info, err := os.Lstat(dir)
+	for allowParent && os.IsNotExist(err) && filepath.Dir(root) != root {
+		root = filepath.Dir(root)
+		dir = filepath.Join(root, ".git")
+		info, err = os.Lstat(dir)
+	}
 	if err != nil {
-		return false
+		return nil
 	}
 	if info.Mode().IsRegular() {
 		data, err := readMetadata(dir, 32768)
 		name, ok := strings.CutPrefix(strings.TrimRight(string(data), "\r\n"), "gitdir: ")
 		if err != nil || !ok || name == "" {
-			return false
+			return nil
 		}
-		dir = resolveGitPath(s.Root, name)
+		dir = resolveGitPath(root, name)
 	} else if !info.IsDir() {
-		return false
+		return nil
 	}
 	data, err := readMetadata(filepath.Join(dir, "commondir"), 32768)
 	if err == nil {
 		name := strings.TrimRight(string(data), "\r\n")
 		if name == "" {
-			return false
+			return nil
 		}
 		dir = resolveGitPath(dir, name)
 	} else if !os.IsNotExist(err) {
-		return false
+		return nil
 	}
 	info, err = os.Stat(dir)
-	return err == nil && os.SameFile(info, s.primary.identity)
+	if err != nil {
+		return nil
+	}
+	return info
 }
 
 func resolveGitPath(dir, name string) string {
@@ -309,6 +352,9 @@ func (s *memorySource) reconcile(ctx context.Context, w primaryWithdrawal, confi
 		}
 	}
 	if current, err = s.pending(); err != nil || current != w || seen != w.Replacement || !s.primaryHead(confirmed) || ctx.Err() != nil {
+		return errMemory
+	}
+	if s.advanceRecoveryGeneration() != nil || !s.primaryHead(confirmed) || ctx.Err() != nil {
 		return errMemory
 	}
 	if err := os.Remove(filepath.Join(s.common, pendingName)); err != nil || syncPrimaryDirectory(s.common) != nil {

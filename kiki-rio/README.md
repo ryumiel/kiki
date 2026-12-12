@@ -330,7 +330,9 @@ default is enabled. Set `permission` to `read_only` (default) or explicitly
 grant `read_write`. Lookup never writes. Only a writable, enabled Primary
 is eligible for autonomous maintenance. Preserve `rio-primary-pending.json`
 in the common Git directory during recovery. A pending withdrawal blocks
-Primary until verified reconciliation. A fresh clone cannot recover local
+Primary until verified reconciliation. Keep `rio-memory-generation` in the
+same Git directory. This opaque local value invalidates older results from
+shared checkouts when the hold clears. A fresh clone cannot recover local
 unpublished changes.
 
 The example shows the defaults. Omit any limits to use their defaults.

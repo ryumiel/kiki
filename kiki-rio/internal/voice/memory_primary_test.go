@@ -145,6 +145,81 @@ func TestMemorySharedPending(t *testing.T) {
 	}
 }
 
+func TestMemoryReconciledSecondary(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	ref := &memorySource{ID: "notes", Kind: "git", Root: p.Root, Activity: "tour"}
+	r := memoryFixture(t, p, ref)
+	r.Limits.Millis = 60000
+	m := r.lookup("tour")
+	out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
+	if !turn.bindPrimary() || !m.verifyReply(t.Context(), out) || len(m.hits) != 1 {
+		t.Fatal(out)
+	}
+	delayed := m.call(t.Context(), "memory_read", `{"match":1}`)
+	provider := providerAction{dispatch: &providerDispatch{inherited: turn.scope}}
+	if !provider.memoryValid() || delayed["text"] == nil {
+		t.Fatal("initial answer")
+	}
+	src := r.Sources[0]
+	w, err := src.withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "guide.md", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryGit(t, p.Root, "rm", "guide.md")
+	memoryGit(t, p.Root, "commit", "-qm", "forget")
+	if err := src.reconcile(t.Context(), w, memoryGit(t, p.Root, "rev-parse", "HEAD")); err != nil {
+		t.Fatal(err)
+	}
+	// No scope or lookup check occurred during the entire hold.
+	if provider.memoryValid() || turn.scope.valid() || m.verifyReply(t.Context(), delayed) || delayed["text"] != nil {
+		t.Fatal("old answer revived")
+	}
+	if r.lookup("tour") == nil {
+		t.Fatal("new lookup blocked")
+	}
+}
+
+func TestMemorySecondaryPointer(t *testing.T) {
+	p := primaryFixture(t)
+	linked := filepath.Join(t.TempDir(), "linked")
+	memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
+	s := &memorySource{ID: "notes", Kind: "git", Root: linked, Disabled: true}
+	p.Disabled = true
+	if pairs := memoryFixture(t, p, s).overlaps; len(pairs) != 1 {
+		t.Errorf("missing disabled warning %v", pairs)
+	}
+	s.Disabled = false
+	turn := primarySearch(t, memoryFixture(t, s), "bench", 1)
+	other := primaryFixture(t)
+	memoryWrite(t, filepath.Join(linked, ".git"), "gitdir: "+filepath.ToSlash(filepath.Join(other.Root, ".git"))+"\n")
+	if turn.scope.valid() {
+		t.Fatal("retargeted checkout retained")
+	}
+}
+
+func TestMemorySecondaryListHold(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	ref := &memorySource{ID: "notes", Kind: "git", Root: p.Root, Activity: "tour"}
+	r := memoryFixture(t, p, ref)
+	m := r.lookup("tour")
+	out := m.call(t.Context(), "memory_list", "{}")
+	if len(out["sources"].([]object)) != 1 {
+		t.Fatal(out)
+	}
+	if _, err := r.Sources[0].withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "guide.md", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !m.verifyReply(t.Context(), out) || out["partial"] != true || len(out["sources"].([]object)) != 0 {
+		t.Fatal(out)
+	}
+	if after := m.call(t.Context(), "memory_list", "{}"); after["partial"] != true || len(after["sources"].([]object)) != 0 {
+		t.Fatal(after)
+	}
+}
+
 func TestMemoryPrimaryGuard(t *testing.T) {
 	t.Run("disabled offline", func(t *testing.T) {
 		p := &memorySource{ID: "away", Root: filepath.Join(t.TempDir(), "offline"), Branch: "main", Kind: "primary", Disabled: true}
