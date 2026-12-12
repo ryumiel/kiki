@@ -159,9 +159,12 @@ fn invalid_launch_target() -> io::Error {
 }
 
 pub(super) fn connector(app: &tauri::AppHandle, address: SocketAddr) -> ProtectedRioConnector {
+    use tauri::Manager;
+    let inbox = app.try_state::<crate::client_transport::VoiceInbox>().map(|s| s.inner().clone());
     let folder = desktop_rio_profile::folder(app).ok();
     Arc::new(move |admission| {
         let folder = folder.clone();
+        let inbox = inbox.clone();
         Box::pin(async move {
             let folder = folder.ok_or(ProtectedRioConnectError::ProfileUnavailable)?;
             let authenticated =
@@ -169,8 +172,7 @@ pub(super) fn connector(app: &tauri::AppHandle, address: SocketAddr) -> Protecte
                     .await
                     .map_err(|error| ProtectedRioConnectError::Transport(io::Error::other(error)))?
                     .map_err(connect_error)?;
-            IntegrationRioTls::from_authenticated(authenticated)
-                .map(|stream| Box::new(stream) as ProtectedRioStream)
+            IntegrationRioTls::paired(authenticated,inbox)
                 .map_err(ProtectedRioConnectError::Transport)
         })
     })
@@ -192,9 +194,20 @@ pub(super) struct IntegrationRioTls {
     prefix: Cursor<Vec<u8>>,
     alpn: ProtectedRioAlpn,
     shared_contract: Option<SharedServerContract>,
+    feedback: Option<kiki_runtime::protected_rio_transport::FeedbackSink>,
 }
 
 impl IntegrationRioTls {
+    pub(super) fn paired(
+        authenticated: AuthenticatedStream,
+        inbox: Option<crate::client_transport::VoiceInbox>,
+    ) -> io::Result<ProtectedRioStream> {
+        let feedback = authenticated.feedback_identity().zip(inbox).map(|(host, inbox)| inbox.sink(host));
+        let mut stream = Self::from_authenticated(authenticated)?;
+        stream.feedback = feedback;
+        Ok(Box::new(stream))
+    }
+
     pub(super) fn from_authenticated(authenticated: AuthenticatedStream) -> io::Result<Self> {
         let shared = authenticated.shared_conversation();
         let shared_contract = shared
@@ -214,11 +227,16 @@ impl IntegrationRioTls {
             prefix: Cursor::new(prefix),
             alpn,
             shared_contract,
+            feedback: None,
         })
     }
 }
 
 impl ProtectedRioIo for IntegrationRioTls {
+    fn feedback_sink(&self) -> Option<kiki_runtime::protected_rio_transport::FeedbackSink> {
+        self.feedback.clone()
+    }
+
     fn alpn(&self) -> ProtectedRioAlpn {
         self.alpn
     }

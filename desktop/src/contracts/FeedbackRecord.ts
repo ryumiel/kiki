@@ -2,7 +2,6 @@
 
 export type FeedbackRecord = {
   record_id: string;
-  path: string;
-  sha256: string;
-  bytes: number;
+  created_at: string;
+  title: string;
 };

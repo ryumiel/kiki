@@ -769,6 +769,13 @@ impl AuthenticatedStream {
         self.0.as_mut().expect("authenticated Rio stream owns TLS")
     }
 
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(super) fn feedback_identity(&self) -> Option<[u8; 32]> {
+        let peer = self.stream().get_ref().conn.peer_certificates()?.first()?;
+        let cert = ParsedCertificate::try_from(peer).ok()?;
+        Some(Sha256::digest(cert.subject_public_key_info().as_ref()).into())
+    }
+
     pub(super) fn shared_conversation(&self) -> bool {
         matches!(
             self.stream().get_ref().conn.alpn_protocol(),
