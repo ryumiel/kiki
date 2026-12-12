@@ -16,6 +16,9 @@
         { "$ref": "#/definitions/core_relay_result" },
         { "$ref": "#/definitions/core_relay_observation_validity" },
         { "$ref": "#/definitions/core_relay_notice" },
+        { "$ref": "#/definitions/character_subscribe" },
+        { "$ref": "#/definitions/character_answer" },
+        { "$ref": "#/definitions/character_leave" },
         { "$ref": "#/definitions/voice_select" },
         { "$ref": "#/definitions/shared_prompt_start" },
         {
@@ -110,6 +113,12 @@
         { "$ref": "#/definitions/core_relay_notice_scope" },
         { "$ref": "#/definitions/core_relay_notice_status" },
         { "$ref": "#/definitions/voice_select_reply" },
+        { "$ref": "#/definitions/character_offer" },
+        { "$ref": "#/definitions/character_ready" },
+        { "$ref": "#/definitions/character_closed" },
+        { "$ref": "#/definitions/character_playing" },
+        { "$ref": "#/definitions/character_audio" },
+        { "$ref": "#/definitions/character_drained" },
         { "$ref": "#/definitions/voice_state" },
         {
           "type": "object",
@@ -2736,6 +2745,181 @@
       "type": "string",
       "maxLength": 19,
       "pattern": "^(0|[1-9][0-9]{0,19})$"
+    },
+    "character_subscribe": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "character_subscribe"
+        },
+        "session_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "conversation_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "voice_revision": {
+          "$ref": "#/definitions/voice_revision"
+        }
+      },
+      "required": ["type", "session_id", "conversation_id", "voice_revision"],
+      "additionalProperties": false
+    },
+    "character_answer": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "character_answer"
+        },
+        "session_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "sdp": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 48000,
+          "pattern": "^v=0[\\s\\S]*a=candidate:"
+        }
+      },
+      "required": ["type", "session_id", "sdp"],
+      "additionalProperties": false
+    },
+    "character_leave": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "character_leave"
+        },
+        "session_id": {
+          "$ref": "#/definitions/conversation_id"
+        }
+      },
+      "required": ["type", "session_id"],
+      "additionalProperties": false
+    },
+    "character_offer": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "character_offer"
+        },
+        "session_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "sdp": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 48000,
+          "pattern": "^v=0[\\s\\S]*a=candidate:"
+        }
+      },
+      "required": ["type", "session_id", "sdp"],
+      "additionalProperties": false
+    },
+    "character_ready": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "character_ready"
+        },
+        "session_id": {
+          "$ref": "#/definitions/conversation_id"
+        }
+      },
+      "required": ["type", "session_id"],
+      "additionalProperties": false
+    },
+    "character_closed": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "character_closed"
+        },
+        "session_id": {
+          "$ref": "#/definitions/conversation_id"
+        }
+      },
+      "required": ["type", "session_id"],
+      "additionalProperties": false
+    },
+    "character_playing": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "character_playing"
+        },
+        "session_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "output_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        }
+      },
+      "required": ["type", "session_id", "output_id"],
+      "additionalProperties": false
+    },
+    "character_audio": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "character_audio"
+        },
+        "session_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "operation_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "output_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "start_sample": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647
+        },
+        "samples": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 480
+        }
+      },
+      "required": [
+        "type",
+        "session_id",
+        "operation_id",
+        "output_id",
+        "start_sample",
+        "samples"
+      ],
+      "additionalProperties": false
+    },
+    "character_drained": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "character_drained"
+        },
+        "session_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "output_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "final_samples": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        }
+      },
+      "required": ["type", "session_id", "output_id", "final_samples"],
+      "additionalProperties": false
     },
     "voice_select": {
       "type": "object",

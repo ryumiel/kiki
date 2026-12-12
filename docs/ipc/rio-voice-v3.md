@@ -491,6 +491,37 @@ voice device leaves the snapshot intact. Restarting the conversation clears
 the snapshot while preserving voice selection. Peers without handoff support
 continue to use the existing Start prompt field.
 
+### Character audio and video
+
+A protected General Frontend can offer `character-av/1` with `voice-handoff/1`.
+Rio discovers one service from the operator's `KIKI_CHARACTER_URL` (WSS with
+a trusted certificate) and `KIKI_CHARACTER_TOKEN` (at least 32 characters).
+Use `KIKI_CHARACTER_CA` for a dedicated PEM trust root. Keep credentials in
+the Rio process environment. Missing or invalid settings disable the feature.
+Only configure a trusted processor. It receives the response audio, final
+assistant transcript when available, and the device SDP including ICE candidates.
+
+The [shared schema](../../contracts/rio-shared-conversation-v1.schema.json)
+defines the additional messages. The current voice owner sends
+`character_subscribe` with the displayed conversation and voice revision and
+a fresh 32-digit lowercase hexadecimal session ID. Rio opens one authenticated
+WebSocket per output with the configured bearer token. It sends `open` with
+version 1 and that session ID. The service returns `offer`. Rio relays
+`character_offer` and converts the owner's `character_answer` to `answer`.
+Both SDPs include gathered ICE candidates. The service sends `ready` and Rio
+relays `character_ready`. The service sends WebRTC A/V directly to the owner.
+
+Rio selects a ready session at the first eligible General response frame.
+Other outputs keep Voice Only for their whole lifetime. Rio sends the
+service a speaking `context` and contiguous Voice v3 `output_audio` frames.
+The owner receives `character_audio` sample ranges instead of PCM. The
+service receives `output_done` with the original final count and optional
+`transcript`. No semantic intent is inferred from speech. Rio relays
+`playing` and `drained` as `character_playing` and `character_drained`.
+Only the device reports playback. A service drain cannot complete a turn.
+Leave, retirement and connection loss terminate this single-use session.
+Discard stale reports and media. Never replay a partial output on a new route.
+
 ### Command confirmation default
 
 The optional identifier `command-confirmation-default/1` allows a paired app
