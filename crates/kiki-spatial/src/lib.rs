@@ -16,6 +16,7 @@ static SCENE: Mutex<Scene> = Mutex::new(Scene {
     seq: 0,
     tick: 0,
     objects: Vec::new(),
+    history: Vec::new(),
 });
 pub fn enabled() -> bool {
     ENABLED.load(Ordering::Acquire)
@@ -34,6 +35,7 @@ struct Scene {
     seq: u64,
     tick: u64,
     objects: Vec<Object>,
+    history: Vec<(u64, Object)>,
 }
 #[derive(Clone, Debug)]
 pub struct Focus {
@@ -136,12 +138,20 @@ fn now() -> u64 {
 fn now() -> u64 {
     0
 }
+fn live_scene() -> Option<std::sync::MutexGuard<'static, Scene>> {
+    let s = SCENE.lock().ok()?;
+    #[cfg(windows)]
+    if !supervisor::current(s.epoch) {
+        return None;
+    }
+    Some(s)
+}
 pub fn pin() -> Option<Focus> {
-    SCENE.lock().ok()?.pin(now())
+    live_scene()?.pin(now())
 }
 pub fn answer(focus: Option<&Focus>) -> Value {
     focus
-        .and_then(|f| SCENE.lock().ok()?.answer(f, now()))
+        .and_then(|f| live_scene()?.answer(f, now()))
         .unwrap_or_else(|| json!({"state":"unavailable"}))
 }
 impl Scene {
@@ -181,11 +191,23 @@ impl Scene {
             .iter()
             .find(|o| o.id == f.object.id && o.class == f.object.class)
             .filter(|_| fresh(time, self.tick));
-        let obj = current.unwrap_or(&f.object);
+        let (at, obj) = if let Some(o) = current {
+            (self.tick, o)
+        } else if let Some((t, o)) = self
+            .history
+            .iter()
+            .rev()
+            .find(|(t, o)| *t >= f.at && o.id == f.object.id && o.class == f.object.class)
+        {
+            (*t, o)
+        } else {
+            (f.at, &f.object)
+        };
+        let age = time.checked_sub(at)?;
         Some(json!({
             "state":if current.is_some(){"current"}else{"last_seen"},
             "object_id":obj.id,"label":LABELS.get(obj.class as usize)?,"coco_index":obj.class,
-            "position_m":obj.xyz,"age_ms":time-if current.is_some(){self.tick}else{f.at}
+            "position_m":obj.xyz,"age_ms":age
         }))
     }
 }
@@ -261,6 +283,14 @@ mod wire {
             self.epoch = epoch;
             self.seq = seq;
             self.tick = wide(&r[16..]);
+            self.history.retain(|(t, prev)| {
+                self.tick.saturating_sub(*t) <= 30000 && !objects.iter().any(|o| o.id == prev.id)
+            });
+            self.history
+                .extend(objects.iter().cloned().map(|o| (self.tick, o)));
+            if self.history.len() > 64 {
+                self.history.drain(..self.history.len() - 64);
+            }
             self.objects = objects;
             true
         }
@@ -284,6 +314,12 @@ mod tests {
         let f = s.pin(210).unwrap();
         s.objects[0].id = 2;
         assert_eq!(s.answer(&f, 220).unwrap()["state"], "last_seen");
+        let mut moved = f.object.clone();
+        moved.xyz[0] = 0.125;
+        s.history.push((215, moved));
+        let last = s.answer(&f, 220).unwrap();
+        assert_eq!(last["age_ms"], 5);
+        assert_eq!(last["position_m"][0], 0.125);
         s.objects.push(f.object.clone());
         assert!(s.pin(220).is_none());
         assert_eq!(s.answer(&f, 220).unwrap()["object_id"], 1);

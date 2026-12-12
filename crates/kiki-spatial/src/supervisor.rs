@@ -69,6 +69,44 @@ impl Drop for Mapping {
         }
     }
 }
+// Queries must observe the producer even during a blocking worker read.
+fn matches_epoch(key: &str, epoch: u32) -> bool {
+    let name = HSTRING::from(format!("Local\\KikiSpatial-{key}"));
+    // Use a separate, scoped view and the same nonblocking mailbox lock.
+    unsafe {
+        let Ok(h) = OpenFileMappingW(FILE_MAP_ALL_ACCESS.0, false, &name) else {
+            return false;
+        };
+        let p = MapViewOfFile(h, FILE_MAP_ALL_ACCESS, 0, 0, LENGTH);
+        if p.Value.is_null() {
+            let _ = CloseHandle(h);
+            return false;
+        }
+        Mapping(h, p).access(|b| word(&b[4..]) == epoch) == Some(true)
+    }
+}
+pub(super) fn current(epoch: u32) -> bool {
+    enabled()
+        && epoch != 0
+        && env::var("KIKI_SPATIAL_SESSION").is_ok_and(|key| matches_epoch(&key, epoch))
+}
+
+#[test]
+fn origin_fence_does_not_need_worker_progress() {
+    let key = uuid::Uuid::new_v4().simple().to_string();
+    let mut map = Mapping::new(&key).unwrap();
+    map.access(|b| b[4..8].copy_from_slice(&1u32.to_le_bytes()))
+        .unwrap();
+    assert!(matches_epoch(&key, 1));
+    map.access(|b| {
+        assert!(!matches_epoch(&key, 1));
+        b[4..8].copy_from_slice(&2u32.to_le_bytes());
+    })
+    .unwrap();
+    assert!(!matches_epoch(&key, 1));
+    assert!(matches_epoch(&key, 2));
+}
+
 struct Worker(Child);
 impl Drop for Worker {
     fn drop(&mut self) {
