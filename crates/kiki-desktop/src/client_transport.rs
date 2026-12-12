@@ -6793,6 +6793,137 @@ mod managed_windows_tests {
         );
     }
 
+    fn exercise_catalog_withdrawal(withdraw_before_launch: bool) {
+        let root = tempfile::tempdir().unwrap();
+        let (exe, receipt) = compile_saved_probe(&root);
+        let release = root.path().join("release");
+        let slot = |value| json!({"type":"fixed","value":value});
+        let catalog = json!({"device":"Desk","programs":[{"id":"probe","description":"Record start",
+            "executable":exe,"allow_paired_invocation":true,"confirmation":"always","success":"completed",
+            "arguments":[slot(receipt.to_str().unwrap()),slot(release.to_str().unwrap()),slot("0")]}]});
+        std::fs::write(
+            root.path().join("commands.json"),
+            serde_json::to_vec(&catalog).unwrap(),
+        )
+        .unwrap();
+
+        let mut w = shared_settings_fixture(None);
+        w.device_work.set_catalog_root(root.path());
+        let hello = json!({"optional_features":[device_capabilities::FEATURE,device_capabilities::SAVED_PROGRAMS]});
+        w.device_capabilities.negotiate(true, &hello);
+        w.device_capabilities.negotiate_saved_commands(true, &hello);
+        ready_device_fixture(&mut w);
+        let provider = "22222222222222222222222222222222";
+        let publication = "33333333333333333333333333333333";
+        let accept = |w: &mut Worker, revision: &str| {
+            let p = frames(w, "capability_publish_v2").pop().unwrap();
+            w.receive(json!({"type":"capability_publish_reply","request_id":p["request_id"],"result":"ok","provider_id":provider,"publication_id":revision}));
+            w.receive(json!({"type":"capability_availability","conversation_id":SHARED_CONVERSATION,"providers":[{"provider_id":provider,"capabilities":p["capabilities"]}]}));
+        };
+        accept(&mut w, "11111111111111111111111111111111");
+        finish_file_reads(&mut w);
+        accept(&mut w, publication);
+
+        let invoke = |w: &mut Worker, rev: &str, id: &str| {
+            w.receive(
+                json!({"type":"capability_invoke","conversation_id":SHARED_CONVERSATION,
+                "provider_id":provider,"publication_id":rev,"capability_id":"probe",
+                "arguments":{},"call_id":id,"read_only":false}),
+            );
+        };
+        let starts =
+            || std::fs::read_to_string(receipt.with_extension("starts")).unwrap_or_default();
+        let finish_program = |w: &mut Worker| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while w.device_work.program_pending() {
+                assert!(Instant::now() < deadline);
+                w.poll_device_work();
+                thread::yield_now();
+            }
+        };
+        let pause = if withdraw_before_launch {
+            Some(w.device_work.pause_program_launch())
+        } else {
+            None
+        };
+        invoke(&mut w, publication, "1");
+        if let Some((entered, _)) = &pause {
+            entered.recv_timeout(Duration::from_secs(2)).unwrap();
+        } else {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !receipt.exists() || w.device_work.program_preparing() {
+                assert!(Instant::now() < deadline);
+                thread::yield_now();
+            }
+            assert_eq!(starts(), "1");
+            assert!(w.device_work.program_pending());
+        }
+
+        let manifest = root.path().join("commands.json");
+        let original = std::fs::read(&manifest).unwrap();
+        std::fs::remove_file(&manifest).unwrap();
+        w.device_work.scan_now();
+        w.poll_catalogs();
+        finish_file_reads(&mut w);
+        assert!(
+            !frames(&w, "capability_publish_v2").last().unwrap()["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| d["id"] == "probe")
+        );
+        accept(&mut w, "44444444444444444444444444444444");
+        std::fs::write(&manifest, original).unwrap();
+        w.device_work.scan_now();
+        w.poll_catalogs();
+        finish_file_reads(&mut w);
+        let restored = "55555555555555555555555555555555";
+        accept(&mut w, restored);
+        assert_eq!(w.device_capabilities.accepted_revision(), Some(restored));
+
+        std::fs::write(release, []).unwrap();
+        if let Some((_, resume)) = pause {
+            resume
+                .send(())
+                .expect("withdrawal and restoration must precede release");
+        }
+        finish_program(&mut w);
+        let replies = frames(&w, "capability_result");
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0]["publication_id"], publication);
+        if withdraw_before_launch {
+            assert_eq!(
+                starts(),
+                "",
+                "withdrawn call started under its old publication"
+            );
+            assert_eq!(replies[0]["reason"], "definition_changed_before_execution");
+        } else {
+            assert_eq!(replies[0]["result"], "executed");
+            assert_eq!(starts(), "1");
+            assert!(receipt.with_extension("finished").exists());
+            std::fs::remove_file(&receipt).unwrap();
+        }
+
+        invoke(&mut w, restored, "2");
+        finish_program(&mut w);
+        let replies = frames(&w, "capability_result");
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[1]["publication_id"], restored);
+        assert_eq!(replies[1]["result"], "executed");
+        assert_eq!(starts(), if withdraw_before_launch { "1" } else { "11" });
+    }
+
+    #[test]
+    fn catalog_withdrawal_cancels_pending_program_before_republication() {
+        exercise_catalog_withdrawal(true);
+    }
+
+    #[test]
+    fn catalog_withdrawal_preserves_already_committed_program() {
+        exercise_catalog_withdrawal(false);
+    }
+
     #[cfg(windows)]
     #[test]
     fn replay_saved_file_on_live_rio() {

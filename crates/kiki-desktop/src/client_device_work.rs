@@ -4,13 +4,11 @@ use super::{
     saved_shortcut_catalog,
 };
 use kiki_desktop_contracts::device_capabilities::{DeviceCapabilities, SavedProgramCall};
+use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::{
     path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
-    },
+    sync::{mpsc, Arc},
     thread,
     time::{Duration, Instant},
 };
@@ -37,14 +35,29 @@ pub(super) struct Owner {
     before_program_launch: Option<ProgramLaunchPause>,
 }
 
+enum ProgramLaunch {
+    Pending,
+    Committed,
+    Withdrawn,
+    Retired,
+}
+
+impl ProgramLaunch {
+    fn cancel(&mut self, reason: Self) {
+        if matches!(self, Self::Pending) {
+            *self = reason;
+        }
+    }
+}
+
 struct PendingProgram {
     reply: mpsc::Receiver<Value>,
-    may_launch: Arc<AtomicBool>,
+    launch: Arc<Mutex<ProgramLaunch>>,
 }
 
 impl Drop for PendingProgram {
     fn drop(&mut self) {
-        self.may_launch.store(false, Ordering::Release);
+        self.launch.lock().cancel(ProgramLaunch::Retired);
     }
 }
 
@@ -97,7 +110,7 @@ impl Owner {
 
     pub(super) fn retire_program_authority(&mut self) {
         if let Some(pending) = &self.saved_outcome {
-            pending.may_launch.store(false, Ordering::Release);
+            pending.launch.lock().cancel(ProgramLaunch::Retired);
         }
     }
 
@@ -173,8 +186,15 @@ impl Owner {
                 reply: self.fail_refresh(),
             };
         };
-        let publish = self.catalogs.revisions() != next.revisions();
+        let previous = self.catalogs.revisions();
+        let revisions = next.revisions();
+        let publish = previous != revisions;
         if publish {
+            if previous.0 != revisions.0 {
+                if let Some(pending) = &self.saved_outcome {
+                    pending.launch.lock().cancel(ProgramLaunch::Withdrawn);
+                }
+            }
             self.catalogs = next;
             capabilities.invalidate_local_catalog();
         }
@@ -263,8 +283,8 @@ impl Owner {
             return Some(unavailable(call.reply));
         };
         let deadline = Instant::now() + Duration::from_secs(4);
-        let may_launch = Arc::new(AtomicBool::new(true));
-        let launch = may_launch.clone();
+        let launch = Arc::new(Mutex::new(ProgramLaunch::Pending));
+        let launch_on_thread = launch.clone();
         let (send, reply) = mpsc::sync_channel(1);
         let failure_reply = call.reply.clone();
         #[cfg(test)]
@@ -281,11 +301,32 @@ impl Owner {
                         .unwrap()
                         .recv_timeout(Duration::from_secs(2));
                 }
+                let mut withdrawn = false;
                 let invocation = catalog.launch(&call.id, &call.arguments, deadline, || {
-                    attachment_active() && launch.swap(false, Ordering::AcqRel)
+                    if !attachment_active() {
+                        return false;
+                    }
+                    // The original publication and this launch compete only here.
+                    // The filesystem checks and spawn run outside the lock.
+                    let mut launch = launch_on_thread.lock();
+                    match *launch {
+                        ProgramLaunch::Pending => {
+                            *launch = ProgramLaunch::Committed;
+                            true
+                        }
+                        ProgramLaunch::Withdrawn => {
+                            withdrawn = true;
+                            false
+                        }
+                        ProgramLaunch::Committed | ProgramLaunch::Retired => false,
+                    }
                 });
                 drop(preparation);
-                let result = invocation.map(|child| child.observe());
+                let result = if withdrawn {
+                    Err(ProgramError::DefinitionChanged)
+                } else {
+                    invocation.map(|child| child.observe())
+                };
                 let _ = send.send(saved_program_catalog::settle(call.reply, result));
                 #[cfg(test)]
                 drop(pause);
@@ -294,7 +335,7 @@ impl Owner {
         {
             return Some(unavailable(failure_reply));
         }
-        self.saved_outcome = Some(PendingProgram { reply, may_launch });
+        self.saved_outcome = Some(PendingProgram { reply, launch });
         None
     }
 
@@ -434,6 +475,10 @@ impl Owner {
         (started, resume)
     }
 
+    pub(super) fn program_preparing(&self) -> bool {
+        self.program_preparation.available_permits() == 0
+    }
+
     pub(super) fn program_pending(&self) -> bool {
         self.saved_outcome.is_some()
     }
@@ -470,10 +515,10 @@ mod tests {
     fn retirement_drops_program_and_catalog_results_but_keeps_the_work_limit() {
         let mut owner = Owner::new();
         let (program, result) = mpsc::sync_channel(1);
-        let may_launch = Arc::new(AtomicBool::new(true));
+        let launch = Arc::new(Mutex::new(ProgramLaunch::Pending));
         owner.saved_outcome = Some(PendingProgram {
             reply: result,
-            may_launch: may_launch.clone(),
+            launch: launch.clone(),
         });
         let (scan, catalog) = mpsc::sync_channel(1);
         owner.catalog_load = Some(catalog);
@@ -482,7 +527,7 @@ mod tests {
         program.send(json!({"conversation_id":"same"})).unwrap();
 
         owner.retire();
-        assert!(!may_launch.load(Ordering::Acquire));
+        assert!(matches!(*launch.lock(), ProgramLaunch::Retired));
         assert_eq!(owner.workers.available_permits(), 1);
         assert!(!owner.reading());
         assert!(scan.send((SavedCatalogs::default(), true)).is_err());
