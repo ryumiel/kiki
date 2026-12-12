@@ -31,6 +31,14 @@ Within one voice turn, Rio can offer these operations in sequence on each
 permitted route. Keep only eligible Memory continuations available for this
 lookup. Never reopen unrelated actions, device tools or writes.
 
+Before each operation, including a continuation, require the speaker’s
+independently established intent for that operation, source scope and
+normalized arguments. Resolve a read only against matches returned to
+this turn. A match omitted during verification stays unavailable even if
+its document reverts. An explicit empty source or invalid line range cannot
+widen access. Ask for clarification or decline without looking up data
+when the request is ambiguous or the proposed operation does not match.
+
 1. **List** (`memory_list`) gives source IDs and generations without host
    paths or repository locations.
 2. **Search** (`memory_search`) finds eligible Markdown within the requested subset. Return bounded
@@ -120,6 +128,7 @@ Start without Primary.
 | End a client-authored Activity and ask “아까 그 문서” in the replacement session. | Model input contains the earlier General document exchange and the identifier and completion status of a public Activity check. No expired excerpt, live detail or raw tool result returns. |
 | Replace a source after preparing context, then choose New Conversation. | The prepared text cannot be sent. The new Conversation starts without any earlier exchanges. |
 | Ask for Green in the Activity, then ask for Blue. | Green is undiscoverable. Blue can supply “blue bench” at B. No unrelated tool returns. |
+| Ask for Green only. Propose a search across all sources or a read of a withheld Blue match. | Neither proposal can read a document. A matching Green request can proceed within its approved range. |
 | Advance G after search, then replace Green under the same ID at G. | Neither the stale revision nor the retired generation can satisfy the original read. |
 | Use a local copy and edit line 4, request beyond the hit, or follow a link outside the root. | Digest, range and containment failures each yield no text. |
 | Disconnect Green or exhaust the byte budget. | Mark incomplete coverage. A verified Blue hit remains usable within budget. |

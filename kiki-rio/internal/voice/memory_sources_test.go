@@ -872,3 +872,45 @@ func TestMemoryWithdrawalBeforeProviderDispatch(t *testing.T) {
 		})
 	}
 }
+
+func TestMemoryProposalScope(t *testing.T) {
+	blue := memoryStation(t, "blue", "blue bench")
+	green := memoryStation(t, "green", "green clock")
+	r := memoryFixture(t, blue, green)
+	m := r.lookup("")
+	ctx := t.Context()
+	p, ok := m.proposal("memory_search", []byte(`{"source":"green","query":"LoBBy"}`))
+	if !ok || p.target != "green" || p.query != "lobby" || len(m.visited) != 0 {
+		t.Fatal("search should resolve without source access")
+	}
+	for _, args := range []string{`{"query":"Lobby","source":null}`, `{"query":"Lobby","source":""}`} {
+		if out := m.call(ctx, "memory_search", args); out["error"] != "invalid" || len(m.visited) != 0 {
+			t.Errorf("ambiguous source widened lookup: %v", out)
+		}
+	}
+	m = r.lookup("")
+	result := m.call(ctx, "memory_search", `{"query":"Lobby"}`)
+	path := filepath.Join(blue.Root, "guide.md")
+	memoryWrite(t, path, "changed")
+	if !m.verifyReply(ctx, result) {
+		t.Fatal("unexpected withdrawal")
+	}
+	hits := result["matches"].([]memoryHit)
+	if len(hits) != 1 || hits[0].Match != 2 {
+		t.Fatal(result)
+	}
+	p, ok = m.proposal("memory_read", []byte(`{"match":2}`))
+	if !ok || p.target != "green" || p.hit != hits[0] {
+		t.Fatal("read lost the verified target or range")
+	}
+	// An omitted match stays unavailable even if the file reverts.
+	memoryWrite(t, path, "# Station\n\n## Lobby\nblue bench\n")
+	for _, args := range []string{`{"match":1}`, `{"match":2,"first":null}`, `{"match":2,"last":0}`} {
+		if out := m.call(ctx, "memory_read", args); out["error"] != "invalid" {
+			t.Errorf("unavailable match or ambiguous range accepted: %v", out)
+		}
+	}
+	if out := m.call(ctx, "memory_read", `{"match":2,"first":4,"last":4}`); out["text"] != "green clock" {
+		t.Fatal(out)
+	}
+}

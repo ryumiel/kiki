@@ -93,13 +93,74 @@ func (m *memoryLookup) call(parent context.Context, name, args string) object {
 
 func memorySize(v any) int { b, _ := json.Marshal(v); return len(b) }
 
-func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object {
-	invalid := object{"error": "invalid"}
+// A memoryProposal resolves turn-local arguments without touching a source.
+// An omitted optional argument may use its default. An explicit null,
+// empty source ID or zero line must never widen the requested scope.
+type memoryProposal struct {
+	operation string
+	target    string
+	query     string
+	hit       memoryHit
+}
+
+func (m *memoryLookup) proposal(name string, args []byte) (memoryProposal, bool) {
+	p := memoryProposal{operation: name}
 	switch name {
 	case "memory_list":
-		if !decodeMemory(args, &struct{}{}) {
-			return invalid
+		return p, decodeMemory(args, &struct{}{})
+	case "memory_search":
+		var a struct {
+			Query  string
+			Source json.RawMessage
 		}
+		if !decodeMemory(args, &a) || strings.TrimSpace(a.Query) == "" || len(a.Query) > m.left.Query {
+			return p, false
+		}
+		p.query = strings.ToLower(a.Query)
+		if a.Source == nil {
+			return p, true
+		}
+		if json.Unmarshal(a.Source, &p.target) != nil || p.target == "" {
+			return p, false
+		}
+		for _, source := range m.sources {
+			if source.ID == p.target {
+				return p, true
+			}
+		}
+	case "memory_read":
+		var a struct {
+			Match       int
+			First, Last json.RawMessage
+		}
+		if !decodeMemory(args, &a) || a.Match < 1 || a.Match > len(m.hits) {
+			return p, false
+		}
+		h := m.hits[a.Match-1]
+		if h.source == nil || h.Match != a.Match {
+			return p, false
+		}
+		p.target, p.hit = h.Source, h
+		line := func(raw json.RawMessage, dst *int) bool {
+			if raw == nil {
+				return true
+			}
+			*dst = 0
+			return json.Unmarshal(raw, dst) == nil && *dst >= h.First && *dst <= h.Last
+		}
+		ok := line(a.First, &p.hit.First) && line(a.Last, &p.hit.Last) && p.hit.First <= p.hit.Last
+		return p, ok
+	}
+	return p, false
+}
+
+func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object {
+	p, ok := m.proposal(name, args)
+	if !ok {
+		return object{"error": "invalid"}
+	}
+	switch p.operation {
+	case "memory_list":
 		sources := []object{}
 		for _, s := range m.sources {
 			entry := object{"source": s.ID, "generation": s.generation}
@@ -110,32 +171,9 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 		}
 		return object{"sources": sources}
 	case "memory_search":
-		var a struct{ Query, Source string }
-		if !decodeMemory(args, &a) || strings.TrimSpace(a.Query) == "" || len(a.Query) > m.left.Query {
-			return invalid
-		}
-		return m.search(ctx, a.Source, strings.ToLower(a.Query))
+		return m.search(ctx, p.target, p.query)
 	case "memory_read":
-		var a struct{ Match, First, Last int }
-		if !decodeMemory(args, &a) || a.Match < 1 || a.Match > len(m.hits) {
-			return invalid
-		}
-		h := m.hits[a.Match-1]
-		if a.First != 0 {
-			if a.First < h.First {
-				return invalid
-			}
-			h.First = a.First
-		}
-		if a.Last != 0 {
-			if a.Last > h.Last {
-				return invalid
-			}
-			h.Last = a.Last
-		}
-		if h.First > h.Last {
-			return invalid
-		}
+		h := p.hit
 		src := h.source
 		rev, err := src.revision(ctx)
 		stale := object{"error": "stale"}
@@ -156,7 +194,7 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 		lines := strings.Split(string(b), "\n")
 		return object{"citation": h, "text": strings.Join(lines[h.First-1:h.Last], "\n")}
 	}
-	return invalid
+	return object{"error": "invalid"}
 }
 
 func (m *memoryLookup) search(ctx context.Context, id, query string) object {
@@ -347,6 +385,16 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 	}
 	revisions := map[*memorySource]string{}
 	versions := map[string]string{}
+	// Match numbers are stable. Only restore slots actually included in
+	// the verified search response, including a budget-limited prefix.
+	if search {
+		for _, h := range hits {
+			if h.Match < 1 || h.Match > len(m.hits) || m.hits[h.Match-1] != h {
+				return false
+			}
+			m.hits[h.Match-1] = memoryHit{}
+		}
+	}
 	verified = hits[:0]
 	for _, h := range hits {
 		s := h.source
@@ -386,6 +434,9 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 			}
 		}
 		if version == h.Version {
+			if search {
+				m.hits[h.Match-1] = h
+			}
 			verified = append(verified, h)
 		}
 	}
