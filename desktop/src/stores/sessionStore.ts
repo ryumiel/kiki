@@ -1,4 +1,3 @@
-import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import type { PttSessionState } from "../hooks/usePttSession";
 import { pushToRing } from "../lib/ringBuffer";
@@ -19,6 +18,7 @@ import {
   UX_EVENT_CHANNEL,
   VOICE_SESSION_CHANNEL,
 } from "../types/ux-events";
+import { createListenerScope } from "./listenerScope";
 import { useToastStore } from "./toastStore";
 
 const MAX_EVENTS = 1000;
@@ -58,10 +58,11 @@ export const useSessionStore = create<SessionState>((set) => ({
     }));
   },
 
+  // A failed registration rolls back this attempt. On success the caller owns cleanup.
   initialize: async () => {
-    const unlisteners: (() => void)[] = [];
+    const { subscribe, cleanup } = createListenerScope();
 
-    const unlistenOverlay = await listen<{
+    await subscribe<{
       message: string;
       duration?: number;
     }>("overlay-trigger", (event) => {
@@ -80,19 +81,14 @@ export const useSessionStore = create<SessionState>((set) => ({
         return { messages: pushToRing(state.messages, newMsg, MAX_MESSAGES) };
       });
     });
-    unlisteners.push(unlistenOverlay);
 
-    const unlistenTranscript = await listen<TranscriptPayload>(
-      "transcript-event",
-      (event) => {
-        set((state) => ({
-          messages: updateTranscriptMessages(state.messages, event.payload),
-        }));
-      },
-    );
-    unlisteners.push(unlistenTranscript);
+    await subscribe<TranscriptPayload>("transcript-event", (event) => {
+      set((state) => ({
+        messages: updateTranscriptMessages(state.messages, event.payload),
+      }));
+    });
 
-    const unlistenRioStatus = await listen<{
+    await subscribe<{
       state: "idle" | "listening" | "processing" | "responding";
     }>("rio-status", (event) => {
       const { state: rioStatus } = event.payload;
@@ -146,95 +142,78 @@ export const useSessionStore = create<SessionState>((set) => ({
         return { rioStatus, messages: trimmed };
       });
     });
-    unlisteners.push(unlistenRioStatus);
 
-    const unlistenUxEvent = await listen<UxEvent>(UX_EVENT_CHANNEL, (event) => {
+    await subscribe<UxEvent>(UX_EVENT_CHANNEL, (event) => {
       set((state) => ({
         uxEvents: pushToRing(state.uxEvents, event.payload, MAX_EVENTS),
       }));
     });
-    unlisteners.push(unlistenUxEvent);
 
-    const unlistenVoiceSession = await listen(
-      VOICE_SESSION_CHANNEL,
-      (event) => {
-        if (!isVoiceSessionEvent(event.payload)) {
-          console.warn("Ignoring invalid voice-session payload", event.payload);
-          return;
-        }
+    await subscribe(VOICE_SESSION_CHANNEL, (event) => {
+      if (!isVoiceSessionEvent(event.payload)) {
+        console.warn("Ignoring invalid voice-session payload", event.payload);
+        return;
+      }
 
-        const payload = event.payload;
-        set((state) => {
-          const nextState: Partial<SessionState> = {
-            voiceSessionEvents: pushToRing(
-              state.voiceSessionEvents,
-              payload,
-              MAX_EVENTS,
-            ),
-          };
-
-          switch (payload.kind) {
-            case "ptt_session_begin":
-              nextState.pttSession = {
-                active: true,
-                sessionId: payload.session_id,
-                channel: payload.channel,
-                startMs: payload.ptt_start_ms,
-              };
-              nextState.partialText = "";
-              break;
-            case "ptt_session_end":
-              nextState.pttSession = {
-                active: false,
-                sessionId: payload.session_id,
-                channel: payload.channel,
-                startMs: null,
-              };
-              nextState.partialText = "";
-              break;
-            case "recognition_partial":
-              nextState.partialText = payload.text;
-              break;
-            case "recognition_final":
-            case "fallback_engaged":
-            case "ambiguous_recipient":
-              nextState.partialText = "";
-              break;
-          }
-
-          return nextState as Partial<SessionState>;
-        });
-      },
-    );
-    unlisteners.push(unlistenVoiceSession);
-
-    const unlistenActionOutcome = await listen(
-      ACTION_OUTCOME_CHANNEL,
-      (event) => {
-        if (!isActionOutcomeEvent(event.payload)) {
-          console.warn(
-            "Ignoring invalid action-outcome payload",
-            event.payload,
-          );
-          return;
-        }
-
-        const payload = event.payload;
-        set((state) => ({
-          actionOutcomeEvents: pushToRing(
-            state.actionOutcomeEvents,
+      const payload = event.payload;
+      set((state) => {
+        const nextState: Partial<SessionState> = {
+          voiceSessionEvents: pushToRing(
+            state.voiceSessionEvents,
             payload,
             MAX_EVENTS,
           ),
-        }));
-      },
-    );
-    unlisteners.push(unlistenActionOutcome);
+        };
 
-    return () => {
-      unlisteners.forEach((u) => {
-        u();
+        switch (payload.kind) {
+          case "ptt_session_begin":
+            nextState.pttSession = {
+              active: true,
+              sessionId: payload.session_id,
+              channel: payload.channel,
+              startMs: payload.ptt_start_ms,
+            };
+            nextState.partialText = "";
+            break;
+          case "ptt_session_end":
+            nextState.pttSession = {
+              active: false,
+              sessionId: payload.session_id,
+              channel: payload.channel,
+              startMs: null,
+            };
+            nextState.partialText = "";
+            break;
+          case "recognition_partial":
+            nextState.partialText = payload.text;
+            break;
+          case "recognition_final":
+          case "fallback_engaged":
+          case "ambiguous_recipient":
+            nextState.partialText = "";
+            break;
+        }
+
+        return nextState as Partial<SessionState>;
       });
-    };
+    });
+
+    await subscribe(ACTION_OUTCOME_CHANNEL, (event) => {
+      if (!isActionOutcomeEvent(event.payload)) {
+        console.warn("Ignoring invalid action-outcome payload", event.payload);
+        return;
+      }
+
+      const payload = event.payload;
+      set((state) => ({
+        actionOutcomeEvents: pushToRing(
+          state.actionOutcomeEvents,
+          payload,
+          MAX_EVENTS,
+        ),
+      }));
+    });
+
+    return cleanup;
   },
 }));

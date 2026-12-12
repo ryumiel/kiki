@@ -4,9 +4,18 @@ import { coreContext } from "./coreContext";
 const eventHandlers: Record<string, ((event: { payload: unknown }) => void)[]> =
   {};
 
+let pendingRegistration:
+  | { channel: string; gate: ReturnType<typeof deferred<never>> }
+  | undefined;
+
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(
     (eventName: string, handler: (event: { payload: unknown }) => void) => {
+      if (pendingRegistration?.channel === eventName) {
+        const { gate } = pendingRegistration;
+        pendingRegistration = undefined;
+        return gate.promise;
+      }
       if (!eventHandlers[eventName]) {
         eventHandlers[eventName] = [];
       }
@@ -95,24 +104,9 @@ function flushPromises() {
 }
 
 async function waitForListeners() {
-  for (let i = 0; i < 10; i++) {
-    if (
-      [
-        "core-heartbeat",
-        "world-model-changed",
-        "connectivity-changed",
-        "process-status-changed",
-        "comms-changed",
-        "flight-context-changed",
-        "ptt-state-changed",
-        "audio-health",
-        "ptt-binding-captured",
-      ].every((eventName) => (eventHandlers[eventName]?.length ?? 0) > 0)
-    ) {
-      return;
-    }
-    await flushPromises();
-  }
+  // Registration is complete once the first snapshot request starts.
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mockedGetState).toHaveBeenCalled();
 }
 
 function makeUnifiedState(
@@ -256,6 +250,7 @@ describe("connectionStore lifecycle and staged hydration", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.spyOn(Math, "random").mockReturnValue(0);
+    pendingRegistration = undefined;
     clearHandlers();
     useConnectionStore.getState().reset();
     useConnectivityStore.getState().reset();
@@ -1028,6 +1023,77 @@ describe("connectionStore lifecycle and staged hydration", () => {
       "TX2",
       makeBinding("Capture"),
     );
+  });
+
+  it.each([
+    "world-model-changed",
+    "ptt-binding-captured",
+  ])("removes subscriptions and cancels the watchdog when %s fails", async (channel) => {
+    const gate = deferred<never>();
+    pendingRegistration = { channel, gate };
+    const setup = useConnectionStore.getState().initialize();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pendingRegistration).toBeUndefined();
+    emitEvent("core-heartbeat", null);
+    expect(vi.getTimerCount()).toBe(1);
+
+    const failure = new Error("listen failed");
+    gate.reject(failure);
+    await expect(setup).rejects.toBe(failure);
+    expect(Object.values(eventHandlers).flat()).toHaveLength(0);
+    expect(vi.getTimerCount()).toBe(0);
+    const state = useConnectionStore.getState();
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(useConnectionStore.getState()).toBe(state);
+    expect(mockedGetState).not.toHaveBeenCalled();
+  });
+
+  it("does not reconnect a pending replacement using the prior connected state", async () => {
+    mockHydration();
+    cleanup = await useConnectionStore.getState().initialize();
+    expect(useConnectionStore.getState().coreConnected).toBe(true);
+    const gate = deferred<never>();
+    pendingRegistration = { channel: "ptt-binding-captured", gate };
+    const replacement = useConnectionStore.getState().initialize();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pendingRegistration).toBeUndefined();
+    emitEvent("core-heartbeat", null);
+    await vi.advanceTimersByTimeAsync(31_000);
+
+    const failure = new Error("replacement failed");
+    gate.reject(failure);
+    await expect(replacement).rejects.toBe(failure);
+    expect(mockedGetState).toHaveBeenCalledTimes(1);
+    expect(mockedShowToast).not.toHaveBeenCalled();
+  });
+
+  it("preserves newer listeners and hydration retry when an old registration fails", async () => {
+    const gate = deferred<never>();
+    pendingRegistration = { channel: "ptt-binding-captured", gate };
+    const old = useConnectionStore.getState().initialize();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pendingRegistration).toBeUndefined();
+
+    mockHydration(2);
+    mockedGetState
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockRejectedValueOnce(new Error("still offline"));
+    cleanup = await useConnectionStore.getState().initialize();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(eventHandlers["core-heartbeat"]).toHaveLength(2);
+    const retry = useConnectionStore.getState().retryController;
+    expect(retry?.signal.aborted).toBe(false);
+
+    const failure = new Error("old registration failed");
+    gate.reject(failure);
+    await expect(old).rejects.toBe(failure);
+    for (const handlers of Object.values(eventHandlers))
+      expect(handlers).toHaveLength(1);
+    expect(retry?.signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(useConnectionStore.getState().coreConnected).toBe(true);
+    emitEvent("world-model-changed", makeUnifiedState(3));
+    expect(useWorldStore.getState().coreState?.revision).toBe(3);
   });
 
   it("cleanup removes listeners, heartbeat timer, and retry controller", async () => {

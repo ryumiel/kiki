@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSessionStore } from "../stores/sessionStore";
+import { useToastStore } from "../stores/toastStore";
 import {
   ACTION_OUTCOME_CHANNEL,
   UX_EVENT_CHANNEL,
@@ -8,28 +9,32 @@ import {
 
 type ListenerHandler = (event: { payload: unknown }) => void;
 
-const listeners = new Map<string, ListenerHandler>();
+const listeners = new Map<string, Set<ListenerHandler>>();
+let failedChannel: string | undefined;
+const registrationError = new Error("listen failed");
 let warnSpy: ReturnType<typeof vi.spyOn>;
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async (channel: string, handler: ListenerHandler) => {
-    listeners.set(channel, handler);
+    if (channel === failedChannel) throw registrationError;
+    const handlers = listeners.get(channel) ?? new Set<ListenerHandler>();
+    handlers.add(handler);
+    listeners.set(channel, handlers);
     return () => {
-      listeners.delete(channel);
+      handlers.delete(handler);
+      if (!handlers.size) listeners.delete(channel);
     };
   }),
 }));
 
 function emit(channel: string, payload: unknown) {
-  const handler = listeners.get(channel);
-  if (!handler) {
-    throw new Error(`No listener registered for ${channel}`);
-  }
-  handler({ payload });
+  for (const handler of listeners.get(channel) ?? []) handler({ payload });
 }
 
 beforeEach(() => {
   listeners.clear();
+  failedChannel = undefined;
+  useToastStore.setState({ toasts: [], pendingToasts: [] });
   warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
   useSessionStore.setState({
     messages: [],
@@ -54,6 +59,28 @@ afterEach(() => {
 });
 
 describe("sessionStore", () => {
+  it.each([
+    "transcript-event",
+    ACTION_OUTCOME_CHANNEL,
+  ])("rolls back a failed %s registration before retry", async (channel) => {
+    failedChannel = channel;
+    await expect(useSessionStore.getState().initialize()).rejects.toBe(
+      registrationError,
+    );
+    expect(listeners.size).toBe(0);
+
+    failedChannel = undefined;
+    const cleanup = await useSessionStore.getState().initialize();
+    emit("overlay-trigger", { message: "once" });
+    expect(useSessionStore.getState().messages).toHaveLength(1);
+    expect(useToastStore.getState().toasts).toHaveLength(1);
+
+    cleanup();
+    emit("overlay-trigger", { message: "ignored" });
+    expect(listeners.size).toBe(0);
+    expect(useSessionStore.getState().messages).toHaveLength(1);
+    expect(useToastStore.getState().toasts).toHaveLength(1);
+  });
   it("tracks voice-session state and clears partial text on terminal events", async () => {
     const cleanup = await useSessionStore.getState().initialize();
 
