@@ -243,6 +243,16 @@ through transcription, provider retries and tool follow-ups until completion
 or cancellation. A later save cannot alter an open turn. Keep mutable
 settings out of reusable session instructions. Supply them once in the
 effective instructions for each model call using that turn's snapshot.
+Grok's turn-specific session updates must use this snapshot through the
+continuation and replace it for the next turn.
+
+Treat profile and persona as personalization subordinate to Rio policy.
+Neither field can request or confirm an action. Before a state change,
+check the proposed operation and arguments against the admitted speaker's
+request independently of saved text and the model proposal. Reject the
+call if that request does not authorize it. Keep all existing binding,
+permission and confirmation checks. This proposed check goes beyond the
+[current primitive checks](../../kiki-rio/internal/voice/base_primitives.go).
 
 | Path | Instruction and tool ownership after cutover |
 | --- | --- |

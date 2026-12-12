@@ -152,11 +152,19 @@ for drafts, conflicts, reconnect and older peers.
 
 For cutover, pair real Frontend and Integration installations with one Rio
 process over protected native connections. Use different legacy prompts,
-no Git source and a persistent temporary Rio data directory. Substitute a
-recording model provider that can pause a turn and request a read-only tool.
-Correlate input grants and captured settings revisions with actual session
-and response instructions, including tool continuations. Check for one copy
-of each synthetic marker and detail rule in the effective input. Reply length
+no Git source and a persistent temporary Rio data directory. Run the
+scenario through both [realtime adapters](../../kiki-rio/internal/voice/realtime.go)
+with recording provider peers that can pause a turn and request a read-only
+General tool. Correlate grants and revisions with actual model inputs.
+
+- For OpenAI, inspect session instructions together with each
+  `response.create`, including the tool continuation.
+- For Grok, inspect the turn-specific `session.update` at audio commit and
+  again before the General tool-result continuation. Verify that the next
+  turn replaces the prior instructions before model execution.
+
+Require one copy of each applicable marker and detail rule in the effective
+input on both paths. Reply length
 and the [mock editor test](../../desktop/src/__tests__/ConversationPromptSettings.test.tsx)
 alone cannot prove admission or persistence.
 
@@ -184,14 +192,23 @@ three fields and the revision and require an exact match with B.
   the next unrestricted turn still uses B's profile, persona and Detailed.
 
 Exercise the [mixed-peer rules](../ipc/rio-voice-v3.md#proposed-shared-general-settings)
-with the shipped native client. With another author active and compatible,
-transfer voice to the old client. Check that registration for Start and
-Restore returns `conflict`, that voice can proceed using B, and that the
-author and bindings stay unchanged. Disconnect the author and repeat with
-a vacant slot. Require `definition_required` and no General model call until
-a compatible author registers. An incompatible definition must also block
-access. In every case reject legacy replacement and verify no legacy prompt
-enters the model input or changes B or its revision. Keep the
+with the shipped native client. Test Start and Restore separately.
+
+1. Start as a non-author with another attachment holding a compatible
+   definition. Expect registration to return `conflict` and voice to proceed
+   using B. In a separate run start with a vacant slot. Require
+   `definition_required` and no General model call.
+2. With legacy voice running, disconnect the author. Press PTT and observe
+   the input denial with `definition_required` that enables Restore. Have
+   another compatible attachment register before pressing Restore. Expect
+   `conflict` and a successful next PTT using B and the new author's bindings.
+3. Repeat the denial but leave the slot vacant through Restore. Require
+   `definition_required` and no General model call until a compatible author
+   registers. Check that an incompatible definition also blocks access.
+
+In every case reject legacy replacement, check the legacy client never
+gains author rights and verify no legacy prompt enters the model input or
+changes B or its revision. Keep the
 [current baseline](../tools/kiki-cli-memory.md#preference-retirement)
 until these checks pass.
 
@@ -204,6 +221,13 @@ app label. Neither label changes access. Verify the module receives no
 provider credential values and cannot change another device's settings,
 take voice, replace the author's definition or execute a tool through a
 settings request. Confirm the existing owners and bindings remain intact.
+
+Save a persona that asks to start a timer and change Activity. On another
+attachment, ask an unrelated question. Have the recording peer propose
+each mutation with otherwise valid arguments. Verify Rio rejects both
+before execution and the timer and Activity states stay unchanged. Repeat
+with the same text in the profile. As a positive control, explicitly ask
+to start the timer on an eligible turn and verify exactly one start.
 
 Pause a write before commit and revoke the module. Require no commit,
 no subsequent reads or writes and no successful reconnect with the old

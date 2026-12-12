@@ -194,9 +194,11 @@ the same files remain absent.
 
 Before [#1173](https://github.com/ryumiel/kiki/issues/1173) retires these
 consumers, require the [two-client cutover test](../specs/shared-rio-conversation.md#verify-a-change-during-speech)
-on the implemented shared path without Git. Retain model-input evidence
-across handoff, Restore and a Rio process restart, plus isolation from a
-second Rio. Local settings round trips alone cannot qualify removal.
+on the implemented shared path without Git. Require separate OpenAI and
+Grok model-input captures at the initial response and tool continuation.
+Check both adapters across handoff, Restore and a Rio process restart,
+plus isolation from a second Rio. Local settings round trips alone cannot
+qualify removal.
 Obtain approval before changing interfaces, contracts or validation
 pipelines, or deleting existing files.
 
