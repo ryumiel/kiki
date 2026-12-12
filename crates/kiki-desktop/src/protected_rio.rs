@@ -769,6 +769,16 @@ impl AuthenticatedStream {
         self.0.as_mut().expect("authenticated Rio stream owns TLS")
     }
 
+    /// Use the authenticated peer key, never an endpoint label or a mutable profile.
+    pub(super) fn settings_identity(&self) -> Option<String> {
+        let cert = self.stream().get_ref().conn.peer_certificates()?.first()?;
+        let parsed = ParsedCertificate::try_from(cert).ok()?;
+        Some(format!(
+            "{:x}",
+            Sha256::digest(parsed.subject_public_key_info().as_ref())
+        ))
+    }
+
     pub(super) fn shared_conversation(&self) -> bool {
         matches!(
             self.stream().get_ref().conn.alpn_protocol(),

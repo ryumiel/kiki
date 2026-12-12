@@ -151,20 +151,81 @@ pub async fn settings_action(
     }
 }
 
+use kiki_desktop_contracts::general_settings::{Editor, Reply, Target, Update};
+
+async fn current_editor(window: &WebviewWindow, session: Uuid) -> Option<Editor> {
+    require_settings_window(window, None).ok()?;
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        if let Some(frontend) = window.try_state::<FrontendPreferences>() {
+            let client = window.try_state::<crate::client::ClientState>()?;
+            let editor = client.general_editor().await?;
+            return frontend.settings_active(session).then_some(editor);
+        }
+        let integration = window.try_state::<Arc<IntegrationHost>>()?;
+        if integration.settings_active(session) {
+            return window
+                .try_state::<kiki_runtime::protected_rio_transport::ConversationRestart>()?
+                .general_editor();
+        }
+    }
+    let _ = session;
+    None
+}
+
+#[tauri::command]
+pub async fn general_settings_target(window: WebviewWindow, session: Uuid) -> Option<Target> {
+    Some(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            current_editor(&window, session),
+        )
+        .await
+        .ok()??
+        .target,
+    )
+}
+
+#[tauri::command]
+pub async fn general_settings_request(
+    window: WebviewWindow,
+    session: Uuid,
+    target: Target,
+    update: Option<Update>,
+) -> Result<Reply, &'static str> {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let editor = current_editor(&window, session).await?;
+        let reply = editor.request(&target, update).await?;
+        (current_editor(&window, session).await?.target == target).then_some(reply)
+    })
+    .await
+    .ok()
+    .flatten()
+    .ok_or("Rio settings unconfirmed")
+}
+
 #[tauri::command]
 pub fn conversation_prompt_settings(
     window: WebviewWindow,
     session: Uuid,
-    update: Option<ConversationPrompts>,
-) -> Result<ConversationPrompts, &'static str> {
+    update: Option<kiki_core::conversation_prompts::PromptPair>,
+) -> Result<kiki_core::conversation_prompts::PromptPair, &'static str> {
     require_settings_window(&window, None)?;
-    if let Some(frontend) = window.try_state::<FrontendPreferences>() {
-        return frontend.conversation_prompts(session, update);
+    let local = |change: Option<ConversationPrompts>| {
+        if let Some(frontend) = window.try_state::<FrontendPreferences>() {
+            return frontend.conversation_prompts(session, change);
+        }
+        window
+            .try_state::<Arc<IntegrationHost>>()
+            .ok_or("Settings is unavailable")?
+            .local_conversation_prompts(session, change)
+    };
+    let mut prompts = local(None)?;
+    if let Some(dcs) = update {
+        prompts.dcs = dcs;
+        prompts = local(Some(prompts))?;
     }
-    let integration = window
-        .try_state::<Arc<IntegrationHost>>()
-        .ok_or("Settings is unavailable")?;
-    integration.local_conversation_prompts(session, update)
+    Ok(prompts.dcs)
 }
 
 pub(crate) fn retire_active_view(app: &tauri::AppHandle) {

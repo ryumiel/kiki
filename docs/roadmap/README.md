@@ -239,7 +239,7 @@ the [shared-service acceptance criteria](kiki-rio.md#shared-service).
 | Goal | What the pilot can do | Delivery owner |
 | --- | --- | --- |
 | Fly in VR with Integration alone | Configure cockpit devices and bindings on the DCS PC. In VR, start and end a Rio conversation, use local shortcuts and ask for flight status with Frontend closed. | [Desktop UI transition](desktop-ui-and-api-surface-reorganization.md) and [voice migration](kiki-rio.md) |
-| Personalize the conversation | Save a User Profile and AI Persona for General Conversation and DCS in each app. | [Client prompt delivery](kiki-rio.md#voice-migration) |
+| Personalize the conversation | Edit shared General settings on Rio and keep DCS prompts on each device. | [Client prompt delivery](kiki-rio.md#voice-migration) |
 | Use Kiki across devices | Run Rio on Windows or Mac, join from Mac, Windows or iOS on the same LAN, and explicitly move voice while keeping the conversation. | [Shared conversation](../specs/shared-rio-conversation.md) |
 
 A future 3D Avatar module can render video for a viewer. Rio would coordinate

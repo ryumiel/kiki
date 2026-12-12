@@ -1,11 +1,9 @@
 # External preference memory
 
-A paired Frontend or Integration General conversation can read a typed reply
-preference from Git. Use a SHA-1 repository, a non-rewriting branch and a
-regular UTF-8 Markdown file of at most 16 KiB. Include exactly one line with
-`Reply detail: brief` or `Reply detail: detailed`. The reader sends only the
-fixed style instruction derived from that value. Markdown inspection tasks
-use their own source and lifecycle.
+Frontend and Integration now use [General settings on Rio](../getting-started.md#edit-general-settings).
+Neither app reads `KIKI_MEMORY_CONFIG` to author General instructions. The
+following legacy configuration and transfer notes describe existing data
+and the standalone CLI. Keep existing files in place.
 
 ## Configure the source
 
@@ -26,23 +24,17 @@ an absolute repository path and omit `ssh`.
 }
 ```
 
-Set `KIKI_MEMORY_CONFIG` for the Windows or macOS native application process
-before opening it. The client uses a read-only SSH key and verifies the
-server's host key from the configured known-hosts file. Give the operator's
-separate CLI configuration the same repository, branch, literal Markdown
+For an existing queue, give the operator's CLI configuration the original
+repository, branch, literal Markdown
 path and state file. An operator who can publish also sets `publisher`
 with `name` and `email` for Git attribution and uses a separate write identity.
 On the server, restrict that identity to the designated branch and Markdown
 path. Give publisher access to one designated machine during a transfer.
 The reader's capture file sits beside the queue as `<state_file>.capture`.
 
-The reader refreshes in the background and retains the last accepted snapshot
-during a failed refresh. Queue status shows the reader's latest refresh outcome
-alongside the age of its retained snapshot. A refresh replaces the General definition for
-later admissions. A turn records a preference only when its admission fact
-matches the native author's published revision and source token. The capture
-store retains up to 64 recent observations. Submission pins the observation
-in the candidate so provenance survives retention.
+The historical reader kept up to 64 recent observations. A submission pins
+the observation in the candidate so provenance survives retention. New
+General settings edits do not populate this queue.
 
 ## Queue and settle a proposal
 
@@ -101,9 +93,8 @@ worker stopped and remove its publishing credential from any running
 deployment. Legacy binaries predating the release protocol can ignore the
 freeze marker.
 
-After migration, start Rio with `KIKI_RIO_MEMORY_CONFIG` unset. The native
-application reads with `KIKI_MEMORY_CONFIG`, and only the operator invokes
-`reconcile-once`.
+After migration, start Rio with `KIKI_RIO_MEMORY_CONFIG` unset. Only the
+operator invokes `reconcile-once`. The queue is independent of General settings.
 
 ## Reverse the transfer
 
@@ -138,10 +129,10 @@ cargo test -p kiki-memory
 
 ## Preference retirement
 
-The commands above describe the current Git-backed implementation.
+The commands above describe the legacy Git-backed implementation.
 [General response detail](../specs/shared-rio-conversation.md#general-response-detail)
 specifies Rio's durable settings and their turn-by-turn acceptance test.
-The existing native preference code remains until client migration. Rio
+The legacy preference crate remains pending retirement. Rio
 never imports those values or accepts them in a General definition.
 
 ### Reproduce the current baseline
@@ -151,18 +142,18 @@ installed, unset `KIKI_MEMORY_CONFIG` and `KIKI_RIO_MEMORY_CONFIG` in the
 test process. No preference repository or publisher is required.
 
 ```sh
-cargo test --locked -p kiki-desktop --bin kiki-desktop typed_preference_admission_keeps_snapshot_a_after_snapshot_b_refresh
+cargo test --locked -p kiki-desktop --bin kiki-desktop general_registration_and_restore_never_supply_client_preferences
 go -C kiki-rio test -count=1 -v ./internal/voice -run '^TestGeneralDefinitionCapturesRevisionAcrossRealtimeAdapters$'
 # Windows only
 cargo test --locked -p kiki-desktop --bin kiki-desktop owned_start_keeps_its_token_across_general_registration
 # macOS only
-cargo test --locked -p kiki-desktop --bin kiki-desktop v3_start_snapshots_prompts_for_general_and_dcs_only
+cargo test --locked -p kiki-desktop --bin kiki-desktop v3_start_snapshots_local_prompts_for_dcs_only
 # Both platforms
 go -C kiki-rio test ./cmd/kiki-rio -run 'Test(CommandProtectedProviderDispatch|ProtectedRealtimeRejectsLegacyMemoryConfig|RetiredLaunchersRejectBeforeProviderSetup)$' -v
 ```
 
-Check that each applicable Rust filter runs one test. The first supplies
-synthetic revisions and checks that admission retains A after refresh to B.
+Check that each applicable Rust filter runs one test. The first checks
+that native General registration supplies neither instructions nor a source token.
 The [realtime adapter test](../../kiki-rio/internal/voice/base_definition_test.go)
 replaces A with B after admission. Check both OpenAI and Grok subtests for
 the original settings during the tool continuation. To verify persistence
@@ -173,9 +164,16 @@ repository root.
 go -C kiki-rio test -count=1 ./internal/pairing -run '^Test(GeneralPersistenceAndEnrollment|ProtectedGeneralEditors)$'
 ```
 
-Use the [paired wire fixture](../ipc/rio-voice-v3.md#shared-general-settings)
-for editor integration. The old native prompt and Git registration fixtures
-describe the client before migration and cannot qualify shared settings.
+For the [native editor handoff](../specs/shared-rio-conversation.md#verify-a-change-during-speech)
+on Windows, set `KIKI_TEST_BASE_DEFINITION_FRONTEND` to the absolute path of
+the test executable printed by the Cargo command above. Run both clients
+against the protected test host with recording provider peers.
+
+```sh
+go -C kiki-rio test -count=1 -v ./internal/voice -run '^TestNative(General|BaseDefinition)'
+```
+
+Check that both adapter cases and the restart test run without skips.
 
 ### Proposed removal after settings cutover
 
@@ -191,11 +189,11 @@ pipelines, or deleting existing files.
 
 | Surface | Retirement and retained coverage |
 | --- | --- |
-| Desktop | Disconnect `KIKI_MEMORY_CONFIG`, the [reader](../../crates/kiki-desktop/src/client_preference_memory.rs), refresh worker and admission recorder. Replace Git snapshot tests with shared Rio admission tests. Keep General authoring, handoff, prompt and activity tests. |
+| Desktop | Retire the disconnected [reader](../../crates/kiki-desktop/src/client_preference_memory.rs), refresh worker and admission recorder. Keep General authoring, handoff, prompt and activity tests. |
 | Desktop App and workspace | Drop `kiki-memory` from Desktop, Desktop App and CLI manifests and both workspace member lists. Retire the crate and its queue tests, then regenerate the lockfile. |
 | CLI | Remove [memory dispatch](../../crates/kiki-cli/src/main.rs) and the [command family](../../crates/kiki-cli/src/memory.rs), including `--config`, `submit --detail`, observation, publication, retry and transfer operations. Retain unrelated commands. |
 | Rio | Retire the [startup](../../kiki-rio/cmd/kiki-rio/main.go) check for `KIKI_RIO_MEMORY_CONFIG` and the `kiki-rio memory` migration hint. Replace the two memory rejection cases with startup coverage for an ignored stale variable. Keep protected provider dispatch and unrelated launcher rejections. |
-| Integration tests | Replace the Windows `TestNativePreferenceMemoryThroughRealtimeTool` fixture and `KIKI_FIXTURE_PREFERENCE_MEMORY_CONFIG` with saved-settings coverage. Keep native General and base definition tests. Retire Go `internal/externalmemory`, its `KIKI_NATIVE_MEMORY_CLI` transfer test and the [MemoryPolicy adapter](../../kiki-rio/internal/riocomposition/external_memory.go) used by the [legacy voice test](../../kiki-rio/internal/voice/external_memory_test.go). Keep the independent [reconciliation fixture](../../scripts/external-memory-reconciliation.test.mjs) as decision evidence. |
+| Integration tests | Keep the Windows saved-settings, native General and base definition tests. Retire Go `internal/externalmemory`, its `KIKI_NATIVE_MEMORY_CLI` transfer test and the [MemoryPolicy adapter](../../kiki-rio/internal/riocomposition/external_memory.go) used by the [legacy voice test](../../kiki-rio/internal/voice/external_memory_test.go). Keep the independent [reconciliation fixture](../../scripts/external-memory-reconciliation.test.mjs) as decision evidence. |
 | Contracts and operations | Review the transfer schema, fixture, [contract index](../../contracts/README.md) and [validator](../../scripts/contracts/validate-contracts.js) as one removal. Update this runbook, its [index](README.md), [setup](../getting-started.md), [Rio guidance](../../kiki-rio/README.md), [runtime boundary](../arch/rio-boundary.md#external-markdown-memory) and [navigation](../../MAP.md) together. Preserve the [decision history](../adr/external-markdown-memory-authority.md). |
 
 Leave existing repositories, Markdown, configuration, keys, captures, queues

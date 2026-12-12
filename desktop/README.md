@@ -69,7 +69,9 @@ preferences and the explicit runtime restart. Open **Advanced** there to edit en
 
 Switching sections preserves drafts. **Save shared settings** lists each pending field and its
 section. Aircraft bindings, environment overrides, credentials and provider Apply save independently.
-Open **AI provider** → **Conversation prompts** to edit Integration's local prompts.
+Open **AI provider** → **Conversation prompts** to edit
+[shared General settings](../docs/getting-started.md#edit-general-settings)
+and this installation's DCS prompts.
 
 Under **Microphone test**, select an available **Test microphone**
 and choose **Start microphone test**. Integration shows the selected input's
@@ -230,14 +232,9 @@ status and recovery stay above it. Settings contains device selection, endpoint,
 readiness details, local Integration selection and DCS observed-action feedback.
 Done closes Settings; recovery information remains visible in its footer.
 In the Windows or macOS Frontend, open **Settings** → **Conversation prompts**
-to edit the local Frontend settings.
-
-Each desktop app saves its General and DCS **User Profile** and **AI Persona**
-with **Save prompts**. Leave fields blank to use the defaults. Saved edits take
-effect on the next supported explicit Start from that app. See the
-[v3 Start requirements](../docs/ipc/rio-voice-v3.md#provider-and-client-migration-requirements).
-If saved prompts cannot be read, the app reports an error and keeps the
-connection open. Restore the settings and try Start again.
+to edit [General settings on the connected Rio](../docs/getting-started.md#edit-general-settings).
+Use **Save DCS prompts** for the local copy used at
+[voice Start](../docs/ipc/rio-voice-v3.md#provider-and-client-migration-requirements).
 Session controls stay on the conversation screen. Device labels use system-provided
 names while selections retain stable IDs; unavailable names fall back to IDs.
 Device selection is

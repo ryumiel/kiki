@@ -159,7 +159,13 @@ fn invalid_launch_target() -> io::Error {
 }
 
 pub(super) fn connector(app: &tauri::AppHandle, address: SocketAddr) -> ProtectedRioConnector {
-    let folder = desktop_rio_profile::folder(app).ok();
+    profile_connector(desktop_rio_profile::folder(app).ok(), address)
+}
+
+pub(super) fn profile_connector(
+    folder: Option<std::path::PathBuf>,
+    address: SocketAddr,
+) -> ProtectedRioConnector {
     Arc::new(move |admission| {
         let folder = folder.clone();
         Box::pin(async move {
@@ -189,6 +195,7 @@ pub(super) fn connect_error(error: PairingError) -> ProtectedRioConnectError {
 pub(super) struct IntegrationRioTls {
     socket: Option<TcpStream>,
     tls: ClientConnection,
+    settings_identity: Option<String>,
     prefix: Cursor<Vec<u8>>,
     alpn: ProtectedRioAlpn,
     shared_contract: Option<SharedServerContract>,
@@ -196,6 +203,7 @@ pub(super) struct IntegrationRioTls {
 
 impl IntegrationRioTls {
     pub(super) fn from_authenticated(authenticated: AuthenticatedStream) -> io::Result<Self> {
+        let settings_identity = authenticated.settings_identity();
         let shared = authenticated.shared_conversation();
         let shared_contract = shared
             .then(SharedServerContract::load)
@@ -211,6 +219,7 @@ impl IntegrationRioTls {
         Ok(Self {
             socket: Some(TcpStream::from_std(socket)?),
             tls,
+            settings_identity,
             prefix: Cursor::new(prefix),
             alpn,
             shared_contract,
@@ -219,6 +228,10 @@ impl IntegrationRioTls {
 }
 
 impl ProtectedRioIo for IntegrationRioTls {
+    fn settings_identity(&self) -> Option<String> {
+        self.settings_identity.clone()
+    }
+
     fn alpn(&self) -> ProtectedRioAlpn {
         self.alpn
     }

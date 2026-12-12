@@ -58,6 +58,57 @@ fn file_audio_frontend_driver() {
         emit(json!({"event": "enrolled"}));
     }
 
+    if std::env::var_os("KIKI_FILE_AUDIO_INTEGRATION").is_some() {
+        let control = kiki_runtime::protected_rio_transport::ConversationRestart::default();
+        let connector = crate::integration_protected_rio::profile_connector(Some(profile), address);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (mic, commands) = tokio::sync::mpsc::channel(1);
+        let driver = runtime.spawn(kiki_runtime::ptt::event_loop::integration_general_fixture(
+            connector,
+            control.clone(),
+            commands,
+        ));
+        for line in lines {
+            let line = line.unwrap();
+            if line == "quit" {
+                break;
+            }
+            if matches!(line.as_str(), "select" | "restart" | "press" | "release") {
+                runtime.block_on(async {
+                    tokio::time::timeout(Duration::from_secs(4), async {
+                        match line.as_str() {
+                            "select" => control.select_voice().unwrap().await.unwrap(),
+                            "restart" => control.restart_conversation().unwrap().await.unwrap(),
+                            _ => {
+                                let (ack, done) = oneshot::channel();
+                                mic.send((line == "press", ack)).await.unwrap();
+                                done.await.unwrap();
+                            }
+                        }
+                    })
+                    .await
+                    .unwrap()
+                });
+                emit(json!({"event":line,"ok":true}));
+                continue;
+            }
+            let editor = runtime.block_on(async {
+                for _ in 0..200 {
+                    if let Some(editor) = control.general_editor() {
+                        return editor;
+                    }
+                    if driver.is_finished() {
+                        panic!("Integration connection ended");
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                panic!("Integration editor not ready")
+            });
+            settings_request(editor, &line);
+        }
+        driver.abort();
+        return;
+    }
     let output = PathBuf::from(std::env::var_os("KIKI_FILE_AUDIO_PCM").expect("owned sink"));
     assert_eq!(output.parent(), Some(root.as_path()));
     file_audio::install(root.join("input.wav"), output).expect("install file devices");
@@ -92,6 +143,12 @@ fn file_audio_frontend_driver() {
 
     for line in lines {
         let operation = line.expect("read Frontend command");
+        if operation.starts_with("settings ") {
+            let editor = bounded(Duration::from_secs(5), client.general_editor())
+                .expect("Frontend editor ready");
+            settings_request(editor, &operation);
+            continue;
+        }
         if let Some(op) = operation.strip_prefix("base ") {
             base_definition_request(&worker, &snapshot, op, &mut base_identity);
             continue;
@@ -264,6 +321,16 @@ fn file_audio_frontend_driver() {
     drop(worker);
 }
 
+fn settings_request(editor: general_settings::Editor, line: &str) {
+    let update = serde_json::from_str(line.strip_prefix("settings ").unwrap()).unwrap();
+    let reply = bounded(
+        Duration::from_secs(5),
+        editor.request(&editor.target, update),
+    )
+    .expect("Rio reply");
+    emit(json!({"event":"settings","ok":true,"reply":reply}));
+}
+
 fn base_definition_request(
     worker: &ClientTransport,
     snapshot: &SnapshotSource,
@@ -301,17 +368,16 @@ fn base_definition_request(
         "replace-a" | "replace-b" => Operation::Replace {
             expected: identity.clone().expect("registered definition"),
             definition: Definition {
-                instructions: format!("Read the demo workspace state for {op}."),
+                instructions: String::new(),
                 status_tools: vec![StatusTool {
                     name: "workspace_status".into(),
                     description: "Read conversation status".into(),
                 }],
-                source_snapshot: Some(json!({"version":op})),
+                source_snapshot: None,
             },
         },
         "general-b" => Operation::General {
             expected: identity.clone(),
-            preferences: Some(json!({"user_profile":"Snapshot B prefers detailed answers."})),
         },
         "retire" => Operation::Retire(identity.clone().expect("registered definition")),
         _ => panic!("unknown base fixture operation"),

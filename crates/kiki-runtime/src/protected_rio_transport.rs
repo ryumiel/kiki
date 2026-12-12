@@ -34,6 +34,10 @@ pub enum ProtectedRioConnectError {
 
 /// Owns a verified connection and the complete unread v3 byte stream.
 pub trait ProtectedRioIo: Send {
+    fn settings_identity(&self) -> Option<String> {
+        None
+    }
+
     fn alpn(&self) -> ProtectedRioAlpn;
 
     /// Observe the installation's local clock availability independently of Core.
@@ -171,6 +175,7 @@ impl ActivityRequest {
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 #[derive(Clone)]
 pub(crate) struct ConversationRef {
+    pub(crate) general: Option<kiki_desktop_contracts::general_settings::Editor>,
     pub(crate) connection: Arc<()>,
     pub(crate) id: String,
     pub(crate) voice: Option<kiki_desktop_contracts::voice_handoff::VoiceState>,
@@ -201,6 +206,10 @@ impl Default for ConversationRestart {
 
 #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
 impl ConversationRestart {
+    pub fn general_editor(&self) -> Option<kiki_desktop_contracts::general_settings::Editor> {
+        self.current.lock().as_ref()?.general.clone()
+    }
+
     /// Capture the displayed conversation and socket at the user's menu action.
     pub fn restart_conversation(&self) -> io::Result<impl Future<Output = io::Result<()>>> {
         self.request(false)
@@ -442,6 +451,7 @@ mod tests {
 
         let control = ConversationRestart::default();
         control.publish(Some(ConversationRef {
+            general: None,
             connection: Arc::new(()),
             id: "0123456789abcdef0123456789abcdef".into(),
             voice: Some(VoiceState {

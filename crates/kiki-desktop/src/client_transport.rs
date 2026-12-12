@@ -10,6 +10,7 @@ use crate::native_media::{DeviceMedia, FinalAudio};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use kiki_desktop_contracts::activity::{self, ActivityClient, SnapshotEffect};
 use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
+use kiki_desktop_contracts::general_settings;
 #[path = "client_activity_transport.rs"]
 pub(crate) mod client_activity_transport;
 #[path = "client_base_definition.rs"]
@@ -18,8 +19,6 @@ pub(crate) mod client_base_definition;
 mod client_input;
 #[path = "client_output.rs"]
 mod client_output;
-#[path = "client_preference_memory.rs"]
-mod client_preference_memory;
 #[path = "client_private_task.rs"]
 pub(crate) mod client_private_task;
 #[path = "client_training.rs"]
@@ -193,6 +192,7 @@ impl OwnedEffects {
 }
 
 pub(crate) enum Command {
+    GeneralEditor(tokio::sync::oneshot::Sender<Option<general_settings::Editor>>),
     OwnedReserve(OwnedEffectKind, OwnedReply<String>),
     OwnedBegin(String, OwnedReply<()>),
     Start(Reply),
@@ -757,6 +757,7 @@ impl Pending {
     fn survives_operation_end(&self) -> bool {
         self.restart.is_some()
             || self.kind == voice_handoff::SELECT
+            || matches!(self.kind, general_settings::GET | general_settings::PUT)
             || self.kind == "activity_request"
             || self.kind == client_activity_transport::REQUEST
             || self.kind == client_base_definition::REQUEST
@@ -836,12 +837,11 @@ struct Worker {
     activities: ActivityClient,
     base_definition: client_base_definition::Client,
     private_task: client_private_task::Client,
-    preference_memory: Option<client_preference_memory::Source>,
-    next_preference_definition: Instant,
     activity_exchange: Option<ActivityExchange>,
     #[cfg(windows)]
     device_work: client_device_work::Owner,
     shared_cursor: Cursor,
+    general: Option<general_settings::Channel>,
     shared_operation_active: bool,
     mode: Option<ConversationMode>,
     prompt_source: Option<PromptSource>,
@@ -960,12 +960,11 @@ impl Worker {
             activities: ActivityClient::default(),
             base_definition: client_base_definition::Client::default(),
             private_task: client_private_task::Client::default(),
-            preference_memory: None,
-            next_preference_definition: now,
             activity_exchange: None,
             #[cfg(windows)]
             device_work: client_device_work::Owner::new(),
             shared_cursor: Cursor::default(),
+            general: None,
             shared_operation_active: false,
             mode: None,
             prompt_source: None,
@@ -986,7 +985,6 @@ impl Worker {
         }
     }
     fn run(&mut self) -> bool {
-        self.preference_memory = client_preference_memory::Source::configured();
         while !self.stopped.load(Ordering::Acquire) {
             #[cfg(target_os = "ios")]
             if self.foreground_retired()
@@ -1022,7 +1020,7 @@ impl Worker {
             self.process_owned_cleanup();
             self.poll_media();
             self.pump_client_training();
-            self.refresh_preference_definition();
+            self.dispatch_general();
             self.refresh_device_clock();
             self.pump_activity_results();
             #[cfg(windows)]
@@ -1048,7 +1046,6 @@ impl Worker {
         #[cfg(not(target_os = "ios"))]
         let reason = "client stopped".to_string();
         self.disconnect(&reason);
-        drop(self.preference_memory.take());
         self.media.is_none()
     }
 
@@ -1322,6 +1319,7 @@ impl Worker {
                 device_capabilities::SAVED_SHORTCUTS,
                 client_base_definition::FEATURE,
                 client_base_definition::GENERAL_FEATURE,
+                general_settings::FEATURE,
                 client_private_task::FEATURE
             ]);
         }
@@ -1380,6 +1378,14 @@ impl Worker {
 
     fn command(&mut self, command: Command) {
         match command {
+            Command::GeneralEditor(reply) => {
+                let editor = self
+                    .shared_cursor
+                    .ready()
+                    .and(self.general.as_ref())
+                    .map(|g| g.editor.clone());
+                let _ = reply.send(editor);
+            }
             #[cfg(all(test, windows))]
             Command::FailGeneralPlayback { native, observed } => {
                 assert!(self.endpoint.is_owned_general());
@@ -1781,7 +1787,9 @@ impl Worker {
                     (
                         Some(read),
                         Some(mode @ (ConversationMode::General | ConversationMode::Dcs)),
-                    ) if self.endpoint.is_v3() => {
+                    ) if self.endpoint.is_v3()
+                        && (self.voice_handoff_negotiated || mode == ConversationMode::Dcs) =>
+                    {
                         match read((!self.voice_handoff_negotiated).then_some(mode)) {
                             Ok(prompts) => prompts,
                             Err(_) => {
@@ -1796,16 +1804,13 @@ impl Worker {
                 };
                 let mut prompts = prompts;
                 let use_native_general = self.base_definition.general;
-                let preferences = if use_native_general && self.voice_handoff_negotiated {
-                    prompts
-                        .as_mut()
-                        .and_then(Value::as_object_mut)
-                        .and_then(|sets| sets.insert("general".into(), json!({})))
-                } else if use_native_general {
-                    prompts.take()
-                } else {
-                    None
-                };
+                if self.voice_handoff_negotiated {
+                    if let Some(sets) = prompts.as_mut().and_then(Value::as_object_mut) {
+                        sets.insert("general".into(), json!({}));
+                    }
+                } else if self.mode == Some(ConversationMode::General) {
+                    prompts = None;
+                }
                 let fields = if self.voice_handoff_negotiated {
                     prompts.map_or_else(|| json!({}), |sets| json!({"prompt_sets": sets}))
                 } else {
@@ -1814,7 +1819,7 @@ impl Worker {
                 self.end_fenced = false;
                 self.end_completed = false;
                 if use_native_general && !self.base_definition.is_author() {
-                    self.prepare_general_start(preferences, fields, None, reply);
+                    self.prepare_general_start(fields, None, reply);
                 } else {
                     let _ = self.issue("start", fields, Some(reply));
                 }
@@ -1836,21 +1841,7 @@ impl Worker {
                     let _ = reply.send(Err(unavailable("The Rio voice operation changed")));
                     return;
                 };
-                let preferences = match self
-                    .prompt_source
-                    .as_ref()
-                    .map(|read| read(Some(ConversationMode::General)))
-                {
-                    Some(Ok(preferences)) => preferences,
-                    None => None,
-                    Some(Err(_)) => {
-                        let _ = reply.send(Err(unavailable(
-                            "Saved General conversation prompts could not be loaded",
-                        )));
-                        return;
-                    }
-                };
-                self.prepare_general_start(preferences, json!({}), Some(operation), reply);
+                self.prepare_general_start(json!({}), Some(operation), reply);
             }
             Command::Ptt(pressed, reply) => {
                 if self.endpoint.is_v3() {
@@ -2625,15 +2616,19 @@ impl Worker {
         let Some(pending) = self.private_task.pending.take() else {
             return;
         };
-        self.pending.remove(&pending.id);
+        self.remove_unsent_control(pending.id);
+        let _ = pending.reply.send(Err(unavailable(reason)));
+    }
+
+    fn remove_unsent_control(&mut self, id: i32) {
+        self.pending.remove(&id);
         self.writer.retain(|line| {
-            if line.request_id == Some(pending.id) && line.sent == 0 {
+            if line.request_id == Some(id) && line.sent == 0 {
                 self.control_bytes -= line.bytes.len();
                 return false;
             }
             true
         });
-        let _ = pending.reply.send(Err(unavailable(reason)));
     }
 
     fn owns_base_conversation(&self, epoch: &str, conversation: &str) -> bool {
@@ -2645,38 +2640,21 @@ impl Worker {
                 .is_some_and(|(id, _)| id == conversation)
     }
 
-    fn refresh_preference_definition(&mut self) {
-        if !self.base_definition.general
-            || self.base_definition.pending.is_some()
-            || Instant::now() < self.next_preference_definition
-        {
+    fn dispatch_general(&mut self) {
+        if self.shared_cursor.ready().is_none() {
             return;
         }
-        let Some((conversation, _)) = self.shared_cursor.ready() else {
-            return;
-        };
-        let Some(snapshot) = self
-            .preference_memory
-            .as_ref()
-            .and_then(|memory| memory.snapshot())
-        else {
-            return;
-        };
-        let Some(operation) = self.base_definition.refresh(&snapshot) else {
-            return;
-        };
-        let conversation = conversation.to_owned();
-        self.next_preference_definition = Instant::now() + Duration::from_secs(1);
-        self.queue_base_definition(
-            &conversation,
-            operation,
-            client_base_definition::Completion::Refresh,
-        );
+        if let Some(mut channel) = self.general.take() {
+            channel
+                .dispatch(|kind, payload| self.issue(kind, payload, None).ok().map(|id| id as u32));
+            if self.hello {
+                self.general = Some(channel);
+            }
+        }
     }
 
     fn prepare_general_start(
         &mut self,
-        preferences: Option<Value>,
         fields: Value,
         restore_operation: Option<String>,
         reply: Reply,
@@ -2689,10 +2667,7 @@ impl Worker {
             let _ = reply.send(Err(unavailable("Rio base definition authoring is busy")));
             return;
         }
-        let operation = client_base_definition::Operation::General {
-            expected: None,
-            preferences,
-        };
+        let operation = client_base_definition::Operation::General { expected: None };
         let completion = client_base_definition::Completion::Start {
             fields,
             restore_operation,
@@ -2738,7 +2713,6 @@ impl Worker {
             Completion::Request(reply) => {
                 let _ = reply.send(Err(unavailable(reason)));
             }
-            Completion::Refresh => log::warn!("{reason}"),
             Completion::Start { reply, .. } => {
                 let _ = reply.send(Err(unavailable(reason)));
             }
@@ -2750,11 +2724,7 @@ impl Worker {
             );
             return;
         }
-        let memory = self
-            .preference_memory
-            .as_ref()
-            .and_then(|source| source.snapshot());
-        let (payload, request) = match operation.prepare_with_memory(conversation, memory) {
+        let (payload, request) = match operation.prepare(conversation) {
             Ok(prepared) => prepared,
             Err(reason) => {
                 fail(completion, reason);
@@ -2783,11 +2753,7 @@ impl Worker {
             return;
         }
         if frame["type"] == "base_definition_admission" {
-            if let Some((admission, snapshot)) = self.base_definition.observe(&frame) {
-                if let Some(memory) = &self.preference_memory {
-                    memory.record(admission, snapshot);
-                }
-            }
+            let _ = self.base_definition.observe(&frame);
         } else if self
             .base_definition
             .pending
@@ -2804,15 +2770,6 @@ impl Worker {
             match pending.completion {
                 client_base_definition::Completion::Request(reply) => {
                     let _ = reply.send(Ok(frame));
-                }
-                client_base_definition::Completion::Refresh => {
-                    #[cfg(all(test, windows))]
-                    if let Some(device) = crate::native_media::file_audio::device() {
-                        device.events.replaced.notify_one();
-                    }
-                    if frame["result"] != "ok" {
-                        self.base_definition.clear_author();
-                    }
                 }
                 client_base_definition::Completion::Start {
                     fields,
@@ -3778,6 +3735,11 @@ impl Worker {
             kind if DeviceCapabilities::is_frame(kind) => self.receive_device_capability(&value),
             "activity_state" | "activity_reply" => self.receive_activity(&value),
             "client_activity_reply" => self.receive_client_activity(value),
+            general_settings::REPLY => {
+                if let Some(id) = self.general.as_mut().and_then(|g| g.receive(&value)) {
+                    self.pending.remove(&(id as i32));
+                }
+            }
             client_private_task::REPLY => self.receive_private_task(value),
             "base_definition_reply" | "base_definition_admission" => {
                 self.receive_base_definition(value)
@@ -4114,6 +4076,12 @@ impl Worker {
             self.voice_handoff_negotiated = voice_handoff::negotiated(self.shared_stream, &value);
             self.activities = ActivityClient::from_hello(self.shared_stream, &value);
             self.client_activity.negotiate(self.shared_stream, &value);
+            if self.shared_stream && !self.endpoint.observes_training() {
+                if let Some(ClientStream::Protected(stream)) = &self.socket {
+                    self.general =
+                        general_settings::Channel::negotiated(stream.settings_identity(), &value);
+                }
+            }
             self.base_definition.available = self.shared_stream
                 && !self.endpoint.observes_training()
                 && value["optional_features"]
@@ -5743,6 +5711,17 @@ impl Worker {
             self.finish_activity(Err(unavailable("Rio did not confirm the activity request")));
             self.recover_activity();
         }
+        // A lost settings reply must not retire a healthy voice attachment.
+        if let Some(id) = self.pending.iter().find_map(|(&id, p)| {
+            (matches!(p.kind, general_settings::GET | general_settings::PUT)
+                && p.deadline <= Instant::now())
+            .then_some(id)
+        }) {
+            self.remove_unsent_control(id);
+            if let Some(channel) = &mut self.general {
+                channel.expire(id as u32);
+            }
+        }
         if self.private_task.pending.as_ref().is_some_and(|exchange| {
             self.pending
                 .get(&exchange.id)
@@ -5791,6 +5770,7 @@ impl Worker {
             s.recovery = reason.into();
         }
         self.hello = false;
+        self.general = None;
         self.shared_stream = false;
         self.shared_media_admitted = false;
         self.voice_handoff_negotiated = false;
@@ -7336,7 +7316,7 @@ mod managed_windows_tests {
     }
 
     #[test]
-    fn shared_voice_start_sends_both_prompt_sets_only_after_negotiation() {
+    fn shared_voice_start_never_sends_local_general_prompts() {
         for negotiated in [false, true] {
             let mut worker = shared_settings_fixture(None);
             finish_active_shared_recovery(&mut worker);
@@ -7357,11 +7337,11 @@ mod managed_windows_tests {
                 serde_json::from_slice(&worker.writer.back().unwrap().bytes).unwrap();
             assert_eq!(start["type"], "start");
             if negotiated {
-                assert_eq!(start["prompt_sets"]["general"]["user_profile"], "General");
+                assert_eq!(start["prompt_sets"]["general"], json!({}));
                 assert_eq!(start["prompt_sets"]["dcs"]["ai_persona"], "Cockpit");
                 assert!(start.get("prompts").is_none());
             } else {
-                assert_eq!(start["prompts"]["user_profile"], "General");
+                assert!(start.get("prompts").is_none());
                 assert!(start.get("prompt_sets").is_none());
             }
         }
@@ -7666,12 +7646,15 @@ mod managed_windows_tests {
         assert!(worker.base_definition.pending.is_none());
 
         let (reply, mut result) = oneshot::channel();
+        worker.prompt_source = Some(Arc::new(|_| panic!("Restore consulted local prompts")));
         worker.command(Command::RestoreGeneral(epoch, generation, reply));
         let queued = worker.writer.back().expect("explicit registration");
         let id = queued.request_id.unwrap();
         let request = serde_json::from_slice::<Value>(&queued.bytes).unwrap();
         assert_eq!(request["type"], client_base_definition::REQUEST);
         assert_eq!(request["op"], "register");
+        assert_eq!(request["definition"]["instructions"], "");
+        assert!(request["definition"].get("source_token").is_none());
         worker.pending.get_mut(&id).unwrap().sent = true;
         worker.receive(json!({"type":"base_definition_reply","request_id":id,
             "conversation_id":SHARED_CONVERSATION,"result":"ok",
@@ -8859,7 +8842,7 @@ mod tests {
     }
 
     #[test]
-    fn v3_start_snapshots_prompts_for_general_and_dcs_only() {
+    fn v3_start_snapshots_local_prompts_for_dcs_only() {
         let address = "127.0.0.1:7202".parse().unwrap();
         for mode in [
             ConversationMode::General,
@@ -8915,7 +8898,7 @@ mod tests {
             let second: Value = serde_json::from_slice(&worker.writer[1].bytes).unwrap();
             assert_eq!(first["type"], "start");
             assert_eq!(second["type"], "start");
-            if mode == ConversationMode::Training {
+            if mode != ConversationMode::Dcs {
                 assert!(first.get("prompts").is_none());
                 assert!(second.get("prompts").is_none());
                 assert_eq!(reads.load(Ordering::Relaxed), 0);
@@ -9039,11 +9022,8 @@ mod tests {
                 let (start, reply) = oneshot::channel();
                 transport.send(Command::Start(start)).unwrap();
                 let request = read(&mut peer, "start");
-                assert_eq!(
-                    request["prompts"],
-                    json!({"user_profile": "Explicit Frontend start"})
-                );
-                assert_eq!(reads.load(Ordering::Relaxed), 1);
+                assert!(request.get("prompts").is_none());
+                assert_eq!(reads.load(Ordering::Relaxed), 0);
                 send(
                     &mut peer,
                     json!({"type":"reply","request_id":request["request_id"],

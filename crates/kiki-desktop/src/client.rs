@@ -109,6 +109,21 @@ pub(crate) fn requested_training_change(
 }
 
 impl ClientState {
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) async fn general_editor(
+        &self,
+    ) -> Option<kiki_desktop_contracts::general_settings::Editor> {
+        let transport = self.transport.lock().clone()?;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        transport.send(Command::GeneralEditor(send)).ok()?;
+        let editor = receive.await.ok()??;
+        self.transport
+            .lock()
+            .as_ref()
+            .filter(|current| Arc::ptr_eq(current, &transport))
+            .map(|_| editor)
+    }
+
     /// Capture the protected attachment and conversation before starting private source work.
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub fn private_task_owner(&self) -> Result<PrivateTaskOwner, DesktopCommandError> {
@@ -1868,6 +1883,8 @@ pub(crate) fn command_allowed(command: &str, has_client: bool, role: Application
         | "close_frontend_settings"
         | "select_local_integration_target"
         | "get_settings_presentation_visibility"
+        | "general_settings_target"
+        | "general_settings_request"
         | "conversation_prompt_settings"
         | "retire_settings_view" => has_client,
         _ => false,
@@ -2423,6 +2440,8 @@ mod tests {
             );
         }
         for command in [
+            "general_settings_target",
+            "general_settings_request",
             "begin_feedback",
             "save_feedback",
             "list_feedback",
