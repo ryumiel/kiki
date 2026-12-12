@@ -150,6 +150,10 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 
 	g.memoryContext = t.scope
 	s.operation.memoryContext = t.scope
+	// The provider can retain the result even if the answer is interrupted.
+	if t.scope.activity == "" {
+		s.operation.generalMemory = t.scope
+	}
 	g.createDispatch = &providerDispatch{}
 	a := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: g.token}, dispatch: g.createDispatch,
 		route: g.dcs.providerRoute(), memory: t, memorySequence: seq, memoryEnabled: t.lookup.available(),
@@ -202,14 +206,6 @@ func (s *voiceService) expireMemoryActivity() {
 		}
 		op.memoryItems = nil
 		p.memoryHistoryPending.Store(true)
-	}
-}
-
-func (s *voiceService) rememberMemoryAnswer(g *generation, f providerFact) {
-	if m := g.memoryContext; m != nil && f.kind == factTerminal && !f.cancelled {
-		if m.activity == "" {
-			s.operation.generalMemory = m
-		}
 	}
 }
 

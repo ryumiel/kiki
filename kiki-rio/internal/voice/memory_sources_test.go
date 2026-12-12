@@ -787,3 +787,36 @@ func TestMemoryGrokEditDuringConfiguration(t *testing.T) {
 		t.Fatal(item)
 	}
 }
+
+func TestMemoryInterruptedGeneralBeforeActivity(t *testing.T) {
+	source := memoryStation(t, "blue", "bench")
+	source.Activity = "tour"
+	r := memoryFixture(t, source, memoryStation(t, "green", "clock"))
+	op := &voiceOperation{provider: &realtimeProvider{}, writes: make(chan providerAction, 1)}
+	s := &voiceService{operation: op, memory: r}
+	submit := func(activity, text string) {
+		t.Helper()
+		s.memoryScope = &memoryScope{registry: r, activity: activity}
+		turn := &memoryTurn{lookup: r.lookup(activity), scope: s.memoryScope, calls: 1}
+		g := &generation{memory: turn, epoch: &deliveryEpoch{}, stop: func() {}}
+		s.generation = g
+		s.finishMemory(memoryCompletion{turn, g, &dcsToolCall{CallID: text}, object{"text": text}})
+		if a := <-op.writes; a.rioResult == nil || !a.dispatch.start() {
+			t.Fatal("result did not reach provider dispatch")
+		}
+		// Interrupt the continuation before a successful terminal.
+		g.retired = true
+		s.finishGeneration()
+	}
+	submit("", "clock")
+	s.activitySelectionChanged()
+	submit("tour", "bench")
+	s.activitySelectionChanged()
+	if !op.memoryContext.valid() {
+		t.Fatal("Activity expiry invalidated General context")
+	}
+	memoryWrite(t, r.config, "{}")
+	if op.memoryContext.valid() {
+		t.Fatal("provider context still eligible after General registration replacement")
+	}
+}

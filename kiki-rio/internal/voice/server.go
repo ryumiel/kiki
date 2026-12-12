@@ -3102,7 +3102,6 @@ func (s *voiceService) onProvider(f providerFact) {
 				s.programRequest = nil
 			}
 		}
-		s.rememberMemoryAnswer(g, f)
 		g.progress.finish(f.part, f.text)
 		g.dcsTerminalItems = f.terminalIDs
 	}
