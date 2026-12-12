@@ -555,6 +555,12 @@ writer without history events or conversation sequence numbers. Separately,
 `intent_id` is the durable request ID. Intent and record IDs are independent
 random 128-bit values encoded as 32 lowercase hex digits.
 
+Encode every Feedback request and reply as compact UTF-8 JSON. Escape
+only characters JSON requires, using short escapes where available.
+Leave `<`, `>` and `&` literal. The 65,536-byte line limit includes the
+terminating LF. Check encoded size separately from the Markdown limit.
+A client must be able to read any accepted original in one reply.
+
 #### Conversational input
 
 Before a form dispatch or a new conversational input, the connected client
@@ -717,8 +723,7 @@ After losing reply 2, use request 5 on a fresh connection to the same Rio.
   and a same-store `corrects` record ID are the only additions. Rio validates
   that reference. Reject unknown fields. Normalize CRLF and CR to LF, reject
   other C0 controls except tab and reject invalid Unicode. Preserve remaining
-  text. Use compact UTF-8 JSON with minimal escaping within the shared frame
-  limit. Enforce the file limit separately.
+  text.
 - **List** accepts `limit` from 1 to 50 and an optional opaque `cursor`
   (1–256 ASCII characters). Return at most that many saved summaries in
   descending durable commit order. Pass a non-null `next_cursor` unchanged
@@ -772,7 +777,10 @@ and [bidirectional fixtures](../../contracts/fixtures/rio-shared-conversation-v1
 including the voice reference paired with an unchanged [v3 start vector](../../contracts/fixtures/rio-voice-v3.json)
 and update the [registry](../../contracts/README.md). Add positive and negative
 vectors for each pair, omitted features, errors and bounds. Test Go and Rust
-against the same vectors and golden Markdown bytes. Rio owns serialization
+against the same vectors and golden Markdown bytes. Include a 16,384-byte
+original filled out with HTML punctuation, quotes and backslashes, and a
+50-item page of maximum-length titles with a full cursor. Check both
+encoded line lengths and exact decoded contents. Rio owns serialization
 and fault injection. The Rust shared transports in `kiki-runtime` and
 `kiki-desktop` consume the wire shapes. Register new UI DTOs in
 `kiki-desktop-contracts` and regenerate their TypeScript mirrors at client
