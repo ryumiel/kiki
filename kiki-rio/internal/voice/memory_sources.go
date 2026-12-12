@@ -166,9 +166,7 @@ func parseRegistry(name string, info fs.FileInfo, raw []byte) (*memoryRegistry, 
 			return nil, errMemory
 		}
 		for _, other := range r.Sources[:i] {
-			// Do not let an offline registration be reached through an
-			// enabled parent or child. Check aliases separately when bound.
-			if other.ID == s.ID || configuredOverlap(other.Root, s.Root) {
+			if other.ID == s.ID {
 				return nil, errMemory
 			}
 		}
@@ -176,11 +174,13 @@ func parseRegistry(name string, info fs.FileInfo, raw []byte) (*memoryRegistry, 
 	return r, nil
 }
 
-// Check configured paths without opening an offline source.
+// Preserve configured paths when physical identity is unavailable.
 func configuredOverlap(a, b string) bool {
 	for _, pair := range [][2]string{{a, b}, {b, a}} {
 		if rel, err := filepath.Rel(filepath.Clean(pair[0]), filepath.Clean(pair[1])); err == nil && filepath.IsLocal(rel) {
-			return true
+			// Windows Rel folds case even on case-sensitive directories.
+			// Missing metadata keeps the lexical reservation in force.
+			return filepath.Join(pair[0], rel) == filepath.Clean(pair[1]) || memoryOverlap(pair[0], pair[1])
 		}
 	}
 	return false
@@ -198,9 +198,15 @@ func (r *memoryRegistry) reservationsValid(ctx context.Context) bool {
 				if real != s.Root {
 					disabled = append(disabled, real)
 				}
-				if _, err := os.Stat(real); err == nil {
-					reachable = append(reachable, real)
+				if _, err := os.Stat(real); err != nil {
+					continue
 				}
+				for _, other := range reachable {
+					if memoryOverlap(real, other) {
+						return false
+					}
+				}
+				reachable = append(reachable, real)
 			}
 		}
 	}
@@ -258,6 +264,15 @@ func (r *memoryRegistry) reservationsValid(ctx context.Context) bool {
 func (r *memoryRegistry) bindSources(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, generationTimeout)
 	defer cancel()
+	// Compare configured paths before resolving any enabled roots. An
+	// offline conflict must block access but never prevent withdrawal.
+	for i, s := range r.Sources {
+		for _, other := range r.Sources[:i] {
+			if configuredOverlap(other.Root, s.Root) {
+				return errMemory
+			}
+		}
+	}
 	var err error
 	for i, s := range r.Sources {
 		if s.Disabled {

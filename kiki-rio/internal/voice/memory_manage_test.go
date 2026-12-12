@@ -375,12 +375,34 @@ func TestMemoryCaseSensitiveRoots(t *testing.T) {
 	} else if err != nil {
 		t.Fatal(err)
 	}
-	name := memoryConfig(t, &memorySource{ID: "a", Kind: "directory", Root: a}, &memorySource{ID: "b", Kind: "directory", Root: b})
-	sourceCommand(t, name, true, "", "list")
-	if len(sourceSnapshot(t, name).lookup("").sources) != 2 {
-		t.Fatal("lost distinct roots")
+	for _, pair := range [][2]string{{a, b}, {b, a}} {
+		name := memoryConfig(t, &memorySource{ID: "a", Kind: "directory", Root: pair[0]}, &memorySource{ID: "b", Kind: "directory", Root: pair[1]})
+		sourceCommand(t, name, true, "", "list")
+		if len(sourceSnapshot(t, name).lookup("").sources) != 2 {
+			t.Fatal("lost distinct roots")
+		}
 	}
 }
+
+func TestMemoryOfflineConflictWithdrawal(t *testing.T) {
+	root := t.TempDir()
+	offline := &memorySource{ID: "away", Kind: "directory", Root: filepath.Join(root, "offline"), Disabled: true}
+	other := &memorySource{ID: "other", Kind: "directory", Root: root}
+	for _, sources := range [][]*memorySource{{offline, other}, {other, offline}} {
+		name := memoryConfig(t, sources...)
+		if _, err := loadMemory(t.Context(), name); err == nil {
+			t.Fatal("allowed overlapping roots")
+		}
+		sourceCommand(t, name, true, "", "list")
+		sourceCommand(t, name, true, "", "disable", "other")
+		sourceCommand(t, name, true, "", "remove", "away")
+		r := sourceSnapshot(t, name)
+		if len(r.Sources) != 1 || r.Sources[0].ID != "other" || !r.Sources[0].Disabled || r.lookup("") != nil {
+			t.Fatal("withdrawal failed")
+		}
+	}
+}
+
 func TestMemoryReservationPhysicalAliases(t *testing.T) {
 	parent := t.TempDir()
 	real := filepath.Join(parent, "real")
@@ -401,6 +423,11 @@ func TestMemoryReservationPhysicalAliases(t *testing.T) {
 			if (&memoryRegistry{Sources: sources}).reservationsValid(t.Context()) {
 				t.Fatal("missed alias", pair)
 			}
+			active.Disabled = true
+			if (&memoryRegistry{Sources: sources}).reservationsValid(t.Context()) {
+				t.Fatal("missed disabled alias", pair)
+			}
+			active.Disabled = false
 		}
 	}
 }
