@@ -99,35 +99,45 @@ callback reads from the consumer side of the SPSC `HeapRb` with zero mutex acqui
 per frame. SFX and System lanes push directly to their SPSC ring buffers without a drain
 thread.
 
-### 6. Current Ownership Boundary
+## Ownership
 
-```
-┌──────────────────────────────────────────┐
-│ Desktop Tauri shell                      │
-│ ├─ main.rs: bootstrap, tray, invoke map  │
-│ ├─ wiring.rs: RuntimeWiring attachment   │
-│ ├─ commands/: desktop IPC surface        │
-│ ├─ ux_events.rs / overlay_bridge.rs      │
-│ ├─ env_config.rs: config editing bridge  │
-│ └─ re-export seams: audio/ptt/etc.       │
-└──────────────────────────────────────────┘
-              ↓ (owns, calls)
-┌──────────────────────────────────────────┐
-│ Reusable runtime crates                  │
-│ ├─ kiki-runtime: wiring, PTT, audio, WS  │
-│ ├─ kiki-speech: actor, parsing, dispatch │
-│ ├─ kiki-api: unified state projection    │
-│ ├─ kiki-vr: overlay handle and profiles  │
-│ ├─ kiki-tools: DCS path detection        │
-│ └─ kiki-core: config, contracts, paths   │
-└──────────────────────────────────────────┘
+The [desktop targets](../Cargo.toml) pass their binary names to
+[run_desktop](lib.rs). Both explicit roles use [role_main.rs](role_main.rs).
+The compatibility binary uses [main.rs](main.rs) and
+[selects Integration](bootstrap.rs).
+
+```text
+role_main.rs (kiki-frontend, kiki-integration) ─┐
+main.rs (kiki-desktop) ────────────────────────┴→ lib.rs
+
+lib.rs → desktop_app.rs
+         ├─ Register the Tauri invoke handler
+         └─ Set up the selected role
+            ├─ frontend_lifecycle.rs → Rio client state
+            └─ integration_lifecycle.rs → runtime and platform-specific tray
 ```
 
-**Desktop owns**: Tauri bootstrap, tray/window behavior, `AppState` registration, desktop-only command handlers, preview-process lifecycle, and translation between runtime events and frontend events.
+The product library supplies the Tauri context factory to
+[run_desktop_with_context](desktop_app.rs) in
+[kiki-desktop-app](../../kiki-desktop-app/src/lib.rs).
+[desktop_app.rs](desktop_app.rs) owns the desktop command registry.
+The [Frontend lifecycle](frontend_lifecycle.rs) installs the Rio client state.
+The [Integration lifecycle](integration_lifecycle.rs) starts the application
+through [wiring.rs](wiring.rs), manages the preview process and installs the
+tray and its icon handler on Windows and Linux. The shared builder registers
+the menu handler. Desktop adapters translate runtime events into
+Tauri events. The [shared runtime](../../kiki-runtime/architecture.md) owns
+runtime construction and service lifetimes.
 
-**Desktop adapters**: `wiring.rs`, `ux_events.rs`, `overlay_bridge.rs`, `env_config.rs`, and the small re-export modules exist to bind reusable services to Tauri APIs. They are integration seams, not the primary home of business logic.
+## Failure modes & observability
 
-**Reusable crates own**: runtime construction, speech recognition and dispatch, world-model state, shared contracts/configuration, VR runtime behavior, and DCS/tooling logic.
+- **Runtime startup fails.** [The startup observer](wiring.rs) logs
+  `Desktop runtime startup failed` with the error. Configuration commands
+  remain available. Flight commands require a ready generation.
+- **Integration tray setup fails.** [Integration](integration_lifecycle.rs)
+  logs a warning on Windows and tries to show the window with its menu.
+  If the window cannot be shown, setup returns the tray error. On Linux,
+  Integration shows the main window when the tray is unavailable.
 
 ## Non-Obvious Constraints
 
