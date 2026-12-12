@@ -292,7 +292,12 @@ export const useConnectionStore = create<ConnectionState>((set, get) => ({
     function receiveRaw(raw: UnifiedState) {
       const id = coreId(raw);
       if (!id || id === coreId(useWorldStore.getState().coreState)) {
-        commitRawStateWithFocusedEffects(raw, "event");
+        commitRawStateWithFocusedEffects(
+          raw,
+          "event",
+          undefined,
+          confirmation ?? undefined,
+        );
         return;
       }
       const states = confirmation?.states ?? new Map();

@@ -290,6 +290,10 @@ describe("connectionStore lifecycle and staged hydration", () => {
     expect(useWorldStore.getState().coreState?.revision).toBe(100);
     emitEvent("comms-changed", makeComms("Focused"));
     emitEvent("audio-health", makeAudioHealth(0.9));
+    emitEvent("world-model-changed", {
+      ...instance("A", 101),
+      audio: makeRawAudio(),
+    });
     current.resolve(instance("B", 0));
     await flushPromises();
     expect(useWorldStore.getState().coreState).toBe(b);
