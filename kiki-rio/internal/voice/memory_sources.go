@@ -366,17 +366,30 @@ func (s *memorySource) revision(ctx context.Context) (string, error) {
 	if s.Kind == "directory" {
 		return "", nil
 	}
-	ref := "HEAD"
-	if s.primary != nil {
-		ref = "refs/heads/" + s.Branch
+	rev, err := s.resolveCommit(ctx)
+	if err != nil || !s.readable() || s.primary != nil && !s.unblocked() {
+		return "", errMemory
 	}
-	data, err := s.git(ctx, 128, "rev-parse", "--verify", ref+"^{commit}")
+	return rev, nil
+}
+
+func (s *memorySource) resolveCommit(ctx context.Context) (string, error) {
+	args := []string{"rev-parse", "--verify", "HEAD^{commit}"}
+	if s.primary != nil {
+		// Revision disambiguation can fall back to a tag named refs/heads/X
+		// when the actual branch X is absent. Require the literal branch.
+		args = []string{"show-ref", "--verify", "--hash", "refs/heads/" + s.Branch}
+	}
+	data, err := s.git(ctx, 128, args...)
 	rev := strings.TrimSpace(string(data))
 	if _, e := hex.DecodeString(rev); err != nil || e != nil || len(rev) != 40 && len(rev) != 64 {
 		return "", errMemory
 	}
-	if !s.readable() || s.primary != nil && !s.unblocked() {
-		return "", errMemory
+	if s.primary != nil {
+		kind, err := s.git(ctx, 128, "cat-file", "-t", rev)
+		if err != nil || strings.TrimSpace(string(kind)) != "commit" {
+			return "", errMemory
+		}
 	}
 	return rev, nil
 }

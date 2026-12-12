@@ -279,6 +279,10 @@ type writerBusySent struct {
 	op   *voiceOperation
 }
 type writerFence struct{ epoch *deliveryEpoch }
+type memoryOutputExpired struct {
+	peer  *voiceAttachment
+	state *deliveryState
+}
 type writerFinal struct {
 	peer  *voiceAttachment
 	state *deliveryState
@@ -744,6 +748,8 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				if s.current == e.peer && s.operation == e.op && e.peer.retireAfterBusy == e.op {
 					s.detach(e.peer)
 				}
+			case memoryOutputExpired:
+				s.retireMemoryOutput(e)
 			case writerFinal:
 				if s.config.afterWriterFinal != nil {
 					s.config.afterWriterFinal(e.state)
@@ -1298,6 +1304,11 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			continue
 		}
 		if !item.memory.valid() {
+			// The generation can finish before its queued completion. The
+			// client cannot drain playback without output_done or an abort.
+			if item.completed != nil && !s.post(s.ctx, memoryOutputExpired{p, item.completed}) {
+				return s.ctx.Err()
+			}
 			continue
 		}
 		if item.turn != nil && item.turn.revoked.Load() {
@@ -3353,6 +3364,13 @@ func (s *voiceService) prepareDCSOutputRetirement(p *voiceAttachment) {
 		// Enqueuing an abort or fence can fail on a full queue. The same
 		// registered epoch is then settled by the attachment writer exit.
 		s.fences[p.epoch] = p
+	}
+}
+
+func (s *voiceService) retireMemoryOutput(e memoryOutputExpired) {
+	p := e.peer
+	if s.current == p && s.operation != nil && p.output != 0 && p.delivery == e.state && p.epoch == e.state.mediaEpoch {
+		s.withdrawDCSOutput(p)
 	}
 }
 

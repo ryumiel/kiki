@@ -542,6 +542,76 @@ func TestMemoryLinkedDelivery(t *testing.T) {
 	}
 }
 
+func TestMemoryExactPrimaryBranch(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	head := memoryGit(t, p.Root, "rev-parse", "HEAD")
+	p.Branch = "missing"
+	memoryGit(t, p.Root, "tag", "refs/heads/missing", head)
+	r := memoryFixture(t, p)
+	src := r.Sources[0]
+	if _, err := src.revision(t.Context()); err == nil || src.primaryHead(head) {
+		t.Error("tag supplied a missing branch")
+	}
+	if _, err := src.withdraw(t.Context(), head, "guide.md", ""); err == nil {
+		t.Fatal("tag authorized a withdrawal")
+	}
+	memoryGit(t, p.Root, "branch", "missing", head)
+	if got, err := src.revision(t.Context()); err != nil || got != head || !src.primaryHead(head) {
+		t.Fatal("exact branch unavailable", err)
+	}
+}
+
+func TestMemorySuppressedCompletion(t *testing.T) {
+	p := primaryFixture(t)
+	r := memoryFixture(t, p)
+	turn := primarySearch(t, r, "bench", 1)
+	epoch := &deliveryEpoch{}
+	state := &deliveryState{mediaEpoch: epoch, memory: turn.scope}
+	state.published.Store(true)
+	s := &voiceService{ctx: t.Context(), events: make(chan any, 1), fences: make(map[*deliveryEpoch]*voiceAttachment), operation: &voiceOperation{memoryContext: turn.scope, cancel: func() {}}, state: conversation{id: "op", nextInput: 2}}
+	var reply object
+	peer := &voiceAttachment{epoch: epoch, delivery: state, out: make(chan deliveryItem, 1), attachment: &attachment{session: &s.state, hello: true, ready: true, output: 1, outputSamples: 4, busy: s.admissionBlocked, send: func(m object) error {
+		if m["type"] == "reply" {
+			reply = m
+		}
+		return nil
+	}}}
+	peer.admit = func(c command) bool { return s.admitInput(peer, c) }
+	s.current = peer
+	// The generation has already finished. Only the writer holds completion.
+	peer.out <- deliveryItem{epoch: epoch, completed: state, memory: turn.scope, message: object{"type": "output_done"}}
+	close(peer.out)
+	memoryWrite(t, filepath.Join(p.Root, ".git", pendingName), "pending")
+	if err := s.writeDelivery(peer); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.events) != 1 || reply != nil {
+		t.Fatal("dropped completion left playback busy")
+	}
+	event := (<-s.events).(memoryOutputExpired)
+	peer.out = make(chan deliveryItem, 4)
+	peer.delivery = &deliveryState{mediaEpoch: epoch}
+	s.retireMemoryOutput(event)
+	if peer.output != 1 || len(peer.out) != 0 {
+		t.Fatal("stale event retired replacement output")
+	}
+	peer.delivery = state
+	s.retireMemoryOutput(event)
+	if peer.output != 0 || peer.delivery != nil || len(peer.out) != 2 {
+		t.Fatal("output not retired")
+	}
+	abort, fence := <-peer.out, <-peer.out
+	if abort.abort != state || abort.message["type"] != "output_abort" || fence.fence != epoch {
+		t.Fatal("wrong playback settlement")
+	}
+	delete(s.fences, fence.fence)
+	cmd := command{kind: "utterance_start", data: object{"operation_id": "op", "request_id": float64(4), "utterance_id": float64(2), "interruption": object{"kind": "none"}}}
+	if err := peer.handle(cmd); err != nil || reply["reason"] != "operation_ended" || s.operation != nil {
+		t.Fatal("stale provider remained busy", err, reply)
+	}
+}
+
 func TestMemoryPrimaryGuard(t *testing.T) {
 	t.Run("disabled offline", func(t *testing.T) {
 		p := &memorySource{ID: "away", Root: filepath.Join(t.TempDir(), "offline"), Branch: "main", Kind: "primary", Disabled: true}

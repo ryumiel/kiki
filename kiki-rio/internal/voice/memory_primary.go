@@ -164,8 +164,8 @@ func (s *memorySource) primaryHead(rev string) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), generationTimeout)
 	defer cancel()
-	current, err := s.git(ctx, 128, "rev-parse", "--verify", "refs/heads/"+s.Branch+"^{commit}")
-	return err == nil && strings.TrimSpace(string(current)) == rev
+	current, err := s.resolveCommit(ctx)
+	return err == nil && current == rev
 }
 
 func (s *memorySource) metadata(name string, limit int64) ([]byte, error) {
