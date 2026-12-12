@@ -1114,6 +1114,37 @@ func TestFeedbackRetiredVoiceResult(t *testing.T) {
 	}
 }
 
+func TestFeedbackRetiredDuringReplayLookup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var result object
+	key := newConversationID()
+	p := &voiceAttachment{attachment: &attachment{shared: true, send: func(m object) error { result = m; return nil }}, feedback: &feedbackSession{pendingText: key, revoked: make(chan struct{}), retired: make(chan struct{})}}
+	p.hello = true
+	s := &voiceService{ctx: ctx, events: make(chan any, 1), peers: map[*voiceAttachment]struct{}{p: {}}, feedbackJobs: make(chan feedbackJob, 2)}
+	s.shared.open()
+	var calls atomic.Int32
+	s.config.textModel = func(context.Context, textRequest) (object, error) {
+		calls.Add(1)
+		item := reportCall()
+		item["arguments"] = `{"observation":"Blank page."}`
+		return textTerminal(item), nil
+	}
+	store := openFeedbackTest(t, t.TempDir())
+	s.handleFeedback(p, object{"type": "feedback_submit", "intent_id": key, "request_id": 2, "text": "Blank page."})
+	lookup := <-s.feedbackJobs
+	s.handleFeedback(p, object{"type": "feedback_submit", "intent_id": newConversationID(), "request_id": 3, "title": "Another report", "observation": "No audio."})
+	form := <-s.feedbackJobs
+	s.finishFeedbackResult(lookup.reply(store.replayText(key, lookup.fields.TextDigest)))
+	s.workers.Wait()
+	if calls.Load() != 0 || result["reason"] != "unavailable" || result["request_id"] != 2 || len(s.feedbackCandidates) != 0 || len(s.feedbackJobs) != 0 {
+		t.Fatal("retired answer reached inference", result)
+	}
+	if form.execute(store)["result"] != "saved" || store.lookup(key, false)["result"] != "unknown" {
+		t.Fatal("wrong reservation")
+	}
+}
+
 func TestFeedbackLateVoiceClarification(t *testing.T) {
 	var result object
 	p := &voiceAttachment{attachment: &attachment{shared: true, send: func(m object) error { result = m; return nil }}, feedback: &feedbackSession{revoked: make(chan struct{}), retired: make(chan struct{})}}

@@ -160,6 +160,8 @@ func (i feedbackIntent) key() string {
 // The service lane owns waiters. Only identical retries join a live
 // candidate, and the worker serializes its lookup before model admission.
 type feedbackCandidate struct {
+	dialogue     uint64
+	clarifying   bool
 	job          feedbackJob
 	conversation string
 	activity     uint64
@@ -506,7 +508,10 @@ func (s *voiceService) handleFeedback(p *voiceAttachment, m object) {
 				s.feedbackCandidates = make(map[string]*feedbackCandidate)
 			}
 			j.retired = p.feedback.retired
-			c := &feedbackCandidate{activity: s.activities.selectionRevision, conversation: s.shared.id}
+			// A replay hit uses only the durable binding. A miss must not
+			// reinterpret an answer as a fresh report after a form retires it.
+			c := &feedbackCandidate{activity: s.activities.selectionRevision, conversation: s.shared.id,
+				dialogue: p.feedback.dialogue, clarifying: p.feedback.pendingText == j.intent.id}
 			j.candidate = c
 			c.job = j
 			s.feedbackCandidates[j.intent.id] = c
@@ -571,14 +576,18 @@ func (s *voiceService) beginFeedbackText(j feedbackJob, text string) bool {
 		return false
 	}
 	session := j.peer.feedback
+	clarifying := j.candidate.clarifying
+	sameDialogue := j.candidate.dialogue == session.dialogue
+	if clarifying && !sameDialogue {
+		return false
+	}
 	session.dialogue++
 	dialogue := session.dialogue
 	session.clarification = nil
-	clarifying := session.pendingText == j.intent.id
 	turn := textTurn{Instructions: feedbackInstructions, Input: text, Current: j.eligible}
 	if clarifying {
 		turn.Prior = []textMessage{{"assistant", "What did you observe for your pending problem report?"}}
-	} else if session.priorText != "" {
+	} else if sameDialogue && session.priorText != "" {
 		turn.Prior = []textMessage{{"user", session.priorText}}
 	}
 	session.priorText, session.pendingText = "", ""
