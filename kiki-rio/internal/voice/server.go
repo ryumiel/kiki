@@ -44,6 +44,7 @@ type serviceConfig struct {
 
 	turnPolicy               interaction.Policy
 	feedbackDir              string
+	feedbackFault            func(string) error
 	noteStoreDir             string
 	credentialDiagnostics    bool
 	mode                     string
@@ -453,6 +454,7 @@ type voiceService struct {
 	baseDefinition     *baseDefinition
 	feedbackHost       [32]byte
 	feedbackJobs       chan feedbackJob
+	feedbackCandidates map[string]*feedbackCandidate
 	privateTask        *privateTaskJob
 	privateTaskHistory []privateTaskRecord
 	baseRequired       bool
@@ -644,7 +646,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 			case activityEnrollmentRevoked:
 				s.revokeActivityEnrollment(e.enrollment)
 			case feedbackResult:
-				s.deliverFeedback(e)
+				s.finishFeedbackResult(e)
 			case privateTaskClaim:
 				s.claimPrivateTask(e)
 			case privateTaskFinished:
@@ -2367,7 +2369,7 @@ func (s *voiceService) providerWriteFailed(e providerWriteFailure) {
 	in := s.input
 	if in == nil || in.token != e.id.turn {
 		if g := s.generation; e.id.kind == providerCreate && g != nil && g.token == e.id.turn {
-			if s.current != g.origin || g.origin.epoch != g.epoch {
+			if s.current != g.origin || g.origin.epoch != g.epoch || (g.feedback != nil && g.feedback.typed()) {
 				s.finishGeneration()
 			} else {
 				s.lose()

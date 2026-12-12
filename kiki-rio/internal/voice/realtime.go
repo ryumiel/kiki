@@ -1465,6 +1465,12 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 
 // A completed tool can stand alone or accompany one assistant audio item.
 func decodeRealtimeCall(raw []byte, fact *providerFact, admit func(*dcsToolCall) bool) (*dcsToolCall, error) {
+	return decodeOfferedCall(raw, fact, admit, false)
+}
+
+// An oversized offered report gets a private error from the Feedback handler.
+// Other calls keep their existing transport limit.
+func decodeOfferedCall(raw []byte, fact *providerFact, admit func(*dcsToolCall) bool, feedbackOffered bool) (*dcsToolCall, error) {
 	var event struct {
 		Response struct {
 			Status string `json:"status"`
@@ -1483,7 +1489,7 @@ func decodeRealtimeCall(raw []byte, fact *providerFact, admit func(*dcsToolCall)
 			continue
 		}
 		if event.Response.Status != "completed" || item.Status != "completed" ||
-			!validRealtimeID(item.ItemID) || !validRealtimeID(item.CallID) || !validRealtimeID(item.Name) || len(item.Arguments) > 2048 {
+			!validRealtimeID(item.ItemID) || !validRealtimeID(item.CallID) || !validRealtimeID(item.Name) || (len(item.Arguments) > 2048 && !(feedbackOffered && item.Name == reportProblemName)) {
 			return nil, errRealtime
 		}
 		if admit != nil && !admit(&item.dcsToolCall) {
@@ -1517,7 +1523,7 @@ func decodeLocalProposal(raw []byte, fact *providerFact, proposals map[string]in
 		return false
 	}
 	candidate := *fact
-	call, err := decodeRealtimeCall(raw, &candidate, nil)
+	call, err := decodeOfferedCall(raw, &candidate, nil, proposals[reportProblemName] == interaction.ConversationProposal)
 	if err != nil || call == nil || candidate.part.item != "" || proposals[call.Name] == 0 {
 		return false
 	}

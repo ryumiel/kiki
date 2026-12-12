@@ -691,7 +691,8 @@ offers. A busy or absent provider returns `error` with `unavailable` for
 text. Deterministic playback and automatic commit responses without these
 offers leave voice reporting unavailable. Ordinary audio still uses its
 normal replies. No report or reservation is created. Tool arguments must
-fit the existing 2,048-byte provider call limit. Use a form for longer
+fit the 2,048-byte provider call limit, with at most 2,000 observation
+characters. Use a form for longer
 observations. Never convert chat to form submission automatically.
 
 The following exchange omits audio and ordinary acknowledgements. After
@@ -821,7 +822,8 @@ After losing reply 2, use request 5 on a fresh connection to the same Rio.
   and nonblank observation. Optional nonblank `expected` and `steps` strings
   and a same-store `corrects` record ID are the only additions. Rio validates
   that reference. Reject unknown fields. Normalize CRLF and CR to LF, reject
-  other C0 controls except tab and reject invalid Unicode. Nonblank requires\na scalar outside the Unicode `White_Space` property. Preserve remaining
+  other C0 controls except tab and reject invalid Unicode. Nonblank requires
+  a scalar outside the Unicode `White_Space` property. Preserve remaining
   text.
 - **List** accepts `limit` from 1 to 50 and an optional opaque `cursor`
   (1–256 printable ASCII characters). Return at most that many saved summaries in
@@ -856,8 +858,9 @@ including headers, separators and final LF. Accept 16,384 bytes and reject
 Serialize admission per Rio store and intent. Atomically reserve normalized
 fields, ID, timestamp and exact bytes before any file write. Compare fields
 as well as bytes using the winning metadata. Concurrent equals join or
-replay. Different content conflicts even while pending. Retain the binding
-across restarts. Publish a flushed staging file without replacement, ensure
+replay. Different content conflicts even while pending. For typed input bind a SHA-256 digest of the LF-normalized text that
+completed the report. Check this before inference on retries. Retain the
+binding across restarts. Publish a flushed staging file without replacement, ensure
 durable publication, verify final bytes and commit the receipt before
 listing, reading or acknowledging. Originals are immutable.
 

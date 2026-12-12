@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"os"
@@ -201,11 +203,30 @@ func feedbackClient(t *testing.T, ln net.Listener, snapshot ...*object) peer {
 	return p
 }
 
+func TestFeedbackLineSeparators(t *testing.T) {
+	value := "\u2028\u2029\\u2028\\u2029"
+	line, err := feedbackLine(object{"text": value})
+	if err != nil || string(line) != "{\"text\":\"\u2028\u2029\\\\u2028\\\\u2029\"}\n" {
+		t.Fatalf("%q %v", line, err)
+	}
+}
+
 func TestFeedbackSharedRestart(t *testing.T) {
+	reserved, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
 	dir := t.TempDir()
 	var op, id, original any
 	run := func(t *testing.T) *realtimeFixture {
-		return newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.feedbackDir = dir })
+		return newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+			c.feedbackDir = dir
+			c.feedbackFault = func(at string) error {
+				if at == "reserved" {
+					close(reserved)
+					<-resume
+				}
+				return nil
+			}
+		})
 	}
 	read := func(p peer) any {
 		p.send(object{"type": "feedback_read", "request_id": 11, "record_id": id})
@@ -213,7 +234,8 @@ func TestFeedbackSharedRestart(t *testing.T) {
 	}
 	t.Run("ordinary voice", func(t *testing.T) {
 		f := run(t)
-		p := feedbackClient(t, f.ln)
+		defer release()
+		p, _ := joinFeedbackHandoff(t, f.ln, "owner")
 		p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
 		p.reply(2)
 		p.status(nil, false, false)
@@ -252,7 +274,17 @@ func TestFeedbackSharedRestart(t *testing.T) {
 		f.provider(pilotFinal("pilot-1", "duplicate"))
 		// Do not read the private result. Observe commit from a different
 		// attachment before discarding the submitting socket and its unread bytes.
-		other := feedbackClient(t, f.ln)
+		select {
+		case <-reserved:
+		case <-f.ctx.Done():
+			t.Fatal("no reservation")
+		}
+		other, state := joinFeedbackHandoff(t, f.ln, "observer")
+		other.send(selectVoiceRequest(state, 2))
+		if r := readBaseFixture(other, voiceSelectReply); r["result"] != "ok" {
+			t.Fatal(r)
+		}
+		release()
 		for attempt := 0; id == nil; attempt++ {
 			if attempt > 500 {
 				t.Fatal("missing durable voice receipt")
@@ -470,6 +502,72 @@ func TestFeedbackSupervisedAndHostIsolation(t *testing.T) {
 	}
 }
 
+func TestFeedbackTextReplayAfterRestartWithoutModel(t *testing.T) {
+	dir := t.TempDir()
+	var pin [32]byte
+	pin[0] = 1
+	store := openFeedbackTest(t, filepath.Join(dir, hex.EncodeToString(pin[:])))
+	text := "Report that the panel froze."
+	digest := sha256.Sum256([]byte(text))
+	key := newConversationID()
+	store.fault = func(string) error { return os.ErrPermission }
+	fields := feedbackFields{Title: "Problem report", Observation: "The panel froze.", TextDigest: hex.EncodeToString(digest[:])}
+	if store.save(key, fields)["reason"] != "unavailable" || store.replayText(key, fields.TextDigest)["result"] != "pending" || store.replayText(key, "other")["reason"] != "conflict" {
+		t.Fatal("pending replay")
+	}
+	store.close()
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.feedbackDir = dir })
+	p := feedbackClient(t, f.ln)
+	p.send(object{"type": "feedback_submit", "request_id": 2, "intent_id": key, "text": text})
+	r := readBaseFixture(p, "feedback_submit_reply")
+	if r["result"] != "saved" {
+		t.Fatal(r)
+	}
+	p.send(object{"type": "feedback_status", "request_id": 3, "intent_id": key})
+	if status := readBaseFixture(p, "feedback_status_reply"); status["record_id"] != r["record_id"] {
+		t.Fatal(status)
+	}
+	f.noCreate()
+}
+
+func TestFeedbackLedgerSyncBeforeAdmission(t *testing.T) {
+	store := feedbackStore{dir: t.TempDir()}
+	defer store.close()
+	store.syncDir = func(dir string) error {
+		if _, err := os.Stat(filepath.Join(dir, "outbox.db")); err != nil {
+			t.Fatal(err)
+		}
+		return os.ErrPermission
+	}
+	if store.open() == nil || store.db != nil {
+		t.Fatal("admitted without ledger directory sync")
+	}
+	store.syncDir = nil
+	if err := store.open(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFeedbackUnsentObserverDoesNotStopVoice(t *testing.T) {
+	owner := &voiceAttachment{attachment: &attachment{ready: true}}
+	revoked := make(chan struct{})
+	peer := &voiceAttachment{feedback: &feedbackSession{revoked: revoked, retired: make(chan struct{})}}
+	op := &voiceOperation{state: conversation{id: newConversationID()}}
+	s := &voiceService{operation: op, current: owner}
+	g := s.reserveGeneration(1, owner)
+	j := feedbackJob{peer: peer, request: object{"type": "feedback_submit"}, intent: feedbackIntent{id: newConversationID()}}
+	g.feedback = &feedbackAdmission{job: j}
+	g.createDispatch.requireAuthorization(j.eligible)
+	close(revoked)
+	if g.createDispatch.start() {
+		t.Fatal("revoked write")
+	}
+	s.providerWriteFailed(providerWriteFailure{op: op, id: providerActionID{kind: providerCreate, turn: g.token}, unsent: true})
+	if s.operation != op || s.generation != nil {
+		t.Fatal("revoked observer interrupted voice")
+	}
+}
+
 func TestFeedbackDirectorySyncRetry(t *testing.T) {
 	s := openFeedbackTest(t, t.TempDir())
 	s.syncDir = func(string) error { return os.ErrPermission }
@@ -577,6 +675,10 @@ func TestFeedbackConversationalText(t *testing.T) {
 		if r["conversation"] != "none" || len(r["tools"].([]any)) != 1 || r["tools"].([]any)[0].(object)["name"] != reportProblemName || input[len(input)-1].(object)["content"].([]any)[0].(object)["text"] != text {
 			t.Fatal(r)
 		}
+		if n == 3 {
+			observer.send(object{"type": "feedback_submit", "request_id": 23, "intent_id": key, "text": text})
+			heartbeat(observer)
+		}
 		if n == 3 && len(input) != 2 {
 			t.Fatal("missing prior observation")
 		}
@@ -590,6 +692,15 @@ func TestFeedbackConversationalText(t *testing.T) {
 			f.provider(object{"type": "response.done", "response": object{"id": "first-" + token, "status": "completed", "output": []object{{"id": "answer", "type": "message", "role": "assistant", "status": "completed", "content": []object{{"type": "output_text", "text": "You could report that."}}}}}})
 		}
 		result := readBaseFixture(observer, "feedback_submit_reply")
+		if n == 3 {
+			second := readBaseFixture(observer, "feedback_submit_reply")
+			if result["request_id"] == float64(23) {
+				result, second = second, result
+			}
+			if second["request_id"] != float64(23) || second["record_id"] != result["record_id"] {
+				t.Fatal(second)
+			}
+		}
 		if result["result"] != want || result["request_id"] != float64(n) {
 			t.Fatal(result)
 		}
@@ -600,11 +711,22 @@ func TestFeedbackConversationalText(t *testing.T) {
 	key = newConversationID()
 	args := "{\"observation\":\"설정 화면이 안 보여.\"}"
 	id := turn("방금 말한 문제를 신고해 줘.", args, "saved")["record_id"]
-	if turn("Report the blank panel.", args, "saved")["record_id"] != id {
+	retry := func(text string) object {
+		n++
+		observer.send(object{"type": "feedback_submit", "request_id": n, "intent_id": key, "text": text})
+		result := readBaseFixture(observer, "feedback_submit_reply")
+		f.noCreate()
+		return result
+	}
+	if retry("방금 말한 문제를 신고해 줘.")["record_id"] != id {
 		t.Fatal("retry")
 	}
-	if turn("Report another problem.", "{\"observation\":\"Other.\"}", "error")["reason"] != "conflict" {
+	if retry("Report another problem.")["reason"] != "conflict" {
 		t.Fatal("conflicting content")
+	}
+	key = newConversationID()
+	if oversized := turn("Report this.", "{\"observation\":\""+strings.Repeat("x", 3000)+"\"}", "error"); oversized["reason"] != "too_large" {
+		t.Fatal(oversized)
 	}
 	key = newConversationID()
 	turn("Report a problem.", "{}", "needs_observation")

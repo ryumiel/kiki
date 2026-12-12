@@ -17,7 +17,10 @@ import (
 
 const feedbackLimit = 16 << 10
 
-type feedbackFields struct{ Title, Observation, Expected, Steps, Corrects string }
+type feedbackFields struct {
+	Title, Observation, Expected, Steps, Corrects string
+	TextDigest                                    string
+}
 type feedbackRecord struct {
 	Fields                feedbackFields
 	ID, Created, Markdown string
@@ -91,6 +94,11 @@ func (s *feedbackStore) open() error {
 		db.Close()
 		return err
 	}
+	// A synced transaction also needs the directory entry for the ledger.
+	if err = s.syncOutbox(); err != nil {
+		db.Close()
+		return err
+	}
 	s.db = db
 	for _, key := range pending {
 		// A damaged original must not prevent unrelated reservations recovering.
@@ -98,6 +106,13 @@ func (s *feedbackStore) open() error {
 	}
 	return nil
 }
+func (s *feedbackStore) syncOutbox() error {
+	if s.syncDir != nil {
+		return s.syncDir(s.dir)
+	}
+	return syncFeedbackDirectory(s.dir)
+}
+
 func (s *feedbackStore) close() {
 	if s.db != nil {
 		s.db.Close()
@@ -176,11 +191,7 @@ func (s *feedbackStore) finish(key string) error {
 				return err
 			}
 		}
-		syncDir := s.syncDir
-		if syncDir == nil {
-			syncDir = syncFeedbackDirectory
-		}
-		if err = syncDir(s.dir); err != nil {
+		if err = s.syncOutbox(); err != nil {
 			return err
 		}
 		if err = s.verify(r); err != nil {
@@ -207,6 +218,28 @@ func (s *feedbackStore) finish(key string) error {
 }
 
 func feedbackError(reason string) object { return object{"result": "error", "reason": reason} }
+
+// Return nil only for a new candidate. Never ask a model to rebuild a
+// reserved or completed original, even if no conversational model is live.
+func (s *feedbackStore) replayText(key, digest string) object {
+	var r feedbackRecord
+	err := s.db.View(func(tx *bolt.Tx) error {
+		var e error
+		r, e = lookupFeedback(tx, key)
+		return e
+	})
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return feedbackError("unavailable")
+	}
+	if r.Fields.TextDigest != digest {
+		return feedbackError("conflict")
+	}
+	return s.lookup(key, false)
+}
+
 func (s *feedbackStore) save(key string, f feedbackFields) object {
 	reason := "unavailable"
 	err := s.db.Update(func(tx *bolt.Tx) error {
