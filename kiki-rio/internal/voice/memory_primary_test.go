@@ -210,6 +210,41 @@ func TestMemoryWorktreeLocalHead(t *testing.T) {
 	primarySearch(t, r, "bench", 1)
 }
 
+func TestMemoryIndependentPartialTurn(t *testing.T) {
+	for _, scenario := range []string{"offline", "store changed"} {
+		t.Run(scenario, func(t *testing.T) {
+			p := primaryFixture(t)
+			r := memoryFixture(t, p, memoryStation(t, "green", "green bench"))
+			r.Limits.Millis = 60000
+			m := r.lookup("")
+			out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+			if len(m.hits) != 2 {
+				t.Fatal(out)
+			}
+			if scenario == "offline" {
+				if err := os.Rename(p.Root, p.Root+"-offline"); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := os.Rename(p.Root+"-offline", p.Root); err != nil {
+						t.Error(err)
+					}
+				})
+			} else {
+				memoryWrite(t, filepath.Join(p.Root, ".git", "objects", "info", "alternates"), "")
+			}
+			turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
+			if !turn.bindSources() || !m.verifyReply(t.Context(), out) || !turn.scope.valid() || out["partial"] != true {
+				t.Fatal(out)
+			}
+			hits := out["matches"].([]memoryHit)
+			if len(hits) != 1 || hits[0].Source != "green" || m.hits[0] != (memoryHit{}) || turn.scope.references.Load() != nil {
+				t.Fatal(hits)
+			}
+		})
+	}
+}
+
 func TestMemoryPinnedTurn(t *testing.T) {
 	p := primaryFixture(t)
 	notes := &memorySource{ID: "notes", Kind: "git", Root: p.Root}
@@ -475,11 +510,11 @@ func TestMemoryPrimaryGuard(t *testing.T) {
 		m := r.lookup("")
 		list := m.call(t.Context(), "memory_list", "{}")
 		turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
-		if !turn.bindSources() || len(list["sources"].([]object)) != 1 {
+		if !turn.bindSources() || !m.verifyReply(t.Context(), list) || len(list["sources"].([]object)) != 1 {
 			t.Fatal(list)
 		}
 		_, err := r.Sources[0].withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "guide.md", "")
-		if err != nil || turn.scope.valid() || m.verifyReply(t.Context(), list) {
+		if err != nil || turn.scope.valid() {
 			t.Fatal("withdrawn list", err)
 		}
 	})
@@ -550,8 +585,8 @@ func TestMemoryPrimarySync(t *testing.T) {
 		t.Fatal("old conversation reused")
 	}
 	freshTurn := s.admitMemory(&inputLease{})
-	freshTurn.lookup.call(t.Context(), "memory_search", `{"query":"silver lamp"}`)
-	if !freshTurn.bindSources() || freshTurn.scope.references.Load() == nil {
+	answer := freshTurn.lookup.call(t.Context(), "memory_search", `{"query":"silver lamp"}`)
+	if !freshTurn.bindSources() || !freshTurn.lookup.verifyReply(t.Context(), answer) || freshTurn.scope.references.Load() == nil {
 		t.Fatal("fresh lookup")
 	}
 	s.recordExchange(transcript("silver lamp"), freshTurn.scope, 1)

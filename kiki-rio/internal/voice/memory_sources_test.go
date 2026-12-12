@@ -309,10 +309,13 @@ func memoryRealtime(t *testing.T, git bool) {
 	if event := expectSharedEvent(p, "conversation_event", snap, "2", "transcript"); event["text"] != "The lobby has a green clock." {
 		t.Fatal(event)
 	}
+	if git {
+		requestTurn(p, op, 6, 2, true)
+	}
 	p.send(object{"type": "playback", "operation_id": op, "output_id": id, "state": "complete", "played_samples": 4})
 	p.status(op, false, false)
 	if git {
-		p.send(object{"type": "utterance_start", "request_id": 6, "operation_id": op, "utterance_id": 2, "interruption": object{"kind": "none"}})
+		p.send(object{"type": "utterance_start", "request_id": 7, "operation_id": op, "utterance_id": 2, "interruption": object{"kind": "none"}})
 		if reply := p.read("reply"); reply["result"] != "not_ready" || reply["reason"] != "operation_ended" {
 			t.Fatal("provider reused stale context", reply)
 		}

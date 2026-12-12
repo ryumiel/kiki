@@ -209,14 +209,16 @@ func (s *voiceService) startMemory(g *generation, call *dcsToolCall) {
 	})
 }
 
-// Even a negative search or list can influence the provider's next answer.
-// Retain only sources visited by this turn, including their recovery state.
-func (t *memoryTurn) bindSources() bool {
-	for s := range t.lookup.visited {
-		if ref, ok := t.lookup.refs[s]; ok {
-			t.scope.retainReference(ref)
-		}
+// The writer retains only verified hits, list entries and completed
+// negative searches. Visiting an unavailable source adds no dependency.
+func (m *memoryLookup) retain(s *memorySource) {
+	if ref, ok := m.refs[s]; ok && m.scope != nil {
+		m.scope.retainReference(ref)
 	}
+}
+
+func (t *memoryTurn) bindSources() bool {
+	t.lookup.scope = t.scope
 	return t.scope.valid()
 }
 

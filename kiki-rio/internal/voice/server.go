@@ -987,13 +987,6 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 	}
 
 	if cmd.kind == "utterance_start" && s.operation != nil && cmd.data["operation_id"] == s.state.id {
-		if !s.operation.memoryContext.reusable(cmd.memoryPins) {
-			if p.reply(cmd, "not_ready", "operation_ended") != nil {
-				s.detach(p)
-			}
-			s.lose()
-			return
-		}
 		if reason := s.voiceDefinitionBlock(p); reason != "" {
 			if p.reply(cmd, "not_ready", reason) != nil {
 				s.detach(p)
@@ -2078,6 +2071,14 @@ func (s *voiceService) reserveGeneration(token uint64, p *voiceAttachment) *gene
 }
 
 func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
+	// A busy or stale request cannot retire the preceding turn's playback.
+	// grantInput runs only after media and utterance checks have succeeded.
+	if s.operation != nil && !s.operation.memoryContext.reusable(c.memoryPins) {
+		s.end()
+		p.resetMedia()
+		p.admissionFailure = "operation_ended"
+		return false
+	}
 	if s.voiceDefinitionBlock(p) != "" {
 		return false
 	}

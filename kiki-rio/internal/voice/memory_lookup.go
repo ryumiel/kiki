@@ -35,7 +35,7 @@ type memoryReference struct {
 func (ref memoryReference) valid() bool {
 	s := ref.source
 	info, err := os.Stat(s.Root)
-	if err != nil || !os.SameFile(info, s.identity) || !s.readable() {
+	if err != nil || !os.SameFile(info, s.identity) || !s.readable() || !s.unblocked() {
 		return false
 	}
 	gen, ok := s.recoveryGeneration()
@@ -43,6 +43,8 @@ func (ref memoryReference) valid() bool {
 }
 
 type memoryLookup struct {
+	scope    *memoryScope
+	negative []*memorySource
 	refs     map[*memorySource]memoryReference
 	registry *memoryRegistry
 	sources  []*memorySource
@@ -115,6 +117,10 @@ func (m *memoryLookup) version(ctx context.Context, s *memorySource) (string, er
 	if s.Kind == "directory" {
 		return s.revision(ctx)
 	}
+	// Validate the registered store without resolving the moving ref.
+	if common, err := s.repository(ctx); err != nil || common != s.common || !s.checkoutBound() {
+		return "", errMemory
+	}
 	return m.refs[s].revision, nil
 }
 
@@ -141,6 +147,7 @@ func (m *memoryLookup) call(parent context.Context, name, args string) object {
 	start := time.Now()
 	ctx, cancel := context.WithTimeout(parent, m.timeLeft)
 	defer cancel()
+	m.negative = nil
 	before := len(m.hits)
 	result := m.run(ctx, name, []byte(args))
 	m.timeLeft -= time.Since(start)
@@ -359,6 +366,8 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 		if now, e := m.version(ctx, s); e != nil || now != rev {
 			m.hits = m.hits[:prior]
 			partial = true
+		} else if err == nil && len(m.hits) == prior && s.common != "" {
+			m.negative = append(m.negative, s)
 		}
 	}
 	out := object{"matches": append([]memoryHit{}, m.hits[start:]...)}
@@ -463,17 +472,12 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 	ctx, cancel := context.WithTimeout(parent, m.timeLeft)
 	defer cancel()
 	defer func() { m.timeLeft -= time.Since(start) }()
-	for s := range m.visited {
-		if _, pinned := m.refs[s]; pinned && s.primary != nil && !m.eligible(s) {
-			clear(result)
-			return false
-		}
-	}
 	if listed, ok := result["sources"].([]object); ok {
 		valid := listed[:0]
 		for _, entry := range listed {
 			for _, s := range m.sources {
 				if entry["source"] == s.ID && entry["generation"] == s.generation && m.eligible(s) {
+					m.retain(s)
 					valid = append(valid, entry)
 					break
 				}
@@ -486,7 +490,30 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 	}
 	hits, search := result["matches"].([]memoryHit)
 	var verified []memoryHit
+	// Install dependencies after the last slow check. A newly offline
+	// source must not cancel a reply that still has independent hits.
+	finishSearch := func() {
+		for _, s := range m.negative {
+			if m.eligible(s) {
+				m.retain(s)
+			} else {
+				result["partial"] = true
+			}
+		}
+		kept := verified[:0]
+		for _, h := range verified {
+			if m.eligible(h.source) {
+				m.retain(h.source)
+				m.hits[h.Match-1] = h
+				kept = append(kept, h)
+			}
+		}
+		verified = kept
+	}
 	partial := func() bool {
+		if search {
+			finishSearch()
+		}
 		clear(result)
 		if search && len(verified) > 0 {
 			result["matches"] = verified
@@ -521,7 +548,7 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 			return false
 		}
 		if !m.eligible(s) || !s.permits(h.Path) {
-			if search && s.primary == nil {
+			if search {
 				continue
 			}
 			clear(result)
@@ -560,14 +587,17 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 			}
 		}
 		if version == h.Version {
-			if search {
-				m.hits[h.Match-1] = h
+			if !search {
+				m.retain(s)
 			}
 			verified = append(verified, h)
 		}
 	}
 	if ctx.Err() != nil {
 		return partial()
+	}
+	if search {
+		finishSearch()
 	}
 	if len(verified) != len(hits) {
 		clear(result)
