@@ -107,18 +107,6 @@ func ManageSources(ctx context.Context, name string, args []string, in io.Reader
 			if err := candidate.bindSources(ctx); err != nil {
 				return err
 			}
-			if args[0] == "add" {
-				last := len(candidate.Sources) - 1
-				added := candidate.Sources[last]
-				diagnostic, cancel := context.WithTimeout(ctx, generationTimeout)
-				defer cancel()
-				for _, other := range candidate.Sources[:last] {
-					if registrationOverlap(diagnostic, other, added) {
-						candidate.overlaps = append(candidate.overlaps, [2]string{other.ID, added.ID})
-						break
-					}
-				}
-			}
 		}
 		if ctx.Err() != nil || !r.current() {
 			return errMemory

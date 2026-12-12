@@ -179,9 +179,26 @@ func TestMemoryPrimary(t *testing.T) {
 	if err := os.Mkdir(nested, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for _, other := range []*memorySource{{Kind: "primary", Root: linked, ID: "two"}, {Kind: "directory", Root: linked, ID: "linked"}, {Kind: "directory", Root: nested, ID: "nested"}, {Kind: "directory", Root: p.Root, ID: "alias"}} {
+	memoryWrite(t, filepath.Join(nested, "draft.md"), "local note")
+	for _, other := range []*memorySource{{Kind: "primary", Branch: "main", Root: linked, ID: "two"}, {Kind: "directory", Root: nested, ID: p.ID}} {
 		if _, err := loadMemory(t.Context(), memoryConfig(t, p, other)); err == nil {
-			t.Fatal(other)
+			t.Fatal("ambiguous registration")
+		}
+	}
+	for _, other := range []*memorySource{{Kind: "directory", Root: linked, ID: "linked"}, {Kind: "directory", Root: nested, ID: "nested"}, {Kind: "directory", Root: p.Root, ID: "alias"}} {
+		for _, disabled := range []bool{false, true} {
+			p.Disabled = disabled
+			for _, sources := range [][]*memorySource{{p, other}, {other, p}} {
+				r := memoryFixture(t, sources...)
+				if len(r.overlaps) != 1 || r.overlaps[0] != [2]string{sources[0].ID, sources[1].ID} {
+					t.Fatalf("unexpected warning pairs %v", r.overlaps)
+				}
+				if disabled && other.ID == "nested" {
+					if got := r.lookup("").sources; len(got) != 1 || got[0].ID != "nested" {
+						t.Fatal("wrong registration")
+					}
+				}
+			}
 		}
 	}
 }

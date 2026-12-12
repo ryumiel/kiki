@@ -176,49 +176,6 @@ func parseRegistry(name string, info fs.FileInfo, raw []byte) (*memoryRegistry, 
 	return r, nil
 }
 
-// Preserve configured paths when physical identity is unavailable.
-func configuredOverlap(a, b string) bool {
-	for _, pair := range [][2]string{{a, b}, {b, a}} {
-		if rel, err := filepath.Rel(filepath.Clean(pair[0]), filepath.Clean(pair[1])); err == nil && filepath.IsLocal(rel) {
-			// Windows Rel folds case even on case-sensitive directories.
-			// Keep the possible overlap warning if metadata is missing.
-			return filepath.Join(pair[0], rel) == filepath.Clean(pair[1]) || memoryOverlap(pair[0], pair[1])
-		}
-	}
-	return false
-}
-
-// Registration diagnostics use IDs only and never participate in access.
-func registrationOverlap(ctx context.Context, a, b *memorySource) bool {
-	if configuredOverlap(a.Root, b.Root) {
-		return true
-	}
-	if left, err := filepath.EvalSymlinks(a.Root); err == nil {
-		if right, err := filepath.EvalSymlinks(b.Root); err == nil && memoryOverlap(left, right) {
-			return true
-		}
-	}
-	if a.common != "" && b.common != "" {
-		return memoryOverlap(a.common, b.common)
-	}
-	if a.Disabled {
-		a, b = b, a
-	}
-	if a.common == "" || !b.Disabled {
-		return false
-	}
-	data, err := a.git(ctx, 1<<20, "worktree", "list", "--porcelain", "-z")
-	if err != nil {
-		return false
-	}
-	for field := range bytes.SplitSeq(data, []byte{0}) {
-		if path, ok := strings.CutPrefix(string(field), "worktree "); ok && configuredOverlap(path, b.Root) {
-			return true
-		}
-	}
-	return false
-}
-
 func (r *memoryRegistry) bindSources(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, generationTimeout)
 	defer cancel()
@@ -248,7 +205,71 @@ func (r *memoryRegistry) bindSources(ctx context.Context) error {
 			return errMemory
 		}
 	}
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r.detectOverlaps(ctx)
+	return nil
+}
+
+// Duplicate material is advisory. Lookup and recovery use the selected
+// registration's own identity and grants, never this list.
+func (r *memoryRegistry) detectOverlaps(ctx context.Context) {
+	roots := make([]string, len(r.Sources))
+	disabled := false
+	for i, s := range r.Sources {
+		roots[i] = filepath.Clean(s.Root)
+		if s.Disabled {
+			disabled = true
+			if real, err := filepath.EvalSymlinks(roots[i]); err == nil {
+				roots[i] = real
+			}
+		}
+	}
+	// Enabled checkouts can identify a disabled linked worktree without
+	// running Git in a disabled source. Offline registrations keep their path.
+	linked := make(map[string][]string)
+	if disabled {
+		for _, s := range r.Sources {
+			if s.Disabled || s.common == "" {
+				continue
+			}
+			if _, ok := linked[s.common]; ok {
+				continue
+			}
+			data, err := s.git(ctx, 1<<20, "worktree", "list", "--porcelain", "-z")
+			if err != nil {
+				continue
+			}
+			for field := range bytes.SplitSeq(data, []byte{0}) {
+				if path, ok := strings.CutPrefix(string(field), "worktree "); ok {
+					linked[s.common] = append(linked[s.common], filepath.FromSlash(path))
+				}
+			}
+		}
+	}
+	for i, s := range r.Sources {
+		for j, other := range r.Sources[:i] {
+			shared := s.common != "" && other.common != "" && memoryOverlap(s.common, other.common)
+			if !shared && (s.Disabled || other.Disabled) {
+				for _, path := range linked[s.common] {
+					if memoryOverlap(path, roots[j]) {
+						shared = true
+						break
+					}
+				}
+				for _, path := range linked[other.common] {
+					if memoryOverlap(path, roots[i]) {
+						shared = true
+						break
+					}
+				}
+			}
+			if shared || memoryOverlap(roots[i], roots[j]) {
+				r.overlaps = append(r.overlaps, [2]string{other.ID, s.ID})
+			}
+		}
+	}
 }
 
 // A configuration is a single registration lifetime. Replacing the file
@@ -267,13 +288,25 @@ func (r *memoryRegistry) current() bool {
 
 func memoryOverlap(a, b string) bool {
 	for _, pair := range [][2]string{{a, b}, {b, a}} {
+		// A missing volume still permits an exact or nested path warning.
+		rel, relErr := filepath.Rel(pair[0], pair[1])
+		lexical := relErr == nil && filepath.IsLocal(rel)
 		root, err := os.Stat(pair[0])
 		if err != nil {
-			return true
+			if lexical {
+				return true
+			}
+			continue
 		}
 		for p := pair[1]; ; p = filepath.Dir(p) {
 			info, err := os.Stat(p)
-			if err != nil || os.SameFile(info, root) {
+			if err != nil {
+				if lexical {
+					return true
+				}
+				break
+			}
+			if os.SameFile(info, root) {
 				return true
 			}
 			if filepath.Dir(p) == p {
