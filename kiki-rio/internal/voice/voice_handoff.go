@@ -141,6 +141,12 @@ func (s *voiceService) retainHandoffPilotFinal(previous *voiceAttachment) bool {
 			op.handoffPilotFinals = make(map[string]bool)
 		}
 		op.handoffPilotFinals[pilot.item] = pilot.published
+		if !pilot.published && previous.feedbackActive() {
+			if op.handoffFeedback == nil {
+				op.handoffFeedback = make(map[string]*pilotTurn)
+			}
+			op.handoffFeedback[pilot.item] = pilot
+		}
 	}
 	s.retirePilot()
 	return true

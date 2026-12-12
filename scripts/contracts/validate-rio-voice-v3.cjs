@@ -160,6 +160,14 @@ function validateRioVoiceV3Contract() {
   assert.equal(profile.version, fixture.version);
   for (const test of fixture.wire_cases)
     validateWire(test.direction, test.message, test.valid, test.id);
+  for (const { direction, line } of sharedFixture.invalid_feedback_unicode)
+    validateWire(
+      direction,
+      JSON.parse(line),
+      false,
+      "invalid Feedback Unicode",
+      sharedSchema,
+    );
   for (const test of sharedFixture.wire_cases)
     validateWire(
       test.direction,

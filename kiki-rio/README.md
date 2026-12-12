@@ -66,6 +66,9 @@ GitHub Actions cache.
 
 ### Protected deterministic Rio
 
+Before upgrading or issuing a code, [review access to Feedback](../docs/getting-started.md#shared-rio-feedback).
+Every paired client can read all originals, including earlier reports.
+
 On Windows or macOS, start Rio with `kiki-rio start -pairing-profile home-rio`.
 Choose a fixed loopback address with `-listen` if clients will reconnect after
 Rio restarts. Run `kiki-rio pair-code` from the same OS account. The command

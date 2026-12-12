@@ -367,6 +367,7 @@ type voiceOperation struct {
 	sharedID                     string
 	programASR                   bool // The provider session was set up to request ASR evidence.
 	programRetired               atomic.Bool
+	handoffFeedback              map[string]*pilotTurn
 	handoffPilotFinals           map[string]bool // false until the final is recorded for display
 	dcsLast, dcsCurrent          *coreContext
 	dcsConfirmed                 *coreContext
@@ -450,6 +451,7 @@ type voiceService struct {
 	refresh            *savedCatalogRefresh
 	activities         sharedActivities
 	baseDefinition     *baseDefinition
+	feedbackHost       [32]byte
 	feedbackJobs       chan feedbackJob
 	privateTask        *privateTaskJob
 	privateTaskHistory []privateTaskRecord
@@ -826,7 +828,15 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		return
 	}
 	if feedbackRequest(cmd.kind) {
-		s.handleFeedback(p, cmd.data)
+		if cmd.feedbackFailure != "" {
+			if !p.feedbackActive() || !p.hello {
+				s.detach(p)
+				return
+			}
+			s.deliverFeedback(feedbackJob{peer: p, request: cmd.data}.reply(feedbackError(cmd.feedbackFailure)))
+		} else {
+			s.handleFeedback(p, cmd.data)
+		}
 		return
 	}
 	if cmd.kind == privateTaskRequest {
@@ -1125,6 +1135,12 @@ func (d relayPayloadPolicy) readVoiceCommands(conn net.Conn, shared, requireShar
 			return err
 		}
 		c, err := d.decodeShared(line, shared)
+		if err != nil && shared && !first {
+			if invalid, ok := invalidFeedbackRequest(line); ok {
+				c = invalid
+				err = nil
+			}
+		}
 		if err != nil {
 			return err
 		}
@@ -2659,6 +2675,10 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 		if published, retained := op.handoffPilotFinals[f.item]; retained {
 			if !published && op.sharedID == s.shared.id {
 				op.handoffPilotFinals[f.item] = true
+				if pilot := op.handoffFeedback[f.item]; pilot != nil {
+					delete(op.handoffFeedback, f.item)
+					s.feedbackFinal(pilot, op.state.id, f.text)
+				}
 				s.publishSharedRecord(object{"type": "transcript", "operation_id": op.state.id, "speaker": "pilot", "text": f.text, "final": true})
 			}
 			return
@@ -2689,9 +2709,7 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	pilot.published = true
 	pilot.text = f.text
 	pilot.reliableASR = f.reliableASR
-	if pilot.origin.feedbackActive() && pilot.utterance > 0 {
-		s.handleFeedback(pilot.origin, object{"type": "feedback_voice_result", "operation_id": pilot.origin.id(), "utterance_id": pilot.utterance, "text": f.text})
-	}
+	s.feedbackFinal(pilot, pilot.origin.id(), f.text)
 	m := object{"type": "transcript", "operation_id": pilot.origin.id(), "speaker": "pilot", "text": f.text, "final": true}
 	if g := s.generation; g != nil && g.origin == pilot.origin && g.epoch == pilot.epoch && s.handleSavedProgramReply(g, pilot, m) {
 		return

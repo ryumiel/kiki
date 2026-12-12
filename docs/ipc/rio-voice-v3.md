@@ -807,7 +807,7 @@ After losing reply 2, use request 5 on a fresh connection to the same Rio.
   and nonblank observation. Optional nonblank `expected` and `steps` strings
   and a same-store `corrects` record ID are the only additions. Rio validates
   that reference. Reject unknown fields. Normalize CRLF and CR to LF, reject
-  other C0 controls except tab and reject invalid Unicode. Preserve remaining
+  other C0 controls except tab and reject invalid Unicode. Nonblank requires\na scalar outside the Unicode `White_Space` property. Preserve remaining
   text.
 - **List** accepts `limit` from 1 to 50 and an optional opaque `cursor`
   (1–256 printable ASCII characters). Return at most that many saved summaries in

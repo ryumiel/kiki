@@ -4,14 +4,16 @@ package voice
 
 import (
 	"os"
-	"path/filepath"
 )
 
 func publishFeedback(src, dst string) error {
 	if err := os.Link(src, dst); err != nil {
 		return err
 	}
-	d, err := os.Open(filepath.Dir(dst))
+	return nil
+}
+func syncFeedbackDirectory(dir string) error {
+	d, err := os.Open(dir)
 	if err != nil {
 		return err
 	}

@@ -3,6 +3,7 @@ package voice
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"net"
 	"os"
@@ -13,6 +14,10 @@ import (
 	"testing"
 	"time"
 )
+
+func (p capabilityFixtureConn) PairingFeedbackEnrollment() ([32]byte, <-chan struct{}) {
+	return [32]byte{1}, p.revoked
+}
 
 func openFeedbackTest(t *testing.T, dir string) *feedbackStore {
 	t.Helper()
@@ -76,13 +81,21 @@ func TestFeedbackBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	var fixture struct {
-		Cases []struct {
+		Invalid []struct{ Direction, Line string } `json:"invalid_feedback_unicode"`
+		Cases   []struct {
 			ID      string
 			Message object
 		} `json:"wire_cases"`
 	}
 	if err = json.Unmarshal(cases, &fixture); err != nil {
 		t.Fatal(err)
+	}
+	for _, tc := range fixture.Invalid {
+		if tc.Direction == "client" {
+			if _, err := decodeShared([]byte(tc.Line), true); err == nil {
+				t.Fatal("surrogate accepted")
+			}
+		}
 	}
 	found := false
 	for _, c := range fixture.Cases {
@@ -217,17 +230,26 @@ func TestFeedbackSharedRestart(t *testing.T) {
 		p.reply(5)
 		f.provider(pilotFinal("pilot-1", "Report that the panel went blank."))
 		f.provider(pilotFinal("pilot-1", "Report that the panel went blank."))
-		reply := readBaseFixture(p, "feedback_voice_result")
-		if reply["result"] != "saved" || reply["operation_id"] != op || reply["utterance_id"] != float64(1) {
-			t.Fatal(reply)
-		}
-		id = reply["record_id"]
+		// Do not read the private result. Observe commit from a different
+		// attachment before discarding the submitting socket and its unread bytes.
 		other := feedbackClient(t, f.ln)
+		for id == nil {
+			other.send(object{"type": "feedback_status", "request_id": 10, "operation_id": op, "utterance_id": 1})
+			status := readBaseFixture(other, "feedback_status_reply")
+			if status["result"] == "saved" {
+				id = status["record_id"]
+				break
+			}
+			if status["result"] != "unknown" {
+				t.Fatal(status)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		p.c.Close()
 		original = read(other)
 		if !strings.HasSuffix(original.(string), "the panel went blank.\n") {
 			t.Fatal(original)
 		}
-		p.c.Close()
 		other.send(object{"type": "feedback_list", "request_id": 12, "limit": 50})
 		if len(readBaseFixture(other, "feedback_list_reply")["items"].([]any)) != 1 {
 			t.Fatal("duplicate")
@@ -262,10 +284,16 @@ func TestFeedbackIntentAndRestart(t *testing.T) {
 		}
 		return r
 	}
+	p.send(object{"type": "feedback_submit", "request_id": 2, "intent_id": key, "title": " ", "observation": "A"})
+	if r := readBaseFixture(p, "feedback_submit_reply"); r["reason"] != "invalid" {
+		t.Fatal(r)
+	}
+	submit("Report that the screen froze. Actually, don’t file that report.", "ignored")
 	submit("The settings panel went blank.", "ignored")
 	submit("Rio suggested that I report a problem.", "ignored")
 	submit("Report a problem.", "needs_observation")
-	if _, err := os.Stat(filepath.Join(dir, "outbox.db")); !os.IsNotExist(err) {
+	p.send(object{"type": "feedback_status", "request_id": 30, "intent_id": key})
+	if readBaseFixture(p, "feedback_status_reply")["result"] != "unknown" {
 		t.Fatal("reserved without facts")
 	}
 	p.send(restartRequest(10, ready))
@@ -323,6 +351,7 @@ func TestFeedbackVoiceAuthorization(t *testing.T) {
 	if peer.feedbackActive() {
 		t.Fatal("not negotiated")
 	}
+	p.revoked = revoked
 	peer.feedback = p
 	close(revoked)
 	if peer.feedbackActive() || s.writeDeliveryMessage(peer, object{"type": "feedback_read_reply"}) == nil {
@@ -338,5 +367,89 @@ func TestFeedbackStorageFailure(t *testing.T) {
 	s := feedbackStore{dir: path}
 	if s.open() == nil {
 		t.Fatal("file accepted as directory")
+	}
+}
+
+func TestFeedbackNoImplicitVoice(t *testing.T) {
+	dir := t.TempDir()
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.feedbackDir = dir })
+	p := feedbackClient(t, f.ln)
+	p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	p.reply(2)
+	p.status(nil, false, false)
+	p.send(object{"type": "start", "request_id": 3})
+	op := p.reply(3)["operation_id"]
+	p.status(op, false, false)
+	p.read("conversation_event")
+	f.watch(f.peers)
+	pcm := testPCM(17, 41)
+	sendTurn(p, op, 4, 1, pcm)
+	f.commit(pcm)
+	f.provider(f.committed("pilot-1"))
+	f.provider(responseCreated("r1", f.responseCreate()))
+	p.reply(5)
+	f.provider(pilotFinal("pilot-1", "The panel went blank."))
+	p.read("conversation_event")
+	f.provider(assistantItem("r1", "assistant-r1"))
+	sendAnswer(f, p, op, 32, false)
+	f.provider(responsePartDone("r1"))
+	f.provider(assistantTerminalText("r1", "Report that the panel went blank."))
+	p.read("output_done")
+	p.read("conversation_event")
+	p.send(object{"type": "feedback_list", "request_id": 6, "limit": 50})
+	if len(readBaseFixture(p, "feedback_list_reply")["items"].([]any)) != 0 {
+		t.Fatal("implicit save")
+	}
+}
+
+func TestFeedbackSupervisedAndHostIsolation(t *testing.T) {
+	for _, conn := range []net.Conn{newSupervisedFrontendConn(context.Background(), nil), newSupervisedRelayConn(context.Background(), nil)} {
+		p := &voiceAttachment{conn: conn, attachment: &attachment{shared: true}}
+		p.capabilityEnrollment.device, p.capabilityEnrollment.revoked = conn.(capabilityPairing).PairingCapabilityEnrollment()
+		s := &voiceService{}
+		s.negotiateFeedback(p, command{data: object{"optional_features": []any{feedbackFeature}}})
+		if p.feedback != nil || s.feedbackJobs != nil {
+			t.Fatal("supervision offered feedback")
+		}
+	}
+	root := t.TempDir()
+	key := newConversationID()
+	for index, host := range []byte{1, 2, 1} {
+		ctx, cancel := context.WithCancel(context.Background())
+		s := &voiceService{ctx: ctx, events: make(chan any, 1), feedbackJobs: make(chan feedbackJob, 1), feedbackHost: [32]byte{host}, config: serviceConfig{feedbackDir: root}}
+		s.launch(s.runFeedback)
+		p := &voiceAttachment{feedback: &feedbackSession{revoked: make(chan struct{})}}
+		j := feedbackJob{peer: p, request: object{"type": "feedback_status"}, intent: feedbackIntent{id: key}}
+		s.feedbackJobs <- j
+		status := (<-s.events).(feedbackResult).message["result"]
+		if status != []string{"unknown", "unknown", "saved"}[index] {
+			t.Fatal("cross-host status")
+		}
+		if index == 0 {
+			j.request = object{"type": "feedback_submit"}
+			j.fields = feedbackFields{Title: "T", Observation: "A"}
+			s.feedbackJobs <- j
+			if (<-s.events).(feedbackResult).message["result"] != "saved" {
+				t.Fatal("save")
+			}
+		}
+		cancel()
+		s.workers.Wait()
+	}
+}
+
+func TestFeedbackDirectorySyncRetry(t *testing.T) {
+	s := openFeedbackTest(t, t.TempDir())
+	s.syncDir = func(string) error { return os.ErrPermission }
+	key := newConversationID()
+	f := feedbackFields{Title: "Title", Observation: "Observation"}
+	for range 2 {
+		if s.save(key, f)["reason"] != "unavailable" || s.lookup(key, false)["result"] != "pending" {
+			t.Fatal("acknowledged without directory sync")
+		}
+	}
+	s.syncDir = nil
+	if s.save(key, f)["result"] != "saved" {
+		t.Fatal("retry failed")
 	}
 }

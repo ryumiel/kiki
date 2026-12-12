@@ -86,6 +86,18 @@ mod tests {
             "../../../contracts/fixtures/rio-shared-conversation-v1.json"
         ))
         .unwrap();
+        for case in fixtures["invalid_feedback_unicode"].as_array().unwrap() {
+            let direction = if case["direction"] == "client" {
+                Direction::Client
+            } else {
+                Direction::Server
+            };
+            let mut decoder = Decoder::new_stream(direction, true, true).unwrap();
+            let line = format!("{}\n", case["line"].as_str().unwrap());
+            assert!(decoder
+                .push(line.as_bytes(), &mut |_| panic!("accepted invalid Unicode"))
+                .is_err());
+        }
         for case in fixtures["wire_cases"].as_array().unwrap() {
             let direction = if case["direction"] == "client" {
                 Direction::Client

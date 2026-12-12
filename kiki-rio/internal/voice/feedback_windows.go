@@ -2,6 +2,9 @@ package voice
 
 import "golang.org/x/sys/windows"
 
+// MoveFileEx uses write-through publication on Windows.
+func syncFeedbackDirectory(string) error { return nil }
+
 func publishFeedback(src, dst string) error {
 	from, err := windows.UTF16PtrFromString(src)
 	if err != nil {

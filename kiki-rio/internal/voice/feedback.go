@@ -2,8 +2,11 @@ package voice
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 )
@@ -22,6 +25,20 @@ func feedbackText(m object, k string) string { v, _ := m[k].(string); return v }
 
 func feedbackValidText(v string) bool {
 	return strings.TrimSpace(v) != "" && !strings.ContainsFunc(v, func(c rune) bool { return c < 32 && c != '\r' && c != '\n' && c != '\t' })
+}
+
+// Preserve a trustworthy correlation ID for malformed payloads. Ambiguous
+// framing or duplicate keys still terminate the stream.
+func invalidFeedbackRequest(line []byte) (command, bool) {
+	var m object
+	if json.Unmarshal(line, &m) != nil || !feedbackRequest(feedbackText(m, "type")) || !integer(m["request_id"], 1, maxID) || !uniqueVoiceFields(line) {
+		return command{}, false
+	}
+	reason := "invalid"
+	if len(feedbackText(m, "title")) > 256 || len(feedbackText(m, "text")) > feedbackLimit {
+		reason = "too_large"
+	}
+	return command{kind: feedbackText(m, "type"), data: m, feedbackFailure: reason}, true
 }
 
 func validFeedback(m object) bool {
@@ -85,7 +102,13 @@ func feedbackFits(r feedbackRecord) bool {
 	return err == nil
 }
 
+type feedbackEnrollment interface {
+	PairingFeedbackEnrollment() ([32]byte, <-chan struct{})
+}
+
 type feedbackSession struct {
+	revoked <-chan struct{}
+
 	// Only the service loop owns clarification state. Only the worker owns pagination.
 	clarification *feedbackIntent
 	page          feedbackPage
@@ -116,24 +139,57 @@ type feedbackResult struct {
 
 func (s *voiceService) negotiateFeedback(p *voiceAttachment, c command) {
 	offered, _ := c.data["optional_features"].([]any)
-	if !p.capabilityEnrollment.active() || !slices.Contains(offered, any(feedbackFeature)) {
+	paired, ok := p.conn.(feedbackEnrollment)
+	if !ok || !slices.Contains(offered, any(feedbackFeature)) {
+		return
+	}
+	pin, revoked := paired.PairingFeedbackEnrollment()
+	if pin == ([32]byte{}) || revoked == nil || pairingRevoked(p.conn) {
+		return
+	}
+	select {
+	case <-revoked:
+		return
+	default:
+	}
+	if s.feedbackJobs != nil && s.feedbackHost != pin {
 		return
 	}
 	p.activityFeatures = append(p.activityFeatures, feedbackFeature)
-	p.feedback = &feedbackSession{}
+	p.feedback = &feedbackSession{revoked: revoked}
 	if s.feedbackJobs == nil {
 		s.feedbackJobs = make(chan feedbackJob, 32)
+		s.feedbackHost = pin
 		s.launch(s.runFeedback)
 	}
 }
 
 func (p *voiceAttachment) feedbackActive() bool {
-	return p.feedback != nil && p.capabilityEnrollment.active() && !pairingRevoked(p.conn)
+	if p.feedback == nil || p.feedback.revoked == nil || pairingRevoked(p.conn) {
+		return false
+	}
+	select {
+	case <-p.feedback.revoked:
+		return false
+	default:
+		return true
+	}
 }
 
 func (s *voiceService) runFeedback() {
-	store := feedbackStore{dir: s.config.feedbackDir}
+	dir := s.config.feedbackDir
+	if dir == "" {
+		root, err := os.UserConfigDir()
+		if err == nil {
+			dir = filepath.Join(root, "Kiki", "Rio", "Feedback")
+		}
+	}
+	if dir != "" {
+		dir = filepath.Join(dir, hex.EncodeToString(s.feedbackHost[:]))
+	}
+	store := feedbackStore{dir: dir}
 	defer store.close()
+	openErr := store.open()
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -143,7 +199,7 @@ func (s *voiceService) runFeedback() {
 				continue
 			}
 			result := feedbackError("unavailable")
-			if store.open() == nil && j.peer.feedbackActive() {
+			if openErr == nil && j.peer.feedbackActive() {
 				result = j.execute(&store)
 			}
 			s.post(s.ctx, j.reply(result))
@@ -207,7 +263,13 @@ func (p *feedbackSession) recognizeReport(intent feedbackIntent, text string) (f
 	if !feedbackValidText(text) {
 		return intent, "", "invalid"
 	}
-	lower := strings.ToLower(text)
+	lower := strings.ToLower(strings.ReplaceAll(text, "’", "'"))
+	// A withdrawal anywhere in the turn overrides the initial imperative.
+	for _, withdrawal := range []string{"don't file", "do not file", "don't report", "do not report", "don't submit", "do not submit", "don't save", "do not save", "cancel that", "cancel the report", "cancel this", "never mind", "nevermind", "scratch that", "forget that", "withdraw the report", "actually no", "actually, no"} {
+		if strings.Contains(lower, withdrawal) {
+			return intent, "", "ignored"
+		}
+	}
 	switch strings.TrimRight(lower, ".!:") {
 	case "report a problem", "report an issue", "file a bug report", "report this problem", "please report a problem", "report that":
 		p.clarification = &intent
@@ -236,6 +298,12 @@ func (p *feedbackSession) recognizeReport(intent feedbackIntent, text string) (f
 func (s *voiceService) reportProblem(j feedbackJob, observation string) {
 	j.fields = feedbackFields{Title: "Problem report", Observation: observation}
 	s.queueFeedback(j)
+}
+
+func (s *voiceService) feedbackFinal(pilot *pilotTurn, operationID any, text string) {
+	if _, ok := s.peers[pilot.origin]; ok && pilot.origin.feedbackActive() && pilot.utterance > 0 {
+		s.handleFeedback(pilot.origin, object{"type": "feedback_voice_result", "operation_id": operationID, "utterance_id": pilot.utterance, "text": text})
+	}
 }
 
 func (s *voiceService) handleFeedback(p *voiceAttachment, m object) {

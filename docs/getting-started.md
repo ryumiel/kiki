@@ -1021,7 +1021,7 @@ installation, including an external module, can negotiate access to submit
 and read **all** originals. Revoke unwanted pairings first. Supervision
 alone grants no access. See [Feedback](specs/feedback.md#shared-outbox).
 
-Rio stores the ledger and Markdown together under `Kiki/Rio/Feedback` in
+Rio stores the ledger and Markdown together under `Kiki/Rio/Feedback/<host-pin>` in
 the host account’s configuration directory (`%APPDATA%` on Windows,
 `~/Library/Application Support` on macOS or `$XDG_CONFIG_HOME`, default
 `~/.config`, on Linux). Keep that directory private and outside Memory

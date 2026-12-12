@@ -5,7 +5,8 @@ const safeCharacters =
 
 const addNativeClientFormats = (ajv, profile) => {
   const feedbackText = (value) =>
-    value.trim().length > 0 &&
+    value.isWellFormed() &&
+    /\P{White_Space}/u.test(value) &&
     !Array.from(value).some(
       (ch) => ch.charCodeAt(0) < 32 && !"\t\r\n".includes(ch),
     );
@@ -19,7 +20,7 @@ const addNativeClientFormats = (ajv, profile) => {
   );
   ajv.addFormat(
     "kiki-feedback-bytes",
-    (value) => Buffer.byteLength(value) <= 16384,
+    (value) => value.isWellFormed() && Buffer.byteLength(value) <= 16384,
   );
   ajv.addFormat("kiki-feedback-cursor", /^[ -~]{1,256}$/);
   ajv.addFormat(

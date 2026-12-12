@@ -151,6 +151,7 @@ func route(v any) bool {
 }
 
 type command struct {
+	feedbackFailure          string
 	kind                     string
 	data                     object
 	pcm                      []byte

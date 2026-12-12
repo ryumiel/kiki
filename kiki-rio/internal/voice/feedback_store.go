@@ -42,9 +42,10 @@ func (r feedbackRecord) render() string {
 // The ledger owns the exact bytes even across a crash between file publication
 // and the transaction making the receipt visible.
 type feedbackStore struct {
-	dir   string
-	db    *bolt.DB
-	fault func(string) error
+	dir     string
+	db      *bolt.DB
+	fault   func(string) error
+	syncDir func(string) error
 }
 
 var (
@@ -59,14 +60,19 @@ func (s *feedbackStore) open() error {
 		return nil
 	}
 	if s.dir == "" {
-		root, err := os.UserConfigDir()
-		if err != nil {
-			return err
-		}
-		s.dir = filepath.Join(root, "Kiki", "Rio", "Feedback")
+		return os.ErrInvalid
 	}
 	if err := os.MkdirAll(s.dir, 0700); err != nil {
 		return err
+	}
+	// Persist the names of newly created ancestors too, including on retry.
+	for parent := filepath.Dir(s.dir); ; parent = filepath.Dir(parent) {
+		if err := syncFeedbackDirectory(parent); err != nil {
+			return err
+		}
+		if parent == filepath.Dir(parent) {
+			break
+		}
 	}
 	db, err := bolt.Open(filepath.Join(s.dir, "outbox.db"), 0600, &bolt.Options{Timeout: time.Second})
 	if err != nil {
@@ -169,6 +175,13 @@ func (s *feedbackStore) finish(key string) error {
 			if err = s.fault("published"); err != nil {
 				return err
 			}
+		}
+		syncDir := s.syncDir
+		if syncDir == nil {
+			syncDir = syncFeedbackDirectory
+		}
+		if err = syncDir(s.dir); err != nil {
+			return err
 		}
 		if err = s.verify(r); err != nil {
 			return err

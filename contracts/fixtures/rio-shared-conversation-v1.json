@@ -1,6 +1,52 @@
 {
   "alpn": "kiki-rio-pair/1+conversation/1",
+  "invalid_feedback_unicode": [
+    {
+      "direction": "client",
+      "line": "{\"type\":\"feedback_submit\",\"request_id\":1,\"intent_id\":\"11111111111111111111111111111111\",\"text\":\"\\ud800\"}"
+    },
+    {
+      "direction": "server",
+      "line": "{\"type\":\"feedback_read_reply\",\"request_id\":2,\"result\":\"ok\",\"record_id\":\"22222222222222222222222222222222\",\"markdown\":\"\\ud800\"}"
+    }
+  ],
   "wire_cases": [
+    {
+      "id": "feedback_unicode_space",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "feedback_submit",
+        "request_id": 1,
+        "intent_id": "11111111111111111111111111111111",
+        "title": "Settings",
+        "observation": "\u0085"
+      }
+    },
+    {
+      "id": "feedback_unicode_bom",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "feedback_submit",
+        "request_id": 1,
+        "intent_id": "11111111111111111111111111111111",
+        "title": "Settings",
+        "observation": "\ufeff"
+      }
+    },
+    {
+      "id": "feedback_multibyte_title",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "feedback_submit",
+        "request_id": 1,
+        "intent_id": "11111111111111111111111111111111",
+        "title": "\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c",
+        "observation": "\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c\ud55c"
+      }
+    },
     {
       "id": "feedback_form",
       "direction": "client",
