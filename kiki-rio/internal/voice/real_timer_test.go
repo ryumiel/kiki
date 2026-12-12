@@ -3,11 +3,13 @@ package voice
 import (
 	"context"
 	"encoding/json"
-	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
 func TestRealTimerStartsCancelsAndIsOperationBound(t *testing.T) {
@@ -192,4 +194,86 @@ func TestGrokRealTimerVoiceTool(t *testing.T) {
 	if done := p.read("output_done"); done["output_id"] != output {
 		t.Fatalf("wrong timer output: %v", done)
 	}
+}
+
+func TestTimerDispatchChecksCurrentAuthorityAndTarget(t *testing.T) {
+	for _, scenario := range []string{"valid", "revoked", "unoffered", "invalid", "duplicate field", "stale", "missing target"} {
+		t.Run(scenario, func(t *testing.T) {
+			revoked := make(chan struct{})
+			p := &voiceAttachment{epoch: &deliveryEpoch{}, capabilityEnrollment: capabilityEnrollment{revoked: revoked}}
+			op := &voiceOperation{ctx: t.Context(), writes: make(chan providerAction, 2)}
+			base := &baseDefinition{general: true, author: &baseAuthor{ctx: t.Context(), peer: p}, primitives: map[string]string{"undo": "elapsed_timer_cancel"}, definition: interaction.Definition{LocalProposals: map[string]interaction.ProposalCategory{"undo": interaction.ConversationProposal}}}
+			g := &generation{origin: p, epoch: p.epoch, base: base}
+			s := &voiceService{current: p, operation: op, generation: g}
+			start := func() string {
+				id := s.handleRealTimer(op, "start_real_timer", object{"duration_seconds": 300.0})["timer_id"].(string)
+				timer := op.realTimers[id]
+				t.Cleanup(func() { timer.Stop() })
+				return id
+			}
+			older, id := start(), start()
+			op.previousTimer = timerReference{id, p.epoch, base.author, 0}
+			route := &dcsTurn{base: base}
+			s.operation.bindPreviousTimer(&inputLease{origin: p, epoch: p.epoch}, route)
+			if route.previousTimerID != id || op.previousTimer.id != "" {
+				t.Fatal("preceding start not uniquely bound")
+			}
+			args, _ := json.Marshal(object{"timer_id": id})
+			call := &dcsToolCall{CallID: "one", Name: "undo", Arguments: string(args)}
+			want := "invalid"
+			switch scenario {
+			case "valid":
+				want = "ok"
+			case "revoked":
+				close(revoked)
+			case "unoffered":
+				delete(base.definition.LocalProposals, "undo")
+			case "invalid":
+				call.Arguments = `{"timer_id":42}`
+			case "missing target":
+				call.Arguments = "{}"
+			case "duplicate field":
+				call.Arguments = `{"timer_id":"other","timer_id":"` + id + `"}`
+			case "stale":
+				s.handleRealTimer(op, "cancel_real_timer", object{"timer_id": id})
+				want = "not_found"
+			}
+			s.dispatchRioConversationTool(g, call)
+			s.dispatchRioConversationTool(g, call)
+			if len(op.writes) != 1 {
+				t.Fatal("expected exactly one settlement")
+			}
+			if got := (<-op.writes).rioResult.output["result"]; got != want {
+				t.Fatalf("result %v, want %s", got, want)
+			}
+			if op.realTimers[older] == nil || (op.realTimers[id] != nil) != (want == "invalid") {
+				t.Fatal("unexpected timer effect")
+			}
+		})
+	}
+}
+
+func TestLocalTimerReplayAcrossResponses(t *testing.T) {
+	f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) { c.mode = "general" })
+	p := realPeer(t, f.ln)
+	op := beginOperation(p)
+	f.watch(f.peers)
+	for i, id := range []string{"initial", "replay"} {
+		response := dcsTestTurn(f, p, op, 4+2*i, 1+i, nil)
+		f.provider(responseCreated(id, response["metadata"].(object)["turn"].(string)))
+		call := object{"type": "function_call", "status": "completed", "id": "item-" + id, "call_id": "same", "name": "start_real_timer", "arguments": `{"duration_seconds":300}`}
+		f.provider(object{"type": "response.done", "response": object{"id": id, "status": "completed", "output": []object{call}}})
+		if i == 0 {
+			item := f.wsCommand("conversation.item.create")["item"].(object)
+			var result object
+			if json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result["result"] != "ok" {
+				t.Fatal(item)
+			}
+			followup := f.wsCommand("response.create")["response"].(object)
+			f.provider(object{"type": "response.created", "response": object{"id": "ack", "metadata": followup["metadata"]}})
+			f.provider(object{"type": "response.done", "response": object{"id": "ack", "status": "completed", "output": []object{}}})
+			p.read("status")
+		}
+	}
+	f.expectClosed()
 }

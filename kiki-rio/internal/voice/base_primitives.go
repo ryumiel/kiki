@@ -50,7 +50,11 @@ func (s *voiceService) runBasePrimitive(g *generation, call *dcsToolCall, args o
 		}
 	case "elapsed_timer_start":
 		if enrolled {
-			return s.handleRealTimer(s.operation, "start_real_timer", args)
+			result := s.handleRealTimer(s.operation, "start_real_timer", args)
+			if id, ok := result["timer_id"].(string); ok && g.base.general {
+				s.operation.previousTimer = timerReference{id, g.epoch, g.base.author, g.activityRevision}
+			}
+			return result
 		}
 	case "elapsed_timer_cancel":
 		if enrolled {

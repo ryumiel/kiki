@@ -382,6 +382,7 @@ type voiceOperation struct {
 	activityOwner                *clientActivity
 	application                  OperationApplication
 	realTimers                   map[string]*time.Timer
+	previousTimer                timerReference
 	pendingTimerSpeech           []timerExpired
 
 	sharedID                     string
@@ -2177,6 +2178,7 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	}
 	if kind == providerCommit {
 		dcs = s.composeVoiceTurn(in)
+		s.operation.bindPreviousTimer(in, dcs)
 		in.dcs = dcs
 		in.memory = s.admitMemory(in)
 		in.commitContext = s.operation.memoryContext
