@@ -111,8 +111,8 @@ Every PR should answer:
 - **Major module added or reshaped?**
   - Add or update breadcrumb documentation in the module's parent directory or relevant overview file.
 - **Durable decision made or changed?**
-  - Add or update the decision record for the topic in `docs/adr/` (AFDS §5.7).
-  - A record change this PR's code makes necessary is named first in the PR summary; any other record change is its own PR (AFDS §7.2).
+  - Include any record creation, update, replacement, or deletion directly required by this PR's code, specification, contract, or architecture change (AFDS §5.7).
+  - Name each record and action first in the PR summary and again in Documentation Impact. Explain why the change requires it. Keep unrelated record changes and renames in separate PRs (AFDS §§7.2, 8.1).
 - **New structural debt discovered?**
   - Update `docs/tech-debt/`.
 - **New tricky logic introduced?**
