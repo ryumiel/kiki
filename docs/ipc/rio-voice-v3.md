@@ -681,14 +681,17 @@ conversation and Activity. Neither a delayed transcript nor a duplicate
 terminal event can trigger another save. With no call, ordinary voice
 produces no Feedback frame.
 A form submits directly even without an active voice operation. Typed input
-instead uses one text-only response on the live conversation connection.
-It includes only the sender’s current input and eligible preceding text or
-clarification from the same session. Only `report_problem` is offered.
-An ordinary answer returns `ignored`. No separate intent inference runs.
+uses one [private text turn](../../kiki-rio/README.md#independent-text-turns)
+on OpenAI or Grok, including for observers before voice Start. The text
+interface accepts up to 16,000 UTF-8 bytes. Longer wire-valid inputs return
+`too_large` without inference. Rio sends only the sender’s current input and
+eligible preceding text or clarification from the same session. Only
+`report_problem` is offered. An ordinary answer returns `ignored`. No
+separate intent inference or tool continuation runs. Private input and
+results stay out of shared history, restoration and Activity Memory.
 
-Conversational reporting requires an eligible tool offer. OpenAI receives
-the offer on the response. Grok receives it before the audio commit that
-starts its automatic response. Its adapter has no private text-only turn.
+For voice, OpenAI receives the offer on the response. Grok receives it
+before the audio commit that starts its automatic response.
 A driven Activity owns response decisions and cannot accept a separate
 General chat request. With a busy, absent or incompatible model, typed
 requests return `error` with `unavailable`. Deterministic playback and

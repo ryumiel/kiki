@@ -8,11 +8,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -448,10 +450,19 @@ func TestFeedbackGrokCommitOffer(t *testing.T) {
 }
 
 func TestFeedbackDrivenActivityRetainsResponseOwnership(t *testing.T) {
-	op := &voiceOperation{activityOwner: &clientActivity{}, provider: &realtimeProvider{}}
-	s := voiceService{current: &voiceAttachment{attachment: &attachment{ready: true}}, operation: op}
-	if s.beginFeedbackText(feedbackJob{}, "Report the blank page.") || s.generation != nil {
-		t.Fatal("bypassed Activity owner")
+	p := &voiceAttachment{attachment: &attachment{shared: true}, feedback: &feedbackSession{revoked: make(chan struct{}), retired: make(chan struct{})}}
+	a := &clientActivity{definition: &clientActivityDefinition{driven: true}, incarnation: "active"}
+	s := voiceService{peers: map[*voiceAttachment]struct{}{p: {}}}
+	s.config.textModel = func(context.Context, textRequest) (object, error) { panic("unexpected model dispatch") }
+	s.activities.client = a
+	j := feedbackJob{peer: p, retired: p.feedback.retired}
+	if s.beginFeedbackText(j, "Report the blank page.") {
+		t.Fatal("bypassed selected Activity before voice")
+	}
+	s.activities.client = nil
+	s.operation = &voiceOperation{activityOwner: a}
+	if s.beginFeedbackText(j, "Report the blank page.") {
+		t.Fatal("bypassed live Activity")
 	}
 }
 
@@ -687,60 +698,72 @@ func TestFeedbackExcludedFromDirectoryMemory(t *testing.T) {
 }
 
 func TestFeedbackPrivateResponseOutsideMemory(t *testing.T) {
-	owner := &voiceAttachment{attachment: &attachment{ready: true, shared: true}}
-	var result object
-	p := &voiceAttachment{attachment: &attachment{shared: true, send: func(m object) error { result = m; return nil }}, feedback: &feedbackSession{revoked: make(chan struct{}), retired: make(chan struct{})}}
-	scope := &memoryScope{activity: "test"}
-	op := &voiceOperation{state: conversation{id: newConversationID()}, memoryContext: scope,
-		provider: &realtimeProvider{}, writes: make(chan providerAction, 1)}
-	s := &voiceService{operation: op, current: owner, memoryScope: scope, peers: map[*voiceAttachment]struct{}{p: {}}}
-	s.shared.open()
-	s.config.mode = "general"
-	op.origin, op.sharedID = owner, s.shared.id
-	j := feedbackJob{peer: p, request: object{"type": "feedback_submit", "text": "The settings page is blank.", "request_id": 2}, intent: feedbackIntent{id: newConversationID()}}
-	if !s.beginFeedbackText(j, "The settings page is blank.") {
-		t.Fatal("no text dispatch")
-	}
-	action := <-op.writes
-	if !s.beginProviderWrite(action) || action.dispatch.inherited != nil {
-		t.Fatal("inherited Memory scope")
-	}
-	g := s.generation
-	g.response = "private"
-	s.verifyAssistantItem(providerFact{token: g.token, response: g.response, item: "out-of-conversation"})
-	if len(op.memoryItems) != 0 {
-		t.Fatal("private item entered shared history")
-	}
-	s.onProvider(providerFact{kind: factTerminal, token: g.token, response: g.response, text: "Private answer.", terminalIDs: []string{"out-of-conversation"}})
-	if result["result"] != "ignored" || s.generation != nil {
-		t.Fatal(result)
-	}
-	if len(s.shared.history) != 0 || s.workingHistory(op).text != "" {
-		t.Fatal("private text or result entered shared restoration")
-	}
-	s.expireMemoryActivity()
-	if len(op.provider.(*realtimeProvider).dcsHistory) != 0 || s.workingHistory(op).text != "" {
-		t.Fatal("queued private deletion")
-	}
-}
-
-func TestFeedbackUnsentObserverDoesNotStopVoice(t *testing.T) {
-	owner := &voiceAttachment{attachment: &attachment{ready: true}}
-	revoked := make(chan struct{})
-	peer := &voiceAttachment{feedback: &feedbackSession{revoked: revoked, retired: make(chan struct{})}}
-	op := &voiceOperation{state: conversation{id: newConversationID()}}
-	s := &voiceService{operation: op, current: owner}
-	g := s.reserveGeneration(1, owner)
-	j := feedbackJob{peer: peer, request: object{"type": "feedback_submit"}, intent: feedbackIntent{id: newConversationID()}}
-	g.feedback = &feedbackAdmission{job: j}
-	g.createDispatch.requireAuthorization(j.eligible)
-	close(revoked)
-	if g.createDispatch.start() {
-		t.Fatal("revoked write")
-	}
-	s.providerWriteFailed(providerWriteFailure{op: op, id: providerActionID{kind: providerCreate, turn: g.token}, unsent: true})
-	if s.operation != op || s.generation != nil {
-		t.Fatal("revoked observer interrupted voice")
+	for _, scenario := range []string{"answer", "revoked", "restart", "activity", "core revoked", "disconnect"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			revoked := make(chan struct{})
+			var result object
+			p := &voiceAttachment{attachment: &attachment{shared: true, send: func(m object) error { result = m; return nil }}, connectionDone: make(chan struct{}), feedback: &feedbackSession{revoked: revoked, retired: make(chan struct{})}}
+			scope := &memoryScope{activity: "test"}
+			op := &voiceOperation{state: conversation{id: newConversationID()}, memoryContext: scope, provider: &realtimeProvider{}, writes: make(chan providerAction, 1)}
+			s := &voiceService{ctx: ctx, events: make(chan any, 1), operation: op, memoryScope: scope, peers: map[*voiceAttachment]struct{}{p: {}}, feedbackJobs: make(chan feedbackJob, 1)}
+			s.shared.open()
+			op.sharedID = s.shared.id
+			core := make(chan struct{})
+			s.activities.selection.core.enrollment = core
+			p.hello = true
+			started := make(chan struct{})
+			s.config.textModel = func(ctx context.Context, r textRequest) (object, error) {
+				close(started)
+				if scenario == "answer" {
+					return textTerminal(textAnswer()), nil
+				}
+				<-ctx.Done()
+				item := reportCall()
+				item["arguments"] = `{"observation":"Blank page."}`
+				return textTerminal(item), nil
+			}
+			s.handleFeedback(p, object{"type": "feedback_submit", "intent_id": newConversationID(), "request_id": 2, "text": "The settings page is blank."})
+			j := <-s.feedbackJobs
+			s.finishFeedbackResult(j.reply(nil))
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal("no model admission")
+			}
+			switch scenario {
+			case "revoked":
+				close(revoked)
+			case "core revoked":
+				close(core)
+			case "disconnect":
+				close(p.connectionDone)
+				delete(s.peers, p)
+			case "restart":
+				p.feedback.restart()
+				s.shared.restart()
+			case "activity":
+				s.activitySelectionChanged()
+			}
+			select {
+			case e := <-s.events:
+				s.finishFeedbackText(e.(feedbackTextResult))
+			case <-ctx.Done():
+				t.Fatal("text did not settle")
+			}
+			s.workers.Wait()
+			if scenario == "answer" && result["result"] != "ignored" || scenario != "answer" && result != nil && result["reason"] != "unavailable" {
+				t.Fatal(result)
+			}
+			if len(s.feedbackJobs) != 0 || len(s.feedbackCandidates) != 0 || s.feedbackTurnActive || s.operation != op || s.generation != nil || len(op.writes) != 0 || len(op.memoryItems) != 0 || len(s.shared.history) != 0 || s.workingHistory(op).text != "" {
+				t.Fatal("private exchange affected shared state or reserved a report")
+			}
+			s.expireMemoryActivity()
+			if len(op.provider.(*realtimeProvider).dcsHistory) != 0 || s.workingHistory(op).text != "" {
+				t.Fatal("private text entered restoration")
+			}
+		})
 	}
 }
 
@@ -829,16 +852,39 @@ func TestFeedbackObserverFormWithoutModel(t *testing.T) {
 // Scripted model output checks dispatch, not the provider's interpretation.
 func TestFeedbackConversationalText(t *testing.T) {
 	dir := t.TempDir()
-	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.feedbackDir = dir })
-	owner := feedbackClient(t, f.ln)
-	owner.send(object{"type": "media_ready", "request_id": 2, "ready": true})
-	owner.reply(2)
-	owner.status(nil, false, false)
-	owner.send(object{"type": "start", "request_id": 3})
-	op := owner.reply(3)["operation_id"]
-	owner.status(op, false, false)
-	owner.read("conversation_event")
-	f.watch(f.peers)
+	requests := make(chan textRequest, 1)
+	replies := make(chan object, 1)
+	var calls atomic.Int32
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+		c.feedbackDir = dir
+		c.textModel = func(ctx context.Context, r textRequest) (object, error) {
+			calls.Add(1)
+			select {
+			case requests <- r:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			select {
+			case reply := <-replies:
+				if reply == nil {
+					return nil, errTextUnavailable
+				}
+				return reply, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+	})
+	request := func() textRequest {
+		t.Helper()
+		select {
+		case r := <-requests:
+			return r
+		case <-f.ctx.Done():
+			t.Fatal("missing model request")
+			return textRequest{}
+		}
+	}
 	observer := feedbackClient(t, f.ln)
 	key := newConversationID()
 	n := 1
@@ -846,27 +892,27 @@ func TestFeedbackConversationalText(t *testing.T) {
 		t.Helper()
 		n++
 		observer.send(object{"type": "feedback_submit", "request_id": n, "intent_id": key, "text": text})
-		r := f.wsCommand("response.create")["response"].(object)
-		input := r["input"].([]any)
-		if r["conversation"] != "none" || len(r["tools"].([]any)) != 1 || r["tools"].([]any)[0].(object)["name"] != reportProblemName || input[len(input)-1].(object)["content"].([]any)[0].(object)["text"] != text {
+		r := request()
+		input := r.messages
+		if len(r.tools) != 1 || r.tools[0]["name"] != reportProblemName || input[len(input)-1] != (textMessage{"user", text}) || r.instructions != feedbackInstructions {
 			t.Fatal(r)
 		}
 		if n == 3 {
 			observer.send(object{"type": "feedback_submit", "request_id": 23, "intent_id": key, "text": text})
 			heartbeat(observer)
 		}
-		if n == 3 && len(input) != 2 {
+		if n == 3 && (len(input) != 2 || input[0] != (textMessage{"user", "설정 화면이 안 보여."})) {
 			t.Fatal("missing prior observation")
 		}
-		token := r["metadata"].(object)["turn"].(string)
-		f.provider(responseCreated("first-"+token, token))
-		if args != "" {
-			terminal := dcsToolTerminal(token, reportProblemName, args)
-			f.provider(terminal)
-			f.provider(terminal)
-		} else {
-			f.provider(object{"type": "response.done", "response": object{"id": "first-" + token, "status": "completed", "output": []object{{"id": "answer", "type": "message", "role": "assistant", "status": "completed", "content": []object{{"type": "output_text", "text": "You could report that."}}}}}})
+		if strings.Contains(args, "continuation") && (len(input) != 2 || input[0].Role != "assistant") {
+			t.Fatal("missing pending clarification")
 		}
+		item := textAnswer()
+		if args != "" {
+			item = reportCall()
+			item["arguments"] = args
+		}
+		replies <- textTerminal(item)
 		result := readBaseFixture(observer, "feedback_submit_reply")
 		if n == 3 {
 			second := readBaseFixture(observer, "feedback_submit_reply")
@@ -900,24 +946,14 @@ func TestFeedbackConversationalText(t *testing.T) {
 	if retry("Report another problem.")["reason"] != "conflict" {
 		t.Fatal("conflicting content")
 	}
-	for _, failure := range []string{"rejected", "incomplete", "timeout"} {
+	for _, failure := range []object{nil, {"status": "incomplete"}, textTerminal(reportCall(), reportCall())} {
 		n++
 		observer.send(object{"type": "feedback_submit", "request_id": n, "intent_id": newConversationID(), "text": "Report the blank panel."})
-		request := f.wsCommand("response.create")
-		token := request["response"].(object)["metadata"].(object)["turn"].(string)
-		switch failure {
-		case "rejected":
-			f.provider(providerCommandError(request))
-		case "incomplete":
-			f.provider(responseCreated("first-"+token, token))
-			f.provider(object{"type": "response.done", "response": object{"id": "first-" + token, "status": "incomplete", "output": []object{}}})
-		case "timeout":
-			f.deadline <- time.Now()
-		}
+		request()
+		replies <- failure
 		if r := readBaseFixture(observer, "feedback_submit_reply"); r["reason"] != "unavailable" || r["request_id"] != float64(n) {
-			t.Fatal(failure, r)
+			t.Fatal(r)
 		}
-		heartbeat(owner)
 	}
 	key = newConversationID()
 	if oversized := turn("Report this.", "{\"observation\":\""+strings.Repeat("x", 3000)+"\"}", "error"); oversized["reason"] != "too_large" {
@@ -930,13 +966,72 @@ func TestFeedbackConversationalText(t *testing.T) {
 	if len(readBaseFixture(observer, "feedback_list_reply")["items"].([]any)) != 2 {
 		t.Fatal("wrong count")
 	}
-	pcm := testPCM(19, 47)
-	sendTurn(owner, op, 4, 1, pcm)
-	f.commit(pcm)
-	f.provider(f.committed("still-active"))
-	token := f.responseCreate()
-	owner.reply(5)
-	finishEmptyResponse(f, owner, op, "after-feedback", token)
+	key = newConversationID()
+	if r := retry(strings.Repeat("x", activityTextArgumentLimit+1)); r["reason"] != "too_large" {
+		t.Fatal(r)
+	}
+	if calls.Load() != 8 {
+		t.Fatal("unexpected inference count", calls.Load())
+	}
+}
+
+func TestFeedbackOpenAITextWithoutVoice(t *testing.T) {
+	provider := newSetupFixture(t, setupFixtureOptions{})
+	dir := t.TempDir()
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.feedbackDir = dir; c.textModel = provider.setup.openAIText })
+	observer := feedbackClient(t, f.ln)
+	key := newConversationID()
+	observer.send(object{"type": "feedback_submit", "request_id": 2, "intent_id": key, "text": "Report the blank page."})
+	provider.watch(provider.peers)
+	session := provider.wsCommand("session.update")["session"]
+	provider.provider(object{"type": "session.updated", "session": session})
+	req := provider.wsCommand("response.create")["response"].(object)
+	if req["conversation"] != "none" || req["tools"].([]any)[0].(object)["name"] != reportProblemName || req["instructions"] != feedbackInstructions {
+		t.Fatal("wrong text exchange")
+	}
+	provider.provider(object{"type": "response.created", "response": object{"id": "response", "metadata": req["metadata"]}})
+	item := reportCall()
+	item["arguments"] = `{"observation":"Blank page."}`
+	response := textTerminal(item)
+	response["metadata"] = req["metadata"]
+	provider.provider(object{"type": "response.done", "response": response})
+	r := readBaseFixture(observer, "feedback_submit_reply")
+	if r["result"] != "saved" {
+		t.Fatal(r)
+	}
+	observer.send(object{"type": "feedback_submit", "request_id": 3, "intent_id": key, "text": "Report the blank page."})
+	if retry := readBaseFixture(observer, "feedback_submit_reply"); retry["record_id"] != r["record_id"] {
+		t.Fatal(retry)
+	}
+	provider.expectCounts(1, 1, 1)
+}
+
+func TestFeedbackGrokTextWithoutVoice(t *testing.T) {
+	dir := t.TempDir()
+	var calls atomic.Int32
+	model := grokTextFixture(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		var body object
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body["input"].([]any)[1].(object)["content"] != "Report the blank page." || body["tools"].([]any)[0].(object)["name"] != reportProblemName {
+			t.Error("wrong text exchange")
+		}
+		item := reportCall()
+		item["arguments"] = `{"observation":"Blank page."}`
+		b, _ := json.Marshal(textTerminal(item))
+		return peerResponse(200, string(b)), nil
+	}).config.textModel
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.feedbackDir = dir; c.textModel = model; c.respondsOnCommit = true })
+	observer := feedbackClient(t, f.ln)
+	key := newConversationID()
+	for n := 2; n <= 3; n++ {
+		observer.send(object{"type": "feedback_submit", "request_id": n, "intent_id": key, "text": "Report the blank page."})
+		if r := readBaseFixture(observer, "feedback_submit_reply"); r["result"] != "saved" {
+			t.Fatal(r)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatal("duplicate inference")
+	}
 }
 
 func TestFeedbackHostDirectoryReplacement(t *testing.T) {

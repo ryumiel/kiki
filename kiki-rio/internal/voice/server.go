@@ -476,6 +476,7 @@ type voiceService struct {
 	baseDefinition     *baseDefinition
 	feedbackHost       [32]byte
 	feedbackJobs       chan feedbackJob
+	feedbackTurnActive bool
 	feedbackCandidates map[string]*feedbackCandidate
 	privateTask        *privateTaskJob
 	privateTaskHistory []privateTaskRecord
@@ -622,10 +623,6 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		case <-setupExpired:
 			s.setupFailed(s.operation, nil)
 		case <-expired:
-			if g := s.generation; g != nil && g.feedback != nil && g.feedback.typed() {
-				s.finishGeneration()
-				break
-			}
 			if g := s.generation; g != nil && !g.retired && s.expireSavedProgram(g) {
 				break
 			}
@@ -679,6 +676,8 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				}
 			case activityEnrollmentRevoked:
 				s.revokeActivityEnrollment(e.enrollment)
+			case feedbackTextResult:
+				s.finishFeedbackText(e)
 			case feedbackResult:
 				s.finishFeedbackResult(e)
 			case privateTaskClaim:
@@ -2390,7 +2389,7 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 
 func (s *voiceService) beginProviderWrite(action providerAction) bool {
 	id := action.providerActionID
-	if id.kind == providerCommit || (id.kind == providerCreate && action.feedbackInput == nil) {
+	if id.kind == providerCommit || id.kind == providerCreate {
 		action.dispatch.inherited = s.operation.memoryContext
 	}
 	if action.isInterruption() {
@@ -2453,7 +2452,7 @@ func (s *voiceService) providerWriteFailed(e providerWriteFailure) {
 	in := s.input
 	if in == nil || in.token != e.id.turn {
 		if g := s.generation; e.id.kind == providerCreate && g != nil && g.token == e.id.turn {
-			if s.current != g.origin || g.origin.epoch != g.epoch || (g.feedback != nil && g.feedback.typed()) {
+			if s.current != g.origin || g.origin.epoch != g.epoch {
 				s.finishGeneration()
 			} else {
 				s.lose()
@@ -2882,11 +2881,7 @@ func (s *voiceService) finishGeneration() {
 		}
 		s.generation.retireTools()
 		s.generation.stop()
-		a := s.generation.feedback
 		s.generation = nil
-		if a != nil && a.typed() && !a.consumed {
-			s.deliverFeedback(a.job.reply(feedbackError("unavailable")))
-		}
 	}
 }
 
@@ -3003,11 +2998,7 @@ func (s *voiceService) onProvider(f providerFact) {
 		return
 	}
 	if f.kind == factInvalid {
-		// A correlated error on an out-of-conversation text request
-		// belongs to the submitting peer. The shared transport is live.
-		if g.feedback != nil && g.feedback.typed() {
-			s.finishGeneration()
-		} else if !g.retired && g.program.clarifying() {
+		if !g.retired && g.program.clarifying() {
 			s.retrySavedProgramClarification(g)
 		} else {
 			s.lose()
@@ -3056,10 +3047,6 @@ func (s *voiceService) onProvider(f providerFact) {
 				s.finishGeneration()
 			}
 		}
-		return
-	}
-	if a := g.feedback; a != nil && a.typed() {
-		s.finishFeedbackText(a, f)
 		return
 	}
 	if g.program.clarifying() && f.kind != factSavedProgram {

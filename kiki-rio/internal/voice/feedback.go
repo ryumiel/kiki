@@ -2,6 +2,7 @@ package voice
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -135,12 +136,13 @@ type feedbackSession struct {
 	revoked <-chan struct{}
 
 	// Only the service loop owns clarification state. Only the worker owns pagination.
-	clarification    *feedbackIntent
-	contextActivity  uint64
-	contextOperation string
-	priorText        string
-	retired          chan struct{}
-	page             feedbackPage
+	clarification   *feedbackIntent
+	contextActivity uint64
+	dialogue        uint64
+	pendingText     string
+	priorText       string
+	retired         chan struct{}
+	page            feedbackPage
 }
 type feedbackIntent struct {
 	operation string
@@ -158,19 +160,21 @@ func (i feedbackIntent) key() string {
 // The service lane owns waiters. Only identical retries join a live
 // candidate, and the worker serializes its lookup before model admission.
 type feedbackCandidate struct {
-	job       feedbackJob
-	operation string
-	activity  uint64
-	waiters   []feedbackJob
+	job          feedbackJob
+	conversation string
+	activity     uint64
+	waiters      []feedbackJob
 }
 
 type feedbackJob struct {
-	candidate *feedbackCandidate
-	retired   <-chan struct{}
-	peer      *voiceAttachment
-	request   object
-	fields    feedbackFields
-	intent    feedbackIntent
+	candidate   *feedbackCandidate
+	retired     <-chan struct{}
+	coreRevoked <-chan struct{}
+	client      *clientActivity
+	peer        *voiceAttachment
+	request     object
+	fields      feedbackFields
+	intent      feedbackIntent
 }
 type feedbackResult struct {
 	candidate *feedbackCandidate
@@ -287,7 +291,7 @@ func (j feedbackJob) reply(result object) feedbackResult {
 func (s *voiceService) finishFeedbackResult(r feedbackResult) {
 	if r.message == nil {
 		c := r.candidate
-		if s.operation != nil && c.operation == s.operation.state.id && c.activity == s.activities.selectionRevision &&
+		if c.conversation == s.shared.id && c.activity == s.activities.selectionRevision &&
 			c.job.eligible() && s.beginFeedbackText(c.job, feedbackText(c.job.request, "text")) {
 			return
 		}
@@ -342,7 +346,7 @@ func (p *feedbackSession) restart() {
 	}
 	p.retired = make(chan struct{})
 	p.clarification = nil
-	p.priorText = ""
+	p.priorText, p.pendingText = "", ""
 }
 
 func (j feedbackJob) eligible() bool {
@@ -356,10 +360,12 @@ func (j feedbackJob) eligible() bool {
 	select {
 	case <-j.retired:
 		return false
+	case <-j.coreRevoked:
+		return false
 	case <-j.peer.connectionDone:
 		return false
 	default:
-		return true
+		return j.client == nil || j.client.ownerAuthorized()
 	}
 }
 
@@ -382,9 +388,10 @@ func canOfferFeedback(p *voiceAttachment, base *baseDefinition) bool {
 }
 
 func (s *voiceService) admitVoiceReport(p *voiceAttachment, op string, n int, item string) *feedbackAdmission {
+	p.feedback.dialogue++
 	pending := p.feedback.clarification
 	p.feedback.clarification = nil
-	p.feedback.priorText = ""
+	p.feedback.priorText, p.feedback.pendingText = "", ""
 	if pending != nil && (pending.operation != op || p.feedback.contextActivity != s.activities.selectionRevision) {
 		pending = nil
 	}
@@ -421,38 +428,44 @@ func (s *voiceService) reportProblem(a *feedbackAdmission, call *dcsToolCall) ob
 		!op.activityAuthorized() || !j.eligible() || call.Name != reportProblemName {
 		return object{"result": "denied"}
 	}
-	var args object
 	raw := []byte(call.Arguments)
 	if len(raw) > feedbackArgumentLimit {
 		s.deliverFeedback(j.reply(feedbackError("too_large")))
 		return feedbackError("too_large")
 	}
-	if !uniqueVoiceFields(raw) || !realtimeTranscript(raw).hasPairedSurrogates() || json.Unmarshal(raw, &args) != nil || !fields(args, "", "observation continuation") {
+	observation, follow, valid := parseReport(raw, a.pending != nil)
+	if !valid {
 		return object{"result": "invalid"}
 	}
-	pending := a.pending
-	if value, ok := args["continuation"]; ok {
-		follow, valid := value.(bool)
-		if !valid || pending == nil || pending.operation != j.intent.operation || pending.id != j.intent.id {
-			return object{"result": "invalid"}
-		}
-		if follow {
-			j.intent = *pending
-		}
+	if follow {
+		j.intent = *a.pending
 	}
-	p.feedback.clarification = nil
-	if _, ok := args["observation"]; !ok {
+	if observation == "" {
 		p.feedback.clarification = &j.intent
 		p.feedback.contextActivity = a.activity
-		p.feedback.contextOperation = a.operation
-		reply := object{"result": "needs_observation"}
-		s.deliverFeedback(j.reply(reply))
+		s.deliverFeedback(j.reply(object{"result": "needs_observation"}))
 		return object{"result": "needs_observation"}
 	}
-	observation := normalizeFeedback(feedbackText(args, "observation"))
-	if !feedbackValidText(observation) || len([]rune(observation)) > feedbackObservationLimit {
-		return object{"result": "invalid"}
+	return s.saveReport(j, observation)
+}
+
+func parseReport(raw []byte, clarifying bool) (string, bool, bool) {
+	var args object
+	if len(raw) > feedbackArgumentLimit || !uniqueVoiceFields(raw) || !realtimeTranscript(raw).hasPairedSurrogates() || json.Unmarshal(raw, &args) != nil || !fields(args, "", "observation continuation") {
+		return "", false, false
 	}
+	follow, valid := args["continuation"].(bool)
+	if _, ok := args["continuation"]; ok && (!valid || !clarifying) {
+		return "", false, false
+	}
+	if _, ok := args["observation"]; !ok {
+		return "", follow, true
+	}
+	observation := normalizeFeedback(feedbackText(args, "observation"))
+	return observation, follow, feedbackValidText(observation) && len([]rune(observation)) <= feedbackObservationLimit
+}
+
+func (s *voiceService) saveReport(j feedbackJob, observation string) object {
 	j.fields.Title, j.fields.Observation = "Problem report", observation
 	if !s.queueFeedback(j) {
 		return feedbackError("unavailable")
@@ -488,17 +501,15 @@ func (s *voiceService) handleFeedback(p *voiceAttachment, m object) {
 				s.feedbackCandidates = make(map[string]*feedbackCandidate)
 			}
 			j.retired = p.feedback.retired
-			c := &feedbackCandidate{activity: s.activities.selectionRevision}
-			if s.operation != nil {
-				c.operation = s.operation.state.id
-			}
+			c := &feedbackCandidate{activity: s.activities.selectionRevision, conversation: s.shared.id}
 			j.candidate = c
 			c.job = j
 			s.feedbackCandidates[j.intent.id] = c
 			s.queueFeedback(j)
 			return
 		}
-		p.feedback.priorText = ""
+		p.feedback.dialogue++
+		p.feedback.priorText, p.feedback.pendingText = "", ""
 		p.feedback.clarification = nil
 		j.fields = feedbackFields{
 			Title: feedbackText(m, "title"), Observation: normalizeFeedback(feedbackText(m, "observation")),
@@ -519,68 +530,120 @@ func (s *voiceService) queueFeedback(j feedbackJob) bool {
 	}
 }
 
-func (a *feedbackAdmission) typed() bool { return a.job.intent.id != "" }
+type feedbackTextResult struct {
+	job        feedbackJob
+	reply      textReply
+	failure    string
+	clarifying bool
+	dialogue   uint64
+}
 
-// The live operation owns the provider slot. Only the requesting attachment
-// owns the text, its eligible context and the private reply.
+// Text is private to this paired attachment. It neither uses a media owner
+// nor competes with the voice generation for a realtime response.
+func (s *voiceService) feedbackTextAllowed(j feedbackJob) bool {
+	_, attached := s.peers[j.peer]
+	return attached && j.eligible() && s.config.textModel != nil &&
+		(s.operation == nil || s.operation.activityOwner == nil) &&
+		s.activities.unavailableClient == "" &&
+		(s.activities.client == nil || !s.activities.client.definition.driven && s.activities.client.ctx != nil) &&
+		s.voiceDefinitionBlock(j.peer) == ""
+}
+
 func (s *voiceService) beginFeedbackText(j feedbackJob, text string) bool {
-	op, owner := s.operation, s.current
-	if op == nil || owner == nil || !owner.ready || owner.input != 0 || owner.output != 0 ||
-		s.input != nil || s.admissionBlocked() || op.activityOwner != nil ||
-		s.voiceDefinitionBlock(owner) != "" || s.config.respondsOnCommit {
+	if s.feedbackTurnActive || !s.feedbackTextAllowed(j) {
 		return false
 	}
-	if rt, ok := op.provider.(*realtimeProvider); !ok || rt.grok {
+	if len(text) > activityTextArgumentLimit {
+		s.deliverFeedback(j.reply(feedbackError("too_large")))
+		return true
+	}
+	j.coreRevoked = s.activities.selection.core.enrollment
+	j.client = s.activities.client
+	if !j.eligible() {
 		return false
 	}
 	session := j.peer.feedback
-	j.retired = session.retired
-	a := &feedbackAdmission{job: j, operation: op.state.id, conversation: s.shared.id,
-		item: j.intent.id, activity: s.activities.selectionRevision}
-	var input []object
-	appendMessage := func(role, value string) {
-		input = append(input, object{"type": "message", "role": role, "content": []object{{"type": "input_text", "text": value}}})
+	session.dialogue++
+	dialogue := session.dialogue
+	session.clarification = nil
+	clarifying := session.pendingText == j.intent.id
+	turn := textTurn{Instructions: feedbackInstructions, Input: text, Current: j.eligible}
+	if clarifying {
+		turn.Prior = []textMessage{{"assistant", "What did you observe for your pending problem report?"}}
+	} else if session.priorText != "" {
+		turn.Prior = []textMessage{{"user", session.priorText}}
 	}
-	if session.contextActivity == a.activity && session.contextOperation == a.operation {
-		if pending := session.clarification; pending != nil && pending.id == j.intent.id {
-			a.pending = pending
-			appendMessage("system", "The user was asked for the missing observation for their pending problem report.")
-		} else if session.priorText != "" {
-			appendMessage("user", session.priorText)
+	session.priorText, session.pendingText = "", ""
+	tool := feedbackTool(clarifying)
+	s.feedbackTurnActive = true
+	ctx, cancel := context.WithCancel(s.ctx)
+	s.launch(func() {
+		select {
+		case <-j.retired:
+		case <-j.coreRevoked:
+		case <-j.peer.connectionDone:
+		case <-session.revoked:
+		case <-ctx.Done():
 		}
-	}
-	session.priorText, session.clarification = "", nil
-	appendMessage("user", text)
-	s.nextToken++
-	g := s.reserveGeneration(s.nextToken, owner)
-	// Private responses use conversation:none. Their output IDs never
-	// enter provider history and must not be deleted on Activity expiry.
-	g.memoryContext = nil
-	g.feedback = a
-	g.createDispatch.requireAuthorization(j.eligible)
-	op.writes <- providerAction{providerActionID: providerActionID{kind: providerCreate, turn: g.token},
-		dispatch: g.createDispatch, feedbackInput: input, feedbackTool: feedbackTool(a.pending != nil)}
+		cancel()
+	})
+	s.launch(func() {
+		defer cancel()
+		result := feedbackTextResult{job: j, clarifying: clarifying, dialogue: dialogue}
+		turn.Tool = &textTool{Name: reportProblemName, Description: tool["description"].(string), Parameters: tool["parameters"].(object), Validate: func(raw json.RawMessage) bool {
+			_, _, ok := parseReport(raw, clarifying)
+			if !ok {
+				result.failure = "invalid"
+				if len(raw) > feedbackArgumentLimit {
+					result.failure = "too_large"
+				}
+			}
+			return ok
+		}}
+		reply, err := s.runTextTurn(ctx, turn)
+		if err != nil && result.failure == "" {
+			result.failure = "unavailable"
+		}
+		result.reply = reply
+		s.post(s.ctx, result)
+	})
 	return true
 }
 
-func (s *voiceService) finishFeedbackText(a *feedbackAdmission, f providerFact) {
-	j := a.job
-	if f.kind == factRioConversationTool && f.tool != nil {
-		result := s.reportProblem(a, f.tool)
-		switch result["result"] {
-		case "pending", "needs_observation", "error": // handled by the shared save path
-		case "invalid":
-			s.deliverFeedback(j.reply(feedbackError("invalid")))
-		default:
-			s.deliverFeedback(j.reply(feedbackError("unavailable")))
-		}
-	} else if f.kind == factTerminal && !f.cancelled && f.part.item == "" && j.eligible() &&
-		s.shared.id == a.conversation && a.activity == s.activities.selectionRevision {
-		session := j.peer.feedback
-		session.contextActivity, session.contextOperation = a.activity, a.operation
-		session.priorText = feedbackText(j.request, "text")
-		a.consumed = true
-		s.deliverFeedback(j.reply(object{"result": "ignored"}))
+func (s *voiceService) finishFeedbackText(r feedbackTextResult) {
+	s.feedbackTurnActive = false
+	j := r.job
+	c := j.candidate
+	if s.feedbackCandidates[j.intent.id] != c || c.conversation != s.shared.id ||
+		c.activity != s.activities.selectionRevision || !s.feedbackTextAllowed(j) {
+		r.failure = "unavailable"
 	}
-	s.finishGeneration()
+	session := j.peer.feedback
+	if r.failure != "" {
+		s.deliverFeedback(j.reply(feedbackError(r.failure)))
+		return
+	}
+	call := r.reply.Call
+	if call == nil {
+		if session.dialogue == r.dialogue {
+			session.priorText = feedbackText(j.request, "text")
+		}
+		s.deliverFeedback(j.reply(object{"result": "ignored"}))
+		return
+	}
+	observation, _, ok := parseReport(call.Arguments, r.clarifying)
+	if call.Name != reportProblemName || !ok {
+		s.deliverFeedback(j.reply(feedbackError("invalid")))
+		return
+	}
+	if observation == "" {
+		if session.dialogue != r.dialogue {
+			s.deliverFeedback(j.reply(feedbackError("unavailable")))
+			return
+		}
+		session.pendingText = j.intent.id
+		s.deliverFeedback(j.reply(object{"result": "needs_observation"}))
+		return
+	}
+	s.saveReport(j, observation)
 }

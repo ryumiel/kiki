@@ -28,7 +28,9 @@ It does not run a second model or match phrases to judge intent. A valid
 call can still misinterpret the user. Check the saved original before sharing.
 A paired observer can submit the dedicated form while connected to Rio
 without starting voice or using a model. Conversational reporting requires
-a usable model. If unavailable, show the form option and leave it to the
+a usable model. A paired observer can send a text request through
+[OpenAI or Grok](../../kiki-rio/README.md#independent-text-turns) without
+starting voice. If unavailable, show the form option and leave it to the
 user to submit. Never convert chat into a form or save locally on failure.
 Preserve form text. Include expectations and steps only when supplied.
 Corrections are new submissions referencing an earlier record ID.

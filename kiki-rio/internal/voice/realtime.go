@@ -276,14 +276,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		id := strconv.FormatUint(a.turn, 10)
 		metadata := object{"turn": id}
 		response := object{"metadata": metadata}
-		if a.feedbackInput != nil {
-			response["conversation"] = "none"
-			response["input"] = a.feedbackInput
-			response["output_modalities"] = []string{"text"}
-			response["instructions"] = feedbackInstructions
-			response["tools"], response["tool_choice"] = []object{a.feedbackTool}, "auto"
-			create.localProposals = map[string]interaction.ProposalCategory{reportProblemName: interaction.ConversationProposal}
-		} else if a.announcement {
+		if a.announcement {
 			response["conversation"] = "none"
 			response["input"] = []object{}
 			response["instructions"] = a.instructions
@@ -316,7 +309,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				}
 			}
 		}
-		if route != nil || (!a.announcement && !a.programClarify && a.feedbackInput == nil) {
+		if route != nil || (!a.announcement && !a.programClarify) {
 			definition := create.definition(a)
 			if definition.Instructions != "" || route != nil {
 				response["instructions"] = definition.Instructions
@@ -328,7 +321,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 					response["tool_choice"] = "auto"
 				}
 			}
-		} else if !a.announcement && a.feedbackInput == nil && a.instructions != "" {
+		} else if !a.announcement && a.instructions != "" {
 			response["instructions"] = a.instructions
 		}
 		m = object{"type": "response.create", "event_id": create.eventID(), "response": response}
