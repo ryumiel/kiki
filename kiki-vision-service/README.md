@@ -5,6 +5,8 @@ pairs from a local socket and returns current observations. See the
 [wire format](../docs/ipc/spatial.md) and [Windows setup](../crates/kiki-spatial/README.md).
 There is no public listener, frame recorder or automatic model download.
 
+Worker setup requires #1207. Cross-frame tracking requires #1209.
+
 Use Python 3.11 or 3.12 in an isolated environment. Install requirements.txt and
 supply a local copy of the
 [OpenCV Zoo YOLOX model](https://huggingface.co/opencv/object_detection_yolox/tree/78c368f74ce73ee28fc7a1be418a598c71b58b52).
@@ -33,7 +35,7 @@ No particular detection is expected from noise.
 Each pair is rectified using the supplied transforms. StereoSGBM estimates
 depth inside detected objects. The worker checks disparity consistency and
 texture, then associates up to eight observations using class, position and
-appearance. The normalized image patch is retained in RAM for at most 30
-seconds, with a limit of 64 tracks. A new space clears tracks. Fast motion
+appearance. Up to 64 in-memory tracks can match again within 30 seconds. Expired
+patches are discarded on the next valid frame or at process exit. A new space clears tracks. Fast motion
 may create a new ID. Ambiguous matches are suppressed. This is a bounded
 object map without global loop closure or a persistent landmark database.

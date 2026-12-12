@@ -4,6 +4,8 @@ The Windows Integration binary owns an optional worker and local observation
 state. [Spatial IPC](../../docs/ipc/spatial.md) defines the boundaries. The
 [worker guide](../../kiki-vision-service/README.md) covers model setup.
 
+The following setup requires the implementations in #1205–#1210.
+
 ## Opt in
 
 Start from a trusted PowerShell session. Replace these paths with absolute
