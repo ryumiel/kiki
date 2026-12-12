@@ -94,3 +94,34 @@ func TestReplacementSettlesOnlyItsOwnTool(t *testing.T) {
 		t.Fatalf("wrong continuation: %+v", action.providerActionID)
 	}
 }
+
+func TestDeterministicActivityOwnsItsPendingInvocation(t *testing.T) {
+	p := &voiceAttachment{attachment: &attachment{hello: true}, out: make(chan deliveryItem, 2),
+		capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})}, capabilityNegotiated: true}
+	p.publication = &capabilityPublication{peer: p, revision: newConversationID()}
+	tool := clientActivityFixtureTool()
+	selected := capabilitySelection{publication: p.publication, definition: object{
+		"id": "workspace-status", "readOnly": true, "activity_scoped": true, "tool": tool,
+	}}
+	def := &clientActivityDefinition{tools: map[string]capabilitySelection{"workspace_status": selected}}
+	turn := &clientActivityTurn{activity: &clientActivity{definition: def}, tools: []object{tool}}
+	op := &voiceOperation{state: conversation{id: newConversationID()}}
+	g := &generation{clientTurn: turn, epoch: &deliveryEpoch{}}
+	s := &voiceService{ctx: t.Context(), operation: op, generation: g, peers: map[*voiceAttachment]struct{}{p: {}},
+		shared: sharedConversation{id: newConversationID()}}
+	s.submitDeterministicActivity(op, g, nil)
+	transport := (<-p.out).capability
+	defer transport.timer.Stop()
+	if g.tools.active == nil || g.tools.count != 1 {
+		t.Fatal("device invocation is pending but its generation has no admitted call")
+	}
+	s.submitDeterministicActivity(op, g, nil)
+	if len(p.out) != 0 {
+		t.Fatal("repeated admission dispatched the activity tool twice")
+	}
+	g.retire()
+	transport.settle("executed", "", nil)
+	if g.tools.active != nil {
+		t.Fatal("retired activity retained a settled call")
+	}
+}

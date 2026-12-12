@@ -497,14 +497,18 @@ func (s *voiceService) submitDeterministicActivity(op *voiceOperation, g *genera
 		s.submitDeterministicReply(op, g, pcm)
 		return
 	}
-	selected := turn.activity.definition.tools[turn.tools[0]["name"].(string)]
+	call := &dcsToolCall{Name: turn.tools[0]["name"].(string)}
+	if !g.tools.admit(call, nil, false) {
+		return
+	}
+	selected := turn.activity.definition.tools[call.Name]
 	finish := func(_, _ string, _ object) {
-		if s.operation == op && s.generation == g && !g.retired && !g.epoch.revoked.Load() {
+		if g.tools.settle(call) && s.operation == op && s.generation == g && !g.retired && !g.epoch.revoked.Load() {
 			s.submitDeterministicReply(op, g, pcm)
 		}
 	}
 	if !s.invokeCapabilityCall(selected, s.shared.id, op.state.id, object{}, finish, nil, &clientActivityCall{turn: turn}) {
-		s.submitDeterministicReply(op, g, pcm)
+		finish("rejected", "capability_unavailable", nil)
 	}
 }
 
