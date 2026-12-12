@@ -316,7 +316,17 @@ func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev strin
 
 // The writer can be delayed after the lookup worker returns. Validate
 // the exact versions in this reply immediately before model input.
-func (m *memoryLookup) verifyReply(ctx context.Context, result object) bool {
+func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(parent, m.timeLeft)
+	defer cancel()
+	defer func() { m.timeLeft -= time.Since(start) }()
+	partial := func() bool {
+		clear(result)
+		result["partial"] = true
+		m.timeLeft = 0
+		return parent.Err() == nil && m.registry.current()
+	}
 	hits, _ := result["matches"].([]memoryHit)
 	if h, ok := result["citation"].(memoryHit); ok {
 		hits = []memoryHit{h}
@@ -332,6 +342,9 @@ func (m *memoryLookup) verifyReply(ctx context.Context, result object) bool {
 		if !ok {
 			var err error
 			rev, err = s.revision(ctx)
+			if ctx.Err() != nil {
+				return partial()
+			}
 			if err != nil {
 				return false
 			}
@@ -348,10 +361,20 @@ func (m *memoryLookup) verifyReply(ctx context.Context, result object) bool {
 			continue
 		}
 		checked[key] = true
-		_, version, err := s.document(ctx, h.Path, rev, m.registry.Limits.Scan)
+		if m.left.Scan <= 0 {
+			return partial()
+		}
+		data, version, err := s.document(ctx, h.Path, rev, m.left.Scan)
+		m.left.Scan -= len(data)
+		if err == errScanLimit || ctx.Err() != nil {
+			return partial()
+		}
 		if err != nil || version != h.Version {
 			return false
 		}
 	}
-	return ctx.Err() == nil && m.registry.current()
+	if ctx.Err() != nil {
+		return partial()
+	}
+	return m.registry.current()
 }

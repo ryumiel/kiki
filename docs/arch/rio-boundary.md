@@ -240,9 +240,10 @@ The relay's ordinary read rules and the client's own tools stay separate.
 The voice owner dispatches [lookup](../../kiki-rio/internal/voice/memory_lookup.go)
 off the delivery loop. A late result must still belong to the active generation.
 Ordinary answers use normal provider context and transcript retention.
-Activity retirement fences queued media and shared records. Rio queues
-affected provider items for acknowledged deletion before another input
-or retires the operation if a reply is still pending.
+Activity retirement stops affected delivery and cancels outstanding lookup.
+Rio requires acknowledged cleanup of affected provider items before conversation
+reuse, including queued announcements and voice handoff to a new listener.
+Ordinary conversation remains available.
 
 Run `go test ./internal/voice -run '^TestMemory' -count=1` in `kiki-rio/`
 to exercise synthetic repositories and realtime continuation.

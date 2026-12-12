@@ -86,6 +86,8 @@ type realtimeProvider struct {
 	expected                atomic.Pointer[realtimeCreate]
 	dcsHistoryMu            sync.Mutex
 	dcsHistory              []historyEdit
+	memoryHistoryPending    atomic.Bool
+	memoryOutputs           []string // Only the writer records successfully submitted Activity results.
 	relayReadHistoryPending atomic.Bool
 	dcsEditing              atomic.Pointer[realtimeDCSHistoryEdit]
 	inputDispatch           atomic.Pointer[realtimeInputWrite]
@@ -216,6 +218,12 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		return p.writeToolReply(ctx, &realtimeToolReply{callID: a.programReceipt, output: object{"result": "proposal_only"}})
 	}
 	route := a.route
+	if a.memory != nil && a.rioResult != nil {
+		if !a.memory.scope.valid() || !a.memory.lookup.verifyReply(ctx, a.rioResult.output) {
+			return context.Canceled
+		}
+		a.memoryEnabled = a.memory.lookup.available()
+	}
 	m := object{"event_id": inputEventID(a.providerActionID)}
 	create := realtimeCreate{route: route, token: a.turn,
 		dcsFirst: route != nil && a.tool == nil && a.clockResult == nil && a.rioResult == nil, followup: a.tool != nil}
@@ -342,6 +350,16 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if dcs != nil && dcs.base != nil && !dcs.base.author.active() {
 		return context.Canceled
 	}
+	if (a.kind == providerCommit || a.kind == providerCreate) && p.memoryHistoryPending.Swap(false) {
+		for _, id := range p.memoryOutputs {
+			p.rememberDCSHistory(id)
+		}
+		p.memoryOutputs = nil
+		if err := p.clearDCSHistory(ctx); err != nil {
+			p.close()
+			return err
+		}
+	}
 	if a.kind == providerCommit {
 		// Relay readings are turn-local, including when the next input
 		// comes from another owner or after a return to General.
@@ -441,11 +459,14 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		}
 	}
 	if a.rioResult != nil {
-		if a.memory != nil && (!a.memory.lookup.verifyReply(ctx, a.rioResult.output) || !a.memory.scope.valid()) {
+		if a.memory != nil && !a.memory.scope.valid() {
 			return context.Canceled
 		}
 		if err := p.writeToolReply(ctx, a.rioResult); err != nil {
 			return err
+		}
+		if a.memory != nil && a.memory.scope.activity != "" {
+			p.memoryOutputs = append(p.memoryOutputs, a.rioResult.memoryID)
 		}
 		if dcs != nil && dcs.base != nil && !dcs.base.author.active() {
 			return errBaseContinuationRetired

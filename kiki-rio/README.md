@@ -271,7 +271,8 @@ directories on the host.
 Use unique IDs of 1–64 letters, digits, underscores or hyphens. Omit
 `activity` for General. Supply an Activity ID for access only during that
 selection. A prefix selects one subtree. A Git root must be a checkout
-with Git on the host path. Rio reads the local HEAD commit and ignores
+with Git on the host path and its own object store. Rio rejects linked object
+directories and Git alternates. It reads the local HEAD commit and ignores
 uncommitted edits. A `primary` entry only reserves a Git root. Duplicate
 or overlapping registrations fail startup. Replace the configuration file
 atomically and restart Rio to apply new registrations. Replacement withdraws

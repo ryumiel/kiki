@@ -110,6 +110,9 @@ func (s *voiceService) startMemory(g *generation, call *dcsToolCall) {
 		s.lose()
 		return
 	}
+	if t.scope.activity != "" {
+		s.operation.memoryItems = append(s.operation.memoryItems, call.ItemID)
+	}
 	t.pending = true
 	t.calls++
 	g.response = ""
@@ -132,9 +135,7 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 	}
 	seq := uint8(t.calls + 1)
 	outputID := "rio-memory-" + dcsTurnSequenceID(g.token, seq)
-	if t.scope.activity != "" {
-		s.operation.memoryItems = append(s.operation.memoryItems, e.call.ItemID, outputID)
-	}
+
 	g.memoryContext = t.scope
 	s.operation.memoryContext = t.scope
 	g.createDispatch = &providerDispatch{}
@@ -165,14 +166,19 @@ func (s *voiceService) expireMemoryActivity() {
 	if op == nil {
 		return
 	}
-	if g := s.generation; g != nil && (g.memoryContext == scope || g.memory != nil && g.memory.scope == scope && g.memory.calls > 0) {
-		s.retireActivityVoice()
-		return
+	g := s.generation
+	active := g != nil && (g.memoryContext == scope || g.memory != nil && g.memory.scope == scope && g.memory.calls > 0)
+	if active && g.memory != nil && g.memory.pending {
+		// The proposal is terminal, and no continuation was submitted.
+		s.finishGeneration()
+		active = false
 	}
-	if op.memoryContext != scope {
-		return
+	if p := s.current; p != nil && (active || p.output != 0 && p.delivery != nil && p.delivery.memory == scope) {
+		s.withdrawDCSOutput(p)
 	}
-	op.memoryContext = op.generalMemory
+	if op.memoryContext == scope {
+		op.memoryContext = op.generalMemory
+	}
 	if p, ok := op.provider.(*realtimeProvider); ok {
 		for _, item := range op.memoryItems {
 			if item != "" {
@@ -180,14 +186,14 @@ func (s *voiceService) expireMemoryActivity() {
 			}
 		}
 		op.memoryItems = nil
-		p.relayReadHistoryPending.Store(true)
+		p.memoryHistoryPending.Store(true)
 	}
 }
 
 func (s *voiceService) rememberMemoryAnswer(g *generation, f providerFact) {
 	if m := g.memoryContext; m != nil && f.kind == factTerminal && !f.cancelled {
 		if f.part.item != "" && m.activity != "" {
-			s.operation.memoryItems = append(s.operation.memoryItems, f.part.item)
+			s.rememberMemoryItem(g, f.part.item)
 		}
 		if m.activity == "" {
 			s.operation.generalMemory = m
@@ -196,3 +202,21 @@ func (s *voiceService) rememberMemoryAnswer(g *generation, f providerFact) {
 }
 
 func memorySequence(seq uint8) string { return strconv.Itoa(int(seq)) }
+
+func (s *voiceService) rememberMemoryItem(g *generation, id string) {
+	scope := g.memoryContext
+	if scope == nil || scope.activity == "" || id == "" {
+		return
+	}
+	op := s.operation
+	if scope.expired.Load() {
+		if p, ok := op.provider.(*realtimeProvider); ok {
+			p.rememberDCSHistory(id)
+			p.memoryHistoryPending.Store(true)
+		}
+		return
+	}
+	if !slices.Contains(op.memoryItems, id) {
+		op.memoryItems = append(op.memoryItems, id)
+	}
+}

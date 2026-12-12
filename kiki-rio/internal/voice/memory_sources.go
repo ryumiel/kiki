@@ -215,6 +215,16 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 		return "", errMemory
 	}
 	if s.Kind != "directory" {
+		// A distinct checkout can still borrow objects from a reserved store.
+		// Require a self-contained object directory at registration and reuse.
+		objects := filepath.Join(common, "objects")
+		resolved, e := filepath.EvalSymlinks(objects)
+		if e != nil || resolved != objects {
+			return "", errMemory
+		}
+		if _, e = os.Lstat(filepath.Join(objects, "info", "alternates")); !os.IsNotExist(e) {
+			return "", errMemory
+		}
 		top, err := s.git(ctx, 32768, "rev-parse", "--show-toplevel")
 		if err != nil {
 			return "", errMemory

@@ -309,11 +309,12 @@ type providerWriteBegin struct {
 }
 
 type providerWriteFailure struct {
-	op          *voiceOperation
-	id          providerActionID
-	unsent      bool
-	baseRetired bool
-	dispatch    *providerDispatch
+	op            *voiceOperation
+	id            providerActionID
+	unsent        bool
+	memoryRetired bool
+	baseRetired   bool
+	dispatch      *providerDispatch
 }
 
 type inputLease struct {
@@ -1215,10 +1216,10 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			}
 			continue
 		}
-		if !item.memory.valid() {
-			return net.ErrClosed
-		}
 		if item.epoch != nil && item.epoch.revoked.Load() {
+			continue
+		}
+		if !item.memory.valid() {
 			continue
 		}
 		if item.turn != nil && item.turn.revoked.Load() {
@@ -1959,6 +1960,9 @@ func (s *voiceService) deadline(duration time.Duration) (<-chan time.Time, func(
 func (s *voiceService) reserveGeneration(token uint64, p *voiceAttachment) *generation {
 	done, stop := s.deadline(generationTimeout)
 	g := &generation{token: token, origin: p, epoch: p.epoch, deadline: done, stop: stop}
+	if s.operation != nil {
+		g.memoryContext = s.operation.memoryContext
+	}
 	s.bindActivityGeneration(g, p)
 	if s.config.immediate == nil && !s.config.respondsOnCommit {
 		g.createDispatch = &providerDispatch{}
@@ -2295,7 +2299,7 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				unsent := !action.dispatch.started()
 				baseRetired := id.kind == providerCreate && author != nil && !author.active() &&
 					(errors.Is(err, errBaseContinuationRetired) || unsent && errors.Is(err, context.Canceled))
-				s.post(op.ctx, providerWriteFailure{op: op, id: id, unsent: unsent, baseRetired: baseRetired, dispatch: action.dispatch})
+				s.post(op.ctx, providerWriteFailure{op: op, id: id, unsent: unsent, baseRetired: baseRetired, dispatch: action.dispatch, memoryRetired: action.memory != nil && action.memory.scope.expired.Load() && errors.Is(err, context.Canceled)})
 			}
 		}
 	}
@@ -2344,6 +2348,10 @@ func (s *voiceService) providerWriteFailed(e providerWriteFailure) {
 			unsentInitial := e.unsent && e.dispatch != nil && e.dispatch == g.baseInitialCreate
 			s.settleRetiredBaseResponse(g, unsentInitial)
 		}
+		return
+	}
+	if g := s.generation; g != nil && g.token == e.id.turn && g.retired && g.memory != nil && g.memory.scope.expired.Load() && e.id.kind == providerCreate && e.memoryRetired {
+		s.finishGeneration()
 		return
 	}
 	if !e.unsent {
@@ -2853,9 +2861,12 @@ func (s *voiceService) onProvider(f providerFact) {
 	if g == nil || g.token != f.token {
 		return
 	}
-	if !g.memoryContext.valid() {
+	if !g.retired && !g.memoryContext.valid() {
 		s.lose()
 		return
+	}
+	if g.retired && g.response == f.response && f.kind == factTerminal {
+		s.rememberMemoryItem(g, f.part.item)
 	}
 	if g.dcsRetirement != nil && g.retired && g.response != "" && g.response == f.response && f.terminalIDs != nil {
 		part := f.part
@@ -2966,6 +2977,7 @@ func (s *voiceService) onProvider(f providerFact) {
 	case factObservationWithdrawn:
 		s.withdrawDCSOutput(p)
 	case factPCM:
+		s.rememberMemoryItem(g, f.part.item)
 		if len(f.pcm)/2 > maxID-p.outputSamples || !g.progress.acceptPCM(f.part) {
 			s.lose()
 			return
@@ -3179,7 +3191,7 @@ func (s *voiceService) withdrawDCSOutput(p *voiceAttachment) {
 	p.epoch.revoked.Store(true)
 	if p.output != 0 && p.delivery != nil {
 		abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": "context_changed"}
-		if p.enqueue(deliveryItem{message: abort, abort: p.delivery, abortAfterDone: p.delivery.coreRelaySpeech != (coreRelayReadSpeech{}) || p.delivery.dcsHistory != nil}) != nil {
+		if p.enqueue(deliveryItem{message: abort, abort: p.delivery, abortAfterDone: p.delivery.memory != nil || p.delivery.coreRelaySpeech != (coreRelayReadSpeech{}) || p.delivery.dcsHistory != nil}) != nil {
 			s.detach(p)
 			return
 		}
@@ -3194,6 +3206,9 @@ func (s *voiceService) withdrawDCSOutput(p *voiceAttachment) {
 }
 
 func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) error {
+	if g.memoryContext != nil && g.memoryContext.activity != "" && !g.memoryContext.audience[p] {
+		return errWire
+	}
 	if g.reply != nil {
 		if err := p.reply(*g.reply, "ok", "output_active"); err != nil {
 			return err

@@ -1,8 +1,10 @@
 package voice
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -196,7 +198,7 @@ func TestMemoryActivityExpiry(t *testing.T) {
 	s.publishMemoryRecord(object{"type": "transcript", "text": "bench"}, scoped)
 	snapshot := s.shared.snapshot()
 	s.activitySelectionChanged()
-	if scoped.valid() || !ordinary.valid() || op.memoryContext != ordinary || len(p.dcsHistory) != 3 || !p.relayReadHistoryPending.Load() {
+	if scoped.valid() || !ordinary.valid() || op.memoryContext != ordinary || len(p.dcsHistory) != 3 || !p.memoryHistoryPending.Load() {
 		t.Fatal("provider context not pruned")
 	}
 	for i, event := range snapshot.history {
@@ -210,9 +212,17 @@ func TestMemoryActivityExpiry(t *testing.T) {
 func TestMemoryRealtime(t *testing.T) {
 	r := memoryFixture(t, memoryStation(t, "green", "green clock"))
 	t.Setenv("KIKI_RIO_MEMORY_CONFIG", r.config)
-	f := newRealtimeFixture(t, nil)
-	p := realPeer(t, f.ln)
-	op := beginOperation(p)
+	f := newRealtimeFixture(t, func(ln net.Listener) net.Listener { return &sharedFixtureListener{Listener: ln} })
+	hello := object{"type": "hello", "request_id": 1, "version": 3}
+	p, snap := joinShared(t, f.ln, hello)
+	expectSharedFrame(p, "conversation_ready", snap, "0")
+	p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	p.reply(2)
+	p.status(nil, false, false)
+	p.send(object{"type": "start", "request_id": 3})
+	op := p.reply(3)["operation_id"]
+	p.status(op, false, false)
+	expectSharedEvent(p, "conversation_event", snap, "1", "state")
 	f.watch(f.peers)
 	pcm := testPCM(4, 1)
 	sendTurn(p, op, 4, 1, pcm)
@@ -253,13 +263,35 @@ func TestMemoryRealtime(t *testing.T) {
 	terminal := responseTerminal("answer")
 	terminal["response"].(object)["output"].([]object)[0]["content"].([]object)[0]["transcript"] = "The lobby has a green clock."
 	f.provider(terminal)
-	p.read("transcript")
 	p.read("output_done")
+	if event := expectSharedEvent(p, "conversation_event", snap, "2", "transcript"); event["text"] != "The lobby has a green clock." {
+		t.Fatal(event)
+	}
 	p.send(object{"type": "playback", "operation_id": op, "output_id": id, "state": "complete", "played_samples": 4})
 	p.status(op, false, false)
 	sendTurn(p, op, 6, 2, pcm)
-	f.create(pcm)
+	token := f.create(pcm)
 	p.reply(7)
+	f.provider(pilotFinal("pilot-2", "What color was it?"))
+	expectSharedEvent(p, "conversation_event", snap, "3", "transcript")
+	f.provider(responseCreated("followup", token))
+	f.provider(responsePCM("followup", pcm))
+	p.status(op, false, true)
+	p.read("output_audio")
+	f.provider(responsePartDone("followup"))
+	f.provider(assistantTerminalText("followup", "Green."))
+	p.read("output_done")
+	if event := expectSharedEvent(p, "conversation_event", snap, "4", "transcript"); event["text"] != "Green." {
+		t.Fatal(event)
+	}
+	observer, cut := joinShared(t, f.ln, hello)
+	expectSharedEvent(observer, "conversation_history", cut, "1", "state")
+	for i, text := range []string{"The lobby has a green clock.", "What color was it?", "Green."} {
+		if event := expectSharedEvent(observer, "conversation_history", cut, fmt.Sprint(i+2), "transcript"); event["text"] != text {
+			t.Fatal(event)
+		}
+	}
+	expectSharedFrame(observer, "conversation_ready", cut, "4")
 }
 
 func TestMemoryGrokConfiguredOverride(t *testing.T) {
@@ -333,5 +365,104 @@ func TestMemoryQueuedResultAndJoin(t *testing.T) {
 	memoryWrite(t, r.config, "{}")
 	if turn.scope.valid() || snapshot.history[0].wire("conversation_history")["event"].(object)["text"] == "blue bench" {
 		t.Fatal("retired registration replayed")
+	}
+}
+
+func TestMemoryPrimaryObjectStore(t *testing.T) {
+	p := memoryStation(t, "primary", "reserved")
+	p.Kind = "primary"
+	memoryGit(t, p.Root, "init", "-q")
+	memoryGit(t, p.Root, "add", "guide.md")
+	memoryGit(t, p.Root, "commit", "-qm", "reserved")
+	secondary := &memorySource{ID: "secondary", Root: filepath.Join(t.TempDir(), "share"), Kind: "git"}
+	memoryGit(t, p.Root, "clone", "--shared", "-q", p.Root, secondary.Root)
+	if _, err := loadMemory(t.Context(), memoryConfig(t, p, secondary)); err == nil {
+		t.Fatal("shared Primary object store admitted")
+	}
+}
+
+func TestMemoryVerificationBudget(t *testing.T) {
+	s := memoryStation(t, "blue", "blue bench")
+	m := memoryFixture(t, s).lookup("")
+	info, _ := os.Stat(filepath.Join(s.Root, "guide.md"))
+	m.left.Scan = int(info.Size())
+	out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	if !m.verifyReply(t.Context(), out) || out["partial"] != true || out["matches"] != nil {
+		t.Fatal("verification spent beyond scan budget")
+	}
+}
+
+func TestMemoryHandoff(t *testing.T) {
+	p := &voiceAttachment{attachment: &attachment{hello: true, shared: true, send: func(object) error { return nil }}, out: make(chan deliveryItem, 4)}
+	m := &memoryScope{activity: "tour", registry: memoryFixture(t)}
+	op := &voiceOperation{memoryContext: m, provider: &realtimeProvider{}}
+	s := &voiceService{operation: op, memoryScope: m}
+	s.shared.open()
+	if err := s.selectVoice(p, command{data: object{"request_id": float64(2), "conversation_id": s.shared.id, "voice_revision": "0"}}); err != nil {
+		t.Fatal(err)
+	}
+	if s.current != p || op.memoryContext != nil || m.valid() {
+		t.Fatal("handoff reused prior audience")
+	}
+}
+
+func TestMemoryPendingActivityEnd(t *testing.T) {
+	r := memoryFixture(t)
+	m := &memoryScope{activity: "tour", registry: r}
+	ordinary := &memoryScope{registry: r}
+	op := &voiceOperation{memoryContext: ordinary, generalMemory: ordinary, cancel: func() {}}
+	g := &generation{memory: &memoryTurn{pending: true, calls: 1, scope: m}, stop: func() {}}
+	s := &voiceService{operation: op, memoryScope: m, generation: g}
+	s.expireMemoryActivity()
+	if s.operation != op || op.memoryContext != ordinary || s.generation != nil {
+		t.Fatal("pending lookup discarded ordinary context")
+	}
+}
+
+func TestMemoryAnnouncementBarrier(t *testing.T) {
+	connected := make(chan *realtimeProvider, 1)
+	f := newRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) {
+		setup := cfg.setup
+		cfg.setup = func(ctx context.Context, o object) (streamingProvider, error) {
+			provider, err := setup(ctx, o)
+			if err == nil {
+				p := provider.(*realtimeProvider)
+				p.grok = true
+				connected <- p
+			}
+			return provider, err
+		}
+	})
+	p := realPeer(t, f.ln)
+	beginOperation(p)
+	f.watch(f.peers)
+	adapter := <-connected
+	scope := &memoryScope{registry: memoryFixture(t), activity: "tour"}
+	s := &voiceService{memoryScope: scope, operation: &voiceOperation{provider: adapter, memoryContext: scope, memoryItems: []string{"expired"}}}
+	s.expireMemoryActivity()
+	done := make(chan error, 1)
+	go func() {
+		done <- adapter.writeAction(f.ctx, providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, announcement: true, dispatch: &providerDispatch{}})
+	}()
+	if msg := f.wsCommand("conversation.item.delete"); msg["item_id"] != "expired" {
+		t.Fatal(msg)
+	}
+	f.provider(object{"type": "conversation.item.deleted", "item_id": "expired"})
+	f.wsCommand("response.create")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMemoryInterruptedItem(t *testing.T) {
+	scope := &memoryScope{registry: memoryFixture(t), activity: "tour"}
+	p := &realtimeProvider{}
+	g := &generation{token: 1, response: "reply", memoryContext: scope, origin: &voiceAttachment{}}
+	s := &voiceService{operation: &voiceOperation{provider: p, memoryContext: scope}, generation: g, memoryScope: scope}
+	s.verifyAssistantItem(providerFact{token: 1, response: "reply", item: "prefix"})
+	s.generation = nil
+	s.expireMemoryActivity()
+	if len(p.dcsHistory) != 1 || p.dcsHistory[0].part.item != "prefix" {
+		t.Fatal("retained interrupted prefix")
 	}
 }
