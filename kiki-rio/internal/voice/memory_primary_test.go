@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"os"
@@ -539,6 +540,60 @@ func TestMemoryLinkedDelivery(t *testing.T) {
 	}
 	if !unaffected.scope.valid() {
 		t.Error("retired an independent checkout")
+	}
+}
+
+func TestMemoryHeldCoverage(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	r := memoryFixture(t, p, memoryStation(t, "other", "green bench"))
+	if _, err := r.Sources[0].withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "guide.md", ""); err != nil {
+		t.Fatal(err)
+	}
+	m := r.lookup("")
+	list := m.call(t.Context(), "memory_list", "{}")
+	if sources := list["sources"].([]object); list["partial"] != true || len(sources) != 1 || sources[0]["source"] != "other" {
+		t.Error(list)
+	}
+	for _, query := range []string{"bench", "missing"} {
+		out := m.call(t.Context(), "memory_search", `{"query":"`+query+`"}`)
+		if !m.verifyReply(t.Context(), out) || out["partial"] != true {
+			t.Error(out)
+		}
+	}
+	if len(m.hits) != 1 || m.hits[0].Source != "other" {
+		t.Fatal("independent result lost", m.hits)
+	}
+	out := m.call(t.Context(), "memory_search", `{"source":"other","query":"bench"}`)
+	if out["partial"] != nil || len(out["matches"].([]memoryHit)) != 1 {
+		t.Fatal(out)
+	}
+}
+
+func TestMemoryGrantDuringResolution(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	r := memoryFixture(t, p)
+	s := r.Sources[0]
+	head := memoryGit(t, p.Root, "rev-parse", "HEAD")
+	if !s.primaryHead(head) {
+		t.Fatal("initial write grant missing")
+	}
+	checked := false
+	ok := s.checkPrimaryHead(head, func(ctx context.Context) (string, error) {
+		rev, err := s.resolveCommit(ctx)
+		if err != nil || rev != head {
+			t.Fatal("unexpected branch", err)
+		}
+		p.Disabled = true
+		if err := os.Rename(memoryConfig(t, p), r.config); err != nil {
+			t.Fatal(err)
+		}
+		checked = true
+		return rev, nil
+	})
+	if !checked || ok {
+		t.Fatal("grant replacement did not stop recovery")
 	}
 }
 

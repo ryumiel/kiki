@@ -48,15 +48,16 @@ func (ref memoryReference) valid() bool {
 }
 
 type memoryLookup struct {
-	scope    *memoryScope
-	negative []*memorySource
-	refs     map[*memorySource]memoryReference
-	registry *memoryRegistry
-	sources  []*memorySource
-	left     memoryLimits
-	timeLeft time.Duration
-	hits     []memoryHit
-	visited  map[*memorySource]bool
+	scope      *memoryScope
+	incomplete bool
+	negative   []*memorySource
+	refs       map[*memorySource]memoryReference
+	registry   *memoryRegistry
+	sources    []*memorySource
+	left       memoryLimits
+	timeLeft   time.Duration
+	hits       []memoryHit
+	visited    map[*memorySource]bool
 }
 
 // Resolve each relevant source once before model input. Git reads keep
@@ -97,12 +98,15 @@ func (r *memoryRegistry) lookupAt(activity string, pins memorySnapshot) *memoryL
 	}
 	m := &memoryLookup{registry: r, refs: pins, left: r.Limits, timeLeft: time.Duration(r.Limits.Millis) * time.Millisecond, visited: make(map[*memorySource]bool)}
 	for _, s := range r.Sources {
-		if s.readable() && s.Activity == activity {
-			if s.common != "" && !s.unblocked() {
-				continue
-			}
-			m.sources = append(m.sources, s)
+		if s.Disabled || s.Activity != activity {
+			continue
 		}
+		if !s.readable() || s.common != "" && !s.unblocked() {
+			// Preserve coverage, but never offer the held registration.
+			m.incomplete = true
+			continue
+		}
+		m.sources = append(m.sources, s)
 	}
 	if len(m.sources) == 0 {
 		return nil
@@ -241,7 +245,7 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 	switch p.operation {
 	case "memory_list":
 		sources := []object{}
-		partial := false
+		partial := m.incomplete
 		for _, s := range m.sources {
 			if !m.visit(s) {
 				return object{"sources": sources, "partial": true}
@@ -294,7 +298,7 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 
 func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 	start := len(m.hits)
-	partial, found := false, false
+	partial, found := id == "" && m.incomplete, false
 	remaining := m.left.Output - 48
 	for _, s := range m.sources {
 		if ctx.Err() != nil {

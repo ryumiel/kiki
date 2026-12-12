@@ -151,7 +151,11 @@ func (s *memorySource) unblocked() bool {
 }
 
 func (s *memorySource) primaryHead(rev string) bool {
-	if !s.readable() || (len(rev) != 40 && len(rev) != 64) || !s.primary.registry.current() {
+	return s.checkPrimaryHead(rev, s.resolveCommit)
+}
+
+func (s *memorySource) writeBound() bool {
+	if !s.maintainable() || !s.readable() {
 		return false
 	}
 	root, err := os.Stat(s.Root)
@@ -159,13 +163,18 @@ func (s *memorySource) primaryHead(rev string) bool {
 		return false
 	}
 	info, err := os.Stat(s.common)
-	if err != nil || !os.SameFile(info, s.primary.identity) || !s.checkoutBound() {
+	return err == nil && os.SameFile(info, s.primary.identity) && s.checkoutBound()
+}
+
+func (s *memorySource) checkPrimaryHead(rev string, resolve func(context.Context) (string, error)) bool {
+	if (len(rev) != 40 && len(rev) != 64) || !s.writeBound() {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), generationTimeout)
 	defer cancel()
-	current, err := s.resolveCommit(ctx)
-	return err == nil && current == rev
+	current, err := resolve(ctx)
+	// Registry and checkout can change while the Git commands run.
+	return err == nil && current == rev && s.writeBound()
 }
 
 func (s *memorySource) metadata(name string, limit int64) ([]byte, error) {
