@@ -139,7 +139,13 @@ func (s *voiceService) connectCharacter(p *voiceAttachment, c *characterSession)
 		if err != nil || len(data) >= maxLine {
 			return errWire
 		}
-		t, cancel := context.WithTimeout(c.ctx, 3*time.Second)
+		writeCtx := c.ctx
+		// An idle update can race an immediate leave after playback completion.
+		// Let only an in-flight state write finish before the close handshake.
+		if m["type"] == "state" {
+			writeCtx = ctx
+		}
+		t, cancel := context.WithTimeout(writeCtx, 3*time.Second)
 		defer cancel()
 		return conn.Write(t, websocket.MessageText, data)
 	}
@@ -162,14 +168,19 @@ func (s *voiceService) connectCharacter(p *voiceAttachment, c *characterSession)
 			}
 		}
 	}()
-	defer func() { end(); <-stopped }()
+	defer func() {
+		if c.ctx.Err() != nil {
+			_ = conn.Close(websocket.StatusNormalClosure, "")
+		}
+		end()
+		<-stopped
+	}()
 	waitingForAudio := true
 	timer := time.NewTimer(45 * time.Second)
 	defer timer.Stop()
 	for {
 		select {
 		case <-c.ctx.Done():
-			_ = conn.Close(websocket.StatusNormalClosure, "")
 			return
 		case <-ctx.Done():
 			return
@@ -184,6 +195,9 @@ func (s *voiceService) connectCharacter(p *voiceAttachment, c *characterSession)
 		case <-c.failed:
 			return
 		case m := <-c.out:
+			if c.ctx.Err() != nil {
+				return
+			}
 			if id, ok := m["output_id"].(int); ok && int64(id) <= c.retired.Load() && m["type"] != "cancel" {
 				continue
 			}

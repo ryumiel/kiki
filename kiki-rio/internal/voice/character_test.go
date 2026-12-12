@@ -222,10 +222,23 @@ func characterOwnerOutput(t *testing.T, mode string) {
 				}
 				progress(read("output_done"))
 			}
-			if read("state")["state"] != "idle" {
-				t.Error("missing idle")
+			if mode == "persistent" {
+				// An immediate leave may discard a queued idle update or finish
+				// an in-flight one. Both orders must retire the socket normally.
+				var last object
+				if err := wsjson.Read(ctx, conn, &last); err != nil {
+					closed <- websocket.CloseStatus(err)
+					return
+				}
+				if last["type"] != "state" || last["state"] != "idle" {
+					t.Error("unexpected last frame")
+				}
+			} else {
+				if read("state")["state"] != "idle" {
+					t.Error("missing idle")
+				}
+				close(idle)
 			}
-			close(idle)
 		}
 		if mode == "lost" {
 			select {
@@ -357,12 +370,7 @@ func characterOwnerOutput(t *testing.T, mode string) {
 			p.read("character_drained")
 			p.send(object{"type": "playback", "operation_id": op, "output_id": second["output_id"], "state": "complete", "played_samples": 48})
 			p.status(op, false, false)
-			// Exercise an orderly idle leave, without racing the final state write.
-			select {
-			case <-idle:
-			case <-time.After(2 * time.Second):
-				t.Fatal("missing idle before leave")
-			}
+			// Leave immediately, racing the last state frame.
 			p.send(object{"type": "character_leave", "session_id": sid})
 			p.read("character_closed")
 			select {
