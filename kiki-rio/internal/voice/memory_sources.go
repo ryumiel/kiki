@@ -196,6 +196,10 @@ func (r *memoryRegistry) reservationsValid(ctx context.Context) bool {
 	for _, s := range r.Sources {
 		if s.Disabled {
 			disabled = append(disabled, s.Root)
+			// Keep the configured reservation even when its target is offline.
+			if real, err := filepath.EvalSymlinks(filepath.Clean(s.Root)); err == nil && real != s.Root {
+				disabled = append(disabled, real)
+			}
 		}
 	}
 	if len(disabled) == 0 {

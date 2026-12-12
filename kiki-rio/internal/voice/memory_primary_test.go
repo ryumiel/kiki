@@ -41,15 +41,27 @@ func TestMemoryDisabledPrimaryAliases(t *testing.T) {
 	memoryWrite(t, filepath.Join(nested, "draft.md"), "unpublished")
 	linked := filepath.Join(t.TempDir(), "linked")
 	memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
-	for _, paths := range [][2]string{{p.Root, nested}, {p.Root, linked}, {linked, p.Root}} {
-		p.Root = paths[0]
-		other := &memorySource{ID: "other", Kind: "directory", Root: paths[1]}
+	check := func(t *testing.T, root, secondary string) {
+		t.Helper()
+		p.Root = root
+		other := &memorySource{ID: "other", Kind: "directory", Root: secondary}
 		for _, sources := range [][]*memorySource{{p, other}, {other, p}} {
 			if _, err := loadMemory(t.Context(), memoryConfig(t, sources...)); err == nil {
-				t.Errorf("accepted %v with %s first", paths, sources[0].ID)
+				t.Errorf("accepted %s and %s with %s first", root, secondary, sources[0].ID)
 			}
 		}
 	}
+	root := p.Root
+	check(t, root, nested)
+	check(t, root, linked)
+	check(t, linked, root)
+	t.Run("directory symlink", func(t *testing.T) {
+		alias := filepath.Join(t.TempDir(), "alias")
+		if err := os.Symlink(root, alias); err != nil {
+			t.Skipf("directory symlink unavailable: %v", err)
+		}
+		check(t, alias, nested)
+	})
 }
 
 func TestMemoryPrimaryGuard(t *testing.T) {
