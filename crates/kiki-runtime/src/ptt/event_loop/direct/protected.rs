@@ -309,6 +309,8 @@ pub(super) struct ProtectedFramed {
     shared: Option<SharedCatchup>,
     device_capabilities: DeviceCapabilities,
     clock_offset: Option<Option<i32>>,
+    spatial_focus: Option<(String, kiki_spatial::Focus)>,
+    spatial_published: bool,
     core_relay: Option<crate::protected_rio_transport::VerifiedCoreRelay>,
     observes_only: bool,
     connection: Arc<()>,
@@ -388,6 +390,8 @@ impl ProtectedFramed {
             shared,
             device_capabilities: DeviceCapabilities::default(),
             clock_offset: None,
+            spatial_focus: None,
+            spatial_published: false,
             core_relay,
             observes_only: false,
             connection: Arc::new(()),
@@ -1075,18 +1079,43 @@ impl ProtectedFramed {
         self.device_capabilities.needs_publication()
     }
 
+    pub(super) fn pin_spatial_focus(&mut self) {
+        self.spatial_focus = self
+            .shared
+            .as_ref()
+            .and_then(|shared| shared.cursor.ready())
+            .and_then(|(id, _)| Some((id.to_owned(), kiki_spatial::pin()?)));
+    }
+
+    fn device_catalog(&self) -> Value {
+        let mut catalog = device_capabilities::clock_catalog(self.clock_offset.flatten());
+        if self.spatial_published {
+            catalog["capabilities"].as_array_mut().unwrap().push(serde_json::json!({
+                "id":device_capabilities::SPATIAL,"readOnly":true,
+                "tool":{"type":"function","name":"read_selected_object","description":"Read the object selected when the user pressed to speak. Distinguish current, last_seen and unavailable. Positions are in the local OpenXR reference space in meters.",
+                "parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}
+            }));
+        }
+        catalog
+    }
+
     fn observe_clock_offset(&mut self, offset: Option<i32>) {
-        if self.clock_offset != Some(offset) {
+        let spatial = kiki_spatial::enabled();
+        if self.clock_offset != Some(offset) || self.spatial_published != spatial {
+            if !spatial {
+                self.spatial_focus = None;
+            }
+            self.spatial_published = spatial;
             self.clock_offset = Some(offset);
             self.device_capabilities
-                .set_local_catalog(&device_capabilities::clock_catalog(offset));
+                .set_local_catalog(&self.device_catalog());
         }
     }
 
     pub(super) fn publish_device_clock(&mut self, request: u32) -> Value {
         self.needs_clock_publication();
         self.device_capabilities.expect_publication(request);
-        let mut message = device_capabilities::clock_catalog(self.clock_offset.flatten());
+        let mut message = self.device_catalog();
         message["type"] = serde_json::json!("capability_publish_v2");
         message["request_id"] = serde_json::json!(request);
         message
@@ -1113,6 +1142,19 @@ impl ProtectedFramed {
             .as_ref()
             .and_then(|shared| shared.cursor.ready())
             .map(|(id, _)| id);
+        if kiki_spatial::enabled() && message["capability_id"] == device_capabilities::SPATIAL {
+            if let Some(id) = conversation {
+                let focus = self
+                    .spatial_focus
+                    .as_ref()
+                    .filter(|(owner, _)| owner == id)
+                    .map(|(_, f)| f);
+                return Ok(self
+                    .device_capabilities
+                    .receive_spatial(message, id, || kiki_spatial::answer(focus)));
+            }
+            return Ok(None);
+        }
         Ok(self.device_capabilities.receive(message, conversation, || {
             sample.map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
         }))
