@@ -168,7 +168,7 @@ func parseRegistry(name string, info fs.FileInfo, raw []byte) (*memoryRegistry, 
 		for _, other := range r.Sources[:i] {
 			// Do not let an offline registration be reached through an
 			// enabled parent or child. Check aliases separately when bound.
-			if other.ID == s.ID || overlapsStoredRoot(other.Root, s.Root) {
+			if other.ID == s.ID || configuredOverlap(other.Root, s.Root) {
 				return nil, errMemory
 			}
 		}
@@ -176,10 +176,61 @@ func parseRegistry(name string, info fs.FileInfo, raw []byte) (*memoryRegistry, 
 	return r, nil
 }
 
-func overlapsStoredRoot(a, b string) bool {
-	a = strings.TrimSuffix(filepath.ToSlash(filepath.Clean(a)), "/") + "/"
-	b = strings.TrimSuffix(filepath.ToSlash(filepath.Clean(b)), "/") + "/"
-	return strings.HasPrefix(strings.ToLower(a), strings.ToLower(b)) || strings.HasPrefix(strings.ToLower(b), strings.ToLower(a))
+// Check configured paths without opening an offline source.
+func configuredOverlap(a, b string) bool {
+	for _, pair := range [][2]string{{a, b}, {b, a}} {
+		if rel, err := filepath.Rel(filepath.Clean(pair[0]), filepath.Clean(pair[1])); err == nil && filepath.IsLocal(rel) {
+			return true
+		}
+	}
+	return false
+}
+
+// A linked worktree may be outside the disabled registration's path.
+// Ask only the enabled checkout for its aliases, in either registration order.
+func (r *memoryRegistry) reservationsValid(ctx context.Context) bool {
+	var disabled []string
+	for _, s := range r.Sources {
+		if s.Disabled {
+			disabled = append(disabled, s.Root)
+			// Keep the configured reservation even when its target is offline.
+			if real, err := filepath.EvalSymlinks(filepath.Clean(s.Root)); err == nil && real != s.Root {
+				disabled = append(disabled, real)
+			}
+		}
+	}
+	if len(disabled) == 0 {
+		return true
+	}
+	reserved := func(path string) bool {
+		for _, root := range disabled {
+			if configuredOverlap(path, root) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, s := range r.Sources {
+		if s.Disabled {
+			continue
+		}
+		if reserved(s.Root) {
+			return false
+		}
+		if s.common == "" {
+			continue
+		}
+		data, err := s.git(ctx, 1<<20, "worktree", "list", "--porcelain", "-z")
+		if err != nil {
+			return false
+		}
+		for field := range bytes.SplitSeq(data, []byte{0}) {
+			if path, ok := strings.CutPrefix(string(field), "worktree "); ok && reserved(path) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (r *memoryRegistry) bindSources(ctx context.Context) error {
@@ -217,6 +268,9 @@ func (r *memoryRegistry) bindSources(ctx context.Context) error {
 				return errMemory
 			}
 		}
+	}
+	if !r.reservationsValid(ctx) {
+		return errMemory
 	}
 	return nil
 }

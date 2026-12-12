@@ -334,3 +334,50 @@ func TestMemoryEditPermissions(t *testing.T) {
 		}
 	}
 }
+func TestMemoryDisabledPrimaryReservation(t *testing.T) {
+	primary := memoryStation(t, "private", "reserved")
+	primary.Kind = "primary"
+	primary.Disabled = true
+	memoryGit(t, primary.Root, "init", "-q")
+	memoryGit(t, primary.Root, "add", "guide.md")
+	memoryGit(t, primary.Root, "commit", "-qm", "seed")
+	linked := filepath.Join(t.TempDir(), "linked")
+	memoryGit(t, primary.Root, "worktree", "add", "--detach", linked)
+	alias := &memorySource{ID: "reference", Kind: "git", Root: linked}
+	name := memoryConfig(t, primary)
+	before := sourceSnapshot(t, name)
+	raw, _ := json.Marshal(alias)
+	sourceCommand(t, name, false, "", "add", string(raw))
+	if !before.current() {
+		t.Fatal("published conflicting add")
+	}
+	for _, sources := range [][]*memorySource{{primary, alias}, {alias, primary}} {
+		name = memoryConfig(t, sources...)
+		if _, err := loadMemory(t.Context(), name); err == nil {
+			t.Fatal("enabled linked alias")
+		}
+		sourceCommand(t, name, true, "", "disable", "reference")
+		sourceCommand(t, name, false, "", "enable", "reference")
+		if sourceSnapshot(t, name).lookup("") != nil {
+			t.Fatal("published conflicting enable")
+		}
+	}
+}
+
+func TestMemoryCaseSensitiveRoots(t *testing.T) {
+	parent := t.TempDir()
+	a, b := filepath.Join(parent, "Notes"), filepath.Join(parent, "notes")
+	if err := os.Mkdir(a, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(b, 0700); os.IsExist(err) {
+		t.Skip("case insensitive filesystem")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	name := memoryConfig(t, &memorySource{ID: "a", Kind: "directory", Root: a}, &memorySource{ID: "b", Kind: "directory", Root: b})
+	sourceCommand(t, name, true, "", "list")
+	if len(sourceSnapshot(t, name).lookup("").sources) != 2 {
+		t.Fatal("lost distinct roots")
+	}
+}
