@@ -205,7 +205,7 @@ func (j *memoryJob) stage(ctx context.Context, db *bolt.DB, dest, evidence strin
 	}
 	// Stage the complete proposal before the withdrawal marker. Recovery
 	// finishes the same transition if interrupted on either side of it.
-	if !c.pin(ctx, s) || c.save(db) != nil || syncPrimaryDirectory(s.common) != nil {
+	if !maintenance && !c.pin(ctx, s) || c.save(db) != nil || syncPrimaryDirectory(s.common) != nil {
 		return changeHeld
 	}
 	s.primary.observe("journaled")
@@ -318,7 +318,7 @@ func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt
 		return changeHeld
 	}
 	if !c.Published {
-		if !c.pin(ctx, s) {
+		if (!c.Maintenance || c.Attempted) && !c.pin(ctx, s) {
 			return changeHeld
 		}
 		if c.Withdrawal != nil && !c.Attempted && s.unblocked() {
@@ -349,8 +349,10 @@ func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt
 	if c.Attempted || c.Published || !c.writable(ctx, s, dest) {
 		return changeHeld
 	}
+	// Unsent automatic work has no restart authority. Pin only after
+	// recording uncertain dispatch so cancellation cannot strand an unsent ref.
 	c.Attempted = true
-	if c.save(db) != nil {
+	if c.save(db) != nil || c.Maintenance && !c.pin(ctx, s) {
 		return changeHeld
 	}
 	ref := "refs/heads/" + c.Branch

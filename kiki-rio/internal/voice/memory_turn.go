@@ -153,7 +153,7 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 			if turn.change != nil {
 				turn.change.targets = scope.targets.Load()
 				if ref := primaryReference(pins); ref.source != nil && s.maintenance.conflict == ref {
-					turn.clarify = s.maintenance.topic
+					turn.clarify = s.maintenance.clarification()
 					scope.retainReference(ref)
 				}
 			}

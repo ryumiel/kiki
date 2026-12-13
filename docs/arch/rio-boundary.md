@@ -297,8 +297,11 @@ continues to govern its own sources.
 ## Independent text turns
 
 The [service text interface](../../kiki-rio/README.md#independent-text-turns)
-runs one conversational inference for a text input. Rio does not replay a
-voice turn through it or ask another model to decide intent. The caller
+runs one inference for a text input. Conversational intent stays with
+the voice provider. For [Supporting Tasks](../specs/rio-memory-sources.md#supporting-tasks),
+Rio checks a selected short utterance for retention before scheduling.
+A replacement also requires a separate comparison with the exact retained
+line. Both checks omit history and tools. The caller
 supplies fixed instructions, up to 16 eligible user or assistant messages
 (including any pending clarification), and the current user message.
 The combined messages fit in 32 KiB. Each text field is limited to 16,000

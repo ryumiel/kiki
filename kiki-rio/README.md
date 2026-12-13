@@ -352,10 +352,11 @@ list is empty. No Activity text or tool payload is copied.
 
 With a writable Primary and trusted origin, try “My home city is Seoul.”
 After local sync, inspect `memories/observations.md` on the configured branch.
-The conversational model selects a
-short statement. Rio checks it against the complete pilot transcript and
+The conversational model selects a short statement in any supported language. Rio checks it against the complete pilot transcript and
 uses the configured text provider to check eligibility without history
-or tools. This can incur an additional provider request per statement. Unrecognized wording can be skipped.
+or tools before scheduling. This costs one extra provider request per
+selection. Replacing a line costs a further comparison with the retained
+statement. Rio skips overlapping eligibility checks and uncertain selections.
 Use an explicit request for a specific change.
 If you edit the observations file directly, Rio preserves your version
 and asks before replacing it. A full file or an unavailable origin can

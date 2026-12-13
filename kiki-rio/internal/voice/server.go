@@ -378,6 +378,7 @@ type handoffFinal struct {
 }
 
 type pilotTurn struct {
+	selection       *pilotSelection
 	generalExchange uint64
 	origin          *voiceAttachment
 	epoch           *deliveryEpoch
@@ -425,7 +426,6 @@ type voiceOperation struct {
 }
 
 type generation struct {
-	pendingObservation     string
 	maintenanceRef         memoryReference
 	baseCallHandled        bool
 	feedback               *feedbackAdmission
@@ -802,6 +802,8 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				}
 			case dcsWriterWithdrawal:
 				s.retireDCSWriterTurn(e)
+			case *retentionCheck:
+				s.finishRetention(e)
 			case *maintenanceBatch:
 				if s.maintenance.pending == e {
 					s.maintenance.pending = nil
@@ -2958,9 +2960,9 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 		}
 	}
 	s.recordExchange(m, nil, pilot.generalExchange)
-	if g := s.generation; g != nil && g.pendingObservation != "" && !g.retired && g.epoch == pilot.epoch && !g.epoch.revoked.Load() {
-		s.observeGeneral(g, g.pendingObservation)
-		g.pendingObservation = ""
+	if selection := pilot.selection; selection != nil && s.current == pilot.origin && !pilot.epoch.revoked.Load() && !pilot.delivery.revoked.Load() {
+		pilot.selection = nil
+		s.checkSelection(pilot, *selection)
 	}
 	if s.current != pilot.origin {
 		return
@@ -3349,10 +3351,7 @@ func (s *voiceService) onProvider(f providerFact) {
 		}
 		if transcript != nil {
 			s.recordExchange(transcript, g.memoryContext, g.generalExchange)
-			if g.memory != nil && g.memory.clarify != "" && g.memory.clarify == s.maintenance.topic && g.maintenanceRef == s.maintenance.conflict {
-				s.maintenance.conflict = memoryReference{}
-				s.maintenance.topic = ""
-			}
+			// A transcript does not establish that a memory conflict was resolved.
 		}
 		if !g.tools.waitingForAudio() {
 			s.finishGeneration()

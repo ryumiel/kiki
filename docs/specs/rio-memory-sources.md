@@ -253,7 +253,10 @@ Select a short, durable statement from the current General utterance.
 The conversational model selects one short complete statement and its
 topic. Rio checks the full final utterance before an isolated, tool-free
 retention check through the configured text provider. Skip on uncertainty,
-timeout or unavailable provider. Never select from a lookup continuation.
+timeout or unavailable provider. Apply the same rule in every language
+the model understands. Allow one outstanding eligibility check, skip
+overlapping selections and charge its time to the job. Never select
+from a lookup continuation.
 The model can misclassify an utterance or miss an opportunity.
 A fact, standing preference, experience or project decision can qualify
 without a request to remember. Keep settings separate. Never mine history,
@@ -266,8 +269,11 @@ Discard its pending evidence when that Activity ends.
 Create, update, group and consolidate selected observations in Primary
 Markdown without a confirmation step. Mark the exact topic in bold.
 A confirmed restatement can replace equivalent wording for that topic.
-A revision must identify an existing topic unambiguously. If competing facts cannot be resolved,
-leave them unchanged and ask in General. Explicit changes take priority.
+Before replacing a line, compare both statements through the tool-free
+text provider. Require equivalence or an unambiguous revision of the
+same fact. A common subject alone is insufficient. If competing facts cannot be resolved,
+leave them unchanged and ask in General. Preserve unresolved alternatives
+across unrelated replies. Explicit changes take priority.
 Use the same checked publication and receipt rules as explicit changes.
 An ordinary maintenance commit becomes visible after sync on a later turn.
 Never regenerate from a commit alone.

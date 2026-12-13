@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 )
 
 func maintenanceFixture(t *testing.T) (*voiceService, memoryReference, string) {
@@ -45,6 +46,7 @@ func TestMaintenanceSelection(t *testing.T) {
 	}{
 		{"설명", "난 설명은 짧을수록 좋더라", "durable", true},
 		{"Kiki", "Kiki에서는 설정을 서버에 두기로 했어", "durable", true},
+		{"párrafos", "Me resulta más fácil leer párrafos cortos", "durable", true},
 		{"maratón", "Terminé mi primera maratón", "durable", true},
 		{"설명", "이번만 설명을 짧게 해 줘", "temporary", false},
 		{"feedback", "Please send feedback", "feedback", false},
@@ -127,12 +129,13 @@ func TestMaintenanceCoalesceAndSync(t *testing.T) {
 	if s.maintenance.conflict != next {
 		t.Fatal("missing clarification")
 	}
+	s.config.textModel = matchFact("revised")
 	if !s.scheduleObservation(next, observation{"home", "My home changed to Rome", "revised"}, nil) {
 		t.Fatal("update blocked")
 	}
 	maintenanceDone(t, s, changePublished)
 	doc = memoryGit(t, remote, "show", "main:"+observationPath)
-	if strings.Contains(doc, "Seoul") || !strings.Contains(doc, "changed to Rome") {
+	if len(s.maintenance.conflicts) != 0 || strings.Contains(doc, "Seoul") || !strings.Contains(doc, "changed to Rome") {
 		t.Fatal(doc)
 	}
 }
@@ -239,6 +242,11 @@ func TestMaintenanceDeadline(t *testing.T) {
 }
 
 func TestMaintenanceConcurrentVoiceAndPrivateTask(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprint("late=", late), func(t *testing.T) { maintenanceVoice(t, late) })
+	}
+}
+func maintenanceVoice(t *testing.T, late bool) {
 	r, remote := changeFixture(t)
 	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
 	steps, release := make(chan string, 2), make(chan struct{})
@@ -276,6 +284,7 @@ func TestMaintenanceConcurrentVoiceAndPrivateTask(t *testing.T) {
 	sendTurn(p, op, 4, 1, pcm)
 	f.commit(pcm)
 	f.provider(f.committed("pilot-1"))
+	p.reply(5)
 	response := f.wsCommand("response.create")["response"].(object)
 	offered := false
 	for _, tool := range response["tools"].([]any) {
@@ -287,14 +296,25 @@ func TestMaintenanceConcurrentVoiceAndPrivateTask(t *testing.T) {
 		t.Fatal("no observation tool")
 	}
 	const quote = "My home is Seoul"
-	f.provider(pilotFinal("pilot-1", quote))
-	if event := readBaseFixture(p, "conversation_event")["event"].(object); event["text"] != quote {
-		t.Fatal(event)
+	final := func() {
+		f.provider(pilotFinal("pilot-1", quote))
+		if event := readBaseFixture(p, "conversation_event")["event"].(object); event["text"] != quote {
+			t.Fatal(event)
+		}
+	}
+	if !late {
+		final()
 	}
 	f.provider(object{"type": "response.created", "response": object{"id": "observation", "metadata": response["metadata"]}})
 	f.provider(object{"type": "response.done", "response": object{"id": "observation", "status": "completed", "output": []object{{"id": "item", "type": "function_call", "status": "completed", "call_id": "call", "name": "memory_observe", "arguments": observationArgs("home", quote, "durable")}}}})
 	item := f.wsCommand("conversation.item.create")["item"].(object)
-	if !strings.Contains(item["output"].(string), "queued") {
+	if late {
+		next := f.wsCommand("response.create")["response"].(object)
+		f.provider(object{"type": "response.created", "response": object{"id": "reply", "metadata": next["metadata"]}})
+		f.provider(object{"type": "response.done", "response": object{"id": "reply", "status": "completed", "output": []object{}}})
+		p.status(op, false, false)
+		final()
+	} else if !strings.Contains(item["output"].(string), "checking") {
 		t.Fatal(item)
 	}
 	if <-steps != "running" {
@@ -302,9 +322,11 @@ func TestMaintenanceConcurrentVoiceAndPrivateTask(t *testing.T) {
 	}
 	// Both the conversational reply and a separate session-private exchange
 	// must finish their dispatch while the publication worker is suspended.
-	next := f.wsCommand("response.create")["response"].(object)
-	if tools, _ := next["tools"].([]any); len(tools) != 0 {
-		t.Fatal("reopened tools")
+	if !late {
+		next := f.wsCommand("response.create")["response"].(object)
+		if tools, _ := next["tools"].([]any); len(tools) != 0 {
+			t.Fatal("reopened tools")
+		}
 	}
 	other := attachPrivateTaskFixture(t, f.ln, true)
 	other.expect("submit", 1, privateTaskPayload("secret", 5000), "pending")
@@ -335,6 +357,9 @@ func TestMaintenanceRecovery(t *testing.T) {
 	b := maintenanceBatch{ctx: ctx, ref: ref, notes: []observation{{"home", "My home is Seoul", "new"}}}
 	if status, _ := b.run(); status != changeHeld {
 		t.Fatal(status)
+	}
+	if memoryGit(t, ref.source.Root, "for-each-ref", "refs/rio/pending/") != "" {
+		t.Fatal("unsent automatic pin")
 	}
 	if err := ref.source.advanceRecoveryGeneration(); err != nil {
 		t.Fatal(err)
@@ -376,25 +401,37 @@ func TestMaintenanceRevisionIntegrity(t *testing.T) {
 	}
 }
 
+func matchFact(status string) textModel {
+	return func(_ context.Context, r textRequest) (object, error) {
+		if len(r.messages) != 1 || !strings.Contains(r.messages[0].Text, "My **home** is Seoul") || len(r.tools) != 0 {
+			return nil, errTextInvalid
+		}
+		return retentionAnswer(status), nil
+	}
+}
 func retentionAnswer(answer string) object {
 	return textTerminal(object{"type": "message", "id": "check", "role": "assistant", "content": []any{object{"type": "output_text", "text": answer}}})
 }
 
 func TestMaintenanceRefusedTurn(t *testing.T) {
 	s, ref, remote := maintenanceFixture(t)
-	const speech = "Do not keep my home city"
-	s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
-		if len(r.messages) != 1 || r.messages[0].Text != speech || len(r.tools) > 0 {
-			return nil, errTextInvalid
+	for _, speech := range []string{"Do not keep my home city", "Report a problem on the home screen"} {
+		s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
+			if len(r.messages) != 1 || r.messages[0].Text != speech || len(r.tools) > 0 {
+				return nil, errTextInvalid
+			}
+			return retentionAnswer("skip"), nil
 		}
-		return retentionAnswer("skip"), nil
+		s.pilot = &pilotTurn{generalExchange: 1, published: true, text: speech}
+		g := &generation{generalExchange: 1, maintenanceRef: ref, feedback: &feedbackAdmission{}}
+		if s.observeGeneral(g, observationArgs("home", speech, "durable")) != "checking" || s.maintenance.running != nil || s.maintenance.pending != nil {
+			t.Fatal("scheduled before eligibility")
+		}
+		s.finishRetention((<-s.events).(*retentionCheck))
+		if s.maintenance.running != nil || s.maintenance.pending != nil {
+			t.Fatal("admitted refused or feedback input")
+		}
 	}
-	s.pilot = &pilotTurn{generalExchange: 1, published: true, text: speech}
-	g := &generation{generalExchange: 1, maintenanceRef: ref}
-	if s.observeGeneral(g, observationArgs("home", speech, "durable")) != "queued" {
-		t.Fatal("missing eligibility check")
-	}
-	maintenanceDone(t, s, changeHeld)
 	if memoryGit(t, remote, "rev-parse", "main") != ref.revision {
 		t.Fatal("retained refusal")
 	}
@@ -419,6 +456,9 @@ func TestMaintenanceEarlySync(t *testing.T) {
 	memoryGit(t, ref.source.Root, "pull", "--ff-only", "origin", "main")
 	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
 	s.resumeMaintenance(next)
+	if !s.scheduleObservation(next, observation{"park", "I designed the park", "new"}, nil) {
+		t.Fatal("lost fresh evidence")
+	}
 	s.finishMaintenance(result)
 	if s.maintenance.running == nil {
 		t.Fatal("pending lost during early sync")
@@ -458,6 +498,7 @@ func TestMaintenanceConsolidateAndClarify(t *testing.T) {
 	maintenanceDone(t, s, changePublished)
 	memoryGit(t, ref.source.Root, "pull", "--ff-only", "origin", "main")
 	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	s.config.textModel = matchFact("confirmed")
 	s.scheduleObservation(next, observation{"home", "Seoul is my home", "confirmed"}, nil)
 	maintenanceDone(t, s, changePublished)
 	if doc := memoryGit(t, remote, "show", "main:"+observationPath); strings.Count(doc, "Seoul") != 1 || !strings.Contains(doc, "Seoul is my") {
@@ -486,11 +527,11 @@ func TestMaintenanceClarificationSurvivesAdmission(t *testing.T) {
 	s.operation = &voiceOperation{}
 	s.operation.state.id = "op"
 	s.maintenance.seenAt = ref
-	s.maintenance.topic = "home"
+	s.maintenance.conflicts = map[string]memoryConflict{"home": {Existing: "Paris", Alternatives: []string{"Rome"}}}
 	s.maintenance.conflict = ref
 	in := &inputLease{utterance: 1, memoryPins: memorySnapshot{ref.source: ref}}
 	turn := s.admitMemory(in)
-	if turn == nil || turn.clarify != "home" || s.maintenance.conflict != ref {
+	if turn == nil || !strings.Contains(turn.clarify, "Paris") || !strings.Contains(turn.clarify, "Rome") || s.maintenance.conflict != ref {
 		t.Fatal("lost clarification before delivery")
 	}
 }
@@ -501,6 +542,51 @@ func TestMaintenanceInputBudget(t *testing.T) {
 	if status, _ := b.run(); status != changeHeld || memoryGit(t, remote, "rev-parse", "main") != ref.revision {
 		t.Fatal(status)
 	}
+}
+
+func TestMaintenanceFactIdentity(t *testing.T) {
+	s, ref, remote := maintenanceFixture(t)
+	s.scheduleObservation(ref, observation{"Apollo", "Apollo runs in London", "new"}, nil)
+	maintenanceDone(t, s, changePublished)
+	memoryGit(t, ref.source.Root, "pull", "--ff-only", "origin", "main")
+	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
+		if strings.Contains(r.messages[0].Text, "London") {
+			return retentionAnswer("different"), nil
+		}
+		return retentionAnswer("retain"), nil
+	}
+	s.scheduleObservation(next, observation{"Apollo", "Apollo launches in June", "revised"}, nil)
+	maintenanceDone(t, s, changeClarify)
+	if memoryGit(t, remote, "rev-parse", "main") != next.revision || !strings.Contains(s.maintenance.clarification(), "London") || !strings.Contains(s.maintenance.clarification(), "June") {
+		t.Fatal("unbound clarification", s.maintenance.clarification())
+	}
+}
+
+func TestMaintenanceCompetingNewFacts(t *testing.T) {
+	s, ref, remote := maintenanceFixture(t)
+	b := maintenanceBatch{ctx: s.ctx, ref: ref, notes: []observation{{"home", "home A", "new"}, {"home", "home B", "new"}, {"work", "work C", "new"}, {"work", "work D", "new"}, {"game", "game E", "new"}}}
+	if status, _ := b.run(); status != changePublished {
+		t.Fatal(status)
+	}
+	if doc := memoryGit(t, remote, "show", "main:"+observationPath); doc != "- **game** E" || len(b.conflicts["home"].Alternatives) != 2 || len(b.conflicts["work"].Alternatives) != 2 {
+		t.Fatal(doc, b.conflicts)
+	}
+}
+
+func TestMaintenanceReceiptAfterExpiry(t *testing.T) {
+	_, ref, _ := maintenanceFixture(t)
+	synctest.Test(t, func(t *testing.T) {
+		s := &voiceService{ctx: t.Context(), events: make(chan any, 1)}
+		b := s.newBatch(ref, s.ctx, time.Now().Add(30*time.Second))
+		s.maintenance.running = b
+		s.maintenance.seenAt = ref
+		<-s.events
+		s.finishMaintenance(maintenanceResult{batch: b, status: changePublished, commit: "confirmed"})
+		if s.maintenance.awaiting != "confirmed" {
+			t.Fatal("lost receipt")
+		}
+	})
 }
 
 func TestMaintenanceDocument(t *testing.T) {
