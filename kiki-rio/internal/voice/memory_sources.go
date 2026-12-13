@@ -182,6 +182,20 @@ func parseRegistry(name string, info fs.FileInfo, raw []byte) (*memoryRegistry, 
 }
 
 func (r *memoryRegistry) bindSources(ctx context.Context, partial bool) error {
+	// Partial reload may tolerate missing checkouts, never invalid policy.
+	// Ask Git about the ref without opening the configured root.
+	if partial {
+		for _, s := range r.Sources {
+			if s.Kind == "primary" && s.Branch != "" {
+				check, cancel := context.WithTimeout(ctx, generationTimeout)
+				_, err := (&memorySource{Root: "."}).git(check, 128, "check-ref-format", "refs/heads/"+s.Branch)
+				cancel()
+				if err != nil {
+					return errMemory
+				}
+			}
+		}
+	}
 	for _, s := range r.Sources {
 		if s.Disabled {
 			continue

@@ -773,3 +773,23 @@ func TestMemoryLiveRevisionAfterDigest(t *testing.T) {
 		t.Fatal("accepted a revision that advanced at the file check")
 	}
 }
+
+func TestMemoryReloadBranchPolicy(t *testing.T) {
+	p := primaryFixture(t)
+	healthy := memoryStation(t, "healthy", "available")
+	for _, offline := range []bool{false, true} {
+		if offline {
+			p.Root = filepath.Join(t.TempDir(), "offline")
+		}
+		p.Branch = "bad..branch"
+		next, err := reloadMemory(t.Context(), memoryConfig(t, healthy, p))
+		if err == nil {
+			t.Errorf("malformed branch installed sibling grant (offline=%v, readable=%v)", offline, next.Sources[0].readable())
+		}
+	}
+	p.Branch = "main"
+	next, err := reloadMemory(t.Context(), memoryConfig(t, healthy, p))
+	if err != nil || !next.Sources[0].readable() || next.Sources[1].readable() {
+		t.Fatal("valid offline branch blocked healthy source or acquired access")
+	}
+}
