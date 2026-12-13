@@ -13,7 +13,7 @@ Bucket index for `docs/tools/`: operator guides for the command-line tools this 
 | [integration-lifecycle-cli.md](integration-lifecycle-cli.md) | Windows Integration Show/Hide/Quit/Status, script output and bounded exact-process waiting |
 | [kiki-cli-configuration.md](kiki-cli-configuration.md) | Inspect persisted settings and interpret defaults or unavailable values |
 | [kiki-cli-jester-tuning.md](kiki-cli-jester-tuning.md) | Standalone ARC-182 preset and TACAN tuning: invocation, verification and recovery |
-| [kiki-cli-memory.md](kiki-cli-memory.md) | Configure and operate typed preferences, transfer legacy state and roll back custody |
+| [kiki-cli-memory.md](kiki-cli-memory.md) | Use shared General settings and preserve retired preference files |
 | [kiki-rio-sources.md](kiki-rio-sources.md) | Manage registrations, permissions and explicit Secondary file changes on the Rio host |
 | [vaicom-live-test.md](vaicom-live-test.md) | `vaicom-live-test`: running the VAICOM runtime-backed CLI stack against live DCS World |
 | [vosk-macos-setup.md](vosk-macos-setup.md) | Restore the pinned macOS Vosk native library |
