@@ -281,8 +281,23 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 			// checkout coordinates, even for a nested directory source.
 			prefix, err := s.git(access, 4096, "rev-parse", "--show-prefix")
 			target := strings.TrimRight(string(prefix), "\r\n") + path
-			if err != nil || target == w.Path || runtime.GOOS == "windows" && strings.EqualFold(target, w.Path) {
+			if err != nil {
 				return false
+			}
+			if target == w.Path || runtime.GOOS == "windows" && strings.EqualFold(target, w.Path) {
+				// A linked worktree shares the journal, but has its own
+				// working files. Verify the two checkout identities directly.
+				distinct := false
+				for _, src := range r.Sources {
+					if src.Kind == "primary" {
+						admin, common := checkoutIdentity(src.Root, false)
+						distinct = admin != nil && common != nil && os.SameFile(common, s.commonInfo) && !os.SameFile(admin, s.checkoutInfo)
+						break
+					}
+				}
+				if !distinct {
+					return false
+				}
 			}
 		}
 		if !s.checkChange(access, baseRevision, func() bool {

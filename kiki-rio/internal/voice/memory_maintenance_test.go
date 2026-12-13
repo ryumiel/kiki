@@ -1164,7 +1164,14 @@ func TestMaintenanceIndependentFilename(t *testing.T) {
 		t.Fatal(err)
 	}
 	memoryWrite(t, filepath.Join(nested, "guide.md"), "Independent note\n")
-	r = memoryFixture(t, p, &memorySource{ID: "notes", Kind: "directory", Root: nested, Permission: "read_write"}, &memorySource{ID: "same", Kind: "directory", Root: p.Root, Permission: "read_write"})
+	linked := filepath.Join(t.TempDir(), "linked")
+	memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
+	memoryWrite(t, filepath.Join(linked, "guide.md"), "Separate document\n")
+	r = memoryFixture(t, p, &memorySource{ID: "notes", Kind: "directory", Root: nested, Permission: "read_write"}, &memorySource{ID: "same", Kind: "directory", Root: p.Root, Permission: "read_write"}, &memorySource{ID: "linked", Kind: "directory", Root: linked, Permission: "read_write"})
+	_, linkedVersion, err := r.Sources[3].document(t.Context(), "guide.md", "", 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, targetVersion, err := r.Sources[2].document(t.Context(), "guide.md", "", 1024)
 	if err != nil {
 		t.Fatal(err)
@@ -1184,6 +1191,8 @@ func TestMaintenanceIndependentFilename(t *testing.T) {
 	for _, op := range []string{"edit", "delete"} {
 		sourceCommand(t, r.config, false, "Overwrite", op, "same", r.Revision, "guide.md", targetVersion)
 	}
+	sourceCommand(t, r.config, true, "Linked edit\n", "edit", "linked", r.Revision, "guide.md", linkedVersion)
+	primarySearch(t, r, "Linked edit", 1)
 	primarySearch(t, r, "Updated note", 2)
 }
 
