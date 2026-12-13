@@ -178,7 +178,9 @@ func TestExplicitMemoryRealtime(t *testing.T) {
 func testChangeRealtime(t *testing.T, args, want string) {
 	r, remote := changeFixture(t)
 	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
-	f := newRealtimeFixture(t, func(ln net.Listener) net.Listener { return &sharedFixtureListener{Listener: ln} })
+	// Git subprocess completion drives the provider reply. The fixture's
+	// manual deadline channel stays under test control throughout the turn.
+	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener { return &sharedFixtureListener{Listener: ln} }, nil, nil, realtimeTestTransport{eventDriven: true})
 	hello := object{"type": "hello", "request_id": 1, "version": 3}
 	p, snap := joinShared(t, f.ln, hello)
 	expectSharedFrame(p, "conversation_ready", snap, "0")

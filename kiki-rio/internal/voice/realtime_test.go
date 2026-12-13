@@ -52,10 +52,11 @@ func newRealtimeFixtureWithConfig(t *testing.T, wrap func(net.Listener) net.List
 }
 
 type realtimeTestTransport struct {
-	tls        bool
-	timeout    time.Duration
-	wrapSocket func(net.Conn) net.Conn
-	onPing     func(context.Context, []byte) bool
+	eventDriven bool // Keep the transport alive until the test cancels it.
+	tls         bool
+	timeout     time.Duration
+	wrapSocket  func(net.Conn) net.Conn
+	onPing      func(context.Context, []byte) bool
 }
 
 func newRealtimeTransportFixture(t *testing.T, wrap func(net.Listener) net.Listener, afterDial func(), configure func(*serviceConfig), transport realtimeTestTransport) *realtimeFixture {
@@ -64,7 +65,13 @@ func newRealtimeTransportFixture(t *testing.T, wrap func(net.Listener) net.Liste
 	if timeout == 0 {
 		timeout = 6 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if transport.eventDriven {
+		ctx, cancel = context.WithCancel(t.Context())
+	} else {
+		ctx, cancel = context.WithTimeout(context.Background(), timeout)
+	}
 	t.Cleanup(cancel)
 	peers := make(chan *websocket.Conn, 1)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
