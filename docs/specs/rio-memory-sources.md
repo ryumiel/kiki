@@ -118,7 +118,7 @@ New Conversation clears working context.
 
 A future Supporting Task could summarize eligible conversation history
 under the same expiry rules. Such a summary would be working context.
-Rio does not summarize or maintain Memory autonomously.
+Only the [Supporting Tasks](#supporting-tasks) below maintain Memory autonomously.
 
 Bind Activity-only results and derived answers to the active selection.
 On change, stop pending output, reject late results and prevent reuse of
@@ -223,7 +223,7 @@ Before generation, bind the admitted operation and utterance to one job for
 the explicit change purpose. Bind its proposal ID to that job, registration,
 repository, origin, branch, observed base, withdrawal generation, request
 evidence, path and change digest. Reusing the job with changed input fails.
-Use the same checked publication path for any future maintenance proposal.
+Use the same checked publication path for maintenance proposals.
 
 Require the live branch to match the observed base and condition the remote
 update on that same revision. First creation requires an absent branch at
@@ -241,6 +241,39 @@ regenerate or blindly resend a dispatched commit.
 
 Revoking write access stops retries and preserves suppression. It leaves
 independent read grants intact. No unattended model generation runs.
+
+## Supporting Tasks
+
+Enable maintenance by default on the registered, enabled Read Write Git
+Primary. Operators can turn it off independently. Ordinary explicit changes
+remain available. No Secondary, document, model response or tool result
+can grant permission.
+
+Select a short, durable statement from the current General utterance.
+The conversational model proposes a topic and an exact excerpt from
+final pilot speech. Rio verifies the quote and accepts no lookup continuation.
+The model can misclassify an utterance or miss an opportunity.
+A fact, standing preference, experience or project decision can qualify
+without a request to remember. Keep settings separate. Never mine history,
+copy a conversation or infer facts from an answer. Exclude Feedback and its
+Outbox, Private Tasks, requests, temporary preferences, refusals and live
+state before scheduling. Only an explicitly allowed Activity can contribute
+a successful public capability identifier as a historical experience.
+Discard its pending evidence when that Activity ends.
+
+Create, update, group and consolidate selected observations in Primary
+Markdown without a confirmation step. If competing facts cannot be resolved,
+leave them unchanged and ask in General. Explicit changes take priority.
+Use the same checked publication and receipt rules as explicit changes.
+An ordinary maintenance commit becomes visible after sync on a later turn.
+Never regenerate from a commit alone.
+
+Run one worker with one pending batch. Combine distinct evidence, suppress
+replays at the same revision and reject overflow. Limit each job to eight
+notes and 32 KiB of input including the existing document. Expire after
+30 seconds including Git work. Discard stale evidence on withdrawal,
+registration replacement, conversation reset or shutdown. Never dispatch
+expired work after restart. Confirm an uncertain push by its original commit.
 
 ## Synthetic acceptance cases
 

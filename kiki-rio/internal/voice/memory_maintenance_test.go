@@ -1,0 +1,379 @@
+package voice
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+)
+
+func maintenanceFixture(t *testing.T) (*voiceService, memoryReference, string) {
+	t.Helper()
+	r, remote := changeFixture(t)
+	s := &voiceService{ctx: t.Context(), memory: r, events: make(chan any, 4)}
+	ref := primaryReference(r.snapshot(s.ctx, "", false))
+	if ref.source == nil {
+		t.Fatal("no writable Primary")
+	}
+	t.Cleanup(func() { s.maintenance.stop(); s.workers.Wait() })
+	return s, ref, remote
+}
+
+func maintenanceDone(t *testing.T, s *voiceService, want string) maintenanceResult {
+	t.Helper()
+	r := (<-s.events).(maintenanceResult)
+	s.finishMaintenance(r)
+	if r.status != want {
+		t.Fatalf("maintenance %q want %q", r.status, want)
+	}
+	return r
+}
+
+func observationArgs(topic, quote, retention string) string {
+	b, _ := json.Marshal(object{"topic": topic, "quote": quote, "retention": retention, "status": "new"})
+	return string(b)
+}
+
+func TestMaintenanceSelection(t *testing.T) {
+	for _, tc := range []struct {
+		topic, text, retention string
+		ok                     bool
+	}{
+		{"설명", "난 설명은 짧을수록 좋더라", "durable", true},
+		{"Kiki", "Kiki에서는 설정을 서버에 두기로 했어", "durable", true},
+		{"maratón", "Terminé mi primera maratón", "durable", true},
+		{"설명", "이번만 설명을 짧게 해 줘", "temporary", false},
+		{"feedback", "Please send feedback", "feedback", false},
+		{"city", "Do not save my city", "declined", false},
+		{"location", "Current location is Seoul", "transient", false},
+	} {
+		o, ok := generalObservation(tc.text, observationArgs(tc.topic, tc.text, tc.retention))
+		if ok != tc.ok || ok && o.Quote != tc.text {
+			t.Fatal(tc)
+		}
+	}
+	if _, ok := generalObservation("Hello", observationArgs("home", "My home is Bonn", "durable")); ok {
+		t.Fatal("accepted invented detail")
+	}
+	s, ref, _ := maintenanceFixture(t)
+	s.pilot = &pilotTurn{generalExchange: 1, published: true, text: "Report an error"}
+	g := &generation{generalExchange: 1, maintenanceRef: ref, feedback: &feedbackAdmission{consumed: true}}
+	if s.observeGeneral(g, observationArgs("error", s.pilot.text, "durable")) != "skipped" || s.maintenance.running != nil {
+		t.Fatal("feedback became a candidate")
+	}
+}
+
+func TestMaintenanceCoalesceAndSync(t *testing.T) {
+	s, ref, remote := maintenanceFixture(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	ref.source.primary.checkpoint = func(step string) {
+		if step == "maintenance" {
+			select {
+			case <-entered:
+				return
+			default:
+				close(entered)
+			}
+			select {
+			case <-release:
+			case <-t.Context().Done():
+			}
+		}
+	}
+	first := observation{"home", "My home is Seoul", "new"}
+	if !s.scheduleObservation(ref, first, nil) {
+		t.Fatal("not admitted")
+	}
+	<-entered
+	if s.scheduleObservation(ref, first, nil) {
+		t.Fatal("duplicate")
+	}
+	for i := 0; i < maintenanceNotes+1; i++ {
+		topic := fmt.Sprintf("project %d", i)
+		if s.scheduleObservation(ref, observation{topic, "We completed " + topic, "new"}, nil) != (i < maintenanceNotes) {
+			t.Fatal(i)
+		}
+	}
+	close(release)
+	result := maintenanceDone(t, s, changePublished)
+	if !ref.valid() || s.maintenance.running != nil || len(s.maintenance.pending.notes) != 8 {
+		t.Fatal("lost snapshot or batch")
+	}
+	memoryGit(t, ref.source.Root, "pull", "--ff-only", "origin", "main")
+	next := primaryReference(s.memory.snapshot(t.Context(), "", false))
+	if next.revision != result.commit {
+		t.Fatal("unexpected sync")
+	}
+	s.resumeMaintenance(next)
+	maintenanceDone(t, s, changePublished)
+	doc := memoryGit(t, remote, "show", "main:"+observationPath)
+	if strings.Count(doc, "We completed") != 8 || strings.Count(doc, "My home") != 1 {
+		t.Fatal(doc)
+	}
+	memoryGit(t, ref.source.Root, "pull", "--ff-only", "origin", "main")
+	next = primaryReference(s.memory.snapshot(t.Context(), "", false))
+	s.resumeMaintenance(next)
+	if s.maintenance.running != nil {
+		t.Fatal("self-trigger")
+	}
+	if !s.scheduleObservation(next, observation{"home", "My home is Rome", "new"}, nil) {
+		t.Fatal("new evidence blocked")
+	}
+	maintenanceDone(t, s, changeClarify)
+	if s.maintenance.conflict != next {
+		t.Fatal("missing clarification")
+	}
+	if !s.scheduleObservation(next, observation{"home", "My home changed to Rome", "revised"}, nil) {
+		t.Fatal("update blocked")
+	}
+	maintenanceDone(t, s, changePublished)
+	doc = memoryGit(t, remote, "show", "main:"+observationPath)
+	if strings.Contains(doc, "Seoul") || !strings.Contains(doc, "changed to Rome") {
+		t.Fatal(doc)
+	}
+}
+
+func TestMaintenanceActivity(t *testing.T) {
+	s, ref, remote := maintenanceFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a := &clientActivity{definition: &clientActivityDefinition{activityDefinition: activityDefinition{id: "practice"}}, ctx: ctx}
+	s.observeOutcome(ref, a, "garden_check")
+	if s.maintenance.running != nil {
+		t.Fatal("activity without retention")
+	}
+	s.memory.RetainActivityOutcomes = []string{"practice"}
+	s.observeOutcome(ref, a, "garden_check")
+	if s.maintenance.running == nil {
+		t.Fatal("allowed activity skipped")
+	}
+	maintenanceDone(t, s, changePublished)
+	if !strings.Contains(memoryGit(t, remote, "show", "main:"+observationPath), "Activity practice / garden_check: completed") {
+		t.Fatal("missing experience")
+	}
+}
+
+func TestMaintenanceLateWork(t *testing.T) {
+	for _, kind := range []string{"correct", "forget", "revoke", "end"} {
+		t.Run(kind, func(t *testing.T) {
+			s, ref, remote := maintenanceFixture(t)
+			entered, release := make(chan struct{}), make(chan struct{})
+			ref.source.primary.checkpoint = func(step string) {
+				if step == "maintenance" {
+					close(entered)
+					select {
+					case <-release:
+					case <-t.Context().Done():
+					}
+				}
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if !s.scheduleObservation(ref, observation{"bench", "red bench", "new"}, ctx) {
+				t.Fatal("not admitted")
+			}
+			<-entered
+			switch kind {
+			case "end":
+				cancel()
+			case "revoke":
+				s.memory.retired.Store(true)
+			default:
+				args := correctNote
+				if kind == "forget" {
+					args = forgetNote
+				}
+				if got := admittedJob(t, s.memory, "priority").apply(t.Context(), args); got != "published_pending_local_sync" {
+					t.Fatal(got)
+				}
+			}
+			head := memoryGit(t, remote, "rev-parse", "main")
+			close(release)
+			maintenanceDone(t, s, changeHeld)
+			if memoryGit(t, remote, "rev-parse", "main") != head {
+				t.Fatal("late publication")
+			}
+		})
+	}
+}
+
+func TestMaintenanceOptOut(t *testing.T) {
+	s, ref, _ := maintenanceFixture(t)
+	raw, _ := json.Marshal(object{"sources": s.memory.Sources, "disable_maintenance": true})
+	memoryWrite(t, s.memory.config, string(raw))
+	r, err := loadMemory(t.Context(), s.memory.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.memory = r
+	if primaryReference(r.snapshot(t.Context(), "", false)).source != nil || s.scheduleObservation(ref, observation{}, nil) {
+		t.Fatal("opt-out ignored")
+	}
+	if got := admittedJob(t, r, "explicit").apply(t.Context(), addNote); got != changePublished {
+		t.Fatal(got)
+	}
+}
+
+func TestMaintenanceDeadline(t *testing.T) {
+	_, ref, _ := maintenanceFixture(t)
+	synctest.Test(t, func(t *testing.T) {
+		s := &voiceService{ctx: t.Context(), memory: ref.source.registry, events: make(chan any, 1)}
+		s.maintenance.seenAt = ref
+		s.maintenance.seen = map[string]bool{}
+		s.maintenance.awaiting = "awaiting-sync"
+		if !s.scheduleObservation(ref, observation{"city", "City", "new"}, nil) {
+			t.Fatal("not queued")
+		}
+		b := (<-s.events).(*maintenanceBatch)
+		if b.ctx.Err() != context.DeadlineExceeded {
+			t.Fatal("missing expiry")
+		}
+		if got, _ := b.run(); got != changeHeld {
+			t.Fatal(got)
+		}
+	})
+}
+
+func TestMaintenanceConcurrentVoiceAndPrivateTask(t *testing.T) {
+	r, remote := changeFixture(t)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
+	steps, release := make(chan string, 2), make(chan struct{})
+	private := newPrivateTaskEvents()
+	f := newRealtimeTransportFixture(t, privateTaskFixtureListener, nil, func(cfg *serviceConfig) {
+		private.install(cfg)
+		cfg.privateTaskModel = func(context.Context, string, string) (string, error) { return "private garden", nil }
+		cfg.maintenanceCheckpoint = func(step string) {
+			steps <- step
+			if step == "running" {
+				select {
+				case <-release:
+				case <-t.Context().Done():
+				}
+			}
+		}
+	}, realtimeTestTransport{eventDriven: true})
+	p, snap := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+	expectSharedFrame(p, "conversation_ready", snap, "0")
+	p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	p.reply(2)
+	p.status(nil, false, false)
+	p.send(object{"type": "start", "request_id": 3})
+	op := p.reply(3)["operation_id"]
+	p.status(op, false, false)
+	expectSharedEvent(p, "conversation_event", snap, "1", "state")
+	f.watch(f.peers)
+	pcm := testPCM(4, 1)
+	sendTurn(p, op, 4, 1, pcm)
+	f.commit(pcm)
+	f.provider(f.committed("pilot-1"))
+	response := f.wsCommand("response.create")["response"].(object)
+	offered := false
+	for _, tool := range response["tools"].([]any) {
+		if tool.(object)["name"] == "memory_observe" {
+			offered = true
+		}
+	}
+	if !offered {
+		t.Fatal("no observation tool")
+	}
+	const quote = "My home is Seoul"
+	f.provider(pilotFinal("pilot-1", quote))
+	if event := readBaseFixture(p, "conversation_event")["event"].(object); event["text"] != quote {
+		t.Fatal(event)
+	}
+	f.provider(object{"type": "response.created", "response": object{"id": "observation", "metadata": response["metadata"]}})
+	f.provider(object{"type": "response.done", "response": object{"id": "observation", "status": "completed", "output": []object{{"id": "item", "type": "function_call", "status": "completed", "call_id": "call", "name": "memory_observe", "arguments": observationArgs("home", quote, "durable")}}}})
+	item := f.wsCommand("conversation.item.create")["item"].(object)
+	if !strings.Contains(item["output"].(string), "queued") {
+		t.Fatal(item)
+	}
+	if <-steps != "running" {
+		t.Fatal("worker did not start")
+	}
+	// Both the conversational reply and a separate session-private exchange
+	// must finish their dispatch while the publication worker is suspended.
+	next := f.wsCommand("response.create")["response"].(object)
+	if tools, _ := next["tools"].([]any); len(tools) != 0 {
+		t.Fatal("reopened tools")
+	}
+	other := attachPrivateTaskFixture(t, f.ln, true)
+	other.expect("submit", 1, privateTaskPayload("secret", 5000), "pending")
+	if n := <-private.released; n.status != "completed" {
+		t.Fatal(n)
+	}
+	if reply := other.expect("status", 1, nil, "completed"); reply["text"] != "private garden" {
+		t.Fatal(reply)
+	}
+	close(release)
+	if status := <-steps; status != changePublished {
+		t.Fatal(status)
+	}
+	if doc := memoryGit(t, remote, "show", "main:"+observationPath); doc != "- "+quote {
+		t.Fatal(doc)
+	}
+}
+
+func TestMaintenanceRecovery(t *testing.T) {
+	s, ref, remote := maintenanceFixture(t)
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	ref.source.primary.checkpoint = func(step string) {
+		if step == "journaled" {
+			cancel()
+		}
+	}
+	b := maintenanceBatch{ctx: ctx, ref: ref, notes: []observation{{"home", "My home is Seoul", "new"}}}
+	if status, _ := b.run(); status != changeHeld {
+		t.Fatal(status)
+	}
+	if _, err := loadMemory(s.ctx, s.memory.config); err != nil {
+		t.Fatal(err)
+	}
+	if memoryGit(t, remote, "rev-parse", "main") != ref.revision || memoryGit(t, ref.source.Root, "for-each-ref", "refs/rio/pending/") != "" {
+		t.Fatal("recovered expired work")
+	}
+	b.ctx = s.ctx
+	if status, _ := b.run(); status != changeHeld {
+		t.Fatal("regenerated stale job", status)
+	}
+}
+
+func TestMaintenanceExternalEdit(t *testing.T) {
+	s, ref, remote := maintenanceFixture(t)
+	root := ref.source.Root
+	if err := os.Mkdir(filepath.Join(root, "memories"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, filepath.Join(root, observationPath), "- My home is Seoul\n")
+	memoryGit(t, root, "add", observationPath)
+	memoryGit(t, root, "commit", "-m", "User edit")
+	memoryGit(t, root, "push", "origin", "main")
+	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	b := maintenanceBatch{ctx: s.ctx, ref: next, notes: []observation{{"home", "My home is Rome", "revised"}}}
+	if status, _ := b.run(); status != changeClarify || memoryGit(t, remote, "rev-parse", "main") != next.revision {
+		t.Fatal(status)
+	}
+}
+
+func TestMaintenanceInputBudget(t *testing.T) {
+	s, ref, remote := maintenanceFixture(t)
+	b := maintenanceBatch{ctx: s.ctx, ref: ref, notes: []observation{{"large", strings.Repeat("x", maintenanceLimit), "new"}}}
+	if status, _ := b.run(); status != changeHeld || memoryGit(t, remote, "rev-parse", "main") != ref.revision {
+		t.Fatal(status)
+	}
+}
+
+func TestMaintenanceDocument(t *testing.T) {
+	doc := "- z\n- a\n- z\n"
+	got, status := organizeObservations(doc, []observation{{"a", "a", "new"}})
+	if status != "" || got != "- a\n- z\n" {
+		t.Fatal(got, status)
+	}
+	if _, status := organizeObservations("User note\n", []observation{{"z", "z", "new"}}); status != changeClarify {
+		t.Fatal(status)
+	}
+}

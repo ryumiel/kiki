@@ -1,0 +1,354 @@
+package voice
+
+import (
+	"bytes"
+	"context"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	bolt "go.etcd.io/bbolt"
+)
+
+const (
+	observationPath  = "memories/observations.md"
+	maintenanceLimit = 32 << 10
+	maintenanceNotes = 8
+)
+
+type observation struct {
+	Topic  string `json:"topic"`
+	Quote  string `json:"quote"`
+	Status string `json:"status"`
+}
+
+func primaryReference(pins memorySnapshot) memoryReference {
+	for src, ref := range pins {
+		if src.primary != nil && ref.destination != "" && !src.registry.DisableMaintenance {
+			return ref
+		}
+	}
+	return memoryReference{}
+}
+
+// The model selects meaning, never the destination or a free-form summary.
+// Interpret eligibility in the conversational language. Require a positive
+// retention decision and verify provenance independently on the host.
+func generalObservation(text, raw string) (observation, bool) {
+	var selection struct {
+		observation
+		Retention string `json:"retention"`
+	}
+	if len(raw) > 2048 || len(text) > 2048 || !utf8.ValidString(raw) || !utf8.ValidString(text) || !decodeMemory([]byte(raw), &selection) || selection.Retention != "durable" {
+		return observation{}, false
+	}
+	o := selection.observation
+	if o.Status != "new" && o.Status != "revised" || len(o.Topic) > 96 || len(o.Quote) > 512 ||
+		strings.TrimSpace(o.Topic) == "" || strings.TrimSpace(o.Quote) == "" || strings.TrimSpace(o.Topic) != o.Topic ||
+		strings.TrimSpace(o.Quote) != o.Quote || strings.ContainsAny(o.Topic, "*[]<>") ||
+		strings.ContainsAny(text, "\r\n\x00�?？") || !strings.Contains(text, o.Quote) || !strings.Contains(o.Quote, o.Topic) {
+		return observation{}, false
+	}
+	return o, true
+}
+
+func (s *voiceService) observeGeneral(g *generation, raw string) string {
+	p := s.pilot
+	if g.generalExchange == 0 || g.clientTurn != nil || p == nil || p.generalExchange != g.generalExchange || p.epoch != g.epoch || p.origin != g.origin ||
+		g.feedback != nil && (g.feedback.pending != nil || g.feedback.consumed) {
+		return "skipped"
+	}
+	if !p.published {
+		if len(raw) > 2048 {
+			return "skipped"
+		}
+		g.pendingObservation = raw
+		return "unverified"
+	}
+	o, ok := generalObservation(p.text, raw)
+	if !ok || !s.scheduleObservation(g.maintenanceRef, o, nil) {
+		return "skipped"
+	}
+	return "queued"
+}
+
+func (s *voiceService) observeOutcome(ref memoryReference, a *clientActivity, id string) {
+	if ref.source == nil || a == nil || a.definition == nil || !isCapabilityID(id) || a.ctx == nil || !slices.Contains(ref.source.registry.RetainActivityOutcomes, a.definition.id) {
+		return
+	}
+	s.scheduleObservation(ref, observation{"Activity " + a.definition.id + " / " + id, "Activity " + a.definition.id + " / " + id + ": completed", "new"}, a.ctx)
+}
+
+// All scheduling state belongs to the voice loop. The worker only sees a
+// frozen batch and posts one result. Cancellation never waits for Git.
+type memoryMaintenance struct {
+	running, pending *maintenanceBatch
+	conflict, seenAt memoryReference
+	seen             map[string]bool
+	awaiting         string
+}
+
+type maintenanceBatch struct {
+	ref    memoryReference
+	notes  []observation
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+type maintenanceResult struct {
+	batch          *maintenanceBatch
+	status, commit string
+}
+
+func (m *memoryMaintenance) stop() {
+	if m.running != nil {
+		m.running.cancel()
+	}
+	if m.pending != nil {
+		m.pending.cancel()
+	}
+	*m = memoryMaintenance{running: m.running}
+}
+
+func (s *voiceService) scheduleObservation(ref memoryReference, o observation, activity context.Context) bool {
+	src := ref.source
+	if src == nil || src.registry != s.memory || src.registry.DisableMaintenance || !src.maintainable() || !ref.valid() || ref.destination == "" {
+		return false
+	}
+	m := &s.maintenance
+	s.resumeMaintenance(ref)
+	if m.seenAt != ref {
+		m.seenAt = ref
+		m.seen = make(map[string]bool)
+	}
+	if m.seen[memoryDigest(o.Topic, o.Quote)] || len(m.seen) >= 64 {
+		return false
+	}
+	if m.pending == nil {
+		parent := s.ctx
+		if activity != nil {
+			parent = activity
+		}
+		ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+		b := &maintenanceBatch{ref: ref, ctx: ctx, cancel: cancel}
+		m.pending = b
+		context.AfterFunc(ctx, func() {
+			if ctx.Err() == context.DeadlineExceeded {
+				s.post(s.ctx, b)
+			}
+		})
+	}
+	b := m.pending
+	if len(b.notes) >= maintenanceNotes || b.ctx.Err() != nil || b.ref != ref {
+		return false
+	}
+	m.seen[memoryDigest(o.Topic, o.Quote)] = true
+	b.notes = append(b.notes, o)
+	s.startMaintenance()
+	return true
+}
+
+// A remote publication is not a local sync. Only carry waiting evidence
+// across our exact confirmed commit, never across someone else's edit.
+func (s *voiceService) resumeMaintenance(ref memoryReference) {
+	m := &s.maintenance
+	if b := m.pending; b != nil && b.ctx.Err() != nil {
+		b.cancel()
+		m.pending = nil
+	}
+	if ref.source == nil || ref == m.seenAt {
+		return
+	}
+	next := m.seenAt
+	next.revision = m.awaiting
+	if m.awaiting != "" && ref == next {
+		m.awaiting = ""
+		if m.pending != nil {
+			m.pending.ref = ref
+		}
+		m.seenAt = ref
+		m.seen = make(map[string]bool)
+		if m.pending != nil {
+			for _, o := range m.pending.notes {
+				m.seen[memoryDigest(o.Topic, o.Quote)] = true
+			}
+		}
+		s.startMaintenance()
+	} else {
+		m.stop()
+	}
+}
+
+func (s *voiceService) startMaintenance() {
+	m := &s.maintenance
+	if m.running != nil || m.pending == nil || m.awaiting != "" {
+		return
+	}
+	b := m.pending
+	m.running, m.pending = b, nil
+	s.launch(func() {
+		if observe := s.config.maintenanceCheckpoint; observe != nil {
+			observe("running")
+		}
+		result := maintenanceResult{batch: b}
+		result.status, result.commit = b.run()
+		s.post(s.ctx, result)
+		if observe := s.config.maintenanceCheckpoint; observe != nil {
+			observe(result.status)
+		}
+	})
+}
+
+func (s *voiceService) finishMaintenance(r maintenanceResult) {
+	m := &s.maintenance
+	if m.running != r.batch {
+		return
+	}
+	m.running = nil
+	if r.batch.ctx.Err() == nil && r.batch.ref == m.seenAt {
+		if r.status == changeClarify {
+			m.conflict = r.batch.ref
+		}
+		if r.status == changePublished {
+			m.awaiting = r.commit
+		}
+	}
+	r.batch.cancel()
+	s.startMaintenance()
+}
+
+func (b *maintenanceBatch) run() (string, string) {
+	ref, ctx := b.ref, b.ctx
+	s := ref.source
+	if ctx.Err() != nil || !ref.valid() || s.registry.DisableMaintenance {
+		return changeHeld, ""
+	}
+	s.primary.observe("maintenance")
+	var evidence []string
+	limit := maintenanceLimit
+	for _, o := range b.notes {
+		evidence = append(evidence, o.Topic, o.Quote, o.Status)
+		limit -= len(o.Topic) + len(o.Quote) + len(o.Status)
+	}
+	if len(b.notes) == 0 || len(b.notes) > maintenanceNotes || limit <= 0 {
+		return changeHeld, ""
+	}
+	j := memoryJob{source: s, base: ref.revision, generation: ref.generation, repository: ref.destination}
+	digest := memoryDigest(evidence...)
+	j.id = memoryDigest("maintenance", j.repository, s.Branch, j.base, j.generation, digest)
+	if !j.live(ctx) {
+		return changeHeld, ""
+	}
+	var data []byte
+	var previousBlob string
+	if j.base != "" {
+		entry, err := s.git(ctx, 512, "ls-tree", "-z", j.base, "--", observationPath)
+		if err != nil {
+			return changeHeld, ""
+		}
+		if len(entry) > 0 {
+			if !strings.HasPrefix(string(entry), "100644 ") {
+				return changeHeld, ""
+			}
+			previousBlob = strings.Fields(string(entry))[2]
+			data, _, err = s.document(ctx, observationPath, j.base, limit)
+			if err != nil {
+				return changeHeld, ""
+			}
+		}
+	}
+	patch, status := organizeObservations(string(data), b.notes)
+	if status != "" {
+		return status, ""
+	}
+	db, err := s.lockRecovery()
+	if err != nil {
+		return changeHeld, ""
+	}
+	defer db.Close()
+	dest, err := s.destination(ctx)
+	if err != nil || s.repositoryKey(dest) != j.repository || !j.live(ctx) || !s.unblocked() {
+		return changeHeld, ""
+	}
+	base, err := s.localTip(ctx)
+	if err != nil || base != j.base {
+		return changeHeld, ""
+	}
+	// Never replace a user's revision with a model-selected update.
+	// Only our own confirmed version can be reorganized in place.
+	if previousBlob != "" {
+		var managed bool
+		err = db.View(func(tx *bolt.Tx) error {
+			if bucket := tx.Bucket(changesBucket); bucket != nil {
+				managed = bytes.Equal(bucket.Get(maintenanceReceipt(j.repository, s.Branch)), []byte(previousBlob))
+			}
+			return nil
+		})
+		if err != nil {
+			return changeHeld, ""
+		}
+		if !managed {
+			return changeClarify, ""
+		}
+	}
+	old, err := readCandidate(db, j.id)
+	if err != nil || old.Job != "" {
+		return changeHeld, ""
+	}
+	status = j.stage(ctx, db, dest, digest, memoryPatch{observationPath, "100644", []byte(patch)}, false, true)
+	if status == changePublished {
+		c, err := readCandidate(db, j.id)
+		if err == nil {
+			return status, c.Commit
+		}
+	}
+	return status, ""
+}
+
+func organizeObservations(doc string, notes []observation) (string, string) {
+	var lines []string
+	if doc != "" {
+		if !utf8.ValidString(doc) || !strings.HasSuffix(doc, "\n") {
+			return "", changeClarify
+		}
+		lines = strings.Split(strings.TrimSuffix(doc, "\n"), "\n")
+		for _, line := range lines {
+			if !strings.HasPrefix(line, "- ") {
+				return "", changeClarify
+			}
+		}
+	}
+	for _, o := range notes {
+		line := "- " + o.Quote
+		found := -1
+		for i, prior := range lines {
+			if !strings.Contains(strings.TrimPrefix(prior, "- "), o.Topic) {
+				continue
+			}
+			if found >= 0 && lines[found] != prior {
+				return "", changeClarify
+			}
+			found = i
+		}
+		if found < 0 {
+			lines = append(lines, line)
+			continue
+		}
+		if lines[found] != line && o.Status != "revised" {
+			return "", changeClarify
+		}
+		for i, prior := range lines {
+			if prior == lines[found] && i != found {
+				lines[i] = line
+			}
+		}
+		lines[found] = line
+	}
+	slices.Sort(lines)
+	next := strings.Join(slices.Compact(lines), "\n") + "\n"
+	if next == doc {
+		return "", "unchanged"
+	}
+	return next, ""
+}

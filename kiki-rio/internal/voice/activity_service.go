@@ -207,6 +207,7 @@ func activityStartStatus(r activityStartResult) string {
 }
 
 func (s *voiceService) activitySelectionChanged() {
+	s.maintenance.stop()
 	s.expireMemoryActivity()
 	if s.operation != nil {
 		s.operation.reconcileApplication(nil, false)
@@ -248,6 +249,7 @@ func (s *voiceService) revokeActivityEnrollment(enrollment <-chan struct{}) {
 }
 
 func (s *voiceService) resetActivities() {
+	s.maintenance.stop()
 	s.expireMemoryActivity()
 	if a := s.activities.client; a != nil && a.cancel != nil {
 		a.mu.Lock()

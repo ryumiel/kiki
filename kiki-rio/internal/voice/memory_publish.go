@@ -20,6 +20,9 @@ const (
 // Journal the proposal and receipt metadata. Git holds the actual bytes. The same
 // common-directory lock serializes publication, withdrawal and reconciliation.
 type memoryCandidate struct {
+	// Only the originating live worker may initiate an automatic push.
+	Maintenance                                         bool `json:",omitempty"`
+	active                                              bool
 	Job, Evidence, Repository, Branch, Base, Generation string
 	Grant, Path, Blob, Proposal, Commit                 string
 	Withdrawal                                          *primaryWithdrawal
@@ -27,6 +30,10 @@ type memoryCandidate struct {
 }
 
 var changesBucket = []byte("explicit-memory-v1")
+
+func maintenanceReceipt(repository, branch string) []byte {
+	return []byte("observations:" + memoryDigest(repository, branch))
+}
 
 func (c memoryCandidate) save(db *bolt.DB) error {
 	raw, err := json.Marshal(c)
@@ -47,7 +54,12 @@ func (c memoryCandidate) save(db *bolt.DB) error {
 		if err != nil {
 			return err
 		}
-		if c.Published && c.Withdrawal == nil {
+		if c.Maintenance && c.Published {
+			if err := b.Put(maintenanceReceipt(c.Repository, c.Branch), []byte(c.Blob)); err != nil {
+				return err
+			}
+		}
+		if c.Published && c.Withdrawal == nil || c.Maintenance && !c.Attempted && !c.active {
 			return active.Delete([]byte(c.Job))
 		}
 		return active.Put([]byte(c.Job), []byte{1})
@@ -70,7 +82,11 @@ func readCandidate(db *bolt.DB, id string) (c memoryCandidate, err error) {
 }
 
 func (c memoryCandidate) identity() string {
-	return memoryDigest(c.Job, c.Repository, c.Grant, c.Branch, c.Base, c.Generation, c.Evidence, c.Path, c.Blob)
+	id := memoryDigest(c.Job, c.Repository, c.Grant, c.Branch, c.Base, c.Generation, c.Evidence, c.Path, c.Blob)
+	if c.Maintenance {
+		return memoryDigest("maintenance", id)
+	}
+	return id
 }
 
 func (s *memorySource) destination(ctx context.Context) (string, error) {
@@ -168,14 +184,19 @@ func (j *memoryJob) apply(ctx context.Context, raw string) string {
 	if err != nil {
 		return changeClarify
 	}
+	return j.stage(ctx, db, dest, evidence, p, e.Action != "add", false)
+}
+
+func (j *memoryJob) stage(ctx context.Context, db *bolt.DB, dest, evidence string, p memoryPatch, withdraw, maintenance bool) string {
+	s, base := j.source, j.base
 	if !s.changePath(p.path) || !j.live(ctx) {
 		return changeHeld
 	}
-	c = memoryCandidate{Job: j.id, Grant: s.writeGrant(), Evidence: evidence, Repository: s.repositoryKey(dest), Branch: s.Branch, Base: base, Generation: j.generation}
+	c := memoryCandidate{Maintenance: maintenance, active: maintenance, Job: j.id, Grant: s.writeGrant(), Evidence: evidence, Repository: s.repositoryKey(dest), Branch: s.Branch, Base: base, Generation: j.generation}
 	if c.Grant == "" || c.build(ctx, s, p) != nil || !j.live(ctx) {
 		return changeHeld
 	}
-	if e.Action != "add" {
+	if withdraw {
 		original, err := s.git(ctx, 128, "rev-parse", "--verify", base+":"+p.path)
 		if err != nil {
 			return changeHeld
@@ -188,7 +209,23 @@ func (j *memoryJob) apply(ctx context.Context, raw string) string {
 		return changeHeld
 	}
 	s.primary.observe("journaled")
-	return c.publish(ctx, s, db, dest)
+	status := c.publish(ctx, s, db, dest)
+	if c.Maintenance && !c.Attempted {
+		c.expire(ctx, s, db)
+	}
+	return status
+}
+
+// An expired worker can never initiate a retry. Keep its idempotency
+// receipt, but drop the private Git pin when the job still has time.
+func (c *memoryCandidate) expire(ctx context.Context, s *memorySource, db *bolt.DB) {
+	c.active = false
+	if !s.writeBound() || ctx.Err() != nil {
+		return
+	}
+	if _, err := s.git(ctx, 128, "update-ref", "--no-deref", "-d", "refs/rio/pending/"+c.Job, c.Commit); err == nil {
+		_ = c.save(db)
+	}
 }
 
 func (c *memoryCandidate) authorized(ctx context.Context, s *memorySource, dest string) bool {
@@ -201,6 +238,9 @@ func (c *memoryCandidate) authorized(ctx context.Context, s *memorySource, dest 
 }
 
 func (c *memoryCandidate) writable(ctx context.Context, s *memorySource, dest string) bool {
+	if c.Maintenance && (!c.active || s.registry.DisableMaintenance) {
+		return false
+	}
 	tip, err := s.localTip(ctx)
 	if err != nil || tip != c.Base || c.Grant == "" || c.Grant != s.writeGrant() {
 		return false
@@ -270,6 +310,11 @@ func (c *memoryCandidate) confirm(ctx context.Context, s *memorySource, db *bolt
 
 func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt.DB, dest string) string {
 	if !c.authorized(ctx, s, dest) {
+		return changeHeld
+	}
+	if c.Maintenance && !c.active && !c.Attempted {
+		// Unsent observations expire with their worker, even across restart.
+		c.expire(ctx, s, db)
 		return changeHeld
 	}
 	if !c.Published {

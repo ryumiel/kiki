@@ -357,6 +357,10 @@ binds an admitted utterance before inference and resolves a single edit.
 The General conversation retains verified Primary citation metadata so a
 later request can identify a document, commit and passage. The publisher
 checks current write authority independently of that lookup evidence.
+The [Supporting Task worker](../../kiki-rio/internal/voice/memory_maintenance.go)
+combines selected observations outside the voice loop. It shares the
+[publication rules](../specs/rio-memory-sources.md#supporting-tasks)
+and has no access to the session-private queue.
 The [publisher](../../kiki-rio/internal/voice/memory_publish.go) serializes
 the Git update and restart recovery with Primary withdrawal. A change
 ends the tool sequence. An expired provider cannot receive a continuation.

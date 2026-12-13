@@ -343,6 +343,23 @@ same Git directory. This opaque local value invalidates older results from
 shared checkouts when the hold clears. A fresh clone cannot recover local
 unpublished changes.
 
+For [Supporting Tasks](../docs/specs/rio-memory-sources.md#supporting-tasks),
+set `"disable_maintenance": true` at the top of the Rio source registry
+to stop automatic changes while keeping explicit writes. Omit it to resume.
+To retain public completions for a client Activity, list its ID in
+`"retain_activity_outcomes": ["practice"]` at the same level. The default
+list is empty. No Activity text or tool payload is copied.
+
+With a writable Primary and trusted origin, try “My home city is Seoul.”
+After local sync, inspect `memories/observations.md` on the configured branch.
+The conversational model selects a
+short observation and Rio verifies it against the pilot transcript. Unrecognized wording can be skipped.
+Use an explicit request for a specific change.
+If you edit the observations file directly, Rio preserves your version
+and asks before replacing it. A full file or an unavailable origin can
+prevent further automatic updates. Keep syncing between turns
+so pending observations can use the latest confirmed commit.
+
 For [explicit General changes](../docs/specs/rio-memory-sources.md#explicit-changes-in-general),
 set Primary to `read_write` and configure one trusted `origin` with identical
 fetch and push destinations. Use noninteractive access scoped to the chosen

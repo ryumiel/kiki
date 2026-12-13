@@ -52,14 +52,16 @@ type memorySource struct {
 }
 
 type memoryRegistry struct {
-	Revision     string `json:"revision,omitempty"`
-	configDigest string
-	Sources      []*memorySource `json:"sources"`
-	Limits       memoryLimits    `json:"limits"`
-	config       string
-	file         fs.FileInfo
-	retired      atomic.Bool
-	overlaps     [][2]string
+	DisableMaintenance     bool     `json:"disable_maintenance,omitempty"`
+	RetainActivityOutcomes []string `json:"retain_activity_outcomes,omitempty"`
+	Revision               string   `json:"revision,omitempty"`
+	configDigest           string
+	Sources                []*memorySource `json:"sources"`
+	Limits                 memoryLimits    `json:"limits"`
+	config                 string
+	file                   fs.FileInfo
+	retired                atomic.Bool
+	overlaps               [][2]string
 }
 
 // Go's JSON struct binding folds names even with DisallowUnknownFields.
@@ -155,6 +157,11 @@ func parseRegistry(name string, info fs.FileInfo, raw []byte) (*memoryRegistry, 
 	l := r.Limits
 	if l.Calls < 1 || l.Calls > 254 || l.Sources < 1 || l.Query < 1 || l.Scan < 1 || l.Scan > 1<<30 || l.Entries < 1 || l.Hits < 1 || l.Output < 64 || l.Output > maxLine/2 || l.Millis < 1 || l.Millis > 60000 {
 		return nil, errMemory
+	}
+	for _, id := range r.RetainActivityOutcomes {
+		if !isCapabilityID(id) {
+			return nil, errMemory
+		}
 	}
 	primary := false
 	for i, s := range r.Sources {

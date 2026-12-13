@@ -32,6 +32,7 @@ const (
 )
 
 type serviceConfig struct {
+	maintenanceCheckpoint     func(string)
 	textModel                 textModel
 	clientPolicy              bool
 	privateTaskModel          privateTaskModel
@@ -424,6 +425,8 @@ type voiceOperation struct {
 }
 
 type generation struct {
+	pendingObservation     string
+	maintenanceRef         memoryReference
 	baseCallHandled        bool
 	feedback               *feedbackAdmission
 	generalExchange        uint64
@@ -470,6 +473,7 @@ type generation struct {
 }
 
 type voiceService struct {
+	maintenance        memoryMaintenance
 	memoryConfigured   bool
 	memory             *memoryRegistry
 	memoryScope        *memoryScope
@@ -798,8 +802,15 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				}
 			case dcsWriterWithdrawal:
 				s.retireDCSWriterTurn(e)
+			case *maintenanceBatch:
+				if s.maintenance.pending == e {
+					s.maintenance.pending = nil
+				}
+			case maintenanceResult:
+				s.finishMaintenance(e)
 			case *memoryRegistry:
 				if e.current() {
+					s.maintenance.stop()
 					s.memory = e
 					s.memoryScope = nil
 					if s.operation != nil && !s.operation.memoryContext.valid() {
@@ -2692,6 +2703,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		g.feedback = in.feedback
 	}
 	g.memory = in.memory
+	g.maintenanceRef = primaryReference(in.memoryPins)
 	g.generalExchange = in.generalExchange
 	// A commit-driven response already has its provider context. Never
 	// relabel it with the restored General scope on a delayed acknowledgement.
@@ -2946,6 +2958,10 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 		}
 	}
 	s.recordExchange(m, nil, pilot.generalExchange)
+	if g := s.generation; g != nil && g.pendingObservation != "" && !g.retired && g.epoch == pilot.epoch && !g.epoch.revoked.Load() {
+		s.observeGeneral(g, g.pendingObservation)
+		g.pendingObservation = ""
+	}
 	if s.current != pilot.origin {
 		return
 	}

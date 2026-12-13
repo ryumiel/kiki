@@ -140,7 +140,10 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 		definition = action.defineInteraction(admitted)
 	}
 	if action.memory != nil && (admitted == nil || !admitted.Registered || definition.Revision != "" || admitted.AllowApplicationOffers) {
-		c.memoryOffered = memoryOffers(&definition, c.memoryFollowup, action.memoryEnabled && action.memory.scope.valid(), action.memory.change != nil && !c.followup && !c.rioResult && !c.clockResult)
+		c.memoryOffered = memoryOffers(&definition, c.memoryFollowup, action.memoryEnabled && action.memory.scope.valid(), action.memory.change != nil && !c.followup && !c.rioResult && !c.clockResult, !action.memory.lookup.registry.DisableMaintenance)
+		if action.memory.clarify && !c.followup && !c.memoryFollowup {
+			definition.Instructions += "\nTwo retained observations conflict. Ask which value should apply before making a change. Do not infer a choice."
+		}
 	}
 	c.endTool, c.clockTool = definition.End, definition.Clock
 	c.programTool = c.programTool || definition.Program

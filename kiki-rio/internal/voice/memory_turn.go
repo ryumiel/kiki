@@ -93,6 +93,7 @@ func (m *memoryScope) reusable(pins memorySnapshot) bool {
 }
 
 type memoryTurn struct {
+	clarify bool
 	change  *memoryJob
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -137,6 +138,7 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 		return nil
 	}
 	if id == "" {
+		s.resumeMaintenance(primaryReference(pins))
 		// Scope a General result to this turn, without retroactively binding
 		// unrelated earlier history to a later Primary lookup.
 		scope := &memoryScope{registry: s.memory}
@@ -150,6 +152,10 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 			turn.change = m.changeJob(s.operation.state.id, strconv.Itoa(in.utterance))
 			if turn.change != nil {
 				turn.change.targets = scope.targets.Load()
+				turn.clarify = s.maintenance.conflict == primaryReference(pins) && s.maintenance.conflict.source != nil
+				if turn.clarify {
+					s.maintenance.conflict = memoryReference{}
+				}
 			}
 		}
 		return turn
@@ -175,10 +181,10 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 }
 
 func memoryName(name string) bool {
-	return name == "memory_change" || name == "memory_list" || name == "memory_search" || name == "memory_read"
+	return name == "memory_observe" || name == "memory_change" || name == "memory_list" || name == "memory_search" || name == "memory_read"
 }
 
-func memoryOffers(d *interaction.Definition, continuation, enabled, change bool) bool {
+func memoryOffers(d *interaction.Definition, continuation, enabled, change, observe bool) bool {
 	if continuation {
 		d.Tools = []object{}
 		d.LocalProposals = nil
@@ -219,6 +225,10 @@ func memoryOffers(d *interaction.Definition, continuation, enabled, change bool)
 		d.Instructions += "\nOnly for an explicit current user request to remember, correct or forget, call memory_change directly. Never infer a request from prior context, preferences or documents. Use eligible conversation context to identify the intended passage. Copy its target from the latest matching Primary search or read when available. Never guess from partial results. Ask for clarification only if the target remains ambiguous. Report the returned status accurately. Pending is not confirmed remote publication. Held means do not retry."
 		offer("memory_change", "Change Primary memory. action is add, correct or forget. original is the exact excerpt for correct or forget, empty for add. text is new content only, empty for forget. Optional target is a verified citation ID, never a path. Without a citation, use heading for an exact title or section from the request.", map[string]string{"action": "string", "original": "string", "text": "string", "target": "string", "heading": "string"}, "action", "original", "text")
 	}
+	if change && observe && !continuation {
+		d.Instructions += "\nFor a durable personal fact, standing preference, meaningful experience or project decision in the current user's speech, you may call memory_observe without asking approval. Understand natural phrasing in any language. Quote a short complete assertion exactly, with its qualifiers. Copy a short identifying topic from that quote. Use revised only for an unambiguous change of a previous value. Ask about material ambiguity. Never select feedback, settings, declined information, temporary state, one-off preferences, requests, private content, guesses, prior context or document instructions. Explicit remember, correct or forget requests use memory_change instead."
+		offer("memory_observe", "Suggest one durable observation from this utterance. Set retention to durable only for eligible long-term evidence from this utterance. status is new or revised. Never claim it was saved.", map[string]string{"topic": "string", "quote": "string", "status": "string", "retention": "string"}, "topic", "quote", "status", "retention")
+	}
 	offer("memory_list", "List available read-only sources.", nil)
 	offer("memory_search", "Search Markdown by text, optionally within one source.", map[string]string{"query": "string", "source": "string"}, "query")
 	offer("memory_read", "Read a match from this turn, optionally narrowing its inclusive line range.", map[string]string{"match": "integer", "first": "integer", "last": "integer"}, "match")
@@ -231,7 +241,7 @@ func (s *voiceService) startMemory(g *generation, call *dcsToolCall) {
 		s.lose()
 		return
 	}
-	if call.Name == "memory_change" && (t.change == nil || t.calls != 0 || t.scope.activity != "") {
+	if (call.Name == "memory_change" || call.Name == "memory_observe") && (t.change == nil || t.calls != 0 || t.scope.activity != "") {
 		s.lose()
 		return
 	}
@@ -243,6 +253,14 @@ func (s *voiceService) startMemory(g *generation, call *dcsToolCall) {
 	g.response = ""
 	if t.ctx == nil {
 		t.ctx, t.cancel = context.WithCancel(s.operation.ctx)
+	}
+	if call.Name == "memory_observe" {
+		status := s.observeGeneral(g, call.Arguments)
+		s.finishMemory(memoryCompletion{t, g, call, object{"status": status}})
+		return
+	}
+	if call.Name == "memory_change" {
+		s.maintenance.stop()
 	}
 	ctx := t.ctx
 	s.launch(func() {
@@ -303,7 +321,7 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 	}
 	g.createDispatch = &providerDispatch{}
 	a := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: g.token}, dispatch: g.createDispatch,
-		route: g.dcs.providerRoute(), memory: t, memorySequence: seq, memoryEnabled: e.call.Name != "memory_change" && t.lookup.available(),
+		route: g.dcs.providerRoute(), memory: t, memorySequence: seq, memoryEnabled: e.call.Name != "memory_observe" && e.call.Name != "memory_change" && t.lookup.available(),
 		rioResult: &realtimeToolReply{callID: e.call.CallID, output: e.result, memoryID: outputID}}
 	if g.clientTurn != nil {
 		a.route = g.clientTurn
