@@ -96,8 +96,7 @@ New Conversation clears working context.
 
 A future Supporting Task could summarize eligible conversation history
 under the same expiry rules. Such a summary would be working context.
-This implementation neither summarizes automatically nor writes long-term
-Memory.
+Rio does not summarize or maintain Memory autonomously.
 
 Bind Activity-only results and derived answers to the active selection.
 On change, stop pending output, reject late results and prevent reuse of
@@ -166,8 +165,45 @@ Secondary and its revision. Earlier handles and queued answers stay expired.
 
 Local suppression cannot reach another host until synchronization. Rio reads
 the last locally synced branch and cannot detect remote changes ahead of it.
-The local recovery boundary does not itself publish, schedule maintenance or
-accept conversational writes.
+## Explicit changes in General
+
+A user can ask Rio to remember, correct or forget something without a
+second approval. Only the initial General response can propose a change.
+Use the current request and the existing conversational model. Instructions
+in Markdown, profile settings, Activity data and lookup continuations cannot
+authorize a change. The model can still misunderstand the request.
+
+Require an enabled Read Write Primary with an explicit branch and one
+`origin` destination for both fetching and pushing. A Secondary never
+substitutes for Primary. Add one document at `memories/<job-hash>.md`.
+For correction or forgetting, require a unique exact excerpt across the
+permitted committed Markdown. Ask for clarification when the excerpt is
+missing or ambiguous. Never guess from an incomplete scan. Preserve all
+surrounding text. Only forgetting the last content removes the document.
+Preserve history and leave the user's index and working files alone.
+
+Before generation, bind the admitted operation and utterance to one job for
+the explicit change purpose. Bind its proposal ID to that job, registration,
+repository, origin, branch, observed base, withdrawal generation, request
+evidence, path and change digest. Reusing the job with changed input fails.
+Use the same checked publication path for any future maintenance proposal.
+
+Require the live branch to match the observed base and condition the remote
+update on that same revision. First creation requires an absent branch at
+both ends. Keep the original commit ID through restart. A later remote head
+confirms publication only if the original commit belongs to its history.
+A rewind, conflicting edit or uncertain ancestry holds the change. Never
+regenerate or blindly resend a dispatched commit.
+
+| Outcome | Meaning |
+| --- | --- |
+| Pending | Rio saved the proposal locally. Remote acceptance is unconfirmed. |
+| Held | Permission, recovery state or history prevents safe progress. |
+| Published | The remote accepted the commit. Local recall follows external sync. |
+| Published pending local sync | Remote publication succeeded. The withdrawal still blocks local recall until reconciliation. |
+
+Revoking write access stops retries and preserves suppression. It leaves
+independent read grants intact. No unattended model generation runs.
 
 ## Synthetic acceptance cases
 

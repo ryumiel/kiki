@@ -340,6 +340,24 @@ same Git directory. This opaque local value invalidates older results from
 shared checkouts when the hold clears. A fresh clone cannot recover local
 unpublished changes.
 
+For [explicit General changes](../docs/specs/rio-memory-sources.md#explicit-changes-in-general),
+set Primary to `read_write` and configure one trusted `origin` with identical
+fetch and push destinations. Use noninteractive access scoped to the chosen
+branch. Keep the registry file and common Git directory on durable storage.
+Rio stores recovery records in `rio-primary-pending.json.lock`. Preserve this
+database even when Rio is stopped.
+
+Try “Remember that I like blue boats”, then sync the checkout and ask
+“Change ‘blue boats’ to ‘green boats’”. After sync and restart, try
+“Forget ‘green boats’”. Quote the exact stored words if Rio needs clarification.
+A published change reaches recall through your normal external sync.
+After a correction or removal, sync the branch and restart Rio to check
+the original commit and clear suppression. If the remote was offline,
+restore connectivity and restart with the same registration. Rio checks
+the remote before sending an undispatched change. If a change stays held,
+compare the remote history and local branch before taking further action.
+Do not delete recovery records or force-push to bypass a conflict.
+
 The example shows the defaults. Omit any limits to use their defaults.
 Calls include retries and follow-ups. Set `calls` to 3 for a shorter
 list, search and read exchange. Budgets cover distinct sources, bytes per

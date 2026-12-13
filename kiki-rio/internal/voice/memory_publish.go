@@ -1,0 +1,346 @@
+package voice
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	bolt "go.etcd.io/bbolt"
+)
+
+const (
+	changeHeld      = "held"
+	changePending   = "pending"
+	changePublished = "published"
+	changeClarify   = "clarify"
+)
+
+// Journal only hashes and object IDs. Git holds the actual bytes. The same
+// common-directory lock serializes publication, withdrawal and reconciliation.
+type memoryCandidate struct {
+	Job, Evidence, Repository, Branch, Base, Generation string
+	Grant, Path, Blob, Proposal, Commit                 string
+	Withdrawal                                          *primaryWithdrawal
+	Attempted, Published                                bool
+}
+
+var changesBucket = []byte("explicit-memory-v1")
+
+func (c memoryCandidate) save(db *bolt.DB) error {
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	return db.Update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucketIfNotExists(changesBucket)
+		if err != nil {
+			return err
+		}
+		if err = b.Put([]byte(c.Job), raw); err != nil {
+			return err
+		}
+		active, err := tx.CreateBucketIfNotExists([]byte("pending-publications"))
+		if err != nil {
+			return err
+		}
+		if c.Published && c.Withdrawal == nil {
+			return active.Delete([]byte(c.Job))
+		}
+		return active.Put([]byte(c.Job), []byte{1})
+	})
+}
+
+func readCandidate(db *bolt.DB, id string) (c memoryCandidate, err error) {
+	err = db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(changesBucket)
+		if b == nil || b.Get([]byte(id)) == nil {
+			return nil
+		}
+		if json.Unmarshal(b.Get([]byte(id)), &c) != nil || c.Job != id || c.Commit == "" || c.Proposal != c.identity() {
+			return errMemory
+		}
+		return nil
+	})
+	return
+}
+
+func (c memoryCandidate) identity() string {
+	return memoryDigest(c.Job, c.Repository, c.Grant, c.Branch, c.Base, c.Generation, c.Evidence, c.Path, c.Blob)
+}
+
+func (s *memorySource) destination(ctx context.Context) (string, error) {
+	var dest string
+	for _, args := range [][]string{{"remote", "get-url", "--all", "origin"}, {"remote", "get-url", "--push", "--all", "origin"}} {
+		b, err := s.git(ctx, 8192, args...)
+		v := strings.TrimSuffix(string(b), "\n")
+		if err != nil || v == "" || strings.ContainsAny(v, "\r\n") || strings.HasPrefix(v, "-") || dest != "" && dest != v {
+			return "", errMemory
+		}
+		dest = v
+	}
+	return dest, nil
+}
+
+func (s *memorySource) repositoryKey(dest string) string {
+	return memoryDigest(s.Root, s.common, s.ID, dest)
+}
+
+// Use an isolated index. Never stage, reset, checkout or amend user files.
+func (c *memoryCandidate) build(ctx context.Context, s *memorySource, p memoryPatch) error {
+	dir, err := os.MkdirTemp(s.common, "rio-index-")
+	if err != nil {
+		return errMemory
+	}
+	defer os.RemoveAll(dir)
+	run := func(input []byte, args ...string) (string, error) {
+		b, err := s.gitInput(ctx, 256, filepath.Join(dir, "index"), input, args...)
+		return strings.TrimSpace(string(b)), err
+	}
+	if c.Base != "" {
+		if _, err = run(nil, "read-tree", c.Base); err != nil {
+			return err
+		}
+	}
+	if p.data == nil {
+		_, err = run(nil, "update-index", "--force-remove", "--", p.path)
+	} else {
+		c.Blob, err = run(p.data, "hash-object", "-w", "--stdin")
+		if err == nil {
+			_, err = run(nil, "update-index", "--add", "--cacheinfo", p.mode, c.Blob, p.path)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	tree, err := run(nil, "write-tree")
+	if err != nil {
+		return err
+	}
+	c.Path = p.path
+	c.Proposal = c.identity()
+	args := []string{"-c", "user.name=Rio", "-c", "user.email=rio@localhost", "-c", "commit.gpgSign=false", "commit-tree", tree, "-m", "Rio memory " + c.Proposal}
+	if c.Base != "" {
+		args = append(args, "-p", c.Base)
+	}
+	c.Commit, err = run(nil, args...)
+	return err
+}
+
+func (j *memoryJob) apply(ctx context.Context, raw string) string {
+	e, ok := parseMemoryEdit(raw)
+	if !ok {
+		return changeClarify
+	}
+	s := j.source
+	db, err := s.lockRecovery()
+	if err != nil {
+		return changeHeld
+	}
+	defer db.Close()
+	if !j.live() {
+		return changeHeld
+	}
+	dest, err := s.destination(ctx)
+	if err != nil || s.repositoryKey(dest) != j.repository {
+		return changeHeld
+	}
+	evidence := memoryDigest(j.id, e.Action, e.Original, e.Text)
+	c, err := readCandidate(db, j.id)
+	if err != nil {
+		return changeHeld
+	}
+	if c.Job != "" {
+		if c.Evidence != evidence || c.Repository != s.repositoryKey(dest) || c.Base != j.base || c.Generation != j.generation || c.Branch != s.Branch {
+			return changeHeld
+		}
+		return c.publish(ctx, s, db, dest)
+	}
+	base, err := s.localTip(ctx)
+	if err != nil || base != j.base || !s.unblocked() {
+		return changeHeld
+	}
+	p, err := j.patch(ctx, e)
+	if err != nil {
+		return changeClarify
+	}
+	if !s.changePath(p.path) || !j.live() {
+		return changeHeld
+	}
+	c = memoryCandidate{Job: j.id, Grant: s.writeGrant(), Evidence: evidence, Repository: s.repositoryKey(dest), Branch: s.Branch, Base: base, Generation: j.generation}
+	if c.Grant == "" || c.build(ctx, s, p) != nil || !j.live() {
+		return changeHeld
+	}
+	if e.Action != "add" {
+		w, err := s.withdrawLocked(ctx, base, p.path, c.Blob)
+		if err != nil {
+			return changeHeld
+		}
+		c.Withdrawal = &w
+	}
+	if c.save(db) != nil || syncPrimaryDirectory(s.common) != nil {
+		return changeHeld
+	}
+	return c.publish(ctx, s, db, dest)
+}
+
+func (c *memoryCandidate) authorized(ctx context.Context, s *memorySource, dest string) bool {
+	if c.Branch != s.Branch || c.Repository != s.repositoryKey(dest) || !s.changePath(c.Path) {
+		return false
+	}
+	current, err := s.destination(ctx)
+	j := memoryJob{source: s, generation: c.Generation}
+	return err == nil && current == dest && ctx.Err() == nil && j.live()
+}
+
+func (c *memoryCandidate) writable(ctx context.Context, s *memorySource, dest string) bool {
+	tip, err := s.localTip(ctx)
+	if err != nil || tip != c.Base || c.Grant == "" || c.Grant != s.writeGrant() {
+		return false
+	}
+	if c.Withdrawal != nil {
+		if !s.canPublish(*c.Withdrawal) {
+			return false
+		}
+	} else if !s.unblocked() {
+		return false
+	}
+	return c.authorized(ctx, s, dest)
+}
+
+// Observe the exact live ref. Fetch history only to prove ancestry, without
+// updating the checkout, tracking branches or FETCH_HEAD.
+func (c *memoryCandidate) remote(ctx context.Context, s *memorySource, dest string) (string, error) {
+	ref := "refs/heads/" + c.Branch
+	out, err := s.git(ctx, 1024, "ls-remote", "--refs", "--", dest, ref)
+	if err != nil || len(out) == 0 {
+		return "", err
+	}
+	oid, name, ok := strings.Cut(strings.TrimSpace(string(out)), "\t")
+	if !ok || name != ref || len(oid) != len(c.Commit) || strings.Trim(oid, "0123456789abcdef") != "" {
+		return "", errMemory
+	}
+	return oid, nil
+}
+
+func (c *memoryCandidate) confirm(ctx context.Context, s *memorySource, db *bolt.DB, dest, head string) string {
+	if head == "" || !c.authorized(ctx, s, dest) {
+		return changeHeld
+	}
+	if head != c.Commit {
+		if _, err := s.git(ctx, 256, "fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "--", dest, "refs/heads/"+c.Branch); err != nil {
+			return changeHeld
+		}
+		if _, err := s.git(ctx, 256, "merge-base", "--is-ancestor", c.Commit, head); err != nil {
+			return changeHeld
+		}
+	}
+	if !c.authorized(ctx, s, dest) {
+		return changeHeld
+	}
+	c.Published = true
+	if c.save(db) != nil {
+		return changeHeld
+	}
+	if c.Withdrawal != nil {
+		// Local sync is external. Never move a checked-out branch under its user.
+		if s.reconcileLocked(ctx, *c.Withdrawal, head) != nil {
+			return "published_pending_local_sync"
+		}
+		_ = db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte("pending-publications")).Delete([]byte(c.Job)) })
+	}
+	return changePublished
+}
+
+func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt.DB, dest string) string {
+	if !c.authorized(ctx, s, dest) {
+		return changeHeld
+	}
+	head, err := c.remote(ctx, s, dest)
+	if err != nil {
+		return changePending
+	}
+	if head != c.Base {
+		if !c.Attempted {
+			return changeHeld
+		}
+		return c.confirm(ctx, s, db, dest, head)
+	}
+	// A successful push followed by a rewind looks like the original base.
+	// Once dispatched, an absent receipt never licenses a second push.
+	if c.Attempted || c.Published || !c.writable(ctx, s, dest) {
+		return changeHeld
+	}
+	c.Attempted = true
+	if c.save(db) != nil || !c.writable(ctx, s, dest) {
+		return changeHeld
+	}
+	ref := "refs/heads/" + c.Branch
+	_, err = s.git(ctx, 2048, "push", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease="+ref+":"+c.Base, "--", dest, c.Commit+":"+ref)
+	if err == nil {
+		return c.confirm(ctx, s, db, dest, c.Commit)
+	}
+	head, err = c.remote(ctx, s, dest)
+	if err != nil {
+		return changePending
+	}
+	return c.confirm(ctx, s, db, dest, head)
+}
+
+// A replaced registry can reconcile existing receipts but cannot send
+// changes on behalf of the previous registration.
+func (s *memorySource) writeGrant() string {
+	r := s.primary.registry
+	f, err := os.Open(r.config)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !os.SameFile(info, r.file) {
+		return ""
+	}
+	id := memoryGrantIdentity(f, info)
+	if id == "" {
+		return ""
+	}
+	return memoryDigest(r.config, id, strconv.FormatInt(r.file.ModTime().UnixNano(), 10), strconv.FormatInt(r.file.Size(), 10), s.ID, s.Permission)
+}
+
+// Recovery is event-driven at registry load. Never replay inference or
+// manufacture a second commit after an uncertain dispatch.
+func (s *memorySource) recoverChanges(ctx context.Context) {
+	if _, err := os.Lstat(filepath.Join(s.common, pendingName+".lock")); err != nil || insideFeedback(s.Root) {
+		return
+	}
+	db, err := s.lockRecovery()
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	var ids []string
+	if db.View(func(tx *bolt.Tx) error {
+		if b := tx.Bucket([]byte("pending-publications")); b != nil {
+			return b.ForEach(func(k, v []byte) error { ids = append(ids, string(k)); return ctx.Err() })
+		}
+		return nil
+	}) != nil || len(ids) == 0 {
+		return
+	}
+	dest, err := s.destination(ctx)
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		if ctx.Err() != nil {
+			return
+		}
+		c, err := readCandidate(db, id)
+		if err != nil || c.Job == "" {
+			continue
+		}
+		c.publish(ctx, s, db, dest)
+	}
+}

@@ -173,6 +173,11 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 		}
 	}
 	r.detectOverlaps()
+	for _, s := range r.Sources {
+		if s.maintainable() {
+			s.recoverChanges(ctx)
+		}
+	}
 	r.snapshot(ctx, "", true)
 	return r, nil
 }
@@ -275,6 +280,10 @@ func (s *memorySource) permits(p string) bool {
 }
 
 func (s *memorySource) git(ctx context.Context, limit int, args ...string) ([]byte, error) {
+	return s.gitInput(ctx, limit, "", nil, args...)
+}
+
+func (s *memorySource) gitInput(ctx context.Context, limit int, index string, input []byte, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-lazy-fetch", "--no-replace-objects", "--literal-pathspecs", "-C", s.Root}, args...)...)
 	cmd.Env = []string{}
 	for _, v := range os.Environ() {
@@ -283,6 +292,12 @@ func (s *memorySource) git(ctx context.Context, limit int, args ...string) ([]by
 		}
 	}
 	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0")
+	if index != "" {
+		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
+	}
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	out, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
 		return nil, errMemory

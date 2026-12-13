@@ -27,9 +27,10 @@ type memoryHit struct {
 }
 
 type memoryReference struct {
-	source     *memorySource
-	generation string
-	revision   string
+	source      *memorySource
+	generation  string
+	destination string
+	revision    string
 }
 
 func (ref memoryReference) valid() bool {
@@ -84,6 +85,19 @@ func (r *memoryRegistry) snapshot(parent context.Context, activity string, start
 		}
 		rev, err := s.revision(ctx)
 		ref := memoryReference{source: s, generation: gen, revision: rev}
+		if s.maintainable() {
+			if err != nil && s.writeBound() {
+				// A failed revision check is not evidence of an empty repository.
+				if common, e := s.repository(ctx); e == nil && common == s.common {
+					if tip, e := s.localTip(ctx); e == nil && tip == "" {
+						err = nil
+					}
+				}
+			}
+			if dest, e := s.destination(ctx); e == nil {
+				ref.destination = s.repositoryKey(dest)
+			}
+		}
 		if err == nil && ref.valid() {
 			pins[s] = ref
 		}
@@ -119,7 +133,7 @@ func (r *memoryRegistry) lookupAt(activity string, pins memorySnapshot) *memoryL
 
 func (m *memoryLookup) eligible(s *memorySource) bool {
 	ref, ok := m.refs[s]
-	return s.readable() && (s.common == "" || ok && ref.valid())
+	return s.readable() && (s.common == "" || ok && ref.revision != "" && ref.valid())
 }
 
 func (m *memoryLookup) version(ctx context.Context, s *memorySource) (string, error) {

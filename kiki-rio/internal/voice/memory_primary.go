@@ -251,6 +251,11 @@ func (s *memorySource) withdraw(ctx context.Context, base, path, replacement str
 		return empty, errMemory
 	}
 	defer lock.Close()
+	return s.withdrawLocked(ctx, base, path, replacement)
+}
+
+func (s *memorySource) withdrawLocked(ctx context.Context, base, path, replacement string) (primaryWithdrawal, error) {
+	var empty primaryWithdrawal
 	rev, err := s.revision(ctx)
 	if err != nil || rev != base {
 		return empty, errMemory
@@ -320,6 +325,10 @@ func (s *memorySource) reconcile(ctx context.Context, w primaryWithdrawal, confi
 		return errMemory
 	}
 	defer lock.Close()
+	return s.reconcileLocked(ctx, w, confirmed)
+}
+
+func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal, confirmed string) error {
 	current, err := s.pending()
 	if err != nil || current != w || confirmed == w.Base || !s.primaryHead(confirmed) {
 		return errMemory

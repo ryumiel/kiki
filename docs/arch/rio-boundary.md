@@ -357,6 +357,11 @@ The [turn adapter](../../kiki-rio/internal/voice/memory_turn.go) adds eligible
 Memory proposals to a General or selected Activity definition. The
 [realtime adapter](../../kiki-rio/internal/voice/realtime.go) gives each local
 result a continuation sequence. Only Memory proposals remain during lookup.
+For explicit General requests the [change resolver](../../kiki-rio/internal/voice/memory_change.go)
+binds an admitted utterance before inference and resolves a single edit.
+The [publisher](../../kiki-rio/internal/voice/memory_publish.go) serializes
+the Git update and restart recovery with Primary withdrawal. A change
+ends the tool sequence. An expired provider cannot receive a continuation.
 The relay's ordinary read rules and the client's own tools stay separate.
 
 The voice owner dispatches [lookup](../../kiki-rio/internal/voice/memory_lookup.go)
@@ -375,7 +380,7 @@ The replacement receives a bounded, quoted transcript before accepting
 input. Source-dependent answers keep their registration lifetime. A new
 Conversation clears this context with the shared history.
 
-Run `go test ./internal/voice -run '^TestMemory' -count=1` in `kiki-rio/`
+Run `go test ./internal/voice -run '^Test(ExplicitMemory|Memory)' -count=1` in `kiki-rio/`
 to exercise synthetic repositories and realtime continuation.
 
 ## Intended Activity and Capability transition
