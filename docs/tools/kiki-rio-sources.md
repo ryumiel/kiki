@@ -1,0 +1,101 @@
+# Manage Rio sources
+
+Use the [Rio host command](../../kiki-rio/internal/voice/memory_manage.go)
+to maintain your reference collection without starting an Activity.
+
+## Before you start
+
+Set `KIKI_RIO_MEMORY_SOURCES` to the same private JSON file used by Rio.
+See [registry setup](../../kiki-rio/README.md#read-only-markdown-sources).
+Use an existing directory or independent Git checkout. Keep the registry
+outside those roots. Use one configuration path and avoid concurrent manual
+edits. Back up any files you intend to change.
+
+## Register a source
+
+Replace the example root with your directory. In Windows PowerShell 5.1,
+use the stop-parsing token and escaped quotes on one line.
+
+```powershell
+kiki-rio --% sources add "{\"id\":\"notes\",\"kind\":\"directory\",\"root\":\"D:/Reference/Notes\"}"
+```
+
+In a POSIX shell, pass the JSON in single quotes.
+
+```sh
+kiki-rio sources add '{"id":"notes","kind":"directory","root":"/srv/notes"}'
+```
+
+Use a unique ID. If the root shares material with another registration,
+Add warns once and registers the source without asking for confirmation.
+Check both IDs with `sources list`. Each has its own permissions. Disabling
+one leaves the other available under its existing scope. To stop all access
+to shared material, review each registration that can reach it.
+
+Inspect the registration, disable it, grant write permission and enable it
+again. Changing permission alone leaves the disabled flag in place.
+The default permission is `read_only`.
+
+```sh
+kiki-rio sources list
+kiki-rio sources disable notes
+kiki-rio sources permission notes read_write
+kiki-rio sources enable notes
+kiki-rio sources list
+```
+
+## Change a Secondary file
+
+Only use these examples for an enabled, writable Secondary without an
+Activity restriction. See [source access](../specs/rio-memory-sources.md#source-management).
+Choose a Markdown path within the configured prefix and an existing parent
+directory. Supply complete UTF-8 content within the scan budget.
+
+Copy REV from the latest list output's `revision` field. Before each edit or
+delete, inspect the working file and replace HASH with its current lowercase
+SHA-256 from `sha256sum` or `(Get-FileHash D:/Reference/Notes/entry.md).Hash.ToLowerInvariant()`.
+These POSIX shell examples create a new file, replace its contents and
+finally delete that file. Run only the operation you intend.
+
+```sh
+kiki-rio sources create notes REV entry.md new < draft.md
+kiki-rio sources edit notes REV entry.md HASH < revised.md
+kiki-rio sources delete notes REV entry.md HASH
+```
+
+Git changes stay in the working tree. Lookup reads the committed revision
+until you commit changes yourself. Rio uses the shared Git metadata directory
+for a local lock during publication. A pending correction or withdrawal can
+block an edit across linked checkouts. Check the active registration and
+checkout before retrying. To return to read-only use or unregister
+the source, choose the relevant command below. Removing a registration
+preserves files, working changes and Git history.
+
+```sh
+kiki-rio sources permission notes read_only
+kiki-rio sources remove notes
+```
+
+## Verify
+
+Run `kiki-rio sources list` and check the ID, root, disabled flag and
+permission. Inspect any changed files directly. After the registry reloads,
+restart voice if needed and start a fresh search in General. Disabled and
+removed IDs should be absent from results. Run a fresh lookup after an
+external edit. If you move a checkout, verify its configured path before
+retrying. Register its new path if the old path is no longer valid.
+
+## Recover
+
+If a root goes offline, list the stored registrations and disable or remove
+that ID. During a reload, Rio withholds inaccessible sources and reports
+partial coverage for affected lookups. Other healthy sources remain usable.
+Startup still requires all enabled roots to pass validation. Restore the
+mount and run Enable to revalidate that source.
+
+Rio refuses edits when it cannot preserve the original file access rules.
+Use your local editor to preserve custom permissions. If a revision or hash
+check fails, inspect both the registry and file before retrying. Restore
+unwanted content changes from your backup. If a crash leaves an empty
+`.lock` directory beside the registry, verify no source command is running
+before removing that directory.

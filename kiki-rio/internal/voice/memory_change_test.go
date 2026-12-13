@@ -461,3 +461,40 @@ func TestExplicitMemoryReceiverPolicy(t *testing.T) {
 		t.Fatal("receiver rejected the change but main advanced")
 	}
 }
+
+func TestExplicitMemoryObjectStore(t *testing.T) {
+	r, remote := changeFixture(t)
+	j := admittedJob(t, r, "store")
+	s := j.source
+	objects := filepath.Join(s.common, "objects")
+	moved := filepath.Join(t.TempDir(), "moved")
+	before := memoryGit(t, s.Root, "count-objects", "-v")
+	if err := os.Rename(objects, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(moved, objects); err != nil {
+		t.Skipf("directory links unavailable: %v", err)
+	}
+	got := j.apply(t.Context(), addNote)
+	if got != changeHeld || memoryGit(t, s.Root, "count-objects", "-v") != before || memoryGit(t, remote, "rev-parse", "main") != j.base {
+		t.Fatalf("object store changed after admission, result %s", got)
+	}
+}
+
+func TestExplicitMemoryDispatchPermission(t *testing.T) {
+	r, origin := changeFixture(t)
+	j := admittedJob(t, r, "grant")
+	s := j.source
+	s.primary.checkpoint = func(step string) {
+		if step == "dispatch" {
+			sourceCommand(t, r.config, true, "", "permission", s.ID, "read_only")
+		}
+	}
+	if got := j.apply(t.Context(), addNote); got != changeHeld || memoryGit(t, origin, "rev-parse", "main") != j.base {
+		t.Fatalf("publication after permission change: %s", got)
+	}
+	fresh := sourceSnapshot(t, r.config)
+	if !fresh.Sources[0].readable() || fresh.lookup("").changeJob("operation", "next") != nil {
+		t.Fatal("read-only grant must retain lookup without offering a change")
+	}
+}

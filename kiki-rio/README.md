@@ -310,9 +310,14 @@ HEAD commit for ordinary Git sources and ignores uncommitted edits.
 Use a unique ID for each registration and at most one Primary. Rio warns
 once at startup about shared material, including nested or linked checkouts.
 Each ID keeps its own permissions. Disabling one leaves other registrations
-eligible. Removing an entry preserves its files and Git history. Replace the
-configuration file atomically and restart Rio to apply new registrations.
-Replacement withdraws the running registry.
+eligible. Removing an entry preserves its files and Git history. Keep the
+configuration in its own private directory outside source roots. Start with
+`{}` for an empty registry. Use one configuration path for all commands.
+
+See [Manage Rio sources](../docs/tools/kiki-rio-sources.md) to inspect
+and change registrations or edit a writable Secondary. Rio checks for
+registry replacements once a second. A replacement invalidates old results
+and may end an affected voice session.
 
 To recall long-term memories, add one entry to `sources` like this one.
 

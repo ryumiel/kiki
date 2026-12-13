@@ -499,7 +499,7 @@ func TestMemoryPreparationEnd(t *testing.T) {
 		conn, client := net.Pipe()
 		defer conn.Close()
 		defer client.Close()
-		s := &voiceService{ctx: ctx, memory: &memoryRegistry{}, events: make(chan any, 12)}
+		s := &voiceService{ctx: ctx, memoryConfigured: true, memory: &memoryRegistry{}, events: make(chan any, 12)}
 		go s.readAttachment(&voiceAttachment{conn: conn}, false)
 		id := newConversationID()
 		if _, err := fmt.Fprintf(client, `{"type":"hello","request_id":1,"version":3}

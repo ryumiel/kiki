@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	bolt "go.etcd.io/bbolt"
@@ -143,7 +142,7 @@ func (j *memoryJob) apply(ctx context.Context, raw string) string {
 		return changeHeld
 	}
 	defer db.Close()
-	if !j.live() {
+	if !j.live(ctx) {
 		return changeHeld
 	}
 	dest, err := s.destination(ctx)
@@ -169,11 +168,11 @@ func (j *memoryJob) apply(ctx context.Context, raw string) string {
 	if err != nil {
 		return changeClarify
 	}
-	if !s.changePath(p.path) || !j.live() {
+	if !s.changePath(p.path) || !j.live(ctx) {
 		return changeHeld
 	}
 	c = memoryCandidate{Job: j.id, Grant: s.writeGrant(), Evidence: evidence, Repository: s.repositoryKey(dest), Branch: s.Branch, Base: base, Generation: j.generation}
-	if c.Grant == "" || c.build(ctx, s, p) != nil || !j.live() {
+	if c.Grant == "" || c.build(ctx, s, p) != nil || !j.live(ctx) {
 		return changeHeld
 	}
 	if e.Action != "add" {
@@ -198,7 +197,7 @@ func (c *memoryCandidate) authorized(ctx context.Context, s *memorySource, dest 
 	}
 	current, err := s.destination(ctx)
 	j := memoryJob{source: s, generation: c.Generation}
-	return err == nil && current == dest && ctx.Err() == nil && j.live()
+	return err == nil && current == dest && ctx.Err() == nil && j.live(ctx)
 }
 
 func (c *memoryCandidate) writable(ctx context.Context, s *memorySource, dest string) bool {
@@ -328,20 +327,10 @@ func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt
 // changes on behalf of the previous registration.
 func (s *memorySource) writeGrant() string {
 	r := s.primary.registry
-	f, err := os.Open(r.config)
-	if err != nil {
+	if !r.current() || r.configDigest == "" {
 		return ""
 	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !os.SameFile(info, r.file) {
-		return ""
-	}
-	id := memoryGrantIdentity(f, info)
-	if id == "" {
-		return ""
-	}
-	return memoryDigest(r.config, id, strconv.FormatInt(r.file.ModTime().UnixNano(), 10), strconv.FormatInt(r.file.Size(), 10), s.ID, s.Permission)
+	return memoryDigest(r.config, r.configDigest, s.ID, s.Permission)
 }
 
 // Recovery is event-driven at registry load. Never replay inference or
@@ -404,10 +393,11 @@ func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest s
 	if len(c.Commit) == 64 {
 		format = "sha256"
 	}
-	if _, err := runMemoryGit(ctx, 128, dir, "", nil, env, "init", "--quiet", "--bare", "--template=", "--object-format="+format); err != nil {
+	if _, err := runMemoryGit(ctx, 128, dir, "", nil, env, nil, "init", "--quiet", "--bare", "--template=", "--object-format="+format); err != nil {
 		return nil, err
 	}
 	env = append(env, "GIT_DIR="+dir, "GIT_OBJECT_DIRECTORY="+filepath.Join(s.common, "objects"))
+	var dispatch *memoryRegistry
 	if args[0] == "push" {
 		if !c.writable(ctx, s, dest) {
 			return nil, errMemory
@@ -419,8 +409,12 @@ func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest s
 			args = append([]string{"push", receiver}, args[1:]...)
 		}
 		s.primary.observe("dispatch")
+		if !s.writeBound() || !memoryObjectStore(ctx, filepath.Join(s.common, "objects")) {
+			return nil, errMemory
+		}
+		dispatch = s.registry
 	} else if !c.authorized(ctx, s, dest) {
 		return nil, errMemory
 	}
-	return runMemoryGit(ctx, limit, s.Root, "", nil, env, args...)
+	return runMemoryGit(ctx, limit, s.Root, "", nil, env, dispatch, args...)
 }

@@ -405,7 +405,7 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 }
 
 func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev string, visit func(string) error) error {
-	if m.left.Entries <= 0 || m.left.Scan <= 0 {
+	if !m.registry.current() || m.left.Entries <= 0 || m.left.Scan <= 0 {
 		return errMemory
 	}
 	if rev != "" {
@@ -456,6 +456,9 @@ func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev strin
 		for {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if !m.registry.current() {
+				return errMemory
 			}
 			entries, err := f.ReadDir(1)
 			if err == io.EOF {

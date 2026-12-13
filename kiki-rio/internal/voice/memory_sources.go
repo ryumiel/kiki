@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -32,6 +33,8 @@ type memoryLimits struct {
 
 type memorySource struct {
 	configuredRoot string
+	unavailable    bool
+	registry       *memoryRegistry
 	ID             string `json:"id"`
 	Root           string `json:"root"`
 	Kind           string `json:"kind"`
@@ -49,12 +52,14 @@ type memorySource struct {
 }
 
 type memoryRegistry struct {
-	Sources  []*memorySource `json:"sources"`
-	Limits   memoryLimits    `json:"limits"`
-	config   string
-	file     fs.FileInfo
-	retired  atomic.Bool
-	overlaps [][2]string
+	Revision     string `json:"revision,omitempty"`
+	configDigest string
+	Sources      []*memorySource `json:"sources"`
+	Limits       memoryLimits    `json:"limits"`
+	config       string
+	file         fs.FileInfo
+	retired      atomic.Bool
+	overlaps     [][2]string
 }
 
 // Go's JSON struct binding folds names even with DisallowUnknownFields.
@@ -92,6 +97,25 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 	if name == "" {
 		return nil, nil
 	}
+	r, err := readRegistrations(name)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.bindSources(ctx, false); err != nil {
+		return nil, err
+	}
+	for _, s := range r.Sources {
+		if s.writable(true) {
+			s.recoverChanges(ctx)
+		}
+	}
+	r.snapshot(ctx, "", true)
+	return r, nil
+}
+
+// Reading the stored policy must not require mounting any of its roots.
+// Only bindSources grants access to the actual files.
+func readRegistrations(name string) (*memoryRegistry, error) {
 	f, err := os.Open(name)
 	if err != nil {
 		return nil, errMemory
@@ -102,8 +126,30 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 		return nil, errMemory
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, 1<<20))
+	if err != nil {
+		return nil, errMemory
+	}
+	r, err := parseRegistry(name, info, raw)
+	if err != nil {
+		return nil, err
+	}
+	// Include the file identity as well as the whole policy. A persisted
+	// revision may be absent or copied between independently managed files.
+	identity, err := memoryFileID(f, info)
+	if err != nil {
+		return nil, err
+	}
+	digest := sha256.New()
+	fmt.Fprintf(digest, "%s:%d:", identity, info.ModTime().UnixNano())
+	digest.Write(raw)
+	r.configDigest = hex.EncodeToString(digest.Sum(nil))
+	r.Revision = r.configDigest
+	return r, nil
+}
+
+func parseRegistry(name string, info fs.FileInfo, raw []byte) (*memoryRegistry, error) {
 	r := &memoryRegistry{config: name, file: info, Limits: memoryLimits{6, 8, 256, 8 << 20, 4096, 16, 16 << 10, 5000}}
-	if err != nil || !decodeMemory(raw, r) {
+	if !decodeMemory(raw, r) {
 		return nil, errMemory
 	}
 	l := r.Limits
@@ -111,25 +157,23 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 		return nil, errMemory
 	}
 	primary := false
-	ctx, cancel := context.WithTimeout(ctx, generationTimeout)
-	defer cancel()
 	for i, s := range r.Sources {
 		if s == nil || !isCapabilityID(s.ID) || s.Activity != "" && !isCapabilityID(s.Activity) || !filepath.IsAbs(s.Root) || s.Prefix != "" && !memoryPath(s.Prefix) {
 			return nil, errMemory
 		}
-		if s.Permission != "" && s.Permission != "read_only" && s.Permission != "read_write" {
+		if s.Permission != "" && s.Permission != "read_only" && s.Permission != "read_write" || s.Branch != "" && s.Kind != "primary" {
 			return nil, errMemory
 		}
 		switch s.Kind {
 		case "primary":
-			if primary || s.Activity != "" || s.Prefix != "" || s.Branch != "" && !memoryPath(s.Branch) {
+			if primary || s.Activity != "" || s.Prefix != "" {
 				return nil, errMemory
 			}
 			primary = true
-		case "git", "directory":
-			if s.Branch != "" {
+			if s.Branch != "" && (!memoryPath(s.Branch) || strings.HasPrefix(s.Branch, "-") || strings.HasPrefix(s.Branch, "refs/")) {
 				return nil, errMemory
 			}
+		case "git", "directory":
 		default:
 			return nil, errMemory
 		}
@@ -138,50 +182,81 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 				return nil, errMemory
 			}
 		}
-		// A disabled checkout may be offline. Validate its actual repository
-		// and aliases only when a new registration enables it.
+	}
+	return r, nil
+}
+
+func (r *memoryRegistry) bindSources(ctx context.Context, partial bool) error {
+	// Partial reload may tolerate missing checkouts, never invalid policy.
+	// Ask Git about the ref without opening the configured root.
+	if partial {
+		for _, s := range r.Sources {
+			if s.Kind == "primary" && s.Branch != "" {
+				check, cancel := context.WithTimeout(ctx, generationTimeout)
+				_, err := (&memorySource{Root: "."}).git(check, 128, "check-ref-format", "refs/heads/"+s.Branch)
+				cancel()
+				if err != nil {
+					return errMemory
+				}
+			}
+		}
+	}
+	for _, s := range r.Sources {
 		if s.Disabled {
 			continue
 		}
-		s.configuredRoot = filepath.Clean(s.Root)
-		s.Root, err = filepath.EvalSymlinks(s.configuredRoot)
-		if err != nil {
-			return nil, errMemory
-		}
-		s.identity, err = os.Stat(s.Root)
-		if err != nil || !s.identity.IsDir() {
-			return nil, errMemory
-		}
-		s.generation = newConversationID()
-		s.common, err = s.repository(ctx)
-		if err != nil {
-			return nil, errMemory
-		}
-		if s.common != "" {
-			s.checkoutInfo, s.commonInfo = checkoutIdentity(s.Root, s.Kind == "directory")
-			expected, err := os.Stat(s.common)
-			if err != nil || s.commonInfo == nil || !os.SameFile(expected, s.commonInfo) {
-				return nil, errMemory
+		if err := r.bindSource(ctx, s); err != nil {
+			if !partial || ctx.Err() != nil {
+				return err
 			}
-		}
-		if s.Kind == "primary" && s.Branch != "" {
-			if _, err = s.git(ctx, 128, "check-ref-format", "refs/heads/"+s.Branch); err != nil {
-				return nil, errMemory
-			}
-			s.primary = &primaryStore{identity: s.commonInfo, registry: r}
-			if !s.checkoutBound() {
-				return nil, errMemory
-			}
+			// A failed binding never acquires a grant. Keep it in the
+			// coverage calculation so a healthy lookup reports partial.
+			s.unavailable = true
 		}
 	}
 	r.detectOverlaps()
-	for _, s := range r.Sources {
-		if s.maintainable() {
-			s.recoverChanges(ctx)
+	return nil
+}
+
+func (r *memoryRegistry) bindSource(ctx context.Context, s *memorySource) error {
+	if s.Disabled {
+		return errMemory
+	}
+	ctx, cancel := context.WithTimeout(ctx, generationTimeout)
+	defer cancel()
+	var err error
+	s.registry = r
+	s.configuredRoot = filepath.Clean(s.Root)
+	s.Root, err = filepath.EvalSymlinks(s.configuredRoot)
+	if err != nil {
+		return errMemory
+	}
+	s.identity, err = os.Stat(s.Root)
+	if err != nil || !s.identity.IsDir() {
+		return errMemory
+	}
+	s.generation = newConversationID()
+	s.common, err = s.repository(ctx)
+	if err != nil {
+		return errMemory
+	}
+	if s.common != "" {
+		s.checkoutInfo, s.commonInfo = checkoutIdentity(s.Root, s.Kind == "directory")
+		expected, err := os.Stat(s.common)
+		if err != nil || s.commonInfo == nil || !os.SameFile(expected, s.commonInfo) {
+			return errMemory
 		}
 	}
-	r.snapshot(ctx, "", true)
-	return r, nil
+	if s.Kind == "primary" && s.Branch != "" {
+		if _, err = s.git(ctx, 128, "check-ref-format", "refs/heads/"+s.Branch); err != nil {
+			return errMemory
+		}
+		s.primary = &primaryStore{identity: s.commonInfo, registry: r}
+		if !s.checkoutBound() {
+			return errMemory
+		}
+	}
+	return ctx.Err()
 }
 
 // Duplicate material is advisory. Lookup and recovery use the selected
@@ -192,7 +267,7 @@ func (r *memoryRegistry) detectOverlaps() {
 	for i, s := range r.Sources {
 		roots[i] = filepath.Clean(s.Root)
 		common[i] = s.commonInfo
-		if s.Disabled {
+		if s.identity == nil {
 			if real, err := filepath.EvalSymlinks(roots[i]); err == nil {
 				roots[i] = real
 				_, common[i] = checkoutIdentity(real, s.Kind == "directory")
@@ -267,7 +342,7 @@ func memoryPath(p string) bool {
 }
 
 func (s *memorySource) readable() bool {
-	if s.Disabled {
+	if s.unavailable || s.Disabled || s.registry != nil && !s.registry.current() {
 		return false
 	}
 	if s.Kind == "primary" {
@@ -286,10 +361,10 @@ func (s *memorySource) git(ctx context.Context, limit int, args ...string) ([]by
 }
 
 func (s *memorySource) gitInput(ctx context.Context, limit int, index string, input []byte, args ...string) ([]byte, error) {
-	return runMemoryGit(ctx, limit, s.Root, index, input, nil, args...)
+	return runMemoryGit(ctx, limit, s.Root, index, input, nil, nil, args...)
 }
 
-func runMemoryGit(ctx context.Context, limit int, root, index string, input []byte, env []string, args ...string) ([]byte, error) {
+func runMemoryGit(ctx context.Context, limit int, root, index string, input []byte, env []string, dispatch *memoryRegistry, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-lazy-fetch", "--no-replace-objects", "--literal-pathspecs", "-C", root}, args...)...)
 	cmd.Env = []string{}
 	for _, v := range os.Environ() {
@@ -306,7 +381,18 @@ func runMemoryGit(ctx context.Context, limit int, root, index string, input []by
 		cmd.Stdin = bytes.NewReader(input)
 	}
 	out, err := cmd.StdoutPipe()
-	if err != nil || cmd.Start() != nil {
+	if err != nil {
+		return nil, errMemory
+	}
+	if dispatch != nil {
+		// The caller holds the checkout lock. Serialize only process start
+		// with policy replacement, never the network round trip.
+		err = dispatch.commit(ctx, cmd.Start)
+	} else {
+		err = cmd.Start()
+	}
+	if err != nil {
+		out.Close()
 		return nil, errMemory
 	}
 	b, err := io.ReadAll(io.LimitReader(out, int64(limit)+1))
@@ -349,14 +435,7 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 		// A distinct checkout can still borrow objects from a reserved store.
 		// Require a self-contained object directory at registration and reuse.
 		objects := filepath.Join(common, "objects")
-		resolved, e := filepath.EvalSymlinks(objects)
-		if e != nil || resolved != objects {
-			return "", errMemory
-		}
 		if !memoryObjectStore(ctx, objects) {
-			return "", errMemory
-		}
-		if _, e = os.Lstat(filepath.Join(objects, "info", "alternates")); !os.IsNotExist(e) {
 			return "", errMemory
 		}
 		top, err := s.git(ctx, 32768, "rev-parse", "--show-toplevel")
@@ -371,18 +450,19 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 	return common, nil
 }
 
-// Both names must still identify the directory selected at registration.
-// A configured link can move while its former target remains readable.
+// Keep the selected registration bound to the same directory even if
+// its configured alias moves while the original checkout remains intact.
 func (s *memorySource) rootBound() bool {
+	if s.configuredRoot != "" && s.configuredRoot != s.Root {
+		info, err := os.Stat(s.configuredRoot)
+		if err != nil || !os.SameFile(info, s.identity) {
+			return false
+		}
+	}
+	// The resolved directory itself must not become a symlink back to the
+	// moved checkout, even though following it still yields the same ID.
 	info, err := os.Lstat(s.Root)
-	if err != nil || !info.IsDir() || !os.SameFile(info, s.identity) {
-		return false
-	}
-	if s.configuredRoot == "" || s.configuredRoot == s.Root {
-		return true
-	}
-	selected, err := os.Stat(s.configuredRoot)
-	return err == nil && os.SameFile(selected, s.identity)
+	return err == nil && info.IsDir() && os.SameFile(info, s.identity)
 }
 
 func (s *memorySource) revision(ctx context.Context) (string, error) {
@@ -527,6 +607,13 @@ func (s *memorySource) document(ctx context.Context, path, rev string, limit int
 // Git can follow links below objects even for a regular Markdown tree entry.
 // Inspect metadata only, without following directory links or opening blobs for reading.
 func memoryObjectStore(ctx context.Context, root string) bool {
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil || resolved != root {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(root, "info", "alternates")); !os.IsNotExist(err) {
+		return false
+	}
 	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || ctx.Err() != nil || entry.Type()&os.ModeSymlink != 0 {
 			return errMemory

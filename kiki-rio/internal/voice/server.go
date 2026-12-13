@@ -470,6 +470,7 @@ type generation struct {
 }
 
 type voiceService struct {
+	memoryConfigured   bool
 	memory             *memoryRegistry
 	memoryScope        *memoryScope
 	workers            sync.WaitGroup
@@ -536,11 +537,14 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	s := &voiceService{memory: registry,
+	s := &voiceService{memory: registry, memoryConfigured: registry != nil,
 		ctx: ctx, config: cfg, events: make(chan any),
 		baseRequired: cfg.clientPolicy,
 		peers:        make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{}),
 		fences: make(map[*deliveryEpoch]*voiceAttachment),
+	}
+	if registry != nil {
+		s.launch(func() { s.watchMemory(registry) })
 	}
 	var pendingFrontend net.Conn
 	var pendingDeadline <-chan time.Time
@@ -794,6 +798,14 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				}
 			case dcsWriterWithdrawal:
 				s.retireDCSWriterTurn(e)
+			case *memoryRegistry:
+				if e.current() {
+					s.memory = e
+					s.memoryScope = nil
+					if s.operation != nil && !s.operation.memoryContext.valid() {
+						s.lose()
+					}
+				}
 			case memoryCompletion:
 				s.finishMemory(e)
 			case dcsToolResult:
@@ -1166,7 +1178,7 @@ func (s *voiceService) prepareMemory(p *voiceAttachment) memorySnapshot {
 
 func (s *voiceService) readAttachment(p *voiceAttachment, shared bool) {
 	err := s.config.relayPayload.readVoiceCommands(p.conn, shared, s.config.clientPolicy, func(c command) bool {
-		if s.memory != nil && (c.kind == "start" || c.kind == "utterance_start") {
+		if s.memoryConfigured && (c.kind == "start" || c.kind == "utterance_start") {
 			c.memoryPins = s.prepareMemory(p)
 			if s.ctx.Err() != nil {
 				return false
