@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -517,6 +518,8 @@ func TestMemoryPreparationEnd(t *testing.T) {
 		}
 		expect("hello")
 		slow := (<-s.events).(memoryPreparation)
+		peerDeadline, stop := context.WithTimeout(t.Context(), 7*time.Second)
+		defer stop()
 		sent := make(chan error, 1)
 		go func() {
 			_, err := fmt.Fprintf(client, `{"type":"end","request_id":3,"operation_id":"%s"}
@@ -538,6 +541,9 @@ func TestMemoryPreparationEnd(t *testing.T) {
 			t.Fatal("timed-out input could repin or reuse stale data")
 		}
 		expect("end")
+		if peerDeadline.Err() != nil {
+			t.Fatal("native peer expired before End reached the owner")
+		}
 		if err := <-sent; err != nil {
 			t.Fatal(err)
 		}
@@ -891,7 +897,11 @@ func TestMemoryPrimaryGuard(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = b.reconcile(t.Context(), w, head)
+		// Run bbolt's retry timer on the virtual clock while the other
+		// registration holds the real recovery lock.
+		synctest.Test(t, func(t *testing.T) {
+			err = b.reconcile(t.Context(), w, head)
+		})
 		if e := lock.Close(); e != nil {
 			t.Fatal(e)
 		}
