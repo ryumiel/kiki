@@ -263,7 +263,11 @@ func (s *voiceService) reconcileSnapshot(ref memoryReference, dispatch bool) {
 		m.pending = nil
 	}
 	if m.running != nil && m.seenAt.source != nil && ref.source != nil {
-		if m.latest.source != nil && m.latest != m.seenAt && ref != m.latest {
+		// Coalesce ordinary advances. The waiting batch is revalidated
+		// against the latest snapshot when the active worker settles.
+		previous := m.seenAt
+		previous.revision = ref.revision
+		if previous != ref {
 			m.stop()
 			return
 		}
@@ -597,7 +601,7 @@ func (b *maintenanceBatch) documents(room int) ([]retainedPassage, string) {
 		if seen[path] {
 			return true
 		}
-		if len(docs) >= maintenanceNotes || !s.permits(path) {
+		if len(docs) >= maintenanceNotes || !s.changePath(path) {
 			return false
 		}
 		meta, err := s.git(b.ctx, 1024, "ls-tree", "-l", "-z", rev, "--", path)
@@ -634,7 +638,7 @@ func (b *maintenanceBatch) documents(room int) ([]retainedPassage, string) {
 		if len(docs) >= maintenanceNotes {
 			break
 		}
-		if h.source == s && h.Version == rev && h.Generation == s.generation && h.Target != "" && !read(h.Path) {
+		if h.source == s && h.Version == rev && h.Generation == s.generation && h.Target != "" && s.changePath(h.Path) && !read(h.Path) {
 			docs = append(docs, retainedPassage{Path: h.Path})
 		}
 	}

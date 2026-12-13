@@ -276,8 +276,15 @@ func maintenanceVoice(t *testing.T, late bool) {
 			}
 		}
 	}, realtimeTestTransport{eventDriven: true})
-	p, snap := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+	p, snap := capabilityPeer(t, f.ln)
 	expectSharedFrame(p, "conversation_ready", snap, "0")
+	p.read("capability_availability")
+	if !late {
+		if reply := publishClock(p, 11, true); reply["result"] != "ok" {
+			t.Fatal(reply)
+		}
+		p.read("capability_availability")
+	}
 	p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
 	p.reply(2)
 	p.status(nil, false, false)
@@ -303,8 +310,9 @@ func maintenanceVoice(t *testing.T, late bool) {
 	}
 	const quote = "My home is Seoul"
 	final := func() {
-		f.provider(pilotFinal("pilot-1", quote))
-		if event := readBaseFixture(p, "conversation_event")["event"].(object); event["text"] != quote {
+		speech := quote + " What time is it?"
+		f.provider(pilotFinal("pilot-1", speech))
+		if event := readBaseFixture(p, "conversation_event")["event"].(object); event["text"] != speech {
 			t.Fatal(event)
 		}
 	}
@@ -330,8 +338,21 @@ func maintenanceVoice(t *testing.T, late bool) {
 	// must finish their dispatch while the publication worker is suspended.
 	if !late {
 		next := f.wsCommand("response.create")["response"].(object)
-		if tools, _ := next["tools"].([]any); len(tools) != 0 {
-			t.Fatal("reopened tools")
+		tools, _ := next["tools"].([]any)
+		tools = withoutRealTimerTools(tools)
+		if len(tools) != 1 || tools[0].(object)["name"] != deviceClockCapability {
+			t.Fatal("lost foreground clock", tools)
+		}
+		f.provider(object{"type": "response.created", "response": object{"id": "clock", "metadata": next["metadata"]}})
+		f.provider(clockTerminal("clock"))
+		invoke := p.read("capability_invoke")
+		if invoke["capability_id"] != deviceClockCapability {
+			t.Fatal(invoke)
+		}
+		p.send(object{"type": capabilityResult, "conversation_id": invoke["conversation_id"], "call_id": invoke["call_id"], "provider_id": invoke["provider_id"], "publication_id": invoke["publication_id"], "result": "executed", "output": object{"local_time": "2026-01-01T14:00:00Z"}})
+		expectSharedEvent(p, "conversation_event", snap, "3", "outcome")
+		if reply := f.wsCommand("conversation.item.create")["item"].(object); !strings.Contains(fmt.Sprint(reply["output"]), "14:00:00") {
+			t.Fatal(reply)
 		}
 	}
 	other := attachPrivateTaskFixture(t, f.ln, true)
@@ -517,6 +538,7 @@ func TestMaintenanceExternalSync(t *testing.T) {
 	}
 	root := ref.source.Root
 	memoryGit(t, root, "pull", "--ff-only", "origin", "main")
+	s.resumeMaintenance(primaryReference(s.memory.snapshot(s.ctx, "", false)))
 	memoryWrite(t, filepath.Join(root, observationPath), "- My **home** is Paris\n")
 	memoryGit(t, root, "commit", "-am", "User correction")
 	memoryGit(t, root, "push", "origin", "main")
@@ -953,6 +975,32 @@ func TestMaintenanceEditedComparison(t *testing.T) {
 		})
 	}
 }
+func TestMaintenanceOutboxContext(t *testing.T) {
+	s, ref, remote := maintenanceFixture(t)
+	root := ref.source.Root
+	host := filepath.Join(root, "reports", strings.Repeat("a", 64))
+	if err := os.MkdirAll(host, 0700); err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, filepath.Join(host, "outbox.db"), "")
+	path := filepath.ToSlash(filepath.Join("reports", filepath.Base(host), "private-report.md"))
+	memoryWrite(t, filepath.Join(root, path), "Restricted content")
+	memoryGit(t, root, "add", path)
+	memoryGit(t, root, "commit", "-m", "Tracked report")
+	memoryGit(t, root, "push", "origin", "main")
+	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	b := maintenanceBatch{ctx: s.ctx, ref: next, targets: []memoryHit{{source: next.source, Version: next.revision, Generation: next.source.generation, Target: "citation", Path: path}}, notes: []observation{{Topic: "garden", Quote: "I designed the garden", Status: "new"}}, model: func(ctx context.Context, r textRequest) (object, error) {
+		input := r.messages[0].Text
+		if strings.Contains(input, "private-report") || strings.Contains(input, "Restricted content") {
+			t.Fatal("disclosed outbox")
+		}
+		return fixtureProposal(ctx, r)
+	}}
+	if status, _ := b.run(); status != changePublished || memoryGit(t, remote, "show", "main:"+path) != "Restricted content" {
+		t.Fatal(status)
+	}
+}
+
 func TestMaintenanceExplicitConflict(t *testing.T) {
 	s, ref, remote := maintenanceFixture(t)
 	if status := admittedJob(t, s.memory, "explicit").apply(t.Context(), strings.Replace(addNote, "Blue boat", "My home is Seoul", 1)); status != changePublished {

@@ -93,14 +93,17 @@ func (m *memoryScope) reusable(pins memorySnapshot) bool {
 }
 
 type memoryTurn struct {
-	clarify string
-	change  *memoryJob
-	ctx     context.Context
-	cancel  context.CancelFunc
-	scope   *memoryScope
-	lookup  *memoryLookup
-	pending bool
-	calls   int
+	// The realtime writer saves the original General offers before adding Memory tools.
+	foreground *interaction.Definition
+	observed   bool
+	clarify    string
+	change     *memoryJob
+	ctx        context.Context
+	cancel     context.CancelFunc
+	scope      *memoryScope
+	lookup     *memoryLookup
+	pending    bool
+	calls      int
 }
 
 func (t *memoryTurn) stopLookup() {
@@ -261,6 +264,7 @@ func (s *voiceService) startMemory(g *generation, call *dcsToolCall) {
 		t.ctx, t.cancel = context.WithCancel(s.operation.ctx)
 	}
 	if call.Name == "memory_observe" {
+		t.observed = true
 		status := s.observeGeneral(g, call.Arguments)
 		s.finishMemory(memoryCompletion{t, g, call, object{"status": status}})
 		return
