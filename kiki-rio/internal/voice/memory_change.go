@@ -90,7 +90,7 @@ func (j *memoryJob) patch(ctx context.Context, e memoryEdit) (memoryPatch, error
 	if j.base == "" {
 		return p, errMemory
 	}
-	scan := memoryLookup{left: s.primary.registry.Limits}
+	scan := memoryLookup{registry: s.registry, left: s.registry.Limits}
 	err := scan.enumerate(ctx, s, j.base, func(path string) error {
 		if !s.changePath(path) {
 			return nil
