@@ -302,7 +302,7 @@ func (f *setupFixture) confirm() {
 // outgoing prompt, rate or profile regression from both peer assertions.
 func fixtureNeutralSession() object {
 	return object{
-		"type": "realtime", "model": "gpt-realtime-2.1", "instructions": "", "tools": []any{},
+		"type": "realtime", "model": "gpt-realtime-2.1", "instructions": "Follow the instructions provided for each response.", "tools": []any{},
 		"audio": object{
 			"input": object{
 				"format":         object{"type": "audio/pcm", "rate": float64(24000)},

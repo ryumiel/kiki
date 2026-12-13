@@ -32,6 +32,8 @@ const (
 )
 
 type serviceConfig struct {
+	observeMemoryResult       func(name, status string)
+	observeVoiceStep          func(busy, syncPending bool, maintenanceResult string)
 	maintenanceCheckpoint     func(string)
 	textModel                 textModel
 	clientPolicy              bool
@@ -609,6 +611,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		}
 	})
 	for {
+		var completedMaintenance string
 		var expired <-chan time.Time
 		if s.generation != nil {
 			expired = s.generation.deadline
@@ -808,6 +811,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				}
 			case maintenanceResult:
 				s.finishMaintenance(e)
+				completedMaintenance = e.status
 			case *memoryRegistry:
 				if e.current() {
 					s.maintenance.stop()
@@ -860,6 +864,11 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		s.advanceTimerSpeech()
 		s.syncClientActivityMedia()
 		s.publishSharedState()
+		if observe := s.config.observeVoiceStep; observe != nil {
+			busy := s.input != nil || s.generation != nil || s.pilot != nil && s.pilot.selection != nil ||
+				s.maintenance.running != nil || s.maintenance.pending != nil
+			observe(busy, s.maintenance.awaiting != "", completedMaintenance)
+		}
 		if observe := s.config.afterVoiceStep; observe != nil {
 			observe(s.current != nil, s.current != nil && s.current.ready && !s.admissionBlocked())
 		}

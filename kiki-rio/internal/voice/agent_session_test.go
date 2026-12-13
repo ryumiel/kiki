@@ -1,0 +1,147 @@
+package voice
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net"
+	"strings"
+	"testing"
+	"testing/synctest"
+)
+
+func TestAgentLifecycle(t *testing.T) {
+	t.Setenv("RIO_AGENT_LIVE", "")
+	h := newAgent(t)
+	input := strings.NewReader(`{"command":"start"}
+{"command":"say","pcm":"AAAAAA=="}
+{"command":"wait-idle"}
+{"command":"new-conversation"}
+{"command":"restart"}
+{"command":"switch-provider","provider":"grok"}
+{"command":"status"}
+{"command":"say","pcm":"AA=="}
+{"command":"stop"}
+`)
+	var output bytes.Buffer
+	h.serve(input, &output)
+	replies := json.NewDecoder(&output)
+	var prev string
+	for i, ok := range []bool{true, true, true, true, true, false, true, false, true} {
+		var m object
+		if err := replies.Decode(&m); err != nil || m["ok"] != ok {
+			t.Fatalf("step %d: %v %v", i, m, err)
+		}
+		if i == 1 && m["samples"] != float64(maxFrame+1) {
+			t.Fatal(m)
+		}
+		if i == 0 || i == 3 || i == 4 || i == 6 {
+			id := m["conversation"].(string)
+			if (id == prev) != (i == 6) || m["primary"] != h.primary || m["remote"] != h.remote {
+				t.Fatal(m)
+			}
+			prev = id
+		}
+	}
+	if h.agentSession != nil || h.turns != 1 {
+		t.Fatal("unexpected session state")
+	}
+}
+
+func TestAgentIdleAndBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := &agentHarness{}
+		h.budget.Store(1)
+		s := &agentSession{changed: make(chan struct{}, 1)}
+		s.state.Store(&agentState{Busy: true})
+		cfg := h.configure(s, serviceConfig{respondsOnCommit: true})
+		if !cfg.beforeProviderWrite(t.Context(), providerActionID{kind: providerCommit}) || cfg.beforeProviderWrite(t.Context(), providerActionID{kind: providerCreate}) {
+			t.Fatal("provider budget")
+		}
+		done := make(chan error, 1)
+		go func() { done <- s.idle(t.Context()) }()
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("early idle")
+		default:
+		}
+		cfg.observeVoiceStep(false, true, changePublished)
+		if err := <-done; err != nil || !s.snapshot().SyncPending {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestAgentGeneralMemory(t *testing.T) {
+	h := newAgent(t)
+	s := &agentSession{frames: make(chan object, 64), changed: make(chan struct{}, 1)}
+	s.state.Store(&agentState{Busy: true})
+	release := make(chan struct{})
+	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener { return &sharedFixtureListener{Listener: ln} }, nil, func(cfg *serviceConfig) {
+		cfg.textModel = func(ctx context.Context, r textRequest) (object, error) {
+			if strings.Contains(r.messages[0].Text, "red bench") {
+				return fixtureProposal(ctx, r)
+			}
+			return retentionAnswer("retain"), nil
+		}
+		*cfg = h.configure(s, *cfg)
+		cfg.maintenanceCheckpoint = func(step string) {
+			if step == "running" {
+				select {
+				case <-release:
+				case <-t.Context().Done():
+				}
+			}
+		}
+	}, realtimeTestTransport{eventDriven: true})
+	conn, err := net.Dial("tcp", f.ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	s.Conn = conn
+	go s.receive(t.Context())
+	if err = s.connect(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.watch(f.peers)
+	pcm := testPCM(maxFrame*(providerQueueSize+1), 3)
+	done := make(chan error, 1)
+	go func() { done <- s.say(t.Context(), pcm, object{}) }()
+	token := f.create(pcm)
+	const quote = "My home is Seoul"
+	f.provider(pilotFinal("pilot-1", quote))
+	f.provider(responseCreated("observation", token))
+	f.provider(object{"type": "response.done", "response": object{"id": "observation", "status": "completed", "output": []object{{"id": "item", "type": "function_call", "status": "completed", "call_id": "call", "name": "memory_observe", "arguments": observationArgs("home", quote, "durable")}}}})
+	item := f.wsCommand("conversation.item.create")["item"].(object)
+	if !strings.Contains(item["output"].(string), "queued") {
+		t.Fatal(item)
+	}
+	next := f.wsCommand("response.create")["response"].(object)
+	f.provider(object{"type": "response.created", "response": object{"id": "answer", "metadata": next["metadata"]}})
+	f.provider(responsePCM("answer", pcm[:maxFrame*2]))
+	f.provider(responsePartDone("answer"))
+	f.provider(assistantTerminalText("answer", "Thanks."))
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !s.snapshot().Busy {
+		t.Fatal("premature idle")
+	}
+	close(release)
+	if err := s.idle(t.Context()); err != nil || s.snapshot().Maintenance != changePublished {
+		t.Fatal(err, s.snapshot())
+	}
+	if doc := memoryGit(t, h.remote, "show", "main:"+observationPath); doc != "- My home is Seoul" {
+		t.Fatal(doc)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.results) != 1 || s.results[0]["name"] != "memory_observe" || s.results[0]["status"] != "queued" {
+		t.Fatal(s.results)
+	}
+	if len(s.transcripts) != 2 || s.transcripts[0]["text"] != quote || s.transcripts[1]["text"] != "Thanks." {
+		t.Fatal(s.transcripts)
+	}
+}
