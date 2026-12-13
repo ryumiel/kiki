@@ -3,11 +3,14 @@ package voice
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"unicode/utf8"
 )
+
+var errDocumentProtection = errors.New("Rio cannot safely preserve file permissions. Edit refused and original file left unchanged.")
 
 // Secondary changes target working files. A Git reference continues to
 // serve its committed tree until the operator commits the working change.
@@ -53,6 +56,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	local.Kind = "directory"
 	var original os.FileInfo
 	var protection string
+	checkErr := errMemory
 	stillAllowed := func(ctx context.Context) bool {
 		return ctx.Err() == nil && s.rootBound() && (s.common == "" || ref.valid()) && !insideFeedback(parent) && r.current()
 	}
@@ -89,6 +93,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 			if op == "edit" {
 				accessID, err := documentAccess(root, base, original)
 				if err != nil || protection != "" && protection != accessID {
+					checkErr = errDocumentProtection
 					return false
 				}
 				protection = accessID
@@ -107,19 +112,19 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		return err == nil && os.SameFile(original, now) && original.Mode() == now.Mode() && original.Size() == now.Size() && original.ModTime().Equal(now.ModTime())
 	}
 	if !check() {
-		return errMemory
+		return checkErr
 	}
 	if op == "delete" {
 		return s.commitDocument(ctx, func() error {
 			if !check() {
-				return errMemory
+				return checkErr
 			}
 			return root.Remove(base)
 		})
 	}
 	data, err := io.ReadAll(io.LimitReader(in, int64(r.Limits.Scan)+1))
 	if err != nil || len(data) > r.Limits.Scan || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 || !check() {
-		return errMemory
+		return checkErr
 	}
 	temp := ".rio-" + newConversationID()
 	f, err := root.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
@@ -133,8 +138,10 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	if err == nil && op == "edit" {
 		if err = f.Chmod(original.Mode().Perm()); err == nil {
 			if accessID, e := memoryAccess(f); e != nil || accessID != protection {
-				err = errMemory
+				err = errDocumentProtection
 			}
+		} else {
+			err = errDocumentProtection
 		}
 	}
 	if err == nil {
@@ -143,14 +150,21 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	if err == nil {
 		err = f.Sync()
 	}
-	if closeErr := f.Close(); err != nil || closeErr != nil {
+	closeErr := f.Close()
+	if err == errDocumentProtection {
+		return err
+	}
+	if err != nil || closeErr != nil {
 		return errMemory
 	}
 	return s.commitDocument(ctx, func() error {
 		if !check() {
-			return errMemory
+			return checkErr
 		}
 		if accessID, err := documentAccess(root, temp, staged); err != nil || op == "edit" && accessID != protection {
+			if op == "edit" {
+				return errDocumentProtection
+			}
 			return errMemory
 		}
 		if op == "create" {

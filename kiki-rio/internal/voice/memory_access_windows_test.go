@@ -2,11 +2,15 @@ package voice
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
-	"golang.org/x/sys/windows"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestMemoryProtectedEdit(t *testing.T) {
@@ -33,7 +37,10 @@ func TestMemoryProtectedEdit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sourceCommand(t, name, false, "replacement", "edit", a.ID, sourceSnapshot(t, name).Revision, "guide.md", fmt.Sprintf("%x", sha256.Sum256(before)))
+	args := []string{"edit", a.ID, sourceSnapshot(t, name).Revision, "guide.md", fmt.Sprintf("%x", sha256.Sum256(before))}
+	if err := ManageSources(t.Context(), name, args, strings.NewReader("replacement"), io.Discard); !errors.Is(err, errDocumentProtection) {
+		t.Fatalf("expected safe refusal explaining file protection, got %v", err)
+	}
 	after, err := os.ReadFile(path)
 	if err != nil || string(before) != string(after) {
 		t.Fatal("restricted document changed")
