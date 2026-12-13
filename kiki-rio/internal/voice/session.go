@@ -355,6 +355,9 @@ func directTX4Context(routing object) bool {
 func (a *attachment) grantInput(c command) error {
 	a.admissionFailure = "definition_required"
 	if a.admit != nil && !a.admit(c) {
+		if a.admissionFailure == "operation_ended" {
+			return a.replyAndStatus(c, "not_ready", a.admissionFailure)
+		}
 		return a.reply(c, "not_ready", a.admissionFailure)
 	}
 	id := c.num("utterance_id")

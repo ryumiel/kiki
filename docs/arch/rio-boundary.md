@@ -330,6 +330,20 @@ The voice service owns [read-only Markdown lookup](../specs/rio-memory-sources.m
 [Operator registration](../../kiki-rio/README.md#read-only-markdown-sources)
 supplies local roots. Rio reads the Git commit or local file directly.
 No Module, Core transport or preference reader registers a source.
+Rio reports overlapping material at registration. Each lookup uses the
+selected source's own grant. A disabled registration has no authority over
+another source. Retained answers keep their original source dependencies.
+
+[Primary recovery](../../kiki-rio/internal/voice/memory_primary.go) keeps
+pending withdrawals in the host checkout's Git metadata, outside the
+searchable tree. Reconciliation advances a local generation before releasing
+the hold. Shared checkout results retain that generation so a delayed
+answer cannot skip the entire withdrawal. Only the configured branch supplies
+Primary context. A worker resolves Git commits before turn admission. Lookup
+and delivery share that snapshot. External edits retire dependent context
+before reuse on the next turn. Explicit withdrawals and grant changes stop
+affected delivery immediately. Synchronization and remote publication
+remain separate from recall.
 
 The [turn adapter](../../kiki-rio/internal/voice/memory_turn.go) adds eligible
 Memory proposals to a General or selected Activity definition. The
