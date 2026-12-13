@@ -52,8 +52,9 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	local := *s
 	local.Kind = "directory"
 	var original os.FileInfo
+	var protection string
 	stillAllowed := func(ctx context.Context) bool {
-		return ctx.Err() == nil && (s.common == "" || ref.valid()) && !insideFeedback(parent) && r.current()
+		return ctx.Err() == nil && s.rootBound() && (s.common == "" || ref.valid()) && !insideFeedback(parent) && r.current()
 	}
 	check := func() bool {
 		if !s.writable(false) || !stillAllowed(ctx) {
@@ -61,34 +62,49 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		}
 		access, cancel := context.WithTimeout(ctx, generationTimeout)
 		defer cancel()
-		if now, err := s.revision(access); err != nil || now != baseRevision {
-			return false
-		}
-		if real, err := filepath.EvalSymlinks(parent); err != nil || real != parent {
-			return false
-		}
-		if info, err := os.Stat(parent); err != nil || !os.SameFile(identity, info) {
-			return false
-		}
-		for p := parent; p != s.Root; p = filepath.Dir(p) {
-			if _, err := os.Lstat(filepath.Join(p, ".git")); !os.IsNotExist(err) {
+		if !s.checkChange(access, baseRevision, func() bool {
+			if real, err := filepath.EvalSymlinks(parent); err != nil || real != parent {
 				return false
 			}
-		}
-		info, err := root.Lstat(base)
-		if op == "create" {
-			return expected == "new" && os.IsNotExist(err) && stillAllowed(access)
-		}
-		if err != nil || os.SameFile(info, r.file) {
+			if info, err := os.Stat(parent); err != nil || !os.SameFile(identity, info) {
+				return false
+			}
+			for p := parent; p != s.Root; p = filepath.Dir(p) {
+				if _, err := os.Lstat(filepath.Join(p, ".git")); !os.IsNotExist(err) {
+					return false
+				}
+			}
+			info, err := root.Lstat(base)
+			if op == "create" {
+				return expected == "new" && os.IsNotExist(err) && stillAllowed(access)
+			}
+			if err != nil || os.SameFile(info, r.file) {
+				return false
+			}
+			if original == nil {
+				original = info
+			} else if !os.SameFile(original, info) || original.Mode() != info.Mode() {
+				return false
+			}
+			if op == "edit" {
+				accessID, err := documentAccess(root, base, original)
+				if err != nil || protection != "" && protection != accessID {
+					return false
+				}
+				protection = accessID
+			}
+			_, version, err := local.document(access, path, "", r.Limits.Scan)
+			return err == nil && version == expected
+		}) || !stillAllowed(access) {
 			return false
 		}
+		// Recheck cheap target metadata after the Git command. The final
+		// link for create already requires the destination to be absent.
 		if original == nil {
-			original = info
-		} else if !os.SameFile(original, info) || original.Mode() != info.Mode() {
-			return false
+			return true
 		}
-		_, version, err := local.document(access, path, "", r.Limits.Scan)
-		return err == nil && version == expected && stillAllowed(access)
+		now, err := root.Lstat(base)
+		return err == nil && os.SameFile(original, now) && original.Mode() == now.Mode() && original.Size() == now.Size() && original.ModTime().Equal(now.ModTime())
 	}
 	if !check() {
 		return errMemory
@@ -111,8 +127,18 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		return err
 	}
 	defer root.Remove(temp)
-	if _, err = f.Write(data); err == nil && op == "edit" {
-		err = f.Chmod(original.Mode().Perm())
+	// Compare actual access before exposing any replacement bytes. A new
+	// file can inherit broader permissions from the parent directory.
+	staged, err := f.Stat()
+	if err == nil && op == "edit" {
+		if err = f.Chmod(original.Mode().Perm()); err == nil {
+			if accessID, e := memoryAccess(f); e != nil || accessID != protection {
+				err = errMemory
+			}
+		}
+	}
+	if err == nil {
+		_, err = f.Write(data)
 	}
 	if err == nil {
 		err = f.Sync()
@@ -122,6 +148,9 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	}
 	return s.commitDocument(ctx, func() error {
 		if !check() {
+			return errMemory
+		}
+		if accessID, err := documentAccess(root, temp, staged); err != nil || op == "edit" && accessID != protection {
 			return errMemory
 		}
 		if op == "create" {
@@ -145,4 +174,31 @@ func (s *memorySource) commitDocument(ctx context.Context, publish func() error)
 		defer lock.Close()
 	}
 	return s.registry.commit(ctx, publish)
+}
+
+func (s *memorySource) checkChange(ctx context.Context, base string, fileOK func() bool) bool {
+	if !fileOK() {
+		return false
+	}
+	// External Git operations do not take the Rio lock. Resolve the live
+	// revision after the potentially slow working-file digest.
+	now, err := s.revision(ctx)
+	return err == nil && now == base && ctx.Err() == nil && s.writable(false)
+}
+
+func documentAccess(root *os.Root, name string, expected os.FileInfo) (string, error) {
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(expected, info) {
+		return "", errMemory
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	info, err = f.Stat()
+	if err != nil || !os.SameFile(info, expected) || !memorySingleLink(f, info) {
+		return "", errMemory
+	}
+	return memoryAccess(f)
 }

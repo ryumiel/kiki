@@ -20,3 +20,19 @@ func memoryFileID(file *os.File, info os.FileInfo) (string, error) {
 	}
 	return fmt.Sprintf("%d:%d", stat.Dev, stat.Ino), nil
 }
+
+func memoryAccess(f *os.File) (string, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || info.Mode() != info.Mode().Perm() {
+		return "", errMemory
+	}
+	acl, err := memoryAccessACL(f)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%d:%d:%o:%s", stat.Uid, stat.Gid, info.Mode().Perm(), acl), nil
+}

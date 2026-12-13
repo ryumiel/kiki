@@ -33,6 +33,7 @@ type memoryLimits struct {
 
 type memorySource struct {
 	configuredRoot string
+	unavailable    bool
 	registry       *memoryRegistry
 	ID             string `json:"id"`
 	Root           string `json:"root"`
@@ -100,7 +101,7 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := r.bindSources(ctx); err != nil {
+	if err := r.bindSources(ctx, false); err != nil {
 		return nil, err
 	}
 	r.snapshot(ctx, "", true)
@@ -180,50 +181,63 @@ func parseRegistry(name string, info fs.FileInfo, raw []byte) (*memoryRegistry, 
 	return r, nil
 }
 
-func (r *memoryRegistry) bindSources(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, generationTimeout)
-	defer cancel()
-	var err error
+func (r *memoryRegistry) bindSources(ctx context.Context, partial bool) error {
 	for _, s := range r.Sources {
-		// A disabled checkout may be offline. Validate its actual repository
-		// and aliases only when a new registration enables it.
 		if s.Disabled {
 			continue
 		}
-		s.registry = r
-		s.configuredRoot = filepath.Clean(s.Root)
-		s.Root, err = filepath.EvalSymlinks(s.configuredRoot)
-		if err != nil {
-			return errMemory
-		}
-		s.identity, err = os.Stat(s.Root)
-		if err != nil || !s.identity.IsDir() {
-			return errMemory
-		}
-		s.generation = newConversationID()
-		s.common, err = s.repository(ctx)
-		if err != nil {
-			return errMemory
-		}
-		if s.common != "" {
-			s.checkoutInfo, s.commonInfo = checkoutIdentity(s.Root, s.Kind == "directory")
-			expected, err := os.Stat(s.common)
-			if err != nil || s.commonInfo == nil || !os.SameFile(expected, s.commonInfo) {
-				return errMemory
+		if err := r.bindSource(ctx, s); err != nil {
+			if !partial || ctx.Err() != nil {
+				return err
 			}
-		}
-		if s.Kind == "primary" && s.Branch != "" {
-			if _, err = s.git(ctx, 128, "check-ref-format", "refs/heads/"+s.Branch); err != nil {
-				return errMemory
-			}
-			s.primary = &primaryStore{identity: s.commonInfo, registry: r}
-			if !s.checkoutBound() {
-				return errMemory
-			}
+			// A failed binding never acquires a grant. Keep it in the
+			// coverage calculation so a healthy lookup reports partial.
+			s.unavailable = true
 		}
 	}
 	r.detectOverlaps()
 	return nil
+}
+
+func (r *memoryRegistry) bindSource(ctx context.Context, s *memorySource) error {
+	if s.Disabled {
+		return errMemory
+	}
+	ctx, cancel := context.WithTimeout(ctx, generationTimeout)
+	defer cancel()
+	var err error
+	s.registry = r
+	s.configuredRoot = filepath.Clean(s.Root)
+	s.Root, err = filepath.EvalSymlinks(s.configuredRoot)
+	if err != nil {
+		return errMemory
+	}
+	s.identity, err = os.Stat(s.Root)
+	if err != nil || !s.identity.IsDir() {
+		return errMemory
+	}
+	s.generation = newConversationID()
+	s.common, err = s.repository(ctx)
+	if err != nil {
+		return errMemory
+	}
+	if s.common != "" {
+		s.checkoutInfo, s.commonInfo = checkoutIdentity(s.Root, s.Kind == "directory")
+		expected, err := os.Stat(s.common)
+		if err != nil || s.commonInfo == nil || !os.SameFile(expected, s.commonInfo) {
+			return errMemory
+		}
+	}
+	if s.Kind == "primary" && s.Branch != "" {
+		if _, err = s.git(ctx, 128, "check-ref-format", "refs/heads/"+s.Branch); err != nil {
+			return errMemory
+		}
+		s.primary = &primaryStore{identity: s.commonInfo, registry: r}
+		if !s.checkoutBound() {
+			return errMemory
+		}
+	}
+	return ctx.Err()
 }
 
 // Duplicate material is advisory. Lookup and recovery use the selected
@@ -234,7 +248,7 @@ func (r *memoryRegistry) detectOverlaps() {
 	for i, s := range r.Sources {
 		roots[i] = filepath.Clean(s.Root)
 		common[i] = s.commonInfo
-		if s.Disabled {
+		if s.identity == nil {
 			if real, err := filepath.EvalSymlinks(roots[i]); err == nil {
 				roots[i] = real
 				_, common[i] = checkoutIdentity(real, s.Kind == "directory")
@@ -309,7 +323,7 @@ func memoryPath(p string) bool {
 }
 
 func (s *memorySource) readable() bool {
-	if s.Disabled || s.registry != nil && !s.registry.current() {
+	if s.unavailable || s.Disabled || s.registry != nil && !s.registry.current() {
 		return false
 	}
 	if s.Kind == "primary" {

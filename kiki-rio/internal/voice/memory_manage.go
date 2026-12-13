@@ -38,7 +38,9 @@ func ManageSources(ctx context.Context, name string, args []string, in io.Reader
 	if len(args) < 2 {
 		return errSourceUsage
 	}
+	var selected int
 	if args[0] == "add" {
+		selected = len(r.Sources)
 		var src memorySource
 		if len(args) != 2 || !decodeMemory([]byte(args[1]), &src) {
 			return errSourceUsage
@@ -49,13 +51,14 @@ func ManageSources(ctx context.Context, name string, args []string, in io.Reader
 		if i < 0 {
 			return errMemory
 		}
+		selected = i
 		src := r.Sources[i]
 		switch args[0] {
 		case "create", "edit", "delete":
 			if len(args) != 5 || args[2] != r.Revision {
 				return errSourceUsage
 			}
-			if err := r.bindSources(ctx); err != nil {
+			if err := r.bindSource(ctx, src); err != nil {
 				return err
 			}
 			return r.changeDocument(ctx, src, args[0], args[3], args[4], in)
@@ -102,10 +105,13 @@ func ManageSources(ctx context.Context, name string, args []string, in io.Reader
 		// and permission changes must remain possible with an offline root.
 		if args[0] == "add" || args[0] == "enable" {
 			if args[0] == "add" {
-				candidate.Sources[len(candidate.Sources)-1].Disabled = false
+				candidate.Sources[selected].Disabled = false
 			}
-			if err := candidate.bindSources(ctx); err != nil {
+			if err := candidate.bindSource(ctx, candidate.Sources[selected]); err != nil {
 				return err
+			}
+			if args[0] == "add" {
+				candidate.detectOverlaps()
 			}
 		}
 		if ctx.Err() != nil || !r.current() {
@@ -145,7 +151,7 @@ func (r *memoryRegistry) commit(ctx context.Context, publish func() error) error
 }
 
 func (s *memorySource) writable(autonomous bool) bool {
-	if s.registry == nil || !s.registry.current() || s.Disabled || s.Permission != "read_write" {
+	if s.unavailable || s.registry == nil || !s.registry.current() || s.Disabled || s.Permission != "read_write" {
 		return false
 	}
 	if s.Kind == "primary" {

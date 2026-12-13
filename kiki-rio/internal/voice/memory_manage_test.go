@@ -709,3 +709,67 @@ func TestMemoryPinnedRootIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestMemoryIndependentOfflineReload(t *testing.T) {
+	a, b, c := memoryStation(t, "a", "withdraw"), memoryStation(t, "b", "offline"), memoryStation(t, "c", "healthy")
+	c.Permission = "read_write"
+	name := memoryConfig(t, a, b, c)
+	old := sourceSnapshot(t, name)
+	if err := os.Rename(b.Root, filepath.Join(t.TempDir(), "away")); err != nil {
+		t.Fatal(err)
+	}
+	sourceCommand(t, name, true, "", "disable", a.ID)
+	if old.current() {
+		t.Fatal("old policy still valid")
+	}
+	next, err := reloadMemory(t.Context(), name)
+	if err != nil {
+		t.Errorf("reload rejected healthy source: %v", err)
+	} else {
+		m := next.lookup("")
+		if m == nil || !m.incomplete || len(m.sources) != 1 || m.sources[0].ID != c.ID {
+			t.Fatal("wrong partial coverage")
+		}
+		if hits := m.call(t.Context(), "memory_search", `{"query":"healthy"}`)["matches"].([]memoryHit); len(hits) != 1 || hits[0].Source != c.ID {
+			t.Fatal("healthy search failed")
+		}
+	}
+	var list memoryRegistry
+	if err := json.Unmarshal([]byte(sourceCommand(t, name, true, "", "list")), &list); err != nil {
+		t.Fatal(err)
+	}
+	sourceCommand(t, name, false, "denied", "create", a.ID, list.Revision, "new.md", "new")
+	sourceCommand(t, name, true, "allowed", "create", c.ID, list.Revision, "new.md", "new")
+	sourceCommand(t, name, true, "", "enable", a.ID)
+	memoryWrite(t, name, "{")
+	if _, err := reloadMemory(t.Context(), name); err == nil {
+		t.Fatal("malformed registry loaded")
+	}
+}
+
+func TestMemoryLiveRevisionAfterDigest(t *testing.T) {
+	a := primaryFixture(t)
+	a.Kind, a.Branch, a.Permission = "git", "", "read_write"
+	s := memoryFixture(t, a).Sources[0]
+	base := memoryGit(t, a.Root, "rev-parse", "HEAD")
+	path := filepath.Join(a.Root, "guide.md")
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := false
+	ok := s.checkChange(t.Context(), base, func() bool {
+		local := *s
+		local.Kind = "directory"
+		_, digest, err := local.document(t.Context(), "guide.md", "", 1<<20)
+		if err != nil || digest != fmt.Sprintf("%x", sha256.Sum256(original)) {
+			t.Fatal("digest mismatch")
+		}
+		memoryGit(t, a.Root, "commit", "--allow-empty", "-qm", "advance")
+		changed = true
+		return true
+	})
+	if !changed || ok {
+		t.Fatal("accepted a revision that advanced at the file check")
+	}
+}

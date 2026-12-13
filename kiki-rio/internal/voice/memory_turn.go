@@ -344,7 +344,7 @@ func (s *voiceService) watchMemoryTicks(r *memoryRegistry, ticks <-chan time.Tim
 			return
 		case <-ticks:
 			if !r.current() {
-				next, err := loadMemory(s.ctx, r.config)
+				next, err := reloadMemory(s.ctx, r.config)
 				if err == nil && next.current() {
 					if !s.post(s.ctx, next) {
 						return
@@ -354,4 +354,16 @@ func (s *voiceService) watchMemoryTicks(r *memoryRegistry, ticks <-chan time.Tim
 			}
 		}
 	}
+}
+
+func reloadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
+	r, err := readRegistrations(name)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.bindSources(ctx, true); err != nil {
+		return nil, err
+	}
+	r.snapshot(ctx, "", true)
+	return r, nil
 }

@@ -88,7 +88,13 @@ retrying. Register its new path if the old path is no longer valid.
 ## Recover
 
 If a root goes offline, list the stored registrations and disable or remove
-that ID. Restore the mount before enabling it again. If a revision or hash
+that ID. During a reload, Rio withholds inaccessible sources and reports
+partial coverage for affected lookups. Other healthy sources remain usable.
+Startup still requires all enabled roots to pass validation. Restore the
+mount and run Enable to revalidate that source.
+
+Rio refuses edits when it cannot preserve the original file access rules.
+Use your local editor to preserve custom permissions. If a revision or hash
 check fails, inspect both the registry and file before retrying. Restore
 unwanted content changes from your backup. If a crash leaves an empty
 `.lock` directory beside the registry, verify no source command is running

@@ -19,3 +19,15 @@ func memoryFileID(file *os.File, info os.FileInfo) (string, error) {
 	}
 	return fmt.Sprintf("%d:%d:%d", id.VolumeSerialNumber, id.FileIndexHigh, id.FileIndexLow), nil
 }
+
+func memoryAccess(f *os.File) (string, error) {
+	sd, err := windows.GetSecurityInfo(windows.Handle(f.Fd()), windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|windows.GROUP_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return "", err
+	}
+	descriptor := sd.String()
+	if descriptor == "" {
+		return "", errMemory
+	}
+	return descriptor, nil
+}

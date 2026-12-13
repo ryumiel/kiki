@@ -43,6 +43,9 @@ as reference material while reporting that current state is unknown.
 Enable revalidates the selected source. Registry replacement retires old
 results even if a registration returns with the same ID. Explicit writes
 check the live checkout and file state independently of turn snapshots.
+During reload, an inaccessible root leaves coverage incomplete without
+blocking access through other healthy registrations. A malformed policy
+cannot replace the registry or restore a withdrawn grant.
 
 Read Only is the default. Read Write also permits explicit creation, editing
 and deletion of Markdown. Several sources can be writable. Each Secondary
