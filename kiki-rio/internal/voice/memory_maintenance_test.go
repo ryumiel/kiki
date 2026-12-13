@@ -1194,6 +1194,19 @@ func TestMaintenanceIndependentFilename(t *testing.T) {
 	sourceCommand(t, r.config, true, "Linked edit\n", "edit", "linked", r.Revision, "guide.md", linkedVersion)
 	primarySearch(t, r, "Linked edit", 1)
 	primarySearch(t, r, "Updated note", 2)
+	// The pending file still belongs to its original checkout after
+	// a registration change. The CLI reads only the selected source.
+	next := memoryConfig(t, &memorySource{ID: "other", Kind: "primary", Branch: "main", Root: linked, Permission: "read_write"}, r.Sources[2], r.Sources[3])
+	config, err := readRegistrations(next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceCommand(t, next, false, "Overwrite", "edit", "same", config.Revision, "guide.md", targetVersion)
+	_, version, err = r.Sources[3].document(t.Context(), "guide.md", "", 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceCommand(t, next, true, "Still independent", "edit", "linked", config.Revision, "guide.md", version)
 }
 
 func TestMaintenanceMixedAnswerAdvance(t *testing.T) {

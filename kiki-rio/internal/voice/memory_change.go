@@ -270,7 +270,8 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		return ctx.Err() == nil && s.rootBound() && (s.common == "" || ref.valid()) && !insideFeedback(parent) && r.current()
 	}
 	check := func() bool {
-		w, err := s.withdrawalState()
+		record, err := s.withdrawalDetails()
+		w := record.Change
 		if err != nil || !s.writable(false) || !stillAllowed(ctx) {
 			return false
 		}
@@ -285,17 +286,9 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 				return false
 			}
 			if target == w.Path || runtime.GOOS == "windows" && strings.EqualFold(target, w.Path) {
-				// A linked worktree shares the journal, but has its own
-				// working files. Verify the two checkout identities directly.
-				distinct := false
-				for _, src := range r.Sources {
-					if src.Kind == "primary" {
-						admin, common := checkoutIdentity(src.Root, false)
-						distinct = admin != nil && common != nil && os.SameFile(common, s.commonInfo) && !os.SameFile(admin, s.checkoutInfo)
-						break
-					}
-				}
-				if !distinct {
+				// Use the accepting checkout even after a registration
+				// change. Older records cannot prove a distinct target.
+				if key := s.checkoutKey(); key == "" || record.Checkout == "" || record.Checkout == key {
 					return false
 				}
 			}

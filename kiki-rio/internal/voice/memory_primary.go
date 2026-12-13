@@ -245,12 +245,29 @@ type primaryWithdrawal struct {
 // Keep a torn record or a corrupted target from authorizing a retry.
 type withdrawalRecord struct {
 	Change   primaryWithdrawal
+	Checkout string `json:",omitempty"`
 	Checksum [sha256.Size]byte
 }
 
-func (w primaryWithdrawal) record() withdrawalRecord {
+// Git names each linked checkout's administrative directory uniquely
+// within the common directory. The main checkout uses the common directory.
+func (s *memorySource) checkoutKey() string {
+	if s.checkoutInfo == nil || s.commonInfo == nil {
+		return ""
+	}
+	if os.SameFile(s.checkoutInfo, s.commonInfo) {
+		return "."
+	}
+	return memoryDigest("linked", s.checkoutInfo.Name())
+}
+
+func (w primaryWithdrawal) record(checkout string) withdrawalRecord {
 	data, _ := json.Marshal(w)
-	return withdrawalRecord{w, sha256.Sum256(data)}
+	// Keep the original checksum for records created before checkout binding.
+	if checkout != "" {
+		data = append(data, checkout...)
+	}
+	return withdrawalRecord{Change: w, Checkout: checkout, Checksum: sha256.Sum256(data)}
 }
 
 func syncPrimaryDirectory(path string) error {
@@ -311,7 +328,7 @@ func (s *memorySource) withdrawLocked(ctx context.Context, base, path, replaceme
 	defer os.Remove(f.Name())
 	defer f.Close()
 	s.primary.observe("marker-created")
-	err = json.NewEncoder(f).Encode(w.record())
+	err = json.NewEncoder(f).Encode(w.record(s.checkoutKey()))
 	if err == nil {
 		err = f.Sync()
 	}
@@ -342,23 +359,28 @@ func (s *memorySource) pending() (primaryWithdrawal, error) {
 
 // A Secondary must honor withdrawal even if Primary has been disabled.
 func (s *memorySource) withdrawalState() (primaryWithdrawal, error) {
-	var w primaryWithdrawal
+	record, err := s.withdrawalDetails()
+	return record.Change, err
+}
+
+func (s *memorySource) withdrawalDetails() (withdrawalRecord, error) {
+	var empty withdrawalRecord
 	if s.common == "" {
-		return w, nil
+		return empty, nil
 	}
 	data, err := s.metadata(pendingName, 64<<10)
 	if os.IsNotExist(err) {
-		return w, nil
+		return empty, nil
 	}
 	var record withdrawalRecord
-	if err != nil || json.Unmarshal(data, &record) != nil || record != record.Change.record() {
-		return w, errMemory
+	if err != nil || json.Unmarshal(data, &record) != nil || record != record.Change.record(record.Checkout) {
+		return empty, errMemory
 	}
-	w = record.Change
+	w := record.Change
 	if w.Branch == "" || !memoryPath(w.Path) || !primaryPath(w.Path) || w.Original == "" || w.Base == "" {
-		return primaryWithdrawal{}, errMemory
+		return empty, errMemory
 	}
-	return w, nil
+	return record, nil
 }
 
 // The publisher must still perform a conditional remote update. This local
