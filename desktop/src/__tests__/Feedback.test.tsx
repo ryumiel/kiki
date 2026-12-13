@@ -3,80 +3,201 @@ import { afterEach, expect, it, vi } from "vitest";
 import { Feedback } from "../components/Feedback";
 import { FrontendShell } from "../components/FrontendShell";
 import { MarkdownInspector } from "../components/MarkdownInspector";
+import type { FeedbackReply } from "../contracts/FeedbackReply";
 import { markdownInspector } from "../core/deploymentApi";
-import { beginFeedback, listFeedback, saveFeedback } from "../core/feedback";
+import { rioFeedback } from "../core/feedback";
 
-vi.mock("../core/feedback", () => ({
-  beginFeedback: vi.fn(),
-  listFeedback: vi.fn(),
-  saveFeedback: vi.fn(),
-}));
+vi.mock("../core/feedback", () => ({ rioFeedback: vi.fn() }));
 vi.mock("../core/deploymentApi", () => ({ markdownInspector: vi.fn() }));
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  vi.unstubAllGlobals();
 });
-
+const ready: FeedbackReply = {
+  connection: "epoch-A",
+  host: "Rio A",
+  conversation: "chat-A",
+  result: "ready",
+  reason: null,
+  record_id: null,
+  markdown: null,
+  sha256: null,
+  items: [],
+  next_cursor: null,
+  uncertain: false,
+  status_check: false,
+  voice: null,
+  voice_record: null,
+  voice_check: false,
+};
+const api = vi.mocked(rioFeedback);
+function open(role: string) {
+  render(
+    <FrontendShell
+      native={{ kind: "unavailable", reason: "offline" }}
+      conversation={() => null}
+      runtimeTools={role === "Integration" ? () => null : undefined}
+      feedback={<Feedback />}
+    />,
+  );
+  fireEvent.click(screen.getByText("Report a problem", { selector: "button" }));
+}
 it.each([
   "Frontend",
   "Integration",
-])("keeps the %s offline draft and native ID through a lost reply", async (role) => {
-  const receipt = {
-    record_id: "native-id",
-    path: "local/native-id.md",
-    sha256: "abc",
-    bytes: 88,
-  };
-  vi.mocked(listFeedback)
-    .mockResolvedValueOnce([])
-    .mockResolvedValue([receipt]);
-  vi.mocked(beginFeedback).mockResolvedValue(receipt.record_id);
-  vi.mocked(saveFeedback)
-    .mockRejectedValueOnce(new Error("Lost reply"))
-    .mockResolvedValue(receipt);
-  const open = () => {
-    const ui = render(
-      <FrontendShell
-        native={{ kind: "unavailable", reason: "offline" }}
-        conversation={() => null}
-        runtimeTools={role === "Integration" ? () => null : undefined}
-        feedback={<Feedback />}
-      />,
-    );
-    fireEvent.click(
-      screen.getByText("Report a problem", { selector: "button" }),
-    );
-    return ui;
-  };
-  const ui = open();
-  fireEvent.change(screen.getByLabelText("Title"), {
+])("submits a form and copies exact inert Markdown in %s", async (role) => {
+  const markdown = "# Title\n\n<script>test</script>  \n";
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  api.mockImplementation(async (action) => {
+    if (action === "Inspect") return ready;
+    if (typeof action === "object" && "Submit" in action)
+      return { ...ready, result: "saved", record_id: "id" };
+    if (typeof action === "object" && "List" in action)
+      return {
+        ...ready,
+        result: "ok",
+        items: [{ title: "Title A", created_at: "today", record_id: "id" }],
+      };
+    return {
+      ...ready,
+      result: "ok",
+      markdown,
+      record_id: "id",
+      sha256: "digest",
+    };
+  });
+  open(role);
+  fireEvent.change(await screen.findByLabelText("Title"), {
     target: { value: "Title A" },
   });
   fireEvent.change(screen.getByLabelText("What happened?"), {
     target: { value: "Details" },
   });
-  await screen.findByRole("button", { name: "Save locally" });
-  fireEvent.click(screen.getByText("Save locally"));
-  expect((await screen.findByRole("alert")).textContent).toContain(
-    "Lost reply",
+  fireEvent.click(screen.getByText("Submit to Rio"));
+  await screen.findByText(/Saved on Rio/);
+  expect(api).toHaveBeenCalledWith(
+    {
+      Submit: {
+        title: "Title A",
+        observation: "Details",
+        expected: null,
+        steps: null,
+        corrects: null,
+      },
+    },
+    "epoch-A",
   );
-  expect(screen.queryByText(/Saved locally/)).toBeNull();
-  fireEvent.click(screen.getByText("DCS observation"));
-  fireEvent.click(screen.getByText("Report a problem", { selector: "button" }));
-  expect(screen.getByDisplayValue("Details")).toBeTruthy();
-  fireEvent.click(screen.getByText("Retry local save"));
-  await screen.findByText(/Saved locally/);
-  expect(beginFeedback).toHaveBeenCalledTimes(1);
-  expect(vi.mocked(saveFeedback).mock.calls[1]).toEqual(
-    vi.mocked(saveFeedback).mock.calls[0],
-  );
-  ui.unmount();
-  open();
-  const handoff =
-    await screen.findByLabelText<HTMLTextAreaElement>("External handoff");
-  expect(handoff.value).toContain(receipt.path);
-  expect(handoff.value).toContain(receipt.sha256);
+  fireEvent.click(screen.getByText("Browse reports"));
+  fireEvent.click(await screen.findByText(/Title A · today/));
+  await screen.findByText("digest");
+  expect(document.querySelector("pre")?.textContent).toBe(markdown);
+  expect(writeText).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Copy original Markdown"));
+  await screen.findByText("Original Markdown copied.");
+  expect(writeText).toHaveBeenCalledWith(markdown);
   expect(markdownInspector).not.toHaveBeenCalled();
+});
+it.each([
+  "offline",
+  "revoked",
+  "unsupported",
+])("prevents authoring when %s", async (result) => {
+  api.mockResolvedValue({ ...ready, result });
+  open("Integration");
+  const explanation = {
+    offline: /connect to a paired Rio/i,
+    revoked: /rejected this pairing/i,
+    unsupported: /does not support shared Feedback/i,
+  };
+  await screen.findByText(explanation[result as keyof typeof explanation]);
+  expect(screen.queryByText("Submit to Rio")).toBeNull();
+  expect(api.mock.calls.every(([op]) => op === "Inspect")).toBe(true);
+});
+it("checks an uncertain operation without replaying its contents", async () => {
+  api
+    .mockResolvedValueOnce({ ...ready, uncertain: true })
+    .mockResolvedValue({ ...ready, result: "saved", record_id: "original" });
+  open("Frontend");
+  fireEvent.click(await screen.findByText("Check submission status"));
+  await screen.findByText(/Saved on Rio · original/);
+  expect(api).toHaveBeenLastCalledWith("Status", "epoch-A");
+});
+it("keeps an ambiguous form locked until status confirms its original", async () => {
+  api.mockImplementation(async (action) => {
+    if (action === "Inspect") return ready;
+    if (action === "Status")
+      return { ...ready, result: "saved", record_id: "first" };
+    return {
+      ...ready,
+      result: "error",
+      reason: "unavailable",
+      uncertain: true,
+    };
+  });
+  open("Integration");
+  fireEvent.change(await screen.findByLabelText("Title"), {
+    target: { value: "Panel" },
+  });
+  fireEvent.change(screen.getByLabelText("What happened?"), {
+    target: { value: "Blank" },
+  });
+  fireEvent.click(screen.getByText("Submit to Rio"));
+  await screen.findByRole("alert");
+  expect(screen.getByText("Submit to Rio").matches(":disabled")).toBe(true);
+  fireEvent.click(screen.getByText("Check submission status"));
+  await screen.findByText(/Saved on Rio · first/);
+  expect(screen.queryByDisplayValue("Blank")).toBeNull();
+  expect(
+    api.mock.calls.filter(([a]) => typeof a === "object" && "Submit" in a),
+  ).toHaveLength(1);
+});
+
+it("retires a clarification when another client restarts conversation", async () => {
+  let current = ready;
+  api.mockImplementation(async (action) =>
+    action === "Inspect" ? current : { ...ready, result: "needs_observation" },
+  );
+  open("Integration");
+  fireEvent.change(await screen.findByLabelText("Message"), {
+    target: { value: "Report this" },
+  });
+  fireEvent.click(screen.getByText("Send message"));
+  await screen.findByText(/Reply in the same conversation/);
+  fireEvent.change(screen.getByLabelText("Message"), {
+    target: { value: "Earlier clarification" },
+  });
+  current = { ...ready, conversation: "chat-B" };
+  await screen.findByText(/conversation changed/i, {}, { timeout: 2500 });
+  expect(screen.queryByDisplayValue("Earlier clarification")).toBeNull();
+  expect(screen.queryByText(/Reply in the same conversation/)).toBeNull();
+  expect(screen.getByText("Send message").matches(":disabled")).toBe(true);
+});
+
+it("keeps model input separate and clears stale data on host replacement", async () => {
+  let current = ready;
+  api.mockImplementation(async (action) =>
+    action === "Inspect"
+      ? current
+      : { ...ready, result: "error", reason: "unavailable" },
+  );
+  open("Frontend");
+  fireEvent.change(await screen.findByLabelText("Message"), {
+    target: { value: "Something broke" },
+  });
+  fireEvent.click(screen.getByText("Send message"));
+  await screen.findByRole("alert");
+  expect(api).toHaveBeenLastCalledWith(
+    { Text: { conversation: "chat-A", text: "Something broke" } },
+    "epoch-A",
+  );
+  current = { ...ready, connection: "epoch-B", host: "Rio B" };
+  await screen.findByText("Rio B", {}, { timeout: 2500 });
+  expect(screen.queryByDisplayValue("Something broke")).toBeNull();
+  expect(
+    api.mock.calls.filter(([action]) => action !== "Inspect"),
+  ).toHaveLength(1);
 });
 
 it("hides an earlier private summary immediately on revoke and owner replacement", async () => {

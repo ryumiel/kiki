@@ -606,9 +606,7 @@ fn run_product_with_runtime(
         })
         .invoke_handler({
             let runtime_handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
-                feedback::begin_feedback,
-                feedback::save_feedback,
-                feedback::list_feedback,
+                feedback::rio_feedback,
                 bootstrap::get_bootstrap,
                 bootstrap::save_deployment_mode,
                 client::get_client_snapshot,
@@ -643,6 +641,8 @@ fn run_product_with_runtime(
                 settings::settings_action,
                 settings::get_settings,
                 settings::configuration_read,
+                settings::general_settings_target,
+                settings::general_settings_request,
                 settings::conversation_prompt_settings,
                 settings::configuration_update,
                 settings::configuration_application_state,

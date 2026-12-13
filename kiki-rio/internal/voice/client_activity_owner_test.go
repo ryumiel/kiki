@@ -402,7 +402,7 @@ func TestProtectedRealtimeFencesGeneralCaptureAcrossActivitySelection(t *testing
 			voice := attachActivityFixture(t, listener, false, true, baseDefinitionFeature)
 			owner := attachOwnerFixture(t, listener, name == "driven")
 			baseRequest(voice.peer, voice.conversation, 12, "register", "ok",
-				object{"definition": baseDefinitionFixture("inert General", "")})
+				object{"definition": baseDefinitionFixture("", "")})
 			voice.startVoice()
 			active := voice.until("status", object{"reason": "operation_started"})["operation_id"]
 

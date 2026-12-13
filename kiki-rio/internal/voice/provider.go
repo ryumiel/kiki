@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/general"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
@@ -31,6 +32,7 @@ type providerFact struct {
 	edit        historyEdit
 	afterWrite  bool
 	tool        *dcsToolCall
+	endCall     string
 	clockCall   string
 	program     *savedProgramProposal
 	reliableASR bool
@@ -88,6 +90,7 @@ type providerActionID struct {
 }
 
 type providerAction struct {
+	general        *general.Snapshot
 	memory         *memoryTurn
 	memoryEnabled  bool
 	memorySequence uint8
@@ -110,6 +113,7 @@ type providerAction struct {
 	dcsResultSequence uint8
 	clockTool         object
 	clockResult       *realtimeToolReply
+	feedbackTool      object
 	rioTools          []object
 	timerTools        bool
 	rioResult         *realtimeToolReply

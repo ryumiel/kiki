@@ -7,6 +7,16 @@
   max-width: 52rem;
   line-height: 1.5;
 }
+.feedback pre {
+  white-space: pre-wrap;
+  padding: 1rem;
+  background: #121c28;
+}
+.feedback legend {
+  font-weight: 600;
+  margin: 1rem 0;
+  font-size: 1.2rem;
+}
 .feedback fieldset {
   border: 0;
   padding: 0;

@@ -32,30 +32,33 @@ type memoryLimits struct {
 }
 
 type memorySource struct {
+	configuredRoot string
+	registry       *memoryRegistry
 	ID             string `json:"id"`
 	Root           string `json:"root"`
 	Kind           string `json:"kind"`
 	Activity       string `json:"activity"`
 	Prefix         string `json:"prefix"`
-	Branch         string `json:"branch,omitempty"`
-	Disabled       bool   `json:"disabled"`
+	Disabled       bool   `json:"disabled,omitempty"`
 	Permission     string `json:"permission,omitempty"`
+	Branch         string `json:"branch,omitempty"`
+	primary        *primaryStore
 	generation     string
-	configuredRoot string
 	identity       fs.FileInfo
 	common         string
-	registry       *memoryRegistry
+	commonInfo     fs.FileInfo
+	checkoutInfo   fs.FileInfo
 }
 
 type memoryRegistry struct {
-	Sources  []*memorySource `json:"sources"`
-	Limits   memoryLimits    `json:"limits"`
-	Revision string          `json:"revision,omitempty"`
-	config   string
-	file     fs.FileInfo
-	retired  atomic.Bool
-	snapshot string
-	overlaps [][2]string
+	Revision     string `json:"revision,omitempty"`
+	configDigest string
+	Sources      []*memorySource `json:"sources"`
+	Limits       memoryLimits    `json:"limits"`
+	config       string
+	file         fs.FileInfo
+	retired      atomic.Bool
+	overlaps     [][2]string
 }
 
 // Go's JSON struct binding folds names even with DisallowUnknownFields.
@@ -100,6 +103,7 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 	if err := r.bindSources(ctx); err != nil {
 		return nil, err
 	}
+	r.snapshot(ctx, "", true)
 	return r, nil
 }
 
@@ -132,8 +136,8 @@ func readRegistrations(name string) (*memoryRegistry, error) {
 	digest := sha256.New()
 	fmt.Fprintf(digest, "%s:%d:", identity, info.ModTime().UnixNano())
 	digest.Write(raw)
-	r.snapshot = hex.EncodeToString(digest.Sum(nil))
-	r.Revision = r.snapshot
+	r.configDigest = hex.EncodeToString(digest.Sum(nil))
+	r.Revision = r.configDigest
 	return r, nil
 }
 
@@ -181,14 +185,12 @@ func (r *memoryRegistry) bindSources(ctx context.Context) error {
 	defer cancel()
 	var err error
 	for _, s := range r.Sources {
+		// A disabled checkout may be offline. Validate its actual repository
+		// and aliases only when a new registration enables it.
 		if s.Disabled {
 			continue
 		}
-		if s.Branch != "" {
-			if _, err := s.git(ctx, 128, "check-ref-format", "refs/heads/"+s.Branch); err != nil {
-				return errMemory
-			}
-		}
+		s.registry = r
 		s.configuredRoot = filepath.Clean(s.Root)
 		s.Root, err = filepath.EvalSymlinks(s.configuredRoot)
 		if err != nil {
@@ -199,72 +201,49 @@ func (r *memoryRegistry) bindSources(ctx context.Context) error {
 			return errMemory
 		}
 		s.generation = newConversationID()
-		s.registry = r
 		s.common, err = s.repository(ctx)
 		if err != nil {
 			return errMemory
 		}
+		if s.common != "" {
+			s.checkoutInfo, s.commonInfo = checkoutIdentity(s.Root, s.Kind == "directory")
+			expected, err := os.Stat(s.common)
+			if err != nil || s.commonInfo == nil || !os.SameFile(expected, s.commonInfo) {
+				return errMemory
+			}
+		}
+		if s.Kind == "primary" && s.Branch != "" {
+			if _, err = s.git(ctx, 128, "check-ref-format", "refs/heads/"+s.Branch); err != nil {
+				return errMemory
+			}
+			s.primary = &primaryStore{identity: s.commonInfo, registry: r}
+			if !s.checkoutBound() {
+				return errMemory
+			}
+		}
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	r.detectOverlaps(ctx)
+	r.detectOverlaps()
 	return nil
 }
 
 // Duplicate material is advisory. Lookup and recovery use the selected
 // registration's own identity and grants, never this list.
-func (r *memoryRegistry) detectOverlaps(ctx context.Context) {
+func (r *memoryRegistry) detectOverlaps() {
 	roots := make([]string, len(r.Sources))
-	disabled := false
+	common := make([]fs.FileInfo, len(r.Sources))
 	for i, s := range r.Sources {
 		roots[i] = filepath.Clean(s.Root)
+		common[i] = s.commonInfo
 		if s.Disabled {
-			disabled = true
 			if real, err := filepath.EvalSymlinks(roots[i]); err == nil {
 				roots[i] = real
-			}
-		}
-	}
-	// Enabled checkouts can identify a disabled linked worktree without
-	// running Git in a disabled source. Offline registrations keep their path.
-	linked := make(map[string][]string)
-	if disabled {
-		for _, s := range r.Sources {
-			if s.Disabled || s.common == "" {
-				continue
-			}
-			if _, ok := linked[s.common]; ok {
-				continue
-			}
-			data, err := s.git(ctx, 1<<20, "worktree", "list", "--porcelain", "-z")
-			if err != nil {
-				continue
-			}
-			for field := range bytes.SplitSeq(data, []byte{0}) {
-				if path, ok := strings.CutPrefix(string(field), "worktree "); ok {
-					linked[s.common] = append(linked[s.common], filepath.FromSlash(path))
-				}
+				_, common[i] = checkoutIdentity(real, s.Kind == "directory")
 			}
 		}
 	}
 	for i, s := range r.Sources {
 		for j, other := range r.Sources[:i] {
-			shared := s.common != "" && other.common != "" && memoryOverlap(s.common, other.common)
-			if !shared && (s.Disabled || other.Disabled) {
-				for _, path := range linked[s.common] {
-					if memoryOverlap(path, roots[j]) {
-						shared = true
-						break
-					}
-				}
-				for _, path := range linked[other.common] {
-					if memoryOverlap(path, roots[i]) {
-						shared = true
-						break
-					}
-				}
-			}
+			shared := common[i] != nil && common[j] != nil && os.SameFile(common[i], common[j])
 			if shared || memoryOverlap(roots[i], roots[j]) {
 				r.overlaps = append(r.overlaps, [2]string{other.ID, s.ID})
 			}
@@ -329,8 +308,19 @@ func memoryPath(p string) bool {
 	return true
 }
 
+func (s *memorySource) readable() bool {
+	if s.Disabled || s.registry != nil && !s.registry.current() {
+		return false
+	}
+	if s.Kind == "primary" {
+		return s.primary != nil && !s.primary.failed.Load()
+	}
+	// Re-registering the same checkout as a reference must not bypass a hold.
+	return s.common == "" || s.unblocked()
+}
+
 func (s *memorySource) permits(p string) bool {
-	return !s.Disabled && s.Kind != "primary" && memoryPath(p) && strings.EqualFold(filepath.Ext(p), ".md") && (s.Prefix == "" || strings.HasPrefix(p, s.Prefix+"/"))
+	return s.readable() && (s.Kind != "primary" || primaryPath(p)) && memoryPath(p) && strings.EqualFold(filepath.Ext(p), ".md") && (s.Prefix == "" || strings.HasPrefix(p, s.Prefix+"/"))
 }
 
 func (s *memorySource) git(ctx context.Context, limit int, args ...string) ([]byte, error) {
@@ -390,7 +380,7 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 		if e != nil || resolved != objects {
 			return "", errMemory
 		}
-		if s.Kind == "git" && !memoryObjectStore(ctx, objects) {
+		if !memoryObjectStore(ctx, objects) {
 			return "", errMemory
 		}
 		if _, e = os.Lstat(filepath.Join(objects, "info", "alternates")); !os.IsNotExist(e) {
@@ -409,7 +399,7 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 }
 
 func (s *memorySource) revision(ctx context.Context) (string, error) {
-	if s.Disabled || s.registry != nil && !s.registry.current() {
+	if !s.readable() || s.primary != nil && !s.unblocked() {
 		return "", errMemory
 	}
 	if ctx.Err() != nil {
@@ -422,28 +412,78 @@ func (s *memorySource) revision(ctx context.Context) (string, error) {
 		}
 	}
 	info, err := os.Stat(s.Root)
-	if err != nil || !os.SameFile(info, s.identity) || s.Kind == "primary" {
+	if err != nil || !os.SameFile(info, s.identity) {
 		return "", errMemory
 	}
-	if common, err := s.repository(ctx); err != nil || common != s.common {
+	if common, err := s.repository(ctx); err != nil || common != s.common || common != "" && !s.checkoutBound() {
 		return "", errMemory
 	}
 	if s.Kind == "directory" {
 		return "", nil
 	}
-	data, err := s.git(ctx, 128, "rev-parse", "--verify", "HEAD^{commit}")
-	rev := strings.TrimSpace(string(data))
-	if _, e := hex.DecodeString(rev); err != nil || e != nil || len(rev) != 40 && len(rev) != 64 {
+	rev, err := s.resolveCommit(ctx)
+	if err != nil || !s.readable() || s.primary != nil && !s.unblocked() {
 		return "", errMemory
 	}
 	return rev, nil
 }
 
+func (s *memorySource) resolveCommit(ctx context.Context) (string, error) {
+	args := []string{"rev-parse", "--verify", "HEAD^{commit}"}
+	if s.primary != nil {
+		// Revision disambiguation can fall back to a tag named refs/heads/X
+		// when the actual branch X is absent. Require the literal branch.
+		args = []string{"show-ref", "--verify", "--hash", "refs/heads/" + s.Branch}
+	}
+	data, err := s.git(ctx, 128, args...)
+	rev := strings.TrimSpace(string(data))
+	if _, e := hex.DecodeString(rev); err != nil || e != nil || len(rev) != 40 && len(rev) != 64 {
+		return "", errMemory
+	}
+	if s.primary != nil {
+		kind, err := s.git(ctx, 128, "cat-file", "-t", rev)
+		if err != nil || strings.TrimSpace(string(kind)) != "commit" {
+			return "", errMemory
+		}
+	}
+	return rev, nil
+}
+
+// A directory source may predate the Outbox or point directly at one
+// installation. Check the live directory identity on traversal and read,
+// including when a configured parent resolves through a filesystem alias.
+func insideFeedback(dir string) bool {
+	// The configuration root can move or be unavailable after a restart.
+	// A host ledger still identifies a private store under its original path.
+	var private os.FileInfo
+	if root := feedbackRoot(); root != "" {
+		private, _ = os.Stat(root)
+	}
+	for p := dir; ; p = filepath.Dir(p) {
+		if private != nil {
+			info, err := os.Stat(p)
+			if err != nil || os.SameFile(info, private) {
+				return true
+			}
+		}
+		if name := filepath.Base(p); len(name) == 2*sha256.Size {
+			if _, err := hex.DecodeString(name); err == nil {
+				if _, err = os.Lstat(filepath.Join(p, "outbox.db")); !os.IsNotExist(err) {
+					return true
+				}
+			}
+		}
+		if filepath.Dir(p) == p {
+			return false
+		}
+	}
+}
+
 func (s *memorySource) document(ctx context.Context, path, rev string, limit int) ([]byte, string, error) {
-	if s.registry != nil && !s.registry.current() || !s.permits(path) || limit < 1 || ctx.Err() != nil {
+	if !s.permits(path) || s.primary != nil && !s.unblocked() || limit < 1 || ctx.Err() != nil {
 		return nil, "", errMemory
 	}
-	if s.Kind == "git" {
+	if s.Kind != "directory" {
 		entry, err := s.git(ctx, 32768, "ls-tree", "-z", rev, "--", path)
 		if err != nil || !bytes.HasPrefix(entry, []byte("100")) || !bytes.HasSuffix(entry, []byte("\t"+path+"\x00")) {
 			return nil, "", errMemory
@@ -489,7 +529,7 @@ func (s *memorySource) document(ctx context.Context, path, rev string, limit int
 	if err == nil && info.Size() > int64(limit) {
 		return nil, "", errScanLimit
 	}
-	if err != nil || !info.Mode().IsRegular() || !memorySingleLink(f, info) {
+	if err != nil || !info.Mode().IsRegular() || !memorySingleLink(f, info) || insideFeedback(filepath.Dir(filepath.Join(s.Root, path))) {
 		return nil, "", errMemory
 	}
 	if ctx.Err() != nil {

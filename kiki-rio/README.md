@@ -66,6 +66,9 @@ GitHub Actions cache.
 
 ### Protected deterministic Rio
 
+Before upgrading or issuing a code, [review access to Feedback](../docs/getting-started.md#shared-rio-feedback).
+Every paired client can read all originals, including earlier reports.
+
 On Windows or macOS, start Rio with `kiki-rio start -pairing-profile home-rio`.
 Choose a fixed loopback address with `-listen` if clients will reconnect after
 Rio restarts. Run `kiki-rio pair-code` from the same OS account. The command
@@ -167,13 +170,44 @@ transcripts and the final Rio transcript for the second turn. The test drained
 output into a software sink. Device playback is a separate client
 qualification item.
 
+### Independent text turns
+
+Rio can run a text turn before voice Start or while a voice session is
+active. The internal [text interface](internal/voice/text_turn.go) uses the
+selected service provider. It has no client command of its own.
+
+- OpenAI uses the personal credential source above where platform support
+  is built. Each exchange opens an isolated `gpt-realtime-2.1` connection
+  with text output and `conversation: none`. It never sends microphone audio.
+- Grok uses the same host `XAI_API_KEY` and the fixed `grok-4.7` model on
+  [xAI Responses](https://docs.x.ai/developers/rest-api-reference/inference/responses).
+  Voice settings do not select the text model. Rio sets `store: false`
+  and supplies context directly, without a previous response ID.
+
+Both providers receive the supplied messages, instructions and offered tool
+schema. A continuation also sends the call and its approved result. Rio
+does not save this exchange to history or Memory. Provider logging and
+retention policies still apply. Account access and model availability can
+vary. Missing credentials, unsupported providers and transport failures
+return an unavailable error. Each request has a 30-second ceiling and
+honors earlier cancellation. Invalid, ambiguous or stale replies fail closed.
+Rio never retries on another provider.
+
+Run `go test ./internal/voice -run 'Test(GrokReportProblem|OpenAITextTurn|TextTurn)'`
+from this directory. The tests use a synthetic HTTP transport and a local
+WebSocket peer. They exercise a proposed report without submitting one.
+Live access, model judgment and answer quality remain unverified.
+
 ### External Markdown memory
 
-Configure preference capture in the native application and operate the queue
-with `kiki-cli memory`. Stop the old worker, transfer its queue, and unset
-`KIKI_RIO_MEMORY_CONFIG` before starting a realtime Rio. The
-[external preference memory runbook](../docs/tools/kiki-cli-memory.md)
-covers migration and reverse transfer.
+Use the [General editor in Frontend or Integration](../docs/getting-started.md#edit-general-settings)
+to personalize the paired Rio. Both clients save directly to Rio. They no
+longer capture General preferences in the Markdown queue.
+
+For existing queues, the [external preference memory runbook](../docs/tools/kiki-cli-memory.md)
+covers legacy `kiki-cli memory` operations, transfer and reverse transfer.
+Keep existing data in place and unset `KIKI_RIO_MEMORY_CONFIG` before
+starting a realtime Rio.
 
 ### Grok Realtime Voice
 
@@ -274,16 +308,42 @@ selection. A prefix selects one subtree. For a checkout, install Git with
 `--no-lazy-fetch` support on the host path. Rio requires that option to
 keep object reads local. Use an independent object store without linked
 directories, linked object files or Git alternates. Rio reads the local
-HEAD commit and ignores uncommitted edits. A `primary` entry only reserves
-a Git root. Duplicate IDs fail validation. Distinct IDs can share material.
-Adding an overlapping source issues a warning and keeps each grant separate.
-Keep the configuration in its own private directory outside source roots. Start with
+HEAD commit for ordinary Git sources and ignores uncommitted edits.
+Use a unique ID for each registration and at most one Primary. Rio warns
+once at startup about shared material, including nested or linked checkouts.
+Each ID keeps its own permissions. Disabling one leaves other registrations
+eligible. Removing an entry preserves its files and Git history. Keep the
+configuration in its own private directory outside source roots. Start with
 `{}` for an empty registry. Use one configuration path for all commands.
 
 See [Manage Rio sources](../docs/tools/kiki-rio-sources.md) to inspect
 and change registrations or edit a writable Secondary. Rio checks for
 registry replacements once a second. A replacement invalidates old results
 and may end an affected voice session.
+
+To recall long-term memories, add one entry to `sources` like this one.
+
+```json
+{ "id": "personal", "kind": "primary", "root": "/srv/personal", "branch": "main" }
+```
+
+Use a full checkout and supply the short local branch name. A missing
+branch setting keeps an old reservation unreadable. Leave out `activity` and
+`prefix` on Primary. Sync externally to pick up changes from another host.
+Rio asks Git for local commits at startup and each turn. A branch update
+takes effect next turn. In-flight replies use the original commit. A failed
+sync leaves the last verifiable local commit available within current grants
+and recovery limits. An unavailable branch prevents recall.
+
+Set `disabled` to `true` to retain a registration without access. The
+default is enabled. Set `permission` to `read_only` (default) or explicitly
+grant `read_write`. Lookup never writes. Only a writable, enabled Primary
+is eligible for autonomous maintenance. Preserve `rio-primary-pending.json`
+in the common Git directory during recovery. A pending withdrawal blocks
+Primary until verified reconciliation. Keep `rio-memory-generation` in the
+same Git directory. This opaque local value invalidates older results from
+shared checkouts when the hold clears. A fresh clone cannot recover local
+unpublished changes.
 
 The example shows the defaults. Omit any limits to use their defaults.
 Calls include retries and follow-ups. Set `calls` to 3 for a shorter

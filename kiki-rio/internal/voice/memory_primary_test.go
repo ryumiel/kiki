@@ -1,0 +1,1156 @@
+package voice
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	bolt "go.etcd.io/bbolt"
+)
+
+func primaryFixture(t *testing.T) *memorySource {
+	t.Helper()
+	p := memoryStation(t, "personal", "red bench")
+	p.Kind, p.Branch = "primary", "main"
+	memoryGit(t, p.Root, "init", "-q", "-b", "main")
+	memoryGit(t, p.Root, "add", "guide.md")
+	memoryGit(t, p.Root, "commit", "-qm", "start")
+	return p
+}
+
+func primarySearch(t *testing.T, r *memoryRegistry, query string, want int) *memoryTurn {
+	t.Helper()
+	r.Limits.Millis = 60000
+	m := r.lookup("")
+	out := m.call(t.Context(), "memory_search", `{"query":"`+query+`"}`)
+	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
+	if !turn.bindSources() || !m.verifyReply(t.Context(), out) || len(m.hits) != want || want > 0 && m.hits[0].source == nil {
+		t.Fatalf("search %s: %v", query, out)
+	}
+	return turn
+}
+
+func TestMemoryIndependentRegistrations(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	other := &memorySource{ID: "notes", Kind: "git", Root: p.Root, Activity: "tour", Permission: "read_write"}
+	r := memoryFixture(t, p, other)
+	old := primarySearch(t, r, "bench", 1)
+	delayed := old.lookup.call(t.Context(), "memory_read", `{"match":1}`)
+	if delayed["text"] == nil {
+		t.Fatal("initial read")
+	}
+	p.Disabled = true
+	// Replace the registration without changing its checkout or commit.
+	replacement := memoryConfig(t, p, other)
+	if err := os.Rename(replacement, r.config); err != nil {
+		t.Fatal(err)
+	}
+	next, err := loadMemory(t.Context(), r.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.scope.valid() || old.lookup.verifyReply(t.Context(), delayed) || delayed["text"] != nil || old.lookup.call(t.Context(), "memory_read", `{"match":1}`)["text"] != nil {
+		t.Fatal("old Primary result survived policy change")
+	}
+	if next.lookup("") != nil || !next.Sources[0].Disabled || next.Sources[0].Permission != "read_write" || next.Sources[1].maintainable() {
+		t.Fatal("wrong grant")
+	}
+	next.Limits.Millis = 60000
+	m := next.lookup("tour")
+	if out := m.call(t.Context(), "memory_read", `{"match":1}`); out["text"] != nil {
+		t.Fatal("old handle accepted")
+	}
+	m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	if len(m.hits) != 1 || m.hits[0].Source != "notes" || m.hits[0].Generation == old.lookup.hits[0].Generation {
+		t.Fatal("wrong provenance")
+	}
+	if out := m.call(t.Context(), "memory_read", `{"match":1}`); out["text"] != "red bench" {
+		t.Fatal(out)
+	}
+}
+
+func TestMemoryIndependentWorktree(t *testing.T) {
+	p := primaryFixture(t)
+	p.Disabled = true
+	path := filepath.Join(t.TempDir(), "linked")
+	memoryGit(t, p.Root, "worktree", "add", "--detach", path)
+	other := &memorySource{ID: "notes", Kind: "git", Root: path}
+	r := memoryFixture(t, p, other)
+	turn := primarySearch(t, r, "bench", 1)
+	moved := filepath.Join(t.TempDir(), "moved")
+	memoryGit(t, p.Root, "worktree", "move", path, moved)
+	if out := turn.lookup.call(t.Context(), "memory_read", `{"match":1}`); out["text"] != nil {
+		t.Fatal("moved source reused")
+	}
+	other.Root = moved
+	next := memoryFixture(t, p, other)
+	primarySearch(t, next, "bench", 1)
+}
+
+func TestMemoryIndependentReconnect(t *testing.T) {
+	s := primaryFixture(t)
+	s.Kind, s.Branch = "git", ""
+	path := filepath.Join(t.TempDir(), "offline")
+	p := &memorySource{ID: "away", Kind: "primary", Disabled: true, Root: path, Branch: "main"}
+	r := memoryFixture(t, p, s)
+	if len(r.overlaps) != 0 {
+		t.Fatal("unrelated offline warning")
+	}
+	turn := primarySearch(t, r, "bench", 1)
+	delayed := turn.lookup.call(t.Context(), "memory_read", `{"match":1}`)
+	memoryGit(t, s.Root, "worktree", "add", "--detach", path)
+	if !turn.scope.valid() || !turn.lookup.verifyReply(t.Context(), delayed) || delayed["text"] != "red bench" {
+		t.Fatal("disabled root revoked independent read")
+	}
+	primarySearch(t, r, "bench", 1)
+	if len(r.overlaps) != 0 || len(memoryFixture(t, p, s).overlaps) != 1 {
+		t.Fatal("warning was not registration-only")
+	}
+	memoryGit(t, s.Root, "worktree", "move", path, filepath.Join(t.TempDir(), "away"))
+	primarySearch(t, r, "bench", 1)
+	if !turn.scope.valid() {
+		t.Fatal("disabled move changed enabled grant")
+	}
+	if err := os.Symlink(s.Root, path); err != nil {
+		t.Skip(err)
+	}
+	if len(memoryFixture(t, p, s).overlaps) != 1 {
+		t.Fatal("alias not detected")
+	}
+	primarySearch(t, r, "bench", 1)
+}
+
+func TestMemorySharedPending(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	ref := &memorySource{ID: "notes", Kind: "git", Root: p.Root}
+	r := memoryFixture(t, p, ref)
+	r.Limits.Millis = 60000
+	m := r.lookup("")
+	out := m.call(t.Context(), "memory_search", `{"query":"bench","source":"notes"}`)
+	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
+	if !turn.bindSources() || !m.verifyReply(t.Context(), out) || len(m.hits) != 1 || m.hits[0].Source != "notes" {
+		t.Fatal(out)
+	}
+	delayed := m.call(t.Context(), "memory_read", `{"match":1}`)
+	base := memoryGit(t, p.Root, "rev-parse", "HEAD")
+	if _, err := r.Sources[0].withdraw(t.Context(), base, "guide.md", ""); err != nil {
+		t.Fatal(err)
+	}
+	p.Disabled = true
+	if turn.scope.valid() || m.verifyReply(t.Context(), delayed) || delayed["text"] != nil || memoryFixture(t, p, ref).lookup("") != nil {
+		t.Fatal("pending withdrawal replayed through shared checkout")
+	}
+}
+
+func TestMemoryReconciledSecondary(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	ref := &memorySource{ID: "notes", Kind: "git", Root: p.Root, Activity: "tour"}
+	r := memoryFixture(t, p, ref)
+	r.Limits.Millis = 60000
+	service := &voiceService{memory: r}
+	service.config.mode = "general"
+	service.activities.selection.id = "tour"
+	turn := service.admitMemory(&inputLease{})
+	m := turn.lookup
+	out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	if !turn.bindSources() || !m.verifyReply(t.Context(), out) || len(m.hits) != 1 {
+		t.Fatal(out)
+	}
+	delayed := m.call(t.Context(), "memory_read", `{"match":1}`)
+	provider := providerAction{dispatch: &providerDispatch{inherited: turn.scope}}
+	if !provider.memoryValid() || delayed["text"] == nil {
+		t.Fatal("initial answer")
+	}
+	src := r.Sources[0]
+	w, err := src.withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "guide.md", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryGit(t, p.Root, "rm", "guide.md")
+	memoryGit(t, p.Root, "commit", "-qm", "forget")
+	if err := src.reconcile(t.Context(), w, memoryGit(t, p.Root, "rev-parse", "HEAD")); err != nil {
+		t.Fatal(err)
+	}
+	// No scope or lookup check occurred during the entire hold.
+	if provider.memoryValid() || turn.scope.valid() || m.verifyReply(t.Context(), delayed) || delayed["text"] != nil {
+		t.Fatal("old answer revived")
+	}
+	fresh := service.admitMemory(&inputLease{})
+	if fresh == nil || fresh.scope == turn.scope || !fresh.scope.valid() {
+		t.Fatal("expired Activity scope reused")
+	}
+	result := fresh.lookup.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	if !fresh.bindSources() || !fresh.lookup.verifyReply(t.Context(), result) || len(fresh.lookup.hits) != 0 {
+		t.Fatal("fresh Activity lookup failed")
+	}
+}
+
+func TestMemoryWorktreeLocalHead(t *testing.T) {
+	p := primaryFixture(t)
+	root := filepath.Join(t.TempDir(), "linked")
+	memoryGit(t, p.Root, "worktree", "add", "-q", "--detach", root, "HEAD")
+	memoryGit(t, root, "update-ref", "refs/worktree/memory", "HEAD")
+	memoryGit(t, root, "symbolic-ref", "HEAD", "refs/worktree/memory")
+	r := memoryFixture(t, &memorySource{ID: "notes", Kind: "git", Root: root})
+	turn := primarySearch(t, r, "bench", 1)
+	out := turn.lookup.call(t.Context(), "memory_read", `{"match":1}`)
+	if !turn.lookup.verifyReply(t.Context(), out) || out["text"] == nil || len(*turn.scope.references.Load()) != 1 {
+		t.Fatal("repeated read lost or duplicated dependency", out)
+	}
+	memoryGit(t, root, "commit", "--allow-empty", "-qm", "advance")
+	if !turn.scope.valid() || turn.scope.reusable(r.snapshot(t.Context(), "", false)) {
+		t.Fatal("worktree ref refresh")
+	}
+	primarySearch(t, r, "bench", 1)
+}
+
+func TestMemoryRecoveryStoreIdentity(t *testing.T) {
+	p := primaryFixture(t)
+	r := memoryFixture(t, p)
+	turn := primarySearch(t, r, "bench", 1)
+	other := primarySearch(t, r, "bench", 1)
+	dir := filepath.Join(p.Root, ".git")
+	if err := os.Rename(dir, filepath.Join(p.Root, "detached-store")); err != nil {
+		t.Fatal(err)
+	}
+	if turn.scope.valid() {
+		t.Fatal("missing recovery store accepted")
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if other.scope.valid() {
+		t.Fatal("replacement recovery store accepted")
+	}
+}
+
+func TestMemoryIncompleteSearch(t *testing.T) {
+	p := primaryFixture(t)
+	memoryWrite(t, filepath.Join(p.Root, "guide.md"), "\xff")
+	memoryGit(t, p.Root, "commit", "-qam", "invalid Markdown")
+	r := memoryFixture(t, p, memoryStation(t, "green", "green bench"))
+	r.Limits.Millis = 60000
+	m := r.lookup("")
+	out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
+	if !turn.bindSources() || !m.verifyReply(t.Context(), out) || out["partial"] != true || len(m.hits) != 1 || m.hits[0].Source != "green" {
+		t.Fatal(out)
+	}
+	memoryWrite(t, filepath.Join(p.Root, ".git", pendingName), "pending")
+	if !turn.scope.valid() || turn.scope.references.Load() != nil {
+		t.Fatal("incomplete source invalidated independent hit")
+	}
+}
+
+func TestMemoryIndependentPartialTurn(t *testing.T) {
+	for _, scenario := range []string{"offline", "store changed"} {
+		t.Run(scenario, func(t *testing.T) {
+			p := primaryFixture(t)
+			r := memoryFixture(t, p, memoryStation(t, "green", "green bench"))
+			r.Limits.Millis = 60000
+			m := r.lookup("")
+			out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+			if len(m.hits) != 2 {
+				t.Fatal(out)
+			}
+			if scenario == "offline" {
+				if err := os.Rename(p.Root, p.Root+"-offline"); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := os.Rename(p.Root+"-offline", p.Root); err != nil {
+						t.Error(err)
+					}
+				})
+			} else {
+				memoryWrite(t, filepath.Join(p.Root, ".git", "objects", "info", "alternates"), "")
+			}
+			turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
+			if !turn.bindSources() || !m.verifyReply(t.Context(), out) || !turn.scope.valid() || out["partial"] != true {
+				t.Fatal(out)
+			}
+			hits := out["matches"].([]memoryHit)
+			if len(hits) != 1 || hits[0].Source != "green" || m.hits[0] != (memoryHit{}) || turn.scope.references.Load() != nil {
+				t.Fatal(hits)
+			}
+		})
+	}
+}
+
+func TestMemoryPinnedTurn(t *testing.T) {
+	p := primaryFixture(t)
+	notes := &memorySource{ID: "notes", Kind: "git", Root: p.Root}
+	r := memoryFixture(t, p, notes)
+	r.Limits.Millis = 60000
+	base := memoryGit(t, p.Root, "rev-parse", "HEAD")
+	pins := r.snapshot(t.Context(), "", false)
+	update := func(text string) {
+		memoryWrite(t, filepath.Join(p.Root, "guide.md"), text)
+		memoryGit(t, p.Root, "commit", "-qam", text)
+	}
+	update("external edit")
+	service := &voiceService{memory: r, config: serviceConfig{mode: "general"}}
+	turn := service.admitMemory(&inputLease{memoryPins: pins})
+	m := turn.lookup
+	out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	update("supporting task")
+	if !turn.bindSources() || !m.verifyReply(t.Context(), out) || len(m.hits) != 2 {
+		t.Fatal(out)
+	}
+	for i, h := range m.hits {
+		if h.Version != base {
+			t.Fatal("mixed revisions", h)
+		}
+		read := m.call(t.Context(), "memory_read", fmt.Sprintf(`{"match":%d}`, i+1))
+		update(fmt.Sprintf("advance %d", i))
+		if !m.verifyReply(t.Context(), read) || read["text"] != "red bench" {
+			t.Fatal(read)
+		}
+	}
+	action := providerAction{dispatch: &providerDispatch{inherited: turn.scope}}
+	update("queued")
+	if !action.memoryValid() || !turn.scope.valid() || turn.scope.reusable(r.snapshot(t.Context(), "", false)) {
+		t.Fatal("wrong delivery or next-turn eligibility")
+	}
+	primarySearch(t, r, "queued", 2)
+}
+
+func TestMemorySecondaryRefStorage(t *testing.T) {
+	for _, format := range []string{"reftable", "packed"} {
+		t.Run(format, func(t *testing.T) {
+			s := memoryStation(t, "notes", "red bench")
+			s.Kind = "git"
+			if format == "reftable" {
+				if err := exec.Command("git", "-C", s.Root, "init", "-q", "-b", "main", "--ref-format=reftable").Run(); err != nil {
+					t.Skipf("Git lacks reftable support: %v", err)
+				}
+			} else {
+				memoryGit(t, s.Root, "init", "-q", "-b", "main")
+			}
+			memoryGit(t, s.Root, "add", "guide.md")
+			memoryGit(t, s.Root, "commit", "-qm", "start")
+			if format == "packed" {
+				sha := memoryGit(t, s.Root, "rev-parse", "HEAD")
+				memoryGit(t, s.Root, "pack-refs", "--all")
+				var packed strings.Builder
+				fmt.Fprintf(&packed, "%s refs/heads/main\n", sha)
+				for i := 0; packed.Len() <= 1<<20; i++ {
+					fmt.Fprintf(&packed, "%s refs/tags/item%06d\n", sha, i)
+				}
+				memoryWrite(t, filepath.Join(s.Root, ".git", "packed-refs"), packed.String())
+			}
+			r := memoryFixture(t, s)
+			turn := primarySearch(t, r, "bench", 1)
+			memoryGit(t, s.Root, "commit", "--allow-empty", "-qm", "advance")
+			if !turn.scope.valid() || turn.scope.reusable(r.snapshot(t.Context(), "", false)) {
+				t.Fatal("HEAD change timing")
+			}
+			primarySearch(t, r, "bench", 1)
+		})
+	}
+}
+
+func TestMemoryObservedRevision(t *testing.T) {
+	p := primaryFixture(t)
+	notes := &memorySource{ID: "notes", Kind: "git", Root: p.Root}
+	other := primaryFixture(t)
+	other.Kind, other.ID, other.Branch = "git", "other", ""
+	r := memoryFixture(t, p, notes, other)
+	r.Limits.Millis = 60000
+	lookup := r.lookup("")
+	result := lookup.call(t.Context(), "memory_search", `{"source":"notes","query":"bench"}`)
+	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: lookup}
+	if !turn.bindSources() || !lookup.verifyReply(t.Context(), result) || len(lookup.hits) != 1 || len(*turn.scope.references.Load()) != 1 {
+		t.Fatal(result)
+	}
+	memoryGit(t, other.Root, "commit", "--allow-empty", "-qm", "unrelated")
+	if !turn.scope.reusable(r.snapshot(t.Context(), "", false)) {
+		t.Fatal("unrelated checkout invalidated result")
+	}
+	memoryGit(t, p.Root, "rm", "guide.md")
+	memoryGit(t, p.Root, "commit", "-qm", "external deletion")
+	if !turn.scope.valid() || turn.scope.reusable(r.snapshot(t.Context(), "", false)) {
+		t.Fatal("stale Secondary answer")
+	}
+	fresh := r.lookup("")
+	fresh.call(t.Context(), "memory_search", `{"source":"notes","query":"bench"}`)
+	if len(fresh.hits) != 0 {
+		t.Fatal("fresh search returned removed text")
+	}
+}
+
+func TestMemoryReconciledRewind(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	r := memoryFixture(t, p)
+	src := r.Sources[0]
+	turn := primarySearch(t, r, "bench", 1)
+	base := turn.lookup.hits[0].Version
+	delayed := turn.lookup.call(t.Context(), "memory_read", `{"match":1}`)
+	w, err := src.withdraw(t.Context(), base, "guide.md", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryGit(t, p.Root, "rm", "guide.md")
+	memoryGit(t, p.Root, "commit", "-qm", "forget")
+	if err := src.reconcile(t.Context(), w, memoryGit(t, p.Root, "rev-parse", "HEAD")); err != nil {
+		t.Fatal(err)
+	}
+	memoryGit(t, p.Root, "update-ref", "refs/heads/main", base)
+	if turn.scope.valid() || turn.lookup.verifyReply(t.Context(), delayed) || turn.lookup.call(t.Context(), "memory_read", `{"match":1}`)["text"] != nil {
+		t.Fatal("old handle or context revived")
+	}
+	primarySearch(t, r, "bench", 1)
+}
+
+func TestMemoryDetachedSecondary(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	linked := filepath.Join(t.TempDir(), "linked")
+	memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
+	s := &memorySource{ID: "independent", Kind: "git", Root: linked}
+	r := memoryFixture(t, p, s)
+	base := memoryGit(t, p.Root, "rev-parse", "HEAD")
+	w, err := r.Sources[0].withdraw(t.Context(), base, "guide.md", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := r.lookup(""); m != nil {
+		for _, candidate := range m.sources {
+			if candidate.ID == s.ID {
+				t.Fatal("pending Secondary available")
+			}
+		}
+	}
+	memoryGit(t, p.Root, "rm", "guide.md")
+	memoryGit(t, p.Root, "commit", "-qm", "forget")
+	if err := r.Sources[0].reconcile(t.Context(), w, memoryGit(t, p.Root, "rev-parse", "HEAD")); err != nil {
+		t.Fatal(err)
+	}
+	turn := primarySearch(t, r, "bench", 1)
+	if hit := turn.lookup.hits[0]; hit.Source != s.ID || hit.Version != base {
+		t.Fatal("incorrect detached provenance")
+	}
+	another := filepath.Join(t.TempDir(), "another")
+	memoryGit(t, p.Root, "worktree", "add", "--detach", another)
+	pointer, err := os.ReadFile(filepath.Join(another, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, filepath.Join(linked, ".git"), string(pointer))
+	if _, err := r.Sources[1].revision(t.Context()); err == nil || turn.scope.reusable(r.snapshot(t.Context(), "", false)) {
+		t.Fatal("switched worktree within same repository")
+	}
+}
+
+func TestMemorySecondaryPointer(t *testing.T) {
+	p := primaryFixture(t)
+	linked := filepath.Join(t.TempDir(), "linked")
+	memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
+	s := &memorySource{ID: "notes", Kind: "git", Root: linked, Disabled: true}
+	p.Disabled = true
+	if pairs := memoryFixture(t, p, s).overlaps; len(pairs) != 1 {
+		t.Errorf("missing disabled warning %v", pairs)
+	}
+	s.Disabled = false
+	turn := primarySearch(t, memoryFixture(t, s), "bench", 1)
+	other := primaryFixture(t)
+	memoryWrite(t, filepath.Join(linked, ".git"), "gitdir: "+filepath.ToSlash(filepath.Join(other.Root, ".git"))+"\n")
+	if turn.scope.reusable(turn.scope.registry.snapshot(t.Context(), "", false)) {
+		t.Fatal("retargeted checkout retained")
+	}
+}
+
+func TestMemorySecondaryListHold(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	ref := &memorySource{ID: "notes", Kind: "git", Root: p.Root, Activity: "tour"}
+	r := memoryFixture(t, p, ref)
+	m := r.lookup("tour")
+	out := m.call(t.Context(), "memory_list", "{}")
+	if len(out["sources"].([]object)) != 1 {
+		t.Fatal(out)
+	}
+	if _, err := r.Sources[0].withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "guide.md", ""); err != nil {
+		t.Fatal(err)
+	}
+	if !m.verifyReply(t.Context(), out) || out["partial"] != true || len(out["sources"].([]object)) != 0 {
+		t.Fatal(out)
+	}
+	if after := m.call(t.Context(), "memory_list", "{}"); after["partial"] != true || len(after["sources"].([]object)) != 0 {
+		t.Fatal(after)
+	}
+}
+
+func TestMemoryPreparationEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		conn, client := net.Pipe()
+		defer conn.Close()
+		defer client.Close()
+		s := &voiceService{ctx: ctx, memoryConfigured: true, memory: &memoryRegistry{}, events: make(chan any, 12)}
+		go s.readAttachment(&voiceAttachment{conn: conn}, false)
+		id := newConversationID()
+		if _, err := fmt.Fprintf(client, `{"type":"hello","request_id":1,"version":3}
+{"type":"utterance_start","request_id":2,"operation_id":"%s","utterance_id":1,"interruption":{"kind":"none"}}
+`, id); err != nil {
+			t.Fatal(err)
+		}
+		expect := func(kind string) command {
+			t.Helper()
+			event := <-s.events
+			c, ok := event.(readCommand)
+			if !ok || c.cmd.kind != kind {
+				t.Fatalf("expected %s, got %v", kind, event)
+			}
+			return c.cmd
+		}
+		expect("hello")
+		slow := (<-s.events).(memoryPreparation)
+		peerDeadline, stop := context.WithTimeout(t.Context(), 7*time.Second)
+		defer stop()
+		sent := make(chan error, 1)
+		go func() {
+			_, err := fmt.Fprintf(client, `{"type":"end","request_id":3,"operation_id":"%s"}
+{"type":"start","request_id":4}
+`, id)
+			sent <- err
+		}()
+		// Queue End while preparation is held. Only the virtual clock can
+		// release the decoder when all goroutines are blocked.
+		synctest.Wait()
+		if slow.ctx.Err() != nil || len(s.events) != 0 {
+			t.Fatal("preparation did not hold the ordered input")
+		}
+		<-slow.ctx.Done()
+		if slow.ctx.Err() != context.DeadlineExceeded {
+			t.Fatal(slow.ctx.Err())
+		}
+		if pins := expect("utterance_start").memoryPins; pins == nil || len(pins) != 0 {
+			t.Fatal("timed-out input could repin or reuse stale data")
+		}
+		expect("end")
+		if peerDeadline.Err() != nil {
+			t.Fatal("native peer expired before End reached the owner")
+		}
+		if err := <-sent; err != nil {
+			t.Fatal(err)
+		}
+		client.Close()
+		slow.ready <- memorySnapshot{nil: {revision: "late"}}
+		fresh := (<-s.events).(memoryPreparation)
+		fresh.ready <- memorySnapshot{nil: {revision: "new"}}
+		if expect("start").memoryPins[nil].revision != "new" {
+			t.Fatal("late result escaped into next admission")
+		}
+		if _, ok := (<-s.events).(readEnd); !ok {
+			t.Fatal("missing EOF")
+		}
+	})
+}
+
+func TestMemoryScopeWithdrawal(t *testing.T) {
+	p := primaryFixture(t)
+	r := memoryFixture(t, p)
+	turn := primarySearch(t, r, "bench", 1)
+	memoryGit(t, p.Root, "commit", "--allow-empty", "-qm", "ordinary advance")
+	if !turn.scope.valid() {
+		t.Fatal("lost pinned delivery")
+	}
+	p.Disabled = true
+	config := memoryConfig(t, p)
+	checked, release := make(chan bool, 1), make(chan struct{})
+	result := make(chan bool, 1)
+	go func() {
+		result <- turn.scope.validate(func(ref memoryReference) bool {
+			valid := ref.valid()
+			checked <- valid
+			<-release
+			return valid
+		})
+	}()
+	select {
+	case valid := <-checked:
+		if !valid {
+			close(release)
+			t.Fatal("dependency unavailable before disable")
+		}
+	case <-result:
+		t.Fatal("missing dependency check")
+	}
+	err := os.Rename(config, r.config)
+	close(release)
+	if err != nil || <-result {
+		t.Fatal("disabled source remained valid through metadata reads", err)
+	}
+}
+
+func TestMemoryLinkedDelivery(t *testing.T) {
+	p := primaryFixture(t)
+	main := p.Root
+	linked, other := filepath.Join(t.TempDir(), "linked"), filepath.Join(t.TempDir(), "other")
+	for _, root := range []string{linked, other} {
+		memoryGit(t, main, "worktree", "add", "--detach", root)
+	}
+	p.Root = linked
+	notes := &memorySource{ID: "notes", Kind: "git", Root: main, Activity: "tour"}
+	r := memoryFixture(t, p, notes)
+	turn := primarySearch(t, r, "bench", 1)
+	continuation := providerAction{dispatch: &providerDispatch{inherited: turn.scope}}
+	audio := &deliveryPCM{pcm: testPCM(4, 1), state: &deliveryState{memory: turn.scope}}
+	epoch := &deliveryEpoch{}
+	queue := make(chan deliveryItem, 1)
+	queue <- deliveryItem{memory: turn.scope, epoch: epoch, transcript: object{"type": "transcript"}}
+	close(queue)
+
+	independent := r.lookup("tour")
+	result := independent.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	unaffected := &memoryTurn{scope: &memoryScope{registry: r, activity: "tour"}, lookup: independent}
+	if !unaffected.bindSources() || !independent.verifyReply(t.Context(), result) || len(independent.hits) != 1 {
+		t.Fatal(result)
+	}
+	memoryGit(t, main, "commit", "--allow-empty", "-qm", "ordinary update")
+	if !continuation.memoryValid() || !audio.state.memory.valid() {
+		t.Fatal("moving the branch interrupted pinned delivery")
+	}
+
+	// Keep both worktrees and the original common directory intact.
+	pointer, err := os.ReadFile(filepath.Join(other, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, filepath.Join(linked, ".git"), string(pointer))
+	// A closed pipe makes any attempted write an observable failure.
+	conn, peer := net.Pipe()
+	conn.Close()
+	peer.Close()
+	if err := writeAudio(conn, epoch, audio); err != nil {
+		t.Error("attempted stale audio", err)
+	}
+	if err := (&voiceService{}).writeDelivery(&voiceAttachment{conn: conn, out: queue}); err != nil {
+		t.Error("attempted stale transcript", err)
+	}
+	if continuation.memoryValid() {
+		t.Error("continued with a different worktree")
+	}
+	if !unaffected.scope.valid() {
+		t.Error("retired an independent checkout")
+	}
+}
+
+func TestMemoryHeldCoverage(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	r := memoryFixture(t, p, memoryStation(t, "other", "green bench"))
+	if _, err := r.Sources[0].withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "guide.md", ""); err != nil {
+		t.Fatal(err)
+	}
+	m := r.lookup("")
+	list := m.call(t.Context(), "memory_list", "{}")
+	if sources := list["sources"].([]object); list["partial"] != true || len(sources) != 1 || sources[0]["source"] != "other" {
+		t.Error(list)
+	}
+	for _, query := range []string{"bench", "missing"} {
+		out := m.call(t.Context(), "memory_search", `{"query":"`+query+`"}`)
+		if !m.verifyReply(t.Context(), out) || out["partial"] != true {
+			t.Error(out)
+		}
+	}
+	if len(m.hits) != 1 || m.hits[0].Source != "other" {
+		t.Fatal("independent result lost", m.hits)
+	}
+	out := m.call(t.Context(), "memory_search", `{"source":"other","query":"bench"}`)
+	if out["partial"] != nil || len(out["matches"].([]memoryHit)) != 1 {
+		t.Fatal(out)
+	}
+}
+
+func TestMemoryGrantDuringResolution(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	r := memoryFixture(t, p)
+	s := r.Sources[0]
+	head := memoryGit(t, p.Root, "rev-parse", "HEAD")
+	w, err := s.withdraw(t.Context(), head, "guide.md", "")
+	if err != nil || !s.canPublish(w) {
+		t.Fatal("initial write grant missing", err)
+	}
+	checked := false
+	ok := s.checkPrimaryHead(head, func(ctx context.Context) (string, error) {
+		rev, err := s.resolveCommit(ctx)
+		if err != nil || rev != head {
+			t.Fatal("unexpected branch", err)
+		}
+		p.Disabled = true
+		if err := os.Rename(memoryConfig(t, p), r.config); err != nil {
+			t.Fatal(err)
+		}
+		checked = true
+		return rev, nil
+	})
+	if !checked || ok || s.canPublish(w) {
+		t.Fatal("grant replacement did not stop recovery")
+	}
+	memoryGit(t, p.Root, "rm", "guide.md")
+	memoryGit(t, p.Root, "commit", "-qm", "forget")
+	confirmed := memoryGit(t, p.Root, "rev-parse", "HEAD")
+	if s.reconcile(t.Context(), w, confirmed) == nil || s.unblocked() {
+		t.Fatal("retired registration removed pending withdrawal")
+	}
+	p.Disabled = false
+	fresh := memoryFixture(t, p).Sources[0]
+	if err := fresh.reconcile(t.Context(), w, confirmed); err != nil || !fresh.unblocked() {
+		t.Fatal("current registration could not finish recovery", err)
+	}
+}
+
+func TestMemoryExactPrimaryBranch(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	head := memoryGit(t, p.Root, "rev-parse", "HEAD")
+	p.Branch = "missing"
+	memoryGit(t, p.Root, "tag", "refs/heads/missing", head)
+	r := memoryFixture(t, p)
+	src := r.Sources[0]
+	if _, err := src.revision(t.Context()); err == nil || src.primaryHead(head) {
+		t.Error("tag supplied a missing branch")
+	}
+	if _, err := src.withdraw(t.Context(), head, "guide.md", ""); err == nil {
+		t.Fatal("tag authorized a withdrawal")
+	}
+	memoryGit(t, p.Root, "branch", "missing", head)
+	if got, err := src.revision(t.Context()); err != nil || got != head || !src.primaryHead(head) {
+		t.Fatal("exact branch unavailable", err)
+	}
+}
+
+type memoryTranscriptConn struct {
+	net.Conn
+	onWrite func()
+	written strings.Builder
+}
+
+func (c *memoryTranscriptConn) Write(b []byte) (int, error) {
+	if c.onWrite != nil {
+		c.onWrite()
+		c.onWrite = nil
+	}
+	return c.written.Write(b)
+}
+
+func TestMemoryEndBeforeCompletion(t *testing.T) {
+	turn := primarySearch(t, memoryFixture(t, primaryFixture(t)), "bench", 1)
+	epoch := &deliveryEpoch{}
+	state := &deliveryState{mediaEpoch: epoch, memory: turn.scope}
+	conn, other := net.Pipe()
+	defer conn.Close()
+	defer other.Close()
+	wire := &memoryTranscriptConn{Conn: conn}
+	peer := &voiceAttachment{conn: wire, epoch: epoch, delivery: state, out: make(chan deliveryItem, 1), attachment: &attachment{}}
+	s := &voiceService{ctx: t.Context(), current: peer, events: make(chan any, 1), fences: make(map[*deliveryEpoch]*voiceAttachment)}
+	peer.out <- deliveryItem{epoch: epoch, completed: state, memory: turn.scope,
+		transcript: object{"type": "transcript"}, message: object{"type": "output_done"}}
+	close(peer.out)
+	s.config.beforeWriterFinal = func() {
+		// The writer is draining its original queue. Let End enqueue its fence.
+		peer.out = make(chan deliveryItem, 1)
+		if err := s.revoke(peer, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.writeDelivery(peer); err != nil {
+		t.Fatal(err)
+	}
+	if !epoch.revoked.Load() || state.complete.Load() || len(s.events) != 0 || strings.TrimSpace(wire.written.String()) != `{"type":"transcript"}` {
+		t.Fatalf("retired=%v complete=%v sent=%q", epoch.revoked.Load(), state.complete.Load(), wire.written.String())
+	}
+}
+
+func TestMemorySuppressedCompletion(t *testing.T) {
+	t.Run("queued", func(t *testing.T) { checkMemoryCompletion(t, false, false) })
+	t.Run("during transcript", func(t *testing.T) { checkMemoryCompletion(t, true, false) })
+	t.Run("ordinary update", func(t *testing.T) { checkMemoryCompletion(t, true, true) })
+}
+
+func checkMemoryCompletion(t *testing.T, duringTranscript, advance bool) {
+	p := primaryFixture(t)
+	r := memoryFixture(t, p)
+	turn := primarySearch(t, r, "bench", 1)
+	epoch := &deliveryEpoch{}
+	state := &deliveryState{mediaEpoch: epoch, memory: turn.scope}
+	state.published.Store(true)
+	s := &voiceService{ctx: t.Context(), events: make(chan any, 1), fences: make(map[*deliveryEpoch]*voiceAttachment), operation: &voiceOperation{memoryContext: turn.scope, cancel: func() {}}, state: conversation{id: "op", nextInput: 2}}
+	var reply object
+	peer := &voiceAttachment{epoch: epoch, delivery: state, out: make(chan deliveryItem, 1), attachment: &attachment{session: &s.state, hello: true, ready: true, output: 1, outputSamples: 4, busy: s.admissionBlocked, send: func(m object) error {
+		if m["type"] == "reply" {
+			reply = m
+		}
+		return nil
+	}}}
+	peer.admit = func(c command) bool { return s.admitInput(peer, c) }
+	s.current = peer
+	// The generation has already finished. Only the writer holds completion.
+	item := deliveryItem{epoch: epoch, completed: state, memory: turn.scope, message: object{"type": "output_done"}}
+	pending := filepath.Join(p.Root, ".git", pendingName)
+	wire := &memoryTranscriptConn{}
+	if duringTranscript {
+		conn, other := net.Pipe()
+		defer conn.Close()
+		defer other.Close()
+		wire.Conn = conn
+		wire.onWrite = func() {
+			if advance {
+				memoryGit(t, p.Root, "commit", "--allow-empty", "-qm", "ordinary update")
+			} else {
+				memoryWrite(t, pending, "pending")
+			}
+		}
+		peer.conn = wire
+		item.transcript = object{"type": "transcript"}
+	} else {
+		memoryWrite(t, pending, "pending")
+	}
+	peer.out <- item
+	close(peer.out)
+	if err := s.writeDelivery(peer); err != nil {
+		t.Fatal(err)
+	}
+	got := wire.written.String()
+	if strings.Contains(got, "transcript") != duringTranscript || strings.Contains(got, "output_done") != advance {
+		t.Fatalf("unexpected delivery %q", got)
+	}
+	if advance {
+		if !state.complete.Load() || len(s.events) != 1 || (<-s.events).(writerFinal).state != state {
+			t.Fatal("ordinary branch update interrupted completion")
+		}
+		return
+	}
+	if len(s.events) != 1 || reply != nil || state.complete.Load() {
+		t.Fatal("expected suppressed completion to request retirement")
+	}
+	event := (<-s.events).(memoryOutputExpired)
+	peer.out = make(chan deliveryItem, 4)
+	peer.delivery = &deliveryState{mediaEpoch: epoch}
+	s.retireMemoryOutput(event)
+	if peer.output != 1 || len(peer.out) != 0 {
+		t.Fatal("stale event retired replacement output")
+	}
+	peer.delivery = state
+	s.retireMemoryOutput(event)
+	if peer.output != 0 || peer.delivery != nil || len(peer.out) != 2 {
+		t.Fatal("output not retired")
+	}
+	abort, fence := <-peer.out, <-peer.out
+	if abort.abort != state || abort.message["type"] != "output_abort" || fence.fence != epoch {
+		t.Fatal("wrong playback settlement")
+	}
+	delete(s.fences, fence.fence)
+	cmd := command{kind: "utterance_start", data: object{"operation_id": "op", "request_id": float64(4), "utterance_id": float64(2), "interruption": object{"kind": "none"}}}
+	if err := peer.handle(cmd); err != nil || reply["reason"] != "operation_ended" || s.operation != nil {
+		t.Fatal("stale provider remained busy", err, reply)
+	}
+}
+
+func TestMemoryPrimaryGuard(t *testing.T) {
+	t.Run("disabled offline", func(t *testing.T) {
+		p := &memorySource{ID: "away", Root: filepath.Join(t.TempDir(), "offline"), Branch: "main", Kind: "primary", Disabled: true}
+		r := memoryFixture(t, p, memoryStation(t, "other", "safe"))
+		primarySearch(t, r, "safe", 1)
+	})
+	t.Run("worktree pointer", func(t *testing.T) {
+		p := primaryFixture(t)
+		linked := filepath.Join(t.TempDir(), "linked")
+		memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
+		p.Root = linked
+		turn := primarySearch(t, memoryFixture(t, p), "bench", 1)
+		other := primaryFixture(t)
+		memoryWrite(t, filepath.Join(linked, ".git"), "gitdir: "+filepath.ToSlash(filepath.Join(other.Root, ".git"))+"\n")
+		if turn.scope.reusable(turn.scope.registry.snapshot(t.Context(), "", false)) {
+			t.Fatal("old checkout still eligible")
+		}
+	})
+	t.Run("shared lock", func(t *testing.T) {
+		p := primaryFixture(t)
+		p.Permission = "read_write"
+		a := memoryFixture(t, p).Sources[0]
+		b := memoryFixture(t, p).Sources[0]
+		base := memoryGit(t, p.Root, "rev-parse", "HEAD")
+		w, err := a.withdraw(t.Context(), base, "guide.md", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		memoryGit(t, p.Root, "rm", "guide.md")
+		memoryGit(t, p.Root, "commit", "-qm", "remove")
+		head := memoryGit(t, p.Root, "rev-parse", "HEAD")
+		lock, err := bolt.Open(filepath.Join(a.common, pendingName+".lock"), 0600, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Run bbolt's retry timer on the virtual clock while the other
+		// registration holds the real recovery lock.
+		synctest.Test(t, func(t *testing.T) {
+			err = b.reconcile(t.Context(), w, head)
+		})
+		if e := lock.Close(); e != nil {
+			t.Fatal(e)
+		}
+		if err == nil || b.primaryCurrent(head) {
+			t.Fatal("concurrent reconciler cleared hold")
+		}
+		if err = a.reconcile(t.Context(), w, head); err != nil {
+			t.Fatal(err)
+		}
+		memoryWrite(t, filepath.Join(p.Root, "next.md"), "next")
+		memoryGit(t, p.Root, "add", ".")
+		memoryGit(t, p.Root, "commit", "-qm", "next")
+		next, err := a.withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "next.md", "")
+		if err != nil || b.reconcile(t.Context(), w, head) == nil || !a.canPublish(next) {
+			t.Fatal("newer hold lost", err)
+		}
+	})
+	t.Run("delayed list", func(t *testing.T) {
+		p := primaryFixture(t)
+		p.Permission = "read_write"
+		r := memoryFixture(t, p)
+		m := r.lookup("")
+		list := m.call(t.Context(), "memory_list", "{}")
+		turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
+		if !turn.bindSources() || !m.verifyReply(t.Context(), list) || len(list["sources"].([]object)) != 1 {
+			t.Fatal(list)
+		}
+		_, err := r.Sources[0].withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "guide.md", "")
+		if err != nil || turn.scope.valid() {
+			t.Fatal("withdrawn list", err)
+		}
+	})
+	t.Run("empty search", func(t *testing.T) {
+		p := primaryFixture(t)
+		r := memoryFixture(t, p)
+		turn := primarySearch(t, r, "added", 0)
+		memoryWrite(t, filepath.Join(p.Root, "guide.md"), "added")
+		memoryGit(t, p.Root, "commit", "-qam", "sync")
+		if !turn.scope.valid() || turn.scope.reusable(r.snapshot(t.Context(), "", false)) {
+			t.Fatal("replayed empty result")
+		}
+	})
+}
+
+func TestMemoryPrimarySync(t *testing.T) {
+	p := primaryFixture(t)
+	root := p.Root
+	for _, dir := range []string{"inbox", ".rio", "drafts", "pending"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+		memoryWrite(t, filepath.Join(root, dir, "private.md"), "hidden")
+	}
+	memoryGit(t, root, "add", ".")
+	memoryGit(t, root, "commit", "-qm", "metadata")
+	memoryGit(t, root, "pack-refs", "--all")
+	r := memoryFixture(t, p)
+	primarySearch(t, r, "hidden", 0)
+	memoryWrite(t, filepath.Join(root, "guide.md"), "unpublished")
+	primarySearch(t, r, "unpublished", 0)
+	turn := primarySearch(t, r, "red bench", 1)
+	result := turn.lookup.call(t.Context(), "memory_read", `{"match":1}`)
+	if result["text"] != "red bench" {
+		t.Fatal(result)
+	}
+	s := &voiceService{memory: r, config: serviceConfig{mode: "general"}}
+	s.shared.open()
+	op := &voiceOperation{sharedID: s.shared.id, origin: &voiceAttachment{attachment: &attachment{shared: true}}}
+	transcript := func(text string) object {
+		return object{"type": "transcript", "speaker": "rio", "text": text, "final": true}
+	}
+	s.recordExchange(transcript("other"), &memoryScope{registry: r}, 1)
+	s.recordExchange(transcript("red summary"), turn.scope, 2)
+	history := s.workingHistory(op)
+	if !strings.Contains(history.text, "red summary") || history.scope != turn.scope {
+		t.Fatal(history)
+	}
+	memoryWrite(t, filepath.Join(root, "guide.md"), "green clock")
+	memoryGit(t, root, "commit", "-qam", "user edit")
+	if history.scope.reusable(r.snapshot(t.Context(), "", false)) || !turn.scope.valid() || !turn.lookup.verifyReply(t.Context(), result) || result["text"] != "red bench" {
+		t.Fatal("external edit changed the current turn or failed to retire history")
+	}
+	if h := s.workingHistory(op); strings.Contains(h.text, "red") || !strings.Contains(h.text, "other") {
+		t.Fatal(h)
+	}
+	primarySearch(t, r, "green clock", 1)
+	memoryGit(t, root, "switch", "-qc", "scratch")
+	memoryWrite(t, filepath.Join(root, "guide.md"), "unrelated branch")
+	memoryGit(t, root, "commit", "-qam", "scratch")
+	primarySearch(t, r, "unrelated", 0)
+	memoryGit(t, root, "switch", "-q", "main")
+	memoryWrite(t, filepath.Join(root, "guide.md"), "silver lamp")
+	memoryGit(t, root, "commit", "-qam", "external agent")
+	s.shared.restart()
+	op.sharedID = s.shared.id
+	if s.workingHistory(op).text != "" {
+		t.Fatal("old conversation reused")
+	}
+	freshTurn := s.admitMemory(&inputLease{})
+	answer := freshTurn.lookup.call(t.Context(), "memory_search", `{"query":"silver lamp"}`)
+	if !freshTurn.bindSources() || !freshTurn.lookup.verifyReply(t.Context(), answer) || freshTurn.scope.references.Load() == nil {
+		t.Fatal("fresh lookup")
+	}
+	s.recordExchange(transcript("silver lamp"), freshTurn.scope, 1)
+	replacement := s.workingHistory(op)
+	if !strings.Contains(replacement.text, "silver lamp") || !replacement.scope.valid() {
+		t.Fatal("provider replacement")
+	}
+	if !(providerAction{dispatch: &providerDispatch{inherited: replacement.scope}}).memoryValid() {
+		t.Fatal("current provider dispatch denied")
+	}
+	clone := filepath.Join(t.TempDir(), "host")
+	memoryGit(t, root, "clone", "--no-local", "-q", root, clone)
+	second := *p
+	second.Root = clone
+	fresh := memoryFixture(t, &second)
+	delayed := primarySearch(t, fresh, "silver lamp", 1)
+	memoryGit(t, root, "rm", "guide.md")
+	memoryGit(t, root, "commit", "-qm", "delete")
+	memoryGit(t, clone, "pull", "--ff-only")
+	if replacement.scope.reusable(r.snapshot(t.Context(), "", false)) {
+		t.Fatal("stale provider dispatch")
+	}
+	if !delayed.scope.valid() || delayed.lookup.call(t.Context(), "memory_read", `{"match":1}`)["text"] != "silver lamp" {
+		t.Fatal("stale match")
+	}
+	primarySearch(t, fresh, "silver lamp", 0)
+}
+
+func TestMemoryPrimaryRecovery(t *testing.T) {
+	for _, forget := range []bool{false, true} {
+		t.Run(map[bool]string{true: "forget", false: "correct"}[forget], func(t *testing.T) {
+			p := primaryFixture(t)
+			p.Permission = "read_write"
+			secondary := memoryStation(t, "other", "safe")
+			secondary.Permission = "read_write"
+			r := memoryFixture(t, p, secondary)
+			src := r.Sources[0]
+			base := memoryGit(t, p.Root, "rev-parse", "HEAD")
+			turn := primarySearch(t, r, "red bench", 1)
+			replacement := ""
+			if !forget {
+				memoryWrite(t, filepath.Join(p.Root, "guide.md"), "new lamp")
+				replacement = memoryGit(t, p.Root, "hash-object", "guide.md")
+			}
+			w, err := src.withdraw(t.Context(), base, "guide.md", replacement)
+			if err != nil || !src.canPublish(w) || turn.scope.valid() {
+				t.Fatal("local suppression", err)
+			}
+			if src.reconcile(t.Context(), w, base) == nil || src.reconcile(t.Context(), w, "") == nil {
+				t.Fatal("local receipt cleared pending state")
+			}
+			restarted := memoryFixture(t, p, secondary)
+			src = restarted.Sources[0]
+			if recovered, err := src.pending(); err != nil || recovered != w {
+				t.Fatal(recovered, err)
+			}
+			primarySearch(t, restarted, "bench", 0)
+			primarySearch(t, restarted, "safe", 1)
+			if restarted.Sources[1].maintainable() || src.canPublish(primaryWithdrawal{}) {
+				t.Fatal("incorrect target")
+			}
+			if forget {
+				memoryGit(t, p.Root, "rm", "guide.md")
+			}
+			original := memoryGit(t, p.Root, "show", base+":guide.md")
+			memoryWrite(t, filepath.Join(p.Root, "alias.md"), original+"\n")
+			memoryGit(t, p.Root, "add", ".")
+			memoryGit(t, p.Root, "commit", "-qm", "stale alias")
+			alias := memoryGit(t, p.Root, "rev-parse", "HEAD")
+			if src.canPublish(w) || src.reconcile(t.Context(), w, alias) == nil {
+				t.Fatal("accepted stale work or alias")
+			}
+			memoryGit(t, p.Root, "rm", "alias.md")
+			memoryGit(t, p.Root, "commit", "-qm", "apply")
+			head := memoryGit(t, p.Root, "rev-parse", "HEAD")
+			if src.reconcile(t.Context(), w, alias) == nil {
+				t.Fatal("wrong receipt")
+			}
+			primarySearch(t, restarted, "bench", 0)
+			if err := src.reconcile(t.Context(), w, head); err != nil {
+				t.Fatal(err)
+			}
+			if src.canPublish(w) || !src.primaryCurrent(head) || turn.scope.valid() {
+				t.Fatal("stale retry")
+			}
+			primarySearch(t, restarted, "bench", 0)
+			if !forget {
+				primarySearch(t, restarted, "new lamp", 1)
+			}
+			if memoryGit(t, p.Root, "show", base+":guide.md") != original {
+				t.Fatal("history changed")
+			}
+			if data, err := os.ReadFile(filepath.Join(secondary.Root, "guide.md")); err != nil || string(data) != "# Station\n\n## Lobby\nsafe\n" {
+				t.Fatal("secondary changed")
+			}
+		})
+	}
+}
+
+func TestMemoryPrimaryAccess(t *testing.T) {
+	p := primaryFixture(t)
+	for _, permission := range []string{"", "read_only"} {
+		p.Permission = permission
+		r := memoryFixture(t, p)
+		turn := primarySearch(t, r, "bench", 1)
+		if _, err := r.Sources[0].withdraw(t.Context(), turn.lookup.hits[0].Version, "guide.md", ""); err == nil {
+			t.Fatal("read-only mutation")
+		}
+	}
+	p.Permission = "unknown"
+	if _, err := loadMemory(t.Context(), memoryConfig(t, p)); err == nil {
+		t.Fatal("unknown permission")
+	}
+	p.Permission = "read_write"
+	r := memoryFixture(t, p)
+	old := r.Sources[0]
+	turn := primarySearch(t, r, "bench", 1)
+	w, err := old.withdraw(t.Context(), turn.lookup.hits[0].Version, "guide.md", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Disabled = true
+	memoryWrite(t, r.config, "{}")
+	disabled := memoryFixture(t, p)
+	if old.canPublish(w) || disabled.lookup("") != nil || disabled.Sources[0].canPublish(w) || disabled.Sources[0].maintainable() {
+		t.Fatal("disabled")
+	}
+	p.Disabled = false
+	p.Permission = "read_only"
+	if memoryFixture(t, p).Sources[0].canPublish(w) {
+		t.Fatal("downgrade")
+	}
+	p.Permission = "read_write"
+	if !memoryFixture(t, p).Sources[0].canPublish(w) {
+		t.Fatal("retry")
+	}
+	memoryWrite(t, filepath.Join(old.common, pendingName), "{")
+	corrupt := memoryFixture(t, p).Sources[0]
+	if corrupt.canPublish(w) || corrupt.primaryCurrent(w.Base) {
+		t.Fatal("corrupt recovery")
+	}
+	alias := &memorySource{Kind: "git", ID: "alias", Root: p.Root}
+	if memoryFixture(t, alias).lookup("") != nil {
+		t.Fatal("registration bypassed pending suppression")
+	}
+	p.Branch = ""
+	legacy := memoryFixture(t, p, memoryStation(t, "other", "safe"))
+	if len(legacy.lookup("").sources) != 1 || legacy.Sources[0].maintainable() {
+		t.Fatal("legacy reservation")
+	}
+}

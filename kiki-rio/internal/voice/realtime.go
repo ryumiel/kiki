@@ -128,6 +128,9 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 		case definition.Revision == "" && !admitted.AllowApplicationOffers:
 			// A withdrawn definition cannot offer its old tools.
 			definition = interaction.Definition{Tools: []object{}}
+		case !admitted.AllowApplicationOffers && action.general != nil && action.defineInteraction != nil:
+			// Keep the registered offers unchanged when only personalization applies.
+			definition.Instructions = action.defineInteraction(admitted).Instructions
 		case admitted.AllowApplicationOffers && action.defineInteraction != nil:
 			definition = action.defineInteraction(admitted)
 		}
@@ -498,7 +501,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				return err
 			}
 		}
-		if dcs != nil && dcs.base != nil && !dcs.base.author.active() {
+		if !a.baseResultAuthorized() {
 			return errBaseContinuationRetired
 		}
 	}
@@ -520,9 +523,21 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	return p.conn.Write(ctx, websocket.MessageText, raw)
 }
 
+// The author and the device that supplied a result can be different peers.
+func (a providerAction) baseResultAuthorized() bool {
+	dcs, _ := a.route.(*dcsTurn)
+	if a.rioResult == nil || dcs == nil || dcs.base == nil {
+		return true
+	}
+	return dcs.base.author.active() && dcs.baseSpeakerActive != nil && dcs.baseSpeakerActive()
+}
+
 // Publishing the tool result and requesting continuation are independent writes.
 // Revocation after the first claim must still fence a pending response.
 func claimRealtimeResponse(a providerAction, followup bool) (bool, error) {
+	if !a.baseResultAuthorized() {
+		return false, context.Canceled
+	}
 	turn, activity := a.route.(*clientActivityTurn)
 	if !activity || !followup {
 		return a.dispatch.claimBefore(a.cutoff)
@@ -1273,7 +1288,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			if media.ambiguous && !media.namesCurrent || !media.ambiguous && media.id != "" && media.id != response {
 				continue
 			}
-			if media.ambiguous || grokReply.tools.observeArguments(raw, media.id == response, seenCalls) != nil {
+			if media.ambiguous || grokReply.tools.observeArguments(raw, media.id == response, seenCalls, create.localProposals[reportProblemName] == interaction.ConversationProposal) != nil {
 				fact = providerFact{kind: factInvalid, token: token, response: response}
 			}
 		case "response.output_audio.delta", "response.output_audio.done", "response.audio.delta", "response.audio.done",
@@ -1331,12 +1346,9 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				continue
 			}
 			if h.Type == "response.done" && len(create.localProposals) != 0 && decodeLocalProposal(raw, &fact, create.localProposals) {
-				if !dcs && create.memoryOffered && memoryName(fact.tool.Name) {
-					if _, duplicate := seenCalls[fact.tool.CallID]; duplicate || len(seenCalls) >= maxRealtimeResponses {
-						fact.kind = factInvalid
-						break
-					}
-					seenCalls[fact.tool.CallID] = struct{}{}
+				if !dcs && !claimCallID(seenCalls, fact.tool.CallID) {
+					fact.kind = factInvalid
+					break
 				}
 				if dcs {
 					ids, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items)
@@ -1359,6 +1371,17 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				if _, reused := endAssistantItems[fact.item]; reused ||
 					(fact.item != "" && len(endAssistantItems) == maxRealtimeResponses) {
 					continue
+				}
+				// Scoped clock and program calls are claimed by acceptDCSTool below.
+				id := fact.endCall
+				if !dcs && fact.kind == factDeviceClock {
+					id = fact.clockCall
+				} else if !dcs && fact.kind == factSavedProgram {
+					id = fact.program.callID
+				}
+				if id != "" && !claimCallID(seenCalls, id) {
+					fact.kind = factInvalid
+					break
 				}
 				if dcs {
 					if settlement.terminal {
@@ -1574,6 +1597,12 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 
 // A completed tool can stand alone or accompany one assistant audio item.
 func decodeRealtimeCall(raw []byte, fact *providerFact, admit func(*dcsToolCall) bool) (*dcsToolCall, error) {
+	return decodeOfferedCall(raw, fact, admit, false)
+}
+
+// An oversized offered report gets a private error from the Feedback handler.
+// Other calls keep their existing transport limit.
+func decodeOfferedCall(raw []byte, fact *providerFact, admit func(*dcsToolCall) bool, feedbackOffered bool) (*dcsToolCall, error) {
 	var event struct {
 		Response struct {
 			Status string `json:"status"`
@@ -1592,7 +1621,7 @@ func decodeRealtimeCall(raw []byte, fact *providerFact, admit func(*dcsToolCall)
 			continue
 		}
 		if event.Response.Status != "completed" || item.Status != "completed" ||
-			!validRealtimeID(item.ItemID) || !validRealtimeID(item.CallID) || !validRealtimeID(item.Name) || len(item.Arguments) > 2048 {
+			!validRealtimeID(item.ItemID) || !validRealtimeID(item.CallID) || !validRealtimeID(item.Name) || (len(item.Arguments) > 2048 && !(feedbackOffered && item.Name == reportProblemName)) {
 			return nil, errRealtime
 		}
 		if admit != nil && !admit(&item.dcsToolCall) {
@@ -1621,12 +1650,22 @@ func decodeRealtimeCall(raw []byte, fact *providerFact, admit func(*dcsToolCall)
 	return nil, nil
 }
 
+// Unscoped calls cannot reuse an earlier result. Scoped reads have their
+// own cache and replay rules in acceptDCSTool.
+func claimCallID(seen map[string]struct{}, id string) bool {
+	if _, spent := seen[id]; spent || len(seen) >= maxRealtimeResponses || !validRealtimeID(id) {
+		return false
+	}
+	seen[id] = struct{}{}
+	return true
+}
+
 func decodeLocalProposal(raw []byte, fact *providerFact, proposals map[string]interaction.ProposalCategory) bool {
 	if !endConversationIdentityIsUnambiguous(raw, fact.response) {
 		return false
 	}
 	candidate := *fact
-	call, err := decodeRealtimeCall(raw, &candidate, nil)
+	call, err := decodeOfferedCall(raw, &candidate, nil, proposals[reportProblemName] == interaction.ConversationProposal)
 	if err != nil || call == nil || candidate.part.item != "" || proposals[call.Name] == 0 {
 		return false
 	}

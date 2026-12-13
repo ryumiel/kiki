@@ -9,6 +9,7 @@ pub mod device_capabilities;
 pub mod error;
 pub mod events;
 pub mod feedback;
+pub mod general_settings;
 pub mod markdown_inspector;
 pub mod presentation;
 pub mod ptt;

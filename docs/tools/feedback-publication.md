@@ -1,6 +1,6 @@
 # Publish a feedback page from an original
 
-For the proposed shared Outbox, select the intended Rio, open the record by
+For the shared Outbox, select the intended Rio, open the record by
 ID and copy its original manually. Stop here for a personal handoff. No app
 sends it onward. For an authorized Git proposal, save the complete text as
 UTF-8 without BOM, preserving LF and the final newline. Reopen the
@@ -20,7 +20,7 @@ remote is required.
 
 ## Prepare one proposal
 
-1. For existing desktop files, expand the saved record and copy its handoff. Fill in the approved
+1. For [older desktop files](../getting-started.md#locate-offline-feedback), use the original directly. Record the approved
    repository, accepted branch, full starting commit, intake prefix and page.
    Confirm publication authority separately. Keep typed preference files out
    of scope. Handle the file as untrusted user text.

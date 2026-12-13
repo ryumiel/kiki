@@ -15,6 +15,16 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	if op != "create" && op != "edit" && op != "delete" || !s.writable(false) || s.Kind == "primary" || s.Activity != "" || !s.permits(path) || !r.current() {
 		return errMemory
 	}
+	// A withdrawal can start and finish in a linked checkout while stdin
+	// is blocked, leaving this checkout's HEAD and file bytes unchanged.
+	ref := memoryReference{source: s}
+	if s.common != "" {
+		gen, ok := s.recoveryGeneration()
+		if !ok {
+			return errMemory
+		}
+		ref.generation = gen
+	}
 	initial, cancel := context.WithTimeout(ctx, generationTimeout)
 	baseRevision, err := s.revision(initial)
 	expired := initial.Err() != nil
@@ -42,8 +52,11 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	local := *s
 	local.Kind = "directory"
 	var original os.FileInfo
+	stillAllowed := func(ctx context.Context) bool {
+		return ctx.Err() == nil && (s.common == "" || ref.valid()) && !insideFeedback(parent) && r.current()
+	}
 	check := func() bool {
-		if !r.current() || !s.writable(false) || ctx.Err() != nil {
+		if !s.writable(false) || !stillAllowed(ctx) {
 			return false
 		}
 		access, cancel := context.WithTimeout(ctx, generationTimeout)
@@ -64,7 +77,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		}
 		info, err := root.Lstat(base)
 		if op == "create" {
-			return expected == "new" && os.IsNotExist(err) && access.Err() == nil && r.current()
+			return expected == "new" && os.IsNotExist(err) && stillAllowed(access)
 		}
 		if err != nil || os.SameFile(info, r.file) {
 			return false
@@ -75,7 +88,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 			return false
 		}
 		_, version, err := local.document(access, path, "", r.Limits.Scan)
-		return err == nil && version == expected && access.Err() == nil && r.current()
+		return err == nil && version == expected && stillAllowed(access)
 	}
 	if !check() {
 		return errMemory

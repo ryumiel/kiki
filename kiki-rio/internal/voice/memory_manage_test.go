@@ -279,9 +279,11 @@ func TestMemoryRegistryReload(t *testing.T) {
 	name := memoryConfig(t, a, memoryStation(t, "b", "second"))
 	r := sourceSnapshot(t, name)
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
 	s := &voiceService{config: serviceConfig{mode: "general"}, ctx: ctx, events: make(chan any), memory: r}
-	go s.watchMemory(r)
+	ticks := make(chan time.Time)
+	done := make(chan struct{})
+	go func() { defer close(done); s.watchMemoryTicks(r, ticks) }()
+	defer func() { cancel(); <-done }()
 	for _, id := range []string{"", "tour", "other", ""} {
 		s.activities.selection.id = id
 		turn := s.admitMemory(&inputLease{})
@@ -294,15 +296,13 @@ func TestMemoryRegistryReload(t *testing.T) {
 		t.Fatal("activity mutated registration")
 	}
 	sourceCommand(t, name, true, "", "disable", "a")
-	select {
-	case event := <-s.events:
-		current := event.(*memoryRegistry)
-		if !current.current() || current.lookup("tour") != nil || current.lookup("") == nil {
-			t.Fatal("reload")
-		}
-	case <-time.After(4 * time.Second):
-		t.Fatal("reload timeout")
+	ticks <- time.Time{}
+	event := <-s.events
+	current := event.(*memoryRegistry)
+	if !current.current() || current.lookup("tour") != nil || current.lookup("") == nil {
+		t.Fatal("reload")
 	}
+
 }
 func TestMemoryPrimaryPolicy(t *testing.T) {
 	a := memoryStation(t, "p", "primary")
@@ -459,7 +459,7 @@ func checkSourceWarning(t *testing.T, warning, a, b string) {
 	}
 }
 
-func TestMemoryIndependentRegistrations(t *testing.T) {
+func TestMemoryIndependentSourceCommands(t *testing.T) {
 	for _, first := range []bool{false, true} {
 		a := memoryStation(t, "first", "original")
 		b := &memorySource{ID: "second", Root: a.Root, Kind: "directory", Permission: "read_write"}
@@ -570,4 +570,65 @@ func TestMemoryAliasWarning(t *testing.T) {
 		raw, _ := json.Marshal(memorySource{ID: "copy", Root: pair[1], Kind: "directory"})
 		checkSourceWarning(t, sourceCommand(t, name, true, "", "add", string(raw)), "original", "copy")
 	}
+}
+
+func TestMemoryPendingCheckoutChange(t *testing.T) {
+	for _, change := range []string{"head", "pointer", "withdrawal", "reconciled"} {
+		t.Run(change, func(t *testing.T) {
+			p := primaryFixture(t)
+			p.Permission = "read_write"
+			root := t.TempDir()
+			linked := filepath.Join(root, "linked")
+			memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
+			a := &memorySource{ID: "notes", Kind: "git", Root: linked, Permission: "read_write"}
+			name := memoryConfig(t, p, a)
+			r := sourceSnapshot(t, name)
+			rev := memoryGit(t, linked, "rev-parse", "HEAD")
+			changed := false
+			in := beforeRead(func() {
+				switch change {
+				case "head":
+					memoryGit(t, linked, "commit", "--allow-empty", "-qm", "advance")
+				case "pointer":
+					other := filepath.Join(root, "other")
+					memoryGit(t, p.Root, "worktree", "add", "--detach", other)
+					pointer, err := os.ReadFile(filepath.Join(other, ".git"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					memoryWrite(t, filepath.Join(linked, ".git"), string(pointer))
+				case "withdrawal", "reconciled":
+					w, err := r.Sources[0].withdraw(t.Context(), rev, "guide.md", "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if change == "reconciled" {
+						memoryGit(t, p.Root, "rm", "guide.md")
+						memoryGit(t, p.Root, "commit", "-qm", "forget")
+						if err := r.Sources[0].reconcile(t.Context(), w, memoryGit(t, p.Root, "rev-parse", "HEAD")); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				changed = true
+			})
+			args := []string{"create", a.ID, r.Revision, "new.md", "new"}
+			if err := ManageSources(t.Context(), name, args, in, io.Discard); err == nil || !changed {
+				t.Fatalf("pending write survived %s or input was never reached: %v", change, err)
+			}
+			if _, err := os.Stat(filepath.Join(linked, "new.md")); !os.IsNotExist(err) {
+				t.Fatal("stale change published")
+			}
+		})
+	}
+}
+
+func TestMemoryNoFeedbackCreate(t *testing.T) {
+	root := filepath.Join(t.TempDir(), strings.Repeat("a", 64))
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, filepath.Join(root, "outbox.db"), "ledger")
+	name := memoryConfig(t, &memorySource{ID: "private", Root: root, Kind: "directory", Permission: "read_write"})
+	sourceCommand(t, name, false, "private", "create", "private", sourceSnapshot(t, name).Revision, "new.md", "new")
 }

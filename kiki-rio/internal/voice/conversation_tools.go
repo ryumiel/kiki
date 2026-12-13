@@ -6,17 +6,41 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
+// A paired speaker need not have a routing device. Keep any existing
+// device lifetime as a revocation fence. Each primitive checks its own grants.
+func (p *voiceAttachment) baseSpeakerActive() bool {
+	if pairingRevoked(p.conn) {
+		return false
+	}
+	if p.capabilityEnrollment.revoked != nil {
+		return p.capabilityEnrollment.active()
+	}
+	_, paired := p.conn.(protectedAttachment)
+	return paired
+}
+
 func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolCall) {
 	var args object
 	result := object{"result": "invalid"}
 	p, op := g.origin, s.operation
-	if op == nil || s.generation != g || g.retired || s.current != p || p.epoch != g.epoch {
+	if op == nil || s.generation != g || g.retired || s.current != p || p.epoch != g.epoch ||
+		g.epoch.revoked.Load() || op.ctx.Err() != nil || pairingRevoked(p.conn) {
+		return
+	}
+	if call.Name == reportProblemName && g.feedback != nil {
+		s.dispatchReportProblem(g, call)
 		return
 	}
 	arguments := []byte(call.Arguments)
 	applicationTool := op.application != nil && op.application.OwnsLocalTool(call.Name)
 	if g.base != nil {
-		if g.base.author.active() && g.base.definition.LocalProposals[call.Name] == interaction.ConversationProposal &&
+		// The registered definition offers its primitives only on the initial
+		// response. Consume the offer before any effect or asynchronous read.
+		if g.baseCallHandled {
+			return
+		}
+		g.baseCallHandled = true
+		if p.baseSpeakerActive() && g.base.author.active() && g.base.definition.LocalProposals[call.Name] == interaction.ConversationProposal &&
 			uniqueVoiceFields(arguments) && json.Unmarshal(arguments, &args) == nil && args != nil {
 			if reply := s.runBasePrimitive(g, call, args); reply != nil {
 				result = reply
@@ -24,7 +48,7 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 				return // The device supplies the clock result asynchronously.
 			}
 		}
-	} else if (applicationTool || isRealTimerTool(call.Name) || p.capabilityEnrollment.active()) && uniqueVoiceFields(arguments) &&
+	} else if (applicationTool || isRealTimerTool(call.Name) || p.activityAccess() && p.capabilityEnrollment.active()) && uniqueVoiceFields(arguments) &&
 		json.Unmarshal(arguments, &args) == nil && args != nil {
 		switch {
 		case isRealTimerTool(call.Name):

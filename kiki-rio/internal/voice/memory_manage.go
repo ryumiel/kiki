@@ -138,7 +138,7 @@ func (r *memoryRegistry) commit(ctx context.Context, publish func() error) error
 	}
 	defer os.Remove(lock)
 	fresh, err := readRegistrations(r.config)
-	if err != nil || fresh.snapshot != r.snapshot || ctx.Err() != nil || !r.current() {
+	if err != nil || fresh.configDigest != r.configDigest || ctx.Err() != nil || !r.current() {
 		return errMemory
 	}
 	return publish()
@@ -149,7 +149,7 @@ func (s *memorySource) writable(autonomous bool) bool {
 		return false
 	}
 	if s.Kind == "primary" {
-		return s.Branch != ""
+		return s.maintainable()
 	}
 	return !autonomous && (s.Kind == "directory" || s.Kind == "git")
 }

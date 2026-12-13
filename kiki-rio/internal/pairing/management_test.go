@@ -342,3 +342,31 @@ func requireRevocationSignal(t *testing.T, signal <-chan struct{}, closed bool) 
 		}
 	}
 }
+
+func TestFeedbackEnrollmentFollowsHostAndInstallationRevocation(t *testing.T) {
+	host, first, second := managementFixture(t)
+	host.pin = [32]byte{42}
+	a, _ := managementPeer(t, host)
+	b, _ := managementPeer(t, host)
+	if host.admit(first, a) != "ok" || host.admit(second, b) != "ok" {
+		t.Fatal("paired admission failed")
+	}
+	pinA, revokedA := a.PairingFeedbackEnrollment()
+	pinB, revokedB := b.PairingFeedbackEnrollment()
+	if pinA != host.pin || pinB != pinA || revokedA == nil || revokedB == nil || revokedA == revokedB {
+		t.Fatal("wrong host or enrollment scope")
+	}
+	if _, err := host.Revoke(host.revocationHandle(first.ID, a.enrollment.generation)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-revokedA:
+	default:
+		t.Fatal("revoked installation retained report access")
+	}
+	select {
+	case <-revokedB:
+		t.Fatal("unrelated pairing lost access")
+	default:
+	}
+}
