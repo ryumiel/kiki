@@ -301,7 +301,7 @@ func (t *memoryTurn) trackEdit(name string, result object) {
 	if t.intent == "" {
 		return
 	}
-	if result["partial"] != true && result["error"] == nil {
+	if t.lookup != nil && !t.lookup.editBlocked && result["partial"] != true && result["error"] == nil {
 		switch name {
 		case "memory_list":
 			return
@@ -327,7 +327,7 @@ func (t *memoryTurn) trackEdit(name string, result object) {
 
 func (t *memoryTurn) bindEdit(raw string) bool {
 	e, ok := parseMemoryEdit(raw)
-	if !ok || t.intent == "" || e.Action != t.intent || e.Target == "" || e.Target != t.editTarget {
+	if !ok || t.lookup == nil || t.lookup.editBlocked || t.intent == "" || e.Action != t.intent || e.Target == "" || e.Target != t.editTarget {
 		return false
 	}
 	// Only the transport's final verified citation may be used.

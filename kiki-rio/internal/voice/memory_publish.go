@@ -103,6 +103,9 @@ func (s *memorySource) destination(ctx context.Context) (string, error) {
 		}
 		dest = v
 	}
+	if s.registry != nil && s.registry.fixtureOrigin != "" && dest != s.registry.fixtureOrigin {
+		return "", errMemory
+	}
 	return dest, nil
 }
 
@@ -608,6 +611,13 @@ func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest s
 	}
 	defer os.RemoveAll(dir)
 	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + filepath.Join(dir, "empty-config")}
+	fixture := s.registry.fixtureOrigin
+	if fixture != "" {
+		if dest != fixture {
+			return nil, errMemory
+		}
+		env = append(env, "GIT_ALLOW_PROTOCOL=file")
+	}
 	format := "sha1"
 	if len(c.Commit) == 64 {
 		format = "sha256"
@@ -623,7 +633,7 @@ func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest s
 		}
 		// A local receive-pack inherits the sender environment. Restore its
 		// normal Git policy without allowing URL expansion in the sender.
-		if filepath.IsAbs(dest) || strings.HasPrefix(dest, "file://") || !strings.Contains(strings.SplitN(dest, "/", 2)[0], ":") {
+		if fixture == "" && (filepath.IsAbs(dest) || strings.HasPrefix(dest, "file://") || !strings.Contains(strings.SplitN(dest, "/", 2)[0], ":")) {
 			const receiver = "--receive-pack=env -u GIT_CONFIG_NOSYSTEM -u GIT_CONFIG_GLOBAL git-receive-pack"
 			args = append([]string{"push", receiver}, args[1:]...)
 		}

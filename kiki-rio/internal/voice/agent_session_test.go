@@ -5,10 +5,44 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
 )
+
+func TestAgentGitIsolation(t *testing.T) {
+	h := newAgent(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	// Simulate a user URL rewrite to another local repository.
+	other := t.TempDir()
+	memoryGit(t, other, "init", "--bare", "-b", "main")
+	memoryGit(t, home, "config", "--file", filepath.Join(home, ".gitconfig"), "url."+other+".insteadOf", h.remote)
+	memoryGit(t, home, "config", "--file", filepath.Join(home, ".gitconfig"), "core.hooksPath", filepath.ToSlash(home))
+	if err := os.WriteFile(filepath.Join(home, "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(t.Context(), fixtureOriginKey{}, h.remote)
+	r, err := loadMemory(ctx, os.Getenv("KIKI_RIO_MEMORY_SOURCES"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := r.Sources[0]
+	if dest, err := s.destination(ctx); err != nil || dest != h.remote {
+		t.Fatalf("fixture destination changed: %q %v", dest, err)
+	}
+	j := admittedJob(t, r, "isolated")
+	if got := j.apply(ctx, addNote); got != changePublished || memoryGit(t, h.remote, "rev-list", "--count", "main") != "2" {
+		t.Fatal(got)
+	}
+	memoryGit(t, s.Root, "remote", "set-url", "origin", other)
+	if _, err := s.destination(ctx); err == nil {
+		t.Fatal("accepted a different origin")
+	}
+}
 
 func TestAgentLifecycle(t *testing.T) {
 	t.Setenv("RIO_AGENT_LIVE", "")

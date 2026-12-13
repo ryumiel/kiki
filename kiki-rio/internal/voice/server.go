@@ -3415,6 +3415,11 @@ func (s *voiceService) resumeToolAfterAudio(p *voiceAttachment) {
 	if g == nil || g.origin != p || g.epoch != p.epoch || !g.tools.waitingForAudio() {
 		return
 	}
+	// The registered author can leave while a different peer plays the preamble.
+	if g.tools.memoryAfterAudio != nil && g.base != nil && !g.base.author.active() {
+		s.settleRetiredBaseResponse(g, true)
+		return
+	}
 	// The continuation owns a new output. Wait for the previous output to drain
 	// so its response and part remain available for interruption and retirement.
 	memory := g.tools.memoryAfterAudio

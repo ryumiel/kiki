@@ -110,9 +110,9 @@ func newAgent(t *testing.T) *agentHarness {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
-	r, remote := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
-	h := &agentHarness{t: t, primary: r.Sources[0].Root, remote: remote, profile: profile}
+	p, remote := changeRepositories(t)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", memoryConfig(t, p))
+	h := &agentHarness{t: t, primary: p.Root, remote: remote, profile: profile}
 	h.budget.Store(48)
 	t.Cleanup(func() {
 		if err := h.shutdown(); err != nil {
@@ -313,7 +313,7 @@ func (h *agentHarness) start(provider string) error {
 		return err
 	}
 	h.starts++
-	ctx, cancel := context.WithCancel(h.t.Context())
+	ctx, cancel := context.WithCancel(context.WithValue(h.t.Context(), fixtureOriginKey{}, h.remote))
 	client, server := net.Pipe()
 	ln := &pipeListener{conn: make(chan net.Conn, 1), closed: make(chan struct{})}
 	ln.conn <- sharedFixtureConn{Conn: server}

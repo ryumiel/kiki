@@ -19,13 +19,19 @@ const (
 
 func changeFixture(t *testing.T) (*memoryRegistry, string) {
 	t.Helper()
+	p, origin := changeRepositories(t)
+	return memoryFixture(t, p), origin
+}
+
+func changeRepositories(t *testing.T) (*memorySource, string) {
+	t.Helper()
 	p := primaryFixture(t)
 	p.Permission = "read_write"
 	origin := t.TempDir()
 	memoryGit(t, origin, "init", "--bare", "-b", "main")
 	memoryGit(t, p.Root, "remote", "add", "origin", origin)
 	memoryGit(t, p.Root, "push", "origin", "main")
-	return memoryFixture(t, p), origin
+	return p, origin
 }
 
 func admittedJob(t *testing.T, r *memoryRegistry, id string) *memoryJob {
@@ -233,6 +239,54 @@ func TestMemoryEditAfterLookup(t *testing.T) {
 	}
 }
 
+func TestMemoryEditPartialAtDelivery(t *testing.T) {
+	r, _ := changeFixture(t)
+	other := memoryStation(t, "other", "garden")
+	other.Kind = "git"
+	memoryGit(t, other.Root, "init", "-q", "-b", "main")
+	memoryGit(t, other.Root, "add", "guide.md")
+	memoryGit(t, other.Root, "commit", "-qm", "unrelated")
+	r = memoryFixture(t, r.Sources[0], other)
+	m := r.lookup("")
+	turn := memoryTurn{lookup: m, scope: &memoryScope{registry: r}, change: m.changeJob("op", "1"), intent: "forget"}
+	m.scope = turn.scope
+	result := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	turn.trackEdit("memory_search", result)
+	if turn.editMatch != 1 || len(m.negative) != 1 {
+		t.Fatal(result)
+	}
+	otherRoot := r.Sources[1].Root
+	if err := os.Rename(otherRoot, filepath.Join(t.TempDir(), "away")); err != nil {
+		t.Fatal(err)
+	}
+	if !m.verifyReply(t.Context(), result) || result["partial"] != true {
+		t.Fatal(result)
+	}
+	read := m.call(t.Context(), "memory_read", `{"match":1}`)
+	turn.trackEdit("memory_read", read)
+	if read["text"] != "red bench" || turn.editTarget != "" {
+		t.Fatal("partial coverage must permit reading only", read)
+	}
+}
+
+func TestMemoryEditRetiredPreamble(t *testing.T) {
+	ctx, retire := context.WithCancel(t.Context())
+	author := &baseAuthor{ctx: ctx, retire: retire, peer: &voiceAttachment{}}
+	p := &voiceAttachment{attachment: &attachment{session: &conversation{}, send: func(object) error { return nil }}, epoch: &deliveryEpoch{}}
+	g := &generation{origin: p, epoch: p.epoch, base: &baseDefinition{general: true, author: author}, stop: func() {}}
+	s := &voiceService{current: p, generation: g, operation: &voiceOperation{ctx: t.Context()}, events: make(chan any, 1)}
+	r, remote := changeFixture(t)
+	m := r.lookup("")
+	g.memory = &memoryTurn{scope: &memoryScope{registry: r}, lookup: m, change: m.changeJob("op", "1")}
+	g.tools.memoryAfterAudio = &dcsToolCall{Name: "memory_change", Arguments: addNote}
+	retire()
+	s.resumeToolAfterAudio(p)
+	s.workers.Wait()
+	if s.generation != nil || g.memory.pending || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
+		t.Fatal("retired proposal dispatched")
+	}
+}
+
 func TestMemoryEditIntentBoundary(t *testing.T) {
 	src := &memorySource{}
 	h := memoryHit{Match: 1, Target: "current", source: src}
@@ -244,13 +298,13 @@ func TestMemoryEditIntentBoundary(t *testing.T) {
 		{"ambiguous", object{"matches": []memoryHit{h, h}}},
 		{"other", object{"matches": []memoryHit{{Match: 1, Target: "other", source: &memorySource{}}}}},
 	} {
-		turn := memoryTurn{scope: &memoryScope{}, change: &memoryJob{source: src}, intent: "forget"}
+		turn := memoryTurn{lookup: &memoryLookup{}, scope: &memoryScope{}, change: &memoryJob{source: src}, intent: "forget"}
 		turn.trackEdit("memory_search", tc.result)
 		if turn.intent != "" {
 			t.Fatal(tc.name)
 		}
 	}
-	turn := memoryTurn{scope: &memoryScope{}, change: &memoryJob{source: src}}
+	turn := memoryTurn{lookup: &memoryLookup{}, scope: &memoryScope{}, change: &memoryJob{source: src}}
 	if turn.searchArgs(`{"query":"bench","intent":"lookup"}`) != `{"query":"bench"}` || turn.intent != "" {
 		t.Fatal("ordinary lookup enabled a change")
 	}

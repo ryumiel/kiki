@@ -497,7 +497,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		if !a.memory.lookup.verifyReply(a.memory.ctx, a.rioResult.output) || !a.memory.scope.valid() {
 			return context.Canceled
 		}
-		if a.memoryEnabled && !a.memory.lookup.available() {
+		if a.memoryEnabled && (!a.memory.lookup.available() || a.memory.editTarget != "" && a.memory.lookup.editBlocked) {
 			exhausted = true
 			a.memoryEnabled = false
 			create.readFollowup = false
