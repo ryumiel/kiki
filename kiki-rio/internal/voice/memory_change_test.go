@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 const (
@@ -973,6 +975,29 @@ func TestExplicitMemoryMultiline(t *testing.T) {
 	}
 }
 
+func TestExplicitMemoryPendingBaseSkipsLock(t *testing.T) {
+	r, _ := changeFixture(t)
+	j := admittedJob(t, r, "pending")
+	s := j.source
+	db, err := s.lockRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := s.withdrawLocked(t.Context(), j.base, "guide.md", ""); err != nil {
+		t.Fatal(err)
+	}
+	ref := memoryReference{source: s, revision: j.base}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		ref.reconcileSynced(ctx)
+		if ctx.Err() != nil {
+			t.Fatal("waited on the active writer at the unchanged base")
+		}
+	})
+}
+
 func TestExplicitMemoryLostLegacyReceipt(t *testing.T) {
 	r, remote := changeFixture(t)
 	j := admittedJob(t, r, "legacy-lost")
@@ -1000,6 +1025,7 @@ func TestExplicitMemoryLostLegacyReceipt(t *testing.T) {
 	}
 	memoryGit(t, s.Root, "pull", "--ff-only", "origin", "main")
 	memoryGit(t, s.Root, "commit", "--allow-empty", "-m", "later change")
+	memoryGit(t, s.Root, "remote", "remove", "origin")
 	restarted, err = loadMemory(ctx, r.config)
 	if err != nil || !restarted.Sources[0].unblocked() {
 		t.Fatal("hold after local recovery", err)

@@ -265,23 +265,29 @@ func (c *memoryCandidate) expire(db *bolt.DB) {
 }
 
 func (c *memoryCandidate) authorized(ctx context.Context, s *memorySource, dest string) bool {
+	if c.Repository != s.repositoryKey(dest) {
+		return false
+	}
+	if dest != "" {
+		if current, err := s.destination(ctx); err != nil || current != dest {
+			return false
+		}
+	}
+	return c.authorizedCheckout(ctx, s)
+}
+
+// Reconciliation consumes local evidence only. An old origin can change
+// after the exact attempted commit has reached this registered checkout.
+func (c *memoryCandidate) authorizedCheckout(ctx context.Context, s *memorySource) bool {
 	for _, file := range c.Extra {
 		if !s.changePath(file.Path) {
 			return false
 		}
 	}
-	if c.Branch != s.Branch || c.Repository != s.repositoryKey(dest) || c.Path != "" && !s.changePath(c.Path) || !s.rootBound() {
+	if c.Branch != s.Branch || c.Path != "" && !s.changePath(c.Path) || !s.rootBound() || ctx.Err() != nil {
 		return false
-	}
-	var current string
-	var err error
-	if dest != "" {
-		current, err = s.destination(ctx)
 	}
 	j := memoryJob{source: s, generation: c.Generation}
-	if err != nil || current != dest || ctx.Err() != nil {
-		return false
-	}
 	if c.Withdrawal != nil && !s.unblocked() {
 		w, e := s.pending()
 		gen, ok := s.storeGeneration()
@@ -352,14 +358,7 @@ func (s *memorySource) withdrawalCommit(ctx context.Context, db *bolt.DB, w prim
 		if err != nil || (!c.Published && !c.Attempted) || c.Withdrawal == nil || *c.Withdrawal != w {
 			continue
 		}
-		dest := ""
-		if c.Repository != s.repositoryKey("") {
-			// Legacy journals bind the original origin. Resolve it locally only.
-			if dest, err = s.destination(ctx); err != nil {
-				continue
-			}
-		}
-		if !c.authorized(ctx, s, dest) {
+		if !c.authorizedCheckout(ctx, s) {
 			continue
 		}
 		if _, err := s.git(ctx, 128, "merge-base", "--is-ancestor", c.Commit, rev); err == nil {
@@ -371,13 +370,17 @@ func (s *memorySource) withdrawalCommit(ctx context.Context, db *bolt.DB, w prim
 
 func (ref *memoryReference) reconcileSynced(ctx context.Context) {
 	s := ref.source
+	pending, err := s.pending()
+	if err != nil || ref.revision == "" || ref.revision == pending.Base || ctx.Err() != nil {
+		return
+	}
 	db, err := s.lockRecovery()
 	if err != nil {
 		return
 	}
 	defer db.Close()
 	w, err := s.pending()
-	if err != nil {
+	if err != nil || w != pending || ctx.Err() != nil {
 		return
 	}
 	c := s.withdrawalCommit(ctx, db, w, ref.revision)
