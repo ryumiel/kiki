@@ -36,7 +36,7 @@ type memoryReference struct {
 
 func (ref memoryReference) valid() bool {
 	s := ref.source
-	if !s.rootBound() || !s.readable() || !s.unblocked() {
+	if !s.rootBound() || !s.readable() {
 		return false
 	}
 	// Follow the registered checkout to its recovery store. The original
@@ -45,7 +45,7 @@ func (ref memoryReference) valid() bool {
 		return false
 	}
 	gen, ok := s.recoveryGeneration()
-	return ok && gen == ref.generation && s.unblocked()
+	return ok && gen == ref.generation
 }
 
 type memoryLookup struct {
@@ -80,7 +80,7 @@ func (r *memoryRegistry) snapshot(parent context.Context, activity string, start
 			continue
 		}
 		gen, ok := s.recoveryGeneration()
-		if !ok || !s.unblocked() {
+		if !ok {
 			continue
 		}
 		rev, err := s.revision(ctx)
@@ -118,7 +118,7 @@ func (r *memoryRegistry) lookupAt(activity string, pins memorySnapshot) *memoryL
 		if s.Disabled || s.Activity != activity {
 			continue
 		}
-		if !s.readable() || s.common != "" && !s.unblocked() {
+		if !s.readable() {
 			// Preserve coverage, but never offer the held registration.
 			m.incomplete = true
 			continue

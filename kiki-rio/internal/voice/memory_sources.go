@@ -355,8 +355,8 @@ func (s *memorySource) readable() bool {
 	if s.Kind == "primary" {
 		return s.primary != nil && !s.primary.failed.Load()
 	}
-	// Re-registering the same checkout as a reference must not bypass a hold.
-	return s.common == "" || s.unblocked()
+	_, err := s.withdrawalState()
+	return err == nil
 }
 
 func (s *memorySource) permits(p string) bool {
@@ -476,7 +476,7 @@ func (s *memorySource) rootBound() bool {
 }
 
 func (s *memorySource) revision(ctx context.Context) (string, error) {
-	if !s.readable() || s.primary != nil && !s.unblocked() {
+	if !s.readable() {
 		return "", errMemory
 	}
 	if ctx.Err() != nil {
@@ -492,7 +492,7 @@ func (s *memorySource) revision(ctx context.Context) (string, error) {
 		return "", nil
 	}
 	rev, err := s.resolveCommit(ctx)
-	if err != nil || !s.readable() || s.primary != nil && !s.unblocked() {
+	if err != nil || !s.readable() {
 		return "", errMemory
 	}
 	return rev, nil
@@ -550,7 +550,7 @@ func insideFeedback(dir string) bool {
 }
 
 func (s *memorySource) document(ctx context.Context, path, rev string, limit int) ([]byte, string, error) {
-	if !s.permits(path) || s.primary != nil && !s.unblocked() || limit < 1 || ctx.Err() != nil {
+	if !s.permits(path) || limit < 1 || ctx.Err() != nil {
 		return nil, "", errMemory
 	}
 	if s.Kind != "directory" {
@@ -559,6 +559,10 @@ func (s *memorySource) document(ctx context.Context, path, rev string, limit int
 			return nil, "", errMemory
 		}
 		b, err := s.git(ctx, limit, "cat-file", "blob", rev+":"+path)
+		if err != nil {
+			return nil, "", err
+		}
+		b, err = s.visibleDocument(ctx, path, b, limit)
 		return b, rev, err
 	}
 	root, err := os.OpenRoot(s.Root)
@@ -611,7 +615,8 @@ func (s *memorySource) document(ctx context.Context, path, rev string, limit int
 		return nil, "", errMemory
 	}
 	sum := sha256.Sum256(b)
-	return b, hex.EncodeToString(sum[:]), nil
+	b, err = s.visibleDocument(ctx, path, b, limit)
+	return b, hex.EncodeToString(sum[:]), err
 }
 
 // Git can follow links below objects even for a regular Markdown tree entry.

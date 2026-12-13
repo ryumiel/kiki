@@ -269,7 +269,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		return ctx.Err() == nil && s.rootBound() && (s.common == "" || ref.valid()) && !insideFeedback(parent) && r.current()
 	}
 	check := func() bool {
-		if !s.writable(false) || !stillAllowed(ctx) {
+		if w, err := s.withdrawalState(); err != nil || w.Path == path || !s.writable(false) || !stillAllowed(ctx) {
 			return false
 		}
 		access, cancel := context.WithTimeout(ctx, generationTimeout)

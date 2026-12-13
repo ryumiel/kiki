@@ -711,7 +711,9 @@ func (s *voiceService) finishCapability(call *capabilityCall, result, reason str
 				turn = g.token
 			}
 			id, _ := call.selection.definition["id"].(string)
-			s.observeOutcome(g.maintenanceRef, g.clientTurn.activity, id)
+			tool, _ := call.selection.definition["tool"].(object)
+			description, _ := tool["description"].(string)
+			s.observeOutcome(g.maintenanceRef, g.clientTurn.activity, id, description)
 		}
 		s.recordExchange(object{"type": "outcome", "record": object{
 			"operation_id": call.operation, "trace_id": "capability-" + call.id, "intent_id": call.selection.definition["id"],

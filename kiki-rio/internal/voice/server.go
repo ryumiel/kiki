@@ -802,8 +802,6 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				}
 			case dcsWriterWithdrawal:
 				s.retireDCSWriterTurn(e)
-			case *retentionCheck:
-				s.finishRetention(e)
 			case *maintenanceBatch:
 				if s.maintenance.pending == e {
 					s.maintenance.pending = nil

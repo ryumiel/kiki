@@ -20,8 +20,9 @@ const (
 // Journal the proposal and receipt metadata. Git holds the actual bytes. The same
 // common-directory lock serializes publication, withdrawal and reconciliation.
 type memoryCandidate struct {
+	Extra  []struct{ Path, Blob string } `json:",omitempty"`
+	Parent string                        `json:",omitempty"`
 	// Only the originating live worker may initiate an automatic push.
-	PreserveLayout                                      bool `json:",omitempty"`
 	Maintenance                                         bool `json:",omitempty"`
 	active, started                                     bool
 	Job, Evidence, Repository, Branch, Base, Generation string
@@ -31,10 +32,6 @@ type memoryCandidate struct {
 }
 
 var changesBucket = []byte("explicit-memory-v1")
-
-func maintenanceReceipt(repository, branch string) []byte {
-	return []byte("observations:" + memoryDigest(repository, branch))
-}
 
 func (c memoryCandidate) save(db *bolt.DB) error {
 	raw, err := json.Marshal(c)
@@ -55,8 +52,8 @@ func (c memoryCandidate) save(db *bolt.DB) error {
 		if err != nil {
 			return err
 		}
-		if c.Maintenance && c.Published && !c.PreserveLayout {
-			if err := b.Put(maintenanceReceipt(c.Repository, c.Branch), []byte(c.Blob)); err != nil {
+		if c.Published {
+			if err := b.Put(publicationTip(c.Repository, c.Branch), []byte(c.Job)); err != nil {
 				return err
 			}
 		}
@@ -84,10 +81,13 @@ func readCandidate(db *bolt.DB, id string) (c memoryCandidate, err error) {
 
 func (c memoryCandidate) identity() string {
 	id := memoryDigest(c.Job, c.Repository, c.Grant, c.Branch, c.Base, c.Generation, c.Evidence, c.Path, c.Blob)
+	for _, file := range c.Extra {
+		id = memoryDigest(id, file.Path, file.Blob)
+	}
+	if c.Parent != "" {
+		id = memoryDigest(id, c.Parent)
+	}
 	if c.Maintenance {
-		if c.PreserveLayout {
-			return memoryDigest("append", id)
-		}
 		return memoryDigest("maintenance", id)
 	}
 	return id
@@ -110,8 +110,59 @@ func (s *memorySource) repositoryKey(dest string) string {
 	return memoryDigest(s.configuredRoot, s.Root, s.common, s.ID, dest)
 }
 
+func publicationTip(repository, branch string) []byte {
+	return []byte("published:" + memoryDigest(repository, branch))
+}
+
+func (c memoryCandidate) parent() string {
+	if c.Parent != "" {
+		return c.Parent
+	}
+	return c.Base
+}
+
+// An unrelated change can follow a confirmed withdrawal before local
+// sync. Only build on a checked receipt in this checkout, and require
+// an identical target at both tips. The push still leases the live ref.
+func (c *memoryCandidate) followWithdrawal(ctx context.Context, s *memorySource, db *bolt.DB, path string) bool {
+	w, err := s.withdrawalState()
+	if err != nil {
+		return false
+	}
+	if w.Original == "" {
+		return true
+	}
+	if path == w.Path {
+		return false
+	}
+	if w.Branch != s.Branch || w.Base != c.Base {
+		return true
+	}
+	var job string
+	if db.View(func(tx *bolt.Tx) error {
+		if b := tx.Bucket(changesBucket); b != nil {
+			job = string(b.Get(publicationTip(c.Repository, c.Branch)))
+		}
+		return nil
+	}) != nil || job == "" {
+		return true
+	}
+	last, err := readCandidate(db, job)
+	if err != nil || !last.Published || last.Repository != c.Repository || last.Branch != c.Branch || last.Base != c.Base {
+		return true
+	}
+	if _, err := s.git(ctx, 128, "merge-base", "--is-ancestor", c.Base, last.Commit); err != nil {
+		return false
+	}
+	if _, err := s.git(ctx, 128, "diff", "--quiet", "--no-ext-diff", c.Base, last.Commit, "--", path); err != nil {
+		return false
+	}
+	c.Parent = last.Commit
+	return true
+}
+
 // Use an isolated index. Never stage, reset, checkout or amend user files.
-func (c *memoryCandidate) build(ctx context.Context, s *memorySource, p memoryPatch) error {
+func (c *memoryCandidate) build(ctx context.Context, s *memorySource, p memoryPatch, extra ...memoryPatch) error {
 	dir, err := os.MkdirTemp(s.common, "rio-index-")
 	if err != nil {
 		return errMemory
@@ -122,7 +173,7 @@ func (c *memoryCandidate) build(ctx context.Context, s *memorySource, p memoryPa
 		return strings.TrimSpace(string(b)), err
 	}
 	if c.Base != "" {
-		if _, err = run(nil, "read-tree", c.Base); err != nil {
+		if _, err = run(nil, "read-tree", c.parent()); err != nil {
 			return err
 		}
 	}
@@ -137,6 +188,16 @@ func (c *memoryCandidate) build(ctx context.Context, s *memorySource, p memoryPa
 	if err != nil {
 		return err
 	}
+	for _, file := range extra {
+		blob, err := run(file.data, "hash-object", "-w", "--stdin")
+		if err != nil {
+			return err
+		}
+		if _, err = run(nil, "update-index", "--add", "--cacheinfo", file.mode, blob, file.path); err != nil {
+			return err
+		}
+		c.Extra = append(c.Extra, struct{ Path, Blob string }{file.path, blob})
+	}
 	tree, err := run(nil, "write-tree")
 	if err != nil {
 		return err
@@ -145,7 +206,7 @@ func (c *memoryCandidate) build(ctx context.Context, s *memorySource, p memoryPa
 	c.Proposal = c.identity()
 	args := []string{"-c", "user.name=Rio", "-c", "user.email=rio@localhost", "-c", "commit.gpgSign=false", "commit-tree", tree, "-m", "Rio memory " + c.Proposal}
 	if c.Base != "" {
-		args = append(args, "-p", c.Base)
+		args = append(args, "-p", c.parent())
 	}
 	c.Commit, err = run(nil, args...)
 	return err
@@ -181,23 +242,31 @@ func (j *memoryJob) apply(ctx context.Context, raw string) string {
 		return c.publish(ctx, s, db, dest)
 	}
 	base, err := s.localTip(ctx)
-	if err != nil || base != j.base || !s.unblocked() {
+	if err != nil || base != j.base || e.Action != "add" && !s.unblocked() {
 		return changeHeld
 	}
 	p, err := j.patch(ctx, e)
 	if err != nil {
 		return changeClarify
 	}
-	return j.stage(ctx, db, dest, evidence, p, e.Action != "add", false, false)
+	return j.stage(ctx, db, dest, evidence, p, e.Action != "add", false)
 }
 
-func (j *memoryJob) stage(ctx context.Context, db *bolt.DB, dest, evidence string, p memoryPatch, withdraw, maintenance, preserveLayout bool) string {
+func (j *memoryJob) stage(ctx context.Context, db *bolt.DB, dest, evidence string, p memoryPatch, withdraw, maintenance bool, extra ...memoryPatch) string {
 	s, base := j.source, j.base
 	if !s.changePath(p.path) || !j.live(ctx) {
 		return changeHeld
 	}
-	c := memoryCandidate{PreserveLayout: preserveLayout, Maintenance: maintenance, active: maintenance, Job: j.id, Grant: s.writeGrant(), Evidence: evidence, Repository: s.repositoryKey(dest), Branch: s.Branch, Base: base, Generation: j.generation}
-	if c.Grant == "" || c.build(ctx, s, p) != nil || !j.live(ctx) {
+	c := memoryCandidate{Maintenance: maintenance, active: maintenance, Job: j.id, Grant: s.writeGrant(), Evidence: evidence, Repository: s.repositoryKey(dest), Branch: s.Branch, Base: base, Generation: j.generation}
+	if c.Grant == "" || !c.followWithdrawal(ctx, s, db, p.path) {
+		return changeHeld
+	}
+	for _, file := range extra {
+		if !maintenance || !s.changePath(file.path) || !c.followWithdrawal(ctx, s, db, file.path) {
+			return changeHeld
+		}
+	}
+	if c.build(ctx, s, p, extra...) != nil || !j.live(ctx) {
 		return changeHeld
 	}
 	if withdraw {
@@ -234,12 +303,25 @@ func (c *memoryCandidate) expire(db *bolt.DB) {
 }
 
 func (c *memoryCandidate) authorized(ctx context.Context, s *memorySource, dest string) bool {
+	for _, file := range c.Extra {
+		if !s.changePath(file.Path) {
+			return false
+		}
+	}
 	if c.Branch != s.Branch || c.Repository != s.repositoryKey(dest) || !s.changePath(c.Path) || !s.rootBound() {
 		return false
 	}
 	current, err := s.destination(ctx)
 	j := memoryJob{source: s, generation: c.Generation}
-	return err == nil && current == dest && ctx.Err() == nil && j.live(ctx)
+	if err != nil || current != dest || ctx.Err() != nil {
+		return false
+	}
+	if c.Withdrawal != nil && !s.unblocked() {
+		w, e := s.pending()
+		gen, ok := s.storeGeneration()
+		return e == nil && w == *c.Withdrawal && ok && gen == c.Generation && s.writeBound() && !insideFeedback(s.Root) && memoryObjectStore(ctx, filepath.Join(s.common, "objects"))
+	}
+	return j.live(ctx)
 }
 
 func (c *memoryCandidate) writable(ctx context.Context, s *memorySource, dest string) bool {
@@ -254,7 +336,7 @@ func (c *memoryCandidate) writable(ctx context.Context, s *memorySource, dest st
 		if !s.canPublish(*c.Withdrawal) {
 			return false
 		}
-	} else if !s.unblocked() {
+	} else if w, err := s.withdrawalState(); err != nil || w.Path == c.Path {
 		return false
 	}
 	if !c.authorized(ctx, s, dest) {
@@ -296,9 +378,11 @@ func (c *memoryCandidate) confirm(ctx context.Context, s *memorySource, db *bolt
 	if !c.authorized(ctx, s, dest) {
 		return changeHeld
 	}
-	c.Published = true
-	if c.save(db) != nil {
-		return changeHeld
+	if !c.Published {
+		c.Published = true
+		if c.save(db) != nil {
+			return changeHeld
+		}
 	}
 	// The remote now protects the original object. Compare before deleting
 	// so a changed local ref is never removed.
@@ -345,7 +429,7 @@ func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt
 	if err != nil {
 		return changePending
 	}
-	if head != c.Base {
+	if head != c.parent() {
 		if !c.Attempted {
 			return changeHeld
 		}
@@ -363,7 +447,7 @@ func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt
 		return changeHeld
 	}
 	ref := "refs/heads/" + c.Branch
-	_, err = c.transport(ctx, s, dest, 2048, "push", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease="+ref+":"+c.Base, "--", dest, c.Commit+":"+ref)
+	_, err = c.transport(ctx, s, dest, 2048, "push", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease="+ref+":"+c.parent(), "--", dest, c.Commit+":"+ref)
 	if err == nil {
 		if c.Maintenance {
 			s.primary.observe("pushed")

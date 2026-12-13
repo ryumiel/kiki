@@ -146,9 +146,10 @@ func TestMemorySharedPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Disabled = true
-	if turn.scope.valid() || m.verifyReply(t.Context(), delayed) || delayed["text"] != nil || memoryFixture(t, p, ref).lookup("") != nil {
+	if turn.scope.valid() || m.verifyReply(t.Context(), delayed) || delayed["text"] != nil {
 		t.Fatal("pending withdrawal replayed through shared checkout")
 	}
+	primarySearch(t, memoryFixture(t, p, ref), "bench", 0)
 }
 
 func TestMemoryReconciledSecondary(t *testing.T) {
@@ -425,13 +426,7 @@ func TestMemoryDetachedSecondary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m := r.lookup(""); m != nil {
-		for _, candidate := range m.sources {
-			if candidate.ID == s.ID {
-				t.Fatal("pending Secondary available")
-			}
-		}
-	}
+	primarySearch(t, r, "bench", 0)
 	memoryGit(t, p.Root, "rm", "guide.md")
 	memoryGit(t, p.Root, "commit", "-qm", "forget")
 	if err := r.Sources[0].reconcile(t.Context(), w, memoryGit(t, p.Root, "rev-parse", "HEAD")); err != nil {
@@ -658,7 +653,7 @@ func TestMemoryHeldCoverage(t *testing.T) {
 	}
 	m := r.lookup("")
 	list := m.call(t.Context(), "memory_list", "{}")
-	if sources := list["sources"].([]object); list["partial"] != true || len(sources) != 1 || sources[0]["source"] != "other" {
+	if sources := list["sources"].([]object); len(sources) != 2 || sources[1]["source"] != "other" {
 		t.Error(list)
 	}
 	for _, query := range []string{"bench", "missing"} {

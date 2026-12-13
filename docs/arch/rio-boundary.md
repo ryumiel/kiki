@@ -299,11 +299,9 @@ continues to govern its own sources.
 The [service text interface](../../kiki-rio/README.md#independent-text-turns)
 runs one inference for a text input. Conversational intent stays with
 the voice provider. For [Supporting Tasks](../specs/rio-memory-sources.md#supporting-tasks),
-Rio checks a selected short utterance for retention before scheduling.
-A replacement requires a comparison with the exact retained line.
-New observations are compared with existing Markdown and other
-proposals, including when a topic is worded differently. A clarification can select an offered value. These checks
-omit conversation history and tools. The caller
+the conversation model selects grounded evidence. The worker compares
+a batch with relevant pinned Markdown in one request per snapshot.
+This request omits conversation history and tools. The caller
 supplies fixed instructions, up to 16 eligible user or assistant messages
 (including any pending clarification), and the current user message.
 The combined messages fit in 32 KiB. Each text field is limited to 16,000
@@ -344,9 +342,9 @@ another source. Retained answers keep their original source dependencies.
 
 [Primary recovery](../../kiki-rio/internal/voice/memory_primary.go) keeps
 pending withdrawals in the host checkout's Git metadata, outside the
-searchable tree. Reconciliation advances a local generation before releasing
-the hold. Shared checkout results retain that generation so a delayed
-answer cannot skip the entire withdrawal. Only the configured branch supplies
+searchable tree. Pending markers invalidate old results and mask superseded
+passages across shared checkouts. Reconciliation advances the local
+generation so earlier results cannot return. Only the configured branch supplies
 Primary context. A worker resolves Git commits before turn admission. Lookup
 and delivery share that snapshot. External edits retire dependent context
 before reuse on the next turn. Explicit withdrawals and grant changes stop

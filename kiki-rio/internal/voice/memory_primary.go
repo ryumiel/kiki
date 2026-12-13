@@ -43,7 +43,24 @@ func (s *memorySource) advanceRecoveryGeneration() error {
 	return syncPrimaryDirectory(s.common)
 }
 
+// A new lookup may use unaffected documents while earlier scopes fail
+// immediately. Reconciliation advances the durable generation again.
 func (s *memorySource) recoveryGeneration() (string, bool) {
+	gen, ok := s.storeGeneration()
+	if !ok {
+		return "", false
+	}
+	w, err := s.withdrawalState()
+	if err != nil {
+		return "", false
+	}
+	if w.Original != "" {
+		gen = memoryDigest(gen, w.Base, w.Path, w.Original, w.Replacement)
+	}
+	return gen, true
+}
+
+func (s *memorySource) storeGeneration() (string, bool) {
 	data, err := s.metadata(recoveryGenerationName, 64)
 	if os.IsNotExist(err) {
 		return "", true
@@ -219,8 +236,7 @@ func readMetadata(path string, limit int64) ([]byte, error) {
 	return b, nil
 }
 
-// A single in-flight withdrawal quarantines the whole Primary. A rename,
-// duplicate blob or derived summary cannot bypass a path-only tombstone.
+// A withdrawal identifies the superseded path and blob across linked checkouts.
 // Replacement is the expected Git blob ID, empty for deletion.
 type primaryWithdrawal struct {
 	Branch, Base, Path, Original, Replacement string
@@ -317,13 +333,29 @@ func (s *memorySource) pending() (primaryWithdrawal, error) {
 	if !s.maintainable() {
 		return w, errMemory
 	}
+	w, err := s.withdrawalState()
+	if err != nil || w.Branch != s.Branch || !s.permits(w.Path) {
+		return primaryWithdrawal{}, errMemory
+	}
+	return w, nil
+}
+
+// A Secondary must honor withdrawal even if Primary has been disabled.
+func (s *memorySource) withdrawalState() (primaryWithdrawal, error) {
+	var w primaryWithdrawal
+	if s.common == "" {
+		return w, nil
+	}
 	data, err := s.metadata(pendingName, 64<<10)
+	if os.IsNotExist(err) {
+		return w, nil
+	}
 	var record withdrawalRecord
 	if err != nil || json.Unmarshal(data, &record) != nil || record != record.Change.record() {
 		return w, errMemory
 	}
 	w = record.Change
-	if w.Branch != s.Branch || !s.permits(w.Path) || w.Original == "" || w.Base == "" {
+	if w.Branch == "" || !memoryPath(w.Path) || !primaryPath(w.Path) || w.Original == "" || w.Base == "" {
 		return primaryWithdrawal{}, errMemory
 	}
 	return w, nil
@@ -389,4 +421,47 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 		return errMemory
 	}
 	return nil
+}
+
+// Discard the superseded version and byte-identical aliases. For a
+// partial correction expose only unchanged lines, never the unsynced
+// replacement or a stale excerpt. Preserve original line numbers.
+func (s *memorySource) visibleDocument(ctx context.Context, path string, data []byte, limit int) ([]byte, error) {
+	w, err := s.withdrawalState()
+	if err != nil {
+		return nil, errMemory
+	}
+	if w.Original == "" {
+		return data, nil
+	}
+	oid, err := s.gitInput(ctx, 128, "", data, "hash-object", "--stdin")
+	if err != nil {
+		return nil, errMemory
+	}
+	blob := strings.TrimSpace(string(oid))
+	if blob != w.Original {
+		if path == w.Path && blob != w.Replacement {
+			return nil, errMemory
+		}
+		return data, nil
+	}
+	if w.Replacement == "" {
+		return nil, errMemory
+	}
+	updated, err := s.git(ctx, limit, "cat-file", "blob", w.Replacement)
+	if err != nil {
+		return nil, errMemory
+	}
+	old, next := bytes.Split(data, []byte("\n")), bytes.Split(updated, []byte("\n"))
+	first := 0
+	for first < len(old) && first < len(next) && bytes.Equal(old[first], next[first]) {
+		first++
+	}
+	end, n := len(old), len(next)
+	for end > first && n > first && bytes.Equal(old[end-1], next[n-1]) {
+		end--
+		n--
+	}
+	clear(old[first:end])
+	return bytes.Join(old, []byte("\n")), nil
 }

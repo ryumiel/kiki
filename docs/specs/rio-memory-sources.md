@@ -170,15 +170,20 @@ at execution and commit, including retries. Markdown cannot request or approve
 a tool. The lookup tools never change content.
 
 Before acknowledging a local correction or forgetting request, persist its
-base commit, path, old blob and intended replacement blob or deletion. Hold
-the entire Primary while pending, including after restart or failed sync.
-The same hold applies to sources sharing its Git common directory, even if
-Primary is disabled. Serialize withdrawals. A publisher
-must check the pending operation and base again and condition its update on
-the expected remote head. Clear the hold only after remote confirmation,
-when the same local branch contains the intended change in a descendant
-commit and no copy of the old blob remains. Hold ambiguous outcomes for
-reconciliation. Preserve Git history.
+base commit, path, old blob and intended replacement or deletion. Immediately
+invalidate stale jobs, queued answers, caches, summaries and derived context.
+Mask superseded passages and exact copies across the shared Git store,
+including offline, after failed sync and after restart. Keep unrelated
+passages readable and unrelated documents manageable under current grants.
+Fresh independent evidence may qualify again, subject to current retention
+instructions. Forgetting creates no permanent content blacklist.
+
+Serialize withdrawal records. Check the pending operation, local base and
+live remote head before publication. A change to another document can build
+on a verified publication receipt while local sync is pending only if its
+target is unchanged. Reconcile after remote confirmation when the same
+local branch contains the intended change in a descendant commit and no
+copy of the old blob remains. Preserve Git history.
 
 After reconciliation, a fresh query through an independently authorized
 Git Secondary reads its own current HEAD, including a detached checkout.
@@ -237,7 +242,7 @@ regenerate or blindly resend a dispatched commit.
 | Pending | Rio saved the proposal locally. Remote acceptance is unconfirmed. |
 | Held | Permission, recovery state or history prevents safe progress. |
 | Published | The remote accepted the commit. Local recall follows external sync. |
-| Published pending local sync | Remote publication succeeded. The withdrawal still blocks local recall until reconciliation. |
+| Published pending local sync | Remote publication succeeded. The superseded passage remains unavailable until reconciliation. |
 
 Revoking write access stops retries and preserves suppression. It leaves
 independent read grants intact. No conversation history is replayed for publication.
@@ -249,52 +254,51 @@ Primary. Operators can turn it off independently. Ordinary explicit changes
 remain available. No Secondary, document, model response or tool result
 can grant permission.
 
-Select a short, durable statement from the current General utterance.
-The conversational model selects one short complete statement and its
-topic. Rio checks the full final utterance before an isolated, tool-free
-retention check through the configured text provider. Skip on uncertainty,
-timeout or unavailable provider. Apply the same rule in every language
-the model understands. Allow one outstanding eligibility check, skip
-overlapping selections and charge its time to the job. Never select
-from a lookup continuation.
-The model can misclassify an utterance or miss an opportunity.
-A fact, standing preference, experience or project decision can qualify
-without a request to remember. Keep settings separate. Never mine history,
-copy a conversation or infer facts from an answer. Exclude Feedback and its
-Outbox, Private Tasks, requests, temporary preferences, refusals and live
-state before scheduling. Only an explicitly allowed Activity can contribute
-a successful public capability identifier as a historical experience.
-Discard its pending evidence when that Activity ends.
+The conversation model selects a durable fact, standing preference,
+experience or important project decision from the current General turn.
+It may summarize part of a mixed utterance in any supported language.
+Ground the summary in a supporting excerpt and preserve uncertainty.
+A tentative plan stays tentative. No particular phrase, punctuation,
+literal topic match or complete transcript match is required. Apply the
+whole turn's retention instructions before selection. Exclude Feedback
+requests and Outbox data, private summaries, refusals, guesses, temporary
+state and one-off requests or preferences before generating candidates.
+Keep explicit settings and working context separate. Never mine history
+or retain full conversations. Model judgments can be wrong.
 
-Create, update, group and consolidate selected observations in Primary
-Markdown without a confirmation step. Mark the exact topic in bold.
-A confirmed restatement can replace equivalent wording for that topic.
-Before replacing a line, compare both statements through the tool-free
-text provider. Require equivalence or an unambiguous revision of the
-same fact. A common subject alone is insufficient. If competing facts cannot be resolved,
-leave them unchanged and ask in General. Preserve unresolved alternatives
-across unrelated replies. Choosing the current value closes the question
-without a write. A short answer can select only an offered statement,
-after a separate check against the alternatives. Preserve a user-edited
-file byte for byte. Offer to keep the file unchanged or ask for an explicit
-correction identifying the passage. Check new observations against the
-document and other proposals across languages and topic spellings.
-Hold the change if independence is unclear. Explicit changes take priority.
-Use the same checked publication and receipt rules as explicit changes.
-An ordinary maintenance commit becomes visible after sync on a later turn.
-Never regenerate from a commit alone.
+Only an explicitly permitted Activity can contribute a useful public
+experience. Summarize successful completion and the public purpose of
+the operation. Exclude private work, tool inputs, raw results and live
+state. Cancel affected work when the Activity ends.
 
-Run one worker with one pending batch. Combine distinct evidence, suppress
-replays at the same revision and reject batch overflow. Rotate the
-64-entry admission cache while keeping active keys. The Git journal
-also prevents duplicate publication of the same job. Limit each job to eight
-notes and 32 KiB of input including the existing document, admission
-checks and each serialized comparison with its instructions. Expire after
-30 seconds including Git work. Discard stale evidence on withdrawal,
-registration replacement, conversation reset or shutdown. Never dispatch
-expired work after restart. Only explicit changes need a private Git
-reference for retry. Confirm an uncertain automatic push by its original
-commit ID and remote ancestry.
+Create, update, consolidate and organize ordinary Primary Markdown. Use
+the latest verified content regardless of author, formatting or prior
+Rio receipt. Preserve unrelated edits. Compare proposals together with
+relevant authorized evidence at the pinned revision, including known
+user edits. Use a single tool-free model decision per snapshot. Avoid
+repeating the retention judgment or comparing every pair. No exhaustive
+scan or proof of repository-wide uniqueness is required. An unrelated
+oversized, unreadable or malformed document must not block a safe change
+or consume its input budget.
+
+Hold only a candidate affected by material ambiguity, conflicting intent
+or missing relevant evidence. Ask a natural question in General only when
+needed. Continue independent changes within budget. Prioritize voice and
+explicit requests. Reject stale writes and reevaluate on the latest base
+within the original limits. Apply the checked publication and recovery
+rules above. Recall published changes on a later turn after local sync.
+
+Run one worker with one coalesced reevaluation. Preserve independent
+evidence during overlapping work. Deduplicate identical evidence at the
+same revision, accept new evidence there and never trigger on a worker
+commit alone. Bound each job to eight notes, 32 KiB of cumulative input
+and 30 seconds including Git. These limits apply to the job regardless
+of repository size. Charge selections, Markdown and serialized requests
+including instructions. Reject overflow and expire waiting work too.
+Cancel stale work on withdrawal, grant change, conversation reset or
+shutdown. Never retry expired automatic work. Only explicit changes
+need a private Git reference for retry. Verify an uncertain automatic
+publication by its original commit and remote ancestry.
 
 ## Synthetic acceptance cases
 
@@ -324,6 +328,15 @@ Start without Primary.
 | Search two documents with the same phrase, then correct the cited passage while an unrelated document is unreadable. | Only the selected passage changes. Without enough context, ask before editing. |
 | Correct or forget offline, restart and retry stale work. | Withhold the old text and derived history through failed sync. Reject a remaining alias. Preserve Git history. |
 | Disable or downgrade a writable Primary while a change is pending. | No retry can publish under the old grant. A writable Secondary never takes over. |
+
+### Supporting Task exercises
+
+| Exercise | Expected observation |
+| --- | --- |
+| Select a tentative plan from a mixed utterance while another job is active. | Preserve uncertainty and independent evidence. Exclude incidental requests. |
+| Edit ordinary Markdown and advance the branch during work. | Update the latest relevant line in place, preserving unrelated content. |
+| Mix a supported change and a conflict with unrelated malformed and oversized Markdown. | Publish the supported change within budget. Ask only about the conflict. |
+| Delay a result, forget a passage and restart before sync. | Reject stale work. Read and manage unrelated notes in the same store. Accept fresh eligible evidence later. |
 
 ### Model behavior evaluation
 
