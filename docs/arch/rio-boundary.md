@@ -300,8 +300,10 @@ The [service text interface](../../kiki-rio/README.md#independent-text-turns)
 runs one inference for a text input. Conversational intent stays with
 the voice provider. For [Supporting Tasks](../specs/rio-memory-sources.md#supporting-tasks),
 Rio checks a selected short utterance for retention before scheduling.
-A replacement also requires a separate comparison with the exact retained
-line. Both checks omit history and tools. The caller
+A replacement requires a comparison with the exact retained line.
+Additions to edited Markdown require an independence check against the
+document. A clarification can select an offered value. These checks
+omit conversation history and tools. The caller
 supplies fixed instructions, up to 16 eligible user or assistant messages
 (including any pending clarification), and the current user message.
 The combined messages fit in 32 KiB. Each text field is limited to 16,000

@@ -23,7 +23,7 @@ type memoryCandidate struct {
 	// Only the originating live worker may initiate an automatic push.
 	PreserveLayout                                      bool `json:",omitempty"`
 	Maintenance                                         bool `json:",omitempty"`
-	active                                              bool
+	active, started                                     bool
 	Job, Evidence, Repository, Branch, Base, Generation string
 	Grant, Path, Blob, Proposal, Commit                 string
 	Withdrawal                                          *primaryWithdrawal
@@ -214,6 +214,9 @@ func (j *memoryJob) stage(ctx context.Context, db *bolt.DB, dest, evidence strin
 	}
 	s.primary.observe("journaled")
 	status := c.publish(ctx, s, db, dest)
+	if c.Maintenance && c.started {
+		j.dispatched = c.Commit
+	}
 	if c.Maintenance && !c.Attempted {
 		c.expire(db)
 	}
@@ -359,6 +362,9 @@ func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt
 	ref := "refs/heads/" + c.Branch
 	_, err = c.transport(ctx, s, dest, 2048, "push", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease="+ref+":"+c.Base, "--", dest, c.Commit+":"+ref)
 	if err == nil {
+		if c.Maintenance {
+			s.primary.observe("pushed")
+		}
 		return c.confirm(ctx, s, db, dest, c.Commit)
 	}
 	if !c.authorized(ctx, s, dest) {
@@ -468,7 +474,9 @@ func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest s
 				if err != nil || tip != c.Base || !s.writeBound() || ctx.Err() != nil {
 					return errMemory
 				}
-				return start()
+				err = start()
+				c.started = err == nil
+				return err
 			})
 		}
 	} else if !c.authorized(ctx, s, dest) {

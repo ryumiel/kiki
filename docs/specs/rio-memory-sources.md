@@ -274,14 +274,18 @@ text provider. Require equivalence or an unambiguous revision of the
 same fact. A common subject alone is insufficient. If competing facts cannot be resolved,
 leave them unchanged and ask in General. Preserve unresolved alternatives
 across unrelated replies. Choosing the current value closes the question
-without a write. Preserve a user-edited file byte for byte and append
-only independent new observations. Explicit changes take priority.
+without a write. A short answer can select only an offered statement,
+after a separate check against the alternatives. Preserve a user-edited
+file byte for byte. Check for semantic overlap before appending a new
+observation and hold the change if independence is unclear. Explicit changes take priority.
 Use the same checked publication and receipt rules as explicit changes.
 An ordinary maintenance commit becomes visible after sync on a later turn.
 Never regenerate from a commit alone.
 
 Run one worker with one pending batch. Combine distinct evidence, suppress
-replays at the same revision and reject overflow. Limit each job to eight
+replays at the same revision and reject batch overflow. Rotate the
+64-entry admission cache while keeping active keys. The Git journal
+also prevents duplicate publication of the same job. Limit each job to eight
 notes and 32 KiB of input including the existing document. Expire after
 30 seconds including Git work. Discard stale evidence on withdrawal,
 registration replacement, conversation reset or shutdown. Never dispatch

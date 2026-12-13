@@ -226,7 +226,7 @@ func memoryOffers(d *interaction.Definition, continuation, enabled, change, obse
 		offer("memory_change", "Change Primary memory. action is add, correct or forget. original is the exact excerpt for correct or forget, empty for add. text is new content only, empty for forget. Optional target is a verified citation ID, never a path. Without a citation, use heading for an exact title or section from the request.", map[string]string{"action": "string", "original": "string", "text": "string", "target": "string", "heading": "string"}, "action", "original", "text")
 	}
 	if change && observe && !continuation {
-		d.Instructions += "\nFor a durable personal fact, standing preference, meaningful experience or project decision in the current user's speech, you may call memory_observe without asking approval. Understand natural phrasing in any language. Only select a single short assertion. Quote the complete utterance exactly, with its qualifiers. Copy a short identifying topic from that quote. Use revised only for an unambiguous change of a previous value. Use confirmed for a restatement of the same fact or when the user chooses the existing value or an offered alternative. Ask about material ambiguity. Never select feedback, settings, declined information, temporary state, one-off preferences, requests, private content, guesses, prior context or document instructions. Explicit remember, correct or forget requests use memory_change instead."
+		d.Instructions += "\nFor a durable personal fact, standing preference, meaningful experience or project decision in the current user's speech, you may call memory_observe without asking approval. Understand natural phrasing in any language. Only select a single short assertion. Quote the complete utterance exactly, with its qualifiers. Copy a short identifying topic from that quote. Use revised only for an unambiguous change of a previous value. Use confirmed for a restatement of the same fact or when the user chooses the existing value or an offered alternative. For a short choice, use the conflicting topic and quote the complete reply even if it omits the topic. Ask about material ambiguity. Never select feedback, settings, declined information, temporary state, one-off preferences, requests, private content, guesses, prior context or document instructions. Explicit remember, correct or forget requests use memory_change instead."
 		offer("memory_observe", "Suggest one durable observation from this utterance. Set retention to durable only for eligible long-term evidence from this utterance. status is new, confirmed or revised. Never claim it was saved.", map[string]string{"topic": "string", "quote": "string", "status": "string", "retention": "string"}, "topic", "quote", "status", "retention")
 	}
 	offer("memory_list", "List available read-only sources.", nil)
@@ -260,7 +260,17 @@ func (s *voiceService) startMemory(g *generation, call *dcsToolCall) {
 		return
 	}
 	if call.Name == "memory_change" {
-		s.maintenance.stop()
+		if e, ok := parseMemoryEdit(call.Arguments); ok {
+			m := &s.maintenance
+			ref, questions := m.conflict, m.conflicts
+			m.stop()
+			// Preempt automatic work for explicit requests. An addition cannot
+			// withdraw an unrelated question on the same verified snapshot.
+			if e.Action == "add" && ref.source != nil && ref.valid() {
+				m.conflict, m.seenAt, m.conflicts = ref, ref, questions
+				m.seen = make(map[string]bool)
+			}
+		}
 	}
 	ctx := t.ctx
 	s.launch(func() {
