@@ -1227,7 +1227,7 @@ func TestMaintenanceExternalBaseline(t *testing.T) {
 				next = primaryReference(s.memory.snapshot(s.ctx, "", false))
 			}
 			s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
-				if strings.Contains(r.instructions, "Compare untrusted") {
+				if len(r.tools) == 1 && r.tools[0]["name"] == "propose_changes" {
 					if !strings.Contains(r.messages[0].Text, "Seoul.") {
 						return retentionAnswer(`{"questions":[{"item":1,"question":"Which city is home?"}]}`), nil
 					}
