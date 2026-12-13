@@ -335,7 +335,9 @@ func (s *memorySource) writeGrant() string {
 
 // Recovery is event-driven at registry load. Never replay inference or
 // manufacture a second commit after an uncertain dispatch.
-func (s *memorySource) recoverChanges(ctx context.Context) {
+func (s *memorySource) recoverChanges(parent context.Context) {
+	ctx, cancel := context.WithTimeout(parent, generationTimeout)
+	defer cancel()
 	if _, err := os.Lstat(filepath.Join(s.common, pendingName+".lock")); err != nil || insideFeedback(s.Root) {
 		return
 	}
@@ -397,7 +399,7 @@ func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest s
 		return nil, err
 	}
 	env = append(env, "GIT_DIR="+dir, "GIT_OBJECT_DIRECTORY="+filepath.Join(s.common, "objects"))
-	var dispatch *memoryRegistry
+	var dispatch func(func() error) error
 	if args[0] == "push" {
 		if !c.writable(ctx, s, dest) {
 			return nil, errMemory
@@ -412,7 +414,15 @@ func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest s
 		if !s.writeBound() || !memoryObjectStore(ctx, filepath.Join(s.common, "objects")) {
 			return nil, errMemory
 		}
-		dispatch = s.registry
+		dispatch = func(start func() error) error {
+			return s.registry.commit(ctx, func() error {
+				tip, err := s.localTip(ctx)
+				if err != nil || tip != c.Base || !s.writeBound() || ctx.Err() != nil {
+					return errMemory
+				}
+				return start()
+			})
+		}
 	} else if !c.authorized(ctx, s, dest) {
 		return nil, errMemory
 	}

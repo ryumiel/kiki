@@ -92,7 +92,9 @@ func (j *memoryJob) patch(ctx context.Context, e memoryEdit) (memoryPatch, error
 	}
 	scan := memoryLookup{registry: s.registry, left: s.registry.Limits}
 	err := scan.enumerate(ctx, s, j.base, func(path string) error {
-		if !s.changePath(path) {
+		// A working-tree link cannot remove a committed match. Check the
+		// selected path's working-tree containment separately before writing.
+		if !s.permits(path) {
 			return nil
 		}
 		data, _, err := s.document(ctx, path, j.base, scan.left.Scan)

@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"context"
 	"net"
 	"os"
 	"path/filepath"
@@ -496,5 +497,93 @@ func TestExplicitMemoryDispatchPermission(t *testing.T) {
 	fresh := sourceSnapshot(t, r.config)
 	if !fresh.Sources[0].readable() || fresh.lookup("").changeJob("operation", "next") != nil {
 		t.Fatal("read-only grant must retain lookup without offering a change")
+	}
+}
+
+func TestExplicitMemoryDispatchTip(t *testing.T) {
+	r, origin := changeFixture(t)
+	j := admittedJob(t, r, "local-tip")
+	j.source.primary.checkpoint = func(step string) {
+		if step == "dispatch" {
+			memoryGit(t, j.source.Root, "commit", "--allow-empty", "-m", "external")
+		}
+	}
+	if got := j.apply(t.Context(), addNote); got != changeHeld || memoryGit(t, origin, "rev-parse", "main") != j.base || memoryGit(t, j.source.Root, "rev-parse", "main") == j.base {
+		t.Fatalf("local tip advanced before dispatch: %s", got)
+	}
+}
+
+func TestExplicitMemoryCommittedMatches(t *testing.T) {
+	r, origin := changeFixture(t)
+	root := r.Sources[0].Root
+	duplicate := filepath.Join(root, "duplicate.md")
+	memoryWrite(t, duplicate, "red bench")
+	memoryGit(t, root, "add", "duplicate.md")
+	memoryGit(t, root, "commit", "-m", "second match")
+	memoryGit(t, root, "push", "origin", "main")
+	j := admittedJob(t, r, "duplicate")
+	if err := os.Remove(duplicate); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "guide.md"), duplicate); err != nil {
+		t.Skipf("file links unavailable: %v", err)
+	}
+	if got := j.apply(t.Context(), forgetNote); got != changeClarify || memoryGit(t, origin, "rev-parse", "main") != j.base {
+		t.Fatalf("ambiguous committed excerpt: %s", got)
+	}
+}
+
+func TestExplicitMemoryCancelRecovery(t *testing.T) {
+	r, _ := changeFixture(t)
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	s := r.Sources[0]
+	memoryGit(t, s.Root, "remote", "set-url", "origin", "git://"+ln.Addr().String()+"/memory")
+	j := admittedJob(t, r, "cancel")
+	s.primary.checkpoint = func(step string) {
+		if step == "marker-synced" {
+			runtime.Goexit()
+		}
+	}
+	staged := make(chan struct{})
+	go func() { defer close(staged); j.apply(t.Context(), correctNote) }()
+	<-staged
+	if s.unblocked() {
+		t.Fatal("missing durable withdrawal")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := loadMemory(ctx, r.config)
+		done <- err
+	}()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, _ := ln.Accept()
+		accepted <- conn
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("recovery finished before connecting: %v", err)
+	case conn := <-accepted:
+		if conn == nil {
+			t.Fatal("accept failed")
+		}
+		defer conn.Close()
+		cancel()
+		<-done
+	}
+	db, err := s.lockRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	c, err := readCandidate(db, j.id)
+	if err != nil || c.Commit == "" || c.Published || s.unblocked() {
+		t.Fatal("cancelled recovery lost the pending correction")
 	}
 }

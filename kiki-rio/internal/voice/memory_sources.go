@@ -364,7 +364,7 @@ func (s *memorySource) gitInput(ctx context.Context, limit int, index string, in
 	return runMemoryGit(ctx, limit, s.Root, index, input, nil, nil, args...)
 }
 
-func runMemoryGit(ctx context.Context, limit int, root, index string, input []byte, env []string, dispatch *memoryRegistry, args ...string) ([]byte, error) {
+func runMemoryGit(ctx context.Context, limit int, root, index string, input []byte, env []string, dispatch func(func() error) error, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-lazy-fetch", "--no-replace-objects", "--literal-pathspecs", "-C", root}, args...)...)
 	cmd.Env = []string{}
 	for _, v := range os.Environ() {
@@ -387,7 +387,7 @@ func runMemoryGit(ctx context.Context, limit int, root, index string, input []by
 	if dispatch != nil {
 		// The caller holds the checkout lock. Serialize only process start
 		// with policy replacement, never the network round trip.
-		err = dispatch.commit(ctx, cmd.Start)
+		err = dispatch(cmd.Start)
 	} else {
 		err = cmd.Start()
 	}
@@ -395,7 +395,10 @@ func runMemoryGit(ctx context.Context, limit int, root, index string, input []by
 		out.Close()
 		return nil, errMemory
 	}
+	// A transport child can retain the pipe after Git exits on cancellation.
+	stop := context.AfterFunc(ctx, func() { out.Close() })
 	b, err := io.ReadAll(io.LimitReader(out, int64(limit)+1))
+	stop()
 	out.Close()
 	if len(b) > limit {
 		_ = cmd.Process.Kill()
