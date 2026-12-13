@@ -94,7 +94,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		return errMemory
 	}
 	if op == "delete" {
-		return r.commit(ctx, func() error {
+		return s.commitDocument(ctx, func() error {
 			if !check() {
 				return errMemory
 			}
@@ -120,7 +120,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	if closeErr := f.Close(); err != nil || closeErr != nil {
 		return errMemory
 	}
-	return r.commit(ctx, func() error {
+	return s.commitDocument(ctx, func() error {
 		if !check() {
 			return errMemory
 		}
@@ -129,4 +129,20 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		}
 		return root.Rename(temp, base)
 	})
+}
+
+func (s *memorySource) commitDocument(ctx context.Context, publish func() error) error {
+	if s.Kind == "primary" || s.Activity != "" || !s.writable(false) || !s.rootBound() {
+		return errMemory
+	}
+	// Serialize with Primary withdrawal and reconciliation across linked
+	// checkouts. Take the registry lock last, after input and staging.
+	if s.common != "" {
+		lock, err := s.lockCheckout()
+		if err != nil {
+			return errMemory
+		}
+		defer lock.Close()
+	}
+	return s.registry.commit(ctx, publish)
 }

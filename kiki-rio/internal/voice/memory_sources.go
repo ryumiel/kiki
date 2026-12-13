@@ -398,6 +398,19 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 	return common, nil
 }
 
+// Keep the selected registration bound to the same directory even if
+// its configured alias moves while the original checkout remains intact.
+func (s *memorySource) rootBound() bool {
+	if s.configuredRoot != "" && s.configuredRoot != s.Root {
+		info, err := os.Stat(s.configuredRoot)
+		if err != nil || !os.SameFile(info, s.identity) {
+			return false
+		}
+	}
+	info, err := os.Stat(s.Root)
+	return err == nil && os.SameFile(info, s.identity)
+}
+
 func (s *memorySource) revision(ctx context.Context) (string, error) {
 	if !s.readable() || s.primary != nil && !s.unblocked() {
 		return "", errMemory
@@ -405,14 +418,7 @@ func (s *memorySource) revision(ctx context.Context) (string, error) {
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	if s.configuredRoot != "" && s.configuredRoot != s.Root {
-		info, err := os.Stat(s.configuredRoot)
-		if err != nil || !os.SameFile(info, s.identity) {
-			return "", errMemory
-		}
-	}
-	info, err := os.Stat(s.Root)
-	if err != nil || !os.SameFile(info, s.identity) {
+	if !s.rootBound() {
 		return "", errMemory
 	}
 	if common, err := s.repository(ctx); err != nil || common != s.common || common != "" && !s.checkoutBound() {

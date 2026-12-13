@@ -34,8 +34,7 @@ type memoryReference struct {
 
 func (ref memoryReference) valid() bool {
 	s := ref.source
-	info, err := os.Stat(s.Root)
-	if err != nil || !os.SameFile(info, s.identity) || !s.readable() || !s.unblocked() {
+	if !s.rootBound() || !s.readable() || !s.unblocked() {
 		return false
 	}
 	// Follow the registered checkout to its recovery store. The original

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -631,4 +632,75 @@ func TestMemoryNoFeedbackCreate(t *testing.T) {
 	memoryWrite(t, filepath.Join(root, "outbox.db"), "ledger")
 	name := memoryConfig(t, &memorySource{ID: "private", Root: root, Kind: "directory", Permission: "read_write"})
 	sourceCommand(t, name, false, "private", "create", "private", sourceSnapshot(t, name).Revision, "new.md", "new")
+}
+
+func TestMemorySharedCommitLock(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	linked := filepath.Join(t.TempDir(), "linked")
+	memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
+	r := memoryFixture(t, p, &memorySource{ID: "notes", Root: linked, Kind: "git", Permission: "read_write"})
+	primary, secondary := r.Sources[0], r.Sources[1]
+	rev := memoryGit(t, p.Root, "rev-parse", "HEAD")
+	// Try to start a withdrawal at the exact point a Secondary publishes.
+	// The bbolt retry timer runs entirely on the virtual clock.
+	err := secondary.commitDocument(t.Context(), func() error {
+		synctest.Test(t, func(t *testing.T) {
+			if _, err := primary.withdraw(t.Context(), rev, "guide.md", ""); err == nil {
+				t.Fatal("concurrent withdrawal entered publication")
+			}
+		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := primary.withdraw(t.Context(), rev, "guide.md", ""); err != nil {
+		t.Fatal("lock not released", err)
+	}
+}
+
+func TestMemoryPinnedRootIdentity(t *testing.T) {
+	for _, kind := range []string{"direct", "alias"} {
+		t.Run(kind, func(t *testing.T) {
+			a, b := primaryFixture(t), primaryFixture(t)
+			root := a.Root
+			if kind == "alias" {
+				root = filepath.Join(t.TempDir(), "selected")
+				if err := os.Symlink(a.Root, root); err != nil {
+					t.Skipf("symlink unavailable: %v", err)
+				}
+			}
+			r := memoryFixture(t, &memorySource{ID: "notes", Root: root, Kind: "git"})
+			turn := primarySearch(t, r, "bench", 1)
+			delayed := turn.lookup.call(t.Context(), "memory_read", `{"match":1}`)
+			if delayed["text"] == nil || !turn.scope.valid() {
+				t.Fatal("missing initial read")
+			}
+			if kind == "alias" {
+				if err := os.Remove(root); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(b.Root, root); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.Rename(root, filepath.Join(t.TempDir(), "old")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(b.Root, root); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if turn.scope.valid() {
+				t.Error("old checkout retained for delivery")
+			}
+			if turn.lookup.verifyReply(t.Context(), delayed) && delayed["text"] != nil {
+				t.Error("delayed text retained")
+			}
+			if turn.lookup.call(t.Context(), "memory_read", `{"match":1}`)["text"] != nil {
+				t.Error("stale read")
+			}
+		})
+	}
 }

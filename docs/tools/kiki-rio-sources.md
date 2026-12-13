@@ -64,7 +64,10 @@ kiki-rio sources delete notes REV entry.md HASH
 ```
 
 Git changes stay in the working tree. Lookup reads the committed revision
-until you commit changes yourself. To return to read-only use or unregister
+until you commit changes yourself. Rio uses the shared Git metadata directory
+for a local lock during publication. A pending correction or withdrawal can
+block an edit across linked checkouts. Check the active registration and
+checkout before retrying. To return to read-only use or unregister
 the source, choose the relevant command below. Removing a registration
 preserves files, working changes and Git history.
 
