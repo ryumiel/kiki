@@ -329,6 +329,9 @@ Private Task confer no report authority.
 The voice service owns [read-only Markdown lookup](../specs/rio-memory-sources.md).
 [Operator registration](../../kiki-rio/README.md#read-only-markdown-sources)
 supplies local roots. Rio reads the Git commit or local file directly.
+The [host command](../../kiki-rio/internal/voice/memory_manage.go)
+serializes configuration replacement with explicit Secondary file changes.
+The service reloads registry replacements outside the voice event loop.
 No Module, Core transport or preference reader registers a source.
 Rio reports overlapping material at registration. Each lookup uses the
 selected source's own grant. A disabled registration has no authority over

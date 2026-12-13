@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"sync/atomic"
+	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
@@ -326,4 +327,43 @@ func (s *voiceService) checkMemoryAudience(p *voiceAttachment) {
 	if scope := s.memoryScope; scope != nil && scope.activity != "" && !scope.audience[p] {
 		s.expireMemoryActivity()
 	}
+}
+
+// Loading can traverse Git object stores. Keep it off the voice event loop.
+// current() fences old lookups and queued output even before the next tick.
+func (s *voiceService) watchMemory(r *memoryRegistry) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	s.watchMemoryTicks(r, tick.C)
+}
+
+func (s *voiceService) watchMemoryTicks(r *memoryRegistry, ticks <-chan time.Time) {
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-ticks:
+			if !r.current() {
+				next, err := reloadMemory(s.ctx, r.config)
+				if err == nil && next.current() {
+					if !s.post(s.ctx, next) {
+						return
+					}
+					r = next
+				}
+			}
+		}
+	}
+}
+
+func reloadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
+	r, err := readRegistrations(name)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.bindSources(ctx, true); err != nil {
+		return nil, err
+	}
+	r.snapshot(ctx, "", true)
+	return r, nil
 }

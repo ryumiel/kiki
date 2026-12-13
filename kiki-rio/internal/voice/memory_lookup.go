@@ -34,8 +34,7 @@ type memoryReference struct {
 
 func (ref memoryReference) valid() bool {
 	s := ref.source
-	info, err := os.Stat(s.Root)
-	if err != nil || !os.SameFile(info, s.identity) || !s.readable() || !s.unblocked() {
+	if !s.rootBound() || !s.readable() || !s.unblocked() {
 		return false
 	}
 	// Follow the registered checkout to its recovery store. The original
@@ -392,7 +391,7 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 }
 
 func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev string, visit func(string) error) error {
-	if m.left.Entries <= 0 || m.left.Scan <= 0 {
+	if !m.registry.current() || m.left.Entries <= 0 || m.left.Scan <= 0 {
 		return errMemory
 	}
 	if rev != "" {
@@ -443,6 +442,9 @@ func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev strin
 		for {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if !m.registry.current() {
+				return errMemory
 			}
 			entries, err := f.ReadDir(1)
 			if err == io.EOF {
