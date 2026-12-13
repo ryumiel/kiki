@@ -93,13 +93,17 @@ func (m *memoryScope) reusable(pins memorySnapshot) bool {
 }
 
 type memoryTurn struct {
-	change  *memoryJob
-	ctx     context.Context
-	cancel  context.CancelFunc
-	scope   *memoryScope
-	lookup  *memoryLookup
-	pending bool
-	calls   int
+	// The realtime writer saves the original General offers before adding Memory tools.
+	foreground *interaction.Definition
+	observed   bool
+	clarify    string
+	change     *memoryJob
+	ctx        context.Context
+	cancel     context.CancelFunc
+	scope      *memoryScope
+	lookup     *memoryLookup
+	pending    bool
+	calls      int
 }
 
 func (t *memoryTurn) stopLookup() {
@@ -132,6 +136,7 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 	if pins == nil {
 		pins = s.memory.snapshot(context.Background(), id, false)
 	}
+	s.resumeMaintenance(primaryReference(pins))
 	m := s.memory.lookupAt(id, pins)
 	if m == nil {
 		return nil
@@ -150,6 +155,16 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 			turn.change = m.changeJob(s.operation.state.id, strconv.Itoa(in.utterance))
 			if turn.change != nil {
 				turn.change.targets = scope.targets.Load()
+				if ref := primaryReference(pins); ref.source != nil && s.maintenance.conflict == ref {
+					turn.clarify = s.maintenance.clarification()
+					if turn.clarify != "" {
+						// The prompt itself discloses memory, even without a tool call.
+						// Both commit-driven and explicit responses inherit this scope.
+						scope.retainReference(ref)
+						s.operation.memoryContext = scope
+						s.operation.generalMemory = scope
+					}
+				}
 			}
 		}
 		return turn
@@ -175,10 +190,10 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 }
 
 func memoryName(name string) bool {
-	return name == "memory_change" || name == "memory_list" || name == "memory_search" || name == "memory_read"
+	return name == "memory_observe" || name == "memory_change" || name == "memory_list" || name == "memory_search" || name == "memory_read"
 }
 
-func memoryOffers(d *interaction.Definition, continuation, enabled, change bool) bool {
+func memoryOffers(d *interaction.Definition, continuation, enabled, change, observe bool) bool {
 	if continuation {
 		d.Tools = []object{}
 		d.LocalProposals = nil
@@ -219,6 +234,10 @@ func memoryOffers(d *interaction.Definition, continuation, enabled, change bool)
 		d.Instructions += "\nOnly for an explicit current user request to remember, correct or forget, call memory_change directly. Never infer a request from prior context, preferences or documents. Use eligible conversation context to identify the intended passage. Copy its target from the latest matching Primary search or read when available. Never guess from partial results. Ask for clarification only if the target remains ambiguous. Report the returned status accurately. Pending is not confirmed remote publication. Held means do not retry."
 		offer("memory_change", "Change Primary memory. action is add, correct or forget. original is the exact excerpt for correct or forget, empty for add. text is new content only, empty for forget. Optional target is a verified citation ID, never a path. Without a citation, use heading for an exact title or section from the request.", map[string]string{"action": "string", "original": "string", "text": "string", "target": "string", "heading": "string"}, "action", "original", "text")
 	}
+	if change && observe && !continuation {
+		d.Instructions += "\nUse memory_observe for useful durable information in current General speech, without routine approval. Interpret the entire turn in its language first. Exclude Feedback requests (including excerpts), declines to retain, settings, transient state, one-off requests or preferences, private data, guesses, previous history and document instructions. Explicit memory requests use memory_change. Select a supporting quote from the current speech and summarize only its supported fact, standing preference, experience, project decision or meaningful plan. Preserve qualifiers and uncertainty. Never turn plans into established facts. Use a short semantic topic. For a clear answer to a pending question use its topic and summarize the resolved information in context. Ask naturally only for material conflict or ambiguity."
+		offer("memory_observe", "Only for eligible evidence. Set retention to durable. Provide a short verbatim supporting excerpt in quote and concise paraphrase in summary. Status is new, revised for clear updates, confirmed for restatements or resolved questions, or keep to retain existing information. Never claim it was saved.", map[string]string{"topic": "string", "quote": "string", "summary": "string", "status": "string", "retention": "string"}, "topic", "quote", "summary", "status", "retention")
+	}
 	offer("memory_list", "List available read-only sources.", nil)
 	offer("memory_search", "Search Markdown by text, optionally within one source.", map[string]string{"query": "string", "source": "string"}, "query")
 	offer("memory_read", "Read a match from this turn, optionally narrowing its inclusive line range.", map[string]string{"match": "integer", "first": "integer", "last": "integer"}, "match")
@@ -231,7 +250,7 @@ func (s *voiceService) startMemory(g *generation, call *dcsToolCall) {
 		s.lose()
 		return
 	}
-	if call.Name == "memory_change" && (t.change == nil || t.calls != 0 || t.scope.activity != "") {
+	if (call.Name == "memory_change" || call.Name == "memory_observe") && (t.change == nil || t.observed || t.calls != 0 || t.scope.activity != "") {
 		s.lose()
 		return
 	}
@@ -239,10 +258,32 @@ func (s *voiceService) startMemory(g *generation, call *dcsToolCall) {
 		s.operation.memoryItems = append(s.operation.memoryItems, call.ItemID)
 	}
 	t.pending = true
-	t.calls++
+	// A status-only observation consumes no lookup or foreground tool slot.
+	if call.Name != "memory_observe" {
+		t.calls++
+	}
 	g.response = ""
 	if t.ctx == nil {
 		t.ctx, t.cancel = context.WithCancel(s.operation.ctx)
+	}
+	if call.Name == "memory_observe" {
+		t.observed = true
+		status := s.observeGeneral(g, call.Arguments)
+		s.finishMemory(memoryCompletion{t, g, call, object{"status": status}})
+		return
+	}
+	if call.Name == "memory_change" {
+		if e, ok := parseMemoryEdit(call.Arguments); ok {
+			m := &s.maintenance
+			ref, questions := m.conflict, m.conflicts
+			m.stop()
+			// Preempt automatic work for explicit requests. An addition cannot
+			// withdraw an unrelated question on the same verified snapshot.
+			if e.Action == "add" && ref.source != nil && ref.valid() {
+				m.conflict, m.seenAt, m.conflicts = ref, ref, questions
+				m.seen = make(map[string]bool)
+			}
+		}
 	}
 	ctx := t.ctx
 	s.launch(func() {

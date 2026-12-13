@@ -706,8 +706,14 @@ func (s *voiceService) finishCapability(call *capabilityCall, result, reason str
 		// Only the public settlement of a current Activity turn qualifies.
 		// Its tool payload and any spoken live state never enter restored context.
 		var turn uint64
-		if g := s.generation; result == "executed" && call.activity != nil && g != nil && !g.retired && g.clientTurn != nil && g.clientTurn == call.activity.turn && g.clientTurn.observationCurrent() && (g.memoryContext == nil || g.memoryContext.activity == "") {
-			turn = g.token
+		if g := s.generation; result == "executed" && call.activity != nil && g != nil && !g.retired && g.clientTurn != nil && g.clientTurn == call.activity.turn && g.clientTurn.observationCurrent() {
+			if g.memoryContext == nil || g.memoryContext.activity == "" {
+				turn = g.token
+			}
+			id, _ := call.selection.definition["id"].(string)
+			tool, _ := call.selection.definition["tool"].(object)
+			description, _ := tool["description"].(string)
+			s.observeOutcome(g.maintenanceRef, g.clientTurn.activity, id, description)
 		}
 		s.recordExchange(object{"type": "outcome", "record": object{
 			"operation_id": call.operation, "trace_id": "capability-" + call.id, "intent_id": call.selection.definition["id"],

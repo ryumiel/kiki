@@ -19,6 +19,12 @@ accepted head as a write condition. Record the candidate ID and its binding to
 the proposed input in the same commit as the edit. Reconcile an uncertain push
 against accepted history before publishing again.
 
+Registering an enabled Read Write Git Primary gives Rio a standing grant
+to maintain it under the [Supporting Task policy](../specs/rio-memory-sources.md#supporting-tasks).
+The operator can revoke that grant independently of explicit edits.
+A writable Secondary still requires an explicit request. The publisher
+checks the live grant for every proposed change.
+
 Human edits to the accepted branch have the same revision authority as accepted
 worker edits. Hold stale proposals for reconsideration from the new revision.
 Use an explicit correction to supersede the earlier text and retain the prior
@@ -26,6 +32,10 @@ revision in history. The first integration can hold all stale writes instead
 of inferring a semantic merge from a clean textual merge.
 
 ## Rationale
+
+The operator chooses a single destination for automatic changes. Keeping
+that choice separate from lookup and session-private work lets Rio retain
+useful observations across clients without giving every source write authority.
 
 See [offline feedback](../specs/feedback.md) for the application of this decision to user reports.
 
@@ -58,6 +68,10 @@ model calls. The comparison ran on Windows with Git 2.45.1 and Node 24.22.2.
 
 ## Rejected alternatives
 
+**Approve every observation.** A prompt per item interrupts the conversation.
+Reserve questions for meaningful uncertainty and let the operator stop
+automation without giving up explicit corrections.
+
 **Letta Code local MemFS as the first memory backend.** The pinned CLI created
 agent-owned MemFS with its own Git history. After importing the same initial
 Markdown bytes and configuring the external path as an additional remote, the
@@ -79,6 +93,9 @@ the local backend would still require a configured model provider.
 and provider requirements.
 
 ## Consequences
+
+Operators who only want manual writes must opt out of maintenance. A model
+can misinterpret intent, so edits remain inspectable and correctable in Git.
 
 The Git path requires Git, scoped remote credentials, a checkout or equivalent
 object store, and a small worker and publisher. It also owns freshness,

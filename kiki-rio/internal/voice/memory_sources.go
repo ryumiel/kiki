@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"sync/atomic"
 )
 
+var errLinkedMemory = errors.New("Rio Memory does not support linked Git worktrees. Use the main working directory or an independent clone")
 var errScanLimit = errors.New("memory scan limit reached")
 var errMemory = errors.New("invalid or unavailable Rio memory source")
 
@@ -52,14 +54,16 @@ type memorySource struct {
 }
 
 type memoryRegistry struct {
-	Revision     string `json:"revision,omitempty"`
-	configDigest string
-	Sources      []*memorySource `json:"sources"`
-	Limits       memoryLimits    `json:"limits"`
-	config       string
-	file         fs.FileInfo
-	retired      atomic.Bool
-	overlaps     [][2]string
+	DisableMaintenance     bool     `json:"disable_maintenance,omitempty"`
+	RetainActivityOutcomes []string `json:"retain_activity_outcomes,omitempty"`
+	Revision               string   `json:"revision,omitempty"`
+	configDigest           string
+	Sources                []*memorySource `json:"sources"`
+	Limits                 memoryLimits    `json:"limits"`
+	config                 string
+	file                   fs.FileInfo
+	retired                atomic.Bool
+	overlaps               [][2]string
 }
 
 // Go's JSON struct binding folds names even with DisallowUnknownFields.
@@ -156,6 +160,11 @@ func parseRegistry(name string, info fs.FileInfo, raw []byte) (*memoryRegistry, 
 	if l.Calls < 1 || l.Calls > 254 || l.Sources < 1 || l.Query < 1 || l.Scan < 1 || l.Scan > 1<<30 || l.Entries < 1 || l.Hits < 1 || l.Output < 64 || l.Output > maxLine/2 || l.Millis < 1 || l.Millis > 60000 {
 		return nil, errMemory
 	}
+	for _, id := range r.RetainActivityOutcomes {
+		if !isCapabilityID(id) {
+			return nil, errMemory
+		}
+	}
 	primary := false
 	for i, s := range r.Sources {
 		if s == nil || !isCapabilityID(s.ID) || s.Activity != "" && !isCapabilityID(s.Activity) || !filepath.IsAbs(s.Root) || s.Prefix != "" && !memoryPath(s.Prefix) {
@@ -206,7 +215,9 @@ func (r *memoryRegistry) bindSources(ctx context.Context, partial bool) error {
 			continue
 		}
 		if err := r.bindSource(ctx, s); err != nil {
-			if !partial || ctx.Err() != nil {
+			if errors.Is(err, errLinkedMemory) {
+				log.Printf("memory source %s inactive: %v", s.ID, err)
+			} else if !partial || ctx.Err() != nil {
 				return err
 			}
 			// A failed binding never acquires a grant. Keep it in the
@@ -238,7 +249,7 @@ func (r *memoryRegistry) bindSource(ctx context.Context, s *memorySource) error 
 	s.generation = newConversationID()
 	s.common, err = s.repository(ctx)
 	if err != nil {
-		return errMemory
+		return err
 	}
 	if s.common != "" {
 		s.checkoutInfo, s.commonInfo = checkoutIdentity(s.Root, s.Kind == "directory")
@@ -348,8 +359,8 @@ func (s *memorySource) readable() bool {
 	if s.Kind == "primary" {
 		return s.primary != nil && !s.primary.failed.Load()
 	}
-	// Re-registering the same checkout as a reference must not bypass a hold.
-	return s.common == "" || s.unblocked()
+	_, err := s.withdrawalState()
+	return err == nil
 }
 
 func (s *memorySource) permits(p string) bool {
@@ -426,11 +437,16 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 			}
 		}
 	}
-	raw, err := s.git(ctx, 32768, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return "", err
+	raw, err := s.git(ctx, 32768, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+	admin, shared, ok := strings.Cut(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if err != nil || !ok || shared == "" || strings.Contains(shared, "\n") {
+		return "", errMemory
 	}
-	common, err := filepath.EvalSymlinks(strings.TrimRight(string(raw), "\r\n"))
+	// Only a linked worktree has a different per-worktree Git directory.
+	if admin != shared {
+		return "", errLinkedMemory
+	}
+	common, err := filepath.EvalSymlinks(shared)
 	if err != nil || common == "" {
 		return "", errMemory
 	}
@@ -469,7 +485,7 @@ func (s *memorySource) rootBound() bool {
 }
 
 func (s *memorySource) revision(ctx context.Context) (string, error) {
-	if !s.readable() || s.primary != nil && !s.unblocked() {
+	if !s.readable() {
 		return "", errMemory
 	}
 	if ctx.Err() != nil {
@@ -485,7 +501,7 @@ func (s *memorySource) revision(ctx context.Context) (string, error) {
 		return "", nil
 	}
 	rev, err := s.resolveCommit(ctx)
-	if err != nil || !s.readable() || s.primary != nil && !s.unblocked() {
+	if err != nil || !s.readable() {
 		return "", errMemory
 	}
 	return rev, nil
@@ -543,7 +559,7 @@ func insideFeedback(dir string) bool {
 }
 
 func (s *memorySource) document(ctx context.Context, path, rev string, limit int) ([]byte, string, error) {
-	if !s.permits(path) || s.primary != nil && !s.unblocked() || limit < 1 || ctx.Err() != nil {
+	if !s.permits(path) || limit < 1 || ctx.Err() != nil {
 		return nil, "", errMemory
 	}
 	if s.Kind != "directory" {
@@ -552,6 +568,10 @@ func (s *memorySource) document(ctx context.Context, path, rev string, limit int
 			return nil, "", errMemory
 		}
 		b, err := s.git(ctx, limit, "cat-file", "blob", rev+":"+path)
+		if err != nil {
+			return nil, "", err
+		}
+		b, err = s.visibleDocument(ctx, path, b, limit)
 		return b, rev, err
 	}
 	root, err := os.OpenRoot(s.Root)
@@ -604,7 +624,8 @@ func (s *memorySource) document(ctx context.Context, path, rev string, limit int
 		return nil, "", errMemory
 	}
 	sum := sha256.Sum256(b)
-	return b, hex.EncodeToString(sum[:]), nil
+	b, err = s.visibleDocument(ctx, path, b, limit)
+	return b, hex.EncodeToString(sum[:]), err
 }
 
 // Git can follow links below objects even for a regular Markdown tree entry.

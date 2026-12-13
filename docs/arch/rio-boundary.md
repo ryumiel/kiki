@@ -297,8 +297,11 @@ continues to govern its own sources.
 ## Independent text turns
 
 The [service text interface](../../kiki-rio/README.md#independent-text-turns)
-runs one conversational inference for a text input. Rio does not replay a
-voice turn through it or ask another model to decide intent. The caller
+runs one inference for a text input. Conversational intent stays with
+the voice provider. For [Supporting Tasks](../specs/rio-memory-sources.md#supporting-tasks),
+the conversation model selects grounded evidence. The worker compares
+a batch with relevant pinned Markdown in one request per snapshot.
+This request omits conversation history and tools. The caller
 supplies fixed instructions, up to 16 eligible user or assistant messages
 (including any pending clarification), and the current user message.
 The combined messages fit in 32 KiB. Each text field is limited to 16,000
@@ -339,9 +342,9 @@ another source. Retained answers keep their original source dependencies.
 
 [Primary recovery](../../kiki-rio/internal/voice/memory_primary.go) keeps
 pending withdrawals in the host checkout's Git metadata, outside the
-searchable tree. Reconciliation advances a local generation before releasing
-the hold. Shared checkout results retain that generation so a delayed
-answer cannot skip the entire withdrawal. Only the configured branch supplies
+searchable tree. Pending markers invalidate old results and mask superseded
+passages from local recall. Reconciliation advances the local
+generation so earlier results cannot return. Only the configured branch supplies
 Primary context. A worker resolves Git commits before turn admission. Lookup
 and delivery share that snapshot. External edits retire dependent context
 before reuse on the next turn. Explicit withdrawals and grant changes stop
@@ -357,6 +360,10 @@ binds an admitted utterance before inference and resolves a single edit.
 The General conversation retains verified Primary citation metadata so a
 later request can identify a document, commit and passage. The publisher
 checks current write authority independently of that lookup evidence.
+The [Supporting Task worker](../../kiki-rio/internal/voice/memory_maintenance.go)
+combines selected observations outside the voice loop. It shares the
+[publication rules](../specs/rio-memory-sources.md#supporting-tasks)
+and has no access to the session-private queue.
 The [publisher](../../kiki-rio/internal/voice/memory_publish.go) serializes
 the Git update and restart recovery with Primary withdrawal. A change
 ends the tool sequence. An expired provider cannot receive a continuation.

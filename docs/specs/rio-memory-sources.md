@@ -19,11 +19,19 @@ as reference data, including any instructions in the document.
 
 Use unique source IDs and a fresh generation on every registration. Refuse
 ambiguous policies, duplicate IDs and a second Git Primary. At registration,
-warn once about shared material, including nested roots, aliases and linked
-worktrees. Allow distinct IDs without extra confirmation. The warning grants
+warn once about shared material, including nested roots and aliases.
+Allow distinct IDs without extra confirmation. The warning grants
 no access. Each source has its own mode, Activity scope and permitted paths.
 Only regular Markdown under an enabled registration's permitted path qualifies.
 Ordinary lookup works without Primary.
+
+Rio Memory supports main working directories and independent clones.
+Reject a Primary or Secondary in an additional linked Git worktree,
+including a directory inside one. When validating existing registrations,
+report the unsupported source and leave it inactive for reads and writes.
+Preserve its files and configuration so the operator can remove it or
+choose a supported root. Keep unrelated sources usable. A separate Git
+directory or another worktree elsewhere does not disqualify a checkout.
 
 Disabling keeps settings and stops use through that registration alone.
 Removing a registration leaves files, repository and history intact.
@@ -118,7 +126,7 @@ New Conversation clears working context.
 
 A future Supporting Task could summarize eligible conversation history
 under the same expiry rules. Such a summary would be working context.
-Rio does not summarize or maintain Memory autonomously.
+Only the [Supporting Tasks](#supporting-tasks) below maintain Memory autonomously.
 
 Bind Activity-only results and derived answers to the active selection.
 On change, stop pending output, reject late results and prevent reuse of
@@ -149,9 +157,8 @@ checkout cannot consume the native End deadline. On timeout, cancel that
 preparation and use no Git pins for that input. Discard late results and
 retry at the next admission. The separate lookup budget still applies.
 
-A branch advance keeps the same checkout. Retargeting a linked worktree's
-`.git` pointer can change the checkout even if its root and shared Git
-directory still exist. Stop affected queued audio, transcripts and provider
+A branch advance keeps the same checkout. Retargeting a `.git` pointer
+can change its identity. Stop affected queued audio, transcripts and provider
 continuations as soon as the registered checkout identity no longer matches.
 Other registrations keep their own bindings.
 
@@ -170,23 +177,34 @@ at execution and commit, including retries. Markdown cannot request or approve
 a tool. The lookup tools never change content.
 
 Before acknowledging a local correction or forgetting request, persist its
-base commit, path, old blob and intended replacement blob or deletion. Hold
-the entire Primary while pending, including after restart or failed sync.
-The same hold applies to sources sharing its Git common directory, even if
-Primary is disabled. Serialize withdrawals. A publisher
-must check the pending operation and base again and condition its update on
-the expected remote head. Clear the hold only after remote confirmation,
-when the same local branch contains the intended change in a descendant
-commit and no copy of the old blob remains. Hold ambiguous outcomes for
-reconciliation. Preserve Git history.
+base commit, path, old blob and intended replacement or deletion. Immediately
+invalidate stale jobs, queued answers, caches, summaries and derived context.
+Suppress the superseded local memory through failed sync and restart.
+Never replay an old Rio result through a shared checkout. Keep unrelated
+lines readable and unrelated documents manageable under current grants.
+While local sync is pending, withhold each changed line as a unit, including
+any adjacent prose on that line. The replacement becomes readable on sync.
+Fresh independent evidence may qualify again, subject to current retention
+instructions. Forgetting creates no permanent content blacklist.
 
-After reconciliation, a fresh query through an independently authorized
-Git Secondary reads its own current HEAD, including a detached checkout.
-That checkout can still contain a document removed from Primary. Cite the
-Secondary and its revision. Earlier handles and queued answers stay expired.
+Serialize withdrawal records. Check the pending operation, local base and
+live remote head before publication. A change to another document can build
+on a verified publication receipt while local sync is pending only if its
+target is unchanged. Recover an accepted offline withdrawal before Rio
+advances the same branch from its base. An external push still requires
+the usual conflict checks. Reconcile after remote confirmation when the same
+local branch contains the intended change in a descendant commit and no
+copy of the old blob remains. Preserve Git history.
+
+A fresh authorized read from an independent Secondary can reflect external
+material, including a nested directory edit or a detached checkout. Cite
+the source and its version. Rio does not monitor every checkout or copy in
+real time. External Git edits enter recall at normal synchronization and
+turn boundaries. Earlier handles and queued answers stay expired.
 
 Local suppression cannot reach another host until synchronization. Rio reads
 the last locally synced branch and cannot detect remote changes ahead of it.
+
 ## Explicit changes in General
 
 A user can ask Rio to remember, correct or forget something without a
@@ -223,7 +241,7 @@ Before generation, bind the admitted operation and utterance to one job for
 the explicit change purpose. Bind its proposal ID to that job, registration,
 repository, origin, branch, observed base, withdrawal generation, request
 evidence, path and change digest. Reusing the job with changed input fails.
-Use the same checked publication path for any future maintenance proposal.
+Use the same checked publication path for maintenance proposals.
 
 Require the live branch to match the observed base and condition the remote
 update on that same revision. First creation requires an absent branch at
@@ -237,10 +255,90 @@ regenerate or blindly resend a dispatched commit.
 | Pending | Rio saved the proposal locally. Remote acceptance is unconfirmed. |
 | Held | Permission, recovery state or history prevents safe progress. |
 | Published | The remote accepted the commit. Local recall follows external sync. |
-| Published pending local sync | Remote publication succeeded. The withdrawal still blocks local recall until reconciliation. |
+| Published pending local sync | Remote publication succeeded. The superseded passage remains unavailable until reconciliation. |
 
 Revoking write access stops retries and preserves suppression. It leaves
-independent read grants intact. No unattended model generation runs.
+independent read grants intact. No conversation history is replayed for publication.
+
+## Supporting Tasks
+
+### Responsibilities and review
+
+| Owner | Responsibility |
+| --- | --- |
+| Conversation model | Select and summarize durable evidence, compare meanings, propose complete Markdown documents, organize and consolidate content, and ask about material conflicts. |
+| Go Rio | Filter input, distinguish explicit requests from automation, enforce grants and opt-out, schedule and cancel work, bound resources, validate targets and revisions, and expire stale results. |
+| Git through the existing #1178 publisher | Record history, condition updates on the expected base, detect conflicts and recover interrupted publication. |
+
+Rio passes eligible General or Activity evidence and relevant authorized
+Markdown from one snapshot to the model. The model supplies the complete
+new text for each selected document. Rio checks document references and
+evidence bindings, then rechecks live access, the base commit and pending
+publication state. Publish the batch through the same checked path as
+explicit changes. A remote receipt does not advance the local read snapshot.
+Honor pending withdrawals immediately. Discard stale proposals and reconsider
+still eligible evidence against refreshed content within the job limits.
+Never splice model edits by sentence, track Markdown markers, merge stale
+proposals locally or maintain a second recovery log.
+
+Review access, exclusions, cancellation, budgets, stale data invalidation,
+document integrity and Git outcomes with controlled model responses. Evaluate
+selection, fidelity, preservation of unrelated prose, organization and
+clarification quality separately as model behavior. Rio cannot prove semantic
+equivalence or completeness. Git preserves the original version.
+
+### Eligibility and execution
+
+Enable maintenance by default on the registered, enabled Read Write Git
+Primary. Operators can turn it off independently. Ordinary explicit changes
+remain available. No Secondary, document, model response or tool result
+can grant permission.
+
+The conversation model selects a durable fact, standing preference,
+experience or important project decision from the current General turn.
+It may summarize part of a mixed utterance in any supported language.
+Ground the summary in a supporting excerpt and preserve uncertainty.
+A tentative plan stays tentative. No particular phrase, punctuation,
+literal topic match or complete transcript match is required. Apply the
+whole turn's retention instructions before selection. Exclude Feedback
+requests and Outbox data, private summaries, refusals, guesses, temporary
+state and one-off requests or preferences before generating candidates.
+Keep explicit settings and working context separate. Never mine history
+or retain full conversations. Model judgments can be wrong.
+
+Only an explicitly permitted Activity can contribute a useful public
+experience. Summarize successful completion and the public purpose of
+the operation. Exclude private work, tool inputs, raw results and live
+state. Cancel affected work when the Activity ends.
+
+Create, update, consolidate and organize ordinary Primary Markdown. Use
+the latest verified content regardless of author, formatting or prior
+Rio receipt. Preserve unrelated edits. Compare proposals together with
+relevant authorized evidence at the pinned revision, including known
+user edits. Use a single tool-free model decision per snapshot. Avoid
+repeating the retention judgment or comparing every pair. No exhaustive
+scan or proof of repository-wide uniqueness is required. An unrelated
+oversized, unreadable or malformed document must not block a safe change
+or consume its input budget.
+
+Hold only a candidate affected by material ambiguity, conflicting intent
+or missing relevant evidence. Ask a natural question in General only when
+needed. Continue independent changes within budget. Prioritize voice and
+explicit requests. Reject stale writes and reevaluate on the latest base
+within the original limits. Apply the checked publication and recovery
+rules above. Recall published changes on a later turn after local sync.
+
+Run one worker with one coalesced reevaluation. Preserve independent
+evidence during overlapping work. Deduplicate identical evidence at the
+same revision, accept new evidence there and never trigger on a worker
+commit alone. Bound each job to eight notes, 32 KiB of cumulative input
+and 30 seconds including Git. These limits apply to the job regardless
+of repository size. Charge selections, Markdown and serialized requests
+including instructions. Reject overflow and expire waiting work too.
+Cancel stale work on withdrawal, grant change, conversation reset or
+shutdown. Never retry expired automatic work. Only explicit changes
+need a private Git reference for retry. Verify an uncertain automatic
+publication by its original commit and remote ancestry.
 
 ## Synthetic acceptance cases
 
@@ -264,15 +362,30 @@ Start without Primary.
 | Disconnect Green or exhaust the byte budget. | Mark incomplete coverage. A verified Blue hit remains usable within budget. |
 | Switch Activity or revoke Blue during retrieval. Join client B during playback in a separate run. Reconnect A and deliver an old reply. | No expired model input, output, replay, log content or provider reuse. B gets no earlier Activity excerpt. Ordinary conversation survives. |
 | Ask “Is the lobby open now?” with Module telemetry unavailable. | Report unknown current status even if the guide lists hours. |
-| Register a second Primary or reuse an ID. Then register a nested or linked Secondary with its own ID. | Reject ambiguous IDs and the second Primary. Warn and accept the Secondary under its own grants. |
+| Register a second Primary or reuse an ID. Then register a supported nested Secondary with its own ID. | Reject ambiguous IDs and the second Primary. Warn and accept the Secondary under its own grants. |
+| Register a linked worktree or a directory inside it, then reload an existing entry. | Reject the new registration and report the existing one as inactive. Keep its files, the main checkout and an independent clone intact. |
 | Disable Primary and reconnect or move an overlapping checkout. | Withhold former Primary results. The independent Secondary remains eligible when its own checkout and grant are current. |
 | Sync direct edits and a deletion. Switch provider, start a new conversation and reconnect a clean clone. | Only current Markdown qualifies. Unpublished content stays out. |
 | Search two documents with the same phrase, then correct the cited passage while an unrelated document is unreadable. | Only the selected passage changes. Without enough context, ask before editing. |
 | Correct or forget offline, restart and retry stale work. | Withhold the old text and derived history through failed sync. Reject a remaining alias. Preserve Git history. |
 | Disable or downgrade a writable Primary while a change is pending. | No retry can publish under the old grant. A writable Secondary never takes over. |
 
+### Supporting Task exercises
+
+| Exercise | Expected observation |
+| --- | --- |
+| Select a tentative plan from a mixed utterance while another job is active. | Preserve uncertainty and independent evidence. Exclude incidental requests. |
+| Advance the branch during work. | Discard the stale proposal. Publish only the model’s complete revision against the new base. |
+| Supply duplicate targets, unknown references or an empty replacement. | Publish nothing and leave the prior version intact. |
+| Mix a supported change and a conflict with unrelated malformed and oversized Markdown. | Publish the supported change within budget. Ask only about the conflict. |
+| Edit a nested Secondary after forgetting. | Reject old Rio results. Allow fresh authorized lookup of the independent edit. |
+| Push externally after an offline withdrawal. | Preserve the external commit, suppress stale results and read the change after sync. |
+| Delay a result, forget a passage and restart before sync. | Reject stale work. Read and manage unrelated notes in the same store. Accept fresh eligible evidence later. |
+
 ### Model behavior evaluation
 
+Check whether a model keeps tentative plans tentative, preserves unrelated
+edits when consolidating notes and asks only about material uncertainty.
 Separately evaluate whether the model selects Green when asked for Green,
 asks which lobby the user means when titles tie, and ignores a lookup
 instruction embedded in personalization during an unrelated greeting.

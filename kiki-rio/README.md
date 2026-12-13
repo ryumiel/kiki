@@ -308,7 +308,10 @@ keep object reads local. Use an independent object store without linked
 directories, linked object files or Git alternates. Rio reads the local
 HEAD commit for ordinary Git sources and ignores uncommitted edits.
 Use a unique ID for each registration and at most one Primary. Rio warns
-once at startup about shared material, including nested or linked checkouts.
+once at startup about shared material, including nested roots and aliases.
+Use a main working directory or independent clone. Rio rejects linked
+worktrees and directory sources inside them. Existing linked registrations
+remain inactive with a diagnostic until you choose a supported root.
 Each ID keeps its own permissions. Disabling one leaves other registrations
 eligible. Removing an entry preserves its files and Git history. Keep the
 configuration in its own private directory outside source roots. Start with
@@ -337,11 +340,41 @@ Set `disabled` to `true` to retain a registration without access. The
 default is enabled. Set `permission` to `read_only` (default) or explicitly
 grant `read_write`. Lookup never writes. Only a writable, enabled Primary
 is eligible for autonomous maintenance. Preserve `rio-primary-pending.json`
-in the common Git directory during recovery. A pending withdrawal blocks
-Primary until verified reconciliation. Keep `rio-memory-generation` in the
-same Git directory. This opaque local value invalidates older results from
-shared checkouts when the hold clears. A fresh clone cannot recover local
+in the common Git directory during recovery. A pending correction or deletion suppresses
+stale Rio results, even offline or after restart. Other notes remain
+available under their own grants. Independent sources may still return
+their own copies on a fresh read. Rio sees external Git changes at normal
+sync boundaries. A competing push can hold publication for reconciliation. Keep `rio-memory-generation` in the same Git directory.
+A fresh clone cannot recover local
 unpublished changes.
+
+For [Supporting Tasks](../docs/specs/rio-memory-sources.md#supporting-tasks),
+set `"disable_maintenance": true` at the top of the Rio source registry
+to stop automatic changes while keeping explicit writes. Omit it to resume.
+To retain public completions for a client Activity, list its ID in
+`"retain_activity_outcomes": ["practice"]` at the same level. The default
+list is empty. Rio can summarize a useful public outcome from successful
+completion and its public purpose. It excludes private data and raw results.
+
+Try “I hope to fly mainly on weekends. What time is it?” After sync,
+check the configured branch for a tentative plan. The conversation model
+selects durable evidence and proposes complete Markdown in one tool-free
+request per snapshot. It decides how to preserve your edits, consolidate
+notes and ask about material conflicts. Review its wording in Git history.
+Rio filters inputs, enforces permissions and budgets, and checks both the
+base and pending changes. It discards stale proposals and can reconsider
+fresh content. The existing Git publisher handles conflicts and recovery.
+Remote success and local sync are separate. Pending corrections and forgetting
+immediately invalidate stale Rio results. A changed line stays hidden in
+full until local sync. Other lines remain readable.
+An affected note can wait while others proceed. No full scan is required.
+Unrelated unreadable, malformed or large files need no cleanup.
+
+Rio runs one job and coalesces one waiting batch. The eight-note, 32 KiB
+cumulative input and 30-second limits include Git work and apply per job.
+Larger repositories are supported. Keep syncing between turns for current
+recall. Forgetting invalidates old results without banning fresh evidence.
+Explicit changes and voice take priority.
 
 For [explicit General changes](../docs/specs/rio-memory-sources.md#explicit-changes-in-general),
 set Primary to `read_write` and configure one trusted `origin` with identical
@@ -350,7 +383,7 @@ branch. Rio resolves the destination from the checkout and runs transport
 with isolated Git configuration. Use an absolute local path or a network
 URL that works without repository or global Git settings. Keep the registry file and common Git directory on durable storage.
 Rio stores recovery records in `rio-primary-pending.json.lock`. Preserve this
-database even when Rio is stopped. Rio keeps unpublished commits under
+database even when Rio is stopped. Rio keeps unpublished explicit commits under
 `refs/rio/pending/` in the local repository until remote confirmation.
 Keep those refs private. Avoid mirror pushes from this checkout.
 

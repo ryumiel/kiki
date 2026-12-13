@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 )
@@ -17,6 +18,7 @@ import (
 // The event is chosen by Rio before the conversational model sees its tools.
 // A provider call ID may change on replay and is never an idempotency key.
 type memoryJob struct {
+	dispatched                       string
 	source                           *memorySource
 	id, base, generation, repository string
 	lookup                           *memoryLookup
@@ -225,7 +227,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	if op != "create" && op != "edit" && op != "delete" || !s.writable(false) || s.Kind == "primary" || s.Activity != "" || !s.permits(path) || !r.current() {
 		return errMemory
 	}
-	// A withdrawal can start and finish in a linked checkout while stdin
+	// A withdrawal can start and finish in a shared checkout while stdin
 	// is blocked, leaving this checkout's HEAD and file bytes unchanged.
 	ref := memoryReference{source: s}
 	if s.common != "" {
@@ -268,11 +270,21 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		return ctx.Err() == nil && s.rootBound() && (s.common == "" || ref.valid()) && !insideFeedback(parent) && r.current()
 	}
 	check := func() bool {
-		if !s.writable(false) || !stillAllowed(ctx) {
+		w, err := s.withdrawalState()
+		if err != nil || !s.writable(false) || !stillAllowed(ctx) {
 			return false
 		}
 		access, cancel := context.WithTimeout(ctx, generationTimeout)
 		defer cancel()
+		if w.Original != "" {
+			// The CLI binds only this registration. Compare its target in
+			// checkout coordinates, even for a nested directory source.
+			prefix, err := s.git(access, 4096, "rev-parse", "--show-prefix")
+			target := strings.TrimRight(string(prefix), "\r\n") + path
+			if err != nil || target == w.Path || runtime.GOOS == "windows" && strings.EqualFold(target, w.Path) {
+				return false
+			}
+		}
 		if !s.checkChange(access, baseRevision, func() bool {
 			if real, err := filepath.EvalSymlinks(parent); err != nil || real != parent {
 				return false
@@ -385,8 +397,8 @@ func (s *memorySource) commitDocument(ctx context.Context, publish func() error)
 	if s.Kind == "primary" || s.Activity != "" || !s.writable(false) || !s.rootBound() {
 		return errMemory
 	}
-	// Serialize with Primary withdrawal and reconciliation across linked
-	// checkouts. Take the registry lock last, after input and staging.
+	// Serialize with Primary withdrawal and reconciliation across shared
+	// registrations. Take the registry lock last, after input and staging.
 	if s.common != "" {
 		lock, err := s.lockCheckout()
 		if err != nil {

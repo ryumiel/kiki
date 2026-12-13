@@ -199,6 +199,7 @@ func (s *voiceService) restartShared(requester *voiceAttachment, c command) erro
 				s.detach(p)
 			}
 		}
+		s.maintenance.stop()
 		s.deliverSharedEvent(shared.restart())
 		s.broadcastCapabilities()
 		s.broadcastVoiceState(nil)

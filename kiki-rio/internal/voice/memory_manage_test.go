@@ -213,7 +213,7 @@ func TestMemoryMovedWorktreeEdit(t *testing.T) {
 	memoryGit(t, repo.Root, "commit", "-qm", "seed")
 	root := t.TempDir()
 	linked, moved := filepath.Join(root, "linked"), filepath.Join(root, "moved")
-	memoryGit(t, repo.Root, "worktree", "add", "--detach", linked)
+	memoryGit(t, repo.Root, "clone", "--no-local", repo.Root, linked)
 	a := &memorySource{ID: "notes", Kind: "git", Root: linked, Permission: "read_write"}
 	name := memoryConfig(t, a)
 	r := sourceSnapshot(t, name)
@@ -222,7 +222,9 @@ func TestMemoryMovedWorktreeEdit(t *testing.T) {
 	if len(reply["matches"].([]memoryHit)) != 1 {
 		t.Fatal("missing original result")
 	}
-	memoryGit(t, repo.Root, "worktree", "move", linked, moved)
+	if err := os.Rename(linked, moved); err != nil {
+		t.Fatal(err)
+	}
 	if m.call(t.Context(), "memory_read", `{"match":1}`)["text"] != nil {
 		t.Fatal("stale worktree result")
 	}
@@ -521,22 +523,70 @@ func TestMemoryAddWarningScope(t *testing.T) {
 	}
 }
 
-func TestMemoryLinkedRegistrationWarning(t *testing.T) {
-	p := memoryStation(t, "private", "reference")
-	p.Kind, p.Disabled = "primary", true
-	memoryGit(t, p.Root, "init", "-q")
-	memoryGit(t, p.Root, "add", "guide.md")
-	memoryGit(t, p.Root, "commit", "-qm", "seed")
+// An ordinary clone with a separate Git directory has a .git file too.
+func memorySeparateClone(t *testing.T, root, clone string) {
+	t.Helper()
+	memoryGit(t, root, "clone", "--no-local", "--separate-git-dir="+filepath.Join(t.TempDir(), "admin"), root, clone)
+}
+
+func TestMemoryLinkedRegistration(t *testing.T) {
+	p := primaryFixture(t)
 	linked := filepath.Join(t.TempDir(), "linked")
 	memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
-	a := &memorySource{ID: "other", Kind: "git", Root: linked}
-	for _, pair := range [][2]*memorySource{{p, a}, {a, p}} {
-		name := memoryConfig(t, pair[0])
-		raw, _ := json.Marshal(pair[1])
-		checkSourceWarning(t, sourceCommand(t, name, true, "", "add", string(raw)), a.ID, p.ID)
-		if got := sourceSnapshot(t, name).lookup("").sources; len(got) != 1 || got[0].ID != a.ID {
-			t.Fatal("wrong linked grant")
-		}
+	nested := filepath.Join(linked, "notes")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, filepath.Join(nested, "profile.md"), "Private note")
+	clone := filepath.Join(t.TempDir(), "clone")
+	memorySeparateClone(t, p.Root, clone)
+	healthy := &memorySource{ID: "clone", Kind: "git", Root: clone}
+	for _, bad := range []*memorySource{
+		{ID: "unsupported", Kind: "primary", Root: linked, Branch: "main"},
+		{ID: "unsupported", Kind: "git", Root: linked},
+		{ID: "unsupported", Kind: "directory", Root: linked},
+		{ID: "unsupported", Kind: "directory", Root: nested},
+	} {
+		t.Run(bad.Kind+"-"+filepath.Base(bad.Root), func(t *testing.T) {
+			bad.Permission = "read_write"
+			name := memoryConfig(t, healthy)
+			raw, _ := json.Marshal(bad)
+			if err := ManageSources(t.Context(), name, []string{"add", string(raw)}, nil, io.Discard); err != errLinkedMemory {
+				t.Fatal(err)
+			}
+			if len(sourceSnapshot(t, name).Sources) != 1 {
+				t.Fatal("added unsupported source")
+			}
+			name = memoryConfig(t, healthy, bad)
+			before, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, load := range []func(context.Context, string) (*memoryRegistry, error){loadMemory, reloadMemory} {
+				r, err := load(t.Context(), name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s := r.Sources[1]
+				if !s.unavailable || s.readable() || s.writable(false) || s.maintainable() {
+					t.Fatal("unsupported grant")
+				}
+				primarySearch(t, r, "bench", 1)
+				sourceCommand(t, name, false, "new", "create", bad.ID, r.Revision, "new.md", "new")
+			}
+			if after, err := os.ReadFile(name); err != nil || !bytes.Equal(before, after) {
+				t.Fatal("changed configuration")
+			}
+			sourceCommand(t, name, true, "", "disable", bad.ID)
+			sourceCommand(t, name, false, "", "enable", bad.ID)
+			sourceCommand(t, name, true, "", "remove", bad.ID)
+			if got, err := os.ReadFile(filepath.Join(nested, "profile.md")); err != nil || string(got) != "Private note" {
+				t.Fatal("changed files")
+			}
+			main, _ := json.Marshal(p)
+			sourceCommand(t, name, true, "", "add", string(main))
+			primarySearch(t, sourceSnapshot(t, name), "bench", 2)
+		})
 	}
 }
 
@@ -579,8 +629,11 @@ func TestMemoryPendingCheckoutChange(t *testing.T) {
 			p := primaryFixture(t)
 			p.Permission = "read_write"
 			root := t.TempDir()
-			linked := filepath.Join(root, "linked")
-			memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
+			linked := p.Root
+			if change == "pointer" {
+				linked = filepath.Join(root, "clone")
+				memorySeparateClone(t, p.Root, linked)
+			}
 			a := &memorySource{ID: "notes", Kind: "git", Root: linked, Permission: "read_write"}
 			name := memoryConfig(t, p, a)
 			r := sourceSnapshot(t, name)
@@ -637,9 +690,7 @@ func TestMemoryNoFeedbackCreate(t *testing.T) {
 func TestMemorySharedCommitLock(t *testing.T) {
 	p := primaryFixture(t)
 	p.Permission = "read_write"
-	linked := filepath.Join(t.TempDir(), "linked")
-	memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
-	r := memoryFixture(t, p, &memorySource{ID: "notes", Root: linked, Kind: "git", Permission: "read_write"})
+	r := memoryFixture(t, p, &memorySource{ID: "notes", Root: p.Root, Kind: "git", Permission: "read_write"})
 	primary, secondary := r.Sources[0], r.Sources[1]
 	rev := memoryGit(t, p.Root, "rev-parse", "HEAD")
 	// Try to start a withdrawal at the exact point a Secondary publishes.

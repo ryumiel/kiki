@@ -11,6 +11,13 @@ Use an existing directory or independent Git checkout. Keep the registry
 outside those roots. Use one configuration path and avoid concurrent manual
 edits. Back up any files you intend to change.
 
+Use the main working directory or an independent clone for Git sources.
+Rio rejects linked worktrees created by `git worktree add`, including
+directory sources inside them. Rio reports existing entries as inactive
+on validation. Remove the entry and register a supported root to restore
+access. This leaves the working files intact. Other worktrees elsewhere
+do not affect the main checkout.
+
 ## Register a source
 
 Replace the example root with your directory. In Windows PowerShell 5.1,
@@ -66,7 +73,7 @@ kiki-rio sources delete notes REV entry.md HASH
 Git changes stay in the working tree. Lookup reads the committed revision
 until you commit changes yourself. Rio uses the shared Git metadata directory
 for a local lock during publication. A pending correction or withdrawal can
-block an edit across linked checkouts. Check the active registration and
+block edits to the affected target. Check the active registration and
 checkout before retrying. To return to read-only use or unregister
 the source, choose the relevant command below. Removing a registration
 preserves files, working changes and Git history.
