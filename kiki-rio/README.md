@@ -358,10 +358,15 @@ completion and its public purpose. It excludes private data and raw results.
 
 Try “I hope to fly mainly on weekends. What time is it?” After sync,
 check the configured branch for a tentative plan. The conversation model
-selects and summarizes durable evidence. One tool-free text request per
-snapshot can compare a batch with relevant Markdown. Rio can update
-ordinary files after your edits, preserving unrelated content. It checks
-the latest base and asks only about material uncertainty or conflict.
+selects durable evidence and proposes complete Markdown in one tool-free
+request per snapshot. It decides how to preserve your edits, consolidate
+notes and ask about material conflicts. Review its wording in Git history.
+Rio filters inputs, enforces permissions and budgets, and checks both the
+base and pending changes. It discards stale proposals and can reconsider
+fresh content. The existing Git publisher handles conflicts and recovery.
+Remote success and local sync are separate. Pending corrections and forgetting
+immediately invalidate stale Rio results. A changed line stays hidden in
+full until local sync. Other lines remain readable.
 An affected note can wait while others proceed. No full scan is required.
 Unrelated unreadable, malformed or large files need no cleanup.
 

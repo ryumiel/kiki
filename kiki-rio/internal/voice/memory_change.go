@@ -18,7 +18,6 @@ import (
 // The event is chosen by Rio before the conversational model sees its tools.
 // A provider call ID may change on replay and is never an idempotency key.
 type memoryJob struct {
-	start, end                       int // verified byte range of an explicit withdrawal
 	dispatched                       string
 	source                           *memorySource
 	id, base, generation, repository string
@@ -173,11 +172,6 @@ func (j *memoryJob) patch(ctx context.Context, e memoryEdit) (memoryPatch, error
 	if err != nil || len(entry) < 7 {
 		return p, errMemory
 	}
-	j.start = at
-	for _, line := range lines[:h.First-1] {
-		j.start += len(line) + 1
-	}
-	j.end = j.start + len(old)
 	lines[h.First-1] = bytes.Replace(passage, old, []byte(e.Text), 1)
 	data = bytes.Join(append(lines[:h.First], lines[h.Last:]...), []byte("\n"))
 	if e.Action == "forget" && len(bytes.TrimSpace(data)) == 0 {

@@ -240,7 +240,6 @@ func readMetadata(path string, limit int64) ([]byte, error) {
 // Replacement is the expected Git blob ID, empty for deletion.
 type primaryWithdrawal struct {
 	Branch, Base, Path, Original, Replacement string
-	Start, End                                int `json:",omitempty"`
 }
 
 // Keep a torn record or a corrupted target from authorizing a retry.
@@ -281,10 +280,10 @@ func (s *memorySource) withdraw(ctx context.Context, base, path, replacement str
 		return empty, errMemory
 	}
 	defer lock.Close()
-	return s.withdrawLocked(ctx, base, path, replacement, 0, 0)
+	return s.withdrawLocked(ctx, base, path, replacement)
 }
 
-func (s *memorySource) withdrawLocked(ctx context.Context, base, path, replacement string, start, end int) (primaryWithdrawal, error) {
+func (s *memorySource) withdrawLocked(ctx context.Context, base, path, replacement string) (primaryWithdrawal, error) {
 	var empty primaryWithdrawal
 	rev, err := s.revision(ctx)
 	if err != nil || rev != base {
@@ -298,7 +297,7 @@ func (s *memorySource) withdrawLocked(ctx context.Context, base, path, replaceme
 	if err != nil || original == replacement || replacement != "" && (len(replacement) != len(base) || strings.Trim(replacement, "0123456789abcdef") != "") {
 		return empty, errMemory
 	}
-	w := primaryWithdrawal{s.Branch, base, path, original, replacement, start, end}
+	w := primaryWithdrawal{s.Branch, base, path, original, replacement}
 	if !s.maintainable() || !s.primaryCurrent(base) || ctx.Err() != nil {
 		return empty, errMemory
 	}
@@ -425,7 +424,7 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 }
 
 // Discard the superseded version and byte-identical aliases. For a
-// partial correction expose only unchanged text, never the unsynced
+// partial correction expose only unchanged lines, never the unsynced
 // replacement or a stale excerpt. Preserve original line numbers.
 func (s *memorySource) visibleDocument(ctx context.Context, path string, data []byte, limit int) ([]byte, error) {
 	w, err := s.withdrawalState()
@@ -451,18 +450,6 @@ func (s *memorySource) visibleDocument(ctx context.Context, path string, data []
 	if w.Replacement == "" {
 		return nil, errMemory
 	}
-	if w.End != 0 {
-		if w.Start < 0 || w.End <= w.Start || w.End > len(data) {
-			return nil, errMemory
-		}
-		for i := w.Start; i < w.End; i++ {
-			if data[i] != '\n' {
-				data[i] = ' '
-			}
-		}
-		return data, nil
-	}
-	// Older pending records identify only the changed lines.
 	updated, err := s.git(ctx, limit, "cat-file", "blob", w.Replacement)
 	if err != nil {
 		return nil, errMemory

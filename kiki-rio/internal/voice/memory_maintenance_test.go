@@ -18,34 +18,7 @@ func maintenanceFixture(t *testing.T) (*voiceService, memoryReference, string) {
 	t.Helper()
 	r, remote := changeFixture(t)
 	s := &voiceService{ctx: t.Context(), memory: r, events: make(chan any, 4)}
-	s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
-		var input struct {
-			Activity  bool
-			Evidence  []observation
-			Documents []retainedPassage
-		}
-		if json.Unmarshal([]byte(r.messages[0].Text), &input) != nil {
-			return nil, errTextInvalid
-		}
-		if input.Activity {
-			return retentionAnswer(`["experience:Completed a garden inspection during practice"]`), nil
-		}
-		if len(input.Evidence) == 5 {
-			return retentionAnswer(`["group:1","group:1","group:2","group:2","independent"]`), nil
-		}
-		if len(input.Documents) > 0 && strings.Contains(strings.Join(input.Documents[0].Lines, " "), "My home is Seoul") {
-			switch input.Evidence[0].Quote {
-			case "My home is Rome":
-				if len(input.Evidence) == 2 {
-					return retentionAnswer(`["note:1:1","independent"]`), nil
-				}
-				return retentionAnswer(`["note:1:1"]`), nil
-			case "My home is Seoul":
-				return retentionAnswer(`["duplicate"]`), nil
-			}
-		}
-		return retentionAnswer("independent"), nil
-	}
+	s.config.textModel = fixtureProposal
 	ref := primaryReference(r.snapshot(s.ctx, "", false))
 	if ref.source == nil {
 		t.Fatal("no writable Primary")
@@ -159,7 +132,7 @@ func TestMaintenanceCoalesceAndSync(t *testing.T) {
 	if s.maintenance.conflict != next {
 		t.Fatal("missing clarification")
 	}
-	s.config.textModel = matchFact("revised")
+	s.config.textModel = matchFact()
 	if !s.scheduleObservation(next, observation{Topic: "home", Quote: "My home is Rome", Status: "confirmed"}, nil) {
 		t.Fatal("update blocked")
 	}
@@ -285,7 +258,7 @@ func maintenanceVoice(t *testing.T, late bool) {
 		private.install(cfg)
 		cfg.textModel = func(_ context.Context, r textRequest) (object, error) {
 			if len(r.messages) == 1 && strings.Contains(r.messages[0].Text, "red bench") && len(r.tools) == 0 {
-				return retentionAnswer("independent"), nil
+				return fixtureProposal(context.Background(), r)
 			}
 			if len(r.messages) != 1 || r.messages[0].Text != "My home is Seoul" || len(r.tools) > 0 {
 				return nil, errTextInvalid
@@ -460,15 +433,12 @@ func TestMaintenanceShortAnswer(t *testing.T) {
 	s, ref, _ := maintenanceFixture(t)
 	s.resumeMaintenance(ref)
 	s.maintenance.conflict = ref
-	s.maintenance.conflicts = map[string]memoryConflict{"home": {Alternatives: []string{"My home is Rome", "My home is Paris"}}}
+	s.maintenance.conflicts = map[string]string{"home": "Rome or Paris?"}
 	s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
-		if strings.Contains(r.messages[0].Text, "red bench") {
-			return retentionAnswer("independent"), nil
-		}
-		if !strings.Contains(r.messages[0].Text, "My home is Rome") {
+		if !strings.Contains(r.messages[0].Text, "Rome") {
 			return nil, errTextInvalid
 		}
-		return retentionAnswer("1"), nil
+		return retentionAnswer(`{"changes":[{"document":-1,"markdown":"- My home is Rome\n","evidence":[1]}]}`), nil
 	}
 	s.pilot = &pilotTurn{published: true, text: "Rome", generalExchange: 1}
 	raw := `{"topic":"home","quote":"Rome","summary":"My home is Rome","status":"confirmed","retention":"durable"}`
@@ -492,7 +462,9 @@ func TestMaintenanceExternalEdit(t *testing.T) {
 	memoryGit(t, root, "commit", "-m", "User edit")
 	memoryGit(t, root, "push", "origin", "main")
 	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
-	b := maintenanceBatch{ctx: s.ctx, ref: next, notes: []observation{{Topic: "home", Quote: "My home is Seoul", Status: "new"}}, model: func(_ context.Context, r textRequest) (object, error) { return retentionAnswer(`["note:1:1"]`), nil }}
+	b := maintenanceBatch{ctx: s.ctx, ref: next, notes: []observation{{Topic: "home", Quote: "My home is Seoul", Status: "new"}}, model: func(_ context.Context, r textRequest) (object, error) {
+		return retentionAnswer(`{"questions":[{"item":1,"question":"Which city is home?"}]}`), nil
+	}}
 	if status, _ := b.run(); status != changeClarify || memoryGit(t, remote, "rev-parse", "main") != next.revision {
 		t.Fatal(status)
 	}
@@ -536,7 +508,7 @@ func TestMaintenanceExternalSync(t *testing.T) {
 		if len(r.messages) != 1 || !strings.Contains(r.messages[0].Text, "Paris") || !strings.Contains(r.messages[0].Text, "park") {
 			return nil, errTextInvalid
 		}
-		return retentionAnswer("independent"), nil
+		return fixtureProposal(context.Background(), r)
 	}
 	s.scheduleObservation(ref, observation{Topic: "garden", Quote: "I designed the garden", Status: "new"}, nil)
 	result := (<-s.events).(maintenanceResult)
@@ -563,20 +535,65 @@ func TestMaintenanceExternalSync(t *testing.T) {
 	}
 }
 
-func TestMaintenanceRevisionIntegrity(t *testing.T) {
-	doc := "- Our team won\n"
-	got := organizeObservations(doc, []observation{{Topic: "tea", Quote: "I prefer tea", Status: "revised"}})
-	if !strings.Contains(got, "team") {
-		t.Fatal("unrelated team deleted", got)
+// Controlled model output for the scheduler and publication tests.
+func fixtureProposal(_ context.Context, r textRequest) (object, error) {
+	var in struct {
+		Documents []retainedPassage
+		Evidence  []observation
+		Questions map[string]string
+		Activity  bool
 	}
+	if json.Unmarshal([]byte(r.messages[0].Text), &in) != nil || len(in.Evidence) == 0 {
+		return nil, errTextInvalid
+	}
+	target, body := -1, ""
+	for i, d := range in.Documents {
+		if d.Path == observationPath {
+			target, body = i+1, d.Markdown
+		}
+	}
+	if in.Activity {
+		if strings.Contains(in.Evidence[0].Quote, "flower_check") {
+			return retentionAnswer(`{"changes":[{"document":-1,"markdown":"Completed the flower check during practice.\n","evidence":[1]}]}`), nil
+		}
+		return retentionAnswer(`{"changes":[{"document":-1,"markdown":"- Completed a garden inspection during practice\n","evidence":[1]}]}`), nil
+	}
+	if len(in.Evidence) == 5 {
+		return retentionAnswer(`{"questions":[{"item":1,"question":"home A or B?"},{"item":3,"question":"work C or D?"}],"changes":[{"document":-1,"markdown":"- game E\n","evidence":[5]}]}`), nil
+	}
+	if in.Questions["home"] != "" && in.Evidence[0].Status == "new" {
+		return retentionAnswer(`{"questions":[{"item":1,"question":"Which home?"}]}`), nil
+	}
+	if strings.Contains(body, "My home is Seoul") {
+		switch in.Evidence[0].Quote {
+		case "My home is Rome":
+			if len(in.Evidence) == 2 {
+				return retentionAnswer(`{"questions":[{"item":1,"question":"Seoul or Rome?"}],"changes":[{"document":1,"markdown":"- My home is Seoul\n- Our project won\n","evidence":[2]}]}`), nil
+			}
+			return retentionAnswer(`{"questions":[{"item":1,"question":"Seoul or Rome?"}]}`), nil
+		case "My home is Seoul":
+			return retentionAnswer(`{"unchanged":[1]}`), nil
+		}
+	}
+	var ids []int
+	for i, o := range in.Evidence {
+		ids = append(ids, i+1)
+		value := o.Quote
+		if o.Summary != "" {
+			value = o.Summary
+		}
+		body += "- " + value + "\n"
+	}
+	raw, _ := json.Marshal(object{"changes": []object{{"document": target, "evidence": ids, "markdown": body}}})
+	return retentionAnswer(string(raw)), nil
 }
 
-func matchFact(status string) textModel {
+func matchFact() textModel {
 	return func(_ context.Context, r textRequest) (object, error) {
 		if len(r.messages) != 1 || !strings.Contains(r.messages[0].Text, "My home is Seoul") || len(r.tools) > 0 {
 			return nil, errTextInvalid
 		}
-		return retentionAnswer(`["replace:1:1:My home is Seoul"]`), nil
+		return retentionAnswer(`{"changes":[{"document":1,"markdown":"- My home is Rome\n- We completed project 0\n- We completed project 1\n- We completed project 2\n- We completed project 3\n- We completed project 4\n- We completed project 5\n- We completed project 6\n- We completed project 7\n","evidence":[1]}]}`), nil
 	}
 }
 func retentionAnswer(answer string) object {
@@ -609,7 +626,7 @@ func TestMaintenanceMixedSpeech(t *testing.T) {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		return retentionAnswer("independent"), nil
+		return fixtureProposal(context.Background(), r)
 	}
 	s.pilot = &pilotTurn{generalExchange: 1, published: true, text: "¿Y el ticket? Espero poder volar los fines de semana."}
 	g := &generation{generalExchange: 1, maintenanceRef: ref}
@@ -667,7 +684,7 @@ func TestMaintenanceGeneralSurvivesActivity(t *testing.T) {
 }
 
 func TestMaintenanceActivitySync(t *testing.T) {
-	s, ref, _ := maintenanceFixture(t)
+	s, ref, remote := maintenanceFixture(t)
 	s.config.mode = "general"
 	s.memory.RetainActivityOutcomes = []string{"practice"}
 	a := &clientActivity{definition: &clientActivityDefinition{activityDefinition: activityDefinition{id: "practice"}}, ctx: t.Context()}
@@ -680,6 +697,9 @@ func TestMaintenanceActivitySync(t *testing.T) {
 		t.Fatal("missing activity resume")
 	}
 	maintenanceDone(t, s, changePublished)
+	if memoryGit(t, remote, "show", "main:"+observationPath) != "- Completed a garden inspection during practice" {
+		t.Fatal("replaced prior document")
+	}
 }
 
 func TestMaintenanceConsolidateAndClarify(t *testing.T) {
@@ -696,7 +716,7 @@ func TestMaintenanceConsolidateAndClarify(t *testing.T) {
 		if !strings.Contains(r.messages[0].Text, "I live in Seoul") {
 			return nil, errTextInvalid
 		}
-		return retentionAnswer(`[["replace:1:1:My home is Seoul","replace:1:2:I live in Seoul"]]`), nil
+		return retentionAnswer(`{"changes":[{"document":1,"markdown":"- Seoul is my home\n- I read Dune\n","evidence":[1]}]}`), nil
 	}
 	s.scheduleObservation(next, observation{Topic: "home", Quote: "Seoul is my home", Status: "confirmed"}, nil)
 	maintenanceDone(t, s, changePublished)
@@ -708,7 +728,7 @@ func TestMaintenanceConsolidateAndClarify(t *testing.T) {
 func TestMaintenanceOverlappingEdits(t *testing.T) {
 	s, ref, remote := maintenanceFixture(t)
 	root := ref.source.Root
-	doc := "I work remotely. I enjoy books.\nI work from home.\n"
+	doc := "- I work remotely\n- I work from home\n\nI enjoy books.\nUnrelated note.\n"
 	memoryWrite(t, filepath.Join(root, "guide.md"), doc)
 	memoryGit(t, root, "commit", "-am", "Related notes")
 	memoryGit(t, root, "push", "origin", "main")
@@ -718,12 +738,12 @@ func TestMaintenanceOverlappingEdits(t *testing.T) {
 		{Topic: "office", Quote: "I work from home", Status: "confirmed"},
 		{Topic: "hobby", Quote: "I enjoy novels", Status: "revised"},
 	}, model: func(context.Context, textRequest) (object, error) {
-		return retentionAnswer(`["replace:1:1:I work remotely",["replace:1:2:I work from home","replace:1:1:I work remotely"],"replace:1:1:I enjoy books"]`), nil
+		return retentionAnswer(`{"changes":[{"document":1,"markdown":"* I work remotely\n\nI enjoy novels.\nUnrelated note.\n","evidence":[2,3]}],"questions":[{"item":1,"question":"Is remote work limited to Fridays?"}]}`), nil
 	}}
 	if status, _ := b.run(); status != changePublished {
 		t.Fatal(status)
 	}
-	if got := memoryGit(t, remote, "show", "main:guide.md"); got != "I work remotely. I enjoy novels.\nI work from home." {
+	if got := memoryGit(t, remote, "show", "main:guide.md"); got != "* I work remotely\n\nI enjoy novels.\nUnrelated note." {
 		t.Fatal(got)
 	}
 }
@@ -749,7 +769,7 @@ func TestMaintenanceClarificationSurvivesAdmission(t *testing.T) {
 	s.operation = &voiceOperation{}
 	s.operation.state.id = "op"
 	s.maintenance.seenAt = ref
-	s.maintenance.conflicts = map[string]memoryConflict{"home": {Existing: "Paris", Alternatives: []string{"Rome"}}}
+	s.maintenance.conflicts = map[string]string{"home": "Paris or Rome?"}
 	s.maintenance.conflict = ref
 	in := &inputLease{utterance: 1, memoryPins: memorySnapshot{ref.source: ref}}
 	turn := s.admitMemory(in)
@@ -785,7 +805,7 @@ func TestMaintenanceFactIdentity(t *testing.T) {
 	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
 	s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
 		if strings.Contains(r.messages[0].Text, "London") {
-			return retentionAnswer(`["note:1:1"]`), nil
+			return retentionAnswer(`{"questions":[{"item":1,"question":"Does June refer to the London launch?"}]}`), nil
 		}
 		return retentionAnswer("retain"), nil
 	}
@@ -802,7 +822,7 @@ func TestMaintenanceCompetingNewFacts(t *testing.T) {
 	if status, _ := b.run(); status != changePublished {
 		t.Fatal(status)
 	}
-	if doc := memoryGit(t, remote, "show", "main:"+observationPath); doc != "- game E" || len(b.conflicts["home"].Alternatives) != 2 || len(b.conflicts["work"].Alternatives) != 2 {
+	if doc := memoryGit(t, remote, "show", "main:"+observationPath); doc != "- game E" || b.conflicts["home"] == "" || b.conflicts["work"] == "" {
 		t.Fatal(doc, b.conflicts)
 	}
 }
@@ -812,7 +832,7 @@ func TestMaintenancePendingChoices(t *testing.T) {
 	s.maintenance.seenAt = ref
 	s.maintenance.seen = make(map[string]bool)
 	s.maintenance.conflict = ref
-	s.maintenance.conflicts = map[string]memoryConflict{"home": {Alternatives: []string{"home A", "home B"}}}
+	s.maintenance.conflicts = map[string]string{"home": "home A or home B?"}
 	s.scheduleObservation(ref, observation{Topic: "home", Quote: "home C", Status: "new"}, nil)
 	maintenanceDone(t, s, changeClarify)
 	if memoryGit(t, remote, "rev-parse", "main") != ref.revision {
@@ -840,10 +860,18 @@ func TestMaintenanceReceiptAfterExpiry(t *testing.T) {
 	})
 }
 
-func TestMaintenanceDocument(t *testing.T) {
-	got := organizeObservations("User note\n", []observation{{Topic: "z", Quote: "z", Status: "new"}, {Topic: "a", Quote: "a", Status: "new"}, {Topic: "z", Quote: "z", Status: "new"}})
-	if got != "User note\n- a\n- z\n" {
-		t.Fatal(got)
+func TestMaintenanceDocumentTargets(t *testing.T) {
+	s, ref, remote := maintenanceFixture(t)
+	for _, reply := range []string{
+		`{"changes":[{"document":1,"evidence":[1],"markdown":"a"},{"document":1,"evidence":[1],"markdown":"b"}]}`,
+		`{"changes":[{"document":99,"evidence":[1],"markdown":"a"}]}`,
+		`{"changes":[{"document":1,"evidence":[2],"markdown":"a"}]}`,
+		`{"changes":[{"document":1,"evidence":[1],"markdown":""}]}`,
+	} {
+		b := maintenanceBatch{ctx: s.ctx, ref: ref, notes: []observation{{Topic: "garden", Quote: "I designed the garden", Status: "new"}}, model: func(context.Context, textRequest) (object, error) { return retentionAnswer(reply), nil }}
+		if status, _ := b.run(); status != changeHeld || memoryGit(t, remote, "rev-parse", "main") != ref.revision {
+			t.Fatal(reply, status)
+		}
 	}
 }
 func TestMaintenanceSemanticOverlap(t *testing.T) {
@@ -852,7 +880,9 @@ func TestMaintenanceSemanticOverlap(t *testing.T) {
 	maintenanceDone(t, s, changePublished)
 	memoryGit(t, ref.source.Root, "pull", "--ff-only", "origin", "main")
 	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
-	s.config.textModel = func(context.Context, textRequest) (object, error) { return retentionAnswer(`["note:1:1"]`), nil }
+	s.config.textModel = func(context.Context, textRequest) (object, error) {
+		return retentionAnswer(`{"questions":[{"item":1,"question":"Which city is home?"}]}`), nil
+	}
 	s.scheduleObservation(next, observation{Topic: "residence", Quote: "My residence is Paris", Status: "new"}, nil)
 	maintenanceDone(t, s, changeClarify)
 	if memoryGit(t, remote, "rev-parse", "main") != next.revision {
@@ -881,12 +911,12 @@ func TestMaintenanceEditedComparison(t *testing.T) {
 			s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
 				used += len(r.instructions) + len(r.messages[0].Text)
 				if mode == "activity" {
-					return retentionAnswer(`["experience:Garden inspection completed"]`), nil
+					return retentionAnswer(`{"changes":[{"document":1,"markdown":"- I moved to Paris.\n- Garden inspection completed\n","evidence":[1]}]}`), nil
 				}
 				if mode == "keep" {
-					return retentionAnswer(`["note:1:1"]`), nil
+					return retentionAnswer(`{"questions":[{"item":1,"question":"Which city is home?"}]}`), nil
 				}
-				return retentionAnswer("independent"), nil
+				return fixtureProposal(context.Background(), r)
 			}
 			switch mode {
 			case "budget":
@@ -906,7 +936,7 @@ func TestMaintenanceEditedComparison(t *testing.T) {
 			case "keep":
 				s.scheduleObservation(next, observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}, nil)
 				maintenanceDone(t, s, changeClarify)
-				s.config.textModel = func(context.Context, textRequest) (object, error) { return retentionAnswer(`["duplicate"]`), nil }
+				s.config.textModel = func(context.Context, textRequest) (object, error) { return retentionAnswer(`{"unchanged":[1]}`), nil }
 				s.pilot = &pilotTurn{published: true, text: "Keep the current note", generalExchange: 1}
 				raw := strings.Replace(observationArgs("home", s.pilot.text, "durable"), "new", "keep", 1)
 				if s.observeGeneral(&generation{generalExchange: 1, maintenanceRef: next}, raw) != "queued" {
@@ -940,12 +970,12 @@ func TestMaintenanceExplicitConflict(t *testing.T) {
 	s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
 		calls++
 		if strings.Contains(r.messages[0].Text, "My home is Seoul") && strings.Contains(r.messages[0].Text, "garden") {
-			return retentionAnswer(`["note:1:1","independent"]`), nil
+			return retentionAnswer(`{"questions":[{"item":1,"question":"Seoul or Paris?"}],"changes":[{"document":-1,"markdown":"- I designed the garden\n","evidence":[2]}]}`), nil
 		}
 		if strings.Contains(r.messages[0].Text, "My home is Seoul") {
-			return retentionAnswer(`["note:1:1"]`), nil
+			return retentionAnswer(`{"questions":[{"item":1,"question":"Which city is home?"}]}`), nil
 		}
-		return retentionAnswer("independent"), nil
+		return fixtureProposal(context.Background(), r)
 	}
 	b := maintenanceBatch{ctx: s.ctx, ref: next, model: s.config.textModel, notes: []observation{{Topic: "residence", Quote: "My residence is Paris", Status: "new"}, {Topic: "garden", Quote: "I designed the garden", Status: "new"}}}
 	if status, _ := b.run(); status != changePublished || calls != 1 || len(b.conflicts) != 1 {
@@ -961,9 +991,9 @@ func TestMaintenanceDifferentTopics(t *testing.T) {
 	s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
 		text := r.messages[0].Text
 		if strings.Contains(text, "Seoul") && strings.Contains(text, "Paris") && strings.Contains(text, `"Questions":null`) {
-			return retentionAnswer(`["group:1","group:1"]`), nil
+			return retentionAnswer(`{"questions":[{"item":1,"question":"Seoul or Paris?"}]}`), nil
 		}
-		return retentionAnswer("independent"), nil
+		return fixtureProposal(context.Background(), r)
 	}
 	b := s.newBatch(ref, s.ctx, time.Now().Add(30*time.Second))
 	b.notes = []observation{{Topic: "home", Quote: "My home is Seoul", Status: "new"}, {Topic: "residence", Quote: "My residence is Paris", Status: "new"}}
@@ -974,7 +1004,7 @@ func TestMaintenanceDifferentTopics(t *testing.T) {
 	s.maintenance.seen = make(map[string]bool)
 	status, commit := b.run()
 	s.finishMaintenance(maintenanceResult{b, status, commit})
-	if status != changeClarify || len(s.maintenance.conflicts) != 1 || len(s.maintenance.conflicts["home"].Alternatives) != 2 {
+	if status != changeClarify || len(s.maintenance.conflicts) != 1 || s.maintenance.conflicts["home"] == "" {
 		t.Fatal("split choices", s.maintenance.conflicts)
 	}
 	s.scheduleObservation(ref, observation{Topic: "home", Quote: "My residence is Paris", Status: "confirmed"}, nil)
@@ -1021,11 +1051,11 @@ func TestMaintenanceExternalBaseline(t *testing.T) {
 			s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
 				if strings.Contains(r.instructions, "Compare untrusted") {
 					if !strings.Contains(r.messages[0].Text, "Seoul.") {
-						return retentionAnswer(`["note:1:1"]`), nil
+						return retentionAnswer(`{"questions":[{"item":1,"question":"Which city is home?"}]}`), nil
 					}
-					return retentionAnswer(`["replace:1:3:My home is Seoul"]`), nil
+					return retentionAnswer(`{"changes":[{"document":1,"markdown":"# Personal\n\n* My home is Rome. My favorite book is Dune.\n\nUnrelated paragraph.\n","evidence":[1]}]}`), nil
 				}
-				return retentionAnswer("independent"), nil
+				return fixtureProposal(context.Background(), r)
 			}
 			if !s.scheduleObservation(next, observation{Topic: "home", Quote: "My home is Rome", Status: "revised"}, nil) {
 				t.Fatal("not admitted")
@@ -1061,6 +1091,8 @@ func TestMaintenancePartialWithdrawal(t *testing.T) {
 	}
 	primarySearch(t, restarted, "Seoul", 0)
 	primarySearch(t, restarted, "Paris", 0)
+	primarySearch(t, restarted, "Dune", 0)
+	memoryGit(t, root, "pull", "--ff-only", "origin", "main")
 	primarySearch(t, restarted, "Dune", 1)
 	if !strings.Contains(memoryGit(t, remote, "show", "main:guide.md"), "Paris. My favorite book is Dune.") {
 		t.Fatal("changed adjacent fact")
@@ -1100,7 +1132,7 @@ func TestMaintenanceScopedWithdrawal(t *testing.T) {
 		t.Fatal("independent addition", got)
 	}
 	s := &voiceService{ctx: t.Context(), memory: restarted, events: make(chan any, 4)}
-	s.config.textModel = func(context.Context, textRequest) (object, error) { return retentionAnswer("independent"), nil }
+	s.config.textModel = fixtureProposal
 	fresh := primaryReference(restarted.snapshot(t.Context(), "", false))
 	if !s.scheduleObservation(fresh, observation{Topic: "garden", Quote: "I designed the garden", Status: "new"}, nil) {
 		t.Fatal("independent observation")
@@ -1128,9 +1160,9 @@ func TestMaintenancePendingQuestions(t *testing.T) {
 	s, ref, _ := maintenanceFixture(t)
 	s.resumeMaintenance(ref)
 	s.maintenance.conflict = ref
-	s.maintenance.conflicts = map[string]memoryConflict{}
+	s.maintenance.conflicts = map[string]string{}
 	for i := range maintenanceNotes {
-		s.maintenance.conflicts[fmt.Sprint(i)] = memoryConflict{Alternatives: []string{"A", "B"}}
+		s.maintenance.conflicts[fmt.Sprint(i)] = "A or B?"
 	}
 	if !s.scheduleObservation(ref, observation{Topic: "garden", Quote: "I designed a garden", Status: "new"}, nil) {
 		t.Fatal("unrelated evidence blocked")
@@ -1246,7 +1278,7 @@ func TestMaintenanceMixedAnswerAdvance(t *testing.T) {
 	s.resumeMaintenance(ref)
 	m := &s.maintenance
 	m.conflict = ref
-	m.conflicts = map[string]memoryConflict{"home": {Alternatives: []string{"Rome", "Paris"}}}
+	m.conflicts = map[string]string{"home": "Rome or Paris?"}
 	m.awaiting = "sync"
 	s.scheduleObservation(ref, observation{Topic: "home", Quote: "Rome", Status: "confirmed"}, nil)
 	s.scheduleObservation(ref, observation{Topic: "garden", Quote: "I designed the garden", Status: "new"}, nil)
