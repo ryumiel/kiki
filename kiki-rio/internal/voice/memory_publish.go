@@ -300,7 +300,7 @@ func (j *memoryJob) stage(ctx context.Context, db *bolt.DB, dest, evidence strin
 		if err != nil {
 			return changeHeld
 		}
-		c.Withdrawal = &primaryWithdrawal{s.Branch, base, p.path, strings.TrimSpace(string(original)), c.Blob}
+		c.Withdrawal = &primaryWithdrawal{s.Branch, base, p.path, strings.TrimSpace(string(original)), c.Blob, j.start, j.end}
 	}
 	// Stage the complete proposal before the withdrawal marker. Recovery
 	// finishes the same transition if interrupted on either side of it.
@@ -442,7 +442,7 @@ func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt
 			if c.Grant != s.writeGrant() || !c.authorized(ctx, s, dest) {
 				return changeHeld
 			}
-			w, err := s.withdrawLocked(ctx, c.Base, c.Path, c.Blob)
+			w, err := s.withdrawLocked(ctx, c.Base, c.Path, c.Blob, c.Withdrawal.Start, c.Withdrawal.End)
 			if err != nil || w != *c.Withdrawal {
 				return changeHeld
 			}

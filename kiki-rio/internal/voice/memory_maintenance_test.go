@@ -688,10 +688,19 @@ func TestMaintenanceConsolidateAndClarify(t *testing.T) {
 	maintenanceDone(t, s, changePublished)
 	memoryGit(t, ref.source.Root, "pull", "--ff-only", "origin", "main")
 	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
-	s.config.textModel = matchFact("confirmed")
+	memoryWrite(t, filepath.Join(ref.source.Root, observationPath), "- My home is Seoul\n- I live in Seoul\n- I read Dune\n")
+	memoryGit(t, ref.source.Root, "commit", "-am", "Additional note")
+	memoryGit(t, ref.source.Root, "push", "origin", "main")
+	next = primaryReference(s.memory.snapshot(s.ctx, "", false))
+	s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
+		if !strings.Contains(r.messages[0].Text, "I live in Seoul") {
+			return nil, errTextInvalid
+		}
+		return retentionAnswer(`[["replace:1:1:My home is Seoul","replace:1:2:I live in Seoul"]]`), nil
+	}
 	s.scheduleObservation(next, observation{Topic: "home", Quote: "Seoul is my home", Status: "confirmed"}, nil)
 	maintenanceDone(t, s, changePublished)
-	if doc := memoryGit(t, remote, "show", "main:"+observationPath); strings.Count(doc, "Seoul") != 1 || !strings.Contains(doc, "Seoul is my") {
+	if doc := memoryGit(t, remote, "show", "main:"+observationPath); strings.Count(doc, "Seoul") != 1 || !strings.Contains(doc, "Seoul is my") || !strings.Contains(doc, "- I read Dune") {
 		t.Fatal(doc)
 	}
 }
@@ -1013,6 +1022,28 @@ func TestMaintenanceExternalBaseline(t *testing.T) {
 		})
 	}
 }
+func TestMaintenancePartialWithdrawal(t *testing.T) {
+	r, remote := changeFixture(t)
+	root := r.Sources[0].Root
+	memoryWrite(t, filepath.Join(root, "guide.md"), "My home is Seoul. My favorite book is Dune.\n")
+	memoryGit(t, root, "commit", "-am", "Separate facts")
+	memoryGit(t, root, "push", "origin", "main")
+	raw := `{"action":"correct","original":"My home is Seoul","text":"My home is Paris"}`
+	if got := admittedJob(t, r, "partial").apply(t.Context(), raw); got != "published_pending_local_sync" {
+		t.Fatal(got)
+	}
+	restarted, err := loadMemory(t.Context(), r.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	primarySearch(t, restarted, "Seoul", 0)
+	primarySearch(t, restarted, "Paris", 0)
+	primarySearch(t, restarted, "Dune", 1)
+	if !strings.Contains(memoryGit(t, remote, "show", "main:guide.md"), "Paris. My favorite book is Dune.") {
+		t.Fatal("changed adjacent fact")
+	}
+}
+
 func TestMaintenanceScopedWithdrawal(t *testing.T) {
 	r, remote := changeFixture(t)
 	p := r.Sources[0]
