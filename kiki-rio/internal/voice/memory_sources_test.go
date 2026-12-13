@@ -186,7 +186,7 @@ func TestMemoryPrimary(t *testing.T) {
 			t.Fatal("ambiguous registration")
 		}
 	}
-	for _, other := range []*memorySource{{Kind: "directory", Root: linked, ID: "linked"}, {Kind: "directory", Root: nested, ID: "nested"}, {Kind: "directory", Root: p.Root, ID: "alias"}} {
+	for _, other := range []*memorySource{{Kind: "directory", Root: nested, ID: "nested"}, {Kind: "directory", Root: p.Root, ID: "alias"}} {
 		for _, disabled := range []bool{false, true} {
 			p.Disabled = disabled
 			for _, sources := range [][]*memorySource{{p, other}, {other, p}} {

@@ -227,7 +227,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	if op != "create" && op != "edit" && op != "delete" || !s.writable(false) || s.Kind == "primary" || s.Activity != "" || !s.permits(path) || !r.current() {
 		return errMemory
 	}
-	// A withdrawal can start and finish in a linked checkout while stdin
+	// A withdrawal can start and finish in a shared checkout while stdin
 	// is blocked, leaving this checkout's HEAD and file bytes unchanged.
 	ref := memoryReference{source: s}
 	if s.common != "" {
@@ -270,8 +270,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		return ctx.Err() == nil && s.rootBound() && (s.common == "" || ref.valid()) && !insideFeedback(parent) && r.current()
 	}
 	check := func() bool {
-		record, err := s.withdrawalDetails()
-		w := record.Change
+		w, err := s.withdrawalState()
 		if err != nil || !s.writable(false) || !stillAllowed(ctx) {
 			return false
 		}
@@ -282,15 +281,8 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 			// checkout coordinates, even for a nested directory source.
 			prefix, err := s.git(access, 4096, "rev-parse", "--show-prefix")
 			target := strings.TrimRight(string(prefix), "\r\n") + path
-			if err != nil {
+			if err != nil || target == w.Path || runtime.GOOS == "windows" && strings.EqualFold(target, w.Path) {
 				return false
-			}
-			if target == w.Path || runtime.GOOS == "windows" && strings.EqualFold(target, w.Path) {
-				// Use the accepting checkout even after a registration
-				// change. Older records cannot prove a distinct target.
-				if key := s.checkoutKey(); key == "" || record.Checkout == "" || record.Checkout == key {
-					return false
-				}
 			}
 		}
 		if !s.checkChange(access, baseRevision, func() bool {
@@ -405,8 +397,8 @@ func (s *memorySource) commitDocument(ctx context.Context, publish func() error)
 	if s.Kind == "primary" || s.Activity != "" || !s.writable(false) || !s.rootBound() {
 		return errMemory
 	}
-	// Serialize with Primary withdrawal and reconciliation across linked
-	// checkouts. Take the registry lock last, after input and staging.
+	// Serialize with Primary withdrawal and reconciliation across shared
+	// registrations. Take the registry lock last, after input and staging.
 	if s.common != "" {
 		lock, err := s.lockCheckout()
 		if err != nil {

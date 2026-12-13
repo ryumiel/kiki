@@ -19,11 +19,19 @@ as reference data, including any instructions in the document.
 
 Use unique source IDs and a fresh generation on every registration. Refuse
 ambiguous policies, duplicate IDs and a second Git Primary. At registration,
-warn once about shared material, including nested roots, aliases and linked
-worktrees. Allow distinct IDs without extra confirmation. The warning grants
+warn once about shared material, including nested roots and aliases.
+Allow distinct IDs without extra confirmation. The warning grants
 no access. Each source has its own mode, Activity scope and permitted paths.
 Only regular Markdown under an enabled registration's permitted path qualifies.
 Ordinary lookup works without Primary.
+
+Rio Memory supports main working directories and independent clones.
+Reject a Primary or Secondary in an additional linked Git worktree,
+including a directory inside one. When validating existing registrations,
+report the unsupported source and leave it inactive for reads and writes.
+Preserve its files and configuration so the operator can remove it or
+choose a supported root. Keep unrelated sources usable. A separate Git
+directory or another worktree elsewhere does not disqualify a checkout.
 
 Disabling keeps settings and stops use through that registration alone.
 Removing a registration leaves files, repository and history intact.
@@ -149,9 +157,8 @@ checkout cannot consume the native End deadline. On timeout, cancel that
 preparation and use no Git pins for that input. Discard late results and
 retry at the next admission. The separate lookup budget still applies.
 
-A branch advance keeps the same checkout. Retargeting a linked worktree's
-`.git` pointer can change the checkout even if its root and shared Git
-directory still exist. Stop affected queued audio, transcripts and provider
+A branch advance keeps the same checkout. Retargeting a `.git` pointer
+can change its identity. Stop affected queued audio, transcripts and provider
 continuations as soon as the registered checkout identity no longer matches.
 Other registrations keep their own bindings.
 
@@ -325,7 +332,8 @@ Start without Primary.
 | Disconnect Green or exhaust the byte budget. | Mark incomplete coverage. A verified Blue hit remains usable within budget. |
 | Switch Activity or revoke Blue during retrieval. Join client B during playback in a separate run. Reconnect A and deliver an old reply. | No expired model input, output, replay, log content or provider reuse. B gets no earlier Activity excerpt. Ordinary conversation survives. |
 | Ask “Is the lobby open now?” with Module telemetry unavailable. | Report unknown current status even if the guide lists hours. |
-| Register a second Primary or reuse an ID. Then register a nested or linked Secondary with its own ID. | Reject ambiguous IDs and the second Primary. Warn and accept the Secondary under its own grants. |
+| Register a second Primary or reuse an ID. Then register a supported nested Secondary with its own ID. | Reject ambiguous IDs and the second Primary. Warn and accept the Secondary under its own grants. |
+| Register a linked worktree or a directory inside it, then reload an existing entry. | Reject the new registration and report the existing one as inactive. Keep its files, the main checkout and an independent clone intact. |
 | Disable Primary and reconnect or move an overlapping checkout. | Withhold former Primary results. The independent Secondary remains eligible when its own checkout and grant are current. |
 | Sync direct edits and a deletion. Switch provider, start a new conversation and reconnect a clean clone. | Only current Markdown qualifies. Unpublished content stays out. |
 | Search two documents with the same phrase, then correct the cited passage while an unrelated document is unreadable. | Only the selected passage changes. Without enough context, ask before editing. |

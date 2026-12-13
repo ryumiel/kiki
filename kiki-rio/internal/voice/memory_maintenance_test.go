@@ -1164,14 +1164,7 @@ func TestMaintenanceIndependentFilename(t *testing.T) {
 		t.Fatal(err)
 	}
 	memoryWrite(t, filepath.Join(nested, "guide.md"), "Independent note\n")
-	linked := filepath.Join(t.TempDir(), "linked")
-	memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
-	memoryWrite(t, filepath.Join(linked, "guide.md"), "Separate document\n")
-	r = memoryFixture(t, p, &memorySource{ID: "notes", Kind: "directory", Root: nested, Permission: "read_write"}, &memorySource{ID: "same", Kind: "directory", Root: p.Root, Permission: "read_write"}, &memorySource{ID: "linked", Kind: "directory", Root: linked, Permission: "read_write"})
-	_, linkedVersion, err := r.Sources[3].document(t.Context(), "guide.md", "", 1024)
-	if err != nil {
-		t.Fatal(err)
-	}
+	r = memoryFixture(t, p, &memorySource{ID: "notes", Kind: "directory", Root: nested, Permission: "read_write"}, &memorySource{ID: "same", Kind: "directory", Root: p.Root, Permission: "read_write"})
 	_, targetVersion, err := r.Sources[2].document(t.Context(), "guide.md", "", 1024)
 	if err != nil {
 		t.Fatal(err)
@@ -1191,22 +1184,7 @@ func TestMaintenanceIndependentFilename(t *testing.T) {
 	for _, op := range []string{"edit", "delete"} {
 		sourceCommand(t, r.config, false, "Overwrite", op, "same", r.Revision, "guide.md", targetVersion)
 	}
-	sourceCommand(t, r.config, true, "Linked edit\n", "edit", "linked", r.Revision, "guide.md", linkedVersion)
-	primarySearch(t, r, "Linked edit", 1)
 	primarySearch(t, r, "Updated note", 2)
-	// The pending file still belongs to its original checkout after
-	// a registration change. The CLI reads only the selected source.
-	next := memoryConfig(t, &memorySource{ID: "other", Kind: "primary", Branch: "main", Root: linked, Permission: "read_write"}, r.Sources[2], r.Sources[3])
-	config, err := readRegistrations(next)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sourceCommand(t, next, false, "Overwrite", "edit", "same", config.Revision, "guide.md", targetVersion)
-	_, version, err = r.Sources[3].document(t.Context(), "guide.md", "", 1024)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sourceCommand(t, next, true, "Still independent", "edit", "linked", config.Revision, "guide.md", version)
 }
 
 func TestMaintenanceMixedAnswerAdvance(t *testing.T) {

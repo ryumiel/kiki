@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"sync/atomic"
 )
 
+var errLinkedMemory = errors.New("Rio Memory does not support linked Git worktrees. Use the main working directory or an independent clone")
 var errScanLimit = errors.New("memory scan limit reached")
 var errMemory = errors.New("invalid or unavailable Rio memory source")
 
@@ -213,7 +215,9 @@ func (r *memoryRegistry) bindSources(ctx context.Context, partial bool) error {
 			continue
 		}
 		if err := r.bindSource(ctx, s); err != nil {
-			if !partial || ctx.Err() != nil {
+			if errors.Is(err, errLinkedMemory) {
+				log.Printf("memory source %s inactive: %v", s.ID, err)
+			} else if !partial || ctx.Err() != nil {
 				return err
 			}
 			// A failed binding never acquires a grant. Keep it in the
@@ -245,7 +249,7 @@ func (r *memoryRegistry) bindSource(ctx context.Context, s *memorySource) error 
 	s.generation = newConversationID()
 	s.common, err = s.repository(ctx)
 	if err != nil {
-		return errMemory
+		return err
 	}
 	if s.common != "" {
 		s.checkoutInfo, s.commonInfo = checkoutIdentity(s.Root, s.Kind == "directory")
@@ -433,11 +437,16 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 			}
 		}
 	}
-	raw, err := s.git(ctx, 32768, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return "", err
+	raw, err := s.git(ctx, 32768, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+	admin, shared, ok := strings.Cut(strings.TrimSuffix(string(raw), "\n"), "\n")
+	if err != nil || !ok || shared == "" || strings.Contains(shared, "\n") {
+		return "", errMemory
 	}
-	common, err := filepath.EvalSymlinks(strings.TrimRight(string(raw), "\r\n"))
+	// Only a linked worktree has a different per-worktree Git directory.
+	if admin != shared {
+		return "", errLinkedMemory
+	}
+	common, err := filepath.EvalSymlinks(shared)
 	if err != nil || common == "" {
 		return "", errMemory
 	}

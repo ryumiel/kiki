@@ -81,12 +81,14 @@ func TestMemoryIndependentWorktree(t *testing.T) {
 	p := primaryFixture(t)
 	p.Disabled = true
 	path := filepath.Join(t.TempDir(), "linked")
-	memoryGit(t, p.Root, "worktree", "add", "--detach", path)
+	memoryGit(t, p.Root, "clone", "--no-local", p.Root, path)
 	other := &memorySource{ID: "notes", Kind: "git", Root: path}
 	r := memoryFixture(t, p, other)
 	turn := primarySearch(t, r, "bench", 1)
 	moved := filepath.Join(t.TempDir(), "moved")
-	memoryGit(t, p.Root, "worktree", "move", path, moved)
+	if err := os.Rename(path, moved); err != nil {
+		t.Fatal(err)
+	}
 	if out := turn.lookup.call(t.Context(), "memory_read", `{"match":1}`); out["text"] != nil {
 		t.Fatal("moved source reused")
 	}
@@ -199,7 +201,7 @@ func TestMemoryReconciledSecondary(t *testing.T) {
 func TestMemoryWorktreeLocalHead(t *testing.T) {
 	p := primaryFixture(t)
 	root := filepath.Join(t.TempDir(), "linked")
-	memoryGit(t, p.Root, "worktree", "add", "-q", "--detach", root, "HEAD")
+	memorySeparateClone(t, p.Root, root)
 	memoryGit(t, root, "update-ref", "refs/worktree/memory", "HEAD")
 	memoryGit(t, root, "symbolic-ref", "HEAD", "refs/worktree/memory")
 	r := memoryFixture(t, &memorySource{ID: "notes", Kind: "git", Root: root})
@@ -418,7 +420,8 @@ func TestMemoryDetachedSecondary(t *testing.T) {
 	p := primaryFixture(t)
 	p.Permission = "read_write"
 	linked := filepath.Join(t.TempDir(), "linked")
-	memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
+	memorySeparateClone(t, p.Root, linked)
+	memoryGit(t, linked, "switch", "--detach")
 	s := &memorySource{ID: "independent", Kind: "git", Root: linked}
 	r := memoryFixture(t, p, s)
 	base := memoryGit(t, p.Root, "rev-parse", "HEAD")
@@ -426,7 +429,7 @@ func TestMemoryDetachedSecondary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	primarySearch(t, r, "bench", 0)
+	primarySearch(t, r, "bench", 1)
 	memoryGit(t, p.Root, "rm", "guide.md")
 	memoryGit(t, p.Root, "commit", "-qm", "forget")
 	if err := r.Sources[0].reconcile(t.Context(), w, memoryGit(t, p.Root, "rev-parse", "HEAD")); err != nil {
@@ -444,18 +447,18 @@ func TestMemoryDetachedSecondary(t *testing.T) {
 	}
 	memoryWrite(t, filepath.Join(linked, ".git"), string(pointer))
 	if _, err := r.Sources[1].revision(t.Context()); err == nil || turn.scope.reusable(r.snapshot(t.Context(), "", false)) {
-		t.Fatal("switched worktree within same repository")
+		t.Fatal("retargeted clone to linked worktree")
 	}
 }
 
 func TestMemorySecondaryPointer(t *testing.T) {
 	p := primaryFixture(t)
 	linked := filepath.Join(t.TempDir(), "linked")
-	memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
+	memorySeparateClone(t, p.Root, linked)
 	s := &memorySource{ID: "notes", Kind: "git", Root: linked, Disabled: true}
 	p.Disabled = true
-	if pairs := memoryFixture(t, p, s).overlaps; len(pairs) != 1 {
-		t.Errorf("missing disabled warning %v", pairs)
+	if pairs := memoryFixture(t, p, s).overlaps; len(pairs) != 0 {
+		t.Errorf("independent clone warning %v", pairs)
 	}
 	s.Disabled = false
 	turn := primarySearch(t, memoryFixture(t, s), "bench", 1)
@@ -595,9 +598,8 @@ func TestMemoryLinkedDelivery(t *testing.T) {
 	p := primaryFixture(t)
 	main := p.Root
 	linked, other := filepath.Join(t.TempDir(), "linked"), filepath.Join(t.TempDir(), "other")
-	for _, root := range []string{linked, other} {
-		memoryGit(t, main, "worktree", "add", "--detach", root)
-	}
+	memorySeparateClone(t, main, linked)
+	memoryGit(t, main, "worktree", "add", "--detach", other)
 	p.Root = linked
 	notes := &memorySource{ID: "notes", Kind: "git", Root: main, Activity: "tour"}
 	r := memoryFixture(t, p, notes)
@@ -615,12 +617,12 @@ func TestMemoryLinkedDelivery(t *testing.T) {
 	if !unaffected.bindSources() || !independent.verifyReply(t.Context(), result) || len(independent.hits) != 1 {
 		t.Fatal(result)
 	}
-	memoryGit(t, main, "commit", "--allow-empty", "-qm", "ordinary update")
+	memoryGit(t, linked, "commit", "--allow-empty", "-qm", "ordinary update")
 	if !continuation.memoryValid() || !audio.state.memory.valid() {
 		t.Fatal("moving the branch interrupted pinned delivery")
 	}
 
-	// Keep both worktrees and the original common directory intact.
+	// Retarget the clone to an unsupported checkout during delivery.
 	pointer, err := os.ReadFile(filepath.Join(other, ".git"))
 	if err != nil {
 		t.Fatal(err)
@@ -866,7 +868,7 @@ func TestMemoryPrimaryGuard(t *testing.T) {
 	t.Run("worktree pointer", func(t *testing.T) {
 		p := primaryFixture(t)
 		linked := filepath.Join(t.TempDir(), "linked")
-		memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
+		memorySeparateClone(t, p.Root, linked)
 		p.Root = linked
 		turn := primarySearch(t, memoryFixture(t, p), "bench", 1)
 		other := primaryFixture(t)

@@ -308,7 +308,10 @@ keep object reads local. Use an independent object store without linked
 directories, linked object files or Git alternates. Rio reads the local
 HEAD commit for ordinary Git sources and ignores uncommitted edits.
 Use a unique ID for each registration and at most one Primary. Rio warns
-once at startup about shared material, including nested or linked checkouts.
+once at startup about shared material, including nested roots and aliases.
+Use a main working directory or independent clone. Rio rejects linked
+worktrees and directory sources inside them. Existing linked registrations
+remain inactive with a diagnostic until you choose a supported root.
 Each ID keeps its own permissions. Disabling one leaves other registrations
 eligible. Removing an entry preserves its files and Git history. Keep the
 configuration in its own private directory outside source roots. Start with
