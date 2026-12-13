@@ -53,6 +53,7 @@ type agentSession struct {
 	credits          chan struct{}
 	cancel           context.CancelFunc
 	stopped          chan error
+	preamble         atomic.Bool
 	state            atomic.Pointer[agentState]
 	changed          chan struct{}
 	mu               sync.Mutex
@@ -362,6 +363,7 @@ func (h *agentHarness) configure(s *agentSession, cfg serviceConfig) serviceConf
 		}
 	}
 	var last string
+	cfg.observePreamble = s.preamble.Store
 	cfg.observeVoiceStep = func(busy, pending bool, result string) {
 		if result != "" {
 			last = result
@@ -499,25 +501,33 @@ func (s *agentSession) say(ctx context.Context, pcm []byte, out object) error {
 	if _, err := s.call(ctx, object{"type": "utterance_end", "operation_id": s.op, "utterance_id": s.input, "final_samples": len(pcm) / 2}); err != nil {
 		return err
 	}
-	m, err := s.until(ctx, "output_done")
-	if err != nil {
-		return err
-	}
-	out["samples"] = m["final_samples"]
-	if err := encode(s.Conn, object{"type": "playback", "operation_id": s.op, "output_id": m["output_id"], "played_samples": m["final_samples"], "state": "complete"}); err != nil {
-		return err
-	}
+	var samples float64
 	for {
-		st, err := s.until(ctx, "status")
+		m, err := s.until(ctx, "output_done")
 		if err != nil {
 			return err
 		}
-		if st["output_active"] == false {
-			return nil
+		more := s.preamble.Load()
+		samples += m["final_samples"].(float64)
+		out["samples"] = samples
+		if err := encode(s.Conn, object{"type": "playback", "operation_id": s.op, "output_id": m["output_id"], "played_samples": m["final_samples"], "state": "complete"}); err != nil {
+			return err
+		}
+		for {
+			st, err := s.until(ctx, "status")
+			if err != nil {
+				return err
+			}
+			if st["output_active"] == false {
+				if more {
+					break
+				}
+				return nil
+			}
 		}
 	}
-}
 
+}
 func (s *agentSession) idle(ctx context.Context) error {
 	for s.snapshot().Busy {
 		select {

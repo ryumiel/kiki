@@ -1696,7 +1696,7 @@ func decodeLocalProposal(raw []byte, fact *providerFact, proposals map[string]in
 	}
 	candidate := *fact
 	call, err := decodeOfferedCall(raw, &candidate, nil, proposals[reportProblemName] == interaction.ConversationProposal)
-	if err != nil || call == nil || candidate.part.item != "" || proposals[call.Name] == 0 {
+	if err != nil || call == nil || (candidate.part.item != "" && !memoryName(call.Name)) || proposals[call.Name] == 0 {
 		return false
 	}
 	candidate.tool = call

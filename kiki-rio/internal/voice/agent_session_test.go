@@ -113,7 +113,12 @@ func TestAgentGeneralMemory(t *testing.T) {
 	const quote = "My home is Seoul"
 	f.provider(pilotFinal("pilot-1", quote))
 	f.provider(responseCreated("observation", token))
-	f.provider(object{"type": "response.done", "response": object{"id": "observation", "status": "completed", "output": []object{{"id": "item", "type": "function_call", "status": "completed", "call_id": "call", "name": "memory_observe", "arguments": observationArgs("home", quote, "durable")}}}})
+	f.provider(responsePCM("observation", pcm[:maxFrame*2]))
+	f.provider(responsePartDone("observation"))
+	msg := assistantTerminalText("observation", "One moment.")
+	resp := msg["response"].(object)
+	resp["output"] = append(resp["output"].([]object), object{"id": "item", "type": "function_call", "status": "completed", "call_id": "call", "name": "memory_observe", "arguments": observationArgs("home", quote, "durable")})
+	f.provider(msg)
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	if !strings.Contains(item["output"].(string), "queued") {
 		t.Fatal(item)
@@ -141,7 +146,7 @@ func TestAgentGeneralMemory(t *testing.T) {
 	if len(s.results) != 1 || s.results[0]["name"] != "memory_observe" || s.results[0]["status"] != "queued" {
 		t.Fatal(s.results)
 	}
-	if len(s.transcripts) != 2 || s.transcripts[0]["text"] != quote || s.transcripts[1]["text"] != "Thanks." {
+	if len(s.transcripts) != 3 || s.transcripts[0]["text"] != quote || s.transcripts[1]["text"] != "One moment." || s.transcripts[2]["text"] != "Thanks." {
 		t.Fatal(s.transcripts)
 	}
 }
