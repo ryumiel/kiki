@@ -200,11 +200,14 @@ Live access, model judgment and answer quality remain unverified.
 
 ### External Markdown memory
 
-Configure preference capture in the native application and operate the queue
-with `kiki-cli memory`. Stop the old worker, transfer its queue, and unset
-`KIKI_RIO_MEMORY_CONFIG` before starting a realtime Rio. The
-[external preference memory runbook](../docs/tools/kiki-cli-memory.md)
-covers migration and reverse transfer.
+Use the [General editor in Frontend or Integration](../docs/getting-started.md#edit-general-settings)
+to personalize the paired Rio. Both clients save directly to Rio. They no
+longer capture General preferences in the Markdown queue.
+
+For existing queues, the [external preference memory runbook](../docs/tools/kiki-cli-memory.md)
+covers legacy `kiki-cli memory` operations, transfer and reverse transfer.
+Keep existing data in place and unset `KIKI_RIO_MEMORY_CONFIG` before
+starting a realtime Rio.
 
 ### Grok Realtime Voice
 

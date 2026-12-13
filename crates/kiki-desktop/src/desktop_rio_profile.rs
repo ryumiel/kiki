@@ -366,7 +366,7 @@ fn enroll_profile(
 pub(crate) fn setup_file_audio_profile(folder: &Path) -> Result<bool, PairingError> {
     platform::create_private_device_directory(folder)?;
     device_identity::isolate_file_audio_identity(folder.join("device-identity"))?;
-    let profile = Profile::open(folder, AppProfile::Frontend, true)?;
+    let profile = Profile::open(folder, file_audio_role(), true)?;
     Ok(profile.load()?.is_some_and(|saved| saved.active.is_some()))
 }
 
@@ -377,7 +377,16 @@ pub(crate) fn enroll_file_audio_profile(
     code: &str,
     device: &str,
 ) -> Result<(), PairingError> {
-    enroll_profile(folder, AppProfile::Frontend, address, code, device)
+    enroll_profile(folder, file_audio_role(), address, code, device)
+}
+
+#[cfg(all(test, windows))]
+fn file_audio_role() -> AppProfile {
+    if std::env::var_os("KIKI_FILE_AUDIO_INTEGRATION").is_some() {
+        AppProfile::Integration
+    } else {
+        AppProfile::Frontend
+    }
 }
 
 #[tauri::command]

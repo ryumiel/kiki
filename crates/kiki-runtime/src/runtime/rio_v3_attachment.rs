@@ -181,6 +181,8 @@ fn keep_during_operation_reset(message: &Value) -> bool {
         Some(
             "conversation_restart"
                 | "activity_request"
+                | kiki_desktop_contracts::general_settings::GET
+                | kiki_desktop_contracts::general_settings::PUT
                 | "capability_publish_v2"
                 | "capability_result"
                 | "core_relay_publish_v2"
@@ -652,6 +654,8 @@ impl Attachment {
                         | "core_relay_notice"
                         | "core_relay_result"
                         | "core_relay_withdraw"
+                        | kiki_desktop_contracts::general_settings::GET
+                        | kiki_desktop_contracts::general_settings::PUT
                         | "capability_publish_v2"
                         | "capability_result"
                 )
@@ -741,6 +745,8 @@ impl Attachment {
                     "conversation_restart"
                         | "activity_request"
                         | "conversation_voice_select"
+                        | kiki_desktop_contracts::general_settings::GET
+                        | kiki_desktop_contracts::general_settings::PUT
                         | "capability_publish_v2"
                         | "capability_result"
                         | "core_relay_publish_v2"

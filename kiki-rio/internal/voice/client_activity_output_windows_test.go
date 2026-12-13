@@ -226,12 +226,16 @@ func TestNativeClientActivityIncrementalOutput(t *testing.T) {
 }
 
 func incrementalFixtureHost(t *testing.T) *pairing.Host {
+	return openFixtureHost(t, incrementalFixtureProfile(t, "fixture-stream-"+newConversationID()))
+}
+
+func incrementalFixtureProfile(t *testing.T, name string) pairing.Profile {
 	t.Helper()
 	local, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
 	if err != nil || !filepath.IsAbs(local) {
 		t.Fatal("the Windows fixture profile root is unavailable")
 	}
-	name := "fixture-stream-" + newConversationID()
+
 	root := filepath.Join(local, "KikiRioPairing", name)
 	if _, err := os.Lstat(root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("the isolated fixture profile already exists")
@@ -247,6 +251,11 @@ func incrementalFixtureHost(t *testing.T) *pairing.Host {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return profile
+}
+
+func openFixtureHost(t *testing.T, profile pairing.Profile) *pairing.Host {
+	t.Helper()
 	host, err := pairing.OpenHost(profile)
 	if err != nil {
 		t.Fatal(err)

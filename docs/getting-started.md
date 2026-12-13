@@ -658,10 +658,22 @@ with a paired native client. The native Frontend registers the General definitio
 before voice Start. For [Fallon Training](../kiki-rio/README.md#fallon-training),
 select and Start the drill, then Start voice separately.
 
-For an external Markdown reply preference, set `KIKI_MEMORY_CONFIG` in the
-native application environment. Follow the
-[preference runbook](tools/kiki-cli-memory.md) to operate the queue or
-migrate an older Rio configuration.
+### Edit General settings
+
+Pair Frontend and Integration with the same Rio. In Frontend, open
+**Native conversation** and choose **Settings** → **Conversation prompts**. In Integration,
+open **AI provider** in Settings. Check the Rio identifier before editing.
+Everyone paired with that Rio can read and edit **User Profile**, **AI Persona**
+and **Response Detail**. Choose **Save to Rio** to apply all three to the next
+turn. No voice Start, registration or Git setup is required. DCS prompts
+are saved separately on this device.
+
+If another client saved first, compare the confirmed values with your draft.
+Choose **Use Rio settings** to discard your edits or **Keep my edits** and
+save again. If the reply was lost, reconnect to the same Rio and use
+**Reload from Rio** to check the current values. Unsaved edits are temporary
+and never follow you to a different Rio. See the
+[General handoff checks](specs/shared-rio-conversation.md#verify-a-change-during-speech).
 
 ---
 

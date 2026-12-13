@@ -769,11 +769,20 @@ impl AuthenticatedStream {
         self.0.as_mut().expect("authenticated Rio stream owns TLS")
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
-    pub(super) fn feedback_identity(&self) -> Option<[u8; 32]> {
+    /// Use the authenticated peer key, never an endpoint label or a mutable profile.
+    fn peer_key_digest(&self) -> Option<sha2::digest::Output<Sha256>> {
         let peer = self.stream().get_ref().conn.peer_certificates()?.first()?;
         let cert = ParsedCertificate::try_from(peer).ok()?;
-        Some(Sha256::digest(cert.subject_public_key_info().as_ref()).into())
+        Some(Sha256::digest(cert.subject_public_key_info().as_ref()))
+    }
+
+    pub(super) fn settings_identity(&self) -> Option<String> {
+        Some(format!("{:x}", self.peer_key_digest()?))
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(super) fn feedback_identity(&self) -> Option<[u8; 32]> {
+        Some(self.peer_key_digest()?.into())
     }
 
     pub(super) fn shared_conversation(&self) -> bool {
