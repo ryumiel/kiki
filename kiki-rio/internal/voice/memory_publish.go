@@ -412,6 +412,12 @@ func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest s
 		if !c.writable(ctx, s, dest) {
 			return nil, errMemory
 		}
+		// A local receive-pack inherits the sender environment. Restore its
+		// normal Git policy without allowing URL expansion in the sender.
+		if filepath.IsAbs(dest) || strings.HasPrefix(dest, "file://") || !strings.Contains(strings.SplitN(dest, "/", 2)[0], ":") {
+			const receiver = "--receive-pack=env -u GIT_CONFIG_NOSYSTEM -u GIT_CONFIG_GLOBAL git-receive-pack"
+			args = append([]string{"push", receiver}, args[1:]...)
+		}
 		s.primary.observe("dispatch")
 	} else if !c.authorized(ctx, s, dest) {
 		return nil, errMemory

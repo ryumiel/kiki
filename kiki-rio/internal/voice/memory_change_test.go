@@ -440,3 +440,24 @@ func TestExplicitMemoryInterruptedStage(t *testing.T) {
 		})
 	}
 }
+
+func TestExplicitMemoryReceiverPolicy(t *testing.T) {
+	r, remote := changeFixture(t)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	memoryGit(t, remote, "config", "--file", filepath.Join(home, ".gitconfig"), "core.hooksPath", filepath.ToSlash(home))
+	if err := os.WriteFile(filepath.Join(home, "pre-receive"), []byte("#!/bin/sh\ntouch receiver-checked\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	j := admittedJob(t, r, "receiver")
+	if got := j.apply(t.Context(), addNote); got != changeHeld {
+		t.Fatal(got)
+	}
+	if _, err := os.Stat(filepath.Join(remote, "receiver-checked")); err != nil {
+		t.Fatal(err)
+	}
+	if memoryGit(t, remote, "rev-parse", "main") != j.base {
+		t.Fatal("receiver rejected the change but main advanced")
+	}
+}
