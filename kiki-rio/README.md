@@ -388,15 +388,17 @@ database even when Rio is stopped. Rio keeps unpublished explicit commits under
 Keep those refs private. Avoid mirror pushes from this checkout.
 
 Try “Remember that I like blue boats”, then sync the checkout and ask
-“Change ‘blue boats’ to ‘green boats’”. After sync and restart, try
+“Change ‘blue boats’ to ‘green boats’”. After syncing again, try
 “Forget ‘green boats’”. If two notes share the same words,
 refer to the earlier search result or name the title or section. Rio asks
 which passage you mean if the context still leaves several possibilities.
 A published change reaches recall through your normal external sync.
-After a correction or removal, sync the branch and restart Rio to check
-the original commit and clear suppression. If the remote was offline,
-restore connectivity and restart with the same registration. Rio checks
-the remote before sending an undispatched change. If a change stays held,
+After a published correction or removal, sync the branch. On the next
+turn Rio checks the saved publication receipt against the local history
+and clears suppression when the change is verified. You can then correct
+or forget another passage without restarting Rio. If the remote was offline
+or confirmation was lost, restore connectivity and restart with the same
+registration. Rio checks the remote before sending an undispatched change. If a change stays held,
 compare the remote history and local branch before taking further action.
 Do not delete recovery records or force-push to bypass a conflict.
 
@@ -623,8 +625,8 @@ starting again. Never resend an uncertain write automatically.
    distinct observations. A published correction or removal can end the
    operation with a transcript receipt and `operation_ended: true`. The
    next utterance starts a new operation within the same start budget.
-   Sync and restart Rio before requesting another correction or removal
-   so recovery can confirm the previous publication.
+   Sync the published commit before requesting another correction or
+   removal. Keep the service and conversation running for this check.
 3. Recall the fact after a new conversation and a restart. Correct it,
    then ask Rio to forget it. Repeat the Git checks and verify recall
    after each sync. Compare the same synced facts across providers.

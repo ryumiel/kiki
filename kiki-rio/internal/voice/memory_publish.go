@@ -416,13 +416,57 @@ func (c *memoryCandidate) confirm(ctx context.Context, s *memorySource, db *bolt
 		_, _ = s.git(ctx, 128, "update-ref", "--no-deref", "-d", "refs/rio/pending/"+c.Job, c.Commit)
 	}
 	if c.Withdrawal != nil {
-		// Local sync is external. Never move a checked-out branch under its user.
-		if s.reconcileLocked(ctx, *c.Withdrawal, head) != nil {
-			return "published_pending_local_sync"
-		}
-		_ = db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte("pending-publications")).Delete([]byte(c.Job)) })
+		return c.finishWithdrawal(ctx, s, db, head)
 	}
 	return changePublished
+}
+
+// Local sync is external. Never move a checked-out branch under its user.
+func (c memoryCandidate) finishWithdrawal(ctx context.Context, s *memorySource, db *bolt.DB, head string) string {
+	if s.reconcileLocked(ctx, *c.Withdrawal, head) != nil {
+		return "published_pending_local_sync"
+	}
+	_ = db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte("pending-publications")).Delete([]byte(c.Job)) })
+	return changePublished
+}
+
+// Turn preparation can consume a durable receipt, never dispatch a push.
+// A local edit with the same text is insufficient without the published commit.
+func (ref *memoryReference) reconcileSynced(ctx context.Context, dest string) {
+	s, rev := ref.source, ref.revision
+	w, err := s.pending()
+	if err != nil || rev == "" || rev == w.Base || ctx.Err() != nil {
+		return
+	}
+	db, err := s.lockRecovery()
+	if err != nil {
+		return
+	}
+	defer db.Close()
+	ids, err := pendingJobs(ctx, db)
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		c, err := readCandidate(db, id)
+		if err != nil || !c.Published || c.Withdrawal == nil || *c.Withdrawal != w {
+			continue
+		}
+		if !c.authorized(ctx, s, dest) {
+			return
+		}
+		if _, err := s.git(ctx, 128, "merge-base", "--is-ancestor", c.Commit, rev); err != nil {
+			return
+		}
+		if c.finishWithdrawal(ctx, s, db, rev) == changePublished {
+			// Pin the new generation while the recovery lock still protects it.
+			// If reading it fails, valid() rejects the old reference.
+			if gen, ok := s.recoveryGeneration(); ok {
+				ref.generation = gen
+			}
+		}
+		return
+	}
 }
 
 func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt.DB, dest string) string {

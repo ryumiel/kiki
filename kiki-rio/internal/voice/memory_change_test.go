@@ -37,6 +37,52 @@ func admittedJob(t *testing.T, r *memoryRegistry, id string) *memoryJob {
 	return j
 }
 
+func TestExplicitMemorySyncedTurn(t *testing.T) {
+	r, remote := changeFixture(t)
+	s := r.Sources[0]
+	ctx := t.Context()
+	prior := primaryReference(r.snapshot(ctx, "", false))
+	if got := admittedJob(t, r, "correct").apply(ctx, correctNote); got != "published_pending_local_sync" {
+		t.Fatal(got)
+	}
+	before := primaryReference(r.snapshot(ctx, "", false))
+	if prior.valid() || !before.valid() || s.unblocked() {
+		t.Fatal("withdrawal must remain active before sync")
+	}
+	memoryGit(t, s.Root, "pull", "--ff-only", "origin", "main")
+	// Reuse the running service's registry. Admission takes a fresh snapshot.
+	next := admittedJob(t, r, "forget")
+	if before.valid() || !s.unblocked() {
+		t.Fatal("stale scope or hold after sync")
+	}
+	if got := next.apply(ctx, strings.ReplaceAll(forgetNote, "red bench", "blue bench")); got != "published_pending_local_sync" {
+		t.Fatalf("forget after sync: %s", got)
+	}
+	if before.valid() {
+		t.Fatal("old scope revived")
+	}
+	memoryGit(t, s.Root, "pull", "--ff-only", "origin", "main")
+	primarySearch(t, r, "bench", 0)
+	if !s.unblocked() || memoryGit(t, remote, "rev-list", "--count", "main") != "3" || strings.Contains(memoryGit(t, remote, "show", "main:guide.md"), "bench") {
+		t.Fatal("forget not reconciled")
+	}
+}
+
+func TestExplicitMemoryUnrelatedTurn(t *testing.T) {
+	r, remote := changeFixture(t)
+	s := r.Sources[0]
+	if got := admittedJob(t, r, "correct").apply(t.Context(), correctNote); got != "published_pending_local_sync" {
+		t.Fatal(got)
+	}
+	// Identical file bytes on a different history do not prove sync.
+	memoryWrite(t, filepath.Join(s.Root, "guide.md"), memoryGit(t, remote, "show", "main:guide.md")+"\n")
+	memoryGit(t, s.Root, "commit", "-am", "Independent edit")
+	r.snapshot(t.Context(), "", false)
+	if s.unblocked() {
+		t.Fatal("cleared withdrawal on a divergent branch")
+	}
+}
+
 func TestExplicitMemoryEdit(t *testing.T) {
 	for _, tc := range []struct{ name, args, want string }{
 		{"add", addNote, "Blue boat"},
@@ -126,6 +172,10 @@ func TestExplicitMemoryLostReply(t *testing.T) {
 	}
 	db.Close()
 	memoryGit(t, s.Root, "pull", "--ff-only", "origin", "main")
+	r.snapshot(t.Context(), "", false)
+	if s.unblocked() {
+		t.Fatal("turn preparation accepted an unconfirmed publication")
+	}
 	memoryGit(t, s.Root, "commit", "--allow-empty", "-m", "another writer")
 	memoryGit(t, s.Root, "push", "origin", "main")
 	r2, err := loadMemory(t.Context(), r.config)
