@@ -707,6 +707,7 @@ func (b *maintenanceBatch) plan(limit int) ([]memoryPatch, bool) {
 	groups := map[string][]observation{}
 	changed := map[int]bool{}
 	var additions []observation
+	var edits []memorySpan
 	for i, o := range b.notes {
 		action, _ := decisions[i].(string)
 		if o.Summary != "" {
@@ -739,17 +740,11 @@ func (b *maintenanceBatch) plan(limit int) ([]memoryPatch, bool) {
 			}
 			first, _ := pair[0].(string)
 			second, _ := pair[1].(string)
-			d1, l1, body1, ok1 := replacement(docs, first, o.Quote)
-			d2, l2, body2, ok2 := replacement(docs, second, "")
-			if !ok1 || !ok2 || d1 == d2 && l1 == l2 {
-				continue
+			one, ok1 := replacement(docs, first, o.Quote, i)
+			two, ok2 := replacement(docs, second, "", i)
+			if ok1 && ok2 && (one.doc != two.doc || one.line != two.line) {
+				edits = append(edits, one, two)
 			}
-			if slices.Contains([]string{"-", "*", "+"}, strings.TrimSpace(body2)) {
-				body2 = ""
-			}
-			docs[d1].Lines[l1], docs[d2].Lines[l2] = body1, body2
-			changed[d1], changed[d2] = true, true
-			b.resolved = append(b.resolved, o.Topic)
 			continue
 		}
 		switch {
@@ -779,14 +774,12 @@ func (b *maintenanceBatch) plan(limit int) ([]memoryPatch, bool) {
 			if parts[0] == "note" {
 				b.clarify(o.Topic, prior, []string{o.Quote})
 			} else if parts[0] == "replace" {
-				di, li, line, ok := replacement(docs, action, o.Quote)
+				edit, ok := replacement(docs, action, o.Quote, i)
 				if !ok {
 					b.clarify(o.Topic, prior, []string{o.Quote})
 					continue
 				}
-				docs[di].Lines[li] = line
-				changed[di] = true
-				b.resolved = append(b.resolved, o.Topic)
+				edits = append(edits, edit)
 			}
 		}
 	}
@@ -796,6 +789,34 @@ func (b *maintenanceBatch) plan(limit int) ([]memoryPatch, bool) {
 			values = append(values, o.Quote)
 		}
 		b.clarify(group[0].Topic, "", values)
+	}
+	// Every decision refers to the same snapshot. If two ranges overlap,
+	// neither operation (including the other half of a merge) can apply.
+	blocked := make([]bool, len(b.notes))
+	for i, a := range edits {
+		for _, other := range edits[:i] {
+			if a.doc == other.doc && a.line == other.line && a.start < other.end && other.start < a.end {
+				blocked[a.note], blocked[other.note] = true, true
+			}
+		}
+	}
+	// Apply right to left so offsets on a shared line stay valid.
+	slices.SortFunc(edits, func(a, b memorySpan) int { return b.start - a.start })
+	for _, edit := range edits {
+		if blocked[edit.note] {
+			continue
+		}
+		lines := docs[edit.doc].Lines
+		line := lines[edit.line]
+		line = line[:edit.start] + edit.text + line[edit.end:]
+		if edit.text == "" && slices.Contains([]string{"-", "*", "+"}, strings.TrimSpace(line)) {
+			line = ""
+		}
+		lines[edit.line] = line
+		changed[edit.doc] = true
+		if edit.text != "" {
+			b.resolved = append(b.resolved, b.notes[edit.note].Topic)
+		}
 	}
 	var patches []memoryPatch
 	for i, doc := range docs {
@@ -821,22 +842,27 @@ func (b *maintenanceBatch) plan(limit int) ([]memoryPatch, bool) {
 	return patches, true
 }
 
-// Validate both exact spans before applying either half of a consolidation.
-func replacement(docs []retainedPassage, action, text string) (int, int, string, bool) {
+type memorySpan struct {
+	doc, line, start, end, note int
+	text                        string
+}
+
+func replacement(docs []retainedPassage, action, text string, note int) (memorySpan, bool) {
 	p := strings.SplitN(action, ":", 4)
 	if len(p) != 4 || p[0] != "replace" || strings.TrimSpace(p[3]) == "" {
-		return 0, 0, "", false
+		return memorySpan{}, false
 	}
 	d, _ := strconv.Atoi(p[1])
 	l, _ := strconv.Atoi(p[2])
 	if d < 1 || d > len(docs) || l < 1 || l > len(docs[d-1].Lines) {
-		return 0, 0, "", false
+		return memorySpan{}, false
 	}
 	line := docs[d-1].Lines[l-1]
-	if strings.HasPrefix(strings.TrimSpace(line), "#") || strings.Count(line, p[3]) != 1 {
-		return 0, 0, "", false
+	at := strings.Index(line, p[3])
+	if at < 0 || strings.HasPrefix(strings.TrimSpace(line), "#") || strings.Contains(line[at+1:], p[3]) {
+		return memorySpan{}, false
 	}
-	return d - 1, l - 1, strings.Replace(line, p[3], text, 1), true
+	return memorySpan{d - 1, l - 1, at, at + len(p[3]), note, text}, true
 }
 
 func organizeObservations(doc string, notes []observation) string {

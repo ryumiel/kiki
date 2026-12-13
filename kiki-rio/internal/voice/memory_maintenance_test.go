@@ -705,6 +705,29 @@ func TestMaintenanceConsolidateAndClarify(t *testing.T) {
 	}
 }
 
+func TestMaintenanceOverlappingEdits(t *testing.T) {
+	s, ref, remote := maintenanceFixture(t)
+	root := ref.source.Root
+	doc := "I work remotely. I enjoy books.\nI work from home.\n"
+	memoryWrite(t, filepath.Join(root, "guide.md"), doc)
+	memoryGit(t, root, "commit", "-am", "Related notes")
+	memoryGit(t, root, "push", "origin", "main")
+	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	b := maintenanceBatch{ctx: s.ctx, ref: next, notes: []observation{
+		{Topic: "schedule", Quote: "I work remotely only on Fridays", Status: "revised"},
+		{Topic: "office", Quote: "I work from home", Status: "confirmed"},
+		{Topic: "hobby", Quote: "I enjoy novels", Status: "revised"},
+	}, model: func(context.Context, textRequest) (object, error) {
+		return retentionAnswer(`["replace:1:1:I work remotely",["replace:1:2:I work from home","replace:1:1:I work remotely"],"replace:1:1:I enjoy books"]`), nil
+	}}
+	if status, _ := b.run(); status != changePublished {
+		t.Fatal(status)
+	}
+	if got := memoryGit(t, remote, "show", "main:guide.md"); got != "I work remotely. I enjoy novels.\nI work from home." {
+		t.Fatal(got)
+	}
+}
+
 func TestMaintenanceMixedConflict(t *testing.T) {
 	s, ref, remote := maintenanceFixture(t)
 	s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}, nil)
