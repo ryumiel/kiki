@@ -250,7 +250,7 @@ func (s *voiceService) startMemory(g *generation, call *dcsToolCall) {
 		s.lose()
 		return
 	}
-	if (call.Name == "memory_change" || call.Name == "memory_observe") && (t.change == nil || t.calls != 0 || t.scope.activity != "") {
+	if (call.Name == "memory_change" || call.Name == "memory_observe") && (t.change == nil || t.observed || t.calls != 0 || t.scope.activity != "") {
 		s.lose()
 		return
 	}
@@ -258,7 +258,10 @@ func (s *voiceService) startMemory(g *generation, call *dcsToolCall) {
 		s.operation.memoryItems = append(s.operation.memoryItems, call.ItemID)
 	}
 	t.pending = true
-	t.calls++
+	// A status-only observation consumes no lookup or foreground tool slot.
+	if call.Name != "memory_observe" {
+		t.calls++
+	}
 	g.response = ""
 	if t.ctx == nil {
 		t.ctx, t.cancel = context.WithCancel(s.operation.ctx)

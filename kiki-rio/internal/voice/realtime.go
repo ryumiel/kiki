@@ -142,11 +142,11 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 	if action.memory != nil && (admitted == nil || !admitted.Registered || definition.Revision != "" || admitted.AllowApplicationOffers) {
 		// An observation returns only Rio status, never document data.
 		// Resume the original foreground offers once, without another observation.
-		if c.route == nil && !c.memoryFollowup && !c.rioResult && !c.clockResult && action.memory.change != nil {
+		if !c.memoryFollowup && !c.rioResult && !c.clockResult && action.memory.change != nil {
 			original := definition
 			action.memory.foreground = &original
 		}
-		if c.memoryFollowup && action.memory.observed && action.memory.foreground != nil && action.memory.scope.valid() {
+		if c.rioResult && action.memory.observed && action.memory.foreground != nil && action.memory.scope.valid() {
 			definition = *action.memory.foreground
 		} else {
 			c.memoryOffered = memoryOffers(&definition, c.memoryFollowup, action.memoryEnabled && action.memory.scope.valid(), action.memory.change != nil && !c.followup && !c.rioResult && !c.clockResult, !action.memory.lookup.registry.DisableMaintenance)
@@ -162,6 +162,9 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 }
 
 func (c realtimeCreate) eventID() string {
+	if c.rioResult && c.sequence == 1 {
+		return "rio-observation-" + strconv.FormatUint(c.token, 10)
+	}
 	prefix := "rio-"
 	if c.followup {
 		prefix = "rio-tool-"
@@ -256,7 +259,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		create.rioResult = true
 		create.sequence = 2
 		if a.memory != nil {
-			create.memoryFollowup = true
+			// Resume the original General turn at sequence 1. The foreground
+			// tool result still owns sequence 2.
+			create.memoryFollowup = !a.memory.observed
+			create.dcsFirst = route != nil && a.memory.observed
 			create.sequence = a.memorySequence
 			create.readFollowup = a.memoryEnabled
 		}

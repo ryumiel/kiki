@@ -354,6 +354,8 @@ func maintenanceVoice(t *testing.T, late bool) {
 		if reply := f.wsCommand("conversation.item.create")["item"].(object); !strings.Contains(fmt.Sprint(reply["output"]), "14:00:00") {
 			t.Fatal(reply)
 		}
+		maintenanceClockAnswer(t, f, p, pcm)
+		p.status(op, false, false)
 	}
 	other := attachPrivateTaskFixture(t, f.ln, true)
 	other.expect("submit", 1, privateTaskPayload("secret", 5000), "pending")
@@ -370,6 +372,73 @@ func maintenanceVoice(t *testing.T, late bool) {
 	if doc := memoryGit(t, remote, "show", "main:"+observationPath); doc != "- My home is Seoul" {
 		t.Fatal(doc)
 	}
+}
+
+func maintenanceClockAnswer(t *testing.T, f *realtimeFixture, p peer, pcm []byte) {
+	t.Helper()
+	next := f.wsCommand("response.create")["response"].(object)
+	f.provider(object{"type": "response.created", "response": object{"id": "answer", "metadata": next["metadata"]}})
+	f.provider(responsePCM("answer", pcm))
+	audio := readBaseFixture(p, "output_audio")
+	final := responseTerminal("answer")
+	final["response"].(object)["output"].([]object)[0]["content"].([]object)[0]["transcript"] = "It is 2 pm."
+	f.provider(responsePartDone("answer"))
+	f.provider(final)
+	if done := readBaseFixture(p, "output_done"); done["output_id"] != audio["output_id"] {
+		t.Fatal(done)
+	}
+	if event := readBaseFixture(p, "conversation_event")["event"].(object); event["text"] != "It is 2 pm." {
+		t.Fatal(event)
+	}
+	p.send(object{"type": "playback", "operation_id": audio["operation_id"], "output_id": audio["output_id"], "played_samples": len(pcm) / 2, "state": "complete"})
+}
+
+func TestMaintenanceRegisteredClock(t *testing.T) {
+	r, _ := changeFixture(t)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
+	f := newRealtimeTransportFixture(t, settingsFixture, nil, func(c *serviceConfig) { c.textModel = fixtureProposal }, realtimeTestTransport{eventDriven: true})
+	p, conversation := basePeer(t, f.ln, baseGeneralFeature, generalFeature, capabilityFeature)
+	p.send(object{"type": capabilityPublish, "context": object{}, "request_id": 20, "capabilities": []object{{"id": deviceClockCapability, "readOnly": true, "tool": deviceClockTool}}})
+	if published := readBaseFixture(p, "capability_publish_reply"); published["result"] != "ok" {
+		t.Fatal(published)
+	}
+	def := baseDefinitionFixture("", "", object{"name": "workshop_clock", "description": "Read the device clock", "primitive": "device_clock"})
+	baseRequest(p, conversation, 2, "register", "ok", object{"definition": def})
+	p.send(object{"type": "media_ready", "request_id": 3, "ready": true})
+	readBaseFixture(p, "reply")
+	p.send(object{"type": "start", "request_id": 4})
+	op := readBaseFixture(p, "reply")["operation_id"]
+	f.watch(f.peers)
+	pcm := testPCM(4, 1)
+	p.send(object{"type": "utterance_start", "request_id": 5, "operation_id": op, "utterance_id": 1, "interruption": object{"kind": "none"}})
+	readBaseFixture(p, "base_definition_admission")
+	readBaseFixture(p, "reply")
+	sendInputFrame(p, op, 1, 0, pcm)
+	endInput(p, op, 6, 1, 4)
+	f.wsCommand("input_audio_buffer.append")
+	f.wsCommand("session.update")
+	f.wsCommand("input_audio_buffer.commit")
+	f.provider(f.committed("base-pilot"))
+	first := f.wsCommand("response.create")["response"].(object)
+	f.provider(object{"type": "response.created", "response": object{"id": "observe", "metadata": first["metadata"]}})
+	f.provider(pilotFinal("base-pilot", "I love tea. What time is it?"))
+	call := func(id, name, args string) {
+		f.provider(object{"type": "response.done", "response": object{"id": id, "status": "completed", "output": []object{{"id": id + "-item", "type": "function_call", "status": "completed", "call_id": id + "-call", "name": name, "arguments": args}}}})
+	}
+	call("observe", "memory_observe", observationArgs("tea", "I love tea", "temporary"))
+	f.wsCommand("conversation.item.create")
+	next := f.wsCommand("response.create")["response"].(object)
+	if tools := next["tools"].([]any); len(tools) != 1 || tools[0].(object)["name"] != "workshop_clock" {
+		t.Fatal(tools)
+	}
+	f.provider(object{"type": "response.created", "response": object{"id": "clock", "metadata": next["metadata"]}})
+	call("clock", "workshop_clock", "{}")
+	invoke := readBaseFixture(p, "capability_invoke")
+	p.send(object{"type": capabilityResult, "conversation_id": conversation, "call_id": invoke["call_id"], "provider_id": invoke["provider_id"], "publication_id": invoke["publication_id"], "result": "executed", "output": object{"local_time": "2026-01-01T14:00:00Z"}})
+	if reply := f.wsCommand("conversation.item.create")["item"].(object); !strings.Contains(fmt.Sprint(reply["output"]), "14:00:00") {
+		t.Fatal(reply)
+	}
+	maintenanceClockAnswer(t, f, p, pcm)
 }
 
 func TestMaintenanceRecovery(t *testing.T) {
