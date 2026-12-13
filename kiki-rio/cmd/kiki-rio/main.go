@@ -22,11 +22,9 @@ type providerServer func(context.Context, net.Listener, string) error
 type standaloneLauncher func(context.Context, lifecycle.Config, string, func(string)) error
 
 const (
-	legacyMemoryConfig = "KIKI_RIO_MEMORY_CONFIG"
-	memoryMigration    = "typed memory moved to kiki-cli memory; use a transfer-aware pre-cutover Rio for memory release/restore (docs/tools/kiki-cli-memory.md)"
-	coreMigration      = "--connect-core was retired; launch Kiki Integration with a verified Rio relay and select its Core activity"
-	trainingMigration  = "--mode training was retired; connect a native Frontend to a protected Training-enabled OpenAI Rio and select Flight Training"
-	realtimeMigration  = "unprotected realtime Rio was retired; use kiki-rio start --provider openai|grok --pairing-profile <profile> and pair a native Frontend, or launch Rio from Kiki Frontend or Integration"
+	coreMigration     = "--connect-core was retired; launch Kiki Integration with a verified Rio relay and select its Core activity"
+	trainingMigration = "--mode training was retired; connect a native Frontend to a protected Training-enabled OpenAI Rio and select Flight Training"
+	realtimeMigration = "unprotected realtime Rio was retired; use kiki-rio start --provider openai|grok --pairing-profile <profile> and pair a native Frontend, or launch Rio from Kiki Frontend or Integration"
 )
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, lookup func(string) string, openAI, grok providerServer, standalone standaloneLauncher) error {
@@ -35,8 +33,6 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		switch args[0] {
 		case "flight-notes":
 			return errors.New("flight notes moved to kiki-cli flight-notes; use a transfer-aware pre-cutover Rio for legacy export and rollback (docs/tools/integration-flight-notes.md)")
-		case "memory":
-			return errors.New(memoryMigration)
 		case "status", "stop", "pair-code", "pair-list", "pair-revoke", "pair-core-grant", "pair-core-revoke", "lan-status", "lan-enable", "lan-disable", "command-confirmation-default":
 			return runManagement(ctx, args, stdin, stdout)
 		case "start", "_serve":
@@ -120,9 +116,6 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	realtime := *provider != "deterministic"
 	if realtime && !*frontend && !supervisedRelay && *pairingProfile == "" {
 		return errors.New(realtimeMigration)
-	}
-	if realtime && lookup(legacyMemoryConfig) != "" {
-		return fmt.Errorf("unset %s: %s", legacyMemoryConfig, memoryMigration)
 	}
 	if realtime {
 		ctx = voice.WithClientPolicy(ctx)
