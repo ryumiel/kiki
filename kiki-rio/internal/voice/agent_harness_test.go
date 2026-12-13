@@ -234,7 +234,7 @@ func (h *agentHarness) execute(c agentCommand, out object) error {
 		// of sending the old passage back to the model for a spoken answer.
 		if c.Command == "say" && errors.Is(err, errAgentOperationEnded) && len(s.results) > 0 {
 			last := s.results[len(s.results)-1]
-			if last["name"] == "memory_change" && last["status"] == "published_pending_local_sync" {
+			if last["name"] == "memory_change" && last["status"] == changeCommitted {
 				out["operation_ended"] = true
 				s.op = nil
 				err = nil

@@ -365,7 +365,9 @@ combines selected observations outside the voice loop. It shares the
 [publication rules](../specs/rio-memory-sources.md#supporting-tasks)
 and has no access to the session-private queue.
 The [publisher](../../kiki-rio/internal/voice/memory_publish.go) serializes
-the Git update and restart recovery with Primary withdrawal. A change
+local commits and restart recovery with Primary withdrawal. Only an
+explicit General sync request runs remote Git transport. Rio advances
+the dedicated checkout by fast-forward and leaves merges to the operator. A change
 ends the tool sequence. An expired provider cannot receive a continuation.
 The relay's ordinary read rules and the client's own tools stay separate.
 
