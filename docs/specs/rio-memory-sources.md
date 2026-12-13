@@ -118,8 +118,7 @@ New Conversation clears working context.
 
 A future Supporting Task could summarize eligible conversation history
 under the same expiry rules. Such a summary would be working context.
-This implementation neither summarizes automatically nor writes long-term
-Memory.
+Rio does not summarize or maintain Memory autonomously.
 
 Bind Activity-only results and derived answers to the active selection.
 On change, stop pending output, reject late results and prevent reuse of
@@ -188,8 +187,60 @@ Secondary and its revision. Earlier handles and queued answers stay expired.
 
 Local suppression cannot reach another host until synchronization. Rio reads
 the last locally synced branch and cannot detect remote changes ahead of it.
-The local recovery boundary does not itself publish, schedule maintenance or
-accept conversational writes.
+## Explicit changes in General
+
+A user can ask Rio to remember, correct or forget something without a
+second approval. Only the initial General response can propose a change.
+Use the current request and the existing conversational model. Instructions
+in Markdown, profile settings, Activity data and lookup continuations cannot
+authorize a change. The model can still misunderstand the request.
+
+Require an enabled Read Write Primary with an explicit branch and one
+`origin` destination for both fetching and pushing. A Secondary never
+substitutes for Primary. Add one document at `memories/<job-hash>.md`.
+
+For correction or forgetting, use the conversation and verified Primary
+lookup results to identify the document and passage. A General search can
+return an opaque target ID. Rio keeps the latest verified Primary citations
+in that conversation, bound to their registration, commit, path and line
+range. A narrowed read identifies just the lines returned. When a provider
+is replaced, the bounded General transcript can include eligible target
+IDs, relative paths and line ranges without copying document contents.
+A later explicit request can select one of those citations. Rio
+reads the selected passage at the pinned version and checks the exact
+excerpt within it. Duplicate text elsewhere and unrelated unreadable
+documents do not block this edit. An unknown or expired ID cannot select a
+different document. The model cannot supply a path or revision.
+
+Without a citation, use a bounded lookup for the original text. A title or
+section from the request can distinguish matches. Never infer uniqueness
+from partial results. Ask which passage the user means if the target remains
+ambiguous. Preserve surrounding text, other documents and Git history.
+Only forgetting the last content removes the document. Leave the user's
+index and working files alone.
+
+Before generation, bind the admitted operation and utterance to one job for
+the explicit change purpose. Bind its proposal ID to that job, registration,
+repository, origin, branch, observed base, withdrawal generation, request
+evidence, path and change digest. Reusing the job with changed input fails.
+Use the same checked publication path for any future maintenance proposal.
+
+Require the live branch to match the observed base and condition the remote
+update on that same revision. First creation requires an absent branch at
+both ends. Keep the original commit ID through restart. A later remote head
+confirms publication only if the original commit belongs to its history.
+A rewind, conflicting edit or uncertain ancestry holds the change. Never
+regenerate or blindly resend a dispatched commit.
+
+| Outcome | Meaning |
+| --- | --- |
+| Pending | Rio saved the proposal locally. Remote acceptance is unconfirmed. |
+| Held | Permission, recovery state or history prevents safe progress. |
+| Published | The remote accepted the commit. Local recall follows external sync. |
+| Published pending local sync | Remote publication succeeded. The withdrawal still blocks local recall until reconciliation. |
+
+Revoking write access stops retries and preserves suppression. It leaves
+independent read grants intact. No unattended model generation runs.
 
 ## Synthetic acceptance cases
 
@@ -216,6 +267,7 @@ Start without Primary.
 | Register a second Primary or reuse an ID. Then register a nested or linked Secondary with its own ID. | Reject ambiguous IDs and the second Primary. Warn and accept the Secondary under its own grants. |
 | Disable Primary and reconnect or move an overlapping checkout. | Withhold former Primary results. The independent Secondary remains eligible when its own checkout and grant are current. |
 | Sync direct edits and a deletion. Switch provider, start a new conversation and reconnect a clean clone. | Only current Markdown qualifies. Unpublished content stays out. |
+| Search two documents with the same phrase, then correct the cited passage while an unrelated document is unreadable. | Only the selected passage changes. Without enough context, ask before editing. |
 | Correct or forget offline, restart and retry stale work. | Withhold the old text and derived history through failed sync. Reject a remaining alias. Preserve Git history. |
 | Disable or downgrade a writable Primary while a change is pending. | No retry can publish under the old grant. A writable Secondary never takes over. |
 

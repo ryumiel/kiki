@@ -343,6 +343,30 @@ same Git directory. This opaque local value invalidates older results from
 shared checkouts when the hold clears. A fresh clone cannot recover local
 unpublished changes.
 
+For [explicit General changes](../docs/specs/rio-memory-sources.md#explicit-changes-in-general),
+set Primary to `read_write` and configure one trusted `origin` with identical
+fetch and push destinations. Use noninteractive access scoped to the chosen
+branch. Rio resolves the destination from the checkout and runs transport
+with isolated Git configuration. Use an absolute local path or a network
+URL that works without repository or global Git settings. Keep the registry file and common Git directory on durable storage.
+Rio stores recovery records in `rio-primary-pending.json.lock`. Preserve this
+database even when Rio is stopped. Rio keeps unpublished commits under
+`refs/rio/pending/` in the local repository until remote confirmation.
+Keep those refs private. Avoid mirror pushes from this checkout.
+
+Try “Remember that I like blue boats”, then sync the checkout and ask
+“Change ‘blue boats’ to ‘green boats’”. After sync and restart, try
+“Forget ‘green boats’”. If two notes share the same words,
+refer to the earlier search result or name the title or section. Rio asks
+which passage you mean if the context still leaves several possibilities.
+A published change reaches recall through your normal external sync.
+After a correction or removal, sync the branch and restart Rio to check
+the original commit and clear suppression. If the remote was offline,
+restore connectivity and restart with the same registration. Rio checks
+the remote before sending an undispatched change. If a change stays held,
+compare the remote history and local branch before taking further action.
+Do not delete recovery records or force-push to bypass a conflict.
+
 The example shows the defaults. Omit any limits to use their defaults.
 Calls include retries and follow-ups. Set `calls` to 3 for a shorter
 list, search and read exchange. Budgets cover distinct sources, bytes per

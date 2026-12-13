@@ -104,6 +104,11 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 	if err := r.bindSources(ctx, false); err != nil {
 		return nil, err
 	}
+	for _, s := range r.Sources {
+		if s.writable(true) {
+			s.recoverChanges(ctx)
+		}
+	}
 	r.snapshot(ctx, "", true)
 	return r, nil
 }
@@ -352,7 +357,15 @@ func (s *memorySource) permits(p string) bool {
 }
 
 func (s *memorySource) git(ctx context.Context, limit int, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-lazy-fetch", "--no-replace-objects", "--literal-pathspecs", "-C", s.Root}, args...)...)
+	return s.gitInput(ctx, limit, "", nil, args...)
+}
+
+func (s *memorySource) gitInput(ctx context.Context, limit int, index string, input []byte, args ...string) ([]byte, error) {
+	return runMemoryGit(ctx, limit, s.Root, index, input, nil, nil, args...)
+}
+
+func runMemoryGit(ctx context.Context, limit int, root, index string, input []byte, env []string, dispatch func(func() error) error, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-lazy-fetch", "--no-replace-objects", "--literal-pathspecs", "-C", root}, args...)...)
 	cmd.Env = []string{}
 	for _, v := range os.Environ() {
 		if !strings.HasPrefix(strings.ToUpper(v), "GIT_") {
@@ -360,11 +373,32 @@ func (s *memorySource) git(ctx context.Context, limit int, args ...string) ([]by
 		}
 	}
 	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(cmd.Env, env...)
+	if index != "" {
+		cmd.Env = append(cmd.Env, "GIT_INDEX_FILE="+index)
+	}
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	out, err := cmd.StdoutPipe()
-	if err != nil || cmd.Start() != nil {
+	if err != nil {
 		return nil, errMemory
 	}
+	if dispatch != nil {
+		// The caller holds the checkout lock. Serialize only process start
+		// with policy replacement, never the network round trip.
+		err = dispatch(cmd.Start)
+	} else {
+		err = cmd.Start()
+	}
+	if err != nil {
+		out.Close()
+		return nil, errMemory
+	}
+	// A transport child can retain the pipe after Git exits on cancellation.
+	stop := context.AfterFunc(ctx, func() { out.Close() })
 	b, err := io.ReadAll(io.LimitReader(out, int64(limit)+1))
+	stop()
 	out.Close()
 	if len(b) > limit {
 		_ = cmd.Process.Kill()
@@ -404,14 +438,7 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 		// A distinct checkout can still borrow objects from a reserved store.
 		// Require a self-contained object directory at registration and reuse.
 		objects := filepath.Join(common, "objects")
-		resolved, e := filepath.EvalSymlinks(objects)
-		if e != nil || resolved != objects {
-			return "", errMemory
-		}
 		if !memoryObjectStore(ctx, objects) {
-			return "", errMemory
-		}
-		if _, e = os.Lstat(filepath.Join(objects, "info", "alternates")); !os.IsNotExist(e) {
 			return "", errMemory
 		}
 		top, err := s.git(ctx, 32768, "rev-parse", "--show-toplevel")
@@ -583,6 +610,13 @@ func (s *memorySource) document(ctx context.Context, path, rev string, limit int
 // Git can follow links below objects even for a regular Markdown tree entry.
 // Inspect metadata only, without following directory links or opening blobs for reading.
 func memoryObjectStore(ctx context.Context, root string) bool {
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil || resolved != root {
+		return false
+	}
+	if _, err := os.Lstat(filepath.Join(root, "info", "alternates")); !os.IsNotExist(err) {
+		return false
+	}
 	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || ctx.Err() != nil || entry.Type()&os.ModeSymlink != 0 {
 			return errMemory

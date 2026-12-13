@@ -15,6 +15,7 @@ import (
 
 type memoryHit struct {
 	Match      int    `json:"match"`
+	Target     string `json:"target,omitempty"`
 	Source     string `json:"source"`
 	Generation string `json:"generation"`
 	Path       string `json:"path"`
@@ -27,9 +28,10 @@ type memoryHit struct {
 }
 
 type memoryReference struct {
-	source     *memorySource
-	generation string
-	revision   string
+	source      *memorySource
+	generation  string
+	destination string
+	revision    string
 }
 
 func (ref memoryReference) valid() bool {
@@ -83,6 +85,19 @@ func (r *memoryRegistry) snapshot(parent context.Context, activity string, start
 		}
 		rev, err := s.revision(ctx)
 		ref := memoryReference{source: s, generation: gen, revision: rev}
+		if s.maintainable() {
+			if err != nil && s.writeBound() {
+				// A failed revision check is not evidence of an empty repository.
+				if common, e := s.repository(ctx); e == nil && common == s.common {
+					if tip, e := s.localTip(ctx); e == nil && tip == "" {
+						err = nil
+					}
+				}
+			}
+			if dest, e := s.destination(ctx); e == nil {
+				ref.destination = s.repositoryKey(dest)
+			}
+		}
 		if err == nil && ref.valid() {
 			pins[s] = ref
 		}
@@ -118,7 +133,7 @@ func (r *memoryRegistry) lookupAt(activity string, pins memorySnapshot) *memoryL
 
 func (m *memoryLookup) eligible(s *memorySource) bool {
 	ref, ok := m.refs[s]
-	return s.readable() && (s.common == "" || ok && ref.valid())
+	return s.readable() && (s.common == "" || ok && (s.Kind == "directory" || ref.revision != "") && ref.valid())
 }
 
 func (m *memoryLookup) version(ctx context.Context, s *memorySource) (string, error) {
@@ -292,6 +307,9 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 			m.hits[h.Match-1] = memoryHit{}
 			return stale
 		}
+		if original := m.hits[h.Match-1]; h.Target != "" && (h.First != original.First || h.Last != original.Last) {
+			h.Target = newConversationID()
+		}
 		lines := strings.Split(string(b), "\n")
 		return object{"citation": h, "text": strings.Join(lines[h.First-1:h.Last], "\n")}
 	}
@@ -358,7 +376,10 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 				if !strings.Contains(strings.ToLower(text), query) {
 					continue
 				}
-				hit := memoryHit{len(m.hits) + 1, s.ID, s.generation, path, version, title, section, line, line, s}
+				hit := memoryHit{Match: len(m.hits) + 1, Source: s.ID, Generation: s.generation, Path: path, Version: version, Title: title, Section: section, First: line, Last: line, source: s}
+				if s.maintainable() {
+					hit.Target = newConversationID()
+				}
 				if strings.HasPrefix(text, "#") {
 					for hit.Last < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[hit.Last]), "#") {
 						hit.Last++
@@ -525,6 +546,9 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 			}
 		}
 		verified = kept
+		if m.scope != nil && m.scope.activity == "" {
+			m.scope.rememberTargets(verified)
+		}
 	}
 	partial := func() bool {
 		if search {
@@ -605,6 +629,9 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 		if version == h.Version {
 			if !search {
 				m.retain(s)
+				if m.scope != nil && m.scope.activity == "" {
+					m.scope.rememberTargets([]memoryHit{h})
+				}
 			}
 			verified = append(verified, h)
 		}

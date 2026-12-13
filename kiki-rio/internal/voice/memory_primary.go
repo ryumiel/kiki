@@ -55,7 +55,14 @@ type primaryStore struct {
 	identity fs.FileInfo
 	registry *memoryRegistry
 
-	failed atomic.Bool
+	failed     atomic.Bool
+	checkpoint func(string) // Controlled process boundaries for recovery tests.
+}
+
+func (p *primaryStore) observe(step string) {
+	if p.checkpoint != nil {
+		p.checkpoint(step)
+	}
 }
 
 // Resolve the small Git pointer files again at use, including for a
@@ -257,6 +264,11 @@ func (s *memorySource) withdraw(ctx context.Context, base, path, replacement str
 		return empty, errMemory
 	}
 	defer lock.Close()
+	return s.withdrawLocked(ctx, base, path, replacement)
+}
+
+func (s *memorySource) withdrawLocked(ctx context.Context, base, path, replacement string) (primaryWithdrawal, error) {
+	var empty primaryWithdrawal
 	rev, err := s.revision(ctx)
 	if err != nil || rev != base {
 		return empty, errMemory
@@ -273,18 +285,27 @@ func (s *memorySource) withdraw(ctx context.Context, base, path, replacement str
 	if !s.maintainable() || !s.primaryCurrent(base) || ctx.Err() != nil {
 		return empty, errMemory
 	}
-	f, err := os.OpenFile(filepath.Join(s.common, pendingName), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	// Never expose a partially encoded hold to another process. The
+	// checkout lock serializes installation with all other withdrawals.
+	f, err := os.CreateTemp(s.common, "rio-withdrawal-*")
 	if err != nil {
 		s.primary.failed.Store(true)
 		return empty, errMemory
 	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	s.primary.observe("marker-created")
 	err = json.NewEncoder(f).Encode(w.record())
 	if err == nil {
 		err = f.Sync()
 	}
-	if e := f.Close(); e != nil || err != nil || syncPrimaryDirectory(s.common) != nil || !s.primaryHead(base) {
+	if e := f.Close(); e != nil || err != nil || !s.primaryCurrent(base) || ctx.Err() != nil {
 		return empty, errMemory
 	}
+	if os.Rename(f.Name(), filepath.Join(s.common, pendingName)) != nil || syncPrimaryDirectory(s.common) != nil || !s.primaryHead(base) {
+		return empty, errMemory
+	}
+	s.primary.observe("marker-synced")
 	if !s.canPublish(w) {
 		return empty, errMemory
 	}
@@ -326,6 +347,10 @@ func (s *memorySource) reconcile(ctx context.Context, w primaryWithdrawal, confi
 		return errMemory
 	}
 	defer lock.Close()
+	return s.reconcileLocked(ctx, w, confirmed)
+}
+
+func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal, confirmed string) error {
 	current, err := s.pending()
 	if err != nil || current != w || confirmed == w.Base || !s.primaryHead(confirmed) {
 		return errMemory

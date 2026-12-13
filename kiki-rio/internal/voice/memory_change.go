@@ -3,12 +3,219 @@ package voice
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"unicode/utf8"
 )
+
+// The event is chosen by Rio before the conversational model sees its tools.
+// A provider call ID may change on replay and is never an idempotency key.
+type memoryJob struct {
+	source                           *memorySource
+	id, base, generation, repository string
+	lookup                           *memoryLookup
+	targets                          *[]memoryHit
+}
+
+func memoryDigest(parts ...string) string {
+	raw, _ := json.Marshal(parts)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func (m *memoryLookup) changeJob(operation, utterance string) *memoryJob {
+	if m == nil || operation == "" || utterance == "" {
+		return nil
+	}
+	for _, s := range m.sources {
+		if !s.maintainable() || !s.writeBound() || insideFeedback(s.Root) {
+			continue
+		}
+		ref, ok := m.refs[s]
+		if !ok || ref.destination == "" || !ref.valid() {
+			continue
+		}
+		return &memoryJob{source: s, id: memoryDigest("explicit-memory", operation, utterance), base: ref.revision, generation: ref.generation, repository: ref.destination, lookup: m}
+	}
+	return nil
+}
+
+type memoryEdit struct {
+	Action   string `json:"action"`
+	Target   string `json:"target"`
+	Heading  string `json:"heading"`
+	Original string `json:"original"`
+	Text     string `json:"text"`
+}
+
+func parseMemoryEdit(raw string) (memoryEdit, bool) {
+	var e memoryEdit
+	if len(raw) > 16384 || !utf8.ValidString(raw) || !decodeMemory([]byte(raw), &e) || e.Target != "" && e.Heading != "" || strings.ContainsAny(e.Original+e.Text+e.Target+e.Heading, "\x00�") {
+		return e, false
+	}
+	old, newText := strings.TrimSpace(e.Original), strings.TrimSpace(e.Text)
+	switch e.Action {
+	case "add":
+		return e, e.Original == "" && newText != "" && e.Target == "" && e.Heading == ""
+	case "correct":
+		return e, old != "" && newText != "" && e.Original != e.Text
+	case "forget":
+		return e, old != "" && e.Text == ""
+	}
+	return e, false
+}
+
+type memoryPatch struct {
+	path, mode string
+	data       []byte
+}
+
+// A citation is a selector, never authority. Unknown or stale IDs must not
+// fall back to a different match for the same words.
+func (j *memoryJob) passage(ctx context.Context, e memoryEdit) (memoryHit, error) {
+	if e.Target != "" {
+		if j.targets != nil {
+			for _, h := range *j.targets {
+				if h.Target == e.Target && h.source == j.source && h.Generation == j.source.generation && h.Version == j.base {
+					return h, nil
+				}
+			}
+		}
+		return memoryHit{}, errMemory
+	}
+	// Without a citation, use the ordinary bounded Primary lookup. A
+	// partial list alone cannot establish that only one passage fits.
+	query, _, _ := strings.Cut(e.Original, "\n")
+	args, _ := json.Marshal(object{"source": j.source.ID, "query": query})
+	result := j.lookup.call(ctx, "memory_search", string(args))
+	if !j.lookup.verifyReply(ctx, result) || result["partial"] == true {
+		return memoryHit{}, errMemory
+	}
+	hits, _ := result["matches"].([]memoryHit)
+	var selected memoryHit
+	span := strings.Count(e.Original, "\n")
+	var path string
+	var lines [][]byte
+	for _, h := range hits {
+		if e.Heading != "" && !strings.EqualFold(e.Heading, h.Title) && !strings.EqualFold(e.Heading, h.Section) {
+			continue
+		}
+		// For an uncited multiline excerpt the search locates possible
+		// starting lines. Compare the entire literal before counting a hit.
+		if span > 0 {
+			if h.Path != path {
+				data, version, err := j.source.document(ctx, h.Path, j.base, j.source.registry.Limits.Scan)
+				if err != nil || version != h.Version {
+					return memoryHit{}, errMemory
+				}
+				path, lines = h.Path, bytes.Split(data, []byte("\n"))
+			}
+			h.Last = h.First + span
+			if h.Last > len(lines) || !bytes.Contains(bytes.Join(lines[h.First-1:h.Last], []byte("\n")), []byte(e.Original)) {
+				continue
+			}
+		}
+		if selected.source != nil {
+			return memoryHit{}, errMemory
+		}
+		selected = h
+	}
+	if selected.source != j.source || selected.Version != j.base {
+		return memoryHit{}, errMemory
+	}
+	return selected, nil
+}
+
+func (j *memoryJob) patch(ctx context.Context, e memoryEdit) (memoryPatch, error) {
+	s := j.source
+	var p memoryPatch
+	if e.Action == "add" {
+		p = memoryPatch{"memories/" + j.id + ".md", "100644", []byte(e.Text + "\n")}
+		if j.base != "" {
+			entry, err := s.git(ctx, 32768, "ls-tree", "-z", j.base, "--", p.path)
+			if err != nil || len(entry) != 0 {
+				return memoryPatch{}, errMemory
+			}
+		}
+		return p, nil
+	}
+	if j.base == "" {
+		return p, errMemory
+	}
+	h, err := j.passage(ctx, e)
+	if err != nil {
+		return p, err
+	}
+	data, version, err := s.document(ctx, h.Path, j.base, s.registry.Limits.Scan)
+	if err != nil || version != h.Version || !utf8.Valid(data) {
+		return p, errMemory
+	}
+	lines := bytes.Split(data, []byte("\n"))
+	if h.First < 1 || h.Last < h.First || h.Last > len(lines) {
+		return p, errMemory
+	}
+	passage := bytes.Join(lines[h.First-1:h.Last], []byte("\n"))
+	old := []byte(e.Original)
+	at := bytes.Index(passage, old)
+	if at < 0 || bytes.Contains(passage[at+1:], old) {
+		return p, errMemory
+	}
+	entry, err := s.git(ctx, 32768, "ls-tree", "-z", j.base, "--", h.Path)
+	if err != nil || len(entry) < 7 {
+		return p, errMemory
+	}
+	lines[h.First-1] = bytes.Replace(passage, old, []byte(e.Text), 1)
+	data = bytes.Join(append(lines[:h.First], lines[h.Last:]...), []byte("\n"))
+	if e.Action == "forget" && len(bytes.TrimSpace(data)) == 0 {
+		data = nil
+	}
+	return memoryPatch{h.Path, string(entry[:6]), data}, nil
+}
+
+func (j *memoryJob) live(ctx context.Context) bool {
+	s := j.source
+	gen, ok := s.recoveryGeneration()
+	return ok && gen == j.generation && s.writeBound() && !insideFeedback(s.Root) &&
+		memoryObjectStore(ctx, filepath.Join(s.common, "objects")) && s.writeBound()
+}
+
+// Only a successful empty listing proves that the local branch is unborn.
+func (s *memorySource) localTip(ctx context.Context) (string, error) {
+	out, err := s.git(ctx, 512, "for-each-ref", "--format=%(refname)", "refs/heads/"+s.Branch)
+	if err != nil {
+		return "", errMemory
+	}
+	if len(out) == 0 {
+		return "", nil
+	}
+	return s.resolveCommit(ctx)
+}
+
+// A Git path need not exist in the working tree. Check its nearest existing
+// ancestor, without following a working-tree link into a private store.
+func (s *memorySource) changePath(path string) bool {
+	if !s.permits(path) || insideFeedback(s.Root) {
+		return false
+	}
+	dir := s.Root
+	for part := range strings.SplitSeq(path, "/") {
+		dir = filepath.Join(dir, part)
+		info, err := os.Lstat(dir)
+		if os.IsNotExist(err) {
+			return true
+		}
+		if err != nil || info.Mode()&os.ModeSymlink != 0 || insideFeedback(dir) {
+			return false
+		}
+	}
+	return true
+}
 
 var errDocumentProtection = errors.New("Rio cannot safely preserve file permissions. Edit refused and original file left unchanged.")
 
