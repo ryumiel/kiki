@@ -672,3 +672,41 @@ func TestExplicitMemoryHeading(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestExplicitMemoryRestoredRead(t *testing.T) {
+	r, origin := changeFixture(t)
+	root := r.Sources[0].Root
+	memoryWrite(t, filepath.Join(root, "guide.md"), "# Station\n## Lobby\nred bench\nred bench\n")
+	memoryGit(t, root, "commit", "-am", "two identical lines")
+	memoryGit(t, root, "push", "origin", "main")
+	turn := primarySearch(t, r, "Lobby", 1)
+	searchID := turn.lookup.hits[0].Target
+	reply := turn.lookup.call(t.Context(), "memory_read", `{"match":1,"first":4,"last":4}`)
+	if !turn.lookup.verifyReply(t.Context(), reply) || reply["text"] != "red bench" {
+		t.Fatal(reply)
+	}
+	h := reply["citation"].(memoryHit)
+	if h.Target == "" || h.Target == searchID {
+		t.Error("narrowed read reused section identity")
+	}
+	service := &voiceService{memory: r, config: serviceConfig{mode: "general"}}
+	service.shared.open()
+	for i, scope := range []*memoryScope{primarySearch(t, r, "Station", 1).scope, turn.scope} {
+		service.recordExchange(object{"type": "transcript", "speaker": "rio", "text": "Lobby seating", "final": true}, scope, uint64(i+1))
+	}
+	op := &voiceOperation{sharedID: service.shared.id, origin: &voiceAttachment{attachment: &attachment{shared: true}}, state: conversation{id: "replacement"}}
+	history := service.workingHistory(op)
+	if !strings.Contains(history.text, h.Target) || strings.Contains(history.text, "red bench") {
+		t.Errorf("expected citation metadata only: %s", history.text)
+	}
+	op.generalMemory = history.scope
+	service.operation = op
+	job := service.admitMemory(&inputLease{utterance: 1}).change
+	args := strings.TrimSuffix(correctNote, "}") + `,"target":"` + h.Target + `"}`
+	if got := job.apply(t.Context(), args); got != "published_pending_local_sync" || memoryGit(t, origin, "show", "main:guide.md") != "# Station\n## Lobby\nred bench\nblue bench" {
+		t.Fatal(got)
+	}
+	if history.scope.valid() || strings.Contains(service.workingHistory(op).text, h.Target) {
+		t.Fatal("withdrawn citation survived")
+	}
+}

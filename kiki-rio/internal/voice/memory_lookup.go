@@ -307,6 +307,9 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 			m.hits[h.Match-1] = memoryHit{}
 			return stale
 		}
+		if original := m.hits[h.Match-1]; h.Target != "" && (h.First != original.First || h.Last != original.Last) {
+			h.Target = newConversationID()
+		}
 		lines := strings.Split(string(b), "\n")
 		return object{"citation": h, "text": strings.Join(lines[h.First-1:h.Last], "\n")}
 	}
@@ -626,6 +629,9 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 		if version == h.Version {
 			if !search {
 				m.retain(s)
+				if m.scope != nil && m.scope.activity == "" {
+					m.scope.rememberTargets([]memoryHit{h})
+				}
 			}
 			verified = append(verified, h)
 		}

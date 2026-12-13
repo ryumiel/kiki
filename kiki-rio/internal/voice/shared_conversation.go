@@ -238,6 +238,7 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 	})
 	var lines []json.RawMessage
 	var references []memoryReference
+	var targets *[]memoryHit
 	remaining := (16 << 10) - 1 // Include the enclosing JSON array and separators.
 	for i := len(events) - 1; i >= 0; i-- {
 		e := events[i]
@@ -263,6 +264,20 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 		if len(line)+1 > remaining {
 			continue
 		}
+		// Restore only the latest eligible General citations. Quote compact
+		// selectors alongside the exchange, never document text or host paths.
+		if e.memory != nil && targets == nil {
+			if hits := e.memory.targets.Load(); hits != nil {
+				var citations []object
+				for _, h := range *hits {
+					citations = append(citations, object{"target": h.Target, "path": h.Path, "first": h.First, "last": h.Last})
+				}
+				withTargets, _ := json.Marshal(object{"speaker": speaker, "text": text, "citations": citations})
+				if len(withTargets)+1 <= remaining {
+					line, targets = withTargets, hits
+				}
+			}
+		}
 		remaining -= len(line) + 1
 		lines = append(lines, line)
 		if e.memory != nil {
@@ -274,18 +289,15 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 			}
 		}
 	}
-	if history.scope != nil {
-		if held := history.scope.references.Load(); held != nil && slices.Equal(*held, references) {
-			references = nil // The selected scope already carries the entire dependency set.
-		}
-	}
-	if len(references) > 0 {
-		// Bind the restored context to every included checkout while
-		// keeping the original events independent.
-		prior := history.scope
-		history.scope = &memoryScope{registry: prior.registry}
-		for _, s := range references {
-			history.scope.retainReference(s)
+	if prior := history.scope; prior != nil {
+		held := prior.references.Load()
+		if prior.targets.Load() != targets || len(references) > 0 && (held == nil || !slices.Equal(*held, references)) {
+			// Bind all included checkouts without changing the original events.
+			history.scope = &memoryScope{registry: prior.registry}
+			history.scope.targets.Store(targets)
+			for _, ref := range references {
+				history.scope.retainReference(ref)
+			}
 		}
 	}
 	if len(lines) > 0 {

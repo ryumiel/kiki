@@ -203,7 +203,10 @@ For correction or forgetting, use the conversation and verified Primary
 lookup results to identify the document and passage. A General search can
 return an opaque target ID. Rio keeps the latest verified Primary citations
 in that conversation, bound to their registration, commit, path and line
-range. A later explicit request can select one of those citations. Rio
+range. A narrowed read identifies just the lines returned. When a provider
+is replaced, the bounded General transcript can include eligible target
+IDs, relative paths and line ranges without copying document contents.
+A later explicit request can select one of those citations. Rio
 reads the selected passage at the pinned version and checks the exact
 excerpt within it. Duplicate text elsewhere and unrelated unreadable
 documents do not block this edit. An unknown or expired ID cannot select a
