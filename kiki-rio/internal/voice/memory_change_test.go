@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -18,13 +19,19 @@ const (
 
 func changeFixture(t *testing.T) (*memoryRegistry, string) {
 	t.Helper()
+	p, origin := changeRepositories(t)
+	return memoryFixture(t, p), origin
+}
+
+func changeRepositories(t *testing.T) (*memorySource, string) {
+	t.Helper()
 	p := primaryFixture(t)
 	p.Permission = "read_write"
 	origin := t.TempDir()
 	memoryGit(t, origin, "init", "--bare", "-b", "main")
 	memoryGit(t, p.Root, "remote", "add", "origin", origin)
 	memoryGit(t, p.Root, "push", "origin", "main")
-	return memoryFixture(t, p), origin
+	return p, origin
 }
 
 func admittedJob(t *testing.T, r *memoryRegistry, id string) *memoryJob {
@@ -34,6 +41,52 @@ func admittedJob(t *testing.T, r *memoryRegistry, id string) *memoryJob {
 		t.Fatal("no job")
 	}
 	return j
+}
+
+func TestExplicitMemorySyncedTurn(t *testing.T) {
+	r, remote := changeFixture(t)
+	s := r.Sources[0]
+	ctx := t.Context()
+	prior := primaryReference(r.snapshot(ctx, "", false))
+	if got := admittedJob(t, r, "correct").apply(ctx, correctNote); got != "published_pending_local_sync" {
+		t.Fatal(got)
+	}
+	before := primaryReference(r.snapshot(ctx, "", false))
+	if prior.valid() || !before.valid() || s.unblocked() {
+		t.Fatal("withdrawal must remain active before sync")
+	}
+	memoryGit(t, s.Root, "pull", "--ff-only", "origin", "main")
+	// Reuse the running service's registry. Admission takes a fresh snapshot.
+	next := admittedJob(t, r, "forget")
+	if before.valid() || !s.unblocked() {
+		t.Fatal("stale scope or hold after sync")
+	}
+	if got := next.apply(ctx, strings.ReplaceAll(forgetNote, "red bench", "blue bench")); got != "published_pending_local_sync" {
+		t.Fatalf("forget after sync: %s", got)
+	}
+	if before.valid() {
+		t.Fatal("old scope revived")
+	}
+	memoryGit(t, s.Root, "pull", "--ff-only", "origin", "main")
+	primarySearch(t, r, "bench", 0)
+	if !s.unblocked() || memoryGit(t, remote, "rev-list", "--count", "main") != "3" || strings.Contains(memoryGit(t, remote, "show", "main:guide.md"), "bench") {
+		t.Fatal("forget not reconciled")
+	}
+}
+
+func TestExplicitMemoryUnrelatedTurn(t *testing.T) {
+	r, remote := changeFixture(t)
+	s := r.Sources[0]
+	if got := admittedJob(t, r, "correct").apply(t.Context(), correctNote); got != "published_pending_local_sync" {
+		t.Fatal(got)
+	}
+	// Identical file bytes on a different history do not prove sync.
+	memoryWrite(t, filepath.Join(s.Root, "guide.md"), memoryGit(t, remote, "show", "main:guide.md")+"\n")
+	memoryGit(t, s.Root, "commit", "-am", "Independent edit")
+	r.snapshot(t.Context(), "", false)
+	if s.unblocked() {
+		t.Fatal("cleared withdrawal on a divergent branch")
+	}
 }
 
 func TestExplicitMemoryEdit(t *testing.T) {
@@ -125,6 +178,10 @@ func TestExplicitMemoryLostReply(t *testing.T) {
 	}
 	db.Close()
 	memoryGit(t, s.Root, "pull", "--ff-only", "origin", "main")
+	r.snapshot(t.Context(), "", false)
+	if s.unblocked() {
+		t.Fatal("turn preparation accepted an unconfirmed publication")
+	}
 	memoryGit(t, s.Root, "commit", "--allow-empty", "-m", "another writer")
 	memoryGit(t, s.Root, "push", "origin", "main")
 	r2, err := loadMemory(t.Context(), r.config)
@@ -176,6 +233,95 @@ func TestExplicitMemoryRealtime(t *testing.T) {
 	}
 }
 
+func TestMemoryEditAfterLookup(t *testing.T) {
+	for _, action := range []string{"correct", "forget"} {
+		t.Run(action, func(t *testing.T) { testChangeRealtime(t, action, "published_pending_local_sync") })
+	}
+}
+
+func TestMemoryEditPartialAtDelivery(t *testing.T) {
+	r, _ := changeFixture(t)
+	other := memoryStation(t, "other", "garden")
+	other.Kind = "git"
+	memoryGit(t, other.Root, "init", "-q", "-b", "main")
+	memoryGit(t, other.Root, "add", "guide.md")
+	memoryGit(t, other.Root, "commit", "-qm", "unrelated")
+	r = memoryFixture(t, r.Sources[0], other)
+	m := r.lookup("")
+	turn := memoryTurn{lookup: m, scope: &memoryScope{registry: r}, change: m.changeJob("op", "1"), intent: "forget"}
+	m.scope = turn.scope
+	result := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	turn.trackEdit("memory_search", result)
+	if turn.editMatch != 1 || len(m.negative) != 1 {
+		t.Fatal(result)
+	}
+	otherRoot := r.Sources[1].Root
+	if err := os.Rename(otherRoot, filepath.Join(t.TempDir(), "away")); err != nil {
+		t.Fatal(err)
+	}
+	if !m.verifyReply(t.Context(), result) || result["partial"] != true {
+		t.Fatal(result)
+	}
+	read := m.call(t.Context(), "memory_read", `{"match":1}`)
+	turn.trackEdit("memory_read", read)
+	if read["text"] != "red bench" || turn.editTarget != "" {
+		t.Fatal("partial coverage must permit reading only", read)
+	}
+}
+
+func TestMemoryEditRetiredPreamble(t *testing.T) {
+	ctx, retire := context.WithCancel(t.Context())
+	author := &baseAuthor{ctx: ctx, retire: retire, peer: &voiceAttachment{}}
+	p := &voiceAttachment{attachment: &attachment{session: &conversation{}, send: func(object) error { return nil }}, epoch: &deliveryEpoch{}}
+	g := &generation{origin: p, epoch: p.epoch, base: &baseDefinition{general: true, author: author}, stop: func() {}}
+	s := &voiceService{current: p, generation: g, operation: &voiceOperation{ctx: t.Context()}, events: make(chan any, 1)}
+	r, remote := changeFixture(t)
+	m := r.lookup("")
+	g.memory = &memoryTurn{scope: &memoryScope{registry: r}, lookup: m, change: m.changeJob("op", "1")}
+	g.tools.memoryAfterAudio = &dcsToolCall{Name: "memory_change", Arguments: addNote}
+	retire()
+	s.resumeToolAfterAudio(p)
+	s.workers.Wait()
+	if s.generation != nil || g.memory.pending || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
+		t.Fatal("retired proposal dispatched")
+	}
+}
+
+func TestMemoryEditIntentBoundary(t *testing.T) {
+	src := &memorySource{}
+	h := memoryHit{Match: 1, Target: "current", source: src}
+	for _, tc := range []struct {
+		name   string
+		result object
+	}{
+		{"partial", object{"matches": []memoryHit{h}, "partial": true}},
+		{"ambiguous", object{"matches": []memoryHit{h, h}}},
+		{"other", object{"matches": []memoryHit{{Match: 1, Target: "other", source: &memorySource{}}}}},
+	} {
+		turn := memoryTurn{lookup: &memoryLookup{}, scope: &memoryScope{}, change: &memoryJob{source: src}, intent: "forget"}
+		turn.trackEdit("memory_search", tc.result)
+		if turn.intent != "" {
+			t.Fatal(tc.name)
+		}
+	}
+	turn := memoryTurn{lookup: &memoryLookup{}, scope: &memoryScope{}, change: &memoryJob{source: src}}
+	if turn.searchArgs(`{"query":"bench","intent":"lookup"}`) != `{"query":"bench"}` || turn.intent != "" {
+		t.Fatal("ordinary lookup enabled a change")
+	}
+	turn.calls = 1
+	turn.searchArgs(`{"query":"bench","intent":"forget"}`)
+	if turn.intent != "" {
+		t.Fatal("late intent")
+	}
+	turn.scope.rememberTargets([]memoryHit{h})
+	turn.intent, turn.editTarget = "forget", "current"
+	for _, args := range []string{correctNote, addNote, forgetNote, `{"action":"forget","original":"red bench","target":"old","text":""}`, `{"action":"correct","original":"red bench","target":"current","text":"changed"}`} {
+		if turn.bindEdit(args) {
+			t.Fatal(args)
+		}
+	}
+}
+
 func testChangeRealtime(t *testing.T, args, want string) {
 	r, remote := changeFixture(t)
 	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
@@ -207,8 +353,60 @@ func testChangeRealtime(t *testing.T, args, want string) {
 	if !offered {
 		t.Fatal("missing initial offer")
 	}
+	lookup := args == "correct" || args == "forget"
+	if lookup {
+		for i, name := range []string{"memory_search", "memory_read"} {
+			arg := `{"match":1}`
+			if i == 0 {
+				arg = `{"query":"bench","intent":"` + args + `"}`
+			}
+			f.provider(object{"type": "response.created", "response": object{"id": name, "metadata": response["metadata"]}})
+			f.provider(object{"type": "response.done", "response": object{"id": name, "status": "completed", "output": []object{{"id": "item-" + name, "type": "function_call", "status": "completed", "call_id": "call-" + name, "name": name, "arguments": arg}}}})
+			item := f.wsCommand("conversation.item.create")["item"].(object)
+			response = f.wsCommand("response.create")["response"].(object)
+			edit := false
+			for _, tool := range response["tools"].([]any) {
+				n := tool.(object)["name"].(string)
+				if n == "memory_change" {
+					edit = true
+				}
+				if !memoryName(n) || n == "memory_observe" {
+					t.Fatal(n)
+				}
+			}
+			if edit != (i == 1) {
+				t.Fatal(item, response)
+			}
+			if i == 1 {
+				var read struct {
+					Citation memoryHit
+					Text     string
+				}
+				if json.Unmarshal([]byte(item["output"].(string)), &read) != nil || read.Citation.Target == "" || read.Text != "red bench" {
+					t.Fatal(item)
+				}
+				text := ""
+				if args == "correct" {
+					text = "blue bench"
+				}
+				raw, _ := json.Marshal(memoryEdit{Action: args, Target: read.Citation.Target, Original: read.Text, Text: text})
+				args = string(raw)
+			}
+		}
+	}
 	f.provider(object{"type": "response.created", "response": object{"id": "explicit", "metadata": response["metadata"]}})
 	f.provider(object{"type": "response.done", "response": object{"id": "explicit", "status": "completed", "output": []object{{"id": "item", "type": "function_call", "status": "completed", "call_id": "call", "name": "memory_change", "arguments": args}}}})
+	if lookup {
+		p.reply(5)
+		msg := expectSharedEvent(p, "conversation_event", snap, "2", "transcript")
+		if status := p.read("status"); status["reason"] != "operation_ended" || status["operation_id"] != nil {
+			t.Fatal(status)
+		}
+		if !strings.Contains(msg["text"].(string), want) || strings.Contains(memoryGit(t, remote, "show", "main:guide.md"), "red bench") {
+			t.Fatal(msg)
+		}
+		return
+	}
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	if !strings.Contains(item["output"].(string), want) {
 		t.Fatal(item)

@@ -49,16 +49,17 @@ func (ref memoryReference) valid() bool {
 }
 
 type memoryLookup struct {
-	scope      *memoryScope
-	incomplete bool
-	negative   []*memorySource
-	refs       map[*memorySource]memoryReference
-	registry   *memoryRegistry
-	sources    []*memorySource
-	left       memoryLimits
-	timeLeft   time.Duration
-	hits       []memoryHit
-	visited    map[*memorySource]bool
+	scope       *memoryScope
+	incomplete  bool
+	editBlocked bool
+	negative    []*memorySource
+	refs        map[*memorySource]memoryReference
+	registry    *memoryRegistry
+	sources     []*memorySource
+	left        memoryLimits
+	timeLeft    time.Duration
+	hits        []memoryHit
+	visited     map[*memorySource]bool
 }
 
 // Resolve each relevant source once before model input. Git reads keep
@@ -96,6 +97,9 @@ func (r *memoryRegistry) snapshot(parent context.Context, activity string, start
 			}
 			if dest, e := s.destination(ctx); e == nil {
 				ref.destination = s.repositoryKey(dest)
+				if !startup && err == nil && !s.unblocked() {
+					ref.reconcileSynced(ctx, dest)
+				}
 			}
 		}
 		if err == nil && ref.valid() {
@@ -501,6 +505,13 @@ func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev strin
 // The writer can be delayed after the lookup worker returns. Validate
 // the exact versions in this reply immediately before model input.
 func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
+	// A complete search can become partial at delivery. Keep independent
+	// reads available without letting later reads restore edit eligibility.
+	defer func() {
+		if result["partial"] == true || result["error"] != nil {
+			m.editBlocked = true
+		}
+	}()
 	if !m.registry.current() {
 		clear(result)
 		return false

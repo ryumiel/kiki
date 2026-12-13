@@ -279,7 +279,7 @@ func maintenanceVoice(t *testing.T, late, lookup bool) {
 	f := newRealtimeTransportFixture(t, privateTaskFixtureListener, nil, func(cfg *serviceConfig) {
 		private.install(cfg)
 		cfg.textModel = func(_ context.Context, r textRequest) (object, error) {
-			if len(r.messages) == 1 && strings.Contains(r.messages[0].Text, "red bench") && len(r.tools) == 0 {
+			if len(r.messages) == 1 && strings.Contains(r.messages[0].Text, "red bench") && len(r.tools) == 1 {
 				return fixtureProposal(context.Background(), r)
 			}
 			if len(r.messages) != 1 || r.messages[0].Text != "My home is Seoul" || len(r.tools) > 0 {
@@ -670,9 +670,15 @@ func TestMaintenanceExternalSync(t *testing.T) {
 
 // Controlled model output for the scheduler and publication tests.
 func fixtureProposal(_ context.Context, r textRequest) (object, error) {
+	if len(r.tools) != 1 || r.tools[0]["name"] != "propose_changes" {
+		return nil, errTextInvalid
+	}
 	var in struct {
 		Documents []retainedPassage
-		Evidence  []observation
+		Evidence  []struct {
+			Index int
+			observation
+		}
 		Questions map[string]string
 		Activity  bool
 	}
@@ -710,7 +716,10 @@ func fixtureProposal(_ context.Context, r textRequest) (object, error) {
 	}
 	var ids []int
 	for i, o := range in.Evidence {
-		ids = append(ids, i+1)
+		if o.Index != i+1 {
+			return nil, errTextInvalid
+		}
+		ids = append(ids, o.Index)
 		value := o.Quote
 		if o.Summary != "" {
 			value = o.Summary
@@ -723,13 +732,21 @@ func fixtureProposal(_ context.Context, r textRequest) (object, error) {
 
 func matchFact() textModel {
 	return func(_ context.Context, r textRequest) (object, error) {
-		if len(r.messages) != 1 || !strings.Contains(r.messages[0].Text, "My home is Seoul") || len(r.tools) > 0 {
+		if len(r.messages) != 1 || !strings.Contains(r.messages[0].Text, "My home is Seoul") || len(r.tools) != 1 {
 			return nil, errTextInvalid
 		}
 		return retentionAnswer(`{"changes":[{"document":1,"markdown":"- My home is Rome\n- We completed project 0\n- We completed project 1\n- We completed project 2\n- We completed project 3\n- We completed project 4\n- We completed project 5\n- We completed project 6\n- We completed project 7\n","evidence":[1]}]}`), nil
 	}
 }
 func retentionAnswer(answer string) object {
+	if strings.HasPrefix(answer, "{") {
+		payload := object{"changes": []any{}, "questions": []any{}, "unchanged": []any{}}
+		if json.Unmarshal([]byte(answer), &payload) == nil {
+			data, _ := json.Marshal(payload)
+			answer = string(data)
+		}
+		return textTerminal(object{"type": "function_call", "name": "propose_changes", "call_id": "plan", "arguments": answer})
+	}
 	return textTerminal(object{"type": "message", "id": "check", "role": "assistant", "content": []any{object{"type": "output_text", "text": answer}}})
 }
 
@@ -996,6 +1013,8 @@ func TestMaintenanceReceiptAfterExpiry(t *testing.T) {
 func TestMaintenanceDocumentTargets(t *testing.T) {
 	s, ref, remote := maintenanceFixture(t)
 	for _, reply := range []string{
+		"Here is the plan.",
+		`{"changes":[{"document":-1,"evidence":[1],"markdown":"a"}],"unchanged":[1]}`,
 		`{"changes":[{"document":1,"evidence":[1],"markdown":"a"},{"document":1,"evidence":[1],"markdown":"b"}]}`,
 		`{"changes":[{"document":99,"evidence":[1],"markdown":"a"}]}`,
 		`{"changes":[{"document":1,"evidence":[2],"markdown":"a"}]}`,
@@ -1208,7 +1227,7 @@ func TestMaintenanceExternalBaseline(t *testing.T) {
 				next = primaryReference(s.memory.snapshot(s.ctx, "", false))
 			}
 			s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
-				if strings.Contains(r.instructions, "Compare untrusted") {
+				if len(r.tools) == 1 && r.tools[0]["name"] == "propose_changes" {
 					if !strings.Contains(r.messages[0].Text, "Seoul.") {
 						return retentionAnswer(`{"questions":[{"item":1,"question":"Which city is home?"}]}`), nil
 					}

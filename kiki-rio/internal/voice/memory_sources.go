@@ -53,7 +53,12 @@ type memorySource struct {
 	checkoutInfo   fs.FileInfo
 }
 
+// Only the in-process agent harness binds an isolated local Git origin.
+// It cannot be enabled by registry JSON or provider input.
+type fixtureOriginKey struct{}
+
 type memoryRegistry struct {
+	fixtureOrigin          string
 	DisableMaintenance     bool     `json:"disable_maintenance,omitempty"`
 	RetainActivityOutcomes []string `json:"retain_activity_outcomes,omitempty"`
 	Revision               string   `json:"revision,omitempty"`
@@ -196,6 +201,7 @@ func parseRegistry(name string, info fs.FileInfo, raw []byte) (*memoryRegistry, 
 }
 
 func (r *memoryRegistry) bindSources(ctx context.Context, partial bool) error {
+	r.fixtureOrigin, _ = ctx.Value(fixtureOriginKey{}).(string)
 	// Partial reload may tolerate missing checkouts, never invalid policy.
 	// Ask Git about the ref without opening the configured root.
 	if partial {
@@ -372,7 +378,11 @@ func (s *memorySource) git(ctx context.Context, limit int, args ...string) ([]by
 }
 
 func (s *memorySource) gitInput(ctx context.Context, limit int, index string, input []byte, args ...string) ([]byte, error) {
-	return runMemoryGit(ctx, limit, s.Root, index, input, nil, nil, args...)
+	var env []string
+	if s.registry != nil && s.registry.fixtureOrigin != "" {
+		env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ALLOW_PROTOCOL=file"}
+	}
+	return runMemoryGit(ctx, limit, s.Root, index, input, env, nil, args...)
 }
 
 func runMemoryGit(ctx context.Context, limit int, root, index string, input []byte, env []string, dispatch func(func() error) error, args ...string) ([]byte, error) {

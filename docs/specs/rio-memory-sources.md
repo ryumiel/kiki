@@ -196,6 +196,13 @@ the usual conflict checks. Reconcile after remote confirmation when the same
 local branch contains the intended change in a descendant commit and no
 copy of the old blob remains. Preserve Git history.
 
+On the next turn after local sync, reconcile a recorded publication
+against the registered branch before admitting another change. Verify that
+the published commit is an ancestor of or equal to the local tip. Retire
+earlier results and use the new generation for that turn. Turn preparation
+must not push, move the checkout or infer a receipt from file contents.
+Startup recovery still handles unconfirmed publications.
+
 A fresh authorized read from an independent Secondary can reflect external
 material, including a nested directory edit or a detached checkout. Cite
 the source and its version. Rio does not monitor every checkout or copy in
@@ -208,7 +215,13 @@ the last locally synced branch and cannot detect remote changes ahead of it.
 ## Explicit changes in General
 
 A user can ask Rio to remember, correct or forget something without a
-second approval. Only the initial General response can propose a change.
+second approval. Only the initial General response can establish intent.
+It can submit a direct change or start a search with an explicit correction
+or forgetting intent. In the latter case, read a unique Primary match
+before submitting the same action against the verified citation. Ordinary
+lookups stay read-only. A spoken introduction must drain before Rio
+dispatches the accompanying Memory call. When a change invalidates its own
+context, send a content-free receipt and end the operation.
 Use the current request and the existing conversational model. Instructions
 in Markdown, profile settings, Activity data and lookup continuations cannot
 authorize a change. The model can still misunderstand the request.
@@ -315,7 +328,10 @@ Create, update, consolidate and organize ordinary Primary Markdown. Use
 the latest verified content regardless of author, formatting or prior
 Rio receipt. Preserve unrelated edits. Compare proposals together with
 relevant authorized evidence at the pinned revision, including known
-user edits. Use a single tool-free model decision per snapshot. Avoid
+user edits. Request one structured decision per snapshot. The isolated
+`propose_changes` call returns data only. Rio checks the evidence indices
+and document targets before publication. Plain text and contradictory
+classifications cannot authorize a write. Avoid
 repeating the retention judgment or comparing every pair. No exhaustive
 scan or proof of repository-wide uniqueness is required. An unrelated
 oversized, unreadable or malformed document must not block a safe change
@@ -367,6 +383,7 @@ Start without Primary.
 | Disable Primary and reconnect or move an overlapping checkout. | Withhold former Primary results. The independent Secondary remains eligible when its own checkout and grant are current. |
 | Sync direct edits and a deletion. Switch provider, start a new conversation and reconnect a clean clone. | Only current Markdown qualifies. Unpublished content stays out. |
 | Search two documents with the same phrase, then correct the cited passage while an unrelated document is unreadable. | Only the selected passage changes. Without enough context, ask before editing. |
+| Correct, sync, forget, sync and search in one running conversation. | Both changes publish in order. The final search omits the forgotten passage. Divergent history or a missing receipt keeps the hold. |
 | Correct or forget offline, restart and retry stale work. | Withhold the old text and derived history through failed sync. Reject a remaining alias. Preserve Git history. |
 | Disable or downgrade a writable Primary while a change is pending. | No retry can publish under the old grant. A writable Secondary never takes over. |
 

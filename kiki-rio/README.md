@@ -358,8 +358,8 @@ completion and its public purpose. It excludes private data and raw results.
 
 Try “I hope to fly mainly on weekends. What time is it?” After sync,
 check the configured branch for a tentative plan. The conversation model
-selects durable evidence and proposes complete Markdown in one tool-free
-request per snapshot. It decides how to preserve your edits, consolidate
+selects durable evidence and proposes complete Markdown in one structured
+response per snapshot. It decides how to preserve your edits, consolidate
 notes and ask about material conflicts. Review its wording in Git history.
 Rio filters inputs, enforces permissions and budgets, and checks both the
 base and pending changes. It discards stale proposals and can reconsider
@@ -388,15 +388,17 @@ database even when Rio is stopped. Rio keeps unpublished explicit commits under
 Keep those refs private. Avoid mirror pushes from this checkout.
 
 Try “Remember that I like blue boats”, then sync the checkout and ask
-“Change ‘blue boats’ to ‘green boats’”. After sync and restart, try
+“Change ‘blue boats’ to ‘green boats’”. After syncing again, try
 “Forget ‘green boats’”. If two notes share the same words,
 refer to the earlier search result or name the title or section. Rio asks
 which passage you mean if the context still leaves several possibilities.
 A published change reaches recall through your normal external sync.
-After a correction or removal, sync the branch and restart Rio to check
-the original commit and clear suppression. If the remote was offline,
-restore connectivity and restart with the same registration. Rio checks
-the remote before sending an undispatched change. If a change stays held,
+After a published correction or removal, sync the branch. On the next
+turn Rio checks the saved publication receipt against the local history
+and clears suppression when the change is verified. You can then correct
+or forget another passage without restarting Rio. If the remote was offline
+or confirmation was lost, restore connectivity and restart with the same
+registration. Rio checks the remote before sending an undispatched change. If a change stays held,
 compare the remote history and local branch before taking further action.
 Do not delete recovery records or force-push to bypass a conflict.
 
@@ -555,6 +557,87 @@ See the [v3 protocol](../docs/ipc/rio-voice-v3.md) and
 
 CI checks formatting with `gofmt -l .` (empty output), builds and tests the module on
 Windows and macOS, and runs fresh race tests on macOS.
+
+### Agent-driven General conversations
+
+Build the [test driver](internal/voice/agent_harness_test.go) from
+`kiki-rio/`. It runs the Go voice service with an in-process shared v3
+attachment and a software playback sink. It exercises actual utterance
+admission, provider sessions, Memory tools and Supporting Tasks. Pairing,
+microphone capture and physical playback remain separate checks.
+
+```powershell
+go test -count=1 ./internal/voice -run '^TestAgent'
+go test -c -o "$env:TEMP/rio-agent.exe" ./internal/voice
+$env:RIO_AGENT = '1'
+& "$env:TEMP/rio-agent.exe" '-test.run=^TestRioAgent$' '-test.timeout=15m'
+```
+
+Keep the process open. Write one UTF-8 JSON object per line to stdin and
+read one reply per command. The Go runner prints its own final PASS or FAIL
+after shutdown. Check each reply's `ok` and `error` fields independently.
+This Windows example uses local speech synthesis and the keyless deterministic PCM
+fixture. The fixture exercises transport only.
+
+```jsonl
+{"command":"start","provider":"fixture"}
+{"command":"say","text":"What color is the lobby bench?"}
+{"command":"wait-idle"}
+{"command":"status"}
+{"command":"new-conversation"}
+{"command":"restart"}
+{"command":"stop"}
+```
+
+On any supported host, replace `text` with `pcm` containing base64-encoded
+24 kHz mono signed 16-bit little-endian samples without a WAV header.
+Limit input to 20 seconds or less. Windows text uses the default desktop
+voice and accepts up to 512 UTF-8 bytes. Check the pilot transcript for
+recognition errors.
+
+For a paid trial, **before launching** set `RIO_AGENT_LIVE=1` and configure
+the selected [provider](#protected-openai-and-grok-general). Use only
+synthetic data. Start with `{"command":"start","provider":"openai"}`
+or select `grok`. Live runs stay outside normal CI. Each process allows
+16 utterances, six session starts including restarts and new conversations,
+and 48 response or background model dispatches. Set spending limits on
+the provider account as well. Dispatch counts do not measure currency.
+
+Each process owns a fresh writable `primary` with a fictional station guide
+and a bare `remote`. Record both paths from the reply. A new conversation
+resets shared history. Restart rebuilds the service in process.
+`{"command":"switch-provider","provider":"grok"}` rebuilds it with the
+other adapter. All three keep the test repositories. Inspect them before
+stop or EOF removes them. After an operation failure, inspect Git before
+starting again. Never resend an uncertain write automatically.
+
+#### Memory trial
+
+1. Ask Rio to remember a fictional project name. Record the pilot and Rio
+   transcripts, tool names and statuses. Wait for idle after each turn.
+   `Busy` includes pending observation verification and queued maintenance.
+   `Maintenance` gives the last background outcome in this service and
+   `SyncPending` reflects maintenance awaiting a local revision.
+2. Independently compare `git -C <remote> log -1 -p main` with
+   `git -C <primary> rev-parse main`. To sync a clean test checkout, run
+   `git -C <primary> pull --ff-only origin main` and inspect the Markdown.
+   A spoken promise, a queued job, a remote commit and local recall are
+   distinct observations. A published correction or removal can end the
+   operation with a transcript receipt and `operation_ended: true`. The
+   next utterance starts a new operation within the same start budget.
+   Sync the published commit before requesting another correction or
+   removal. Keep the service and conversation running for this check.
+3. Recall the fact after a new conversation and a restart. Correct it,
+   then ask Rio to forget it. Repeat the Git checks and verify recall
+   after each sync. Compare the same synced facts across providers.
+4. Mention a durable project decision naturally. Contrast it with a
+   one-off preference and an explicit request to avoid retention. Inspect
+   the resulting commits and record model selection separately from
+   whether Rio enforced permissions and published the intended changes.
+5. Edit the guide in a separate clone of the temporary remote, commit
+   and push to its main branch. Sync the test Primary, then ask about
+   the changed detail in a fresh conversation. Record provider failures,
+   ambiguous requests and skipped cases explicitly.
 
 ### Windows race detector
 

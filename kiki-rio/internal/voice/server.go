@@ -32,6 +32,9 @@ const (
 )
 
 type serviceConfig struct {
+	observeMemoryResult       func(name, status string)
+	observePreamble           func(bool)
+	observeVoiceStep          func(busy, syncPending bool, maintenanceResult string)
 	maintenanceCheckpoint     func(string)
 	textModel                 textModel
 	clientPolicy              bool
@@ -609,6 +612,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		}
 	})
 	for {
+		var completedMaintenance string
 		var expired <-chan time.Time
 		if s.generation != nil {
 			expired = s.generation.deadline
@@ -808,6 +812,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				}
 			case maintenanceResult:
 				s.finishMaintenance(e)
+				completedMaintenance = e.status
 			case *memoryRegistry:
 				if e.current() {
 					s.maintenance.stop()
@@ -860,6 +865,11 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		s.advanceTimerSpeech()
 		s.syncClientActivityMedia()
 		s.publishSharedState()
+		if observe := s.config.observeVoiceStep; observe != nil {
+			busy := s.input != nil || s.generation != nil || s.pilot != nil && s.pilot.selection != nil ||
+				s.maintenance.running != nil || s.maintenance.pending != nil
+			observe(busy, s.maintenance.awaiting != "", completedMaintenance)
+		}
 		if observe := s.config.afterVoiceStep; observe != nil {
 			observe(s.current != nil, s.current != nil && s.current.ready && !s.admissionBlocked())
 		}
@@ -3242,27 +3252,34 @@ func (s *voiceService) onProvider(f providerFact) {
 		if !g.progress.finishPart(f.part) {
 			return
 		}
-	case factRioConversationTool:
-		if f.tool == nil || g.progress.part.item != "" || g.progress.terminal {
-			s.lose()
-			return
-		}
-		if f.memoryCall {
-			s.startMemory(g, f.tool)
-			return
-		}
-		if g.memory != nil && g.memory.calls > 0 {
-			s.lose()
-			return
-		}
-		s.dispatchRioConversationTool(g, f.tool)
-		return
-	case factDeviceClock, factScopedTool:
+	case factRioConversationTool, factDeviceClock, factScopedTool:
 		if f.kind == factScopedTool && g.clientTurn != nil {
 			s.admitClientActivityTool(g, f.tool)
 			return
 		}
-		if f.kind == factDeviceClock {
+		if f.kind == factRioConversationTool {
+			if f.tool == nil || g.progress.terminal || g.progress.part != f.part {
+				s.lose()
+				return
+			}
+			if !f.memoryCall {
+				if f.part.item != "" || (g.memory != nil && g.memory.calls > 0) {
+					s.lose()
+					return
+				}
+				s.dispatchRioConversationTool(g, f.tool)
+				return
+			}
+			if f.part.item == "" {
+				s.startMemory(g, f.tool)
+				return
+			}
+			if !g.tools.available() {
+				s.lose()
+				return
+			}
+			g.tools.memoryAfterAudio = f.tool
+		} else if f.kind == factDeviceClock {
 			if g.progress.terminal {
 				return
 			}
@@ -3338,6 +3355,9 @@ func (s *voiceService) onProvider(f providerFact) {
 		}
 		// Shared peers display the ordered record, while the existing media
 		// queue still delivers completion independently.
+		if observe := s.config.observePreamble; observe != nil {
+			observe(g.tools.waitingForAudio())
+		}
 		transcript := completion.transcript
 		if p.shared {
 			completion.transcript = nil
@@ -3395,15 +3415,24 @@ func (s *voiceService) resumeToolAfterAudio(p *voiceAttachment) {
 	if g == nil || g.origin != p || g.epoch != p.epoch || !g.tools.waitingForAudio() {
 		return
 	}
+	// The registered author can leave while a different peer plays the preamble.
+	if g.tools.memoryAfterAudio != nil && g.base != nil && !g.base.author.active() {
+		s.settleRetiredBaseResponse(g, true)
+		return
+	}
 	// The continuation owns a new output. Wait for the previous output to drain
 	// so its response and part remain available for interruption and retirement.
+	memory := g.tools.memoryAfterAudio
+	g.tools.memoryAfterAudio = nil
 	call, clockCall := g.tools.drainAudio()
 	// The pilot item belongs to the discussion already heard in the first output.
 	g.dcsInputItem = ""
 	g.progress = responseProgress{}
 	g.dcsTerminalItems = nil
 	p.delivery = nil
-	if call != nil {
+	if memory != nil {
+		s.startMemory(g, memory)
+	} else if call != nil {
 		s.dispatchDCSTool(g, call)
 	} else {
 		s.dispatchDeviceClock(g, clockCall)

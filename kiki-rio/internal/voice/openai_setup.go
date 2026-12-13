@@ -242,7 +242,10 @@ type personalSessionConfig struct {
 func expectedPersonalSession() personalSessionConfig {
 	cfg := personalSessionConfig{
 		Type: "realtime", Model: personalModel,
-		Tools: []json.RawMessage{},
+		// An empty instruction may be replaced by provider defaults. Keep
+		// the session neutral and verify its exact echo before admission.
+		Instructions: "Follow the instructions provided for each response.",
+		Tools:        []json.RawMessage{},
 	}
 	format := personalAudioFormat{Type: "audio/pcm", Rate: personalRate}
 	cfg.Audio.Input.Format = format
