@@ -308,10 +308,37 @@ selection. A prefix selects one subtree. For a checkout, install Git with
 `--no-lazy-fetch` support on the host path. Rio requires that option to
 keep object reads local. Use an independent object store without linked
 directories, linked object files or Git alternates. Rio reads the local
-HEAD commit and ignores uncommitted edits. A `primary` entry only reserves
-a Git root. Duplicate or overlapping registrations fail startup. Replace
-the configuration file atomically and restart Rio to apply new registrations.
+HEAD commit for ordinary Git sources and ignores uncommitted edits.
+Use a unique ID for each registration and at most one Primary. Rio warns
+once at startup about shared material, including nested or linked checkouts.
+Each ID keeps its own permissions. Disabling one leaves other registrations
+eligible. Removing an entry preserves its files and Git history. Replace the
+configuration file atomically and restart Rio to apply new registrations.
 Replacement withdraws the running registry.
+
+To recall long-term memories, add one entry to `sources` like this one.
+
+```json
+{ "id": "personal", "kind": "primary", "root": "/srv/personal", "branch": "main" }
+```
+
+Use a full checkout and supply the short local branch name. A missing
+branch setting keeps an old reservation unreadable. Leave out `activity` and
+`prefix` on Primary. Sync externally to pick up changes from another host.
+Rio asks Git for local commits at startup and each turn. A branch update
+takes effect next turn. In-flight replies use the original commit. A failed
+sync leaves the last verifiable local commit available within current grants
+and recovery limits. An unavailable branch prevents recall.
+
+Set `disabled` to `true` to retain a registration without access. The
+default is enabled. Set `permission` to `read_only` (default) or explicitly
+grant `read_write`. Lookup never writes. Only a writable, enabled Primary
+is eligible for autonomous maintenance. Preserve `rio-primary-pending.json`
+in the common Git directory during recovery. A pending withdrawal blocks
+Primary until verified reconciliation. Keep `rio-memory-generation` in the
+same Git directory. This opaque local value invalidates older results from
+shared checkouts when the hold clears. A fresh clone cannot recover local
+unpublished changes.
 
 The example shows the defaults. Omit any limits to use their defaults.
 Calls include retries and follow-ups. Set `calls` to 3 for a shorter

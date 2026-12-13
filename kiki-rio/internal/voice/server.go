@@ -71,6 +71,7 @@ type serviceConfig struct {
 	beforeProviderFact       func(context.Context, providerFact)
 	inputNow                 func() time.Time
 	writerSettled            func(net.Conn)
+	beforeWriterFinal        func()
 	afterWriterFinal         func(*deliveryState)
 	correctionNow            func() time.Time
 	correctionTimer          func(time.Duration) (<-chan time.Time, func())
@@ -259,6 +260,11 @@ type voiceAttachment struct {
 
 type acceptedPeer struct{ net.Conn }
 type listenerEnd struct{ error }
+type memoryPreparation struct {
+	ctx   context.Context
+	peer  *voiceAttachment
+	ready chan memorySnapshot
+}
 type readCommand struct {
 	peer *voiceAttachment
 	cmd  command
@@ -275,6 +281,10 @@ type writerBusySent struct {
 	op   *voiceOperation
 }
 type writerFence struct{ epoch *deliveryEpoch }
+type memoryOutputExpired struct {
+	peer  *voiceAttachment
+	state *deliveryState
+}
 type writerFinal struct {
 	peer  *voiceAttachment
 	state *deliveryState
@@ -324,6 +334,7 @@ type providerWriteFailure struct {
 }
 
 type inputLease struct {
+	memoryPins       memorySnapshot
 	general          *general.Snapshot
 	feedback         *feedbackAdmission
 	generalExchange  uint64
@@ -520,6 +531,9 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		if err != nil {
 			return err
 		}
+		if registry != nil && len(registry.overlaps) > 0 {
+			log.Printf("warning: memory sources share material %v", registry.overlaps)
+		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	s := &voiceService{memory: registry,
@@ -652,6 +666,17 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 					return nil
 				}
 				return e.error
+			case memoryPreparation:
+				// Let the connection reader preserve input order while Git runs
+				// outside the voice owner and provider delivery loops.
+				registry, activity := s.memory, s.activities.selection.id
+				if registry == nil || e.peer != s.current || !e.peer.hello || s.config.mode != "general" {
+					e.ready <- memorySnapshot{}
+					continue
+				}
+				if e.ctx.Err() == nil {
+					s.launch(func() { e.ready <- registry.snapshot(e.ctx, activity, false) })
+				}
 			case readCommand:
 				s.handleReadCommand(e)
 			case deviceReadExpired:
@@ -728,6 +753,8 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				if s.current == e.peer && s.operation == e.op && e.peer.retireAfterBusy == e.op {
 					s.detach(e.peer)
 				}
+			case memoryOutputExpired:
+				s.retireMemoryOutput(e)
 			case writerFinal:
 				if s.config.afterWriterFinal != nil {
 					s.config.afterWriterFinal(e.state)
@@ -971,13 +998,6 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 	}
 
 	if cmd.kind == "utterance_start" && s.operation != nil && cmd.data["operation_id"] == s.state.id {
-		if !s.operation.memoryContext.valid() {
-			if p.reply(cmd, "not_ready", "operation_ended") != nil {
-				s.detach(p)
-			}
-			s.lose()
-			return
-		}
 		if reason := s.voiceDefinitionBlock(p); reason != "" {
 			if p.reply(cmd, "not_ready", reason) != nil {
 				s.detach(p)
@@ -1125,8 +1145,33 @@ func (s *voiceService) attach(conn net.Conn) bool {
 	return true
 }
 
+// Preserve wire order without spending the lookup budget in the decoder.
+// The native peer can send End during a press and waits seven seconds.
+func (s *voiceService) prepareMemory(p *voiceAttachment) memorySnapshot {
+	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
+	defer cancel()
+	ready := make(chan memorySnapshot, 1)
+	if s.post(ctx, memoryPreparation{ctx: ctx, peer: p, ready: ready}) {
+		select {
+		case pins := <-ready:
+			if ctx.Err() == nil {
+				return pins
+			}
+		case <-ctx.Done():
+		}
+	}
+	// Nil would trigger a second snapshot during admission or history replay.
+	return memorySnapshot{}
+}
+
 func (s *voiceService) readAttachment(p *voiceAttachment, shared bool) {
 	err := s.config.relayPayload.readVoiceCommands(p.conn, shared, s.config.clientPolicy, func(c command) bool {
+		if s.memory != nil && (c.kind == "start" || c.kind == "utterance_start") {
+			c.memoryPins = s.prepareMemory(p)
+			if s.ctx.Err() != nil {
+				return false
+			}
+		}
 		if !s.post(s.ctx, readCommand{p, c}) {
 			return false
 		}
@@ -1278,6 +1323,11 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			continue
 		}
 		if !item.memory.valid() {
+			// The generation can finish before its queued completion. The
+			// client cannot drain playback without output_done or an abort.
+			if item.completed != nil && !s.post(s.ctx, memoryOutputExpired{p, item.completed}) {
+				return s.ctx.Err()
+			}
 			continue
 		}
 		if item.turn != nil && item.turn.revoked.Load() {
@@ -1290,12 +1340,22 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			continue
 		}
 		if item.transcript != nil {
+			// End can revoke playback during filesystem-backed memory checks.
+			if item.epoch.revoked.Load() {
+				continue
+			}
 			if err := writeMessage(p.conn, item.transcript, voiceWriteTimeout); err != nil {
 				return err
 			}
 			// A stop may have retired the output while the transcript write
 			// was in flight. The final frame requires its own fence check.
 			if item.epoch.revoked.Load() {
+				continue
+			}
+			if !item.memory.valid() {
+				if item.completed != nil && !s.post(s.ctx, memoryOutputExpired{p, item.completed}) {
+					return s.ctx.Err()
+				}
 				continue
 			}
 			if d := item.completed; d != nil && d.activityOutput != nil && !d.activityOutput.authorized() {
@@ -1316,6 +1376,12 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			}
 			if !item.sharedMemory.valid() {
 				item.message["event"] = expiredMemoryTranscript(item.message["event"].(object))
+			}
+			if before := s.config.beforeWriterFinal; item.completed != nil && before != nil {
+				before()
+			}
+			if item.epoch != nil && item.epoch.revoked.Load() {
+				continue
 			}
 			if err := s.writeDeliveryMessage(p, item.message); err != nil {
 				return err
@@ -2051,6 +2117,14 @@ func (s *voiceService) reserveGeneration(token uint64, p *voiceAttachment) *gene
 }
 
 func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
+	// A busy or stale request cannot retire the preceding turn's playback.
+	// grantInput runs only after media and utterance checks have succeeded.
+	if s.operation != nil && !s.operation.memoryContext.reusable(c.memoryPins) {
+		s.end()
+		p.resetMedia()
+		p.admissionFailure = "operation_ended"
+		return false
+	}
 	if s.voiceDefinitionBlock(p) != "" {
 		return false
 	}
@@ -2079,7 +2153,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	s.nextToken++
 	routing, _ := c.data["context"].(map[string]any)
 	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch,
-		general: captured, routing: routing, base: base, activityRevision: s.activities.selectionRevision}
+		memoryPins: c.memoryPins, general: captured, routing: routing, base: base, activityRevision: s.activities.selectionRevision}
 	if base != nil && base.general && p.capabilityAccess() {
 		s.input.clock = p.deviceClock()
 	}
@@ -3330,6 +3404,13 @@ func (s *voiceService) prepareDCSOutputRetirement(p *voiceAttachment) {
 		// Enqueuing an abort or fence can fail on a full queue. The same
 		// registered epoch is then settled by the attachment writer exit.
 		s.fences[p.epoch] = p
+	}
+}
+
+func (s *voiceService) retireMemoryOutput(e memoryOutputExpired) {
+	p := e.peer
+	if s.current == p && s.operation != nil && p.output != 0 && p.delivery == e.state && p.epoch == e.state.mediaEpoch {
+		s.withdrawDCSOutput(p)
 	}
 }
 
