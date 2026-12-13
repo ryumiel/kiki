@@ -501,11 +501,13 @@ func TestMaintenanceExternalEdit(t *testing.T) {
 func TestMaintenanceDedupCapacity(t *testing.T) {
 	s, ref, _ := maintenanceFixture(t)
 	s.resumeMaintenance(ref)
+	prior := observation{Topic: "work", Quote: "We designed a garden", Status: "new"}
+	s.maintenance.seen[evidenceKey(ref, prior, nil)] = true
 	for i := range 64 {
 		s.maintenance.seen[fmt.Sprint(i)] = true
 	}
 	fresh := observation{Topic: "park", Quote: "I designed the park", Status: "new"}
-	if !s.scheduleObservation(ref, fresh, nil) || s.scheduleObservation(ref, fresh, nil) {
+	if !s.scheduleObservation(ref, fresh, nil) || s.scheduleObservation(ref, fresh, nil) || s.scheduleObservation(ref, prior, nil) {
 		t.Fatal("lost admission or duplicate")
 	}
 	maintenanceDone(t, s, changePublished)
@@ -536,7 +538,7 @@ func TestMaintenanceExternalSync(t *testing.T) {
 		}
 		return retentionAnswer("independent"), nil
 	}
-	s.scheduleObservation(ref, observation{Topic: "stale", Quote: "stale", Status: "new"}, nil)
+	s.scheduleObservation(ref, observation{Topic: "garden", Quote: "I designed the garden", Status: "new"}, nil)
 	result := (<-s.events).(maintenanceResult)
 	if result.status != changePublished {
 		t.Fatal(result.status)
@@ -556,7 +558,7 @@ func TestMaintenanceExternalSync(t *testing.T) {
 		t.Fatal("lost current evidence")
 	}
 	maintenanceDone(t, s, changePublished)
-	if doc := memoryGit(t, remote, "show", "main:"+observationPath); doc != "- My **home** is Paris\n- I designed the park" {
+	if doc := memoryGit(t, remote, "show", "main:"+observationPath); doc != "- My **home** is Paris\n- I designed the garden\n- I designed the park" {
 		t.Fatal(doc)
 	}
 }
@@ -574,7 +576,7 @@ func matchFact(status string) textModel {
 		if len(r.messages) != 1 || !strings.Contains(r.messages[0].Text, "My home is Seoul") || len(r.tools) > 0 {
 			return nil, errTextInvalid
 		}
-		return retentionAnswer(`["replace:1:1"]`), nil
+		return retentionAnswer(`["replace:1:1:My home is Seoul"]`), nil
 	}
 }
 func retentionAnswer(answer string) object {
@@ -960,7 +962,7 @@ func TestMaintenanceExternalBaseline(t *testing.T) {
 			next := primaryReference(s.memory.snapshot(s.ctx, "", false))
 			edit := func() {
 				memoryGit(t, root, "mv", observationPath, "profile.md")
-				memoryWrite(t, filepath.Join(root, "profile.md"), "# Personal\n\n* My home is Seoul.\n\nUnrelated paragraph.\n")
+				memoryWrite(t, filepath.Join(root, "profile.md"), "# Personal\n\n* My home is Seoul. My favorite book is Dune.\n\nUnrelated paragraph.\n")
 				memoryGit(t, root, "commit", "-am", "Formatting and punctuation")
 				memoryGit(t, root, "push", "origin", "main")
 			}
@@ -989,7 +991,7 @@ func TestMaintenanceExternalBaseline(t *testing.T) {
 					if !strings.Contains(r.messages[0].Text, "Seoul.") {
 						return retentionAnswer(`["note:1:1"]`), nil
 					}
-					return retentionAnswer(`["replace:1:3"]`), nil
+					return retentionAnswer(`["replace:1:3:My home is Seoul"]`), nil
 				}
 				return retentionAnswer("independent"), nil
 			}
@@ -1002,7 +1004,7 @@ func TestMaintenanceExternalBaseline(t *testing.T) {
 				close(release)
 			}
 			maintenanceDone(t, s, changePublished)
-			if doc := memoryGit(t, remote, "show", "main:profile.md"); doc != "# Personal\n\n* My home is Rome\n\nUnrelated paragraph." {
+			if doc := memoryGit(t, remote, "show", "main:profile.md"); doc != "# Personal\n\n* My home is Rome. My favorite book is Dune.\n\nUnrelated paragraph." {
 				t.Fatal(doc)
 			}
 			if parent := memoryGit(t, remote, "show", "main^:profile.md"); !strings.Contains(parent, "Seoul.") {
@@ -1067,4 +1069,90 @@ func TestMaintenanceScopedWithdrawal(t *testing.T) {
 	if !strings.Contains(memoryGit(t, remote, "show", "main:"+observationPath), "red bench") {
 		t.Fatal("missing fresh evidence")
 	}
+}
+func TestMaintenancePendingQuestions(t *testing.T) {
+	s, ref, _ := maintenanceFixture(t)
+	s.resumeMaintenance(ref)
+	s.maintenance.conflict = ref
+	s.maintenance.conflicts = map[string]memoryConflict{}
+	for i := range maintenanceNotes {
+		s.maintenance.conflicts[fmt.Sprint(i)] = memoryConflict{Alternatives: []string{"A", "B"}}
+	}
+	if !s.scheduleObservation(ref, observation{Topic: "garden", Quote: "I designed a garden", Status: "new"}, nil) {
+		t.Fatal("unrelated evidence blocked")
+	}
+	maintenanceDone(t, s, changePublished)
+}
+
+func TestMaintenanceNestedWithdrawal(t *testing.T) {
+	r, _ := changeFixture(t)
+	p := r.Sources[0]
+	nested := filepath.Join(p.Root, "notes")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(nested, "profile.md")
+	memoryWrite(t, file, "Old profile\n")
+	memoryGit(t, p.Root, "add", "notes/profile.md")
+	memoryGit(t, p.Root, "commit", "-m", "Profile")
+	r = memoryFixture(t, p, &memorySource{ID: "notes", Kind: "directory", Root: nested, Permission: "read_write"})
+	prior := primarySearch(t, r, "Old profile", 2)
+	if _, err := r.Sources[0].withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "notes/profile.md", ""); err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, file, "Old profile\nFormatting edit\n")
+	if prior.scope.valid() {
+		t.Fatal("old Rio result survived withdrawal")
+	}
+	fresh := primarySearch(t, r, "Formatting edit", 1)
+	if fresh.lookup.hits[0].source != r.Sources[1] {
+		t.Fatal("lost independent registration")
+	}
+}
+
+func TestMaintenanceOfflineOrder(t *testing.T) {
+	r, remote := changeFixture(t)
+	offline := remote + "-offline"
+	if err := os.Rename(remote, offline); err != nil {
+		t.Fatal(err)
+	}
+	if got := admittedJob(t, r, "offline").apply(t.Context(), forgetNote); got != changePending {
+		t.Fatal(got)
+	}
+	if err := os.Rename(offline, remote); err != nil {
+		t.Fatal(err)
+	}
+	if got := admittedJob(t, r, "add").apply(t.Context(), addNote); got != changePublished {
+		t.Fatal(got)
+	}
+	if strings.Contains(memoryGit(t, remote, "show", "main:guide.md"), "bench") {
+		t.Fatal("withdrawal stranded")
+	}
+}
+func TestMaintenanceOfflineDivergence(t *testing.T) {
+	r, remote := changeFixture(t)
+	other := t.TempDir()
+	memoryGit(t, other, "clone", remote, ".")
+	offline := remote + "-offline"
+	if err := os.Rename(remote, offline); err != nil {
+		t.Fatal(err)
+	}
+	if got := admittedJob(t, r, "offline").apply(t.Context(), forgetNote); got != changePending {
+		t.Fatal(got)
+	}
+	if err := os.Rename(offline, remote); err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, filepath.Join(other, "park.md"), "User garden")
+	memoryGit(t, other, "add", "park.md")
+	memoryGit(t, other, "commit", "-m", "User edit")
+	memoryGit(t, other, "push", "origin", "main")
+	head := memoryGit(t, remote, "rev-parse", "main")
+	if got := admittedJob(t, r, "add").apply(t.Context(), addNote); got != changeHeld || memoryGit(t, remote, "rev-parse", "main") != head {
+		t.Fatal(got)
+	}
+	primarySearch(t, r, "bench", 0)
+	memoryGit(t, r.Sources[0].Root, "pull", "--ff-only", "origin", "main")
+	primarySearch(t, r, "User garden", 1)
+	primarySearch(t, r, "bench", 0)
 }

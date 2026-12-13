@@ -338,9 +338,10 @@ default is enabled. Set `permission` to `read_only` (default) or explicitly
 grant `read_write`. Lookup never writes. Only a writable, enabled Primary
 is eligible for autonomous maintenance. Preserve `rio-primary-pending.json`
 in the common Git directory during recovery. A pending correction or deletion suppresses
-the superseded passage and stale results across shared checkouts, even
-offline or after restart. Other notes remain available under their own
-grants. Keep `rio-memory-generation` in the same Git directory.
+stale Rio results, even offline or after restart. Other notes remain
+available under their own grants. Independent sources may still return
+their own copies on a fresh read. Rio sees external Git changes at normal
+sync boundaries. A competing push can hold publication for reconciliation. Keep `rio-memory-generation` in the same Git directory.
 A fresh clone cannot recover local
 unpublished changes.
 

@@ -343,7 +343,7 @@ another source. Retained answers keep their original source dependencies.
 [Primary recovery](../../kiki-rio/internal/voice/memory_primary.go) keeps
 pending withdrawals in the host checkout's Git metadata, outside the
 searchable tree. Pending markers invalidate old results and mask superseded
-passages across shared checkouts. Reconciliation advances the local
+passages from local recall. Reconciliation advances the local
 generation so earlier results cannot return. Only the configured branch supplies
 Primary context. A worker resolves Git commits before turn admission. Lookup
 and delivery share that snapshot. External edits retire dependent context

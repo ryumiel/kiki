@@ -172,8 +172,8 @@ a tool. The lookup tools never change content.
 Before acknowledging a local correction or forgetting request, persist its
 base commit, path, old blob and intended replacement or deletion. Immediately
 invalidate stale jobs, queued answers, caches, summaries and derived context.
-Mask superseded passages and exact copies across the shared Git store,
-including offline, after failed sync and after restart. Keep unrelated
+Suppress the superseded local memory through failed sync and restart.
+Never replay an old Rio result through a shared checkout. Keep unrelated
 passages readable and unrelated documents manageable under current grants.
 Fresh independent evidence may qualify again, subject to current retention
 instructions. Forgetting creates no permanent content blacklist.
@@ -181,14 +181,17 @@ instructions. Forgetting creates no permanent content blacklist.
 Serialize withdrawal records. Check the pending operation, local base and
 live remote head before publication. A change to another document can build
 on a verified publication receipt while local sync is pending only if its
-target is unchanged. Reconcile after remote confirmation when the same
+target is unchanged. Recover an accepted offline withdrawal before Rio
+advances the same branch from its base. An external push still requires
+the usual conflict checks. Reconcile after remote confirmation when the same
 local branch contains the intended change in a descendant commit and no
 copy of the old blob remains. Preserve Git history.
 
-After reconciliation, a fresh query through an independently authorized
-Git Secondary reads its own current HEAD, including a detached checkout.
-That checkout can still contain a document removed from Primary. Cite the
-Secondary and its revision. Earlier handles and queued answers stay expired.
+A fresh authorized read from an independent Secondary can reflect external
+material, including a nested directory edit or a detached checkout. Cite
+the source and its version. Rio does not monitor every checkout or copy in
+real time. External Git edits enter recall at normal synchronization and
+turn boundaries. Earlier handles and queued answers stay expired.
 
 Local suppression cannot reach another host until synchronization. Rio reads
 the last locally synced branch and cannot detect remote changes ahead of it.
@@ -336,6 +339,8 @@ Start without Primary.
 | Select a tentative plan from a mixed utterance while another job is active. | Preserve uncertainty and independent evidence. Exclude incidental requests. |
 | Edit ordinary Markdown and advance the branch during work. | Update the latest relevant line in place, preserving unrelated content. |
 | Mix a supported change and a conflict with unrelated malformed and oversized Markdown. | Publish the supported change within budget. Ask only about the conflict. |
+| Edit a nested Secondary after forgetting. | Reject old Rio results. Allow fresh authorized lookup of the independent edit. |
+| Push externally after an offline withdrawal. | Preserve the external commit, suppress stale results and read the change after sync. |
 | Delay a result, forget a passage and restart before sync. | Reject stale work. Read and manage unrelated notes in the same store. Accept fresh eligible evidence later. |
 
 ### Model behavior evaluation

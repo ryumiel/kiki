@@ -138,26 +138,52 @@ func (c *memoryCandidate) followWithdrawal(ctx context.Context, s *memorySource,
 	if w.Branch != s.Branch || w.Base != c.Base {
 		return true
 	}
+	// Do not let Rio advance the original branch ahead of its own
+	// accepted offline request. Reuse the exact journaled operation.
+	ids, err := pendingJobs(ctx, db)
+	if err != nil {
+		return false
+	}
+	var withdrawal string
+	for _, id := range ids {
+		prior, err := readCandidate(db, id)
+		if err != nil || prior.Repository != c.Repository || prior.Withdrawal == nil || *prior.Withdrawal != w {
+			continue
+		}
+		if !prior.Published {
+			dest, err := s.destination(ctx)
+			if err != nil || prior.publish(ctx, s, db, dest) != "published_pending_local_sync" {
+				return false
+			}
+		}
+		withdrawal = prior.Commit
+		break
+	}
+	if withdrawal == "" {
+		return false
+	}
 	var job string
 	if db.View(func(tx *bolt.Tx) error {
 		if b := tx.Bucket(changesBucket); b != nil {
 			job = string(b.Get(publicationTip(c.Repository, c.Branch)))
 		}
 		return nil
-	}) != nil || job == "" {
-		return true
-	}
-	last, err := readCandidate(db, job)
-	if err != nil || !last.Published || last.Repository != c.Repository || last.Branch != c.Branch || last.Base != c.Base {
-		return true
-	}
-	if _, err := s.git(ctx, 128, "merge-base", "--is-ancestor", c.Base, last.Commit); err != nil {
+	}) != nil {
 		return false
 	}
-	if _, err := s.git(ctx, 128, "diff", "--quiet", "--no-ext-diff", c.Base, last.Commit, "--", path); err != nil {
+	parent := withdrawal
+	if job != "" {
+		last, err := readCandidate(db, job)
+		if err == nil && last.Published && last.Repository == c.Repository && last.Branch == c.Branch && last.Base == c.Base {
+			if _, err := s.git(ctx, 128, "merge-base", "--is-ancestor", withdrawal, last.Commit); err == nil {
+				parent = last.Commit
+			}
+		}
+	}
+	if _, err := s.git(ctx, 128, "diff", "--quiet", "--no-ext-diff", c.Base, parent, "--", path); err != nil {
 		return false
 	}
-	c.Parent = last.Commit
+	c.Parent = parent
 	return true
 }
 
@@ -474,6 +500,17 @@ func (s *memorySource) writeGrant() string {
 	return memoryDigest(r.config, r.configDigest, s.ID, s.Permission)
 }
 
+func pendingJobs(ctx context.Context, db *bolt.DB) ([]string, error) {
+	var ids []string
+	err := db.View(func(tx *bolt.Tx) error {
+		if b := tx.Bucket([]byte("pending-publications")); b != nil {
+			return b.ForEach(func(k, v []byte) error { ids = append(ids, string(k)); return ctx.Err() })
+		}
+		return nil
+	})
+	return ids, err
+}
+
 // Recovery is event-driven at registry load. Never replay inference or
 // manufacture a second commit after an uncertain dispatch.
 func (s *memorySource) recoverChanges(parent context.Context) {
@@ -487,13 +524,8 @@ func (s *memorySource) recoverChanges(parent context.Context) {
 		return
 	}
 	defer db.Close()
-	var ids []string
-	if db.View(func(tx *bolt.Tx) error {
-		if b := tx.Bucket([]byte("pending-publications")); b != nil {
-			return b.ForEach(func(k, v []byte) error { ids = append(ids, string(k)); return ctx.Err() })
-		}
-		return nil
-	}) != nil || len(ids) == 0 {
+	ids, err := pendingJobs(ctx, db)
+	if err != nil || len(ids) == 0 {
 		return
 	}
 	dest, err := s.destination(ctx)
