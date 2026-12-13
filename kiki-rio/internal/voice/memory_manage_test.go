@@ -661,7 +661,7 @@ func TestMemorySharedCommitLock(t *testing.T) {
 }
 
 func TestMemoryPinnedRootIdentity(t *testing.T) {
-	for _, kind := range []string{"direct", "alias"} {
+	for _, kind := range []string{"direct", "alias", "symlink-back"} {
 		t.Run(kind, func(t *testing.T) {
 			a, b := primaryFixture(t), primaryFixture(t)
 			root := a.Root
@@ -685,10 +685,15 @@ func TestMemoryPinnedRootIdentity(t *testing.T) {
 					t.Fatal(err)
 				}
 			} else {
-				if err := os.Rename(root, filepath.Join(t.TempDir(), "old")); err != nil {
+				moved := filepath.Join(t.TempDir(), "old")
+				if err := os.Rename(root, moved); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.Rename(b.Root, root); err != nil {
+				if kind == "symlink-back" {
+					if err := os.Symlink(moved, root); err != nil {
+						t.Skipf("symlink unavailable: %v", err)
+					}
+				} else if err := os.Rename(b.Root, root); err != nil {
 					t.Fatal(err)
 				}
 			}

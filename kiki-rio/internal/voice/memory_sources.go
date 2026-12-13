@@ -407,8 +407,10 @@ func (s *memorySource) rootBound() bool {
 			return false
 		}
 	}
-	info, err := os.Stat(s.Root)
-	return err == nil && os.SameFile(info, s.identity)
+	// The resolved directory itself must not become a symlink back to the
+	// moved checkout, even though following it still yields the same ID.
+	info, err := os.Lstat(s.Root)
+	return err == nil && info.IsDir() && os.SameFile(info, s.identity)
 }
 
 func (s *memorySource) revision(ctx context.Context) (string, error) {
