@@ -204,6 +204,16 @@ func (h *agentHarness) execute(c agentCommand, out object) error {
 			if h.turns >= 16 || h.budget.Load() <= 0 {
 				return errors.New("session budget exhausted")
 			}
+			if h.op == nil {
+				if h.starts >= 6 {
+					return errors.New("start budget exhausted")
+				}
+				h.starts++
+				h.input = 0
+				if err = h.begin(ctx); err != nil {
+					break
+				}
+			}
 			h.turns++
 			out["input_samples"] = len(pcm) / 2
 			err = h.say(ctx, pcm, out)
@@ -220,6 +230,16 @@ func (h *agentHarness) execute(c agentCommand, out object) error {
 		s.mu.Lock()
 		out["transcripts"] = s.transcripts
 		out["tools"] = s.results
+		// A scoped withdrawal ends the operation with a host receipt instead
+		// of sending the old passage back to the model for a spoken answer.
+		if c.Command == "say" && errors.Is(err, errAgentOperationEnded) && len(s.results) > 0 {
+			last := s.results[len(s.results)-1]
+			if last["name"] == "memory_change" && last["status"] == "published_pending_local_sync" {
+				out["operation_ended"] = true
+				s.op = nil
+				err = nil
+			}
+		}
 		s.results = nil
 		s.transcripts = nil
 		s.mu.Unlock()
@@ -417,6 +437,8 @@ func (s *agentSession) next(ctx context.Context) (object, error) {
 	}
 }
 
+var errAgentOperationEnded = errors.New("operation ended (operation_ended)")
+
 func (s *agentSession) until(ctx context.Context, kind string) (object, error) {
 	for {
 		m, err := s.next(ctx)
@@ -427,6 +449,9 @@ func (s *agentSession) until(ctx context.Context, kind string) (object, error) {
 			return m, nil
 		}
 		if m["type"] == "status" && s.op != nil && m["operation_id"] == nil && kind != "conversation_restart_reply" {
+			if m["reason"] == "operation_ended" {
+				return nil, errAgentOperationEnded
+			}
 			return nil, fmt.Errorf("operation ended (%v)", m["reason"])
 		}
 	}

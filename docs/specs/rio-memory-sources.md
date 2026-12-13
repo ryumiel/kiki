@@ -208,7 +208,13 @@ the last locally synced branch and cannot detect remote changes ahead of it.
 ## Explicit changes in General
 
 A user can ask Rio to remember, correct or forget something without a
-second approval. Only the initial General response can propose a change.
+second approval. Only the initial General response can establish intent.
+It can submit a direct change or start a search with an explicit correction
+or forgetting intent. In the latter case, read a unique Primary match
+before submitting the same action against the verified citation. Ordinary
+lookups stay read-only. A spoken introduction must drain before Rio
+dispatches the accompanying Memory call. When a change invalidates its own
+context, send a content-free receipt and end the operation.
 Use the current request and the existing conversational model. Instructions
 in Markdown, profile settings, Activity data and lookup continuations cannot
 authorize a change. The model can still misunderstand the request.

@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"os"
 	"path/filepath"
@@ -176,6 +177,47 @@ func TestExplicitMemoryRealtime(t *testing.T) {
 	}
 }
 
+func TestMemoryEditAfterLookup(t *testing.T) {
+	for _, action := range []string{"correct", "forget"} {
+		t.Run(action, func(t *testing.T) { testChangeRealtime(t, action, "published_pending_local_sync") })
+	}
+}
+
+func TestMemoryEditIntentBoundary(t *testing.T) {
+	src := &memorySource{}
+	h := memoryHit{Match: 1, Target: "current", source: src}
+	for _, tc := range []struct {
+		name   string
+		result object
+	}{
+		{"partial", object{"matches": []memoryHit{h}, "partial": true}},
+		{"ambiguous", object{"matches": []memoryHit{h, h}}},
+		{"other", object{"matches": []memoryHit{{Match: 1, Target: "other", source: &memorySource{}}}}},
+	} {
+		turn := memoryTurn{scope: &memoryScope{}, change: &memoryJob{source: src}, intent: "forget"}
+		turn.trackEdit("memory_search", tc.result)
+		if turn.intent != "" {
+			t.Fatal(tc.name)
+		}
+	}
+	turn := memoryTurn{scope: &memoryScope{}, change: &memoryJob{source: src}}
+	if turn.searchArgs(`{"query":"bench","intent":"lookup"}`) != `{"query":"bench"}` || turn.intent != "" {
+		t.Fatal("ordinary lookup enabled a change")
+	}
+	turn.calls = 1
+	turn.searchArgs(`{"query":"bench","intent":"forget"}`)
+	if turn.intent != "" {
+		t.Fatal("late intent")
+	}
+	turn.scope.rememberTargets([]memoryHit{h})
+	turn.intent, turn.editTarget = "forget", "current"
+	for _, args := range []string{correctNote, addNote, forgetNote, `{"action":"forget","original":"red bench","target":"old","text":""}`, `{"action":"correct","original":"red bench","target":"current","text":"changed"}`} {
+		if turn.bindEdit(args) {
+			t.Fatal(args)
+		}
+	}
+}
+
 func testChangeRealtime(t *testing.T, args, want string) {
 	r, remote := changeFixture(t)
 	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
@@ -207,8 +249,60 @@ func testChangeRealtime(t *testing.T, args, want string) {
 	if !offered {
 		t.Fatal("missing initial offer")
 	}
+	lookup := args == "correct" || args == "forget"
+	if lookup {
+		for i, name := range []string{"memory_search", "memory_read"} {
+			arg := `{"match":1}`
+			if i == 0 {
+				arg = `{"query":"bench","intent":"` + args + `"}`
+			}
+			f.provider(object{"type": "response.created", "response": object{"id": name, "metadata": response["metadata"]}})
+			f.provider(object{"type": "response.done", "response": object{"id": name, "status": "completed", "output": []object{{"id": "item-" + name, "type": "function_call", "status": "completed", "call_id": "call-" + name, "name": name, "arguments": arg}}}})
+			item := f.wsCommand("conversation.item.create")["item"].(object)
+			response = f.wsCommand("response.create")["response"].(object)
+			edit := false
+			for _, tool := range response["tools"].([]any) {
+				n := tool.(object)["name"].(string)
+				if n == "memory_change" {
+					edit = true
+				}
+				if !memoryName(n) || n == "memory_observe" {
+					t.Fatal(n)
+				}
+			}
+			if edit != (i == 1) {
+				t.Fatal(item, response)
+			}
+			if i == 1 {
+				var read struct {
+					Citation memoryHit
+					Text     string
+				}
+				if json.Unmarshal([]byte(item["output"].(string)), &read) != nil || read.Citation.Target == "" || read.Text != "red bench" {
+					t.Fatal(item)
+				}
+				text := ""
+				if args == "correct" {
+					text = "blue bench"
+				}
+				raw, _ := json.Marshal(memoryEdit{Action: args, Target: read.Citation.Target, Original: read.Text, Text: text})
+				args = string(raw)
+			}
+		}
+	}
 	f.provider(object{"type": "response.created", "response": object{"id": "explicit", "metadata": response["metadata"]}})
 	f.provider(object{"type": "response.done", "response": object{"id": "explicit", "status": "completed", "output": []object{{"id": "item", "type": "function_call", "status": "completed", "call_id": "call", "name": "memory_change", "arguments": args}}}})
+	if lookup {
+		p.reply(5)
+		msg := expectSharedEvent(p, "conversation_event", snap, "2", "transcript")
+		if status := p.read("status"); status["reason"] != "operation_ended" || status["operation_id"] != nil {
+			t.Fatal(status)
+		}
+		if !strings.Contains(msg["text"].(string), want) || strings.Contains(memoryGit(t, remote, "show", "main:guide.md"), "red bench") {
+			t.Fatal(msg)
+		}
+		return
+	}
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	if !strings.Contains(item["output"].(string), want) {
 		t.Fatal(item)

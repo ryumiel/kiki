@@ -620,7 +620,11 @@ starting again. Never resend an uncertain write automatically.
    `git -C <primary> rev-parse main`. To sync a clean test checkout, run
    `git -C <primary> pull --ff-only origin main` and inspect the Markdown.
    A spoken promise, a queued job, a remote commit and local recall are
-   distinct observations.
+   distinct observations. A published correction or removal can end the
+   operation with a transcript receipt and `operation_ended: true`. The
+   next utterance starts a new operation within the same start budget.
+   Sync and restart Rio before requesting another correction or removal
+   so recovery can confirm the previous publication.
 3. Recall the fact after a new conversation and a restart. Correct it,
    then ask Rio to forget it. Repeat the Git checks and verify recall
    after each sync. Compare the same synced facts across providers.
