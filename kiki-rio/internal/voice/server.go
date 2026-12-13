@@ -261,6 +261,7 @@ type voiceAttachment struct {
 type acceptedPeer struct{ net.Conn }
 type listenerEnd struct{ error }
 type memoryPreparation struct {
+	ctx   context.Context
 	peer  *voiceAttachment
 	ready chan memorySnapshot
 }
@@ -673,7 +674,9 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 					e.ready <- memorySnapshot{}
 					continue
 				}
-				s.launch(func() { e.ready <- registry.snapshot(s.ctx, activity, false) })
+				if e.ctx.Err() == nil {
+					s.launch(func() { e.ready <- registry.snapshot(e.ctx, activity, false) })
+				}
 			case readCommand:
 				s.handleReadCommand(e)
 			case deviceReadExpired:
@@ -1142,16 +1145,30 @@ func (s *voiceService) attach(conn net.Conn) bool {
 	return true
 }
 
+// Preserve wire order without spending the lookup budget in the decoder.
+// The native peer can send End during a press and waits seven seconds.
+func (s *voiceService) prepareMemory(p *voiceAttachment) memorySnapshot {
+	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
+	defer cancel()
+	ready := make(chan memorySnapshot, 1)
+	if s.post(ctx, memoryPreparation{ctx: ctx, peer: p, ready: ready}) {
+		select {
+		case pins := <-ready:
+			if ctx.Err() == nil {
+				return pins
+			}
+		case <-ctx.Done():
+		}
+	}
+	// Nil would trigger a second snapshot during admission or history replay.
+	return memorySnapshot{}
+}
+
 func (s *voiceService) readAttachment(p *voiceAttachment, shared bool) {
 	err := s.config.relayPayload.readVoiceCommands(p.conn, shared, s.config.clientPolicy, func(c command) bool {
 		if s.memory != nil && (c.kind == "start" || c.kind == "utterance_start") {
-			ready := make(chan memorySnapshot, 1)
-			if !s.post(s.ctx, memoryPreparation{p, ready}) {
-				return false
-			}
-			select {
-			case c.memoryPins = <-ready:
-			case <-s.ctx.Done():
+			c.memoryPins = s.prepareMemory(p)
+			if s.ctx.Err() != nil {
 				return false
 			}
 		}

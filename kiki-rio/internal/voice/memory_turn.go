@@ -48,6 +48,8 @@ func (m *memoryScope) valid() bool {
 				return false
 			}
 		}
+		// A registration may have changed while reading checkout metadata.
+		return m.registry.current() && !m.expired.Load()
 	}
 	return true
 }

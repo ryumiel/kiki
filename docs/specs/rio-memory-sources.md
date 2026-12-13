@@ -123,6 +123,11 @@ a search, finish that turn and its queued or streaming audio on the original
 snapshot. After a failed sync, use the last verified local commit only while
 the checkout, registration, grants and recovery state remain valid.
 
+At voice admission, wait at most two seconds for Git preparation so a slow
+checkout cannot consume the native End deadline. On timeout, cancel that
+preparation and use no Git pins for that input. Discard late results and
+retry at the next admission. The separate lookup budget still applies.
+
 A branch advance keeps the same checkout. Retargeting a linked worktree's
 `.git` pointer can change the checkout even if its root and shared Git
 directory still exist. Stop affected queued audio, transcripts and provider

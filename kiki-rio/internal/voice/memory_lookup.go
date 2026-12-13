@@ -72,6 +72,9 @@ func (r *memoryRegistry) snapshot(parent context.Context, activity string, start
 	ctx, cancel := context.WithTimeout(parent, time.Duration(r.Limits.Millis)*time.Millisecond)
 	defer cancel()
 	for _, s := range r.Sources {
+		if ctx.Err() != nil {
+			break
+		}
 		if !s.readable() || s.common == "" || !startup && s.Activity != "" && s.Activity != activity {
 			continue
 		}
