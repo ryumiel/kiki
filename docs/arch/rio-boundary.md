@@ -90,19 +90,11 @@ owns replay and coverage limits.
 
 ## External Markdown memory
 
-The configured branch and literal Markdown path supply a typed reply
-preference under the
-[external memory decision](../adr/external-markdown-memory-authority.md).
-Native clients no longer start the legacy preference reader. Existing
-snapshots cannot supply or change Rio's General settings. Rio rejects
-General definitions containing preference tokens or instructions.
-
-The CLI keeps candidate custody separate from native capture. Explicit
-reconciliation verifies the accepted history and original candidate binding
-before settling a receipt. An intervening revision holds a stale proposal
-for reconsideration. The [memory runbook](../tools/kiki-cli-memory.md) owns
-configuration, publication and custody transfer from the
-[preference memory migration runbook](../tools/kiki-cli-memory.md).
+Rio reads explicit preferences from [General configuration](#general-configuration).
+Neither a Markdown source nor a cached preference snapshot can override
+that record. Rio rejects General definitions containing preference tokens
+or instructions. See [retired preference storage](../tools/kiki-cli-memory.md)
+for how existing files are handled.
 
 ## Conversation and media providers
 

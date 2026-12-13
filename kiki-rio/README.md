@@ -204,10 +204,8 @@ Use the [General editor in Frontend or Integration](../docs/getting-started.md#e
 to personalize the paired Rio. Both clients save directly to Rio. They no
 longer capture General preferences in the Markdown queue.
 
-For existing queues, the [external preference memory runbook](../docs/tools/kiki-cli-memory.md)
-covers legacy `kiki-cli memory` operations, transfer and reverse transfer.
-Keep existing data in place and unset `KIKI_RIO_MEMORY_CONFIG` before
-starting a realtime Rio.
+Rio ignores the [retired preference configuration](../docs/tools/kiki-cli-memory.md).
+Existing queues remain on disk.
 
 ### Grok Realtime Voice
 
@@ -346,7 +344,6 @@ for publication, dispatch and settlement.
 | Unpaired OpenAI or Grok, including managed OpenAI | Start with a pairing profile and enroll a native Frontend, or use **Run General Rio** in Frontend. |
 | `--connect-core` | Launch Integration with a verified relay and select its Core activity. |
 | `--mode training` | Start the Training-enabled OpenAI executable with a pairing profile and select **Flight Training** in the native Frontend. |
-| `kiki-rio memory`, `KIKI_RIO_MEMORY_CONFIG` | Transfer state and use [`kiki-cli memory`](../docs/tools/kiki-cli-memory.md). |
 | `kiki-rio flight-notes` | Transfer the retained records and use [`kiki-cli flight-notes`](../docs/tools/integration-flight-notes.md). |
 
 Default and `--isolated` still provide device-free deterministic fixtures.

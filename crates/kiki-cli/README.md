@@ -2,8 +2,8 @@
 
 The Runtime-backed command line for status, recipients, intents, radio,
 transcript, briefing, and monitoring also supports standalone diagnostics,
-trace, replay, configuration, and external preference memory. Run `cargo run -p kiki-cli -- --help` for the
-command list.
+trace, replay and configuration. Run `cargo run -p kiki-cli -- --help` for
+the command list.
 
 Without a subcommand, `kiki-cli` calls `kiki_runtime::runtime::run(network)`.
 It resolves the network configuration once at the process boundary, as defined
@@ -23,13 +23,6 @@ for application/restart results and aircraft-format downgrade limits. The CLI
 prints saved status separately from application/restart state.
 `cargo test -p kiki-cli --test configuration_owner` exercises the actual CLI
 process, exclusive offline admission and refusal to bypass a live owner.
-
-## External preference memory
-
-The standalone Memory command lists observed reply preferences, queues a
-correction and explicitly reconciles one proposal against Git. Setup,
-legacy state transfer and rollback are in the
-[external preference memory runbook](../../docs/tools/kiki-cli-memory.md).
 
 ## Runtime features
 
