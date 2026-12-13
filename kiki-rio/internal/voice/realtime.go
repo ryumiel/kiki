@@ -81,6 +81,7 @@ type realtimeProvider struct {
 	conn                *websocket.Conn
 	grok                bool
 	beforeResultHistory func()
+	observeReadContexts func(result, response context.Context)
 	contextRevision     uint64
 
 	expected             atomic.Pointer[realtimeCreate]
@@ -447,6 +448,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			}}); err != nil {
 				p.close()
 				return err
+			}
+			if resultScope == scopedReadResult && p.observeReadContexts != nil {
+				p.observeReadContexts(resultCtx, ctx)
 			}
 			if p.beforeResultHistory != nil {
 				p.beforeResultHistory()

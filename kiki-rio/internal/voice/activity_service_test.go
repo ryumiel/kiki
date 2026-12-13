@@ -179,6 +179,7 @@ func TestCoreRelayConfirmedWriteSurvivesObservationLoss(t *testing.T) {
 // the service can still process provider events and retire the publication.
 type relayCreateGate struct {
 	armed                    atomic.Bool
+	result, response         context.Context
 	releaseWriter            func()
 	entered, release, closed chan struct{}
 }
@@ -195,7 +196,10 @@ func (g *relayCreateGate) configure(c *serviceConfig) {
 		provider, err := setup(ctx, prompts)
 		if err == nil {
 			// The next write after the tool result is its continuation.
-			provider.(*realtimeProvider).beforeResultHistory = func() { g.armed.Store(true) }
+			provider.(*realtimeProvider).observeReadContexts = func(result, response context.Context) {
+				g.result, g.response = result, response
+				g.armed.Store(true)
+			}
 		}
 		return provider, err
 	}
@@ -894,6 +898,12 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 	wait("publication retirement", retired)
 	releaseWriter()
 	if gate != nil {
+		// entered publishes the two contexts. Wait for the asynchronous
+		// turn cancellation before letting the WebSocket write return.
+		wait("read result cancellation", gate.result.Done())
+		if err := gate.response.Err(); err != nil {
+			t.Fatalf("turn retirement canceled the claimed response write: %v", err)
+		}
 		gate.releaseWriter()
 	}
 	if stage == "outage_before_audio" {
@@ -903,8 +913,11 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 		f.provider(responsePCM(answer, testPCM(48, 3)))
 		f.provider(assistantTerminalText(answer, "Late output from the retired reading."))
 		wait("late terminal", lateTerminal)
+		// The publish reply precedes the late provider facts. Fence their
+		// client output with a later event on this same attachment.
+		p.send(object{"type": "heartbeat"})
 	}
-	var sawAbort bool
+	var sawAbort, published bool
 	for {
 		var m object
 		line, err := readLine(p.r)
@@ -917,17 +930,28 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 		case "output_abort":
 			sawAbort = m["reason"] == "context_changed" && m["operation_id"] == op &&
 				(output == nil || m["output_id"] == output["output_id"])
+			continue
 		case "core_relay_publish_reply":
 			if m["result"] != "ok" || sawAbort != (output != nil) {
 				t.Fatal(m, sawAbort)
 			}
-			if output != nil {
-				p.send(object{"type": "playback", "operation_id": op, "output_id": output["output_id"], "state": "complete", "played_samples": 48})
+			published = true
+			if stage == "outage_before_audio" {
+				continue
 			}
-			endRelayReadActivity(t, p, call["conversation_id"])
-			verifyVoiceAfterRetiredRelayRead(t, f, p, op, 2, item["id"])
-			return
+		case "heartbeat":
+			if stage != "outage_before_audio" || !published {
+				t.Fatal("unexpected heartbeat before publication reply", m)
+			}
+		default:
+			continue
 		}
+		if output != nil {
+			p.send(object{"type": "playback", "operation_id": op, "output_id": output["output_id"], "state": "complete", "played_samples": 48})
+		}
+		endRelayReadActivity(t, p, call["conversation_id"])
+		verifyVoiceAfterRetiredRelayRead(t, f, p, op, 2, item["id"])
+		return
 	}
 }
 
