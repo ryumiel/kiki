@@ -358,8 +358,8 @@ completion and its public purpose. It excludes private data and raw results.
 
 Try “I hope to fly mainly on weekends. What time is it?” After sync,
 check the configured branch for a tentative plan. The conversation model
-selects durable evidence and proposes complete Markdown in one tool-free
-request per snapshot. It decides how to preserve your edits, consolidate
+selects durable evidence and proposes complete Markdown in one structured
+response per snapshot. It decides how to preserve your edits, consolidate
 notes and ask about material conflicts. Review its wording in Git history.
 Rio filters inputs, enforces permissions and budgets, and checks both the
 base and pending changes. It discards stale proposals and can reconsider

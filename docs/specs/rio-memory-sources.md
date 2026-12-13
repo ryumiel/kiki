@@ -315,7 +315,10 @@ Create, update, consolidate and organize ordinary Primary Markdown. Use
 the latest verified content regardless of author, formatting or prior
 Rio receipt. Preserve unrelated edits. Compare proposals together with
 relevant authorized evidence at the pinned revision, including known
-user edits. Use a single tool-free model decision per snapshot. Avoid
+user edits. Request one structured decision per snapshot. The isolated
+`propose_changes` call returns data only. Rio checks the evidence indices
+and document targets before publication. Plain text and contradictory
+classifications cannot authorize a write. Avoid
 repeating the retention judgment or comparing every pair. No exhaustive
 scan or proof of repository-wide uniqueness is required. An unrelated
 oversized, unreadable or malformed document must not block a safe change
