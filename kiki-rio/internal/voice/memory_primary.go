@@ -361,15 +361,13 @@ func (s *memorySource) withdrawalState() (primaryWithdrawal, error) {
 	return w, nil
 }
 
-// The publisher must still perform a conditional remote update. This local
-// check rejects work from before a withdrawal or a change of registration.
+// Reject work from before a withdrawal or a change of registration.
 func (s *memorySource) canPublish(w primaryWithdrawal) bool {
 	pending, err := s.pending()
 	return err == nil && pending == w && s.primaryHead(w.Base)
 }
 
-// The caller supplies the confirmed remote commit, never a local queue
-// acknowledgement. Require the same branch tip and exact intended effect.
+// Require the current local branch tip and the exact intended effect.
 func (s *memorySource) reconcile(ctx context.Context, w primaryWithdrawal, confirmed string) error {
 	if !s.maintainable() {
 		return errMemory

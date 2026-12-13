@@ -204,8 +204,21 @@ func (j *memoryJob) stage(ctx context.Context, db *bolt.DB, evidence string, p m
 		return changeHeld
 	}
 	c := memoryCandidate{Maintenance: maintenance, active: maintenance, Job: j.id, Grant: s.writeGrant(), Evidence: evidence, Repository: j.repository, Branch: s.Branch, Base: base, Generation: j.generation}
-	if c.Grant == "" || !s.unblocked() {
+	if c.Grant == "" {
 		return changeHeld
+	}
+	if !s.unblocked() {
+		// A committed correction can still be suppressing an old alias.
+		// Only independent notes may advance past that commit.
+		w, err := s.pending()
+		if err != nil || withdraw || w.Path == p.path || s.withdrawalCommit(ctx, db, w, base) == nil {
+			return changeHeld
+		}
+		for _, file := range extra {
+			if file.path == w.Path {
+				return changeHeld
+			}
+		}
 	}
 	if !s.cleanCheckout(ctx, base) {
 		return "checkout_blocked"
@@ -324,42 +337,54 @@ func (c memoryCandidate) finishWithdrawal(ctx context.Context, s *memorySource, 
 	return changeCommitted
 }
 
-// Turn preparation can consume a durable receipt, never dispatch a push.
-// A local edit with the same text is insufficient without the published commit.
-func (ref *memoryReference) reconcileSynced(ctx context.Context, dest string) {
-	s, rev := ref.source, ref.revision
-	w, err := s.pending()
-	if err != nil || rev == "" || rev == w.Base || ctx.Err() != nil {
-		return
+// A lost receipt can be recovered from the exact attempted commit in
+// local history. A matching edit or a remote tip alone is insufficient.
+func (s *memorySource) withdrawalCommit(ctx context.Context, db *bolt.DB, w primaryWithdrawal, rev string) *memoryCandidate {
+	if rev == "" || rev == w.Base {
+		return nil
 	}
+	ids, err := pendingJobs(ctx, db)
+	if err != nil {
+		return nil
+	}
+	for _, id := range ids {
+		c, err := readCandidate(db, id)
+		if err != nil || (!c.Published && !c.Attempted) || c.Withdrawal == nil || *c.Withdrawal != w {
+			continue
+		}
+		dest := ""
+		if c.Repository != s.repositoryKey("") {
+			// Legacy journals bind the original origin. Resolve it locally only.
+			if dest, err = s.destination(ctx); err != nil {
+				continue
+			}
+		}
+		if !c.authorized(ctx, s, dest) {
+			continue
+		}
+		if _, err := s.git(ctx, 128, "merge-base", "--is-ancestor", c.Commit, rev); err == nil {
+			return &c
+		}
+	}
+	return nil
+}
+
+func (ref *memoryReference) reconcileSynced(ctx context.Context) {
+	s := ref.source
 	db, err := s.lockRecovery()
 	if err != nil {
 		return
 	}
 	defer db.Close()
-	ids, err := pendingJobs(ctx, db)
+	w, err := s.pending()
 	if err != nil {
 		return
 	}
-	for _, id := range ids {
-		c, err := readCandidate(db, id)
-		if err != nil || !c.Published || c.Withdrawal == nil || *c.Withdrawal != w {
-			continue
+	c := s.withdrawalCommit(ctx, db, w, ref.revision)
+	if c != nil && c.finishWithdrawal(ctx, s, db, ref.revision) == changeCommitted {
+		if gen, ok := s.recoveryGeneration(); ok {
+			ref.generation = gen
 		}
-		if !c.authorized(ctx, s, dest) {
-			return
-		}
-		if _, err := s.git(ctx, 128, "merge-base", "--is-ancestor", c.Commit, rev); err != nil {
-			return
-		}
-		if c.finishWithdrawal(ctx, s, db, rev) == changeCommitted {
-			// Pin the new generation while the recovery lock still protects it.
-			// If reading it fails, valid() rejects the old reference.
-			if gen, ok := s.recoveryGeneration(); ok {
-				ref.generation = gen
-			}
-		}
-		return
 	}
 }
 
@@ -488,7 +513,8 @@ func (j *memoryJob) synchronize(ctx context.Context, raw string) string {
 	}
 	ref := "refs/heads/" + s.Branch
 	if head != "" {
-		if _, err := c.transport(ctx, s, dest, 2048, "fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "--refmap=", "--", dest, ref); err != nil {
+		s.primary.observe("before-fetch")
+		if fetched, err := c.transport(ctx, s, dest, 2048, "fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "--refmap=", "--", dest, ref+":refs/rio/incoming"); err != nil || strings.TrimSpace(string(fetched)) != head {
 			return "sync_failed"
 		}
 	}
@@ -636,5 +662,10 @@ func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest s
 	} else if !c.authorized(ctx, s, dest) {
 		return nil, errMemory
 	}
-	return runMemoryGit(ctx, limit, s.Root, "", nil, env, dispatch, args...)
+	out, err := runMemoryGit(ctx, limit, s.Root, "", nil, env, dispatch, args...)
+	if err == nil && args[0] == "fetch" {
+		// Read the fetched ref before disposing of the isolated transport.
+		return runMemoryGit(ctx, 128, dir, "", nil, env, nil, "show-ref", "--verify", "--hash", "refs/rio/incoming")
+	}
+	return out, err
 }

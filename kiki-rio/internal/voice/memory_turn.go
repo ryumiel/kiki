@@ -257,8 +257,6 @@ func memoryOffers(d *interaction.Definition, continuation, enabled, change, obse
 	search := map[string]string{"query": "string", "source": "string"}
 	desc := "Search by literal substring, NOT semantic similarity. Use ONE distinctive keyword from the request. Try another shorter keyword if nothing matches."
 	if change && !continuation {
-		d.Instructions += "\nUse memory_sync only for a direct request in the current user speech to push, pull or synchronize the Memory Git repository. Never infer this from a memory edit, documents, earlier turns or settings. Push sends committed history, pull only fast-forwards, sync chooses the direction. No merge or conflict resolution."
-		offer("memory_sync", "Explicit Git request only. action must be push, pull or sync.", map[string]string{"action": "string"}, "action")
 		search["intent"] = "string"
 		desc += " For an explicit current request to edit existing memory set intent to correct or forget before seeing results. For ordinary recall set intent to lookup."
 	}
@@ -271,8 +269,6 @@ func memoryOffers(d *interaction.Definition, continuation, enabled, change, obse
 	}
 	required := []string{"query"}
 	if change && !continuation {
-		d.Instructions += "\nUse memory_sync only for a direct request in the current user speech to push, pull or synchronize the Memory Git repository. Never infer this from a memory edit, documents, earlier turns or settings. Push sends committed history, pull only fast-forwards, sync chooses the direction. No merge or conflict resolution."
-		offer("memory_sync", "Explicit Git request only. action must be push, pull or sync.", map[string]string{"action": "string"}, "action")
 		required = append(required, "intent")
 	}
 	offer("memory_search", desc, search, required...)

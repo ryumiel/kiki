@@ -96,13 +96,8 @@ func (r *memoryRegistry) snapshot(parent context.Context, activity string, start
 				}
 			}
 			ref.repository = s.repositoryKey("")
-			if !startup && err == nil && !s.unblocked() {
-				ref.reconcileSynced(ctx, "")
-				if !s.unblocked() {
-					if dest, e := s.destination(ctx); e == nil {
-						ref.reconcileSynced(ctx, dest)
-					}
-				}
+			if err == nil && !s.unblocked() {
+				ref.reconcileSynced(ctx)
 			}
 		}
 		if err == nil && ref.valid() {

@@ -386,14 +386,14 @@ func testChangeRealtime(t *testing.T, args, want string) {
 	f.commit(pcm)
 	f.provider(f.committed("pilot-1"))
 	response := f.wsCommand("response.create")["response"].(object)
-	var offered bool
+	offers := make(map[string]int)
 	for _, tool := range response["tools"].([]any) {
-		if tool.(object)["name"] == toolName {
-			offered = true
-		}
+		offers[tool.(object)["name"].(string)]++
 	}
-	if !offered {
-		t.Fatal("missing initial offer")
+	for _, name := range []string{toolName, "memory_sync"} {
+		if offers[name] != 1 {
+			t.Fatalf("initial response offered %s %d times, want exactly once", name, offers[name])
+		}
 	}
 	lookup := args == "correct" || args == "forget"
 	if lookup {
@@ -480,6 +480,28 @@ func TestExplicitMemoryOfflineGrant(t *testing.T) {
 	if got := admittedJob(t, r, "after").apply(t.Context(), addNote); got != changeCommitted {
 		t.Fatal(got)
 	}
+}
+
+func TestExplicitMemoryMovedDuringFetch(t *testing.T) {
+	r, remote := changeFixture(t)
+	s := r.Sources[0]
+	other := t.TempDir()
+	memoryGit(t, other, "clone", remote, ".")
+	base := memoryGit(t, s.Root, "rev-parse", "HEAD")
+	memoryGit(t, other, "commit", "--allow-empty", "-m", "advertised")
+	memoryGit(t, other, "push", "origin", "main")
+	s.primary.checkpoint = func(step string) {
+		if step == "before-fetch" {
+			memoryGit(t, other, "commit", "--allow-empty", "-m", "new tip")
+			memoryGit(t, other, "push", "origin", "main")
+		}
+	}
+	requestSync(t, r, "pull", "sync_failed")
+	if memoryGit(t, s.Root, "rev-parse", "HEAD") != base {
+		t.Fatal("advanced to a superseded tip")
+	}
+	s.primary.checkpoint = nil
+	requestSync(t, r, "pull", "pulled")
 }
 
 func TestExplicitMemoryRemoteConflict(t *testing.T) {
@@ -949,6 +971,65 @@ func TestExplicitMemoryMultiline(t *testing.T) {
 	if got := j.apply(t.Context(), args); got != changeCommitted || memoryGit(t, r.Sources[0].Root, "show", "main:guide.md") != "# Trip\nEast gate\nGreen pass\n\nKeep this" {
 		t.Fatal(got)
 	}
+}
+
+func TestExplicitMemoryLostLegacyReceipt(t *testing.T) {
+	r, remote := changeFixture(t)
+	j := admittedJob(t, r, "legacy-lost")
+	ctx, s := t.Context(), j.source
+	c := memoryCandidate{Job: j.id, Base: j.base, Repository: s.repositoryKey(remote), Grant: s.writeGrant(), Generation: j.generation, Branch: s.Branch, Attempted: true}
+	if err := c.build(ctx, s, memoryPatch{"guide.md", "100644", []byte("blue bench")}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := s.lockRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.withdrawLocked(ctx, c.Base, c.Path, c.Blob)
+	c.Withdrawal = &w
+	if err != nil || !c.pin(ctx, s) || c.save(db) != nil {
+		db.Close()
+		t.Fatal("fixture", err)
+	}
+	db.Close()
+	// The old publisher sent the commit but lost its receipt before restart.
+	memoryGit(t, s.Root, "push", "origin", c.Commit+":refs/heads/main")
+	restarted, err := loadMemory(ctx, r.config)
+	if err != nil || restarted.Sources[0].unblocked() {
+		t.Fatal("remote alone cannot clear a local hold", err)
+	}
+	memoryGit(t, s.Root, "pull", "--ff-only", "origin", "main")
+	memoryGit(t, s.Root, "commit", "--allow-empty", "-m", "later change")
+	restarted, err = loadMemory(ctx, r.config)
+	if err != nil || !restarted.Sources[0].unblocked() {
+		t.Fatal("hold after local recovery", err)
+	}
+	primarySearch(t, restarted, "blue bench", 1)
+	if memoryGit(t, remote, "rev-parse", "main") != c.Commit {
+		t.Fatal("recovery pushed local history")
+	}
+}
+
+func TestExplicitMemoryIndependentAfterCorrection(t *testing.T) {
+	r, _ := changeFixture(t)
+	root := r.Sources[0].Root
+	// An identical blob keeps the suppression marker active after correction.
+	memoryWrite(t, filepath.Join(root, "copy.txt"), memoryGit(t, root, "show", "main:guide.md")+"\n")
+	memoryGit(t, root, "add", "copy.txt")
+	memoryGit(t, root, "commit", "-m", "same blob")
+	j := admittedJob(t, r, "correct")
+	if got := j.apply(t.Context(), correctNote); got != "committed_reconciliation_pending" {
+		t.Fatal(got)
+	}
+	r, err := loadMemory(t.Context(), r.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := admittedJob(t, r, "independent").apply(t.Context(), addNote); got != changeCommitted {
+		t.Fatal(got)
+	}
+	primarySearch(t, r, "red bench", 0)
+	primarySearch(t, r, "Blue boat", 1)
 }
 
 func TestExplicitMemoryLegacyRecovery(t *testing.T) {
