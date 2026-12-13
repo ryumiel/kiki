@@ -117,7 +117,14 @@ func resolveGitPath(dir, name string) string {
 // All Rio processes using this common Git directory must serialize
 // creation and compare-and-remove, even across registry replacement.
 func (s *memorySource) lockRecovery() (*bolt.DB, error) {
-	if !s.maintainable() || !s.checkoutBound() {
+	if !s.maintainable() {
+		return nil, errMemory
+	}
+	return s.lockCheckout()
+}
+
+func (s *memorySource) lockCheckout() (*bolt.DB, error) {
+	if !s.rootBound() || !s.checkoutBound() {
 		return nil, errMemory
 	}
 	path := filepath.Join(s.common, pendingName+".lock")
@@ -158,8 +165,7 @@ func (s *memorySource) writeBound() bool {
 	if !s.maintainable() || !s.readable() {
 		return false
 	}
-	root, err := os.Stat(s.Root)
-	if err != nil || !os.SameFile(root, s.identity) {
+	if !s.rootBound() {
 		return false
 	}
 	info, err := os.Stat(s.common)

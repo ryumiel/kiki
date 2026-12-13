@@ -31,20 +31,21 @@ type memoryLimits struct {
 }
 
 type memorySource struct {
-	ID           string `json:"id"`
-	Root         string `json:"root"`
-	Kind         string `json:"kind"`
-	Activity     string `json:"activity"`
-	Prefix       string `json:"prefix"`
-	Disabled     bool   `json:"disabled,omitempty"`
-	Permission   string `json:"permission,omitempty"`
-	Branch       string `json:"branch,omitempty"`
-	primary      *primaryStore
-	generation   string
-	identity     fs.FileInfo
-	common       string
-	commonInfo   fs.FileInfo
-	checkoutInfo fs.FileInfo
+	configuredRoot string
+	ID             string `json:"id"`
+	Root           string `json:"root"`
+	Kind           string `json:"kind"`
+	Activity       string `json:"activity"`
+	Prefix         string `json:"prefix"`
+	Disabled       bool   `json:"disabled,omitempty"`
+	Permission     string `json:"permission,omitempty"`
+	Branch         string `json:"branch,omitempty"`
+	primary        *primaryStore
+	generation     string
+	identity       fs.FileInfo
+	common         string
+	commonInfo     fs.FileInfo
+	checkoutInfo   fs.FileInfo
 }
 
 type memoryRegistry struct {
@@ -142,7 +143,8 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 		if s.Disabled {
 			continue
 		}
-		s.Root, err = filepath.EvalSymlinks(filepath.Clean(s.Root))
+		s.configuredRoot = filepath.Clean(s.Root)
+		s.Root, err = filepath.EvalSymlinks(s.configuredRoot)
 		if err != nil {
 			return nil, errMemory
 		}
@@ -364,6 +366,20 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 	return common, nil
 }
 
+// Both names must still identify the directory selected at registration.
+// A configured link can move while its former target remains readable.
+func (s *memorySource) rootBound() bool {
+	info, err := os.Lstat(s.Root)
+	if err != nil || !info.IsDir() || !os.SameFile(info, s.identity) {
+		return false
+	}
+	if s.configuredRoot == "" || s.configuredRoot == s.Root {
+		return true
+	}
+	selected, err := os.Stat(s.configuredRoot)
+	return err == nil && os.SameFile(selected, s.identity)
+}
+
 func (s *memorySource) revision(ctx context.Context) (string, error) {
 	if !s.readable() || s.primary != nil && !s.unblocked() {
 		return "", errMemory
@@ -371,8 +387,7 @@ func (s *memorySource) revision(ctx context.Context) (string, error) {
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	info, err := os.Stat(s.Root)
-	if err != nil || !os.SameFile(info, s.identity) {
+	if !s.rootBound() {
 		return "", errMemory
 	}
 	if common, err := s.repository(ctx); err != nil || common != s.common || common != "" && !s.checkoutBound() {

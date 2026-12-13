@@ -269,3 +269,45 @@ func TestExplicitMemoryRemoteConflict(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestExplicitMemoryRetarget(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		name := "direct"
+		if linked {
+			name = "configured link"
+		}
+		t.Run(name, func(t *testing.T) {
+			r, remote := changeFixture(t)
+			source := r.Sources[0]
+			root := source.Root
+			if linked {
+				alias := filepath.Join(t.TempDir(), "configured")
+				if err := os.Symlink(root, alias); err != nil {
+					t.Skipf("directory links unavailable: %v", err)
+				}
+				registration := *source
+				registration.Root = alias
+				r = memoryFixture(t, &registration)
+				root = alias
+			}
+			j := admittedJob(t, r, "link")
+			if !j.source.writeBound() {
+				t.Fatal("valid registration declined")
+			}
+			prior := filepath.Join(t.TempDir(), "original")
+			if err := os.Rename(root, prior); err != nil {
+				t.Fatal(err)
+			}
+			target := prior
+			if linked {
+				target = t.TempDir()
+			}
+			if err := os.Symlink(target, root); err != nil {
+				t.Skipf("directory links unavailable: %v", err)
+			}
+			if j.source.writeBound() || j.apply(t.Context(), addNote) != changeHeld || memoryGit(t, remote, "rev-parse", "main") != j.base {
+				t.Fatal("accepted a retargeted registration")
+			}
+		})
+	}
+}

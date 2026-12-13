@@ -18,7 +18,7 @@ const (
 	changeClarify   = "clarify"
 )
 
-// Journal only hashes and object IDs. Git holds the actual bytes. The same
+// Journal the proposal and receipt metadata. Git holds the actual bytes. The same
 // common-directory lock serializes publication, withdrawal and reconciliation.
 type memoryCandidate struct {
 	Job, Evidence, Repository, Branch, Base, Generation string
@@ -39,7 +39,9 @@ func (c memoryCandidate) save(db *bolt.DB) error {
 		if err != nil {
 			return err
 		}
-		if err = b.Put([]byte(c.Job), raw); err != nil {
+		// Protect the receipt and dispatch state as well as the proposal.
+		record := append([]byte(memoryDigest(string(raw))), raw...)
+		if err = b.Put([]byte(c.Job), record); err != nil {
 			return err
 		}
 		active, err := tx.CreateBucketIfNotExists([]byte("pending-publications"))
@@ -59,7 +61,8 @@ func readCandidate(db *bolt.DB, id string) (c memoryCandidate, err error) {
 		if b == nil || b.Get([]byte(id)) == nil {
 			return nil
 		}
-		if json.Unmarshal(b.Get([]byte(id)), &c) != nil || c.Job != id || c.Commit == "" || c.Proposal != c.identity() {
+		record := b.Get([]byte(id))
+		if len(record) <= 64 || string(record[:64]) != memoryDigest(string(record[64:])) || json.Unmarshal(record[64:], &c) != nil || c.Job != id || c.Commit == "" || c.Proposal != c.identity() {
 			return errMemory
 		}
 		return nil
@@ -85,7 +88,7 @@ func (s *memorySource) destination(ctx context.Context) (string, error) {
 }
 
 func (s *memorySource) repositoryKey(dest string) string {
-	return memoryDigest(s.Root, s.common, s.ID, dest)
+	return memoryDigest(s.configuredRoot, s.Root, s.common, s.ID, dest)
 }
 
 // Use an isolated index. Never stage, reset, checkout or amend user files.
@@ -187,7 +190,7 @@ func (j *memoryJob) apply(ctx context.Context, raw string) string {
 }
 
 func (c *memoryCandidate) authorized(ctx context.Context, s *memorySource, dest string) bool {
-	if c.Branch != s.Branch || c.Repository != s.repositoryKey(dest) || !s.changePath(c.Path) {
+	if c.Branch != s.Branch || c.Repository != s.repositoryKey(dest) || !s.changePath(c.Path) || !s.rootBound() {
 		return false
 	}
 	current, err := s.destination(ctx)
@@ -207,7 +210,13 @@ func (c *memoryCandidate) writable(ctx context.Context, s *memorySource, dest st
 	} else if !s.unblocked() {
 		return false
 	}
-	return c.authorized(ctx, s, dest)
+	if !c.authorized(ctx, s, dest) {
+		return false
+	}
+	// Destination resolution can yield to an external edit. Check the local
+	// branch again before handing the conditional update to Git.
+	tip, err = s.localTip(ctx)
+	return err == nil && tip == c.Base && ctx.Err() == nil && s.writeBound()
 }
 
 // Observe the exact live ref. Fetch history only to prove ancestry, without
