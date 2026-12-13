@@ -133,7 +133,7 @@ func (r *memoryRegistry) lookupAt(activity string, pins memorySnapshot) *memoryL
 
 func (m *memoryLookup) eligible(s *memorySource) bool {
 	ref, ok := m.refs[s]
-	return s.readable() && (s.common == "" || ok && ref.revision != "" && ref.valid())
+	return s.readable() && (s.common == "" || ok && (s.Kind == "directory" || ref.revision != "") && ref.valid())
 }
 
 func (m *memoryLookup) version(ctx context.Context, s *memorySource) (string, error) {
