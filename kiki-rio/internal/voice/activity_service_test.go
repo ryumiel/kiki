@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
@@ -174,6 +175,32 @@ func TestCoreRelayConfirmedWriteSurvivesObservationLoss(t *testing.T) {
 	testSelectedActivityTool(t, "execute_checklist", "confirmed_write_survives_outage")
 }
 
+// Hold the provider writer after the peer receives response.create, while
+// the service can still process provider events and retire the publication.
+type relayCreateGate struct {
+	armed                    atomic.Bool
+	releaseWriter            func()
+	entered, release, closed chan struct{}
+}
+
+func (g *relayCreateGate) wrap(conn net.Conn) net.Conn {
+	socket := &observeSocketClose{Conn: conn, done: sync.OnceFunc(func() { close(g.closed) })}
+	return &interruptionWireGate{Conn: socket, armed: &g.armed, entered: g.entered, release: g.release, afterWrite: true}
+}
+
+func (g *relayCreateGate) configure(c *serviceConfig) {
+	newInterruptionClock().configure(c)
+	setup := c.setup
+	c.setup = func(ctx context.Context, prompts object) (streamingProvider, error) {
+		provider, err := setup(ctx, prompts)
+		if err == nil {
+			// The next write after the tool result is its continuation.
+			provider.(*realtimeProvider).beforeResultHistory = func() { g.armed.Store(true) }
+		}
+		return provider, err
+	}
+}
+
 func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...string) {
 	registered := tool == "registered_mission_clock"
 	if registered {
@@ -194,7 +221,14 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	releaseWriter := sync.OnceFunc(func() { close(writerRelease) })
 	t.Cleanup(releaseWriter)
 	retired, completion, lateTerminal := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
-	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
+	var transport realtimeTestTransport
+	var gate *relayCreateGate
+	if stage == "outage_before_audio" || stage == "mission_end_with_queued_audio" {
+		gate = &relayCreateGate{entered: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{})}
+		gate.releaseWriter = sync.OnceFunc(func() { close(gate.release) })
+		transport.wrapSocket = gate.wrap
+	}
+	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
 		if stage == "mission_end_with_queued_audio" {
 			ln = &firstWriteListener{Listener: ln, entered: writerEntered, release: writerRelease,
 				match: func(frame []byte) bool {
@@ -211,7 +245,9 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		return capabilities
 	}, nil, func(c *serviceConfig) {
 		c.clientPolicy = live
-		if stage == "claimed_stop" {
+		if gate != nil {
+			gate.configure(c)
+		} else if stage == "claimed_stop" {
 			newInterruptionClock().configure(c)
 		}
 		if stage == "unclaimed_stop" {
@@ -243,7 +279,10 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 				return coreRelayGrant{coreRef: fixtureCoreRef, name: "Isolated Core"}, e.device == ([16]byte{1})
 			}
 		}
-	})
+	}, transport)
+	if gate != nil {
+		defer gate.releaseWriter()
+	}
 	conn, err := net.DialTimeout("tcp", f.ln.Addr().String(), time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -452,7 +491,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		return
 	}
 	if stage != "" && !observed {
-		testCoreRelayReadSpeechRetirement(t, stage, f, p, op, publication, capabilities, response, writerEntered, releaseWriter, retired, completion, lateTerminal)
+		testCoreRelayReadSpeechRetirement(t, stage, f, p, op, publication, capabilities, response, gate, writerEntered, releaseWriter, retired, completion, lateTerminal)
 		return
 	}
 	wantTools := 2 + len(kikiapp.GeneralPolicy().ConversationTools)
@@ -731,7 +770,7 @@ func assertSupervisedOutcomeAfterEnd(t *testing.T, p peer, operation any, expect
 }
 
 func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFixture, p peer, op any, publication object,
-	capabilities []object, response object, writerEntered <-chan struct{}, releaseWriter func(), retired, completion, lateTerminal <-chan struct{}) {
+	capabilities []object, response object, gate *relayCreateGate, writerEntered <-chan struct{}, releaseWriter func(), retired, completion, lateTerminal <-chan struct{}) {
 	t.Helper()
 	proposeDCSTool(f, response["metadata"].(object)["turn"].(string), "flight-state", "query_flight_state", "{}")
 	p.reply(7)
@@ -746,6 +785,23 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 		t.Fatal(item)
 	}
 	followup := f.wsCommand("response.create")["response"].(object)
+	wait := func(name string, signal <-chan struct{}) {
+		t.Helper()
+		var closed <-chan struct{}
+		if gate != nil {
+			closed = gate.closed
+		}
+		select {
+		case <-signal:
+		case <-closed:
+			t.Fatalf("provider socket closed before %s", name)
+		case <-f.ctx.Done():
+			t.Fatalf("fixture stopped before %s", name)
+		}
+	}
+	if gate != nil {
+		wait("follow-up write", gate.entered)
+	}
 	const answer = "read-speech"
 	f.provider(object{"type": "response.created", "response": object{"id": answer, "metadata": followup["metadata"]}})
 
@@ -756,9 +812,9 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 		f.provider(responsePCM(answer, testPCM(48, 3)))
 		f.provider(responsePartDone(answer))
 		f.provider(assistantTerminalText(answer, "The simulator altitude is 1200."))
-		waitSignal(t, f.ctx, completion)
+		wait("queued completion", completion)
 		if stage == "mission_end_with_queued_audio" {
-			waitSignal(t, f.ctx, writerEntered)
+			wait("blocked writer", writerEntered)
 		} else {
 			output = fixtureReadUntil(p, "output_audio", nil)
 			fixtureReadUntil(p, "output_done", nil)
@@ -772,7 +828,7 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 		if stage != "owner_detach_during_playback" {
 			stopPlayback(p, op, estimatedStop(output["output_id"], 24))
 			if stage == "unclaimed_stop" {
-				waitSignal(t, f.ctx, writerEntered)
+				wait("blocked writer", writerEntered)
 			} else {
 				claimedEdit = assertEdit(f, "conversation.item.truncate", "assistant-"+answer, 1)
 			}
@@ -814,7 +870,7 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 		default:
 		}
 		p.send(object{"type": coreRelayObservationValidity, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "observation_validity": object{"test": "v2", "unrelated": "v2"}})
-		waitSignal(t, f.ctx, retired)
+		wait("publication retirement", retired)
 		abort := fixtureReadUntil(p, "output_abort", nil)
 		if abort["output_id"] != output["output_id"] || abort["reason"] != "context_changed" {
 			t.Fatal(abort)
@@ -835,15 +891,18 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 	}
 	p.send(object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 22, "previous_publication_id": publication["publication_id"],
 		"core_instance_id": "local-runtime", "capabilities": capabilities, "mission_state": mission})
-	waitSignal(t, f.ctx, retired)
+	wait("publication retirement", retired)
 	releaseWriter()
+	if gate != nil {
+		gate.releaseWriter()
+	}
 	if stage == "outage_before_audio" {
 		if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != answer {
 			t.Fatal(cancel)
 		}
 		f.provider(responsePCM(answer, testPCM(48, 3)))
 		f.provider(assistantTerminalText(answer, "Late output from the retired reading."))
-		waitSignal(t, f.ctx, lateTerminal)
+		wait("late terminal", lateTerminal)
 	}
 	var sawAbort bool
 	for {

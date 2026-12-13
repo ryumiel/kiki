@@ -415,8 +415,16 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			if err != nil {
 				return err
 			}
+			// Retirement can interrupt publication of a scoped read. Once the
+			// response is claimed, it must use the operation's write deadline.
+			// Canceling an in-flight WebSocket write closes the whole session,
+			// even if the peer has already received response.create.
+			resultCtx := ctx
 			if resultScope == scopedReadResult {
-				stop := context.AfterFunc(route.turnContext(), cancel)
+				var cancelResult context.CancelFunc
+				resultCtx, cancelResult = context.WithCancel(ctx)
+				defer cancelResult()
+				stop := context.AfterFunc(route.turnContext(), cancelResult)
 				defer stop()
 			}
 			if route.turnContext().Err() != nil || (resultScope != scopedReadResult && !route.claimResult()) {
@@ -424,7 +432,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			}
 			if p.grok {
 				eventID := "rio-dcs-continuation-" + dcsTurnSequenceID(a.turn, create.sequence)
-				if err := p.configureGrokTurn(ctx, eventID, create.definition(a)); err != nil {
+				if err := p.configureGrokTurn(resultCtx, eventID, create.definition(a)); err != nil {
 					p.close()
 					return err
 				}
@@ -434,7 +442,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				return err
 			}
 			outputID := dcsResultItemPrefix + dcsTurnSequenceID(a.turn, create.sequence)
-			if err := writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.create", "item": object{
+			if err := writeJSONMessage(resultCtx, p.conn, object{"type": "conversation.item.create", "item": object{
 				"type": "function_call_output", "id": outputID, "call_id": a.tool.CallID, "output": string(result),
 			}}); err != nil {
 				p.close()
