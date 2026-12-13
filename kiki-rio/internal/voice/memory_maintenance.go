@@ -157,6 +157,9 @@ type maintenanceBatch struct {
 	model     textModel
 	ref       memoryReference
 	notes     []observation
+	pins      []memoryReference
+	questions map[string]memoryConflict
+	kept      []string
 	ctx       context.Context
 	cancel    context.CancelFunc
 }
@@ -188,6 +191,7 @@ func (m *memoryMaintenance) endActivity() {
 	if b := m.pending; b != nil && b.activity != nil {
 		clear(b.notes[b.general:])
 		b.notes = b.notes[:b.general]
+		b.pins = b.pins[:b.general]
 		b.activity = nil
 		if len(b.notes) == 0 {
 			b.cancel()
@@ -217,7 +221,10 @@ func (s *voiceService) scheduleBefore(ref memoryReference, o observation, activi
 		return false
 	}
 	m := &s.maintenance
-	s.resumeMaintenance(ref)
+	pin := ref
+	if ref != m.seenAt && ref != m.latest {
+		s.resumeMaintenance(ref)
+	}
 	if m.running != nil && m.seenAt.source != nil && ref != m.seenAt {
 		// Hold the combined batch until the receipt proves this precise advance.
 		if m.latest != ref {
@@ -232,7 +239,8 @@ func (s *voiceService) scheduleBefore(ref memoryReference, o observation, activi
 	if _, known := m.conflicts[o.Topic]; !known && len(m.conflicts) >= maintenanceNotes {
 		return false
 	}
-	if m.seen[memoryDigest(o.Topic, o.Quote)] || len(m.seen) >= 64 {
+	key := memoryDigest(pin.revision, o.Topic, o.Quote, o.Status)
+	if m.seen[key] || len(m.seen) >= 64 {
 		return false
 	}
 	if m.pending == nil {
@@ -242,17 +250,20 @@ func (s *voiceService) scheduleBefore(ref memoryReference, o observation, activi
 	if len(b.notes) >= maintenanceNotes || b.ctx.Err() != nil || b.ref != ref {
 		return false
 	}
-	m.seen[memoryDigest(o.Topic, o.Quote)] = true
+	m.seen[key] = true
 	if earlier, _ := b.ctx.Deadline(); deadline.Before(earlier) {
 		b.cancel()
 		next := s.newBatch(ref, s.ctx, deadline)
+		next.pins = b.pins
 		next.notes, next.general, next.activity = b.notes, b.general, b.activity
 		b, m.pending = next, next
 	}
 	if activity != nil {
 		b.activity = activity
 		b.notes = append(b.notes, o)
+		b.pins = append(b.pins, pin)
 	} else {
+		b.pins = slices.Insert(b.pins, b.general, pin)
 		b.notes = slices.Insert(b.notes, b.general, o)
 		b.general++
 	}
@@ -276,30 +287,62 @@ func (s *voiceService) resumeMaintenance(ref memoryReference) {
 		m.latest = ref
 		return
 	}
-	if ref.source == nil || m.seenAt.source == nil || ref == m.seenAt {
+	if ref.source != nil && m.seenAt.source == nil {
+		m.seenAt = ref
+		m.seen = make(map[string]bool)
+	}
+	if ref.source == nil || ref == m.seenAt {
 		return
 	}
 	next := m.seenAt
 	next.revision = m.awaiting
 	if m.awaiting != "" && ref == next {
 		m.awaiting = ""
+		if m.check != nil && m.check.ref == m.seenAt {
+			m.check.ref = ref
+		}
 		if m.conflict == m.seenAt {
 			m.conflict = ref
 		}
-		if m.pending != nil {
-			m.pending.ref = ref
+	} else {
+		// An external advance invalidates only evidence from the prior
+		// revision. An already admitted turn on the new head stays eligible.
+		m.awaiting = ""
+		m.conflict = memoryReference{}
+		m.conflicts = nil
+		if m.check != nil && m.check.ref != ref {
+			m.check.cancel()
+			m.check = nil
 		}
-		m.seenAt = ref
-		m.seen = make(map[string]bool)
-		if m.pending != nil {
-			for _, o := range m.pending.notes {
-				m.seen[memoryDigest(o.Topic, o.Quote)] = true
+		if b := m.pending; b != nil {
+			for i := len(b.notes) - 1; i >= 0; i-- {
+				if b.pins[i] != ref {
+					b.notes = slices.Delete(b.notes, i, i+1)
+					b.pins = slices.Delete(b.pins, i, i+1)
+					if i < b.general {
+						b.general--
+					}
+				}
+			}
+			if b.general == len(b.notes) {
+				b.activity = nil
+			}
+			if len(b.notes) == 0 {
+				b.cancel()
+				m.pending = nil
 			}
 		}
-		s.startMaintenance()
-	} else {
-		m.stop()
 	}
+	m.seenAt = ref
+	m.seen = make(map[string]bool)
+	if b := m.pending; b != nil {
+		b.ref = ref
+		for i, o := range b.notes {
+			b.pins[i] = ref
+			m.seen[memoryDigest(ref.revision, o.Topic, o.Quote, o.Status)] = true
+		}
+	}
+	s.startMaintenance()
 }
 
 func (s *voiceService) startMaintenance() {
@@ -311,10 +354,18 @@ func (s *voiceService) startMaintenance() {
 	m.running, m.pending = b, nil
 	if b.general > 0 {
 		b.model = s.config.textModel
+		b.questions = make(map[string]memoryConflict)
+		for _, o := range b.notes[:b.general] {
+			if question, ok := m.conflicts[o.Topic]; ok {
+				b.questions[o.Topic] = question
+			}
+		}
 		if b.activity != nil {
 			deadline, _ := b.ctx.Deadline()
 			m.pending = s.newBatch(b.ref, s.ctx, deadline)
 			m.pending.activity = b.activity
+			m.pending.pins = slices.Clone(b.pins[b.general:])
+			b.pins = b.pins[:b.general:b.general]
 			m.pending.notes = slices.Clone(b.notes[b.general:])
 			b.notes = b.notes[:b.general:b.general]
 			b.activity = nil
@@ -356,14 +407,19 @@ func (s *voiceService) finishMaintenance(r maintenanceResult) {
 				m.conflicts[topic] = detail
 			}
 		}
+		if r.batch.ctx.Err() == nil {
+			for _, topic := range r.batch.kept {
+				delete(m.conflicts, topic)
+			}
+		}
 		if r.status == changePublished {
 			m.awaiting = r.commit
 			for _, topic := range r.batch.resolved {
 				delete(m.conflicts, topic)
 			}
-			if len(m.conflicts) == 0 {
-				m.conflict = memoryReference{}
-			}
+		}
+		if len(m.conflicts) == 0 {
+			m.conflict = memoryReference{}
 		}
 	}
 	r.batch.cancel()
@@ -383,6 +439,12 @@ func (b *maintenanceBatch) run() (string, string) {
 	s.primary.observe("maintenance")
 	var evidence []string
 	limit := maintenanceLimit
+	for topic, q := range b.questions {
+		limit -= len(topic) + len(q.Existing)
+		for _, v := range q.Alternatives {
+			limit -= len(v)
+		}
+	}
 	for _, o := range b.notes {
 		evidence = append(evidence, o.Topic, o.Quote, o.Status)
 		limit -= len(o.Topic) + len(o.Quote) + len(o.Status)
@@ -416,12 +478,13 @@ func (b *maintenanceBatch) run() (string, string) {
 	}
 	// Never replace a user's revision with a model-selected update.
 	// Only our own confirmed version can be reorganized in place.
+	managed := previousBlob == ""
 	if previousBlob != "" {
 		db, err := s.lockRecovery()
 		if err != nil {
 			return changeHeld, ""
 		}
-		var managed bool
+
 		err = db.View(func(tx *bolt.Tx) error {
 			if bucket := tx.Bucket(changesBucket); bucket != nil {
 				managed = bytes.Equal(bucket.Get(maintenanceReceipt(j.repository, s.Branch)), []byte(previousBlob))
@@ -431,12 +494,6 @@ func (b *maintenanceBatch) run() (string, string) {
 		db.Close()
 		if err != nil {
 			return changeHeld, ""
-		}
-		if !managed {
-			for _, o := range b.notes {
-				b.clarify(o.Topic, observationPath, []string{o.Quote})
-			}
-			return changeClarify, ""
 		}
 	}
 	// Decide all competing values against the original snapshot. An
@@ -462,6 +519,29 @@ func (b *maintenanceBatch) run() (string, string) {
 		}
 		if len(values) > 1 {
 			b.clarify(o.Topic, prior, values)
+			continue
+		}
+		question, asked := b.questions[o.Topic]
+		if asked && o.Status == "new" {
+			b.clarify(o.Topic, question.Existing, question.Alternatives)
+			continue
+		}
+		if asked && o.Status == "confirmed" && prior == "" && slices.Contains(question.Alternatives, o.Quote) {
+			o.Status = "new"
+		}
+		if !managed {
+			// Preserve all user bytes. Only append an independent observation.
+			if o.Status != "new" || strings.Contains(string(data), o.Topic) || !strings.HasSuffix(patch, "\n") {
+				b.clarify(o.Topic, observationPath, values)
+				continue
+			}
+			line, _ := organizeObservations("", []observation{o})
+			patch += line
+			b.resolved = append(b.resolved, o.Topic)
+			continue
+		}
+		if asked && o.Status == "confirmed" && prior == "- "+strings.Replace(o.Quote, o.Topic, marker, 1) {
+			b.kept = append(b.kept, o.Topic)
 			continue
 		}
 		next, status := organizeObservations(patch, []observation{o})
@@ -497,7 +577,7 @@ func (b *maintenanceBatch) run() (string, string) {
 	if err != nil || old.Job != "" {
 		return changeHeld, ""
 	}
-	status := j.stage(ctx, db, dest, digest, memoryPatch{observationPath, "100644", []byte(patch)}, false, true)
+	status := j.stage(ctx, db, dest, digest, memoryPatch{observationPath, "100644", []byte(patch)}, false, true, !managed)
 	if status == changePublished {
 		c, err := readCandidate(db, j.id)
 		if err == nil {

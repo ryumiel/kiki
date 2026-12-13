@@ -21,6 +21,7 @@ const (
 // common-directory lock serializes publication, withdrawal and reconciliation.
 type memoryCandidate struct {
 	// Only the originating live worker may initiate an automatic push.
+	PreserveLayout                                      bool `json:",omitempty"`
 	Maintenance                                         bool `json:",omitempty"`
 	active                                              bool
 	Job, Evidence, Repository, Branch, Base, Generation string
@@ -54,7 +55,7 @@ func (c memoryCandidate) save(db *bolt.DB) error {
 		if err != nil {
 			return err
 		}
-		if c.Maintenance && c.Published {
+		if c.Maintenance && c.Published && !c.PreserveLayout {
 			if err := b.Put(maintenanceReceipt(c.Repository, c.Branch), []byte(c.Blob)); err != nil {
 				return err
 			}
@@ -84,6 +85,9 @@ func readCandidate(db *bolt.DB, id string) (c memoryCandidate, err error) {
 func (c memoryCandidate) identity() string {
 	id := memoryDigest(c.Job, c.Repository, c.Grant, c.Branch, c.Base, c.Generation, c.Evidence, c.Path, c.Blob)
 	if c.Maintenance {
+		if c.PreserveLayout {
+			return memoryDigest("append", id)
+		}
 		return memoryDigest("maintenance", id)
 	}
 	return id
@@ -184,15 +188,15 @@ func (j *memoryJob) apply(ctx context.Context, raw string) string {
 	if err != nil {
 		return changeClarify
 	}
-	return j.stage(ctx, db, dest, evidence, p, e.Action != "add", false)
+	return j.stage(ctx, db, dest, evidence, p, e.Action != "add", false, false)
 }
 
-func (j *memoryJob) stage(ctx context.Context, db *bolt.DB, dest, evidence string, p memoryPatch, withdraw, maintenance bool) string {
+func (j *memoryJob) stage(ctx context.Context, db *bolt.DB, dest, evidence string, p memoryPatch, withdraw, maintenance, preserveLayout bool) string {
 	s, base := j.source, j.base
 	if !s.changePath(p.path) || !j.live(ctx) {
 		return changeHeld
 	}
-	c := memoryCandidate{Maintenance: maintenance, active: maintenance, Job: j.id, Grant: s.writeGrant(), Evidence: evidence, Repository: s.repositoryKey(dest), Branch: s.Branch, Base: base, Generation: j.generation}
+	c := memoryCandidate{PreserveLayout: preserveLayout, Maintenance: maintenance, active: maintenance, Job: j.id, Grant: s.writeGrant(), Evidence: evidence, Repository: s.repositoryKey(dest), Branch: s.Branch, Base: base, Generation: j.generation}
 	if c.Grant == "" || c.build(ctx, s, p) != nil || !j.live(ctx) {
 		return changeHeld
 	}
@@ -211,21 +215,16 @@ func (j *memoryJob) stage(ctx context.Context, db *bolt.DB, dest, evidence strin
 	s.primary.observe("journaled")
 	status := c.publish(ctx, s, db, dest)
 	if c.Maintenance && !c.Attempted {
-		c.expire(ctx, s, db)
+		c.expire(db)
 	}
 	return status
 }
 
-// An expired worker can never initiate a retry. Keep its idempotency
-// receipt, but drop the private Git pin when the job still has time.
-func (c *memoryCandidate) expire(ctx context.Context, s *memorySource, db *bolt.DB) {
+// No private pin exists for automatic work. Retain the idempotency
+// record and retire the pending entry without requiring Git access.
+func (c *memoryCandidate) expire(db *bolt.DB) {
 	c.active = false
-	if !s.writeBound() || ctx.Err() != nil {
-		return
-	}
-	if _, err := s.git(ctx, 128, "update-ref", "--no-deref", "-d", "refs/rio/pending/"+c.Job, c.Commit); err == nil {
-		_ = c.save(db)
-	}
+	_ = c.save(db)
 }
 
 func (c *memoryCandidate) authorized(ctx context.Context, s *memorySource, dest string) bool {
@@ -297,7 +296,9 @@ func (c *memoryCandidate) confirm(ctx context.Context, s *memorySource, db *bolt
 	}
 	// The remote now protects the original object. Compare before deleting
 	// so a changed local ref is never removed.
-	_, _ = s.git(ctx, 128, "update-ref", "--no-deref", "-d", "refs/rio/pending/"+c.Job, c.Commit)
+	if !c.Maintenance {
+		_, _ = s.git(ctx, 128, "update-ref", "--no-deref", "-d", "refs/rio/pending/"+c.Job, c.Commit)
+	}
 	if c.Withdrawal != nil {
 		// Local sync is external. Never move a checked-out branch under its user.
 		if s.reconcileLocked(ctx, *c.Withdrawal, head) != nil {
@@ -311,14 +312,14 @@ func (c *memoryCandidate) confirm(ctx context.Context, s *memorySource, db *bolt
 func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt.DB, dest string) string {
 	if c.Maintenance && !c.active && !c.Attempted {
 		// Unsent observations expire with their worker, even across restart.
-		c.expire(ctx, s, db)
+		c.expire(db)
 		return changeHeld
 	}
 	if !c.authorized(ctx, s, dest) {
 		return changeHeld
 	}
 	if !c.Published {
-		if (!c.Maintenance || c.Attempted) && !c.pin(ctx, s) {
+		if !c.Maintenance && !c.pin(ctx, s) {
 			return changeHeld
 		}
 		if c.Withdrawal != nil && !c.Attempted && s.unblocked() {
@@ -349,10 +350,10 @@ func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt
 	if c.Attempted || c.Published || !c.writable(ctx, s, dest) {
 		return changeHeld
 	}
-	// Unsent automatic work has no restart authority. Pin only after
-	// recording uncertain dispatch so cancellation cannot strand an unsent ref.
+	// Maintenance never retries the push. Its receipt needs only the
+	// commit ID. Confirmation uses the remote head or fetched ancestry.
 	c.Attempted = true
-	if c.save(db) != nil || c.Maintenance && !c.pin(ctx, s) {
+	if c.save(db) != nil {
 		return changeHeld
 	}
 	ref := "refs/heads/" + c.Branch

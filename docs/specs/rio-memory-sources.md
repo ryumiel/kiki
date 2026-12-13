@@ -273,7 +273,9 @@ Before replacing a line, compare both statements through the tool-free
 text provider. Require equivalence or an unambiguous revision of the
 same fact. A common subject alone is insufficient. If competing facts cannot be resolved,
 leave them unchanged and ask in General. Preserve unresolved alternatives
-across unrelated replies. Explicit changes take priority.
+across unrelated replies. Choosing the current value closes the question
+without a write. Preserve a user-edited file byte for byte and append
+only independent new observations. Explicit changes take priority.
 Use the same checked publication and receipt rules as explicit changes.
 An ordinary maintenance commit becomes visible after sync on a later turn.
 Never regenerate from a commit alone.
@@ -283,7 +285,9 @@ replays at the same revision and reject overflow. Limit each job to eight
 notes and 32 KiB of input including the existing document. Expire after
 30 seconds including Git work. Discard stale evidence on withdrawal,
 registration replacement, conversation reset or shutdown. Never dispatch
-expired work after restart. Confirm an uncertain push by its original commit.
+expired work after restart. Only explicit changes need a private Git
+reference for retry. Confirm an uncertain automatic push by its original
+commit ID and remote ancestry.
 
 ## Synthetic acceptance cases
 
