@@ -55,7 +55,8 @@ type primaryStore struct {
 	identity fs.FileInfo
 	registry *memoryRegistry
 
-	failed atomic.Bool
+	failed          atomic.Bool
+	afterWithdrawal func() // Optional interruption boundary for restart tests.
 }
 
 // Resolve the small Git pointer files again at use, including for a
@@ -289,6 +290,9 @@ func (s *memorySource) withdrawLocked(ctx context.Context, base, path, replaceme
 	}
 	if e := f.Close(); e != nil || err != nil || syncPrimaryDirectory(s.common) != nil || !s.primaryHead(base) {
 		return empty, errMemory
+	}
+	if s.primary.afterWithdrawal != nil {
+		s.primary.afterWithdrawal()
 	}
 	if !s.canPublish(w) {
 		return empty, errMemory

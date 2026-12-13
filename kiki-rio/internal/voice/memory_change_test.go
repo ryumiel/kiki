@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -309,5 +310,78 @@ func TestExplicitMemoryRetarget(t *testing.T) {
 				t.Fatal("accepted a retargeted registration")
 			}
 		})
+	}
+}
+
+func TestExplicitMemoryOriginOnce(t *testing.T) {
+	r, remote := changeFixture(t)
+	s := r.Sources[0]
+	other := t.TempDir()
+	memoryGit(t, other, "clone", "--bare", remote, ".")
+	before := memoryGit(t, other, "rev-parse", "main")
+	// A named origin expands once. Reusing the result as an argument would
+	// send the update to a different repository with the same branch tip.
+	memoryGit(t, s.Root, "remote", "set-url", "origin", "fixture:memory")
+	memoryGit(t, s.Root, "config", "url."+remote+".insteadOf", "fixture:memory")
+	memoryGit(t, s.Root, "config", "url."+other+".insteadOf", remote)
+	if got := admittedJob(t, r, "origin").apply(t.Context(), addNote); got != changePublished {
+		t.Fatal(got)
+	}
+	if memoryGit(t, other, "rev-parse", "main") != before || memoryGit(t, remote, "rev-parse", "main") == before {
+		t.Fatal("publication did not use configured origin")
+	}
+}
+
+func TestExplicitMemoryInterruptedWithdrawal(t *testing.T) {
+	r, remote := changeFixture(t)
+	j := admittedJob(t, r, "interrupt")
+	stopped := make(chan struct{})
+	j.source.primary.afterWithdrawal = func() { close(stopped); runtime.Goexit() }
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		j.apply(t.Context(), correctNote)
+	}()
+	<-done
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("did not reach durable marker")
+	}
+	if j.source.unblocked() || memoryGit(t, remote, "rev-parse", "main") != j.base {
+		t.Fatal("invalid interruption point")
+	}
+	restarted, err := loadMemory(t.Context(), r.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restarted.Sources[0].unblocked() || !strings.Contains(memoryGit(t, remote, "show", "main:guide.md"), "blue bench") {
+		t.Fatal("stranded withdrawal")
+	}
+}
+
+func TestExplicitMemoryPrune(t *testing.T) {
+	r, remote := changeFixture(t)
+	s := r.Sources[0]
+	offline := filepath.Join(t.TempDir(), "offline")
+	if err := os.Rename(remote, offline); err != nil {
+		t.Fatal(err)
+	}
+	j := admittedJob(t, r, "retained")
+	if got := j.apply(t.Context(), addNote); got != changePending {
+		t.Fatal(got)
+	}
+	memoryGit(t, s.Root, "gc", "--prune=now")
+	if err := os.Rename(offline, remote); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadMemory(t.Context(), r.config); err != nil {
+		t.Fatal(err)
+	}
+	if memoryGit(t, remote, "rev-parse", "main") == j.base {
+		t.Fatal("pending object lost")
+	}
+	if memoryGit(t, s.Root, "for-each-ref", "refs/rio/pending/") != "" {
+		t.Fatal("retained settled object")
 	}
 }

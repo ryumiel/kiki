@@ -177,12 +177,14 @@ func (j *memoryJob) apply(ctx context.Context, raw string) string {
 		return changeHeld
 	}
 	if e.Action != "add" {
-		w, err := s.withdrawLocked(ctx, base, p.path, c.Blob)
+		original, err := s.git(ctx, 128, "rev-parse", "--verify", base+":"+p.path)
 		if err != nil {
 			return changeHeld
 		}
-		c.Withdrawal = &w
+		c.Withdrawal = &primaryWithdrawal{s.Branch, base, p.path, strings.TrimSpace(string(original)), c.Blob}
 	}
+	// Stage the complete proposal before the withdrawal marker. Recovery
+	// finishes the same transition if interrupted on either side of it.
 	if c.save(db) != nil || syncPrimaryDirectory(s.common) != nil {
 		return changeHeld
 	}
@@ -221,9 +223,9 @@ func (c *memoryCandidate) writable(ctx context.Context, s *memorySource, dest st
 
 // Observe the exact live ref. Fetch history only to prove ancestry, without
 // updating the checkout, tracking branches or FETCH_HEAD.
-func (c *memoryCandidate) remote(ctx context.Context, s *memorySource, dest string) (string, error) {
+func (c *memoryCandidate) remote(ctx context.Context, s *memorySource) (string, error) {
 	ref := "refs/heads/" + c.Branch
-	out, err := s.git(ctx, 1024, "ls-remote", "--refs", "--", dest, ref)
+	out, err := s.git(ctx, 1024, "ls-remote", "--refs", "--", "origin", ref)
 	if err != nil || len(out) == 0 {
 		return "", err
 	}
@@ -239,7 +241,7 @@ func (c *memoryCandidate) confirm(ctx context.Context, s *memorySource, db *bolt
 		return changeHeld
 	}
 	if head != c.Commit {
-		if _, err := s.git(ctx, 256, "fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "--", dest, "refs/heads/"+c.Branch); err != nil {
+		if _, err := s.git(ctx, 256, "fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "--refmap=", "--", "origin", "refs/heads/"+c.Branch); err != nil {
 			return changeHeld
 		}
 		if _, err := s.git(ctx, 256, "merge-base", "--is-ancestor", c.Commit, head); err != nil {
@@ -253,6 +255,9 @@ func (c *memoryCandidate) confirm(ctx context.Context, s *memorySource, db *bolt
 	if c.save(db) != nil {
 		return changeHeld
 	}
+	// The remote now protects the original object. Compare before deleting
+	// so a changed local ref is never removed.
+	_, _ = s.git(ctx, 128, "update-ref", "--no-deref", "-d", "refs/rio/pending/"+c.Job, c.Commit)
 	if c.Withdrawal != nil {
 		// Local sync is external. Never move a checked-out branch under its user.
 		if s.reconcileLocked(ctx, *c.Withdrawal, head) != nil {
@@ -267,7 +272,30 @@ func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt
 	if !c.authorized(ctx, s, dest) {
 		return changeHeld
 	}
-	head, err := c.remote(ctx, s, dest)
+	if !c.Published {
+		// Bolt records do not protect unreachable objects from Git pruning.
+		// Pin only the original commit and never replace another job's ref.
+		pin := "refs/rio/pending/" + c.Job
+		if _, err := s.git(ctx, 128, "update-ref", "--no-deref", pin, c.Commit, ""); err != nil {
+			actual, e := s.git(ctx, 128, "show-ref", "--verify", "--hash", pin)
+			if e != nil || strings.TrimSpace(string(actual)) != c.Commit {
+				return changeHeld
+			}
+		}
+		if c.Withdrawal != nil && !c.Attempted && s.unblocked() {
+			if c.Grant != s.writeGrant() || !c.authorized(ctx, s, dest) {
+				return changeHeld
+			}
+			w, err := s.withdrawLocked(ctx, c.Base, c.Path, c.Blob)
+			if err != nil || w != *c.Withdrawal {
+				return changeHeld
+			}
+		}
+	}
+	if !c.authorized(ctx, s, dest) {
+		return changeHeld
+	}
+	head, err := c.remote(ctx, s)
 	if err != nil {
 		return changePending
 	}
@@ -287,11 +315,14 @@ func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt
 		return changeHeld
 	}
 	ref := "refs/heads/" + c.Branch
-	_, err = s.git(ctx, 2048, "push", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease="+ref+":"+c.Base, "--", dest, c.Commit+":"+ref)
+	_, err = s.git(ctx, 2048, "push", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease="+ref+":"+c.Base, "--", "origin", c.Commit+":"+ref)
 	if err == nil {
 		return c.confirm(ctx, s, db, dest, c.Commit)
 	}
-	head, err = c.remote(ctx, s, dest)
+	if !c.authorized(ctx, s, dest) {
+		return changeHeld
+	}
+	head, err = c.remote(ctx, s)
 	if err != nil {
 		return changePending
 	}

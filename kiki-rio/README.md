@@ -345,7 +345,9 @@ set Primary to `read_write` and configure one trusted `origin` with identical
 fetch and push destinations. Use noninteractive access scoped to the chosen
 branch. Keep the registry file and common Git directory on durable storage.
 Rio stores recovery records in `rio-primary-pending.json.lock`. Preserve this
-database even when Rio is stopped.
+database even when Rio is stopped. Rio keeps unpublished commits under
+`refs/rio/pending/` in the local repository until remote confirmation.
+Keep those refs private. Avoid mirror pushes from this checkout.
 
 Try “Remember that I like blue boats”, then sync the checkout and ask
 “Change ‘blue boats’ to ‘green boats’”. After sync and restart, try
