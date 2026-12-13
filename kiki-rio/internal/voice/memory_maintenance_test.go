@@ -246,10 +246,32 @@ func TestMaintenanceDeadline(t *testing.T) {
 
 func TestMaintenanceConcurrentVoiceAndPrivateTask(t *testing.T) {
 	for _, late := range []bool{false, true} {
-		t.Run(fmt.Sprint("late=", late), func(t *testing.T) { maintenanceVoice(t, late) })
+		t.Run(fmt.Sprint("late=", late), func(t *testing.T) { maintenanceVoice(t, late, false) })
 	}
 }
-func maintenanceVoice(t *testing.T, late bool) {
+func TestMaintenanceObservationThenLookup(t *testing.T) {
+	maintenanceVoice(t, false, true)
+}
+
+func checkObservationTools(t *testing.T, tools []any, clock string) {
+	t.Helper()
+	want := map[string]bool{"memory_list": true, "memory_search": true, "memory_read": true}
+	if clock != "" {
+		want[clock] = true
+	}
+	for _, tool := range tools {
+		name := tool.(object)["name"].(string)
+		if !want[name] {
+			t.Fatal("unexpected tool", name)
+		}
+		delete(want, name)
+	}
+	if len(want) != 0 {
+		t.Fatal("missing tools", want)
+	}
+}
+
+func maintenanceVoice(t *testing.T, late, lookup bool) {
 	r, remote := changeFixture(t)
 	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
 	steps, release := make(chan string, 2), make(chan struct{})
@@ -311,6 +333,9 @@ func maintenanceVoice(t *testing.T, late bool) {
 	const quote = "My home is Seoul"
 	final := func() {
 		speech := quote + " What time is it?"
+		if lookup {
+			speech = quote + ". What color was the bench?"
+		}
 		f.provider(pilotFinal("pilot-1", speech))
 		if event := readBaseFixture(p, "conversation_event")["event"].(object); event["text"] != speech {
 			t.Fatal(event)
@@ -336,13 +361,32 @@ func maintenanceVoice(t *testing.T, late bool) {
 	}
 	// Both the conversational reply and a separate session-private exchange
 	// must finish their dispatch while the publication worker is suspended.
-	if !late {
+	if lookup {
+		pin := memoryGit(t, r.Sources[0].Root, "rev-parse", "HEAD")
+		for i, name := range []string{"memory_search", "memory_read"} {
+			next := f.wsCommand("response.create")["response"].(object)
+			tools, _ := next["tools"].([]any)
+			args := `{"match":1}`
+			if i == 0 {
+				checkObservationTools(t, withoutRealTimerTools(tools), deviceClockCapability)
+				args = `{"query":"bench"}`
+			} else {
+				checkObservationTools(t, tools, "")
+			}
+			f.provider(object{"type": "response.created", "response": object{"id": name, "metadata": next["metadata"]}})
+			f.provider(object{"type": "response.done", "response": object{"id": name, "status": "completed", "output": []object{{"id": name + "-item", "type": "function_call", "status": "completed", "call_id": name + "-call", "name": name, "arguments": args}}}})
+			output := f.wsCommand("conversation.item.create")["item"].(object)["output"].(string)
+			if !strings.Contains(output, pin) || i == 1 && !strings.Contains(output, "red bench") {
+				t.Fatal(output)
+			}
+		}
+		maintenanceAnswer(t, f, p, pcm, "The bench was red.")
+		p.status(op, false, false)
+	} else if !late {
 		next := f.wsCommand("response.create")["response"].(object)
 		tools, _ := next["tools"].([]any)
 		tools = withoutRealTimerTools(tools)
-		if len(tools) != 1 || tools[0].(object)["name"] != deviceClockCapability {
-			t.Fatal("lost foreground clock", tools)
-		}
+		checkObservationTools(t, tools, deviceClockCapability)
 		f.provider(object{"type": "response.created", "response": object{"id": "clock", "metadata": next["metadata"]}})
 		f.provider(clockTerminal("clock"))
 		invoke := p.read("capability_invoke")
@@ -354,7 +398,7 @@ func maintenanceVoice(t *testing.T, late bool) {
 		if reply := f.wsCommand("conversation.item.create")["item"].(object); !strings.Contains(fmt.Sprint(reply["output"]), "14:00:00") {
 			t.Fatal(reply)
 		}
-		maintenanceClockAnswer(t, f, p, pcm)
+		maintenanceAnswer(t, f, p, pcm, "It is 2 pm.")
 		p.status(op, false, false)
 	}
 	other := attachPrivateTaskFixture(t, f.ln, true)
@@ -374,20 +418,20 @@ func maintenanceVoice(t *testing.T, late bool) {
 	}
 }
 
-func maintenanceClockAnswer(t *testing.T, f *realtimeFixture, p peer, pcm []byte) {
+func maintenanceAnswer(t *testing.T, f *realtimeFixture, p peer, pcm []byte, answer string) {
 	t.Helper()
 	next := f.wsCommand("response.create")["response"].(object)
 	f.provider(object{"type": "response.created", "response": object{"id": "answer", "metadata": next["metadata"]}})
 	f.provider(responsePCM("answer", pcm))
 	audio := readBaseFixture(p, "output_audio")
 	final := responseTerminal("answer")
-	final["response"].(object)["output"].([]object)[0]["content"].([]object)[0]["transcript"] = "It is 2 pm."
+	final["response"].(object)["output"].([]object)[0]["content"].([]object)[0]["transcript"] = answer
 	f.provider(responsePartDone("answer"))
 	f.provider(final)
 	if done := readBaseFixture(p, "output_done"); done["output_id"] != audio["output_id"] {
 		t.Fatal(done)
 	}
-	if event := readBaseFixture(p, "conversation_event")["event"].(object); event["text"] != "It is 2 pm." {
+	if event := readBaseFixture(p, "conversation_event")["event"].(object); event["text"] != answer {
 		t.Fatal(event)
 	}
 	p.send(object{"type": "playback", "operation_id": audio["operation_id"], "output_id": audio["output_id"], "played_samples": len(pcm) / 2, "state": "complete"})
@@ -428,9 +472,7 @@ func TestMaintenanceRegisteredClock(t *testing.T) {
 	call("observe", "memory_observe", observationArgs("tea", "I love tea", "temporary"))
 	f.wsCommand("conversation.item.create")
 	next := f.wsCommand("response.create")["response"].(object)
-	if tools := next["tools"].([]any); len(tools) != 1 || tools[0].(object)["name"] != "workshop_clock" {
-		t.Fatal(tools)
-	}
+	checkObservationTools(t, next["tools"].([]any), "workshop_clock")
 	f.provider(object{"type": "response.created", "response": object{"id": "clock", "metadata": next["metadata"]}})
 	call("clock", "workshop_clock", "{}")
 	invoke := readBaseFixture(p, "capability_invoke")
@@ -438,7 +480,7 @@ func TestMaintenanceRegisteredClock(t *testing.T) {
 	if reply := f.wsCommand("conversation.item.create")["item"].(object); !strings.Contains(fmt.Sprint(reply["output"]), "14:00:00") {
 		t.Fatal(reply)
 	}
-	maintenanceClockAnswer(t, f, p, pcm)
+	maintenanceAnswer(t, f, p, pcm, "It is 2 pm.")
 }
 
 func TestMaintenanceRecovery(t *testing.T) {
