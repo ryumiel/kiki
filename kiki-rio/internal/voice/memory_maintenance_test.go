@@ -1164,22 +1164,27 @@ func TestMaintenanceIndependentFilename(t *testing.T) {
 		t.Fatal(err)
 	}
 	memoryWrite(t, filepath.Join(nested, "guide.md"), "Independent note\n")
-	r = memoryFixture(t, p, &memorySource{ID: "notes", Kind: "directory", Root: nested, Permission: "read_write"})
+	r = memoryFixture(t, p, &memorySource{ID: "notes", Kind: "directory", Root: nested, Permission: "read_write"}, &memorySource{ID: "same", Kind: "directory", Root: p.Root, Permission: "read_write"})
+	_, targetVersion, err := r.Sources[2].document(t.Context(), "guide.md", "", 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
 	secondary := r.Sources[1]
 	_, version, err := secondary.document(t.Context(), "guide.md", "", 1024)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.Sources[0].withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "guide.md", ""); err != nil {
-		t.Fatal(err)
+	if got := admittedJob(t, r, "correction").apply(t.Context(), correctNote); got != "published_pending_local_sync" {
+		t.Fatal(got)
 	}
 	if _, _, err := secondary.document(t.Context(), "guide.md", "", 1024); err != nil {
 		t.Error("independent read", err)
 	}
-	if err := r.changeDocument(t.Context(), secondary, "edit", "guide.md", version, strings.NewReader("Updated note\n")); err != nil {
-		t.Fatal("independent edit", err)
+	sourceCommand(t, r.config, true, "Updated note\n", "edit", "notes", r.Revision, "guide.md", version)
+	for _, op := range []string{"edit", "delete"} {
+		sourceCommand(t, r.config, false, "Overwrite", op, "same", r.Revision, "guide.md", targetVersion)
 	}
-	primarySearch(t, r, "Updated note", 1)
+	primarySearch(t, r, "Updated note", 2)
 }
 
 func TestMaintenanceMixedAnswerAdvance(t *testing.T) {

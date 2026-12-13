@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode/utf8"
 )
@@ -273,16 +274,17 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		if err != nil || !s.writable(false) || !stillAllowed(ctx) {
 			return false
 		}
-		if w.Original != "" {
-			// Paths in different registrations need not share a root.
-			for _, src := range r.Sources {
-				if src.primary != nil && src.common == s.common && filepath.Join(src.Root, w.Path) == filepath.Join(s.Root, path) {
-					return false
-				}
-			}
-		}
 		access, cancel := context.WithTimeout(ctx, generationTimeout)
 		defer cancel()
+		if w.Original != "" {
+			// The CLI binds only this registration. Compare its target in
+			// checkout coordinates, even for a nested directory source.
+			prefix, err := s.git(access, 4096, "rev-parse", "--show-prefix")
+			target := strings.TrimRight(string(prefix), "\r\n") + path
+			if err != nil || target == w.Path || runtime.GOOS == "windows" && strings.EqualFold(target, w.Path) {
+				return false
+			}
+		}
 		if !s.checkChange(access, baseRevision, func() bool {
 			if real, err := filepath.EvalSymlinks(parent); err != nil || real != parent {
 				return false
