@@ -240,7 +240,7 @@ regenerate or blindly resend a dispatched commit.
 | Published pending local sync | Remote publication succeeded. The withdrawal still blocks local recall until reconciliation. |
 
 Revoking write access stops retries and preserves suppression. It leaves
-independent read grants intact. No unattended model generation runs.
+independent read grants intact. No conversation history is replayed for publication.
 
 ## Supporting Tasks
 
@@ -250,8 +250,10 @@ remain available. No Secondary, document, model response or tool result
 can grant permission.
 
 Select a short, durable statement from the current General utterance.
-The conversational model proposes a topic and an exact excerpt from
-final pilot speech. Rio verifies the quote and accepts no lookup continuation.
+The conversational model selects one short complete statement and its
+topic. Rio checks the full final utterance before an isolated, tool-free
+retention check through the configured text provider. Skip on uncertainty,
+timeout or unavailable provider. Never select from a lookup continuation.
 The model can misclassify an utterance or miss an opportunity.
 A fact, standing preference, experience or project decision can qualify
 without a request to remember. Keep settings separate. Never mine history,
@@ -262,7 +264,9 @@ a successful public capability identifier as a historical experience.
 Discard its pending evidence when that Activity ends.
 
 Create, update, group and consolidate selected observations in Primary
-Markdown without a confirmation step. If competing facts cannot be resolved,
+Markdown without a confirmation step. Mark the exact topic in bold.
+A confirmed restatement can replace equivalent wording for that topic.
+A revision must identify an existing topic unambiguously. If competing facts cannot be resolved,
 leave them unchanged and ask in General. Explicit changes take priority.
 Use the same checked publication and receipt rules as explicit changes.
 An ordinary maintenance commit becomes visible after sync on a later turn.

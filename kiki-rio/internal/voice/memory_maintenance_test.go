@@ -111,7 +111,7 @@ func TestMaintenanceCoalesceAndSync(t *testing.T) {
 	s.resumeMaintenance(next)
 	maintenanceDone(t, s, changePublished)
 	doc := memoryGit(t, remote, "show", "main:"+observationPath)
-	if strings.Count(doc, "We completed") != 8 || strings.Count(doc, "My home") != 1 {
+	if strings.Count(doc, "We completed") != 8 || strings.Count(doc, "My **home**") != 1 {
 		t.Fatal(doc)
 	}
 	memoryGit(t, ref.source.Root, "pull", "--ff-only", "origin", "main")
@@ -152,7 +152,7 @@ func TestMaintenanceActivity(t *testing.T) {
 		t.Fatal("allowed activity skipped")
 	}
 	maintenanceDone(t, s, changePublished)
-	if !strings.Contains(memoryGit(t, remote, "show", "main:"+observationPath), "Activity practice / garden_check: completed") {
+	if !strings.Contains(memoryGit(t, remote, "show", "main:"+observationPath), "**Activity practice / garden_check**: completed") {
 		t.Fatal("missing experience")
 	}
 }
@@ -245,6 +245,12 @@ func TestMaintenanceConcurrentVoiceAndPrivateTask(t *testing.T) {
 	private := newPrivateTaskEvents()
 	f := newRealtimeTransportFixture(t, privateTaskFixtureListener, nil, func(cfg *serviceConfig) {
 		private.install(cfg)
+		cfg.textModel = func(_ context.Context, r textRequest) (object, error) {
+			if len(r.messages) != 1 || r.messages[0].Text != "My home is Seoul" || len(r.tools) > 0 {
+				return nil, errTextInvalid
+			}
+			return retentionAnswer("retain"), nil
+		}
 		cfg.privateTaskModel = func(context.Context, string, string) (string, error) { return "private garden", nil }
 		cfg.maintenanceCheckpoint = func(step string) {
 			steps <- step
@@ -312,7 +318,7 @@ func TestMaintenanceConcurrentVoiceAndPrivateTask(t *testing.T) {
 	if status := <-steps; status != changePublished {
 		t.Fatal(status)
 	}
-	if doc := memoryGit(t, remote, "show", "main:"+observationPath); doc != "- "+quote {
+	if doc := memoryGit(t, remote, "show", "main:"+observationPath); doc != "- My **home** is Seoul" {
 		t.Fatal(doc)
 	}
 }
@@ -329,6 +335,9 @@ func TestMaintenanceRecovery(t *testing.T) {
 	b := maintenanceBatch{ctx: ctx, ref: ref, notes: []observation{{"home", "My home is Seoul", "new"}}}
 	if status, _ := b.run(); status != changeHeld {
 		t.Fatal(status)
+	}
+	if err := ref.source.advanceRecoveryGeneration(); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := loadMemory(s.ctx, s.memory.config); err != nil {
 		t.Fatal(err)
@@ -359,6 +368,133 @@ func TestMaintenanceExternalEdit(t *testing.T) {
 	}
 }
 
+func TestMaintenanceRevisionIntegrity(t *testing.T) {
+	doc := "- Our team won\n"
+	got, status := organizeObservations(doc, []observation{{"tea", "I prefer tea", "revised"}})
+	if status == "" && !strings.Contains(got, "team") {
+		t.Fatal("unrelated team deleted", got)
+	}
+}
+
+func retentionAnswer(answer string) object {
+	return textTerminal(object{"type": "message", "id": "check", "role": "assistant", "content": []any{object{"type": "output_text", "text": answer}}})
+}
+
+func TestMaintenanceRefusedTurn(t *testing.T) {
+	s, ref, remote := maintenanceFixture(t)
+	const speech = "Do not keep my home city"
+	s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
+		if len(r.messages) != 1 || r.messages[0].Text != speech || len(r.tools) > 0 {
+			return nil, errTextInvalid
+		}
+		return retentionAnswer("skip"), nil
+	}
+	s.pilot = &pilotTurn{generalExchange: 1, published: true, text: speech}
+	g := &generation{generalExchange: 1, maintenanceRef: ref}
+	if s.observeGeneral(g, observationArgs("home", speech, "durable")) != "queued" {
+		t.Fatal("missing eligibility check")
+	}
+	maintenanceDone(t, s, changeHeld)
+	if memoryGit(t, remote, "rev-parse", "main") != ref.revision {
+		t.Fatal("retained refusal")
+	}
+}
+
+func TestMaintenanceExclusions(t *testing.T) {
+	for _, speech := range []string{"I work on Apollo. Do not retain that.", "Please send feedback that I work on Apollo"} {
+		if _, ok := generalObservation(speech, observationArgs("Apollo", "I work on Apollo", "durable")); ok {
+			t.Error("accepted excerpt", speech)
+		}
+	}
+}
+
+func TestMaintenanceEarlySync(t *testing.T) {
+	s, ref, _ := maintenanceFixture(t)
+	s.scheduleObservation(ref, observation{"home", "My home is Rome", "new"}, nil)
+	s.scheduleObservation(ref, observation{"project", "Our project won", "new"}, nil)
+	result := (<-s.events).(maintenanceResult)
+	if result.status != changePublished {
+		t.Fatal(result.status)
+	}
+	memoryGit(t, ref.source.Root, "pull", "--ff-only", "origin", "main")
+	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	s.resumeMaintenance(next)
+	s.finishMaintenance(result)
+	if s.maintenance.running == nil {
+		t.Fatal("pending lost during early sync")
+	}
+	maintenanceDone(t, s, changePublished)
+}
+
+func TestMaintenanceGeneralSurvivesActivity(t *testing.T) {
+	s, ref, _ := maintenanceFixture(t)
+	s.scheduleObservation(ref, observation{"home", "My home is Rome", "new"}, nil)
+	s.scheduleObservation(ref, observation{"project", "Our project won", "new"}, nil)
+	s.activitySelectionChanged()
+	if s.maintenance.pending == nil || s.maintenance.running.ctx.Err() != nil {
+		t.Fatal("lost independent General evidence")
+	}
+}
+
+func TestMaintenanceActivitySync(t *testing.T) {
+	s, ref, _ := maintenanceFixture(t)
+	s.config.mode = "general"
+	s.memory.RetainActivityOutcomes = []string{"practice"}
+	a := &clientActivity{definition: &clientActivityDefinition{activityDefinition: activityDefinition{id: "practice"}}, ctx: t.Context()}
+	s.observeOutcome(ref, a, "garden_check")
+	s.observeOutcome(ref, a, "flower_check")
+	maintenanceDone(t, s, changePublished)
+	memoryGit(t, ref.source.Root, "pull", "--ff-only", "origin", "main")
+	s.admitMemory(&inputLease{clientTurn: &clientActivityTurn{activity: a}, memoryPins: s.memory.snapshot(s.ctx, "practice", false)})
+	if s.maintenance.running == nil {
+		t.Fatal("missing activity resume")
+	}
+	maintenanceDone(t, s, changePublished)
+}
+
+func TestMaintenanceConsolidateAndClarify(t *testing.T) {
+	s, ref, remote := maintenanceFixture(t)
+	s.scheduleObservation(ref, observation{"home", "My home is Seoul", "new"}, nil)
+	maintenanceDone(t, s, changePublished)
+	memoryGit(t, ref.source.Root, "pull", "--ff-only", "origin", "main")
+	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	s.scheduleObservation(next, observation{"home", "Seoul is my home", "confirmed"}, nil)
+	maintenanceDone(t, s, changePublished)
+	if doc := memoryGit(t, remote, "show", "main:"+observationPath); strings.Count(doc, "Seoul") != 1 || !strings.Contains(doc, "Seoul is my") {
+		t.Fatal(doc)
+	}
+}
+
+func TestMaintenanceMixedConflict(t *testing.T) {
+	s, ref, remote := maintenanceFixture(t)
+	s.scheduleObservation(ref, observation{"home", "My home is Seoul", "new"}, nil)
+	s.scheduleObservation(ref, observation{"home", "My home is Rome", "new"}, nil)
+	s.scheduleObservation(ref, observation{"project", "Our project won", "new"}, nil)
+	maintenanceDone(t, s, changePublished)
+	memoryGit(t, ref.source.Root, "pull", "--ff-only", "origin", "main")
+	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	s.resumeMaintenance(next)
+	maintenanceDone(t, s, changePublished)
+	if doc := memoryGit(t, remote, "show", "main:"+observationPath); !strings.Contains(doc, "project") || strings.Contains(doc, "Rome") {
+		t.Fatal(doc)
+	}
+}
+
+func TestMaintenanceClarificationSurvivesAdmission(t *testing.T) {
+	s, ref, _ := maintenanceFixture(t)
+	s.config.mode = "general"
+	s.operation = &voiceOperation{}
+	s.operation.state.id = "op"
+	s.maintenance.seenAt = ref
+	s.maintenance.topic = "home"
+	s.maintenance.conflict = ref
+	in := &inputLease{utterance: 1, memoryPins: memorySnapshot{ref.source: ref}}
+	turn := s.admitMemory(in)
+	if turn == nil || turn.clarify != "home" || s.maintenance.conflict != ref {
+		t.Fatal("lost clarification before delivery")
+	}
+}
+
 func TestMaintenanceInputBudget(t *testing.T) {
 	s, ref, remote := maintenanceFixture(t)
 	b := maintenanceBatch{ctx: s.ctx, ref: ref, notes: []observation{{"large", strings.Repeat("x", maintenanceLimit), "new"}}}
@@ -368,9 +504,9 @@ func TestMaintenanceInputBudget(t *testing.T) {
 }
 
 func TestMaintenanceDocument(t *testing.T) {
-	doc := "- z\n- a\n- z\n"
+	doc := "- **z**\n- **a**\n- **z**\n"
 	got, status := organizeObservations(doc, []observation{{"a", "a", "new"}})
-	if status != "" || got != "- a\n- z\n" {
+	if status != "" || got != "- **a**\n- **z**\n" {
 		t.Fatal(got, status)
 	}
 	if _, status := organizeObservations("User note\n", []observation{{"z", "z", "new"}}); status != changeClarify {

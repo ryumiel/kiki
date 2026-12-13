@@ -3349,6 +3349,10 @@ func (s *voiceService) onProvider(f providerFact) {
 		}
 		if transcript != nil {
 			s.recordExchange(transcript, g.memoryContext, g.generalExchange)
+			if g.memory != nil && g.memory.clarify != "" && g.memory.clarify == s.maintenance.topic && g.maintenanceRef == s.maintenance.conflict {
+				s.maintenance.conflict = memoryReference{}
+				s.maintenance.topic = ""
+			}
 		}
 		if !g.tools.waitingForAudio() {
 			s.finishGeneration()

@@ -309,12 +309,12 @@ func (c *memoryCandidate) confirm(ctx context.Context, s *memorySource, db *bolt
 }
 
 func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt.DB, dest string) string {
-	if !c.authorized(ctx, s, dest) {
-		return changeHeld
-	}
 	if c.Maintenance && !c.active && !c.Attempted {
 		// Unsent observations expire with their worker, even across restart.
 		c.expire(ctx, s, db)
+		return changeHeld
+	}
+	if !c.authorized(ctx, s, dest) {
 		return changeHeld
 	}
 	if !c.Published {

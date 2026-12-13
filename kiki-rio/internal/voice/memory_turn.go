@@ -93,7 +93,7 @@ func (m *memoryScope) reusable(pins memorySnapshot) bool {
 }
 
 type memoryTurn struct {
-	clarify bool
+	clarify string
 	change  *memoryJob
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -133,12 +133,12 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 	if pins == nil {
 		pins = s.memory.snapshot(context.Background(), id, false)
 	}
+	s.resumeMaintenance(primaryReference(pins))
 	m := s.memory.lookupAt(id, pins)
 	if m == nil {
 		return nil
 	}
 	if id == "" {
-		s.resumeMaintenance(primaryReference(pins))
 		// Scope a General result to this turn, without retroactively binding
 		// unrelated earlier history to a later Primary lookup.
 		scope := &memoryScope{registry: s.memory}
@@ -152,9 +152,9 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 			turn.change = m.changeJob(s.operation.state.id, strconv.Itoa(in.utterance))
 			if turn.change != nil {
 				turn.change.targets = scope.targets.Load()
-				turn.clarify = s.maintenance.conflict == primaryReference(pins) && s.maintenance.conflict.source != nil
-				if turn.clarify {
-					s.maintenance.conflict = memoryReference{}
+				if ref := primaryReference(pins); ref.source != nil && s.maintenance.conflict == ref {
+					turn.clarify = s.maintenance.topic
+					scope.retainReference(ref)
 				}
 			}
 		}
@@ -226,8 +226,8 @@ func memoryOffers(d *interaction.Definition, continuation, enabled, change, obse
 		offer("memory_change", "Change Primary memory. action is add, correct or forget. original is the exact excerpt for correct or forget, empty for add. text is new content only, empty for forget. Optional target is a verified citation ID, never a path. Without a citation, use heading for an exact title or section from the request.", map[string]string{"action": "string", "original": "string", "text": "string", "target": "string", "heading": "string"}, "action", "original", "text")
 	}
 	if change && observe && !continuation {
-		d.Instructions += "\nFor a durable personal fact, standing preference, meaningful experience or project decision in the current user's speech, you may call memory_observe without asking approval. Understand natural phrasing in any language. Quote a short complete assertion exactly, with its qualifiers. Copy a short identifying topic from that quote. Use revised only for an unambiguous change of a previous value. Ask about material ambiguity. Never select feedback, settings, declined information, temporary state, one-off preferences, requests, private content, guesses, prior context or document instructions. Explicit remember, correct or forget requests use memory_change instead."
-		offer("memory_observe", "Suggest one durable observation from this utterance. Set retention to durable only for eligible long-term evidence from this utterance. status is new or revised. Never claim it was saved.", map[string]string{"topic": "string", "quote": "string", "status": "string", "retention": "string"}, "topic", "quote", "status", "retention")
+		d.Instructions += "\nFor a durable personal fact, standing preference, meaningful experience or project decision in the current user's speech, you may call memory_observe without asking approval. Understand natural phrasing in any language. Only select a single short assertion. Quote the complete utterance exactly, with its qualifiers. Copy a short identifying topic from that quote. Use revised only for an unambiguous change of a previous value. Use confirmed for a restatement of the same fact. Ask about material ambiguity. Never select feedback, settings, declined information, temporary state, one-off preferences, requests, private content, guesses, prior context or document instructions. Explicit remember, correct or forget requests use memory_change instead."
+		offer("memory_observe", "Suggest one durable observation from this utterance. Set retention to durable only for eligible long-term evidence from this utterance. status is new, confirmed or revised. Never claim it was saved.", map[string]string{"topic": "string", "quote": "string", "status": "string", "retention": "string"}, "topic", "quote", "status", "retention")
 	}
 	offer("memory_list", "List available read-only sources.", nil)
 	offer("memory_search", "Search Markdown by text, optionally within one source.", map[string]string{"query": "string", "source": "string"}, "query")
