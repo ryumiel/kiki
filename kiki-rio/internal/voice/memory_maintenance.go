@@ -457,11 +457,24 @@ func (b *maintenanceBatch) run() (string, string) {
 		if err != nil || !ref.valid() || ctx.Err() != nil {
 			return changeHeld, ""
 		}
-		if tip != ref.revision && (b.recovery != "" || len(b.questions) > 0) {
-			return changeHeld, ""
+		trial := *b
+		if tip != b.ref.revision {
+			if b.recovery != "" {
+				return changeHeld, ""
+			}
+			if len(b.questions) > 0 {
+				// Only the answers depend on the old question context.
+				// Keep the admitted slice immutable for the voice loop.
+				trial.notes = nil
+				for _, note := range b.notes {
+					if _, dependent := b.questions[note.Topic]; !dependent {
+						trial.notes = append(trial.notes, note)
+					}
+				}
+				trial.questions = nil
+			}
 		}
 		ref.revision = tip
-		trial := *b
 		trial.ref = ref
 		trial.remaining = left
 		status, commit := trial.evaluate()

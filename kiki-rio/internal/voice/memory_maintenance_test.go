@@ -1156,3 +1156,61 @@ func TestMaintenanceOfflineDivergence(t *testing.T) {
 	primarySearch(t, r, "User garden", 1)
 	primarySearch(t, r, "bench", 0)
 }
+func TestMaintenanceIndependentFilename(t *testing.T) {
+	r, _ := changeFixture(t)
+	p := r.Sources[0]
+	nested := filepath.Join(p.Root, "notes")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, filepath.Join(nested, "guide.md"), "Independent note\n")
+	r = memoryFixture(t, p, &memorySource{ID: "notes", Kind: "directory", Root: nested, Permission: "read_write"})
+	secondary := r.Sources[1]
+	_, version, err := secondary.document(t.Context(), "guide.md", "", 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Sources[0].withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "guide.md", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := secondary.document(t.Context(), "guide.md", "", 1024); err != nil {
+		t.Error("independent read", err)
+	}
+	if err := r.changeDocument(t.Context(), secondary, "edit", "guide.md", version, strings.NewReader("Updated note\n")); err != nil {
+		t.Fatal("independent edit", err)
+	}
+	primarySearch(t, r, "Updated note", 1)
+}
+
+func TestMaintenanceMixedAnswerAdvance(t *testing.T) {
+	s, ref, remote := maintenanceFixture(t)
+	s.resumeMaintenance(ref)
+	m := &s.maintenance
+	m.conflict = ref
+	m.conflicts = map[string]memoryConflict{"home": {Alternatives: []string{"Rome", "Paris"}}}
+	m.awaiting = "sync"
+	s.scheduleObservation(ref, observation{Topic: "home", Quote: "Rome", Status: "confirmed"}, nil)
+	s.scheduleObservation(ref, observation{Topic: "garden", Quote: "I designed the garden", Status: "new"}, nil)
+	m.awaiting = ""
+	entered, release := make(chan struct{}), make(chan struct{})
+	ref.source.primary.checkpoint = func(step string) {
+		if step == "maintenance" {
+			close(entered)
+			select {
+			case <-release:
+			case <-s.ctx.Done():
+			}
+		}
+	}
+	s.startMaintenance()
+	<-entered
+	root := ref.source.Root
+	memoryWrite(t, filepath.Join(root, "guide.md"), "User edit")
+	memoryGit(t, root, "commit", "-am", "User edit")
+	memoryGit(t, root, "push", "origin", "main")
+	close(release)
+	maintenanceDone(t, s, changePublished)
+	if got := memoryGit(t, remote, "show", "main:"+observationPath); got != "- I designed the garden" {
+		t.Fatal(got)
+	}
+}

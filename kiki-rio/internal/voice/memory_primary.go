@@ -440,7 +440,9 @@ func (s *memorySource) visibleDocument(ctx context.Context, path string, data []
 	}
 	blob := strings.TrimSpace(string(oid))
 	if blob != w.Original {
-		if path == w.Path && blob != w.Replacement {
+		// A distinct blob read under a Secondary's own grant is fresh
+		// external evidence. Its path is relative to that registration.
+		if s.primary != nil && path == w.Path && blob != w.Replacement {
 			return nil, errMemory
 		}
 		return data, nil
