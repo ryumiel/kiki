@@ -217,7 +217,10 @@ func (j *memoryJob) stage(ctx context.Context, db *bolt.DB, dest, evidence strin
 	if c.Maintenance && c.started {
 		j.dispatched = c.Commit
 	}
-	if c.Maintenance && !c.Attempted {
+	if c.Maintenance && !c.started {
+		// This process observed the final start decision. Only a crash or
+		// an actual launch leaves the earlier attempt record uncertain.
+		c.Attempted = false
 		c.expire(db)
 	}
 	return status

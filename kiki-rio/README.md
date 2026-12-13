@@ -355,8 +355,9 @@ After local sync, inspect `memories/observations.md` on the configured branch.
 The conversational model selects a short statement in any supported language. Rio checks it against the complete pilot transcript and
 uses the configured text provider to check eligibility without history
 or tools before scheduling. This costs one extra provider request per
-selection. Replacing a line or adding to user-edited Markdown requires
-a further comparison with the retained line or document. Short answers
+selection. New observations, including permitted public Activity
+outcomes, can require a further comparison with existing Markdown
+and other proposals. Replacements require an exact line comparison. Short answers
 to memory questions are checked against the offered values. Rio skips overlapping eligibility checks and uncertain selections.
 Use an explicit request for a specific change.
 If you edit the observations file directly, Rio preserves your version

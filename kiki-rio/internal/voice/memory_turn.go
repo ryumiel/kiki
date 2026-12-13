@@ -154,7 +154,13 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 				turn.change.targets = scope.targets.Load()
 				if ref := primaryReference(pins); ref.source != nil && s.maintenance.conflict == ref {
 					turn.clarify = s.maintenance.clarification()
-					scope.retainReference(ref)
+					if turn.clarify != "" {
+						// The prompt itself discloses memory, even without a tool call.
+						// Both commit-driven and explicit responses inherit this scope.
+						scope.retainReference(ref)
+						s.operation.memoryContext = scope
+						s.operation.generalMemory = scope
+					}
 				}
 			}
 		}

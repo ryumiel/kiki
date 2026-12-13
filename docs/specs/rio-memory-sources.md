@@ -276,8 +276,10 @@ leave them unchanged and ask in General. Preserve unresolved alternatives
 across unrelated replies. Choosing the current value closes the question
 without a write. A short answer can select only an offered statement,
 after a separate check against the alternatives. Preserve a user-edited
-file byte for byte. Check for semantic overlap before appending a new
-observation and hold the change if independence is unclear. Explicit changes take priority.
+file byte for byte. Offer to keep the file unchanged or ask for an explicit
+correction identifying the passage. Check new observations against the
+document and other proposals across languages and topic spellings.
+Hold the change if independence is unclear. Explicit changes take priority.
 Use the same checked publication and receipt rules as explicit changes.
 An ordinary maintenance commit becomes visible after sync on a later turn.
 Never regenerate from a commit alone.
@@ -286,7 +288,8 @@ Run one worker with one pending batch. Combine distinct evidence, suppress
 replays at the same revision and reject batch overflow. Rotate the
 64-entry admission cache while keeping active keys. The Git journal
 also prevents duplicate publication of the same job. Limit each job to eight
-notes and 32 KiB of input including the existing document. Expire after
+notes and 32 KiB of input including the existing document, admission
+checks and each serialized comparison with its instructions. Expire after
 30 seconds including Git work. Discard stale evidence on withdrawal,
 registration replacement, conversation reset or shutdown. Never dispatch
 expired work after restart. Only explicit changes need a private Git

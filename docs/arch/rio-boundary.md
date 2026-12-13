@@ -301,8 +301,8 @@ runs one inference for a text input. Conversational intent stays with
 the voice provider. For [Supporting Tasks](../specs/rio-memory-sources.md#supporting-tasks),
 Rio checks a selected short utterance for retention before scheduling.
 A replacement requires a comparison with the exact retained line.
-Additions to edited Markdown require an independence check against the
-document. A clarification can select an offered value. These checks
+New observations are compared with existing Markdown and other
+proposals, including when a topic is worded differently. A clarification can select an offered value. These checks
 omit conversation history and tools. The caller
 supplies fixed instructions, up to 16 eligible user or assistant messages
 (including any pending clarification), and the current user message.
