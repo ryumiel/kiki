@@ -55,8 +55,14 @@ type primaryStore struct {
 	identity fs.FileInfo
 	registry *memoryRegistry
 
-	failed          atomic.Bool
-	afterWithdrawal func() // Optional interruption boundary for restart tests.
+	failed     atomic.Bool
+	checkpoint func(string) // Controlled process boundaries for recovery tests.
+}
+
+func (p *primaryStore) observe(step string) {
+	if p.checkpoint != nil {
+		p.checkpoint(step)
+	}
 }
 
 // Resolve the small Git pointer files again at use, including for a
@@ -279,21 +285,27 @@ func (s *memorySource) withdrawLocked(ctx context.Context, base, path, replaceme
 	if !s.maintainable() || !s.primaryCurrent(base) || ctx.Err() != nil {
 		return empty, errMemory
 	}
-	f, err := os.OpenFile(filepath.Join(s.common, pendingName), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	// Never expose a partially encoded hold to another process. The
+	// checkout lock serializes installation with all other withdrawals.
+	f, err := os.CreateTemp(s.common, "rio-withdrawal-*")
 	if err != nil {
 		s.primary.failed.Store(true)
 		return empty, errMemory
 	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	s.primary.observe("marker-created")
 	err = json.NewEncoder(f).Encode(w.record())
 	if err == nil {
 		err = f.Sync()
 	}
-	if e := f.Close(); e != nil || err != nil || syncPrimaryDirectory(s.common) != nil || !s.primaryHead(base) {
+	if e := f.Close(); e != nil || err != nil || !s.primaryCurrent(base) || ctx.Err() != nil {
 		return empty, errMemory
 	}
-	if s.primary.afterWithdrawal != nil {
-		s.primary.afterWithdrawal()
+	if os.Rename(f.Name(), filepath.Join(s.common, pendingName)) != nil || syncPrimaryDirectory(s.common) != nil || !s.primaryHead(base) {
+		return empty, errMemory
 	}
+	s.primary.observe("marker-synced")
 	if !s.canPublish(w) {
 		return empty, errMemory
 	}

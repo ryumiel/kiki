@@ -343,7 +343,9 @@ unpublished changes.
 For [explicit General changes](../docs/specs/rio-memory-sources.md#explicit-changes-in-general),
 set Primary to `read_write` and configure one trusted `origin` with identical
 fetch and push destinations. Use noninteractive access scoped to the chosen
-branch. Keep the registry file and common Git directory on durable storage.
+branch. Rio resolves the destination from the checkout and runs transport
+with isolated Git configuration. Use an absolute local path or a network
+URL that works without repository or global Git settings. Keep the registry file and common Git directory on durable storage.
 Rio stores recovery records in `rio-primary-pending.json.lock`. Preserve this
 database even when Rio is stopped. Rio keeps unpublished commits under
 `refs/rio/pending/` in the local repository until remote confirmation.

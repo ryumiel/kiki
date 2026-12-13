@@ -185,9 +185,10 @@ func (j *memoryJob) apply(ctx context.Context, raw string) string {
 	}
 	// Stage the complete proposal before the withdrawal marker. Recovery
 	// finishes the same transition if interrupted on either side of it.
-	if c.save(db) != nil || syncPrimaryDirectory(s.common) != nil {
+	if !c.pin(ctx, s) || c.save(db) != nil || syncPrimaryDirectory(s.common) != nil {
 		return changeHeld
 	}
+	s.primary.observe("journaled")
 	return c.publish(ctx, s, db, dest)
 }
 
@@ -223,9 +224,9 @@ func (c *memoryCandidate) writable(ctx context.Context, s *memorySource, dest st
 
 // Observe the exact live ref. Fetch history only to prove ancestry, without
 // updating the checkout, tracking branches or FETCH_HEAD.
-func (c *memoryCandidate) remote(ctx context.Context, s *memorySource) (string, error) {
+func (c *memoryCandidate) remote(ctx context.Context, s *memorySource, dest string) (string, error) {
 	ref := "refs/heads/" + c.Branch
-	out, err := s.git(ctx, 1024, "ls-remote", "--refs", "--", "origin", ref)
+	out, err := c.transport(ctx, s, dest, 1024, "ls-remote", "--refs", "--", dest, ref)
 	if err != nil || len(out) == 0 {
 		return "", err
 	}
@@ -241,7 +242,7 @@ func (c *memoryCandidate) confirm(ctx context.Context, s *memorySource, db *bolt
 		return changeHeld
 	}
 	if head != c.Commit {
-		if _, err := s.git(ctx, 256, "fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "--refmap=", "--", "origin", "refs/heads/"+c.Branch); err != nil {
+		if _, err := c.transport(ctx, s, dest, 256, "fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "--refmap=", "--", dest, "refs/heads/"+c.Branch); err != nil {
 			return changeHeld
 		}
 		if _, err := s.git(ctx, 256, "merge-base", "--is-ancestor", c.Commit, head); err != nil {
@@ -273,14 +274,8 @@ func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt
 		return changeHeld
 	}
 	if !c.Published {
-		// Bolt records do not protect unreachable objects from Git pruning.
-		// Pin only the original commit and never replace another job's ref.
-		pin := "refs/rio/pending/" + c.Job
-		if _, err := s.git(ctx, 128, "update-ref", "--no-deref", pin, c.Commit, ""); err != nil {
-			actual, e := s.git(ctx, 128, "show-ref", "--verify", "--hash", pin)
-			if e != nil || strings.TrimSpace(string(actual)) != c.Commit {
-				return changeHeld
-			}
+		if !c.pin(ctx, s) {
+			return changeHeld
 		}
 		if c.Withdrawal != nil && !c.Attempted && s.unblocked() {
 			if c.Grant != s.writeGrant() || !c.authorized(ctx, s, dest) {
@@ -295,7 +290,7 @@ func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt
 	if !c.authorized(ctx, s, dest) {
 		return changeHeld
 	}
-	head, err := c.remote(ctx, s)
+	head, err := c.remote(ctx, s, dest)
 	if err != nil {
 		return changePending
 	}
@@ -311,18 +306,18 @@ func (c *memoryCandidate) publish(ctx context.Context, s *memorySource, db *bolt
 		return changeHeld
 	}
 	c.Attempted = true
-	if c.save(db) != nil || !c.writable(ctx, s, dest) {
+	if c.save(db) != nil {
 		return changeHeld
 	}
 	ref := "refs/heads/" + c.Branch
-	_, err = s.git(ctx, 2048, "push", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease="+ref+":"+c.Base, "--", "origin", c.Commit+":"+ref)
+	_, err = c.transport(ctx, s, dest, 2048, "push", "--no-follow-tags", "--recurse-submodules=no", "--force-with-lease="+ref+":"+c.Base, "--", dest, c.Commit+":"+ref)
 	if err == nil {
 		return c.confirm(ctx, s, db, dest, c.Commit)
 	}
 	if !c.authorized(ctx, s, dest) {
 		return changeHeld
 	}
-	head, err = c.remote(ctx, s)
+	head, err = c.remote(ctx, s, dest)
 	if err != nil {
 		return changePending
 	}
@@ -383,4 +378,43 @@ func (s *memorySource) recoverChanges(ctx context.Context) {
 		}
 		c.publish(ctx, s, db, dest)
 	}
+}
+
+// Git cannot see Bolt entries during pruning. Protect the object before
+// committing the journal entry, and never replace an existing different ref.
+func (c *memoryCandidate) pin(ctx context.Context, s *memorySource) bool {
+	ref := "refs/rio/pending/" + c.Job
+	if _, err := s.git(ctx, 128, "update-ref", "--no-deref", ref, c.Commit, ""); err == nil {
+		return true
+	}
+	actual, err := s.git(ctx, 128, "show-ref", "--verify", "--hash", ref)
+	return err == nil && strings.TrimSpace(string(actual)) == c.Commit
+}
+
+// Transport gets the exact expanded origin, with no mutable remote names
+// or URL rewrite rules. Only the object directory is shared with the user.
+func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest string, limit int, args ...string) ([]byte, error) {
+	dir, err := os.MkdirTemp(s.common, "rio-transport-")
+	if err != nil {
+		return nil, errMemory
+	}
+	defer os.RemoveAll(dir)
+	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + filepath.Join(dir, "empty-config")}
+	format := "sha1"
+	if len(c.Commit) == 64 {
+		format = "sha256"
+	}
+	if _, err := runMemoryGit(ctx, 128, dir, "", nil, env, "init", "--quiet", "--bare", "--template=", "--object-format="+format); err != nil {
+		return nil, err
+	}
+	env = append(env, "GIT_DIR="+dir, "GIT_OBJECT_DIRECTORY="+filepath.Join(s.common, "objects"))
+	if args[0] == "push" {
+		if !c.writable(ctx, s, dest) {
+			return nil, errMemory
+		}
+		s.primary.observe("dispatch")
+	} else if !c.authorized(ctx, s, dest) {
+		return nil, errMemory
+	}
+	return runMemoryGit(ctx, limit, s.Root, "", nil, env, args...)
 }

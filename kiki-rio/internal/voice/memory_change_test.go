@@ -338,7 +338,12 @@ func TestExplicitMemoryInterruptedWithdrawal(t *testing.T) {
 	r, remote := changeFixture(t)
 	j := admittedJob(t, r, "interrupt")
 	stopped := make(chan struct{})
-	j.source.primary.afterWithdrawal = func() { close(stopped); runtime.Goexit() }
+	j.source.primary.checkpoint = func(step string) {
+		if step == "marker-synced" {
+			close(stopped)
+			runtime.Goexit()
+		}
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -385,5 +390,53 @@ func TestExplicitMemoryPrune(t *testing.T) {
 	}
 	if memoryGit(t, s.Root, "for-each-ref", "refs/rio/pending/") != "" {
 		t.Fatal("retained settled object")
+	}
+}
+
+func TestExplicitMemoryDispatchDestination(t *testing.T) {
+	r, origin := changeFixture(t)
+	j := admittedJob(t, r, "retarget")
+	other := t.TempDir()
+	memoryGit(t, other, "clone", "--bare", origin, ".")
+	dispatched := false
+	j.source.primary.checkpoint = func(step string) {
+		if step == "dispatch" {
+			memoryGit(t, j.source.Root, "remote", "set-url", "origin", other)
+			dispatched = true
+		}
+	}
+	j.apply(t.Context(), addNote)
+	if !dispatched || memoryGit(t, other, "rev-parse", "main") != j.base {
+		t.Fatal("candidate reached retargeted destination")
+	}
+}
+
+func TestExplicitMemoryInterruptedStage(t *testing.T) {
+	for _, step := range []string{"marker-created", "journaled"} {
+		t.Run(step, func(t *testing.T) {
+			r, remote := changeFixture(t)
+			j := admittedJob(t, r, "stage")
+			reached := false
+			j.source.primary.checkpoint = func(at string) {
+				if at == step {
+					reached = true
+					runtime.Goexit()
+				}
+			}
+			done := make(chan struct{})
+			go func() { defer close(done); j.apply(t.Context(), correctNote) }()
+			<-done
+			if !reached || memoryGit(t, remote, "rev-parse", "main") != j.base {
+				t.Fatal("missed cut point")
+			}
+			memoryGit(t, j.source.Root, "gc", "--prune=now")
+			restarted, err := loadMemory(t.Context(), r.config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if restarted.Sources[0].unblocked() || !strings.Contains(memoryGit(t, remote, "show", "main:guide.md"), "blue bench") {
+				t.Fatal("did not recover staged correction")
+			}
+		})
 	}
 }
