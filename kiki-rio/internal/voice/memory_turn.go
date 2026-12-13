@@ -35,6 +35,10 @@ func (m *memoryScope) retainReference(s memoryReference) {
 }
 
 func (m *memoryScope) valid() bool {
+	return m.validate(memoryReference.valid)
+}
+
+func (m *memoryScope) validate(check func(memoryReference) bool) bool {
 	if m == nil {
 		return true
 	}
@@ -43,7 +47,7 @@ func (m *memoryScope) valid() bool {
 	}
 	if refs := m.references.Load(); refs != nil {
 		for _, s := range *refs {
-			if !s.valid() {
+			if !check(s) {
 				m.expired.Store(true)
 				return false
 			}

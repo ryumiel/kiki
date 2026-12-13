@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -492,60 +492,101 @@ func TestMemorySecondaryListHold(t *testing.T) {
 }
 
 func TestMemoryPreparationEnd(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	conn, client := net.Pipe()
-	defer conn.Close()
-	defer client.Close()
-	s := &voiceService{ctx: ctx, memory: &memoryRegistry{}, events: make(chan any, 12)}
-	go s.readAttachment(&voiceAttachment{conn: conn}, false)
-	id := newConversationID()
-	lines := fmt.Sprintf(`{"type":"hello","request_id":1,"version":3}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		conn, client := net.Pipe()
+		defer conn.Close()
+		defer client.Close()
+		s := &voiceService{ctx: ctx, memory: &memoryRegistry{}, events: make(chan any, 12)}
+		go s.readAttachment(&voiceAttachment{conn: conn}, false)
+		id := newConversationID()
+		if _, err := fmt.Fprintf(client, `{"type":"hello","request_id":1,"version":3}
 {"type":"utterance_start","request_id":2,"operation_id":"%s","utterance_id":1,"interruption":{"kind":"none"}}
-{"type":"end","request_id":3,"operation_id":"%s"}
+`, id); err != nil {
+			t.Fatal(err)
+		}
+		expect := func(kind string) command {
+			t.Helper()
+			event := <-s.events
+			c, ok := event.(readCommand)
+			if !ok || c.cmd.kind != kind {
+				t.Fatalf("expected %s, got %v", kind, event)
+			}
+			return c.cmd
+		}
+		expect("hello")
+		slow := (<-s.events).(memoryPreparation)
+		sent := make(chan error, 1)
+		go func() {
+			_, err := fmt.Fprintf(client, `{"type":"end","request_id":3,"operation_id":"%s"}
 {"type":"start","request_id":4}
-`, id, id)
-	if _, err := client.Write([]byte(lines)); err != nil {
-		t.Fatal(err)
-	}
-	// Hold the Git worker past the admission budget. End must still reach
-	// the owner before the native client's seven-second deadline.
-	deadline := time.After(7 * time.Second)
-	next := func() any {
-		select {
-		case e := <-s.events:
-			return e
-		case <-deadline:
-			t.Fatal("End blocked by snapshot preparation")
-			return nil
+`, id)
+			sent <- err
+		}()
+		// Queue End while preparation is held. Only the virtual clock can
+		// release the decoder when all goroutines are blocked.
+		synctest.Wait()
+		if slow.ctx.Err() != nil || len(s.events) != 0 {
+			t.Fatal("preparation did not hold the ordered input")
 		}
-	}
-	command := func(kind string) command {
-		event := next()
-		c, ok := event.(readCommand)
-		if !ok || c.cmd.kind != kind {
-			t.Fatalf("expected %s, got %v", kind, event)
+		<-slow.ctx.Done()
+		if slow.ctx.Err() != context.DeadlineExceeded {
+			t.Fatal(slow.ctx.Err())
 		}
-		return c.cmd
+		if pins := expect("utterance_start").memoryPins; pins == nil || len(pins) != 0 {
+			t.Fatal("timed-out input could repin or reuse stale data")
+		}
+		expect("end")
+		if err := <-sent; err != nil {
+			t.Fatal(err)
+		}
+		client.Close()
+		slow.ready <- memorySnapshot{nil: {revision: "late"}}
+		fresh := (<-s.events).(memoryPreparation)
+		fresh.ready <- memorySnapshot{nil: {revision: "new"}}
+		if expect("start").memoryPins[nil].revision != "new" {
+			t.Fatal("late result escaped into next admission")
+		}
+		if _, ok := (<-s.events).(readEnd); !ok {
+			t.Fatal("missing EOF")
+		}
+	})
+}
+
+func TestMemoryScopeWithdrawal(t *testing.T) {
+	p := primaryFixture(t)
+	r := memoryFixture(t, p)
+	turn := primarySearch(t, r, "bench", 1)
+	memoryGit(t, p.Root, "commit", "--allow-empty", "-qm", "ordinary advance")
+	if !turn.scope.valid() {
+		t.Fatal("lost pinned delivery")
 	}
-	command("hello")
-	slow := next().(memoryPreparation)
-	client.Close()
-	if pins := command("utterance_start").memoryPins; pins == nil || len(pins) != 0 {
-		t.Fatal("timed-out input could repin or reuse stale data")
+	p.Disabled = true
+	config := memoryConfig(t, p)
+	checked, release := make(chan bool, 1), make(chan struct{})
+	result := make(chan bool, 1)
+	go func() {
+		result <- turn.scope.validate(func(ref memoryReference) bool {
+			valid := ref.valid()
+			checked <- valid
+			<-release
+			return valid
+		})
+	}()
+	select {
+	case valid := <-checked:
+		if !valid {
+			close(release)
+			t.Fatal("dependency unavailable before disable")
+		}
+	case <-result:
+		t.Fatal("missing dependency check")
 	}
-	command("end")
-	if slow.ctx.Err() == nil {
-		t.Fatal("overdue preparation still active")
-	}
-	slow.ready <- memorySnapshot{nil: {revision: "late"}}
-	fresh := next().(memoryPreparation)
-	fresh.ready <- memorySnapshot{nil: {revision: "new"}}
-	if command("start").memoryPins[nil].revision != "new" {
-		t.Fatal("late result escaped into next admission")
-	}
-	if _, ok := next().(readEnd); !ok {
-		t.Fatal("missing EOF")
+	err := os.Rename(config, r.config)
+	close(release)
+	if err != nil || <-result {
+		t.Fatal("disabled source remained valid through metadata reads", err)
 	}
 }
 

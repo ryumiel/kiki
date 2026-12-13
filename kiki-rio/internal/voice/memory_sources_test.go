@@ -771,13 +771,10 @@ func TestMemoryWorkerLifetime(t *testing.T) {
 	// No receiver for completion. Expiry alone must release the worker.
 	s.startMemory(g, &dcsToolCall{Name: "memory_search", Arguments: `{"query":"bench"}`, ItemID: "call"})
 	s.expireMemoryActivity()
-	done := make(chan struct{})
-	go func() { s.workers.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
+	if g.memory.ctx.Err() == nil {
 		t.Fatal("lookup still waiting on operation lifetime")
 	}
+	s.workers.Wait()
 	if ctx.Err() != nil {
 		t.Fatal("closed operation")
 	}
