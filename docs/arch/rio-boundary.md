@@ -354,6 +354,9 @@ Memory proposals to a General or selected Activity definition. The
 result a continuation sequence. Only Memory proposals remain during lookup.
 For explicit General requests the [change resolver](../../kiki-rio/internal/voice/memory_change.go)
 binds an admitted utterance before inference and resolves a single edit.
+The General conversation retains verified Primary citation metadata so a
+later request can identify a document, commit and passage. The publisher
+checks current write authority independently of that lookup evidence.
 The [publisher](../../kiki-rio/internal/voice/memory_publish.go) serializes
 the Git update and restart recovery with Primary withdrawal. A change
 ends the tool sequence. An expired provider cannot receive a continuation.

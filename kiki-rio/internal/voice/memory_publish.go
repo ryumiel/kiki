@@ -149,7 +149,7 @@ func (j *memoryJob) apply(ctx context.Context, raw string) string {
 	if err != nil || s.repositoryKey(dest) != j.repository {
 		return changeHeld
 	}
-	evidence := memoryDigest(j.id, e.Action, e.Original, e.Text)
+	evidence := memoryDigest(j.id, e.Action, e.Original, e.Text, e.Target, e.Heading)
 	c, err := readCandidate(db, j.id)
 	if err != nil {
 		return changeHeld

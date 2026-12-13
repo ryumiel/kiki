@@ -19,6 +19,8 @@ import (
 type memoryJob struct {
 	source                           *memorySource
 	id, base, generation, repository string
+	lookup                           *memoryLookup
+	targets                          *[]memoryHit
 }
 
 func memoryDigest(parts ...string) string {
@@ -39,26 +41,28 @@ func (m *memoryLookup) changeJob(operation, utterance string) *memoryJob {
 		if !ok || ref.destination == "" || !ref.valid() {
 			continue
 		}
-		return &memoryJob{s, memoryDigest("explicit-memory", operation, utterance), ref.revision, ref.generation, ref.destination}
+		return &memoryJob{source: s, id: memoryDigest("explicit-memory", operation, utterance), base: ref.revision, generation: ref.generation, repository: ref.destination, lookup: m}
 	}
 	return nil
 }
 
 type memoryEdit struct {
 	Action   string `json:"action"`
+	Target   string `json:"target"`
+	Heading  string `json:"heading"`
 	Original string `json:"original"`
 	Text     string `json:"text"`
 }
 
 func parseMemoryEdit(raw string) (memoryEdit, bool) {
 	var e memoryEdit
-	if len(raw) > 16384 || !utf8.ValidString(raw) || !decodeMemory([]byte(raw), &e) || strings.ContainsAny(e.Original+e.Text, "\x00�") {
+	if len(raw) > 16384 || !utf8.ValidString(raw) || !decodeMemory([]byte(raw), &e) || e.Target != "" && e.Heading != "" || strings.ContainsAny(e.Original+e.Text+e.Target+e.Heading, "\x00�") {
 		return e, false
 	}
 	old, newText := strings.TrimSpace(e.Original), strings.TrimSpace(e.Text)
 	switch e.Action {
 	case "add":
-		return e, e.Original == "" && newText != ""
+		return e, e.Original == "" && newText != "" && e.Target == "" && e.Heading == ""
 	case "correct":
 		return e, old != "" && newText != "" && e.Original != e.Text
 	case "forget":
@@ -72,8 +76,44 @@ type memoryPatch struct {
 	data       []byte
 }
 
-// Search only the pinned Primary. Partial coverage cannot prove uniqueness.
-// The model supplies literals, never file names, revisions or Git arguments.
+// A citation is a selector, never authority. Unknown or stale IDs must not
+// fall back to a different match for the same words.
+func (j *memoryJob) passage(ctx context.Context, e memoryEdit) (memoryHit, error) {
+	if e.Target != "" {
+		if j.targets != nil {
+			for _, h := range *j.targets {
+				if h.Target == e.Target && h.source == j.source && h.Generation == j.source.generation && h.Version == j.base {
+					return h, nil
+				}
+			}
+		}
+		return memoryHit{}, errMemory
+	}
+	// Without a citation, use the ordinary bounded Primary lookup. A
+	// partial list alone cannot establish that only one passage fits.
+	query, _, _ := strings.Cut(e.Original, "\n")
+	args, _ := json.Marshal(object{"source": j.source.ID, "query": query})
+	result := j.lookup.call(ctx, "memory_search", string(args))
+	if !j.lookup.verifyReply(ctx, result) || result["partial"] == true {
+		return memoryHit{}, errMemory
+	}
+	hits, _ := result["matches"].([]memoryHit)
+	var selected memoryHit
+	for _, h := range hits {
+		if e.Heading != "" && !strings.EqualFold(e.Heading, h.Title) && !strings.EqualFold(e.Heading, h.Section) {
+			continue
+		}
+		if selected.source != nil {
+			return memoryHit{}, errMemory
+		}
+		selected = h
+	}
+	if selected.source != j.source || selected.Version != j.base {
+		return memoryHit{}, errMemory
+	}
+	return selected, nil
+}
+
 func (j *memoryJob) patch(ctx context.Context, e memoryEdit) (memoryPatch, error) {
 	s := j.source
 	var p memoryPatch
@@ -90,39 +130,34 @@ func (j *memoryJob) patch(ctx context.Context, e memoryEdit) (memoryPatch, error
 	if j.base == "" {
 		return p, errMemory
 	}
-	scan := memoryLookup{registry: s.registry, left: s.registry.Limits}
-	err := scan.enumerate(ctx, s, j.base, func(path string) error {
-		// A working-tree link cannot remove a committed match. Check the
-		// selected path's working-tree containment separately before writing.
-		if !s.permits(path) {
-			return nil
-		}
-		data, _, err := s.document(ctx, path, j.base, scan.left.Scan)
-		if err != nil || !utf8.Valid(data) {
-			return errMemory
-		}
-		scan.left.Scan -= len(data)
-		at := bytes.Index(data, []byte(e.Original))
-		if at < 0 {
-			return nil
-		}
-		if p.path != "" || bytes.Contains(data[at+1:], []byte(e.Original)) {
-			return errMemory
-		}
-		entry, err := s.git(ctx, 32768, "ls-tree", "-z", j.base, "--", path)
-		if err != nil || len(entry) < 7 {
-			return errMemory
-		}
-		p = memoryPatch{path, string(entry[:6]), bytes.Replace(data, []byte(e.Original), []byte(e.Text), 1)}
-		if e.Action == "forget" && len(bytes.TrimSpace(p.data)) == 0 {
-			p.data = nil
-		}
-		return nil
-	})
-	if err != nil || p.path == "" {
-		return memoryPatch{}, errMemory
+	h, err := j.passage(ctx, e)
+	if err != nil {
+		return p, err
 	}
-	return p, nil
+	data, version, err := s.document(ctx, h.Path, j.base, s.registry.Limits.Scan)
+	if err != nil || version != h.Version || !utf8.Valid(data) {
+		return p, errMemory
+	}
+	lines := bytes.Split(data, []byte("\n"))
+	if h.First < 1 || h.Last < h.First || h.Last > len(lines) {
+		return p, errMemory
+	}
+	passage := bytes.Join(lines[h.First-1:h.Last], []byte("\n"))
+	old := []byte(e.Original)
+	at := bytes.Index(passage, old)
+	if at < 0 || bytes.Contains(passage[at+1:], old) {
+		return p, errMemory
+	}
+	entry, err := s.git(ctx, 32768, "ls-tree", "-z", j.base, "--", h.Path)
+	if err != nil || len(entry) < 7 {
+		return p, errMemory
+	}
+	lines[h.First-1] = bytes.Replace(passage, old, []byte(e.Text), 1)
+	data = bytes.Join(append(lines[:h.First], lines[h.Last:]...), []byte("\n"))
+	if e.Action == "forget" && len(bytes.TrimSpace(data)) == 0 {
+		data = nil
+	}
+	return memoryPatch{h.Path, string(entry[:6]), data}, nil
 }
 
 func (j *memoryJob) live(ctx context.Context) bool {

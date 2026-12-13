@@ -198,11 +198,23 @@ authorize a change. The model can still misunderstand the request.
 Require an enabled Read Write Primary with an explicit branch and one
 `origin` destination for both fetching and pushing. A Secondary never
 substitutes for Primary. Add one document at `memories/<job-hash>.md`.
-For correction or forgetting, require a unique exact excerpt across the
-permitted committed Markdown. Ask for clarification when the excerpt is
-missing or ambiguous. Never guess from an incomplete scan. Preserve all
-surrounding text. Only forgetting the last content removes the document.
-Preserve history and leave the user's index and working files alone.
+
+For correction or forgetting, use the conversation and verified Primary
+lookup results to identify the document and passage. A General search can
+return an opaque target ID. Rio keeps the latest verified Primary citations
+in that conversation, bound to their registration, commit, path and line
+range. A later explicit request can select one of those citations. Rio
+reads the selected passage at the pinned version and checks the exact
+excerpt within it. Duplicate text elsewhere and unrelated unreadable
+documents do not block this edit. An unknown or expired ID cannot select a
+different document. The model cannot supply a path or revision.
+
+Without a citation, use a bounded lookup for the original text. A title or
+section from the request can distinguish matches. Never infer uniqueness
+from partial results. Ask which passage the user means if the target remains
+ambiguous. Preserve surrounding text, other documents and Git history.
+Only forgetting the last content removes the document. Leave the user's
+index and working files alone.
 
 Before generation, bind the admitted operation and utterance to one job for
 the explicit change purpose. Bind its proposal ID to that job, registration,
@@ -252,6 +264,7 @@ Start without Primary.
 | Register a second Primary or reuse an ID. Then register a nested or linked Secondary with its own ID. | Reject ambiguous IDs and the second Primary. Warn and accept the Secondary under its own grants. |
 | Disable Primary and reconnect or move an overlapping checkout. | Withhold former Primary results. The independent Secondary remains eligible when its own checkout and grant are current. |
 | Sync direct edits and a deletion. Switch provider, start a new conversation and reconnect a clean clone. | Only current Markdown qualifies. Unpublished content stays out. |
+| Search two documents with the same phrase, then correct the cited passage while an unrelated document is unreadable. | Only the selected passage changes. Without enough context, ask before editing. |
 | Correct or forget offline, restart and retry stale work. | Withhold the old text and derived history through failed sync. Reject a remaining alias. Preserve Git history. |
 | Disable or downgrade a writable Primary while a change is pending. | No retry can publish under the old grant. A writable Secondary never takes over. |
 

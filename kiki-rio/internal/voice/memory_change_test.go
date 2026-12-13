@@ -587,3 +587,88 @@ func TestExplicitMemoryCancelRecovery(t *testing.T) {
 		t.Fatal("cancelled recovery lost the pending correction")
 	}
 }
+
+func TestExplicitMemoryConversationTarget(t *testing.T) {
+	for _, tc := range []struct{ name, args, want string }{
+		{"correct", correctNote, "blue bench"},
+		{"forget", forgetNote, ""},
+		{"stale", correctNote, ""},
+		{"revoked", forgetNote, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, origin := changeFixture(t)
+			s := r.Sources[0]
+			const original = "# Park\n## East\nred bench\n## West\nnear red bench today\n"
+			memoryWrite(t, filepath.Join(s.Root, "park.md"), original)
+			memoryWrite(t, filepath.Join(s.Root, "broken.md"), "\xff")
+			memoryGit(t, s.Root, "add", "park.md", "broken.md")
+			memoryGit(t, s.Root, "commit", "-m", "duplicate and unrelated unreadable document")
+			memoryGit(t, s.Root, "push", "origin", "main")
+			base := memoryGit(t, origin, "rev-parse", "main")
+			service := &voiceService{memory: r, operation: &voiceOperation{state: conversation{id: "operation"}}}
+			service.config.mode = "general"
+			prior := service.admitMemory(&inputLease{utterance: 1})
+			result := prior.lookup.call(t.Context(), "memory_search", `{"query":"red bench"}`)
+			if !prior.bindSources() || !prior.lookup.verifyReply(t.Context(), result) || result["partial"] != true {
+				t.Fatal(result)
+			}
+			var target string
+			for _, h := range result["matches"].([]memoryHit) {
+				if h.Section == "West" {
+					target = h.Target
+				}
+			}
+			if target == "" {
+				t.Fatal("no verified West citation")
+			}
+			service.operation.generalMemory = prior.scope
+			job := service.admitMemory(&inputLease{utterance: 2}).change
+			if job == nil || job.apply(t.Context(), tc.args) != changeClarify {
+				t.Fatal("guessed from partial results")
+			}
+			withTarget := func(id string) string {
+				return strings.TrimSuffix(tc.args, "}") + `,"target":"` + id + `"}`
+			}
+			if job.apply(t.Context(), withTarget("park.md")) != changeClarify {
+				t.Fatal("accepted a model path")
+			}
+			switch tc.name {
+			case "stale":
+				memoryGit(t, s.Root, "commit", "--allow-empty", "-m", "external change")
+			case "revoked":
+				sourceCommand(t, r.config, true, "", "permission", s.ID, "read_only")
+			}
+			got := job.apply(t.Context(), withTarget(target))
+			if tc.name == "stale" || tc.name == "revoked" {
+				if got != changeHeld || memoryGit(t, origin, "rev-parse", "main") != base {
+					t.Fatal(got)
+				}
+				return
+			}
+			if got != "published_pending_local_sync" || prior.scope.valid() {
+				t.Fatal(got)
+			}
+			want := strings.TrimSpace(strings.Replace(original, "near red bench today", "near "+tc.want+" today", 1))
+			if memoryGit(t, origin, "show", "main:park.md") != want || memoryGit(t, origin, "diff", "--name-only", base, "main") != "park.md" {
+				t.Fatal("changed another passage or document")
+			}
+		})
+	}
+}
+
+func TestExplicitMemoryHeading(t *testing.T) {
+	r, origin := changeFixture(t)
+	root := r.Sources[0].Root
+	memoryWrite(t, filepath.Join(root, "park.md"), "# Park\nred bench\n")
+	memoryGit(t, root, "add", "park.md")
+	memoryGit(t, root, "commit", "-m", "duplicate")
+	memoryGit(t, root, "push", "origin", "main")
+	j := admittedJob(t, r, "heading")
+	if got := j.apply(t.Context(), correctNote); got != changeClarify {
+		t.Fatal(got)
+	}
+	got := j.apply(t.Context(), `{"action":"correct","original":"red bench","text":"green bench","heading":"Park"}`)
+	if got != "published_pending_local_sync" || memoryGit(t, origin, "show", "main:park.md") != "# Park\ngreen bench" || memoryGit(t, origin, "diff", "--name-only", j.base, "main") != "park.md" {
+		t.Fatal(got)
+	}
+}

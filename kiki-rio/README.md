@@ -356,7 +356,9 @@ Keep those refs private. Avoid mirror pushes from this checkout.
 
 Try “Remember that I like blue boats”, then sync the checkout and ask
 “Change ‘blue boats’ to ‘green boats’”. After sync and restart, try
-“Forget ‘green boats’”. Quote the exact stored words if Rio needs clarification.
+“Forget ‘green boats’”. If two notes share the same words,
+refer to the earlier search result or name the title or section. Rio asks
+which passage you mean if the context still leaves several possibilities.
 A published change reaches recall through your normal external sync.
 After a correction or removal, sync the branch and restart Rio to check
 the original commit and clear suppression. If the remote was offline,

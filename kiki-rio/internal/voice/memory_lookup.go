@@ -15,6 +15,7 @@ import (
 
 type memoryHit struct {
 	Match      int    `json:"match"`
+	Target     string `json:"target,omitempty"`
 	Source     string `json:"source"`
 	Generation string `json:"generation"`
 	Path       string `json:"path"`
@@ -372,7 +373,10 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 				if !strings.Contains(strings.ToLower(text), query) {
 					continue
 				}
-				hit := memoryHit{len(m.hits) + 1, s.ID, s.generation, path, version, title, section, line, line, s}
+				hit := memoryHit{Match: len(m.hits) + 1, Source: s.ID, Generation: s.generation, Path: path, Version: version, Title: title, Section: section, First: line, Last: line, source: s}
+				if s.maintainable() {
+					hit.Target = newConversationID()
+				}
 				if strings.HasPrefix(text, "#") {
 					for hit.Last < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[hit.Last]), "#") {
 						hit.Last++
@@ -539,6 +543,9 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 			}
 		}
 		verified = kept
+		if m.scope != nil && m.scope.activity == "" {
+			m.scope.rememberTargets(verified)
+		}
 	}
 	partial := func() bool {
 		if search {
