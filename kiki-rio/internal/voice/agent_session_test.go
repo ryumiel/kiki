@@ -12,8 +12,8 @@ import (
 	"testing/synctest"
 )
 
-func TestAgentGitIsolation(t *testing.T) {
-	h := newAgent(t)
+func conflictingAgentConfig(t *testing.T, h *agentHarness) string {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
@@ -25,6 +25,12 @@ func TestAgentGitIsolation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	return other
+}
+
+func TestAgentGitIsolation(t *testing.T) {
+	h := newAgent(t)
+	other := conflictingAgentConfig(t, h)
 	ctx := context.WithValue(t.Context(), fixtureOriginKey{}, h.remote)
 	r, err := loadMemory(ctx, os.Getenv("KIKI_RIO_MEMORY_SOURCES"))
 	if err != nil {
@@ -109,6 +115,7 @@ func TestAgentIdleAndBudget(t *testing.T) {
 
 func TestAgentGeneralMemory(t *testing.T) {
 	h := newAgent(t)
+	conflictingAgentConfig(t, h)
 	s := &agentSession{frames: make(chan object, 64), changed: make(chan struct{}, 1)}
 	s.state.Store(&agentState{Busy: true})
 	release := make(chan struct{})
@@ -128,7 +135,7 @@ func TestAgentGeneralMemory(t *testing.T) {
 				}
 			}
 		}
-	}, realtimeTestTransport{eventDriven: true})
+	}, realtimeTestTransport{eventDriven: true, fixtureOrigin: h.remote})
 	conn, err := net.Dial("tcp", f.ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
