@@ -99,9 +99,27 @@ func (j *memoryJob) passage(ctx context.Context, e memoryEdit) (memoryHit, error
 	}
 	hits, _ := result["matches"].([]memoryHit)
 	var selected memoryHit
+	span := strings.Count(e.Original, "\n")
+	var path string
+	var lines [][]byte
 	for _, h := range hits {
 		if e.Heading != "" && !strings.EqualFold(e.Heading, h.Title) && !strings.EqualFold(e.Heading, h.Section) {
 			continue
+		}
+		// For an uncited multiline excerpt the search locates possible
+		// starting lines. Compare the entire literal before counting a hit.
+		if span > 0 {
+			if h.Path != path {
+				data, version, err := j.source.document(ctx, h.Path, j.base, j.source.registry.Limits.Scan)
+				if err != nil || version != h.Version {
+					return memoryHit{}, errMemory
+				}
+				path, lines = h.Path, bytes.Split(data, []byte("\n"))
+			}
+			h.Last = h.First + span
+			if h.Last > len(lines) || !bytes.Contains(bytes.Join(lines[h.First-1:h.Last], []byte("\n")), []byte(e.Original)) {
+				continue
+			}
 		}
 		if selected.source != nil {
 			return memoryHit{}, errMemory

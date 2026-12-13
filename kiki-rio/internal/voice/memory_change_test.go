@@ -710,3 +710,17 @@ func TestExplicitMemoryRestoredRead(t *testing.T) {
 		t.Fatal("withdrawn citation survived")
 	}
 }
+
+func TestExplicitMemoryMultiline(t *testing.T) {
+	r, origin := changeFixture(t)
+	root := r.Sources[0].Root
+	const note = "# Trip\nEast gate\nGreen pass\nEast gate\nBlue pass\nKeep this\n"
+	memoryWrite(t, filepath.Join(root, "guide.md"), note)
+	memoryGit(t, root, "commit", "-am", "passages with shared first line")
+	memoryGit(t, root, "push", "origin", "main")
+	j := admittedJob(t, r, "multiline")
+	const args = `{"action":"forget","original":"East gate\nBlue pass","text":"","heading":"Trip"}`
+	if got := j.apply(t.Context(), args); got != "published_pending_local_sync" || memoryGit(t, origin, "show", "main:guide.md") != "# Trip\nEast gate\nGreen pass\n\nKeep this" {
+		t.Fatal(got)
+	}
+}
