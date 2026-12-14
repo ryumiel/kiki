@@ -81,6 +81,20 @@ mod tests {
     }
 
     #[test]
+    fn character_signaling_is_shared_only() {
+        for (direction, kind) in [
+            (Direction::Client, "character_answer"),
+            (Direction::Server, "character_offer"),
+        ] {
+            let mut m = json!({"type":kind,"session_id":"123456789abcdef0123456789abcdef0","sdp":"v=0\r\na=candidate:1\r\n"});
+            assert!(encode_stream(direction, &m, true, true).is_ok());
+            assert!(encode_stream(direction, &m, true, false).is_err());
+            m["sdp"] = json!("v=0");
+            assert!(encode_stream(direction, &m, true, true).is_err());
+        }
+    }
+
+    #[test]
     fn protected_shared_wire_cases_use_the_selected_codec() {
         let fixtures: Value = serde_json::from_str(include_str!(
             "../../../contracts/fixtures/rio-shared-conversation-v1.json"
@@ -545,7 +559,8 @@ fn check_schema(rule: &Value, root: &Value) -> Result<(), CodecError> {
                 if !matches!(
                     value.as_str(),
                     Some(
-                        "^[0-9a-f]{32}$"
+                        r"^v=0[\s\S]*a=candidate:"
+                            | "^[0-9a-f]{32}$"
                             | "^[0-9a-f]{64}$"
                             | "^(0|[1-9][0-9]{0,19})$"
                             | "^[a-z0-9][a-z0-9._/-]*$"
@@ -658,6 +673,7 @@ fn format_valid(name: &str, text: &str, max_frame: usize) -> bool {
 
 fn pattern_valid(pattern: &str, text: &str) -> bool {
     match pattern {
+        r"^v=0[\s\S]*a=candidate:" => text.starts_with("v=0") && text.contains("a=candidate:"),
         "^[0-9a-f]{32}$" => format_valid("kiki-hex-id", text, 0),
         "^[0-9a-f]{64}$" => lowercase_hex(text, 64),
         "^(0|[1-9][0-9]{0,19})$" => {

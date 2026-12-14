@@ -1863,6 +1863,38 @@ pub async fn client_activity<R: tauri::Runtime>(
     Err(denied("Connect to a shared Rio conversation"))
 }
 
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+pub async fn client_character(
+    window: tauri::Webview,
+    epoch: String,
+    conversation_id: String,
+    request: serde_json::Value,
+    state: State<'_, ClientState>,
+) -> Result<serde_json::Value, DesktopCommandError> {
+    if window.label() != "main" {
+        return Err(denied("Use Character from the main window"));
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let transport = state
+            .transport
+            .lock()
+            .clone()
+            .ok_or_else(|| denied("Connect to Rio"))?;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        transport.send(Command::Character(epoch, conversation_id, request, send))?;
+        receive
+            .await
+            .map_err(|_| denied("Character session closed"))?
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (epoch, conversation_id, request, state);
+        Err(denied("Character unavailable"))
+    }
+}
+
 #[tauri::command]
 pub async fn client_ptt(
     pressed: bool,
@@ -1914,6 +1946,7 @@ pub(crate) fn command_allowed(command: &str, has_client: bool, role: Application
                 && (cfg!(target_os = "macos")
                     || (cfg!(windows) && role == ApplicationRole::Frontend))
         }
+        "client_character" => has_client && role == ApplicationRole::Frontend,
         "client_start"
         | "client_ptt"
         | "client_restart_conversation"

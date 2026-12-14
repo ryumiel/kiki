@@ -441,6 +441,60 @@ the conversation clears the snapshot while preserving voice selection and
 [shared General settings](#shared-general-settings). Without handoff, the
 existing Start prompt field carries DCS prompts only.
 
+### Character audio and video
+
+A protected General Frontend can offer `character-av/1` with `voice-handoff/1`.
+Rio discovers one service from the operator's `KIKI_CHARACTER_URL` (WSS with
+a trusted certificate) and `KIKI_CHARACTER_TOKEN` (at least 32 characters).
+Use `KIKI_CHARACTER_CA` for a dedicated PEM trust root. Keep credentials in
+the Rio process environment. Missing or invalid settings disable the feature.
+Only configure a trusted processor. It receives the response audio, final
+assistant transcript when available, and the device SDP including ICE candidates.
+
+The [shared schema](../../contracts/rio-shared-conversation-v1.schema.json)
+defines the additional messages. The current voice owner sends
+`character_subscribe` with the displayed conversation and voice revision and
+a fresh 32-digit lowercase hexadecimal session ID. Rio opens one authenticated
+WebSocket per output with the configured bearer token. It sends `open` with
+version 1 and that session ID. The service returns `offer`. Rio relays
+`character_offer` and converts the owner's `character_answer` to `answer`.
+Both SDPs include gathered ICE candidates. The service sends `ready` and Rio
+relays `character_ready`. The service sends WebRTC A/V directly to the owner.
+
+The [publisher frame table](../../contracts/character-av-v1.json) gives the
+required fields by sender. A session carries one output. Both SDP messages
+include gathered candidates. The publisher echoes the positive output ID
+in both progress events and the exact original final count in `drained`.
+On transport loss Rio interrupts at the latest owner estimate, or removes
+the unheard item if the position is unavailable. The next PTT waits for
+the correction. Closing the socket also cancels the publisher.
+
+Rio selects a ready session at the first eligible General response frame.
+Other outputs keep Voice Only for their whole lifetime. Rio sends the
+service a speaking `context` and contiguous Voice v3 `output_audio` frames.
+The owner receives `character_audio` sample ranges instead of PCM. The
+service receives `output_done` with the original final count and optional
+`transcript`. No semantic intent is inferred from speech. Rio relays
+`playing` and `drained` as `character_playing` and `character_drained`.
+Only the device reports playback. A service drain cannot complete a turn.
+
+In the desktop Frontend, enable Character during an active protected General
+conversation as its voice owner. Selecting Character uses the WebView system
+audio output. Voice Only retains the native device selection. One media element
+plays the synchronized tracks. The local media clock and observed audio source
+changes estimate the original 24 kHz position. This is a best-effort estimate
+with no guarantee of acoustic playback. The first observation includes at most
+one preceding poll interval. At confirmed drain the moving media clock can
+bridge up to two missing 40 ms intervals at the tail. A short response can
+also finish if its entire duration fits in the observed media time since
+the last audio update, within two polls and at most 250 ms. Completion requires
+the matching input end and exact sample count. An interruption retires the
+subscription. Unavailable playback positions follow the normal Voice v3 rules.
+A lost publisher or receiver stops the current response. The next response
+uses native PCM unless a fresh subscription is ready. No prefix is replayed.
+Leave, retirement and connection loss terminate this single-use session.
+Discard stale reports and media. Never replay a partial output on a new route.
+
 ### Command confirmation default
 
 The optional identifier `command-confirmation-default/1` allows a paired app

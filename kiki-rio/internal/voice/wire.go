@@ -196,6 +196,9 @@ func (d relayPayloadPolicy) decodeShared(line []byte, shared bool) (command, err
 		return d.decodeCapabilityPublication(line, shared)
 	}
 	kind, _ := m["type"].(string)
+	if strings.HasPrefix(kind, "character_") {
+		return characterFrame(line, m, kind, shared)
+	}
 	if retiredPublicationReply(kind) != "" {
 		return d.decodeCapabilityPublication(line, shared)
 	}

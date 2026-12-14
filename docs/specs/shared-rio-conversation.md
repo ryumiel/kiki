@@ -265,6 +265,13 @@ and any ongoing drill. Opening a client or pressing PTT on an inactive device le
 voice on the selected device. If the client carrying voice disconnects, voice pauses
 until the pilot selects an available device for voice.
 
+On a configured host the selected desktop Frontend can enable
+[Character playback](../ipc/rio-voice-v3.md#character-audio-and-video)
+during General Conversation. The pilot hears each response on one route.
+Pressing PTT interrupts that response. If the character connection fails
+mid-response, the next response can play in Voice Only without repeating
+the interrupted speech.
+
 General Conversation is the default context. With native General authoring, a
 definition is required before a General turn. Rio provides primitives to list,
 start, and end optional activities. DCS and Flight Training are optional

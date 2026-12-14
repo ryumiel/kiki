@@ -11,6 +11,8 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use kiki_desktop_contracts::activity::{self, ActivityClient, SnapshotEffect};
 use kiki_desktop_contracts::device_capabilities::{self, DeviceCapabilities};
 use kiki_desktop_contracts::general_settings;
+#[path = "client_character.rs"]
+mod character;
 #[path = "client_activity_transport.rs"]
 pub(crate) mod client_activity_transport;
 #[path = "client_base_definition.rs"]
@@ -223,6 +225,7 @@ pub(crate) enum Command {
         client_activity_transport::Operation,
         OwnedReply<Value>,
     ),
+    Character(String, String, Value, OwnedReply<Value>),
     BaseDefinition(
         String,
         String,
@@ -843,6 +846,7 @@ struct Worker {
     hello: bool,
     shared_stream: bool,
     shared_media_admitted: bool,
+    character: character::Character,
     voice_handoff_negotiated: bool,
     voice_state: Option<voice_handoff::VoiceState>,
     voice_selection: Option<(i32, String, u64)>,
@@ -969,6 +973,7 @@ impl Worker {
             hello: false,
             shared_stream: false,
             shared_media_admitted: false,
+            character: Default::default(),
             voice_handoff_negotiated: false,
             voice_state: None,
             voice_selection: None,
@@ -1344,6 +1349,7 @@ impl Worker {
                 client_training::FEATURE,
                 client_training::OUTPUT_FEATURE,
                 client_training::MODEL_AUDIO_FEATURE,
+                character::FEATURE,
                 voice_handoff::FEATURE,
                 activity::FEATURE,
                 device_capabilities::SAVED_PROGRAMS,
@@ -1461,6 +1467,11 @@ impl Worker {
             }
             Command::PrivateTask(epoch, conversation, operation, reply) => {
                 self.issue_private_task(epoch, &conversation, operation, reply);
+            }
+            Command::Character(epoch, conversation, request, reply) => {
+                if !reply.is_closed() {
+                    let _ = reply.send(self.character_request(&epoch, &conversation, request));
+                }
             }
             Command::BaseDefinition(epoch, conversation, operation, reply) => {
                 self.issue_base_definition(&epoch, &conversation, operation, reply);
@@ -3953,6 +3964,9 @@ impl Worker {
                     self.disconnect("unknown outcome completion");
                 }
             }
+            kind if kind.starts_with("character_") && self.character.enabled => {
+                self.character_frame(&value)
+            }
             "output_audio" => self.output_audio(&value),
             "output_done" => self.output_done(&value),
             "output_abort" => {
@@ -4124,6 +4138,10 @@ impl Worker {
             self.device_capabilities
                 .negotiate_saved_commands(self.shared_stream, &value);
             self.voice_handoff_negotiated = voice_handoff::negotiated(self.shared_stream, &value);
+            self.character.enabled = self.voice_handoff_negotiated
+                && value["optional_features"]
+                    .as_array()
+                    .is_some_and(|list| list.iter().any(|f| f == character::FEATURE));
             self.activities = ActivityClient::from_hello(self.shared_stream, &value);
             self.client_activity.negotiate(self.shared_stream, &value);
             if self.shared_stream && !self.endpoint.observes_training() {
@@ -4748,6 +4766,18 @@ impl Worker {
         let Some(count) = value["final_samples"].as_u64() else {
             return;
         };
+        if self.character.owns(id) {
+            if self
+                .playback
+                .active()
+                .is_some_and(|o| o.count == count && !o.done)
+            {
+                self.playback.finished_input()
+            } else {
+                self.leave_character()
+            }
+            return;
+        }
         if self.endpoint.is_v3() {
             if !self.playback.buffer_end(id, count) {
                 self.output_fault("output final count failed");
@@ -4782,6 +4812,9 @@ impl Worker {
         }
     }
     fn poll_media(&mut self) {
+        if self.character.expired() {
+            self.leave_character();
+        }
         if self.input.pressed().is_some()
             && self.media.as_ref().is_some_and(|media| !media.is_ready())
         {
@@ -4799,6 +4832,9 @@ impl Worker {
         let Some(id) = self.playback.active().map(|o| o.id) else {
             return;
         };
+        if self.character.owns(id) {
+            return;
+        }
         if self.last_progress.elapsed() < Duration::from_millis(50) {
             return;
         }
@@ -4920,6 +4956,13 @@ impl Worker {
         let Some(output) = self.playback.retire() else {
             return Ok((None, None));
         };
+        if self.character.owns(output.id) {
+            self.character.finish();
+            return Ok((
+                Some(output.id),
+                (output.played > 0).then_some(output.played),
+            ));
+        }
         let result = self.media.as_mut().ok_or(())?.interrupt(
             self.operation.as_deref().unwrap_or_default(),
             &output.id.to_string(),
@@ -5645,6 +5688,7 @@ impl Worker {
         available
     }
     fn local_end_inner(&mut self) -> bool {
+        self.character.reset();
         self.readiness_request = None;
         let mut cleanup_confirmed = true;
         if let Some(media) = self.media.as_mut() {
@@ -5852,6 +5896,7 @@ impl Worker {
         self.general = None;
         self.shared_stream = false;
         self.shared_media_admitted = false;
+        self.character = Default::default();
         self.voice_handoff_negotiated = false;
         self.voice_state = None;
         self.voice_selection = None;
@@ -6270,6 +6315,89 @@ mod managed_windows_tests {
                     .filter(|frame| frame["type"] == kind)
             })
             .collect()
+    }
+
+    fn character_fixture() -> Worker {
+        let mut w = shared_settings_fixture(Some(SHARED_OPERATION));
+        finish_active_shared_recovery(&mut w);
+        w.snapshot.lock().authorized = true;
+        w.voice_handoff_negotiated = true;
+        w.character.enabled = true;
+        w.operation = Some(SHARED_OPERATION.into());
+        w.receive(json!({"type":voice_handoff::STATE,"conversation_id":SHARED_CONVERSATION,"voice_revision":"2","role":"owner"}));
+        w
+    }
+
+    #[test]
+    fn character_owner_reports_only_after_playout_and_drain() {
+        let mut w = character_fixture();
+        let _observation = crate::client_state::Observation::new(&w.snapshot);
+        let epoch = w.snapshot.attachment_epoch();
+        let request =
+            |w: &mut Worker, v| w.character_request(&epoch, SHARED_CONVERSATION, v).unwrap();
+        request(&mut w, json!({"op":"open","session":SHARED_OPERATION}));
+        assert_eq!(frames(&w, "character_subscribe")[0]["voice_revision"], "2");
+        w.receive(json!({"type":"character_ready","session_id":SHARED_OPERATION}));
+        w.receive(json!({"type":"character_audio","session_id":SHARED_OPERATION,"operation_id":SHARED_OPERATION,"output_id":1,"start_sample":0,"samples":480}));
+        w.receive(json!({"type":"output_done","operation_id":SHARED_OPERATION,"output_id":1,"final_samples":480}));
+        let poll = json!({"op":"poll","session":SHARED_OPERATION,"output":1,"cursor":480});
+        request(&mut w, poll.clone());
+        assert!(frames(&w, "playback").is_empty());
+        w.receive(json!({"type":"character_playing","session_id":SHARED_OPERATION,"output_id":1}));
+        request(&mut w, poll.clone());
+        assert_eq!(frames(&w, "playback")[0]["state"], "playing");
+        w.receive(json!({"type":"character_drained","session_id":SHARED_OPERATION,"output_id":1,"final_samples":480}));
+        assert_eq!(request(&mut w, poll)["renew"], true);
+        assert_eq!(frames(&w, "playback")[1]["state"], "complete");
+        assert!(w.playback.is_retired(1));
+    }
+
+    #[test]
+    fn character_interruption_fences_stale_reports_and_audio() {
+        let mut w = character_fixture();
+        let _observation = crate::client_state::Observation::new(&w.snapshot);
+        let epoch = w.snapshot.attachment_epoch();
+        let request =
+            |w: &mut Worker, v| w.character_request(&epoch, SHARED_CONVERSATION, v).unwrap();
+        let old = SHARED_OPERATION;
+        let new = SHARED_CONVERSATION;
+        let open = json!({"op":"open","session":old});
+        assert!(w
+            .character_request("retired", SHARED_CONVERSATION, open.clone())
+            .is_err());
+        request(&mut w, open);
+        w.receive(json!({"type":"character_ready","session_id":old}));
+        let range = json!({"type":"character_audio","session_id":old,"operation_id":SHARED_OPERATION,"output_id":1,"start_sample":0,"samples":480});
+        w.receive(range.clone());
+        w.receive(json!({"type":"character_playing","session_id":old,"output_id":1}));
+        request(
+            &mut w,
+            json!({"op":"poll","session":old,"output":1,"cursor":240}),
+        );
+        w.issue_v3_press(SHARED_OPERATION, 2).unwrap();
+        let start = frames(&w, "utterance_start");
+        assert_eq!(
+            start[0]["interruption"],
+            json!({"kind":"position_estimated","output_id":1,"played_samples":240})
+        );
+        request(&mut w, json!({"op":"open","session":new}));
+        w.receive(range);
+        w.receive(json!({"type":"character_closed","session_id":old}));
+        w.receive(json!({"type":"output_done","operation_id":SHARED_OPERATION,"output_id":1,"final_samples":480}));
+        assert!(w.playback.active().is_none());
+        assert_eq!(
+            request(
+                &mut w,
+                json!({"op":"poll","session":old,"output":1,"cursor":480})
+            )["closed"],
+            true
+        );
+        w.receive(json!({"type":"character_ready","session_id":new}));
+        assert_eq!(
+            request(&mut w, json!({"op":"poll","session":new}))["ready"],
+            true
+        );
+        assert_eq!(frames(&w, "playback").len(), 1);
     }
 
     #[test]
@@ -8498,7 +8626,12 @@ mod managed_windows_tests {
         send: &mpsc::SyncSender<Command>,
         end: &mpsc::SyncSender<Command>,
     ) {
-        for command in ["client_owned_effect", "client_start", "client_ptt"] {
+        for command in [
+            "client_owned_effect",
+            "client_start",
+            "client_ptt",
+            "client_character",
+        ] {
             assert!(command_allowed(command, true, ApplicationRole::Frontend));
             assert!(!command_allowed(command, false, ApplicationRole::Frontend));
             assert!(!command_allowed(

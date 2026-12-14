@@ -14,6 +14,13 @@ On a [paired Rio host](../ipc/remote-client.md#dcs-and-fallon-on-a-paired-rio-ho
 the client selects an activity on the protected connection. Integration
 publishes its verified Core. The native client provides the Fallon activity.
 
+For [Character playback](../ipc/rio-voice-v3.md#character-audio-and-video),
+Rio authorizes the selected voice client and connects to an operator-configured
+Character Service. Rio relays signaling and supplies the response to render.
+The service owns rendering and sends synchronized media directly to that
+Frontend. The Frontend owns playback observations. Rio uses those observations
+to correct conversation history when playback stops.
+
 The deterministic standalone route owns its lifetime independently of its
 voice attachments. Its [local lifecycle channel](../ipc/rio-local-lifecycle.md)
 serves the host OS account. The macOS Frontend can select the standalone

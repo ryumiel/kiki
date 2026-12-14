@@ -37,6 +37,7 @@ type serviceConfig struct {
 	observeVoiceStep          func(busy, syncPending bool, maintenanceResult string)
 	maintenanceCheckpoint     func(string)
 	textModel                 textModel
+	character                 *characterEndpoint
 	clientPolicy              bool
 	privateTaskModel          privateTaskModel
 	beforePrivateTaskClaim    func(context.Context)
@@ -123,6 +124,7 @@ func ServeManaged(ctx context.Context, ln net.Listener, respond Responder, lifec
 }
 
 type deliveryEpoch struct {
+	character       *characterSession
 	revoked         epochRevocation
 	retiredPlayback *pendingPlaybackPublication // service owner only
 	dcsRetirement   *dcsOutputRetirement        // service owner only
@@ -144,6 +146,7 @@ func (r *epochRevocation) Store(value bool) {
 }
 
 type deliveryItem struct {
+	characterDone   object
 	sharedMemory    *memoryScope
 	memory          *memoryScope
 	message         object
@@ -164,6 +167,7 @@ type deliveryItem struct {
 }
 
 type deliveryState struct {
+	character           *characterSession
 	memory              *memoryScope
 	clientActivity      *clientActivity
 	activityOutput      *clientActivityOutput
@@ -528,6 +532,9 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 	if cfg.mode != "dcs" {
 		cfg.dcs = nil
 	}
+	if cfg.character == nil && cfg.mode == "general" && cfg.immediate == nil {
+		cfg.character = configuredCharacter()
+	}
 	cfg.foreground, _ = ctx.Value(frontendLifetimeKey{}).(*frontendLifetime)
 	supervisedRelay, _ := ctx.Value(supervisedRelayKey{}).(bool)
 	supervisedFrontend, _ := ctx.Value(supervisedFrontendKey{}).(bool)
@@ -680,6 +687,8 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 					return nil
 				}
 				return e.error
+			case characterEvent:
+				s.characterUpdate(e)
 			case memoryPreparation:
 				// Let the connection reader preserve input order while Git runs
 				// outside the voice owner and provider delivery loops.
@@ -900,6 +909,8 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 	if p.shared && cmd.kind == "hello" && !p.hello {
 		if cmd.data["version"] == float64(wireVersion) {
 			s.negotiateVoiceHandoff(p, cmd)
+			offered, _ := cmd.data["optional_features"].([]any)
+			p.characterEnabled = p.voiceHandoff && s.config.character != nil && slices.Contains(offered, any(characterFeature))
 			features, _ := cmd.data["optional_features"].([]any)
 			p.activityObserver = p.capabilityEnrollment.active() &&
 				slices.Contains(features, clientActivityOwnerFeature) && slices.Contains(features, clientActivityObserverFeature)
@@ -962,6 +973,13 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 	}
 	if isActivityCommand(cmd.kind) {
 		if err := s.handleActivityCommand(p, cmd); err != nil {
+			s.detach(p)
+		}
+		return
+	}
+	switch cmd.kind {
+	case "character_subscribe", "character_answer", "character_leave":
+		if s.characterCommand(p, cmd) != nil {
 			s.detach(p)
 		}
 		return
@@ -1152,6 +1170,9 @@ func (s *voiceService) attach(conn net.Conn) bool {
 			return g != nil && (!g.tools.waitingForAudio() || !g.progress.complete())
 		},
 		onDrain: func() {
+			if p.delivery != nil && p.delivery.character != nil {
+				p.closeCharacter()
+			}
 			s.clientActivityDrained(p)
 			s.programReadBackDrained(p)
 			s.resumeToolAfterAudio(p)
@@ -1397,6 +1418,9 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 				continue
 			}
 		}
+		if item.characterDone != nil {
+			item.completed.character.submit(item.characterDone)
+		}
 		if item.pcm != nil {
 			if before := s.config.beforeActivityPCM; item.pcm.state.activityOutput != nil && before != nil {
 				before()
@@ -1578,6 +1602,13 @@ func writeAudio(conn net.Conn, epoch *deliveryEpoch, audio *deliveryPCM) error {
 		audio.state.inFlightEnd = start + len(frame)/2
 		audio.state.frames.Unlock()
 		m := object{"type": "output_audio", "operation_id": audio.operation, "output_id": audio.output, "start_sample": start, "pcm_base64": base64.StdEncoding.EncodeToString(frame)}
+		if c := audio.state.character; c != nil {
+			if start == 0 {
+				c.submit(object{"type": "context", "state": "speaking"})
+			}
+			c.submit(m)
+			m = object{"type": "character_audio", "operation_id": audio.operation, "output_id": audio.output, "session_id": c.id, "start_sample": start, "samples": len(frame) / 2}
+		}
 		err := writeMessage(conn, m, voiceWriteTimeout)
 		audio.state.frames.Lock()
 		if err == nil {
@@ -1605,6 +1636,10 @@ func (g *generation) retire() {
 }
 
 func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
+	if epoch.character != nil {
+		epoch.character.cancel()
+		epoch.character = nil
+	}
 	epoch.revoked.Store(true)
 	g := s.generation
 	if g == nil || g.epoch != epoch {
@@ -3356,6 +3391,13 @@ func (s *voiceService) onProvider(f providerFact) {
 				}
 			}
 		}
+		if p.delivery != nil && p.delivery.character != nil {
+			done := object{"type": "output_done", "operation_id": p.id(), "output_id": p.output, "final_samples": p.outputSamples}
+			if completion.transcript != nil {
+				done["transcript"] = completion.transcript["text"]
+			}
+			completion.characterDone = done
+		}
 		// Shared peers display the ordered record, while the existing media
 		// queue still delivers completion independently.
 		if observe := s.config.observePreamble; observe != nil {
@@ -3519,6 +3561,11 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 		if g.clientTurn != nil {
 			p.delivery.clientActivity = g.clientTurn.activity
 			p.delivery.activityOutput = g.activityOutput
+		}
+		if c := p.epoch.character; c != nil && c.phase == "ready" && g.characterEligible() {
+			p.delivery.character = c
+			c.phase = "busy"
+			c.output = p.output
 		}
 		if err := p.status("output_active"); err != nil {
 			return err

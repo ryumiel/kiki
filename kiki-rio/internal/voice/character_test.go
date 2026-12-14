@@ -1,0 +1,313 @@
+package voice
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+)
+
+func TestCharacterBusyUpgrade(t *testing.T) {
+	for _, tc := range []struct{ status, limit, want int }{{503, 2, 3}, {503, 9, 4}, {401, 1, 1}} {
+		var calls atomic.Int32
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if int(calls.Add(1)) <= tc.limit {
+				w.WriteHeader(tc.status)
+				return
+			}
+			conn, err := websocket.Accept(w, r, nil)
+			if err == nil {
+				conn.CloseNow()
+			}
+		}))
+		endpoint := characterEndpoint{"wss" + strings.TrimPrefix(server.URL, "https"), strings.Repeat("x", 32), server.Client()}
+		conn, err := endpoint.dial(t.Context())
+		if conn != nil {
+			conn.CloseNow()
+		}
+		server.Close()
+		if int(calls.Load()) != tc.want || (err == nil) != (tc.want > tc.limit) {
+			t.Fatalf("status %d: %d calls, err %v", tc.status, calls.Load(), err)
+		}
+	}
+}
+
+func TestCharacterNativeGeneralRoute(t *testing.T) {
+	s := voiceService{operation: &voiceOperation{ctx: context.Background()}}
+	base := &baseDefinition{general: true}
+	turn := s.composeVoiceTurn(&inputLease{base: base})
+	defer turn.retire()
+	g := generation{generalExchange: 1, base: base, dcs: turn}
+	if !g.characterEligible() {
+		t.Fatal("native General authoring must retain character playback")
+	}
+	g.generalExchange = 0
+	if g.characterEligible() {
+		t.Fatal("missing General admission")
+	}
+	g.generalExchange = 2
+	base.general = false
+	if g.characterEligible() {
+		t.Fatal("custom activity")
+	}
+	base.general = true
+	turn.commonOnly = false
+	if g.characterEligible() {
+		t.Fatal("flight turn")
+	}
+}
+
+func TestCharacterOwnerOutput(t *testing.T) {
+	for _, mode := range []string{"complete", "leave", "lost", "lost-ptt", "interrupt"} {
+		t.Run(mode, func(t *testing.T) { characterOwnerOutput(t, mode) })
+	}
+}
+func characterOwnerOutput(t *testing.T, mode string) {
+	const sid = "123456789abcdef0123456789abcdef0"
+	const sdp = "v=0\r\na=candidate:1 1 udp 123 127.0.0.1 1 typ host\r\n"
+	output := testPCM(681, 37)
+	token := strings.Repeat("x", 32)
+	data, err := os.ReadFile("../../../contracts/character-av-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var table struct {
+		Frames []struct {
+			Sender   string
+			Required object `json:"required_example"`
+			Optional []string
+		}
+	}
+	if err := json.Unmarshal(data, &table); err != nil {
+		t.Fatal(err)
+	}
+	check := func(sender string, m object) {
+		for _, frame := range table.Frames {
+			if frame.Sender != sender || frame.Required["type"] != m["type"] {
+				continue
+			}
+			for k := range frame.Required {
+				if m[k] == nil {
+					t.Errorf("missing %s on %s", k, m["type"])
+				}
+			}
+			for k := range m {
+				if frame.Required[k] == nil && !slices.Contains(frame.Optional, k) {
+					t.Errorf("unknown %s on %s", k, m["type"])
+				}
+			}
+			return
+		}
+		t.Errorf("unknown %s frame %v", sender, m["type"])
+	}
+	drop := make(chan struct{})
+	received := make(chan object, 1)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			http.Error(w, "not authorized", 401)
+			return
+		}
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+		defer cancel()
+		read := func(kind string) object {
+			var m object
+			if err := wsjson.Read(ctx, conn, &m); err != nil || m["type"] != kind {
+				t.Errorf("expected %s: %v", kind, err)
+				return object{}
+			}
+			check("rio", m)
+			return m
+		}
+		send := func(m object) {
+			check("publisher", m)
+			if err := wsjson.Write(ctx, conn, m); err != nil {
+				t.Error(err)
+			}
+		}
+		if read("open")["session_id"] != sid {
+			return
+		}
+		send(object{"type": "offer", "sdp": sdp})
+		if read("answer")["sdp"] != sdp {
+			return
+		}
+		send(object{"type": "ready"})
+		if read("context")["state"] != "speaking" {
+			return
+		}
+		var pcm []byte
+		for range 2 {
+			audio := read("output_audio")
+			if audio["start_sample"] != float64(len(pcm)/2) {
+				t.Error("offset")
+				return
+			}
+			b, _ := base64.StdEncoding.DecodeString(audio["pcm_base64"].(string))
+			pcm = append(pcm, b...)
+		}
+		if !bytes.Equal(pcm, output) {
+			t.Error("PCM changed")
+			return
+		}
+		done := read("output_done")
+		received <- done
+		send(object{"type": "playing", "output_id": done["output_id"]})
+		send(object{"type": "drained", "output_id": done["output_id"], "final_samples": done["final_samples"]})
+		if mode == "lost" || mode == "lost-ptt" {
+			select {
+			case <-drop:
+			case <-ctx.Done():
+			}
+			return
+		}
+		conn.Read(ctx)
+	}))
+	t.Cleanup(server.Close)
+	f := newRealtimeFixtureWithConfig(t, func(l net.Listener) net.Listener { return &sharedFixtureListener{Listener: l} }, nil, func(cfg *serviceConfig) {
+		cfg.character = &characterEndpoint{"wss" + strings.TrimPrefix(server.URL, "https"), token, server.Client()}
+	})
+	join := func() (peer, object) {
+		conn, err := net.DialTimeout("tcp", f.ln.Addr().String(), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		conn.SetDeadline(time.Now().Add(6 * time.Second))
+		p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+		p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": []string{voiceHandoffFeature, characterFeature}})
+		if len(p.read("hello_reply")["optional_features"].([]any)) != 2 {
+			t.Fatal("missing negotiated feature")
+		}
+		p.read("status")
+		p.read("conversation_snapshot")
+		p.read("conversation_ready")
+		return p, p.read(voiceStateType)
+	}
+	p, state := join()
+	observer, _ := join()
+	sub := object{"type": "character_subscribe", "session_id": sid, "conversation_id": state["conversation_id"], "voice_revision": state["voice_revision"]}
+	observer.send(sub)
+	observer.read("character_closed")
+	p.send(sub)
+	if p.read("character_offer")["sdp"] != sdp {
+		t.Fatal("offer")
+	}
+	p.send(object{"type": "character_answer", "session_id": sid, "sdp": sdp})
+	p.read("character_ready")
+	p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
+	p.reply(2)
+	p.status(nil, false, false)
+	p.send(object{"type": "start", "request_id": 3})
+	op := p.reply(3)["operation_id"]
+	p.status(op, false, false)
+	p.read("conversation_event")
+	f.watch(f.peers)
+	input := testPCM(17, 41)
+	sendTurn(p, op, 4, 1, input)
+	f.commit(input)
+	f.provider(f.committed("pilot-1"))
+	f.provider(responseCreated("r1", f.responseCreate()))
+	p.reply(5)
+	f.provider(assistantItem("r1", "assistant-r1"))
+	f.provider(responsePCM("r1", output))
+	p.status(op, false, true)
+	for _, count := range []float64{480, 201} {
+		m := p.read("character_audio")
+		if m["session_id"] != sid || m["samples"] != count || m["pcm_base64"] != nil {
+			t.Fatal(m)
+		}
+	}
+	f.provider(responsePartDone("r1"))
+	f.provider(assistantTerminalText("r1", "Twelve thirty."))
+	final := p.read("output_done")
+	p.read("conversation_event")
+	p.read("character_playing")
+	p.read("character_drained")
+	if m := <-received; m["transcript"] != "Twelve thirty." || m["final_samples"] != float64(681) {
+		t.Fatal(m)
+	}
+	if mode != "complete" {
+		p.send(object{"type": "playback", "state": "playing", "operation_id": op, "output_id": final["output_id"], "played_samples": 240})
+		p.status(op, false, true)
+		if mode == "interrupt" {
+			stopAndStart(p, op, 6, 2, estimatedStop(final["output_id"], 240))
+		} else if mode == "leave" {
+			p.send(object{"type": "character_leave", "session_id": sid})
+		} else {
+			close(drop)
+		}
+		if mode != "interrupt" {
+			p.read("character_closed")
+		}
+		p.status(op, false, false)
+		change := assertEdit(f, "conversation.item.truncate", "assistant-r1", 10)
+		if mode == "lost-ptt" {
+			// PTT was issued before the worker observed character_closed. Its
+			// cursor is newer than the last report used for the pending edit.
+			stopAndStart(p, op, 6, 2, estimatedStop(final["output_id"], 480))
+			heartbeat(p)
+		}
+		f.provider(editACK(change, "history-1"))
+		f.wsBarrier()
+		if mode != "interrupt" && mode != "lost-ptt" {
+			stopAndStart(p, op, 6, 2, object{"kind": "none"})
+		}
+		p.reply(6)
+		p.status(op, true, false)
+		// A delayed report cannot complete or advance the replacement output.
+		p.send(object{"type": "playback", "operation_id": op, "output_id": final["output_id"], "state": "complete", "played_samples": 681})
+		heartbeat(p)
+		pcm := testPCM(30, 7)
+		sendInputFrame(p, op, 2, 0, pcm)
+		endInput(p, op, 7, 2, len(pcm)/2)
+		f.provider(responseCreated("r2", f.create(pcm)))
+		p.reply(7)
+		f.provider(assistantItem("r2", "assistant-r2"))
+		original := testPCM(48, 9)
+		f.provider(responsePCM("r2", original))
+		p.status(op, false, true)
+		fallback := p.read("output_audio")
+		if fallback["output_id"] == final["output_id"] || fallback["pcm_base64"] != base64.StdEncoding.EncodeToString(original) {
+			t.Fatal("wrong fallback")
+		}
+		f.provider(responsePartDone("r2"))
+		f.provider(assistantTerminalText("r2", "Voice only."))
+		p.read("output_done")
+		p.read("conversation_event")
+		p.send(object{"type": "playback", "operation_id": op, "output_id": fallback["output_id"], "state": "complete", "played_samples": 48})
+		p.status(op, false, false)
+		return
+	}
+	p.send(object{"type": "playback", "state": "complete", "operation_id": op, "output_id": final["output_id"], "played_samples": 681})
+	p.status(op, false, false)
+}
+
+func TestCharacterStrictSignals(t *testing.T) {
+	const frame = `{"type":"character_leave","session_id":"123456789abcdef0123456789abcdef0"}`
+	var policy relayPayloadPolicy
+	for _, line := range []string{frame, strings.Replace(frame, "leave", "answer", 1), strings.Replace(frame, "{", `{"session_id":"bad",`, 1)} {
+		for _, shared := range []bool{false, true} {
+			if _, err := policy.decodeShared([]byte(line), shared); (err == nil) != (shared && line == frame) {
+				t.Fatal(line, shared, err)
+			}
+		}
+	}
+}
