@@ -8,6 +8,8 @@ edition = "2021"
 typegen = ["dep:ts-rs"]
 
 [dependencies]
+tokio = { workspace = true, features = ["sync"] }
+uuid.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

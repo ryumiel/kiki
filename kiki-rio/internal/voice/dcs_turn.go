@@ -10,6 +10,8 @@ import (
 
 type dcsTurn struct {
 	base               *baseDefinition
+	previousTimerID    string
+	baseSpeakerActive  func() bool
 	missionVersion     uint64
 	missionEpoch       uint64
 	commonOnly         bool

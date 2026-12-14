@@ -109,6 +109,79 @@ pub(crate) fn requested_training_change(
 }
 
 impl ClientState {
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) async fn general_editor(
+        &self,
+    ) -> Option<kiki_desktop_contracts::general_settings::Editor> {
+        let transport = self.transport.lock().clone()?;
+        let (send, receive) = tokio::sync::oneshot::channel();
+        transport.send(Command::GeneralEditor(send)).ok()?;
+        let editor = receive.await.ok()??;
+        self.transport
+            .lock()
+            .as_ref()
+            .filter(|current| Arc::ptr_eq(current, &transport))
+            .map(|_| editor)
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) async fn feedback(
+        &self,
+        connection: String,
+        action: kiki_desktop_contracts::feedback::FeedbackDraft,
+    ) -> Result<kiki_desktop_contracts::feedback::FeedbackReply, DesktopCommandError> {
+        use kiki_desktop_contracts::feedback::{FeedbackDraft, FeedbackReply};
+        let inspect = matches!(action, FeedbackDraft::Inspect);
+        let Ok((transport, scope)) = self.private_task_attachment() else {
+            let selected = self.transport.lock().clone();
+            let source = selected.as_ref().map(|owner| owner.snapshot_source());
+            let unsupported = source.as_ref().is_some_and(|s| s.feedback_unsupported());
+            let snapshot = selected
+                .as_ref()
+                .map_or_else(|| self.snapshot(), |owner| owner.snapshot());
+            let recovery = snapshot.recovery.to_lowercase();
+            let revoked = recovery.contains("revoked")
+                || recovery.contains("rejected this installation")
+                || recovery.contains("fresh code");
+            return Ok(FeedbackReply {
+                result: if revoked {
+                    "revoked"
+                } else if unsupported || snapshot.authorized {
+                    "unsupported"
+                } else {
+                    "offline"
+                }
+                .into(),
+                ..Default::default()
+            });
+        };
+        if !inspect && connection != scope.epoch {
+            return Err(denied("The Rio connection changed"));
+        }
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let delivered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        transport.send(Command::Feedback(
+            scope.epoch.clone(),
+            delivered.clone(),
+            Box::new(action),
+            send,
+        ))?;
+        let result = receive
+            .await
+            .map_err(|_| denied("Rio disconnected. Check status before submitting again."))?;
+        // A saved original belongs to the attachment, independent of conversation.
+        if !self.transport.lock().as_ref().is_some_and(|owner| {
+            Arc::ptr_eq(owner, &transport)
+                && owner
+                    .snapshot_source()
+                    .owns_authorized_attachment(&scope.epoch)
+        }) {
+            return Err(denied("The Rio connection changed"));
+        }
+        delivered.store(true, std::sync::atomic::Ordering::Release);
+        result
+    }
+
     /// Capture the protected attachment and conversation before starting private source work.
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     pub fn private_task_owner(&self) -> Result<PrivateTaskOwner, DesktopCommandError> {
@@ -299,14 +372,19 @@ impl ClientState {
     pub(crate) fn training_observer(
         address: std::net::SocketAddr,
         folder: PathBuf,
+        inbox: crate::client_transport::VoiceInbox,
     ) -> Result<(Self, tokio::sync::watch::Receiver<u64>), DesktopCommandError> {
         let endpoint = Endpoint::TrainingObserver(address, folder);
         let state = Self::with_inventory(endpoint.label(), vec![], vec![]);
         state.inner.set_target(state.target_id(&endpoint));
         let (notice, losses) = tokio::sync::watch::channel(0);
-        let transport =
-            ClientTransport::spawn_training_observer(endpoint, Arc::clone(&state.inner), notice)
-                .map_err(|_| denied("Cannot start the Integration Training client"))?;
+        let transport = ClientTransport::spawn_training_observer(
+            endpoint,
+            Arc::clone(&state.inner),
+            notice,
+            inbox,
+        )
+        .map_err(|_| denied("Cannot start the Integration Training client"))?;
         *state.transport.lock() = Some(Arc::new(transport));
         Ok((state, losses))
     }
@@ -1879,9 +1957,7 @@ pub(crate) fn command_allowed(command: &str, has_client: bool, role: Application
         | "show_window"
         | "hide_window"
         | "log_frontend_error" => true,
-        "begin_feedback"
-        | "save_feedback"
-        | "list_feedback"
+        "rio_feedback"
         | "client_markdown_inspector"
         | "get_client_snapshot"
         | "client_command_confirmation_default"
@@ -1901,6 +1977,8 @@ pub(crate) fn command_allowed(command: &str, has_client: bool, role: Application
         | "close_frontend_settings"
         | "select_local_integration_target"
         | "get_settings_presentation_visibility"
+        | "general_settings_target"
+        | "general_settings_request"
         | "conversation_prompt_settings"
         | "retire_settings_view" => has_client,
         _ => false,
@@ -2456,9 +2534,9 @@ mod tests {
             );
         }
         for command in [
-            "begin_feedback",
-            "save_feedback",
-            "list_feedback",
+            "general_settings_target",
+            "general_settings_request",
+            "rio_feedback",
             "client_markdown_inspector",
             "open_frontend_settings",
             "close_frontend_settings",

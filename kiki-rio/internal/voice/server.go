@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/general"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
@@ -31,6 +32,10 @@ const (
 )
 
 type serviceConfig struct {
+	observeMemoryResult       func(name, status string)
+	observePreamble           func(bool)
+	observeVoiceStep          func(busy, syncPending bool, maintenanceResult string)
+	maintenanceCheckpoint     func(string)
 	textModel                 textModel
 	character                 *characterEndpoint
 	clientPolicy              bool
@@ -71,6 +76,7 @@ type serviceConfig struct {
 	beforeProviderFact       func(context.Context, providerFact)
 	inputNow                 func() time.Time
 	writerSettled            func(net.Conn)
+	beforeWriterFinal        func()
 	afterWriterFinal         func(*deliveryState)
 	correctionNow            func() time.Time
 	correctionTimer          func(time.Duration) (<-chan time.Time, func())
@@ -262,6 +268,11 @@ type voiceAttachment struct {
 
 type acceptedPeer struct{ net.Conn }
 type listenerEnd struct{ error }
+type memoryPreparation struct {
+	ctx   context.Context
+	peer  *voiceAttachment
+	ready chan memorySnapshot
+}
 type readCommand struct {
 	peer *voiceAttachment
 	cmd  command
@@ -278,6 +289,10 @@ type writerBusySent struct {
 	op   *voiceOperation
 }
 type writerFence struct{ epoch *deliveryEpoch }
+type memoryOutputExpired struct {
+	peer  *voiceAttachment
+	state *deliveryState
+}
 type writerFinal struct {
 	peer  *voiceAttachment
 	state *deliveryState
@@ -327,6 +342,8 @@ type providerWriteFailure struct {
 }
 
 type inputLease struct {
+	memoryPins       memorySnapshot
+	general          *general.Snapshot
 	feedback         *feedbackAdmission
 	generalExchange  uint64
 	commitContext    *memoryScope
@@ -368,6 +385,7 @@ type handoffFinal struct {
 }
 
 type pilotTurn struct {
+	selection       *pilotSelection
 	generalExchange uint64
 	origin          *voiceAttachment
 	epoch           *deliveryEpoch
@@ -384,6 +402,7 @@ type voiceOperation struct {
 	activityOwner                *clientActivity
 	application                  OperationApplication
 	realTimers                   map[string]*time.Timer
+	previousTimer                timerReference
 	pendingTimerSpeech           []timerExpired
 
 	sharedID                     string
@@ -414,6 +433,10 @@ type voiceOperation struct {
 }
 
 type generation struct {
+	maintenanceRef         memoryReference
+	baseCallHandled        bool
+	spatialUtterance       int
+	spatialOperation       string
 	feedback               *feedbackAdmission
 	generalExchange        uint64
 	memory                 *memoryTurn
@@ -459,6 +482,8 @@ type generation struct {
 }
 
 type voiceService struct {
+	maintenance        memoryMaintenance
+	memoryConfigured   bool
 	memory             *memoryRegistry
 	memoryScope        *memoryScope
 	workers            sync.WaitGroup
@@ -523,13 +548,19 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		if err != nil {
 			return err
 		}
+		if registry != nil && len(registry.overlaps) > 0 {
+			log.Printf("warning: memory sources share material %v", registry.overlaps)
+		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	s := &voiceService{memory: registry,
+	s := &voiceService{memory: registry, memoryConfigured: registry != nil,
 		ctx: ctx, config: cfg, events: make(chan any),
 		baseRequired: cfg.clientPolicy,
 		peers:        make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{}),
 		fences: make(map[*deliveryEpoch]*voiceAttachment),
+	}
+	if registry != nil {
+		s.launch(func() { s.watchMemory(registry) })
 	}
 	var pendingFrontend net.Conn
 	var pendingDeadline <-chan time.Time
@@ -590,6 +621,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		}
 	})
 	for {
+		var completedMaintenance string
 		var expired <-chan time.Time
 		if s.generation != nil {
 			expired = s.generation.deadline
@@ -657,6 +689,17 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				return e.error
 			case characterEvent:
 				s.characterUpdate(e)
+			case memoryPreparation:
+				// Let the connection reader preserve input order while Git runs
+				// outside the voice owner and provider delivery loops.
+				registry, activity := s.memory, s.activities.selection.id
+				if registry == nil || e.peer != s.current || !e.peer.hello || s.config.mode != "general" {
+					e.ready <- memorySnapshot{}
+					continue
+				}
+				if e.ctx.Err() == nil {
+					s.launch(func() { e.ready <- registry.snapshot(e.ctx, activity, false) })
+				}
 			case readCommand:
 				s.handleReadCommand(e)
 			case deviceReadExpired:
@@ -733,6 +776,8 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				if s.current == e.peer && s.operation == e.op && e.peer.retireAfterBusy == e.op {
 					s.detach(e.peer)
 				}
+			case memoryOutputExpired:
+				s.retireMemoryOutput(e)
 			case writerFinal:
 				if s.config.afterWriterFinal != nil {
 					s.config.afterWriterFinal(e.state)
@@ -772,6 +817,22 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				}
 			case dcsWriterWithdrawal:
 				s.retireDCSWriterTurn(e)
+			case *maintenanceBatch:
+				if s.maintenance.pending == e {
+					s.maintenance.pending = nil
+				}
+			case maintenanceResult:
+				s.finishMaintenance(e)
+				completedMaintenance = e.status
+			case *memoryRegistry:
+				if e.current() {
+					s.maintenance.stop()
+					s.memory = e
+					s.memoryScope = nil
+					if s.operation != nil && !s.operation.memoryContext.valid() {
+						s.lose()
+					}
+				}
 			case memoryCompletion:
 				s.finishMemory(e)
 			case dcsToolResult:
@@ -815,6 +876,11 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		s.advanceTimerSpeech()
 		s.syncClientActivityMedia()
 		s.publishSharedState()
+		if observe := s.config.observeVoiceStep; observe != nil {
+			busy := s.input != nil || s.generation != nil || s.pilot != nil && s.pilot.selection != nil ||
+				s.maintenance.running != nil || s.maintenance.pending != nil
+			observe(busy, s.maintenance.awaiting != "", completedMaintenance)
+		}
 		if observe := s.config.afterVoiceStep; observe != nil {
 			observe(s.current != nil, s.current != nil && s.current.ready && !s.admissionBlocked())
 		}
@@ -889,6 +955,12 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 	}
 	if cmd.kind == privateTaskRequest {
 		if s.handlePrivateTask(p, cmd.data) != nil {
+			s.detach(p)
+		}
+		return
+	}
+	if cmd.kind == generalGet || cmd.kind == generalPut {
+		if p.handleGeneral(cmd) != nil {
 			s.detach(p)
 		}
 		return
@@ -979,13 +1051,6 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 	}
 
 	if cmd.kind == "utterance_start" && s.operation != nil && cmd.data["operation_id"] == s.state.id {
-		if !s.operation.memoryContext.valid() {
-			if p.reply(cmd, "not_ready", "operation_ended") != nil {
-				s.detach(p)
-			}
-			s.lose()
-			return
-		}
 		if reason := s.voiceDefinitionBlock(p); reason != "" {
 			if p.reply(cmd, "not_ready", reason) != nil {
 				s.detach(p)
@@ -1136,8 +1201,33 @@ func (s *voiceService) attach(conn net.Conn) bool {
 	return true
 }
 
+// Preserve wire order without spending the lookup budget in the decoder.
+// The native peer can send End during a press and waits seven seconds.
+func (s *voiceService) prepareMemory(p *voiceAttachment) memorySnapshot {
+	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
+	defer cancel()
+	ready := make(chan memorySnapshot, 1)
+	if s.post(ctx, memoryPreparation{ctx: ctx, peer: p, ready: ready}) {
+		select {
+		case pins := <-ready:
+			if ctx.Err() == nil {
+				return pins
+			}
+		case <-ctx.Done():
+		}
+	}
+	// Nil would trigger a second snapshot during admission or history replay.
+	return memorySnapshot{}
+}
+
 func (s *voiceService) readAttachment(p *voiceAttachment, shared bool) {
 	err := s.config.relayPayload.readVoiceCommands(p.conn, shared, s.config.clientPolicy, func(c command) bool {
+		if s.memoryConfigured && (c.kind == "start" || c.kind == "utterance_start") {
+			c.memoryPins = s.prepareMemory(p)
+			if s.ctx.Err() != nil {
+				return false
+			}
+		}
 		if !s.post(s.ctx, readCommand{p, c}) {
 			return false
 		}
@@ -1289,6 +1379,11 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			continue
 		}
 		if !item.memory.valid() {
+			// The generation can finish before its queued completion. The
+			// client cannot drain playback without output_done or an abort.
+			if item.completed != nil && !s.post(s.ctx, memoryOutputExpired{p, item.completed}) {
+				return s.ctx.Err()
+			}
 			continue
 		}
 		if item.turn != nil && item.turn.revoked.Load() {
@@ -1301,12 +1396,22 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			continue
 		}
 		if item.transcript != nil {
+			// End can revoke playback during filesystem-backed memory checks.
+			if item.epoch.revoked.Load() {
+				continue
+			}
 			if err := writeMessage(p.conn, item.transcript, voiceWriteTimeout); err != nil {
 				return err
 			}
 			// A stop may have retired the output while the transcript write
 			// was in flight. The final frame requires its own fence check.
 			if item.epoch.revoked.Load() {
+				continue
+			}
+			if !item.memory.valid() {
+				if item.completed != nil && !s.post(s.ctx, memoryOutputExpired{p, item.completed}) {
+					return s.ctx.Err()
+				}
 				continue
 			}
 			if d := item.completed; d != nil && d.activityOutput != nil && !d.activityOutput.authorized() {
@@ -1330,6 +1435,12 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			}
 			if !item.sharedMemory.valid() {
 				item.message["event"] = expiredMemoryTranscript(item.message["event"].(object))
+			}
+			if before := s.config.beforeWriterFinal; item.completed != nil && before != nil {
+				before()
+			}
+			if item.epoch != nil && item.epoch.revoked.Load() {
+				continue
 			}
 			if err := s.writeDeliveryMessage(p, item.message); err != nil {
 				return err
@@ -1681,6 +1792,10 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		if s.shared.promptSets != nil {
 			state.prompts, _ = s.shared.promptSets[s.config.mode].(object)
 		}
+	}
+	if _, paired := p.conn.(generalStore); s.config.mode == "general" && (paired || s.config.clientPolicy) {
+		state.prompts = nil
+		delete(s.shared.promptSets, "general")
 	}
 	p.rejectedHealthRequests = nil
 	lifetime := s.ctx
@@ -2072,12 +2187,31 @@ func (s *voiceService) reserveGeneration(token uint64, p *voiceAttachment) *gene
 }
 
 func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
+	// A busy or stale request cannot retire the preceding turn's playback.
+	// grantInput runs only after media and utterance checks have succeeded.
+	if s.operation != nil && !s.operation.memoryContext.reusable(c.memoryPins) {
+		s.end()
+		p.resetMedia()
+		p.admissionFailure = "operation_ended"
+		return false
+	}
 	if s.voiceDefinitionBlock(p) != "" {
 		return false
 	}
 	var base *baseDefinition
 	if s.baseTurnApplies(p) {
 		base = s.activeBaseDefinition()
+	}
+	var captured *general.Snapshot
+	if store, ok := p.conn.(generalStore); ok && p.shared {
+		current, result := store.GeneralSettings(nil)
+		if result != "ok" {
+			p.admissionFailure = "general_settings_unavailable"
+			return false
+		}
+		captured = &current
+	} else if s.config.clientPolicy || base != nil && base.general {
+		captured = &general.Snapshot{Settings: general.Settings{Detail: "brief"}}
 	}
 	s.fenceClientActivityCapture(p)
 	if s.config.immediate != nil && base == nil {
@@ -2089,12 +2223,12 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	s.nextToken++
 	routing, _ := c.data["context"].(map[string]any)
 	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch,
-		routing: routing, base: base, activityRevision: s.activities.selectionRevision}
+		memoryPins: c.memoryPins, general: captured, routing: routing, base: base, activityRevision: s.activities.selectionRevision}
 	if base != nil && base.general && p.capabilityAccess() {
 		s.input.clock = p.deviceClock()
 	}
 	s.sendBaseAdmission(base, s.input.token, s.input.utterance)
-	if capture := s.config.turnPolicy.Capture; capture != nil && s.config.mode == "general" && s.input.base == nil {
+	if capture := s.config.turnPolicy.Capture; captured == nil && capture != nil && s.config.mode == "general" && s.input.base == nil {
 		s.input.preference = capture()
 	}
 	waiting := s.operation.interrupt.waiting
@@ -2188,6 +2322,11 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	}
 	if kind == providerCommit {
 		dcs = s.composeVoiceTurn(in)
+		if in.activityRevision == s.activities.selectionRevision {
+			s.operation.bindPreviousTimer(in, dcs)
+		} else {
+			s.operation.previousTimer = timerReference{}
+		}
 		in.dcs = dcs
 		in.memory = s.admitMemory(in)
 		in.commitContext = s.operation.memoryContext
@@ -2207,6 +2346,7 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 		report = feedbackTool(in.feedback.pending != nil)
 	}
 	s.operation.writes <- providerAction{
+		general:          in.general,
 		feedbackTool:     report,
 		providerActionID: id, dispatch: in.transitionDispatch, cutoff: in.cutoff, route: route, memory: in.memory, memoryEnabled: in.memory != nil,
 		timerTools: dcs != nil && dcs.base == nil && s.config.respondsOnCommit,
@@ -2323,6 +2463,9 @@ func (s *voiceService) expireInput() {
 }
 
 func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvider) {
+	// The ordered provider lane owns one committed input across its continuations.
+	var pinned *general.Snapshot
+	var turn uint64
 	for {
 		select {
 		case <-op.ctx.Done():
@@ -2378,6 +2521,12 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				return
 			}
 			if action.kind == providerCreate || action.kind == providerCommit {
+				if action.kind == providerCommit {
+					turn, pinned = action.turn, action.general
+				}
+				if action.turn == turn {
+					action.general = pinned
+				}
 				action = s.providerInteraction(op, action)
 			}
 			err := stream.writeAction(op.ctx, action)
@@ -2414,7 +2563,7 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				}
 			} else if err != nil && op.ctx.Err() == nil {
 				unsent := !action.dispatch.started()
-				baseRetired := id.kind == providerCreate && author != nil && !author.active() &&
+				baseRetired := id.kind == providerCreate && author != nil && (!author.active() || !action.baseResultAuthorized()) &&
 					(errors.Is(err, errBaseContinuationRetired) || unsent && errors.Is(err, context.Canceled))
 				s.post(op.ctx, providerWriteFailure{op: op, id: id, unsent: unsent, baseRetired: baseRetired, dispatch: action.dispatch, memoryRetired: action.memory != nil && action.memory.scope.expired.Load() && errors.Is(err, context.Canceled)})
 			}
@@ -2591,6 +2740,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	if g == nil {
 		g = s.reserveGeneration(in.token, p)
 	}
+	g.spatialUtterance, g.spatialOperation = in.utterance, s.state.id
 	if dcs != nil && dcs.catalog != nil {
 		g.activityBound = true
 		g.activityRevision, g.activityCore, g.activityPublication = dcs.catalog.revision, dcs.catalog.core, dcs.catalog.publication
@@ -2601,6 +2751,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		g.feedback = in.feedback
 	}
 	g.memory = in.memory
+	g.maintenanceRef = primaryReference(in.memoryPins)
 	g.generalExchange = in.generalExchange
 	// A commit-driven response already has its provider context. Never
 	// relabel it with the restored General scope on a delayed acknowledgement.
@@ -2855,6 +3006,10 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 		}
 	}
 	s.recordExchange(m, nil, pilot.generalExchange)
+	if selection := pilot.selection; selection != nil && s.current == pilot.origin && !pilot.epoch.revoked.Load() && !pilot.delivery.revoked.Load() {
+		pilot.selection = nil
+		s.checkSelection(pilot, *selection)
+	}
 	if s.current != pilot.origin {
 		return
 	}
@@ -3135,27 +3290,34 @@ func (s *voiceService) onProvider(f providerFact) {
 		if !g.progress.finishPart(f.part) {
 			return
 		}
-	case factRioConversationTool:
-		if f.tool == nil || g.progress.part.item != "" || g.progress.terminal {
-			s.lose()
-			return
-		}
-		if f.memoryCall {
-			s.startMemory(g, f.tool)
-			return
-		}
-		if g.memory != nil && g.memory.calls > 0 {
-			s.lose()
-			return
-		}
-		s.dispatchRioConversationTool(g, f.tool)
-		return
-	case factDeviceClock, factScopedTool:
+	case factRioConversationTool, factDeviceClock, factScopedTool:
 		if f.kind == factScopedTool && g.clientTurn != nil {
 			s.admitClientActivityTool(g, f.tool)
 			return
 		}
-		if f.kind == factDeviceClock {
+		if f.kind == factRioConversationTool {
+			if f.tool == nil || g.progress.terminal || g.progress.part != f.part {
+				s.lose()
+				return
+			}
+			if !f.memoryCall {
+				if f.part.item != "" || (g.memory != nil && g.memory.calls > 0) {
+					s.lose()
+					return
+				}
+				s.dispatchRioConversationTool(g, f.tool)
+				return
+			}
+			if f.part.item == "" {
+				s.startMemory(g, f.tool)
+				return
+			}
+			if !g.tools.available() {
+				s.lose()
+				return
+			}
+			g.tools.memoryAfterAudio = f.tool
+		} else if f.kind == factDeviceClock {
 			if g.progress.terminal {
 				return
 			}
@@ -3238,6 +3400,9 @@ func (s *voiceService) onProvider(f providerFact) {
 		}
 		// Shared peers display the ordered record, while the existing media
 		// queue still delivers completion independently.
+		if observe := s.config.observePreamble; observe != nil {
+			observe(g.tools.waitingForAudio())
+		}
 		transcript := completion.transcript
 		if p.shared {
 			completion.transcript = nil
@@ -3249,6 +3414,7 @@ func (s *voiceService) onProvider(f providerFact) {
 		}
 		if transcript != nil {
 			s.recordExchange(transcript, g.memoryContext, g.generalExchange)
+			// A transcript does not establish that a memory conflict was resolved.
 		}
 		if !g.tools.waitingForAudio() {
 			s.finishGeneration()
@@ -3294,15 +3460,24 @@ func (s *voiceService) resumeToolAfterAudio(p *voiceAttachment) {
 	if g == nil || g.origin != p || g.epoch != p.epoch || !g.tools.waitingForAudio() {
 		return
 	}
+	// The registered author can leave while a different peer plays the preamble.
+	if g.tools.memoryAfterAudio != nil && g.base != nil && !g.base.author.active() {
+		s.settleRetiredBaseResponse(g, true)
+		return
+	}
 	// The continuation owns a new output. Wait for the previous output to drain
 	// so its response and part remain available for interruption and retirement.
+	memory := g.tools.memoryAfterAudio
+	g.tools.memoryAfterAudio = nil
 	call, clockCall := g.tools.drainAudio()
 	// The pilot item belongs to the discussion already heard in the first output.
 	g.dcsInputItem = ""
 	g.progress = responseProgress{}
 	g.dcsTerminalItems = nil
 	p.delivery = nil
-	if call != nil {
+	if memory != nil {
+		s.startMemory(g, memory)
+	} else if call != nil {
 		s.dispatchDCSTool(g, call)
 	} else {
 		s.dispatchDeviceClock(g, clockCall)
@@ -3332,6 +3507,13 @@ func (s *voiceService) prepareDCSOutputRetirement(p *voiceAttachment) {
 		// Enqueuing an abort or fence can fail on a full queue. The same
 		// registered epoch is then settled by the attachment writer exit.
 		s.fences[p.epoch] = p
+	}
+}
+
+func (s *voiceService) retireMemoryOutput(e memoryOutputExpired) {
+	p := e.peer
+	if s.current == p && s.operation != nil && p.output != 0 && p.delivery == e.state && p.epoch == e.state.mediaEpoch {
+		s.withdrawDCSOutput(p)
 	}
 }
 

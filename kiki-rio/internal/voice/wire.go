@@ -151,6 +151,7 @@ func route(v any) bool {
 }
 
 type command struct {
+	memoryPins               memorySnapshot // Local admission only, never decoded from the wire.
 	feedbackFailure          string
 	kind                     string
 	data                     object
@@ -212,6 +213,13 @@ func (d relayPayloadPolicy) decodeShared(line []byte, shared bool) (command, err
 	}
 	if kind == privateTaskRequest {
 		if !shared || !uniqueCapabilityFields(line) || !validPrivateTaskRequest(line, m) {
+			return command{}, errWire
+		}
+		return command{kind: kind, data: m}, nil
+	}
+	if kind == generalGet || kind == generalPut {
+		if !shared || !integer(m["request_id"], 1, maxID) || !uniqueCapabilityFields(line) ||
+			!realtimeTranscript(line).hasPairedSurrogates() || kind == generalPut && !operation(m["expected_revision"]) {
 			return command{}, errWire
 		}
 		return command{kind: kind, data: m}, nil

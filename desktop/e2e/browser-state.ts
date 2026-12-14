@@ -59,9 +59,12 @@ export function installBrowserState() {
   const unexpected: string[] = [];
   Object.assign(window, { __KIKI_E2E_UNEXPECTED_COMMANDS__: unexpected });
   let settingsView: { generation: number; session: string } | undefined;
-  let savedPrompts: unknown = {
-    general: { user_profile: "", ai_persona: "" },
-    dcs: { user_profile: "", ai_persona: "" },
+  let savedPrompts: unknown = { user_profile: "", ai_persona: "" };
+  let revision = 1;
+  let general: unknown = {
+    user_profile: "",
+    ai_persona: "",
+    response_detail: "brief",
   };
   // Opt-in navigation scenario: every required hydration read is held until
   // the test has selected Telemetry and chosen the manual expansion state.
@@ -181,6 +184,24 @@ export function installBrowserState() {
             settingsView = undefined;
           }
           return undefined;
+        case "general_settings_target":
+          return { rio: "preview", connection: "local" };
+        case "general_settings_request": {
+          const { update } = args as {
+            update?: { expected_revision: string; settings: unknown };
+          };
+          if (update) {
+            if (update.expected_revision !== String(revision))
+              return { result: "conflict" };
+            general = structuredClone(update.settings);
+            revision++;
+          }
+          return {
+            result: "ok",
+            settings: general,
+            revision: String(revision),
+          };
+        }
         case "conversation_prompt_settings": {
           const { session, update } = args as {
             session?: string;

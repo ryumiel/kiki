@@ -6,6 +6,7 @@ pub const FEATURE: &str = "device-capabilities/2";
 pub const SAVED_PROGRAMS: &str = "saved-programs/1";
 pub const SAVED_SHORTCUTS: &str = "saved-shortcuts/1";
 pub const SAVED_CATALOG_REFRESH: &str = "saved-catalog-refresh/1";
+pub const SPATIAL: &str = "spatial-observation";
 const CLOCK: &str = "read_device_clock";
 
 #[derive(Default)]
@@ -28,6 +29,7 @@ struct Publication {
     revision: String,
     visible_in: Option<String>,
     clock: bool,
+    spatial: bool,
     programs: Vec<String>,
 }
 
@@ -203,6 +205,7 @@ impl DeviceCapabilities {
                             revision: revision.to_owned(),
                             visible_in: None,
                             clock: false,
+                            spatial: false,
                             programs: Vec::new(),
                         });
                 }
@@ -220,6 +223,11 @@ impl DeviceCapabilities {
                                 .find(|provider| provider["provider_id"] == publication.provider)
                         })
                         .and_then(|provider| provider["capabilities"].as_array());
+                    publication.spatial = capabilities.is_some_and(|items| {
+                        items
+                            .iter()
+                            .any(|item| item["id"] == SPATIAL && item["readOnly"] == true)
+                    });
                     publication.clock = capabilities.is_some_and(|items| {
                         items
                             .iter()
@@ -291,6 +299,38 @@ impl DeviceCapabilities {
         Some(result)
     }
 
+    /// Use the same publication, visibility and monotonic call fences as the clock.
+    pub fn receive_spatial(
+        &mut self,
+        frame: &Value,
+        conversation: &str,
+        read: impl FnOnce() -> Value,
+    ) -> Option<Value> {
+        if !self.negotiated
+            || frame["type"] != "capability_invoke"
+            || frame["capability_id"] != SPATIAL
+            || self.accepted_revision().is_none()
+        {
+            return None;
+        }
+        let mut result = self.claim(frame, conversation, false)?;
+        if frame["read_only"] == true
+            && frame["arguments"].as_object().is_some_and(|a| {
+                a.len() == 2
+                    && a.get("operation_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !id.is_empty())
+                    && a.get("utterance_id")
+                        .and_then(Value::as_u64)
+                        .is_some_and(|id| (1..=u32::MAX as u64).contains(&id))
+            })
+        {
+            result["result"] = json!("executed");
+            result["output"] = read();
+        }
+        Some(result)
+    }
+
     pub fn claim_saved_program(
         &mut self,
         frame: &Value,
@@ -331,7 +371,12 @@ impl DeviceCapabilities {
             || frame["provider_id"] != publication.provider
             || frame["publication_id"] != publication.revision
             || call <= self.last_call
-            || !saved && !publication.clock
+            || !saved
+                && !(if frame["capability_id"] == SPATIAL {
+                    publication.spatial
+                } else {
+                    publication.clock
+                })
             || saved
                 && !publication
                     .programs
@@ -351,6 +396,32 @@ impl DeviceCapabilities {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spatial_is_bound_to_a_visible_publication_and_rejects_replays() {
+        let mut peer = DeviceCapabilities::default();
+        peer.negotiate(true, &json!({"optional_features":[FEATURE]}));
+        let items = json!([{"id":SPATIAL,"readOnly":true}]);
+        peer.set_local_catalog(&json!({"capabilities":items}));
+        peer.expect_publication(1);
+        peer.receive(&json!({"type":"capability_publish_reply","request_id":1,"result":"ok","provider_id":"p","publication_id":"v"}),Some("c"),||None);
+        let mut call = json!({"type":"capability_invoke","conversation_id":"c","provider_id":"p","publication_id":"v","capability_id":SPATIAL,"read_only":true,"call_id":"1","arguments":{"operation_id":"op","utterance_id":1}});
+        assert!(peer.receive_spatial(&call, "c", || panic!()).is_none());
+        peer.receive(&json!({"type":"capability_availability","conversation_id":"c","providers":[{"provider_id":"p","capabilities":items}]}),Some("c"),||None);
+        assert!(peer.receive_spatial(&call, "other", || panic!()).is_none());
+        assert_eq!(
+            peer.receive_spatial(&call, "c", || json!({"state":"last_seen"}))
+                .unwrap()["output"]["state"],
+            "last_seen"
+        );
+        assert!(peer.receive_spatial(&call, "c", || panic!()).is_none());
+        call["call_id"] = json!("2");
+        call["read_only"] = json!(false);
+        assert_eq!(
+            peer.receive_spatial(&call, "c", || panic!()).unwrap()["result"],
+            "rejected"
+        );
+    }
 
     #[test]
     fn saved_programs_require_negotiation_visible_registration_and_fresh_call() {

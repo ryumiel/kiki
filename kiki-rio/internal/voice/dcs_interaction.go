@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"slices"
 	"strconv"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
@@ -23,6 +24,8 @@ func (t *dcsTurn) interactionContext(first, followup, readFollowup bool) *intera
 		definition := t.base.definition
 		if !first || followup {
 			definition.Tools, definition.LocalProposals = []object{}, nil
+		} else if t.catalog != nil {
+			definition.Tools = slices.Concat(definition.Tools, t.catalog.tools)
 		}
 		return &interaction.TurnContext{
 			Registered: true, Definition: definition, First: first && !followup,
@@ -125,7 +128,7 @@ func (t *dcsTurn) discardResultHistory(call dcsToolCall) bool {
 
 func (t *dcsTurn) bindCall(call *dcsToolCall) bool {
 	if t.base != nil {
-		return false
+		return t.base.general && t.catalog != nil && t.base.author.active() && t.baseSpeakerActive() && t.catalog.bind(call)
 	}
 	if t.catalog != nil {
 		return t.catalog.bind(call)

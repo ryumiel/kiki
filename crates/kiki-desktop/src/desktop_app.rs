@@ -448,6 +448,11 @@ fn run_product_with_runtime(
         None
     };
     kiki_runtime::logging::init_logging();
+    // Only the admitted primary owns the optional worker for the app lifetime.
+    #[cfg(windows)]
+    let _spatial = integration
+        .as_ref()
+        .and_then(|_| kiki_runtime::spatial::start());
     let integration_setup = integration.clone();
     let _runtime_context = runtime.enter();
     let bootstrap = BootstrapState::fixed(role, &paths)?;
@@ -606,9 +611,7 @@ fn run_product_with_runtime(
         })
         .invoke_handler({
             let runtime_handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
-                feedback::begin_feedback,
-                feedback::save_feedback,
-                feedback::list_feedback,
+                feedback::rio_feedback,
                 bootstrap::get_bootstrap,
                 bootstrap::save_deployment_mode,
                 client::get_client_snapshot,
@@ -644,6 +647,8 @@ fn run_product_with_runtime(
                 settings::settings_action,
                 settings::get_settings,
                 settings::configuration_read,
+                settings::general_settings_target,
+                settings::general_settings_request,
                 settings::conversation_prompt_settings,
                 settings::configuration_update,
                 settings::configuration_application_state,

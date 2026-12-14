@@ -553,12 +553,21 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 		return
 	}
 	if registered.device != nil {
-		if registered.descriptor["id"] != deviceClockCapability && (s.pilot == nil || !s.pilot.published) && g.deviceReadTimer == nil {
+		// A spatial read is pinned to the capturing peer. The object name
+		// in the transcript must not select a different device.
+		id := registered.descriptor["id"]
+		routeByName := id != deviceClockCapability && id != spatialCapability
+		if id == spatialCapability && (s.generation != g || registered.device.peer != g.origin ||
+			g.spatialUtterance <= 0 || len(args) != 0 || g.base != nil && !g.base.author.active()) {
+			finish("rejected", nil)
+			return
+		}
+		if routeByName && (s.pilot == nil || !s.pilot.published) && g.deviceReadTimer == nil {
 			g.tools.waitForPilot()
 			g.deviceReadTimer = time.AfterFunc(time.Second, func() { s.post(s.ctx, deviceReadExpired{g, call}) })
 			return
 		}
-		if !g.origin.capabilityAccess() || (registered.descriptor["id"] != deviceClockCapability && !s.deviceReadDestination(g, registered.device)) || !s.invokeCapability(capabilitySelection{registered.device, registered.descriptor}, s.shared.id, s.state.id, args, finish) {
+		if !g.origin.capabilityAccess() || (routeByName && !s.deviceReadDestination(g, registered.device)) || !s.invokeCapability(capabilitySelection{registered.device, registered.descriptor}, s.shared.id, s.state.id, args, finish) {
 			finish("rejected", nil)
 		}
 		return

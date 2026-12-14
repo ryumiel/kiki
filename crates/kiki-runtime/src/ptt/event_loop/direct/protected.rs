@@ -301,18 +301,47 @@ impl AsyncRead for PlainReader {
     }
 }
 
+struct TurnFocus<T>(std::collections::VecDeque<(String, String, u32, Option<T>)>);
+impl<T> TurnFocus<T> {
+    fn pin(&mut self, conversation: &str, operation: &str, utterance: u32, value: Option<T>) {
+        if self.0.len() >= 8 {
+            self.0.pop_front();
+        }
+        self.0.push_back((
+            conversation.to_owned(),
+            operation.to_owned(),
+            utterance,
+            value,
+        ));
+    }
+    fn get(&self, conversation: &str, args: &Value) -> Option<&T> {
+        let op = args["operation_id"].as_str()?;
+        let u = u32::try_from(args["utterance_id"].as_u64()?).ok()?;
+        self.0
+            .iter()
+            .rev()
+            .find(|(c, o, i, _)| c == conversation && o == op && *i == u)?
+            .3
+            .as_ref()
+    }
+}
 pub(super) struct ProtectedFramed {
+    general: Option<kiki_desktop_contracts::general_settings::Channel>,
     pub(super) launch: Option<RioLaunchRetirement>,
     reader: BufReader<PlainReader>,
     incoming: Vec<u8>,
     shared: Option<SharedCatchup>,
     device_capabilities: DeviceCapabilities,
     clock_offset: Option<Option<i32>>,
+    spatial_focus: TurnFocus<kiki_spatial::Focus>,
+    spatial_published: bool,
     core_relay: Option<crate::protected_rio_transport::VerifiedCoreRelay>,
     observes_only: bool,
     connection: Arc<()>,
     restart_control: Option<ConversationRestart>,
     pending_restart: Option<(u32, RestartRequest)>,
+    feedback: Option<crate::protected_rio_transport::FeedbackSink>,
+    feedback_start: Option<(u64, String, i32)>,
     voice_negotiated: bool,
     activities: ActivityClient,
     activity_epoch: String,
@@ -378,15 +407,20 @@ impl ProtectedFramed {
             .and_then(|_| stream.take_verified_core_relay());
         Self {
             launch: None,
+            feedback: stream.feedback_sink(),
+            feedback_start: None,
             reader: BufReader::new(PlainReader(stream)),
             incoming: Vec::new(),
             shared,
             device_capabilities: DeviceCapabilities::default(),
             clock_offset: None,
+            spatial_focus: TurnFocus(Default::default()),
+            spatial_published: false,
             core_relay,
             observes_only: false,
             connection: Arc::new(()),
             restart_control: None,
+            general: None,
             pending_restart: None,
             voice_negotiated: false,
             activities: ActivityClient::default(),
@@ -425,6 +459,7 @@ impl ProtectedFramed {
                 .and_then(|shared| shared.cursor.ready()),
         ) {
             control.publish(Some(ConversationRef {
+                general: self.general.as_ref().map(|g| g.editor.clone()),
                 connection: Arc::clone(&self.connection),
                 id: id.to_owned(),
                 voice: self.voice_state,
@@ -883,7 +918,59 @@ impl ProtectedFramed {
         self.shared.is_some()
     }
 
+    pub(super) fn dispatch_general(&mut self, attachment: &mut Attachment) {
+        if self
+            .shared
+            .as_ref()
+            .and_then(|s| s.cursor.ready())
+            .is_none()
+        {
+            return;
+        }
+        if let Some(channel) = &mut self.general {
+            channel.dispatch(|kind, mut frame| {
+                let id = attachment.reserve_capability_request()?;
+                frame["request_id"] = serde_json::json!(id);
+                frame["type"] = serde_json::json!(kind);
+                attachment.queue_activity(frame);
+                Some(id)
+            });
+        }
+    }
+
+    pub(super) fn offer_feedback(&mut self, standalone: bool, features: &mut Vec<&'static str>) {
+        if standalone && self.shared() && self.feedback.is_some() {
+            features.push("feedback-outbox/1");
+        } else {
+            self.feedback = None;
+        }
+    }
+
+    pub(super) fn feedback_started(&mut self, frame: &Value) {
+        if self.feedback.is_some() && frame["type"] == "utterance_start" {
+            if let (Some(request), Some(op), Some(id)) = (
+                frame["request_id"].as_u64(),
+                frame["operation_id"].as_str(),
+                frame["utterance_id"].as_i64(),
+            ) {
+                self.feedback_start = Some((request, op.to_owned(), id as i32));
+            }
+        }
+    }
+
     pub(super) fn negotiate_capabilities(&mut self, reply: &Value) {
+        if self.shared() && self.launch.is_none() {
+            self.general = kiki_desktop_contracts::general_settings::Channel::negotiated(
+                self.reader.get_ref().0.settings_identity(),
+                reply,
+            );
+        }
+        if !reply["optional_features"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|id| id == "feedback-outbox/1"))
+        {
+            self.feedback = None;
+        }
         self.device_capabilities.negotiate(self.shared(), reply);
         self.voice_negotiated = voice_handoff::negotiated(self.shared(), reply);
         self.activities = ActivityClient::from_hello(self.shared(), reply);
@@ -1016,18 +1103,49 @@ impl ProtectedFramed {
         self.device_capabilities.needs_publication()
     }
 
+    pub(super) fn pin_spatial_focus(&mut self, operation: &str, utterance: u32) {
+        if !kiki_spatial::enabled() {
+            return;
+        }
+        if let Some((id, _)) = self
+            .shared
+            .as_ref()
+            .and_then(|shared| shared.cursor.ready())
+        {
+            self.spatial_focus
+                .pin(id, operation, utterance, kiki_spatial::pin());
+        }
+    }
+
+    fn device_catalog(&self) -> Value {
+        let mut catalog = device_capabilities::clock_catalog(self.clock_offset.flatten());
+        if self.spatial_published {
+            catalog["capabilities"].as_array_mut().unwrap().push(serde_json::json!({
+                "id":device_capabilities::SPATIAL,"readOnly":true,
+                "tool":{"type":"function","name":"read_selected_object","description":"Read the object selected when the user pressed to speak. Distinguish current, last_seen and unavailable. Positions are in the local OpenXR reference space in meters.",
+                "parameters":{"type":"object","properties":{},"required":[],"additionalProperties":false}}
+            }));
+        }
+        catalog
+    }
+
     fn observe_clock_offset(&mut self, offset: Option<i32>) {
-        if self.clock_offset != Some(offset) {
+        let spatial = kiki_spatial::enabled();
+        if self.clock_offset != Some(offset) || self.spatial_published != spatial {
+            if !spatial {
+                self.spatial_focus.0.clear();
+            }
+            self.spatial_published = spatial;
             self.clock_offset = Some(offset);
             self.device_capabilities
-                .set_local_catalog(&device_capabilities::clock_catalog(offset));
+                .set_local_catalog(&self.device_catalog());
         }
     }
 
     pub(super) fn publish_device_clock(&mut self, request: u32) -> Value {
         self.needs_clock_publication();
         self.device_capabilities.expect_publication(request);
-        let mut message = device_capabilities::clock_catalog(self.clock_offset.flatten());
+        let mut message = self.device_catalog();
         message["type"] = serde_json::json!("capability_publish_v2");
         message["request_id"] = serde_json::json!(request);
         message
@@ -1054,6 +1172,15 @@ impl ProtectedFramed {
             .as_ref()
             .and_then(|shared| shared.cursor.ready())
             .map(|(id, _)| id);
+        if kiki_spatial::enabled() && message["capability_id"] == device_capabilities::SPATIAL {
+            if let Some(id) = conversation {
+                let focus = self.spatial_focus.get(id, &message["arguments"]);
+                return Ok(self
+                    .device_capabilities
+                    .receive_spatial(message, id, || kiki_spatial::answer(focus)));
+            }
+            return Ok(None);
+        }
         Ok(self.device_capabilities.receive(message, conversation, || {
             sample.map(|time| time.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
         }))
@@ -1071,6 +1198,54 @@ impl ProtectedFramed {
             return Ok(false);
         };
         match message["type"].as_str() {
+            Some(kiki_desktop_contracts::general_settings::REPLY) => {
+                self.reader
+                    .get_ref()
+                    .0
+                    .validate_shared_server_frame(message)?;
+                if let Some(channel) = &mut self.general {
+                    channel.receive(message);
+                }
+                Ok(true)
+            }
+            Some("reply")
+                if self
+                    .feedback_start
+                    .as_ref()
+                    .is_some_and(|(request, _, _)| message["request_id"] == *request) =>
+            {
+                // The turn number belongs to this installation only after admission.
+                super::validate_server(message).map_err(io::Error::other)?;
+                if let (Some(sink), Some((_, op, id))) =
+                    (&self.feedback, self.feedback_start.take())
+                {
+                    if message["result"] == "ok"
+                        && message["reason"] == "input_admitted"
+                        && message["operation_id"] == op
+                    {
+                        sink(&op, id, None);
+                    }
+                }
+                Ok(false)
+            }
+            Some("feedback_voice_result") => {
+                let sink = self
+                    .feedback
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("Unnegotiated Rio feedback result"))?;
+                self.reader
+                    .get_ref()
+                    .0
+                    .validate_shared_server_frame(message)?;
+                let (Some(op), Some(id)) = (
+                    message["operation_id"].as_str(),
+                    message["utterance_id"].as_i64(),
+                ) else {
+                    return Err(io::Error::other("Invalid Rio feedback result"));
+                };
+                sink(op, id as i32, Some(message));
+                Ok(true)
+            }
             Some("activity_state" | "activity_reply") => {
                 if !self.activities.enabled() || shared.cursor.ready().is_none() {
                     return Err(io::Error::other(
@@ -1259,6 +1434,7 @@ impl ProtectedFramed {
     }
 
     pub(super) fn abort(&mut self) {
+        self.general = None;
         self.core_relay = None;
         if let Some(control) = self.restart_control.take() {
             control.withdraw(&self.connection);
@@ -1310,6 +1486,24 @@ impl SharedCatchup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delayed_spatial_call_uses_exact_capture_even_after_rejected_press() {
+        let mut table = TurnFocus(Default::default());
+        let a = json!({"operation_id":"op","utterance_id":1});
+        let b = json!({"operation_id":"op","utterance_id":2});
+        table.pin("c", "op", 1, Some(11));
+        table.pin("c", "op", 2, Some(22));
+        assert_eq!(table.get("c", &b), Some(&22));
+        assert_eq!(table.get("c", &a), Some(&11));
+        table.pin("c", "op", 2, None);
+        assert_eq!(table.get("c", &b), None);
+        assert_eq!(table.get("c", &a), Some(&11));
+        assert_eq!(table.get("other", &a), None);
+        for i in 3..12 {
+            table.pin("c", "op", i, None);
+        }
+        assert_eq!(table.get("c", &a), None);
+    }
     use crate::protected_rio_transport::ProtectedRioIo;
     use serde_json::json;
 
@@ -1821,6 +2015,40 @@ mod tests {
                 "event": {"type": "state"}
             }))
             .unwrap());
+    }
+
+    #[test]
+    fn feedback_private_voice_requires_negotiation_and_local_input() {
+        let mut socket = ProtectedFramed::new(Box::new(EnvelopeFixture::default()));
+        for kind in ["status", "conversation_snapshot", "conversation_ready"] {
+            socket.accept_shared(&json!({"type":kind,"conversation_id":"0123456789abcdef0123456789abcdef","seq":"0"})).unwrap();
+        }
+        let result = json!({"type":"feedback_voice_result","operation_id":"123456789abcdef0123456789abcdef0","utterance_id":7,"result":"ignored"});
+        assert!(socket.accept_shared(&result).is_err());
+        let (send, events) = std::sync::mpsc::channel();
+        socket.feedback = Some(Arc::new(move |op, id, reply| {
+            send.send((op.to_owned(), id, reply.cloned())).unwrap()
+        }));
+        let mut features = vec![];
+        socket.offer_feedback(true, &mut features);
+        assert_eq!(features, ["feedback-outbox/1"]);
+        socket.negotiate_capabilities(&json!({"optional_features":features}));
+        let mut start = json!({"type":"utterance_start","request_id":2,"operation_id":result["operation_id"],"utterance_id":7});
+        socket.feedback_started(&start);
+        assert!(events.try_recv().is_err());
+        assert!(!socket.accept_shared(&json!({"type":"reply","request_id":2,"operation_id":result["operation_id"],"result":"not_ready","reason":"media_not_ready"})).unwrap());
+        assert!(events.try_recv().is_err());
+        start["request_id"] = json!(3);
+        socket.feedback_started(&start);
+        assert!(!socket.accept_shared(&json!({"type":"reply","request_id":3,"operation_id":result["operation_id"],"result":"ok","reason":"input_admitted"})).unwrap());
+        assert!(socket.accept_shared(&result).unwrap());
+        let op = result["operation_id"].as_str().unwrap().to_owned();
+        assert_eq!(events.try_recv().unwrap(), (op.clone(), 7, None));
+        assert_eq!(events.try_recv().unwrap(), (op, 7, Some(result.clone())));
+        socket.negotiate_capabilities(&json!({}));
+        socket.feedback_started(&start);
+        assert!(events.try_recv().is_err());
+        assert!(socket.accept_shared(&result).is_err());
     }
 
     #[tokio::test]
