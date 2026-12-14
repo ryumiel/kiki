@@ -599,6 +599,16 @@ func (s *voiceService) invokeDeviceCapability(selected capabilitySelection, conv
 	return s.invokeCapabilityCall(selected, conversation, operationID, args, settle, authorization, nil)
 }
 
+const spatialCapability = "spatial-observation"
+
+// Only the voice owner adds turn identity, after validating model arguments.
+func (g *generation) spatialArgs(p *voiceAttachment, operationID string) object {
+	if g == nil || p == nil || g.origin != p || g.epoch != p.epoch || g.spatialOperation != operationID || g.spatialUtterance <= 0 {
+		return nil
+	}
+	return object{"operation_id": operationID, "utterance_id": g.spatialUtterance}
+}
+
 func (s *voiceService) invokeCapabilityCall(selected capabilitySelection, conversation, operationID string, args object, settle func(string, string, object), authorization *capabilityAuthorization, activity *clientActivityCall) bool {
 	publication := selected.publication
 	readOnly := selected.definition["readOnly"] == true
@@ -618,6 +628,15 @@ func (s *voiceService) invokeCapabilityCall(selected capabilitySelection, conver
 	if isSavedShortcut(selected.definition) &&
 		(!p.savedShortcuts || authorization == nil || authorization.origin == nil || !authorization.origin.savedShortcuts) {
 		return false
+	}
+	if selected.definition["id"] == spatialCapability {
+		if !readOnly || len(args) != 0 || activity != nil {
+			return false
+		}
+		args = s.generation.spatialArgs(p, operationID)
+		if args == nil {
+			return false
+		}
 	}
 	s.nextCapabilityCall++
 	id := strconv.FormatUint(s.nextCapabilityCall, 10)
@@ -706,8 +725,14 @@ func (s *voiceService) finishCapability(call *capabilityCall, result, reason str
 		// Only the public settlement of a current Activity turn qualifies.
 		// Its tool payload and any spoken live state never enter restored context.
 		var turn uint64
-		if g := s.generation; result == "executed" && call.activity != nil && g != nil && !g.retired && g.clientTurn != nil && g.clientTurn == call.activity.turn && g.clientTurn.observationCurrent() && (g.memoryContext == nil || g.memoryContext.activity == "") {
-			turn = g.token
+		if g := s.generation; result == "executed" && call.activity != nil && g != nil && !g.retired && g.clientTurn != nil && g.clientTurn == call.activity.turn && g.clientTurn.observationCurrent() {
+			if g.memoryContext == nil || g.memoryContext.activity == "" {
+				turn = g.token
+			}
+			id, _ := call.selection.definition["id"].(string)
+			tool, _ := call.selection.definition["tool"].(object)
+			description, _ := tool["description"].(string)
+			s.observeOutcome(g.maintenanceRef, g.clientTurn.activity, id, description)
 		}
 		s.recordExchange(object{"type": "outcome", "record": object{
 			"operation_id": call.operation, "trace_id": "capability-" + call.id, "intent_id": call.selection.definition["id"],

@@ -9,6 +9,8 @@
         { "$ref": "#/definitions/feedback_request" },
         { "$ref": "#/definitions/activity_request" },
         { "$ref": "#/definitions/base_definition_request" },
+        { "$ref": "#/definitions/general_settings_get" },
+        { "$ref": "#/definitions/general_settings_put" },
         { "$ref": "#/definitions/session_private_task_request" },
         { "$ref": "#/definitions/client_activity_request" },
         { "$ref": "#/definitions/core_relay_publish_v2" },
@@ -104,6 +106,7 @@
         { "$ref": "#/definitions/feedback_reply" },
         { "$ref": "#/definitions/activity_reply" },
         { "$ref": "#/definitions/base_definition_reply" },
+        { "$ref": "#/definitions/general_settings_reply" },
         { "$ref": "#/definitions/base_definition_admission" },
         { "$ref": "#/definitions/session_private_task_reply" },
         { "$ref": "#/definitions/client_activity_reply" },
@@ -1104,6 +1107,110 @@
             "text": false,
             "dispatch": false
           }
+        }
+      ]
+    },
+    "general_settings": {
+      "type": "object",
+      "properties": {
+        "user_profile": {
+          "type": "string",
+          "format": "kiki-prompt-utf8",
+          "pattern": "^[^\\u0000]*$"
+        },
+        "ai_persona": {
+          "type": "string",
+          "format": "kiki-prompt-utf8",
+          "pattern": "^[^\\u0000]*$"
+        },
+        "response_detail": {
+          "enum": ["brief", "detailed"]
+        }
+      },
+      "required": ["user_profile", "ai_persona", "response_detail"],
+      "additionalProperties": false
+    },
+    "general_settings_get": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "general_settings_get"
+        },
+        "request_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        }
+      },
+      "required": ["type", "request_id"],
+      "additionalProperties": false
+    },
+    "general_settings_put": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "general_settings_put"
+        },
+        "request_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "expected_revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "settings": {
+          "$ref": "#/definitions/general_settings"
+        }
+      },
+      "required": ["type", "request_id", "expected_revision", "settings"],
+      "additionalProperties": false
+    },
+    "general_settings_reply": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "general_settings_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "const": "ok"
+            },
+            "revision": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{32}$"
+            },
+            "settings": {
+              "$ref": "#/definitions/general_settings"
+            }
+          },
+          "required": ["type", "request_id", "result", "revision", "settings"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "general_settings_reply"
+            },
+            "request_id": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "result": {
+              "enum": ["invalid", "forbidden", "conflict", "unavailable"]
+            }
+          },
+          "required": ["type", "request_id", "result"],
+          "additionalProperties": false
         }
       ]
     },

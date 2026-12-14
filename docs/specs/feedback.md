@@ -1,8 +1,6 @@
 # Feedback
 
-Today, each desktop app saves its own [local originals](#current-desktop-behavior).
-Rio now serves one persistent Markdown Outbox to negotiated clients.
-The desktop switch to connected capture remains pending.
+Frontend and Integration use one persistent Markdown Outbox on the paired Rio.
 
 ## Shared Outbox
 
@@ -35,6 +33,16 @@ user to submit. Never convert chat into a form or save locally on failure.
 Preserve form text. Include expectations and steps only when supplied.
 Corrections are new submissions referencing an earlier record ID.
 
+In Integration, the paired PTT stream negotiates `feedback-outbox/1`
+independently of the observer that serves the Feedback panel. Rio can
+process an explicit voice report with the panel closed. Only the requesting
+stream receives the private reply. Desktop retains up to 16 recent turn
+keys in memory for status checks on the same authenticated Rio. Only a
+turn admitted by Rio is eligible. An unresolved status check makes the
+preceding turn available without discarding the unresolved key. Handoff or a
+new conversation does not transfer these keys to another client. All
+authorized clients can still read the saved original by ID.
+
 Never attach audio, transcripts, inferred causes or automatic diagnostics.
 Do not create Memory entries or candidates, publish to Git or GitHub, forward
 to an agent or infer that a problem is fixed. The separate private summary
@@ -42,7 +50,9 @@ workflow below retains its own authority.
 
 Show **Saved on Rio** with the record ID only after a durable result. For an
 uncertain save, check [status on the same Rio](../ipc/rio-voice-v3.md#feedback-outbox)
-without resubmitting. If continuity is lost, inspect the list. A second explicit
+without resubmitting. If the selected connection closes before the desktop
+command can return a receipt, require that check before another submission
+on the same Rio. If continuity is lost, inspect the list. A second explicit
 report creates a new original even when its text matches.
 
 When disconnected, disable authoring, submission and browsing. Distinguish
@@ -78,30 +88,18 @@ check what Rio permits and saves for a given call.
 
 ## Current desktop behavior
 
-Choose **Report a problem**, enter a title and observation, then save locally.
-Only explicit input belongs in the record. Kiki never attaches conversations,
-audio or inferred diagnostics. A correction uses a new ID and references the
-previous ID. Saved records survive navigation, conversation changes and restart.
-Unsaved drafts survive navigation within the shell, but closing the app can
-discard them.
-
-The [registered native format and commands](../../contracts/README.md#code-originated-cross-boundary-types)
-own serialization. The native client assigns the ID and time for a save attempt.
-It limits the entire UTF-8/LF file to 16 KiB, flushes a staging file and
-publishes without replacement under the application’s local data directory.
-Only final Markdown files appear in **Local originals**. The receipt gives the
-ID, local path, byte count and SHA-256 over the complete file.
-
-On failure, keep the draft and pending ID. Shorten oversized input. After an
-uncertain reply, retry unchanged or reopen the app and check the original by
-ID. Identical bytes return the same receipt. Different bytes at the same ID
-must fail without overwriting anything. Use a new correction for an existing
-record. No automatic archival, deletion or publication occurs.
+Open **Report a problem** to check the selected connection. The
+[desktop command](../../contracts/README.md#code-originated-cross-boundary-types)
+uses the attachment epoch to reject stale operations. The worker retains
+recovery identifiers in memory for the paired host. Switching hosts or
+replacing the worker can lose that continuity. Inspect the list in that
+case. Neither client requires access to the host filesystem, an absolute
+path or a shared directory.
 
 ### Private summaries and publication
 
-- **Saved locally** confirms only local persistence. Expand a record to copy
-  its [external handoff](../tools/feedback-publication.md). The outbox stays
+- **Saved on Rio** confirms persistence. Copy the original manually for
+  [external handoff](../tools/feedback-publication.md). The Outbox stays
   separate from typed preferences and the [accepted memory branch](../adr/external-markdown-memory-authority.md).
 - A [private Markdown snapshot](../getting-started.md#private-markdown-summaries)
   identifies the observed commit, blob and observation time. The connected
@@ -118,7 +116,24 @@ record. No automatic archival, deletion or publication occurs.
 ### Existing coverage
 
 The [desktop tests](../../desktop/src/__tests__/Feedback.test.tsx) exercise both
-shells offline, lost replies and private result visibility. The [native tests](../../crates/kiki-desktop/src/feedback.rs)
-check size, staging failure, retry and restart. The [local Git fixture](../../crates/kiki-desktop/src/feedback_git_test.rs)
+shells, disabled access, manual copy and private result visibility. The
+[native tests](../../crates/kiki-desktop/src/client_feedback_tests.rs)
+exercise connection changes and request identity. On Windows with Go,
+run the following command from the repository root to exchange originals
+between both native workers and a separate Rio fixture across restart.
+The fixture supplies enrollment, scripted text results and a loopback
+socket. A synthetic PCM turn exercises Rio's report tool with the panel
+closed. The fixture uses the Windows test build's runtime dial, paired TLS adapter
+and PTT writer. It checks both a delivered and a dropped private reply,
+switches voice to Frontend, restarts the conversation and compares the
+original from both workers. After Rio restarts, Integration recovers by
+operation and utterance ID. The test supplies enrollment and bypasses
+physical devices, the desktop credential store and the pairing UI.
+
+```sh
+cargo test --locked -p kiki-runtime --lib feedback_private_voice
+cargo test --locked -p kiki-desktop --bin kiki-desktop feedback_remote_rio -- --ignored
+```
+
+The [local Git fixture](../../crates/kiki-desktop/src/feedback_git_test.rs)
 checks committed bytes, expected-head conflicts and private snapshot identity.
-Keep these boundaries intact when changing capture or summary behavior.

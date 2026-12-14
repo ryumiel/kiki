@@ -5,14 +5,15 @@ const maxOwnedReadProposals = 8
 // toolInvocations belongs to one generation and is used only by the service
 // event loop. A dispatched call can still settle its outcome after retirement.
 type toolInvocations struct {
-	count           uint8
-	active          *dcsToolCall
-	afterAudio      *dcsToolCall
-	afterPilot      *dcsToolCall
-	clockAfterAudio string
-	clockUsed       bool
-	activeClock     string
-	retired         bool
+	count            uint8
+	active           *dcsToolCall
+	afterAudio       *dcsToolCall
+	afterPilot       *dcsToolCall
+	memoryAfterAudio *dcsToolCall
+	clockAfterAudio  string
+	clockUsed        bool
+	activeClock      string
+	retired          bool
 }
 
 func (t *toolInvocations) admit(call *dcsToolCall, allowFollowup func(*dcsToolCall) bool, afterAudio bool) bool {
@@ -45,7 +46,7 @@ func (t *toolInvocations) resumeAfterPilot() *dcsToolCall {
 }
 
 func (t *toolInvocations) waitingForAudio() bool {
-	return t.afterAudio != nil || t.clockAfterAudio != ""
+	return t.memoryAfterAudio != nil || t.afterAudio != nil || t.clockAfterAudio != ""
 }
 
 func (t *toolInvocations) queueClock(id string) bool {
@@ -91,5 +92,6 @@ func (t *toolInvocations) settle(call *dcsToolCall) bool {
 
 func (t *toolInvocations) retire() {
 	t.retired = true
+	t.memoryAfterAudio = nil
 	t.afterAudio, t.afterPilot, t.clockAfterAudio, t.activeClock = nil, nil, "", ""
 }

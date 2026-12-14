@@ -14,6 +14,14 @@ clients. The contract check also validates the
 
 Authoritative artifact: the Rust type. `#[derive(TS)]` exports are registered in `crates/kiki-desktop-contracts/src/contract_exports.rs`. Ordinary Rust tests exercise those roots and their dependencies in private temporary directories; they never publish bindings. `npm run validate:tsrs` freshly exports, injects imports and formats in staging, then compares with `desktop/src/contracts/`. `npm run generate:tsrs` explicitly publishes normalized exports there. Both commands discover emitted files and compare them with repository files carrying the ts-rs banner, so missing, new and obsolete outputs are checked as well as content changes. See [generation architecture](../docs/arch/contracts.md) for registration and platform coverage. Wire-format field naming follows [wire-format-naming-convention.md](../docs/adr/wire-format-naming-convention.md).
 
+The General editor commands use `Target`, `Update` and `Reply` from
+`crates/kiki-desktop-contracts/src/general_settings.rs`. Their generated
+TypeScript bindings describe the Tauri command payloads. The
+[shared conversation schema](rio-shared-conversation-v1.schema.json)
+owns the Rio transport envelopes. The separate local DCS editor command
+uses `DcsPromptPair` from `crates/kiki-desktop-contracts/src/settings.rs`
+and its generated TypeScript binding.
+
 Desktop deployment and fixture presentation types are code-originated:
 `crates/kiki-desktop/src/bootstrap.rs` owns `DeploymentMode` and
 `BootstrapSnapshot`; `crates/kiki-desktop/src/client.rs` owns `ClientSnapshot`, including its inline `TranscriptEntry` and
@@ -51,8 +59,12 @@ The [fixtures](fixtures/rio-shared-conversation-v1.json) include the original
 bytes and separate voice status key.
 
 The [feedback types](../crates/kiki-desktop-contracts/src/feedback.rs) own the
-desktop capture draft and local receipt. The [native serializer](../crates/kiki-desktop/src/feedback.rs)
-owns desktop-local versioned Markdown bytes, record identity, and the full-file digest.
+generated desktop action, summary and reply shapes. The [main-window command](../crates/kiki-desktop/src/feedback.rs)
+binds each operation to the current attachment. The [worker](../crates/kiki-desktop/src/client_feedback.rs)
+checks response identity and hashes decoded Markdown before display.
+The [paired Integration stream](../crates/kiki-desktop/src/integration_protected_rio.rs)
+binds the [runtime callback](../crates/kiki-runtime/src/protected_rio_transport.rs)
+to Rio's authenticated identity for voice turn keys and private receipts.
 [External intake](../docs/tools/feedback-publication.md) preserves those bytes.
 
 The [Markdown inspector types](../crates/kiki-desktop-contracts/src/markdown_inspector.rs)
@@ -93,19 +105,15 @@ documented in the [CLI guide](../docs/tools/integration-lifecycle-cli.md).
 
 ### Consumer-facing data contracts
 
+[Spatial v1](spatial-v1.json) owns the binary layout and limits for local stereo
+frames and anchors. See [Spatial IPC](../docs/ipc/spatial.md) for sequencing.
+
 [`flight-note-transfer-v1.schema.json`](flight-note-transfer-v1.schema.json)
 owns the portable retained-note envelope and its decoded payload between Rio
 and Integration. Both codecs verify the UTF-8 payload digest and check
 custody, unique record identities and stored sortie order before committing.
 The same [transfer fixture](fixtures/flight-note-transfer-v1.json) is consumed
 by both codecs. See the [transfer procedure](../docs/tools/integration-flight-notes.md).
-
-[Memory transfer v1](memory-transfer-v1.schema.json) owns the offline
-typed preference queue envelope and payload. Go Rio and the native memory
-CLI use it to transfer writer custody. The [migration runbook](../docs/tools/kiki-cli-memory.md)
-owns the operator procedure. Contract validation checks the
-[synthetic lost-ack export](fixtures/memory-transfer-v1.json). This file
-format has no UI bindings.
 
 [`frontend-activation.schema.json`](frontend-activation.schema.json) owns the
 private macOS Frontend activation descriptor and Show request/reply. These
@@ -206,7 +214,7 @@ available entries and validates the binding at invocation.
 [Character A/V v1](character-av-v1.json) defines the publisher exchange, required fields and optional extensions.
 
 [Rio shared conversation schema](rio-shared-conversation-v1.schema.json) owns
-the protected initial exchange, ordered conversation messages, and the
+the protected initial exchange, General settings, ordered conversation messages, and the
 `scoped-relay/1` publication, observation proof and activity state shapes. The
 [IPC guide](../docs/ipc/rio-voice-v3.md#protected-shared-conversation) owns the
 recovery and restart ordering. There are no generated mirrors.

@@ -1,6 +1,5 @@
 //! Native base definition authoring and attachment-private admission evidence.
 use crate::error::DesktopCommandError;
-use kiki_memory::{Admission, Detail, Snapshot};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -41,10 +40,9 @@ pub enum Operation {
         definition: Definition,
     },
     Retire(Identity),
-    /// Publish the native General persona with the supplied local preference snapshot.
+    /// Publish bindings only. Rio owns the General instructions.
     General {
         expected: Option<Identity>,
-        preferences: Option<Value>,
     },
 }
 
@@ -64,33 +62,17 @@ type Reply = oneshot::Sender<Result<Value, DesktopCommandError>>;
 struct Source {
     token: String,
     snapshot: Value,
-    memory: Option<Snapshot>,
 }
 
 pub(super) struct Request {
     retire: bool,
-    writes_definition: bool,
-    general: bool,
     source: Option<Source>,
 }
 
 impl Operation {
-    #[cfg(test)]
     pub(super) fn prepare(self, conversation: &str) -> Result<(Value, Request), &'static str> {
-        self.prepare_with_memory(conversation, None)
-    }
-
-    pub(super) fn prepare_with_memory(
-        self,
-        conversation: &str,
-        memory: Option<Snapshot>,
-    ) -> Result<(Value, Request), &'static str> {
-        if let Self::General {
-            expected,
-            preferences,
-        } = self
-        {
-            return prepare_general(conversation, expected, preferences, memory);
+        if let Self::General { expected } = self {
+            return prepare_general(conversation, expected);
         }
         let (op, expected, definition) = match self {
             Self::Status => ("status", None, None),
@@ -113,8 +95,6 @@ impl Operation {
         }
         let mut request = Request {
             retire: op == "retire",
-            writes_definition: definition.is_some(),
-            general: false,
             source: None,
         };
         if let Some(definition) = definition {
@@ -132,11 +112,7 @@ impl Operation {
                 }
                 let token = uuid::Uuid::new_v4().simple().to_string();
                 wire["source_token"] = json!(token);
-                request.source = Some(Source {
-                    token,
-                    snapshot,
-                    memory: None,
-                });
+                request.source = Some(Source { token, snapshot });
             }
             payload["definition"] = wire;
         }
@@ -147,41 +123,11 @@ impl Operation {
 fn prepare_general(
     conversation: &str,
     expected: Option<Identity>,
-    preferences: Option<Value>,
-    memory: Option<Snapshot>,
 ) -> Result<(Value, Request), &'static str> {
-    let mut instructions = String::from(concat!(
-        "You are Kiki, a general conversation companion.\n",
-        "Keep responses brief and use English for push-to-talk conversation.\n",
-        "You cannot act on external systems or access live cockpit state. Do not claim to do so.\n",
-        "Use get_kiki_status for explicit Kiki status or an unspecified status.\n",
-        "For real-world time or an unspecified time, use the capturing device's clock and identify its source. ",
-        "If there is no timestamp, say the capturing device's clock is unavailable.\n",
-        "Change activities and set elapsed timers only on explicit request. ",
-        "Send a single tool call before speaking.",
-    ));
-    let preferences = preferences.unwrap_or_else(|| json!({}));
-    for (key, label) in [
-        ("user_profile", "User profile"),
-        ("ai_persona", "AI persona"),
-    ] {
-        if let Some(text) = preferences[key].as_str().filter(|text| !text.is_empty()) {
-            instructions.push_str(&format!("\n\n{label}:\n{text}"));
-        }
-    }
-    if let Some(memory) = &memory {
-        instructions.push_str(match memory.detail {
-            Detail::Brief => "\n\nFor this reply, prefer a concise answer when the user's request permits it.",
-            Detail::Detailed => "\n\nFor this reply, use the external detail preference in place of the default brief style. Prefer a detailed explanation when the user's request permits it.",
-        });
-    }
-    if instructions.chars().count() > 8192 || instructions.contains('\0') {
-        return Err("The saved General conversation prompts exceed the base definition limits");
-    }
     let definition = Definition {
-        instructions,
+        instructions: String::new(),
         status_tools: Vec::new(),
-        source_snapshot: Some(preferences),
+        source_snapshot: None,
     };
     let op = match expected {
         Some(expected) => Operation::Replace {
@@ -190,11 +136,7 @@ fn prepare_general(
         },
         None => Operation::Register(definition),
     };
-    let (mut wire, mut request) = op.prepare_with_memory(conversation, None)?;
-    request.general = true;
-    if let Some(source) = &mut request.source {
-        source.memory = memory;
-    }
+    let (mut wire, request) = op.prepare(conversation)?;
     wire["definition"]["tools"] = json!([
         {"name":"get_kiki_status","primitive":"conversation_status","description":"Report Kiki connection, voice operation and Rio activity status."},
         {"name":"list_rio_activities","primitive":"activity_list","description":"Show the selected Rio activity and available DCS Cores."},
@@ -209,7 +151,6 @@ fn prepare_general(
 
 pub(super) enum Completion {
     Request(Reply),
-    Refresh,
     Start {
         fields: Value,
         restore_operation: Option<String>,
@@ -229,7 +170,6 @@ pub(super) struct Client {
     pub general: bool,
     pub pending: Option<Pending>,
     incarnation: Option<String>,
-    general_revision: Option<String>,
     sources: VecDeque<(String, Source)>,
     observations: VecDeque<Observation>,
     last_turn: u64,
@@ -260,12 +200,6 @@ impl Client {
                 self.clear_author();
                 self.incarnation = Some(incarnation.to_owned());
             }
-            if request.writes_definition {
-                self.general_revision = frame["revision"]
-                    .as_str()
-                    .filter(|_| request.general)
-                    .map(str::to_owned);
-            }
             if let (Some(source), Some(revision)) = (request.source, frame["revision"].as_str()) {
                 self.sources.push_back((revision.to_owned(), source));
                 if self.sources.len() > RETAINED_SOURCES {
@@ -275,35 +209,14 @@ impl Client {
         }
     }
 
-    pub(super) fn refresh(&self, snapshot: &Snapshot) -> Option<Operation> {
-        let revision = self.general_revision.as_ref()?;
-        let incarnation = self.incarnation.as_ref()?;
-        let (_, source) = self.sources.iter().find(|(issued, _)| issued == revision)?;
-        if source
-            .memory
-            .as_ref()
-            .is_some_and(|used| used.revision == snapshot.revision)
-        {
-            return None;
-        }
-        Some(Operation::General {
-            expected: Some(Identity {
-                incarnation: incarnation.clone(),
-                revision: revision.clone(),
-            }),
-            preferences: Some(source.snapshot.clone()),
-        })
-    }
-
     pub(super) fn clear_author(&mut self) {
         self.incarnation = None;
-        self.general_revision = None;
         self.sources.clear();
         self.observations.clear();
         self.last_turn = 0;
     }
 
-    pub(super) fn observe(&mut self, frame: &Value) -> Option<(Admission, Snapshot)> {
+    pub(super) fn observe(&mut self, frame: &Value) -> Option<()> {
         let (
             Some(token),
             Some(incarnation),
@@ -343,16 +256,7 @@ impl Client {
         if self.observations.len() > RETAINED_OBSERVATIONS {
             self.observations.pop_front();
         }
-        let snapshot = source.memory.clone()?;
-        let admission = Admission {
-            conversation_id: conversation.to_owned(),
-            incarnation: incarnation.to_owned(),
-            revision: revision.to_owned(),
-            source_token: token.to_owned(),
-            turn: turn.to_string(),
-            input_id: input,
-        };
-        Some((admission, snapshot))
+        Some(())
     }
 
     pub(super) fn take_observations(&mut self) -> Vec<Observation> {
@@ -365,65 +269,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn typed_preference_admission_keeps_snapshot_a_after_snapshot_b_refresh() {
-        let available = |detail, revision: &str| Snapshot {
-            detail,
-            path: "preferences/replies.md".into(),
-            revision: revision.repeat(40),
-            accepted_at: chrono::Utc::now(),
-        };
-        let a = available(Detail::Brief, "a");
-        let b = available(Detail::Detailed, "b");
-        let mut client = Client::default();
-        let (first, request) = Operation::General {
-            expected: None,
-            preferences: Some(json!({"user_profile": "A recurring preference"})),
+    fn general_registration_and_restore_never_supply_client_preferences() {
+        for expected in [
+            None,
+            Some(Identity {
+                incarnation: "a".into(),
+                revision: "1".into(),
+            }),
+        ] {
+            let (wire, request) = Operation::General { expected }
+                .prepare("conversation")
+                .unwrap();
+            assert_eq!(wire["definition"]["instructions"], "");
+            assert!(wire["definition"].get("source_token").is_none());
+            assert!(request.source.is_none());
+            assert!(!wire["definition"]["tools"].as_array().unwrap().is_empty());
         }
-        .prepare_with_memory("conversation", Some(a.clone()))
-        .unwrap();
-        client.confirmed(
-            request,
-            &json!({"result":"ok", "incarnation":"owner", "revision":"first"}),
-        );
-        assert!(client.take_observations().is_empty());
-        assert!(first["definition"]["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("prefer a concise answer"));
-
-        let (second, request) = client
-            .refresh(&b)
-            .unwrap()
-            .prepare_with_memory("conversation", Some(b.clone()))
-            .unwrap();
-        assert_eq!(second["expected_revision"], "first");
-        assert_eq!(second["expected_incarnation"], "owner");
-        assert_eq!(first["definition"]["tools"], second["definition"]["tools"]);
-        let instructions = second["definition"]["instructions"].as_str().unwrap();
-        assert!(instructions.contains("Prefer a detailed explanation"));
-        assert!(instructions.contains("A recurring preference"));
-        assert!(!second.to_string().contains(&b.revision));
-        client.confirmed(
-            request,
-            &json!({"result":"ok", "incarnation":"owner", "revision":"second"}),
-        );
-        assert!(client.refresh(&b).is_none());
-
-        let mut fact = json!({"conversation_id":"conversation", "turn":"10", "input_id":2,
-            "incarnation":"owner", "revision":"first"});
-        assert!(client.observe(&fact).is_none());
-        fact["source_token"] = second["definition"]["source_token"].clone();
-        assert!(client.observe(&fact).is_none());
-        fact["source_token"] = first["definition"]["source_token"].clone();
-        let (admission, snapshot) = client.observe(&fact).unwrap();
-        assert!(admission.observation_id().starts_with("native-v1-"));
-        assert_eq!(admission.incarnation, "owner");
-        assert_eq!(admission.revision, "first");
-        assert_eq!(snapshot, a);
-        assert!(client.observe(&fact).is_none());
-        client.reset();
-        fact["turn"] = json!("11");
-        assert!(client.observe(&fact).is_none());
     }
 
     #[test]

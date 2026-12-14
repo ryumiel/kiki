@@ -138,9 +138,7 @@ func TestCommandProtectedProviderDispatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
 			err := run(context.Background(), tc.args, strings.NewReader(""), io.Discard, io.Discard, func(key string) string {
-				if key != legacyMemoryConfig {
-					t.Fatal("protected CLI looked up a provider credential before managed dispatch")
-				}
+				t.Fatalf("managed launch unexpectedly consulted %s", key)
 				return ""
 			}, unreachableProvider, unreachableProvider, func(ctx context.Context, config lifecycle.Config, _ string, _ func(string)) error {
 				calls++
@@ -180,9 +178,7 @@ func TestCommandRejectsUnknownProviderAndNonLoopback(t *testing.T) {
 }
 func TestManagedStartProviderSelection(t *testing.T) {
 	lookup := func(key string) string {
-		if key != legacyMemoryConfig {
-			t.Fatal("managed start looked up a credential")
-		}
+		t.Fatalf("managed launch unexpectedly consulted %s", key)
 		return ""
 	}
 	var launched []string
@@ -280,7 +276,7 @@ func TestRetiredLaunchersRejectBeforeProviderSetup(t *testing.T) {
 		{[]string{"--connect-core"}, coreMigration},
 		{[]string{"--provider", "grok", "--connect-core", "--integration-supervised-relay"}, coreMigration},
 		{[]string{"--mode", "training"}, trainingMigration},
-		{[]string{"memory", "status"}, memoryMigration},
+		{[]string{"memory", "status"}, "unexpected arguments"},
 		{[]string{"flight-notes", "export"}, "flight notes moved to kiki-cli flight-notes"},
 	} {
 		err := runTest(t.Context(), tc.args, io.Discard, io.Discard, func(key string) string {
@@ -293,22 +289,10 @@ func TestRetiredLaunchersRejectBeforeProviderSetup(t *testing.T) {
 	}
 }
 
-func TestProtectedRealtimeRejectsLegacyMemoryConfig(t *testing.T) {
-	err := runTest(t.Context(), []string{"--provider", "openai", "--pairing-profile", "fixture"}, io.Discard, io.Discard,
-		func(key string) string {
-			if key != legacyMemoryConfig {
-				t.Fatalf("consulted %s before rejecting the retired setting", key)
-			}
-			return "unreadable-fixture"
-		}, unreachableProvider, unreachableProvider)
-	if err == nil || !strings.Contains(err.Error(), "unset "+legacyMemoryConfig) {
-		t.Fatalf("retired memory configuration returned %v", err)
-	}
-}
-
 func TestProtectedMemorySources(t *testing.T) {
 	// Exercise registry admission without connecting a client or a model.
-	t.Setenv(legacyMemoryConfig, "")
+	// A stale preference path must not block current Memory sources.
+	t.Setenv("KIKI_RIO_MEMORY_CONFIG", "unreadable-fixture")
 	t.Setenv("KIKI_RIO_MEMORY_SOURCES", t.TempDir())
 	for _, provider := range []string{"openai", "grok"} {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)

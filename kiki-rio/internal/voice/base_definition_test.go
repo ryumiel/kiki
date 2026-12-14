@@ -551,6 +551,10 @@ func TestGeneralDefinitionCapturesRevisionAcrossRealtimeAdapters(t *testing.T) {
 	testDefinitionRevisionAcrossRealtimeAdapters(t, "elapsed_timer_start")
 }
 
+func TestGeneralContextualCancellationAcrossRealtimeAdapters(t *testing.T) {
+	testDefinitionRevisionAcrossRealtimeAdapters(t, "elapsed_timer_cancel")
+}
+
 func TestGeneralClockCapturesDeviceAcrossRealtimeAdapters(t *testing.T) {
 	testDefinitionRevisionAcrossRealtimeAdapters(t, "device_clock")
 }
@@ -560,6 +564,10 @@ func TestGeneralClockRejectsPublicationReplacedWhileHeld(t *testing.T) {
 }
 
 func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string) {
+	cancel := primitive == "elapsed_timer_cancel"
+	if cancel {
+		primitive = "elapsed_timer_start"
+	}
 	general := primitive != baseStatusPrimitive
 	republished := primitive == "device_clock_republished"
 	clock := primitive == "device_clock" || republished
@@ -571,6 +579,9 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 		t.Run(name, func(t *testing.T) {
 			grok := name == "Grok"
 			wrap := func(ln net.Listener) net.Listener { return &capabilityFixtureListener{Listener: ln} }
+			if general {
+				wrap = settingsFixture
+			}
 			var f *realtimeFixture
 			if grok {
 				f = newGrokFixtureWithListener(t, nil, nil, wrap, nil)
@@ -580,8 +591,8 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 			var optional []string
 			alias, arguments := "workspace_status", "{}"
 			if general {
-				optional = []string{baseGeneralFeature}
-				alias, arguments = "set_break_timer", `{"duration_seconds":3600}`
+				optional = []string{baseGeneralFeature, generalFeature}
+				alias, arguments = "set_break_timer", `{"duration_seconds":300}`
 			}
 			if clock {
 				optional = append(optional, capabilityFeature)
@@ -597,6 +608,10 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 				}
 			}
 			observer, observerConversation := basePeer(t, f.ln, optional...)
+			var observed object
+			if general {
+				observed = readBaseFixture(observer, voiceStateType)
+			}
 			if observerConversation != conversation {
 				t.Fatal("fixture peers do not share a conversation")
 			}
@@ -610,9 +625,14 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 			definition := baseDefinitionFixture("Use the bound tool for this workspace fixture when asked.", "snapshot-A", object{
 				"name": alias, "description": "Use the workspace fixture primitive", "primitive": primitive,
 			})
+			if general {
+				baseRequest(p, conversation, 50, "register", "definition_required", object{"definition": definition})
+				definition["instructions"] = ""
+				delete(definition, "source_token")
+			}
 			a := baseRequest(p, conversation, 5, "register", "ok", object{"definition": definition})
 			baseRequest(observer, conversation, 2, "register", "conflict", object{"definition": definition})
-			p.send(object{"type": "start", "request_id": 6})
+			p.send(object{"type": "start", "request_id": 6, "prompts": object{"user_profile": "legacy", "ai_persona": "legacy"}})
 			started := readBaseFixture(p, "reply")
 			if started["result"] != "ok" {
 				t.Fatalf("base definition did not admit Start: %v", started)
@@ -625,6 +645,13 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 				t.Fatal(reply)
 			}
 			replace := object{"expected_incarnation": a["incarnation"], "expected_revision": a["revision"], "definition": baseDefinitionFixture("New instructions.", "snapshot-B")}
+			if general {
+				saveDuringInput(t, observer)
+				replace["definition"] = baseDefinitionFixture("", "")
+			}
+			if cancel {
+				replace["definition"] = baseDefinitionFixture("", "", object{"name": "undo_timer", "description": "Cancel an elapsed timer by ID", "primitive": "elapsed_timer_cancel"})
+			}
 			baseRequest(observer, conversation, 3, "replace", "conflict", replace)
 			b := baseRequest(p, conversation, 8, "replace", "ok", replace)
 			if b["incarnation"] != a["incarnation"] || b["revision"] == a["revision"] {
@@ -641,7 +668,7 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 			}
 			sendInputFrame(p, operationID, 1, 0, testPCM(4, 1))
 			endInput(p, operationID, 10, 1, 4)
-			if fact["source_token"] != "snapshot-A" || fact["revision"] != a["revision"] || fact["incarnation"] != a["incarnation"] || fact["conversation_id"] != conversation || fact["input_id"] != float64(1) {
+			if fact["source_token"] != definition["source_token"] || fact["revision"] != a["revision"] || fact["incarnation"] != a["incarnation"] || fact["conversation_id"] != conversation || fact["input_id"] != float64(1) {
 				t.Fatalf("input used the wrong provenance: %v", fact)
 			}
 			f.wsCommand("input_audio_buffer.append")
@@ -656,8 +683,24 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 				f.provider(object{"type": "response.created", "response": object{"id": "base-response"}})
 				f.provider(object{"type": "response.function_call_arguments.done", "response_id": "base-response", "name": alias, "call_id": "base-call", "arguments": arguments})
 			}
+			if general {
+				request := "Please remind me in five minutes."
+				if clock {
+					request = "What time is it in the real world?"
+				}
+				if grok {
+					request = "5분 뒤에 알려줘"
+					if clock {
+						request = "지금 몇 시야?"
+					}
+				}
+				f.provider(pilotFinal("base-pilot", request))
+			}
 			tools, _ := session["tools"].([]any)
-			if session["instructions"] != definition["instructions"] || len(tools) != 1 || tools[0].(object)["name"] != alias {
+			if general {
+				checkPinned(t, session, "A", "brief")
+			}
+			if !general && session["instructions"] != definition["instructions"] || len(tools) != 1 || tools[0].(object)["name"] != alias {
 				t.Fatalf("provider received unexpected definition: %v", session)
 			}
 			if general && !clock {
@@ -680,7 +723,7 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 			}
 			if grok {
 				continuation := f.wsCommand("session.update")["session"].(object)
-				if continuation["instructions"] != definition["instructions"] || len(continuation["tools"].([]any)) != 0 {
+				if continuation["instructions"] != session["instructions"] || len(continuation["tools"].([]any)) != 0 {
 					t.Fatalf("wrong bounded continuation: %v", continuation)
 				}
 			}
@@ -695,12 +738,75 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 			if item["call_id"] != "base-call" || json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result["result"] != wantResult {
 				t.Fatalf("registered tool did not settle: %v", item)
 			}
-			if general && !clock && (result["duration_seconds"] != float64(3600) || result["timer_id"] == nil) ||
+			if general && !clock && (result["duration_seconds"] != float64(300) || result["timer_id"] == nil) ||
 				!general && result["voice_ready"] != true ||
 				clock && !republished && result["local_time"] != localTime || republished && result["local_time"] != nil {
 				t.Fatalf("call did not execute the primitive captured in revision A: %v", result)
 			}
-			f.wsCommand("response.create")
+			followup := f.wsCommand("response.create")
+			if general && !grok {
+				checkPinned(t, followup["response"].(object), "A", "brief")
+			}
+			if general {
+				created := responseCreated("continued", fact["turn"].(string))
+				if !grok {
+					created["response"].(object)["metadata"] = followup["response"].(object)["metadata"]
+				}
+				f.provider(created)
+				f.provider(object{"type": "response.done", "response": object{"id": "continued", "status": "completed", "output": []object{}}})
+				for readBaseFixture(p, "status")["reason"] != "response_completed" {
+				}
+				speaker := p
+				if !clock && !cancel {
+					speaker = observer
+					speaker.send(selectVoiceRequest(observed, 60))
+					if got := readBaseFixture(speaker, voiceSelectReply); got["result"] != "ok" {
+						t.Fatal(got)
+					}
+					speaker.send(object{"type": "media_ready", "request_id": 61, "ready": true})
+					if got := readBaseFixture(speaker, "reply"); got["result"] != "ok" {
+						t.Fatal(got)
+					}
+				}
+				speaker.send(object{"type": "utterance_start", "operation_id": operationID, "request_id": 62, "utterance_id": 2, "interruption": object{"kind": "none"}})
+				next := readBaseFixture(p, "base_definition_admission")
+				if reply := readBaseFixture(speaker, "reply"); reply["result"] != "ok" {
+					t.Fatal(reply)
+				}
+				sendInputFrame(speaker, operationID, 2, 0, testPCM(4, 1))
+				endInput(speaker, operationID, 63, 2, 4)
+				f.wsCommand("input_audio_buffer.append")
+				deletion := f.wsCommand("conversation.item.delete")
+				if deletion["item_id"] != "base-item" {
+					t.Fatal(deletion)
+				}
+				f.provider(object{"type": "conversation.item.deleted", "item_id": deletion["item_id"]})
+				if clock {
+					resultItem := f.wsCommand("conversation.item.delete")
+					f.provider(object{"type": "conversation.item.deleted", "item_id": resultItem["item_id"]})
+				}
+				second := f.wsCommand("session.update")["session"].(object)
+				f.wsCommand("input_audio_buffer.commit")
+				if !grok {
+					f.provider(f.committed("second-input"))
+					second = f.wsCommand("response.create")["response"].(object)
+				}
+				checkPinned(t, second, "B", "detailed")
+				if cancel {
+					checkContextualCancel(t, f, grok, next, second, result["timer_id"].(string))
+				}
+				select {
+				case <-f.peers:
+					t.Fatal("unexpected additional provider connection")
+				default:
+				}
+				if !clock {
+					if !cancel && strings.Contains(second["instructions"].(string), result["timer_id"].(string)) {
+						t.Fatal("timer context crossed a speaker handoff")
+					}
+					return
+				} // The clock cases also exercise author disconnect and Restore.
+			}
 			p.c.Close()
 			f.awaitState(f.ctx, "base author detach", func(s fixtureState) bool { return s.detached })
 			baseRequest(observer, conversation, 4, "status", "definition_required", nil)
@@ -708,6 +814,51 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 			if c["incarnation"] == a["incarnation"] {
 				t.Fatal("new author reused a retired incarnation")
 			}
+			if general {
+				observer.send(object{"type": generalGet, "request_id": 54})
+				restored := readBaseFixture(observer, "general_settings_reply")
+				if restored["settings"].(object)["ai_persona"] != "persona-B" {
+					t.Fatal(restored)
+				}
+				observer.send(object{"type": "conversation_restart", "conversation_id": conversation, "request_id": 55})
+				if restart := readBaseFixture(observer, "conversation_restart_reply"); restart["result"] != "ok" {
+					t.Fatal(restart)
+				}
+				observer.send(object{"type": generalGet, "request_id": 56})
+				if current := readBaseFixture(observer, "general_settings_reply"); current["revision"] != restored["revision"] {
+					t.Fatal(current)
+				}
+			}
 		})
+	}
+}
+
+// The peer supplies the model proposal. The dispatch assertion is independent
+// of transcription timing and does not score natural-language understanding.
+func checkContextualCancel(t *testing.T, f *realtimeFixture, grok bool, admission, session object, id string) {
+	t.Helper()
+	text := session["instructions"].(string)
+	if !strings.Contains(text, "timer_id "+id) || !strings.Contains(text, "ask which timer") || session["tools"].([]any)[0].(object)["name"] != "undo_timer" {
+		t.Fatalf("missing cancellation context: %v", session)
+	}
+	args := `{"timer_id":"` + id + `"}`
+	request := "Cancel the one I just set"
+	if grok {
+		request = "방금 설정한 거 취소해"
+		f.provider(object{"type": "input_audio_buffer.committed", "item_id": "second-input"})
+		f.provider(object{"type": "response.created", "response": object{"id": "cancel-response"}})
+		f.provider(object{"type": "response.function_call_arguments.done", "response_id": "cancel-response", "name": "undo_timer", "arguments": args, "call_id": "undo"})
+	} else {
+		f.provider(responseCreated("cancel-response", admission["turn"].(string)))
+	}
+	f.provider(pilotFinal("second-input", request))
+	f.provider(object{"type": "response.done", "response_id": "cancel-response", "response": object{"id": "cancel-response", "status": "completed", "output": []object{{"id": "cancel-item", "type": "function_call", "status": "completed", "name": "undo_timer", "arguments": args, "call_id": "undo"}}}})
+	if grok {
+		f.wsCommand("session.update")
+	}
+	item := f.wsCommand("conversation.item.create")["item"].(object)
+	var result object
+	if item["call_id"] != "undo" || json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result["result"] != "ok" || result["timer_id"] != id {
+		t.Fatalf("wrong cancellation: %v", item)
 	}
 }

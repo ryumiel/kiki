@@ -658,10 +658,22 @@ with a paired native client. The native Frontend registers the General definitio
 before voice Start. For [Fallon Training](../kiki-rio/README.md#fallon-training),
 select and Start the drill, then Start voice separately.
 
-For an external Markdown reply preference, set `KIKI_MEMORY_CONFIG` in the
-native application environment. Follow the
-[preference runbook](tools/kiki-cli-memory.md) to operate the queue or
-migrate an older Rio configuration.
+### Edit General settings
+
+Pair Frontend and Integration with the same Rio. In Frontend, open
+**Native conversation** and choose **Settings** → **Conversation prompts**. In Integration,
+open **AI provider** in Settings. Check the Rio identifier before editing.
+Everyone paired with that Rio can read and edit **User Profile**, **AI Persona**
+and **Response Detail**. Choose **Save to Rio** to apply all three to the next
+turn. No voice Start, registration or Git setup is required. DCS prompts
+are saved separately on this device.
+
+If another client saved first, compare the confirmed values with your draft.
+Choose **Use Rio settings** to discard your edits or **Keep my edits** and
+save again. If the reply was lost, reconnect to the same Rio and use
+**Reload from Rio** to check the current values. Unsaved edits are temporary
+and never follow you to a different Rio. See the
+[General handoff checks](specs/shared-rio-conversation.md#verify-a-change-during-speech).
 
 ---
 
@@ -995,10 +1007,8 @@ delivery. Physical audio routing requires its usual platform check.
 
 ### Locate offline feedback
 
-In current builds, open **Feedback → Local originals** in the app that
-recorded the report. Frontend and Integration
-use separate local outboxes. Follow the path on the receipt to find the
-original under that app’s local data directory in `feedback/`. Changing
+Earlier releases saved originals in separate application directories.
+Follow the path on the old receipt if available. Changing
 `KIKI_DATA_DIR` does not move these originals. See [Feedback](specs/feedback.md)
 for publication and recovery.
 
@@ -1008,8 +1018,8 @@ Without a receipt, start at `%LOCALAPPDATA%` on Windows,
 `com.kiki.desktop/feedback/` for Frontend and
 `com.kiki.integration/feedback/` for Integration.
 
-Keep each app’s local data directory when upgrading. After the proposed
-cutover, open earlier `feedback/<record-id>.md` files directly in a text
+Keep each app’s local data directory when upgrading. Open earlier
+`feedback/<record-id>.md` files directly in a text
 editor on the original device. They stay outside the shared list. For new
 reports, pair with the intended Rio, check its name in Feedback and submit
 while connected. Reconnect to that Rio to inspect an uncertain save.
@@ -1020,6 +1030,14 @@ Before pairing or upgrading, review all existing pairings. Every paired
 installation, including an external module, can negotiate access to submit
 and read **all** originals. Revoke unwanted pairings first. Supervision
 alone grants no access. See [Feedback](specs/feedback.md#shared-outbox).
+
+In Frontend or Integration, open **Report a problem** and verify the
+connected address. Use **Submit to Rio** for a form even without a model.
+For conversational requests use voice or **Ask Rio in conversation**.
+After a lost reply, use **Check submission status** or **Check recent voice
+report** on the same Rio. If the key is gone, choose **Browse reports**
+and inspect the original before submitting anything else. **Copy original
+Markdown** copies only that report. No shared folder is required.
 
 Rio stores the ledger and Markdown together under `Kiki/Rio/Feedback/<host-pin>` in
 the host account’s configuration directory (`%APPDATA%` on Windows,

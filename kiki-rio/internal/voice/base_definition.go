@@ -104,6 +104,7 @@ func baseText(value any, limit int, empty bool) bool {
 
 func (s *voiceService) negotiateBaseDefinition(p *voiceAttachment, c command) {
 	features, _ := c.data["optional_features"].([]any)
+	p.negotiateGeneral(features)
 	if s.config.mode == "general" && p.capabilityEnrollment.active() && slices.Contains(features, any(baseDefinitionFeature)) {
 		p.activityFeatures = append(p.activityFeatures, baseDefinitionFeature)
 		if s.config.immediate == nil && slices.Contains(features, any(baseGeneralFeature)) {
@@ -118,6 +119,12 @@ func (s *voiceService) handleBaseDefinition(p *voiceAttachment, m object) error 
 	}
 	reply := object{"type": "base_definition_reply", "request_id": m["request_id"], "conversation_id": s.shared.id, "result": "stale"}
 	if m["conversation_id"] != s.shared.id {
+		return p.send(reply)
+	}
+	_, paired := p.conn.(generalStore)
+	rioOwned := paired || s.config.clientPolicy || slices.Contains(p.activityFeatures, baseGeneralFeature)
+	if d, ok := m["definition"].(object); ok && rioOwned && (d["instructions"] != "" || d["source_token"] != nil) {
+		reply["result"] = "definition_required"
 		return p.send(reply)
 	}
 	if d, ok := m["definition"].(object); ok && !slices.Contains(p.activityFeatures, baseGeneralFeature) {

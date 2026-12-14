@@ -26,7 +26,7 @@ current registry so that `git log --follow` can recover prior history (AFDS §8.
 | [conversation-provider-and-core-simulation.md](conversation-provider-and-core-simulation.md) | Rio owns provider sessions; native clients own devices/presentation; explicit Core simulation preserves cockpit authority and normal defaults. |
 | [core-rio-audio-transport.md](core-rio-audio-transport.md) | Separate audio frames to dedicated :7202 WebSocket to eliminate head-of-line blocking on the control connection. |
 | [dcs-source-selection.md](dcs-source-selection.md) | Define the durable semantic source-selection policy across KikiExport, DCS-BIOS, and VAICOM. |
-| [external-markdown-memory-authority.md](external-markdown-memory-authority.md) | Adopt an external Git branch as memory authority with a scoped worker and revision-conditional publication. |
+| [external-markdown-memory-authority.md](external-markdown-memory-authority.md) | Use Rio's dedicated local Git branch as memory authority and synchronize only on explicit request. |
 | [feedback-outbox-ownership.md](feedback-outbox-ownership.md) | Rio owns shared originals and receipts across paired clients. Users control external sharing. |
 | [gauge-denormalization-tuning.md](gauge-denormalization-tuning.md) | Hot-reload gauge LUTs at runtime with CLI tuning commands and standalone calibration workflow. |
 | [general-configuration-ownership.md](general-configuration-ownership.md) | Rio owns one General configuration across paired clients and binds a revision to each admitted turn. |

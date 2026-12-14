@@ -395,6 +395,10 @@ impl IntegrationHost {
             .map(crate::application::settings_session::production_session)
     }
 
+    pub fn settings_active(&self, session: Uuid) -> bool {
+        self.allows_settings() && self.settings.local_active(session)
+    }
+
     pub fn local_conversation_prompts(
         &self,
         session: Uuid,

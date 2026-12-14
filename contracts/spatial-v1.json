@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "encoding": "little-endian",
+  "frame": {
+    "magic": "KSF1",
+    "bytes": 491640,
+    "header": "4s I Q q Q 22f",
+    "fields": [
+      "magic",
+      "epoch",
+      "sequence",
+      "display_time",
+      "capture_ms",
+      "left",
+      "right"
+    ],
+    "eye": ["x", "y", "z", "qx", "qy", "qz", "qw", "fx", "fy", "cx", "cy"],
+    "width": 640,
+    "height": 384,
+    "format": "R8",
+    "order": ["left", "right"]
+  },
+  "anchors": {
+    "magic": "KSA1",
+    "bytes": 288,
+    "header": "4s I Q Q I I",
+    "fields": ["magic", "epoch", "sequence", "capture_ms", "count", "reserved"],
+    "capacity": 8,
+    "entry": "I I f f f f f f",
+    "object": [
+      "id",
+      "coco_index",
+      "x",
+      "y",
+      "z",
+      "confidence",
+      "focus_distance",
+      "support"
+    ],
+    "unused": 0
+  },
+  "mapping": {
+    "name_prefix": "Local\\KikiSpatial-",
+    "bytes": 491944,
+    "lock": 0,
+    "frame_ready": 4,
+    "producer_epoch": 8,
+    "reserved": 12,
+    "frame": 16,
+    "anchors": 491656
+  },
+  "ttl_ms": 450,
+  "fixtures": [
+    {
+      "epoch": 1,
+      "sequence": 7,
+      "display_time": 9000,
+      "capture_ms": 1000,
+      "now_ms": 1450,
+      "accept": true
+    },
+    {
+      "epoch": 1,
+      "sequence": 7,
+      "display_time": 9000,
+      "capture_ms": 1000,
+      "now_ms": 1451,
+      "accept": false
+    },
+    {
+      "epoch": 0,
+      "sequence": 7,
+      "display_time": 9000,
+      "capture_ms": 1000,
+      "now_ms": 1000,
+      "accept": false
+    }
+  ]
+}

@@ -38,7 +38,7 @@ The two delivery areas below use the same session and playback lifecycle.
 | Provider sessions | Exchange live audio on each supported route, interrupt a reply, verify history correction and continue. Check credentials, configuration, recovery and supervisor shutdown. Compare latency, memory and CI cost before claiming improvements. |
 | Integration with Frontend closed | Exercise Start and End in Windows VR, direct PTT, recognition, fallback, playback interruption and reconnect. Check utterance context with each provider. |
 | Frontend | Verify controls, transcripts and outcomes for supported General, DCS and Training routes, including Apple audio paths. |
-| Client prompts | Check the selected profile and persona at Start, empty defaults and edits on the next Start. Verify provider instructions and a spoken reply without logging prompt contents. Preserve Training instructions. |
+| Client prompts | Check DCS prompts at Start and [shared General edits](../specs/shared-rio-conversation.md#general-response-detail) on the next turn. Verify provider instructions and a spoken reply without logging prompt contents. Preserve Training instructions. |
 
 ### Shared service
 

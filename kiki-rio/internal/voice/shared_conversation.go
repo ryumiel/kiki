@@ -199,6 +199,7 @@ func (s *voiceService) restartShared(requester *voiceAttachment, c command) erro
 				s.detach(p)
 			}
 		}
+		s.maintenance.stop()
 		s.deliverSharedEvent(shared.restart())
 		s.broadcastCapabilities()
 		s.broadcastVoiceState(nil)
@@ -228,6 +229,7 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 	}
 	// Shared display order is receipt order. A pilot final can arrive after
 	// its answer or after a handoff, so sort a separate model snapshot.
+	pins := op.start.memoryPins
 	events := slices.Clone(s.shared.history)
 	slices.SortStableFunc(events, func(a, b sharedEvent) int {
 		if n := cmp.Compare(a.workingTurn, b.workingTurn); n != 0 {
@@ -236,10 +238,15 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 		return cmp.Compare(exchangePhase(a), exchangePhase(b))
 	})
 	var lines []json.RawMessage
+	var references []memoryReference
+	var targets *[]memoryHit
 	remaining := (16 << 10) - 1 // Include the enclosing JSON array and separators.
 	for i := len(events) - 1; i >= 0; i-- {
 		e := events[i]
-		if e.workingTurn == 0 || e.id != op.sharedID || !e.memory.valid() || e.memory != nil && e.memory.activity != "" {
+		if pins == nil && e.memory != nil {
+			pins = e.memory.registry.snapshot(context.Background(), "", false)
+		}
+		if e.workingTurn == 0 || e.id != op.sharedID || !e.memory.reusable(pins) || e.memory != nil && e.memory.activity != "" {
 			continue
 		}
 		speaker, _ := e.payload["speaker"].(string)
@@ -258,10 +265,40 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 		if len(line)+1 > remaining {
 			continue
 		}
+		// Restore only the latest eligible General citations. Quote compact
+		// selectors alongside the exchange, never document text or host paths.
+		if e.memory != nil && targets == nil {
+			if hits := e.memory.targets.Load(); hits != nil {
+				var citations []object
+				for _, h := range *hits {
+					citations = append(citations, object{"target": h.Target, "path": h.Path, "first": h.First, "last": h.Last})
+				}
+				withTargets, _ := json.Marshal(object{"speaker": speaker, "text": text, "citations": citations})
+				if len(withTargets)+1 <= remaining {
+					line, targets = withTargets, hits
+				}
+			}
+		}
 		remaining -= len(line) + 1
 		lines = append(lines, line)
 		if e.memory != nil {
-			history.scope = e.memory
+			if history.scope == nil {
+				history.scope = e.memory
+			}
+			if refs := e.memory.references.Load(); refs != nil {
+				references = append(references, (*refs)...)
+			}
+		}
+	}
+	if prior := history.scope; prior != nil {
+		held := prior.references.Load()
+		if prior.targets.Load() != targets || len(references) > 0 && (held == nil || !slices.Equal(*held, references)) {
+			// Bind all included checkouts without changing the original events.
+			history.scope = &memoryScope{registry: prior.registry}
+			history.scope.targets.Store(targets)
+			for _, ref := range references {
+				history.scope.retainReference(ref)
+			}
 		}
 	}
 	if len(lines) > 0 {

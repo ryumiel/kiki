@@ -13,6 +13,7 @@ Use these docs for behavior, sequencing, and integration guidance.
 
 | Document | Scope |
 | --- | --- |
+| [Spatial capture and vision](spatial.md) | Local stereo frames, spatial anchors and observation lifetime. |
 | [Rio voice v3](rio-voice-v3.md) | Protected voice sessions, activity ownership, scoped Core relay and playback receipts. |
 | [Local Integration administration](integration-admin.md) | Local administration adapter, authorization and shared native state handoff. |
 | [Rio local lifecycle](rio-local-lifecycle.md) | same-user standalone Rio status and confirmed Stop. |

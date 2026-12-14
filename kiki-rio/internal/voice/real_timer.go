@@ -16,6 +16,31 @@ var realTimerTools = []object{
 	}, "timer_id"),
 }
 
+// Registered calls are removed from provider history. Carry only the ID
+// from the preceding successful General start into the next committed input.
+type timerReference struct {
+	id               string
+	speaker          *deliveryEpoch
+	author           *baseAuthor
+	activityRevision uint64
+}
+
+func (op *voiceOperation) bindPreviousTimer(in *inputLease, turn *dcsTurn) {
+	ref := op.previousTimer
+	op.previousTimer = timerReference{}
+	if turn == nil || turn.base == nil || !turn.base.general || ref.author != turn.base.author ||
+		ref.speaker != in.epoch || ref.activityRevision != in.activityRevision ||
+		op.realTimers[ref.id] == nil || !in.origin.capabilityEnrollment.active() {
+		return
+	}
+	for _, primitive := range turn.base.primitives {
+		if primitive == "elapsed_timer_cancel" {
+			turn.previousTimerID = ref.id
+			return
+		}
+	}
+}
+
 func isRealTimerTool(name string) bool {
 	return name == "start_real_timer" || name == "cancel_real_timer"
 }

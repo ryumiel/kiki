@@ -2,6 +2,19 @@ use crate::ptt::PttTxSlot;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// Local DCS editor payload. Accept only an object, including legacy partial pairs.
+#[derive(Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(untagged))]
+pub enum DcsPromptPair {
+    Fields {
+        #[serde(default)]
+        user_profile: String,
+        #[serde(default)]
+        ai_persona: String,
+    },
+}
+
 const DEFAULT_SPEECH_SESSION_TIMEOUT_SECS: u64 = 20;
 
 /// Default confidence threshold shared by persisted settings and speech recognition.

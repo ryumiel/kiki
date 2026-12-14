@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/kiki-spatial",
     "crates/kiki-core",
     "crates/kiki-speech",
     "crates/kiki-dcs",
@@ -9,7 +10,6 @@ members = [
     "crates/kiki-vr",
     "crates/kiki-tools",
     "crates/kiki-cli",
-    "crates/kiki-memory",
     "crates/kiki-desktop",
     "crates/kiki-desktop-app",
     "crates/kiki-desktop-contracts",
@@ -17,6 +17,7 @@ members = [
     "crates/kiki-test-util",
 ]
 default-members = [
+    "crates/kiki-spatial",
     "crates/kiki-core",
     "crates/kiki-speech",
     "crates/kiki-dcs",
@@ -26,7 +27,6 @@ default-members = [
     "crates/kiki-vr",
     "crates/kiki-tools",
     "crates/kiki-cli",
-    "crates/kiki-memory",
     "crates/kiki-desktop",
     "crates/kiki-desktop-app",
     "crates/kiki-desktop-contracts",

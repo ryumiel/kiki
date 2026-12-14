@@ -200,11 +200,12 @@ Live access, model judgment and answer quality remain unverified.
 
 ### External Markdown memory
 
-Configure preference capture in the native application and operate the queue
-with `kiki-cli memory`. Stop the old worker, transfer its queue, and unset
-`KIKI_RIO_MEMORY_CONFIG` before starting a realtime Rio. The
-[external preference memory runbook](../docs/tools/kiki-cli-memory.md)
-covers migration and reverse transfer.
+Use the [General editor in Frontend or Integration](../docs/getting-started.md#edit-general-settings)
+to personalize the paired Rio. Both clients save directly to Rio. They no
+longer capture General preferences in the Markdown queue.
+
+Rio ignores the [retired preference configuration](../docs/tools/kiki-cli-memory.md).
+Existing queues remain on disk.
 
 ### Grok Realtime Voice
 
@@ -305,10 +306,99 @@ selection. A prefix selects one subtree. For a checkout, install Git with
 `--no-lazy-fetch` support on the host path. Rio requires that option to
 keep object reads local. Use an independent object store without linked
 directories, linked object files or Git alternates. Rio reads the local
-HEAD commit and ignores uncommitted edits. A `primary` entry only reserves
-a Git root. Duplicate or overlapping registrations fail startup. Replace
-the configuration file atomically and restart Rio to apply new registrations.
-Replacement withdraws the running registry.
+HEAD commit for ordinary Git sources and ignores uncommitted edits.
+Use a unique ID for each registration and at most one Primary. Rio warns
+once at startup about shared material, including nested roots and aliases.
+Use a main working directory or independent clone. Rio rejects linked
+worktrees and directory sources inside them. Existing linked registrations
+remain inactive with a diagnostic until you choose a supported root.
+Each ID keeps its own permissions. Disabling one leaves other registrations
+eligible. Removing an entry preserves its files and Git history. Keep the
+configuration in its own private directory outside source roots. Start with
+`{}` for an empty registry. Use one configuration path for all commands.
+
+See [Manage Rio sources](../docs/tools/kiki-rio-sources.md) to inspect
+and change registrations or edit a writable Secondary. Rio checks for
+registry replacements once a second. A replacement invalidates old results
+and may end an affected voice session.
+
+To recall long-term memories, add one entry to `sources` like this one.
+
+```json
+{ "id": "personal", "kind": "primary", "root": "/srv/personal", "branch": "main" }
+```
+
+Use a full checkout and supply the short local branch name. A missing
+branch setting keeps an old reservation unreadable. Leave out `activity` and
+`prefix` on Primary. Use a dedicated clone for writes. Edit independently in a separate clone or worktree.
+Rio asks Git for local commits at startup and each turn. A branch update
+takes effect next turn. In-flight replies use the original commit. A failed
+sync leaves the last verifiable local commit available within current grants
+and recovery limits. An unavailable branch prevents recall.
+
+Set `disabled` to `true` to retain a registration without access. The
+default is enabled. Set `permission` to `read_only` (default) or explicitly
+grant `read_write`. Lookup never writes. Only a writable, enabled Primary
+is eligible for autonomous maintenance. Preserve `rio-primary-pending.json`
+in the common Git directory during recovery. A pending correction or deletion suppresses
+stale Rio results, even offline or after restart. Other notes remain
+available under their own grants. Independent sources may still return
+their own copies on a fresh read. Rio sees external Git changes at normal
+sync boundaries. Rio never merges divergent branches. Keep `rio-memory-generation` in the same Git directory.
+A fresh clone cannot recover local
+unpublished changes.
+
+For [Supporting Tasks](../docs/specs/rio-memory-sources.md#supporting-tasks),
+set `"disable_maintenance": true` at the top of the Rio source registry
+to stop automatic changes while keeping explicit writes. Omit it to resume.
+To retain public completions for a client Activity, list its ID in
+`"retain_activity_outcomes": ["practice"]` at the same level. The default
+list is empty. Rio can summarize a useful public outcome from successful
+completion and its public purpose. It excludes private data and raw results.
+
+Try “I hope to fly mainly on weekends. What time is it?” After local completion,
+check the configured branch for a tentative plan. The conversation model
+selects durable evidence and proposes complete Markdown in one structured
+response per snapshot. It decides how to preserve your edits, consolidate
+notes and ask about material conflicts. Review its wording in Git history.
+Rio filters inputs, enforces permissions and budgets, and checks both the
+base and pending changes. It discards stale proposals and can reconsider
+fresh content. Rio commits accepted changes locally. Other hosts see them
+only after synchronization. During recovery a withdrawn line stays hidden.
+An affected note can wait while others proceed. No full scan is required.
+Unrelated unreadable, malformed or large files need no cleanup.
+
+Rio runs one job and coalesces one waiting batch. The eight-note, 32 KiB
+cumulative input and 30-second limits include Git work and apply per job.
+Larger repositories are supported. The next turn uses the latest local commit. Forgetting invalidates old results without banning fresh evidence.
+Explicit changes and voice take priority.
+
+For [explicit General changes](../docs/specs/rio-memory-sources.md#explicit-changes-in-general),
+set Primary to `read_write` on the checked-out branch of Rio's own full
+clone. You can also initialize a local repository without a remote. Try
+“Remember that I like blue boats”, “Change blue boats to green boats” and
+“Forget green boats” in successive turns. Check the local Git log and
+Markdown. No restart or remote access is required. Preserve the Git
+metadata, including `rio-primary-pending.json.lock` and private
+`refs/rio/pending/` references, for interruption recovery.
+
+For [optional sync](../docs/specs/rio-memory-sources.md#explicit-git-synchronization),
+configure one trusted `origin` with the same absolute path or network URL
+for fetch and push. Use noninteractive access. Transport uses an isolated
+Git configuration. Push shares **all committed history** on this branch,
+including previous versions of forgotten notes. Choose a private remote.
+
+- “Push my Memory repository” sends commits without forcing an update.
+- “Pull my Memory repository” only fast-forwards. Ask about new facts next turn.
+- “Sync my Memory repository” chooses the direction or reports no change.
+
+If both sides advanced, merge in your own workspace, publish a descendant
+of both tips and request another pull. You can fetch the Rio branch from
+its local clone into your workspace. Keep the Rio checkout clean and on
+the selected branch. Finish interrupted Git operations and preserve any
+unexpected edits before retrying. A failed sync leaves local commits usable.
+Older pending remote work is never pushed automatically. Check existing
+receipts and pending references before migrating an unfinished checkout.
 
 The example shows the defaults. Omit any limits to use their defaults.
 Calls include retries and follow-ups. Set `calls` to 3 for a shorter
@@ -343,7 +433,6 @@ for publication, dispatch and settlement.
 | Unpaired OpenAI or Grok, including managed OpenAI | Start with a pairing profile and enroll a native Frontend, or use **Run General Rio** in Frontend. |
 | `--connect-core` | Launch Integration with a verified relay and select its Core activity. |
 | `--mode training` | Start the Training-enabled OpenAI executable with a pairing profile and select **Flight Training** in the native Frontend. |
-| `kiki-rio memory`, `KIKI_RIO_MEMORY_CONFIG` | Transfer state and use [`kiki-cli memory`](../docs/tools/kiki-cli-memory.md). |
 | `kiki-rio flight-notes` | Transfer the retained records and use [`kiki-cli flight-notes`](../docs/tools/integration-flight-notes.md). |
 
 Default and `--isolated` still provide device-free deterministic fixtures.
@@ -466,6 +555,82 @@ See the [v3 protocol](../docs/ipc/rio-voice-v3.md) and
 
 CI checks formatting with `gofmt -l .` (empty output), builds and tests the module on
 Windows and macOS, and runs fresh race tests on macOS.
+
+### Agent-driven General conversations
+
+Build the [test driver](internal/voice/agent_harness_test.go) from
+`kiki-rio/`. It runs the Go voice service with an in-process shared v3
+attachment and a software playback sink. It exercises actual utterance
+admission, provider sessions, Memory tools and Supporting Tasks. Pairing,
+microphone capture and physical playback remain separate checks.
+
+```powershell
+go test -count=1 ./internal/voice -run '^TestAgent'
+go test -c -o "$env:TEMP/rio-agent.exe" ./internal/voice
+$env:RIO_AGENT = '1'
+& "$env:TEMP/rio-agent.exe" '-test.run=^TestRioAgent$' '-test.timeout=15m'
+```
+
+Keep the process open. Write one UTF-8 JSON object per line to stdin and
+read one reply per command. The Go runner prints its own final PASS or FAIL
+after shutdown. Check each reply's `ok` and `error` fields independently.
+This Windows example uses local speech synthesis and the keyless deterministic PCM
+fixture. The fixture exercises transport only.
+
+```jsonl
+{"command":"start","provider":"fixture"}
+{"command":"say","text":"What color is the lobby bench?"}
+{"command":"wait-idle"}
+{"command":"status"}
+{"command":"new-conversation"}
+{"command":"restart"}
+{"command":"stop"}
+```
+
+On any supported host, replace `text` with `pcm` containing base64-encoded
+24 kHz mono signed 16-bit little-endian samples without a WAV header.
+Limit input to 20 seconds or less. Windows text uses the default desktop
+voice and accepts up to 512 UTF-8 bytes. Check the pilot transcript for
+recognition errors.
+
+For a paid trial, **before launching** set `RIO_AGENT_LIVE=1` and configure
+the selected [provider](#protected-openai-and-grok-general). Use only
+synthetic data. Start with `{"command":"start","provider":"openai"}`
+or select `grok`. Live runs stay outside normal CI. Each process allows
+16 utterances, six session starts including restarts and new conversations,
+and 48 response or background model dispatches. Set spending limits on
+the provider account as well. Dispatch counts do not measure currency.
+
+Each process owns a fresh writable `primary` with a fictional station guide
+and a bare `remote`. Record both paths from the reply. A new conversation
+resets shared history. Restart rebuilds the service in process.
+`{"command":"switch-provider","provider":"grok"}` rebuilds it with the
+other adapter. All three keep the test repositories. Inspect them before
+stop or EOF removes them. After an operation failure, inspect Git before
+starting again. Never resend an uncertain write automatically.
+
+#### Memory trial
+
+1. Ask Rio to remember a fictional project name. Record the pilot and Rio
+   transcripts, tool names and statuses. Wait for idle after each turn.
+   `Busy` includes pending observation verification and queued maintenance.
+   `Maintenance` gives the last background outcome in this service and
+   `SyncPending` reflects maintenance awaiting a local revision.
+2. Inspect `git -C <primary> log -1 -p main` and the working files. Verify
+   that `git -C <remote> rev-parse main` stayed unchanged. A correction
+   or removal can end the operation with a content-free receipt and
+   `operation_ended: true`. Continue in the same conversation.
+3. Recall after a new conversation and restart. Correct, forget and search
+   without restarting or syncing between turns. Request a push and compare
+   both branch tips. Compare recall across providers.
+4. Mention a durable project decision naturally. Contrast it with a
+   one-off preference and an explicit request to avoid retention. Inspect
+   the resulting commits and record model selection separately from
+   whether Rio enforced permissions and committed the intended changes.
+5. Edit the guide in a separate clone of the temporary remote, commit
+   and push to its main branch. Request a pull, then ask about
+   the changed detail in a fresh conversation. Record provider failures,
+   ambiguous requests and skipped cases explicitly.
 
 ### Windows race detector
 

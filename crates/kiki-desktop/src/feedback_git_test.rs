@@ -1,6 +1,6 @@
 //! External steps run only in a disposable full checkout. No user Git configuration.
 use super::*;
-use crate::feedback;
+
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -65,10 +65,11 @@ fn verify(root: &Path, rev: &str, intake: &str, expected: &str) -> bool {
 #[ignore = "explicit feedback qualification requires Git with --no-lazy-fetch"]
 async fn feedback_git_publication_and_private_projection() {
     let temp = tempfile::tempdir().unwrap();
-    let mut draft = feedback::sample();
-    draft.observation.push_str(" $Id: original $");
-    let saved = feedback::save(&temp.path().join("local"), &draft).unwrap();
-    let id = &saved.record_id;
+    let id = "2b930ec948fe435ea88ed416e2830b07";
+    let original = format!("# Settings\n\nRecord: {id}\nCreated: 2026-12-12T03:04:05Z\n\n## Observation\n\nPanel went blank. $Id: original $\n");
+    let sha256 = digest(original.as_bytes());
+    let handoff = temp.path().join("handoff.md");
+    fs::write(&handoff, &original).unwrap();
     let intake = format!("inbox/{id}.md");
     let root = temp.path().join("source");
     fs::create_dir(&root).unwrap();
@@ -90,13 +91,13 @@ async fn feedback_git_publication_and_private_projection() {
     let first = source.observe().await.unwrap();
     assert_eq!(first.snapshot.commit, base);
     fs::create_dir(root.join("inbox")).unwrap();
-    fs::copy(&saved.path, root.join(&intake)).unwrap();
+    fs::copy(&handoff, root.join(&intake)).unwrap();
     let page = format!("Reported [{id}]({intake})\n");
     fs::write(root.join("page.md"), &page).unwrap();
     let binding = |base: &str| {
         format!(
             "base={base} source={id} {intake}={} page.md={}",
-            saved.sha256,
+            sha256,
             digest(page.as_bytes())
         )
     };
@@ -106,7 +107,7 @@ async fn feedback_git_publication_and_private_projection() {
     fs::write(&attributes, "inbox/*.md ident\n").unwrap();
     g(&["add", "--", &intake, "page.md"]);
     let converted = g(&["write-tree"]);
-    assert!(!verify(&root, &converted, &intake, &saved.sha256));
+    assert!(!verify(&root, &converted, &intake, &sha256));
     assert_eq!(g(&["rev-parse", "accepted"]), base);
     fs::write(attributes, "inbox/*.md -ident\n").unwrap();
     g(&["add", "--renormalize", "--", &intake]);
@@ -116,7 +117,7 @@ async fn feedback_git_publication_and_private_projection() {
         &format!("candidate={candidate}\n\n{}", binding(&base)),
     ]);
     let proposed = g(&["rev-parse", "HEAD"]);
-    assert!(verify(&root, &proposed, &intake, &saved.sha256));
+    assert!(verify(&root, &proposed, &intake, &sha256));
     assert!(verify(
         &root,
         &proposed,
@@ -128,7 +129,7 @@ async fn feedback_git_publication_and_private_projection() {
     let converted_blob = g(&["rev-parse", &format!("{converted}:{intake}")]);
     let original_blob = g(&["rev-parse", &format!("{proposed}:{intake}")]);
     g(&["replace", &converted_blob, &original_blob]);
-    assert!(!verify(&root, &converted, &intake, &saved.sha256));
+    assert!(!verify(&root, &converted, &intake, &sha256));
     let accepted = "refs/heads/accepted";
     assert!(!g(&["worktree", "list", "--porcelain"]).contains(accepted));
     assert_eq!(
@@ -142,10 +143,10 @@ async fn feedback_git_publication_and_private_projection() {
     g(&["update-ref", "--no-deref", accepted, &proposed, &base]);
     let observed = g(&["rev-parse", "--verify", accepted]);
     assert_eq!(observed, proposed);
-    assert!(verify(&root, &observed, &intake, &saved.sha256));
+    assert!(verify(&root, &observed, &intake, &sha256));
     // Reconciliation reads the accepted original, even after the working copy changes.
     fs::write(root.join(&intake), "different").unwrap();
-    assert!(verify(&root, accepted, &intake, &saved.sha256));
+    assert!(verify(&root, accepted, &intake, &sha256));
     assert!(!verify(&root, accepted, &intake, &digest(b"different")));
     assert_ne!(candidate, digest(binding(&proposed).as_bytes()));
     assert_eq!(g(&["rev-list", "--count", accepted, "--", &intake]), "1");
@@ -190,5 +191,5 @@ async fn feedback_git_publication_and_private_projection() {
     .success());
     assert_eq!(source.observe().await.unwrap().text, "user edit\n");
     assert_eq!(fs::read_to_string(root.join(&intake)).unwrap(), "different");
-    assert_eq!(digest(&fs::read(saved.path).unwrap()), saved.sha256);
+    assert_eq!(digest(&fs::read(handoff).unwrap()), sha256);
 }
