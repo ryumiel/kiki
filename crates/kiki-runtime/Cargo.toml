@@ -12,6 +12,7 @@ desktop-lifecycle-test = []
 vosk-recognition = ["kiki-speech/vosk-recognition"]
 
 [dependencies]
+kiki-spatial = { path = "../kiki-spatial" }
 kiki-desktop-contracts = { workspace = true }
 # Always included (no native C libs)
 kiki-core = { path = "../kiki-core" }

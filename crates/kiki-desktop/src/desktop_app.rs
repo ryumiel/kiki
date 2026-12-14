@@ -448,6 +448,11 @@ fn run_product_with_runtime(
         None
     };
     kiki_runtime::logging::init_logging();
+    // Only the admitted primary owns the optional worker for the app lifetime.
+    #[cfg(windows)]
+    let _spatial = integration
+        .as_ref()
+        .and_then(|_| kiki_runtime::spatial::start());
     let integration_setup = integration.clone();
     let _runtime_context = runtime.enter();
     let bootstrap = BootstrapState::fixed(role, &paths)?;

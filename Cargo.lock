@@ -3697,6 +3697,7 @@ dependencies = [
  "kiki-core",
  "kiki-dcs",
  "kiki-desktop-contracts",
+ "kiki-spatial",
  "kiki-speech",
  "kiki-test-util",
  "kiki-vr",
@@ -3718,6 +3719,15 @@ dependencies = [
  "tokio-tungstenite",
  "uuid",
  "winapi",
+ "windows 0.58.0",
+]
+
+[[package]]
+name = "kiki-spatial"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "uuid",
  "windows 0.58.0",
 ]
 
