@@ -431,6 +431,8 @@ type voiceOperation struct {
 type generation struct {
 	maintenanceRef         memoryReference
 	baseCallHandled        bool
+	spatialUtterance       int
+	spatialOperation       string
 	feedback               *feedbackAdmission
 	generalExchange        uint64
 	memory                 *memoryTurn
@@ -2703,6 +2705,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	if g == nil {
 		g = s.reserveGeneration(in.token, p)
 	}
+	g.spatialUtterance, g.spatialOperation = in.utterance, s.state.id
 	if dcs != nil && dcs.catalog != nil {
 		g.activityBound = true
 		g.activityRevision, g.activityCore, g.activityPublication = dcs.catalog.revision, dcs.catalog.core, dcs.catalog.publication

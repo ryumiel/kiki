@@ -2399,6 +2399,11 @@ impl Peer {
                 radio: None,
             };
         }
+        if lease.epochs.is_empty() {
+            if let Some(connection) = self.socket.protected() {
+                connection.pin_spatial_focus(&lease.operation, lease.utterance);
+            }
+        }
         lease.epochs.push(edge.id);
         lease.last_press = press.clone();
         self.capture = Some(Capture {
