@@ -61,7 +61,7 @@ func TestSpatialObservationRoundTrip(t *testing.T) {
 			f.provider(responseCreated("spatial-response", offered["metadata"].(object)["turn"].(string)))
 			p.reply(7)
 			f.provider(object{"type": "response.done", "response": object{"id": "spatial-response", "status": "completed", "output": []object{{"id": "selection", "type": "function_call", "status": "completed", "call_id": "spatial-call", "name": "read_selected_object", "arguments": "{}"}}}})
-			f.provider(savedProgramFinal("spatial-input", "Where is the selected object?", -.1))
+			f.provider(savedProgramFinal("spatial-input", "Where is my laptop?", -.1))
 			call := fixtureReadUntil(p, "capability_invoke", nil)
 			if !reflect.DeepEqual(call["arguments"], object{"operation_id": op, "utterance_id": float64(1)}) {
 				t.Fatal(call)
