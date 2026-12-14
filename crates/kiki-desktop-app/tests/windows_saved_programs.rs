@@ -587,7 +587,52 @@ fn opt_in_definition_edits_and_deadlines_gate_spawn() {
 }
 
 #[test]
-fn invalid_inputs_and_changed_or_unsupported_targets_never_spawn() {
+fn saved_program_runs_after_in_place_content_change() {
+    use std::io::Write;
+
+    assert_updated_program_runs(|fixture| {
+        // Append to the image without replacing the file or changing its code.
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&fixture.executable)
+            .unwrap()
+            .write_all(b"updated")
+            .unwrap();
+    });
+}
+
+#[test]
+fn saved_program_runs_after_same_path_replacement() {
+    assert_updated_program_runs(|fixture| {
+        let previous = fixture.root.join("previous.exe");
+        fs::rename(&fixture.executable, &previous).unwrap();
+        fs::copy(previous, &fixture.executable).unwrap();
+    });
+}
+
+fn assert_updated_program_runs(update: impl FnOnce(&Fixture)) {
+    let fixture = Fixture::new();
+    let mut programs = SavedPrograms::default();
+    programs
+        .save(
+            ID.into(),
+            fixture.definition(SuccessProof::Completed, false, 0),
+        )
+        .unwrap();
+    let prepared = programs.prepare(ID, &Map::new()).unwrap();
+    update(&fixture);
+    assert_eq!(
+        programs
+            .launch(prepared, deadline(), || true)
+            .unwrap()
+            .observe(),
+        ProgramOutcome::Confirmed(SuccessProof::Completed)
+    );
+    assert_eq!(fixture.starts(), 1);
+}
+
+#[test]
+fn invalid_inputs_and_missing_or_unsupported_targets_never_spawn() {
     let fixture = Fixture::new();
     let mut definition = fixture.definition(SuccessProof::Completed, false, 0);
     definition.arguments.extend([
@@ -624,10 +669,9 @@ fn invalid_inputs_and_changed_or_unsupported_targets_never_spawn() {
 
     let prepared = programs.prepare(ID, &inputs(json!({"count": 1}))).unwrap();
     fs::rename(&fixture.executable, fixture.root.join("old.exe")).unwrap();
-    fs::copy(fixture.root.join("old.exe"), &fixture.executable).unwrap();
     assert_eq!(
         programs.launch(prepared, deadline(), || true).err(),
-        Some(ProgramError::TargetChanged)
+        Some(ProgramError::TargetUnavailable)
     );
     for target in [
         "probe.exe",

@@ -1286,11 +1286,13 @@ inputs to separate argument slots. For example:
 ```
 
 The example assumes the chosen program supports `--` as an option terminator.
-The provider validates the configuration, selected file identity and input
-values before process creation. It runs the local executable under its current
-Windows user, passing the arguments separately. A changed local file or saved
-definition makes the published invocation unavailable until the provider
-reloads it. Individual commands opt in explicitly. Named types are `string`,
+See [Windows program approval](../specs/shared-rio-conversation.md#status-queries-and-custom-commands)
+for what happens when the executable changes or moves.
+
+The provider validates the configuration, path and input values before process
+creation and passes arguments separately. A changed saved definition makes the
+published invocation unavailable until the provider reloads it.
+Individual commands opt in explicitly. Named types are `string`,
 `boolean`, `number` and `integer`. The per-command `feedback` can replace
 the file's default with `spoken`, a preset `sound` or `quiet`.
 
