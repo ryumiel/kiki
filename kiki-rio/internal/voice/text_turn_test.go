@@ -186,6 +186,10 @@ func TestOpenAITextTurn(t *testing.T) {
 					send(object{"type": "response.function_call_arguments.done", "response_id": "response", "item_id": "item", "call_id": callID, "arguments": item["arguments"]})
 				}
 				send(object{"type": "response.output_item.done", "response_id": "response", "item": item})
+				if mode == "wrong argument call" {
+					// The item contradicts the arguments' call ID, so Rio can close now.
+					break
+				}
 				response := textTerminal(item)
 				response["metadata"] = req["metadata"]
 				switch mode {
@@ -204,6 +208,12 @@ func TestOpenAITextTurn(t *testing.T) {
 				}
 			}
 			err := <-done
+			if mode == "wrong argument call" {
+				if err != errTextInvalid || reply.Call != nil {
+					t.Fatalf("conflicting call IDs: got err %v, call %v, want errTextInvalid and no call", err, reply.Call)
+				}
+				return
+			}
 			if strings.HasPrefix(mode, "wrong") {
 				if err == nil {
 					t.Fatal("accepted unrelated terminal")
