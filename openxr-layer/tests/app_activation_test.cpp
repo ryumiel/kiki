@@ -83,6 +83,30 @@ int main() {
     std::fputs("invalid layer input must fail before forwarding\n", stderr);
     return 1;
   }
+  spatial::SceneSpaces spaces;
+  auto local = reinterpret_cast<XrSpace>(1);
+  auto view = reinterpret_cast<XrSpace>(2);
+  spaces.remember(local, XR_REFERENCE_SPACE_TYPE_LOCAL);
+  spaces.remember(view, XR_REFERENCE_SPACE_TYPE_VIEW);
+  if (!spaces.accepts(local) || spaces.accepts(view)) return 1;
+  spaces.stable.erase(local);
+  if (spaces.accepts(local)) return 1;
+  auto right = reinterpret_cast<XrSwapchain>(1);
+  auto left = reinterpret_cast<XrSwapchain>(2);
+  if (spatial::submittedEye(left, right, left) != 1 ||
+      spatial::submittedEye(right, right, left) != 0 ||
+      spatial::submittedEye({}, right, left) != -1) return 1;
+  spatial::ImageQueue queue;
+  for (int i = 0; i < 20; ++i) {
+    if (!queue.push(2) || queue.ready() != -1) return 1;
+    queue.waited = true;
+    if (!queue.push(0) || queue.ready() != 2) return 1;
+    queue.pop();
+    if (queue.ready() != -1) return 1;
+    queue.waited = true;
+    if (queue.ready() != 0) return 1;
+    queue.pop();
+  }
   spatial::OriginBarrier origin;
   XrEventDataReferenceSpaceChangePending change{
       XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING};

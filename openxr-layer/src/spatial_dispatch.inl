@@ -44,12 +44,11 @@ XrResult XRAPI_CALL acquireImage(XrSwapchain c,
     update([&](Session& s) {
       for (auto& e : s.eyes)
         if (e.chain == c) {
-          if (e.index >= 0 || *index >= e.images.size()) {
+          if (*index >= e.images.size() || !e.acquired.push(*index)) {
+            s.invalidate();
             s.broken = true;
             return;
           }
-          e.index = int(*index);
-          e.waited = false;
         }
     });
   return rc;
@@ -60,7 +59,7 @@ XrResult XRAPI_CALL waitImage(XrSwapchain c,
   if (rc == XR_SUCCESS)
     update([&](Session& s) {
       for (auto& e : s.eyes)
-        if (e.chain == c) e.waited = true;
+        if (e.chain == c) e.acquired.waited = true;
     });
   return rc;
 }
@@ -70,12 +69,39 @@ XrResult XRAPI_CALL releaseImage(XrSwapchain c,
     for (int i = 0; i < 2; i++)
       if (s.eyes[i].chain == c) {
         s.capture(i);
-        s.eyes[i].index = -1;
-        s.eyes[i].waited = false;
       }
   });
   auto rc = releaseNext.load()(c, info);
-  if (rc != XR_SUCCESS) update([](Session& s) { s.invalidate(); });
+  update([&](Session& s) {
+    for (auto& e : s.eyes)
+      if (e.chain == c) {
+        if (XR_SUCCEEDED(rc)) e.acquired.pop();
+        else s.invalidate();
+      }
+  });
+  return rc;
+}
+XrResult XRAPI_CALL createSceneSpace(XrSession session,
+                                     const XrReferenceSpaceCreateInfo* info,
+                                     XrSpace* out) {
+  auto rc = createSpaceNext.load()(session, info, out);
+  if (XR_SUCCEEDED(rc) && info && out)
+    update([&](Session& s) {
+      if (s.session == session) s.scene.remember(*out, info->referenceSpaceType);
+    });
+  return rc;
+}
+XrResult XRAPI_CALL destroySceneSpace(XrSpace space) {
+  auto rc = destroySpaceNext.load()(space);
+  if (XR_SUCCEEDED(rc))
+    update([&](Session& s) {
+      if (!s.scene.stable.erase(space)) return;
+      if (s.locatedSpace == space) s.located = 0;
+      if (s.space == space) {
+        s.space = {};
+        s.invalidate();
+      }
+    });
   return rc;
 }
 XrResult XRAPI_CALL locateViews(XrSession session, const XrViewLocateInfo* info,
@@ -126,6 +152,8 @@ void intercept(XrInstance instance, const char* name,
   hook("xrAcquireSwapchainImage", acquireNext, acquireImage);
   hook("xrWaitSwapchainImage", waitNext, waitImage);
   hook("xrReleaseSwapchainImage", releaseNext, releaseImage);
+  hook("xrCreateReferenceSpace", createSpaceNext, createSceneSpace);
+  hook("xrDestroySpace", destroySpaceNext, destroySceneSpace);
   hook("xrLocateViews", locateNext, locateViews);
   hook("xrPollEvent", pollNext, pollEvent);
 }

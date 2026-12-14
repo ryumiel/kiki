@@ -1,5 +1,7 @@
 #pragma once
 #include <memory>
+#include <array>
+#include <unordered_set>
 
 #include "pch.h"
 
@@ -12,6 +14,41 @@ inline bool supported(const XrSwapchainCreateInfo& info) noexcept {
          !info.createFlags && (info.usageFlags & XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT) &&
          info.format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
 }
+// Only spaces created for this session with a fixed origin are eligible.
+struct SceneSpaces {
+  std::unordered_set<XrSpace> stable;
+  void remember(XrSpace space, XrReferenceSpaceType type) {
+    if (type == XR_REFERENCE_SPACE_TYPE_LOCAL || type == XR_REFERENCE_SPACE_TYPE_STAGE)
+      stable.insert(space);
+  }
+  bool accepts(XrSpace space) const { return stable.count(space) != 0; }
+};
+
+// Acquisition order is independent of image index. A successful wait
+// applies to the oldest unreleased acquisition, even after another acquire.
+struct ImageQueue {
+  std::array<uint32_t, 16> indices{};
+  size_t first = 0, count = 0;
+  bool waited = false;
+  bool push(uint32_t index) {
+    if (count == indices.size()) return false;
+    indices[(first + count++) % indices.size()] = index;
+    return true;
+  }
+  int ready() const { return waited && count ? int(indices[first]) : -1; }
+  void pop() {
+    if (!count) return;
+    first = (first + 1) % indices.size();
+    --count;
+    waited = false;
+  }
+};
+
+inline int submittedEye(XrSwapchain chain, XrSwapchain first, XrSwapchain second) {
+  if (!chain) return -1;
+  return chain == first ? 0 : chain == second ? 1 : -1;
+}
+
 // Drop projections from the old origin until all announced changes apply.
 struct OriginBarrier {
   XrTime until = 0;

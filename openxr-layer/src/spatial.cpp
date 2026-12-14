@@ -55,8 +55,8 @@ struct Slot {
 struct Eye {
   XrSwapchain chain{};
   std::vector<XrSwapchainImageD3D11KHR> images;
-  int index = -1;
-  bool waited = false, released = false;
+  ImageQueue acquired;
+  bool released = false;
 };
 static void checked(HRESULT hr) {
   if (FAILED(hr)) throw std::runtime_error("spatial D3D11");
@@ -83,6 +83,8 @@ static std::atomic<PFN_xrDestroySwapchain> destroyNext;
 static std::atomic<PFN_xrAcquireSwapchainImage> acquireNext;
 static std::atomic<PFN_xrWaitSwapchainImage> waitNext;
 static std::atomic<PFN_xrReleaseSwapchainImage> releaseNext;
+static std::atomic<PFN_xrCreateReferenceSpace> createSpaceNext;
+static std::atomic<PFN_xrDestroySpace> destroySpaceNext;
 static std::atomic<PFN_xrLocateViews> locateNext;
 static std::atomic<PFN_xrPollEvent> pollNext;
 
@@ -103,6 +105,7 @@ struct Session {
   ComPtr<ID3D11ComputeShader> shader;
   std::array<Slot, 3> slots;
   Eye eyes[2];
+  SceneSpaces scene;
   OriginBarrier origin;
   XrTime located = 0;
   XrSpace space{}, locatedSpace{};
@@ -190,12 +193,13 @@ void main(uint3 p:SV_DispatchThreadID){
   }
   void capture(int i) {
     Eye& eye = eyes[i];
-    if (!eye.waited || eye.index < 0 || eye.released) {
+    const int index = eye.acquired.ready();
+    if (index < 0 || eye.released) {
       invalidate();
       return;
     }
     eye.released = true;
-    auto* tex = eye.images[eye.index].texture;
+    auto* tex = eye.images[index].texture;
     auto tick = GetTickCount64();
     if (!writing && tick - lastCapture >= 95) {
       for (auto& s : slots)
@@ -265,7 +269,7 @@ void main(uint3 p:SV_DispatchThreadID){
         layer = reinterpret_cast<const XrCompositionLayerProjection*>(h);
       }
     if (!origin.accepts(app->displayTime) || !layer || !layer->space || layer->viewCount != 2 || !layer->views ||
-        layer->space != locatedSpace || app->displayTime != located ||
+        !scene.accepts(layer->space) || layer->space != locatedSpace || app->displayTime != located ||
         !located) {
       invalidate();
       return hud;
@@ -280,7 +284,8 @@ void main(uint3 p:SV_DispatchThreadID){
       const auto& view = layer->views[i];
       auto& part = view.subImage;
       auto rect = part.imageRect;
-      if (!eyes[i].released || part.swapchain != eyes[i].chain ||
+      const int slot = submittedEye(part.swapchain, eyes[0].chain, eyes[1].chain);
+      if (slot < 0 || !eyes[slot].released ||
           part.imageArrayIndex || rect.offset.x || rect.offset.y ||
           rect.extent.width != 1280 || rect.extent.height != 768) {
         invalidate();
@@ -313,7 +318,7 @@ void main(uint3 p:SV_DispatchThreadID){
           return hud;
         }
       memcpy(h.eyes[i], vals, sizeof vals);
-      eyes[i].released = false;
+      eyes[slot].released = false;
     }
     if (InterlockedCompareExchange(&box->lock, 1, 0) == 0) {
       if (reset) {
@@ -330,6 +335,9 @@ void main(uint3 p:SV_DispatchThreadID){
     h.epoch = epoch;
     harvest();
     if (writing && writing->mask == 3) {
+      // Readback textures were filled by creation slot, poses by projection eye.
+      if (layer->views[0].subImage.swapchain == eyes[1].chain)
+        std::swap(writing->host[0], writing->host[1]);
       h.tick = lastCapture = writing->header.tick;
       writing->header = h;
       writing->queued = true;
