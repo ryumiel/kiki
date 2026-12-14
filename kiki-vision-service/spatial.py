@@ -111,13 +111,12 @@ class Objects:
         self.tracks = {k: v for k, v in self.tracks.items() if t - v[3] <= 30000}
         proposals = []
         for label, p, desc, confidence, dist, support in candidates:
-            nearby = [
-                (np.linalg.norm(p - q), i, float((desc * d).sum()))
+            matches = [
+                i
                 for i, (c, q, d, _) in self.tracks.items()
-                if c == label and np.linalg.norm(p - q) < 0.16
+                if c == label and np.linalg.norm(p - q) < 0.16 and (desc * d).sum() > 0.5
             ]
-            matches = [i for _, i, corr in nearby if corr > 0.5]
-            if nearby and len(matches) != 1:
+            if len(matches) > 1:
                 continue
             proposals.append(
                 (
@@ -137,12 +136,18 @@ class Objects:
                     continue
                 p = 0.7 * self.tracks[i][1] + 0.3 * p
             else:
-                if len(self.tracks) >= 64:
-                    continue
                 i = self.next_id
                 self.next_id += 1
             self.tracks[i] = (label, p, desc, t)
             result.append((i, label, *p, confidence, dist, support))
+        # Finish matching the whole frame before evicting unseen history.
+        # At most eight current observations can arrive in one packet.
+        if len(self.tracks) > 64:
+            visible = {item[0] for item in result}
+            unseen = (i for i in self.tracks if i not in visible)
+            oldest = sorted(unseen, key=lambda i: self.tracks[i][3])
+            for i in oldest[: len(self.tracks) - 64]:
+                del self.tracks[i]
         return result
 
 

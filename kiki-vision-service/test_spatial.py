@@ -94,6 +94,28 @@ class TestStereo(unittest.TestCase):
                 thread.join(2)
                 self.assertFalse(thread.is_alive())
 
+    def test_nearby_distinct_objects_remain_visible(self):
+        state = Objects()
+        first = (41, np.zeros(3), np.array([1.0, 0.0]), 0.9, 0.1, 12)
+        second = (41, np.array([0.1, 0, 0]), np.array([0.0, 1.0]), 0.9, 0.1, 12)
+        state.observe(1, [first])
+        for t in (2, 3):
+            self.assertEqual([o[0] for o in state.observe(t, [first, second])], [1, 2])
+
+    def test_full_history_retains_current_matches_even_when_seen_last(self):
+        state = Objects()
+
+        def obs(x):
+            return (41, np.array([x, 0, 0]), np.ones(1), 0.9, 0.1, 12)
+
+        for frame in range(8):
+            state.observe(frame, [obs(frame * 8 + i) for i in range(8)])
+        current = state.observe(8, [obs(64), obs(0)])
+        self.assertEqual([o[0] for o in current], [65, 1])
+        self.assertEqual(len(state.tracks), 64)
+        self.assertNotIn(2, state.tracks)
+        self.assertIn(65, state.tracks)
+
     def test_ambiguity_motion_and_expiry(self):
         state = Objects()
 
