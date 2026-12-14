@@ -1286,11 +1286,16 @@ inputs to separate argument slots. For example:
 ```
 
 The example assumes the chosen program supports `--` as an option terminator.
-The provider validates the configuration, selected file identity and input
-values before process creation. It runs the local executable under its current
-Windows user, passing the arguments separately. A changed local file or saved
-definition makes the published invocation unavailable until the provider
-reloads it. Individual commands opt in explicitly. Named types are `string`,
+Approval covers the registered executable path. Each authorized request runs
+the executable currently at that path, even after an in-place edit or file
+replacement. Anyone who can replace the file can change what Kiki runs under
+the current Windows account. If the path is missing, launch fails. The
+user must register the new path before Kiki can use it.
+
+The provider validates the configuration, path and input values before process
+creation and passes arguments separately. A changed saved definition makes the
+published invocation unavailable until the provider reloads it.
+Individual commands opt in explicitly. Named types are `string`,
 `boolean`, `number` and `integer`. The per-command `feedback` can replace
 the file's default with `spoken`, a preset `sound` or `quiet`.
 

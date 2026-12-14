@@ -1,11 +1,9 @@
 //! Windows provider-side preparation and execution for locally saved programs.
 
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs::{File, OpenOptions},
-    io::{self, Read},
     os::windows::{
         ffi::OsStrExt,
         fs::{MetadataExt, OpenOptionsExt},
@@ -22,9 +20,8 @@ use windows::{
     Win32::{
         Foundation::{HANDLE, WAIT_OBJECT_0},
         Storage::FileSystem::{
-            GetDriveTypeW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
-            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_SHARE_READ, FILE_SHARE_WRITE,
+            GetDriveTypeW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
         },
         System::Threading::{WaitForSingleObject, CREATE_NO_WINDOW},
     },
@@ -90,21 +87,16 @@ pub(super) struct LocalProgram {
     pub(super) success: SuccessProof,
 }
 
-struct Registration {
-    definition: LocalProgram,
-    fingerprint: Fingerprint,
-}
-
 #[derive(Default)]
 pub(super) struct SavedPrograms {
-    registrations: HashMap<String, Arc<Registration>>,
+    registrations: HashMap<String, Arc<LocalProgram>>,
 }
 
 /// This value is consumed once. The caller owns authenticated attachment and
 /// call-ID checks before preparing it, and dispatch approval before launch.
 pub(super) struct PreparedProgram {
     id: String,
-    registration: Arc<Registration>,
+    registration: Arc<LocalProgram>,
     argv: Vec<String>,
 }
 
@@ -118,14 +110,8 @@ impl SavedPrograms {
         if !valid_identifier(&id) || !valid_slots(&definition.arguments) {
             return Err(ProgramError::InvalidDefinition);
         }
-        let fingerprint = PinnedExecutable::open(&definition.executable)?.fingerprint()?;
-        self.registrations.insert(
-            id,
-            Arc::new(Registration {
-                definition,
-                fingerprint,
-            }),
-        );
+        PinnedExecutable::open(&definition.executable)?;
+        self.registrations.insert(id, Arc::new(definition));
         Ok(())
     }
 
@@ -137,9 +123,9 @@ impl SavedPrograms {
         let registration = self
             .registrations
             .get(id)
-            .filter(|entry| entry.definition.allow_paired_invocation)
+            .filter(|entry| entry.allow_paired_invocation)
             .ok_or(ProgramError::Unavailable)?;
-        let argv = render_arguments(&registration.definition, inputs)?;
+        let argv = render_arguments(registration, inputs)?;
         Ok(PreparedProgram {
             id: id.to_owned(),
             registration: Arc::clone(registration),
@@ -156,17 +142,13 @@ impl SavedPrograms {
         deadline: Instant,
         may_launch: impl FnOnce() -> bool,
     ) -> Result<ProgramInvocation, ProgramError> {
-        let current = self
+        let definition = self
             .registrations
             .get(&prepared.id)
             .filter(|entry| Arc::ptr_eq(entry, &prepared.registration))
             .ok_or(ProgramError::DefinitionChanged)?;
         check_deadline(deadline)?;
-        let definition = &current.definition;
-        let mut target = PinnedExecutable::open(&definition.executable)?;
-        if target.fingerprint()? != current.fingerprint {
-            return Err(ProgramError::TargetChanged);
-        }
+        let target = PinnedExecutable::open(&definition.executable)?;
         let mut command = Command::new(&target.path);
         command
             .current_dir(
@@ -346,17 +328,10 @@ impl InputType {
     }
 }
 
-#[derive(Eq, PartialEq)]
-struct Fingerprint {
-    volume: u32,
-    file_index: (u32, u32),
-    digest: [u8; 32],
-}
-
 struct PinnedExecutable {
     path: PathBuf,
     _directories: Vec<File>,
-    file: File,
+    _file: File,
 }
 
 impl PinnedExecutable {
@@ -375,22 +350,7 @@ impl PinnedExecutable {
         Ok(Self {
             path,
             _directories: directories,
-            file,
-        })
-    }
-
-    fn fingerprint(&mut self) -> Result<Fingerprint, ProgramError> {
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        // SAFETY: the live file owns its handle and info is a valid out parameter.
-        unsafe { GetFileInformationByHandle(HANDLE(self.file.as_raw_handle()), &mut info) }
-            .map_err(|_| ProgramError::TargetUnavailable)?;
-        let mut digest = Sha256::new();
-        io::copy(&mut Read::by_ref(&mut self.file), &mut digest)
-            .map_err(|_| ProgramError::TargetUnavailable)?;
-        Ok(Fingerprint {
-            volume: info.dwVolumeSerialNumber,
-            file_index: (info.nFileIndexHigh, info.nFileIndexLow),
-            digest: digest.finalize().into(),
+            _file: file,
         })
     }
 }
