@@ -975,6 +975,19 @@ func TestExplicitMemoryMultiline(t *testing.T) {
 	}
 }
 
+func TestExplicitMemorySingleLineSpace(t *testing.T) {
+	r, _ := changeFixture(t)
+	root := r.Sources[0].Root
+	memoryWrite(t, filepath.Join(root, "guide.md"), "# Trip\nEast gate opens\nEast gateway stays closed\n")
+	memoryGit(t, root, "commit", "-am", "similar single lines")
+	memoryGit(t, root, "push", "origin", "main")
+	j := admittedJob(t, r, "single-line")
+	const args = `{"action":"correct","original":"East gate ","text":"West gate "}`
+	if got := j.apply(t.Context(), args); got != changeCommitted || memoryGit(t, root, "show", "main:guide.md") != "# Trip\nWest gate opens\nEast gateway stays closed" {
+		t.Fatal(got)
+	}
+}
+
 func TestExplicitMemoryIndentedMultiline(t *testing.T) {
 	const original = "  East gate\n  Blue pass"
 	const args = `{"action":"correct","original":"  East gate\n  Blue pass","text":"  West gate\n  Green pass"}`

@@ -93,9 +93,12 @@ func (j *memoryJob) passage(ctx context.Context, e memoryEdit) (memoryHit, error
 	}
 	// Without a citation, use the ordinary bounded Primary lookup. A
 	// partial list alone cannot establish that only one passage fits.
-	query, _, _ := strings.Cut(e.Original, "\n")
-	// Search compares trimmed lines. Keep the original bytes for verification.
-	args, _ := json.Marshal(object{"source": j.source.ID, "query": strings.TrimSpace(query)})
+	query, _, multiline := strings.Cut(e.Original, "\n")
+	if multiline {
+		// Search compares trimmed lines. Verify the full literal below.
+		query = strings.TrimSpace(query)
+	}
+	args, _ := json.Marshal(object{"source": j.source.ID, "query": query})
 	result := j.lookup.call(ctx, "memory_search", string(args))
 	if !j.lookup.verifyReply(ctx, result) || result["partial"] == true {
 		return memoryHit{}, errMemory
