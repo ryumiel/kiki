@@ -43,8 +43,11 @@ func (s grokSetup) grokText(ctx context.Context, turn textRequest) (object, erro
 		return nil, errTextUnavailable
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxLine+1))
+	if err != nil {
+		return nil, errTextUnavailable
+	}
 	var result object
-	if err != nil || !textJSON(data) || json.Unmarshal(data, &result) != nil {
+	if !textJSON(data) || json.Unmarshal(data, &result) != nil {
 		return nil, errTextInvalid
 	}
 	return result, nil
