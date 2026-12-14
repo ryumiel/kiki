@@ -28,10 +28,10 @@ type memoryHit struct {
 }
 
 type memoryReference struct {
-	source      *memorySource
-	generation  string
-	destination string
-	revision    string
+	source     *memorySource
+	generation string
+	repository string
+	revision   string
 }
 
 func (ref memoryReference) valid() bool {
@@ -95,11 +95,9 @@ func (r *memoryRegistry) snapshot(parent context.Context, activity string, start
 					}
 				}
 			}
-			if dest, e := s.destination(ctx); e == nil {
-				ref.destination = s.repositoryKey(dest)
-				if !startup && err == nil && !s.unblocked() {
-					ref.reconcileSynced(ctx, dest)
-				}
+			ref.repository = s.repositoryKey("")
+			if err == nil && !s.unblocked() {
+				ref.reconcileSynced(ctx)
 			}
 		}
 		if err == nil && ref.valid() {

@@ -104,5 +104,5 @@ Rio refuses edits when it cannot preserve the original file access rules.
 Use your local editor to preserve custom permissions. If a revision or hash
 check fails, inspect both the registry and file before retrying. Restore
 unwanted content changes from your backup. If a crash leaves an empty
-`.lock` directory beside the registry, verify no source command is running
+`.lock` directory beside the registry, stop Rio and verify that no source command or Git writer is running
 before removing that directory.

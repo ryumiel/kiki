@@ -25,7 +25,7 @@ type observation struct {
 
 func primaryReference(pins memorySnapshot) memoryReference {
 	for src, ref := range pins {
-		if src.primary != nil && ref.destination != "" && !src.registry.DisableMaintenance {
+		if src.primary != nil && ref.repository != "" && !src.registry.DisableMaintenance {
 			return ref
 		}
 	}
@@ -199,7 +199,7 @@ func (s *voiceService) scheduleObservation(ref memoryReference, o observation, a
 
 func (s *voiceService) scheduleBefore(ref memoryReference, o observation, activity context.Context, deadline time.Time, cost int) bool {
 	src := ref.source
-	if src == nil || src.registry != s.memory || src.registry.DisableMaintenance || !src.maintainable() || !ref.valid() || ref.destination == "" {
+	if src == nil || src.registry != s.memory || src.registry.DisableMaintenance || !src.maintainable() || !ref.valid() || ref.repository == "" {
 		return false
 	}
 	m := &s.maintenance
@@ -252,7 +252,7 @@ func (s *voiceService) scheduleBefore(ref memoryReference, o observation, activi
 	return true
 }
 
-// A remote publication is not a local sync. Only carry waiting evidence
+// A turn can be pinned before the local commit. Only carry waiting evidence
 // across our exact confirmed commit, never across someone else's edit.
 func (s *voiceService) resumeMaintenance(ref memoryReference) { s.reconcileSnapshot(ref, true) }
 
@@ -420,13 +420,13 @@ func (s *voiceService) finishMaintenance(r maintenanceResult) {
 				delete(m.conflicts, topic)
 			}
 		}
-		if r.commit != "" && r.status != changePublished {
-			// The push process started, but cancellation raced its receipt.
+		if r.commit != "" && r.status != changeCommitted {
+			// The local checkout process started, but cancellation raced its receipt.
 			// Keep independent work for the matching sync within its own expiry.
 			m.awaiting, m.recovery = r.commit, r.batch.job
 			m.uncertainUntil, _ = r.batch.ctx.Deadline()
 		}
-		if r.status == changePublished {
+		if r.status == changeCommitted {
 			m.recovery = ""
 			m.awaiting = r.commit
 			for _, topic := range r.batch.resolved {
@@ -512,7 +512,7 @@ func (b *maintenanceBatch) evaluate() (string, string) {
 	if len(b.notes) == 0 || len(b.notes) > maintenanceNotes || limit <= 0 {
 		return changeHeld, ""
 	}
-	j := memoryJob{source: s, base: ref.revision, generation: ref.generation, repository: ref.destination}
+	j := memoryJob{source: s, base: ref.revision, generation: ref.generation, repository: ref.repository}
 	digest := memoryDigest(evidence...)
 	j.id = memoryDigest("maintenance", j.repository, s.Branch, j.base, j.generation, digest)
 	b.job = j.id
@@ -534,8 +534,7 @@ func (b *maintenanceBatch) evaluate() (string, string) {
 		return changeHeld, ""
 	}
 	defer db.Close()
-	dest, err := s.destination(ctx)
-	if err != nil || s.repositoryKey(dest) != j.repository || !j.live(ctx) {
+	if s.repositoryKey("") != j.repository || !j.live(ctx) {
 		return changeHeld, ""
 	}
 	base, err := s.localTip(ctx)
@@ -546,8 +545,8 @@ func (b *maintenanceBatch) evaluate() (string, string) {
 	if err != nil || old.Job != "" {
 		return changeHeld, ""
 	}
-	status := j.stage(ctx, db, dest, digest, patches[0], false, true, patches[1:]...)
-	if status == changePublished {
+	status := j.stage(ctx, db, digest, patches[0], false, true, patches[1:]...)
+	if status == changeCommitted {
 		c, err := readCandidate(db, j.id)
 		if err == nil {
 			return status, c.Commit
@@ -556,8 +555,7 @@ func (b *maintenanceBatch) evaluate() (string, string) {
 	return status, j.dispatched
 }
 
-// An observed local sync alone is insufficient to confirm a remote
-// publication. Reconcile only the exact attempted automatic receipt.
+// Reconcile only the exact automatic commit observed on the local branch.
 func (b *maintenanceBatch) confirmPrior(ctx context.Context, s *memorySource) bool {
 	db, err := s.lockRecovery()
 	if err != nil {
@@ -568,8 +566,7 @@ func (b *maintenanceBatch) confirmPrior(ctx context.Context, s *memorySource) bo
 	if err != nil || !c.Maintenance || !c.Attempted || c.Commit != b.ref.revision {
 		return false
 	}
-	dest, err := s.destination(ctx)
-	return err == nil && (c.Published || c.publish(ctx, s, db, dest) == changePublished)
+	return c.Repository == s.repositoryKey("") && (c.Published || c.commitLocal(ctx, s, db) == changeCommitted)
 }
 
 func (m *memoryMaintenance) clarification() string {

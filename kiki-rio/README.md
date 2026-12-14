@@ -330,7 +330,7 @@ To recall long-term memories, add one entry to `sources` like this one.
 
 Use a full checkout and supply the short local branch name. A missing
 branch setting keeps an old reservation unreadable. Leave out `activity` and
-`prefix` on Primary. Sync externally to pick up changes from another host.
+`prefix` on Primary. Use a dedicated clone for writes. Edit independently in a separate clone or worktree.
 Rio asks Git for local commits at startup and each turn. A branch update
 takes effect next turn. In-flight replies use the original commit. A failed
 sync leaves the last verifiable local commit available within current grants
@@ -344,7 +344,7 @@ in the common Git directory during recovery. A pending correction or deletion su
 stale Rio results, even offline or after restart. Other notes remain
 available under their own grants. Independent sources may still return
 their own copies on a fresh read. Rio sees external Git changes at normal
-sync boundaries. A competing push can hold publication for reconciliation. Keep `rio-memory-generation` in the same Git directory.
+sync boundaries. Rio never merges divergent branches. Keep `rio-memory-generation` in the same Git directory.
 A fresh clone cannot recover local
 unpublished changes.
 
@@ -356,51 +356,49 @@ To retain public completions for a client Activity, list its ID in
 list is empty. Rio can summarize a useful public outcome from successful
 completion and its public purpose. It excludes private data and raw results.
 
-Try “I hope to fly mainly on weekends. What time is it?” After sync,
+Try “I hope to fly mainly on weekends. What time is it?” After local completion,
 check the configured branch for a tentative plan. The conversation model
 selects durable evidence and proposes complete Markdown in one structured
 response per snapshot. It decides how to preserve your edits, consolidate
 notes and ask about material conflicts. Review its wording in Git history.
 Rio filters inputs, enforces permissions and budgets, and checks both the
 base and pending changes. It discards stale proposals and can reconsider
-fresh content. The existing Git publisher handles conflicts and recovery.
-Remote success and local sync are separate. Pending corrections and forgetting
-immediately invalidate stale Rio results. A changed line stays hidden in
-full until local sync. Other lines remain readable.
+fresh content. Rio commits accepted changes locally. Other hosts see them
+only after synchronization. During recovery a withdrawn line stays hidden.
 An affected note can wait while others proceed. No full scan is required.
 Unrelated unreadable, malformed or large files need no cleanup.
 
 Rio runs one job and coalesces one waiting batch. The eight-note, 32 KiB
 cumulative input and 30-second limits include Git work and apply per job.
-Larger repositories are supported. Keep syncing between turns for current
-recall. Forgetting invalidates old results without banning fresh evidence.
+Larger repositories are supported. The next turn uses the latest local commit. Forgetting invalidates old results without banning fresh evidence.
 Explicit changes and voice take priority.
 
 For [explicit General changes](../docs/specs/rio-memory-sources.md#explicit-changes-in-general),
-set Primary to `read_write` and configure one trusted `origin` with identical
-fetch and push destinations. Use noninteractive access scoped to the chosen
-branch. Rio resolves the destination from the checkout and runs transport
-with isolated Git configuration. Use an absolute local path or a network
-URL that works without repository or global Git settings. Keep the registry file and common Git directory on durable storage.
-Rio stores recovery records in `rio-primary-pending.json.lock`. Preserve this
-database even when Rio is stopped. Rio keeps unpublished explicit commits under
-`refs/rio/pending/` in the local repository until remote confirmation.
-Keep those refs private. Avoid mirror pushes from this checkout.
+set Primary to `read_write` on the checked-out branch of Rio's own full
+clone. You can also initialize a local repository without a remote. Try
+“Remember that I like blue boats”, “Change blue boats to green boats” and
+“Forget green boats” in successive turns. Check the local Git log and
+Markdown. No restart or remote access is required. Preserve the Git
+metadata, including `rio-primary-pending.json.lock` and private
+`refs/rio/pending/` references, for interruption recovery.
 
-Try “Remember that I like blue boats”, then sync the checkout and ask
-“Change ‘blue boats’ to ‘green boats’”. After syncing again, try
-“Forget ‘green boats’”. If two notes share the same words,
-refer to the earlier search result or name the title or section. Rio asks
-which passage you mean if the context still leaves several possibilities.
-A published change reaches recall through your normal external sync.
-After a published correction or removal, sync the branch. On the next
-turn Rio checks the saved publication receipt against the local history
-and clears suppression when the change is verified. You can then correct
-or forget another passage without restarting Rio. If the remote was offline
-or confirmation was lost, restore connectivity and restart with the same
-registration. Rio checks the remote before sending an undispatched change. If a change stays held,
-compare the remote history and local branch before taking further action.
-Do not delete recovery records or force-push to bypass a conflict.
+For [optional sync](../docs/specs/rio-memory-sources.md#explicit-git-synchronization),
+configure one trusted `origin` with the same absolute path or network URL
+for fetch and push. Use noninteractive access. Transport uses an isolated
+Git configuration. Push shares **all committed history** on this branch,
+including previous versions of forgotten notes. Choose a private remote.
+
+- “Push my Memory repository” sends commits without forcing an update.
+- “Pull my Memory repository” only fast-forwards. Ask about new facts next turn.
+- “Sync my Memory repository” chooses the direction or reports no change.
+
+If both sides advanced, merge in your own workspace, publish a descendant
+of both tips and request another pull. You can fetch the Rio branch from
+its local clone into your workspace. Keep the Rio checkout clean and on
+the selected branch. Finish interrupted Git operations and preserve any
+unexpected edits before retrying. A failed sync leaves local commits usable.
+Older pending remote work is never pushed automatically. Check existing
+receipts and pending references before migrating an unfinished checkout.
 
 The example shows the defaults. Omit any limits to use their defaults.
 Calls include retries and follow-ups. Set `calls` to 3 for a shorter
@@ -618,24 +616,19 @@ starting again. Never resend an uncertain write automatically.
    `Busy` includes pending observation verification and queued maintenance.
    `Maintenance` gives the last background outcome in this service and
    `SyncPending` reflects maintenance awaiting a local revision.
-2. Independently compare `git -C <remote> log -1 -p main` with
-   `git -C <primary> rev-parse main`. To sync a clean test checkout, run
-   `git -C <primary> pull --ff-only origin main` and inspect the Markdown.
-   A spoken promise, a queued job, a remote commit and local recall are
-   distinct observations. A published correction or removal can end the
-   operation with a transcript receipt and `operation_ended: true`. The
-   next utterance starts a new operation within the same start budget.
-   Sync the published commit before requesting another correction or
-   removal. Keep the service and conversation running for this check.
-3. Recall the fact after a new conversation and a restart. Correct it,
-   then ask Rio to forget it. Repeat the Git checks and verify recall
-   after each sync. Compare the same synced facts across providers.
+2. Inspect `git -C <primary> log -1 -p main` and the working files. Verify
+   that `git -C <remote> rev-parse main` stayed unchanged. A correction
+   or removal can end the operation with a content-free receipt and
+   `operation_ended: true`. Continue in the same conversation.
+3. Recall after a new conversation and restart. Correct, forget and search
+   without restarting or syncing between turns. Request a push and compare
+   both branch tips. Compare recall across providers.
 4. Mention a durable project decision naturally. Contrast it with a
    one-off preference and an explicit request to avoid retention. Inspect
    the resulting commits and record model selection separately from
-   whether Rio enforced permissions and published the intended changes.
+   whether Rio enforced permissions and committed the intended changes.
 5. Edit the guide in a separate clone of the temporary remote, commit
-   and push to its main branch. Sync the test Primary, then ask about
+   and push to its main branch. Request a pull, then ask about
    the changed detail in a fresh conversation. Record provider failures,
    ambiguous requests and skipped cases explicitly.
 

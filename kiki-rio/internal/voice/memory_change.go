@@ -40,10 +40,10 @@ func (m *memoryLookup) changeJob(operation, utterance string) *memoryJob {
 			continue
 		}
 		ref, ok := m.refs[s]
-		if !ok || ref.destination == "" || !ref.valid() {
+		if !ok || ref.repository == "" || !ref.valid() {
 			continue
 		}
-		return &memoryJob{source: s, id: memoryDigest("explicit-memory", operation, utterance), base: ref.revision, generation: ref.generation, repository: ref.destination, lookup: m}
+		return &memoryJob{source: s, id: memoryDigest("explicit-memory", operation, utterance), base: ref.revision, generation: ref.generation, repository: ref.repository, lookup: m}
 	}
 	return nil
 }

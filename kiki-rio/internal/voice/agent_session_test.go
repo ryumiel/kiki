@@ -41,7 +41,11 @@ func TestAgentGitIsolation(t *testing.T) {
 		t.Fatalf("fixture destination changed: %q %v", dest, err)
 	}
 	j := admittedJob(t, r, "isolated")
-	if got := j.apply(ctx, addNote); got != changePublished || memoryGit(t, h.remote, "rev-list", "--count", "main") != "2" {
+	if got := j.apply(ctx, addNote); got != changeCommitted || memoryGit(t, h.remote, "rev-list", "--count", "main") != "1" {
+		t.Fatal(got)
+	}
+	requestSync(t, r, "push", "pushed")
+	if got := memoryGit(t, h.remote, "rev-parse", "main"); memoryGit(t, h.remote, "rev-list", "--count", "main") != "2" {
 		t.Fatal(got)
 	}
 	memoryGit(t, s.Root, "remote", "set-url", "origin", other)
@@ -106,7 +110,7 @@ func TestAgentIdleAndBudget(t *testing.T) {
 			t.Fatal("early idle")
 		default:
 		}
-		cfg.observeVoiceStep(false, true, changePublished)
+		cfg.observeVoiceStep(false, true, changeCommitted)
 		if err := <-done; err != nil || !s.snapshot().SyncPending {
 			t.Fatal(err)
 		}
@@ -176,10 +180,10 @@ func TestAgentGeneralMemory(t *testing.T) {
 		t.Fatal("premature idle")
 	}
 	close(release)
-	if err := s.idle(t.Context()); err != nil || s.snapshot().Maintenance != changePublished {
+	if err := s.idle(t.Context()); err != nil || s.snapshot().Maintenance != changeCommitted {
 		t.Fatal(err, s.snapshot())
 	}
-	if doc := memoryGit(t, h.remote, "show", "main:"+observationPath); doc != "- My home is Seoul" {
+	if doc := memoryGit(t, h.primary, "show", "main:"+observationPath); doc != "- My home is Seoul" {
 		t.Fatal(doc)
 	}
 	s.mu.Lock()

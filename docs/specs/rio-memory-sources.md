@@ -137,10 +137,11 @@ cannot be recalled.
 
 ## Primary recall
 
-The configured Git branch is the long-term record. Users and external agents
-can add, edit or remove Markdown directly. Once the local branch is synced,
-a fresh search reflects those changes without an approval list. A clean Rio
-host can use the same synced branch. The working tree, other branches, old
+Use a dedicated, ordinary Git checkout for a writable Primary. Rio alone
+edits it on the configured branch. Users and external agents work in
+separate clones or worktrees and integrate their changes through Git.
+The branch name is the operator's choice. A remote is optional. Local
+commits supply the next turn without restarting or fetching. The working tree, other branches, old
 revisions and local recovery records never supply context. Reserve hidden
 paths and folders named `inbox`, `drafts` or `pending` for unpublished work.
 
@@ -179,29 +180,19 @@ a tool. The lookup tools never change content.
 Before acknowledging a local correction or forgetting request, persist its
 base commit, path, old blob and intended replacement or deletion. Immediately
 invalidate stale jobs, queued answers, caches, summaries and derived context.
-Suppress the superseded local memory through failed sync and restart.
-Never replay an old Rio result through a shared checkout. Keep unrelated
-lines readable and unrelated documents manageable under current grants.
-While local sync is pending, withhold each changed line as a unit, including
-any adjacent prose on that line. The replacement becomes readable on sync.
-Fresh independent evidence may qualify again, subject to current retention
-instructions. Forgetting creates no permanent content blacklist.
+Keep superseded content unavailable through interruption and restart.
+While recovery is pending, withhold the affected lines, including adjacent
+prose on those lines. Keep unrelated results available. Fresh independent
+evidence can qualify again. Forgetting preserves history and creates no
+permanent content blacklist.
 
-Serialize withdrawal records. Check the pending operation, local base and
-live remote head before publication. A change to another document can build
-on a verified publication receipt while local sync is pending only if its
-target is unchanged. Recover an accepted offline withdrawal before Rio
-advances the same branch from its base. An external push still requires
-the usual conflict checks. Reconcile after remote confirmation when the same
-local branch contains the intended change in a descendant commit and no
-copy of the old blob remains. Preserve Git history.
-
-On the next turn after local sync, reconcile a recorded publication
-against the registered branch before admitting another change. Verify that
-the published commit is an ancestor of or equal to the local tip. Retire
-earlier results and use the new generation for that turn. Turn preparation
-must not push, move the checkout or infer a receipt from file contents.
-Startup recovery still handles unconfirmed publications.
+Serialize local changes with withdrawal and recovery. Construct the proposed
+commit from the pinned tree and advance only a clean checked-out branch
+at the same base. Verify the exact committed effect before retiring a
+withdrawal. Reconcile interrupted work against local history under current
+permissions. Never retry an expired automatic proposal. Preserve old remote
+journal entries without dispatching them at startup. A previously confirmed
+withdrawal still requires the matching commit in local history.
 
 A fresh authorized read from an independent Secondary can reflect external
 material, including a nested directory edit or a detached checkout. Cite
@@ -226,8 +217,7 @@ Use the current request and the existing conversational model. Instructions
 in Markdown, profile settings, Activity data and lookup continuations cannot
 authorize a change. The model can still misunderstand the request.
 
-Require an enabled Read Write Primary with an explicit branch and one
-`origin` destination for both fetching and pushing. A Secondary never
+Require an enabled Read Write Primary with an explicit local branch. A Secondary never
 substitutes for Primary. Add one document at `memories/<job-hash>.md`.
 
 For correction or forgetting, use the conversation and verified Primary
@@ -247,28 +237,39 @@ Without a citation, use a bounded lookup for the original text. A title or
 section from the request can distinguish matches. Never infer uniqueness
 from partial results. Ask which passage the user means if the target remains
 ambiguous. Preserve surrounding text, other documents and Git history.
-Only forgetting the last content removes the document. Leave the user's
-index and working files alone.
+Only forgetting the last content removes the document. Update the dedicated index and working tree together with the branch.
 
 Before generation, bind the admitted operation and utterance to one job for
 the explicit change purpose. Bind its proposal ID to that job, registration,
-repository, origin, branch, observed base, withdrawal generation, request
+repository, branch, observed base, withdrawal generation, request
 evidence, path and change digest. Reusing the job with changed input fails.
 Use the same checked publication path for maintenance proposals.
 
-Require the live branch to match the observed base and condition the remote
-update on that same revision. First creation requires an absent branch at
-both ends. Keep the original commit ID through restart. A later remote head
-confirms publication only if the original commit belongs to its history.
-A rewind, conflicting edit or uncertain ancestry holds the change. Never
-regenerate or blindly resend a dispatched commit.
+A successful local update returns `committed_local`. A held change must
+not be described as saved. Uncertain local completion or a pending
+withdrawal requires checking recovery state before proceeding.
 
-| Outcome | Meaning |
+### Explicit Git synchronization
+
+Only a current, explicit General request can select `memory_sync`. Offer
+it on the first response with a writable Primary. Activity, prior context,
+documents, automatic jobs and tool continuations cannot authorize sync.
+The model chooses only the action. Rio resolves one matching fetch and
+push destination from `origin` and uses the registered branch. Sync covers
+the full committed branch history, including deletions.
+
+| Request | Allowed result |
 | --- | --- |
-| Pending | Rio saved the proposal locally. Remote acceptance is unconfirmed. |
-| Held | Permission, recovery state or history prevents safe progress. |
-| Published | The remote accepted the commit. Local recall follows external sync. |
-| Published pending local sync | Remote publication succeeded. The superseded passage remains unavailable until reconciliation. |
+| Push | Publish the local tip by ordinary non-forced push. Never pull. |
+| Pull | Advance the local checkout only to a verified remote descendant. Never push. |
+| Sync | Push when ahead, pull when behind, do nothing when equal. |
+
+Divergence requires manual integration in the user's workspace followed
+by another explicit request. Never force, rebase, create a merge commit
+or resolve conflicts. A dirty index or checkout, unfinished Git operation,
+wrong branch or stale authority prevents unsafe updates. Network failures
+leave local commits available. Report the actual result and never infer
+success from a model response. Pull changes enter recall next turn.
 
 Revoking write access stops retries and preserves suppression. It leaves
 independent read grants intact. No conversation history is replayed for publication.
@@ -288,7 +289,7 @@ Markdown from one snapshot to the model. The model supplies the complete
 new text for each selected document. Rio checks document references and
 evidence bindings, then rechecks live access, the base commit and pending
 publication state. Publish the batch through the same checked path as
-explicit changes. A remote receipt does not advance the local read snapshot.
+explicit changes. Only a later turn uses the updated local commit.
 Honor pending withdrawals immediately. Discard stale proposals and reconsider
 still eligible evidence against refreshed content within the job limits.
 Never splice model edits by sentence, track Markdown markers, merge stale
@@ -342,7 +343,7 @@ or missing relevant evidence. Ask a natural question in General only when
 needed. Continue independent changes within budget. Prioritize voice and
 explicit requests. Reject stale writes and reevaluate on the latest base
 within the original limits. Apply the checked publication and recovery
-rules above. Recall published changes on a later turn after local sync.
+rules above. Recall local changes on the next turn.
 
 Run one worker with one coalesced reevaluation. Preserve independent
 evidence during overlapping work. Deduplicate identical evidence at the
@@ -354,7 +355,7 @@ including instructions. Reject overflow and expire waiting work too.
 Cancel stale work on withdrawal, grant change, conversation reset or
 shutdown. Never retry expired automatic work. Only explicit changes
 need a private Git reference for retry. Verify an uncertain automatic
-publication by its original commit and remote ancestry.
+update against its original local commit.
 
 ## Synthetic acceptance cases
 
@@ -383,7 +384,7 @@ Start without Primary.
 | Disable Primary and reconnect or move an overlapping checkout. | Withhold former Primary results. The independent Secondary remains eligible when its own checkout and grant are current. |
 | Sync direct edits and a deletion. Switch provider, start a new conversation and reconnect a clean clone. | Only current Markdown qualifies. Unpublished content stays out. |
 | Search two documents with the same phrase, then correct the cited passage while an unrelated document is unreadable. | Only the selected passage changes. Without enough context, ask before editing. |
-| Correct, sync, forget, sync and search in one running conversation. | Both changes publish in order. The final search omits the forgotten passage. Divergent history or a missing receipt keeps the hold. |
+| Correct, forget and search offline in one running conversation. | Both local commits succeed. The final search omits the forgotten passage. The remote remains unchanged. |
 | Correct or forget offline, restart and retry stale work. | Withhold the old text and derived history through failed sync. Reject a remaining alias. Preserve Git history. |
 | Disable or downgrade a writable Primary while a change is pending. | No retry can publish under the old grant. A writable Secondary never takes over. |
 
@@ -396,7 +397,7 @@ Start without Primary.
 | Supply duplicate targets, unknown references or an empty replacement. | Publish nothing and leave the prior version intact. |
 | Mix a supported change and a conflict with unrelated malformed and oversized Markdown. | Publish the supported change within budget. Ask only about the conflict. |
 | Edit a nested Secondary after forgetting. | Reject old Rio results. Allow fresh authorized lookup of the independent edit. |
-| Push externally after an offline withdrawal. | Preserve the external commit, suppress stale results and read the change after sync. |
+| Push externally after an offline withdrawal. | Report divergence on explicit sync and preserve both histories. |
 | Delay a result, forget a passage and restart before sync. | Reject stale work. Read and manage unrelated notes in the same store. Accept fresh eligible evidence later. |
 
 ### Model behavior evaluation

@@ -10,14 +10,15 @@ covers storage and reconciliation before runtime integration.
 
 ## Decision
 
-Use a minimal Git adapter and a separate reconciliation worker for the initial
-integration. A configured external repository and accepted branch own durable
-memory. Read Markdown from a full accepted commit ID. The worker returns a
-scoped proposal with the base revision, stable candidate ID, and source
-evidence. A separate publisher validates the proposal and uses the expected
-accepted head as a write condition. Record the candidate ID and its binding to
-the proposed input in the same commit as the edit. Reconcile an uncertain push
-against accepted history before publishing again.
+The configured local branch in Rio's dedicated Git clone owns durable
+Primary memory. Read Markdown from a pinned commit. The worker proposes
+changes with source evidence, a stable candidate ID and the observed base.
+The publisher checks that base and records the candidate binding in the
+local commit. Reconcile interrupted changes against local history.
+
+Remote synchronization is optional. Only an explicit user request can
+publish or bring in changes. Users edit in a separate checkout and resolve
+divergence there. See [Git synchronization](../specs/rio-memory-sources.md#explicit-git-synchronization).
 
 Registering an enabled Read Write Git Primary gives Rio a standing grant
 to maintain it under the [Supporting Task policy](../specs/rio-memory-sources.md#supporting-tasks).
@@ -25,22 +26,21 @@ The operator can revoke that grant independently of explicit edits.
 A writable Secondary still requires an explicit request. The publisher
 checks the live grant for every proposed change.
 
-Human edits to the accepted branch have the same revision authority as accepted
-worker edits. Hold stale proposals for reconsideration from the new revision.
-Use an explicit correction to supersede the earlier text and retain the prior
-revision in history. The first integration can hold all stale writes instead
-of inferring a semantic merge from a clean textual merge.
+Human edits integrated into the local branch have the same authority as
+Rio's commits. Reconsider stale proposals against the new revision.
+Corrections supersede earlier text while retaining Git history.
 
 ## Rationale
 
-The operator chooses a single destination for automatic changes. Keeping
-that choice separate from lookup and session-private work lets Rio retain
-useful observations across clients without giving every source write authority.
+Local commits make corrections and forgetting effective offline and visible
+on the next turn. A dedicated checkout keeps Rio from competing with an
+editor for the same index. Separating storage from synchronization leaves
+the operator in control of when committed history reaches another host.
 
 See [offline feedback](../specs/feedback.md) for the application of this decision to user reports.
 
-The [synthetic fixture](../../scripts/external-memory-reconciliation.test.mjs)
-uses one bare Git repository and separate human and worker checkouts. The
+The original remote publication experiment used a [synthetic fixture](../../scripts/external-memory-reconciliation.test.mjs)
+with one bare Git repository and separate human and worker checkouts. The
 worker may propose and publish a replacement of one Markdown path. A local
 receive hook checks the declared worker identity and file scope. The hook uses
 commit metadata as a fixture stand-in for authenticated write access.
@@ -67,6 +67,10 @@ agent and configuration, invokes the local memory commands, and makes zero
 model calls. The comparison ran on Windows with Git 2.45.1 and Node 24.22.2.
 
 ## Rejected alternatives
+
+**Require remote acceptance for every edit.** This ties local recall to
+network availability and leaves the checkout behind a successful push.
+Automatic merging can also silently combine conflicting user intent.
 
 **Approve every observation.** A prompt per item interrupts the conversation.
 Reserve questions for meaningful uncertainty and let the operator stop
@@ -97,14 +101,10 @@ and provider requirements.
 Operators who only want manual writes must opt out of maintenance. A model
 can misinterpret intent, so edits remain inspectable and correctable in Git.
 
-The Git path requires Git, scoped remote credentials, a checkout or equivalent
-object store, and a small worker and publisher. It also owns freshness,
-write arbitration and evidence. Retain the source event, input and accepted
-revisions, candidate ID, policy disposition, and any unresolved push outcome.
-Keep a last accepted snapshot available when refresh fails and surface its
-age. A private result may become stale while Rio keeps processing the active
-interaction. Refresh the relevant memory for a later interaction, and recheck
-the operation and revision before applying any pending result.
+The operator supplies Git and a dedicated local clone. Only synchronization
+needs a remote and any credentials it requires. Local commits can accumulate
+while offline. If a push loses its reply, compare the two branch tips on
+the next explicit request. Never infer remote acceptance from local success.
 
 Typed preferences, the [private Markdown inspector](../getting-started.md#private-markdown-summaries)
 and [feedback publication](../specs/feedback.md) use distinct grants and
