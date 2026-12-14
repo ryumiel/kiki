@@ -21,6 +21,7 @@
         { "$ref": "#/definitions/core_relay_notice" },
         { "$ref": "#/definitions/character_subscribe" },
         { "$ref": "#/definitions/character_answer" },
+        { "$ref": "#/definitions/character_resumed" },
         { "$ref": "#/definitions/character_leave" },
         { "$ref": "#/definitions/voice_select" },
         { "$ref": "#/definitions/shared_prompt_start" },
@@ -122,6 +123,7 @@
         { "$ref": "#/definitions/character_ready" },
         { "$ref": "#/definitions/character_closed" },
         { "$ref": "#/definitions/character_playing" },
+        { "$ref": "#/definitions/character_cancelled" },
         { "$ref": "#/definitions/character_audio" },
         { "$ref": "#/definitions/character_drained" },
         { "$ref": "#/definitions/voice_state" },
@@ -3511,6 +3513,42 @@
         }
       },
       "required": ["type", "session_id"],
+      "additionalProperties": false
+    },
+    "character_resumed": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "character_resumed"
+        },
+        "session_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "output_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        }
+      },
+      "required": ["type", "session_id", "output_id"],
+      "additionalProperties": false
+    },
+    "character_cancelled": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "character_cancelled"
+        },
+        "session_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "output_id": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        }
+      },
+      "required": ["type", "session_id", "output_id"],
       "additionalProperties": false
     },
     "character_playing": {

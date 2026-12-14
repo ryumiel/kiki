@@ -309,11 +309,25 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	state.current = correction
 	s.observeCorrection(correction)
 	s.prepareDCSExplicitCorrection(correction)
+	// Retire this output's writer while preserving the authorized V2 peer.
+	var keep *characterSession
+	if session := p.epoch.character; session != nil && session.persistent {
+		keep, p.epoch.character = session, nil
+		if delivery.character == keep {
+			keep.retired.Store(int64(p.output))
+			keep.phase = "cancelling"
+			keep.submit(object{"type": "cancel", "operation_id": p.id(), "output_id": p.output})
+		}
+	}
 	p.retirePlayback()
 	s.retirePilot()
 	if err := s.revokeDelivery(p); err != nil {
+		if keep != nil {
+			keep.cancel()
+		}
 		return true, err
 	}
+	p.epoch.character = keep
 	if start {
 		state.waiting = s.waitingInput(p, c, correction)
 	}

@@ -268,6 +268,7 @@ until the pilot selects an available device for voice.
 On a configured host the selected desktop Frontend can enable
 [Character playback](../ipc/rio-voice-v3.md#character-audio-and-video)
 during General Conversation. The pilot hears each response on one route.
+With v2, the picture stays connected between turns and during PTT.
 Pressing PTT interrupts that response. If the character connection fails
 mid-response, the next response can play in Voice Only without repeating
 the interrupted speech.

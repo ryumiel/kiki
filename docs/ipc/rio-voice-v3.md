@@ -443,7 +443,10 @@ existing Start prompt field carries DCS prompts only.
 
 ### Character audio and video
 
-A protected General Frontend can offer `character-av/1` with `voice-handoff/1`.
+A protected General Frontend can offer `character-av/2` and the legacy
+`character-av/1` alongside `voice-handoff/1`. Rio selects only the version
+configured by the operator. A URL ending in `/character-av/2` selects v2.
+Other paths retain v1. An unsupported version leaves Voice Only available.
 Rio discovers one service from the operator's `KIKI_CHARACTER_URL` (WSS with
 a trusted certificate) and `KIKI_CHARACTER_TOKEN` (at least 32 characters).
 Use `KIKI_CHARACTER_CA` for a dedicated PEM trust root. Keep credentials in
@@ -455,15 +458,21 @@ The [shared schema](../../contracts/rio-shared-conversation-v1.schema.json)
 defines the additional messages. The current voice owner sends
 `character_subscribe` with the displayed conversation and voice revision and
 a fresh 32-digit lowercase hexadecimal session ID. Rio opens one authenticated
-WebSocket per output with the configured bearer token. It sends `open` with
-version 1 and that session ID. The service returns `offer`. Rio relays
+WebSocket per subscription with the configured bearer token. It sends `open`
+with the negotiated version and that session ID. The service returns `offer`. Rio relays
 `character_offer` and converts the owner's `character_answer` to `answer`.
 Both SDPs include gathered ICE candidates. The service sends `ready` and Rio
 relays `character_ready`. The service sends WebRTC A/V directly to the owner.
 
-The [publisher frame table](../../contracts/character-av-v1.json) gives the
-required fields by sender. A session carries one output. Both SDP messages
-include gathered candidates. The publisher echoes the positive output ID
+The [v2 frame table](../../contracts/character-av-v2.json) defines the
+persistent exchange. Keep the socket, peer and both tracks through idle time,
+response completion and PTT interruption. The operation ID remains fixed.
+Each speaking context names a new increasing positive output ID and sample
+offsets restart at zero. Independent `state` updates carry `idle`, `listening`
+or `thinking`. The [legacy exchange](../../contracts/character-av-v1.json)
+retires the subscription on completion or interruption.
+
+The publisher echoes the operation ID (v2) and positive output ID
 in both progress events and the exact original final count in `drained`.
 On transport loss Rio interrupts at the latest owner estimate, or removes
 the unheard item if the position is unavailable. The next PTT waits for
@@ -481,18 +490,41 @@ Only the device reports playback. A service drain cannot complete a turn.
 In the desktop Frontend, enable Character during an active protected General
 conversation as its voice owner. Selecting Character uses the WebView system
 audio output. Voice Only retains the native device selection. One media element
-plays the synchronized tracks. The local media clock and observed audio source
-changes estimate the original 24 kHz position. This is a best-effort estimate
-with no guarantee of acoustic playback. The first observation includes at most
+plays the synchronized tracks.
+
+Character playback uses the same best-effort standard as native PCM playback.
+The receiver estimates progress in original 24 kHz samples from its local
+media clock and observed audio activity. Timing uncertainty is acceptable.
+Speaker-level acoustic measurements and exact one-to-one mapping between
+source and received samples are outside the scope of implementation and
+acceptance testing, including future integration and network trials.
+
+In v2, advancing idle RTP alone
+cannot start an estimate. The receiver waits for a rise in decoded audio
+energy during the output. Quiet lead-ins can delay the estimate and a fully
+silent response can time out. The first observation includes at most
 one preceding poll interval. At confirmed drain the moving media clock can
 bridge up to two missing 40 ms intervals at the tail. A short response can
 also finish if its entire duration fits in the observed media time since
 the last audio update, within two polls and at most 250 ms. Completion requires
-the matching input end and exact sample count. An interruption retires the
-subscription. Unavailable playback positions follow the normal Voice v3 rules.
+the matching input end and a reported count equal to the declared final
+sample count. This equality checks message consistency. Reset the estimate
+per output.
+Unavailable playback positions follow the normal Voice v3 rules.
 A lost publisher or receiver stops the current response. The next response
 uses native PCM unless a fresh subscription is ready. No prefix is replayed.
-Leave, retirement and connection loss terminate this single-use session.
+Leave, owner loss, operation end and connection loss terminate the session.
+
+In v2, PTT mutes the element and Rio fences queued frames for the interrupted
+output. The publisher acknowledges `cancel` with `cancelled` after clearing
+that output and switching to silence. Rio relays `character_cancelled`.
+The receiver waits for at least 160 ms of quiet decoded audio with advancing
+media time and RTP on the same audio source before `character_resumed`.
+Both messages name the session and interrupted output. The element stays
+muted while PTT is held. Missing confirmation prevents reuse. A new response
+starting before confirmation stays on native PCM. If progress stalls for
+five seconds the receiver leaves. This heuristic cannot certify silence at
+the speaker.
 Discard stale reports and media. Never replay a partial output on a new route.
 
 ### Command confirmation default

@@ -1,5 +1,8 @@
 export interface CharacterState {
   enabled?: boolean;
+  persistent?: boolean;
+  pending?: number;
+  cancelled?: boolean;
   offer?: string;
   ready?: boolean;
   playing?: boolean;
@@ -10,7 +13,7 @@ export interface CharacterState {
   renew?: boolean;
 }
 export type Request = {
-  op: "probe" | "open" | "answer" | "poll" | "leave";
+  op: "probe" | "open" | "answer" | "poll" | "resume" | "leave";
   session?: string;
   sdp?: string;
   output?: number;
@@ -101,6 +104,79 @@ export class PressGate {
   }
 }
 
+// After publisher cancellation, observe advancing Opus playout and quiet
+// decoded audio together. A wall clock timeout alone never reopens the gate.
+type Observation = {
+  source: number;
+  rtp: number;
+  time: number;
+  energy: number;
+  duration: number;
+};
+const quietPower = 0.002 ** 2;
+
+// A persistent RTP source advances even while the sender is idle. Require
+// decoded signal during this output before using the media clock.
+export class SpeechOnset {
+  private previous?: Observation;
+  started = false;
+  observe(next: Observation, active: boolean) {
+    const prev = this.previous;
+    this.previous = next;
+    if (!active) this.started = false;
+    else if (prev && prev.source === next.source && next.time > prev.time) {
+      const dt = next.duration - prev.duration;
+      if (dt > 0 && dt <= 0.25 && next.energy - prev.energy > dt * quietPower)
+        this.started = true;
+    }
+    return this.started;
+  }
+}
+
+export class QuietBoundary {
+  private previous?: Observation;
+  private quiet = 0;
+  observe(next: Observation) {
+    const prev = this.previous;
+    this.previous = next;
+    if (!prev) return false;
+    const ticks = (next.rtp - prev.rtp) >>> 0;
+    const dt = next.duration - prev.duration;
+    const energy = next.energy - prev.energy;
+    if (
+      next.source !== prev.source ||
+      !(ticks > 0 && ticks <= 12000) ||
+      !(dt > 0 && dt <= 0.25 && energy >= 0 && energy <= dt * quietPower) ||
+      !(next.time > prev.time)
+    ) {
+      this.quiet = 0;
+      return false;
+    }
+    this.quiet += Math.min(next.time - prev.time, dt, ticks / 48000);
+    return this.quiet >= 0.16;
+  }
+}
+
+async function observeAudio(pc: RTCPeerConnection, video: HTMLVideoElement) {
+  const receiver = pc.getReceivers().find((r) => r.track.kind === "audio");
+  if (!receiver || video.paused || video.readyState < 2) return;
+  const stats = await receiver.getStats();
+  const source = receiver.getSynchronizationSources()[0];
+  if (!source) return;
+  let observation: Observation | undefined;
+  stats.forEach((r) => {
+    if (r.type === "inbound-rtp" && r.ssrc === source.source)
+      observation = {
+        source: source.source,
+        rtp: source.rtpTimestamp,
+        time: video.currentTime,
+        energy: r.totalAudioEnergy,
+        duration: r.totalSamplesDuration,
+      };
+  });
+  return observation;
+}
+
 export async function receiveCharacter(
   video: HTMLVideoElement,
   call: (r: Request) => Promise<CharacterState>,
@@ -115,7 +191,9 @@ export async function receiveCharacter(
       bundlePolicy: "max-bundle",
     });
     const stream = new MediaStream();
-    const clock = new PlayoutClock();
+    let clock = new PlayoutClock();
+    let onset = new SpeechOnset();
+    let boundary: QuietBoundary | undefined;
     let state: CharacterState = {};
     let cursor = 0;
     let progress = performance.now();
@@ -140,23 +218,34 @@ export async function receiveCharacter(
           stream.getTracks().some((t) => t.readyState === "ended")
         )
           throw Error("Media lost");
-        if (!state.ready || state.output) {
+        if (!state.ready || state.output || state.pending) {
           if (performance.now() - progress > (state.ready ? 5000 : 30000))
             throw Error("Character timed out");
         } else progress = performance.now();
         if (!video.paused && !video.muted && video.readyState >= 2) {
+          if (state.persistent && !onset.started) {
+            const sample = await observeAudio(pc, video);
+            if (signal.aborted) return;
+            if (sample && !video.muted) onset.observe(sample, !!state.output);
+          }
           const audio = pc.getReceivers().find((r) => r.track.kind === "audio");
           const source = audio?.getSynchronizationSources()[0];
           const next = clock.observe(
             video.currentTime,
             source?.timestamp,
-            state.playing && state.output ? (state.count ?? 0) : 0,
+            state.playing &&
+              state.output &&
+              !video.muted &&
+              (!state.persistent || onset.started)
+              ? (state.count ?? 0)
+              : 0,
             state.drained,
           );
           if (next > cursor) progress = performance.now();
           cursor = next;
         }
         const revision = press.beginPoll();
+        const prior = state;
         state = await call({
           op: "poll",
           session,
@@ -168,7 +257,23 @@ export async function receiveCharacter(
           if (state.renew) break;
           throw Error("Character closed");
         }
-        press.confirm(video, revision);
+        if (prior.output !== state.output || prior.pending !== state.pending) {
+          cursor = 0;
+          clock = new PlayoutClock();
+          progress = performance.now();
+          boundary = undefined;
+          if (prior.output || state.pending) onset = new SpeechOnset();
+        }
+        if (state.pending) {
+          video.muted = true;
+          if (state.cancelled) {
+            boundary ??= new QuietBoundary();
+            const sample = await observeAudio(pc, video);
+            if (sample && boundary.observe(sample) && !signal.aborted) {
+              await call({ op: "resume", session, output: state.pending });
+            }
+          }
+        } else press.confirm(video, revision);
         if (state.offer && !started) {
           started = true;
           pc.ontrack = (e) => stream.addTrack(e.track);

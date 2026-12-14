@@ -210,6 +210,7 @@ available entries and validates the binding at invocation.
 
 [Rio voice v3 schema](rio-voice-v3.schema.json) and [profile](rio-voice-v3.json) define the proposed Kiki Rio v3 wire contract. The [IPC guide](../docs/ipc/rio-voice-v3.md) describes admission and reconnect ordering.
 
+[Persistent Character A/V v2](character-av-v2.json) adds response identity, state and cancellation.
 [Character A/V v1](character-av-v1.json) defines the publisher exchange, required fields and optional extensions.
 
 [Rio shared conversation schema](rio-shared-conversation-v1.schema.json) owns

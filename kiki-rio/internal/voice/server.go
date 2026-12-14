@@ -910,7 +910,9 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		if cmd.data["version"] == float64(wireVersion) {
 			s.negotiateVoiceHandoff(p, cmd)
 			offered, _ := cmd.data["optional_features"].([]any)
-			p.characterEnabled = p.voiceHandoff && s.config.character != nil && slices.Contains(offered, any(characterFeature))
+			if target := s.config.character; p.voiceHandoff && target != nil && slices.Contains(offered, any(target.feature())) {
+				p.characterFeature = target.feature()
+			}
 			features, _ := cmd.data["optional_features"].([]any)
 			p.activityObserver = p.capabilityEnrollment.active() &&
 				slices.Contains(features, clientActivityOwnerFeature) && slices.Contains(features, clientActivityObserverFeature)
@@ -978,7 +980,7 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 		return
 	}
 	switch cmd.kind {
-	case "character_subscribe", "character_answer", "character_leave":
+	case "character_subscribe", "character_answer", "character_leave", "character_resumed":
 		if s.characterCommand(p, cmd) != nil {
 			s.detach(p)
 		}
@@ -1171,7 +1173,15 @@ func (s *voiceService) attach(conn net.Conn) bool {
 		},
 		onDrain: func() {
 			if p.delivery != nil && p.delivery.character != nil {
-				p.closeCharacter()
+				c := p.delivery.character
+				if c.persistent && c.phase == "drained" {
+					c.phase, c.output = "ready", 0
+					p.characterState("idle")
+				} else {
+					p.closeCharacter()
+				}
+			} else {
+				p.characterState("idle")
 			}
 			s.clientActivityDrained(p)
 			s.programReadBackDrained(p)
@@ -1604,7 +1614,11 @@ func writeAudio(conn net.Conn, epoch *deliveryEpoch, audio *deliveryPCM) error {
 		m := object{"type": "output_audio", "operation_id": audio.operation, "output_id": audio.output, "start_sample": start, "pcm_base64": base64.StdEncoding.EncodeToString(frame)}
 		if c := audio.state.character; c != nil {
 			if start == 0 {
-				c.submit(object{"type": "context", "state": "speaking"})
+				message := object{"type": "context", "state": "speaking"}
+				if c.persistent {
+					message["operation_id"], message["output_id"] = audio.operation, audio.output
+				}
+				c.submit(message)
 			}
 			c.submit(m)
 			m = object{"type": "character_audio", "operation_id": audio.operation, "output_id": audio.output, "session_id": c.id, "start_sample": start, "samples": len(frame) / 2}
@@ -2227,6 +2241,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	if base != nil && base.general && p.capabilityAccess() {
 		s.input.clock = p.deviceClock()
 	}
+	p.characterState("listening")
 	s.sendBaseAdmission(base, s.input.token, s.input.utterance)
 	if capture := s.config.turnPolicy.Capture; captured == nil && capture != nil && s.config.mode == "general" && s.input.base == nil {
 		s.input.preference = capture()
@@ -2307,6 +2322,7 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	id := providerActionID{kind: kind, turn: in.token}
 	var dcs *dcsTurn
 	if kind == providerCommit {
+		in.origin.characterState("thinking")
 		if in.base == nil {
 			in.clientTurn = s.clientActivityTurn(in.origin)
 			if s.config.clientPolicy && (s.activities.unavailableClient != "" ||
@@ -2393,6 +2409,9 @@ func (s *voiceService) discardStaging(in *inputLease) {
 func (s *voiceService) finishDiscard(in *inputLease) {
 	s.finishInput()
 	p := in.origin
+	if s.current == p && p.epoch == in.epoch {
+		p.characterState("idle")
+	}
 	if in.reportInactive && s.current == p && p.epoch == in.epoch {
 		if err := p.status("input_discarded"); err != nil {
 			s.detach(p)
@@ -3358,6 +3377,7 @@ func (s *voiceService) onProvider(f providerFact) {
 				s.programRequest = nil
 			}
 			s.finishGeneration()
+			p.characterState("idle")
 			if p.status("response_completed") != nil {
 				s.detach(p)
 			}

@@ -1350,6 +1350,7 @@ impl Worker {
                 client_training::OUTPUT_FEATURE,
                 client_training::MODEL_AUDIO_FEATURE,
                 character::FEATURE,
+                character::PERSISTENT,
                 voice_handoff::FEATURE,
                 activity::FEATURE,
                 device_capabilities::SAVED_PROGRAMS,
@@ -4138,10 +4139,15 @@ impl Worker {
             self.device_capabilities
                 .negotiate_saved_commands(self.shared_stream, &value);
             self.voice_handoff_negotiated = voice_handoff::negotiated(self.shared_stream, &value);
-            self.character.enabled = self.voice_handoff_negotiated
+            self.character.persistent = self.voice_handoff_negotiated
                 && value["optional_features"]
                     .as_array()
-                    .is_some_and(|list| list.iter().any(|f| f == character::FEATURE));
+                    .is_some_and(|list| list.iter().any(|f| f == character::PERSISTENT));
+            self.character.enabled = self.character.persistent
+                || self.voice_handoff_negotiated
+                    && value["optional_features"]
+                        .as_array()
+                        .is_some_and(|list| list.iter().any(|f| f == character::FEATURE));
             self.activities = ActivityClient::from_hello(self.shared_stream, &value);
             self.client_activity.negotiate(self.shared_stream, &value);
             if self.shared_stream && !self.endpoint.observes_training() {
@@ -4957,7 +4963,7 @@ impl Worker {
             return Ok((None, None));
         };
         if self.character.owns(output.id) {
-            self.character.finish();
+            self.character.finish(true);
             return Ok((
                 Some(output.id),
                 (output.played > 0).then_some(output.played),
@@ -6326,6 +6332,40 @@ mod managed_windows_tests {
         w.operation = Some(SHARED_OPERATION.into());
         w.receive(json!({"type":voice_handoff::STATE,"conversation_id":SHARED_CONVERSATION,"voice_revision":"2","role":"owner"}));
         w
+    }
+
+    #[test]
+    fn character_persistent_cancel_and_drain_reuse_one_subscription() {
+        let mut w = character_fixture();
+        w.character.persistent = true;
+        let _observation = crate::client_state::Observation::new(&w.snapshot);
+        let epoch = w.snapshot.attachment_epoch();
+        let request = |w: &mut Worker, v| w.character_request(&epoch, SHARED_CONVERSATION, v);
+        let sid = SHARED_OPERATION;
+        request(&mut w, json!({"op":"open","session":sid})).unwrap();
+        w.receive(json!({"type":"character_ready","session_id":sid}));
+        for id in 1..=3 {
+            w.receive(json!({"type":"character_audio","session_id":sid,"operation_id":sid,"output_id":id,"start_sample":0,"samples":480}));
+            w.receive(json!({"type":"character_playing","session_id":sid,"output_id":id}));
+            let poll = json!({"op":"poll","session":sid,"output":id,"cursor":480});
+            if id == 2 {
+                assert_eq!(w.interrupt_output().unwrap().0, Some(id));
+                let resume = json!({"op":"resume","session":sid,"output":id});
+                assert!(request(&mut w, resume.clone()).is_err());
+                w.receive(json!({"type":"character_drained","session_id":sid,"output_id":id,"final_samples":480}));
+                w.receive(json!({"type":"character_cancelled","session_id":sid,"output_id":id}));
+                assert_eq!(request(&mut w, poll).unwrap()["cancelled"], true);
+                request(&mut w, resume.clone()).unwrap();
+                assert!(request(&mut w, resume).is_err());
+            } else {
+                w.receive(json!({"type":"output_done","operation_id":sid,"output_id":id,"final_samples":480}));
+                w.receive(json!({"type":"character_drained","session_id":sid,"output_id":id,"final_samples":480}));
+                assert_eq!(request(&mut w, poll).unwrap()["ready"], true);
+            }
+        }
+        assert_eq!(frames(&w, "character_subscribe").len(), 1);
+        assert_eq!(frames(&w, "character_resumed").len(), 1);
+        assert_eq!(frames(&w, "playback").len(), 2);
     }
 
     #[test]
