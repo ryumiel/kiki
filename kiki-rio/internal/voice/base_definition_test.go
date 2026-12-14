@@ -649,7 +649,7 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 				saveDuringInput(t, observer)
 				replace["definition"] = baseDefinitionFixture("", "")
 			}
-			if cancel {
+			if primitive == "elapsed_timer_start" {
 				replace["definition"] = baseDefinitionFixture("", "", object{"name": "undo_timer", "description": "Cancel an elapsed timer by ID", "primitive": "elapsed_timer_cancel"})
 			}
 			baseRequest(observer, conversation, 3, "replace", "conflict", replace)
@@ -792,8 +792,17 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 					second = f.wsCommand("response.create")["response"].(object)
 				}
 				checkPinned(t, second, "B", "detailed")
-				if cancel {
-					checkContextualCancel(t, f, grok, next, second, result["timer_id"].(string))
+				if !clock {
+					tools, _ := second["tools"].([]any)
+					if len(tools) != 1 || tools[0].(object)["name"] != "undo_timer" {
+						t.Fatalf("expected cancellation offer after revision change, got %v", tools)
+					}
+					id := result["timer_id"].(string)
+					if cancel {
+						checkContextualCancel(t, f, grok, next, second, id)
+					} else if strings.Contains(second["instructions"].(string), id) {
+						t.Fatal("timer context crossed a speaker handoff")
+					}
 				}
 				select {
 				case <-f.peers:
@@ -801,9 +810,6 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 				default:
 				}
 				if !clock {
-					if !cancel && strings.Contains(second["instructions"].(string), result["timer_id"].(string)) {
-						t.Fatal("timer context crossed a speaker handoff")
-					}
 					return
 				} // The clock cases also exercise author disconnect and Restore.
 			}
@@ -838,7 +844,7 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 func checkContextualCancel(t *testing.T, f *realtimeFixture, grok bool, admission, session object, id string) {
 	t.Helper()
 	text := session["instructions"].(string)
-	if !strings.Contains(text, "timer_id "+id) || !strings.Contains(text, "ask which timer") || session["tools"].([]any)[0].(object)["name"] != "undo_timer" {
+	if !strings.Contains(text, "timer_id "+id) || !strings.Contains(text, "ask which timer") {
 		t.Fatalf("missing cancellation context: %v", session)
 	}
 	args := `{"timer_id":"` + id + `"}`
