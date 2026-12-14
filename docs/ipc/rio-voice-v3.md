@@ -1286,11 +1286,8 @@ inputs to separate argument slots. For example:
 ```
 
 The example assumes the chosen program supports `--` as an option terminator.
-Approval covers the registered executable path. Each authorized request runs
-the executable currently at that path, even after an in-place edit or file
-replacement. Anyone who can replace the file can change what Kiki runs under
-the current Windows account. If the path is missing, launch fails. The
-user must register the new path before Kiki can use it.
+See [Windows program approval](../specs/shared-rio-conversation.md#status-queries-and-custom-commands)
+for what happens when the executable changes or moves.
 
 The provider validates the configuration, path and input values before process
 creation and passes arguments separately. A changed saved definition makes the

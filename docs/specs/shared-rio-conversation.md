@@ -393,6 +393,13 @@ When required, approval covers the selected registration, command definition,
 and arguments. If the command changes before dispatch, Rio resolves it again
 and discards the previous approval.
 
+For a saved Windows program, the registration covers the executable path.
+Editing or replacing the file at that path leaves the command definition
+unchanged. Each authorized request runs the executable currently there, so
+anyone who can replace the file can change what runs under the provider’s
+Windows account. If the path is missing, launch fails. The user must register
+a new path to run a program at a different location.
+
 The app that provides the command
 checks availability immediately before execution. For confirmed success, the user can
 choose a spoken response from Rio, a preset sound, or silence, with a default and
