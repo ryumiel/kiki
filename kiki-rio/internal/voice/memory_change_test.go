@@ -975,6 +975,48 @@ func TestExplicitMemoryMultiline(t *testing.T) {
 	}
 }
 
+func TestExplicitMemoryIndentedMultiline(t *testing.T) {
+	const original = "  East gate\n  Blue pass"
+	const args = `{"action":"correct","original":"  East gate\n  Blue pass","text":"  West gate\n  Green pass"}`
+	for _, tc := range []struct{ name, other string }{
+		{"unique", "East gate\n  Blue pass"},
+		{"ambiguous", original},
+		{"partial", "  East gate\n  Red pass"},
+		{"cited", "  East gate\n  Red pass"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := changeFixture(t)
+			root := r.Sources[0].Root
+			note := "# Trip\n- Checklist\n" + original + "\n- Other\n" + tc.other + "\nKeep this\n"
+			memoryWrite(t, filepath.Join(root, "guide.md"), note)
+			memoryGit(t, root, "commit", "-am", "indented checklist")
+			memoryGit(t, root, "push", "origin", "main")
+			j := admittedJob(t, r, tc.name)
+			request := args
+			switch tc.name {
+			case "partial":
+				j.lookup.left.Hits = 1
+			case "cited":
+				// A citation for just the first line cannot authorize the next.
+				hits := primarySearch(t, r, "East gate", 2).lookup.hits
+				j.targets = &hits
+				request = strings.TrimSuffix(args, "}") + `,"target":"` + hits[0].Target + `"}`
+			}
+			got := j.apply(t.Context(), request)
+			if tc.name != "unique" {
+				if got != changeClarify || memoryGit(t, root, "rev-parse", "main") != j.base {
+					t.Fatalf("expected clarification without a commit, got %s", got)
+				}
+				return
+			}
+			want := strings.Replace(note, original, "  West gate\n  Green pass", 1)
+			if got != changeCommitted || memoryGit(t, root, "show", "main:guide.md") != strings.TrimSpace(want) {
+				t.Fatalf("expected only the indented passage to change, got %s", got)
+			}
+		})
+	}
+}
+
 func TestExplicitMemoryPendingBaseSkipsLock(t *testing.T) {
 	r, _ := changeFixture(t)
 	j := admittedJob(t, r, "pending")
