@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 
-from spatial import ENTRY, FRAME, Session, disparity
+from spatial import ENTRY, FRAME, Objects, Session, disparity
 from worker import serve
 
 
@@ -47,7 +47,7 @@ class TestStereo(unittest.TestCase):
             delta=0.2,
         )
 
-    def test_depth_and_loss(self):
+    def test_identity_and_loss(self):
         state = Session(detect)
         data = state.process(fixture())
         self.assertEqual(len(data), 288)
@@ -56,7 +56,7 @@ class TestStereo(unittest.TestCase):
         state.detect = lambda _: []
         self.assertEqual(state.process(fixture(2))[24], 0)
         state.detect = detect
-        self.assertEqual(state.process(fixture(3))[24], 2)
+        self.assertEqual(state.process(fixture(3))[32:], data[32:])
         with self.assertRaises(ValueError):
             state.process(fixture(3))
         with self.assertRaises(ValueError):
@@ -66,6 +66,16 @@ class TestStereo(unittest.TestCase):
         response = Session(detect).process(fixture(1 << 29))
         self.assertEqual(len(response), 288)
         self.assertNotEqual(ENTRY.unpack_from(response, 32)[0], 0)
+
+    def test_reset_forgets_identity(self):
+        state = Session(detect)
+        state.process(fixture())
+        self.assertEqual(len(state.objects.tracks), 2)
+        packet = bytearray(fixture())
+        packet[4:8] = (2).to_bytes(4, "little")
+        state.detect = lambda image: detect(image)[1:]
+        self.assertEqual(ENTRY.unpack_from(state.process(packet), 32)[0], 1)
+        self.assertEqual(len(state.objects.tracks), 1)
 
     def test_loopback(self):
         with socket.socket() as server:
@@ -83,3 +93,36 @@ class TestStereo(unittest.TestCase):
                     self.assertEqual(f.read(288)[24], 2)
                 thread.join(2)
                 self.assertFalse(thread.is_alive())
+
+    def test_nearby_distinct_objects_remain_visible(self):
+        state = Objects()
+        first = (41, np.zeros(3), np.array([1.0, 0.0]), 0.9, 0.1, 12)
+        second = (41, np.array([0.1, 0, 0]), np.array([0.0, 1.0]), 0.9, 0.1, 12)
+        state.observe(1, [first])
+        for t in (2, 3):
+            self.assertEqual([o[0] for o in state.observe(t, [first, second])], [1, 2])
+
+    def test_full_history_retains_current_matches_even_when_seen_last(self):
+        state = Objects()
+
+        def obs(x):
+            return (41, np.array([x, 0, 0]), np.ones(1), 0.9, 0.1, 12)
+
+        for frame in range(8):
+            state.observe(frame, [obs(frame * 8 + i) for i in range(8)])
+        current = state.observe(8, [obs(64), obs(0)])
+        self.assertEqual([o[0] for o in current], [65, 1])
+        self.assertEqual(len(state.tracks), 64)
+        self.assertNotIn(2, state.tracks)
+        self.assertIn(65, state.tracks)
+
+    def test_ambiguity_motion_and_expiry(self):
+        state = Objects()
+
+        def obs(x):
+            return (41, np.array([x, 0.0, -1.0]), np.ones(1), 0.9, 0.1, 12)
+
+        state.observe(1, [obs(0)])
+        self.assertEqual(state.observe(2, [obs(0.01), obs(0.02)]), [])
+        self.assertNotEqual(state.observe(3, [obs(0.5)])[0][0], 1)
+        self.assertNotEqual(state.observe(31000, [obs(0)])[0][0], 1)

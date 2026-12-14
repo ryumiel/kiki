@@ -102,10 +102,60 @@ def locate(det, disp, left, origin, basis, baseline):
     )
 
 
+class Objects:
+    def __init__(self):
+        self.tracks = {}
+        self.next_id = 1
+
+    def observe(self, t, candidates):
+        self.tracks = {k: v for k, v in self.tracks.items() if t - v[3] <= 30000}
+        proposals = []
+        for label, p, desc, confidence, dist, support in candidates:
+            matches = [
+                i
+                for i, (c, q, d, _) in self.tracks.items()
+                if c == label and np.linalg.norm(p - q) < 0.16 and (desc * d).sum() > 0.5
+            ]
+            if len(matches) > 1:
+                continue
+            proposals.append(
+                (
+                    matches[0] if matches else None,
+                    label,
+                    p,
+                    desc,
+                    confidence,
+                    dist,
+                    support,
+                )
+            )
+        result = []
+        for i, label, p, desc, confidence, dist, support in proposals:
+            if i is not None:
+                if sum(j == i for j, *_ in proposals) > 1:
+                    continue
+                p = 0.7 * self.tracks[i][1] + 0.3 * p
+            else:
+                i = self.next_id
+                self.next_id += 1
+            self.tracks[i] = (label, p, desc, t)
+            result.append((i, label, *p, confidence, dist, support))
+        # Finish matching the whole frame before evicting unseen history.
+        # At most eight current observations can arrive in one packet.
+        if len(self.tracks) > 64:
+            visible = {item[0] for item in result}
+            unseen = (i for i in self.tracks if i not in visible)
+            oldest = sorted(unseen, key=lambda i: self.tracks[i][3])
+            for i in oldest[: len(self.tracks) - 64]:
+                del self.tracks[i]
+        return result
+
+
 class Session:
     def __init__(self, detect):
         self.detect = detect
         self.epoch = self.seq = self.time = 0
+        self.objects = Objects()
 
     def process(self, packet):
         if len(packet) != SIZE:
@@ -122,6 +172,8 @@ class Session:
             or t < self.time
         ):
             raise ValueError("invalid or replayed frame")
+        if epoch != self.epoch:
+            self.objects = Objects()
         self.epoch, self.seq, self.time = epoch, seq, t
         pair = np.frombuffer(packet, np.uint8, offset=FRAME.size).reshape(2, 384, 640)
         left, right, o, basis, baseline = rectify(pair, np.array(lens).reshape(2, 11))
@@ -138,10 +190,7 @@ class Session:
                 obs = locate(d, disp, left, o, basis, baseline)
                 if obs is not None:
                     candidates.append(obs)
-        items = [
-            (1 + ((seq - 1) % 536870911) * 8 + i, label, *p, confidence, dist, support)
-            for i, (label, p, _, confidence, dist, support) in enumerate(candidates)
-        ]
+        items = self.objects.observe(t, candidates)
         header = struct.pack("<4sIQQII", b"KSA1", epoch, seq, t, len(items), 0)
         return (header + b"".join(ENTRY.pack(*item) for item in items)).ljust(
             288, b"\0"
