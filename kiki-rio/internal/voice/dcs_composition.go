@@ -19,7 +19,7 @@ func (s *voiceService) composeVoiceTurn(in *inputLease) *dcsTurn {
 	if in.base != nil {
 		ctx, cancel := context.WithCancel(op.ctx)
 		speaker, epoch := in.origin, in.epoch
-		return &dcsTurn{base: in.base, ctx: ctx, cancelCtx: cancel, commonOnly: true,
+		return &dcsTurn{base: in.base, catalog: generalSpatialCatalog(in), ctx: ctx, cancelCtx: cancel, commonOnly: true,
 			baseSpeakerActive: func() bool {
 				return epoch != nil && !epoch.revoked.Load() && speaker.baseSpeakerActive()
 			}}

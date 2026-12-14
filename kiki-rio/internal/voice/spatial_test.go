@@ -21,6 +21,16 @@ func TestSpatialCaptureOwner(t *testing.T) {
 
 // The voice provider and microphone are fixtures, the Rio attachment is real.
 func TestSpatialObservationRoundTrip(t *testing.T) {
+	for _, native := range []bool{true, false} {
+		route := "compatibility"
+		if native {
+			route = "general"
+		}
+		t.Run(route, func(t *testing.T) { testSpatialRoute(t, native) })
+	}
+}
+
+func testSpatialRoute(t *testing.T, native bool) {
 	for _, state := range []string{"current", "last_seen", "unavailable"} {
 		t.Run(state, func(t *testing.T) {
 			answer := object{"state": state}
@@ -49,9 +59,22 @@ func TestSpatialObservationRoundTrip(t *testing.T) {
 			p.status(op, false, false)
 			expectSharedEvent(p, "conversation_event", initial, "1", "state")
 			f.watch(f.peers)
+			var author peer
+			if native {
+				var conversation any
+				author, conversation = basePeer(t, f.ln, baseGeneralFeature)
+				baseRequest(author, conversation, 2, "register", "ok", object{"definition": baseDefinitionFixture("", "")})
+			}
 			pcm := testPCM(12, 9)
 			sendTurn(p, op, 6, 1, pcm)
-			f.commit(pcm)
+			if native {
+				readBaseFixture(author, "base_definition_admission")
+				f.wsCommand("input_audio_buffer.append")
+				f.wsCommand("session.update")
+				f.wsCommand("input_audio_buffer.commit")
+			} else {
+				f.commit(pcm)
+			}
 			f.provider(f.committed("spatial-input"))
 			offered := f.wsCommand("response.create")["response"].(object)
 			list := withoutRealTimerTools(offered["tools"].([]any))
@@ -77,6 +100,13 @@ func TestSpatialObservationRoundTrip(t *testing.T) {
 			}
 			t.Logf("Rio forwarded %s", item["output"])
 			next := f.wsCommand("response.create")["response"].(object)
+			if native {
+				for _, tool := range next["tools"].([]any) {
+					if tool.(object)["name"] == "read_selected_object" {
+						t.Fatal("reoffered spatial read on follow-up")
+					}
+				}
+			}
 			meta := next["metadata"].(object)
 			f.provider(object{"type": "response.created", "response": object{"id": "spoken", "metadata": meta}})
 			f.provider(responsePCM("spoken", pcm))

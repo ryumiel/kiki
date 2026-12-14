@@ -557,7 +557,8 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 		// in the transcript must not select a different device.
 		id := registered.descriptor["id"]
 		routeByName := id != deviceClockCapability && id != spatialCapability
-		if id == spatialCapability && (s.generation != g || registered.device.peer != g.origin || g.spatialUtterance <= 0 || len(args) != 0) {
+		if id == spatialCapability && (s.generation != g || registered.device.peer != g.origin ||
+			g.spatialUtterance <= 0 || len(args) != 0 || g.base != nil && !g.base.author.active()) {
 			finish("rejected", nil)
 			return
 		}

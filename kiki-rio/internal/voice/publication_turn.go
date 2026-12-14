@@ -34,6 +34,31 @@ type publishedTool struct {
 	readContinuation bool
 }
 
+// General owns its own tools. Add only the capture peer's opt-in spatial
+// read, without importing unrelated publications or shadowing a primitive.
+func generalSpatialCatalog(in *inputLease) *publicationTurn {
+	const name = "read_selected_object"
+	p := in.origin
+	if !in.base.general || in.utterance <= 0 || in.base.primitives[name] != "" ||
+		!p.capabilityAccess() || p.publication == nil {
+		return nil
+	}
+	for _, d := range p.publication.descriptors {
+		if d["id"] != spatialCapability || d["readOnly"] != true || d["activity_scoped"] == true {
+			continue
+		}
+		tool := d["tool"].(object)
+		if tool["name"] != name || len(tool["parameters"].(object)["properties"].(object)) != 0 {
+			continue
+		}
+		return &publicationTurn{generalActivity: true, revision: in.activityRevision,
+			tools: []object{tool}, byName: map[string]*publishedTool{
+				name: {descriptor: d, device: p.publication},
+			}}
+	}
+	return nil
+}
+
 func (s *voiceService) selectedFlightBinding() *relayAdmission {
 	if s.activities.selection.hasCore() {
 		for peer := range s.peers {
