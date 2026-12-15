@@ -41,9 +41,13 @@ func input(t *testing.T, j *Job, id LessonID, turn uint64) Playback {
 	return Playback{response, turn, 50, j.epoch, turn + 100}
 }
 
+func admitFinal(j *Job, p Playback, d Decision, at time.Time) bool {
+	return j.AdmitFinal(p, DirectorResult{Response: p.Response, Decision: d, Success: true}, at)
+}
+
 func hear(t *testing.T, j *Job, p Playback, d Decision, want Stage) {
 	t.Helper()
-	if !j.Admit(p, d, now) {
+	if !admitFinal(j, p, d, now) {
 		t.Fatal("admission", p)
 	}
 	if j.Apply(p, Terminal, d, now) != Waiting || j.active.stage != p.Stage {
@@ -65,7 +69,7 @@ func TestLessonRetryAndReview(t *testing.T) {
 	}
 	hear(t, j, p, brief, InitialCall)
 	first := input(t, j, id, 2)
-	if j.Admit(first, finish, now) || j.Admit(first, Decision{Action: Clear, Line: "approved"}, now) {
+	if admitFinal(j, first, finish, now) || admitFinal(j, first, Decision{Action: Clear, Line: "approved"}, now) {
 		t.Fatal("skipped stage or approved partial line")
 	}
 	hear(t, j, first, Decision{Action: Clarify, Line: "Please repeat."}, InitialCall)
@@ -78,7 +82,7 @@ func TestLessonRetryAndReview(t *testing.T) {
 	}
 	hear(t, j, retry, clearance, Readback)
 	last := input(t, j, id, 4)
-	if j.Admit(last, Decision{Action: Finish, Line: "final"}, now) {
+	if admitFinal(j, last, Decision{Action: Finish, Line: "final"}, now) {
 		t.Fatal("partial completion")
 	}
 	hear(t, j, last, finish, Complete)
@@ -93,7 +97,7 @@ func TestLessonRetryAndReview(t *testing.T) {
 func TestBoundPlayback(t *testing.T) {
 	j, id := start(t)
 	p := input(t, j, id, 1)
-	if !j.Admit(p, brief, now) {
+	if !admitFinal(j, p, brief, now) {
 		t.Fatal("brief")
 	}
 	for _, change := range []func(*Playback){
@@ -123,12 +127,12 @@ func TestVoiceHandoff(t *testing.T) {
 	j.Disconnect("A", 1)
 	hear(t, j, input(t, j, id, 1), brief, InitialCall)
 	old := input(t, j, id, 2)
-	if !j.Admit(old, clearance, now) || j.Apply(old, Terminal, clearance, now) != Waiting || !j.Assess(old.Response, "retained") {
+	if !admitFinal(j, old, clearance, now) || j.Apply(old, Terminal, clearance, now) != Waiting || !j.Assess(old.Response, "retained") {
 		t.Fatal("clearance")
 	}
 	j.Disconnect("B", 2)
 	later := now.Add(24 * time.Hour)
-	if j.Apply(old, Deadline, Decision{}, later) != Ignored || j.Apply(old, FullPlayback, Decision{}, later) != Ignored || j.Admit(old, clearance, later) {
+	if j.Apply(old, Deadline, Decision{}, later) != Ignored || j.Apply(old, FullPlayback, Decision{}, later) != Ignored || admitFinal(j, old, clearance, later) {
 		t.Fatal("offline playback")
 	}
 	if _, ok := j.Input(Request{id, 3, 13}, "repeat"); ok {
@@ -144,7 +148,7 @@ func TestVoiceHandoff(t *testing.T) {
 	}
 	reused := repeat
 	reused.Reservation = old.Reservation
-	if j.Admit(reused, clearance, later) || !j.Admit(repeat, clearance, later) {
+	if admitFinal(j, reused, clearance, later) || !admitFinal(j, repeat, clearance, later) {
 		t.Fatal("reservation reuse")
 	}
 	if j.Apply(old, FullPlayback, Decision{}, later) != Ignored || j.Apply(repeat, FullPlayback, Decision{}, later) != Waiting {
@@ -154,7 +158,7 @@ func TestVoiceHandoff(t *testing.T) {
 		t.Fatal("repeat lost")
 	}
 	last := input(t, j, id, 4)
-	if !j.Admit(last, finish, later) || j.Apply(old, FullPlayback, Decision{}, later) != Ignored || j.Apply(repeat, FullPlayback, Decision{}, later) != Ignored || j.Apply(last, Terminal, finish, later) != Waiting {
+	if !admitFinal(j, last, finish, later) || j.Apply(old, FullPlayback, Decision{}, later) != Ignored || j.Apply(repeat, FullPlayback, Decision{}, later) != Ignored || j.Apply(last, Terminal, finish, later) != Waiting {
 		t.Fatal("credit leaked")
 	}
 	j.Apply(last, Interrupted, Decision{}, later)
@@ -169,7 +173,7 @@ func TestRetireOffline(t *testing.T) {
 			j, id := start(t)
 			hear(t, j, input(t, j, id, 1), brief, InitialCall)
 			old := input(t, j, id, 2)
-			if !j.Admit(old, clearance, now) {
+			if !admitFinal(j, old, clearance, now) {
 				t.Fatal("clearance")
 			}
 			j.Disconnect("A", 1)
@@ -200,7 +204,7 @@ func TestRetireOffline(t *testing.T) {
 			}
 			hear(t, j, input(t, j, next, 1), brief, InitialCall)
 			current := input(t, j, next, 2)
-			if !j.Admit(current, clearance, now) || j.Assess(old.Response, "late") || j.Apply(old, FullPlayback, Decision{}, now) != Ignored || j.active.stage != InitialCall {
+			if !admitFinal(j, current, clearance, now) || j.Assess(old.Response, "late") || j.Apply(old, FullPlayback, Decision{}, now) != Ignored || j.active.stage != InitialCall {
 				t.Fatal("stale result")
 			}
 		})
@@ -213,7 +217,7 @@ func TestFailure(t *testing.T) {
 		hear(t, j, input(t, j, id, 1), brief, InitialCall)
 		p := input(t, j, id, 2)
 		preview := Decision{Action: Clarify, Line: "please repeat."}
-		if !j.Admit(p, preview, now) {
+		if !j.AdmitPreview(p, preview, now) {
 			t.Fatal("clarification")
 		}
 		at := now
@@ -232,13 +236,13 @@ func TestFailure(t *testing.T) {
 func TestRetiredRequestAndInterruptedBrief(t *testing.T) {
 	j, id := start(t)
 	old := input(t, j, id, 1)
-	if !j.Admit(old, brief, now) {
+	if !admitFinal(j, old, brief, now) {
 		t.Fatal("brief")
 	}
 	j.Apply(old, Interrupted, Decision{}, now)
 	stale := old
 	stale.Reservation++
-	if j.Admit(stale, brief, now) {
+	if admitFinal(j, stale, brief, now) {
 		t.Fatal("reused interrupted request")
 	}
 	next := input(t, j, id, 2)
@@ -257,11 +261,11 @@ func TestPreviewNeverEarnsCredit(t *testing.T) {
 	preview := Decision{Action: Clarify, Line: "Please repeat."}
 	final := Decision{Action: Clarify, Line: "Please repeat. Take your time."}
 	for _, fragment := range []string{"Ple", "Please repeat", "Short.", "Check value 2.", "A complete line. trailing"} {
-		if j.Admit(p, Decision{Action: Clarify, Line: fragment}, now) {
+		if j.AdmitPreview(p, Decision{Action: Clarify, Line: fragment}, now) {
 			t.Fatalf("admitted incomplete preview %q", fragment)
 		}
 	}
-	if !j.Admit(p, preview, now) || j.Apply(p, PartialPlayback, Decision{}, now) != Ignored ||
+	if !j.AdmitPreview(p, preview, now) || j.Apply(p, PartialPlayback, Decision{}, now) != Ignored ||
 		j.Apply(p, Terminal, final, now) != Waiting || j.Apply(p, FullPlayback, Decision{}, now) != Heard || j.active.stage != InitialCall {
 		t.Fatal("preview credited or valid clarification lost")
 	}
@@ -271,10 +275,10 @@ func TestFinalClarificationDoesNotRequirePreview(t *testing.T) {
 	j, id := start(t)
 	hear(t, j, input(t, j, id, 1), brief, InitialCall)
 	p := input(t, j, id, 2)
-	if j.AdmitFinalClarification(p, clearance, now) || !j.AdmitFinalClarification(p, Decision{Action: Clarify, Line: "Again?"}, now) {
+	if !admitFinal(j, p, Decision{Action: Clarify, Line: "Again?"}, now) {
 		t.Fatal("terminal admission")
 	}
-	if j.Apply(p, FullPlayback, Decision{}, now) != Heard || j.active.stage != InitialCall {
+	if j.Apply(p, Terminal, Decision{Action: Clarify, Line: "Again?"}, now) != Waiting || j.Apply(p, FullPlayback, Decision{}, now) != Heard || j.active.stage != InitialCall {
 		t.Fatal("clarification advanced")
 	}
 }
@@ -288,7 +292,7 @@ func TestClarificationLimit(t *testing.T) {
 			preview := Decision{Action: Clarify, Line: "Please repeat."}
 			final := Decision{Action: Clarify, Line: preview.Line + strings.Repeat("가", size-len(preview.Line))}
 			if early {
-				if !j.Admit(p, preview, now) {
+				if !j.AdmitPreview(p, preview, now) {
 					t.Fatal("preview")
 				}
 				got := j.Apply(p, Terminal, final, now)
@@ -302,14 +306,14 @@ func TestClarificationLimit(t *testing.T) {
 					t.Fatal("valid terminal", got)
 				}
 			} else {
-				admitted := j.AdmitFinalClarification(p, final, now)
+				admitted := admitFinal(j, p, final, now)
 				if size == 1601 {
 					if admitted || j.active.delivery != nil {
 						t.Error("oversized final reserved")
 					}
 					continue
 				}
-				if !admitted {
+				if !admitted || j.Apply(p, Terminal, final, now) != Waiting {
 					t.Fatal("valid final rejected")
 				}
 			}
@@ -317,5 +321,23 @@ func TestClarificationLimit(t *testing.T) {
 				t.Fatal("boundary playback")
 			}
 		}
+	}
+}
+
+func TestFixedLinesCannotBePreviews(t *testing.T) {
+	j, id := start(t)
+	hear(t, j, input(t, j, id, 1), brief, InitialCall)
+	for _, line := range []Decision{clearance, finish} {
+		p := input(t, j, id, uint64(len(j.active.turns)+1))
+		stale := p.Response
+		stale.ID++
+		if j.AdmitFinal(p, DirectorResult{Response: stale, Decision: line, Success: true}, now) || j.AdmitPreview(p, line, now) || j.AdmitFinal(p, DirectorResult{Response: p.Response, Decision: line}, now) || j.active.delivery != nil {
+			t.Fatal("reserved before Director success", line)
+		}
+		next := Readback
+		if line == finish {
+			next = Complete
+		}
+		hear(t, j, p, line, next)
 	}
 }

@@ -196,9 +196,9 @@ type Playback struct {
 }
 type delivery struct {
 	Playback
-	decision      Decision
-	deadline      time.Time
-	final, played bool
+	decision               Decision
+	deadline               time.Time
+	preview, final, played bool
 }
 
 const maxDecisionRunes = 1600
@@ -238,26 +238,24 @@ func completePhrase(line string) bool {
 	return false
 }
 
-// Admit checks the proposed line before synthesis. Only a complete
-// clarification phrase can be spoken ahead of its terminal.
-func (j *Job) Admit(p Playback, d Decision, now time.Time) bool {
-	if d.Action == Clarify && !completePhrase(d.Line) {
-		return false
-	}
-	return j.admit(p, d, now)
+// AdmitPreview is the only path that can reserve speech while the Director
+// is still streaming. The terminal must subsequently confirm the prefix.
+func (j *Job) AdmitPreview(p Playback, d Decision, now time.Time) bool {
+	return d.Action == Clarify && completePhrase(d.Line) && j.admit(p, d, true, now)
 }
 
-// A finished clarification can be short. No preview is needed when the
-// Director's terminal already supplied the entire line.
-func (j *Job) AdmitFinalClarification(p Playback, d Decision, now time.Time) bool {
-	if d.Action != Clarify || !j.admit(p, d, now) {
-		return false
-	}
-	j.active.delivery.final = true
-	return true
+// DirectorResult is the completed role request, before speech synthesis.
+// The speech operation still needs its own terminal and measured playback.
+type DirectorResult struct {
+	Response
+	Decision
+	Success bool
 }
 
-func (j *Job) admit(p Playback, d Decision, now time.Time) bool {
+func (j *Job) AdmitFinal(p Playback, result DirectorResult, now time.Time) bool {
+	return result.Success && result.Response == p.Response && j.admit(p, result.Decision, false, now)
+}
+func (j *Job) admit(p Playback, d Decision, preview bool, now time.Time) bool {
 	l := j.active
 	if l == nil || j.voice == "" || p.Epoch != j.epoch || p.Response != l.current || p.Lesson != l.id ||
 		p.Reservation == 0 || p.Operation == 0 || p.Output == 0 || l.delivery != nil || l.reservations[p.Reservation] || !l.allows(d) {
@@ -267,7 +265,7 @@ func (j *Job) admit(p Playback, d Decision, now time.Time) bool {
 	if d.Action == Clear {
 		l.pendingClearance = p.Attempt
 	}
-	l.delivery = &delivery{Playback: p, decision: d, deadline: now.Add(time.Minute)}
+	l.delivery = &delivery{Playback: p, decision: d, preview: preview, deadline: now.Add(time.Minute)}
 	return true
 }
 
@@ -283,9 +281,9 @@ const (
 type Fact uint8
 
 const (
-	Terminal        Fact = iota + 1
-	FullPlayback         // exact, measured, complete output only
-	PartialPlayback      // onset, partial audio or a complete preview phrase
+	Terminal        Fact = iota + 1 // speech succeeded and the Director confirmed the final decision
+	FullPlayback                    // exact, measured, complete output only
+	PartialPlayback                 // onset, partial audio or a complete preview phrase
 	Interrupted
 	ServiceFailed
 	Deadline
@@ -313,7 +311,7 @@ func (j *Job) Apply(p Playback, f Fact, final Decision, now time.Time) Outcome {
 			return Ignored
 		}
 		if final.Action != d.decision.Action || final.Slow != d.decision.Slow ||
-			(final.Action == Clarify && !strings.HasPrefix(final.Line, d.decision.Line)) || !l.allows(final) {
+			(!d.preview && final.Line != d.decision.Line) || (d.preview && !strings.HasPrefix(final.Line, d.decision.Line)) || !l.allows(final) {
 			j.End(l.id)
 			return Failed
 		}
