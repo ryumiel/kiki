@@ -21,6 +21,7 @@ Reuse the [General voice baseline](general-voice-chat.md) and
 [Activity authorization decision](../adr/activity-capability-and-client-boundaries.md)
 owns the prohibition on DCS dispatch.
 A specification alone does not deliver working Training.
+See the [proposed Rio transition](radio-training-transition.md) for future ownership and cutover checks.
 
 ## RT-01 — Self-contained lesson
 
