@@ -2,6 +2,55 @@
 
 Frontend and Integration use one persistent Markdown Outbox on the paired Rio.
 
+## Recording transition
+
+The first row describes the product today. Each later row takes effect
+only when its implementation ships. Follow the input route even when
+the same words could appear in a form or a conversation.
+
+| Stage | Explicit voice or text request through a model | Dedicated Feedback UI | Submission without a model |
+| --- | --- | --- | --- |
+| Today | `report_problem` saves to the paired Rio's Outbox | Submit to the Outbox and browse its originals | Submit the connected form to the Outbox |
+| [Conversation switch](https://github.com/ryumiel/kiki/issues/1278) | Save once to Primary as `feedback` | Direct form submissions and browsing stay on the Outbox | Only the connected form can submit to the Outbox |
+| [Dedicated feature removal](https://github.com/ryumiel/kiki/issues/1280) | Same Primary route | No panel, form or dedicated text submission | No submission path |
+
+Model-mediated text follows the conversation column even when entered
+from a panel. Without a usable model, a conversation saves nothing.
+Only a separate user action can submit a form while it exists. Never
+offer both recording tools, mirror a save or redirect a failed request.
+
+### Verification at each switch
+
+For the conversation switch, test General and DCS voice and common text
+input against the [explicit change rules](rio-memory-sources.md#explicit-changes-across-activities).
+Check the form separately. Confirm these outcomes in that PR and repeat
+the Primary cases in the removal PR with no Outbox files created.
+
+- “The panel went blank” creates no report. “Record that the panel went
+  blank” creates one local document and makes no remote request. Verify
+  ordinary recall, correction and maintenance with both settings.
+- With no writable Primary, a conflict or a failed write, report failure
+  or deferral. Skip synchronization. Never write to Secondary or Outbox.
+- For “record it and sync”, apply the [save and synchronize rules](rio-memory-sources.md#save-and-synchronize).
+  If transfer fails, report local success and sync failure separately.
+  Keep the commit. An explicit sync retry transfers without saving again.
+- Lose the reply and switch playback devices. For an Outbox request,
+  check the original Rio's receipt as described [below](#shared-outbox).
+  For Primary, Rio reconciles the original job against local Git history
+  before retrying. If identity or completion is uncertain, stop and check
+  the result. Never infer a new request from a handoff or deduplicate by
+  matching text. Replaying one request must leave one record.
+
+Each implementation PR must reconcile both [Outbox](../adr/feedback-outbox-ownership.md)
+and [Memory](../adr/external-markdown-memory-authority.md) decisions with
+its row and update both specs, the [architecture overview](../arch/overview.md)
+and current user guidance. At the first switch replace conversational
+Outbox examples and checks. At removal also verify that neither desktop
+offers dedicated submission, retire the dedicated IPC and receipt guidance
+and update [publication instructions](../tools/feedback-publication.md).
+Neither step inspects, migrates or deletes old data or adds compatibility
+or publication work.
+
 ## Shared Outbox
 
 Every explicitly paired client, including a directly paired module, can
