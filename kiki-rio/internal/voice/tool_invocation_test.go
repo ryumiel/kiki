@@ -244,17 +244,9 @@ func TestGrokProvisionalItemLimit(t *testing.T) {
 }
 
 func TestGrokItemlessReplay(t *testing.T) {
-	registry := calls.NewRegistry("op", 4)
 	stale := grokFunctionArguments{CallID: "X", Name: "stale", Arguments: "{}"}
-	var cancelled grokResponse
-	raw, _ := json.Marshal(stale)
-	if err := cancelled.tools.observeArguments(raw, false, registry, nil, "cancelled", false); err != nil {
-		t.Fatal(err)
-	}
-	fact := providerFact{response: "cancelled"}
-	if err := cancelled.finishDCS([]byte(`{"response":{"status":"cancelled"}}`), nil, nil, &fact); err != nil || !fact.cancelled || fact.tool != nil || cancelled.tools.provisional != nil {
-		t.Fatalf("unexpected cancellation: %v", err)
-	}
+	reusedItem := stale
+	reusedItem.ItemID = "B"
 	oldItem := stale
 	oldItem.ItemID = "A"
 	current := grokFunctionArguments{CallID: "Y", Name: "current", Arguments: "{}"}
@@ -266,6 +258,13 @@ func TestGrokItemlessReplay(t *testing.T) {
 		item                 string
 		scoped, full, reject bool
 	}{
+		{"reused item with bare confirmation", reusedItem, current, "", false, true, false},
+		{"reused item with matching item", reusedItem, current, "B", false, true, false},
+		{"reused item with scoped confirmation", reusedItem, current, "B", true, true, false},
+		{"reused item with matching ID", reusedItem, sameID, "", false, true, false},
+		{"reused item with unresolved conflict", reusedItem, sameID, "B", false, false, true},
+		{"reused item with full evidence", reusedItem, sameID, "B", false, true, false},
+		{"reused item without current evidence", reusedItem, current, "", false, false, true},
 		{"current item", stale, current, "B", false, false, false},
 		{"current scoped", stale, current, "B", true, false, false},
 		{"scoped without item", stale, current, "", true, false, false},
@@ -283,6 +282,16 @@ func TestGrokItemlessReplay(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, lateFirst := range []bool{true, false} {
+				registry := calls.NewRegistry("op", 4)
+				var cancelled grokResponse
+				raw, _ := json.Marshal(tc.late)
+				if err := cancelled.tools.observeArguments(raw, false, registry, nil, "cancelled", false); err != nil {
+					t.Fatal(err)
+				}
+				fact := providerFact{response: "cancelled"}
+				if err := cancelled.finishDCS([]byte(`{"response":{"status":"cancelled"}}`), nil, nil, &fact); err != nil || !fact.cancelled || fact.tool != nil || cancelled.tools.provisional != nil {
+					t.Fatalf("unexpected cancellation: %v", err)
+				}
 				var events grokToolEvents
 				for _, late := range []bool{lateFirst, !lateFirst} {
 					event := tc.fresh
@@ -312,6 +321,8 @@ func TestGrokItemlessReplay(t *testing.T) {
 					}
 				} else if err != nil || got == nil || got.Name != "current" || got.ItemID != "B" || got.CallID != tc.fresh.CallID {
 					t.Fatalf("wrong current call: %v %v", got, err)
+				} else if !registry.Register(2, "current", got, false) || registry.Register(2, "current", got, false) {
+					t.Fatal("expected exactly one current registration")
 				}
 				if events.provisional != nil || events.scoped != nil {
 					t.Fatal("retained completed arguments")
