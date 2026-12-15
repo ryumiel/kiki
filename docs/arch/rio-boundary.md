@@ -336,9 +336,10 @@ Private Task confer no report authority.
 
 ## Rio Memory boundary
 
-The voice service owns [read-only Markdown lookup](../specs/rio-memory-sources.md).
-[Operator registration](../../kiki-rio/README.md#read-only-markdown-sources)
-supplies local roots. Rio reads the Git commit or local file directly.
+Rio owns [Memory lookup and revision selection](../specs/rio-memory-sources.md).
+The [current registry](../../kiki-rio/README.md#read-only-markdown-sources)
+still accepts local directories and partial sources during the transition.
+The target registry binds both roles to whole repositories and branches.
 The [host command](../../kiki-rio/internal/voice/memory_manage.go)
 serializes configuration replacement with explicit Secondary file changes.
 The service reloads registry replacements outside the voice event loop.
@@ -352,11 +353,11 @@ pending withdrawals in the host checkout's Git metadata, outside the
 searchable tree. Pending markers invalidate old results and mask superseded
 passages from local recall. Reconciliation advances the local
 generation so earlier results cannot return. Only the configured branch supplies
-Primary context. A worker resolves Git commits before turn admission. Lookup
-and delivery share that snapshot. External edits retire dependent context
-before reuse on the next turn. Explicit withdrawals and grant changes stop
-affected delivery immediately. Synchronization and remote publication
-remain separate from recall.
+Primary context. Today a worker resolves Git commits before turn admission.
+Under the [revision policy](../specs/rio-memory-sources.md#revision-lifetime),
+Rio retains source revisions across turns and pins them for lookup and
+delivery. Successful saves and syncs retire obsolete context for the next
+turn. Withdrawals and lost grants stop affected delivery immediately.
 
 The [turn adapter](../../kiki-rio/internal/voice/memory_turn.go) adds eligible
 Memory proposals to a General or selected Activity definition. The
@@ -372,10 +373,14 @@ combines selected observations outside the voice loop. It shares the
 [publication rules](../specs/rio-memory-sources.md#supporting-tasks)
 and has no access to the session-private queue.
 The [publisher](../../kiki-rio/internal/voice/memory_publish.go) serializes
-local commits and restart recovery with Primary withdrawal. Only an
-explicit General sync request runs remote Git transport. Rio advances
-the dedicated checkout by fast-forward and leaves merges to the operator. A change
-ends the tool sequence. An expired provider cannot receive a continuation.
+local commits and restart recovery with Primary withdrawal. Current
+transport requires an explicit General request for a writable Primary.
+The [startup policy](../specs/rio-memory-sources.md#process-startup)
+adds a bounded inbound check after recovery and per-source results for
+the UI. During operation Rio handles direct user requests across Activities
+for either role. Rio enforces live transfer grants and leaves merges to
+the operator. A change ends the tool sequence. An expired provider cannot
+receive a continuation.
 The relay's ordinary read rules and the client's own tools stay separate.
 
 The voice owner dispatches [lookup](../../kiki-rio/internal/voice/memory_lookup.go)

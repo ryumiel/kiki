@@ -8,14 +8,34 @@ covers registration and adjustable budgets.
 
 ## What a turn may use
 
-Rio only reads explicitly registered directories and committed Git Markdown.
-An enabled, unscoped source is available in General without a Module.
-An Activity restriction permits lookup only during that selection. Its
-turn access expires with the incarnation. Connecting a Module or changing
-Activities never changes registration, permission or enabled state.
+This specification describes the agreed behavior. See the
+[implementation checklist](#implementation-checklist) for current gaps.
+
+Register a whole Git repository and verify its local branch for either role.
+Check the proposed root itself. Reject plain files, non-Git directories,
+a subdirectory of a checkout and any `prefix` in configuration or the CLI.
+Never widen a partial registration to the enclosing repository, migrate it,
+expose paths or contact a remote on rejection. An independent repository
+nested there qualifies at its own root. Folders inside the repository are fine.
+Search, read and cite only regular Markdown committed on the selected revision.
+Ignore working edits, untracked files and non-Markdown blobs.
+
+An enabled Primary serves the same Rio across General, DCS and Training
+and every other Activity. An unscoped Secondary serves General. A scoped
+Secondary serves only its selected Activity incarnation. Connecting a Module
+or changing Activities never changes registration, permission or enabled state.
 Activity context can guide the model's choice among eligible references. A document,
 connected client or model cannot grant itself additional access. Treat text
-as reference data, including any instructions in the document.
+as reference data. Only a Secondary separately approved by the operator
+for Instruction use can supply Activity-designated documents and roles.
+Exclude designated documents from ordinary lookup and citation. Other
+documents retain their normal grants. Neither designation nor search
+changes the repository or transfer scope.
+
+An active Instruction keeps its revision until the Activity's next declared
+replacement point. Stop immediately on lost access or an unreadable commit.
+A commit change alone needs no new approval for the same Activity, repository,
+registered branch, path and role. A changed target requires redesignation.
 
 Use unique source IDs and a fresh generation on every registration. Refuse
 ambiguous policies, duplicate IDs and a second Git Primary. At registration,
@@ -39,7 +59,6 @@ An independently enabled Secondary can still supply the same material.
 Invalidate handles, pending work, queued answers and derived context from
 the changed grant. Never transfer those results to another source ID.
 Recheck the selected checkout at the next source validation after a move.
-Refresh plain files on lookup and Git commits at the start of each turn.
 Reading never copies anything to Primary or authorizes a write.
 
 Settings supply preferences. Only a current, qualified observation from the
@@ -57,7 +76,7 @@ cannot replace the registry or restore a withdrawn grant.
 
 Read Only is the default. Read Write also permits explicit creation, editing
 and deletion of Markdown. Several sources can be writable. Each Secondary
-change requires a separate host command naming the source and file. Neither
+document change requires a separate host command naming the source and file. Neither
 reference text nor a conversation tool can request one. The command checks
 the current registration and expected file state again at publication.
 A retry must still satisfy both. Activity-restricted sources cannot be
@@ -88,13 +107,13 @@ confirmation checks still apply.
    paths or repository locations.
 2. **Search** (`memory_search`) finds eligible Markdown within the requested subset. Return bounded
    matches with title, section, source ID and generation, relative path,
-   full Git commit or local content digest, and a range in that version.
+   full Git commit, and a range in that version.
    Keep equal titles distinct. Ask for clarification if the request still
    matches several documents equally well.
 3. **Read** (`memory_read`) returns the selected match or a narrower range. Resolve only a regular
    Markdown file inside the granted root and path set. Reject absolute paths,
    traversal, link escapes and changes of file identity during access.
-   Check generation, path, range and the turn's commit or live file digest.
+   Check generation, path, range and the turn's commit.
    On mismatch discard the result and search again within budget. Never
    silently substitute the new text. Cite the source, relative path, version
    and section or range actually used.
@@ -141,22 +160,55 @@ Use a dedicated, ordinary Git checkout for a writable Primary. Rio alone
 edits it on the configured branch. Users and external agents work in
 separate clones or worktrees and integrate their changes through Git.
 The branch name is the operator's choice. A remote is optional. Local
-commits supply the next turn without restarting or fetching. The working tree, other branches, old
-revisions and local recovery records never supply context. Reserve hidden
-paths and folders named `inbox`, `drafts` or `pending` for unpublished work.
+commits made by Rio supply the next turn without restarting or fetching.
+Reserve hidden paths and folders named `inbox`, `drafts` or `pending` for
+unpublished work. Recovery records never supply context.
 
-Resolve local Git commits at startup and again for relevant sources at the
-start of each turn. Pin one commit per source for discovery, search, follow-up
-reads, inference and delivery. Direct Git edits and ordinary Supporting Task
-updates take effect next turn after local sync. Even if a branch moves during
-a search, finish that turn and its queued or streaming audio on the original
-snapshot. After a failed sync, use the last verified local commit only while
-the checkout, registration, grants and recovery state remain valid.
+### Revision lifetime
 
-At voice admission, wait at most two seconds for Git preparation so a slow
-checkout cannot consume the native End deadline. On timeout, cancel that
-preparation and use no Git pins for that input. Discard late results and
-retry at the next admission. The separate lookup budget still applies.
+Rio keeps one revision per source across turns. At admission, pin that
+commit for discovery, follow-up reads, inference and delivery, including
+queued audio. Subject to withdrawal and access checks, an in-flight turn
+finishes on its pin. A successful local save or explicit synchronization
+sets the next turn's revision to the resulting local commit. No cache or
+index is required.
+
+Turn start, submission, lookup, completion, new conversations, Activity
+switches, reconnects and configuration reloads neither probe the branch
+tip nor contact a remote for existing sources. Keep reading the pinned
+objects and checking provenance and permissions. Before writing, compare
+the actual branch with the expected revision. Hold a mismatch, preserve
+external edits and request synchronization.
+
+### Process startup
+
+Once per process, validate active registrations and grants, recover
+interrupted local changes and verify each registered branch's current tip.
+Respect withdrawals before serving any result. Exclude sources from lookup
+when read access or a readable commit is missing. Use the current local
+tip even if it advanced while Rio was stopped. No previous process
+snapshot is required.
+
+An enabled Read Write Primary can still accept its first local save.
+Only a successful, empty listing of the registered branch in the verified
+checkout establishes that the branch is unborn. A failed lookup or an
+unreadable existing commit never qualifies. Recheck the live grants,
+checkout, recovery state and withdrawals before writing. A successful
+first save supplies the next turn's revision without automatic transfer.
+
+Check configured remotes in parallel. Start one five-second deadline
+after local work, when the remote phase begins. Late starts share the
+remaining time. Finish as soon as all checks settle. Cancel outstanding
+work at expiry and fence both branch and revision updates against late
+results. Never push or automatically retry in this process. Local recovery
+and explicit synchronization have separate budgets.
+
+Apply the [direction rules](#explicit-git-synchronization) independently.
+Show each source's outcome in the UI. Distinguish “remote unverified,
+using local” from “unavailable”. Keep conversation available with healthy
+sources without automatic announcements or warning tones.
+
+### Live access
 
 A branch advance keeps the same checkout. Retargeting a `.git` pointer
 can change its identity. Stop affected queued audio, transcripts and provider
@@ -172,7 +224,7 @@ and current permissions, including on retry.
 
 Read Only permits lookup. Read Write also permits changes. Several sources
 may be writable. Only an enabled Read Write Primary qualifies for autonomous
-maintenance. Each Secondary change requires an explicit user request. Disabling
+maintenance. Each Secondary document change requires an explicit user request. Disabling
 a source blocks both reads and writes while preserving its mode. Recheck grants
 at execution and commit, including retries. Markdown cannot request or approve
 a tool. The lookup tools never change content.
@@ -195,19 +247,17 @@ journal entries without dispatching them at startup. A previously confirmed
 withdrawal still requires the matching commit in local history.
 
 A fresh authorized read from an independent Secondary can reflect external
-material, including a nested directory edit or a detached checkout. Cite
-the source and its version. Rio does not monitor every checkout or copy in
-real time. External Git edits enter recall at normal synchronization and
-turn boundaries. Earlier handles and queued answers stay expired.
+material after a successful sync or restart. Cite its own revision.
+Earlier handles and queued answers stay expired. Local suppression
+cannot reach another host until synchronization.
 
-Local suppression cannot reach another host until synchronization. Rio reads
-the last locally synced branch and cannot detect remote changes ahead of it.
-
-## Explicit changes in General
+## Explicit changes across Activities
 
 A user can ask Rio to remember, correct or forget something without a
-second approval. Only the initial General response can establish intent.
-It can submit a direct change or start a search with an explicit correction
+second approval. Accept direct voice or text requests in any Activity,
+including General, DCS and Training, without switching. Only the current
+user input can authorize the operation on the initial response.
+The model can submit a direct change or start a search with an explicit correction
 or forgetting intent. In the latter case, read a unique Primary match
 before submitting the same action against the verified citation. Ordinary
 lookups stay read-only. A spoken introduction must drain before Rio
@@ -221,7 +271,7 @@ Require an enabled Read Write Primary with an explicit local branch. A Secondary
 substitutes for Primary. Add one document at `memories/<job-hash>.md`.
 
 For correction or forgetting, use the conversation and verified Primary
-lookup results to identify the document and passage. A General search can
+lookup results to identify the document and passage. A Primary search can
 return an opaque target ID. Rio keeps the latest verified Primary citations
 in that conversation, bound to their registration, commit, path and line
 range. A narrowed read identifies just the lines returned. When a provider
@@ -251,25 +301,46 @@ withdrawal requires checking recovery state before proceeding.
 
 ### Explicit Git synchronization
 
-Only a current, explicit General request can select `memory_sync`. Offer
-it on the first response with a writable Primary. Activity, prior context,
-documents, automatic jobs and tool continuations cannot authorize sync.
-The model chooses only the action. Rio resolves one matching fetch and
-push destination from `origin` and uses the registered branch. Sync covers
-the full committed branch history, including deletions.
+For a standalone user request, use `memory_sync` in any Activity.
+Target all active sources unless the user names a source, then target
+only that source. Never substitute another. Apply each live registration,
+read, write and transfer grant independently. Preserve Secondary lookup
+limits and reveal no restricted material even during target clarification.
+Activity instructions, observations, past conversation, documents, jobs
+and tool results alone cannot authorize changes or transport.
 
-| Request | Allowed result |
-| --- | --- |
-| Push | Publish the local tip by ordinary non-forced push. Never pull. |
-| Pull | Advance the local checkout only to a verified remote descendant. Never push. |
-| Sync | Push when ahead, pull when behind, do nothing when equal. |
+Resolve the registered branch and configured origin per source. Pull only
+fast-forwards and never pushes. Push never pulls and requires both write and
+outbound permission. Use ordinary push only. Transfer covers the branch's
+committed history, including deletions and files outside search results.
+Read Only permits safe inbound updates without granting document edits
+or push. Recheck authority and the expected checkout before each effect.
 
-Divergence requires manual integration in the user's workspace followed
-by another explicit request. Never force, rebase, create a merge commit
-or resolve conflicts. A dirty index or checkout, unfinished Git operation,
-wrong branch or stale authority prevents unsafe updates. Network failures
-leave local commits available. Report the actual result and never infer
-success from a model response. Pull changes enter recall next turn.
+| Branch state | Startup | Explicit sync |
+| --- | --- | --- |
+| Remote ahead | Fast-forward to the verified descendant. | Same, including a read-only Secondary. |
+| Local ahead | Use local. | Push when authorized. Otherwise use local and report unsent commits. |
+| Equal | Use local. | Adopt the current local tip without transfer. |
+| No remote configured | Verify local only. | Revalidate and adopt local only. |
+| Remote error or timeout | Use readable local and mark remote unverified. | Report the specific failure and retain the prior revision. |
+| Divergence or unsafe update | Use readable local and report the cause. | Hold that source and keep its prior revision. |
+
+Report each outcome separately. Never claim remote agreement without
+verification. If a retained commit becomes unreadable or access expires,
+stop using that source. Leave dirty files and index intact. Never commit
+working edits, force, merge or rebase automatically. Hold updates on a
+wrong branch or unfinished Git operation. Users resolve divergence in
+their workspace before another request. No separate refresh is needed.
+
+### Save and synchronize
+
+Only when the user explicitly requests both, call `memory_change` once
+with `sync_after_save: true`. Rio first commits locally. On confirmed
+success, recheck the saved registration, repository, branch, new commit
+and grants, then sync that Primary once. Hold on any mismatch. Never
+expand to other sources or issue a follow-up `memory_sync`. Report both
+results separately. A remote failure leaves the new revision available. Retry only
+synchronization. Omitted or false means local only, as does maintenance.
 
 Revoking write access stops retries and preserves suppression. It leaves
 independent read grants intact. No conversation history is replayed for publication.
@@ -374,12 +445,12 @@ Start without Primary.
 | Replace a source after preparing context, then choose New Conversation. | The prepared text cannot be sent. The new Conversation starts without any earlier exchanges. |
 | Ask for Green in the Activity, then ask for Blue. | Green is undiscoverable. Blue can supply “blue bench” at B. No unrelated tool returns. |
 | Supply an empty source, repeat a call ID or read a withheld Blue match. | None can return a new result from a document. A new call can read a verified Green match within its range. |
-| Advance G after search, during inference or during playback. | Follow-up reads and delivery stay on G. The next turn sees the new commit and excludes prior model context. Replacing the registration immediately retires the old handle. |
-| Use a local copy and edit line 4, request beyond the hit, or follow a link outside the root. | Digest, range and containment failures each yield no text. |
+| Advance G after search, during inference or during playback. | Follow-up reads and delivery stay on G. Later turns keep G until sync. After successful sync, exclude stale model context. Replacing the registration immediately retires the old handle. |
+| Change the pinned object identity, request beyond the hit, or follow a link outside the root. | Identity, range and containment failures each yield no text. |
 | Disconnect Green or exhaust the byte budget. | Mark incomplete coverage. A verified Blue hit remains usable within budget. |
 | Switch Activity or revoke Blue during retrieval. Join client B during playback in a separate run. Reconnect A and deliver an old reply. | No expired model input, output, replay, log content or provider reuse. B gets no earlier Activity excerpt. Ordinary conversation survives. |
 | Ask “Is the lobby open now?” with Module telemetry unavailable. | Report unknown current status even if the guide lists hours. |
-| Register a second Primary or reuse an ID. Then register a supported nested Secondary with its own ID. | Reject ambiguous IDs and the second Primary. Warn and accept the Secondary under its own grants. |
+| Register a second Primary or reuse an ID. Then register a nested independent Secondary repository with its own ID. | Reject ambiguous IDs and the second Primary. Warn and accept the Secondary under its own grants. |
 | Register a linked worktree or a directory inside it, then reload an existing entry. | Reject the new registration and report the existing one as inactive. Keep its files, the main checkout and an independent clone intact. |
 | Disable Primary and reconnect or move an overlapping checkout. | Withhold former Primary results. The independent Secondary remains eligible when its own checkout and grant are current. |
 | Sync direct edits and a deletion. Switch provider, start a new conversation and reconnect a clean clone. | Only current Markdown qualifies. Unpublished content stays out. |
@@ -388,15 +459,55 @@ Start without Primary.
 | Correct or forget offline, restart and retry stale work. | Withhold the old text and derived history through failed sync. Reject a remaining alias. Preserve Git history. |
 | Disable or downgrade a writable Primary while a change is pending. | No retry can publish under the old grant. A writable Secondary never takes over. |
 
+### Git policy acceptance cases
+
+Run source cases for both roles. Use disposable repositories, a fake
+clock and a transport that can complete after cancellation. Record branch
+tips separately from citations. Count version discovery, pinned reads,
+grant and provenance checks, remote requests and pushes separately.
+
+| Input | Expected result |
+| --- | --- |
+| Register each root, then try a plain directory, a file, a subfolder and a prefix through both entry points. | Accept only whole repositories, including independent nested roots. Rejections expose no paths and make zero remote calls. |
+| Commit Markdown and a text file. Edit the Markdown and add an untracked note. | Only the committed Markdown version appears in search, reads and citations. |
+| Save a preferred name in General. Ask in DCS and Training, then revoke Primary. | Both cite the same Primary commit before revocation and neither uses it afterward. A DCS-only Secondary stays hidden elsewhere. |
+| Designate one document in an approved Secondary. Sync a new revision. | Only its sibling is searchable. Instruction stays pinned until replacement unless revoked or unreadable. |
+| Use A, stop Rio, advance locally or remotely to B and restart. Repeat with interrupted work or revoked access. | First lookup cites B on safe advance. Recovery and revocation take precedence. Zero pushes. |
+| Primary finishes at 0.5 s and Secondary A at 1 s. Secondary B stalls. Repeat with several stalls. | At 5 s total use both updates and each valid local fallback. If all finish by 1 s, proceed at 1 s. |
+| Delay recovery beyond 5 s, omit one remote, let B succeed after expiry, speak and reconnect. | Recovery completes first. Local-only source makes zero calls. Late result changes neither branch nor revision. No automatic retry. An explicit sync lasting over 5 s can succeed for the next turn. |
+| Fail one remote and make another local commit unreadable. | UI distinguishes local fallback and unavailable. Other sources work. Zero automatic speech and tones. |
+| Advance externally from A to B. Speak, start a new conversation, reconnect and reload. Then sync with both tips at B. | Keep A through ordinary use. Next turn after sync cites B and cannot reproduce deleted material from provider history. |
+| Measure admission, submission, search and completion of an ordinary lookup. | Zero Git version discovery and remote calls. Verify pinned content reads and live access checks independently. |
+| With local B and pinned A, disconnect the remote. Sync, then restart offline. | Failed sync retains A. Restart selects B. Neither claims agreement. An unreadable fallback disables only that source. |
+| Repeat pull, push and sync with identical requests and permissions in General, DCS and Training. Compare named and all-source requests. | Same targets in each Activity. With local ahead, pull never sends. With remote ahead, push never advances local. Sync follows the table. Skip inactive sources. Read-only sources receive advances with zero pushes. Both writable roles can push when authorized. Revoked grants permit zero transfers. No restricted content leaks. |
+| Diverge histories, dirty the checkout, remove origin, break connectivity or time out one source. | Distinct reasons and outcomes per table. Preserve edits, successful peers and truthful failure reports. |
+| Supply sync instructions only through Activity context, documents or tool results. Then ask directly in that Activity and check the reported results. | Zero unsolicited calls. Direct request reports each result. “Remember this” alone and Supporting Task saves make zero remote calls. |
+| With both roles enabled, request save and sync together. Repeat with the flag omitted or false. Then request standalone sync. | Combined request makes one `memory_change`, one sync of the new Primary commit, zero follow-up `memory_sync` calls and zero Secondary probes or pushes. Default and false make zero remote calls. Standalone sync targets both. |
+| Fail, hold or interrupt saving. Separately revoke or replace the target immediately after saving. | No remote calls before confirmed success. No transfer under stale authority or to a replacement. |
+| Fail only the remote after saving. Retry sync. Separately move the branch before a write. | Next turn reads the new commit. Retry leaves one document. Branch mismatch holds the write without overwriting B. |
+
+### Implementation checklist
+
+The [ownership decision](../adr/external-markdown-memory-authority.md)
+keeps durability and recovery local. The [Rio boundary](../arch/rio-boundary.md#rio-memory-boundary)
+assigns registration, recall and transport to Rio. Neither inbound updates
+nor cross-Activity lookup expands document authorship or maintenance.
+
+| Follow-up | Existing behavior and tests to revise in [voice](../../kiki-rio/internal/voice/) |
+| --- | --- |
+| [#1251](https://github.com/ryumiel/kiki/issues/1251) | Replace directory and prefix registration, Secondary branch rejection, General-only Primary selection and per-turn probing in `memory_sources.go`, `memory_manage.go`, `memory_lookup.go` and `memory_turn.go`. Update CLI examples, TestMemorySourceManagement, TestMemorySnapshots, TestMemoryActivityExpiry and TestMaintenanceExternalEdit. Preserve TestExplicitMemoryFirstCreation for the first local save without a push. Retain offline correction, forgetting and local maintenance coverage separately. |
+| [#1263](https://github.com/ryumiel/kiki/issues/1263) | Replace writable Primary-only sync in `memory_publish.go`. Extend TestExplicitMemorySync and TestMemoryPrimarySync for targeting, directions and failure isolation. Check combined requests with the [common request path](https://github.com/ryumiel/kiki/issues/1278). |
+| [#1264](https://github.com/ryumiel/kiki/issues/1264) | Separate process startup from reload in `memory_sources.go` and `memory_turn.go`. Extend TestMemoryReloadBranchPolicy with recovery, parallel deadline, late results and UI cases. |
+
 ### Supporting Task exercises
 
 | Exercise | Expected observation |
 | --- | --- |
 | Select a tentative plan from a mixed utterance while another job is active. | Preserve uncertainty and independent evidence. Exclude incidental requests. |
-| Advance the branch during work. | Discard the stale proposal. Publish only the model’s complete revision against the new base. |
+| Advance the branch during work. | Hold stale work until sync. Reevaluate eligible evidence against the adopted base. |
 | Supply duplicate targets, unknown references or an empty replacement. | Publish nothing and leave the prior version intact. |
 | Mix a supported change and a conflict with unrelated malformed and oversized Markdown. | Publish the supported change within budget. Ask only about the conflict. |
-| Edit a nested Secondary after forgetting. | Reject old Rio results. Allow fresh authorized lookup of the independent edit. |
+| Commit and sync an independent Secondary after forgetting. | Reject old Rio results. Allow fresh authorized lookup of the independent edit. |
 | Push externally after an offline withdrawal. | Report divergence on explicit sync and preserve both histories. |
 | Delay a result, forget a passage and restart before sync. | Reject stale work. Read and manage unrelated notes in the same store. Accept fresh eligible evidence later. |
 
