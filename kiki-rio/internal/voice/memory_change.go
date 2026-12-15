@@ -191,7 +191,7 @@ func (j *memoryJob) live(ctx context.Context) bool {
 		memoryObjectStore(ctx, filepath.Join(s.common, "objects")) && s.writeBound()
 }
 
-// An empty tip means a successful listing found no exact local branch.
+// An empty tip means Git also confirmed the branch is absent by direct lookup.
 func (s *memorySource) localTip(ctx context.Context) (string, error) {
 	// for-each-ref also matches descendants. The exact ref sorts first
 	// when present, and a descendant alone does not establish this branch.
@@ -205,6 +205,10 @@ func (s *memorySource) localTip(ctx context.Context) (string, error) {
 	}
 	name, rev, _ := strings.Cut(strings.TrimRight(string(out), "\r\n"), " ")
 	if name != ref {
+		// A case-folding checkout may still resolve this spelling during a merge.
+		if _, err := s.git(ctx, 0, "show-ref", "--exists", ref); err != errMissingRef {
+			return "", errMemory
+		}
 		return "", nil
 	}
 	if _, err := hex.DecodeString(rev); err != nil || len(rev) != 40 && len(rev) != 64 {

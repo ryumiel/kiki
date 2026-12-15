@@ -20,6 +20,7 @@ import (
 
 var errLinkedMemory = errors.New("Rio Memory does not support linked Git worktrees. Use the main working directory or an independent clone")
 var errScanLimit = errors.New("memory scan limit reached")
+var errMissingRef = errors.New("Git reference does not exist")
 var errMemory = errors.New("invalid or unavailable Rio memory source")
 
 type memoryLimits struct {
@@ -421,7 +422,13 @@ func runMemoryGit(ctx context.Context, limit int, root, index string, input []by
 		_ = cmd.Wait()
 		return nil, errScanLimit
 	}
-	if cmd.Wait() != nil || err != nil {
+	waitErr := cmd.Wait()
+	// Only show-ref --exists distinguishes a missing ref (2) from a lookup error (1).
+	if exit, ok := waitErr.(*exec.ExitError); ok && exit.ExitCode() == 2 && err == nil && ctx.Err() == nil &&
+		len(args) == 3 && args[0] == "show-ref" && args[1] == "--exists" {
+		return nil, errMissingRef
+	}
+	if waitErr != nil || err != nil {
 		return nil, errMemory
 	}
 	return b, nil
