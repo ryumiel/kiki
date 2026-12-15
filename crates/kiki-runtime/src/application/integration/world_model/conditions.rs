@@ -55,7 +55,7 @@ impl Publisher {
                     "destination.eta",
                     json!(d.eta_minutes),
                     d.eta_at_ms,
-                    format!("{proof}:{source}"),
+                    format!("{proof}:{source}:{}", samples.eta_continuity),
                 ),
             ] {
                 let key = (field.to_owned(), Some(d.id.clone()));

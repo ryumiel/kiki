@@ -8,6 +8,7 @@ pub struct ConditionSamples {
     pub selected: Option<String>,
     pub selected_at_ms: u64,
     pub panel_generation: u64,
+    pub eta_continuity: u64,
     pub destinations: Vec<DestinationSample>,
     /// Only these namespaces attest absence. Missing coverage never proves deletion.
     pub complete_families: Vec<(ReferenceSource, u64, u64)>,
@@ -62,18 +63,31 @@ impl WorldModel {
             .get(SOURCE_DCS_BIOS)
             .copied()
             .unwrap_or_default();
-        let selected_at_ms = ["PLT_STEER_MODE", "RIO_TID_MODE_DEST"]
-            .iter()
-            .filter_map(|name| {
-                self.f14_bios_control(name)
-                    .map(|(_, at, _)| self.sample_ms(at.instant))
-            })
-            .max()
-            .unwrap_or_default();
+        let receipt = |name: &str| {
+            self.f14_bios_control(name)
+                .map_or(0, |(_, at, _)| self.sample_ms(at.instant))
+        };
+        let mut selected_at_ms = receipt("PLT_STEER_MODE");
+        if steering["source"] == "tacan" {
+            let prefix = if steering["tacan"]["authority"] == "pilot" {
+                "PLT"
+            } else {
+                "RIO"
+            };
+            selected_at_ms = selected_at_ms
+                .max(receipt("PLT_TACAN_COMAND_PLT"))
+                .max(receipt("PLT_TACAN_COMAND_NFO"));
+            for suffix in ["DIAL_TENS", "DIAL_ONES", "CHANNEL", "MODE"] {
+                selected_at_ms = selected_at_ms.max(receipt(&format!("{prefix}_TACAN_{suffix}")));
+            }
+        } else if steering["source"] == "dest" {
+            selected_at_ms = selected_at_ms.max(receipt("RIO_TID_MODE_DEST"));
+        }
         let mut samples = ConditionSamples {
             selected,
             selected_at_ms,
             panel_generation,
+            eta_continuity: self.f14_steering.eta_continuity,
             warnings: self.warning_samples(),
             ..Default::default()
         };

@@ -21,6 +21,7 @@ struct DisplayObservation {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct F14SteeringState {
+    pub(super) eta_continuity: u64,
     binding: Option<Binding>,
     hsd: Option<DisplayObservation>,
     ecmd: Option<DisplayObservation>,
@@ -232,6 +233,24 @@ impl WorldModel {
                 binding: Some(binding),
                 ..Default::default()
             };
+        }
+        // A missing speed can recover before the next relay read.
+        let prior = [&self.f14_steering.hsd, &self.f14_steering.ecmd]
+            .into_iter()
+            .flatten()
+            .filter(|obs| obs.display.available)
+            .find(|obs| number(obs.display.gs.as_deref()).is_some());
+        let speed = [&sample.hsd, &sample.ecmd]
+            .into_iter()
+            .filter(|d| d.available)
+            .find_map(|d| number(d.gs.as_deref()));
+        if prior.is_some_and(|obs| {
+            obs.registration != registration
+                || at.instant.saturating_duration_since(obs.at.instant) > Duration::from_secs(2)
+                || (number(obs.display.gs.as_deref()).is_some_and(|v| v > 0.)
+                    && speed.is_none_or(|v| v <= 0.))
+        }) {
+            self.f14_steering.eta_continuity += 1;
         }
         self.f14_steering.hsd = Some(DisplayObservation {
             display: sample.hsd.clone(),
@@ -855,6 +874,36 @@ mod tests {
             let stored = world.f14_navigation_coordinate("WAY PT 2").unwrap();
             assert!((stored.value.latitude_deg - (14.0 + 12.1 / 60.0)).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn speed_loss_survives_recovery_between_relay_reads() {
+        let (mut world, now) = setup();
+        let sample = displays("091.");
+        world.observe_f14_nav_displays(&sample, "export", now);
+        let first = world.condition_samples().eta_continuity;
+        world.observe_f14_nav_displays(&Default::default(), "export", now);
+        world.observe_f14_nav_displays(&sample, "export", now);
+        assert_ne!(first, world.condition_samples().eta_continuity);
+    }
+
+    #[test]
+    fn selected_time_tracks_channel_only_retune() {
+        let (mut world, mut start) = setup();
+        start.instant -= Duration::from_millis(200);
+        world.sampling_started = Some(start.instant);
+        bios(&mut world, start, 1, 0);
+        let before = world.condition_samples();
+        assert!(before.selected.as_deref().unwrap().starts_with("tacan:74"));
+        let dial = "PLT_TACAN_DIAL_ONES".to_owned();
+        world.observe_f14_bios(
+            &HashMap::from([(dial.clone(), ControlValue::Integer(5))]),
+            &[dial],
+            at(start, 100),
+        );
+        let after = world.condition_samples();
+        assert!(after.selected.as_deref().unwrap().starts_with("tacan:75"));
+        assert_eq!(after.selected_at_ms, 100);
     }
 
     #[test]

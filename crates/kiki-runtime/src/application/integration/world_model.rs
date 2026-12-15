@@ -197,11 +197,10 @@ impl Publisher {
             frame["type"] = json!("world_delta");
             frame["base"] = json!(self.version);
             frame["deleted"] = json!(self.deleted);
-            // A wholesale replacement may fit by itself but exceed the line
-            // limit together with the previous membership's tombstones.
+            // Keep deletion evidence even when tombstones and replacements
+            // cannot share a line. The normal submission gate paces both.
             if self.deleted.len() > 1024 || serde_json::to_vec(&frame)?.len() >= 65_536 {
-                self.snapshot = true;
-                return self.flush(r, now);
+                return Ok(Some(self.flush_deletions(frame)));
             }
             self.pending_delta = Some(self.version + 1);
         }
@@ -213,6 +212,47 @@ impl Publisher {
         self.deleted.clear();
         self.breaks.clear();
         Ok(Some(frame))
+    }
+
+    fn flush_deletions(&mut self, mut frame: Value) -> Value {
+        // Never split the two leaves of one destination across frames.
+        let ids: BTreeSet<_> = self.deleted.iter().filter_map(|k| k.1.clone()).collect();
+        let mut deleted = Vec::new();
+        let mut bytes = 0;
+        let mut families = BTreeSet::new();
+        for id in ids {
+            let keys = ["destination.name", "destination.eta"]
+                .map(|field| (field.to_owned(), Some(id.clone())));
+            bytes += serde_json::to_vec(&keys).expect("destination keys").len();
+            if bytes > 60 * 1024 || deleted.len() >= 1024 {
+                break;
+            }
+            for key in keys {
+                if self.deleted.remove(&key) {
+                    self.sent.remove(&key);
+                    if self.current.contains_key(&key) {
+                        self.breaks.insert(key.clone());
+                    }
+                    deleted.push(key);
+                }
+            }
+            families.insert(if id.starts_with("route:") {
+                "ownship_route"
+            } else {
+                "terrain_airfield"
+            });
+        }
+        let mut rows = Vec::new();
+        for family in families {
+            let key = ("destination.complete".to_owned(), Some(family.to_owned()));
+            self.sent.remove(&key);
+            rows.push(json!([key.0, key.1, false, 0, "replacing", true]));
+        }
+        frame["rows"] = json!(rows);
+        frame["deleted"] = json!(deleted);
+        self.version += 1;
+        self.pending_delta = Some(self.version);
+        frame
     }
 }
 
@@ -253,11 +293,12 @@ pub(super) fn replay(
         lua.updated_at = Some(base + Duration::from_millis(ms));
         lua.fuel_internal_kg = Some(if ms == 200 { 1000. } else { 0. });
         lua.fuel_external_kg = (ms != 100).then_some(0.);
-        lua.ownship_position = (ms != 100).then_some(kiki_core::context_v2::OwnshipPosition {
-            latitude_deg: 0.,
-            longitude_deg: 0.,
-            altitude_m: None,
-        });
+        lua.ownship_position =
+            (ms != 50 && ms != 200).then_some(kiki_core::context_v2::OwnshipPosition {
+                latitude_deg: 0.,
+                longitude_deg: 0.,
+                altitude_m: None,
+            });
         world
             .try_write()
             .unwrap()
@@ -344,6 +385,7 @@ pub(super) fn replay(
     panel(1, 1);
     airfields(&["B"], 0);
     airfields(&["A", "B"], 0);
+    update(Some(1200.), 50, full);
     update(
         None,
         100,
@@ -382,9 +424,49 @@ pub(super) fn replay(
     let mut fresh = super::VerifiedCoreRelay::from_local_runtime(instance, &world, &runtime);
     fresh.negotiate_with_store(&hello, || None);
     send(fresh.refresh(conversation, || Some(1)).unwrap().unwrap());
-    fresh.receive(conversation, &read()).unwrap();
+    let accepted = read();
+    fresh.receive(conversation, &accepted).unwrap();
     send(fresh.refresh(conversation, || None).unwrap().unwrap());
+    let publisher = fresh.world.as_mut().unwrap();
+    let reference = super::PublicationRef {
+        provider: accepted["provider_id"].as_str().unwrap().into(),
+        publication: accepted["publication_id"].as_str().unwrap().into(),
+    };
+    replay_large_replacement(publisher, &reference, send);
     assert!(requests.try_recv().is_err() && feedback.try_recv().is_err());
+}
+
+#[cfg(test)]
+fn replay_large_replacement(p: &mut Publisher, r: &PublicationRef, send: &mut impl FnMut(Value)) {
+    use kiki_api::world_model::{ConditionSamples, DestinationSample};
+    let start = Instant::now();
+    let batch = |incarnation| ConditionSamples {
+        complete_families: vec![(kiki_core::navigation::ReferenceSource::OwnshipRoute, 1, 1)],
+        destinations: (0..128)
+            .map(|i| DestinationSample {
+                id: format!("route:{i:03}{}", "x".repeat(98)),
+                label: "y".repeat(120),
+                eta_minutes: Some(5.),
+                at_ms: 1,
+                eta_at_ms: 1,
+                generation: 1,
+                incarnation,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    for (ms, generation) in [(0, 1), (110, 2), (220, 2)] {
+        let now = start + Duration::from_millis(ms);
+        p.capture_conditions(&batch(generation), None);
+        let frame = p.flush(r, now).unwrap().unwrap();
+        assert_eq!(frame["type"], "world_delta");
+        assert!(serde_json::to_vec(&frame).unwrap().len() < 65_536);
+        if ms == 110 {
+            assert_eq!(frame["deleted"].as_array().unwrap().len(), 256);
+        }
+        p.submitted(&frame, now);
+        send(frame);
+    }
 }
 
 #[cfg(test)]
@@ -466,6 +548,14 @@ mod tests {
             p.submitted(&trailing, due);
             assert!(p.flush(&reference(), due + p.interval).unwrap().is_none());
         }
+    }
+
+    #[test]
+    fn large_replacement_keeps_deletions() {
+        let mut p = Publisher::new("r".into(), Some(10.)).unwrap();
+        p.capture(None, &Default::default());
+        p.flush(&reference(), Instant::now()).unwrap();
+        replay_large_replacement(&mut p, &reference(), &mut |_| {});
     }
 
     #[test]

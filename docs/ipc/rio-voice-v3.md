@@ -1262,8 +1262,9 @@ An absent component invalidates total fuel. Zero remains a measurement.
 Unavailable or truncated input invalidates prior rows without asserting
 deletion. Steering slots and tuned channels have no removal roster.
 If a whole family cannot fit in the line budget, it loses coverage as a
-unit. A replacement that fits without the previous deletion list can use
-a fresh Snapshot. Reconnect and seat changes start without inherited rows.
+unit. When deletions and replacements cannot fit together, Integration
+sends deletion Deltas first and marks affected families incomplete until
+the replacement arrives. Reconnect and seat changes start without inherited rows.
 
 For the condition migration, keep the verified route and apply the
 [registration rules](../specs/interaction-model.md#registration-and-lifetime)

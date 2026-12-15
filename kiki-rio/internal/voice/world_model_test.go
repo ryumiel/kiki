@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -146,6 +147,15 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 			v.Rows[selected].Value != "null" || v.Rows[nameA].Changed != 0 || v.Rows[warningA].Changed != 0 {
 			t.Fatalf("seat recovery leaked evidence: %+v", v)
 		}
+		id := "route:000" + strings.Repeat("x", 98)
+		name := worldmodel.Key{Field: "destination.name", Target: id}
+		apply(worldDelta, "null")
+		apply(worldDelta, "null")
+		apply(worldDelta, "null")
+		replaced, _ := r.world.Read(2)
+		if replaced.Deleted[name] != 3 || replaced.Rows[name].Broken != 4 || replaced.Rows[name].Changed != 4 {
+			t.Fatal(replaced.Deleted[name], replaced.Rows[name])
+		}
 		return
 	}
 	first := apply(worldSnapshot, "1200")
@@ -191,7 +201,7 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 	}
 	lost := apply(worldDelta, "null")
 	after, _ := r.world.Read(0)
-	if after.Rows[etaB].Value != "null" || after.Rows[etaB].Broken != after.Version || after.Deleted[etaB] != 0 {
+	if after.Rows[etaB].Value != before.Rows[etaB].Value || after.Rows[etaB].Broken != after.Version || after.Deleted[etaB] != 0 {
 		t.Fatal(after)
 	}
 	if after.Rows[fuel].Value != "null" || after.Rows[fuel].AtMS != 100 ||
@@ -215,6 +225,9 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 	core.send(request)
 	apply(worldSnapshot, "0")
 	recovered, _ := r.world.Read(0)
+	if recovered.Rows[etaB].Value != "null" || recovered.Rows[nameB].Value != before.Rows[nameB].Value {
+		t.Fatal(recovered.Rows[etaB], recovered.Rows[nameB])
+	}
 	if recovered.Rows[fuel].Value != "2204.62262185" || recovered.Rows[fuel].AtMS != 200 {
 		t.Fatal(recovered.Rows[fuel])
 	}
