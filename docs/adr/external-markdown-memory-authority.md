@@ -38,6 +38,13 @@ Human edits integrated into the local branch have the same authority as
 Rio's commits. Reconsider stale proposals against the new revision.
 Corrections supersede earlier text while retaining Git history.
 
+At the [conversation switch](../specs/feedback.md#recording-transition),
+an explicit request to record a problem gives Primary ownership of the
+observation. Rio's publisher reconciles retries across device handoffs.
+Ordinary recall, editing and maintenance grants apply to the saved entry.
+Automatic collection cannot originate a report. Dedicated submissions
+stay with the paired Outbox until that route closes.
+
 ## Rationale
 
 Local commits make corrections and forgetting effective offline and visible
@@ -51,7 +58,9 @@ Bounded startup checks bring in work completed while Rio was stopped.
 Retaining revisions keeps branch discovery and network delays out of
 ordinary turns and makes repeated citations stable.
 
-See [offline feedback](../specs/feedback.md) for the application of this decision to user reports.
+Keeping a report with other memories lets users correct an observation
+where Rio will next read it. Git preserves earlier wording even when
+maintenance combines related entries.
 
 The original remote publication experiment used a [synthetic fixture](../../scripts/external-memory-reconciliation.test.mjs)
 with one bare Git repository and separate human and worker checkouts. The
@@ -116,6 +125,10 @@ and provider requirements.
 
 ## Consequences
 
+Conversational Feedback still uses the [Outbox](feedback-outbox-ownership.md).
+Primary takes over those requests when Rio switches the conversation
+route, independently of the later removal of the dedicated form.
+
 Rio now requires a whole Git repository for both roles and retains
 revisions across turns. Primary recall across Activities, startup pulls
 and explicit per-source synchronization across Activities still await
@@ -131,7 +144,7 @@ the next explicit request. Never infer remote acceptance from local success.
 
 Typed preferences, the [private Markdown inspector](../getting-started.md#private-markdown-summaries)
 and [feedback publication](../specs/feedback.md) use distinct grants and
-data flows. A summary grants no write access. A local feedback receipt
+data flows. A summary grants no write access. A local Outbox receipt
 confirms local storage, while publication requires an accepted Git revision.
 
 Broader reconciliation still needs rules for overlapping corrections, retry
