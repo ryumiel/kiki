@@ -120,6 +120,7 @@ impl WorldModel {
                     return Err("stale");
                 }
                 Ok(LuaSamples {
+                    source_generation: self.observations.validity_marker(SOURCE_DCS_LUA),
                     elapsed_s: Observed {
                         value: Some(seconds),
                         ..Default::default()

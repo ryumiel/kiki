@@ -101,6 +101,17 @@ pub fn simulated_world(scenario: SimulationScenario) -> WorldModel {
         );
     }
     world.update_from_associated_vaicom(&snapshot);
+    if scenario == SimulationScenario::Ready {
+        // Exercise a valid search with no matches without loading installed aircraft metadata.
+        world.set_context_catalog(Some(Arc::new(
+            kiki_core::cockpit_metadata::CockpitCatalog::new(
+                "F-14B".into(),
+                "simulation".into(),
+                vec![],
+            )
+            .expect("valid empty simulation catalog"),
+        )));
+    }
     world.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
         aircraft_type: Some("F-14B".into()),
         ..Default::default()

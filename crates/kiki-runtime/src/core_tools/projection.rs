@@ -99,7 +99,13 @@ pub(super) fn display(data: Value) -> Value {
         .values()
         .filter(|g| available(g))
         .count();
-    if count == 0 {
+    if count == 0
+        && !data
+            .as_object()
+            .unwrap()
+            .values()
+            .any(|g| g["availability"] == "conflicting")
+    {
         return result(json!({}), false, false);
     }
     result(data, count == 2, false)
@@ -128,25 +134,32 @@ pub(super) fn navigation(mut data: Value) -> Value {
     let steering = &data["steering"];
     let fields = [
         "source_observed_at_ms",
-        "destination_observed_at_ms",
         "distance",
         "tas",
         "gs",
         "wind_speed",
         "wind_direction",
-        "arrival",
-        "estimate",
-        "tacan",
     ]
     .map(|k| !steering[k].is_null());
-    let complete = numbers.iter().all(|v| *v) && entry && fields.iter().all(|v| *v);
+    let target = match steering["source"].as_str() {
+        Some("dest") => !steering["destination_observed_at_ms"].is_null(),
+        Some("tacan") => !steering["tacan"].is_null(),
+        _ => false,
+    };
+    let timing = steering["arrival"] == "overhead" || !steering["estimate"].is_null();
+    let complete =
+        numbers.iter().all(|v| *v) && entry && fields.iter().all(|v| *v) && target && timing;
     if !numbers.contains(&true) && ins["tid_mode_observed_at"].is_null() {
         data["ins"] = Value::Null;
     }
     if !entry {
         data["jester_entry"] = Value::Null;
     }
-    if !fields.contains(&true) {
+    if !fields.contains(&true)
+        && ["destination_observed_at_ms", "arrival", "estimate", "tacan"]
+            .iter()
+            .all(|k| data["steering"][*k].is_null())
+    {
         data["steering"] = Value::Null;
     }
     result(data, complete, false)
@@ -155,6 +168,30 @@ pub(super) fn navigation(mut data: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn query_regression_preserves_conflict() {
+        let group = json!({"availability":"conflicting","observed_at_ms":0});
+        let value = display(json!({"tid":{"availability":"unavailable"},"other":group}));
+        assert_eq!(value["status"], "partial");
+        assert_eq!(value["data"]["other"], group);
+    }
+
+    #[test]
+    fn query_regression_applies_conditional_fields() {
+        let mut data = json!({"ins":{"selector":{"value":0},"ready":{"value":0},"stby":{"value":0}},
+            "jester_entry":{"latest_observation":{"observed_at_ms":0}},
+            "steering":{"source":"dest","source_observed_at_ms":0,"destination_observed_at_ms":0,
+                "distance":0,"tas":0,"gs":0,"wind_speed":0,"wind_direction":0,"arrival":"overhead"}});
+        assert_eq!(navigation(data.clone())["status"], "current");
+        data["steering"]["source"] = json!("tacan");
+        data["steering"]["destination_observed_at_ms"] = Value::Null;
+        assert_eq!(navigation(data.clone())["status"], "partial");
+        data["steering"]["tacan"] = json!({"observed_at_ms":0});
+        assert_eq!(navigation(data.clone())["status"], "current");
+        data["steering"]["arrival"] = json!("nearby");
+        assert_eq!(navigation(data)["status"], "partial");
+    }
 
     #[test]
     fn qualified_clock_examples_match_rio() {

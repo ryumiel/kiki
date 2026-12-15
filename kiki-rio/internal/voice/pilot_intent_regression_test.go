@@ -134,7 +134,7 @@ func TestPilotSharedGenerationReadsAfterSteeringChange(t *testing.T) {
 	}
 }
 
-func pilotSharedSteering(t *testing.T, scenario string) {
+func startSharedQueryTurn(t *testing.T, publicationFrame object) (*realtimeFixture, peer, object, any, object, string) {
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &capabilityFixtureListener{Listener: ln}
 	}, nil, func(c *serviceConfig) {
@@ -147,7 +147,7 @@ func pilotSharedSteering(t *testing.T, scenario string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	t.Cleanup(func() { conn.Close() })
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -164,12 +164,7 @@ func pilotSharedSteering(t *testing.T, scenario string) {
 		t.Fatal(reply)
 	}
 	p.read("capability_availability")
-	binding := object{"core_instance_id": "local-runtime", "mission_id": "local-mission", "generation": 1, "player_revision": 1}
-	capabilities := []object{
-		{"id": "query_f14_navigation_status", "readOnly": true, "tool": dcsTool("query_f14_navigation_status", "Read steering", object{})},
-		{"id": "execute_jester", "readOnly": false, "tool": dcsTool("execute_jester", "Select navigation", object{"intent": object{"type": "string"}}, "intent")},
-	}
-	p.send(object{"type": coreRelayPublish, "context": object{}, "request_id": 2, "core_instance_id": "local-runtime", "capabilities": capabilities, "mission_state": object{"status": "current", "binding": binding}, "observation_validity": object{"flight": "1"}})
+	p.send(publicationFrame)
 	publication := p.read("core_relay_publish_reply")
 	if publication["result"] != "ok" {
 		t.Fatal(publication)
@@ -195,6 +190,16 @@ func pilotSharedSteering(t *testing.T, scenario string) {
 	first := f.wsCommand("response.create")["response"].(object)
 	token := first["metadata"].(object)["turn"].(string)
 	p.reply(7)
+	return f, p, initial, op, first, token
+}
+
+func pilotSharedSteering(t *testing.T, scenario string) {
+	binding := object{"core_instance_id": "local-runtime", "mission_id": "local-mission", "generation": 1, "player_revision": 1}
+	capabilities := []object{
+		{"id": "query_f14_navigation_status", "readOnly": true, "tool": dcsTool("query_f14_navigation_status", "Read steering", object{})},
+		{"id": "execute_jester", "readOnly": false, "tool": dcsTool("execute_jester", "Select navigation", object{"intent": object{"type": "string"}}, "intent")},
+	}
+	f, p, initial, op, first, token := startSharedQueryTurn(t, object{"type": coreRelayPublish, "context": object{}, "request_id": 2, "core_instance_id": "local-runtime", "capabilities": capabilities, "mission_state": object{"status": "current", "binding": binding}, "observation_validity": object{"flight": "1"}})
 	utterance := "Select the next waypoint."
 	if scenario == "current" {
 		utterance = "Which waypoint are we steering to?"

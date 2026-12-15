@@ -704,6 +704,41 @@ mod tests {
     }
 
     #[test]
+    fn query_regression_mission_clock_gap() {
+        let mut model = WorldModel::default();
+        let mut peer = welcome(&OwnerHandshake::new(), "E1", "pilot");
+        peer.player_epoch = None;
+        apply_producer_event(&mut model, ProducerEvent::Connected(peer));
+        let mut capture = |sequence: u64| {
+            let envelope = serde_json::from_value(json!({
+                "protocol":1,"producer_id":"kiki_export","epoch":"E1","stream_id":"E1:export",
+                "sequence":sequence,"player_epoch":null,"frame_id":null,"kind":"state",
+                "registration_id":"export-registration","payload":{}
+            }))
+            .unwrap();
+            let telemetry = kiki_dcs::dcs_lua::TelemetryPayload {
+                model_time_s: Some(sequence as f64),
+                ..Default::default()
+            };
+            apply_producer_event(
+                &mut model,
+                ProducerEvent::Capture {
+                    envelope,
+                    payload: CapturePayload::Telemetry(Box::new(telemetry)),
+                },
+            );
+            assert_eq!(
+                model.query_clock_sample().unwrap().elapsed_s.value,
+                Some(sequence as f64)
+            );
+            model.context_snapshot().observation_validity["mission_clock"].clone()
+        };
+        let first = capture(1);
+        assert_eq!(first, capture(2));
+        assert_ne!(first, capture(4));
+    }
+
+    #[test]
     fn world_model_preserves_timed_altitude_before_queueing() {
         use std::time::{Duration, Instant, SystemTime};
         let mut model = WorldModel::default();
