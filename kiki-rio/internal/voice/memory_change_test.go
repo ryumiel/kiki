@@ -1,6 +1,8 @@
 package voice
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
@@ -8,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -27,15 +30,73 @@ func changeFixture(t *testing.T) (*memoryRegistry, string) {
 	return memoryFixture(t, p), origin
 }
 
+// Only the archive survives the creating test. Each caller gets new files
+// (including the index, refs and objects) and a private writable origin.
+var changeSeed struct {
+	once             sync.Once
+	checkout, origin *zip.Reader
+}
+
+func repositoryArchive(t *testing.T, root string) *zip.Reader {
+	t.Helper()
+	var buf bytes.Buffer
+	w := zip.NewWriter(&buf)
+	if err := w.AddFS(os.DirFS(root)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
 func changeRepositories(t *testing.T) (*memorySource, string) {
 	t.Helper()
-	p := primaryFixture(t)
-	p.Permission = "read_write"
-	origin := t.TempDir()
-	memoryGit(t, origin, "init", "--bare", "-b", "main")
-	memoryGit(t, p.Root, "remote", "add", "origin", origin)
-	memoryGit(t, p.Root, "push", "origin", "main")
-	return p, origin
+	changeSeed.once.Do(func() {
+		p := primaryFixture(t)
+		origin := t.TempDir()
+		memoryGit(t, origin, "init", "--bare", "-b", "main")
+		memoryGit(t, p.Root, "remote", "add", "origin", origin)
+		memoryGit(t, p.Root, "push", "origin", "main")
+		changeSeed.checkout = repositoryArchive(t, p.Root)
+		changeSeed.origin = repositoryArchive(t, origin)
+	})
+	if changeSeed.origin == nil {
+		t.Fatal("failed to prepare Git repositories")
+	}
+	root, origin := t.TempDir(), t.TempDir()
+	if err := os.CopyFS(root, changeSeed.checkout); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(origin, changeSeed.origin); err != nil {
+		t.Fatal(err)
+	}
+	memoryGit(t, root, "remote", "set-url", "origin", origin)
+	return &memorySource{ID: "personal", Root: root, Kind: "primary", Branch: "main", Permission: "read_write"}, origin
+}
+
+func TestChangeRepositoriesIsolated(t *testing.T) {
+	a, remote := changeRepositories(t)
+	b, other := changeRepositories(t)
+	base := memoryGit(t, b.Root, "rev-parse", "HEAD")
+	memoryWrite(t, filepath.Join(a.Root, "guide.md"), "private")
+	memoryGit(t, a.Root, "commit", "-qam", "private")
+	memoryGit(t, a.Root, "push", "origin", "main")
+	if memoryGit(t, remote, "rev-parse", "main") == base {
+		t.Fatal("private push missing")
+	}
+	check := func(p *memorySource, origin string) {
+		t.Helper()
+		if memoryGit(t, p.Root, "rev-parse", "HEAD") != base || memoryGit(t, origin, "rev-parse", "main") != base || memoryGit(t, p.Root, "status", "--porcelain") != "" {
+			t.Fatal("fixture mutation leaked")
+		}
+	}
+	check(b, other)
+	check(changeRepositories(t))
 }
 
 func admittedJob(t *testing.T, r *memoryRegistry, id string) *memoryJob {
@@ -114,6 +175,7 @@ func TestExplicitMemoryDirtyCheckout(t *testing.T) {
 	root := r.Sources[0].Root
 	for _, kind := range []string{"dirty", "staged", "merge", "wrong-branch"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 			r, _ := changeFixture(t)
 			root := r.Sources[0].Root
 			j := admittedJob(t, r, kind)
@@ -153,6 +215,7 @@ func TestExplicitMemoryEdit(t *testing.T) {
 		{"forget", forgetNote, "## Lobby"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r, remote := changeFixture(t)
 			j := admittedJob(t, r, "1")
 			got := j.apply(t.Context(), tc.args)
@@ -551,6 +614,7 @@ func TestExplicitMemoryRetarget(t *testing.T) {
 			name = "configured link"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			r, remote := changeFixture(t)
 			source := r.Sources[0]
 			root := source.Root
@@ -689,6 +753,7 @@ func TestExplicitMemoryDispatchDestination(t *testing.T) {
 func TestExplicitMemoryInterruptedStage(t *testing.T) {
 	for _, step := range []string{"marker-created", "journaled"} {
 		t.Run(step, func(t *testing.T) {
+			t.Parallel()
 			r, remote := changeFixture(t)
 			j := admittedJob(t, r, "stage")
 			reached := false
@@ -856,15 +921,15 @@ func TestExplicitMemoryConversationTarget(t *testing.T) {
 		{"revoked", forgetNote, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, origin := changeFixture(t)
-			s := r.Sources[0]
+			t.Parallel()
+			s, origin := changeRepositories(t)
 			const original = "# Park\n## East\nred bench\n## West\nnear red bench today\n"
 			memoryWrite(t, filepath.Join(s.Root, "park.md"), original)
 			memoryWrite(t, filepath.Join(s.Root, "broken.md"), "\xff")
 			memoryGit(t, s.Root, "add", "park.md", "broken.md")
 			memoryGit(t, s.Root, "commit", "-m", "duplicate and unrelated unreadable document")
 			memoryGit(t, s.Root, "push", "origin", "main")
-			requestSync(t, r, "sync", "up_to_date")
+			r := memoryFixture(t, s)
 			base := memoryGit(t, origin, "rev-parse", "main")
 			service := &voiceService{memory: r, operation: &voiceOperation{state: conversation{id: "operation"}}}
 			service.config.mode = "general"
@@ -918,13 +983,13 @@ func TestExplicitMemoryConversationTarget(t *testing.T) {
 }
 
 func TestExplicitMemoryHeading(t *testing.T) {
-	r, _ := changeFixture(t)
-	root := r.Sources[0].Root
+	s, _ := changeRepositories(t)
+	root := s.Root
 	memoryWrite(t, filepath.Join(root, "park.md"), "# Park\nred bench\n")
 	memoryGit(t, root, "add", "park.md")
 	memoryGit(t, root, "commit", "-m", "duplicate")
 	memoryGit(t, root, "push", "origin", "main")
-	requestSync(t, r, "sync", "up_to_date")
+	r := memoryFixture(t, s)
 	j := admittedJob(t, r, "heading")
 	if got := j.apply(t.Context(), correctNote); got != changeClarify {
 		t.Fatal(got)
@@ -936,12 +1001,12 @@ func TestExplicitMemoryHeading(t *testing.T) {
 }
 
 func TestExplicitMemoryRestoredRead(t *testing.T) {
-	r, _ := changeFixture(t)
-	root := r.Sources[0].Root
+	s, _ := changeRepositories(t)
+	root := s.Root
 	memoryWrite(t, filepath.Join(root, "guide.md"), "# Station\n## Lobby\nred bench\nred bench\n")
 	memoryGit(t, root, "commit", "-am", "two identical lines")
 	memoryGit(t, root, "push", "origin", "main")
-	requestSync(t, r, "sync", "up_to_date")
+	r := memoryFixture(t, s)
 	turn := primarySearch(t, r, "Lobby", 1)
 	searchID := turn.lookup.hits[0].Target
 	reply := turn.lookup.call(t.Context(), "memory_read", `{"match":1,"first":4,"last":4}`)
@@ -975,13 +1040,13 @@ func TestExplicitMemoryRestoredRead(t *testing.T) {
 }
 
 func TestExplicitMemoryMultiline(t *testing.T) {
-	r, _ := changeFixture(t)
-	root := r.Sources[0].Root
+	s, _ := changeRepositories(t)
+	root := s.Root
 	const note = "# Trip\nEast gate\nGreen pass\nEast gate\nBlue pass\nKeep this\n"
 	memoryWrite(t, filepath.Join(root, "guide.md"), note)
 	memoryGit(t, root, "commit", "-am", "passages with shared first line")
 	memoryGit(t, root, "push", "origin", "main")
-	requestSync(t, r, "sync", "up_to_date")
+	r := memoryFixture(t, s)
 	j := admittedJob(t, r, "multiline")
 	const args = `{"action":"forget","original":"East gate\nBlue pass","text":"","heading":"Trip"}`
 	if got := j.apply(t.Context(), args); got != changeCommitted || memoryGit(t, r.Sources[0].Root, "show", "main:guide.md") != "# Trip\nEast gate\nGreen pass\n\nKeep this" {
@@ -990,12 +1055,12 @@ func TestExplicitMemoryMultiline(t *testing.T) {
 }
 
 func TestExplicitMemorySingleLineSpace(t *testing.T) {
-	r, _ := changeFixture(t)
-	root := r.Sources[0].Root
+	s, _ := changeRepositories(t)
+	root := s.Root
 	memoryWrite(t, filepath.Join(root, "guide.md"), "# Trip\nEast gate opens\nEast gateway stays closed\n")
 	memoryGit(t, root, "commit", "-am", "similar single lines")
 	memoryGit(t, root, "push", "origin", "main")
-	requestSync(t, r, "sync", "up_to_date")
+	r := memoryFixture(t, s)
 	j := admittedJob(t, r, "single-line")
 	const args = `{"action":"correct","original":"East gate ","text":"West gate "}`
 	if got := j.apply(t.Context(), args); got != changeCommitted || memoryGit(t, root, "show", "main:guide.md") != "# Trip\nWest gate opens\nEast gateway stays closed" {
@@ -1013,13 +1078,14 @@ func TestExplicitMemoryIndentedMultiline(t *testing.T) {
 		{"cited", "  East gate\n  Red pass"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r, _ := changeFixture(t)
-			root := r.Sources[0].Root
+			t.Parallel()
+			s, _ := changeRepositories(t)
+			root := s.Root
 			note := "# Trip\n- Checklist\n" + original + "\n- Other\n" + tc.other + "\nKeep this\n"
 			memoryWrite(t, filepath.Join(root, "guide.md"), note)
 			memoryGit(t, root, "commit", "-am", "indented checklist")
 			memoryGit(t, root, "push", "origin", "main")
-			requestSync(t, r, "sync", "up_to_date")
+			r := memoryFixture(t, s)
 			j := admittedJob(t, r, tc.name)
 			request := args
 			switch tc.name {
@@ -1110,6 +1176,7 @@ func TestExplicitMemoryLostLegacyReceipt(t *testing.T) {
 func TestMemoryWithdrawalStartupBindings(t *testing.T) {
 	for _, mode := range []string{"disabled", "journal", "history", "deleted", "descendant"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			p := primaryFixture(t)
 			p.Permission = "read_write"
 			git := func(args ...string) string { return memoryGit(t, p.Root, args...) }
@@ -1194,6 +1261,7 @@ func TestMemoryWithdrawalStartupBindings(t *testing.T) {
 func TestMemoryWithdrawalAcrossBranches(t *testing.T) {
 	for _, variant := range []string{"clean", "alias"} {
 		t.Run(variant, func(t *testing.T) {
+			t.Parallel()
 			p := primaryFixture(t)
 			p.Permission = "read_write"
 			git := func(args ...string) string { return memoryGit(t, p.Root, args...) }
@@ -1309,8 +1377,8 @@ func TestExplicitMemoryLegacyRecovery(t *testing.T) {
 }
 
 func TestExplicitMemorySyncArguments(t *testing.T) {
-	r, _ := changeFixture(t)
-	j := admittedJob(t, r, "invalid")
+	// Invalid requests must be rejected before any checkout access.
+	j := &memoryJob{}
 	for _, raw := range []string{`{"action":"merge"}`, `{"action":"push","force":true}`, `{"action":"pull","origin":"other"}`, `{"action":"push","action":"pull"}`} {
 		if j.synchronize(t.Context(), raw) != changeClarify {
 			t.Fatal(raw)
