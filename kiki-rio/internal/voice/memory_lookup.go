@@ -94,13 +94,21 @@ func (r *memoryRegistry) snapshot(parent context.Context, activity string) memor
 			continue
 		}
 		store, ok := s.storeGeneration()
-		if !ok || store != base.store && (base.pending == nil || store != base.next) {
+		if !ok {
 			continue
+		}
+		ref := memoryReference{source: s, generation: gen, revision: base.commit, branch: s.Branch}
+		if store != base.store {
+			// Only the successor uses the pending exception. A failed write
+			// leaves existing references and their Activity scopes unchanged.
+			if base.pending == nil || store != base.next {
+				continue
+			}
+			ref.pending = base.pending
 		}
 		if base.commit != "" && s.verifyCommit(ctx, base.commit) != nil {
 			continue
 		}
-		ref := memoryReference{source: s, generation: gen, revision: base.commit, branch: s.Branch, pending: base.pending}
 		if s.maintainable() {
 			ref.repository = s.repositoryKey("")
 		}

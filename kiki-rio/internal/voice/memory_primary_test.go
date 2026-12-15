@@ -199,8 +199,16 @@ func checkInterruptedGeneration(t *testing.T, mode string) {
 			t.Fatal("withdrawn note or old handle revived")
 		}
 	}
+	scope := &memoryScope{registry: r}
 	generationPath := filepath.Join(s.common, recoveryGenerationName)
 	s.primary.checkpoint = func(step string) {
+		if step == "committed" && fail {
+			pin, ok := r.snapshot(t.Context(), "tour")[r.Sources[1]]
+			if !ok {
+				t.Fatal("missing Secondary before generation change")
+			}
+			scope.retainReference(pin)
+		}
 		if step == "generation-prepared" && fail {
 			// A directory at the destination makes the generation rename fail.
 			if err := os.Mkdir(generationPath, 0700); err != nil {
@@ -224,6 +232,9 @@ func checkInterruptedGeneration(t *testing.T, mode string) {
 			t.Fatal(err)
 		}
 		check(r, false)
+		if scope.references.Load() == nil || !scope.reusable(r.snapshot(t.Context(), "tour")) {
+			t.Fatal("failed generation write discarded unchanged Secondary scope")
+		}
 		return
 	}
 	if disable {
