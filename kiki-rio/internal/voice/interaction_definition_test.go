@@ -232,7 +232,7 @@ func TestOrdinaryGeneralDefinitionThroughProvider(t *testing.T) {
 					want += "\nUse the capture device for unspecified device requests. Use a different device only when explicitly named. Clarify ambiguous requests."
 				}
 				tools := session["tools"].([]any)
-				if session["instructions"] != want || len(tools) != len(realTimerTools) || len(withoutRealTimerTools(tools)) != 0 {
+				if session["instructions"] != want+memoryUnavailable || len(tools) != len(realTimerTools) || len(withoutRealTimerTools(tools)) != 0 {
 					t.Fatalf("unexpected compatibility definition: %v", session)
 				}
 				f.wsCommand("input_audio_buffer.commit")
@@ -246,7 +246,7 @@ func TestOrdinaryGeneralDefinitionThroughProvider(t *testing.T) {
 			f.provider(f.committed("general"))
 			p.reply(5)
 			response := f.wsCommand("response.create")["response"].(object)
-			if got, _ := response["instructions"].(string); got != tc.want {
+			if got, _ := response["instructions"].(string); got != tc.want+memoryUnavailable {
 				t.Fatalf("instructions: %q", got)
 			}
 			turn := response["metadata"].(object)["turn"].(string)

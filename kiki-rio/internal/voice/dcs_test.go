@@ -97,6 +97,11 @@ func dcsTestTurn(f *realtimeFixture, p peer, op any, request, utterance int, rou
 	f.provider(f.committed("pilot-" + string(rune('0'+utterance))))
 	p.reply(request + 1)
 	response := f.wsCommand("response.create")["response"].(object)
+	// General can add a response-only storage notice without installing
+	// a DCS session. Preserve exact equality for every installed definition.
+	if installed == nil && response["instructions"] == memoryUnavailable {
+		return response
+	}
 	if instructions := response["instructions"]; instructions != nil && installed != instructions {
 		f.t.Fatalf("provider commit did not observe the same instructions first: %v / %v", installed, instructions)
 	}
