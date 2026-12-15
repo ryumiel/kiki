@@ -2713,9 +2713,8 @@
               "type": "boolean"
             }
           },
-          "dependencies": {
-            "tolerance": { "properties": { "kind": { "const": "clock" } } }
-          },
+          "if": { "required": ["tolerance"] },
+          "then": { "properties": { "kind": { "const": "clock" } } },
           "required": ["name", "kind", "unit", "description", "targeted"],
           "additionalProperties": false
         }
@@ -2786,7 +2785,7 @@
                   "type": "number"
                 },
                 {
-                  "type": ["number", "null"]
+                  "anyOf": [{ "type": "number" }, { "type": "null" }]
                 }
               ],
               "minItems": 2,
