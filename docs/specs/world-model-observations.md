@@ -243,6 +243,16 @@ It never updates proof, sample time or the next anchor.
 | 3 | Pause anchor 3606 at rate 0 | 3606 | 3606 |
 | 8 | Resume anchor 3606 at rate 0.5 | 3606 | 3606 |
 | 12 | Query | 3606 | 3608 |
+| 13 | Clock source invalidated | Unknown | Unknown |
+| 14 | Disconnect | Unknown | Unknown |
+| 15 | Same run reconnected, query before Snapshot | Unknown | Unknown |
+| 16 | Fresh Snapshot 3612 at rate 1 | 3612 | 3612 |
+| 18 | Query | 3612 | 3614 |
+
+For this run assume no intervening correction. A pending timer due at
+3611 cannot be evaluated during the gap. At 16 the first valid sample
+shows it is overdue. At 18 the old rate of 0.5 would incorrectly yield
+3613 from the new anchor. Neither query changes the observation time of 16.
 
 A threshold of 3608 becomes due at 12 under linear evaluation. If the
 pause arrives at 3.1, the old estimate reaches 3606.2 before correction.
