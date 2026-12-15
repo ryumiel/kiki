@@ -4,7 +4,8 @@ use crate::ux_events::{AudioBackpressurePayload, UxEventSink};
 
 use super::super::feedback_event::PttFeedbackEvent;
 
-use kiki_core::contracts::{OverlayPayload, OverlaySeverity, CONTRACT_VERSION};
+use crate::live_feedback::{recognition, Recognition};
+use kiki_core::contracts::{OverlayPayload, CONTRACT_VERSION};
 use kiki_speech::actor::{SessionTerminalCause, SpeechHandle};
 
 use parking_lot::Mutex;
@@ -83,10 +84,11 @@ pub(super) fn spawn_partials_task(
                 let sent = publication.publish(|| {
                     session_event_coordinator
                         .emit_voice_session_partial(session_id.clone(), text.clone());
+                    let (caption, severity, _) = recognition(Recognition::Partial(&text));
                     let _ = overlay_tx.send(OverlayPayload::Subtitle {
                         version: CONTRACT_VERSION.to_string(),
-                        text: format!("[Recognizing] {}", text),
-                        severity: Some(OverlaySeverity::Info),
+                        text: caption,
+                        severity: Some(severity),
                         trace_id: Some(session_id.clone()),
                     });
                     let _ = feedback_tx.send(PttFeedbackEvent::RecognitionPartial {
@@ -272,15 +274,15 @@ async fn run_backpressure_monitor_inner(
             serde_json::to_value(&payload).expect("AudioBackpressurePayload must serialize"),
         );
 
-        let msg = format!("[Audio Lost] ~{}ms dropped — repeat your command", lost_ms);
+        let (msg, severity, duration) = recognition(Recognition::Backpressure(lost_ms));
         let _ = overlay_tx.send(OverlayPayload::Subtitle {
             version: CONTRACT_VERSION.to_string(),
             text: msg.clone(),
-            severity: Some(OverlaySeverity::Warning),
+            severity: Some(severity),
             trace_id: Some(session_id.clone()),
         });
 
-        event_sink.emit_overlay(&msg, Some(5_000));
+        event_sink.emit_overlay(&msg, Some(duration));
 
         let _ = feedback_tx.send(PttFeedbackEvent::Backpressure {
             session_id: session_id.clone(),
