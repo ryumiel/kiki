@@ -476,7 +476,7 @@ func (s *memorySource) retainPending(w primaryWithdrawal, previous, next string,
 	if !s.rootBound() || !s.checkoutBound() {
 		return
 	}
-	if active, err := s.pending(); err != nil || active != w {
+	if active, err := s.withdrawalState(); err != nil || active != w {
 		return
 	}
 	if current, ok := s.storeGeneration(); !ok || current != next {

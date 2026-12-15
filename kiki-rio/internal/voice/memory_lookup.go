@@ -26,6 +26,7 @@ type memoryHit struct {
 }
 
 type memoryReference struct {
+	pending    *primaryWithdrawal
 	source     *memorySource
 	generation string
 	repository string
@@ -42,6 +43,11 @@ func (ref memoryReference) valid() bool {
 	// directories can still exist after a linked worktree is retargeted.
 	if !s.checkoutBound() {
 		return false
+	}
+	if ref.pending != nil {
+		if active, err := s.withdrawalState(); err != nil || active != *ref.pending {
+			return false
+		}
 	}
 	gen, ok := s.recoveryGeneration()
 	return ok && gen == ref.generation
@@ -91,12 +97,7 @@ func (r *memoryRegistry) snapshot(parent context.Context, activity string) memor
 		if !ok || store != base.store || base.commit != "" && s.verifyCommit(ctx, base.commit) != nil {
 			continue
 		}
-		if base.pending != nil {
-			if active, err := s.withdrawalState(); err != nil || active != *base.pending {
-				continue
-			}
-		}
-		ref := memoryReference{source: s, generation: gen, revision: base.commit, branch: s.Branch}
+		ref := memoryReference{source: s, generation: gen, revision: base.commit, branch: s.Branch, pending: base.pending}
 		if s.maintainable() {
 			ref.repository = s.repositoryKey("")
 		}

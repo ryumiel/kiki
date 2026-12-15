@@ -153,6 +153,11 @@ func TestMemorySharedPending(t *testing.T) {
 }
 
 func TestMemoryInterruptedGeneration(t *testing.T) {
+	t.Run("cancel", func(t *testing.T) { checkInterruptedGeneration(t, false) })
+	t.Run("disable", func(t *testing.T) { checkInterruptedGeneration(t, true) })
+}
+
+func checkInterruptedGeneration(t *testing.T, disable bool) {
 	p := primaryFixture(t)
 	p.Permission = "read_write"
 	memoryWrite(t, filepath.Join(p.Root, "park.md"), "park")
@@ -172,6 +177,10 @@ func TestMemoryInterruptedGeneration(t *testing.T) {
 	defer cancel()
 	s.primary.checkpoint = func(step string) {
 		if step == "generation-written" {
+			if disable {
+				sourceCommand(t, r.config, true, "", "disable", s.ID)
+			}
+
 			cancel()
 		}
 	}
@@ -180,8 +189,14 @@ func TestMemoryInterruptedGeneration(t *testing.T) {
 	}
 	check := func(reg *memoryRegistry) {
 		t.Helper()
-		primarySearch(t, reg, "park", 1)
-		primarySearch(t, reg, "bench", 0)
+		if disable {
+			if len(reg.snapshot(t.Context(), "")) != 0 {
+				t.Fatal("disabled Primary readable")
+			}
+		} else {
+			primarySearch(t, reg, "park", 1)
+			primarySearch(t, reg, "bench", 0)
+		}
 		m := reg.lookup("tour")
 		m.call(t.Context(), "memory_search", `{"query":"park"}`)
 		if len(m.hits) != 1 {
@@ -192,6 +207,14 @@ func TestMemoryInterruptedGeneration(t *testing.T) {
 		if len(m.hits) != 0 || before.scope.valid() || old.call(t.Context(), "memory_read", `{"match":1}`)["text"] != nil {
 			t.Fatal("withdrawn note or old handle revived")
 		}
+	}
+	if disable {
+		next, err := reloadMemory(t.Context(), r.config, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(next)
+		return
 	}
 	check(r)
 	if r.Sources[1].baseline.Load().commit != original {
@@ -209,17 +232,27 @@ func TestMemoryInterruptedGeneration(t *testing.T) {
 		}
 		memoryWrite(t, filepath.Join(s.common, pendingName), string(data))
 	}
+	pending, ok := r.snapshot(t.Context(), "tour")[r.Sources[1]]
+	if !ok || !pending.valid() {
+		t.Fatal("missing pending reference")
+	}
 	other := w
 	other.Path = "other.md"
 	replace(other)
-	if len(r.snapshot(t.Context(), "tour")) != 0 {
+	if pending.valid() || len(r.snapshot(t.Context(), "tour")) != 0 {
+		t.Fatal("binding reused under a different path")
+	}
+	other = w
+	other.Branch = "other"
+	replace(other)
+	if pending.valid() || len(r.snapshot(t.Context(), "tour")) != 0 {
 		t.Fatal("binding reused under a different withdrawal")
 	}
 	replace(w)
 	if err := s.advanceRecoveryGeneration(newConversationID()); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.snapshot(t.Context(), "tour")) != 0 {
+	if pending.valid() || len(r.snapshot(t.Context(), "tour")) != 0 {
 		t.Fatal("binding reused under a different generation")
 	}
 }
