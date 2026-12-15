@@ -434,8 +434,7 @@ mod tests {
             let outcome_kind = DispatchOutcomeKind::from(&dispatch);
             assert_eq!(outcome_kind, expected);
             let event = PttFeedbackEvent::DispatchResult { outcome_kind };
-            assert_eq!(event.earcon(true), None);
-            assert_eq!(event.earcon(false), None);
+            assert_eq!(crate::live_feedback::warning(&event), None);
             emit_voice_session_channel_events(&ctx, &result, &dispatch, &radio, Some("fallback"));
         }
         let events = handles.event_sink.events();

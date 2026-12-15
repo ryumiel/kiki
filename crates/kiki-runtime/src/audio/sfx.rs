@@ -3,7 +3,7 @@ use rubato::{
     Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
 };
 use std::collections::HashMap;
-use std::fs::File;
+use std::io::Cursor;
 use std::path::Path;
 
 use crate::AudioError;
@@ -31,116 +31,56 @@ pub struct SfxBank {
 impl SfxBank {
     /// Load all SFX files from directory and pre-resample to device rate
     pub fn load(sfx_dir: &Path, device_sample_rate: u32) -> Result<Self, AudioError> {
+        Self::load_from(sfx_dir, &super::resolve_sfx_dir(), device_sample_rate)
+    }
+
+    fn load_from(
+        sfx_dir: &Path,
+        default_dir: &Path,
+        device_sample_rate: u32,
+    ) -> Result<Self, AudioError> {
+        // Installed clients may have no build checkout. Never substitute
+        // embedded samples for a missing custom file or for an I/O error.
+        macro_rules! asset {
+            ($id:ident, $file:literal) => {{
+                const DATA: &[u8] =
+                    include_bytes!(concat!("../../../../sound_effect_source/", $file));
+                const _: () = assert!(
+                    matches!(DATA, [b'O', b'g', b'g', b'S', ..]),
+                    "Expected Ogg Opus data. Hydrate Git LFS assets before building."
+                );
+                (SfxId::$id, $file, DATA)
+            }};
+        }
         let mut buffers = HashMap::new();
-
-        // Load ptt_pushed.opus
-        let ptt_path = sfx_dir.join("ptt_pushed.opus");
-        let ptt_file = File::open(&ptt_path).map_err(|source| AudioError::SfxIo {
-            path: ptt_path.clone(),
-            source,
-        })?;
-        let ptt_pcm16 =
-            decode_ogg_opus_pcm16_mono_48khz(ptt_file).map_err(|error| AudioError::SfxLoad {
-                path: ptt_path.clone(),
-                message: error.to_string(),
-            })?;
-        let ptt_f32 = resample_to_device_rate(&ptt_pcm16, 48_000, device_sample_rate);
-        buffers.insert(SfxId::PttPushed, ptt_f32);
-
-        // Load ptt_released.opus
-        let ptt_rel_path = sfx_dir.join("ptt_released.opus");
-        let ptt_rel_file = File::open(&ptt_rel_path).map_err(|source| AudioError::SfxIo {
-            path: ptt_rel_path.clone(),
-            source,
-        })?;
-        let ptt_rel_pcm16 = decode_ogg_opus_pcm16_mono_48khz(ptt_rel_file).map_err(|error| {
-            AudioError::SfxLoad {
-                path: ptt_rel_path.clone(),
-                message: error.to_string(),
+        for (id, file, embedded) in [
+            asset!(PttPushed, "ptt_pushed.opus"),
+            asset!(PttReleased, "ptt_released.opus"),
+            asset!(Error, "error.opus"),
+            asset!(Confirmed, "confirmed.opus"),
+            asset!(EarconConfirmed, "earcon_confirmed.opus"),
+            asset!(EarconBlocked, "earcon_blocked.opus"),
+            asset!(EarconWarning, "earcon_warning.opus"),
+        ] {
+            let path = sfx_dir.join(file);
+            let pcm = match std::fs::File::open(&path) {
+                Ok(reader) => decode_ogg_opus_pcm16_mono_48khz(reader),
+                Err(err)
+                    if sfx_dir == default_dir && err.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    decode_ogg_opus_pcm16_mono_48khz(Cursor::new(embedded))
+                }
+                Err(source) => return Err(AudioError::SfxIo { path, source }),
             }
-        })?;
-        let ptt_rel_f32 = resample_to_device_rate(&ptt_rel_pcm16, 48_000, device_sample_rate);
-        buffers.insert(SfxId::PttReleased, ptt_rel_f32);
-
-        // Load error.opus
-        let error_path = sfx_dir.join("error.opus");
-        let error_file = File::open(&error_path).map_err(|source| AudioError::SfxIo {
-            path: error_path.clone(),
-            source,
-        })?;
-        let error_pcm16 =
-            decode_ogg_opus_pcm16_mono_48khz(error_file).map_err(|error| AudioError::SfxLoad {
-                path: error_path.clone(),
+            .map_err(|error| AudioError::SfxLoad {
+                path,
                 message: error.to_string(),
             })?;
-        let error_f32 = resample_to_device_rate(&error_pcm16, 48_000, device_sample_rate);
-        buffers.insert(SfxId::Error, error_f32);
-
-        // Load confirmed.opus
-        let confirmed_path = sfx_dir.join("confirmed.opus");
-        let confirmed_file = File::open(&confirmed_path).map_err(|source| AudioError::SfxIo {
-            path: confirmed_path.clone(),
-            source,
-        })?;
-        let confirmed_pcm16 =
-            decode_ogg_opus_pcm16_mono_48khz(confirmed_file).map_err(|error| {
-                AudioError::SfxLoad {
-                    path: confirmed_path.clone(),
-                    message: error.to_string(),
-                }
-            })?;
-        let confirmed_f32 = resample_to_device_rate(&confirmed_pcm16, 48_000, device_sample_rate);
-        buffers.insert(SfxId::Confirmed, confirmed_f32);
-
-        // Load earcon_confirmed.opus
-        let ec_confirmed_path = sfx_dir.join("earcon_confirmed.opus");
-        let ec_confirmed_file =
-            File::open(&ec_confirmed_path).map_err(|source| AudioError::SfxIo {
-                path: ec_confirmed_path.clone(),
-                source,
-            })?;
-        let ec_confirmed_pcm16 =
-            decode_ogg_opus_pcm16_mono_48khz(ec_confirmed_file).map_err(|error| {
-                AudioError::SfxLoad {
-                    path: ec_confirmed_path.clone(),
-                    message: error.to_string(),
-                }
-            })?;
-        let ec_confirmed_f32 =
-            resample_to_device_rate(&ec_confirmed_pcm16, 48_000, device_sample_rate);
-        buffers.insert(SfxId::EarconConfirmed, ec_confirmed_f32);
-
-        // Load earcon_blocked.opus
-        let ec_blocked_path = sfx_dir.join("earcon_blocked.opus");
-        let ec_blocked_file = File::open(&ec_blocked_path).map_err(|source| AudioError::SfxIo {
-            path: ec_blocked_path.clone(),
-            source,
-        })?;
-        let ec_blocked_pcm16 =
-            decode_ogg_opus_pcm16_mono_48khz(ec_blocked_file).map_err(|error| {
-                AudioError::SfxLoad {
-                    path: ec_blocked_path.clone(),
-                    message: error.to_string(),
-                }
-            })?;
-        let ec_blocked_f32 = resample_to_device_rate(&ec_blocked_pcm16, 48_000, device_sample_rate);
-        buffers.insert(SfxId::EarconBlocked, ec_blocked_f32);
-
-        // Load earcon_warning.opus
-        let ec_warning_path = sfx_dir.join("earcon_warning.opus");
-        let ec_warning_file = File::open(&ec_warning_path).map_err(|source| AudioError::SfxIo {
-            path: ec_warning_path.clone(),
-            source,
-        })?;
-        let ec_warning_pcm16 =
-            decode_ogg_opus_pcm16_mono_48khz(ec_warning_file).map_err(|error| {
-                AudioError::SfxLoad {
-                    path: ec_warning_path.clone(),
-                    message: error.to_string(),
-                }
-            })?;
-        let ec_warning_f32 = resample_to_device_rate(&ec_warning_pcm16, 48_000, device_sample_rate);
-        buffers.insert(SfxId::EarconWarning, ec_warning_f32);
+            buffers.insert(
+                id,
+                resample_to_device_rate(&pcm, 48_000, device_sample_rate),
+            );
+        }
 
         Ok(SfxBank {
             buffers,
@@ -249,6 +189,17 @@ mod tests {
                     pcm.len()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn live_feedback_without_build_checkout_decodes_all_defaults() {
+        let root = tempfile::tempdir().unwrap();
+        let absent = root.path().join("sound_effect_source");
+        let bank = SfxBank::load_from(&absent, &absent, 48_000).unwrap();
+        assert_eq!(bank.buffers.len(), 7);
+        for pcm in bank.buffers.values() {
+            assert!(pcm.iter().any(|s| s.abs() > 0.0001));
         }
     }
 

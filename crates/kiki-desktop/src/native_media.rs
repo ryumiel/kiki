@@ -2018,6 +2018,7 @@ pub(crate) mod feedback_policy;
 #[cfg(any(windows, target_os = "macos"))]
 struct Effects {
     _stream: cpal::Stream,
+    failed: Arc<AtomicBool>,
     samples: HeapProd<f32>,
     bank: SfxBank,
 }
@@ -2034,6 +2035,8 @@ impl Effects {
         let rate = config.sample_rate();
         let bank = SfxBank::load(&kiki_runtime::audio::resolve_sfx_dir(), rate).ok()?;
         let (samples, mut queue) = HeapRb::<f32>::new(rate as usize * 2).split();
+        let failed = Arc::new(AtomicBool::new(false));
+        let fault = failed.clone();
         let stream = device
             .build_output_stream(
                 &config.into(),
@@ -2042,13 +2045,14 @@ impl Effects {
                         frame.fill(queue.try_pop().unwrap_or_default());
                     }
                 },
-                |error| log::warn!("Feedback output failed: {error}"),
+                move |_| fault.store(true, Ordering::Release),
                 None,
             )
             .ok()?;
         stream.play().ok()?;
         Some(Self {
             _stream: stream,
+            failed,
             samples,
             bank,
         })
@@ -2097,6 +2101,14 @@ impl DeviceMedia {
         let Some(id) = feedback_policy::select(fact, config.enabled) else {
             return;
         };
+        // Reopen on the next fresh cue. Never replay the failed stream's queue.
+        if self
+            .effects
+            .as_ref()
+            .is_some_and(|stream| stream.failed.load(Ordering::Acquire))
+        {
+            self.effects = None;
+        }
         if self.effects.is_none() {
             self.effects = Effects::open(&self.output_id);
         }

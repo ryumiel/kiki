@@ -5223,8 +5223,6 @@ impl Worker {
             worker.input.admit(utterance);
             worker.input.capturing(Instant::now());
             update_snapshot(&worker.snapshot, |s| s.ptt_pressed = true);
-            #[cfg(any(windows, target_os = "macos"))]
-            worker.feedback(Fact::Started);
             on_admitted(worker);
         };
 
@@ -5242,7 +5240,11 @@ impl Worker {
                 publish(self);
                 Ok(())
             }) {
-                Ok(()) => Ok(()),
+                Ok(()) => {
+                    // The launch read guard has dropped. Device setup may block.
+                    self.feedback(Fact::Started);
+                    Ok(())
+                }
                 Err(_) => {
                     self.disconnect("General Rio has stopped");
                     Err(unavailable("General Rio has stopped"))
@@ -5250,6 +5252,8 @@ impl Worker {
             };
         }
         publish(self);
+        #[cfg(any(windows, target_os = "macos"))]
+        self.feedback(Fact::Started);
         Ok(())
     }
 

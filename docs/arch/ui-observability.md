@@ -353,6 +353,13 @@ Frontend owns input and playback. Core retains execution authority and
 Integration can present DCS state silently. A Frontend observing the host
 never takes over playback.
 
+During an input-device handoff, a delayed result can sound on both devices
+if the new owner has already admitted media on the same operation. The live
+record identifies the operation but omits the original input owner. Handoff
+does not wait for outstanding calls. This exception applies only to the
+in-flight result. Passive observation, reconnection and history stay silent.
+Published queries and relay refusals before Core execution stay silent too.
+
 For one live `Executed` delivered to the input owner with display and audio
 enabled, count actual result plays across all clients, excluding input tones.
 The Integration desktop [Action Feed](../../desktop/src/components/views/ActionFeedbackView.tsx)

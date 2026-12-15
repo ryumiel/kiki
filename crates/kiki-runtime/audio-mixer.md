@@ -117,14 +117,19 @@ error payloads and health reporting.
 ## Implementation Notes
 
 - **Resampler params**: Copied exactly from deprecated `playback.rs` (SincInterpolationType::Linear, sinc_len 256, f_cutoff 0.95, oversampling 256, BlackmanHarris2)
-- **SFX preloading**: `SfxBank::load()` at app startup, stored in AppState
+- Integration preloads the SFX bank at startup. Native Frontend opens its
+  effects output on demand outside the managed launch guard. A stream fault
+  discards pending cues when the next fresh cue opens a replacement.
+- Audio builds embed the seven Git LFS Ogg Opus assets. The default bank uses
+  those bytes for missing files when the build checkout is absent. Custom
+  paths still report missing files. An unhydrated pointer fails compilation.
 - **Voice/model preferences**: Stored in `settings.json` (`xai.voice`, `xai.model`) and read directly by rio
 - **Non-blocking playback**: `play_voice_sample` returns immediately, audio plays via System lane
 
 ## Files Modified
 
 - `crates/kiki-runtime/src/audio/mixer.rs` — AudioMixer core; lock-free SPSC ring buffers per lane, `Mutex<RioWriteState>` writer side, `try_pop()` callback
-- `crates/kiki-runtime/src/audio/sfx.rs` — SfxBank preloader (258 lines, 6 tests)
+- `crates/kiki-runtime/src/audio/sfx.rs` — SfxBank preloader
 - `crates/kiki-desktop/src/main.rs` — MixerHandle (`state: Mutex<RioWriteState>`), AppState, play_voice_sample
 - `crates/kiki-runtime/src/live_feedback.rs` — Integration input, recognition and action cues
 - `crates/kiki-desktop/src/settings.rs` — XaiSettings, lane volume fields
