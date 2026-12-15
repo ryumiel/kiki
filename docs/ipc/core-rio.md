@@ -98,6 +98,127 @@ first tool call, only reads are eligible for subsequent DCS calls. A queued
 command and a destination that still shows the previous waypoint can
 therefore appear together in the same turn.
 
+### Query result migration
+
+This is the target for [Core normalization](https://github.com/ryumiel/kiki/issues/1271)
+and then [local mission time](https://github.com/ryumiel/kiki/issues/1272).
+The [HTTP](../../contracts/core-tools-http.schema.json),
+[context](../../contracts/context.schema.json) and
+[relay](../../contracts/rio-shared-conversation-v1.schema.json) contracts
+still govern deployed peers. The [Activity decision](../adr/activity-capability-and-client-boundaries.md#provider-authority)
+assigns authority. The [World Model](../specs/world-model-observations.md)
+owns observation semantics. The [relay procedure](rio-voice-v3.md#mapped-query-completion)
+owns admission and settlement.
+
+A successful read returns exactly one result object R. For example, with
+a verified local clock and unknown UTC offset, R is
+
+```json
+{"status":"partial","data":{"local_date":"2025-01-01","local":"00:30:00","elapsed":3600}}
+```
+
+Determine coverage against the Activity's promised items for the selected
+arguments and applicable state. Count confirmed zero, false and a verified
+empty collection. Ignore bookkeeping when counting observations. Omit
+unconfirmed leaves and empty containers left by omission. Preserve list
+order, object boundaries, public qualifiers and units. Add no missing-key
+list. A non-applicable item such as an inactive checklist's next step
+does not reduce coverage.
+
+| Source evidence | R.status | R.data |
+| --- | --- | --- |
+| All promised items verified | `current` | Complete object |
+| Some verified, others missing or expired | `partial` | Verified subset |
+| Nothing current because evidence expired | `stale` | `{}` |
+| Nothing observable, no expiry established | `unavailable` | `{}` |
+
+Admission failure, invalid arguments, context error, timeout or invalid
+proof yields no R. Preserve the call failure even if a previous read had
+usable values. A valid report of expiry still requires **current proof of
+that report**.
+
+#### Core conversion cases
+
+Exercise each row against the [Core catalog and producer](../../crates/kiki-runtime/src/core_tools.rs)
+and compare CLI, supervised and shared Rio on the same binding and sample.
+Only the clock gains a local route. For the four structured reads project
+the selected [QueryResult](../../crates/kiki-core/src/mission_context.rs)
+payload directly into R.data. Carry applicable public `limitations`,
+`omitted_count` and `next_cursor` alongside its fields for usable pages.
+Keep the context version, call and binding, observation identity and error
+in their original protocol roles. Reconcile legacy `ok` and `partial`
+against coverage. A truncated requested collection remains partial.
+Reject an expired cursor as a call error.
+
+| Tool | Existing input or result | Expected projection |
+| --- | --- | --- |
+| `query_mission_time` | `current` with `display`, or bare `stale` / `unavailable` | Rebuild from qualified components below. Both empty cases gain `data: {}`. |
+| `query_flight_state` | `current` with altitude 0, radio list, airborne false and unknown phase | `partial` with `readings.altitude_ft: 0`, `readings.radios[]` and `summary.airborne: false`. Keep phase and phase_confidence together when known. Altitude alone cannot replace this call. |
+| `query_checklist_status` | Domain `status` inactive with null session fields | `current` with `{"status":"inactive"}` inside data. For active sessions keep session_id, checklist_id, current_step object and step_index including 0. |
+| `query_f14_display_status` | Composite read object | Preserve the qualified public subobjects under data. One verified subset gives `partial`. |
+| `list_f14_navigation_points` | Availability qualifiers and ordered slots | Preserve availability, cockpit_readout_availability and slots with their nested values. Initial values alone with missing requested readings give `partial`. |
+| `query_f14_navigation_status` | Three nested groups | Keep ins, jester_entry and steering under data. All applicable groups verified give `current`. |
+| `query_cockpit` | Selected page with only some requested items observed | `partial` with qualified `readings` and separate `candidates` lists, without a cursor. Preserve observed false and zero. |
+| `query_navigation` | Ownship position without heading | `partial` with `ownship.position` only within ownship. Preserve selected reference or geometry collections for other selectors. |
+| `query_mission` | Summary missing title with multiplayer false | `partial` retaining section and `multiplayer: false`. Text pages keep excerpt, byte_offset and excerpt_complete including false. |
+| `query_radio_history` | Complete coverage with no matching records | `current` with `records: []` and page qualifiers. Preserve ordered records for populated pages. |
+
+#### Mission clock projection
+
+[Core's legacy clock](../../crates/kiki-api/src/world_model/mod.rs)
+truncates nonnegative start plus elapsed seconds modulo 86400. The
+`display` string alone proves neither zone nor date. Compare it to
+`local` only after [source verification](../specs/world-model-observations.md#source-checks)
+establishes a local start. Core supplies both calendar bases and day
+carries using the [calendar cases](../specs/world-model-observations.md#calendar-cases).
+Never recover an offset from display or the host zone.
+
+| Public key | Private Activity mapping | JSON type and meaning |
+| --- | --- | --- |
+| `elapsed` | `mission.elapsed_s` | Nonnegative finite number in mission seconds, including fractions |
+| `local_date` | `mission.local.date` | String YYYY-MM-DD, Juliet |
+| `local` | `mission.local.time` | String HH:MM:SS, Juliet |
+| `zulu_date` | `mission.utc.date` | String YYYY-MM-DD, Zulu |
+| `zulu` | `mission.utc.time` | String HH:MM:SS, Zulu |
+
+Use a local start of 2024-12-31 23:30:00 and elapsed 3600 s. With
+verified +03:00, the full R is
+
+```json
+{"status":"current","data":{"local_date":"2025-01-01","local":"00:30:00","zulu_date":"2024-12-31","zulu":"21:30:00","elapsed":3600}}
+```
+
+Replay each variant through direct Core, local Rio and forced delegation
+by withholding the Snapshot in an otherwise authorized test. Require
+identical R including types and key absence. Counts below exclude the
+direct reference call.
+
+Supply private synthetic evidence for each row. Under the same authorized
+publication, mission and sample, Core has evaluated **all five** keys.
+Mark each returned key verified and each omitted key source-unavailable.
+For the stale row mark all five expired instead. Bind that assessment
+and the values to the same current read proof. For example, the unknown
+offset case has three verified keys and two confirmed unavailable UTC
+keys. In the reception-gap case Core verified five but Rio has evidence
+for only three. Missing or conflicting assessments, a broken version
+chain or a mismatch with the values disqualify local completion.
+
+A null World Model row proves invalidity alone. A continuity token cannot
+establish coverage or distinguish expiry from unavailability. Until the
+original source can substantiate the complete assessment, delegate once
+if still authorized. These are test inputs for the migration, with no
+new wire fields or public missing-key metadata.
+
+| Change to source or reception | Expected R relative to full example | Additional Core calls |
+| --- | --- | ---: |
+| All received, or verified offset zero | current, at zero both dates and times equal Juliet | 0 |
+| Source confirms unknown offset | partial as in the first example | 0 |
+| Start date unknown, both times verified | partial, omit both dates | 0 |
+| Only elapsed verified | partial, only elapsed | 0 |
+| Explicit valid stale or unavailable report | same status, empty object | 0 |
+| UTC missing only at Rio, full source | current, full example | 1 |
+| Forced delegation for any source variant | unchanged source result | 1 |
+
 ## Observed mission context
 
 The version-1 [context contract](../../contracts/context.schema.json) owns the
