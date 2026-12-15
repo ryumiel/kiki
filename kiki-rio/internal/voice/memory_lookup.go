@@ -84,7 +84,7 @@ func (r *memoryRegistry) snapshot(parent context.Context, activity string) memor
 			continue
 		}
 		base := s.baseline.Load()
-		if base == nil {
+		if base == nil || base.commit == "" && !s.maintainable() {
 			continue
 		}
 		store, ok := s.storeGeneration()

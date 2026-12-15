@@ -833,3 +833,80 @@ func TestMemoryReloadBranchPolicy(t *testing.T) {
 		t.Fatal("valid offline branch blocked healthy source or acquired access")
 	}
 }
+
+func TestMemoryRestoreRegistration(t *testing.T) {
+	src := memoryStation(t, "notes", "original")
+	r := memoryFixture(t, src)
+	memoryWrite(t, filepath.Join(src.Root, "guide.md"), "external")
+	memoryGit(t, src.Root, "commit", "-qam", "external")
+	reload := func() {
+		t.Helper()
+		next, err := reloadMemory(t.Context(), r.config, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r = next
+	}
+	away := filepath.Join(t.TempDir(), "away")
+	if err := os.Rename(src.Root, away); err != nil {
+		t.Fatal(err)
+	}
+	reload()
+	if r.Sources[0].readable() {
+		t.Fatal("offline access")
+	}
+	if err := os.Rename(away, src.Root); err != nil {
+		t.Fatal(err)
+	}
+	reload()
+	primarySearch(t, r, "original", 1)
+	sourceCommand(t, r.config, true, "", "disable", src.ID)
+	reload()
+	if r.Sources[0].readable() {
+		t.Fatal("disabled access")
+	}
+	sourceCommand(t, r.config, true, "", "enable", src.ID)
+	reload()
+	primarySearch(t, r, "original", 1)
+}
+
+func TestMemoryRestoreUnbornPrimary(t *testing.T) {
+	root := t.TempDir()
+	memoryGit(t, root, "init", "-q", "-b", "main")
+	r := memoryFixture(t, &memorySource{Root: root, Kind: "primary", ID: "personal", Branch: "main", Permission: "read_only"})
+	if r.lookup("").changeJob("operation", "read-only") != nil {
+		t.Fatal("read-only save")
+	}
+	sourceCommand(t, r.config, true, "", "permission", "personal", "read_write")
+	next, err := reloadMemory(t.Context(), r.config, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := admittedJob(t, next, "initial").apply(t.Context(), addNote); got != changeCommitted {
+		t.Fatal(got)
+	}
+	primarySearch(t, next, "Blue boat", 1)
+}
+
+func TestMemoryConcurrentStartupForget(t *testing.T) {
+	r, _ := changeFixture(t)
+	next, err := readRegistrations(r.config)
+	if err != nil || next.bindSources(t.Context(), false) != nil {
+		t.Fatal("bind failed", err)
+	}
+	src := next.Sources[0]
+	forgotten := false
+	src.primary.checkpoint = func(step string) {
+		if step == "baseline-resolved" {
+			if got := admittedJob(t, r, "forget").apply(t.Context(), forgetNote); got != changeCommitted {
+				t.Fatal(got)
+			}
+			forgotten = true
+		}
+	}
+	next.initializeBaselines(t.Context(), nil)
+	if !forgotten || len(next.snapshot(t.Context(), "")) != 0 {
+		t.Fatal("revived a commit from before withdrawal")
+	}
+	primarySearch(t, sourceSnapshot(t, r.config), "red bench", 0)
+}

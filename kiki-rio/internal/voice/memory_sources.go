@@ -41,7 +41,7 @@ type memorySource struct {
 	Root           string `json:"root"`
 	Kind           string `json:"kind"`
 	Activity       string `json:"activity"`
-	baseline       *atomic.Pointer[memoryBaseline]
+	baseline       *memoryBinding
 	Disabled       bool   `json:"disabled,omitempty"`
 	Permission     string `json:"permission,omitempty"`
 	Branch         string `json:"branch,omitempty"`
@@ -188,6 +188,7 @@ func parseRegistry(name string, info fs.FileInfo, raw []byte) (*memoryRegistry, 
 		default:
 			return nil, errMemory
 		}
+		s.configuredRoot = filepath.Clean(s.Root)
 		for _, other := range r.Sources[:i] {
 			if other.ID == s.ID {
 				return nil, errMemory
@@ -257,7 +258,7 @@ func (r *memoryRegistry) bindSource(ctx context.Context, s *memorySource) error 
 	if err != nil || s.commonInfo == nil || !os.SameFile(expected, s.commonInfo) {
 		return errMemory
 	}
-	s.baseline = new(atomic.Pointer[memoryBaseline])
+	s.baseline = &memoryBinding{root: s.identity, checkout: s.checkoutInfo, common: s.commonInfo}
 	if _, err = s.git(ctx, 128, "check-ref-format", "refs/heads/"+s.Branch); err != nil {
 		return errMemory
 	}
@@ -647,11 +648,18 @@ func memoryObjectStore(ctx context.Context, root string) bool {
 	}) == nil
 }
 
+// Keep only target identity and the revision through temporary loss of access.
+// A replacement registry always supplies its own live grants.
+type memoryBinding struct {
+	root, checkout, common fs.FileInfo
+	atomic.Pointer[memoryBaseline]
+}
+
 // A nil baseline means unavailable. An empty commit means a verified unborn Primary.
 type memoryBaseline struct{ commit, store string }
 
 func (s *memorySource) registrationTip(ctx context.Context) (string, error) {
-	if s.Kind == "primary" && s.Permission == "read_write" {
+	if s.Kind == "primary" {
 		return s.localTip(ctx)
 	}
 	return s.resolveCommit(ctx)
@@ -665,37 +673,55 @@ func (s *memorySource) adopt(commit string) bool {
 	return false
 }
 
-// Reload replaces the grant but retains a revision only for the same checkout and branch.
-func (s *memorySource) sameTarget(prev *memorySource) bool {
-	return prev.ID == s.ID && prev.Kind == s.Kind && prev.Branch == s.Branch &&
-		prev.configuredRoot == s.configuredRoot && prev.baseline != nil &&
-		os.SameFile(prev.identity, s.identity) && os.SameFile(prev.checkoutInfo, s.checkoutInfo) &&
-		os.SameFile(prev.commonInfo, s.commonInfo)
+func (s *memorySource) previousBinding(old *memoryRegistry) *memoryBinding {
+	if old == nil {
+		return nil
+	}
+	for _, prev := range old.Sources {
+		b := prev.baseline
+		if b == nil || prev.ID != s.ID || prev.Kind != s.Kind || prev.Branch != s.Branch ||
+			prev.configuredRoot != s.configuredRoot {
+			continue
+		}
+		if s.Disabled || s.unavailable || (os.SameFile(b.root, s.identity) && os.SameFile(b.checkout, s.checkoutInfo) && os.SameFile(b.common, s.commonInfo)) {
+			return b
+		}
+	}
+	return nil
 }
 
 func (r *memoryRegistry) initializeBaselines(parent context.Context, old *memoryRegistry) {
-sources:
 	for _, s := range r.Sources {
+		if prev := s.previousBinding(old); prev != nil {
+			s.baseline = prev
+			continue
+		}
 		if s.Disabled || s.unavailable {
 			continue
 		}
-		if old != nil {
-			for _, prev := range old.Sources {
-				if s.sameTarget(prev) {
-					s.baseline = prev.baseline
-					continue sources
-				}
-			}
-		}
 		ctx, cancel := context.WithTimeout(parent, generationTimeout)
-		tip, err := s.registrationTip(ctx)
-		if err == nil {
-			if s.maintainable() && !s.unblocked() {
-				ref := memoryReference{source: s, revision: tip}
-				ref.reconcileSynced(ctx)
-			}
-			s.adopt(tip)
-		}
+		s.initializeBaseline(ctx)
 		cancel()
+	}
+}
+
+func (s *memorySource) initializeBaseline(ctx context.Context) {
+	// Read the withdrawal generation first. A concurrent forget must never
+	// pair a pre-withdrawal commit with the new generation.
+	store, ok := s.storeGeneration()
+	if !ok {
+		return
+	}
+	tip, err := s.registrationTip(ctx)
+	if err != nil || !s.rootBound() || !s.checkoutBound() {
+		return
+	}
+	if s.primary != nil {
+		s.primary.observe("baseline-resolved")
+	}
+	s.baseline.Store(&memoryBaseline{commit: tip, store: store})
+	if s.maintainable() && !s.unblocked() {
+		ref := memoryReference{source: s, revision: tip}
+		ref.reconcileSynced(ctx)
 	}
 }
