@@ -288,6 +288,9 @@ order immediately for an uncorrelated request or on
 voice correlation after the final recognition event. Closed admission,
 stale context and simulation replay,
 conflict or capacity returns bypass the normal dispatch and outcome queues.
+The [DCS request handler](../../crates/kiki-runtime/src/runtime/ws_inbound.rs)
+can also return a scope rejection on an authenticated attachment before
+entering CoreRuntime. That response bypasses both queues and Core cards.
 
 Core also builds cards independently of history. The
 [PTT handler](../../crates/kiki-runtime/src/ptt/event_loop/feedback.rs)
@@ -304,7 +307,8 @@ Core establishes action admission, completion or rejection and its reason.
 Rio approval alone leaves execution unconfirmed. Rio reply generation and
 spoken playback retain their existing policies.
 
-For each fresh DCS invocation, route the actual Core response once to
+Follow the [live action feedback decision](../adr/live-action-feedback.md).
+For each fresh DCS invocation, route the actual action response once to
 Integration at the request return boundary, including early rejections.
 Have the runtime pass the returned `ToolResponse` and original request
 context directly to the owning client's feedback logic, independent of
@@ -358,7 +362,11 @@ elapsed time cannot promote admission to completion.
    on, then sound off and display on. Check input edges, partial recognition
    (silent), final failure, ambiguity and timeout separately.
 2. Run each outcome with and without a trace and with the collector detached.
-   Include an early context rejection. Expect one live decision each and
+   Include an early context rejection and a separate authenticated request
+   rejected for scope before CoreRuntime. Verify one rejection display and
+   one rejection sound for the latter without executing the request. Keep
+   admission checks intact. A connection closed without a response supplies
+   no action result. Expect one live decision per fresh response and
    two plays for two identical untraced completions in the same second.
    Verify traced dispatch precedes outcome and voice attribution survives
    restoration without replay. Repeat with an observer disconnected and

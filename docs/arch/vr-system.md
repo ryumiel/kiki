@@ -189,6 +189,13 @@ and the OpenXR layer composites the published shared-memory frame.
   and radio subtitles, priority and suppression. A checklist keeps its own
   widget without an extra generic card. Count identical audio plays across
   the switch even when VR is disabled.
+- Also drive automatic checklist start and progress from telemetry without
+  a tool request. Integration must use the engine's state changes directly.
+  With outputs enabled, expect one widget update and one dedicated cue per
+  changed checklist display, with no generic card or extra subtitle.
+  Introduce an evidence mismatch on an unchanged step. Expect one warning
+  subtitle, no extra widget or sound, and no repeat while the same mismatch
+  persists. Compare these counts on both sides of the switch.
 - On Windows Integration and headless, reuse the existing host adapter
   and renderer. Start once without Frontend, apply settings to that worker,
   attach, quit and reconnect Frontend, then stop the host. Verify one live
