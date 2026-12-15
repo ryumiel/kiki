@@ -54,6 +54,15 @@ activity definition with the current Core publication. Frontend and Integration
 can each publish and execute their own device capabilities. Independently connected
 modules use their own paired installation and publish their own capabilities.
 
+For [mapped reads](../ipc/core-rio.md#query-result-migration), the Activity
+defines public result keys and explicitly maps eligible read-only keys to
+published observations. Core owns qualification and domain calculations.
+Rio may answer the original call from that publication only when it can
+reproduce the result with current proof and permitted clock projection.
+Mission time is the first eligible read. An evidence gap permits one call
+to the still-authorized original provider. Replacement ends both options.
+Local completion creates no provider invocation or independent grant.
+
 Integration alone interprets verified simulator bindings. It gives each context
 incarnation an opaque identity and orders observations when it accepts a
 verified snapshot. This keeps simulator semantics local and prevents a delayed
@@ -140,6 +149,10 @@ selection before shared conversations add live transitions.
 Keeping drill state in the native Training owner ties progression to the
 client that observes playback. Rio coordinates task execution and delivery.
 A new owner starts a fresh drill so delayed results cannot advance a new scene.
+
+A common result lets the caller use the same evidence rules while avoiding
+a round trip for a qualified observation. Matching a name or finding one
+field cannot establish either authority or coverage of a composite read.
 
 ## Rejected alternatives
 
