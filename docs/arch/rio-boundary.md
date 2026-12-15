@@ -137,7 +137,7 @@ offers authorized at that stage.
 | --- | --- |
 | Registered instructions and capabilities | The [client activity owner](../../kiki-rio/internal/voice/client_activity.go) or the [Integration publication](../../crates/kiki-runtime/src/application/integration/activity.rs) supplies the definition and catalog. |
 | General conversation and application tools | The [native Frontend](../../crates/kiki-desktop/src/client_base_definition.rs) publishes tool bindings and the output profile with empty instructions. Rio validates primitive bindings and captures the admitted revision. |
-| Pilot alerts, flight notes and mission reminders | The [Integration module](../../crates/kiki-runtime/src/application/integration/verified_core_relay.rs) owns operation-scoped policy and retained notes. Core supplies mission time and executes verified timer calls. Rio carries scoped results and schedules notices. |
+| Pilot alerts, flight notes and mission reminders today | The [Integration module](../../crates/kiki-runtime/src/application/integration/verified_core_relay.rs) owns operation-scoped policy and retained notes. Core supplies mission time and executes verified timer calls. Rio carries scoped results and schedules notices. |
 | Training composition | The [native Training owner](../../crates/kiki-desktop/src/client_training.rs) owns role inputs, scene and progression. Rio runs model tasks, speech synthesis and playback receipt validation. |
 | Provider encoding and settlement | The OpenAI and Grok codecs own event shape, correlation and history edits. The client activity model task forwards correlated argument deltas only for opted-in public output. Rio owns cancellation and settles already dispatched effects under their original authority. |
 | Response and playback | Rio queues output completion when the provider terminal and audio part completion agree. The attachment retains delivery state through playback so an interruption can correct history at the confirmed offset. The [response and delivery transitions](../../kiki-rio/internal/voice/response_progress.go) run in the existing service loop. |
@@ -145,7 +145,13 @@ offers authorized at that stage.
 Paired and supervised Integration use the same verified relay. Rio binds
 the conversation, publication and call identities before dispatch. It settles
 late or uncertain effects using the original identities. The owner installs
-its catalog, evaluates observations and supplies the alert text. Rio bounds,
+its catalog. Today [Integration](../../crates/kiki-runtime/src/application/integration/conditions.rs)
+registers, replaces and cancels watches, compares fuel and ETA and tracks
+warning transitions. On registration it checks the current sample.
+Fuel and ETA can match immediately and complete once. A warning’s first
+value establishes a baseline and each observed clear permits a new
+activation. The current evaluator preserves known states across missing
+samples. Integration supplies the alert text. Rio bounds,
 queues and retires notices against the verified publication and active
 operation. See the [protected relay contract](../ipc/rio-voice-v3.md#dcs-core-relay).
 
@@ -655,10 +661,16 @@ to the model.
   mission time. Choose one route per request. Delegate to Core when the
   authorized local evidence cannot meet the accuracy requirement. Keep
   pending results bound to their original scope and dependencies.
-- Condition evaluation may consume fuel, destination ETA and warnings.
-  Registration, expiry, notification and speech remain separate decisions.
-  Keep existing alert and timer paths until each consumer switches over.
-  Give each operation one owner throughout, including during recovery.
+- For [condition alerts](../specs/interaction-model.md#condition-alerts),
+  Core supplies ordered, qualified fuel, destination ETA and warning
+  observations with units and source identity. Core computes ETA.
+  Integration verifies origin and coverage on the existing connection
+  and forwards changes. Rio owns registration, replacement, cancellation,
+  comparison, first matches, wording and speech timing. At cutover remove
+  Integration’s condition tools, watch list, thresholds, evaluation and
+  condition notices together. A data gap suspends evaluation in Rio.
+  There is no legacy fallback or new direct Core connection. Mission
+  timers retain their own path.
 
 Observation delivery alone starts no model request, tool, timer or speech.
 The [observation examples](../specs/world-model-observations.md) leave

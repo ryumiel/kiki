@@ -32,8 +32,12 @@ and ongoing output to finish.
 
 ## Conditional flight alerts
 
-“Tell me when we’re five minutes from the alternate” registers a watch in
-Rio for that destination and a five-minute threshold. Core supplies the
+Today [Integration evaluates conditions](#dcs-core-relay) and Rio schedules
+the supplied notices. The following examples describe the intended
+[Rio-owned watches](../specs/interaction-model.md#condition-alerts).
+
+“Tell me when we’re five minutes from the alternate” registers a watch
+for that destination and a five-minute threshold. Core supplies the
 estimated time remaining. If a current estimate is already within five
 minutes, Rio queues the reminder immediately. Otherwise Rio waits for a
 qualifying observation. Changes in groundspeed can bring the reminder
@@ -1127,6 +1131,7 @@ this registration. Result acceptance matches the conversation, provider,
 publication and call, and applies only to its pending invocation.
 
 Integration and Rio can additionally negotiate `core-relay-notices/1`.
+The following notice flow describes the deployed implementation.
 Integration publishes its local condition tools separately from the Core
 catalog. They run on the verified Integration owner attachment and update
 only module state. Core reads and writes continue through the verified Core
@@ -1234,10 +1239,18 @@ on a new connection.
 ### Proposed World Model exchange
 
 The [current DCS relay](#dcs-core-relay) publishes context, dependency
-tokens and dedicated alert observations. A validity revision carries no
-general value set. The following exchange is design guidance for the
+tokens and scoped notices. Dedicated condition samples stay in Integration.
+A validity revision carries no general value set. The following exchange
+is design guidance for the
 [shared conversation contract](../../contracts/rio-shared-conversation-v1.schema.json).
 No new messages are accepted today.
+
+For the condition migration, keep the verified route and apply the
+[registration rules](../specs/interaction-model.md#registration-and-lifetime)
+at Rio’s tool boundary. Tool visibility can precede the initial Snapshot.
+Recheck action authority at invocation independently of observation access.
+Retire Integration’s condition path at cutover as described under
+[World Model consumers](../arch/rio-boundary.md#world-model-consumers).
 
 1. Negotiate a separate versioned optional feature in the protected shared
    hello on each verified `scoped-relay/1` attachment. Require both peers
@@ -1272,6 +1285,28 @@ markers, version bounds and size limits there. Retain
 `core_relay_withdraw` for publication retirement. Never attach new values
 to a later token map. See the [shared replay cases](../specs/world-model-observations.md)
 and [consumer boundary](../arch/rio-boundary.md#world-model-consumers).
+
+#### Condition replay across the migration
+
+Use the [Rust fixture](../../crates/kiki-runtime/src/application/integration/verified_core_relay.rs)
+`replay_integration_condition_alert` with the [Go test](../../kiki-rio/internal/voice/core_relay_notices_test.go)
+`TestIntegrationConditionNoticeNativeReplay`. Supply the native runtime
+test binary through `KIKI_TEST_CORE_REPLAY_BINARY` so the test runs.
+
+1. Today, start with `fixture-checkpoint` selected at 6 minutes. Request
+   ETA at 300 seconds without a destination ID. Integration registers
+   the watch. Expect zero alert utterances before `cross_threshold`.
+2. Change Checkpoint to 4 minutes. Integration sends a scoped notice.
+   Rio selects it and requests speech about Checkpoint at 4.0 minutes
+   once. Count alert speech separately from the tool acknowledgement.
+3. For [08-D](https://github.com/ryumiel/kiki/issues/1273), replay those
+   same observations through verified Integration delivery. Apply the
+   initial Snapshot in Rio, register locally, then apply the changed ETA
+   in Rio. Assert zero Integration condition calls or notices and the
+   same zero then one alert counts. Repeat the last update and drain
+   output to check for duplicates. Keep the legacy observation message
+   rejected by the [receiver](../../kiki-rio/internal/voice/core_relay_service.go).
+   Extend both sides with the [shared cases](../specs/interaction-model.md#shared-observation-cases).
 
 ### Saved programs
 
