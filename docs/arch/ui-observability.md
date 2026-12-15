@@ -357,22 +357,29 @@ elapsed time cannot promote admission to completion.
 1. For [#1266](https://github.com/ryumiel/kiki/issues/1266), run real card
    and PTT subscribers together against a recording audio sink. Replace both
    result sound triggers with the owner's single decision. Keep existing
-   visual publishers during this step. Check both tables, counting mixer
-   plays and visible updates separately. Repeat with display off and sound
+   visual publishers during this step. Check the sound counts in both tables
+   and compare visible updates with the existing baseline. Record mixer plays
+   and display updates separately. Repeat with display off and sound
    on, then sound off and display on. Check input edges, partial recognition
    (silent), final failure, ambiguity and timeout separately.
 2. Run each outcome with and without a trace and with the collector detached.
    Include an early context rejection and a separate authenticated request
-   rejected for scope before CoreRuntime. Verify one rejection display and
-   one rejection sound for the latter without executing the request. Keep
-   admission checks intact. A connection closed without a response supplies
-   no action result. Expect one live decision per fresh response and
+   rejected for scope before CoreRuntime. Neither executes the request.
+   With both outputs enabled, expect zero Core cards and one rejection sound
+   per early rejection in #1266. Keep admission checks intact.
+   Close the connection before a local response exists and verify that
+   no result is invented. Separately, fail the send after local execution
+   has produced a response. The active Integration still processes that
+   response once. Rio treats the outcome as unknown and does not replay
+   the action on reconnect. Expect one live decision per fresh response and
    two plays for two identical untraced completions in the same second.
    Verify traced dispatch precedes outcome and voice attribution survives
    restoration without replay. Repeat with an observer disconnected and
    reattached. A dedicated checklist cue replaces the generic confirmation.
-3. For [#1268](https://github.com/ryumiel/kiki/issues/1268), repeat those
-   counts after moving visual publication. Compare the
+3. For [#1268](https://github.com/ryumiel/kiki/issues/1268), preserve the
+   sound counts and check the target displays in both tables after moving
+   visual publication. Each early rejection now yields one Integration
+   rejection card with its reason and one rejection sound. Compare the
    [VR transition checks](vr-system.md#feedback-transition-checks) before
    and after the switch. Whichever change lands last with #1267 must also
    verify that the delay produces one subtitle and one wait tone.
