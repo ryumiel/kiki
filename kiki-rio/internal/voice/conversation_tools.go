@@ -110,7 +110,7 @@ func (s *voiceService) replyRioConversationTool(g *generation, call *calls.Call,
 		rioResult:        &realtimeToolReply{callID: call.Native().Call, output: result},
 	}
 	// After End DCS the follow-up uses the normal General instructions.
-	if g.base != nil || s.activities.selection.hasCore() {
+	if g.base != nil || s.activities.selection.HasCore() {
 		reply.route = g.dcs.providerRoute()
 	}
 	op.writes <- reply

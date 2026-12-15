@@ -16,6 +16,7 @@ pub mod error;
 pub mod event_bus;
 pub mod events;
 pub mod headless;
+mod live_feedback;
 #[cfg(any(
     test,
     all(any(windows, target_os = "macos"), feature = "audio-hardware")

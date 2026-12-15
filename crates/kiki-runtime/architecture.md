@@ -37,10 +37,10 @@ restore_settings()
   ↓
 Acquire owned VR resources (Windows)
   ├─ flight-phase watch channel
-  ├─ overlay forwarding task
-  └─ earcon projector task
+  └─ overlay forwarding task
   ↓
 start_services()
+  ├─ live action feedback and recognition warning tasks
   ├─ PTT event loop
   ├─ joystick listener and bridge/background tasks
   ├─ world-model / audio / process watchers

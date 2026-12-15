@@ -26,7 +26,7 @@ func TestSavedProgramTurnRefreshRevokedDuringOffer(t *testing.T) {
 	device.programAuthority.Store(true)
 	op := &voiceOperation{programASR: true, writes: make(chan providerAction, 2)}
 	s := &voiceService{operation: op, peers: map[*voiceAttachment]struct{}{device: {}}}
-	s.shared.open()
+	s.shared.Open()
 	p := &voiceAttachment{
 		epoch: &deliveryEpoch{}, attachment: &attachment{session: &s.state, hello: true},
 		capabilityNegotiated: true, capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})},
@@ -48,8 +48,8 @@ func TestSavedProgramTurnRefreshRevokedDuringOffer(t *testing.T) {
 		len(op.writes) != 1 || (<-op.writes).programReceipt != "call" {
 		t.Fatal("expected one receipt and no dispatch after revocation")
 	}
-	if len(s.shared.history) != 1 || s.shared.history[0].payload["record"].(object)["reason"] != "saved_program_unavailable" {
-		t.Fatalf("missing route did not settle as unavailable: %v", s.shared.history)
+	if len(s.shared.Snapshot()) != 1 || s.shared.Snapshot()[0].payload["record"].(object)["reason"] != "saved_program_unavailable" {
+		t.Fatalf("missing route did not settle as unavailable: %v", s.shared.Snapshot())
 	}
 }
 
@@ -168,14 +168,14 @@ func TestSavedProgramTurnLateReply(t *testing.T) {
 	for _, scenario := range []string{"cancel", "detach", "detach_during_transcript"} {
 		t.Run(scenario, func(t *testing.T) {
 			s := &voiceService{retiring: make(map[*voiceAttachment]struct{})}
-			s.shared.open()
-			op := &voiceOperation{programASR: true, sharedID: s.shared.id, writes: make(chan providerAction, 4)}
+			s.shared.Open()
+			op := &voiceOperation{programASR: true, sharedID: s.shared.ID(), writes: make(chan providerAction, 4)}
 			p := &voiceAttachment{epoch: &deliveryEpoch{}, capabilityNegotiated: true, capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})}}
 			p.attachment = &attachment{session: &s.state, hello: true, shared: true}
 			p.programAuthority.Store(true)
 			s.current, s.operation = p, op
 			r := &savedProgramRequest{
-				origin: p, epoch: p.epoch, conversation: s.shared.id, operation: op,
+				origin: p, epoch: p.epoch, conversation: s.shared.ID(), operation: op,
 				expires: time.Now().Add(time.Minute), proposal: savedProgramProposal{command: "report"},
 			}
 			s.programRequest = r
@@ -186,7 +186,7 @@ func TestSavedProgramTurnLateReply(t *testing.T) {
 			switch scenario {
 			case "cancel":
 				s.receivePilotFinal(providerFact{item: "old", text: "Cancel command", reliableASR: true})
-				history := s.shared.history
+				history := s.shared.Snapshot()
 				if s.programRequest != nil || len(history) != 2 || history[0].payload["type"] != "transcript" ||
 					history[1].payload["type"] != "outcome" || history[1].payload["record"].(object)["reason"] != "saved_program_cancelled_by_pilot" {
 					t.Fatalf("wrong cancellation or order: %v", history)

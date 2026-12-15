@@ -119,7 +119,7 @@ func TestDeterministicActivityOwnsItsPendingInvocation(t *testing.T) {
 	op := &voiceOperation{state: conversation{id: newConversationID()}}
 	g := &generation{clientTurn: turn, epoch: &deliveryEpoch{}}
 	s := &voiceService{ctx: t.Context(), operation: op, generation: g, peers: map[*voiceAttachment]struct{}{p: {}},
-		shared: sharedConversation{id: newConversationID()}}
+		shared: openedSharedConversation()}
 	s.submitDeterministicActivity(op, g, nil)
 	transport := (<-p.out).capability
 	defer transport.timer.Stop()

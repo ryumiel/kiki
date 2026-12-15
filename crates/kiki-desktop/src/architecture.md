@@ -73,7 +73,8 @@ Grammar swap occurs in two phases:
 
 The Windows application registers the owned Runtime VR adapter before opening
 its forwarding and native startup gates. The adapter keeps the COM-based
-overlay on a dedicated thread and owns the phase, payload, and earcon tasks.
+overlay on a dedicated thread and owns the phase and payload tasks.
+Input services handle sound independently of VR.
 Desktop Quit closes the adapter gate and awaits the native join in the same
 cleanup operation as audio, speech, and Rio.
 

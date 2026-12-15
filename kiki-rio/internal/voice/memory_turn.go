@@ -130,7 +130,7 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 	if s.memory == nil || s.config.mode != "general" {
 		return nil
 	}
-	id := s.activities.selection.id
+	id := s.activities.selection.ID
 	if in.clientTurn != nil {
 		if in.clientTurn.activity.definition.driven {
 			return nil
@@ -498,11 +498,12 @@ func (s *voiceService) expireMemoryActivity() {
 		return
 	}
 	scope.expired.Store(true)
-	for i, event := range s.shared.history {
+	s.shared.Redact(func(event sharedEvent) sharedEvent {
 		if event.memory == scope {
-			s.shared.history[i].payload = expiredMemoryTranscript(event.payload)
+			event.payload = expiredMemoryTranscript(event.payload)
 		}
-	}
+		return event
+	})
 	op := s.operation
 	if op == nil {
 		return

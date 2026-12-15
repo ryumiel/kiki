@@ -111,8 +111,8 @@ func TestConditionalWarningContextAndActivityEnd(t *testing.T) {
 	p := &voiceAttachment{attachment: &attachment{ready: true}}
 	s := &voiceService{operation: op, current: p}
 	op.fixtureApplication()
-	s.activities.selection = activitySelection{id: legacyCoreActivity,
-		core: activityCoreBinding{logicalID: "core", enrollment: make(chan struct{})}}
+	s.activities.selection = activitySelection{ID: legacyCoreActivity,
+		Core: activityCoreBinding{logicalID: "core", enrollment: make(chan struct{})}}
 	binding := coreBinding{Instance: "core", Mission: stringRef("mission"), Sequence: 1, Revision: 1}
 	observation := coremodule.ConditionalObservation{Binding: binding}
 	op.fixtureApplication().Pilot.ObserveCondition(observation, op.fixtureApplication())

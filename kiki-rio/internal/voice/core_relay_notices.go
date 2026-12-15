@@ -122,9 +122,9 @@ func mergeRelayModuleCapabilities(base *[]object, raw []any) map[string]relayMod
 }
 
 func (s *voiceService) currentRelayNoticeScope(p *voiceAttachment) bool {
-	return s.operation != nil && s.activities.selection.hasCore() &&
+	return s.operation != nil && s.activities.selection.HasCore() &&
 		p.corePublicationReady() && p.coreRelay.available &&
-		p.coreRelay.binding == s.activities.selection.core
+		p.coreRelay.binding == s.activities.selection.Core
 }
 
 func (s *voiceService) syncCoreRelayNoticeScopes() {
@@ -136,7 +136,7 @@ func (s *voiceService) syncCoreRelayNoticeScopes() {
 		scope := &relay.noticeScope
 		active := s.currentRelayNoticeScope(p)
 		if active && scope.operation == s.operation && scope.publication == relay.state.current.id &&
-			scope.activity == s.activities.selectionRevision {
+			scope.activity == s.activities.selection.Revision {
 			continue
 		}
 		if !active && scope.id == "" {
@@ -148,8 +148,8 @@ func (s *voiceService) syncCoreRelayNoticeScopes() {
 		}
 		if active {
 			*scope = relayNoticeScope{id: newConversationID(), publication: relay.state.current.id,
-				activity: s.activities.selectionRevision, operation: s.operation}
-			if err := p.send(object{"type": "core_relay_notice_scope", "conversation_id": s.shared.id,
+				activity: s.activities.selection.Revision, operation: s.operation}
+			if err := p.send(object{"type": "core_relay_notice_scope", "conversation_id": s.shared.ID(),
 				"provider_id": relay.state.provider, "publication_id": fmt.Sprintf("%032x", scope.publication),
 				"scope_id": scope.id, "operation_id": s.operation.state.id,
 				"activity_revision": strconv.FormatUint(scope.activity, 10)}); err != nil {
@@ -171,7 +171,7 @@ func (s *voiceService) retireRelayNoticeScope(p *voiceAttachment, relay *attache
 			relay.state.finishRetirement(call, false)
 		}
 	}
-	return p.send(object{"type": "core_relay_notice_scope", "conversation_id": s.shared.id,
+	return p.send(object{"type": "core_relay_notice_scope", "conversation_id": s.shared.ID(),
 		"provider_id": relay.state.provider, "publication_id": fmt.Sprintf("%032x", scope.publication),
 		"retired_scope_id": scope.id})
 }
@@ -193,7 +193,7 @@ func (s *voiceService) acceptRelayNotice(p *voiceAttachment, m object) error {
 	sequence := relayWireID(m["sequence"])
 	if !s.currentRelayNoticeScope(p) || scope.id != m["scope_id"] || scope.operation != s.operation ||
 		scope.publication != relayPublicationID(m["publication_id"]) ||
-		scope.publication != relay.state.current.id || scope.activity != s.activities.selectionRevision ||
+		scope.publication != relay.state.current.id || scope.activity != s.activities.selection.Revision ||
 		relay.state.provider != m["provider_id"] || sequence <= scope.sequence {
 		return nil
 	}

@@ -269,7 +269,7 @@ func TestActivityModelAudioFullOwnerQueueDoesNotReenterRetirement(t *testing.T) 
 			s := &voiceService{peers: map[*voiceAttachment]struct{}{p: {}}, current: p, operation: op,
 				fences: make(map[*deliveryEpoch]*voiceAttachment)}
 			s.activities.client = a
-			s.shared.open()
+			s.shared.Open()
 			var err error
 			if path == "before first frame" {
 				_, err = s.handleInterruption(p, command{kind: "utterance_start", data: object{

@@ -68,7 +68,7 @@ func TestSharedRelayForwardsStructuredSelectors(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	service := &voiceService{ctx: ctx, peers: make(map[*voiceAttachment]struct{})}
 	t.Cleanup(func() { cancel(); service.workers.Wait() })
-	service.shared.open()
+	service.shared.Open()
 	enrollment := make(chan struct{})
 	service.config.relayPayload = integrationRelayPayload
 	service.config.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
@@ -101,7 +101,7 @@ func TestSharedRelayForwardsStructuredSelectors(t *testing.T) {
 	if reply["result"] != "ok" {
 		t.Fatal(reply)
 	}
-	service.activities.selection = activitySelection{id: legacyCoreActivity, core: peer.coreRelay.binding}
+	service.activities.selection = activitySelection{ID: legacyCoreActivity, Core: peer.coreRelay.binding}
 	arguments := object{"select": object{"controls": []any{object{"id": "PLT_GEAR_LEVER", "output_index": float64(0)}}}}
 	if !service.invokeSelectedCore(peer.coreRelay, relayPublicationID(reply["publication_id"]), "query_cockpit", arguments, true, func(string, object) {}) {
 		t.Fatal("structured Core invocation rejected")

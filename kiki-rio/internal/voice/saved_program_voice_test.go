@@ -45,7 +45,7 @@ func TestSavedProgramOriginRetirementAndWriterClaim(t *testing.T) {
 			if trial == "operation_first" {
 				s.operation = op
 			}
-			s.shared.open()
+			s.shared.Open()
 			publication := &capabilityPublication{peer: provider, revision: newConversationID()}
 			provider.publication = publication
 			definition := object{
@@ -79,7 +79,7 @@ func TestSavedProgramOriginRetirementAndWriterClaim(t *testing.T) {
 				},
 			}
 			var outcomes []string
-			if !s.invokeDeviceCapability(capabilitySelection{publication, definition}, s.shared.id, newConversationID(), object{},
+			if !s.invokeDeviceCapability(capabilitySelection{publication, definition}, s.shared.ID(), newConversationID(), object{},
 				func(result, _ string, _ object) { outcomes = append(outcomes, result) }, authorization) {
 				t.Fatal("could not queue the saved-program call")
 			}
@@ -137,7 +137,7 @@ func TestSavedProgramOriginRetirementAndWriterClaim(t *testing.T) {
 				t.Fatalf("invoke frames = %d, want %d", len(wire), writes)
 			}
 			result := command{data: object{
-				"call_id": call.id, "conversation_id": s.shared.id, "provider_id": provider.capabilityProvider,
+				"call_id": call.id, "conversation_id": s.shared.ID(), "provider_id": provider.capabilityProvider,
 				"publication_id": publication.revision, "result": "executed", "output": object{"status": "started"},
 			}}
 			switch trial {

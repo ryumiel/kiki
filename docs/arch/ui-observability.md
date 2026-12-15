@@ -292,14 +292,39 @@ The [DCS request handler](../../crates/kiki-runtime/src/runtime/ws_inbound.rs)
 can also return a scope rejection on an authenticated attachment before
 entering CoreRuntime. That response bypasses both queues and Core cards.
 
-Core also builds cards independently of history. The
-[PTT handler](../../crates/kiki-runtime/src/ptt/event_loop/feedback.rs)
-chooses subtitle text and severity. Since [#1265](https://github.com/ryumiel/kiki/issues/1265),
-both [audio subscribers](../../crates/kiki-runtime/src/wiring.rs) keep queued
-requests silent. A card and a PTT dispatch result can still each trigger sound
-for the same completion or rejection.
+Core still builds cards independently of history. PTT publishes the existing
+recognition subtitle with text and severity selected by
+[Integration](../../crates/kiki-runtime/src/live_feedback.rs).
+The [runtime wiring](../../crates/kiki-runtime/src/wiring.rs) installs a
+response listener alongside input services. It queues a decision before
+the response leaves the host. Neither the VR forwarder nor a PTT dispatch
+echo plays an action sound. Automatic checklist changes notify the listener
+at the display change. Explicit checklist actions use their response alone.
 
-### Target ownership
+[Protected relay receipt](../../crates/kiki-runtime/src/ptt/event_loop/direct/protected.rs)
+binds the local input role for the synchronous call only. Rio checks the
+generation origin and epoch before selecting the Core in
+[core_relay_service.go](../../kiki-rio/internal/voice/core_relay_service.go).
+[Voice handoff](../../kiki-rio/internal/voice/voice_handoff.go) defers ownership
+changes during generation. A negotiated role requires an admitted owner.
+Without handoff support, local media admission establishes ownership.
+An unresolved role or an observer stays silent.
+
+The [desktop Frontend](../../crates/kiki-desktop/src/client_transport.rs)
+checks the admitted operation and voice role on live outcomes. History and
+snapshots only update the view. Its [device output](../../crates/kiki-desktop/src/native_media.rs)
+keeps effects separate from Rio playback acknowledgements. Both desktop
+clients apply the same [cue selection](../../crates/kiki-runtime/src/feedback_policy.rs)
+to input edges and action results. The existing effects switch and volume
+apply independently of VR visibility.
+
+Run `cargo test -p kiki-runtime --lib live_feedback` and
+`cargo test -p kiki-desktop --bin kiki-desktop live_feedback` on Windows.
+These exercise recording sinks, the visual and recognition subscribers,
+untraced calls, role changes and failed delivery. The full runtime suite
+also checks trace ordering, simulation replay and checklist changes.
+
+### Input ownership
 
 PTT and Speech report input edges, recognition, ambiguity and errors. Rio
 reports input approval, refusal, interruption and response progress. Only
@@ -327,6 +352,13 @@ connected Frontend. In a [paired native DCS session](../ipc/remote-client.md#dcs
 Frontend owns input and playback. Core retains execution authority and
 Integration can present DCS state silently. A Frontend observing the host
 never takes over playback.
+
+During an input-device handoff, a delayed result can sound on both devices
+if the new owner has already admitted media on the same operation. The live
+record identifies the operation but omits the original input owner. Handoff
+does not wait for outstanding calls. This exception applies only to the
+in-flight result. Passive observation, reconnection and history stay silent.
+Published queries and relay refusals before Core execution stay silent too.
 
 For one live `Executed` delivered to the input owner with display and audio
 enabled, count actual result plays across all clients, excluding input tones.

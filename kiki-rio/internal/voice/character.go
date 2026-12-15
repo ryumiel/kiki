@@ -252,7 +252,7 @@ func (s *voiceService) characterCommand(p *voiceAttachment, cmd command) error {
 	closed := func() error { return p.send(object{"type": "character_closed", "session_id": id}) }
 	if cmd.kind == "character_subscribe" {
 		if p != s.current || !p.mediaOwner || p.epoch.character != nil || p.output != 0 ||
-			cmd.data["conversation_id"] != s.shared.id || cmd.data["voice_revision"] != strconv.FormatUint(s.voiceRevision, 10) {
+			cmd.data["conversation_id"] != s.shared.ID() || cmd.data["voice_revision"] != strconv.FormatUint(s.voiceRevision, 10) {
 			return closed()
 		}
 		ctx, cancel := context.WithCancel(s.ctx)

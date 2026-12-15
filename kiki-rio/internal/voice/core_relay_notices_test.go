@@ -251,15 +251,15 @@ func TestRelayNoticeScopeRetiresUnsentCallsAndLeavesWritingCallsToSettle(t *test
 		return nil
 	}}
 	s := &voiceService{operation: op, peers: map[*voiceAttachment]struct{}{p: {}}}
-	s.shared.open()
-	s.activities.selection = activitySelection{id: legacyCoreActivity, core: relay.binding}
+	s.shared.Open()
+	s.activities.selection = activitySelection{ID: legacyCoreActivity, Core: relay.binding}
 	s.syncCoreRelayNoticeScopes()
 	if len(out) != 1 || relay.noticeScope.id == "" {
 		t.Fatal(out)
 	}
 	scope := relay.noticeScope.id
-	queued := relay.state.queue(s.shared.id, publication)
-	writing := relay.state.queue(s.shared.id, publication)
+	queued := relay.state.queue(s.shared.ID(), publication)
+	writing := relay.state.queue(s.shared.ID(), publication)
 	queued.moduleScope, writing.moduleScope = scope, scope
 	if !writing.beginWrite() {
 		t.Fatal("unable to simulate original dispatch")
@@ -272,16 +272,16 @@ func TestRelayNoticeScopeRetiresUnsentCallsAndLeavesWritingCallsToSettle(t *test
 	if err := s.acceptRelayNotice(p, notice); err != nil || len(op.pendingTimerSpeech) != 1 {
 		t.Fatal("duplicate notice entered the queue", op.pendingTimerSpeech, err)
 	}
-	cancel := relay.state.queue(s.shared.id, publication)
+	cancel := relay.state.queue(s.shared.ID(), publication)
 	cancel.moduleScope = scope
 	cancel.noticeDiscardID = reference
 	if !cancel.beginWrite() {
 		t.Fatal("failed to dispatch cancel invocation")
 	}
 	receipt := object{"type": coreRelayResult, "provider_id": reference, "publication_id": reference,
-		"conversation_id": s.shared.id, "call_id": strconv.FormatUint(cancel.ref.call, 10),
+		"conversation_id": s.shared.ID(), "call_id": strconv.FormatUint(cancel.ref.call, 10),
 		"result": "executed", "output": object{"result": "ok"}, "notice_discard_id": reference}
-	mismatched := relay.state.queue(s.shared.id, publication)
+	mismatched := relay.state.queue(s.shared.ID(), publication)
 	mismatched.moduleScope, mismatched.noticeDiscardID = scope, newConversationID()
 	if !mismatched.beginWrite() {
 		t.Fatal("failed to dispatch unrelated cancellation")
@@ -290,7 +290,7 @@ func TestRelayNoticeScopeRetiresUnsentCallsAndLeavesWritingCallsToSettle(t *test
 	if err := s.handleCoreRelay(p, command{kind: coreRelayResult, data: receipt}); err != nil || len(op.pendingTimerSpeech) != 1 {
 		t.Fatal("mismatched receipt discarded another notice", op.pendingTimerSpeech, err)
 	}
-	compatible := relay.state.queue(s.shared.id, publication)
+	compatible := relay.state.queue(s.shared.ID(), publication)
 	compatible.moduleScope, compatible.noticeDiscardID = scope, reference
 	if !compatible.beginWrite() {
 		t.Fatal("failed to dispatch compatibility invocation")
@@ -325,7 +325,7 @@ func TestRelayNoticeScopeRetiresUnsentCallsAndLeavesWritingCallsToSettle(t *test
 	if err := s.handleCoreRelay(p, command{kind: coreRelayResult, data: receipt}); err != nil || len(op.pendingTimerSpeech) != 1 {
 		t.Fatal("duplicate result was not safely ignored", err)
 	}
-	later := relay.state.queue(s.shared.id, publication)
+	later := relay.state.queue(s.shared.ID(), publication)
 	later.moduleScope, later.noticeDiscardID = scope, reference
 	if !later.beginWrite() {
 		t.Fatal("failed to dispatch cancellation after selection")

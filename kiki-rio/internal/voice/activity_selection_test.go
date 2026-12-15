@@ -51,7 +51,7 @@ func TestActivitySelectionCorePreference(t *testing.T) {
 			}
 			want := activitySelection{}
 			if tt.result == activityStarted {
-				want = activitySelection{id: legacyCoreActivity, core: tt.binding}
+				want = activitySelection{ID: legacyCoreActivity, Core: tt.binding, Revision: 1}
 			}
 			if selection != want {
 				t.Fatalf("selection = %+v, want %+v", selection, want)
@@ -64,16 +64,16 @@ func TestActivitySelectionExclusiveStartAndExplicitEnd(t *testing.T) {
 	core := activityCoreCandidate{binding: activityCoreBinding{make(chan struct{}), "Core"}, ready: true}
 	candidates := []activityCoreCandidate{core}
 	var selection activitySelection
-	if selection.start(LegacyTrainingActivity, activityCoreBinding{}) != activityStarted || selectTestCore(&selection, "", [16]byte{}, candidates) != activityAlreadySelected {
+	if startSelection(&selection, LegacyTrainingActivity, activityCoreBinding{}) != activityStarted || selectTestCore(&selection, "", [16]byte{}, candidates) != activityAlreadySelected {
 		t.Fatal("a DCS Start replaced Flight Training")
 	}
-	if selection.end(legacyCoreActivity) || selection.id != LegacyTrainingActivity {
+	if selection.End(legacyCoreActivity) || selection.ID != LegacyTrainingActivity {
 		t.Fatal("End DCS changed Flight Training")
 	}
-	if !selection.end(LegacyTrainingActivity) || selectTestCore(&selection, "", [16]byte{}, candidates) != activityStarted {
+	if !selection.End(LegacyTrainingActivity) || selectTestCore(&selection, "", [16]byte{}, candidates) != activityStarted {
 		t.Fatal("explicit End did not allow a separate DCS Start")
 	}
-	if selection.start(LegacyTrainingActivity, activityCoreBinding{}) != activityAlreadySelected || selectTestCore(&selection, "", [16]byte{}, candidates) != activityAlreadySelected {
+	if startSelection(&selection, LegacyTrainingActivity, activityCoreBinding{}) != activityAlreadySelected || selectTestCore(&selection, "", [16]byte{}, candidates) != activityAlreadySelected {
 		t.Fatal("a second Start changed a selected DCS activity")
 	}
 }
@@ -86,13 +86,13 @@ func TestActivitySelectionRecoveryAndOfflineEnd(t *testing.T) {
 	}
 	check := func(candidates []activityCoreCandidate, want activityCoreAvailability) {
 		t.Helper()
-		if got := selection.coreAvailability(candidates); got != want {
+		if got := coreAvailability(selection, candidates); got != want {
 			t.Fatalf("availability = %+v, want %+v", got, want)
 		}
 	}
 	check([]activityCoreCandidate{core}, activityCoreAvailability{ready: true})
 	check(nil, activityCoreAvailability{})
-	if selection.id != legacyCoreActivity {
+	if selection.ID != legacyCoreActivity {
 		t.Fatal("Core loss cleared the selection")
 	}
 	core.missionReady = true
@@ -104,7 +104,7 @@ func TestActivitySelectionRecoveryAndOfflineEnd(t *testing.T) {
 	check([]activityCoreCandidate{core, core}, activityCoreAvailability{})
 	check([]activityCoreCandidate{core}, activityCoreAvailability{ready: true, missionReady: true})
 	check(nil, activityCoreAvailability{})
-	if !selection.end(legacyCoreActivity) {
+	if !selection.End(legacyCoreActivity) {
 		t.Fatal("End DCS failed while the Core was offline")
 	}
 	check([]activityCoreCandidate{core}, activityCoreAvailability{})
@@ -123,29 +123,36 @@ func TestActivitySelectionDoesNotInheritReenrolledCore(t *testing.T) {
 	close(enrollment)
 	newCore := core
 	newCore.binding.enrollment = make(chan struct{})
-	if selection.coreAvailability([]activityCoreCandidate{core, newCore}).ready {
+	if coreAvailability(selection, []activityCoreCandidate{core, newCore}).ready {
 		t.Fatal("revoked or re-enrolled Core inherited availability")
 	}
-	selection.revokeEnrollment(enrollment)
-	if selection.id != "" {
+	selection.Revoke(enrollment)
+	if selection.ID != "" {
 		t.Fatal("revocation did not clear DCS selection")
 	}
 	if selectTestCore(&selection, newCore.name, newCore.device, []activityCoreCandidate{newCore}) != activityStarted {
 		t.Fatal("the new enrollment was unavailable for an explicit Start")
 	}
-	selection.revokeEnrollment(enrollment)
-	if !selection.coreAvailability([]activityCoreCandidate{newCore}).ready {
+	selection.Revoke(enrollment)
+	if !coreAvailability(selection, []activityCoreCandidate{newCore}).ready {
 		t.Fatal("a late notification for the old enrollment cleared the new selection")
 	}
 }
 
 func selectTestCore(selection *activitySelection, target string, device [16]byte, candidates []activityCoreCandidate) activityStartResult {
-	if selection.id != "" {
+	if selection.ID != "" {
 		return activityAlreadySelected
 	}
 	core, result := chooseActivityCore(target, device, candidates)
 	if result != activityStarted {
 		return result
 	}
-	return selection.start(legacyCoreActivity, core)
+	return startSelection(selection, legacyCoreActivity, core)
+}
+
+func startSelection(s *activitySelection, id string, b activityCoreBinding) activityStartResult {
+	if s.Start(id, b) {
+		return activityStarted
+	}
+	return activityAlreadySelected
 }

@@ -1,5 +1,4 @@
-/// Semantic PTT lifecycle events consumed by the earcon projector.
-/// Each variant maps to exactly one SfxId (or silence).
+/// Input facts consumed by Integration. Dispatch echoes carry no playback authority.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PttFeedbackEvent {
     /// Partial recognition text received — no earcon (silence)
@@ -38,33 +37,18 @@ impl From<&kiki_speech::ptt_dispatcher::DispatchOutcome> for DispatchOutcomeKind
     }
 }
 
-#[cfg(any(windows, test))]
-impl PttFeedbackEvent {
-    pub(crate) fn earcon(&self, enabled: bool) -> Option<crate::audio::SfxId> {
-        if enabled {
-            earcon_sfx_for_event(self)
-        } else {
-            None
-        }
-    }
-}
-
-/// Maps a PTT feedback event to an optional SfxId for earcon playback.
+/// Legacy mapping for API callers. Integration uses the warning-only
+/// subscriber so dispatch echoes never replay the actual Core response.
 pub fn earcon_sfx_for_event(event: &PttFeedbackEvent) -> Option<crate::audio::SfxId> {
     use crate::audio::SfxId;
     match event {
-        PttFeedbackEvent::RecognitionPartial { .. } => None,
-        PttFeedbackEvent::DispatchResult { outcome_kind } => match outcome_kind {
-            DispatchOutcomeKind::Queued => None,
-            DispatchOutcomeKind::Executed => Some(SfxId::EarconConfirmed),
-            DispatchOutcomeKind::Blocked => Some(SfxId::EarconBlocked),
-            DispatchOutcomeKind::NoMatch
-            | DispatchOutcomeKind::Ambiguous
-            | DispatchOutcomeKind::Error => Some(SfxId::EarconWarning),
-        },
-        PttFeedbackEvent::Timeout { .. } => Some(SfxId::EarconWarning),
-        PttFeedbackEvent::PressError { .. } => Some(SfxId::EarconWarning),
-        PttFeedbackEvent::Backpressure { .. } => Some(SfxId::EarconWarning),
+        PttFeedbackEvent::DispatchResult {
+            outcome_kind: DispatchOutcomeKind::Executed,
+        } => Some(SfxId::EarconConfirmed),
+        PttFeedbackEvent::DispatchResult {
+            outcome_kind: DispatchOutcomeKind::Blocked,
+        } => Some(SfxId::EarconBlocked),
+        _ => crate::live_feedback::warning(event),
     }
 }
 

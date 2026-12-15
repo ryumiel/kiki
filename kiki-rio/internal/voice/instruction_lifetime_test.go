@@ -13,8 +13,9 @@ import (
 func TestInstructionsConversationTransitions(t *testing.T) {
 	r := memoryFixture(t, memoryStation(t, "station", "guide"))
 	s := &voiceService{ctx: t.Context(), memory: r}
-	s.shared.id = "before"
-	s.activities.selection.start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	s.shared.Open()
+	before := s.shared.ID()
+	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
 	dcs := &instructionSet{activity: "dcs"}
 	s.guidance = dcs
 	general := &instructionSet{refs: []instructionRef{guideRef}}
@@ -22,12 +23,12 @@ func TestInstructionsConversationTransitions(t *testing.T) {
 	s.recordExchange(object{"type": "transcript", "speaker": "rio", "text": "old", "final": true}, nil, 1)
 	// Removing the suspended declaration renews General immediately.
 	s.refreshInstructions()
-	if s.shared.id == "before" || len(s.shared.history) != 0 || general.valid() || s.activities.selection.id != "dcs" || !dcs.valid() {
+	if s.shared.ID() == before || len(s.shared.Snapshot()) != 0 || general.valid() || s.activities.selection.ID != "dcs" || !dcs.valid() {
 		t.Fatal("suspended withdrawal changed wrong scope")
 	}
 	kept := s.guidance
 	s.transitionConversation(explicitRestart)
-	if kept.valid() || s.activities.selection.id != "" || s.guidance != nil {
+	if kept.valid() || s.activities.selection.ID != "" || s.guidance != nil {
 		t.Fatal("explicit restart retained DCS")
 	}
 }
@@ -101,7 +102,7 @@ func TestInstructionsDeniedBeforeExclusionSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &voiceService{ctx: ctx, events: make(chan any), memory: r, guidance: set}
-	s.activities.selection.start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
 	ticks := make(chan time.Time, 2)
 	done := make(chan struct{})
 	go func() { defer close(done); s.watchMemoryTicks(r, ticks) }()
@@ -130,7 +131,7 @@ func TestInstructionsDeniedBeforeExclusionSave(t *testing.T) {
 	current := awaitTestValue(t, ctx, s.events).(*memoryRegistry)
 	s.applyInstructionDenials(denial.registry)
 	s.installMemoryRegistry(current)
-	if s.guidance != nil || s.activities.selection.id != "" || !set.retired.Load() {
+	if s.guidance != nil || s.activities.selection.ID != "" || !set.retired.Load() {
 		t.Fatal("regrant resurrected old selection")
 	}
 }

@@ -297,7 +297,7 @@ func TestMemoryReconciledSecondary(t *testing.T) {
 	r.Limits.Millis = 60000
 	service := &voiceService{memory: r}
 	service.config.mode = "general"
-	service.activities.selection.id = "tour"
+	service.activities.selection.ID = "tour"
 	turn := service.admitMemory(&inputLease{})
 	m := turn.lookup
 	out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
@@ -1105,8 +1105,8 @@ func TestMemoryPrimarySync(t *testing.T) {
 		t.Fatal(result)
 	}
 	s := &voiceService{memory: r, config: serviceConfig{mode: "general"}}
-	s.shared.open()
-	op := &voiceOperation{sharedID: s.shared.id, origin: &voiceAttachment{attachment: &attachment{shared: true}}}
+	s.shared.Open()
+	op := &voiceOperation{sharedID: s.shared.ID(), origin: &voiceAttachment{attachment: &attachment{shared: true}}}
 	transcript := func(text string) object {
 		return object{"type": "transcript", "speaker": "rio", "text": text, "final": true}
 	}
@@ -1135,7 +1135,7 @@ func TestMemoryPrimarySync(t *testing.T) {
 	memoryWrite(t, filepath.Join(root, "guide.md"), "silver lamp")
 	memoryGit(t, root, "commit", "-qam", "external agent")
 	s.shared.restart()
-	op.sharedID = s.shared.id
+	op.sharedID = s.shared.ID()
 	if s.workingHistory(op).text != "" {
 		t.Fatal("old conversation reused")
 	}

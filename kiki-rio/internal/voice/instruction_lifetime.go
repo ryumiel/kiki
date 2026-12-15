@@ -156,7 +156,7 @@ func (s *voiceService) withdrawInstructions() {
 	log.Printf("ending Activity %q: required instruction unavailable", set.activity)
 	if set.activity == "" {
 		s.transitionConversation(renewConversation)
-	} else if s.activities.selection.id == set.activity {
+	} else if s.activities.selection.ID == set.activity {
 		s.replaceInstructions(nil)
 		s.applyActivity(nil, object{"op": "end", "activity": set.activity})
 	}
@@ -212,12 +212,12 @@ func (s *voiceService) installMemoryRegistry(next *memoryRegistry) {
 	if !next.current() {
 		return
 	}
-	for i := range s.shared.history {
-		event := &s.shared.history[i]
+	s.shared.Redact(func(event sharedEvent) sharedEvent {
 		if event.memory != nil && event.memory.registry == previous && event.memory.guidance != nil && event.memory.activity == "" {
 			event.memory = s.rebindGeneralMemory(event.memory)
 		}
-	}
+		return event
+	})
 	if op := s.operation; op != nil {
 		prior := op.generalMemory
 		op.generalMemory = s.rebindGeneralMemory(prior)

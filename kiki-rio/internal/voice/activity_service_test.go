@@ -62,11 +62,11 @@ func (l supervisedRelayFixtureListener) Accept() (net.Conn, error) {
 func TestDrivenSelectionSnapshotOnlyProjectsTrainingWithoutCore(t *testing.T) {
 	s := &voiceService{}
 	s.activities.client = &clientActivity{definition: &clientActivityDefinition{driven: true}, incarnation: "active"}
-	s.activities.selection.id = "synthetic"
+	s.activities.selection.ID = "synthetic"
 	if s.activityView()["selection"] != nil {
 		t.Fatal("bare generic selection is not a native snapshot")
 	}
-	s.activities.selection.id = LegacyTrainingActivity
+	s.activities.selection.ID = LegacyTrainingActivity
 	if s.activityView()["selection"].(object)["activity"] != LegacyTrainingActivity {
 		t.Fatal("missing Training selection")
 	}
@@ -1102,7 +1102,7 @@ func TestCoreWithdrawalDoesNotReplyAfterActivityBroadcastDetachesProvider(t *tes
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &voiceService{ctx: ctx, peers: make(map[*voiceAttachment]struct{})}
 	t.Cleanup(func() { cancel(); s.workers.Wait() })
-	s.shared.open()
+	s.shared.Open()
 	enrollment := make(chan struct{})
 	s.config.relayPayload = integrationRelayPayload
 	s.config.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
@@ -1354,7 +1354,7 @@ func testActivityRelayReceipt(t *testing.T, supervised bool) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &voiceService{ctx: ctx, peers: make(map[*voiceAttachment]struct{})}
 	t.Cleanup(func() { cancel(); s.workers.Wait() })
-	s.shared.open()
+	s.shared.Open()
 	enrollment := make(chan struct{})
 	var providerFrames []object
 	p := &voiceAttachment{out: make(chan deliveryItem, 8)}
@@ -1412,7 +1412,7 @@ func testActivityRelayReceipt(t *testing.T, supervised bool) {
 		return reply["publication_id"].(string)
 	}
 	p1 := publish("original", "")
-	s.activities.selection = activitySelection{id: legacyCoreActivity, core: p.coreRelay.binding}
+	s.activities.selection = activitySelection{ID: legacyCoreActivity, Core: p.coreRelay.binding}
 	var outcomes []string
 	finish := func(result string, _ object) { outcomes = append(outcomes, result) }
 	if s.invokeSelectedCore(p.coreRelay, relayPublicationID(p1), "fixture_read", object{}, false, func(string, object) { t.Fatal("mismatched invocation settled") }) {

@@ -195,7 +195,7 @@ func (s *voiceService) receiveClientActivityAudio(e clientActivityAudioEvent) {
 		return
 	}
 	p := job.activity.definition.publication.peer
-	if _, attached := s.peers[p]; !attached || job.reply["conversation_id"] != s.shared.id {
+	if _, attached := s.peers[p]; !attached || job.reply["conversation_id"] != s.shared.ID() {
 		if !job.modelAudio.awaitsFence {
 			job.modelAudio.finish(0)
 		}

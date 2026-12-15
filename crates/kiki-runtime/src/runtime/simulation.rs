@@ -412,9 +412,48 @@ mod tests {
     }
 
     #[test]
+    fn live_feedback_counts_fresh_untraced_calls_and_scopes_relay_ownership() {
+        use crate::audio::SfxId;
+        use crate::live_feedback::{record, RELAY_OWNER};
+        for (scenario, expected) in [
+            (SimulationScenario::Ready, SfxId::EarconConfirmed),
+            (SimulationScenario::Rejected, SfxId::EarconBlocked),
+        ] {
+            for traced in [false, true] {
+                for observed in [false, true] {
+                    let mut core = runtime(scenario);
+                    let plays = record(&mut core, true);
+                    let ctx = simulated_world(scenario).validation_context();
+                    let sink = Arc::new(crate::ux_events::CollectingEventSink::new());
+                    if observed {
+                        core.set_session_event_coordinator(Some(Arc::new(
+                            SessionEventCoordinator::new(sink.clone()),
+                        )));
+                    }
+                    let mut invoke = |id| {
+                        let mut req = request(id);
+                        if !traced {
+                            req.trace_id = None;
+                        }
+                        core.process_tool_request(&ctx, req);
+                    };
+                    RELAY_OWNER.sync_scope(false, || invoke("frontend"));
+                    assert!(plays.lock().is_empty());
+                    RELAY_OWNER.sync_scope(true, || invoke("one"));
+                    assert_eq!(*plays.lock(), [expected]);
+                    invoke("two");
+                    assert_eq!(*plays.lock(), [expected, expected]);
+                    assert_eq!(sink.events().len(), if traced && observed { 6 } else { 0 });
+                }
+            }
+        }
+    }
+
+    #[test]
     fn duplicate_trace_does_not_execute_twice_or_accept_conflicting_payload() {
         let mut core = runtime(SimulationScenario::Ready);
         let ctx = simulated_world(SimulationScenario::Ready).validation_context();
+        let plays = crate::live_feedback::record(&mut core, true);
         let first = core.process_tool_request(&ctx, request("same"));
         let duplicate = core.process_tool_request(&ctx, request("same"));
         assert_eq!(first.executed, duplicate.executed);
@@ -423,6 +462,13 @@ mod tests {
         conflict.payload = None;
         assert!(!core.process_tool_request(&ctx, conflict).executed);
         assert_eq!(core.simulation.as_ref().unwrap().executions, 1);
+        assert_eq!(
+            *plays.lock(),
+            [
+                crate::audio::SfxId::EarconConfirmed,
+                crate::audio::SfxId::EarconBlocked
+            ]
+        );
     }
     #[test]
     fn unsupported_handler_and_real_stale_source_are_visible() {

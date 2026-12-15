@@ -470,10 +470,10 @@ func TestInstructionsWithdrawal(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := &voiceService{ctx: ctx, memory: r, guidance: set}
-	service.activities.selection.start("dcs", activityCoreBinding{logicalID: "test", enrollment: make(chan struct{})})
-	service.shared.id = "one"
+	service.activities.selection.Start("dcs", activityCoreBinding{logicalID: "test", enrollment: make(chan struct{})})
+	service.shared.Open()
 	service.transitionConversation(renewConversation)
-	if service.guidance != set || service.activities.selection.id != "dcs" || !set.valid() {
+	if service.guidance != set || service.activities.selection.ID != "dcs" || !set.valid() {
 		t.Fatal("DCS renewed with conversation")
 	}
 	opCtx, cancel := context.WithCancel(ctx)
@@ -487,9 +487,9 @@ func TestInstructionsWithdrawal(t *testing.T) {
 	if service.operation != op || opCtx.Err() != nil || !timer.Stop() {
 		t.Error("guidance withdrawal stopped voice or elapsed timer")
 	}
-	ended := service.activities.selectionRevision
+	ended := service.activities.selection.Revision
 	service.refreshInstructions()
-	if service.guidance != nil || set.valid() || service.activities.selection.id != "" || service.activities.selectionRevision != ended || !r.Sources[0].excluded("guide.md") {
+	if service.guidance != nil || set.valid() || service.activities.selection.ID != "" || service.activities.selection.Revision != ended || !r.Sources[0].excluded("guide.md") {
 		t.Fatal("withdrawal did not end exactly once")
 	}
 	r.Sources[0].AllowInstructions = true
@@ -514,7 +514,7 @@ func TestInstructionsLostRelay(t *testing.T) {
 	relay := &attachedCoreRelay{state: state, binding: activityCoreBinding{ch, "owner"}, definition: activityDefinition{id: "dcs", refs: []instructionRef{guideRef}}}
 	peer := &voiceAttachment{conn: conn, attachment: &attachment{hello: true}, capabilityEnrollment: capabilityEnrollment{revoked: ch}, coreRelay: relay}
 	s := &voiceService{ctx: t.Context(), peers: map[*voiceAttachment]struct{}{peer: {}}}
-	if status := s.applyActivity(peer, object{"op": "start", "activity": "dcs"}); status != "unavailable" || s.activities.selection.id != "" || s.activities.selectionRevision != 0 || conn.checks < 2 {
+	if status := s.applyActivity(peer, object{"op": "start", "activity": "dcs"}); status != "unavailable" || s.activities.selection.ID != "" || s.activities.selection.Revision != 0 || conn.checks < 2 {
 		t.Fatal(status, conn.checks, s.activities.selection)
 	}
 }
@@ -528,7 +528,7 @@ func TestInstructionsUnrelatedReload(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &voiceService{ctx: t.Context(), memory: r, guidance: old}
-	s.activities.selection.start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
 	raw, err := json.Marshal(object{"sources": []*memorySource{src}, "revision": "unrelated"})
 	if err != nil {
 		t.Fatal(err)
@@ -552,7 +552,7 @@ func TestInstructionsUnrelatedReload(t *testing.T) {
 	if s.operation != op || !timer.Stop() || !scope.expired.Load() {
 		t.Fatal("reload stopped voice or reused stale delivery")
 	}
-	if s.activities.selection.id != "dcs" || s.guidance == nil || !s.guidance.valid() || s.guidance.pins[next.Sources[0]].revision != old.pins[r.Sources[0]].revision {
+	if s.activities.selection.ID != "dcs" || s.guidance == nil || !s.guidance.valid() || s.guidance.pins[next.Sources[0]].revision != old.pins[r.Sources[0]].revision {
 		t.Fatal("unrelated change ended activity")
 	}
 }
@@ -575,13 +575,13 @@ func TestInstructionsWithdrawalDuringPublicationFailure(t *testing.T) {
 	relay := &attachedCoreRelay{state: state, binding: activityCoreBinding{ch, "second"}, definition: activityDefinition{id: "dcs", refs: []instructionRef{otherRef}}}
 	peer := &voiceAttachment{attachment: &attachment{hello: true, send: func(object) error { return nil }}, capabilityEnrollment: capabilityEnrollment{revoked: ch}, coreRelay: relay}
 	s := &voiceService{ctx: t.Context(), memory: r, guidance: set, peers: map[*voiceAttachment]struct{}{peer: {}}}
-	s.activities.selection.start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
 	if err := os.Mkdir(r.config+".lock", 0700); err != nil {
 		t.Fatal(err)
 	}
 	r.Sources[0].AllowInstructions = false
 	s.refreshInstructions()
-	if !r.retired.Load() || s.guidance != nil || s.activities.selection.id != "" || !set.retired.Load() {
+	if !r.retired.Load() || s.guidance != nil || s.activities.selection.ID != "" || !set.retired.Load() {
 		t.Fatal("publication failure masked withdrawal")
 	}
 	if err := os.Remove(r.config + ".lock"); err != nil {
@@ -592,7 +592,7 @@ func TestInstructionsWithdrawalDuringPublicationFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.refreshInstructions()
-	if s.guidance != nil || s.activities.selection.id != "" {
+	if s.guidance != nil || s.activities.selection.ID != "" {
 		t.Fatal("regrant resumed withdrawn activity")
 	}
 }
@@ -617,7 +617,7 @@ func TestInstructionsGeneralRoundTrip(t *testing.T) {
 	if !r.Sources[0].adopt(memoryGit(t, src.Root, "rev-parse", "HEAD")) {
 		t.Fatal("sync")
 	}
-	s.shared.id = "same"
+	s.shared.Open()
 	s.config.mode = "general"
 	scope := &memoryScope{registry: r, guidance: a}
 	s.recordExchange(object{"type": "transcript", "final": true, "speaker": "pilot", "text": "question"}, nil, 1)
@@ -637,7 +637,7 @@ func TestInstructionsGeneralRoundTrip(t *testing.T) {
 	if !s.ensureGeneralInstructions() || !strings.Contains(s.guidance.compose("assistant", ""), "first-version") {
 		t.Fatal("reloaded before new conversation")
 	}
-	restored := s.workingHistory(&voiceOperation{origin: p, sharedID: s.shared.id})
+	restored := s.workingHistory(&voiceOperation{origin: p, sharedID: s.shared.ID()})
 	if !strings.Contains(restored.text, "answer") || !strings.Contains(restored.text, "question") || a.valid() {
 		t.Fatal("history or delayed write", restored.text)
 	}
@@ -712,7 +712,7 @@ func TestInstructionsResultAndSessionRetirement(t *testing.T) {
 	}
 	op := &voiceOperation{provider: p, writes: make(chan providerAction, 1)}
 	s := &voiceService{ctx: ctx, operation: op, guidance: set}
-	s.activities.selection.start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
 	s.withdrawInstructions()
 	if s.operation != op || len(op.writes) != 1 {
 		t.Error("missing session reset")

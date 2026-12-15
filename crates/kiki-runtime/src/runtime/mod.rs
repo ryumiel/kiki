@@ -344,6 +344,7 @@ pub struct RuntimeHandles {
 }
 
 pub struct CoreRuntime {
+    pub(crate) live_feedback: Option<crate::live_feedback::Listener>,
     pub(crate) dcs_attachments: Arc<dcs_attachment::DcsAttachmentIssuer>,
     simulation: Option<simulation::SimulatedExecutor>,
     pub(crate) ingest: IngestCoordinator,
@@ -447,6 +448,7 @@ impl CoreRuntime {
             rules: RuleEngine::new(),
             tool_bridge: ToolBridge::new(catalog.clone()),
             catalog,
+            live_feedback: None,
             checklist_engine: ChecklistEngine::new(),
             checklist_owner: None,
             overlay,
@@ -631,15 +633,18 @@ impl CoreRuntime {
             .as_ref()
             .is_some_and(|admission| !admission.allows_work())
         {
-            return ToolResponse {
-                outcome: Some(kiki_core::contracts::ToolOutcome::Blocked),
-                version: request.version,
-                executed: false,
-                blocked_reason: Some("COMMAND_QUEUE_CLOSED".into()),
-                suggestions: None,
-                trace_id: request.trace_id,
-                timestamp: request.timestamp,
-            };
+            return self.finish_response(
+                &request.intent,
+                ToolResponse {
+                    outcome: Some(kiki_core::contracts::ToolOutcome::Blocked),
+                    version: request.version,
+                    executed: false,
+                    blocked_reason: Some("COMMAND_QUEUE_CLOSED".into()),
+                    suggestions: None,
+                    trace_id: request.trace_id,
+                    timestamp: request.timestamp,
+                },
+            );
         }
         let context_fence = self.context_fence.clone();
         let expected_context = request.expected_context.clone();
@@ -667,15 +672,18 @@ impl CoreRuntime {
                     .is_none_or(|current| !current.permits(expected))
             })
         {
-            return ToolResponse {
-                outcome: Some(kiki_core::contracts::ToolOutcome::Blocked),
-                version: request.version,
-                executed: false,
-                blocked_reason: Some("context_changed".into()),
-                suggestions: None,
-                trace_id: request.trace_id,
-                timestamp: request.timestamp,
-            };
+            return self.finish_response(
+                &request.intent,
+                ToolResponse {
+                    outcome: Some(kiki_core::contracts::ToolOutcome::Blocked),
+                    version: request.version,
+                    executed: false,
+                    blocked_reason: Some("context_changed".into()),
+                    suggestions: None,
+                    trace_id: request.trace_id,
+                    timestamp: request.timestamp,
+                },
+            );
         }
         drop(admission);
         if let Some(sim) = &self.simulation {
@@ -684,27 +692,35 @@ impl CoreRuntime {
                     if fingerprint == &serde_json::to_string(&request).unwrap_or_default() {
                         return response.clone();
                     }
-                    return ToolResponse {
-                        outcome: Some(kiki_core::contracts::ToolOutcome::Blocked),
-                        executed: false,
-                        blocked_reason: Some("INTENT_UNKNOWN".into()),
-                        suggestions: Some(vec!["SIMULATION: conflicting duplicate trace".into()]),
-                        ..response.clone()
-                    };
+                    return self.finish_response(
+                        &request.intent,
+                        ToolResponse {
+                            outcome: Some(kiki_core::contracts::ToolOutcome::Blocked),
+                            executed: false,
+                            blocked_reason: Some("INTENT_UNKNOWN".into()),
+                            suggestions: Some(vec![
+                                "SIMULATION: conflicting duplicate trace".into()
+                            ]),
+                            ..response.clone()
+                        },
+                    );
                 }
             }
             if sim.results.len() >= 1024 {
-                return ToolResponse {
-                    outcome: Some(kiki_core::contracts::ToolOutcome::Blocked),
-                    version: request.version,
-                    executed: false,
-                    blocked_reason: Some("NOT_IMPLEMENTED".into()),
-                    suggestions: Some(vec![
-                        "SIMULATION: deduplication capacity reached; restart explicitly".into(),
-                    ]),
-                    trace_id: request.trace_id,
-                    timestamp: request.timestamp,
-                };
+                return self.finish_response(
+                    &request.intent,
+                    ToolResponse {
+                        outcome: Some(kiki_core::contracts::ToolOutcome::Blocked),
+                        version: request.version,
+                        executed: false,
+                        blocked_reason: Some("NOT_IMPLEMENTED".into()),
+                        suggestions: Some(vec![
+                            "SIMULATION: deduplication capacity reached; restart explicitly".into(),
+                        ]),
+                        trace_id: request.trace_id,
+                        timestamp: request.timestamp,
+                    },
+                );
             }
         }
         let fingerprint = serde_json::to_string(&request).unwrap_or_default();
@@ -949,6 +965,19 @@ impl CoreRuntime {
             trace_id: trace_id.as_deref(),
         });
 
+        self.finish_response(&intent, response)
+    }
+
+    pub(crate) fn publish_result(&self, result: crate::live_feedback::ResultFact<'_>) {
+        if let Some(listener) = &self.live_feedback {
+            listener(result);
+        }
+    }
+
+    pub(crate) fn finish_response(&self, intent: &str, response: ToolResponse) -> ToolResponse {
+        self.publish_result(crate::live_feedback::ResultFact::Response(
+            intent, &response,
+        ));
         response
     }
 
@@ -1238,6 +1267,11 @@ impl CoreRuntime {
             next_step.as_deref(),
             trace_id,
         );
+        // Explicit actions report their own response. Only automatic changes
+        // lack a request return boundary.
+        if !force {
+            self.publish_result(crate::live_feedback::ResultFact::ChecklistChanged);
+        }
         self.last_checklist_feedback = Some(fingerprint);
     }
 
@@ -2172,6 +2206,7 @@ mod tests {
         let (command_tx, _command_rx) = mpsc::channel(1);
         let (overlay_tx, mut overlay_rx) = broadcast::channel(4);
         let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let plays = crate::live_feedback::record(&mut runtime, true);
         let mut validation_ctx = WorldModel::default().validation_context();
         validation_ctx.current_phase = FlightPhase::Approach;
         let response = runtime.process_tool_request(
@@ -2198,6 +2233,7 @@ mod tests {
                 ..
             }) if current_step == "Fuel state — CHECK" && trace_id == "checklist-start"
         ));
+        assert_eq!(*plays.lock(), [crate::audio::SfxId::EarconConfirmed]);
     }
 
     #[test]
@@ -2269,6 +2305,7 @@ mod tests {
         let (command_tx, _command_rx) = mpsc::channel(1);
         let (overlay_tx, _overlay_rx) = broadcast::channel(4);
         let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let plays = crate::live_feedback::record(&mut runtime, true);
         let mut world = WorldModel::default();
         world.update_from_lua(&kiki_core::context_v2::LuaSnapshot {
             ias_kts: Some(180.0),
@@ -2307,6 +2344,7 @@ mod tests {
             Some(EngineChecklistStatus::Active)
         );
         assert!(runtime.checklist_episode.admission_consumed);
+        assert_eq!(*plays.lock(), [crate::audio::SfxId::EarconConfirmed]);
     }
 
     #[test]
@@ -2960,6 +2998,7 @@ mod tests {
         let (command_tx, _command_rx) = mpsc::channel(1);
         let (overlay_tx, mut overlay_rx) = broadcast::channel(16);
         let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
+        let plays = crate::live_feedback::record(&mut runtime, true);
         runtime.ingest = IngestCoordinator::new(checklist_gear_controls());
         let validation_ctx = WorldModel::default().validation_context();
         let approach = ContextSnapshotV2 {
@@ -3011,6 +3050,7 @@ mod tests {
             })
         ));
 
+        assert_eq!(*plays.lock(), [crate::audio::SfxId::EarconConfirmed; 3]);
         assert!(
             runtime
                 .process_tool_request(&validation_ctx, checklist_request("abort"))

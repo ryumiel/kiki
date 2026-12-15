@@ -1038,7 +1038,7 @@ type savedProgramClarification struct {
 
 func (r *savedProgramRequest) originCurrent(s *voiceService) bool {
 	return (r.baseAuthor == nil || r.baseAuthor.active()) && s.operation == r.operation && s.current == r.origin && r.origin.epoch == r.epoch &&
-		s.shared.id == r.conversation && s.voiceRevision == r.revision &&
+		s.shared.ID() == r.conversation && s.voiceRevision == r.revision &&
 		r.origin.programAccess() && !r.epoch.revoked.Load() &&
 		r.operation.programASR && time.Now().Before(r.expires)
 }
@@ -1253,7 +1253,7 @@ func (s *voiceService) newSavedProgramRequest(p *voiceAttachment, text string, p
 	frozen := *proposal
 	frozen.inputs = maps.Clone(proposal.inputs)
 	return &savedProgramRequest{
-		operation: s.operation, origin: p, epoch: p.epoch, conversation: s.shared.id, revision: s.voiceRevision,
+		operation: s.operation, origin: p, epoch: p.epoch, conversation: s.shared.ID(), revision: s.voiceRevision,
 		proposal: frozen, requestText: text, inputs: frozen.inputs, expires: time.Now().Add(90 * time.Second),
 	}
 }

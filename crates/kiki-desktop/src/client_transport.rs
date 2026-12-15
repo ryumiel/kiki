@@ -51,6 +51,8 @@ mod saved_catalogs;
 #[path = "client_device_work.rs"]
 mod client_device_work;
 
+#[cfg(any(windows, target_os = "macos"))]
+use crate::native_media::feedback_policy::Fact;
 use kiki_desktop_contracts::shared_conversation::{Cursor, FrameKind};
 use kiki_desktop_contracts::voice_handoff::{self, VoiceRole};
 use parking_lot::Mutex;
@@ -3416,6 +3418,10 @@ impl Worker {
                 }
             });
         } else if event["type"] == "outcome" {
+            #[cfg(any(windows, target_os = "macos"))]
+            if accepted == FrameKind::Live {
+                self.live_result(&event["record"]);
+            }
             self.outcomes(std::slice::from_ref(&event["record"]));
         }
         true
@@ -3930,7 +3936,11 @@ impl Worker {
                     };
                 }
             }
-            "outcome" => self.outcomes(std::slice::from_ref(&value["record"])),
+            "outcome" => {
+                #[cfg(any(windows, target_os = "macos"))]
+                self.live_result(&value["record"]);
+                self.outcomes(std::slice::from_ref(&value["record"]));
+            }
             "outcomes_snapshot" => {
                 let id = value["request_id"].as_i64().unwrap_or_default() as i32;
                 if let Some(pending) = self.pending.remove(&id) {
@@ -4349,6 +4359,8 @@ impl Worker {
                         self.input.begin_upload(utterance);
                         self.input.capturing(Instant::now());
                         update_snapshot(&self.snapshot, |s| s.ptt_pressed = true);
+                        #[cfg(any(windows, target_os = "macos"))]
+                        self.feedback(Fact::Started);
                     } else {
                         self.abort_input("microphone admission failed");
                     }
@@ -4994,6 +5006,8 @@ impl Worker {
         let Some(utterance) = self.input.release() else {
             return;
         };
+        #[cfg(any(windows, target_os = "macos"))]
+        self.feedback(Fact::Ended);
         update_snapshot(&self.snapshot, |s| s.ptt_pressed = false);
         let Some(operation) = self.operation.clone() else {
             return;
@@ -5226,7 +5240,11 @@ impl Worker {
                 publish(self);
                 Ok(())
             }) {
-                Ok(()) => Ok(()),
+                Ok(()) => {
+                    // The launch read guard has dropped. Device setup may block.
+                    self.feedback(Fact::Started);
+                    Ok(())
+                }
                 Err(_) => {
                     self.disconnect("General Rio has stopped");
                     Err(unavailable("General Rio has stopped"))
@@ -5234,6 +5252,8 @@ impl Worker {
             };
         }
         publish(self);
+        #[cfg(any(windows, target_os = "macos"))]
+        self.feedback(Fact::Started);
         Ok(())
     }
 
@@ -5353,6 +5373,8 @@ impl Worker {
                 ..LiveMetrics::default()
             };
         }
+        #[cfg(any(windows, target_os = "macos"))]
+        self.feedback(Fact::Ended);
         update_snapshot(&self.snapshot, |s| s.ptt_pressed = false);
         let audio =
             self.media
@@ -5786,6 +5808,71 @@ impl Worker {
             let _ = self.issue("media_ready", json!({"ready":false}), None);
         }
     }
+    #[cfg(any(windows, target_os = "macos"))]
+    fn feedback(&mut self, fact: Fact) {
+        if !self.ready_sent
+            || self.end_fenced
+            || !self.can_end_operation()
+            || (self.voice_handoff_negotiated
+                && !self.voice_state.is_some_and(|s| s.role == VoiceRole::Owner))
+        {
+            return;
+        }
+        if let Some(media) = self.media.as_mut() {
+            media.feedback(fact);
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn live_result(&mut self, record: &Value) {
+        use kiki_core::contracts::ToolOutcome;
+        if self.operation.is_none() || record["operation_id"].as_str() != self.operation.as_deref()
+        {
+            return;
+        }
+        // Shared records also describe queries, device actions and transport
+        // refusals. Only a Core mutation can carry a live action cue. Direct
+        // calls retain the requested intent instead of the published tool ID.
+        let Some(intent) = record["intent_id"].as_str() else {
+            return;
+        };
+        let published = matches!(
+            intent,
+            "execute_comm"
+                | "execute_checklist"
+                | "execute_jester"
+                | "start_mission_timer"
+                | "cancel_mission_timer"
+        );
+        let direct = intent.starts_with("CHK.")
+            || intent.starts_with("COMMS.")
+            || intent.starts_with("JESTER.");
+        if !published && !direct {
+            return;
+        }
+        match record["reason"].as_str() {
+            None
+            | Some(
+                "core_relay_rejected"
+                | "invalid_arguments"
+                | "tool_rejected"
+                | "core_authority_unavailable"
+                | "request_not_sent",
+            ) => return,
+            Some("context_changed") if direct => return,
+            _ => {}
+        }
+        self.feedback(match record["result"].as_str() {
+            Some("queued") => Fact::Action(ToolOutcome::Queued),
+            Some("executed") if intent == "execute_checklist" || intent.starts_with("CHK.") => {
+                Fact::ChecklistChanged
+            }
+            Some("executed") => Fact::Action(ToolOutcome::Executed),
+            Some("rejected") => Fact::Action(ToolOutcome::Blocked),
+            _ => return,
+        });
+    }
+
     fn outcomes(&mut self, records: &[Value]) {
         update_snapshot(&self.snapshot, |s| {
             for record in records {
@@ -7508,6 +7595,91 @@ mod managed_windows_tests {
                 assert_eq!(worker.snapshot.lock().transcript.len(), 128);
             }
         }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn live_feedback_is_owned_and_history_is_silent() {
+        use kiki_runtime::audio::SfxId::*;
+        let mut worker = shared_settings_fixture(None);
+        let mut record = json!({"operation_id":SHARED_OPERATION, "intent_id":"start_mission_timer",
+            "result":"executed", "trace_id":"trace","reason":"core_relay_executed"});
+        worker.operation = Some(SHARED_OPERATION.into());
+        worker.media = Some(DeviceMedia::test_ready());
+        worker.ready_sent = true;
+        worker.shared_media_admitted = false;
+        worker.live_result(&record);
+        worker.shared_media_admitted = true;
+        worker.voice_handoff_negotiated = true;
+        worker.voice_state = None;
+        worker.live_result(&record);
+        assert!(worker.media.as_ref().unwrap().recorded_effects.is_empty());
+        let event = |seq: u64, record: &Value| json!({"type":"conversation_event","conversation_id":SHARED_CONVERSATION,"seq":seq.to_string(),"event":{"type":"outcome","record":record}});
+        let snapshot = json!({"type":"conversation_snapshot","conversation_id":SHARED_CONVERSATION,"seq":"1","state":{"operation_id":SHARED_OPERATION},"history_truncated":false});
+        assert!(worker.receive_shared(&snapshot));
+        let mut history = event(1, &record);
+        history["type"] = json!("conversation_history");
+        worker.voice_state = Some(voice_handoff::VoiceState {
+            revision: 1,
+            role: VoiceRole::Owner,
+        });
+        assert!(worker.receive_shared(&history));
+        assert!(worker.receive_shared(
+            &json!({"type":"conversation_ready","conversation_id":SHARED_CONVERSATION,"seq":"1"})
+        ));
+        worker.voice_state = Some(voice_handoff::VoiceState {
+            revision: 2,
+            role: VoiceRole::Observer,
+        });
+        assert!(worker.receive_shared(&event(2, &record)));
+        assert!(worker.media.as_ref().unwrap().recorded_effects.is_empty());
+        worker.voice_state = Some(voice_handoff::VoiceState {
+            revision: 3,
+            role: VoiceRole::Owner,
+        });
+        for (intent, result, reason) in [
+            ("query_flight_state", "executed", "core_relay_executed"),
+            ("start_mission_timer", "rejected", "core_relay_rejected"),
+            ("CHK.LANDING", "rejected", "request_not_sent"),
+            ("other", "executed", "device_executed"),
+        ] {
+            worker.live_result(&json!({"operation_id":SHARED_OPERATION, "intent_id":intent,
+                "result":result, "trace_id":"transport", "reason":reason}));
+        }
+        assert!(worker.media.as_ref().unwrap().recorded_effects.is_empty());
+        worker.feedback(Fact::Started);
+        worker.feedback(Fact::Ended);
+        for (seq, result) in (3..).zip(["queued", "executed", "executed", "rejected", "unknown"]) {
+            record["result"] = json!(result);
+            assert!(worker.receive_shared(&event(seq, &record)));
+            assert!(!worker.receive_shared(&event(seq, &record)));
+        }
+        worker.media.as_mut().unwrap().fixture_effects_enabled = Some(false);
+        record["result"] = json!("executed");
+        record["trace_id"] = json!("muted");
+        assert!(worker.receive_shared(&event(8, &record)));
+        assert!(worker
+            .snapshot
+            .lock()
+            .observed_actions
+            .iter()
+            .any(|entry| entry.starts_with("muted executed")));
+        worker.media.as_mut().unwrap().fixture_effects_enabled = Some(true);
+        record["result"] = json!("executed");
+        worker.outcomes(std::slice::from_ref(&record));
+        worker.outcomes(std::slice::from_ref(&record));
+        record["operation_id"] = json!("old");
+        worker.live_result(&record);
+        assert_eq!(
+            worker.media.as_ref().unwrap().recorded_effects,
+            [
+                PttPushed,
+                PttReleased,
+                EarconConfirmed,
+                EarconConfirmed,
+                EarconBlocked
+            ]
+        );
     }
 
     #[test]

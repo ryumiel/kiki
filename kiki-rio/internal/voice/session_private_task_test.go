@@ -399,7 +399,7 @@ func TestSessionPrivateTaskDropsQueuedRepliesOnRetirement(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			s := &voiceService{ctx: ctx}
-			s.shared.open()
+			s.shared.Open()
 			p := &voiceAttachment{
 				conn: server, out: make(chan deliveryItem, 2),
 				privateTasks:         &privateTaskScope{},
@@ -415,12 +415,12 @@ func TestSessionPrivateTaskDropsQueuedRepliesOnRetirement(t *testing.T) {
 			}
 			if tc.status == "completed" {
 				s.privateTaskHistory = []privateTaskRecord{{
-					key:    privateTaskKey{p, s.shared.id, 1},
+					key:    privateTaskKey{p, s.shared.ID(), 1},
 					status: "completed", dispatch: "claimed", text: "Original garden result",
 				}}
 			}
 			if err := s.handlePrivateTask(p, object{"op": "status", "sequence": float64(1),
-				"conversation_id": s.shared.id, "request_id": float64(5)}); err != nil {
+				"conversation_id": s.shared.ID(), "request_id": float64(5)}); err != nil {
 				t.Fatal(err)
 			}
 			if len(p.out) != 1 {

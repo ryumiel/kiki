@@ -158,7 +158,7 @@ func TestSharedVoiceLegacyOwnerRecoversAndRefreshesExistingObserver(t *testing.T
 	s.detach(recovered)
 	delete(s.retiring, recovered)
 	if len(notices) != 1 || notices[0]["role"] != "paused" || notices[0]["voice_revision"] == before["voice_revision"] ||
-		notices[0]["conversation_id"] != before["conversation_id"] || s.shared.seq != 0 || s.voicePaused ||
+		notices[0]["conversation_id"] != before["conversation_id"] || s.shared.Sequence() != 0 || s.voicePaused ||
 		s.voiceRevision != revision+1 {
 		t.Fatalf("legacy departure did not publish the empty slot while keeping implicit recovery: %v", notices)
 	}
@@ -170,7 +170,7 @@ func TestSharedVoiceLegacyOwnerRecoversAndRefreshesExistingObserver(t *testing.T
 	}
 	if len(notices) != 4 || notices[1]["type"] != "conversation_event" || notices[2]["role"] != "paused" ||
 		notices[2]["voice_revision"] != paused["voice_revision"] || notices[2]["conversation_id"] == before["conversation_id"] ||
-		notices[3]["type"] != "conversation_restart_reply" || s.shared.seq != 1 {
+		notices[3]["type"] != "conversation_restart_reply" || s.shared.Sequence() != 1 {
 		t.Fatalf("restart did not keep the observer's current empty-slot role: %v", notices)
 	}
 	next := attach(true, ignore)
@@ -178,8 +178,8 @@ func TestSharedVoiceLegacyOwnerRecoversAndRefreshesExistingObserver(t *testing.T
 		t.Fatalf("implicit owner selection did not notify the existing observer: %v", notices)
 	}
 	updated := notices[4]
-	if updated["role"] != "observer" || updated["conversation_id"] != s.shared.id ||
-		updated["voice_revision"] == paused["voice_revision"] || s.shared.seq != 1 {
+	if updated["role"] != "observer" || updated["conversation_id"] != s.shared.ID() ||
+		updated["voice_revision"] == paused["voice_revision"] || s.shared.Sequence() != 1 {
 		t.Fatalf("role update changed the shared cursor or used a stale revision: %v", updated)
 	}
 	request := selectVoiceRequest(updated, 2)
@@ -224,8 +224,8 @@ func testSharedVoiceLatePilotFinal(t *testing.T, disconnect, saturated bool) {
 		pilot:    &pilotTurn{origin: old, epoch: old.epoch, delivery: &deliveryEpoch{}, item: "old-item"},
 		retiring: make(map[*voiceAttachment]struct{}),
 	}
-	s.shared.open()
-	op.sharedID = s.shared.id
+	s.shared.Open()
+	op.sharedID = s.shared.ID()
 	if saturated {
 		op.handoffPilotFinals = make(map[string]handoffFinal, maxRealtimeResponses)
 		for n := 1; n < maxRealtimeResponses; n++ {
@@ -352,7 +352,7 @@ func TestSharedVoicePromptsStayPinnedUntilConversationRestart(t *testing.T) {
 			mode: "general", immediate: &responderProvider{respond: DeterministicReply, slot: make(chan struct{}, 1)},
 		},
 	}
-	s.shared.open()
+	s.shared.Open()
 	peer := &voiceAttachment{attachment: &attachment{
 		session: &s.state, shared: true, voiceHandoff: true, send: func(object) error { return nil },
 	}}
@@ -404,9 +404,9 @@ func TestSharedVoiceHandoffKeepsAnAlreadyBoundCapability(t *testing.T) {
 		peers:   map[*voiceAttachment]struct{}{old: {}, next: {}},
 		current: old, operation: op, capabilityCalls: map[string]*capabilityCall{"1": call},
 	}
-	s.shared.open()
+	s.shared.Open()
 	if err := s.selectVoice(next, command{data: object{
-		"request_id": float64(1), "conversation_id": s.shared.id, "voice_revision": "0",
+		"request_id": float64(1), "conversation_id": s.shared.ID(), "voice_revision": "0",
 	}}); err != nil {
 		t.Fatal(err)
 	}
