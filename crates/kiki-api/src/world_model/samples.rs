@@ -1,7 +1,7 @@
 //! Qualified observation values for read-only relay projections.
 use super::{WorldModel, SOURCE_DCS_LUA};
 use kiki_core::mission_context::Binding;
-use std::{sync::OnceLock, time::Instant};
+use std::time::{Duration, Instant};
 
 /// A missing value is an observed invalidation. Only capture updates the clock.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -12,8 +12,7 @@ pub struct Observed<T> {
 }
 
 impl<T> Observed<T> {
-    fn record(&mut self, value: Option<T>, at: Instant) {
-        static START: OnceLock<Instant> = OnceLock::new();
+    fn record(&mut self, value: Option<T>, elapsed: Duration) {
         if self.value.is_some() != value.is_some() {
             self.continuity = self
                 .continuity
@@ -21,7 +20,7 @@ impl<T> Observed<T> {
                 .expect("observation continuity exhausted");
         }
         self.value = value;
-        self.observed_at_ms = at.duration_since(*START.get_or_init(|| at)).as_millis() as u64;
+        self.observed_at_ms = elapsed.as_millis() as u64;
     }
 }
 
@@ -34,6 +33,7 @@ pub struct LuaSamples {
 
 #[derive(Debug, Clone)]
 pub(super) struct LuaCapture {
+    receipt: super::SourceStatus,
     binding: Binding,
     marker: u64,
     connection: u64,
@@ -50,10 +50,15 @@ impl WorldModel {
             .copied()
             .unwrap_or_default();
 
+        // Keep adapter age independent of the legacy processing-time heartbeat.
+        let mut receipt = self.sources[SOURCE_DCS_LUA].clone();
+        receipt.last_seen_at = Some(at);
+        let elapsed = at.duration_since(*self.sampling_started.get_or_insert(at));
         let mut samples = LuaSamples::default();
         if let Some(prev) = &self.lua_capture {
             samples = prev.samples;
-            if prev.marker != marker
+            if prev.receipt.realtime_stale()
+                || prev.marker != marker
                 || prev.connection != connection
                 || !prev.binding.player_matches(&binding)
             {
@@ -65,8 +70,9 @@ impl WorldModel {
         }
         samples
             .altitude_ft
-            .record(altitude.filter(|v| v.is_finite()), at);
+            .record(altitude.filter(|v| v.is_finite()), elapsed);
         self.lua_capture = Some(LuaCapture {
+            receipt,
             binding,
             marker,
             connection,
@@ -77,7 +83,8 @@ impl WorldModel {
     /// A later receipt can revoke a capture but cannot attest its cached values.
     pub fn lua_samples(&self) -> Option<&LuaSamples> {
         let capture = self.lua_capture.as_ref()?;
-        (self.ownship_source_current()
+        (!capture.receipt.realtime_stale()
+            && self.ownship_source_current()
             && capture
                 .binding
                 .player_matches(&self.context.lifecycle.binding())

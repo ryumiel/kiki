@@ -1298,7 +1298,7 @@ time in monotonic milliseconds since local sampling began, source continuity
 proof and a break flag. Lua proof combines a source generation and a field continuity counter
 from the [Core capture](../../crates/kiki-api/src/world_model/samples.rs).
 A source without a qualified capture supplies null with proof
-`lua:unavailable` and time zero. Cache reads never refresh sample time. Never compare times across Core instances.
+`lua:unavailable` and time zero. The adapter receipt time precedes queueing. A delayed capture cannot extend freshness. Cache reads never refresh sample time. Never compare times across Core instances.
 Apply deletions before rows, so a returning target can retain both events.
 For target removal list each affected targeted leaf. Keep at most 1,024 rows
 and 1,024 deletion keys per baseline under the existing line limit.

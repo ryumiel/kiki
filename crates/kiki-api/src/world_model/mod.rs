@@ -78,6 +78,7 @@ pub struct WorldModel {
     pub sources: SourceStatusMap,
     source_continuity: HashMap<String, u64>,
     lua_field_revisions: [u64; 2],
+    sampling_started: Option<Instant>,
     lua_capture: Option<samples::LuaCapture>,
     domain_validity: std::sync::Arc<std::sync::Mutex<HashMap<&'static str, (u64, u64)>>>,
     pub revision: u64,
@@ -141,6 +142,7 @@ impl Default for WorldModel {
             sources,
             source_continuity: HashMap::new(),
             lua_field_revisions: [0; 2],
+            sampling_started: None,
             lua_capture: None,
             domain_validity: Default::default(),
             revision: 0,
@@ -517,7 +519,10 @@ impl WorldModel {
         }
         let at = self.touch_source(SOURCE_DCS_LUA);
         if associated {
-            self.capture_lua_samples(lua.altitude_ft, at);
+            self.capture_lua_samples(
+                self.snapshot_v2.lua.altitude_ft,
+                lua.updated_at.unwrap_or(at),
+            );
         } else {
             self.lua_capture = None;
         }

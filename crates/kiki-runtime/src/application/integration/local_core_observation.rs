@@ -241,23 +241,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(sample(&mut p).unwrap()["rows"][0][2], 1200.);
-        let update = |altitude_ft| {
-            world.try_write().unwrap().update_from_associated_lua(
-                &kiki_core::context_v2::LuaSnapshot {
-                    altitude_ft,
+        let update = |direct, altitude_ft_fallback| {
+            let mut lua =
+                kiki_dcs::dcs_lua::lua_payload_to_snapshot(&kiki_dcs::dcs_lua::TelemetryPayload {
+                    altitude_ft_fallback,
                     ..Default::default()
-                },
-            )
+                });
+            lua.altitude_ft = direct;
+            world.try_write().unwrap().update_from_associated_lua(&lua);
         };
         let original = observer.observe().unwrap().lua.unwrap().altitude_ft;
         assert_eq!(
             observer.observe().unwrap().lua.unwrap().altitude_ft,
             original
         );
-        update(Some(1200.));
+        update(Some(1200.), Some(900.));
         assert!(sample(&mut p).is_none(), "fuel loss changed altitude");
-        update(None);
-        update(Some(1200.));
+        update(None, Some(1200.));
+        assert!(sample(&mut p).is_none(), "fallback changed altitude");
+        update(None, None);
+        assert_eq!(
+            observer.observe().unwrap().lua.unwrap().altitude_ft.value,
+            None
+        );
+        update(None, Some(1200.));
         let recovered = sample(&mut p).unwrap();
         assert_eq!(recovered["rows"][0][2], 1200.);
         assert_eq!(recovered["rows"][0][5], true);

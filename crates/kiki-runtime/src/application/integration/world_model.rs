@@ -193,15 +193,14 @@ pub(super) fn replay(
     let instance = model.context.lifecycle.core_instance_id.clone();
     let world = Arc::new(RwLock::new(model));
     let runtime = Arc::new(RwLock::new(runtime));
-    let update = |altitude_ft| {
-        world
-            .try_write()
-            .unwrap()
-            .update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
+    let update = |altitude_ft_fallback| {
+        let lua =
+            kiki_dcs::dcs_lua::lua_payload_to_snapshot(&kiki_dcs::dcs_lua::TelemetryPayload {
                 aircraft_type: Some("F-14B".into()),
-                altitude_ft,
+                altitude_ft_fallback,
                 ..Default::default()
-            })
+            });
+        world.try_write().unwrap().update_from_associated_lua(&lua);
     };
     update(Some(1200.));
     let mut relay = super::VerifiedCoreRelay::from_local_runtime(instance, &world, &runtime);
