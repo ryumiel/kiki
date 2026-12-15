@@ -13,6 +13,45 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func TestMemoryPrimaryCaseMismatch(t *testing.T) {
+	p, _ := changeRepositories(t)
+	git := func(args ...string) string { return memoryGit(t, p.Root, args...) }
+	path := filepath.Join(p.Root, "guide.md")
+	before := git("rev-parse", "HEAD")
+	memoryWrite(t, path, "external")
+	git("commit", "-qam", "external")
+	git("push", "origin", "main")
+	git("reset", "--hard", before)
+	r := memoryFixture(t, p)
+	job := admittedJob(t, r, "pull")
+
+	// HEAD still spells the registered name but Git now opens MAIN.
+	git("branch", "-m", "temporary")
+	git("branch", "-m", "MAIN")
+	git("symbolic-ref", "HEAD", "refs/heads/main")
+	refs := func() string { return git("for-each-ref", "--format=%(refname) %(objectname)", "refs/heads") }
+	want := "refs/heads/MAIN " + before
+	if refs() != want || git("rev-parse", "HEAD") != before {
+		t.Fatal("expected a case-folded loose ref")
+	}
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := job.synchronize(t.Context(), `{"action":"pull"}`); got != "checkout_blocked" {
+		t.Errorf("pull returned %s", got)
+	}
+	if after, err := os.ReadFile(path); err != nil || string(after) != string(text) {
+		t.Errorf("document after pull: %q, %v", after, err)
+	}
+	if got := refs(); got != want {
+		t.Errorf("branches after pull: %s", got)
+	}
+	if sourceSnapshot(t, r.config).Sources[0].baseline.Load() != nil {
+		t.Fatal("restart treated an existing branch as unborn")
+	}
+}
+
 func TestMemoryProtectedEdit(t *testing.T) {
 	a := memoryStation(t, "notes", "restricted")
 	a.Permission = "read_write"
@@ -45,7 +84,7 @@ func TestMemoryProtectedEdit(t *testing.T) {
 	if err != nil || string(before) != string(after) {
 		t.Fatal("restricted document changed")
 	}
-	if entries, err := os.ReadDir(a.Root); err != nil || len(entries) != 1 {
+	if entries, err := os.ReadDir(a.Root); err != nil || len(entries) != 2 || entries[0].Name() != ".git" || entries[1].Name() != "guide.md" {
 		t.Fatal("staging file left behind")
 	}
 }

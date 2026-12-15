@@ -110,6 +110,10 @@ func ManageSources(ctx context.Context, name string, args []string, in io.Reader
 			if err := candidate.bindSource(ctx, candidate.Sources[selected]); err != nil {
 				return err
 			}
+			src := candidate.Sources[selected]
+			if _, err := src.registrationTip(ctx); err != nil {
+				return errMemory
+			}
 			if args[0] == "add" {
 				candidate.detectOverlaps()
 			}
@@ -157,5 +161,5 @@ func (s *memorySource) writable(autonomous bool) bool {
 	if s.Kind == "primary" {
 		return s.maintainable()
 	}
-	return !autonomous && (s.Kind == "directory" || s.Kind == "git")
+	return !autonomous && s.Kind == "git"
 }

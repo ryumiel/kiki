@@ -191,16 +191,30 @@ func (j *memoryJob) live(ctx context.Context) bool {
 		memoryObjectStore(ctx, filepath.Join(s.common, "objects")) && s.writeBound()
 }
 
-// Only a successful empty listing proves that the local branch is unborn.
+// An empty tip means Git also confirmed the branch is absent by direct lookup.
 func (s *memorySource) localTip(ctx context.Context) (string, error) {
-	out, err := s.git(ctx, 512, "for-each-ref", "--format=%(refname)", "refs/heads/"+s.Branch)
+	// for-each-ref also matches descendants. The exact ref sorts first
+	// when present, and a descendant alone does not establish this branch.
+	ref := "refs/heads/" + s.Branch
+	// Read the spelling and object together. On Windows, show-ref --verify
+	// can resolve a loose ref even when its case differs from the registration.
+	const listingLimit = 1024 + 1 + 64 // ref line, separator, and up to a SHA-256 object ID
+	out, err := s.git(ctx, listingLimit, "for-each-ref", "--count=1", "--sort=refname", "--format=%(refname) %(objectname)", ref)
 	if err != nil {
 		return "", errMemory
 	}
-	if len(out) == 0 {
+	name, rev, _ := strings.Cut(strings.TrimRight(string(out), "\r\n"), " ")
+	if name != ref {
+		// A case-folding checkout may still resolve this spelling during a merge.
+		if _, err := s.git(ctx, 0, "show-ref", "--exists", ref); err != errMissingRef {
+			return "", errMemory
+		}
 		return "", nil
 	}
-	return s.resolveCommit(ctx)
+	if _, err := hex.DecodeString(rev); err != nil || len(rev) != 40 && len(rev) != 64 {
+		return "", errMemory
+	}
+	return rev, s.verifyCommit(ctx, rev)
 }
 
 // A Git path need not exist in the working tree. Check its nearest existing
@@ -233,16 +247,13 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	}
 	// A withdrawal can start and finish in a shared checkout while stdin
 	// is blocked, leaving this checkout's HEAD and file bytes unchanged.
-	ref := memoryReference{source: s}
-	if s.common != "" {
-		gen, ok := s.recoveryGeneration()
-		if !ok {
-			return errMemory
-		}
-		ref.generation = gen
+	gen, ok := s.recoveryGeneration()
+	if !ok {
+		return errMemory
 	}
+	ref := memoryReference{source: s, generation: gen}
 	initial, cancel := context.WithTimeout(ctx, generationTimeout)
-	baseRevision, err := s.revision(initial)
+	baseRevision, err := s.workingRevision(initial)
 	expired := initial.Err() != nil
 	cancel()
 	if err != nil || expired {
@@ -263,15 +274,11 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	if err != nil {
 		return errMemory
 	}
-	// Validate the working file with the same regular-file, link and digest
-	// checks as a directory read, even in a Git checkout.
-	local := *s
-	local.Kind = "directory"
 	var original os.FileInfo
 	var protection string
 	checkErr := errMemory
 	stillAllowed := func(ctx context.Context) bool {
-		return ctx.Err() == nil && s.rootBound() && (s.common == "" || ref.valid()) && !insideFeedback(parent) && r.current()
+		return ctx.Err() == nil && s.rootBound() && ref.valid() && !insideFeedback(parent) && r.current()
 	}
 	check := func() bool {
 		w, err := s.withdrawalState()
@@ -281,11 +288,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		access, cancel := context.WithTimeout(ctx, generationTimeout)
 		defer cancel()
 		if w.Original != "" {
-			// The CLI binds only this registration. Compare its target in
-			// checkout coordinates, even for a nested directory source.
-			prefix, err := s.git(access, 4096, "rev-parse", "--show-prefix")
-			target := strings.TrimRight(string(prefix), "\r\n") + path
-			if err != nil || target == w.Path || runtime.GOOS == "windows" && strings.EqualFold(target, w.Path) {
+			if path == w.Path || runtime.GOOS == "windows" && strings.EqualFold(path, w.Path) {
 				return false
 			}
 		}
@@ -321,7 +324,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 				}
 				protection = accessID
 			}
-			_, version, err := local.document(access, path, "", r.Limits.Scan)
+			_, version, err := s.workingDocument(access, path, r.Limits.Scan)
 			return err == nil && version == expected
 		}) || !stillAllowed(access) {
 			return false
@@ -403,14 +406,26 @@ func (s *memorySource) commitDocument(ctx context.Context, publish func() error)
 	}
 	// Serialize with Primary withdrawal and reconciliation across shared
 	// registrations. Take the registry lock last, after input and staging.
-	if s.common != "" {
-		lock, err := s.lockCheckout()
-		if err != nil {
-			return errMemory
-		}
-		defer lock.Close()
+	lock, err := s.lockCheckout()
+	if err != nil {
+		return errMemory
 	}
+	defer lock.Close()
 	return s.registry.commit(ctx, publish)
+}
+
+// File changes land in the checkout, so HEAD must still name the ref
+// whose tip was verified. A detached HEAD at the same commit is insufficient.
+func (s *memorySource) workingRevision(ctx context.Context) (string, error) {
+	rev, err := s.revision(ctx)
+	if err != nil {
+		return "", err
+	}
+	head, err := s.git(ctx, 1024, "symbolic-ref", "--quiet", "--no-recurse", "HEAD")
+	if err != nil || strings.TrimSpace(string(head)) != "refs/heads/"+s.Branch {
+		return "", errMemory
+	}
+	return rev, nil
 }
 
 func (s *memorySource) checkChange(ctx context.Context, base string, fileOK func() bool) bool {
@@ -419,7 +434,7 @@ func (s *memorySource) checkChange(ctx context.Context, base string, fileOK func
 	}
 	// External Git operations do not take the Rio lock. Resolve the live
 	// revision after the potentially slow working-file digest.
-	now, err := s.revision(ctx)
+	now, err := s.workingRevision(ctx)
 	return err == nil && now == base && ctx.Err() == nil && s.writable(false)
 }
 

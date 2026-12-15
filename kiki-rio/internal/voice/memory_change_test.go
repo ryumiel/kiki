@@ -190,12 +190,13 @@ func TestExplicitMemoryGuards(t *testing.T) {
 		t.Fatal(got)
 	}
 	j = admittedJob(t, r, "2")
-	if err := s.advanceRecoveryGeneration(); err != nil {
+	if err := s.advanceRecoveryGeneration(newConversationID()); err != nil {
 		t.Fatal(err)
 	}
 	if got := j.apply(t.Context(), addNote); got != changeHeld {
 		t.Fatal(got)
 	}
+	r = memoryFixture(t, s)
 	j = admittedJob(t, r, "3")
 	if err := os.Rename(r.config, filepath.Join(filepath.Dir(r.config), "old")); err != nil {
 		t.Fatal(err)
@@ -277,10 +278,6 @@ func TestMemoryEditAfterLookup(t *testing.T) {
 func TestMemoryEditPartialAtDelivery(t *testing.T) {
 	r, _ := changeFixture(t)
 	other := memoryStation(t, "other", "garden")
-	other.Kind = "git"
-	memoryGit(t, other.Root, "init", "-q", "-b", "main")
-	memoryGit(t, other.Root, "add", "guide.md")
-	memoryGit(t, other.Root, "commit", "-qm", "unrelated")
 	r = memoryFixture(t, r.Sources[0], other)
 	m := r.lookup("")
 	turn := memoryTurn{lookup: m, scope: &memoryScope{registry: r}, change: m.changeJob("op", "1"), intent: "forget"}
@@ -504,6 +501,16 @@ func TestExplicitMemoryMovedDuringFetch(t *testing.T) {
 	if memoryGit(t, s.Root, "rev-parse", "HEAD") != base {
 		t.Fatal("advanced to a superseded tip")
 	}
+	s.primary.checkpoint = func(step string) {
+		if step == "before-fetch" {
+			memoryGit(t, s.Root, "switch", "-qc", "other")
+		}
+	}
+	requestSync(t, r, "pull", "checkout_blocked")
+	if got := primaryReference(r.snapshot(t.Context(), "")); got.revision != base {
+		t.Fatal("failed sync changed baseline")
+	}
+	memoryGit(t, s.Root, "switch", "-q", "main")
 	s.primary.checkpoint = nil
 	requestSync(t, r, "pull", "pulled")
 }
@@ -789,6 +796,7 @@ func TestExplicitMemoryCommittedMatches(t *testing.T) {
 	memoryGit(t, root, "add", "duplicate.md")
 	memoryGit(t, root, "commit", "-m", "second match")
 	memoryGit(t, root, "push", "origin", "main")
+	requestSync(t, r, "sync", "up_to_date")
 	j := admittedJob(t, r, "duplicate")
 	if err := os.Remove(duplicate); err != nil {
 		t.Fatal(err)
@@ -856,6 +864,7 @@ func TestExplicitMemoryConversationTarget(t *testing.T) {
 			memoryGit(t, s.Root, "add", "park.md", "broken.md")
 			memoryGit(t, s.Root, "commit", "-m", "duplicate and unrelated unreadable document")
 			memoryGit(t, s.Root, "push", "origin", "main")
+			requestSync(t, r, "sync", "up_to_date")
 			base := memoryGit(t, origin, "rev-parse", "main")
 			service := &voiceService{memory: r, operation: &voiceOperation{state: conversation{id: "operation"}}}
 			service.config.mode = "general"
@@ -915,6 +924,7 @@ func TestExplicitMemoryHeading(t *testing.T) {
 	memoryGit(t, root, "add", "park.md")
 	memoryGit(t, root, "commit", "-m", "duplicate")
 	memoryGit(t, root, "push", "origin", "main")
+	requestSync(t, r, "sync", "up_to_date")
 	j := admittedJob(t, r, "heading")
 	if got := j.apply(t.Context(), correctNote); got != changeClarify {
 		t.Fatal(got)
@@ -931,6 +941,7 @@ func TestExplicitMemoryRestoredRead(t *testing.T) {
 	memoryWrite(t, filepath.Join(root, "guide.md"), "# Station\n## Lobby\nred bench\nred bench\n")
 	memoryGit(t, root, "commit", "-am", "two identical lines")
 	memoryGit(t, root, "push", "origin", "main")
+	requestSync(t, r, "sync", "up_to_date")
 	turn := primarySearch(t, r, "Lobby", 1)
 	searchID := turn.lookup.hits[0].Target
 	reply := turn.lookup.call(t.Context(), "memory_read", `{"match":1,"first":4,"last":4}`)
@@ -970,6 +981,7 @@ func TestExplicitMemoryMultiline(t *testing.T) {
 	memoryWrite(t, filepath.Join(root, "guide.md"), note)
 	memoryGit(t, root, "commit", "-am", "passages with shared first line")
 	memoryGit(t, root, "push", "origin", "main")
+	requestSync(t, r, "sync", "up_to_date")
 	j := admittedJob(t, r, "multiline")
 	const args = `{"action":"forget","original":"East gate\nBlue pass","text":"","heading":"Trip"}`
 	if got := j.apply(t.Context(), args); got != changeCommitted || memoryGit(t, r.Sources[0].Root, "show", "main:guide.md") != "# Trip\nEast gate\nGreen pass\n\nKeep this" {
@@ -983,6 +995,7 @@ func TestExplicitMemorySingleLineSpace(t *testing.T) {
 	memoryWrite(t, filepath.Join(root, "guide.md"), "# Trip\nEast gate opens\nEast gateway stays closed\n")
 	memoryGit(t, root, "commit", "-am", "similar single lines")
 	memoryGit(t, root, "push", "origin", "main")
+	requestSync(t, r, "sync", "up_to_date")
 	j := admittedJob(t, r, "single-line")
 	const args = `{"action":"correct","original":"East gate ","text":"West gate "}`
 	if got := j.apply(t.Context(), args); got != changeCommitted || memoryGit(t, root, "show", "main:guide.md") != "# Trip\nWest gate opens\nEast gateway stays closed" {
@@ -1006,6 +1019,7 @@ func TestExplicitMemoryIndentedMultiline(t *testing.T) {
 			memoryWrite(t, filepath.Join(root, "guide.md"), note)
 			memoryGit(t, root, "commit", "-am", "indented checklist")
 			memoryGit(t, root, "push", "origin", "main")
+			requestSync(t, r, "sync", "up_to_date")
 			j := admittedJob(t, r, tc.name)
 			request := args
 			switch tc.name {
@@ -1093,6 +1107,159 @@ func TestExplicitMemoryLostLegacyReceipt(t *testing.T) {
 	}
 }
 
+func TestMemoryWithdrawalStartupBindings(t *testing.T) {
+	for _, mode := range []string{"disabled", "journal", "history", "deleted", "descendant"} {
+		t.Run(mode, func(t *testing.T) {
+			p := primaryFixture(t)
+			p.Permission = "read_write"
+			git := func(args ...string) string { return memoryGit(t, p.Root, args...) }
+			original := git("rev-parse", "HEAD")
+			git("branch", "reference")
+			ref := &memorySource{ID: "notes", Kind: "git", Branch: "reference", Root: p.Root}
+			if mode == "disabled" {
+				ref.Disabled = true
+				ref.Root = filepath.Join(t.TempDir(), "alias")
+				if err := os.Symlink(p.Root, ref.Root); err != nil {
+					if runtime.GOOS != "windows" {
+						t.Fatal(err)
+					}
+					ref.Root = strings.ToUpper(p.Root)
+					if _, err := os.Stat(ref.Root); err != nil || ref.Root == p.Root {
+						t.Skip("directory aliases unavailable")
+					}
+				}
+			}
+			name := memoryConfig(t, p, ref)
+			r := sourceSnapshot(t, name)
+			if got := admittedJob(t, r, "forget").apply(t.Context(), forgetNote); got != "committed_reconciliation_pending" {
+				t.Fatal(got)
+			}
+			if mode == "disabled" {
+				if sourceSnapshot(t, name).Sources[0].unblocked() {
+					t.Fatal("disabled alias released")
+				}
+				sourceCommand(t, name, true, "", "enable", ref.ID)
+				primarySearch(t, sourceSnapshot(t, name), "red bench", 0)
+				return
+			}
+			if mode == "deleted" || mode == "descendant" {
+				git("branch", "-D", "reference")
+				if mode == "descendant" {
+					git("branch", "reference/archive", original)
+				}
+				next := sourceSnapshot(t, name)
+				if !next.Sources[0].unblocked() {
+					t.Fatal("missing Secondary blocked recovery")
+				}
+				if mode == "descendant" {
+					git("branch", "-D", "reference/archive")
+				}
+				git("branch", "reference", original)
+				if _, ok := next.snapshot(t.Context(), "")[next.Sources[1]]; ok {
+					t.Fatal("absent branch was re-resolved")
+				}
+				primarySearch(t, next, "red bench", 0)
+				return
+			}
+			clean := git("rev-parse", "HEAD")
+			git("update-ref", "refs/heads/reference", clean)
+			if mode == "history" {
+				git("commit", "--allow-empty", "-qm", "later")
+			}
+			next, err := readRegistrations(name)
+			if err != nil || next.bindSources(t.Context(), false) != nil {
+				t.Fatal("bind failed", err)
+			}
+			src := next.Sources[0]
+			moved := false
+			src.primary.checkpoint = func(step string) {
+				if step == "withdrawal-verified" {
+					git("update-ref", "refs/heads/reference", original, clean)
+					moved = true
+				}
+			}
+			src.recoverChanges(t.Context())
+			next.initializeBaselines(t.Context(), nil)
+			if !moved || !src.unblocked() {
+				t.Fatal("missed recovery")
+			}
+			if base := next.Sources[1].baseline.Load(); base == nil || base.commit != clean {
+				t.Fatal("startup replaced the verified pin", base)
+			}
+			primarySearch(t, next, "red bench", 0)
+		})
+	}
+}
+
+func TestMemoryWithdrawalAcrossBranches(t *testing.T) {
+	for _, variant := range []string{"clean", "alias"} {
+		t.Run(variant, func(t *testing.T) {
+			p := primaryFixture(t)
+			p.Permission = "read_write"
+			git := func(args ...string) string { return memoryGit(t, p.Root, args...) }
+			git("switch", "-qc", "reference")
+			if variant == "clean" {
+				git("rm", "guide.md")
+			}
+			memoryWrite(t, filepath.Join(p.Root, "park.md"), "park")
+			git("add", "park.md")
+			git("commit", "-qm", "park")
+			pinned := git("rev-parse", "HEAD")
+			git("switch", "-q", "main")
+			ref := &memorySource{ID: "notes", Kind: "git", Branch: "reference", Root: p.Root, Activity: "tour", Permission: "read_only"}
+			name := memoryConfig(t, p, ref)
+			r := sourceSnapshot(t, name)
+			lookup := func(q string, want int) *memoryLookup {
+				t.Helper()
+				r.Limits.Millis = 60000
+				m := r.lookup("tour")
+				result := m.call(t.Context(), "memory_search", `{"query":"`+q+`"}`)
+				if len(m.hits) != want || !m.verifyReply(t.Context(), result) {
+					t.Fatalf("%s: %v", q, result)
+				}
+				return m
+			}
+			old := lookup("park", 1)
+			want := changeCommitted
+			if variant == "alias" {
+				want = "committed_reconciliation_pending"
+			}
+			if got := admittedJob(t, r, "forget").apply(t.Context(), forgetNote); got != want {
+				t.Fatalf("got %s want %s", got, want)
+			}
+			check := func() {
+				t.Helper()
+				if lookup("park", 1).hits[0].Version != pinned || r.Sources[1].Permission != "read_only" {
+					t.Fatal("registration changed")
+				}
+				lookup("bench", 0)
+				if old.call(t.Context(), "memory_read", `{"match":1}`)["text"] != nil {
+					t.Fatal("prior handle revived")
+				}
+			}
+			check()
+			r = sourceSnapshot(t, name)
+			check()
+			if r.Sources[0].unblocked() != (variant == "clean") {
+				t.Fatal("unexpected recovery state")
+			}
+			git("switch", "-q", "reference")
+			memoryWrite(t, filepath.Join(p.Root, "guide.md"), "fresh")
+			git("add", "guide.md")
+			git("commit", "-qm", "independent evidence")
+			git("switch", "-q", "main")
+			check()
+			r = sourceSnapshot(t, name)
+			if !r.Sources[0].unblocked() {
+				t.Fatal("recovery did not finish")
+			}
+			lookup("park", 1)
+			lookup("bench", 0)
+			lookup("fresh", 1)
+		})
+	}
+}
+
 func TestExplicitMemoryIndependentAfterCorrection(t *testing.T) {
 	r, _ := changeFixture(t)
 	root := r.Sources[0].Root
@@ -1100,6 +1267,7 @@ func TestExplicitMemoryIndependentAfterCorrection(t *testing.T) {
 	memoryWrite(t, filepath.Join(root, "copy.txt"), memoryGit(t, root, "show", "main:guide.md")+"\n")
 	memoryGit(t, root, "add", "copy.txt")
 	memoryGit(t, root, "commit", "-m", "same blob")
+	requestSync(t, r, "sync", "pushed")
 	j := admittedJob(t, r, "correct")
 	if got := j.apply(t.Context(), correctNote); got != "committed_reconciliation_pending" {
 		t.Fatal(got)
@@ -1147,5 +1315,107 @@ func TestExplicitMemorySyncArguments(t *testing.T) {
 		if j.synchronize(t.Context(), raw) != changeClarify {
 			t.Fatal(raw)
 		}
+	}
+}
+
+func TestExplicitMemoryAdoptExternalTip(t *testing.T) {
+	r, remote := changeFixture(t)
+	s := r.Sources[0]
+	before := primarySearch(t, r, "bench", 1)
+	memoryWrite(t, filepath.Join(s.Root, "guide.md"), "external change")
+	memoryGit(t, s.Root, "commit", "-qam", "external")
+	memoryGit(t, s.Root, "push", "origin", "main")
+	memoryGit(t, s.Root, "remote", "remove", "origin")
+	requestSync(t, r, "sync", "origin_unavailable")
+	primarySearch(t, r, "bench", 1)
+	if got := admittedJob(t, r, "stale-write").apply(t.Context(), addNote); got != changeHeld {
+		t.Fatal(got)
+	}
+	memoryGit(t, s.Root, "remote", "add", "origin", remote)
+	requestSync(t, r, "sync", "up_to_date")
+	primarySearch(t, r, "external change", 1)
+	if !before.scope.valid() || before.scope.reusable(r.snapshot(t.Context(), "")) {
+		t.Fatal("turn lifetime")
+	}
+	restore := hideCommit(t, s.Root)
+	if got := r.lookup("").changeJob("operation", "unreadable"); got != nil {
+		t.Fatal("unreadable commit admitted for first save")
+	}
+	restore()
+	primarySearch(t, r, "external change", 1)
+}
+
+func TestExplicitMemoryRecoveredAddRetry(t *testing.T) {
+	r, _ := changeFixture(t)
+	j := admittedJob(t, r, "recovered-add")
+	s := j.source
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.primary.checkpoint = func(step string) {
+		if step == "dispatch" {
+			memoryGit(t, s.Root, "merge", "--ff-only", "--quiet", "refs/rio/pending/"+j.id)
+			cancel()
+		}
+	}
+	if got := j.apply(ctx, addNote); got != changeHeld {
+		t.Fatalf("initial status: %s", got)
+	}
+	s.primary.checkpoint = nil
+	tip := memoryGit(t, s.Root, "rev-parse", "HEAD")
+	if tip == j.base {
+		t.Fatal("candidate not merged")
+	}
+	if got := j.apply(t.Context(), addNote); got != changeCommitted {
+		t.Fatalf("retry: %s", got)
+	}
+	primarySearch(t, r, "Blue boat", 1)
+	if got := j.apply(t.Context(), addNote); got != changeCommitted {
+		t.Fatalf("receipt retry: %s", got)
+	}
+	if memoryGit(t, s.Root, "rev-parse", "HEAD") != tip {
+		t.Fatal("duplicate publication")
+	}
+	if got := admittedJob(t, r, "second-add").apply(t.Context(), `{"action":"add","original":"","text":"Green plane"}`); got != changeCommitted {
+		t.Fatalf("subsequent save: %s", got)
+	}
+	primarySearch(t, r, "Green plane", 1)
+	newer := s.baseline.Load().commit
+	memoryGit(t, s.Root, "reset", "--hard", tip)
+	if got := j.apply(t.Context(), addNote); got != changeCommitted {
+		t.Fatalf("acknowledged retry: %s", got)
+	}
+	if got := s.baseline.Load().commit; got != newer {
+		t.Fatalf("acknowledged retry changed baseline: %s", got)
+	}
+}
+
+func TestExplicitMemoryRecoveredAddPreservesNewerBaseline(t *testing.T) {
+	r, _ := changeFixture(t)
+	j := admittedJob(t, r, "rewound-add")
+	s := j.source
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.primary.checkpoint = func(step string) {
+		if step == "dispatch" {
+			memoryGit(t, s.Root, "merge", "--ff-only", "--quiet", "refs/rio/pending/"+j.id)
+			cancel()
+		}
+	}
+	if got := j.apply(ctx, addNote); got != changeHeld {
+		t.Fatalf("initial status: %s", got)
+	}
+	s.primary.checkpoint = nil
+	tip := memoryGit(t, s.Root, "rev-parse", "HEAD")
+	memoryGit(t, s.Root, "commit", "--allow-empty", "-m", "newer")
+	newer := memoryGit(t, s.Root, "rev-parse", "HEAD")
+	if !s.adopt(newer) {
+		t.Fatal("adopt newer baseline")
+	}
+	memoryGit(t, s.Root, "reset", "--hard", tip)
+	if got := j.apply(t.Context(), addNote); got != changeHeld {
+		t.Fatalf("rewound retry: %s", got)
+	}
+	if got := s.baseline.Load().commit; got != newer {
+		t.Fatalf("baseline = %s, want %s", got, newer)
 	}
 }

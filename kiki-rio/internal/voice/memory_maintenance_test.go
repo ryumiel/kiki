@@ -19,7 +19,7 @@ func maintenanceFixture(t *testing.T) (*voiceService, memoryReference, string) {
 	r, _ := changeFixture(t)
 	s := &voiceService{ctx: t.Context(), memory: r, events: make(chan any, 4)}
 	s.config.textModel = fixtureProposal
-	ref := primaryReference(r.snapshot(s.ctx, "", false))
+	ref := primaryReference(r.snapshot(s.ctx, ""))
 	if ref.source == nil {
 		t.Fatal("no writable Primary")
 	}
@@ -109,7 +109,7 @@ func TestMaintenanceCoalesceAndSync(t *testing.T) {
 		t.Fatal("lost snapshot or batch")
 	}
 
-	next := primaryReference(s.memory.snapshot(t.Context(), "", false))
+	next := primaryReference(s.memory.snapshot(t.Context(), ""))
 	if next.revision != result.commit {
 		t.Fatal("unexpected sync")
 	}
@@ -120,7 +120,7 @@ func TestMaintenanceCoalesceAndSync(t *testing.T) {
 		t.Fatal(doc)
 	}
 
-	next = primaryReference(s.memory.snapshot(t.Context(), "", false))
+	next = primaryReference(s.memory.snapshot(t.Context(), ""))
 	s.resumeMaintenance(next)
 	if s.maintenance.running != nil {
 		t.Fatal("self-trigger")
@@ -216,7 +216,7 @@ func TestMaintenanceOptOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.memory = r
-	if primaryReference(r.snapshot(t.Context(), "", false)).source != nil || s.scheduleObservation(ref, observation{}, nil) {
+	if primaryReference(r.snapshot(t.Context(), "")).source != nil || s.scheduleObservation(ref, observation{}, nil) {
 		t.Fatal("opt-out ignored")
 	}
 	if got := admittedJob(t, r, "explicit").apply(t.Context(), addNote); got != changeCommitted {
@@ -519,7 +519,7 @@ func testMaintenanceRecovery(t *testing.T, checkpoint string) {
 	if err != nil || pending != 0 {
 		t.Fatal("unsent proposal remains indexed", pending, err)
 	}
-	if err := ref.source.advanceRecoveryGeneration(); err != nil {
+	if err := ref.source.advanceRecoveryGeneration(newConversationID()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := loadMemory(s.ctx, s.memory.config); err != nil {
@@ -550,7 +550,7 @@ func TestMaintenanceUnconfirmedActivity(t *testing.T) {
 		t.Fatal("lost independent evidence before sync")
 	}
 
-	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	next := primaryReference(s.memory.snapshot(s.ctx, ""))
 	s.resumeMaintenance(next)
 	if s.maintenance.running == nil {
 		t.Fatal("no receipt reconciliation")
@@ -593,7 +593,14 @@ func TestMaintenanceExternalEdit(t *testing.T) {
 	memoryGit(t, root, "add", observationPath)
 	memoryGit(t, root, "commit", "-m", "User edit")
 	memoryGit(t, root, "push", "origin", "main")
-	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	if got := primaryReference(s.memory.snapshot(s.ctx, "")); got.revision != ref.revision {
+		t.Fatal("external advance adopted")
+	}
+	if status, _ := (&maintenanceBatch{ctx: s.ctx, ref: ref}).run(); status != changeHeld {
+		t.Fatal("stale work", status)
+	}
+	requestSync(t, s.memory, "sync", "up_to_date")
+	next := primaryReference(s.memory.snapshot(s.ctx, ""))
 	b := maintenanceBatch{ctx: s.ctx, ref: next, notes: []observation{{Topic: "home", Quote: "My home is Seoul", Status: "new"}}, model: func(_ context.Context, r textRequest) (object, error) {
 		return retentionAnswer(`{"questions":[{"item":1,"question":"Which city is home?"}]}`), nil
 	}}
@@ -622,7 +629,7 @@ func TestMaintenanceStoredChoice(t *testing.T) {
 	s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}, nil)
 	maintenanceDone(t, s, changeCommitted)
 
-	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	next := primaryReference(s.memory.snapshot(s.ctx, ""))
 	s.scheduleObservation(next, observation{Topic: "home", Quote: "My home is Rome", Status: "new"}, nil)
 	maintenanceDone(t, s, changeClarify)
 	if !s.scheduleObservation(next, observation{Topic: "home", Quote: "My home is Seoul", Status: "confirmed"}, nil) {
@@ -649,11 +656,12 @@ func TestMaintenanceExternalSync(t *testing.T) {
 	}
 	root := ref.source.Root
 
-	s.resumeMaintenance(primaryReference(s.memory.snapshot(s.ctx, "", false)))
+	s.resumeMaintenance(primaryReference(s.memory.snapshot(s.ctx, "")))
 	memoryWrite(t, filepath.Join(root, observationPath), "- My **home** is Paris\n")
 	memoryGit(t, root, "commit", "-am", "User correction")
 	memoryGit(t, root, "push", "origin", "main")
-	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	requestSync(t, s.memory, "sync", "up_to_date")
+	next := primaryReference(s.memory.snapshot(s.ctx, ""))
 	s.resumeMaintenance(next)
 	if !s.scheduleObservation(next, observation{Topic: "park", Quote: "I designed the park", Status: "new"}, nil) {
 		t.Fatal("rejected current evidence")
@@ -808,7 +816,7 @@ func TestMaintenanceEarlySync(t *testing.T) {
 		t.Fatal(result.status)
 	}
 
-	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	next := primaryReference(s.memory.snapshot(s.ctx, ""))
 	s.resumeMaintenance(next)
 	if !s.scheduleObservation(next, observation{Topic: "park", Quote: "I designed the park", Status: "new"}, nil) {
 		t.Fatal("lost fresh evidence")
@@ -842,7 +850,7 @@ func TestMaintenanceActivitySync(t *testing.T) {
 	s.observeOutcome(ref, a, "flower_check")
 	maintenanceDone(t, s, changeCommitted)
 
-	s.admitMemory(&inputLease{clientTurn: &clientActivityTurn{activity: a}, memoryPins: s.memory.snapshot(s.ctx, "practice", false)})
+	s.admitMemory(&inputLease{clientTurn: &clientActivityTurn{activity: a}, memoryPins: s.memory.snapshot(s.ctx, "practice")})
 	if s.maintenance.running == nil {
 		t.Fatal("missing activity resume")
 	}
@@ -857,11 +865,12 @@ func TestMaintenanceConsolidateAndClarify(t *testing.T) {
 	s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}, nil)
 	maintenanceDone(t, s, changeCommitted)
 
-	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	next := primaryReference(s.memory.snapshot(s.ctx, ""))
 	memoryWrite(t, filepath.Join(ref.source.Root, observationPath), "- My home is Seoul\n- I live in Seoul\n- I read Dune\n")
 	memoryGit(t, ref.source.Root, "commit", "-am", "Additional note")
 	memoryGit(t, ref.source.Root, "push", "origin", "main")
-	next = primaryReference(s.memory.snapshot(s.ctx, "", false))
+	requestSync(t, s.memory, "sync", "up_to_date")
+	next = primaryReference(s.memory.snapshot(s.ctx, ""))
 	s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
 		if !strings.Contains(r.messages[0].Text, "I live in Seoul") {
 			return nil, errTextInvalid
@@ -882,7 +891,8 @@ func TestMaintenanceOverlappingEdits(t *testing.T) {
 	memoryWrite(t, filepath.Join(root, "guide.md"), doc)
 	memoryGit(t, root, "commit", "-am", "Related notes")
 	memoryGit(t, root, "push", "origin", "main")
-	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	requestSync(t, s.memory, "sync", "up_to_date")
+	next := primaryReference(s.memory.snapshot(s.ctx, ""))
 	b := maintenanceBatch{ctx: s.ctx, ref: next, notes: []observation{
 		{Topic: "schedule", Quote: "I work remotely only on Fridays", Status: "revised"},
 		{Topic: "office", Quote: "I work from home", Status: "confirmed"},
@@ -905,7 +915,7 @@ func TestMaintenanceMixedConflict(t *testing.T) {
 	s.scheduleObservation(ref, observation{Topic: "project", Quote: "Our project won", Status: "new"}, nil)
 	maintenanceDone(t, s, changeCommitted)
 
-	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	next := primaryReference(s.memory.snapshot(s.ctx, ""))
 	s.resumeMaintenance(next)
 	maintenanceDone(t, s, changeCommitted)
 	if doc := memoryGit(t, checkout, "show", "main:"+observationPath); !strings.Contains(doc, "project") || strings.Contains(doc, "Rome") {
@@ -952,7 +962,7 @@ func TestMaintenanceFactIdentity(t *testing.T) {
 	s.scheduleObservation(ref, observation{Topic: "Apollo", Quote: "Apollo runs in London", Status: "new"}, nil)
 	maintenanceDone(t, s, changeCommitted)
 
-	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	next := primaryReference(s.memory.snapshot(s.ctx, ""))
 	s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
 		if strings.Contains(r.messages[0].Text, "London") {
 			return retentionAnswer(`{"questions":[{"item":1,"question":"Does June refer to the London launch?"}]}`), nil
@@ -1031,7 +1041,7 @@ func TestMaintenanceSemanticOverlap(t *testing.T) {
 	s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}, nil)
 	maintenanceDone(t, s, changeCommitted)
 
-	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	next := primaryReference(s.memory.snapshot(s.ctx, ""))
 	s.config.textModel = func(context.Context, textRequest) (object, error) {
 		return retentionAnswer(`{"questions":[{"item":1,"question":"Which city is home?"}]}`), nil
 	}
@@ -1058,7 +1068,8 @@ func TestMaintenanceEditedComparison(t *testing.T) {
 			memoryGit(t, root, "add", observationPath)
 			memoryGit(t, root, "commit", "-m", "Personal note")
 			memoryGit(t, root, "push", "origin", "main")
-			next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+			requestSync(t, s.memory, "sync", "up_to_date")
+			next := primaryReference(s.memory.snapshot(s.ctx, ""))
 			used := len(doc)
 			s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
 				used += len(r.instructions) + len(r.messages[0].Text)
@@ -1119,7 +1130,8 @@ func TestMaintenanceOutboxContext(t *testing.T) {
 	memoryGit(t, root, "add", path)
 	memoryGit(t, root, "commit", "-m", "Tracked report")
 	memoryGit(t, root, "push", "origin", "main")
-	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	requestSync(t, s.memory, "sync", "up_to_date")
+	next := primaryReference(s.memory.snapshot(s.ctx, ""))
 	b := maintenanceBatch{ctx: s.ctx, ref: next, targets: []memoryHit{{source: next.source, Version: next.revision, Generation: next.source.generation, Target: "citation", Path: path}}, notes: []observation{{Topic: "garden", Quote: "I designed the garden", Status: "new"}}, model: func(ctx context.Context, r textRequest) (object, error) {
 		input := r.messages[0].Text
 		if strings.Contains(input, "private-report") || strings.Contains(input, "Restricted content") {
@@ -1144,7 +1156,8 @@ func TestMaintenanceExplicitConflict(t *testing.T) {
 	memoryGit(t, root, "add", "large.md", "bad.md")
 	memoryGit(t, root, "commit", "-m", "Unrelated notes")
 	memoryGit(t, root, "push", "origin", "main")
-	next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+	requestSync(t, s.memory, "sync", "up_to_date")
+	next := primaryReference(s.memory.snapshot(s.ctx, ""))
 	calls := 0
 	s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
 		calls++
@@ -1200,12 +1213,13 @@ func TestMaintenanceExternalBaseline(t *testing.T) {
 			s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}, nil)
 			maintenanceDone(t, s, changeCommitted)
 
-			next := primaryReference(s.memory.snapshot(s.ctx, "", false))
+			next := primaryReference(s.memory.snapshot(s.ctx, ""))
 			edit := func() {
 				memoryGit(t, root, "mv", observationPath, "profile.md")
 				memoryWrite(t, filepath.Join(root, "profile.md"), "# Personal\n\n* My home is Seoul. My favorite book is Dune.\n\nUnrelated paragraph.\n")
 				memoryGit(t, root, "commit", "-am", "Formatting and punctuation")
 				memoryGit(t, root, "push", "origin", "main")
+				requestSync(t, s.memory, "sync", "up_to_date")
 			}
 			entered, release := make(chan struct{}), make(chan struct{})
 			if advance {
@@ -1225,7 +1239,7 @@ func TestMaintenanceExternalBaseline(t *testing.T) {
 				}
 			} else {
 				edit()
-				next = primaryReference(s.memory.snapshot(s.ctx, "", false))
+				next = primaryReference(s.memory.snapshot(s.ctx, ""))
 			}
 			s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
 				if len(r.tools) == 1 && r.tools[0]["name"] == "propose_changes" {
@@ -1260,6 +1274,7 @@ func TestMaintenancePartialWithdrawal(t *testing.T) {
 	memoryWrite(t, filepath.Join(root, "guide.md"), "My home is Seoul. My favorite book is Dune.\n")
 	memoryGit(t, root, "commit", "-am", "Separate facts")
 	memoryGit(t, root, "push", "origin", "main")
+	requestSync(t, r, "sync", "up_to_date")
 	raw := `{"action":"correct","original":"My home is Seoul","text":"My home is Paris"}`
 	if got := admittedJob(t, r, "partial").apply(t.Context(), raw); got != changeCommitted {
 		t.Fatal(got)
@@ -1285,11 +1300,11 @@ func TestMaintenanceScopedWithdrawal(t *testing.T) {
 	memoryGit(t, root, "add", "park.md")
 	memoryGit(t, root, "commit", "-m", "Independent memory")
 	memoryGit(t, root, "push", "origin", "main")
-	secondary := &memorySource{ID: "reference", Kind: "git", Root: root, Permission: "read_write"}
+	secondary := &memorySource{ID: "reference", Kind: "git", Branch: "main", Root: root, Permission: "read_write"}
 	r = memoryFixture(t, p, secondary)
 	r.Limits.Millis = 60000
 	prior := primarySearch(t, r, "bench", 2)
-	delayed := primaryReference(r.snapshot(t.Context(), "", false))
+	delayed := primaryReference(r.snapshot(t.Context(), ""))
 	if got := admittedJob(t, r, "withdraw").apply(t.Context(), forgetNote); got != changeCommitted {
 		t.Fatal(got)
 	}
@@ -1311,7 +1326,7 @@ func TestMaintenanceScopedWithdrawal(t *testing.T) {
 	}
 	s := &voiceService{ctx: t.Context(), memory: restarted, events: make(chan any, 4)}
 	s.config.textModel = fixtureProposal
-	fresh := primaryReference(restarted.snapshot(t.Context(), "", false))
+	fresh := primaryReference(restarted.snapshot(t.Context(), ""))
 	if !s.scheduleObservation(fresh, observation{Topic: "garden", Quote: "I designed the garden", Status: "new"}, nil) {
 		t.Fatal("independent observation")
 	}
@@ -1325,7 +1340,7 @@ func TestMaintenanceScopedWithdrawal(t *testing.T) {
 		t.Fatal("reconciliation", err)
 	}
 	s.memory.Limits.Millis = 60000
-	current := primaryReference(s.memory.snapshot(t.Context(), "", false))
+	current := primaryReference(s.memory.snapshot(t.Context(), ""))
 	if !s.scheduleObservation(current, observation{Topic: "bench", Quote: "I designed the red bench", Status: "new"}, nil) {
 		t.Fatal("blacklisted fresh evidence")
 	}
@@ -1359,7 +1374,7 @@ func TestMaintenanceNestedWithdrawal(t *testing.T) {
 	memoryWrite(t, file, "Old profile\n")
 	memoryGit(t, p.Root, "add", "notes/profile.md")
 	memoryGit(t, p.Root, "commit", "-m", "Profile")
-	r = memoryFixture(t, p, &memorySource{ID: "notes", Kind: "directory", Root: nested, Permission: "read_write"})
+	r = memoryFixture(t, p, &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Permission: "read_write"})
 	prior := primarySearch(t, r, "Old profile", 2)
 	if _, err := r.Sources[0].withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "notes/profile.md", ""); err != nil {
 		t.Fatal(err)
@@ -1368,10 +1383,8 @@ func TestMaintenanceNestedWithdrawal(t *testing.T) {
 	if prior.scope.valid() {
 		t.Fatal("old Rio result survived withdrawal")
 	}
-	fresh := primarySearch(t, r, "Formatting edit", 1)
-	if fresh.lookup.hits[0].source != r.Sources[1] {
-		t.Fatal("lost independent registration")
-	}
+	primarySearch(t, r, "Formatting edit", 0)
+	primarySearch(t, r, "Old profile", 0)
 }
 
 func TestMaintenanceOfflineOrder(t *testing.T) {
@@ -1381,7 +1394,7 @@ func TestMaintenanceOfflineOrder(t *testing.T) {
 	if got := admittedJob(t, s.memory, "offline").apply(t.Context(), forgetNote); got != changeCommitted {
 		t.Fatal(got)
 	}
-	fresh := primaryReference(s.memory.snapshot(t.Context(), "", false))
+	fresh := primaryReference(s.memory.snapshot(t.Context(), ""))
 	if !s.scheduleObservation(fresh, observation{Topic: "garden", Quote: "I designed the garden", Status: "new"}, nil) {
 		t.Fatal("not queued")
 	}
@@ -1398,29 +1411,32 @@ func TestMaintenanceIndependentFilename(t *testing.T) {
 		t.Fatal(err)
 	}
 	memoryWrite(t, filepath.Join(nested, "guide.md"), "Independent note\n")
-	memoryGit(t, p.Root, "add", "notes/guide.md")
-	memoryGit(t, p.Root, "commit", "-m", "nested note")
-	r = memoryFixture(t, p, &memorySource{ID: "notes", Kind: "directory", Root: nested, Permission: "read_write"}, &memorySource{ID: "same", Kind: "directory", Root: p.Root, Permission: "read_write"})
-	_, targetVersion, err := r.Sources[2].document(t.Context(), "guide.md", "", 1024)
+	memoryWrite(t, filepath.Join(p.Root, ".git", "info", "exclude"), "notes/\n")
+	memoryGit(t, nested, "init", "-q", "-b", "main")
+	memoryGit(t, nested, "add", "guide.md")
+	memoryGit(t, nested, "commit", "-qm", "nested note")
+	r = memoryFixture(t, p, &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: nested, Permission: "read_write"}, &memorySource{ID: "same", Kind: "git", Branch: "main", Root: p.Root, Permission: "read_write"})
+	_, targetVersion, err := r.Sources[2].workingDocument(t.Context(), "guide.md", 1024)
 	if err != nil {
 		t.Fatal(err)
 	}
 	secondary := r.Sources[1]
-	_, version, err := secondary.document(t.Context(), "guide.md", "", 1024)
+	_, version, err := secondary.workingDocument(t.Context(), "guide.md", 1024)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := admittedJob(t, r, "correction").apply(t.Context(), correctNote); got != changeCommitted {
 		t.Fatal(got)
 	}
-	if _, _, err := secondary.document(t.Context(), "guide.md", "", 1024); err != nil {
+	if _, _, err := secondary.workingDocument(t.Context(), "guide.md", 1024); err != nil {
 		t.Error("independent read", err)
 	}
 	sourceCommand(t, r.config, true, "Updated note\n", "edit", "notes", r.Revision, "guide.md", version)
 	for _, op := range []string{"edit", "delete"} {
 		sourceCommand(t, r.config, false, "Overwrite", op, "same", r.Revision, "guide.md", targetVersion)
 	}
-	primarySearch(t, r, "Updated note", 2)
+	primarySearch(t, r, "Updated note", 0)
+	primarySearch(t, r, "Independent note", 1)
 }
 
 func TestMaintenanceMixedAnswerAdvance(t *testing.T) {
@@ -1449,6 +1465,7 @@ func TestMaintenanceMixedAnswerAdvance(t *testing.T) {
 	memoryWrite(t, filepath.Join(root, "guide.md"), "User edit")
 	memoryGit(t, root, "commit", "-am", "User edit")
 	memoryGit(t, root, "push", "origin", "main")
+	requestSync(t, s.memory, "sync", "up_to_date")
 	close(release)
 	maintenanceDone(t, s, changeCommitted)
 	if got := memoryGit(t, checkout, "show", "main:"+observationPath); got != "- I designed the garden" {

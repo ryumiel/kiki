@@ -700,7 +700,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 					continue
 				}
 				if e.ctx.Err() == nil {
-					s.launch(func() { e.ready <- registry.snapshot(e.ctx, activity, false) })
+					s.launch(func() { e.ready <- registry.snapshot(e.ctx, activity) })
 				}
 			case readCommand:
 				s.handleReadCommand(e)

@@ -658,15 +658,15 @@ func TestFeedbackMissingConfigPreservesMemory(t *testing.T) {
 	if out := r.lookup("").call(t.Context(), "memory_search", `{"query":"visible"}`); len(out["matches"].([]memoryHit)) != 1 {
 		t.Fatal(out)
 	}
-	if _, _, err := r.Sources[0].document(t.Context(), filepath.ToSlash(path), "", feedbackLimit); err == nil {
+	if _, _, err := r.Sources[0].workingDocument(t.Context(), filepath.ToSlash(path), feedbackLimit); err == nil {
 		t.Fatal("previous Outbox read without current config")
 	}
-	if _, _, err := r.Sources[0].document(t.Context(), "guide.md", "", feedbackLimit); err != nil {
+	if _, _, err := r.Sources[0].workingDocument(t.Context(), "guide.md", feedbackLimit); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestFeedbackExcludedFromDirectoryMemory(t *testing.T) {
+func TestFeedbackExcludedFromWorkingFiles(t *testing.T) {
 	parent := t.TempDir()
 	for _, name := range []string{"APPDATA", "XDG_CONFIG_HOME", "HOME"} {
 		t.Setenv(name, parent)
@@ -675,27 +675,28 @@ func TestFeedbackExcludedFromDirectoryMemory(t *testing.T) {
 	if rel, err := filepath.Rel(parent, root); err != nil || !filepath.IsLocal(rel) {
 		t.Fatal("expected private test root")
 	}
-	guide := &memorySource{ID: "notes", Root: parent, Kind: "directory"}
+	guide := &memorySource{ID: "notes", Root: parent, Kind: "git", Branch: "main"}
 	memoryWrite(t, filepath.Join(parent, "guide.md"), "visible reference")
-	registry := memoryFixture(t, guide)
+	memoryGit(t, parent, "init", "-q", "-b", "main")
+	memoryGit(t, parent, "add", "guide.md")
+	memoryGit(t, parent, "commit", "-qm", "guide")
+	r := memoryFixture(t, guide)
 	dir := filepath.Join(root, "host")
 	store := openFeedbackTest(t, dir)
 	saved := store.save(newConversationID(), feedbackFields{Title: "Private", Observation: "private reference"})
 	id := saved["record_id"].(string)
-	for _, r := range []*memoryRegistry{registry, memoryFixture(t, &memorySource{ID: "nested", Root: dir, Kind: "directory"})} {
-		s := r.Sources[0]
-		path, err := filepath.Rel(s.Root, filepath.Join(dir, id+".md"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := s.document(t.Context(), filepath.ToSlash(path), "", feedbackLimit); err == nil {
-			t.Fatal("Memory read a private original")
-		}
-		out := r.lookup("").call(t.Context(), "memory_search", `{"query":"reference"}`)
-		hits := out["matches"].([]memoryHit)
-		if r == registry && (len(hits) != 1 || hits[0].Path != "guide.md") || r != registry && len(hits) != 0 {
-			t.Fatal(out)
-		}
+	s := r.Sources[0]
+	path, err := filepath.Rel(s.Root, filepath.Join(dir, id+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.workingDocument(t.Context(), filepath.ToSlash(path), feedbackLimit); err == nil {
+		t.Fatal("Memory read a private original")
+	}
+	out := r.lookup("").call(t.Context(), "memory_search", `{"query":"reference"}`)
+	hits := out["matches"].([]memoryHit)
+	if len(hits) != 1 || hits[0].Path != "guide.md" {
+		t.Fatal(out)
 	}
 }
 
