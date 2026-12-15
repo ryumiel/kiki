@@ -1362,18 +1362,15 @@ test binary through `KIKI_TEST_CORE_REPLAY_BINARY` so the test runs.
 
 ### Mapped query completion
 
-This target extends the [Core relay](#dcs-core-relay) only after the
-[query result migration](core-rio.md#query-result-migration). Today's
-relay lacks the verified clock mapping needed for live projection.
+The [Core relay](#dcs-core-relay) carries the [common query result](core-rio.md#query-result-migration)
+on every read. Local completion still requires verified clock mappings.
 
-1. Normalize Core reads first. Change Core producers, both Integration
-   paths, CLI rendering, fixtures and Rio's [result validator](../../kiki-rio/internal/coremodule/publication_policy.go)
-   together. Today both new clock examples fail the exact legacy shape
-   check and collapse to bare unavailable. After cutover accept both,
-   reject a legacy display, extra keys, wrong units or types, empty
-   partial and populated stale as invalid output. Test the status and
-   allowed keys against the selected tool. Prevent mixed versions from
-   interpreting an unsupported result as a source observation.
+1. Use the captured descriptor when validating Core results. Both Rio
+   paths check the [public envelope and clock keys](../../kiki-rio/internal/corewire/query_result.go)
+   before delivery. A legacy display, extra key, invalid date, empty partial
+   or populated stale result fails the call. A verified report of expiry
+   passes through unchanged. The [clock examples](../../test-data/core-query-clock.json)
+   exercise the same values in both languages.
 2. Enable local reads separately. Extend the private registration contract
    and both ends' strict validation together before sending mappings.
    Bind each declared public key to a compatible definition, type, unit

@@ -1716,7 +1716,7 @@
         "output": {
           "data": {
             "status": "current",
-            "display": "17:33:54"
+            "data": {"local_date":"2025-01-01","local":"00:30:00","zulu_date":"2024-12-31","zulu":"21:30:00","elapsed":3600}
           },
           "observation": {
             "context_scope_id": "fixture-context",
@@ -1744,8 +1744,12 @@
         "call_id": "2",
         "result": "executed",
         "output": {
-          "status": "stale"
-        }
+          "data":{"status":"stale","data":{}},
+          "observation":{"context_scope_id":"fixture-context","dependencies":{"mission_clock":"1"}}
+        },
+        "observation_validity":{"mission_clock":"1"},
+        "context_scope_id":"fixture-context",
+        "observation_revision":"1"
       }
     },
     {

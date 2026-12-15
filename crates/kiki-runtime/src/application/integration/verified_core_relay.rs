@@ -1189,15 +1189,26 @@ mod tests {
             ..Default::default()
         });
         let result = flight_status(&world);
-        assert_eq!(result["status"], "current");
+        assert_eq!(result["status"], "partial");
         assert_eq!(
-            result["readings"],
+            result["data"]["readings"],
             json!({"altitude_ft":12000.0,"ias_kts":240.0})
         );
-        assert_eq!(result["summary"]["power_state"], serde_json::Value::Null);
-        assert_eq!(result["summary"]["airborne"], serde_json::Value::Null);
-        assert_eq!(result["summary"]["phase"], "Enroute");
-        assert!(result["summary"]["phase_confidence"].as_f64().unwrap() > 0.0);
+        assert_eq!(
+            result["data"]["summary"]["power_state"],
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            result["data"]["summary"]["airborne"],
+            serde_json::Value::Null
+        );
+        assert_eq!(result["data"]["summary"]["phase"], "Enroute");
+        assert!(
+            result["data"]["summary"]["phase_confidence"]
+                .as_f64()
+                .unwrap()
+                > 0.0
+        );
     }
 
     #[test]
@@ -1216,10 +1227,16 @@ mod tests {
         sample.fuel_internal_kg = None;
         sample.ias_kts = Some(240.0);
         world.update_from_associated_lua(&sample);
-        assert_eq!(flight_status(&world)["readings"], json!({"ias_kts":240.0}));
+        assert_eq!(
+            flight_status(&world)["data"]["readings"],
+            json!({"ias_kts":240.0})
+        );
         sample.fuel_internal_kg = Some(0.0);
         world.update_from_associated_lua(&sample);
-        assert_eq!(flight_status(&world)["readings"]["fuel_internal_kg"], 0.0);
+        assert_eq!(
+            flight_status(&world)["data"]["readings"]["fuel_internal_kg"],
+            0.0
+        );
         assert_eq!(world.relay_aircraft_scope().0, generation);
     }
 

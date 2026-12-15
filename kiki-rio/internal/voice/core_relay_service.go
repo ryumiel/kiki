@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
+	"github.com/ryumiel/kiki/kiki-rio/internal/corewire"
 	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 )
 
@@ -528,7 +529,7 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 					binding = g.activityCore.admission()
 				}
 				data, valid := output["data"].(object)
-				if !validProof || binding == nil || !valid ||
+				if !validProof || binding == nil || !valid || !corewire.ValidQueryResult(registered.descriptor, data) ||
 					!proof.matches(*binding, g.activityCore.validity) ||
 					g.relayProofs != nil && !g.relayProofs.matches(*binding, g.activityCore.validity) {
 					result, wire, output = "unavailable", dcsOutcome("unavailable", "context_changed"), nil

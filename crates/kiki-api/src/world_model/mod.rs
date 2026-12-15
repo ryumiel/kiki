@@ -56,6 +56,7 @@ pub struct WorldModel {
     relay_aircraft: Option<String>,
     relay_scope_revision: u64,
     mission_clock: Option<(u32, Instant)>,
+    query_clock: samples::QueryClock,
     notes_state: note_observations::NotesState,
     mission_timers: std::sync::Arc<std::sync::Mutex<mission_timers::MissionTimers>>,
     pub pending_mission_timer_events: Vec<String>,
@@ -128,6 +129,7 @@ impl Default for WorldModel {
             relay_aircraft: None,
             relay_scope_revision: 0,
             mission_clock: None,
+            query_clock: samples::QueryClock::default(),
             notes_state: Default::default(),
             mission_timers: Default::default(),
             pending_mission_timer_events: Vec::new(),
@@ -724,13 +726,31 @@ impl WorldModel {
 
     /// Replace the clock from one epoch-admitted simulator observation.
     pub fn observe_mission_clock(&mut self, start: Option<f64>, elapsed: Option<f64>) {
+        self.observe_mission_clock_at(start, elapsed, Instant::now());
+    }
+
+    /// Preserve capture age even when there is no associated player snapshot.
+    pub fn observe_mission_clock_at(
+        &mut self,
+        start: Option<f64>,
+        elapsed: Option<f64>,
+        at: Instant,
+    ) {
         let previous_error = self.mission_clock_seconds().err();
+        let previous_elapsed = self.query_clock_sample().err();
+        self.query_clock = samples::QueryClock::Mission(
+            elapsed
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| (v, at)),
+        );
         self.mission_clock = start.zip(elapsed).and_then(|(start, elapsed)| {
             let seconds = start + elapsed;
             (start >= 0.0 && elapsed >= 0.0 && seconds.is_finite())
                 .then(|| ((seconds % 86_400.0) as u32, Instant::now()))
         });
-        if previous_error != self.mission_clock_seconds().err() {
+        if previous_error != self.mission_clock_seconds().err()
+            || previous_elapsed != self.query_clock_sample().err()
+        {
             *self
                 .source_continuity
                 .entry("mission_clock".into())
@@ -788,6 +808,7 @@ impl WorldModel {
         self.relay_scope_revision += 1;
         self.relay_aircraft = None;
         self.mission_clock = None;
+        self.query_clock = samples::QueryClock::default();
         self.withdraw_note_sources();
         self.mission_timers
             .lock()
@@ -1017,12 +1038,13 @@ impl WorldModel {
         tokens.insert(
             "mission_clock".into(),
             format!(
-                "{}:{}",
+                "{}:{}:{}",
                 self.source_continuity
                     .get("mission_clock")
                     .copied()
                     .unwrap_or(0),
-                self.mission_clock_seconds().is_ok()
+                self.mission_clock_seconds().is_ok(),
+                self.query_clock_validity()
             ),
         );
         tokens
@@ -1154,9 +1176,16 @@ mod tests {
         world.observe_mission_clock(Some(0.0), Some(1.0));
         let current = token(&world);
         world.observe_mission_clock(None, Some(2.0));
+        let partial = token(&world);
+        assert_ne!(current, partial);
+        assert_eq!(
+            world.query_clock_sample().unwrap().elapsed_s.value,
+            Some(2.0)
+        );
+        world.observe_mission_clock(None, None);
         let unavailable = token(&world);
-        assert_ne!(current, unavailable);
-        for (start, elapsed) in [(None, None), (Some(0.0), None), (None, Some(3.0))] {
+        assert_ne!(partial, unavailable);
+        for (start, elapsed) in [(None, None), (Some(0.0), None), (None, Some(-3.0))] {
             world.observe_mission_clock(start, elapsed);
             assert_eq!(token(&world), unavailable);
         }

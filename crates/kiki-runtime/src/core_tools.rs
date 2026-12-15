@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 use std::sync::Arc;
 mod actions;
+mod projection;
 mod structured_reads;
 
 fn structured_tools() -> &'static [Value] {
@@ -123,7 +124,7 @@ pub(crate) fn flight_status(world: &kiki_api::world_model::WorldModel) -> Value 
         }
     }
     let comms = world.comms.as_ref().filter(|_| fresh(SOURCE_VAICOM_STATE));
-    if let Some(comms) = comms.filter(|c| !c.radios.is_empty()) {
+    if let Some(comms) = comms {
         let radios: Vec<_> = comms.radios.iter().take(8).map(|r| {
             let frequency = r.frequency_mhz;
             json!({"name":r.name,"frequency_mhz":(frequency.is_finite() && frequency > 0.0).then_some(frequency)})
@@ -155,16 +156,30 @@ pub(crate) fn flight_status(world: &kiki_api::world_model::WorldModel) -> Value 
     } else {
         None
     };
-    let status = if readings.is_empty() && power.is_none() && airborne.is_none() && phase.is_none()
-    {
-        "unavailable"
-    } else {
-        "current"
-    };
-    json!({"status": status, "readings": readings, "summary":{
-        "power_state":power, "airborne":airborne, "phase":phase.map(|(p,_)|p),
-        "phase_confidence":phase.map(|(_,confidence)|confidence)
-    }})
+    let expired = [SOURCE_DCS_LUA, SOURCE_DCS_BIOS, SOURCE_VAICOM_STATE]
+        .iter()
+        .any(|name| {
+            world
+                .sources
+                .get(*name)
+                .is_some_and(|s| s.last_seen_at.is_some() && (s.stale || s.realtime_stale()))
+        });
+    let complete = readings.len() == 6
+        && power.is_some()
+        && airborne.is_some()
+        && phase.is_some()
+        && readings["radios"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().all(|r| r["frequency_mhz"].is_number()))
+        && comms.is_some_and(|c| c.radios.len() <= 8);
+    projection::result(
+        json!({"readings": readings, "summary":{
+            "power_state":power, "airborne":airborne, "phase":phase.map(|(p,_)|p),
+            "phase_confidence":phase.map(|(_,confidence)|confidence)
+        }}),
+        complete,
+        expired,
+    )
 }
 
 pub(crate) fn run_read(
@@ -188,26 +203,28 @@ pub(crate) fn run_read(
         return Ok(Value::Null);
     }
     if request["capability_id"] == "query_mission_time" {
-        return Ok(match world.mission_clock_seconds() {
-            Ok(seconds) => {
-                json!({"status":"current","display":format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)})
-            }
-            Err(status) => json!({"status":status}),
-        });
+        // The legacy start clock has no verified time zone.
+        return Ok(projection::clock(world.query_clock_sample()));
     }
     if !world.context.player_available() {
         return Ok(Value::Null);
     }
     match request["capability_id"].as_str() {
         Some("query_checklist_status") => {
-            Ok(runtime.checklist_readout(&world.context.lifecycle.binding()))
+            let data = runtime.checklist_readout(&world.context.lifecycle.binding());
+            let complete = data["status"] != "active" || !data["current_step"].is_null();
+            Ok(projection::result(data, complete, false))
         }
         Some("query_flight_state") => Ok(flight_status(world)),
-        Some("query_f14_display_status") => Ok(serde_json::to_value(world.f14_display_status())?),
-        Some("list_f14_navigation_points") => {
-            Ok(serde_json::to_value(world.f14_navigation_points())?)
+        Some("query_f14_display_status") => Ok(projection::display(serde_json::to_value(
+            world.f14_display_status(),
+        )?)),
+        Some("list_f14_navigation_points") => Ok(projection::points(serde_json::to_value(
+            world.f14_navigation_points(),
+        )?)),
+        Some("query_f14_navigation_status") => {
+            Ok(projection::navigation(world.f14_navigation_status()))
         }
-        Some("query_f14_navigation_status") => Ok(world.f14_navigation_status()),
         _ => Ok(Value::Null),
     }
 }
@@ -528,6 +545,26 @@ mod tests {
             "query_navigation",
             json!({"select":"ownship","reference_ids":[]}),
         );
+        assert_eq!(ownship["data"]["status"], "current");
+        let mut without_heading = world.clone();
+        without_heading.update_from_associated_lua(&LuaSnapshot {
+            magnetic_heading_deg: None,
+            ..sample.clone()
+        });
+        let position_only = read(
+            &without_heading,
+            "query_navigation",
+            json!({"select":"ownship","reference_ids":[]}),
+        );
+        assert_eq!(position_only["data"]["status"], "partial");
+        assert_eq!(
+            position_only["data"]["data"]["ownship"]
+                .as_object()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(position_only["data"]["data"]["ownship"]["position"].is_object());
         let geometry = read(
             &world,
             "query_navigation",
@@ -661,6 +698,22 @@ mod tests {
             serde_json::to_value(world.context.lifecycle.binding()).unwrap()
         );
         assert!(missing["observation"]["scopes"]["mission_clock"].is_string());
+        world.observe_mission_clock_at(
+            None,
+            Some(3.5),
+            std::time::Instant::now() - std::time::Duration::from_secs(30),
+        );
+        let stale = run_observed_read(&runtime, &world, &request).unwrap();
+        assert_eq!(stale["data"], json!({"status":"stale","data":{}}));
+        assert_ne!(
+            stale["observation"]["scopes"],
+            missing["observation"]["scopes"]
+        );
+        world.observe_mission_clock(None, Some(0.0));
+        assert_eq!(
+            run_read(&runtime, &world, &request).unwrap(),
+            json!({"status":"partial","data":{"elapsed":0.0}})
+        );
         world.observe_mission_clock(Some(0.0), Some(120.0));
         let current = run_observed_read(&runtime, &world, &request).unwrap();
         assert_eq!(
@@ -715,7 +768,7 @@ mod tests {
         world.snapshot_v2.lua.ias_kts = Some(0.0);
         let missing = flight_status(&world);
         assert_eq!(missing["status"], "unavailable");
-        assert!(missing["summary"]["phase"].is_null());
+        assert!(missing["data"]["summary"]["phase"].is_null());
         for id in [SOURCE_DCS_LUA, SOURCE_VAICOM_STATE] {
             let source = world.sources.get_mut(id).unwrap();
             source.connected = true;
@@ -723,10 +776,10 @@ mod tests {
             source.last_seen_at = Some(std::time::Instant::now());
         }
         let current = flight_status(&world);
-        assert_eq!(current["summary"]["airborne"], false);
-        assert_eq!(current["readings"]["magnetic_heading_deg"], 0.0);
-        assert_eq!(current["readings"]["ias_kts"], 0.0);
-        assert!(current["summary"]["power_state"].is_null());
+        assert_eq!(current["data"]["summary"]["airborne"], false);
+        assert_eq!(current["data"]["readings"]["magnetic_heading_deg"], 0.0);
+        assert_eq!(current["data"]["readings"]["ias_kts"], 0.0);
+        assert!(current["data"]["summary"]["power_state"].is_null());
     }
 
     #[test]
@@ -736,6 +789,14 @@ mod tests {
         let mut world = kiki_api::world_model::WorldModel::default();
         world.context.active("mission-one", Some("player-one"));
         world.producer_context_enabled = true;
+        world.update_from_associated_vaicom(&kiki_core::comms::VaicomSnapshot {
+            aircraft_id: Some("F-14B".into()),
+            ..Default::default()
+        });
+        world.set_context_catalog(Some(Arc::new(
+            kiki_core::cockpit_metadata::CockpitCatalog::new("F-14B".into(), "test".into(), vec![])
+                .unwrap(),
+        )));
         world.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
             aircraft_type: Some("F-14B".into()),
             ..Default::default()
@@ -746,6 +807,61 @@ mod tests {
         let catalog = local_catalog(&runtime, &world);
         assert_eq!(catalog["tools"].as_array().unwrap().len(), 15);
         let binding = &catalog["binding"];
+        let reads: Vec<_> = catalog["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["readOnly"] == true)
+            .collect();
+        assert_eq!(reads.len(), 10);
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../test-data/core-clock-replay.json"))
+                .unwrap();
+        for tool in reads {
+            let name = tool["id"].as_str().unwrap();
+            let published = fixture["publication"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["id"] == name)
+                .unwrap();
+            assert_eq!(tool["tool"]["parameters"], published["tool"]["parameters"]);
+            let args = match name {
+                "query_cockpit" => json!({"select":{"search":"sample","seat":null}}),
+                "query_navigation" => json!({"select":"ownship","reference_ids":[]}),
+                "query_mission" => json!({"section":"summary","cursor":null}),
+                "query_radio_history"
+                | "query_mission_time"
+                | "query_flight_state"
+                | "query_checklist_status"
+                | "query_f14_display_status"
+                | "list_f14_navigation_points"
+                | "query_f14_navigation_status" => json!({}),
+                _ => panic!("unmapped read {name}"),
+            };
+            let shared = run_observed_read_with_validity(
+                &runtime,
+                &world,
+                &json!({"capability_id":name,"read_only":true,"arguments":args}),
+            )
+            .unwrap();
+            let direct = local_read(&runtime, &world, name, &args, binding);
+            let supervised = local_observed_read(&runtime, &world, name, &args, binding);
+            assert_eq!(
+                direct.as_ref(),
+                supervised.as_ref().map(|v| &v["data"]),
+                "{name}"
+            );
+            assert_eq!(direct.as_ref(), shared.get("data"), "{name}");
+            if let Some(value) = direct {
+                assert_eq!(value.as_object().unwrap().len(), 2, "{name}");
+                assert!(value["data"].is_object());
+                assert_eq!(shared["observation"], supervised.unwrap()["observation"]);
+            } else {
+                panic!("unexpected call failure for {name}");
+            }
+            assert!(local_read(&runtime, &world, name, &json!({"extra":1}), binding).is_none());
+        }
         for name in [
             "query_f14_display_status",
             "list_f14_navigation_points",
@@ -904,7 +1020,7 @@ mod tests {
                 json!({}),
             )
             .await;
-            assert_eq!(before["steering"]["destination"], "WAY PT 1");
+            assert_eq!(before["data"]["steering"]["destination"], "WAY PT 1");
             assert!(
                 queued_commands.try_recv().is_err(),
                 "read must not send a command"
@@ -951,7 +1067,7 @@ mod tests {
             )
             .await;
             assert_eq!(
-                before_observation["steering"]["destination"], "WAY PT 1",
+                before_observation["data"]["steering"]["destination"], "WAY PT 1",
                 "queue receipt must not change observation"
             );
             observe_steering(&mut *world.write().await, 1);
@@ -963,7 +1079,7 @@ mod tests {
                 json!({}),
             )
             .await;
-            assert_eq!(after["steering"]["destination"], "WAY PT 2");
+            assert_eq!(after["data"]["steering"]["destination"], "WAY PT 2");
             for action in ["start", "abort"] {
                 let result = tool_call(
                     binary,
@@ -1072,7 +1188,18 @@ mod tests {
         )
         .await;
         assert_eq!(read_status, 200);
-        assert_eq!(readout, result["checklist"]);
+        assert_eq!(
+            readout["data"]["current_step"],
+            result["checklist"]["current_step"]
+        );
+        assert_eq!(
+            readout["data"]["step_index"],
+            result["checklist"]["step_index"]
+        );
+        assert_eq!(
+            readout["data"]["session_id"],
+            result["checklist"]["session_id"]
+        );
         let (status, observed) = request(addr, "POST", "/v1/tools/call",
             json!({"name":"query_checklist_status","arguments":{},"binding":binding,"include_observation":true})).await;
         assert_eq!(status, 200);
@@ -1109,10 +1236,11 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        assert_eq!(readout["status"], "inactive");
-        for key in ["session_id", "checklist_id", "current_step", "step_index"] {
-            assert!(readout[key].is_null());
-        }
+        assert_eq!(
+            readout,
+            json!({"status":"current","data":{"status":"inactive"}})
+        );
+
         world
             .write()
             .await

@@ -247,7 +247,11 @@ fn reduce_at(
                     if current_mission
                         && envelope.player_epoch.as_deref() == model.context.player_epoch() =>
                 {
-                    model.observe_mission_clock(telemetry.mission_start_s, telemetry.model_time_s);
+                    model.observe_mission_clock_at(
+                        telemetry.mission_start_s,
+                        telemetry.model_time_s,
+                        at.instant,
+                    );
                     if model.context.accepts_capture(
                         envelope.epoch.as_deref(),
                         envelope.player_epoch.as_deref(),
@@ -1013,7 +1017,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             result["output"]["data"],
-            json!({"status":"current","display":"00:00:01"})
+            json!({"status":"partial","data":{"elapsed":2.0}})
         );
         let proof = &result["output"]["observation"];
         assert_eq!(proof["context_scope_id"], first["context_scope_id"]);

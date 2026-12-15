@@ -68,5 +68,5 @@ pub(super) fn read(world: &WorldModel, name: &str, arguments: &Value) -> Option<
         return None;
     }
     let request: QueryRequest = serde_json::from_value(request).ok()?;
-    serde_json::to_value(kiki_api::server::query_context(world, request)).ok()
+    super::projection::page(kiki_api::server::query_context(world, request), arguments)
 }

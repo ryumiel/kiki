@@ -1,0 +1,245 @@
+//! Public query results. Transport evidence stays on the enclosing observed read.
+use kiki_api::world_model::LuaSamples;
+use kiki_core::mission_context::QueryResult;
+use serde_json::{json, Value};
+
+fn prune(value: &mut Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Object(fields) => {
+            fields.retain(|_, v| prune(v));
+            !fields.is_empty()
+        }
+        Value::Array(items) => {
+            items.retain_mut(prune);
+            true
+        }
+        _ => true,
+    }
+}
+
+pub(super) fn result(mut data: Value, complete: bool, expired: bool) -> Value {
+    let status = if !prune(&mut data) {
+        return json!({"status":if expired {"stale"} else {"unavailable"},"data":{}});
+    } else if complete {
+        "current"
+    } else {
+        "partial"
+    };
+    json!({"status":status,"data":data})
+}
+
+pub(super) fn clock(sample: Result<LuaSamples, &str>) -> Value {
+    let s = match sample {
+        Ok(s) => s,
+        Err(reason) => return result(json!({}), false, reason == "stale"),
+    };
+    let data = json!({"elapsed":s.elapsed_s.value,"local_date":s.local_date.value,
+        "local":s.local_time.value,"zulu_date":s.utc_date.value,"zulu":s.utc_time.value});
+    let complete = data.as_object().unwrap().values().all(|v| !v.is_null());
+    result(data, complete, false)
+}
+
+pub(super) fn page(page: QueryResult, args: &Value) -> Option<Value> {
+    if page.error.is_some() {
+        return None;
+    }
+    match page.status.as_str() {
+        "unavailable" | "stale" => return Some(result(json!({}), false, page.status == "stale")),
+        "ok" | "partial" | "no_match" => {}
+        _ => return None,
+    }
+    let mut data = page.data?;
+    let mut complete =
+        page.status != "partial" && page.omitted_count == 0 && page.next_cursor.is_none();
+    match data["kind"].as_str()? {
+        "mission" if data["section"] == "summary" => {
+            complete &= ["title", "theatre", "multiplayer"]
+                .iter()
+                .all(|k| !data[*k].is_null());
+        }
+        "navigation" if args["select"] == "ownship" => {
+            let own = &data["ownship"];
+            data = json!({"kind":"navigation","ownship":{"position":own["position"],"magnetic_heading_deg":own["magnetic_heading_deg"]}});
+        }
+        "navigation" if args["select"] == "references" => {
+            data.as_object_mut()?.remove("geometry");
+        }
+        "radio"
+            if data["records"].as_array().is_some_and(Vec::is_empty)
+                && data["coverage"].as_array().is_some_and(|v| !v.is_empty()) =>
+        {
+            return Some(result(json!({}), false, false));
+        }
+        "cockpit" => {
+            let rows = data["readings"].as_array()?;
+            if !rows.is_empty() && rows.iter().all(|r| r["value"].is_null()) {
+                return Some(result(json!({}), false, false));
+            }
+            complete &= rows.iter().all(|r| !r["value"].is_null());
+        }
+        _ => {}
+    }
+    data["limitations"] = json!(page.limitations);
+    data["omitted_count"] = json!(page.omitted_count);
+    data["next_cursor"] = json!(page.next_cursor);
+    Some(result(data, complete, false))
+}
+
+pub(super) fn display(data: Value) -> Value {
+    let available = |group: &Value| {
+        matches!(
+            group["availability"].as_str(),
+            Some("available" | "all_off")
+        )
+    };
+    let count = data
+        .as_object()
+        .unwrap()
+        .values()
+        .filter(|g| available(g))
+        .count();
+    if count == 0 {
+        return result(json!({}), false, false);
+    }
+    result(data, count == 2, false)
+}
+
+pub(super) fn points(data: Value) -> Value {
+    if data["availability"] != "available" {
+        return result(json!({}), false, false);
+    }
+    let complete = data["cockpit_readout_availability"] == "available"
+        && data["slots"].as_array().is_some_and(|slots| {
+            slots.iter().all(|s| {
+                matches!(
+                    s["mission"]["availability"].as_str(),
+                    Some("available" | "absent")
+                ) && !s["cockpit"]["state_observed_at_ms"].is_null()
+            })
+        });
+    result(data, complete, false)
+}
+
+pub(super) fn navigation(mut data: Value) -> Value {
+    let ins = &data["ins"];
+    let numbers = ["selector", "ready", "stby"].map(|k| ins[k]["value"].is_number());
+    let entry = data["jester_entry"]["latest_observation"].is_object();
+    let steering = &data["steering"];
+    let fields = [
+        "source_observed_at_ms",
+        "destination_observed_at_ms",
+        "distance",
+        "tas",
+        "gs",
+        "wind_speed",
+        "wind_direction",
+        "arrival",
+        "estimate",
+        "tacan",
+    ]
+    .map(|k| !steering[k].is_null());
+    let complete = numbers.iter().all(|v| *v) && entry && fields.iter().all(|v| *v);
+    if !numbers.contains(&true) && ins["tid_mode_observed_at"].is_null() {
+        data["ins"] = Value::Null;
+    }
+    if !entry {
+        data["jester_entry"] = Value::Null;
+    }
+    if !fields.contains(&true) {
+        data["steering"] = Value::Null;
+    }
+    result(data, complete, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qualified_clock_examples_match_rio() {
+        let rows: Vec<Value> =
+            serde_json::from_str(include_str!("../../../../test-data/core-query-clock.json"))
+                .unwrap();
+        for row in rows {
+            use chrono::Datelike;
+            let mut world = kiki_api::world_model::WorldModel::default();
+            world.producer_context_enabled = true;
+            world.context.active("run", Some("seat"));
+            let mut lua = kiki_core::context_v2::LuaSnapshot::default();
+            if row["expired"] == true {
+                lua.updated_at =
+                    Some(std::time::Instant::now() - std::time::Duration::from_secs(30));
+            }
+            let input = kiki_api::world_model::MissionClockInput {
+                elapsed_s: row["elapsed"]
+                    .as_f64()
+                    .or_else(|| (row["expired"] == true).then_some(1.0)),
+                local_start_s: row["local_start"].as_f64(),
+                start_date: row["date"].as_str().map(|s| {
+                    let d = s.parse::<chrono::NaiveDate>().unwrap();
+                    (d.year(), d.month(), d.day())
+                }),
+                local_minus_utc_s: row["offset"].as_i64().map(|v| v as i32),
+                ..Default::default()
+            };
+            world.update_from_associated_lua_with_clock(&lua, input);
+            assert_eq!(clock(world.query_clock_sample()), row["result"]);
+        }
+    }
+
+    fn sample(status: &str, data: Value) -> QueryResult {
+        let world = kiki_api::world_model::WorldModel::default();
+        QueryResult {
+            version: 1,
+            call_id: "private".into(),
+            binding: world.context.lifecycle.binding(),
+            observation_id: "proof".into(),
+            status: status.into(),
+            error: None,
+            data: Some(data),
+            limitations: vec![],
+            omitted_count: 0,
+            next_cursor: None,
+        }
+    }
+
+    #[test]
+    fn selection_and_page_coverage_do_not_depend_on_bookkeeping() {
+        let cockpit=page(sample("ok",json!({"kind":"cockpit","readings":[{"value":false},{"value":0},{"value":null,"quality":"unobserved"}],"candidates":[]})),&json!({})).unwrap();
+        assert_eq!(
+            cockpit,
+            json!({"status":"partial","data":{"kind":"cockpit","readings":[{"value":false},{"value":0},{"quality":"unobserved"}],"candidates":[],"limitations":[],"omitted_count":0}})
+        );
+        let radio = page(
+            sample("no_match", json!({"kind":"radio","records":[]})),
+            &json!({}),
+        )
+        .unwrap();
+        assert_eq!(radio["status"], "current");
+        assert_eq!(radio["data"]["records"], json!([]));
+        let mission=page(sample("ok",json!({"kind":"mission","section":"summary","title":null,"theatre":"test","multiplayer":false})),&json!({})).unwrap();
+        assert_eq!(mission["status"], "partial");
+        assert_eq!(mission["data"]["multiplayer"], false);
+        assert!(mission["data"].get("title").is_none());
+        let mut text = sample(
+            "no_match",
+            json!({"kind":"mission","section":"briefing","excerpt":"","byte_offset":0,"excerpt_complete":true}),
+        );
+        text.limitations.push("absent or empty".into());
+        let empty = page(text.clone(), &json!({})).unwrap();
+        assert_eq!(empty["status"], "current");
+        assert_eq!(empty["data"]["excerpt"], "");
+        assert_eq!(empty["data"]["limitations"][0], "absent or empty");
+        text.status = "partial".into();
+        text.data.as_mut().unwrap()["excerpt_complete"] = json!(false);
+        text.next_cursor = Some("next".into());
+        text.omitted_count = 1;
+        let first = page(text.clone(), &json!({})).unwrap();
+        assert_eq!(first["status"], "partial");
+        assert_eq!(first["data"]["next_cursor"], "next");
+        assert_eq!(first["data"]["excerpt_complete"], false);
+        text.error = Some("cursor_expired".into());
+        assert!(page(text, &json!({})).is_none());
+    }
+}

@@ -43,34 +43,32 @@ func TestCLIReadsAndActionOutcomesFromSimulatedCore(t *testing.T) {
 			}
 
 			flight := run("query_flight_state")
-			summary := flight["summary"].(map[string]any)
-			for _, field := range []string{"power_state", "airborne", "phase", "phase_confidence"} {
-				if value, exists := summary[field]; !exists || value != nil {
-					t.Fatalf("%s: missing evidence must be null, got %v", field, value)
-				}
-			}
-			readings := flight["readings"].(map[string]any)
+			data := flight["data"].(object)
 			if scenario == "stale" {
-				if flight["status"] != "unavailable" || len(readings) != 0 {
+				if flight["status"] != "stale" || len(data) != 0 {
 					t.Fatal(flight)
 				}
 				return
 			}
-			if flight["status"] != "current" || len(readings["radios"].([]any)) != 1 {
+			if _, present := data["summary"]; present {
+				t.Fatalf("unverified summary: %v", data)
+			}
+			readings := data["readings"].(object)
+			if flight["status"] != "partial" || len(readings["radios"].([]any)) != 1 {
 				t.Fatal(flight)
 			}
 
 			before := run("query_f14_navigation_status")
-			steeringBefore := before["steering"]
+			steeringBefore := before["data"].(object)["steering"]
 			action := run("execute_jester", "--args", `{"intent":"JESTER.NAV_WPT_NEXT"}`)
 			if action["outcome"] != "blocked" || action["blocked_reason"] != "NOT_IMPLEMENTED" {
 				t.Fatal(action)
 			}
 			after := run("query_f14_navigation_status")
-			if !reflect.DeepEqual(steeringBefore, after["steering"]) {
+			if !reflect.DeepEqual(steeringBefore, after["data"].(object)["steering"]) {
 				t.Fatal("blocked simulation changed observed steering")
 			}
-			steering := after["steering"].(map[string]any)
+			steering, _ := after["data"].(object)["steering"].(object)
 			if steering["destination"] != nil || steering["source"] != nil {
 				t.Fatal("simulated fixture should not invent observed steering")
 			}

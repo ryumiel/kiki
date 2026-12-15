@@ -95,7 +95,70 @@ pub(super) struct LuaCapture {
     samples: LuaSamples,
 }
 
+/// An associated capture supersedes the mission-only sample, including on expiry.
+#[derive(Clone, Debug)]
+pub(super) enum QueryClock {
+    Mission(Option<(f64, Instant)>),
+    Associated,
+}
+
+impl Default for QueryClock {
+    fn default() -> Self {
+        Self::Mission(None)
+    }
+}
+
 impl WorldModel {
+    /// Read the qualified clock without substituting processing time or old calendar fields.
+    pub fn query_clock_sample(&self) -> Result<LuaSamples, &'static str> {
+        match self.query_clock {
+            QueryClock::Mission(None) => Err("unavailable"),
+            QueryClock::Mission(Some((seconds, at))) => {
+                if at.elapsed()
+                    > Duration::from_secs(kiki_core::world_model_types::SOURCE_STALE_AFTER_SECS)
+                {
+                    return Err("stale");
+                }
+                Ok(LuaSamples {
+                    elapsed_s: Observed {
+                        value: Some(seconds),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+            }
+            QueryClock::Associated => {
+                let capture = self.lua_capture.as_ref().ok_or("unavailable")?;
+                if capture.samples.elapsed_s.value.is_none()
+                    || !capture
+                        .binding
+                        .player_matches(&self.context.lifecycle.binding())
+                {
+                    return Err("unavailable");
+                }
+                if capture.receipt.realtime_stale() {
+                    return Err("stale");
+                }
+                self.lua_samples().copied().ok_or("unavailable")
+            }
+        }
+    }
+
+    pub(super) fn query_clock_validity(&self) -> String {
+        match self.query_clock_sample() {
+            Err(status) => status.into(),
+            Ok(s) => format!(
+                "{}:{}:{}:{}:{}:{}",
+                s.source_generation,
+                s.elapsed_s.continuity,
+                s.local_date.continuity,
+                s.local_time.continuity,
+                s.utc_date.continuity,
+                s.utc_time.continuity
+            ),
+        }
+    }
+
     pub(super) fn capture_lua_samples(
         &mut self,
         clock: MissionClockInput,
@@ -176,6 +239,7 @@ impl WorldModel {
         let (date, time) = split(true);
         samples.utc_date.record(date, elapsed);
         samples.utc_time.record(time, elapsed);
+        self.query_clock = QueryClock::Associated;
         self.lua_capture = Some(LuaCapture {
             receipt,
             binding,

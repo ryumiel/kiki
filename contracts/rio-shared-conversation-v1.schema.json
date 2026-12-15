@@ -4,6 +4,22 @@
   "title": "Kiki Rio protected shared conversation extension",
   "description": "Initial exchange and additional NDJSON messages for the +conversation/1 ALPN modes. Pairing and voice media messages have their own contracts.",
   "definitions": {
+    "core_query_result": {
+      "type": "object",
+      "required": ["status", "data"],
+      "additionalProperties": false,
+      "properties": {
+        "status": { "enum": ["current", "partial", "stale", "unavailable"] },
+        "data": { "type": "object" }
+      },
+      "if": { "properties": { "status": { "enum": ["current", "partial"] } } },
+      "then": {
+        "properties": { "data": { "type": "object", "minProperties": 1 } }
+      },
+      "else": {
+        "properties": { "data": { "type": "object", "maxProperties": 0 } }
+      }
+    },
     "client": {
       "oneOf": [
         { "$ref": "#/definitions/feedback_request" },
@@ -3595,6 +3611,15 @@
             },
             "output": {
               "type": "object",
+              "dependencies": {
+                "observation": {
+                  "type": "object",
+                  "required": ["data"],
+                  "properties": {
+                    "data": { "$ref": "#/definitions/core_query_result" }
+                  }
+                }
+              },
               "properties": {
                 "observation": {
                   "type": "object",

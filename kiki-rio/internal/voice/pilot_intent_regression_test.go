@@ -215,7 +215,7 @@ func pilotSharedSteering(t *testing.T, scenario string) {
 		if read["capability_id"] != "query_f14_navigation_status" || read["read_only"] != true {
 			t.Fatalf("steering question sent a mutation: %v", read)
 		}
-		p.send(object{"type": coreRelayResult, "provider_id": read["provider_id"], "publication_id": read["publication_id"], "call_id": read["call_id"], "conversation_id": read["conversation_id"], "result": "executed", "observation_validity": object{"flight": "2"}, "output": object{"data": object{"destination": "WAY PT 1"}, "observation": object{"binding": binding, "scopes": object{"flight": "2"}}}})
+		p.send(object{"type": coreRelayResult, "provider_id": read["provider_id"], "publication_id": read["publication_id"], "call_id": read["call_id"], "conversation_id": read["conversation_id"], "result": "executed", "observation_validity": object{"flight": "2"}, "output": object{"data": object{"status": "partial", "data": object{"steering": object{"destination": "WAY PT 1"}}}, "observation": object{"binding": binding, "scopes": object{"flight": "2"}}}})
 		item := f.wsCommand("conversation.item.create")["item"].(object)
 		if !strings.Contains(item["output"].(string), "WAY PT 1") {
 			t.Fatalf("current steering observation missing: %v", item)
@@ -254,7 +254,7 @@ func pilotSharedSteering(t *testing.T, scenario string) {
 	if read["capability_id"] != "query_f14_navigation_status" || read["read_only"] != true {
 		t.Fatalf("the post-action read was not sent independently: %v", read)
 	}
-	p.send(object{"type": coreRelayResult, "provider_id": read["provider_id"], "publication_id": read["publication_id"], "call_id": read["call_id"], "conversation_id": read["conversation_id"], "result": "executed", "output": object{"data": object{"destination": "WAY PT 2"}, "observation": object{"binding": binding, "scopes": object{"flight": "1"}}}})
+	p.send(object{"type": coreRelayResult, "provider_id": read["provider_id"], "publication_id": read["publication_id"], "call_id": read["call_id"], "conversation_id": read["conversation_id"], "result": "executed", "output": object{"data": object{"status": "partial", "data": object{"steering": object{"destination": "WAY PT 2"}}}, "observation": object{"binding": binding, "scopes": object{"flight": "1"}}}})
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	if !strings.Contains(item["output"].(string), "WAY PT 2") {
 		t.Fatalf("steering observation missing: %v", item)
@@ -319,7 +319,7 @@ func pilotSupervisedSteering(t *testing.T, scenario string) {
 			if actions.Load() != 0 {
 				destination = "WAY PT 2"
 			}
-			_ = json.NewEncoder(w).Encode(object{"data": object{"destination": destination}, "observation": object{"binding": snapshot["binding"], "scopes": object{"flight": "1"}}})
+			_ = json.NewEncoder(w).Encode(object{"data": object{"status": "partial", "data": object{"steering": object{"destination": destination}}}, "observation": object{"binding": snapshot["binding"], "scopes": object{"flight": "1"}}})
 		case "/":
 			ws, err := websocket.Accept(w, r, nil)
 			if err != nil {
@@ -459,7 +459,7 @@ func TestPilotNarrationInterruptionPreservesChecklist(t *testing.T) {
 			if request.Name == "query_checklist_status" {
 				queries.Add(1)
 				id, current := item()
-				json.NewEncoder(w).Encode(object{"data": object{"status": "active", "checklist_id": id, "current_step": current}, "observation": object{"binding": snapshot["binding"], "scopes": object{"flight": "1"}}})
+				json.NewEncoder(w).Encode(object{"data": object{"status": "current", "data": object{"status": "active", "checklist_id": id, "current_step": current}}, "observation": object{"binding": snapshot["binding"], "scopes": object{"flight": "1"}}})
 				return
 			}
 			if request.Name != "execute_checklist" || request.Arguments["action"] != "abort" {
@@ -535,7 +535,7 @@ func TestPilotNarrationInterruptionPreservesChecklist(t *testing.T) {
 	token := resume["metadata"].(object)["turn"].(string)
 	proposeDCSTool(f, token, "resume", "query_checklist_status", "{}")
 	result := settleDCSTool(f, p, op, "resume", "Check flaps")
-	if result["current_step"] != "Check flaps" || queries.Load() != 1 {
+	if result["data"].(object)["current_step"] != "Check flaps" || queries.Load() != 1 {
 		t.Fatalf("expected fresh read: %v", result)
 	}
 	if id, current := item(); id != "CHK.LANDING" || current != "Check flaps" || mutations.Load() != 0 {
