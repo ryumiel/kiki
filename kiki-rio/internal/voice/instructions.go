@@ -78,6 +78,15 @@ func (ref instructionRef) valid() bool {
 }
 
 func (r *memoryRegistry) instructionSource(activity string, ref instructionRef) (*memorySource, string) {
+	src, target := r.instructionBinding(activity, ref)
+	if src == nil || !slices.Contains(src.InstructionTargets, target) {
+		return nil, ""
+	}
+	return src, target
+}
+
+// A previously admitted designation survives removal of its use grant.
+func (r *memoryRegistry) instructionBinding(activity string, ref instructionRef) (*memorySource, string) {
 	if !ref.valid() || (activity == "" || activity == "dcs") && ref.Role != "assistant" {
 		return nil, ""
 	}
@@ -95,7 +104,7 @@ func (r *memoryRegistry) instructionSource(activity string, ref instructionRef) 
 			}
 		}
 		target, err := s.instructionTarget(ref)
-		if err == nil && slices.Contains(s.InstructionTargets, target) {
+		if err == nil {
 			return s, target
 		}
 	}
@@ -128,7 +137,7 @@ func (r *memoryRegistry) designateFor(owner, activity string, refs []instruction
 		s, target := r.instructionSource(activity, ref)
 		if s == nil {
 			for _, d := range current[owner] {
-				if d.instructionRef == ref && r.suspendedDesignation(activity, d) && !slices.Contains(admitted, d) {
+				if d.instructionRef == ref && r.retainedDesignation(activity, d) && !slices.Contains(admitted, d) {
 					admitted = append(admitted, d)
 				}
 			}
@@ -150,9 +159,12 @@ func (r *memoryRegistry) designateFor(owner, activity string, refs []instruction
 	return r.publishDesignations(current, next)
 }
 
-func (r *memoryRegistry) suspendedDesignation(activity string, d instructionDesignation) bool {
+func (r *memoryRegistry) retainedDesignation(activity string, d instructionDesignation) bool {
+	if src, target := r.instructionBinding(activity, d.instructionRef); src != nil {
+		return target == d.Target
+	}
 	for _, s := range r.Sources {
-		if s.ID == d.Source && s.Kind == "git" && s.Activity == activity && slices.Contains(s.InstructionTargets, d.Target) && !s.readable() {
+		if s.ID == d.Source && s.Kind == "git" && s.Activity == activity && !s.readable() {
 			return true
 		}
 	}
@@ -174,7 +186,7 @@ func (r *memoryRegistry) restoreDesignations() error {
 			if owner == "" && !slices.Contains(r.GeneralInstructions, d.instructionRef) {
 				continue
 			}
-			if s, target := r.instructionSource(activity, d.instructionRef); s != nil && d.Target == target || r.suspendedDesignation(activity, d) {
+			if r.retainedDesignation(activity, d) {
 				next[owner] = append(next[owner], d)
 			}
 		}

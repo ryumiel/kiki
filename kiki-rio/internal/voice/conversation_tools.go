@@ -87,7 +87,8 @@ func (s *voiceService) finishQuietConversationTool(g *generation, call *calls.Ca
 		p, op := g.origin, s.operation
 		op.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerProgramReceipt, turn: g.token},
-			dispatch:         &providerDispatch{},
+			dispatch:         &providerDispatch{inherited: g.memoryContext},
+			route:            g.dcs.providerRoute(),
 			rioResult:        &realtimeToolReply{callID: call.Native().Call, output: result},
 		}
 		s.finishGeneration()

@@ -240,6 +240,18 @@ func (a providerAction) instructionsForTurn() *instructionSet {
 	return nil
 }
 
+// Inherited history can constrain a write without supplying instructions
+// to a different Activity or restoring a prior role.
+func (a providerAction) deliveryInstructions() *instructionSet {
+	if set := a.instructionsForTurn(); set != nil {
+		return set
+	}
+	if a.dispatch != nil && a.dispatch.inherited != nil {
+		return a.dispatch.inherited.guidance
+	}
+	return nil
+}
+
 func (a providerAction) memoryValid() bool {
 	if t, ok := a.route.(*dcsTurn); ok && !t.guidance.valid() {
 		return false
@@ -249,7 +261,21 @@ func (a providerAction) memoryValid() bool {
 
 // A preceding transport operation may have waited for a remote receipt.
 func (a providerAction) deliveryValid(ctx context.Context) bool {
-	return a.memoryValid() && a.instructionsForTurn().verify(ctx)
+	return a.memoryValid() && a.deliveryInstructions().verify(ctx) && a.memoryValid()
+}
+
+// Rejected before socket I/O. The transport is still usable.
+var errTurnRetired = fmt.Errorf("turn authorization expired: %w", context.Canceled)
+
+func (p *realtimeProvider) writeTurnMessage(ctx context.Context, a providerAction, message object) error {
+	raw, err := json.Marshal(message)
+	if err != nil {
+		return err
+	}
+	if !a.deliveryValid(ctx) {
+		return errTurnRetired
+	}
+	return p.conn.Write(ctx, websocket.MessageText, raw)
 }
 
 func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) error {
@@ -268,9 +294,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			return nil
 		}
 		if a.rioResult != nil {
-			return p.writeToolReply(ctx, a.rioResult)
+			return p.writeToolReply(ctx, a, a.rioResult)
 		}
-		return p.writeToolReply(ctx, &realtimeToolReply{callID: a.programReceipt, output: object{"result": "proposal_only"}})
+		return p.writeToolReply(ctx, a, &realtimeToolReply{callID: a.programReceipt, output: object{"result": "proposal_only"}})
 	}
 	route := a.route
 	if !a.memoryValid() {
@@ -402,7 +428,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		return nil
 	}
 	dcs, _ := route.(*dcsTurn)
-	if !a.instructionsForTurn().verify(ctx) {
+	if !a.deliveryInstructions().verify(ctx) {
 		return context.Canceled
 	}
 	if dcs != nil && dcs.base != nil && !dcs.base.author.active() {
@@ -432,7 +458,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		if a.kind == providerCommit {
 			revision, message := route.contextUpdate(p.contextRevision)
 			if message != "" {
-				if err := writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.create", "item": object{
+				if err := p.writeTurnMessage(ctx, a, object{"type": "conversation.item.create", "item": object{
 					"type": "message", "role": "system", "content": []object{{"type": "input_text", "text": message}},
 				}}); err != nil {
 					return err
@@ -452,12 +478,12 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				updateErr = p.configureGrokTurn(ctx, eventID, a, definition)
 			} else {
 				if instructions, ok := route.sessionInstructions(); ok {
-					updateErr = writeJSONMessage(ctx, p.conn, object{"type": "session.update", "event_id": eventID,
+					updateErr = p.writeTurnMessage(ctx, a, object{"type": "session.update", "event_id": eventID,
 						"session": object{"type": "realtime", "instructions": instructions}})
 				}
 			}
 			if updateErr != nil {
-				if updateErr != errGrokConfigurationRetired {
+				if updateErr != errTurnRetired {
 					p.close()
 				}
 				return updateErr
@@ -486,7 +512,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			if p.grok {
 				eventID := "rio-dcs-continuation-" + dcsTurnSequenceID(a.turn, create.sequence)
 				if err := p.configureGrokTurn(resultCtx, eventID, a, create.definition(a)); err != nil {
-					if err != errGrokConfigurationRetired {
+					if err != errTurnRetired {
 						p.close()
 					}
 					return err
@@ -497,13 +523,12 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				return err
 			}
 			outputID := dcsResultItemPrefix + dcsTurnSequenceID(a.turn, create.sequence)
-			if !a.deliveryValid(resultCtx) {
-				return context.Canceled
-			}
-			if err := writeJSONMessage(resultCtx, p.conn, object{"type": "conversation.item.create", "item": object{
+			if err := p.writeTurnMessage(resultCtx, a, object{"type": "conversation.item.create", "item": object{
 				"type": "function_call_output", "id": outputID, "call_id": a.tool.Native().Call, "output": string(result),
 			}}); err != nil {
-				p.close()
+				if err != errTurnRetired {
+					p.close()
+				}
 				return err
 			}
 			if resultScope == scopedReadResult && p.observeReadContexts != nil {
@@ -551,7 +576,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		return err
 	}
 	if a.clockResult != nil {
-		if err := p.writeToolReply(ctx, a.clockResult); err != nil {
+		if err := p.writeToolReply(ctx, a, a.clockResult); err != nil {
 			return err
 		}
 	}
@@ -559,7 +584,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		if !a.memoryValid() {
 			return context.Canceled
 		}
-		if err := p.writeToolReply(ctx, a.rioResult); err != nil {
+		if err := p.writeToolReply(ctx, a, a.rioResult); err != nil {
 			return err
 		}
 		if a.memory != nil && a.memory.scope.activity != "" {

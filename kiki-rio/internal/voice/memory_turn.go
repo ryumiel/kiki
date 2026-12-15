@@ -464,6 +464,9 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 		return
 	}
 	if !t.bindSources() {
+		if s.settleInstructionTurn(t.scope.guidance, g.token) {
+			return
+		}
 		s.lose()
 		return
 	}
@@ -573,7 +576,13 @@ func (s *voiceService) watchMemoryTicks(r *memoryRegistry, ticks <-chan time.Tim
 		case <-ticks:
 			if !r.current() {
 				next, err := reloadMemory(s.ctx, r.config, r)
-				if err == nil && next.current() {
+				if next != nil && (err != nil || !next.current()) {
+					// Never install incomplete exclusions. Still report an observed denial
+					// even if a subsequent registry already grants access again.
+					if !s.post(s.ctx, instructionPolicyObserved{next}) {
+						return
+					}
+				} else if err == nil {
 					if !s.post(s.ctx, next) {
 						return
 					}
@@ -594,7 +603,7 @@ func reloadMemory(ctx context.Context, name string, old *memoryRegistry) (*memor
 	}
 	r.initializeBaselines(ctx, old)
 	if err := r.restoreDesignations(); err != nil {
-		return nil, err
+		return r, err
 	}
 	return r, nil
 }

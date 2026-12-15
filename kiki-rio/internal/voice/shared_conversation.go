@@ -165,7 +165,7 @@ func (s *voiceService) restartShared(requester *voiceAttachment, c command) erro
 	shared := &s.shared
 	result := "stale"
 	if c.data["conversation_id"] == shared.id {
-		s.restartConversation()
+		s.transitionConversation(explicitRestart)
 		result = "ok"
 	}
 	if _, attached := s.peers[requester]; !attached {
@@ -295,15 +295,22 @@ func (h workingHistory) restore(ctx context.Context, p *realtimeProvider) error 
 	if ctx.Err() != nil || !h.scope.valid() {
 		return context.Canceled
 	}
-	return writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.create", "item": object{
+	return p.writeTurnMessage(ctx, providerAction{dispatch: &providerDispatch{inherited: h.scope}}, object{"type": "conversation.item.create", "item": object{
 		"type": "message", "role": "user", "content": []object{{"type": "input_text", "text": h.text}},
 	}})
 }
 
-func (s *voiceService) restartConversation() {
+type conversationTransition uint8
+
+const (
+	renewConversation conversationTransition = iota
+	explicitRestart
+)
+
+func (s *voiceService) transitionConversation(reason conversationTransition) {
 	s.generalAdmitted = false
-	s.pausedGeneral.retire()
-	s.pausedGeneral = nil
+	s.generalVersion.retire()
+	s.generalVersion = nil
 	s.retirePrivateTasks(nil)
 	for peer := range s.peers {
 		if peer.feedback != nil {
@@ -313,7 +320,7 @@ func (s *voiceService) restartConversation() {
 	if d := s.baseDefinition; d != nil {
 		s.retireBaseDefinition(d.author)
 	}
-	if s.guidance != nil && s.guidance.activity == "dcs" {
+	if reason == renewConversation && s.activities.selection.id == "dcs" {
 		s.expireMemoryActivity()
 		for peer := range s.peers {
 			if relay := peer.coreRelay; relay != nil {

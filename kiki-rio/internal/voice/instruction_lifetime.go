@@ -9,16 +9,13 @@ func (s *voiceService) ensureGeneralInstructions() bool {
 	if s.guidance != nil {
 		return s.guidance.activity == "" && s.guidance.valid()
 	}
-	if paused := s.pausedGeneral; paused != nil {
-		if !paused.valid() {
-			s.restartConversation()
-			return false
-		}
-		s.guidance, s.pausedGeneral = paused, nil
-		return true
-	}
 	if s.generalAdmitted || s.memory == nil {
 		s.generalAdmitted = true
+		if !s.generalVersion.valid() {
+			s.rejectGeneralVersion()
+			return false
+		}
+		s.guidance = s.generalVersion.delivery()
 		return true
 	}
 	set, err := s.memory.loadInstructions(s.ctx, "", s.memory.GeneralInstructions)
@@ -27,7 +24,8 @@ func (s *voiceService) ensureGeneralInstructions() bool {
 		return false
 	}
 	s.generalAdmitted = true
-	s.guidance = set
+	s.generalVersion = set
+	s.guidance = set.delivery()
 	return true
 }
 
@@ -49,31 +47,73 @@ func sameInstructionRefs(set *instructionSet, refs []instructionRef) bool {
 	return slices.Equal(current, unique)
 }
 
+// The conversation owns an immutable version, including empty admission.
+// Each activation gets its own one-way cancellation flag. A completed
+// exchange depends on the version, never on the old activation's flag.
+func (set *instructionSet) delivery() *instructionSet {
+	if set == nil {
+		return nil
+	}
+	return &instructionSet{activity: set.activity, refs: set.refs, pins: set.pins, text: set.text}
+}
+
+func (m *memoryScope) generalSnapshot(set *instructionSet) *memoryScope {
+	next := &memoryScope{registry: m.registry, guidance: set}
+	next.documents.Store(m.documents.Load())
+	next.references.Store(m.references.Load())
+	next.targets.Store(m.targets.Load())
+	next.expired.Store(m.expired.Load())
+	return next
+}
+
+func (s *voiceService) completedMemory(m *memoryScope) *memoryScope {
+	if m != nil && m.activity == "" && m.guidance != nil && m.guidance == s.guidance && m.valid() && s.generalVersion != nil {
+		return m.generalSnapshot(s.generalVersion)
+	}
+	return m
+}
+
 func (s *voiceService) replaceInstructions(next *instructionSet) {
 	if old := s.guidance; old != nil && old != next {
-		if old.activity == "" {
-			// Fence old writes but retain this conversation's exact pins on return.
-			s.pausedGeneral = &instructionSet{refs: old.refs, pins: old.pins, text: old.text}
-		}
-		old.retire()
-		s.clearInstructionSession()
 		if op := s.operation; op != nil && old.activity == "" {
-			// Keep the ordinary document fences for items still in provider history.
-			// Do not mutate the scope already held by queued General writes.
-			if prior := op.generalMemory; prior != nil && prior.guidance == old {
-				retained := &memoryScope{registry: prior.registry}
-				retained.documents.Store(prior.documents.Load())
-				retained.references.Store(prior.references.Load())
-				retained.targets.Store(prior.targets.Load())
-				retained.expired.Store(prior.expired.Load())
-				op.generalMemory = retained
-			}
+			op.generalMemory = s.completedMemory(op.generalMemory)
 			if op.memoryContext != nil && op.memoryContext.guidance == old {
 				op.memoryContext = op.generalMemory
 			}
 		}
+		old.retire()
+		s.clearInstructionSession()
 	}
 	s.guidance = next
+}
+
+// A delayed write, lookup or provider event belongs to its originating
+// admission. Only a current loss can withdraw the selected scope.
+func (s *voiceService) settleInstructionTurn(set *instructionSet, turn uint64) bool {
+	if set == nil || set.valid() {
+		return false
+	}
+	if set == s.guidance {
+		s.rejectInstructionWrite()
+		return true
+	}
+	if g := s.generation; g != nil && g.token == turn {
+		s.finishGeneration()
+	}
+	if in := s.input; in != nil && in.token == turn {
+		if in.transition == providerCommit {
+			s.rejectUnsentCommit(in)
+		} else {
+			s.retireInput(in.origin, true)
+		}
+	}
+	return true
+}
+
+func (s *voiceService) rejectGeneralVersion() {
+	if s.memory == nil || s.memory.current() {
+		s.transitionConversation(renewConversation)
+	}
 }
 
 // Serialize the reset behind already claimed writes and before the next turn.
@@ -115,32 +155,126 @@ func (s *voiceService) withdrawInstructions() {
 	}
 	log.Printf("ending Activity %q: required instruction unavailable", set.activity)
 	if set.activity == "" {
-		s.restartConversation()
+		s.transitionConversation(renewConversation)
 	} else if s.activities.selection.id == set.activity {
 		s.replaceInstructions(nil)
 		s.applyActivity(nil, object{"op": "end", "activity": set.activity})
 	}
 }
 
+// Observed denials are final even if exclusion publication failed or
+// another registry replaced this one before the owner processed it.
+type instructionPolicyObserved struct{ registry *memoryRegistry }
+
+func (r *memoryRegistry) permitsVersion(set *instructionSet) bool {
+	if set == nil {
+		return true
+	}
+	if set.retired.Load() || set.activity == "" && !sameInstructionRefs(set, r.GeneralInstructions) {
+		return false
+	}
+	for _, ref := range set.refs {
+		// Read policy values from the observed snapshot even when a newer
+		// registry has since invalidated its live read handles.
+		allowed := false
+		for _, src := range r.Sources {
+			if src.ID != ref.Source || src.Disabled || !src.AllowInstructions || src.Activity != set.activity || src.Kind != "git" {
+				continue
+			}
+			target, err := src.instructionTarget(ref)
+			allowed = err == nil && slices.Contains(src.InstructionTargets, target)
+			break
+		}
+		if !allowed {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *voiceService) applyInstructionDenials(r *memoryRegistry) {
+	if !r.permitsVersion(s.guidance) {
+		s.withdrawInstructions()
+	}
+	if !r.permitsVersion(s.generalVersion) {
+		s.transitionConversation(renewConversation)
+	}
+}
+
 func (s *voiceService) installMemoryRegistry(next *memoryRegistry) {
+	previous := s.memory
 	s.memory = next
 	if s.memoryScope != nil && s.memoryScope.guidance != nil {
 		s.expireMemoryActivity()
 	}
 	s.refreshInstructions()
 	s.memoryScope = nil
-	if s.operation != nil && !s.operation.memoryContext.valid() {
-		s.lose()
+	if !next.current() {
+		return
+	}
+	for i := range s.shared.history {
+		event := &s.shared.history[i]
+		if event.memory != nil && event.memory.registry == previous && event.memory.guidance != nil && event.memory.activity == "" {
+			event.memory = s.rebindGeneralMemory(event.memory)
+		}
+	}
+	if op := s.operation; op != nil {
+		prior := op.generalMemory
+		op.generalMemory = s.rebindGeneralMemory(prior)
+		if op.memoryContext == prior {
+			op.memoryContext = op.generalMemory
+		} else {
+			op.memoryContext = s.rebindGeneralMemory(op.memoryContext)
+		}
+		if !op.memoryContext.valid() || !op.generalMemory.valid() {
+			s.lose()
+		}
 	}
 }
 
+// Copy dependencies only across unchanged bindings. Never update a scope
+// already attached to a queued write or bless newly excluded documents.
+func (s *voiceService) rebindGeneralMemory(m *memoryScope) *memoryScope {
+	if m == nil || m.activity != "" || m.expired.Load() || m.registry == s.memory || (m.guidance == nil && s.guidance == nil && s.generalVersion == nil) {
+		return m
+	}
+	if m.guidance != nil && (m.guidance.retired.Load() || s.generalVersion == nil) {
+		return m
+	}
+	next := m.generalSnapshot(nil)
+	if m.guidance != nil {
+		next.guidance = s.generalVersion
+	}
+	next.registry = s.memory
+	if refs := m.references.Load(); refs != nil {
+		next.references.Store(nil)
+		for _, ref := range *refs {
+			var matched bool
+			for _, src := range s.memory.Sources {
+				if src.ID == ref.source.ID && src.baseline != nil && src.baseline == ref.source.baseline && src.Activity == ref.source.Activity && src.Permission == ref.source.Permission {
+					ref.source = src
+					next.retainReference(ref)
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return m
+			}
+		}
+	}
+	if !next.valid() {
+		return m
+	}
+	return next
+}
+
 func (s *voiceService) refreshInstructions() {
-	// A failed publication for another relay must not skip an active withdrawal.
-	if paused := s.pausedGeneral; paused != nil {
-		if next := s.rebindInstructions(paused); next != nil {
-			s.pausedGeneral = next
+	if old := s.generalVersion; old != nil {
+		if next := s.rebindInstructions(old); next != nil {
+			s.generalVersion = next
 		} else {
-			paused.retire()
+			s.transitionConversation(renewConversation)
 		}
 	}
 	if s.guidance != nil {

@@ -235,6 +235,12 @@ func TestInstructionsRestart(t *testing.T) {
 			}
 			check(restart(false, true), false)
 			check(restart(true, true), true)
+			src.InstructionTargets = nil
+			noTarget := restart(true, true)
+			check(noTarget, true)
+			if _, err := noTarget.loadInstructions(ctx, activity, refs); err == nil {
+				t.Fatal("removed target granted use")
+			}
 			revoked := restart(false, true)
 			check(revoked, true)
 			if _, err := revoked.loadInstructions(ctx, activity, refs); err == nil {
@@ -425,7 +431,7 @@ func TestInstructionsRegistrationAndRenewal(t *testing.T) {
 	if !strings.Contains(original.compose("assistant", "policy"), "revision-A") {
 		t.Fatal("lost original guide")
 	}
-	service.restartConversation()
+	service.transitionConversation(renewConversation)
 	if original.valid() || !service.ensureGeneralInstructions() || !strings.Contains(service.guidance.text["assistant"], "revision-B") {
 		t.Fatal("wrong conversation boundary")
 	}
@@ -466,7 +472,7 @@ func TestInstructionsWithdrawal(t *testing.T) {
 	service := &voiceService{ctx: ctx, memory: r, guidance: set}
 	service.activities.selection.start("dcs", activityCoreBinding{logicalID: "test", enrollment: make(chan struct{})})
 	service.shared.id = "one"
-	service.restartConversation()
+	service.transitionConversation(renewConversation)
 	if service.guidance != set || service.activities.selection.id != "dcs" || !set.valid() {
 		t.Fatal("DCS renewed with conversation")
 	}
@@ -611,13 +617,29 @@ func TestInstructionsGeneralRoundTrip(t *testing.T) {
 	if !r.Sources[0].adopt(memoryGit(t, src.Root, "rev-parse", "HEAD")) {
 		t.Fatal("sync")
 	}
+	s.shared.id = "same"
+	s.config.mode = "general"
+	scope := &memoryScope{registry: r, guidance: a}
+	s.recordExchange(object{"type": "transcript", "final": true, "speaker": "pilot", "text": "question"}, nil, 1)
+	s.recordExchange(object{"type": "transcript", "final": true, "speaker": "rio", "text": "answer"}, s.completedMemory(scope), 1)
+	p := &voiceAttachment{attachment: &attachment{shared: true}, epoch: &deliveryEpoch{}}
+	s.current = p
+	s.generation = &generation{origin: p, epoch: p.epoch, token: 1, stop: func() {}}
 	s.replaceInstructions(&instructionSet{activity: "dcs"})
+	s.providerWriteFailed(providerWriteFailure{id: providerActionID{kind: providerCreate, turn: 1}, unsent: true, expiredAdmission: a})
+	if s.generation != nil || !s.guidance.valid() {
+		t.Fatal("stale write settled wrong generation")
+	}
 	if a.valid() || s.operation != op || !timer.Stop() {
 		t.Error("outgoing send or timer")
 	}
 	s.replaceInstructions(nil)
 	if !s.ensureGeneralInstructions() || !strings.Contains(s.guidance.compose("assistant", ""), "first-version") {
 		t.Fatal("reloaded before new conversation")
+	}
+	restored := s.workingHistory(&voiceOperation{origin: p, sharedID: s.shared.id})
+	if !strings.Contains(restored.text, "answer") || !strings.Contains(restored.text, "question") || a.valid() {
+		t.Fatal("history or delayed write", restored.text)
 	}
 }
 
@@ -652,7 +674,7 @@ func TestInstructionsEmptyAdmission(t *testing.T) {
 	if !s.ensureGeneralInstructions() || s.guidance != nil {
 		t.Fatal("reloaded during conversation")
 	}
-	s.restartConversation()
+	s.transitionConversation(renewConversation)
 	if s.ensureGeneralInstructions() {
 		t.Fatal("new conversation skipped required reference")
 	}
@@ -685,7 +707,7 @@ func TestInstructionsResultAndSessionRetirement(t *testing.T) {
 	action := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: &providerDispatch{},
 		route: guideResultRoute{genericInteractionRoute{ctx: ctx, revision: "registered"}}, tool: &calls.Call{}, toolResult: object{"value": revokeDuringReply{set}},
 		memory: &memoryTurn{ctx: ctx, scope: scope, lookup: &memoryLookup{registry: r}}}
-	if err := p.writeAction(ctx, action); err != context.Canceled {
+	if err := p.writeAction(ctx, action); err != errTurnRetired {
 		t.Fatal(err)
 	}
 	op := &voiceOperation{provider: p, writes: make(chan providerAction, 1)}
@@ -712,6 +734,12 @@ func TestInstructionsResultAndSessionRetirement(t *testing.T) {
 }
 
 func TestInstructionsRevisionLostDuringCleanup(t *testing.T) {
+	for _, kind := range []string{"response", "clock", "rio"} {
+		t.Run(kind, func(t *testing.T) { checkRevisionLostDuringCleanup(t, kind) })
+	}
+}
+
+func checkRevisionLostDuringCleanup(t *testing.T, kind string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	src := memoryStation(t, "station", "old-guide")
@@ -726,6 +754,14 @@ func TestInstructionsRevisionLostDuringCleanup(t *testing.T) {
 	p.memoryHistoryPending.Store(true)
 	scope := &memoryScope{registry: r, guidance: set}
 	a := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: &providerDispatch{}, memory: &memoryTurn{ctx: ctx, scope: scope, lookup: &memoryLookup{registry: r}}}
+	reply := &realtimeToolReply{callID: "test", output: object{"result": "ok"}}
+	switch kind {
+	case "clock":
+		a.clockResult = reply
+	case "rio":
+		a.rioResult = reply
+		a.memorySequence = 2
+	}
 	done := make(chan error, 1)
 	go func() { done <- p.writeAction(ctx, a) }()
 	_, data, err := remote.Read(ctx)
@@ -734,8 +770,16 @@ func TestInstructionsRevisionLostDuringCleanup(t *testing.T) {
 	}
 	defer hideCommit(t, src.Root)()
 	p.dcsEditing.Load().ack <- struct{}{}
-	if err := awaitTestValue(t, ctx, done); err != context.Canceled || set.valid() {
+	want := error(context.Canceled)
+	if kind != "response" {
+		want = errTurnRetired
+	}
+	if err := awaitTestValue(t, ctx, done); err != want || set.valid() {
 		t.Fatal("sent unavailable guide", err)
+	}
+	client.CloseNow()
+	if _, data, err := remote.Read(ctx); err == nil {
+		t.Fatal("unexpected output", string(data))
 	}
 }
 
@@ -784,7 +828,7 @@ func TestInstructionsGrokContinuation(t *testing.T) {
 		}
 		frames = append(frames, frame["type"].(string))
 	}
-	if err != errGrokConfigurationRetired || !slices.Equal(frames, []string{"session.update", "conversation.item.create"}) {
+	if err != errTurnRetired || !slices.Equal(frames, []string{"session.update"}) {
 		t.Fatal(err, frames)
 	}
 }

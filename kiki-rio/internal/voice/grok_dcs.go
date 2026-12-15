@@ -3,21 +3,14 @@ package voice
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
-// This rejection happens before websocket I/O. The transport is still usable.
-var errGrokConfigurationRetired = fmt.Errorf("Grok turn authorization expired: %w", context.Canceled)
-
 func (p *realtimeProvider) configureGrokTurn(ctx context.Context, eventID string, action providerAction, definition interaction.Definition) error {
-	if !action.deliveryValid(ctx) {
-		return errGrokConfigurationRetired
-	}
-	return writeJSONMessage(ctx, p.conn, object{
+	return p.writeTurnMessage(ctx, action, object{
 		"type": "session.update", "event_id": eventID,
 		"session": object{"instructions": definition.Instructions, "tools": definition.Tools},
 	})

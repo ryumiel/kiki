@@ -186,7 +186,7 @@ func validDeviceClockResult(output object) bool {
 	return err == nil
 }
 
-func (p *realtimeProvider) writeToolReply(ctx context.Context, reply *realtimeToolReply) error {
+func (p *realtimeProvider) writeToolReply(ctx context.Context, action providerAction, reply *realtimeToolReply) error {
 	output, err := json.Marshal(reply.output)
 	if err != nil {
 		return err
@@ -198,7 +198,7 @@ func (p *realtimeProvider) writeToolReply(ctx context.Context, reply *realtimeTo
 	if reply.turnLocalID != "" {
 		item["id"] = reply.turnLocalID
 	}
-	if err := writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.create", "item": item}); err != nil {
+	if err := p.writeTurnMessage(ctx, action, object{"type": "conversation.item.create", "item": item}); err != nil {
 		return err
 	}
 	if reply.turnLocalID != "" {
