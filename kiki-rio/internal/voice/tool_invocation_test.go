@@ -165,10 +165,19 @@ func TestReusedReadIDAcrossAdapters(t *testing.T) {
 		t.Fatal("initial call")
 	}
 	t.Run("Grok confirms a new item", func(t *testing.T) {
+		// A cancelled response owns its item but never dispatched a call.
+		owners := map[string]realtimeDCSItemOwner{}
+		old := providerFact{response: "old", tool: &calls.Call{CallID: "same", ItemID: "old-item"}, terminalIDs: []string{"old-item"}}
+		cancelled := providerFact{response: "cancelled"}
+		var interrupted grokResponse
+		rawCancelled := []byte(`{"response":{"status":"cancelled","output":[{"type":"function_call","call_id":"same","id":"cancelled-item"}]}}`)
+		if !rememberGrokDCSTerminal(owners, nil, &old) || interrupted.finishDCS(rawCancelled, nil, nil, &cancelled) != nil || !cancelled.cancelled || !rememberGrokDCSTerminal(owners, nil, &cancelled) {
+			t.Fatal("missing cancelled item ownership")
+		}
 		var events grokToolEvents
-		for _, item := range []string{"old-item", "new-item", "old-item"} {
+		for _, item := range []string{"old-item", "cancelled-item", "new-item", "old-item", "cancelled-item"} {
 			raw, _ := json.Marshal(object{"item_id": item, "call_id": "same", "name": "clock_alias", "arguments": "{}"})
-			if err := events.observeArguments(raw, false, registry, false); err != nil {
+			if err := events.observeArguments(raw, false, registry, owners, "new", false); err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -34,16 +34,21 @@ type grokToolEvents struct {
 	scoped    bool
 }
 
-func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, registry *calls.Registry, feedbackOffered bool) error {
+func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, registry *calls.Registry, items map[string]realtimeDCSItemOwner, response string, feedbackOffered bool) error {
 	var event grokFunctionArguments
 	if json.Unmarshal(raw, &event) != nil || !validRealtimeID(event.CallID) ||
 		!validRealtimeID(event.Name) || (len(event.Arguments) > 2048 && !(feedbackOffered && event.Name == reportProblemName)) ||
 		(event.ItemID != "" && !validRealtimeID(event.ItemID)) {
 		return errRealtime
 	}
-	// An unscoped replay can arrive after a later response has opened.
-	if !scoped && registry.Seen(event.CallID) && (event.ItemID == "" || registry.SeenItem(event.CallID, event.ItemID)) {
-		return nil
+	// Cancelled responses own their items even when no call was registered.
+	if !scoped {
+		if owner, known := items[event.ItemID]; known && owner.response != response {
+			return nil
+		}
+		if event.ItemID == "" && registry.Seen(event.CallID) {
+			return nil
+		}
 	}
 	if g.arguments != nil && *g.arguments != event {
 		return errRealtime
