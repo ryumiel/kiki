@@ -161,6 +161,9 @@ func (s *memorySource) excluded(path string) bool {
 }
 
 func (m *memoryScope) retainDocument(h memoryHit) {
+	if h.source.Kind != "git" {
+		return
+	}
 	key := instructionKey{h.source.ID, h.Path}
 	var docs []instructionKey
 	if old := m.documents.Load(); old != nil {

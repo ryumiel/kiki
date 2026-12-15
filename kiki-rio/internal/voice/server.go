@@ -1827,7 +1827,7 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		state.prompts = nil
 		delete(s.shared.promptSets, "general")
 	}
-	if s.baseTurnApplies(p) && !s.ensureGeneralInstructions() {
+	if s.memory != nil && len(s.memory.GeneralInstructions) != 0 && s.baseTurnApplies(p) && !s.ensureGeneralInstructions() {
 		return p.replyAndStatus(c, "not_ready", "activity_unavailable")
 	}
 	p.rejectedHealthRequests = nil
@@ -2363,7 +2363,7 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 			s.loseReason("activity_unavailable")
 			return
 		}
-		if s.baseTurnApplies(in.origin) && !s.ensureGeneralInstructions() {
+		if s.memory != nil && len(s.memory.GeneralInstructions) != 0 && s.baseTurnApplies(in.origin) && !s.ensureGeneralInstructions() {
 			s.loseReason("activity_unavailable")
 			return
 		}

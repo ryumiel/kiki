@@ -258,9 +258,11 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 	}
 	if prior := history.scope; prior != nil {
 		held := prior.references.Load()
-		if len(documents) > 0 || prior.targets.Load() != targets || len(references) > 0 && (held == nil || !slices.Equal(*held, references)) {
+		heldDocs := prior.documents.Load()
+		changedDocs := len(documents) > 0 && (heldDocs == nil || !slices.Equal(*heldDocs, documents))
+		if changedDocs || prior.targets.Load() != targets || len(references) > 0 && (held == nil || !slices.Equal(*held, references)) {
 			// Bind all included checkouts without changing the original events.
-			history.scope = &memoryScope{registry: prior.registry}
+			history.scope = &memoryScope{registry: prior.registry, guidance: prior.guidance}
 			history.scope.targets.Store(targets)
 			history.scope.documents.Store(&documents)
 			for _, ref := range references {
