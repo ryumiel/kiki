@@ -184,8 +184,11 @@ text, color and requested duration. The VR forwarder only forwards the
 chosen visuals. `kiki-vr` manages widget placement, expiry and rendering,
 and the OpenXR layer composites the published shared-memory frame.
 
-- Compare captured payloads before and after the move. Expect one card per
-  admission, completion or rejection, retaining the reason. Check recognition
+- Compare captured payloads before and after the move. Preserve one card
+  for each admission, completion or rejection that already produces a card.
+  For the [early rejections](ui-observability.md#migration-checks), expect
+  zero cards in #1266 and one card with the reason in #1268, with one
+  rejection sound at both stages when effects are enabled. Check recognition
   and radio subtitles, priority and suppression. A checklist keeps its own
   widget without an extra generic card. Count identical audio plays across
   the switch even when VR is disabled.

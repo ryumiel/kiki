@@ -308,14 +308,15 @@ Rio approval alone leaves execution unconfirmed. Rio reply generation and
 spoken playback retain their existing policies.
 
 Follow the [live action feedback decision](../adr/live-action-feedback.md).
-For each fresh DCS invocation, route the actual action response once to
+For each fresh DCS action, route the actual action response once to
 Integration at the request return boundary, including early rejections.
-Have the runtime pass the returned `ToolResponse` and original request
-context directly to the owning client's feedback logic, independent of
-history publication. Use the explicit outcome because `executed` can also
-be true for admission. The same rule covers non-PTT calls. Treat a cached
-simulation reply as replay. Never feed a PTT echo, card or session event back as another
-result. This works without a collector or trace ID and requires no synthetic
+On the `ToolRequest` path, have the runtime pass the returned `ToolResponse`
+and original request context directly to the owning client's feedback logic.
+Use the explicit outcome because `executed` can also be true for admission.
+For non-PTT actions that return an outcome directly, use that result at its
+own return boundary. Treat a cached simulation reply as replay. Never feed a
+PTT echo, card or session event back as another result. This works without
+a collector or trace ID and requires no synthetic
 history. Keep the [correlation model](#correlation-model) for retained events.
 Two calls with the same intent and timestamp remain two calls.
 
@@ -367,8 +368,8 @@ elapsed time cannot promote admission to completion.
    rejected for scope before CoreRuntime. Neither executes the request.
    With both outputs enabled, expect zero Core cards and one rejection sound
    per early rejection in #1266. Keep admission checks intact.
-   Close the connection before a local response exists and verify that
-   no result is invented. Separately, fail the send after local execution
+   Close the connection before request admission and verify that no action
+   runs and no result is invented. Separately, fail the send after local execution
    has produced a response. The active Integration still processes that
    response once. Rio treats the outcome as unknown and does not replay
    the action on reconnect. Expect one live decision per fresh response and
