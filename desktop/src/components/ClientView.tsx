@@ -109,18 +109,26 @@ export function ClientView({
     nativeClientProjection.subscribe,
     nativeClientProjection.getState,
   );
+  const connecting = connection.pending;
+  const [hidden, setHidden] = useState(() => document.hidden);
   const client = paused ? null : (envelope?.snapshot ?? null);
-  const rioSettingsEpoch =
-    client?.authorized && client.endpoint.startsWith("tls+v3://")
+  // Observation pauses on blur. Native Character polls still validate ownership.
+  const snapshot = envelope?.snapshot;
+  const protectedEpoch =
+    snapshot?.authorized && snapshot.endpoint.startsWith("tls+v3://")
       ? envelope?.identity.connection_id.split(":")[1]
       : undefined;
+  const playback =
+    desktopFrontend && surfaceVisible && !hidden && !connecting
+      ? snapshot
+      : null;
+  const rioSettingsEpoch = paused ? undefined : protectedEpoch;
   const transcriptSource = attachmentIdentity(envelope);
   const sharedConversation = client?.shared_conversation_id;
   const [endpoint, setEndpoint] = useState<string | null>(null);
   const [pairing, setPairing] = useState(false);
   const activityGeneration = useRef(0);
   const ios = bootstrap.config_path === "ios-client-only";
-  const connecting = connection.pending;
   const [settings, setSettings] = useState<number | null>(null);
   const [dismissing, setDismissing] = useState<number | null>(null);
   const settingsOpening = useRef<number | null>(null);
@@ -355,6 +363,7 @@ export function ClientView({
       releasePress();
     };
     const visibility = () => {
+      setHidden(document.hidden);
       if (document.hidden) {
         if (ios) activityGeneration.current++;
         release();
@@ -536,29 +545,25 @@ export function ClientView({
       error={error ?? connection.error}
       recovery={recovery}
       audioStatus={
-        eligible ? (
-          <>
-            <AudioStatusPanel />
-            {desktopFrontend &&
-              surfaceVisible &&
-              rioSettingsEpoch &&
-              sharedConversation &&
-              client?.shared_voice_role === "owner" &&
-              client.operation_active &&
-              client.conversation_mode === "general" && (
-                <CharacterPlayer
-                  interrupting={pressing || client.ptt_pressed}
-                  key={JSON.stringify([
-                    rioSettingsEpoch,
-                    sharedConversation,
-                    client.operation_generation,
-                  ])}
-                  epoch={rioSettingsEpoch}
-                  conversationId={sharedConversation}
-                />
-              )}
-          </>
-        ) : null
+        <>
+          {eligible && <AudioStatusPanel />}
+          {protectedEpoch &&
+            playback?.shared_conversation_id &&
+            playback.shared_voice_role === "owner" &&
+            playback.operation_active &&
+            playback.conversation_mode === "general" && (
+              <CharacterPlayer
+                interrupting={pressing || !!client?.ptt_pressed}
+                key={JSON.stringify([
+                  transcriptSource,
+                  playback.shared_conversation_id,
+                  playback.operation_generation,
+                ])}
+                epoch={protectedEpoch}
+                conversationId={playback.shared_conversation_id}
+              />
+            )}
+        </>
       }
       privateInspector={
         !ios && eligible && rioSettingsEpoch && sharedConversation ? (
