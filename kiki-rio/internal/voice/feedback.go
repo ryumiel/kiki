@@ -295,7 +295,7 @@ func (j feedbackJob) reply(result object) feedbackResult {
 func (s *voiceService) finishFeedbackResult(r feedbackResult) {
 	if r.message == nil {
 		c := r.candidate
-		if c.conversation == s.shared.id && c.activity == s.activities.selectionRevision &&
+		if c.conversation == s.shared.ID() && c.activity == s.activities.selection.Revision &&
 			c.job.eligible() && s.beginFeedbackText(c.job, feedbackText(c.job.request, "text")) {
 			return
 		}
@@ -397,11 +397,11 @@ func (s *voiceService) admitVoiceReport(p *voiceAttachment, op string, n int, it
 	pending := p.feedback.clarification
 	p.feedback.clarification = nil
 	p.feedback.priorText, p.feedback.pendingText = "", ""
-	if pending != nil && (pending.operation != op || p.feedback.contextActivity != s.activities.selectionRevision) {
+	if pending != nil && (pending.operation != op || p.feedback.contextActivity != s.activities.selection.Revision) {
 		pending = nil
 	}
-	return &feedbackAdmission{dialogue: p.feedback.dialogue, operation: op, pending: pending, conversation: s.shared.id, item: item, activity: s.activities.selectionRevision,
-		job: feedbackJob{peer: p, retired: p.feedback.retired, coreRevoked: s.activities.selection.core.enrollment, intent: feedbackIntent{operation: op, utterance: n}, request: object{"type": "feedback_voice_result"}}}
+	return &feedbackAdmission{dialogue: p.feedback.dialogue, operation: op, pending: pending, conversation: s.shared.ID(), item: item, activity: s.activities.selection.Revision,
+		job: feedbackJob{peer: p, retired: p.feedback.retired, coreRevoked: s.activities.selection.Core.enrollment, intent: feedbackIntent{operation: op, utterance: n}, request: object{"type": "feedback_voice_result"}}}
 }
 
 // The completed provider call is bound to the same committed audio item as
@@ -429,7 +429,7 @@ func (s *voiceService) reportProblem(a *feedbackAdmission, call *calls.Call) obj
 	p := j.peer
 	op := s.operation
 	if _, ok := s.peers[p]; !ok || a.item == "" || op == nil || op.state.id != a.operation ||
-		a.conversation != s.shared.id || a.activity != s.activities.selectionRevision ||
+		a.conversation != s.shared.ID() || a.activity != s.activities.selection.Revision ||
 		!op.activityAuthorized() || !j.eligible() || call.Name != reportProblemName {
 		return object{"result": "denied"}
 	}
@@ -512,7 +512,7 @@ func (s *voiceService) handleFeedback(p *voiceAttachment, m object) {
 			j.retired = p.feedback.retired
 			// A replay hit uses only the durable binding. A miss must not
 			// reinterpret an answer as a fresh report after a form retires it.
-			c := &feedbackCandidate{activity: s.activities.selectionRevision, conversation: s.shared.id,
+			c := &feedbackCandidate{activity: s.activities.selection.Revision, conversation: s.shared.ID(),
 				dialogue: p.feedback.dialogue, clarifying: p.feedback.pendingText == j.intent.id}
 			j.candidate = c
 			c.job = j
@@ -572,7 +572,7 @@ func (s *voiceService) beginFeedbackText(j feedbackJob, text string) bool {
 		s.deliverFeedback(j.reply(feedbackError("too_large")))
 		return true
 	}
-	j.coreRevoked = s.activities.selection.core.enrollment
+	j.coreRevoked = s.activities.selection.Core.enrollment
 	j.client = s.activities.client
 	if !j.eligible() {
 		return false
@@ -633,8 +633,8 @@ func (s *voiceService) finishFeedbackText(r feedbackTextResult) {
 	s.feedbackTurnActive = false
 	j := r.job
 	c := j.candidate
-	if s.feedbackCandidates[j.intent.id] != c || c.conversation != s.shared.id ||
-		c.activity != s.activities.selectionRevision || !s.feedbackTextAllowed(j) {
+	if s.feedbackCandidates[j.intent.id] != c || c.conversation != s.shared.ID() ||
+		c.activity != s.activities.selection.Revision || !s.feedbackTextAllowed(j) {
 		r.failure = "unavailable"
 	}
 	session := j.peer.feedback

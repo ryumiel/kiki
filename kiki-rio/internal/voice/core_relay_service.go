@@ -184,7 +184,7 @@ func (s *voiceService) admitCoreRelay(p *voiceAttachment) {
 
 func (s *voiceService) detachCoreRelay(p *voiceAttachment) {
 	if relay := p.coreRelay; relay != nil {
-		if s.operation != nil && s.activities.selection.hasCore() && s.activities.selection.core == relay.binding {
+		if s.operation != nil && s.activities.selection.HasCore() && s.activities.selection.Core == relay.binding {
 			s.operation.reconcileApplication(nil, true)
 		}
 		_ = s.retireRelayNoticeScope(p, relay)
@@ -253,7 +253,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			activity, _ = definition["activity_id"].(string)
 		}
 		selected := s.activities.selection
-		if c.world != nil && !slices.Contains(p.activityFeatures, worldFeature) || c.invalidCapabilityBody || activity == "" || selected.hasCore() && selected.core == relay.binding && selected.id != activity || hasModuleTools && !slices.Contains(p.activityFeatures, coreRelayNoticeFeature) ||
+		if c.world != nil && !slices.Contains(p.activityFeatures, worldFeature) || c.invalidCapabilityBody || activity == "" || selected.HasCore() && selected.Core == relay.binding && selected.ID != activity || hasModuleTools && !slices.Contains(p.activityFeatures, coreRelayNoticeFeature) ||
 			hasDefinition != slices.Contains(p.activityFeatures, coreActivityFeature) ||
 			hasModuleToolMetadata(moduleTools) && !relay.ownsFlightRecords {
 			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
@@ -295,7 +295,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			relay.transition = relayWireID(m["transition_revision"])
 			relay.observation = relayWireID(m["observation_revision"])
 			relay.validity = relayObservationValidity(m["observation_validity"])
-			if s.operation != nil && selected.hasCore() && selected.core == relay.binding {
+			if s.operation != nil && selected.HasCore() && selected.Core == relay.binding {
 				s.operation.observeSharedFlight(relay.marker())
 			}
 			s.retireCoreRelayReadSpeech(relay, previous)
@@ -323,7 +323,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			relay.available, relay.capabilities, relay.context = false, nil, nil
 			relay.definition = activityDefinition{}
 			relay.validity = nil
-			if s.operation != nil && s.activities.selection.hasCore() && s.activities.selection.core == relay.binding {
+			if s.operation != nil && s.activities.selection.HasCore() && s.activities.selection.Core == relay.binding {
 				s.operation.reconcileApplication(nil, true)
 			}
 			s.retireCoreRelayReadSpeech(relay, publication)
@@ -347,11 +347,11 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			publication: relayPublicationID(m["publication_id"]), call: relayWireID(m["call_id"])}
 		call := relay.state.pending[ref.call]
 		discard, discardsNotice := m["notice_discard_id"].(string)
-		if ref.conversation == s.shared.id && relay.state.acceptResult(ref) {
+		if ref.conversation == s.shared.ID() && relay.state.acceptResult(ref) {
 			scope := relay.noticeScope
 			if discardsNotice && call.noticeDiscardID == discard && scope.id == call.moduleScope && s.currentRelayNoticeScope(p) &&
 				scope.operation == s.operation && scope.publication == ref.publication &&
-				scope.activity == s.activities.selectionRevision {
+				scope.activity == s.activities.selection.Revision {
 				scope.discard(discard)
 			}
 			output, _ := m["output"].(object)
@@ -461,11 +461,11 @@ func (relay *attachedCoreRelay) retireConversation(id string) {
 // forward a call, and selecting a Core never exposes a separate Rio credential.
 func (s *voiceService) invokeSelectedCore(bound *attachedCoreRelay, publication uint64, name string, args object, readOnly bool, finish func(string, object)) bool {
 	selection := s.activities.selection
-	if !selection.hasCore() || args == nil {
+	if !selection.HasCore() || args == nil {
 		return false
 	}
 	for p := range s.peers {
-		if relay := p.coreRelay; p.relayAccess() && relay == bound && relay.state.current.id == publication && relay.binding == selection.core && relay.available {
+		if relay := p.coreRelay; p.relayAccess() && relay == bound && relay.state.current.id == publication && relay.binding == selection.Core && relay.available {
 			for _, descriptor := range relay.capabilities {
 				tool := descriptor["tool"].(object)
 				shape := descriptor
@@ -486,16 +486,16 @@ func (s *voiceService) invokeSelectedCore(bound *attachedCoreRelay, publication 
 }
 
 func (s *voiceService) bindActivityGeneration(g *generation, p *voiceAttachment) {
-	if !p.shared || !(p.activityAccess() || p.capabilityEnrollment.active() || s.activities.selectionRevision != 0) {
+	if !p.shared || !(p.activityAccess() || p.capabilityEnrollment.active() || s.activities.selection.Revision != 0) {
 		return
 	}
 	g.activityBound = true
-	g.activityRevision = s.activities.selectionRevision
-	if !s.activities.selection.hasCore() {
+	g.activityRevision = s.activities.selection.Revision
+	if !s.activities.selection.HasCore() {
 		return
 	}
 	for peer := range s.peers {
-		if relay := peer.coreRelay; peer.relayAccess() && relay.binding == s.activities.selection.core {
+		if relay := peer.coreRelay; peer.relayAccess() && relay.binding == s.activities.selection.Core {
 			g.activityCore, g.activityPublication = relay, relay.state.current.id
 			return
 		}
@@ -551,7 +551,7 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 		event := dcsToolResult{operation: op, generation: g, call: call, result: wire, reserved: reserved}
 		_, originAttached := s.peers[g.origin]
 		publicationRetired := registered != nil && (registered.device != nil && registered.device.peer.publication != registered.device || registered.device == nil && g.activityCore != nil && g.activityCore.state.current.id != g.activityPublication)
-		if !originAttached || publicationRetired || g.activityRevision != s.activities.selectionRevision {
+		if !originAttached || publicationRetired || g.activityRevision != s.activities.selection.Revision {
 			op.finishApplicationTool(g.applicationCall)
 			s.settleDCSOutcome(event)
 			if s.operation == op && s.generation == g {
@@ -563,7 +563,7 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 	}
 
 	var args object
-	if registered == nil || s.current != g.origin || g.origin.epoch != g.epoch || g.activityRevision != s.activities.selectionRevision || !uniqueCapabilityFields([]byte(call.Arguments)) || json.Unmarshal([]byte(call.Arguments), &args) != nil {
+	if registered == nil || s.current != g.origin || g.origin.epoch != g.epoch || g.activityRevision != s.activities.selection.Revision || !uniqueCapabilityFields([]byte(call.Arguments)) || json.Unmarshal([]byte(call.Arguments), &args) != nil {
 		finish("rejected", nil)
 		return
 	}
@@ -582,7 +582,7 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 			g.deviceReadTimer = time.AfterFunc(time.Second, func() { s.post(s.ctx, deviceReadExpired{g, call}) })
 			return
 		}
-		if !g.origin.capabilityAccess() || (routeByName && !s.deviceReadDestination(g, registered.device)) || !s.invokeCapability(capabilitySelection{registered.device, registered.descriptor}, s.shared.id, s.state.id, args, finish) {
+		if !g.origin.capabilityAccess() || (routeByName && !s.deviceReadDestination(g, registered.device)) || !s.invokeCapability(capabilitySelection{registered.device, registered.descriptor}, s.shared.ID(), s.state.id, args, finish) {
 			finish("rejected", nil)
 		}
 		return
@@ -608,7 +608,7 @@ func projectRelayEffect(receipt, output object) {
 }
 
 func (s *voiceService) queueCoreRelay(p *voiceAttachment, relay *attachedCoreRelay, capabilityID string, args object, readOnly bool, finish func(string, object)) bool {
-	call := relay.state.queue(s.shared.id, relay.state.current.id)
+	call := relay.state.queue(s.shared.ID(), relay.state.current.id)
 	if call == nil {
 		return false
 	}

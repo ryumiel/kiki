@@ -104,7 +104,7 @@ func TestProtectedSavedProgramListenerRetirementOrdersWriter(t *testing.T) {
 					ctx: ctx, events: make(chan any, 2), current: origin,
 					peers: map[*voiceAttachment]struct{}{origin: {}, provider: {}},
 				}
-				s.shared.open()
+				s.shared.Open()
 				publication := &capabilityPublication{peer: provider, revision: newConversationID()}
 				provider.publication = publication
 				definition := object{
@@ -123,7 +123,7 @@ func TestProtectedSavedProgramListenerRetirementOrdersWriter(t *testing.T) {
 					}
 				}
 				var outcomes []string
-				if !s.invokeDeviceCapability(capabilitySelection{publication, definition}, s.shared.id, newConversationID(), object{},
+				if !s.invokeDeviceCapability(capabilitySelection{publication, definition}, s.shared.ID(), newConversationID(), object{},
 					func(result, _ string, _ object) { outcomes = append(outcomes, result) }, authorization) {
 					t.Fatal("could not queue a fixture invoke")
 				}
@@ -219,7 +219,7 @@ func TestProtectedSavedProgramListenerRetirementOrdersWriter(t *testing.T) {
 					t.Fatalf("unexpected invoke %s: %v", wire, err)
 				}
 				result := command{data: object{
-					"call_id": call.id, "conversation_id": s.shared.id, "provider_id": provider.capabilityProvider,
+					"call_id": call.id, "conversation_id": s.shared.ID(), "provider_id": provider.capabilityProvider,
 					"publication_id": publication.revision, "result": "executed", "output": object{"status": "started"},
 				}}
 				want := "executed"

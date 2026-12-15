@@ -69,12 +69,7 @@ func (s *voiceService) publishMemoryRecord(payload object, m *memoryScope) {
 	s.recordExchange(payload, m, 0)
 }
 func (s *voiceService) recordExchange(payload object, m *memoryScope, turn uint64) {
-	if event, ok := s.shared.append(payload); ok {
-		event.memory = m
-		if m == nil || m.activity == "" {
-			event.workingTurn = turn
-		}
-		s.shared.history[len(s.shared.history)-1] = event
+	if event, ok := s.shared.append(payload, m, turn); ok {
 		s.deliverSharedEvent(event)
 	}
 }
@@ -119,7 +114,7 @@ func (event sharedEvent) forPeer(activityModelAudio bool) sharedEvent {
 
 func (s *voiceService) publishSharedState() {
 	c := &s.shared
-	if c.id == "" {
+	if c.ID() == "" {
 		return
 	}
 	state := sharedState{operation: s.state.id}
@@ -164,7 +159,7 @@ func (p *voiceAttachment) ignoresRestartedMedia(c command) bool {
 func (s *voiceService) restartShared(requester *voiceAttachment, c command) error {
 	shared := &s.shared
 	result := "stale"
-	if c.data["conversation_id"] == shared.id {
+	if c.data["conversation_id"] == shared.ID() {
 		s.retirePrivateTasks(nil)
 		for peer := range s.peers {
 			if peer.feedback != nil {
@@ -211,7 +206,7 @@ func (s *voiceService) restartShared(requester *voiceAttachment, c command) erro
 	}
 	return requester.send(object{
 		"type": "conversation_restart_reply", "request_id": c.data["request_id"],
-		"conversation_id": shared.id, "seq": strconv.FormatUint(shared.seq, 10), "result": result,
+		"conversation_id": shared.ID(), "seq": strconv.FormatUint(shared.Sequence(), 10), "result": result,
 	})
 }
 
@@ -224,13 +219,13 @@ type workingHistory struct {
 
 func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 	var history workingHistory
-	if s.config.mode != "general" || !op.origin.shared || op.sharedID == "" || op.sharedID != s.shared.id {
+	if s.config.mode != "general" || !op.origin.shared || op.sharedID == "" || op.sharedID != s.shared.ID() {
 		return history
 	}
 	// Shared display order is receipt order. A pilot final can arrive after
 	// its answer or after a handoff, so sort a separate model snapshot.
 	pins := op.start.memoryPins
-	events := slices.Clone(s.shared.history)
+	events := s.shared.Snapshot()
 	slices.SortStableFunc(events, func(a, b sharedEvent) int {
 		if n := cmp.Compare(a.workingTurn, b.workingTurn); n != 0 {
 			return n

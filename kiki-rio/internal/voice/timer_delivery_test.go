@@ -146,7 +146,7 @@ func TestSharedTimerEventRequiresSelectedPublishedCore(t *testing.T) {
 	peer := &voiceAttachment{coreRelay: relay}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
-	s.activities.selection = activitySelection{id: legacyCoreActivity, core: relay.binding}
+	s.activities.selection = activitySelection{ID: legacyCoreActivity, Core: relay.binding}
 	data := object{"type": coreRelayTimerElapsed, "provider_id": relay.state.provider, "publication_id": "00000000000000000000000000000001", "timer_id": "timer"}
 	raw, err := json.Marshal(data)
 	if err != nil {
@@ -320,7 +320,7 @@ func TestInterruptedTimerStartsSettleOutOfOrder(t *testing.T) {
 
 func deliverFixtureTimer(s *voiceService, p *voiceAttachment, c command) error {
 	relay := p.coreRelay
-	if relay.available && relay.state.current.id == relayPublicationID(c.data["publication_id"]) && relay.state.provider == c.data["provider_id"] && s.activities.selection.core == relay.binding {
+	if relay.available && relay.state.current.id == relayPublicationID(c.data["publication_id"]) && relay.state.provider == c.data["provider_id"] && s.activities.selection.Core == relay.binding {
 		s.onTimerExpired(timerExpired{operation: s.operation, timerID: c.data["timer_id"].(string), kind: "mission"})
 	}
 	return nil

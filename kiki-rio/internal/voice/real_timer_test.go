@@ -216,7 +216,7 @@ func TestTimerDispatchChecksCurrentAuthorityAndTarget(t *testing.T) {
 			op.previousTimer = timerReference{id, p.epoch, base.author, 0}
 			s.input = &inputLease{origin: p, epoch: p.epoch, base: base}
 			if scenario == "selection during input" {
-				s.activities.selectionRevision++
+				s.activities.selection.Revision++
 			}
 			s.queueTransition(providerCommit)
 			defer s.input.stop()
@@ -237,7 +237,7 @@ func TestTimerDispatchChecksCurrentAuthorityAndTarget(t *testing.T) {
 			want := "invalid"
 			switch scenario {
 			case "selection after offer":
-				s.activities.selectionRevision++
+				s.activities.selection.Revision++
 				want = "stale"
 			case "valid":
 				want = "ok"

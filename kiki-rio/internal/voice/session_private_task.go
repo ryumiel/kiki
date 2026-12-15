@@ -125,7 +125,7 @@ func (s *voiceService) negotiatePrivateTasks(p *voiceAttachment, c command) {
 
 func (s *voiceService) privateTaskOwnerActive(key privateTaskKey) bool {
 	_, attached := s.peers[key.owner]
-	return attached && s.ctx.Err() == nil && key.conversation == s.shared.id &&
+	return attached && s.ctx.Err() == nil && key.conversation == s.shared.ID() &&
 		key.owner.capabilityEnrollment.active() && !pairingRevoked(key.owner.conn)
 }
 

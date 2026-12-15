@@ -1,29 +1,17 @@
 package voice
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"log"
-	"slices"
 	"strconv"
+
+	session "github.com/ryumiel/kiki/kiki-rio/internal/conversation"
 )
 
-const (
-	maxSharedHistoryRecords   = 4096
-	maxSharedHistoryWireBytes = 8 << 20
-)
-
-// The voice owner alone changes this state. A recovery item reads an immutable
-// prefix of history, and the same attachment writer serializes it with live events.
 type sharedConversation struct {
-	id               string
-	seq              uint64
-	state            sharedState
-	history          []sharedEvent
-	historyWireBytes int
-	historyTruncated bool
-	promptSets       object
+	session.Log[sharedEvent]
+	state      sharedState
+	promptSets object
 }
 
 type sharedState struct {
@@ -70,53 +58,37 @@ type sharedRecovery struct {
 	activityModelAudio bool
 }
 
-func newConversationID() string {
-	var id [16]byte
-	rand.Read(id[:])
-	return hex.EncodeToString(id[:])
-}
+func newConversationID() string { return session.NewID() }
 
-func (c *sharedConversation) open() {
-	if c.id == "" {
-		c.id = newConversationID()
-	}
-}
+func (e sharedEvent) WireBytes() int { return e.wireBytes }
 
 func (c *sharedConversation) snapshot() *sharedRecovery {
 	return &sharedRecovery{
-		id: c.id, seq: c.seq, state: c.state,
-		history: slices.Clone(c.history), historyTruncated: c.historyTruncated,
+		id: c.ID(), seq: c.Sequence(), state: c.state,
+		history: c.Snapshot(), historyTruncated: c.Truncated(),
 	}
 }
 
-func (c *sharedConversation) append(payload object) (sharedEvent, bool) {
-	if c.id == "" {
-		return sharedEvent{}, false
-	}
-	event := sharedEvent{id: c.id, seq: c.seq + 1, payload: payload}
-	encoded, err := json.Marshal(event.wire("conversation_history"))
-	if err != nil || len(encoded)+1 > maxLine {
-		log.Print("Invalid shared conversation history frame")
-		return sharedEvent{}, false
-	}
-	event.wireBytes = len(encoded) + 1
-	c.retain(event)
-	c.seq = event.seq
-	return event, true
+func (c *sharedConversation) append(payload object, m *memoryScope, turn uint64) (sharedEvent, bool) {
+	return c.Append(func(id string, seq uint64) sharedEvent {
+		event := sharedEvent{id: id, seq: seq, payload: payload}
+		encoded, err := json.Marshal(event.wire("conversation_history"))
+		if err != nil || len(encoded)+1 > maxLine {
+			log.Print("Invalid shared conversation history frame")
+			return sharedEvent{}
+		}
+		event.wireBytes = len(encoded) + 1
+		event.memory = m
+		if m == nil || m.activity == "" {
+			event.workingTurn = turn
+		}
+		return event
+	})
 }
 
 func (c *sharedConversation) restart() sharedEvent {
-	*c = sharedConversation{id: newConversationID(), seq: c.seq + 1}
-	return sharedEvent{id: c.id, seq: c.seq, payload: object{"type": "restarted", "state": c.state.wire()}}
-}
-
-func (c *sharedConversation) retain(event sharedEvent) {
-	c.history = append(c.history, event)
-	c.historyWireBytes += event.wireBytes
-	for len(c.history) > maxSharedHistoryRecords || c.historyWireBytes > maxSharedHistoryWireBytes {
-		c.historyWireBytes -= c.history[0].wireBytes
-		c.history[0] = sharedEvent{}
-		c.history = c.history[1:]
-		c.historyTruncated = true
-	}
+	c.Restart()
+	c.state = sharedState{}
+	c.promptSets = nil
+	return sharedEvent{id: c.ID(), seq: c.Sequence(), payload: object{"type": "restarted", "state": c.state.wire()}}
 }

@@ -51,8 +51,8 @@ func TestScopedRelayLateReadSettlesWithoutRewinding(t *testing.T) {
 		relay := &attachedCoreRelay{state: newCoreRelayState("provider", nil), available: true, scope: "one", calls: map[coreRelayCallRef]relayCompletion{}}
 		relay.state.publish("fixture", 0)
 		s := &voiceService{}
-		s.shared.id = "conversation"
-		call := relay.state.queue(s.shared.id, 1)
+		s.shared.Open()
+		call := relay.state.queue(s.shared.ID(), 1)
 		call.readOnly = true
 		if !call.beginWrite() {
 			t.Fatal("dispatch")
@@ -74,7 +74,7 @@ func TestScopedRelayLateReadSettlesWithoutRewinding(t *testing.T) {
 		if err := s.handleCoreRelay(p, command{kind: coreRelayObservationValidity, data: validity}); err != nil {
 			t.Fatal(err)
 		}
-		result := object{"provider_id": "provider", "publication_id": validity["publication_id"], "conversation_id": s.shared.id, "call_id": "1", "result": "executed", "context_scope_id": "one", "observation_revision": "1", "observation_validity": object{"sensor": "v1", "other": "old"}, "output": object{"observation": object{"context_scope_id": "one", "dependencies": object{"sensor": "v1"}}, "data": object{}}}
+		result := object{"provider_id": "provider", "publication_id": validity["publication_id"], "conversation_id": s.shared.ID(), "call_id": "1", "result": "executed", "context_scope_id": "one", "observation_revision": "1", "observation_validity": object{"sensor": "v1", "other": "old"}, "output": object{"observation": object{"context_scope_id": "one", "dependencies": object{"sensor": "v1"}}, "data": object{}}}
 		for range 2 {
 			if err := s.handleCoreRelay(p, command{kind: coreRelayResult, data: result}); err != nil {
 				t.Fatal(err)
