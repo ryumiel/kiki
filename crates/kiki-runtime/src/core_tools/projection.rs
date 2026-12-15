@@ -134,7 +134,9 @@ pub(super) fn display(data: Value) -> Value {
     {
         return result(json!({}), false, false);
     }
-    result(data, count == 2, false)
+    let complete = count == 2
+        && matches!(data["tid"]["context"].as_str(), Some(context) if context != "unknown");
+    result(data, complete, false)
 }
 
 pub(super) fn points(data: Value) -> Value {
@@ -147,7 +149,8 @@ pub(super) fn points(data: Value) -> Value {
                 matches!(
                     s["mission"]["availability"].as_str(),
                     Some("available" | "absent")
-                ) && !s["cockpit"]["state_observed_at_ms"].is_null()
+                ) && s["cockpit"]["state_observed_at_ms"].is_u64()
+                    && (s["cockpit"]["state"] == "blank" || s["cockpit"]["coordinate"].is_object())
             })
         });
     result(data, complete, false)
@@ -188,6 +191,10 @@ pub(super) fn navigation(mut data: Value) -> Value {
     let complete = numbers.iter().all(|v| *v)
         && mode
         && entry
+        && matches!(
+            data["jester_entry"]["state"].as_str(),
+            Some("not_observed" | "in_progress_inferred" | "procedure_end_inferred")
+        )
         && fields.iter().all(|v| *v)
         && target
         && timing;
@@ -213,6 +220,38 @@ mod tests {
 
     fn page(input: QueryResult, args: &Value) -> Option<Value> {
         super::page(input, args, false)
+    }
+
+    #[test]
+    fn query_regression_checks_display_context_coverage() {
+        let mut data = json!({
+            "wcs":{"availability":"all_off"},
+            "tid":{"availability":"available","context":"unknown","observed_at_ms":0}
+        });
+        assert_eq!(
+            display(data.clone()),
+            json!({"status":"partial","data":data})
+        );
+        data["tid"]["context"] = json!("own_aircraft");
+        assert_eq!(display(data)["status"], "current");
+    }
+
+    #[test]
+    fn query_regression_checks_slot_coverage() {
+        let mut data = json!({
+            "availability":"available","cockpit_readout_availability":"available",
+            "slots":[{"mission":{"availability":"absent"},
+                "cockpit":{"state":"incomplete","state_observed_at_ms":0}}]
+        });
+        assert_eq!(
+            points(data.clone()),
+            json!({"status":"partial","data":data})
+        );
+        data["slots"][0]["cockpit"]["coordinate"] =
+            json!({"observed_at_ms":0,"value":{"latitude_deg":0.0,"longitude_deg":0.0}});
+        assert_eq!(points(data.clone())["status"], "current");
+        data["slots"][0]["cockpit"] = json!({"state":"blank","state_observed_at_ms":0});
+        assert_eq!(points(data)["status"], "current");
     }
 
     #[test]
@@ -293,7 +332,7 @@ mod tests {
     #[test]
     fn query_regression_applies_conditional_fields() {
         let mut data = json!({"ins":{"selector":{"value":0},"ready":{"value":0},"stby":{"value":0}},
-            "jester_entry":{"latest_observation":{"observed_at_ms":0}},
+            "jester_entry":{"state":"not_observed","latest_observation":{"observed_at_ms":0}},
             "steering":{"source":"dest","source_observed_at_ms":0,"destination_observed_at_ms":0,
                 "distance":{"value":0},"tas":{"value":0},"gs":{"value":1},"wind_speed":{"value":0},"wind_direction":{"value":0},"arrival":"overhead"}});
         assert_eq!(navigation(data.clone())["status"], "partial");
@@ -301,6 +340,14 @@ mod tests {
         data["ins"]["tid_mode_availability"] = json!("available");
         data["steering"]["destination_selector"] = json!("MAN");
         assert_eq!(navigation(data.clone())["status"], "current");
+        for state in ["unknown", "history_incomplete"] {
+            let mut incomplete = data.clone();
+            incomplete["jester_entry"]["state"] = json!(state);
+            assert_eq!(
+                navigation(incomplete.clone()),
+                json!({"status":"partial","data":incomplete})
+            );
+        }
         data["steering"]["source"] = json!("tacan");
         data["steering"]["destination_observed_at_ms"] = Value::Null;
         assert_eq!(navigation(data.clone())["status"], "partial");
