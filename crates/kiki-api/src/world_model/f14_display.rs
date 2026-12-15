@@ -341,7 +341,11 @@ impl WorldModel {
                 .bios
                 .get(name)
                 .is_some_and(|field| field.at.instant.elapsed() > MAX_FIELD_AGE)
-        }) {
+        }) || (updated_controls
+            .iter()
+            .any(|name| WCS_LAMPS.contains(&name.as_str()))
+            && self.f14_display_qualified().1.wcs == DisplayEvidence::Expired)
+        {
             // Record expired evidence before the new receipt restores it.
             self.context_snapshot();
         }
@@ -653,15 +657,11 @@ impl WorldModel {
             }
             Some(_) => DisplayEvidence::Current,
         };
-        let sample = selected.filter(|tid| {
-            current
-                && self.observations.registration(SOURCE_DCS_LUA) == Some(tid.registration.as_str())
-                && now.instant.saturating_duration_since(tid.at.instant) <= MAX_STREAM_GAP
-                && self
-                    .sources
-                    .get(SOURCE_DCS_LUA)
-                    .is_some_and(|source| source.connected && !source.realtime_stale())
-        });
+        let sample = if tid_evidence == DisplayEvidence::Current {
+            selected
+        } else {
+            None
+        };
         let tid = match sample {
             Some(tid) if tid.sample.available => {
                 let controls = std::iter::once("RIO_CAP_CATRGORY".to_string())
@@ -998,6 +998,30 @@ mod tests {
                 .1
                 .tid,
             DisplayEvidence::Disqualified
+        );
+    }
+
+    #[test]
+    fn unix_only_lamp_expiry_without_read_retires_proof_on_refresh() {
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        let now = ObservationTime::now();
+        world.bios_receiver_ready("receiver", now);
+        world.sources.get_mut(SOURCE_DCS_BIOS).unwrap().last_seen_at = Some(now.instant);
+        let lamps = WCS_LAMPS
+            .iter()
+            .map(|name| (name.to_string(), ControlValue::Bool(false)))
+            .collect::<HashMap<_, _>>();
+        let names = lamps.keys().cloned().collect::<Vec<_>>();
+        world.observe_f14_bios(&lamps, &names, now);
+        let token = world.context_snapshot().observation_validity["f14_display"].clone();
+        for field in world.f14_display.bios.values_mut() {
+            field.at.wall -= Duration::from_secs(16);
+        }
+        world.observe_f14_bios(&lamps, &names, ObservationTime::now());
+        assert_ne!(
+            token,
+            world.context_snapshot().observation_validity["f14_display"]
         );
     }
 

@@ -744,6 +744,33 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["tid"]
         );
+        world.sources.get_mut(SOURCE_DCS_BIOS).unwrap().connected = true;
+        let before_bios_loss = read(&world);
+        assert_eq!(before_bios_loss["status"], "partial");
+        assert_eq!(before_bios_loss["data"]["tid"], failure["data"]["tid"]);
+        world.sources.get_mut(SOURCE_DCS_BIOS).unwrap().connected = false;
+        assert_eq!(read(&world)["data"]["tid"], before_bios_loss["data"]["tid"]);
+        world.observations.close(SOURCE_DCS_LUA, now);
+        assert_eq!(read(&world), json!({"status":"unavailable", "data":{}}));
+        let mut registration_only = kiki_api::world_model::WorldModel::default();
+        registration_only.context.active("mission", Some("pilot"));
+        registration_only.bios_receiver_ready("receiver", now);
+        registration_only
+            .observations
+            .ready(SOURCE_DCS_LUA, "export", Some("mission"), now);
+        for source in [SOURCE_DCS_BIOS, SOURCE_DCS_LUA] {
+            let s = registration_only.sources.get_mut(source).unwrap();
+            s.connected = true;
+            s.stale = false;
+            s.last_seen_at = Some(now.instant);
+        }
+        registration_only.observe_f14_tid(&sample, 1, "stream", Some("export"), None, now);
+        assert_eq!(read(&registration_only)["status"], "partial");
+        registration_only.observations.close(SOURCE_DCS_LUA, now);
+        assert_eq!(
+            read(&registration_only),
+            json!({"status":"unavailable", "data":{}})
+        );
         world.context.active("mission", None);
         assert!(run_observed_read(&runtime, &world, &request)
             .unwrap()
