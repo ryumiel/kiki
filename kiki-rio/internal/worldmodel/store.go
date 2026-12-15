@@ -14,6 +14,9 @@ import (
 type Field struct {
 	Kind, Unit, Description string
 	Targeted                bool
+	Source                  string
+	Tolerance               float64
+	Linear                  bool
 }
 type Definition struct {
 	Fields     map[string]Field
@@ -67,8 +70,23 @@ func (d *Definition) walk(prefix string, raw any, depth int) bool {
 			continue
 		}
 		targeted, ok := m["targeted"].(bool)
-		f := Field{label(m["kind"]), label(m["unit"]), label(m["description"]), targeted}
-		if !ok || len(m) != 5 || f.Unit == "" || f.Description == "" || len(d.Fields) >= 128 {
+		f := Field{Kind: label(m["kind"]), Unit: label(m["unit"]), Description: label(m["description"]), Targeted: targeted}
+		size := 5
+		if source, exists := m["source"]; exists {
+			f.Source = label(source)
+			if f.Source == "" {
+				return false
+			}
+			size++
+		}
+		if tolerance, exists := m["tolerance"]; exists {
+			f.Tolerance, f.Linear = tolerance.(float64)
+			if f.Kind != "clock" || !f.Linear || !valid("number", tolerance) || f.Tolerance < 0 {
+				return false
+			}
+			size++
+		}
+		if !ok || len(m) != size || f.Unit == "" || f.Description == "" || len(d.Fields) >= 128 {
 			return false
 		}
 		switch f.Kind {
@@ -96,7 +114,7 @@ func valid(kind string, v any) bool {
 		return label(v) != ""
 	case "clock":
 		a, _ := v.([]any)
-		return len(a) == 2 && a[0] != nil && a[1] != nil && valid("number", a[0]) && valid("number", a[1])
+		return len(a) == 2 && a[0] != nil && valid("number", a[0]) && (a[1] == nil || valid("number", a[1]))
 	case "roster":
 		a, ok := v.([]any)
 		if !ok || len(a) > 256 {

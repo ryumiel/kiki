@@ -13,6 +13,12 @@ import (
 )
 
 func TestWorldModelNativeReplay(t *testing.T) {
+	for _, offer := range []string{"world-model/1", "world-model/2"} {
+		t.Run(offer, func(t *testing.T) { replayWorld(t, offer) })
+	}
+}
+
+func replayWorld(t *testing.T, offer string) {
 	binary := os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY")
 	if binary == "" {
 		t.Skip("set KIKI_TEST_CORE_REPLAY_BINARY to runtime tests")
@@ -38,10 +44,10 @@ func TestWorldModelNativeReplay(t *testing.T) {
 	client := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
 	features := []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature, clientActivityFeature,
 		coreActivityFeature, coreRelayNoticeFeature}
-	features = append(features, coreRelayRecordsFeature, worldFeature)
+	features = append(features, coreRelayRecordsFeature, offer)
 	client.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": features})
 	hello := client.read("hello_reply")
-	if features := hello["optional_features"].([]any); !slices.Contains(features, worldFeature) || !slices.Contains(features, coreRelayRecordsFeature) {
+	if features := hello["optional_features"].([]any); slices.Contains(features, any(offer)) != (offer == worldFeature) || !slices.Contains(features, coreRelayRecordsFeature) {
 		t.Fatal(hello)
 	}
 	initial := fixtureReadUntil(client, "conversation_snapshot", nil)
@@ -60,6 +66,18 @@ func TestWorldModelNativeReplay(t *testing.T) {
 	}
 	pub := decodeFrame(coreRelayPublish)
 	key := worldmodel.Key{Field: "flight.altitude"}
+	if offer != worldFeature {
+		if pub.world != nil || pub.data["world_model"] != nil || pub.data["activity_definition"] == nil {
+			t.Fatal(pub.data)
+		}
+		client.send(pub.data)
+		reply := fixtureReadUntil(client, "core_relay_publish_reply", nil)
+		if reply["result"] != "ok" {
+			t.Fatal(reply)
+		}
+		core.send(reply)
+		return
+	}
 	if pub.world == nil || pub.world.Hz != 10 || pub.world.Fields[key.Field].Unit != "ft" {
 		t.Fatal(pub.world)
 	}
@@ -98,7 +116,41 @@ func TestWorldModelNativeReplay(t *testing.T) {
 		return row
 	}
 	first := apply(worldSnapshot, "1200")
+	elapsed := worldmodel.Key{Field: "mission.elapsed_s"}
+	before, _ := r.world.Read(0)
+	row := before.Rows[elapsed]
+	if before.Definition.Fields[elapsed.Field].Source != "DCS model time" || before.Definition.Fields[elapsed.Field].Tolerance != 1 || row.Value != "[3600,2]" {
+		t.Fatal(before)
+	}
+	// Virtual receipt 600ms after capture, at a different monotonic origin.
+	origin := time.Unix(12345, 0)
+	receipt := origin.Add(600 * time.Millisecond)
+	mapping := worldmodel.ClockMapping{Scope: before.Scope, AtMS: row.AtMS, Observed: origin, Uncertainty: 100 * time.Millisecond}
+	reader := func() worldmodel.Projection { return r.world.ReadClock(elapsed, receipt, &mapping) }
+	// Independent readers on the same store must not advance each other's anchor.
+	other := make(chan worldmodel.Projection, 1)
+	go func(m worldmodel.ClockMapping) { other <- r.world.ReadClock(elapsed, receipt, &m) }(mapping)
+	a, b := reader(), <-other
+	if a != b || !a.Usable || a.Measured != 3600 || a.Estimate != 3601.2 || a.ErrorBound != 0.2 || a.Sample != row {
+		t.Fatal(a, b)
+	}
+	mapping.Uncertainty = 600 * time.Millisecond
+	if delayed := reader(); delayed.Usable || !delayed.Bounded || delayed.ErrorBound != 1.2 {
+		t.Fatal(delayed)
+	}
+	if unknown := r.world.ReadClock(elapsed, receipt, nil); !unknown.HasMeasurement || unknown.Bounded || unknown.Usable {
+		t.Fatal(unknown)
+	}
+	local := worldmodel.Key{Field: "mission.local.date"}
+	utc := worldmodel.Key{Field: "mission.utc.date"}
+	if before.Rows[local].Value != `"2025-01-01"` || before.Rows[utc].Value != `"2024-12-31"` {
+		t.Fatal(before)
+	}
 	lost := apply(worldDelta, "null")
+	after, _ := r.world.Read(0)
+	if after.Rows[elapsed] != row || after.Rows[local] != before.Rows[local] || after.Rows[utc].Value != "null" {
+		t.Fatal(after)
+	}
 	if lost.Broken == 0 || lost.Proof == first.Proof {
 		t.Fatal(lost)
 	}
@@ -109,6 +161,12 @@ func TestWorldModelNativeReplay(t *testing.T) {
 	}
 	core.send(request)
 	apply(worldSnapshot, "0")
+	recovered, _ := r.world.Read(0)
+	mapping.AtMS = 200
+	mapping.Uncertainty = 0
+	if got := reader(); !got.HasMeasurement || got.Measured != 3600.4 || got.Usable || got.Sample.AtMS != 200 || recovered.Rows[utc].Value != before.Rows[local].Value {
+		t.Fatal(got, recovered)
+	}
 }
 
 func TestWorldModelForeignFrames(t *testing.T) {

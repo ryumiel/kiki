@@ -7,6 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "world_model/clock.rs"]
+mod clock;
 const DCS_HZ: f64 = 10.0;
 const MAX_VERSION: u64 = (1 << 53) - 1;
 type Key = (String, Option<String>);
@@ -26,6 +28,7 @@ pub(super) struct Publisher {
     snapshot: bool,
     current: BTreeMap<Key, Sample>,
     sent: BTreeMap<Key, Sample>,
+    force_anchor: bool,
     breaks: BTreeSet<Key>,
     deleted: BTreeSet<Key>,
 }
@@ -36,7 +39,7 @@ impl Publisher {
           "mission":mission.mission,"generation":mission.generation.to_string(),"player":mission.player_revision.to_string(),
           "max_delta_hz":DCS_HZ,"fields":[{"name":"flight","children":[
             {"name":"altitude","kind":"number","unit":"ft","description":"Current altitude","targeted":false}
-          ]}]
+          ]},clock::definition()]
         });
         Self::new(
             frame["activity_definition"]["definition_revision"]
@@ -64,6 +67,7 @@ impl Publisher {
             snapshot: true,
             current: BTreeMap::new(),
             sent: BTreeMap::new(),
+            force_anchor: false,
             breaks: BTreeSet::new(),
             deleted: BTreeSet::new(),
         })
@@ -89,6 +93,7 @@ impl Publisher {
             None => (None, 0, "lua:unavailable".into()),
         };
         self.altitude(value, at, proof);
+        self.capture_clock(lua);
     }
 
     fn altitude(&mut self, value: Option<f32>, at: u64, proof: String) {
@@ -104,6 +109,10 @@ impl Publisher {
             return;
         };
         if let Some(old) = self.current.get_mut(&key) {
+            if key.0 == clock::ELAPSED && old.value.get(1) != value.get(1) {
+                // A pause followed by resume can coalesce back to the original rate.
+                self.force_anchor = true;
+            }
             if old.value == value && old.proof == proof {
                 old.at = at; // Keep fresh capture time locally for recovery snapshots.
                 return;
@@ -137,17 +146,23 @@ impl Publisher {
             return Ok(None);
         }
         let mut rows = Vec::new();
+        let mut emitted = Vec::new();
         for (key, s) in &self.current {
             let broken = self.breaks.contains(key) || self.deleted.contains(key);
             if !self.snapshot
                 && !broken
-                && self
-                    .sent
-                    .get(key)
-                    .is_some_and(|prev| prev.value == s.value && prev.proof == s.proof)
+                && self.sent.get(key).is_some_and(|prev| {
+                    prev.proof == s.proof
+                        && if key.0 == clock::ELAPSED {
+                            !self.force_anchor && clock::within_tolerance(prev, s)
+                        } else {
+                            prev.value == s.value
+                        }
+                })
             {
                 continue;
             }
+            emitted.push((key.clone(), s.clone()));
             rows.push(json!([key.0, key.1, s.value, s.at, s.proof, broken]));
         }
         if !self.snapshot && rows.is_empty() && self.deleted.is_empty() {
@@ -168,7 +183,10 @@ impl Publisher {
             self.pending_delta = Some(self.version + 1);
         }
         self.version += 1;
-        self.sent.clone_from(&self.current);
+        // An unrelated Delta must never move a suppressed clock anchor.
+        self.sent.retain(|key, _| self.current.contains_key(key));
+        self.sent.extend(emitted);
+        self.force_anchor = false;
         self.deleted.clear();
         self.breaks.clear();
         Ok(Some(frame))
@@ -193,21 +211,38 @@ pub(super) fn replay(
     let instance = model.context.lifecycle.core_instance_id.clone();
     let world = Arc::new(RwLock::new(model));
     let runtime = Arc::new(RwLock::new(runtime));
-    let update = |altitude_ft_fallback| {
-        let lua =
+    use kiki_api::world_model::MissionClockInput;
+    let base = Instant::now() - Duration::from_millis(300);
+    let update = |altitude_ft_fallback, ms, clock| {
+        let mut lua =
             kiki_dcs::dcs_lua::lua_payload_to_snapshot(&kiki_dcs::dcs_lua::TelemetryPayload {
                 aircraft_type: Some("F-14B".into()),
                 altitude_ft_fallback,
                 ..Default::default()
             });
-        world.try_write().unwrap().update_from_associated_lua(&lua);
+        lua.updated_at = Some(base + Duration::from_millis(ms));
+        world
+            .try_write()
+            .unwrap()
+            .update_from_associated_lua_with_clock(&lua, clock);
     };
-    update(Some(1200.));
+    let full = MissionClockInput {
+        elapsed_s: Some(3600.),
+        rate: Some(2.),
+        local_start_s: Some(84600.),
+        start_date: Some((2024, 12, 31)),
+        local_minus_utc_s: Some(10800),
+    };
+    update(Some(1200.), 0, full);
     let mut relay = super::VerifiedCoreRelay::from_local_runtime(instance, &world, &runtime);
     relay.negotiate_with_store(initial, || None);
     let conversation = initial["conversation_id"].as_str().unwrap();
     send(relay.refresh(conversation, || Some(1)).unwrap().unwrap());
     relay.receive(conversation, &read()).unwrap();
+    if !relay.world_enabled {
+        assert!(relay.refresh(conversation, || None).unwrap().is_none());
+        return;
+    }
     let next = |relay: &mut super::VerifiedCoreRelay| {
         for _ in 0..6 {
             if let Some(frame) = relay.refresh(conversation, || None).unwrap() {
@@ -219,12 +254,29 @@ pub(super) fn replay(
         panic!("missing world frame")
     };
     send(next(&mut relay));
-    update(None);
+    update(
+        None,
+        100,
+        MissionClockInput {
+            elapsed_s: Some(3600.2),
+            local_minus_utc_s: None,
+            ..full
+        },
+    );
     let delta = next(&mut relay);
     send(delta.clone());
     relay.world_submitted(&delta);
     relay.receive(conversation, &read()).unwrap();
-    update(Some(0.));
+    update(
+        Some(0.),
+        200,
+        MissionClockInput {
+            elapsed_s: Some(3600.4),
+            rate: None,
+            local_minus_utc_s: Some(0),
+            ..full
+        },
+    );
     send(next(&mut relay));
     assert!(requests.try_recv().is_err() && feedback.try_recv().is_err());
 }
@@ -236,6 +288,44 @@ mod tests {
         PublicationRef {
             provider: "p".into(),
             publication: "a".into(),
+        }
+    }
+    #[test]
+    fn clock_correction_uses_last_sent_sample_across_other_deltas() {
+        for sign in [-1., 1.] {
+            let mut p = Publisher::new("r".into(), Some(10.)).unwrap();
+            let start = Instant::now();
+            let mut capture = |ms, elapsed: f64, rate: f64, altitude| {
+                let now = start + Duration::from_millis(ms);
+                p.observe(
+                    (clock::ELAPSED.into(), None),
+                    Some((json!([elapsed, rate]), ms, "run".into())),
+                );
+                p.altitude(Some(altitude), ms, "lua".into());
+                let frame = p.flush(&reference(), now).unwrap()?;
+                p.submitted(&frame, now);
+                Some(frame["rows"].clone())
+            };
+            assert_eq!(capture(0, 100., 2., 7.).unwrap()[1][2], json!([100., 2.]));
+            let rows = capture(1000, 102. + sign, 2., 8.).unwrap();
+            assert_eq!(rows.as_array().unwrap().len(), 1);
+            assert_eq!(rows[0][0], "flight.altitude");
+            let correction = 104. + 1.01 * sign;
+            assert_eq!(
+                capture(2000, correction, 2., 8.).unwrap()[0][2],
+                json!([correction, 2.])
+            );
+            let paused = correction + 2.;
+            assert_eq!(
+                capture(3000, paused, 0., 8.).unwrap()[0][2],
+                json!([paused, 0.])
+            );
+            assert_eq!(
+                capture(4000, paused, 0.5, 8.).unwrap()[0][2],
+                json!([paused, 0.5])
+            );
+            assert!(capture(4050, paused + 0.025, 0., 8.).is_none());
+            assert_eq!(capture(4100, paused + 0.025, 0.5, 8.).unwrap()[0][3], 4100);
         }
     }
     #[test]

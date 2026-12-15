@@ -24,11 +24,26 @@ impl<T> Observed<T> {
     }
 }
 
+/// Only verified inputs for this run. None means the source cannot attest the value.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MissionClockInput {
+    pub elapsed_s: Option<f64>,
+    pub rate: Option<f64>,
+    pub local_start_s: Option<f64>,
+    pub start_date: Option<(i32, u32, u32)>,
+    pub local_minus_utc_s: Option<i32>,
+}
+
 /// All fields here share one qualified Lua capture and source generation.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LuaSamples {
     pub source_generation: u64,
     pub altitude_ft: Observed<f32>,
+    pub elapsed_s: Observed<f64>,
+    pub rate: Observed<f64>,
+    pub local_start_s: Observed<f64>,
+    pub start_date: Observed<(i32, u32, u32)>,
+    pub local_minus_utc_s: Observed<i32>,
 }
 
 #[derive(Debug, Clone)]
@@ -41,7 +56,12 @@ pub(super) struct LuaCapture {
 }
 
 impl WorldModel {
-    pub(super) fn capture_lua_samples(&mut self, altitude: Option<f32>, at: Instant) {
+    pub(super) fn capture_lua_samples(
+        &mut self,
+        clock: MissionClockInput,
+        altitude: Option<f32>,
+        at: Instant,
+    ) {
         let binding = self.context.lifecycle.binding();
         let marker = self.observations.validity_marker(SOURCE_DCS_LUA);
         let connection = self
@@ -71,6 +91,29 @@ impl WorldModel {
         samples
             .altitude_ft
             .record(altitude.filter(|v| v.is_finite()), elapsed);
+        let valid = |v: &f64| v.is_finite() && *v >= 0.;
+        let rate = clock.rate.filter(valid);
+        // Preserve a pause and resume between relay ticks, even at the original rate.
+        if rate.is_some() && samples.rate.value.is_some() && rate != samples.rate.value {
+            samples.rate.continuity = samples
+                .rate
+                .continuity
+                .checked_add(1)
+                .expect("rate continuity exhausted");
+        }
+        samples
+            .elapsed_s
+            .record(clock.elapsed_s.filter(valid), elapsed);
+        samples.rate.record(rate, elapsed);
+        samples.local_start_s.record(
+            clock.local_start_s.filter(|s| (0.0..86400.0).contains(s)),
+            elapsed,
+        );
+        samples.start_date.record(clock.start_date, elapsed);
+        samples.local_minus_utc_s.record(
+            clock.local_minus_utc_s.filter(|s| s.unsigned_abs() < 86400),
+            elapsed,
+        );
         self.lua_capture = Some(LuaCapture {
             receipt,
             binding,
@@ -105,6 +148,45 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn clock_replaces_evidence_and_tracks_coalesced_rate_changes() {
+        let mut model = WorldModel {
+            producer_context_enabled: true,
+            ..WorldModel::default()
+        };
+        model.context.active("run", Some("seat"));
+        let mut capture = |clock| {
+            model.update_from_associated_lua_with_clock(&Default::default(), clock);
+            *model.lua_samples().unwrap()
+        };
+        let full = MissionClockInput {
+            elapsed_s: Some(0.),
+            rate: Some(1.),
+            start_date: Some((2024, 1, 1)),
+            local_start_s: Some(0.),
+            local_minus_utc_s: Some(0),
+        };
+        let first = capture(full);
+        assert_eq!(first.local_minus_utc_s.value, Some(0));
+        capture(MissionClockInput {
+            rate: Some(0.),
+            ..full
+        });
+        let resumed = capture(full);
+        assert_ne!(first.rate.continuity, resumed.rate.continuity);
+        assert_eq!(first.elapsed_s.continuity, resumed.elapsed_s.continuity);
+        let bare = capture(MissionClockInput {
+            elapsed_s: Some(1.),
+            rate: Some(f64::NAN),
+            ..Default::default()
+        });
+        assert_eq!(bare.elapsed_s.value, Some(1.));
+        assert_eq!(bare.rate.value, None);
+        assert_eq!(bare.start_date.value, None);
+        assert_eq!(bare.local_minus_utc_s.value, None);
+        assert_eq!(bare.local_start_s.value, None);
+    }
+
+    #[test]
     fn repeated_observation_refreshes_only_local_capture_time() {
         let mut model = WorldModel {
             producer_context_enabled: true,
@@ -117,7 +199,11 @@ mod tests {
         });
         let first = model.lua_samples().unwrap().altitude_ft;
         let at = model.sources[SOURCE_DCS_LUA].last_seen_at.unwrap();
-        model.capture_lua_samples(Some(1200.), at + Duration::from_millis(50));
+        model.capture_lua_samples(
+            MissionClockInput::default(),
+            Some(1200.),
+            at + Duration::from_millis(50),
+        );
         let second = model.lua_samples().unwrap().altitude_ft;
         assert_eq!(second.observed_at_ms, first.observed_at_ms + 50);
         assert_eq!(second.continuity, first.continuity);

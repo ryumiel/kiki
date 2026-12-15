@@ -2707,9 +2707,14 @@
             "description": {
               "$ref": "#/definitions/world_label"
             },
+            "source": { "$ref": "#/definitions/world_label" },
+            "tolerance": { "type": "number", "minimum": 0 },
             "targeted": {
               "type": "boolean"
             }
+          },
+          "dependencies": {
+            "tolerance": { "properties": { "kind": { "const": "clock" } } }
           },
           "required": ["name", "kind", "unit", "description", "targeted"],
           "additionalProperties": false
@@ -2781,7 +2786,7 @@
                   "type": "number"
                 },
                 {
-                  "type": "number"
+                  "type": ["number", "null"]
                 }
               ],
               "minItems": 2,

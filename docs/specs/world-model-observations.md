@@ -2,7 +2,8 @@
 
 These Rust producer and Go consumer cases cover the
 [verified exchange](../ipc/rio-voice-v3.md#world-model-exchange).
-Only altitude is live. The remaining rows are contract replay inputs.
+Altitude and elapsed seconds have live sources. Verified rates and calendar
+evidence are replay inputs. Other fields remain contract examples.
 Compare the state after each input. Names and arrays below are logical
 examples. The [consumer rules](../arch/rio-boundary.md#world-model-consumers)
 apply separately.

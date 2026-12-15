@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	worldFeature                 = "world-model/1"
+	worldFeature                 = "world-model/2"
 	worldSnapshot                = "world_snapshot"
 	worldDelta                   = "world_delta"
 	activityFeature              = "activity-selection/2"
