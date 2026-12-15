@@ -5,6 +5,7 @@ package training
 import (
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type Stage uint8
@@ -200,12 +201,17 @@ type delivery struct {
 	final, played bool
 }
 
+const maxDecisionRunes = 1600
+
 func (l *lesson) allows(d Decision) bool {
+	if strings.TrimSpace(d.Line) == "" || !utf8.ValidString(d.Line) || utf8.RuneCountInString(d.Line) > maxDecisionRunes {
+		return false
+	}
 	switch d.Action {
 	case Brief:
 		return l.stage == Briefing
 	case Clarify:
-		return (l.stage == InitialCall || l.stage == Readback) && l.pendingClearance == 0 && strings.TrimSpace(d.Line) != ""
+		return (l.stage == InitialCall || l.stage == Readback) && l.pendingClearance == 0
 	case Clear:
 		return l.stage == InitialCall && d.Line == l.material.Clearance
 	case Finish:
@@ -221,7 +227,7 @@ func completePhrase(line string) bool {
 	count := 0
 	for offset, r := range line {
 		count++
-		if count > 1600 {
+		if count > maxDecisionRunes {
 			return false
 		}
 		if count >= 12 && strings.ContainsRune(".!?,;:", r) && (previous < '0' || previous > '9') {

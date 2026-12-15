@@ -1,6 +1,7 @@
 package training
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -8,7 +9,7 @@ import (
 var (
 	material  = Snapshot{"revision A", "approved line", "final line"}
 	now       = time.Unix(1000, 0)
-	brief     = Decision{Action: Brief}
+	brief     = Decision{Action: Brief, Line: "lesson briefing"}
 	clearance = Decision{Action: Clear, Line: material.Clearance}
 	finish    = Decision{Action: Finish, Line: material.Completion}
 )
@@ -275,5 +276,46 @@ func TestFinalClarificationDoesNotRequirePreview(t *testing.T) {
 	}
 	if j.Apply(p, FullPlayback, Decision{}, now) != Heard || j.active.stage != InitialCall {
 		t.Fatal("clarification advanced")
+	}
+}
+
+func TestClarificationLimit(t *testing.T) {
+	for _, early := range []bool{false, true} {
+		for _, size := range []int{1600, 1601} {
+			j, id := start(t)
+			hear(t, j, input(t, j, id, 1), brief, InitialCall)
+			p := input(t, j, id, 2)
+			preview := Decision{Action: Clarify, Line: "Please repeat."}
+			final := Decision{Action: Clarify, Line: preview.Line + strings.Repeat("가", size-len(preview.Line))}
+			if early {
+				if !j.Admit(p, preview, now) {
+					t.Fatal("preview")
+				}
+				got := j.Apply(p, Terminal, final, now)
+				if size == 1601 {
+					if got != Failed || j.active != nil {
+						t.Error("oversized terminal after preview", got)
+					}
+					continue
+				}
+				if got != Waiting {
+					t.Fatal("valid terminal", got)
+				}
+			} else {
+				admitted := j.AdmitFinalClarification(p, final, now)
+				if size == 1601 {
+					if admitted || j.active.delivery != nil {
+						t.Error("oversized final reserved")
+					}
+					continue
+				}
+				if !admitted {
+					t.Fatal("valid final rejected")
+				}
+			}
+			if j.Apply(p, FullPlayback, Decision{}, now) != Heard {
+				t.Fatal("boundary playback")
+			}
+		}
 	}
 }
