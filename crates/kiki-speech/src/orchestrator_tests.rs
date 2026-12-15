@@ -435,7 +435,7 @@ fn two_stage_flow_end_to_end_via_audio_chunks() {
     //
     // Strategy:
     // 1. Feed 4 audio chunks so the first poll fires -> AwaitingSwap.
-    // 2. Sleep 501ms so the stabilisation window elapses.
+    // 2. Advance session time past the stabilisation window.
     // 3. Feed 4 more audio chunks so the second poll fires -> swap_grammar -> Parameter.
     // 4. Release PTT and expect DispatchedWithParameter.
 
@@ -485,8 +485,9 @@ fn two_stage_flow_end_to_end_via_audio_chunks() {
     }
     // After 4 chunks, the partial poll has fired and stage is now AwaitingSwap.
 
-    // Wait for the 500ms stabilisation window to elapse.
-    std::thread::sleep(std::time::Duration::from_millis(501));
+    // Move only this session's time origin. The second poll still has to
+    // match the same intent and perform the real stage transition.
+    *orchestrator.session_start_instant.as_mut().unwrap() -= std::time::Duration::from_millis(501);
 
     // Feed 4 more chunks to trigger the second partial poll.
     // This poll sees AwaitingSwap + 500ms elapsed + same intent_id -> fires swap.
