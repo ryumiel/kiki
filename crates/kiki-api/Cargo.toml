@@ -8,6 +8,7 @@ edition = "2021"
 kiki-desktop-contracts = { workspace = true }
 kiki-core = { path = "../kiki-core" }
 axum = "0.7"
+chrono.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["full"] }

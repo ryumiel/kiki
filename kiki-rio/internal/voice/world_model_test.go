@@ -125,17 +125,17 @@ func replayWorld(t *testing.T, offer string) {
 	// Virtual receipt 600ms after capture, at a different monotonic origin.
 	origin := time.Unix(12345, 0)
 	receipt := origin.Add(600 * time.Millisecond)
-	mapping := worldmodel.ClockMapping{Scope: before.Scope, AtMS: row.AtMS, Observed: origin, Uncertainty: 100 * time.Millisecond}
+	mapping := worldmodel.ClockMapping{Scope: before.Scope, AtMS: row.AtMS, Observed: origin, Uncertainty: 0}
 	reader := func() worldmodel.Projection { return r.world.ReadClock(elapsed, receipt, &mapping) }
 	// Independent readers on the same store must not advance each other's anchor.
 	other := make(chan worldmodel.Projection, 1)
 	go func(m worldmodel.ClockMapping) { other <- r.world.ReadClock(elapsed, receipt, &m) }(mapping)
 	a, b := reader(), <-other
-	if a != b || !a.Usable || a.Measured != 3600 || a.Estimate != 3601.2 || a.ErrorBound != 0.2 || a.Sample != row {
+	if a != b || !a.Usable || a.Measured != 3600 || a.Estimate != 3601.2 || a.ErrorBound != 1 || a.Sample != row {
 		t.Fatal(a, b)
 	}
 	mapping.Uncertainty = 600 * time.Millisecond
-	if delayed := reader(); delayed.Usable || !delayed.Bounded || delayed.ErrorBound != 1.2 {
+	if delayed := reader(); delayed.Usable || !delayed.Bounded || delayed.ErrorBound != 2.2 {
 		t.Fatal(delayed)
 	}
 	if unknown := r.world.ReadClock(elapsed, receipt, nil); !unknown.HasMeasurement || unknown.Bounded || unknown.Usable {

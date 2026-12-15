@@ -16,7 +16,7 @@ type ClockMapping struct {
 }
 
 // Projection preserves the measurement even when timing evidence cannot support an estimate.
-// Usable qualifies Estimate. Bounded qualifies the timing ErrorBound at the stated rate.
+// Usable qualifies Estimate. Bounded qualifies the combined ErrorBound at the stated rate.
 type Projection struct {
 	Sample         Sample
 	Measured       float64
@@ -62,13 +62,16 @@ func project(sample Sample, scope Scope, now time.Time, mapping *ClockMapping, t
 		return result
 	}
 	rate := *pair[1]
-	bound := math.Abs(rate) * mapping.Uncertainty.Seconds()
+	// The sender may suppress any residual up to and including tolerance.
+	// Receipt alone cannot prove a smaller residual at the requested instant.
+	timing := math.Abs(rate) * mapping.Uncertainty.Seconds()
+	bound := tolerance + timing
 	estimate := result.Measured + rate*age.Seconds()
 	if math.IsInf(bound, 0) || math.IsInf(estimate, 0) {
 		return result
 	}
 	result.ErrorBound, result.Bounded = bound, true
-	if bound <= tolerance && !math.IsInf(tolerance, 0) {
+	if timing == 0 && !math.IsInf(tolerance, 0) {
 		result.Estimate, result.Usable = estimate, true
 	}
 	return result

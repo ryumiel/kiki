@@ -5,19 +5,31 @@ import (
 	"time"
 )
 
+func TestClockBudgetIncludesSuppressedResidual(t *testing.T) {
+	scope := Scope{Instance: "core", Publication: 1}
+	origin := time.Unix(100, 0)
+	mapping := ClockMapping{Scope: scope, Observed: origin, Uncertainty: 100 * time.Millisecond}
+	// A true observation of 101 at one second needs no correction from [100,2].
+	// An origin 100ms early would give 102.2, outside the combined budget.
+	got := project(Sample{Value: "[100,2]"}, scope, origin.Add(1100*time.Millisecond), &mapping, 1)
+	if got.Usable || !got.Bounded || got.ErrorBound != 1.2 {
+		t.Fatal(got)
+	}
+}
+
 func TestProjectionUsesProducerInstant(t *testing.T) {
 	scope := Scope{Instance: "core", Publication: 3}
 	sample := Sample{Value: "[3600,2]", AtMS: 7000, Proof: "clock"}
 	mapped := time.Unix(500, 0)
 	now := mapped.Add(3 * time.Second)
-	m := ClockMapping{scope, sample.AtMS, mapped, 500 * time.Millisecond}
+	m := ClockMapping{scope, sample.AtMS, mapped, 0}
 	first := project(sample, scope, now, &m, 1)
 	if !first.Usable || first.Estimate != 3606 || first.ErrorBound != 1 || first.Sample != sample || first.Measured != 3600 {
 		t.Fatal(first)
 	}
 	m.Uncertainty = 600 * time.Millisecond
 	delayed := project(sample, scope, now, &m, 1)
-	if delayed.Usable || !delayed.Bounded || delayed.ErrorBound != 1.2 || delayed.Estimate != 0 {
+	if delayed.Usable || !delayed.Bounded || delayed.ErrorBound != 2.2 || delayed.Estimate != 0 {
 		t.Fatal(delayed)
 	}
 	for _, mapping := range []*ClockMapping{nil, {Scope{}, sample.AtMS, mapped, 0}, {scope, 8, mapped, 0}, {scope, sample.AtMS, now.Add(time.Second), 0}, {scope, sample.AtMS, mapped, -1}} {
@@ -50,7 +62,7 @@ func TestClockScopeReplacement(t *testing.T) {
 	}
 	key := Key{Field: "mission.elapsed_s"}
 	at := time.Unix(12345, 0)
-	mapping := ClockMapping{scope, first.Rows[key].AtMS, at, 100 * time.Millisecond}
+	mapping := ClockMapping{scope, first.Rows[key].AtMS, at, 0}
 	read := func() Projection {
 		return store.ReadClock(key, at.Add(time.Second), &mapping)
 	}

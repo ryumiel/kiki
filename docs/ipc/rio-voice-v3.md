@@ -1327,8 +1327,10 @@ the measurement and timestamp intact. A caller can supply the matching
 observation instant in Rio's monotonic domain and its uncertainty,
 including unaccounted queueing and transit. Without a verified mapping,
 rate or tolerance the reader returns the measurement alone. Otherwise it
-compares the timing uncertainty times absolute rate to the tolerance.
-This bound covers timing error under the stated rate. A residual needs
+reserves the full tolerance for corrections the producer may suppress and
+adds the timing uncertainty times absolute rate. Any additional timing
+error exceeds that budget. An exactly mapped delay adds no error.
+The bound assumes the stated rate continues. A measured residual needs
 a later measurement in the same continuous scope. The live relay supplies
 no clock mapping. Existing queries and timers keep their current owners.
 

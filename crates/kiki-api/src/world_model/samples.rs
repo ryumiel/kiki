@@ -1,5 +1,6 @@
 //! Qualified observation values for read-only relay projections.
 use super::{WorldModel, SOURCE_DCS_LUA};
+use chrono::{Datelike, Days, NaiveDate, NaiveTime};
 use kiki_core::mission_context::Binding;
 use std::time::{Duration, Instant};
 
@@ -41,9 +42,48 @@ pub struct LuaSamples {
     pub altitude_ft: Observed<f32>,
     pub elapsed_s: Observed<f64>,
     pub rate: Observed<f64>,
+    pub local_date: Observed<NaiveDate>,
+    pub local_time: Observed<NaiveTime>,
+    pub utc_date: Observed<NaiveDate>,
+    pub utc_time: Observed<NaiveTime>,
     pub local_start_s: Observed<f64>,
     pub start_date: Observed<(i32, u32, u32)>,
     pub local_minus_utc_s: Observed<i32>,
+}
+
+/// Verified components from one sample. Never fill a gap from the last run.
+#[derive(Default, Debug, Clone, Copy)]
+struct Calendar {
+    start_date: Option<NaiveDate>,
+    local_start_s: Option<f64>,
+    local_minus_utc_s: Option<i32>,
+}
+
+impl Calendar {
+    fn split(self, elapsed: f64, utc: bool) -> (Option<NaiveDate>, Option<NaiveTime>) {
+        let Some(start) = self.local_start_s.filter(|s| (0.0..86400.0).contains(s)) else {
+            return (None, None);
+        };
+        let offset = if utc { self.local_minus_utc_s } else { Some(0) };
+        let Some(offset) = offset.filter(|v| v.unsigned_abs() < 86400) else {
+            return (None, None);
+        };
+        if !(0.0..(1u64 << 53) as f64).contains(&elapsed) {
+            return (None, None);
+        }
+        let total = (start + elapsed).floor() as i64 - i64::from(offset);
+        let days = total.div_euclid(86400);
+        let date = self.start_date.and_then(|date| {
+            let carry = Days::new(days.unsigned_abs());
+            if days < 0 {
+                date.checked_sub_days(carry)
+            } else {
+                date.checked_add_days(carry)
+            }
+        });
+        let time = NaiveTime::from_num_seconds_from_midnight_opt(total.rem_euclid(86400) as u32, 0);
+        (date.filter(|d| (1..=9999).contains(&d.year())), time)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -114,6 +154,28 @@ impl WorldModel {
             clock.local_minus_utc_s.filter(|s| s.unsigned_abs() < 86400),
             elapsed,
         );
+        let calendar = Calendar {
+            start_date: samples
+                .start_date
+                .value
+                .filter(|(year, _, _)| (1..=9999).contains(year))
+                .and_then(|(y, m, d)| NaiveDate::from_ymd_opt(y, m, d)),
+            local_start_s: samples.local_start_s.value,
+            local_minus_utc_s: samples.local_minus_utc_s.value,
+        };
+        let split = |utc| {
+            samples
+                .elapsed_s
+                .value
+                .map(|s| calendar.split(s, utc))
+                .unwrap_or_default()
+        };
+        let (date, time) = split(false);
+        samples.local_date.record(date, elapsed);
+        samples.local_time.record(time, elapsed);
+        let (date, time) = split(true);
+        samples.utc_date.record(date, elapsed);
+        samples.utc_time.record(time, elapsed);
         self.lua_capture = Some(LuaCapture {
             receipt,
             binding,
@@ -148,6 +210,34 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn partial_calendar_and_signed_day_carry() {
+        let display = |c: Calendar, s, utc| {
+            let (d, t) = c.split(s, utc);
+            (d.map(|d| d.to_string()), t.map(|t| t.to_string()))
+        };
+        let mut c = Calendar {
+            start_date: NaiveDate::from_ymd_opt(2024, 2, 28),
+            local_start_s: Some(84600.),
+            local_minus_utc_s: Some(0),
+        };
+        assert_eq!(display(c, 3600., true), display(c, 3600., false));
+        assert_eq!(display(c, 3600., true).0.as_deref(), Some("2024-02-29"));
+        assert_eq!(display(c, 176400., true).0.as_deref(), Some("2024-03-02"));
+        c.local_minus_utc_s = None;
+        assert_eq!(display(c, 3600., true), (None, None));
+        c.start_date = None;
+        c.local_minus_utc_s = Some(10800);
+        assert_eq!(display(c, 3600., true), (None, Some("21:30:00".into())));
+        c.start_date = NaiveDate::from_ymd_opt(2025, 1, 1);
+        c.local_start_s = Some(0.5);
+        assert_eq!(
+            display(c, 0.5, true),
+            (Some("2024-12-31".into()), Some("21:00:01".into()))
+        );
+        assert_eq!(Calendar::default().split(0., false), (None, None));
+    }
+
+    #[test]
     fn clock_replaces_evidence_and_tracks_coalesced_rate_changes() {
         let mut model = WorldModel {
             producer_context_enabled: true,
@@ -167,6 +257,8 @@ mod tests {
         };
         let first = capture(full);
         assert_eq!(first.local_minus_utc_s.value, Some(0));
+        assert_eq!(first.local_date.value.unwrap().to_string(), "2024-01-01");
+        assert_eq!(first.utc_time.value.unwrap().to_string(), "00:00:00");
         capture(MissionClockInput {
             rate: Some(0.),
             ..full
@@ -184,6 +276,8 @@ mod tests {
         assert_eq!(bare.start_date.value, None);
         assert_eq!(bare.local_minus_utc_s.value, None);
         assert_eq!(bare.local_start_s.value, None);
+        assert_eq!(bare.local_date.value, None);
+        assert_eq!(bare.utc_time.value, None);
     }
 
     #[test]
