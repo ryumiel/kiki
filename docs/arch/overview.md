@@ -354,7 +354,7 @@ flowchart TD
 ```
 
 Key design decisions:
-- **Core is sole overlay producer; runtime owns the fan-out bootstrap**: Overlay payloads originate from `Overlay::emit()` in `kiki-core`, while `kiki-runtime` bootstraps the typed `broadcast::channel<OverlayPayload>(64)` used by desktop consumers.
+- **Runtime fan-out**. The diagram follows Core's `Overlay::emit()` path. PTT also publishes subtitles directly to the same `broadcast::channel<OverlayPayload>(64)` in `kiki-runtime`. See [overlay channel ownership](vr-system.md#8-overlay-channel-ownership) for the transition to Integration.
 - **kiki-vr crate** (`crates/kiki-vr/`): Standalone workspace crate containing `VrOverlayHandle`, `VrOverlay`, `VrBridge`, and `VrSettings`. Windows-only VR code is `cfg(windows)`-gated.
 - **VrOverlayHandle**: Send+Sync wrapper that spawns a dedicated thread for `VrOverlay` (which is `!Send` due to COM). Uses bounded `sync_channel(64)` with backpressure (drops on full). Implements `Drop` for graceful shutdown via channel disconnect + thread join.
 - **VrBridge**: Translates `OverlayPayload` into `VrWidget` entries, manages zone-based layout (9-anchor grid), enforces FIFO eviction and global widget caps, renders to a 2048x2048 RGBA atlas via DirectWrite, and publishes to shared memory.

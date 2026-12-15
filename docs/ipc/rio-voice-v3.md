@@ -1360,6 +1360,142 @@ test binary through `KIKI_TEST_CORE_REPLAY_BINARY` so the test runs.
    rejected by the [receiver](../../kiki-rio/internal/voice/core_relay_service.go).
    Extend both sides with the [shared cases](../specs/interaction-model.md#shared-observation-cases).
 
+### Mapped query completion
+
+This target extends the [Core relay](#dcs-core-relay) only after the
+[query result migration](core-rio.md#query-result-migration). Today's
+relay lacks the verified clock mapping needed for live projection.
+
+1. Normalize Core reads first. Change Core producers, both Integration
+   paths, CLI rendering, fixtures and Rio's [result validator](../../kiki-rio/internal/coremodule/publication_policy.go)
+   together. Today both new clock examples fail the exact legacy shape
+   check and collapse to bare unavailable. After cutover accept both,
+   reject a legacy display, extra keys, wrong units or types, empty
+   partial and populated stale as invalid output. Test the status and
+   allowed keys against the selected tool. Prevent mixed versions from
+   interpreting an unsupported result as a source observation.
+2. Enable local reads separately. Extend the private registration contract
+   and both ends' strict validation together before sending mappings.
+   Bind each declared public key to a compatible definition, type, unit
+   and scope in the same publication. Reject unknown fields, duplicate
+   destinations and mappings on actions. Keep the public function schema
+   closed. A compatible publication without mappings continues via Core.
+3. Update the [DCS instructions](../../kiki-rio/internal/kikiapp/core_interaction.txt)
+   and provider hints to require a fresh authorized query for current
+   facts. Speak only verified values, distinguish partial from no current
+   values and call failure, and never ask the model to choose a route.
+   Keep action, timer registration and cancellation, and immediate
+   post-action verification on their existing paths.
+
+#### One call and one result
+
+Freeze turn context at input completion. For example, the first request
+may show the approved aircraft label and offer `query_mission_time` with
+empty object parameters. Compare the complete offered name and argument
+sets before and after migration, including 15 tools for the existing full
+catalog under the limit of 16. No extra local tool appears. Resolve an
+offered alias such as `clock_2` only through that response's captured
+descriptor. An identically named tool from another publisher cannot use
+this mapping.
+
+At invocation recheck the original conversation, Activity and generation,
+authenticated publisher and connection, publication version, mission and
+player scope, original tool ID, read grant and arguments. Use the latest
+coherent sample for that call. For example, a turn captured at 3600 s
+followed by a call three real seconds later at rate 2 reads 3606 s.
+Neither request nor model result includes field IDs, mappings, source
+tokens, rate or unapproved fields. For an elapsed-only source the model
+sees the query result `{"status":"partial","data":{"elapsed":3606}}`.
+
+| Situation at dispatch | New Core calls | Completion |
+| --- | ---: | --- |
+| Eligible mapped read with current proof of full, partial or empty result | 0 | Complete locally |
+| No mapping, reception gap, resync, uncertain time or missing local proof with valid original route | 1 | Use the original Core result alone, including any failure |
+| Revoked grant, changed target or retired publication | 0 | Suppress the result, never redirect |
+| Revoked after sending, late or duplicate reply | 0 more | No new disclosure or second settlement |
+
+Use the [common call lifecycle](../../kiki-rio/internal/calls/progress.go)
+and the same deadline and turn read budget for either route. Keep DCS
+routing and proof in the [relay adapter](../../kiki-rio/internal/voice/core_relay_service.go).
+Retire deferred calls without dispatch. A dispatched call can still settle
+after retirement without authorizing playback. Preserve the
+original call ID, trace and transport outcome separately from R. Direct
+HTTP returns R. For an observed read the transport carries R in its data
+slot beside observation. Build that same pair internally for local
+completion. Validate context_scope_id, dependency tokens and prior proofs
+against current validity before releasing R. Never fabricate a proof from
+a field value. Consume the observation wrapper once and put R directly in
+the existing tool outcome's data slot. Consumers read R.status and R.data
+once on either route. Settle once, retain the proof for playback and
+withdraw dependent audio on invalidation. Only the original provider can
+settle an actual relay invocation.
+
+#### Clock replay for local reads
+
+Use the [clock projection](core-rio.md#mission-clock-projection) fixture.
+Anchor elapsed, rate and both calendar bases to the same observation.
+Project only elapsed using the [World Model exchange](#world-model-exchange).
+Apply the resulting elapsed difference to Core-qualified time bases
+with their fractional phase, floor to whole display seconds and carry
+days independently. Never extrapolate a string. Delegate if phase is
+insufficient, or if a known date cannot be resolved across midnight.
+A proven absent date simply stays absent. Pause fixes the value. Neither
+a stable validity token nor an estimate renews source freshness.
+
+Replay with exact monotonic mapping, continuous fresh evidence and zero
+additional uncertainty except where stated. Supply fresh proof throughout
+long intervals. Each row compares a direct Core reference at the call
+instant with the Rio result. Times below are Juliet on January 1 and
+Zulu on December 31 unless marked. Both paths expect current with all
+five keys except where indicated. Letters denote fixture anchors. Match
+their scope and dependencies, even if successive anchors share a token.
+Counts exclude the reference.
+
+| Real seconds | Event and proof | Core and Rio elapsed, Juliet / Zulu | Core calls |
+| ---: | --- | --- | ---: |
+| 0 | Snapshot A at 3600, rate 2 | 3600, 00:30:00 / 21:30:00 | 0 |
+| 3 | A just before pause, then B paused at 3606 | 3606, 00:30:06 / 21:30:06 for both calls | 0 |
+| 8 | B still paused, resume C at rate 0.5 | 3606, 00:30:06 / 21:30:06 | 0 |
+| 12 | C before correction | 3608, 00:30:08 / 21:30:08 | 0 |
+| 12 | Corrected D at 3609.1, rate 2 | 3609.1, 00:30:09 / 21:30:09 | 0 |
+| 13 | D advanced | 3611.1, 00:30:11 / 21:30:11 | 0 |
+| 14 | Verified expiry E | stale, empty, no display | 0 |
+| 15 | Disconnected, no grant | No admissible call or proof | 0 |
+| 16 | Fresh authorized call before Snapshot, Core proof F | 3612, 00:30:12 / 21:30:12 via Core | 1 |
+| 18 | Snapshot F from 16 at rate 1 now received | 3614, 00:30:14 / 21:30:14 | 0 |
+
+For an independent midnight run use elapsed 1799 at real 0 and rate 1.
+At real 0 and 1 expect 23:59:59 on December 31 then 00:00:00 on
+January 1, with Zulu 20:59:59 then 21:00:00 on December 31. Repeat
+from elapsed 12599 for Zulu midnight while Juliet remains on January 1.
+Expect zero calls with decisive fresh evidence and one with ambiguous
+carry. Repeat with unknown rate requiring projection or 600 ms unmapped
+delay at rate 2. Each requires one call under unchanged authority.
+
+Compare unrounded mission seconds at invocation against the declared
+±1 s target, excluding speech capture and playback delay. Budget suppressed
+corrections, anchor uncertainty, accumulated rate error and credible
+rate-change notification lag. The current reader reserves the full second
+for suppression, so even a further 0.01 s bound requires delegation.
+At real 12 an alternative Core sample of 3609 versus 3608 is within
+tolerance, with a one-second display difference. The 3609.1 correction
+above replaces the anchor. Record unexpected late changes separately.
+At a pause at elapsed 3600.8, an unseen 100 ms delay at rate 4 gives
+3601.2 versus 3600.8, a different displayed second within target.
+At rate 8 and 200 ms it gives 3602.4, a 1.6 s breach. Record zero calls
+if the earlier evidence qualified, one if the risk was already known.
+The 10 Hz Delta limit imposes a minimum 100 ms interval without bounding
+delivery delay. Timers evaluate their own evidence without calling this tool.
+
+For each replay compare Core-only and mapped runs with the same provider,
+inputs and call times. Record first-request and tool-result bytes and
+tokens separately, Snapshot and Delta counts and bytes over the run,
+and invocation-to-validated-result latency including delegation. Log
+publication wait and transit separately for delayed changes. Compare
+public JSON structurally, check proof and dispatch counts separately,
+and report actual tolerance misses even when the admission estimate passed.
+Cost measurements never select the live route.
+
 ### Saved programs
 
 Protected General peers may also negotiate `saved-programs/1` with

@@ -273,6 +273,136 @@ approximate and shown only between ordered, correlated observations in different
 missing, conflicting, or same-second observations do not establish a duration. Trace IDs
 remain available in the details.
 
+## Live input and action feedback
+
+### Current delivery paths
+
+In [CoreRuntime](../../crates/kiki-runtime/src/runtime/mod.rs),
+`process_request_with_audience` queues dispatch history only with both a
+session event coordinator and a trace ID. The same prerequisites apply to
+the outcome. A successful response records admission for `Queued` and
+completion otherwise. A rejection needs a reason to enter this history.
+[Session events](../../crates/kiki-runtime/src/session_events.rs) flush in
+order immediately for an uncorrelated request or on
+[PTT release](../../crates/kiki-runtime/src/ptt/event_loop/release.rs) for a
+voice correlation after the final recognition event. Closed admission,
+stale context and simulation replay,
+conflict or capacity returns bypass the normal dispatch and outcome queues.
+The [DCS request handler](../../crates/kiki-runtime/src/runtime/ws_inbound.rs)
+can also return a scope rejection on an authenticated attachment before
+entering CoreRuntime. That response bypasses both queues and Core cards.
+
+Core also builds cards independently of history. The
+[PTT handler](../../crates/kiki-runtime/src/ptt/event_loop/feedback.rs)
+chooses subtitle text and severity. Since [#1265](https://github.com/ryumiel/kiki/issues/1265),
+both [audio subscribers](../../crates/kiki-runtime/src/wiring.rs) keep queued
+requests silent. A card and a PTT dispatch result can still each trigger sound
+for the same completion or rejection.
+
+### Target ownership
+
+PTT and Speech report input edges, recognition, ambiguity and errors. Rio
+reports input approval, refusal, interruption and response progress. Only
+Core establishes action admission, completion or rejection and its reason.
+Rio approval alone leaves execution unconfirmed. Rio reply generation and
+spoken playback retain their existing policies.
+
+Follow the [live action feedback decision](../adr/live-action-feedback.md).
+For each fresh DCS action, Integration handles the actual action response
+once at the request return boundary, including early rejections. Select
+the playback owner from the input session before any sound is triggered.
+On the `ToolRequest` path, have the runtime pass the returned `ToolResponse`
+and original request context directly to the owning client's feedback logic.
+Use the explicit outcome because `executed` can also be true for admission.
+For non-PTT actions that return an outcome directly, use that result at its
+own return boundary. Treat a cached simulation reply as replay. Never feed a
+PTT echo, card or session event back as another result. This works without
+a collector or trace ID and requires no synthetic
+history. Keep the [correlation model](#correlation-model) for retained events.
+Two calls with the same intent and timestamp remain two calls.
+
+The client handling the input chooses wording, severity, color, display
+duration and sound. Integration handles DCS host input even without a
+connected Frontend. In a [paired native DCS session](../ipc/remote-client.md#dcs-and-fallon-on-a-paired-rio-host),
+Frontend owns input and playback. Core retains execution authority and
+Integration can present DCS state silently. A Frontend observing the host
+never takes over playback.
+
+For one live `Executed` delivered to the input owner with display and audio
+enabled, count actual result plays across all clients, excluding input tones.
+The Integration desktop [Action Feed](../../desktop/src/components/views/ActionFeedbackView.tsx)
+shows one completion when the traced completion event is retained. Without
+a trace or collector, expect no synthetic entry. Opening or restoring the
+feed never adds sound.
+
+| Input and environment | Integration VR | Integration Action Feed | Frontend display | Plays by Integration / Frontend |
+| --- | --- | --- | --- | --- |
+| DCS host input, Integration alone | One card | One completion if retained | Absent | 1 / 0 |
+| Frontend input without DCS | No card | No DCS entry | One local completion | 0 / 1 |
+| Native Frontend input through paired DCS | One card for a published DCS result | One completion if retained | One local completion | 0 / 1 |
+| DCS host input with Frontend observing | One card | One completion if retained | One completion if observed | 1 / 0 |
+| Windows headless alone | One card | No window | Absent | 1 / 0 |
+| Resume, reconnect or history read | No new card | Restore retained events | Restore available records with original times | 0 / 0 |
+
+Frontend observation targets the selected desktop Integration. Test Windows
+headless independently, without a Frontend or Settings window. Missing
+observations never imply completion. If the input owner lacks a live
+result, no client substitutes a success cue or replays one from history.
+Any new delivery interface requires separate agreement. Turning off
+display removes only that display. Muting effects leaves the display intact
+and reduces actual plays to zero.
+
+| Fact | Owning client's presentation | Plays with effects enabled |
+| --- | --- | --- |
+| Input starts / ends | Listening / processing | Existing start and end tones once each |
+| Final recognition failure or ambiguous recipient | Failure or request to clarify recipient | One warning |
+| Rio handoff in progress | Processing | No failure tone |
+| Rio response delayed five seconds | Delay notice | One short wait tone |
+| Rio delivery failed or processing uncertain | Distinct failure or uncertainty message | One common warning |
+| `Queued` | Accepted for processing | Zero |
+| `Executed` | Completed | One confirmation |
+| `Blocked` | Rejected with reason when supplied | One rejection |
+
+[#1267](https://github.com/ryumiel/kiki/issues/1267) owns Rio wait termination
+and message selection for each delivery state. Recognition success and
+elapsed time cannot promote admission to completion.
+
+### Migration checks
+
+1. For [#1266](https://github.com/ryumiel/kiki/issues/1266), run real card
+   and PTT subscribers together against a recording audio sink. Replace both
+   result sound triggers with the owner's single decision. Keep existing
+   visual publishers during this step. Check the sound counts in both tables
+   and compare visible updates with the existing baseline. Record mixer plays
+   and display updates separately. Repeat with display off and sound
+   on, then sound off and display on. Check input edges, partial recognition
+   (silent), final failure, ambiguity and timeout separately.
+2. For DCS host input, run each outcome with and without a trace and with
+   the collector detached.
+   Include an early context rejection and a separate authenticated request
+   rejected for scope before CoreRuntime. Neither executes the request.
+   With both outputs enabled, expect zero Core cards and one rejection sound
+   per early rejection in #1266. Keep admission checks intact.
+   Close the connection before request admission and verify that no action
+   runs and no result is invented. Separately, fail the send after local execution
+   has produced a response. The active Integration still processes that
+   response once. Rio treats the outcome as unknown and does not replay
+   the action on reconnect. Expect one live decision per fresh response and
+   two plays for two identical untraced completions in the same second.
+   Verify traced dispatch precedes outcome and voice attribution survives
+   restoration without replay. On desktop Integration, repeat with an observer
+   disconnected and reattached. Compare the same action initiated by a paired native Frontend.
+   Only the input owner plays the result. Reopen the Action Feed and verify
+   the retained counts and silence in both cases. A dedicated checklist
+   cue replaces the generic confirmation.
+3. For [#1268](https://github.com/ryumiel/kiki/issues/1268), preserve the
+   sound counts and check the target displays in both tables after moving
+   visual publication. Each early rejection now yields one Integration
+   rejection card with its reason and one rejection sound. Compare the
+   [VR transition checks](vr-system.md#feedback-transition-checks) before
+   and after the switch. Whichever change lands last with #1267 must also
+   verify that the delay produces one subtitle and one wait tone.
+
 ## Canonical Contracts
 
 Field-level schema ownership stays in `contracts/`:

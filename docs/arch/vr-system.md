@@ -158,8 +158,8 @@ inject overlay quad layers in VIEW space.
 The internal `overlay_tx` broadcast channel carries `OverlayPayload` (not JSON strings). The
 WS protocol layer handles JSON serialization/deserialization at the network boundary.
 
-- VAICOM and DCS-Lua adapters are pure information sources; the Core is the sole overlay
-  producer via `Overlay::render_subtitle()`.
+- VAICOM and DCS-Lua supply information. Today Core creates action cards and
+  checklist output, while PTT can publish recognition subtitles directly.
 - The radio message task only needs `overlay_tx.clone()` — no `CoreRuntime` write lock
   required. `broadcast::Sender` is Clone and its `send()` is O(1) non-blocking.
 - Code: `crates/kiki-runtime/src/runtime/mod.rs` (overlay_tx, radio_message_tx)
@@ -173,6 +173,50 @@ Queued requests are silent on both the PTT and `CommsCard` paths. Synchronous co
 plays the confirmation earcon and rejection plays the blocked earcon. `Checklist` keeps its
 separate confirmation earcon via `overlay_tx`.
 Code: `crates/kiki-runtime/src/ptt/feedback_event.rs`, `crates/kiki-runtime/src/wiring.rs`.
+
+#### Feedback transition checks
+
+The [client feedback rules](ui-observability.md#live-input-and-action-feedback)
+move sound first. Then Windows Integration takes over card, subtitle and
+checklist creation using the same live decisions and original content.
+Retire each old publisher when its replacement starts. Integration chooses
+text, color and requested duration. The VR forwarder only forwards the
+chosen visuals. `kiki-vr` manages widget placement, expiry and rendering,
+and the OpenXR layer composites the published shared-memory frame.
+
+- Compare captured payloads before and after the move. Preserve one card
+  for each admission, completion or rejection that already produces a card.
+  For the [early rejections](ui-observability.md#migration-checks), expect
+  zero cards in #1266 and one card with the reason in #1268, with one
+  rejection sound at both stages when effects are enabled. Check recognition
+  and radio subtitles, priority and suppression. A checklist keeps its own
+  widget without an extra generic card. Count identical audio plays across
+  the switch even when VR is disabled.
+- Also drive automatic checklist start and progress from telemetry without
+  a tool request. Integration must use the engine's state changes directly.
+  With outputs enabled, expect one widget update and one dedicated cue per
+  changed checklist display, with no generic card or extra subtitle.
+  Introduce an evidence mismatch on an unchanged step. Expect one warning
+  subtitle, no extra widget or sound, and no repeat while the same mismatch
+  persists. Compare these counts on both sides of the switch.
+- On Windows desktop Integration, start with VR enabled and Frontend absent.
+  Apply settings to the existing worker. Attach, quit and reconnect Frontend,
+  then open and close Settings. Verify continuous ordinary output from one
+  producer until host shutdown and none afterward.
+- Run Windows headless separately with VR enabled in its configuration.
+  Verify one producer after Ready and none after shutdown. Repeat with
+  changed settings and check that the existing host adapter and renderer
+  use the new configuration. Test worker updates through `VrCommand::UpdateSettings`
+  independently of the desktop UI.
+- On desktop Integration, exercise both [settings previews](#9-vr-preview-and-config). The desktop
+  window uses standalone samples. The headset demo borrows the existing
+  worker and XR path. Revocation removes the demo while flight output
+  continues. Neither preview starts another live producer or XR session.
+  Follow the [settings lifecycle](../specs/application-roles-and-lifecycle.md)
+  for lease and draft handling.
+- A mock sink proves payload counts. Inspect coherent frame publication
+  separately against the [shared-memory contract](../ipc/vr-overlay-shmem.md).
+  Only a headset check establishes visible composition.
 
 ### 9. VR Preview and Config
 
