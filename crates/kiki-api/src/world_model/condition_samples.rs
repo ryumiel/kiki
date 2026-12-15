@@ -7,6 +7,7 @@ use std::time::Instant;
 pub struct ConditionSamples {
     pub selected: Option<String>,
     pub selected_at_ms: u64,
+    pub selected_continuity: u64,
     pub panel_generation: u64,
 
     pub destinations: Vec<DestinationSample>,
@@ -104,6 +105,7 @@ impl WorldModel {
         let mut samples = ConditionSamples {
             selected,
             selected_at_ms,
+            selected_continuity: self.f14_display.selected.continuity,
             panel_generation,
 
             warnings: self.warning_samples(),

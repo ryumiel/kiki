@@ -523,9 +523,12 @@ fn replay_eta_inputs(
         m.observe_f14_nav_displays(&d, "export", at(ms));
     };
     let mut emit = |m: &kiki_api::world_model::WorldModel, ms| {
-        let tick = at(ms).instant;
+        let tick = now.instant + Duration::from_millis(ms);
         p.capture(m.lua_samples().copied(), &m.condition_samples());
-        let frame = p.flush(r, tick).unwrap().unwrap();
+        let frame = p
+            .flush(r, tick)
+            .unwrap()
+            .unwrap_or_else(|| panic!("missing ETA/selection replay Delta at {ms}"));
         p.submitted(&frame, tick);
         send(frame);
     };
@@ -542,6 +545,29 @@ fn replay_eta_inputs(
     point(model, 1250, false);
     bios(model, 1400);
     emit(model, 1400);
+    let select = |m: &mut kiki_api::world_model::WorldModel, index, ms| {
+        let controls = std::collections::HashMap::from([
+            ("PLT_STEER_MODE".to_owned(), Integer(2)),
+            ("RIO_TID_MODE_DEST".to_owned(), Integer(index)),
+        ]);
+        m.observe_f14_bios(
+            &controls,
+            &controls.keys().cloned().collect::<Vec<_>>(),
+            at(ms),
+        );
+    };
+    select(model, 0, 1410);
+    emit(model, 1510);
+    select(model, 7, 1420);
+    assert!(model.condition_samples().selected.is_none());
+    select(model, 0, 1430);
+    emit(model, 1620);
+    let mut fallback = F14NavDisplays::default();
+    fallback.ecmd.available = true;
+    fallback.ecmd.gs = Some("300".into());
+    model.observe_f14_nav_displays(&fallback, "export", at(1450));
+    display(model, 1490, true);
+    emit(model, 1730);
 }
 
 #[cfg(test)]
@@ -553,7 +579,7 @@ fn replay_limits(
 ) {
     use kiki_api::world_model::{ConditionSamples, DestinationSample};
     use kiki_core::navigation::ReferenceSource::{OwnshipRoute, TerrainAirfield};
-    let mut now = Instant::now() + Duration::from_secs(if pressure { 3 } else { 1 });
+    let mut now = p.last_delta.unwrap_or_else(Instant::now) + Duration::from_millis(110);
     let mut tick = |p: &mut Publisher, kind: &str| {
         let frame = p.flush(r, now).unwrap().unwrap();
         assert_eq!(frame["type"], kind);
@@ -639,7 +665,7 @@ fn replay_limits(
 #[cfg(test)]
 fn replay_large_replacement(p: &mut Publisher, r: &PublicationRef, send: &mut impl FnMut(Value)) {
     use kiki_api::world_model::{ConditionSamples, DestinationSample};
-    let start = Instant::now();
+    let start = p.last_delta.unwrap_or_else(Instant::now) + Duration::from_millis(110);
     let batch = |incarnation| ConditionSamples {
         complete_families: vec![(kiki_core::navigation::ReferenceSource::OwnshipRoute, 1, 1)],
         destinations: (0..128)

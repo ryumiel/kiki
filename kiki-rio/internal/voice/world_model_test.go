@@ -160,6 +160,18 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 			}
 			initialETA = after
 		}
+		apply(worldDelta, "null")
+		waypoint, _ := r.world.Read(0)
+		apply(worldDelta, "null")
+		back, _ := r.world.Read(0)
+		if waypoint.Rows[selected].Value != "\"steer:WAY PT 1\"" || back.Rows[selected].Value != waypoint.Rows[selected].Value || back.Rows[selected].Broken != back.Version || back.Rows[slot] != waypoint.Rows[slot] || back.Rows[warningA] != waypoint.Rows[warningA] {
+			t.Fatal("selection recovery crossed fields")
+		}
+		apply(worldDelta, "null")
+		speed, _ := r.world.Read(0)
+		if speed.Rows[slot].Value != back.Rows[slot].Value || speed.Rows[slot].Broken != speed.Version || speed.Rows[selected] != back.Rows[selected] {
+			t.Fatal("speed source recovery lost")
+		}
 		id := "route:000" + strings.Repeat("x", 98)
 		name := worldmodel.Key{Field: "destination.name", Target: id}
 		apply(worldDelta, "null")

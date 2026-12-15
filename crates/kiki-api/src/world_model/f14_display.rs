@@ -50,6 +50,7 @@ struct TidObservation {
 #[derive(Debug, Clone, Default)]
 pub(super) struct F14DisplayState {
     pub(super) cap_revision: u64,
+    pub(super) selected: super::Observed<()>,
     next_continuity: u64,
     binding: Option<Binding>,
     last_bios_receipt: Option<Instant>,
@@ -342,6 +343,17 @@ impl WorldModel {
             self.f14_display.bios.clear();
             self.interrupt_f14_bios();
         }
+        let selection_update = updated_controls.iter().any(|name| {
+            matches!(name.as_str(), "PLT_STEER_MODE" | "RIO_TID_MODE_DEST")
+                || name.contains("_TACAN_")
+        });
+        let elapsed = Duration::from_millis(self.sample_ms(at.instant));
+        if selection_update
+            && self.f14_display.selected.value.is_some()
+            && !self.has_selected_id(at)
+        {
+            self.f14_display.selected.record(None, elapsed);
+        }
         self.f14_display.last_bios_receipt = Some(at.instant);
         self.sampling_started.get_or_insert(at.instant);
         for name in updated_controls {
@@ -391,6 +403,12 @@ impl WorldModel {
             } else {
                 self.f14_display.bios.remove(name);
             }
+        }
+        if selection_update {
+            let selected = self.has_selected_id(at);
+            self.f14_display
+                .selected
+                .record(selected.then_some(()), elapsed);
         }
         self.observe_f14_ins_bios(at);
         self.settle_f14_tid(at.instant);

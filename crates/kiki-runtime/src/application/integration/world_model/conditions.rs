@@ -28,7 +28,7 @@ impl Publisher {
             Some((
                 json!(samples.selected),
                 samples.selected_at_ms,
-                panel.clone(),
+                format!("{panel}:{}", samples.selected_continuity),
             )),
         );
 

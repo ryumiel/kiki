@@ -21,7 +21,7 @@ struct DisplayObservation {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct F14SteeringState {
-    speed: super::Observed<()>,
+    speed: super::Observed<&'static str>,
     distance: [super::Observed<()>; 2],
     binding: Option<Binding>,
     hsd: Option<DisplayObservation>,
@@ -208,6 +208,12 @@ fn air_reading(
     (None, Value::Null)
 }
 
+struct Selection {
+    source: Option<&'static str>,
+    selection: Option<&'static str>,
+    tuning: Option<TacanTuning>,
+}
+
 struct TacanTuning {
     channel: Option<u16>,
     band: Option<&'static str>,
@@ -253,17 +259,21 @@ impl WorldModel {
             old.registration != registration
                 || at.instant.saturating_duration_since(old.at.instant) > Duration::from_secs(2)
         });
-        let speed = [&sample.hsd, &sample.ecmd]
+        // Follow air_reading's priority, including a zero that blocks fallback.
+        let speed = [("hsd", &sample.hsd), ("ecmd", &sample.ecmd)]
             .into_iter()
-            .filter(|d| d.available)
-            .find_map(|d| number(d.gs.as_deref()));
+            .filter(|(_, d)| d.available)
+            .find_map(|(source, d)| number(d.gs.as_deref()).map(|v| (source, v)))
+            .map(|(source, v)| if v > 0. { source } else { "zero" });
         let state = &mut self.f14_steering;
-        if expired {
+        if state.speed.value.is_none() && speed.is_some() {
+            // The display now supersedes any settled CAP reading, even at zero.
+            self.f14_display.cap_revision += 1;
+        }
+        if expired || state.speed.value != speed {
             state.speed.record(None, elapsed);
         }
-        state
-            .speed
-            .record(speed.filter(|v| *v > 0.).map(|_| ()), elapsed);
+        state.speed.record(speed, elapsed);
         for (index, (display, previous)) in [(&sample.hsd, &state.hsd), (&sample.ecmd, &state.ecmd)]
             .into_iter()
             .enumerate()
@@ -308,29 +318,19 @@ impl WorldModel {
         }
     }
 
-    pub fn f14_steering_status(&self) -> Value {
-        self.f14_steering_status_at(ObservationTime::now())
+    pub(super) fn has_selected_id(&self, now: ObservationTime) -> bool {
+        let selection = self.selection_at(now);
+        selection.selection.is_some_and(|slot| slot != "MAN")
+            || selection.tuning.is_some_and(|t| {
+                t.channel.is_some() && t.band.is_some() && matches!(t.mode, Some("rec" | "tr"))
+            })
     }
 
-    fn f14_steering_status_at(&self, now: ObservationTime) -> Value {
-        self.steering_with_inputs(now).0
-    }
-
-    pub(super) fn steering_with_inputs(&self, now: ObservationTime) -> (Value, EstimateInputs) {
-        let current = self.context.player_available()
-            && self.sources.get(SOURCE_DCS_LUA).is_some_and(|source| {
-                source.connected && !source.stale && !source.realtime_stale()
-            });
-        let display_current = current
-            && self.f14_steering.binding.as_ref() == Some(&self.context.lifecycle.binding());
-        let hsd = qualified_display(self, &self.f14_steering.hsd, display_current, now);
-        let ecmd = qualified_display(self, &self.f14_steering.ecmd, display_current, now);
+    fn selection_at(&self, now: ObservationTime) -> Selection {
         let bios = |name: &str| self.f14_bios_control_at(name, now);
         let steer = bios("PLT_STEER_MODE");
-        let hud = bios("PLT_HUD_MODE");
         let dest = bios("RIO_TID_MODE_DEST");
         let mode = steer.as_ref().and_then(|(value, _, _)| integer(value));
-        let cruise = hud.as_ref().and_then(|(value, _, _)| integer(value)) == Some(2);
         let source = match mode {
             Some(1) => Some("tacan"),
             Some(2) => Some("dest"),
@@ -349,7 +349,6 @@ impl WorldModel {
         } else {
             None
         };
-        let slot = selection.filter(|selection| *selection != "MAN");
         let tuning = if source == Some("tacan") {
             let pilot = bios("PLT_TACAN_COMAND_PLT");
             let rio = bios("PLT_TACAN_COMAND_NFO");
@@ -429,6 +428,41 @@ impl WorldModel {
         } else {
             None
         };
+        Selection {
+            source,
+            selection,
+            tuning,
+        }
+    }
+
+    pub fn f14_steering_status(&self) -> Value {
+        self.f14_steering_status_at(ObservationTime::now())
+    }
+
+    fn f14_steering_status_at(&self, now: ObservationTime) -> Value {
+        self.steering_with_inputs(now).0
+    }
+
+    pub(super) fn steering_with_inputs(&self, now: ObservationTime) -> (Value, EstimateInputs) {
+        let current = self.context.player_available()
+            && self.sources.get(SOURCE_DCS_LUA).is_some_and(|source| {
+                source.connected && !source.stale && !source.realtime_stale()
+            });
+        let display_current = current
+            && self.f14_steering.binding.as_ref() == Some(&self.context.lifecycle.binding());
+        let hsd = qualified_display(self, &self.f14_steering.hsd, display_current, now);
+        let ecmd = qualified_display(self, &self.f14_steering.ecmd, display_current, now);
+        let bios = |name: &str| self.f14_bios_control_at(name, now);
+        let steer = bios("PLT_STEER_MODE");
+        let hud = bios("PLT_HUD_MODE");
+        let dest = bios("RIO_TID_MODE_DEST");
+        let cruise = hud.as_ref().and_then(|(value, _, _)| integer(value)) == Some(2);
+        let Selection {
+            source,
+            selection,
+            tuning,
+        } = self.selection_at(now);
+        let slot = selection.filter(|selection| *selection != "MAN");
         let threshold = steer
             .as_ref()
             .map(|row| row.2)
@@ -946,6 +980,22 @@ mod tests {
     }
 
     #[test]
+    fn speed_fallback_changes_the_proof_even_when_both_speeds_match() {
+        let (mut world, now) = setup();
+        let mut sample = displays("091.");
+        let mut read = |hsd: bool| {
+            sample.hsd.gs = hsd.then(|| "296".into());
+            world.observe_f14_nav_displays(&sample, "export", now);
+            world.steering_with_inputs(now).1.speed.unwrap()
+        };
+        let first = read(true);
+        assert_eq!(read(false).0, "ecmd");
+        let last = read(true);
+        assert_eq!(first.0, last.0);
+        assert_ne!(first.1, last.1);
+    }
+
+    #[test]
     fn speed_loss_survives_recovery_between_relay_reads() {
         let (mut world, now) = setup();
         let sample = displays("091.");
@@ -1265,6 +1315,12 @@ mod tests {
                         .unwrap()
                         .1
                 );
+                let prior = world.steering_with_inputs(at(start, 1010)).1.speed.unwrap();
+                world.observe_f14_nav_displays(&displays("091."), "export", at(start, 1020));
+                world.observe_f14_nav_displays(&Default::default(), "export", at(start, 1030));
+                let resumed = world.steering_with_inputs(at(start, 1040)).1.speed.unwrap();
+                assert_eq!(prior.0, resumed.0);
+                assert_ne!(prior.1, resumed.1);
                 // Restore a settled CAP reading, then keep BIOS alive through
                 // expiry without moving the roller again.
                 let refresh = |world: &mut WorldModel, ms, seq| {
