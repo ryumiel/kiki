@@ -245,51 +245,62 @@ func TestGrokProvisionalItemLimit(t *testing.T) {
 
 func TestGrokItemlessReplay(t *testing.T) {
 	registry := calls.NewRegistry("op", 4)
-	stale := []byte(`{"call_id":"old","name":"stale","arguments":"{}"}`)
+	stale := grokFunctionArguments{CallID: "X", Name: "stale", Arguments: "{}"}
 	var cancelled grokResponse
-	if err := cancelled.tools.observeArguments(stale, false, registry, nil, "cancelled", false); err != nil {
+	raw, _ := json.Marshal(stale)
+	if err := cancelled.tools.observeArguments(raw, false, registry, nil, "cancelled", false); err != nil {
 		t.Fatal(err)
 	}
 	fact := providerFact{response: "cancelled"}
-	if err := cancelled.finishDCS([]byte(`{"response":{"status":"cancelled"}}`), nil, nil, &fact); err != nil || !fact.cancelled || fact.tool != nil {
+	if err := cancelled.finishDCS([]byte(`{"response":{"status":"cancelled"}}`), nil, nil, &fact); err != nil || !fact.cancelled || fact.tool != nil || cancelled.tools.provisional != nil {
 		t.Fatalf("unexpected cancellation: %v", err)
 	}
+	oldItem := stale
+	oldItem.ItemID = "A"
+	current := grokFunctionArguments{CallID: "Y", Name: "current", Arguments: "{}"}
+	sameID := current
+	sameID.CallID = "X"
 	for _, tc := range []struct {
-		name              string
-		scoped            bool
-		current, terminal string
-		reject            bool
+		name                 string
+		late, fresh          grokFunctionArguments
+		item                 string
+		scoped, full, reject bool
 	}{
-		{"current item", false, `{"item_id":"B","call_id":"new","name":"current","arguments":"{}"}`, "new", false},
-		{"current scoped", true, `{"item_id":"B","call_id":"new","name":"current","arguments":"{}"}`, "new", false},
-		{"current itemless", false, `{"call_id":"new","name":"current","arguments":"{}"}`, "new", false},
-		{"same ID with current item", false, `{"item_id":"B","call_id":"old","name":"current","arguments":"{}"}`, "old", false},
-		{"same ID with scoped item", true, `{"item_id":"B","call_id":"old","name":"current","arguments":"{}"}`, "old", false},
-		{"ambiguous bare ID", false, `{"call_id":"old","name":"current","arguments":"{}"}`, "old", true},
-		{"wrong item", false, `{"item_id":"A","call_id":"old","name":"stale","arguments":"{}"}`, "old", true},
-		{"scoped mismatch", true, `{"item_id":"A","call_id":"old","name":"stale","arguments":"{}"}`, "old", true},
+		{"current item", stale, current, "B", false, false, false},
+		{"current scoped", stale, current, "B", true, false, false},
+		{"scoped without item", stale, current, "", true, false, false},
+		{"multiple bare IDs", stale, current, "", false, false, true},
+		{"terminal confirms current", stale, current, "", false, true, false},
+		{"same ID with current item", stale, sameID, "B", false, false, false},
+		{"same ID with scoped item", stale, sameID, "B", true, false, false},
+		{"same ID with wrong item", stale, sameID, "A", false, false, true},
+		{"scoped mismatch", stale, sameID, "A", true, true, true},
+		{"ambiguous bare ID", stale, sameID, "", false, false, true},
+		{"confirmed bare ID", stale, sameID, "", false, true, false},
+		{"prior item ambiguous", oldItem, sameID, "", false, false, true},
+		{"prior item confirmed", oldItem, sameID, "", false, true, false},
+		{"unrelated prior item", oldItem, current, "", false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, lateFirst := range []bool{true, false} {
 				var events grokToolEvents
-				var err error
 				for _, late := range []bool{lateFirst, !lateFirst} {
-					raw := []byte(tc.current)
+					event := tc.fresh
+					event.ItemID = tc.item
 					if late {
-						raw = stale
+						event = tc.late
 					}
-					err = events.observeArguments(raw, !late && tc.scoped, registry, nil, "current", false)
-					if err != nil {
-						break
+					packet, _ := json.Marshal(event)
+					if err := events.observeArguments(packet, !late && tc.scoped, registry, nil, "current", false); err != nil {
+						t.Fatal(err)
 					}
 				}
-				if err != nil {
-					if tc.name == "ambiguous bare ID" {
-						continue
-					}
-					t.Fatal(err)
+				item := object{"id": "B", "call_id": tc.fresh.CallID, "type": "function_call"}
+				if tc.full {
+					item["name"] = tc.fresh.Name
+					item["arguments"] = tc.fresh.Arguments
 				}
-				terminal, _ := json.Marshal(object{"response": object{"status": "completed", "output": []object{{"id": "B", "call_id": tc.terminal, "type": "function_call"}}}})
+				terminal, _ := json.Marshal(object{"response": object{"status": "completed", "output": []object{item}}})
 				var media realtimeEnvelope
 				if err := json.Unmarshal(terminal, &media); err != nil {
 					t.Fatal(err)
@@ -299,7 +310,7 @@ func TestGrokItemlessReplay(t *testing.T) {
 					if err == nil || got != nil {
 						t.Fatal("attached unconfirmed arguments to a different item")
 					}
-				} else if err != nil || got == nil || got.Name != "current" || got.ItemID != "B" {
+				} else if err != nil || got == nil || got.Name != "current" || got.ItemID != "B" || got.CallID != tc.fresh.CallID {
 					t.Fatalf("wrong current call: %v %v", got, err)
 				}
 				if events.provisional != nil || events.scoped != nil {
@@ -307,5 +318,43 @@ func TestGrokItemlessReplay(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGrokCancelledBareReplaysNeedCurrentEvidence(t *testing.T) {
+	registry := calls.NewRegistry("op", 4)
+	owners := map[string]realtimeDCSItemOwner{}
+	packets := [][]byte{[]byte(`{"call_id":"X","name":"clock_alias","arguments":"{}"}`), []byte(`{"call_id":"Y","name":"clock_alias","arguments":"{}"}`)}
+	for i, packet := range packets {
+		var cancelled grokResponse
+		prior := providerFact{response: "cancelled-" + strconv.Itoa(i)}
+		if err := cancelled.tools.observeArguments(packet, false, registry, owners, prior.response, false); err != nil {
+			t.Fatal(err)
+		}
+		if cancelled.finishDCS([]byte(`{"response":{"status":"cancelled"}}`), nil, nil, &prior) != nil || !prior.cancelled || prior.tool != nil || !rememberGrokDCSTerminal(owners, nil, &prior) {
+			t.Fatal("unexpected cancellation")
+		}
+	}
+	for _, extra := range []string{"", `,"name":"clock_alias"`, `,"arguments":"{}"`, `,"name":"clock_alias","arguments":"different"`} {
+		var reply grokResponse
+		for _, packet := range packets {
+			if err := reply.tools.observeArguments(packet, false, registry, owners, "current", false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		current := providerFact{response: "current"}
+		done := []byte(`{"response":{"status":"completed","output":[{"type":"function_call","id":"B","call_id":"X"` + extra + `}]}}`)
+		if reply.finishDCS(done, nil, nil, &current) == nil || current.tool != nil || current.kind == factScopedTool || reply.tools.provisional != nil {
+			t.Fatalf("replay escaped as a tool: %s", extra)
+		}
+	}
+	var valid grokResponse
+	if err := valid.tools.observeArguments(packets[0], false, registry, owners, "next", false); err != nil {
+		t.Fatal(err)
+	}
+	next := providerFact{response: "next"}
+	done := []byte(`{"response":{"status":"completed","output":[{"type":"function_call","id":"C","call_id":"X","name":"clock_alias","arguments":"{}"}]}}`)
+	if valid.finishDCS(done, nil, nil, &next) != nil || next.kind != factScopedTool || next.tool == nil || !registry.Register(4, "next", next.tool, false) || registry.Register(4, "next", next.tool, false) {
+		t.Fatal("expected exactly one confirmed call")
 	}
 }

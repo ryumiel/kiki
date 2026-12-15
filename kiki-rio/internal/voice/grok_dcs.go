@@ -61,11 +61,11 @@ func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, registry *cal
 	}
 	// Unscoped packets may arrive after cancellation, in either order.
 	for _, prior := range g.provisional {
-		if prior.ItemID == event.ItemID && (event.ItemID != "" || prior.CallID == event.CallID) {
-			if prior != event {
-				return errRealtime
-			}
+		if prior == event {
 			return nil
+		}
+		if event.ItemID != "" && prior.ItemID == event.ItemID {
+			return errRealtime
 		}
 	}
 	if len(g.provisional) >= maxProvisionalGrokItems {
@@ -75,38 +75,39 @@ func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, registry *cal
 	return nil
 }
 
-// Prefer an explicit response or item association. A bare call ID cannot
-// disambiguate a different item that used the same ID.
-func (g *grokToolEvents) confirmedArguments(itemID, callID string) (*grokFunctionArguments, error) {
+// A response or item association takes priority over a bare call ID.
+// With multiple candidates only the complete terminal payload can confirm
+// an otherwise unaddressed packet. Never borrow a different item's values.
+func (g *grokToolEvents) confirmedArguments(call *calls.Call) (*grokFunctionArguments, error) {
 	pending := g.scoped
 	var bare *grokFunctionArguments
-	otherItem := false
 	for i := range g.provisional {
 		candidate := &g.provisional[i]
-		switch {
-		case candidate.ItemID == "":
-			if candidate.CallID == callID {
+		if candidate.ItemID == "" {
+			if candidate.CallID == call.CallID && (len(g.provisional) == 1 ||
+				(call.Name != "" && call.Arguments != "" && candidate.Name == call.Name && candidate.Arguments == call.Arguments)) {
 				bare = candidate
 			}
-		case candidate.ItemID == itemID:
-			if pending != nil {
-				confirmed := *pending
-				if confirmed.ItemID == "" {
-					confirmed.ItemID = itemID
-				}
-				if confirmed != *candidate {
-					return nil, errRealtime
-				}
-			}
-			pending = candidate
-		case candidate.CallID == callID:
-			otherItem = true
+			continue
 		}
+		if candidate.ItemID != call.ItemID {
+			continue
+		}
+		if pending != nil {
+			confirmed := *pending
+			if confirmed.ItemID == "" {
+				confirmed.ItemID = call.ItemID
+			}
+			if confirmed != *candidate {
+				return nil, errRealtime
+			}
+		}
+		pending = candidate
 	}
-	if pending == nil && !otherItem {
-		pending = bare
+	if pending != nil {
+		return pending, nil
 	}
-	return pending, nil
+	return bare, nil
 }
 
 // Grok can omit output from response.done. A function call still needs a
@@ -157,7 +158,7 @@ func (g *grokToolEvents) terminalCall(raw []byte, media *realtimeEnvelope) (*cal
 		scoped := g.scoped.toolCall()
 		call = &scoped
 	}
-	pending, err := g.confirmedArguments(call.ItemID, call.CallID)
+	pending, err := g.confirmedArguments(call)
 	if err != nil || pending == nil {
 		return nil, errRealtime
 	}
