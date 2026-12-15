@@ -653,8 +653,6 @@ impl Attachment {
                         | "core_relay_timer_elapsed"
                         | "core_relay_alert_observation"
                         | "core_relay_observation_validity"
-                        | "world_snapshot"
-                        | "world_delta"
                         | "core_relay_notice"
                         | "core_relay_result"
                         | "core_relay_withdraw"
@@ -796,6 +794,19 @@ impl Attachment {
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn queue_core_relay(&mut self, frame: Value) -> bool {
+        if matches!(
+            frame["type"].as_str(),
+            Some("core_relay_withdraw" | "core_relay_publish_v2")
+        ) {
+            // If a protected write already started, the existing front-frame
+            // replacement guard retires the stream before sending a new owner.
+            self.outgoing.retain(|item| {
+                !matches!(
+                    item["type"].as_str(),
+                    Some("world_delta" | "world_snapshot")
+                )
+            });
+        }
         if !self.can_queue_core_relay() {
             return false;
         }
@@ -1952,6 +1963,31 @@ mod output_tests {
             true
         }
     }
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    #[test]
+    fn world_model_retirement_discards_only_unsent_observations() {
+        let mut a = Attachment::new(42);
+        for kind in ["world_snapshot", "core_relay_result", "world_delta"] {
+            assert!(a.queue_core_relay(json!({"type":kind})));
+        }
+        a.retire_runtime_media(&Sink::default());
+        assert_eq!(a.take_outgoing(), vec![json!({"type":"core_relay_result"})]);
+        for control in ["core_relay_publish_v2", "core_relay_withdraw"] {
+            for kind in [
+                "world_snapshot",
+                "core_relay_result",
+                "world_delta",
+                control,
+            ] {
+                assert!(a.queue_core_relay(json!({"type":kind})));
+            }
+            assert_eq!(
+                a.take_outgoing(),
+                vec![json!({"type":"core_relay_result"}), json!({"type":control})]
+            );
+        }
+    }
+
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     #[test]
     fn scoped_notices_share_capacity_and_survive_media_demotion() {

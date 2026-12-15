@@ -946,6 +946,12 @@ impl ProtectedFramed {
         }
     }
 
+    pub(super) fn world_submitted(&mut self, frame: &Value) {
+        if let Some(relay) = &mut self.core_relay {
+            relay.world_submitted(frame);
+        }
+    }
+
     pub(super) fn feedback_started(&mut self, frame: &Value) {
         if self.feedback.is_some() && frame["type"] == "utterance_start" {
             if let (Some(request), Some(op), Some(id)) = (

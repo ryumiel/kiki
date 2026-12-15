@@ -291,6 +291,12 @@ impl VerifiedCoreRelay {
         }
     }
 
+    pub(crate) fn world_submitted(&mut self, frame: &Value) {
+        if let Some(world) = &mut self.world {
+            world.submitted(frame, Instant::now());
+        }
+    }
+
     pub(crate) fn is_server_frame(message: &Value) -> bool {
         matches!(
             message["type"].as_str(),
@@ -361,7 +367,7 @@ impl VerifiedCoreRelay {
                         }
                     }
                     if let Some(model) = self.world.as_mut().filter(|_| current.freshly_verified) {
-                        model.altitude(current.altitude, current.at_ms, &current.validity);
+                        model.capture(current.lua);
                     }
                     if !observation_capacity {
                         return Ok(None);
@@ -907,8 +913,7 @@ fn fixture_runtime(
 ) -> VerifiedLocalCore {
     VerifiedLocalCore {
         observation: Observation {
-            altitude: None,
-            at_ms: 0,
+            lua: None,
             timer_completions: Vec::new(),
             alert: Value::Null,
             freshly_verified: true,

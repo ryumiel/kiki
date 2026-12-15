@@ -1285,7 +1285,9 @@ The tree covers all declared singles and the full target set per targeted
 leaf. Each segment excludes dots. Flatten up to eight levels into at most
 128 fields. Require a finite positive `max_delta_hz`. DCS uses 10 Hz.
 Integration samples on the existing relay tick and flushes coalesced changes
-using monotonic time. The first Delta can follow a Snapshot immediately.
+using monotonic time. The first Delta can follow a Snapshot immediately. Later Deltas wait
+for the preceding socket submission and its full interval. Runtime
+retirement drops unsent observations before flushing completed results.
 Rechecking an unchanged value and proof leaves its original time intact.
 
 Integration sends `world_snapshot` with `complete: true` or `world_delta`
@@ -1293,8 +1295,10 @@ with a base and a list of deleted field and target pairs. Each frame
 carries a positive result version through 2^53 − 1. Each row contains
 field ID, target ID or null, typed value or null for invalid, observation
 time in monotonic milliseconds since local sampling began, source continuity
-proof and a break flag. Lua proof combines source and flight-field validity
-from the same locked read. Never compare times across Core instances.
+proof and a break flag. Lua proof combines a source generation and a field continuity counter
+from the [Core capture](../../crates/kiki-api/src/world_model/samples.rs).
+A source without a qualified capture supplies null with proof
+`lua:unavailable` and time zero. Cache reads never refresh sample time. Never compare times across Core instances.
 Apply deletions before rows, so a returning target can retain both events.
 For target removal list each affected targeted leaf. Keep at most 1,024 rows
 and 1,024 deletion keys per baseline under the existing line limit.

@@ -11,6 +11,8 @@ mod navigation;
 mod note_observations;
 pub mod observations;
 mod recipients;
+mod samples;
+pub use samples::{LuaSamples, Observed};
 mod types;
 
 pub use committed_radio::{CommittedRadioContext, CommittedRadioReader, RadioAccess, RadioTxSlot};
@@ -76,6 +78,7 @@ pub struct WorldModel {
     pub sources: SourceStatusMap,
     source_continuity: HashMap<String, u64>,
     lua_field_revisions: [u64; 2],
+    lua_capture: Option<samples::LuaCapture>,
     domain_validity: std::sync::Arc<std::sync::Mutex<HashMap<&'static str, (u64, u64)>>>,
     pub revision: u64,
     pub last_updated: Instant,
@@ -138,6 +141,7 @@ impl Default for WorldModel {
             sources,
             source_continuity: HashMap::new(),
             lua_field_revisions: [0; 2],
+            lua_capture: None,
             domain_validity: Default::default(),
             revision: 0,
             last_updated: Instant::now(),
@@ -511,7 +515,12 @@ impl WorldModel {
                     .expect("Lua field revision exhausted");
             }
         }
-        self.touch_source(SOURCE_DCS_LUA);
+        let at = self.touch_source(SOURCE_DCS_LUA);
+        if associated {
+            self.capture_lua_samples(lua.altitude_ft, at);
+        } else {
+            self.lua_capture = None;
+        }
         self.bump_revision();
         self.ownship_observation_id = position.map(|_| {
             format!(
@@ -673,7 +682,7 @@ impl WorldModel {
         comms.radios.get(index).map(|radio| radio.frequency_mhz)
     }
 
-    fn touch_source(&mut self, source: &str) {
+    fn touch_source(&mut self, source: &str) -> Instant {
         let now = Instant::now();
         let entry = self.sources.entry(source.to_string()).or_default();
         if !entry.connected || entry.stale || entry.realtime_stale() {
@@ -683,6 +692,7 @@ impl WorldModel {
         entry.stale = false;
         entry.epoch = entry.epoch.saturating_add(1);
         entry.last_seen_at = Some(now);
+        now
     }
 
     fn set_stale_threshold(&mut self, source: &str, secs: u64) {

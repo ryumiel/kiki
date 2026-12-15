@@ -3133,6 +3133,7 @@ impl Peer {
                 if let Some(trace) = socket.voice_trace() {
                     trace.submitted(frame);
                 }
+                socket.world_submitted(frame);
                 socket.feedback_started(frame);
                 self.protected_write = None;
                 self.attachment.acknowledge_write();
