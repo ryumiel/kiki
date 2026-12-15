@@ -1342,3 +1342,78 @@ func TestExplicitMemoryAdoptExternalTip(t *testing.T) {
 	restore()
 	primarySearch(t, r, "external change", 1)
 }
+
+func TestExplicitMemoryRecoveredAddRetry(t *testing.T) {
+	r, _ := changeFixture(t)
+	j := admittedJob(t, r, "recovered-add")
+	s := j.source
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.primary.checkpoint = func(step string) {
+		if step == "dispatch" {
+			memoryGit(t, s.Root, "merge", "--ff-only", "--quiet", "refs/rio/pending/"+j.id)
+			cancel()
+		}
+	}
+	if got := j.apply(ctx, addNote); got != changeHeld {
+		t.Fatalf("initial status: %s", got)
+	}
+	s.primary.checkpoint = nil
+	tip := memoryGit(t, s.Root, "rev-parse", "HEAD")
+	if tip == j.base {
+		t.Fatal("candidate not merged")
+	}
+	if got := j.apply(t.Context(), addNote); got != changeCommitted {
+		t.Fatalf("retry: %s", got)
+	}
+	primarySearch(t, r, "Blue boat", 1)
+	if got := j.apply(t.Context(), addNote); got != changeCommitted {
+		t.Fatalf("receipt retry: %s", got)
+	}
+	if memoryGit(t, s.Root, "rev-parse", "HEAD") != tip {
+		t.Fatal("duplicate publication")
+	}
+	if got := admittedJob(t, r, "second-add").apply(t.Context(), `{"action":"add","original":"","text":"Green plane"}`); got != changeCommitted {
+		t.Fatalf("subsequent save: %s", got)
+	}
+	primarySearch(t, r, "Green plane", 1)
+	newer := s.baseline.Load().commit
+	memoryGit(t, s.Root, "reset", "--hard", tip)
+	if got := j.apply(t.Context(), addNote); got != changeCommitted {
+		t.Fatalf("acknowledged retry: %s", got)
+	}
+	if got := s.baseline.Load().commit; got != newer {
+		t.Fatalf("acknowledged retry changed baseline: %s", got)
+	}
+}
+
+func TestExplicitMemoryRecoveredAddPreservesNewerBaseline(t *testing.T) {
+	r, _ := changeFixture(t)
+	j := admittedJob(t, r, "rewound-add")
+	s := j.source
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.primary.checkpoint = func(step string) {
+		if step == "dispatch" {
+			memoryGit(t, s.Root, "merge", "--ff-only", "--quiet", "refs/rio/pending/"+j.id)
+			cancel()
+		}
+	}
+	if got := j.apply(ctx, addNote); got != changeHeld {
+		t.Fatalf("initial status: %s", got)
+	}
+	s.primary.checkpoint = nil
+	tip := memoryGit(t, s.Root, "rev-parse", "HEAD")
+	memoryGit(t, s.Root, "commit", "--allow-empty", "-m", "newer")
+	newer := memoryGit(t, s.Root, "rev-parse", "HEAD")
+	if !s.adopt(newer) {
+		t.Fatal("adopt newer baseline")
+	}
+	memoryGit(t, s.Root, "reset", "--hard", tip)
+	if got := j.apply(t.Context(), addNote); got != changeHeld {
+		t.Fatalf("rewound retry: %s", got)
+	}
+	if got := s.baseline.Load().commit; got != newer {
+		t.Fatalf("baseline = %s, want %s", got, newer)
+	}
+}

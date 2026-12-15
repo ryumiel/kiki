@@ -185,7 +185,7 @@ func (j *memoryJob) apply(ctx context.Context, raw string) string {
 		if c.Evidence != evidence || c.Repository != j.repository || c.Base != j.base || c.Generation != j.generation || c.Branch != s.Branch {
 			return changeHeld
 		}
-		return c.commitLocal(ctx, s, db)
+		return c.commitLocalRetry(ctx, s, db, e.Action == "add")
 	}
 	base, err := s.localTip(ctx)
 	if err != nil || base != j.base || e.Action != "add" && !s.unblocked() {
@@ -431,12 +431,25 @@ func (s *memorySource) advance(ctx context.Context, base, oid string, check func
 // Only new local jobs can advance the branch. Old remote journal entries
 // remain evidence and can never cause network activity during recovery.
 func (c *memoryCandidate) commitLocal(ctx context.Context, s *memorySource, db *bolt.DB) string {
+	return c.commitLocalRetry(ctx, s, db, false)
+}
+
+func (c *memoryCandidate) commitLocalRetry(ctx context.Context, s *memorySource, db *bolt.DB, retryAdd bool) string {
 	if c.Repository != s.repositoryKey("") || !c.authorized(ctx, s, "") {
 		return changeHeld
 	}
 	tip, err := s.localTip(ctx)
 	if err != nil {
 		return changeHeld
+	}
+	if tip == c.Commit && retryAdd && c.Attempted && !c.Published && !c.Maintenance && c.Withdrawal == nil {
+		base := s.baseline.Load()
+		if c.Grant == "" || c.Grant != s.writeGrant() || base == nil || base.commit != c.Base && base.commit != c.Commit {
+			return changeHeld
+		}
+		if base.commit == c.Base && base.commit != c.Commit && !s.adopt(c.Commit) {
+			return changeHeld
+		}
 	}
 	if tip != c.Commit {
 		if c.Published || c.Maintenance && !c.active || tip != c.Base || c.Grant != s.writeGrant() || !s.cleanCheckout(ctx, c.Base) {
