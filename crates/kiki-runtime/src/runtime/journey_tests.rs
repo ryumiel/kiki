@@ -38,6 +38,7 @@ fn binding_admission_rejects_player_change_before_rio_receives_an_event() {
         trace_id: Some("first".into()),
         timestamp: None,
     };
+    let plays = crate::live_feedback::record(&mut runtime, true);
     let accepted = runtime.process_tool_request(&old_validation, request.clone());
     assert!(accepted.executed);
     assert!(
@@ -50,6 +51,7 @@ fn binding_admission_rejects_player_change_before_rio_receives_an_event() {
     assert!(!rejected.executed);
     assert_eq!(rejected.blocked_reason.as_deref(), Some("context_changed"));
     assert!(rx.try_recv().is_err());
+    assert_eq!(*plays.lock(), [crate::audio::SfxId::EarconBlocked]);
 }
 
 #[test]
@@ -126,6 +128,7 @@ fn queue_admission_reports_full_closed_and_explicit_recovery() {
             trace_id: Some(trace.into()),
             timestamp: None,
         };
+        let plays = crate::live_feedback::record(&mut runtime, true);
         let mut expected = Vec::new();
         for (trace, reason, buffered) in [
             ("accepted", None, false),
@@ -161,6 +164,15 @@ fn queue_admission_reports_full_closed_and_explicit_recovery() {
                 coordinator.register_voice_trace(trace, "voice-session");
             }
             let response = runtime.process_tool_request(&ctx, request(trace));
+            let played = std::mem::take(&mut *plays.lock());
+            assert_eq!(
+                played,
+                if reason.is_some() {
+                    vec![crate::audio::SfxId::EarconBlocked]
+                } else {
+                    vec![]
+                }
+            );
             let outcome = if reason.is_some() {
                 "blocked"
             } else {

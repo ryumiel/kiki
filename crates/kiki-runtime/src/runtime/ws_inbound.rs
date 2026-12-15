@@ -269,15 +269,18 @@ pub(super) async fn handle_inbound_envelope(
                 Some(grant) if ctx.control_socket.is_some_and(|socket| grant.owns(socket)) => {
                     match grant.admit(|| {
                         if let Some(reason) = super::dcs_attachment::rejection_reason(&payload) {
-                            return kiki_core::contracts::ToolResponse {
-                                outcome: Some(kiki_core::contracts::ToolOutcome::Blocked),
-                                version: CONTRACT_VERSION.into(),
-                                executed: false,
-                                blocked_reason: Some(reason.into()),
-                                suggestions: None,
-                                trace_id: payload.trace_id,
-                                timestamp: payload.timestamp,
-                            };
+                            return rt.finish_response(
+                                &payload.intent,
+                                kiki_core::contracts::ToolResponse {
+                                    outcome: Some(kiki_core::contracts::ToolOutcome::Blocked),
+                                    version: CONTRACT_VERSION.into(),
+                                    executed: false,
+                                    blocked_reason: Some(reason.into()),
+                                    suggestions: None,
+                                    trace_id: payload.trace_id,
+                                    timestamp: payload.timestamp,
+                                },
+                            );
                         }
                         rt.process_tool_request(&validation_ctx, payload)
                     }) {
@@ -956,6 +959,95 @@ mod tests {
             dcs_attachment: None,
             control_socket: None,
         }
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    #[tokio::test]
+    async fn live_feedback_precedes_failed_send_but_requires_admission() {
+        let (runtime, world_model) = test_runtime_and_world_model();
+        let (response_tx, _): (mpsc::Sender<String>, _) = mpsc::channel(8);
+        let (capability_request_tx, _) = mpsc::channel(8);
+        let (transcript_tx, _) = broadcast::channel(8);
+        let (rio_status_tx, _) = broadcast::channel(8);
+        let rio_connected = Arc::new(AtomicBool::new(false));
+        let capability_peer_supported = Arc::new(AtomicBool::new(false));
+        let mut counters = InboundCounters::default();
+        let token: Option<Arc<str>> = None;
+
+        let mut ctx = make_ctx(
+            &runtime,
+            &world_model,
+            &response_tx,
+            &capability_request_tx,
+            &transcript_tx,
+            &rio_status_tx,
+            &rio_connected,
+            &capability_peer_supported,
+            &mut counters,
+            &token,
+            true,
+        );
+
+        let mut core = runtime.write().await;
+        let plays = crate::live_feedback::record(&mut core, true);
+        let lease = core
+            .dcs_attachments
+            .issue(
+                crate::supervisor::RioLaunchRetirement::attachment_fixture(),
+                |_, _, _| true,
+            )
+            .unwrap();
+        drop(core);
+        let addr = "127.0.0.1:7201".parse().unwrap();
+        ctx.control_socket = Some((addr, addr));
+        ctx.dcs_attachment = lease.weak_grant().upgrade();
+        let request = || RioEnvelope::ToolRequest {
+            payload: ToolRequest {
+                version: CONTRACT_VERSION.into(),
+                trace_id: None,
+                expected_context: None,
+                intent: "TEST.OUT_OF_SCOPE".into(),
+                context_id: "test".into(),
+                payload: None,
+                timestamp: None,
+            },
+        };
+        // The response receiver was dropped. Scope rejection still belongs to the host.
+        assert_eq!(
+            handle_inbound_envelope(&mut ctx, request()).await,
+            DispatchOutcome::Close
+        );
+        assert_eq!(*plays.lock(), [crate::audio::SfxId::EarconBlocked]);
+        drop(lease);
+        assert_eq!(
+            handle_inbound_envelope(&mut ctx, request()).await,
+            DispatchOutcome::Close
+        );
+        assert_eq!(plays.lock().len(), 1);
+        ctx.dcs_attachment = None;
+        let mut validation = world_model.write().await;
+        validation.snapshot_v2.derived.phase = kiki_core::context::FlightPhase::Approach;
+        drop(validation);
+        let start = RioEnvelope::ToolRequest {
+            payload: ToolRequest {
+                version: CONTRACT_VERSION.into(),
+                trace_id: None,
+                expected_context: None,
+                intent: "CHK.LANDING".into(),
+                context_id: "test".into(),
+                payload: Some(serde_json::json!({"action":"start"})),
+                timestamp: None,
+            },
+        };
+        assert_eq!(
+            handle_inbound_envelope(&mut ctx, start).await,
+            DispatchOutcome::Close
+        );
+        assert_eq!(
+            plays.lock().last(),
+            Some(&crate::audio::SfxId::EarconConfirmed)
+        );
+        assert_eq!(plays.lock().len(), 2);
     }
 
     #[tokio::test]

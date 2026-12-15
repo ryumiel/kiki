@@ -1,5 +1,4 @@
-/// Semantic PTT lifecycle events consumed by the earcon projector.
-/// Each variant maps to exactly one SfxId (or silence).
+/// Input facts consumed by Integration. Dispatch echoes carry no playback authority.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PttFeedbackEvent {
     /// Partial recognition text received — no earcon (silence)
@@ -38,7 +37,7 @@ impl From<&kiki_speech::ptt_dispatcher::DispatchOutcome> for DispatchOutcomeKind
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 impl PttFeedbackEvent {
     pub(crate) fn earcon(&self, enabled: bool) -> Option<crate::audio::SfxId> {
         if enabled {
@@ -51,21 +50,7 @@ impl PttFeedbackEvent {
 
 /// Maps a PTT feedback event to an optional SfxId for earcon playback.
 pub fn earcon_sfx_for_event(event: &PttFeedbackEvent) -> Option<crate::audio::SfxId> {
-    use crate::audio::SfxId;
-    match event {
-        PttFeedbackEvent::RecognitionPartial { .. } => None,
-        PttFeedbackEvent::DispatchResult { outcome_kind } => match outcome_kind {
-            DispatchOutcomeKind::Queued => None,
-            DispatchOutcomeKind::Executed => Some(SfxId::EarconConfirmed),
-            DispatchOutcomeKind::Blocked => Some(SfxId::EarconBlocked),
-            DispatchOutcomeKind::NoMatch
-            | DispatchOutcomeKind::Ambiguous
-            | DispatchOutcomeKind::Error => Some(SfxId::EarconWarning),
-        },
-        PttFeedbackEvent::Timeout { .. } => Some(SfxId::EarconWarning),
-        PttFeedbackEvent::PressError { .. } => Some(SfxId::EarconWarning),
-        PttFeedbackEvent::Backpressure { .. } => Some(SfxId::EarconWarning),
-    }
+    crate::live_feedback::warning(event)
 }
 
 #[cfg(test)]
@@ -129,19 +114,19 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_executed_maps_to_earcon_confirmed() {
+    fn executed_echo_is_silent() {
         let event = PttFeedbackEvent::DispatchResult {
             outcome_kind: DispatchOutcomeKind::Executed,
         };
-        assert_eq!(earcon_sfx_for_event(&event), Some(SfxId::EarconConfirmed));
+        assert_eq!(earcon_sfx_for_event(&event), None);
     }
 
     #[test]
-    fn dispatch_blocked_maps_to_earcon_blocked() {
+    fn blocked_echo_is_silent() {
         let event = PttFeedbackEvent::DispatchResult {
             outcome_kind: DispatchOutcomeKind::Blocked,
         };
-        assert_eq!(earcon_sfx_for_event(&event), Some(SfxId::EarconBlocked));
+        assert_eq!(earcon_sfx_for_event(&event), None);
     }
 
     #[test]

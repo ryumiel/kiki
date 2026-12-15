@@ -1,4 +1,3 @@
-use crate::audio::{AudioLane, SfxId};
 use crate::session_events::VoiceSessionEndPayload;
 
 use super::super::feedback_event::{DispatchOutcomeKind, PttFeedbackEvent};
@@ -11,11 +10,11 @@ use kiki_speech::{ptt_dispatcher::DispatchOutcome, RecognitionResult};
 use std::time::Instant;
 
 use super::context::resolve_release_radio_context;
-use super::feedback::overlay_for_outcome;
 use super::session::{
     abort_all_session_tasks, derive_end_event_payload, mark_released, PttMutableState,
 };
 use super::{utc_timestamp_epoch_ms, utc_timestamp_ms, PttEventLoopContext, PttTxSlot};
+use crate::live_feedback::overlay_for_outcome;
 
 fn session_id_from_result(result: &RecognitionResult) -> Option<String> {
     match result {
@@ -110,9 +109,7 @@ pub(crate) async fn handle_released(
         channel
     );
 
-    if let Some(sfx) = ctx.sfx_bank.lock().get(SfxId::PttReleased) {
-        ctx.audio_mixer.lock().play_oneshot(AudioLane::Sfx, sfx);
-    }
+    crate::live_feedback::input(&ctx.audio_mixer, &ctx.sfx_bank, false);
 
     let remaining_samples = {
         if state.local_only {
@@ -415,28 +412,13 @@ mod tests {
         ctx.session_event_coordinator
             .queue_action_completed("fallback", "TEST");
         let result = recognition(None);
-        for (outcome, executed, expected, sound) in [
-            (Some(ToolOutcome::Queued), true, Queued, None),
-            (
-                Some(ToolOutcome::Executed),
-                true,
-                Executed,
-                Some(SfxId::EarconConfirmed),
-            ),
-            (
-                Some(ToolOutcome::Blocked),
-                false,
-                Blocked,
-                Some(SfxId::EarconBlocked),
-            ),
-            (
-                Some(ToolOutcome::Blocked),
-                true,
-                Blocked,
-                Some(SfxId::EarconBlocked),
-            ),
-            (None, true, Executed, Some(SfxId::EarconConfirmed)),
-            (None, false, Blocked, Some(SfxId::EarconBlocked)),
+        for (outcome, executed, expected) in [
+            (Some(ToolOutcome::Queued), true, Queued),
+            (Some(ToolOutcome::Executed), true, Executed),
+            (Some(ToolOutcome::Blocked), false, Blocked),
+            (Some(ToolOutcome::Blocked), true, Blocked),
+            (None, true, Executed),
+            (None, false, Blocked),
         ] {
             *executor.write().await = FakeExecutor { outcome, executed };
             let dispatch = dispatcher.dispatch(&result, &radio).await;
@@ -452,7 +434,7 @@ mod tests {
             let outcome_kind = DispatchOutcomeKind::from(&dispatch);
             assert_eq!(outcome_kind, expected);
             let event = PttFeedbackEvent::DispatchResult { outcome_kind };
-            assert_eq!(event.earcon(true), sound);
+            assert_eq!(event.earcon(true), None);
             assert_eq!(event.earcon(false), None);
             emit_voice_session_channel_events(&ctx, &result, &dispatch, &radio, Some("fallback"));
         }

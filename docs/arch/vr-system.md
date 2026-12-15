@@ -109,7 +109,7 @@ widgets → compute zone placements → publish a coherent SHM frame when a slot
 The Windows Desktop and headless lifecycles own applied VR through this adapter.
 Hiding the Desktop window preserves applied VR. Application Quit closes the
 command channel before waiting for the worker thread and stops and joins the
-phase, overlay, and earcon tasks. The application observes these results under
+phase and overlay tasks. The application observes these results under
 its Quit deadline. An expired wait leaves cleanup responsible for the worker.
 
 ### 6. Health diagnostics
@@ -164,15 +164,12 @@ WS protocol layer handles JSON serialization/deserialization at the network boun
   required. `broadcast::Sender` is Clone and its `send()` is O(1) non-blocking.
 - Code: `crates/kiki-runtime/src/runtime/mod.rs` (overlay_tx, radio_message_tx)
 
-**Earcon/overlay split:** Audio (earcon) and visual (overlay) feedback are independent
-projections of PTT lifecycle events. A parallel `feedback_tx: broadcast::Sender<PttFeedbackEvent>`
-channel carries semantic events (`RecognitionPartial`, `DispatchResult`, `Timeout`, `PressError`,
-`Backpressure`) to the PTT earcon projector task in `wiring.rs`. The VR overlay forwarding task
-subscribes to `overlay_tx` for visual forwarding only — `Subtitle` payloads produce no earcon.
-Queued requests are silent on both the PTT and `CommsCard` paths. Synchronous completion
-plays the confirmation earcon and rejection plays the blocked earcon. `Checklist` keeps its
-separate confirmation earcon via `overlay_tx`.
-Code: `crates/kiki-runtime/src/ptt/feedback_event.rs`, `crates/kiki-runtime/src/wiring.rs`.
+The VR forwarder handles visuals only. Integration services consume
+`PttFeedbackEvent` for recognition warnings, independently of the VR
+lifecycle. A partial transcript or dispatch echo stays silent. Cards,
+subtitles and checklist widgets cannot trigger another result sound.
+See the [live input and action feedback paths](ui-observability.md#live-input-and-action-feedback)
+for response ownership and the recording tests.
 
 #### Feedback transition checks
 

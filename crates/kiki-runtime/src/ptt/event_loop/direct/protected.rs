@@ -337,6 +337,7 @@ pub(super) struct ProtectedFramed {
     spatial_published: bool,
     core_relay: Option<crate::protected_rio_transport::VerifiedCoreRelay>,
     observes_only: bool,
+    pub(super) media_admitted: bool,
     connection: Arc<()>,
     restart_control: Option<ConversationRestart>,
     pending_restart: Option<(u32, RestartRequest)>,
@@ -418,6 +419,7 @@ impl ProtectedFramed {
             spatial_published: false,
             core_relay,
             observes_only: false,
+            media_admitted: false,
             connection: Arc::new(()),
             restart_control: None,
             general: None,
@@ -907,6 +909,7 @@ impl ProtectedFramed {
             false
         };
         self.observes_only = !accepted;
+        self.media_admitted = accepted;
         #[cfg(windows)]
         if let Some(trace) = self.voice_trace() {
             trace.media_ack(message, accepted);
@@ -1065,7 +1068,17 @@ impl ProtectedFramed {
         relay.reject_expired_read(conversation, message)
     }
 
+    fn owns_live_feedback(&self) -> bool {
+        self.media_admitted
+            && !self.observes_only
+            && (!self.voice_negotiated
+                || self
+                    .voice_state
+                    .is_some_and(|state| state.role == VoiceRole::Owner))
+    }
+
     pub(super) fn receive_core_relay(&mut self, message: &Value) -> io::Result<Option<Value>> {
+        let local = self.owns_live_feedback();
         self.reader
             .get_ref()
             .0
@@ -1084,7 +1097,10 @@ impl ProtectedFramed {
                     "Core relay is unavailable on this attachment",
                 )
             })?;
-        relay.receive(conversation, message)
+        // Rio verifies the generation origin before enqueueing the call and
+        // serializes voice handoffs on this connection. Never infer ownership
+        // from a provider, trace, or shared conversation identifier.
+        crate::live_feedback::RELAY_OWNER.sync_scope(local, || relay.receive(conversation, message))
     }
 
     pub(super) fn has_device_capabilities(&self) -> bool {
@@ -2078,7 +2094,11 @@ mod tests {
                 "voice_revision": revision, "role": role,
             })
         };
+        assert!(!socket.owns_live_feedback());
+        socket.media_admitted = true;
+        assert!(!socket.owns_live_feedback());
         socket.accept_shared(&state("4", "observer")).unwrap();
+        assert!(!socket.owns_live_feedback());
         let finished = control.select_voice().unwrap();
         socket.select_voice(control.receive().await.unwrap(), |id, revision| {
             assert_eq!((id, revision), (CONVERSATION, 4));
@@ -2104,6 +2124,7 @@ mod tests {
         );
         assert!(!socket.observes_only);
         assert!(finished.await.is_ok());
+        assert!(socket.owns_live_feedback());
         socket
             .accept_shared(&json!({
                 "type":"conversation_event", "conversation_id":CONVERSATION, "seq":"3",

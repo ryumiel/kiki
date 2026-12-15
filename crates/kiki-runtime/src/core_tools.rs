@@ -323,7 +323,7 @@ pub(crate) fn run_mutation(
             .as_str()
             .map(str::to_owned)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-        return Ok(match name {
+        let response = match name {
             "start_mission_timer" => {
                 if args
                     .keys()
@@ -369,7 +369,14 @@ pub(crate) fn run_mutation(
                     json!({"status":"not_found","timer_id":id,"executed":false,"outcome":"blocked","trace_id":trace})
                 }
             }
-        });
+        };
+        if let Some(outcome) = response
+            .get("outcome")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+        {
+            runtime.publish_result(crate::live_feedback::ResultFact::Direct(outcome));
+        }
+        return Ok(response);
     }
     if !world.context.player_available() {
         return Ok(Value::Null);

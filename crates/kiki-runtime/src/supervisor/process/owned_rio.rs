@@ -257,6 +257,18 @@ impl Clone for RioLaunchRetirement {
 }
 
 impl RioLaunchRetirement {
+    #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn attachment_fixture() -> Self {
+        Self {
+            endpoint: watch::channel(Endpoint::Starting).1,
+            active: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            route: ForegroundRoute::Voice,
+            dcs_lease: None,
+            dcs_voice: None,
+            voice: None,
+        }
+    }
+
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn uses_shared_relay(&self) -> bool {
         self.route == ForegroundRoute::SharedRelay

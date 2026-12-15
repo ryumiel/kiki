@@ -107,6 +107,9 @@ impl FileAudio {
             output_id: output.into(),
             input: None,
             output: None,
+            effects: None,
+            recorded_effects: Vec::new(),
+            fixture_effects_enabled: Some(true),
             physical_cleanup_failed: false,
         })
     }

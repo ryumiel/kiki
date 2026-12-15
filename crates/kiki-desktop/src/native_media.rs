@@ -2008,9 +2008,71 @@ impl Drop for PlaybackSession {
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+use kiki_runtime::audio::{SfxBank, SfxId};
+#[cfg(any(windows, target_os = "macos"))]
+#[path = "../../kiki-runtime/src/feedback_policy.rs"]
+pub(crate) mod feedback_policy;
+
+/// Separate from Rio output accounting. A cue never advances a playback receipt.
+#[cfg(any(windows, target_os = "macos"))]
+struct Effects {
+    _stream: cpal::Stream,
+    samples: HeapProd<f32>,
+    bank: SfxBank,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl Effects {
+    fn open(output: &str) -> Option<Self> {
+        let device = find_device(output, false).ok()?;
+        let config = device.default_output_config().ok()?;
+        if config.sample_format() != cpal::SampleFormat::F32 {
+            return None;
+        }
+        let channels = usize::from(config.channels());
+        let rate = config.sample_rate();
+        let bank = SfxBank::load(&kiki_runtime::audio::resolve_sfx_dir(), rate).ok()?;
+        let (samples, mut queue) = HeapRb::<f32>::new(rate as usize * 2).split();
+        let stream = device
+            .build_output_stream(
+                &config.into(),
+                move |data: &mut [f32], _| {
+                    for frame in data.chunks_mut(channels) {
+                        frame.fill(queue.try_pop().unwrap_or_default());
+                    }
+                },
+                |error| log::warn!("Feedback output failed: {error}"),
+                None,
+            )
+            .ok()?;
+        stream.play().ok()?;
+        Some(Self {
+            _stream: stream,
+            samples,
+            bank,
+        })
+    }
+
+    fn play(&mut self, id: SfxId, gain: f32) {
+        if let Some(samples) = self.bank.get(id) {
+            if self.samples.vacant_len() >= samples.len() {
+                self.samples
+                    .push_iter(samples.iter().map(|sample| sample * gain));
+            }
+        }
+    }
+}
+
 /// Device owner for one explicitly established voice operation. This contains
 /// actual CPAL sessions and cannot create input while only Ready.
 pub(crate) struct DeviceMedia {
+    #[cfg(any(windows, target_os = "macos"))]
+    effects: Option<Effects>,
+    #[cfg(all(test, any(windows, target_os = "macos")))]
+    pub(crate) recorded_effects: Vec<SfxId>,
+    #[cfg(all(test, any(windows, target_os = "macos")))]
+    pub(crate) fixture_effects_enabled: Option<bool>,
     policy: OperationPolicy,
     #[cfg(any(windows, target_os = "macos"))]
     input_id: String,
@@ -2022,6 +2084,30 @@ pub(crate) struct DeviceMedia {
 }
 
 impl DeviceMedia {
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn feedback(&mut self, fact: feedback_policy::Fact) {
+        #[cfg(test)]
+        if let Some(enabled) = self.fixture_effects_enabled {
+            self.recorded_effects
+                .extend(feedback_policy::select(fact, enabled));
+            return;
+        }
+        let settings = kiki_runtime::settings::get_settings().unwrap_or_default();
+        let config = settings.vr.earcons;
+        let Some(id) = feedback_policy::select(fact, config.enabled) else {
+            return;
+        };
+        if self.effects.is_none() {
+            self.effects = Effects::open(&self.output_id);
+        }
+        if let Some(output) = &mut self.effects {
+            output.play(
+                id,
+                config.volume.clamp(0., 1.) * settings.audio.sfx_volume.clamp(0., 1.),
+            );
+        }
+    }
+
     #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn ready(input_id: &str, output_id: &str) -> Result<Self, MediaError> {
         #[cfg(all(test, windows))]
@@ -2060,6 +2146,12 @@ impl DeviceMedia {
             policy: OperationPolicy::ready(),
             input: None,
             output: None,
+            #[cfg(any(windows, target_os = "macos"))]
+            effects: None,
+            #[cfg(all(test, any(windows, target_os = "macos")))]
+            recorded_effects: Vec::new(),
+            #[cfg(all(test, any(windows, target_os = "macos")))]
+            fixture_effects_enabled: None,
             physical_cleanup_failed: false,
         })
     }
@@ -2073,6 +2165,12 @@ impl DeviceMedia {
             policy: OperationPolicy::ready(),
             input: None,
             output: None,
+            #[cfg(any(windows, target_os = "macos"))]
+            effects: None,
+            #[cfg(all(test, any(windows, target_os = "macos")))]
+            recorded_effects: Vec::new(),
+            #[cfg(any(windows, target_os = "macos"))]
+            fixture_effects_enabled: Some(true),
             physical_cleanup_failed: false,
         };
         media
@@ -2499,6 +2597,10 @@ impl DeviceMedia {
         }
     }
     pub(crate) fn end(&mut self) {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            self.effects = None;
+        }
         self.policy.ready = self.is_ready();
         if let Some(mut capture) = self.input.take() {
             if capture.abort() {
