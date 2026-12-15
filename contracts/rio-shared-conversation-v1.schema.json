@@ -18,6 +18,8 @@
         { "$ref": "#/definitions/core_relay_withdraw" },
         { "$ref": "#/definitions/core_relay_result" },
         { "$ref": "#/definitions/core_relay_observation_validity" },
+        { "$ref": "#/definitions/world_snapshot" },
+        { "$ref": "#/definitions/world_delta" },
         { "$ref": "#/definitions/core_relay_notice" },
         { "$ref": "#/definitions/character_subscribe" },
         { "$ref": "#/definitions/character_answer" },
@@ -116,6 +118,7 @@
         { "$ref": "#/definitions/saved_catalog_refresh" },
         { "$ref": "#/definitions/core_relay_withdraw_reply" },
         { "$ref": "#/definitions/core_relay_invoke" },
+        { "$ref": "#/definitions/world_resync" },
         { "$ref": "#/definitions/core_relay_notice_scope" },
         { "$ref": "#/definitions/core_relay_notice_status" },
         { "$ref": "#/definitions/voice_select_reply" },
@@ -2659,9 +2662,306 @@
       ],
       "additionalProperties": false
     },
-    "core_relay_publish_v2": {
+    "world_label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\u0000]+$"
+    },
+    "world_node": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[^.\\u0000]+$",
+              "maxLength": 128
+            },
+            "children": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/world_node"
+              },
+              "minItems": 1,
+              "maxItems": 128
+            }
+          },
+          "required": ["name", "children"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[^.\\u0000]+$",
+              "maxLength": 128
+            },
+            "kind": {
+              "enum": ["number", "string", "boolean", "clock", "roster"]
+            },
+            "unit": {
+              "$ref": "#/definitions/world_label"
+            },
+            "description": {
+              "$ref": "#/definitions/world_label"
+            },
+            "targeted": {
+              "type": "boolean"
+            }
+          },
+          "required": ["name", "kind", "unit", "description", "targeted"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "world_model": {
       "type": "object",
       "properties": {
+        "mission": {
+          "$ref": "#/definitions/world_label"
+        },
+        "generation": {
+          "$ref": "#/definitions/world_label"
+        },
+        "player": {
+          "$ref": "#/definitions/world_label"
+        },
+        "max_delta_hz": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/world_node"
+          },
+          "minItems": 1,
+          "maxItems": 128
+        }
+      },
+      "required": ["mission", "generation", "player", "max_delta_hz", "fields"],
+      "additionalProperties": false
+    },
+    "world_row": {
+      "type": "array",
+      "items": [
+        {
+          "$ref": "#/definitions/world_label"
+        },
+        {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/world_label"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/definitions/world_label"
+            },
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "minItems": 2,
+              "maxItems": 2,
+              "additionalItems": false
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": [
+                  {
+                    "$ref": "#/definitions/world_label"
+                  },
+                  {
+                    "$ref": "#/definitions/world_label"
+                  }
+                ],
+                "minItems": 2,
+                "maxItems": 2,
+                "additionalItems": false
+              },
+              "minItems": 0,
+              "maxItems": 256
+            }
+          ]
+        },
+        {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        {
+          "$ref": "#/definitions/world_label"
+        },
+        {
+          "type": "boolean"
+        }
+      ],
+      "minItems": 6,
+      "maxItems": 6,
+      "additionalItems": false
+    },
+    "world_snapshot": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "world_snapshot"
+        },
+        "provider_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "publication_id": {
+          "$ref": "#/definitions/core_relay_publication_id"
+        },
+        "definition_revision": {
+          "$ref": "#/definitions/world_label"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/world_row"
+          },
+          "minItems": 0,
+          "maxItems": 1024
+        },
+        "complete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "provider_id",
+        "publication_id",
+        "definition_revision",
+        "version",
+        "rows",
+        "complete"
+      ],
+      "additionalProperties": false
+    },
+    "world_delta": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "world_delta"
+        },
+        "provider_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "publication_id": {
+          "$ref": "#/definitions/core_relay_publication_id"
+        },
+        "definition_revision": {
+          "$ref": "#/definitions/world_label"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/world_row"
+          },
+          "minItems": 0,
+          "maxItems": 1024
+        },
+        "base": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "deleted": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": [
+              {
+                "$ref": "#/definitions/world_label"
+              },
+              {
+                "$ref": "#/definitions/world_label"
+              }
+            ],
+            "minItems": 2,
+            "maxItems": 2,
+            "additionalItems": false
+          },
+          "minItems": 0,
+          "maxItems": 1024
+        }
+      },
+      "required": [
+        "type",
+        "provider_id",
+        "publication_id",
+        "definition_revision",
+        "version",
+        "rows",
+        "base",
+        "deleted"
+      ],
+      "additionalProperties": false
+    },
+    "world_resync": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "world_resync"
+        },
+        "provider_id": {
+          "$ref": "#/definitions/conversation_id"
+        },
+        "publication_id": {
+          "$ref": "#/definitions/core_relay_publication_id"
+        },
+        "definition_revision": {
+          "$ref": "#/definitions/world_label"
+        }
+      },
+      "required": [
+        "type",
+        "provider_id",
+        "publication_id",
+        "definition_revision"
+      ],
+      "additionalProperties": false
+    },
+    "core_relay_publish_v2": {
+      "type": "object",
+      "dependencies": { "world_model": ["activity_definition"] },
+      "properties": {
+        "world_model": { "$ref": "#/definitions/world_model" },
         "type": {
           "const": "core_relay_publish_v2"
         },
@@ -2832,6 +3132,7 @@
           },
           "then": {
             "properties": {
+              "world_model": false,
               "module_capabilities": false,
               "context": {
                 "maxProperties": 0,

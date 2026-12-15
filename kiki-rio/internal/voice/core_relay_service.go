@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"sync/atomic"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 )
 
 type coreRelayGrant struct{ coreRef, name, host string }
@@ -35,6 +37,7 @@ func (proof *relayProofNode) matches(binding relayAdmission, validity map[string
 }
 
 type attachedCoreRelay struct {
+	world                   *worldmodel.Store
 	payload                 relayPayloadPolicy
 	grant                   coreRelayGrant
 	binding                 activityCoreBinding
@@ -184,6 +187,7 @@ func (s *voiceService) detachCoreRelay(p *voiceAttachment) {
 			s.operation.reconcileApplication(nil, true)
 		}
 		_ = s.retireRelayNoticeScope(p, relay)
+		relay.world.Retire()
 		p.coreRelay = nil
 		s.retireCoreRelayReadSpeech(relay, relay.state.current.id)
 		if receipt := relay.receipt; receipt != nil && receipt.waiting != nil {
@@ -226,6 +230,8 @@ func (p *voiceAttachment) replyCoreRelayUnavailable(c command) error {
 func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 	relay, m := p.coreRelay, c.data
 	switch c.kind {
+	case worldSnapshot, worldDelta:
+		return relay.receiveWorld(p, m)
 	case coreRelayNotice:
 		return s.acceptRelayNotice(p, m)
 	case coreRelayObservationValidity:
@@ -246,7 +252,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			activity, _ = definition["activity_id"].(string)
 		}
 		selected := s.activities.selection
-		if c.invalidCapabilityBody || activity == "" || selected.hasCore() && selected.core == relay.binding && selected.id != activity || hasModuleTools && !slices.Contains(p.activityFeatures, coreRelayNoticeFeature) ||
+		if c.world != nil && !slices.Contains(p.activityFeatures, worldFeature) || c.invalidCapabilityBody || activity == "" || selected.hasCore() && selected.core == relay.binding && selected.id != activity || hasModuleTools && !slices.Contains(p.activityFeatures, coreRelayNoticeFeature) ||
 			hasDefinition != slices.Contains(p.activityFeatures, coreActivityFeature) ||
 			hasModuleToolMetadata(moduleTools) && !relay.ownsFlightRecords {
 			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
@@ -269,6 +275,8 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		id, status := relay.state.publish(m["source_instance_id"].(string), previous)
 		reply := object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": relayChangeStatus(status)}
 		if status == coreRelayAccepted {
+			relay.world.Retire()
+			relay.world = nil
 			relay.receipt = nil
 			if !hasDefinition {
 				relay.definition.id = relay.payload.DefaultActivity
@@ -279,6 +287,9 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			relay.capabilities, _ = relay.payload.descriptors(m["capabilities"].([]any), true)
 			relay.moduleTools = mergeRelayModuleCapabilities(&relay.capabilities, moduleTools)
 			relay.scope = m["context_scope_id"].(string)
+			if c.world != nil {
+				relay.world = worldmodel.New(worldmodel.Scope{Provider: relay.state.provider, Instance: relay.state.current.instance, Activity: relay.definition.id, Context: relay.scope, Revision: relay.definition.revision, Publication: id}, c.world)
+			}
 			relay.available = m["availability"] == "available"
 			relay.transition = relayWireID(m["transition_revision"])
 			relay.observation = relayWireID(m["observation_revision"])
@@ -306,6 +317,8 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		result := relayChangeStatus(status)
 		if status == coreRelayAccepted {
 			result = "settled"
+			relay.world.Retire()
+			relay.world = nil
 			relay.available, relay.capabilities, relay.context = false, nil, nil
 			relay.definition = activityDefinition{}
 			relay.validity = nil

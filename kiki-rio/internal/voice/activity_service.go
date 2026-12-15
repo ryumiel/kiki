@@ -52,6 +52,9 @@ func (s *voiceService) negotiateActivities(p *voiceAttachment, c command) {
 		s.admitCoreRelay(p)
 		if p.coreRelay != nil && slices.Contains(p.activityFeatures, clientActivityFeature) && slices.Contains(features, coreActivityFeature) {
 			p.activityFeatures = append(p.activityFeatures, coreActivityFeature)
+			if slices.Contains(features, worldFeature) {
+				p.activityFeatures = append(p.activityFeatures, worldFeature)
+			}
 			if slices.Contains(features, coreRelayNoticeFeature) {
 				p.activityFeatures = append(p.activityFeatures, coreRelayNoticeFeature)
 				if slices.Contains(features, coreRelayRecordsFeature) {

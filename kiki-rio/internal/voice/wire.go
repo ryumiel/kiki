@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
+	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 )
 
 const (
@@ -151,6 +152,7 @@ func route(v any) bool {
 }
 
 type command struct {
+	world                    *worldmodel.Definition
 	memoryPins               memorySnapshot // Local admission only, never decoded from the wire.
 	feedbackFailure          string
 	kind                     string
@@ -415,6 +417,10 @@ func (d relayPayloadPolicy) decodeCapabilityPublication(line []byte, shared bool
 		var body object
 		c.invalidCapabilityBody = !uniqueCapabilityFields(line) || json.Unmarshal(line, &body) != nil ||
 			!d.validCoreRelayPublication(body)
+		if raw, ok := body["world_model"]; ok && !c.invalidCapabilityBody {
+			c.world = worldmodel.Normalize(raw)
+			c.invalidCapabilityBody = c.world == nil || body["availability"] != "available" || body["activity_definition"] == nil
+		}
 		if !c.invalidCapabilityBody {
 			body["request_id"] = requestID
 			c.data = body

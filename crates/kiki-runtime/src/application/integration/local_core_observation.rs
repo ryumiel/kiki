@@ -30,6 +30,8 @@ pub(super) struct Observation {
     pub(super) mission: MissionObservation,
     pub(super) validity: Value,
     pub(super) freshly_verified: bool,
+    pub(super) altitude: Option<f32>,
+    pub(super) at_ms: u64,
     pub(super) timer_completions: Vec<(u64, String)>,
     pub(super) alert: Value,
 }
@@ -96,6 +98,8 @@ impl LocalCoreObserver {
                 mission,
                 validity,
                 freshly_verified: false,
+                altitude: None,
+                at_ms: 0,
                 timer_completions: Vec::new(),
                 alert: Value::Null,
             });
@@ -107,6 +111,20 @@ impl LocalCoreObserver {
             return None;
         }
         let timer_completions = world.mission_timer_completions();
+        static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let at_ms = EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64;
+        let altitude = world
+            .context
+            .player_available()
+            .then_some(world.snapshot_v2.lua.altitude_ft)
+            .flatten()
+            .filter(|v| {
+                v.is_finite()
+                    && world
+                        .sources
+                        .get(kiki_core::world_model_types::SOURCE_DCS_LUA)
+                        .is_some_and(|s| s.connected && !s.stale && !s.realtime_stale())
+            });
         let validity = serde_json::to_value(world.context_snapshot().observation_validity)
             .unwrap_or_else(|_| json!({}));
         let mission = match world.context.lifecycle.status {
@@ -125,6 +143,8 @@ impl LocalCoreObserver {
             mission,
             validity,
             freshly_verified: true,
+            altitude,
+            at_ms,
             timer_completions,
             alert,
         })

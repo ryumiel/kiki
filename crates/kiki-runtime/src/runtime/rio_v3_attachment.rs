@@ -190,6 +190,8 @@ fn keep_during_operation_reset(message: &Value) -> bool {
                 | "core_relay_timer_elapsed"
                 | "core_relay_alert_observation"
                 | "core_relay_observation_validity"
+                | "world_snapshot"
+                | "world_delta"
                 | "core_relay_notice"
                 | "core_relay_result"
         )
@@ -651,6 +653,8 @@ impl Attachment {
                         | "core_relay_timer_elapsed"
                         | "core_relay_alert_observation"
                         | "core_relay_observation_validity"
+                        | "world_snapshot"
+                        | "world_delta"
                         | "core_relay_notice"
                         | "core_relay_result"
                         | "core_relay_withdraw"
@@ -754,6 +758,8 @@ impl Attachment {
                         | "core_relay_timer_elapsed"
                         | "core_relay_alert_observation"
                         | "core_relay_observation_validity"
+                        | "world_snapshot"
+                        | "world_delta"
                         | "core_relay_notice"
                         | "core_relay_result"
                 )
@@ -821,6 +827,8 @@ impl Attachment {
                             | "core_relay_timer_elapsed"
                             | "core_relay_alert_observation"
                             | "core_relay_observation_validity"
+                            | "world_snapshot"
+                            | "world_delta"
                             | "core_relay_notice"
                             | "core_relay_result"
                     )

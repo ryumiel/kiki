@@ -1236,14 +1236,13 @@ closes the attachment if a partial frame makes retirement unsafe or Rio's
 settlement receipt fails to arrive. Recovery then authenticates and negotiates
 on a new connection.
 
-### Proposed World Model exchange
+### World Model exchange
 
-The [current DCS relay](#dcs-core-relay) publishes context, dependency
-tokens and scoped notices. Dedicated condition samples stay in Integration.
-A validity revision carries no general value set. The following exchange
-is design guidance for the
-[shared conversation contract](../../contracts/rio-shared-conversation-v1.schema.json).
-No new messages are accepted today.
+Integration offers `world-model/1` alongside Core Activity registration.
+The [shared conversation contract](../../contracts/rio-shared-conversation-v1.schema.json)
+defines each direction. The only live field is `flight.altitude` in feet.
+Rio stores observations without triggering model, tool or alert work.
+Dedicated condition samples stay in Integration.
 
 For the condition migration, keep the verified route and apply the
 [registration rules](../specs/interaction-model.md#registration-and-lifetime)
@@ -1275,15 +1274,36 @@ Retire Integration’s condition path at cutover as described under
    alone cannot distinguish a stopped publisher from unchanged state.
    The first profile adds no heartbeat, history replay or inactivity expiry.
 
-A future schema change needs the feature agreement, a definition bound to
-`core_relay_publish_v2` or its successor, closed message alternatives for
-Snapshot, Delta and resynchronization, and direction and identity checks
-for each. Specify coverage and completeness, mission continuity proof,
-field and target keys, clocks, sample proofs, removal and continuity
-markers, version bounds and size limits there. Retain
-`core_relay_observation_validity` for existing read proofs and
-`core_relay_withdraw` for publication retirement. Never attach new values
-to a later token map. See the [shared replay cases](../specs/world-model-observations.md)
+An available `core_relay_publish_v2` can register one `world_model`.
+The Core instance, mission ID and generation identify the run. Player revision
+and context scope fence seat changes separately. The Activity definition
+revision names the tree. Each new accepted publication replaces the store.
+The provider, publication and definition revision on every extension frame
+must match this attachment. A publication without a model retires old data.
+
+The tree covers all declared singles and the full target set per targeted
+leaf. Each segment excludes dots. Flatten up to eight levels into at most
+128 fields. Require a finite positive `max_delta_hz`. DCS uses 10 Hz.
+Integration samples on the existing relay tick and flushes coalesced changes
+using monotonic time. The first Delta can follow a Snapshot immediately.
+Rechecking an unchanged value and proof leaves its original time intact.
+
+Integration sends `world_snapshot` with `complete: true` or `world_delta`
+with a base and a list of deleted field and target pairs. Each frame
+carries a positive result version through 2^53 − 1. Each row contains
+field ID, target ID or null, typed value or null for invalid, observation
+time in monotonic milliseconds since local sampling began, source continuity
+proof and a break flag. Lua proof combines source and flight-field validity
+from the same locked read. Never compare times across Core instances.
+Apply deletions before rows, so a returning target can retain both events.
+For target removal list each affected targeted leaf. Keep at most 1,024 rows
+and 1,024 deletion keys per baseline under the existing line limit.
+Incomplete Snapshots and inconsistent batches suspend use. Rio sends
+`world_resync` for a fresh complete baseline. Independent readers retain
+their version cursor and replace their cut on a newer baseline.
+
+Retain `core_relay_observation_validity` for existing read proofs and
+`core_relay_withdraw` for publication retirement. See the [shared replay cases](../specs/world-model-observations.md)
 and [consumer boundary](../arch/rio-boundary.md#world-model-consumers).
 
 #### Condition replay across the migration
