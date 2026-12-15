@@ -2713,7 +2713,10 @@
               "type": "boolean"
             }
           },
-          "if": { "required": ["tolerance"] },
+          "if": {
+            "properties": { "tolerance": {} },
+            "required": ["tolerance"]
+          },
           "then": { "properties": { "kind": { "const": "clock" } } },
           "required": ["name", "kind", "unit", "description", "targeted"],
           "additionalProperties": false
