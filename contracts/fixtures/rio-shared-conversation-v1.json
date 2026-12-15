@@ -12,6 +12,113 @@
   ],
   "wire_cases": [
     {
+      "id": "world_dotted_segment",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "context": {},
+        "request_id": 21,
+        "capabilities": [],
+        "activity_definition": {
+          "activity_id": "dcs",
+          "definition_revision": "00000000000000000000000000000001",
+          "instructions": "Fixture guidance.",
+          "execution_profile": "scoped-relay/1"
+        },
+        "availability": "available",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1",
+        "world_model": {
+          "mission": "M",
+          "generation": "7",
+          "player": "1",
+          "max_delta_hz": 10,
+          "fields": [
+            {
+              "name": "flight.altitude",
+              "kind": "string",
+              "unit": "unitless",
+              "description": "aircraft",
+              "targeted": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "world_row_wrong_time",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "world_delta",
+        "provider_id": "11111111111111111111111111111111",
+        "publication_id": "00000000000000000000000000000001",
+        "definition_revision": "00000000000000000000000000000001",
+        "base": 10,
+        "version": 12,
+        "rows": [
+          [
+            "flight.altitude",
+            null,
+            950,
+            "90",
+            "lua1",
+            false
+          ]
+        ],
+        "deleted": []
+      }
+    },
+    {
+      "id": "world_row_extra_item",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "world_delta",
+        "provider_id": "11111111111111111111111111111111",
+        "publication_id": "00000000000000000000000000000001",
+        "definition_revision": "00000000000000000000000000000001",
+        "base": 10,
+        "version": 12,
+        "rows": [
+          [
+            "flight.altitude",
+            null,
+            950,
+            90,
+            "lua1",
+            false,
+            0
+          ]
+        ],
+        "deleted": []
+      }
+    },
+    {
+      "id": "world_delete_without_target",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "world_delta",
+        "provider_id": "11111111111111111111111111111111",
+        "publication_id": "00000000000000000000000000000001",
+        "definition_revision": "00000000000000000000000000000001",
+        "base": 10,
+        "version": 12,
+        "rows": [],
+        "deleted": [
+          [
+            "destination.name",
+            null
+          ]
+        ]
+      }
+    },
+    {
       "id": "world_definition",
       "direction": "client",
       "valid": true,

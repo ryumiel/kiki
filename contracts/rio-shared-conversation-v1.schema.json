@@ -2730,7 +2730,7 @@
         },
         "max_delta_hz": {
           "type": "number",
-          "exclusiveMinimum": 0
+          "not": { "maximum": 0 }
         },
         "fields": {
           "type": "array",
@@ -2785,8 +2785,7 @@
                 }
               ],
               "minItems": 2,
-              "maxItems": 2,
-              "additionalItems": false
+              "maxItems": 2
             },
             {
               "type": "array",
@@ -2801,8 +2800,7 @@
                   }
                 ],
                 "minItems": 2,
-                "maxItems": 2,
-                "additionalItems": false
+                "maxItems": 2
               },
               "minItems": 0,
               "maxItems": 256
@@ -2822,8 +2820,7 @@
         }
       ],
       "minItems": 6,
-      "maxItems": 6,
-      "additionalItems": false
+      "maxItems": 6
     },
     "world_snapshot": {
       "type": "object",
@@ -2914,8 +2911,7 @@
               }
             ],
             "minItems": 2,
-            "maxItems": 2,
-            "additionalItems": false
+            "maxItems": 2
           },
           "minItems": 0,
           "maxItems": 1024
@@ -2959,7 +2955,14 @@
     },
     "core_relay_publish_v2": {
       "type": "object",
-      "dependencies": { "world_model": ["activity_definition"] },
+      "if": {
+        "properties": { "world_model": {} },
+        "required": ["world_model"]
+      },
+      "then": {
+        "properties": { "activity_definition": {} },
+        "required": ["activity_definition"]
+      },
       "properties": {
         "world_model": { "$ref": "#/definitions/world_model" },
         "type": {
