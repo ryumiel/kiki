@@ -474,6 +474,14 @@
               "name": "destination",
               "children": [
                 {
+                  "name": "complete",
+                  "kind": "boolean",
+                  "unit": "unitless",
+                  "description": "Complete reference family",
+                  "targeted": true,
+                  "source": "DCS navigation"
+                },
+                {
                   "name": "name",
                   "kind": "string",
                   "unit": "unitless",
@@ -632,6 +640,14 @@
             "selected",
             null,
             "A",
+            0,
+            "nav1",
+            false
+          ],
+          [
+            "destination.complete",
+            "ownship_route",
+            true,
             0,
             "nav1",
             false
@@ -807,6 +823,26 @@
             "clock2",
             true
           ]
+        ],
+        "deleted": []
+      }
+    },
+    {
+      "id": "world_condition_changes",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "world_delta",
+        "provider_id": "11111111111111111111111111111111",
+        "publication_id": "00000000000000000000000000000001",
+        "definition_revision": "00000000000000000000000000000001",
+        "base": 13,
+        "version": 14,
+        "rows": [
+          ["fuel", null, 0, 600, "lua3", true],
+          ["selected", null, "B", 600, "nav1", false],
+          ["destination.eta", "A", null, 600, "nav1", true],
+          ["warning", "W", true, 600, "panel2", true]
         ],
         "deleted": []
       }

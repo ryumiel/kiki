@@ -1267,7 +1267,7 @@ on a new connection.
 Integration offers `world-model/2` alongside Core Activity registration.
 Version 1 peers cannot accept the extra leaf metadata or an unknown rate.
 A mixed pair keeps Core Activity registration and existing Core routes.
-It exchanges no World Model definition, altitude or clock observations.
+It exchanges no World Model definition or observations.
 The [shared conversation contract](../../contracts/rio-shared-conversation-v1.schema.json)
 defines each direction. The live DCS source supplies `flight.altitude` in feet
 and `mission.elapsed_s` in seconds when verified for the current capture.
@@ -1275,7 +1275,28 @@ The registered Juliet (`mission.local`) and Zulu (`mission.utc`) groups each
 carry a `date` and a `time`. The current Export cannot attest the calendar
 basis, UTC offset or rate. Their verified examples use replay inputs.
 Rio stores observations without triggering model, tool or alert work.
-Dedicated condition samples stay in Integration.
+Integration still evaluates conditions and delivers their notices through
+the existing path. The [Core projection](../../crates/kiki-api/src/world_model/condition_samples.rs)
+supplies independent evidence for storage. The live definition includes
+`fuel` in pounds from one qualified Lua capture, `selected` as a destination
+ID and `destination.name` and `destination.eta` (minutes) per stable ID.
+Each `warning` uses its panel control ID and retains its own continuity.
+An absent component invalidates total fuel. Zero remains a measurement.
+
+Core supplies the observation time and continuity proof for each ETA
+using the inputs that contributed to that estimate. A distance display
+or stored coordinate can disappear and return between relay reads.
+The affected ETA carries a break even when its value is unchanged.
+Integration forwards the proof without reconstructing the calculation.
+
+`destination.complete` reports coverage for `ownship_route` and
+`terrain_airfield` separately. A complete family can remove a target.
+Unavailable or truncated input invalidates prior rows without asserting
+deletion. Steering slots and tuned channels have no removal roster.
+If a whole family cannot fit in the line budget, it loses coverage as a
+unit. When deletions and replacements cannot fit together, Integration
+sends deletion Deltas first and marks affected families incomplete until
+the replacement arrives. Reconnect and seat changes start without inherited rows.
 
 For the condition migration, keep the verified route and apply the
 [registration rules](../specs/interaction-model.md#registration-and-lifetime)
@@ -1335,9 +1356,21 @@ A source without a qualified capture supplies null with proof
 Apply deletions before rows, so a returning target can retain both events.
 For target removal list each affected targeted leaf. Keep at most 1,024 rows
 and 1,024 deletion keys per baseline under the existing line limit.
+Integration renews the baseline before a Delta would exceed the cumulative
+deletion limit. If a Snapshot interrupts pending deletions, it marks
+destination coverage incomplete and withholds destination members. The
+next paced Delta carries the deletions before restoring membership.
 Incomplete Snapshots and inconsistent batches suspend use. Rio sends
 `world_resync` for a fresh complete baseline. Independent readers retain
 their version cursor and replace their cut on a newer baseline.
+
+In the [shared replay](../../contracts/fixtures/rio-shared-conversation-v1.json),
+`world_condition_changes` follows `world_unconfirmed_rate`. Fuel recovers to
+zero pounds. Selection moves to B while A loses its ETA. Both destinations
+keep the name Port and B retains its previous six-minute ETA. Warning W
+arrives active with a break, so readers cannot infer a continuous OFF to
+ON transition. The fixture exercises the store independently of live source
+availability.
 
 A leaf can declare a `source`. A `clock` leaf carries a numeric value and
 rate per real second. An optional nonnegative `tolerance` opts into linear
@@ -1365,6 +1398,10 @@ Retain `core_relay_observation_validity` for existing read proofs and
 and [consumer boundary](../arch/rio-boundary.md#world-model-consumers).
 
 #### Condition replay across the migration
+
+`TestWorldModelNativeReplay` in the [receiver tests](../../kiki-rio/internal/voice/world_model_test.go)
+checks the Rust publisher against Rio across negotiation, merged changes,
+resynchronization and reconnect with a different seat.
 
 Use the [Rust fixture](../../crates/kiki-runtime/src/application/integration/verified_core_relay.rs)
 `replay_integration_condition_alert` with the [Go test](../../kiki-rio/internal/voice/core_relay_notices_test.go)

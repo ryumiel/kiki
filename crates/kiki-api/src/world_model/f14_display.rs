@@ -28,6 +28,7 @@ const WCS_LAMPS: [&str; 7] = [
 
 #[derive(Debug, Clone)]
 struct BiosField {
+    continuity: u64,
     value: u16,
     raw: ControlValue,
     at: ObservationTime,
@@ -48,6 +49,11 @@ struct TidObservation {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct F14DisplayState {
+    pub(super) cap_revision: u64,
+    pub(super) selected: super::Observed<()>,
+    distance_target: Option<super::f14_steering::DistanceTarget>,
+    pub(super) distance_revision: u64,
+    next_continuity: u64,
     binding: Option<Binding>,
     last_bios_receipt: Option<Instant>,
     bios: HashMap<String, BiosField>,
@@ -180,6 +186,24 @@ impl WorldModel {
             .collect()
     }
 
+    pub(super) fn cap_receipt(
+        &self,
+        stream: &str,
+        registration: &str,
+        sequence: u64,
+    ) -> Option<Instant> {
+        self.f14_display
+            .settled
+            .iter()
+            .rev()
+            .find(|o| {
+                o.capture_stream == stream
+                    && o.registration == registration
+                    && o.capture_sequence == sequence
+            })
+            .map(|o| o.at.instant)
+    }
+
     pub(super) fn withdraw_f14_bios(&mut self) {
         self.f14_display.bios.clear();
         self.f14_display.last_bios_receipt = None;
@@ -218,11 +242,37 @@ impl WorldModel {
             if self.f14_display.settled.len() == MAX_PENDING {
                 self.f14_display.settled.pop_front();
             }
+            // Settlement can follow expiry even when capture precedes it.
+            let speed = |o: &TidObservation| {
+                if o.classification.context == TidContext::OwnAircraft
+                    && o.classification.function == Some("groundspeed")
+                {
+                    super::f14_steering::cap_speed(o.sample.left.as_deref())
+                } else {
+                    None
+                }
+            };
+            if let Some(value) = speed(&observation) {
+                let previous = self.f14_display.settled.iter().rev().find(|old| {
+                    old.registration == observation.registration
+                        && old.classification.category == observation.classification.category
+                        && speed(old).is_some()
+                });
+                if previous.is_none_or(|old| {
+                    watermark.saturating_duration_since(old.at.instant) > Duration::from_secs(2)
+                        || (speed(old) == Some(0.)) != (value == 0.)
+                }) {
+                    self.f14_display.cap_revision += 1;
+                }
+            }
             self.apply_f14_navigation_readout(
                 &observation.classification,
                 &observation.sample,
                 observation.at.unix_ms(),
             );
+            if let Some(slot) = observation.classification.slot {
+                self.record_slot_receipt(slot, observation.at);
+            }
             self.observe_f14_entry_readout(
                 &observation.classification,
                 &observation.sample,
@@ -295,8 +345,28 @@ impl WorldModel {
             self.f14_display.bios.clear();
             self.interrupt_f14_bios();
         }
+        let selection_update = updated_controls.iter().any(|name| {
+            matches!(
+                name.as_str(),
+                "PLT_STEER_MODE" | "RIO_TID_MODE_DEST" | "PLT_HUD_MODE"
+            ) || name.contains("_TACAN_")
+        });
+        let elapsed = Duration::from_millis(self.sample_ms(at.instant));
+        if selection_update {
+            // Recheck the prior controls for expiry before refreshing them.
+            self.record_panel_eligibility(at, elapsed);
+        }
         self.f14_display.last_bios_receipt = Some(at.instant);
+        self.sampling_started.get_or_insert(at.instant);
         for name in updated_controls {
+            if matches!(name.as_str(), "RIO_CAP_CATRGORY" | "RIO_TID_SRC_ROLLER")
+                && self.f14_display.bios.get(name).is_none_or(|old| {
+                    Some(&old.raw) != values.get(name)
+                        || at.instant.saturating_duration_since(old.at.instant) > MAX_FIELD_AGE
+                })
+            {
+                self.f14_display.cap_revision += 1;
+            }
             if let Some((raw, value)) = values.get(name).and_then(|raw| {
                 number(raw)
                     .map(|value| (raw, value))
@@ -308,9 +378,24 @@ impl WorldModel {
                     .get(name)
                     .filter(|field| field.raw == *raw)
                     .map_or(at.instant, |field| field.changed);
+                let continuity = match self.f14_display.bios.get(name) {
+                    Some(old)
+                        if at.instant.saturating_duration_since(old.at.instant)
+                            <= MAX_FIELD_AGE
+                            && super::condition_samples::warning_value(&old.raw).is_some()
+                                == super::condition_samples::warning_value(raw).is_some() =>
+                    {
+                        old.continuity
+                    }
+                    _ => {
+                        self.f14_display.next_continuity += 1;
+                        self.f14_display.next_continuity
+                    }
+                };
                 self.f14_display.bios.insert(
                     name.clone(),
                     BiosField {
+                        continuity,
                         value,
                         raw: raw.clone(),
                         at,
@@ -321,8 +406,47 @@ impl WorldModel {
                 self.f14_display.bios.remove(name);
             }
         }
+        if selection_update {
+            self.record_panel_eligibility(at, elapsed);
+        }
         self.observe_f14_ins_bios(at);
         self.settle_f14_tid(at.instant);
+    }
+
+    fn record_panel_eligibility(&mut self, at: ObservationTime, elapsed: Duration) {
+        let (selected, distance) = self.panel_eligibility(at);
+        self.f14_display
+            .selected
+            .record(selected.then_some(()), elapsed);
+        // Switching between two valid targets also interrupts the old distance.
+        if self.f14_display.distance_target != distance {
+            self.f14_display.distance_target = distance;
+            self.f14_display.distance_revision += 1;
+        }
+    }
+
+    pub(super) fn warning_samples(&self) -> Vec<super::WarningSample> {
+        let mut samples = Vec::new();
+        if self.f14_bios_watermark().is_none() || self.sources[SOURCE_DCS_BIOS].stale {
+            return samples;
+        }
+        for (id, field) in &self.f14_display.bios {
+            if !(id.starts_with("PLT_WARN_") || id == "PLT_MASTER_CAUTION") {
+                continue;
+            }
+            if samples.len() >= 128 || id.len() > 128 || id.contains('\0') {
+                return Vec::new();
+            }
+            samples.push(super::WarningSample {
+                id: id.clone(),
+                active: self
+                    .f14_bios_control(id)
+                    .and_then(|(raw, _, _)| super::condition_samples::warning_value(&raw)),
+                at_ms: self.sample_ms(field.at.instant),
+                continuity: field.continuity,
+            });
+        }
+        samples
     }
 
     pub fn observe_f14_tid(
