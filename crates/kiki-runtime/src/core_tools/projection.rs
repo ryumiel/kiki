@@ -188,7 +188,13 @@ pub(super) fn navigation(mut data: Value) -> Value {
         || steering["gs"]["value"].as_f64() == Some(0.0)
         || (steering["source"] == "tacan" && tuning["mode"] == "aa")
         || steering["estimate"].is_object();
+    let alignment = !matches!(ins["selector"]["value"].as_u64(), Some(1 | 2))
+        || matches!(
+            ins["alignment"].as_str(),
+            Some("aligning" | "completion_indicated")
+        );
     let complete = numbers.iter().all(|v| *v)
+        && alignment
         && mode
         && entry
         && matches!(
@@ -340,6 +346,27 @@ mod tests {
         data["ins"]["tid_mode_availability"] = json!("available");
         data["steering"]["destination_selector"] = json!("MAN");
         assert_eq!(navigation(data.clone())["status"], "current");
+        for selector in [0, 1, 2, 3] {
+            let mut sample = data.clone();
+            sample["ins"]["selector"]["value"] = json!(selector);
+            sample["ins"]["alignment"] = json!("unknown");
+            let expected = if matches!(selector, 1 | 2) {
+                "partial"
+            } else {
+                "current"
+            };
+            assert_eq!(
+                navigation(sample.clone()),
+                json!({"status":expected,"data":sample})
+            );
+            if expected == "current" {
+                continue;
+            }
+            for state in ["aligning", "completion_indicated"] {
+                sample["ins"]["alignment"] = json!(state);
+                assert_eq!(navigation(sample.clone())["status"], "current");
+            }
+        }
         for state in ["unknown", "history_incomplete"] {
             let mut incomplete = data.clone();
             incomplete["jester_entry"]["state"] = json!(state);
