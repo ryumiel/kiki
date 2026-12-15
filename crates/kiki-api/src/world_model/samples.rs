@@ -13,7 +13,7 @@ pub struct Observed<T> {
 }
 
 impl<T> Observed<T> {
-    fn record(&mut self, value: Option<T>, elapsed: Duration) {
+    pub(super) fn record(&mut self, value: Option<T>, elapsed: Duration) {
         if self.value.is_some() != value.is_some() {
             self.continuity = self
                 .continuity
@@ -40,6 +40,7 @@ pub struct MissionClockInput {
 pub struct LuaSamples {
     pub source_generation: u64,
     pub altitude_ft: Observed<f32>,
+    pub fuel_lb: Observed<f64>,
     pub elapsed_s: Observed<f64>,
     pub rate: Observed<f64>,
     pub local_date: Observed<NaiveDate>,
@@ -131,6 +132,9 @@ impl WorldModel {
         samples
             .altitude_ft
             .record(altitude.filter(|v| v.is_finite()), elapsed);
+        samples
+            .fuel_lb
+            .record(super::fuel_lb(&self.snapshot_v2.lua), elapsed);
         let valid = |v: &f64| v.is_finite() && *v >= 0.;
         let rate = clock.rate.filter(valid);
         // Preserve a pause and resume between relay ticks, even at the original rate.
@@ -206,6 +210,33 @@ impl WorldModel {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fuel_requires_both_components_in_the_same_player_capture() {
+        use kiki_core::context_v2::LuaSnapshot;
+        let mut world = super::WorldModel::default();
+        world.context.active("mission", Some("first"));
+        world.producer_context_enabled = true;
+        let mut sample = LuaSnapshot {
+            fuel_internal_kg: Some(0.),
+            fuel_external_kg: Some(0.),
+            ..Default::default()
+        };
+        world.update_from_associated_lua(&sample);
+        let zero = world.lua_samples().unwrap().fuel_lb;
+        assert_eq!(zero.value, Some(0.));
+        for invalid in [None, Some(-1.), Some(f32::INFINITY), Some(f32::NAN)] {
+            sample.fuel_external_kg = invalid;
+            world.update_from_associated_lua(&sample);
+            assert_eq!(world.lua_samples().unwrap().fuel_lb.value, None);
+        }
+        sample.fuel_external_kg = Some(0.);
+        world.update_from_associated_lua(&sample);
+        let recovered = world.lua_samples().unwrap().fuel_lb;
+        assert_eq!(recovered.value, Some(0.));
+        assert_ne!(recovered.continuity, zero.continuity);
+        world.context.active("mission", Some("other"));
+        assert!(world.lua_samples().is_none());
+    }
     use super::*;
     use std::time::Duration;
 

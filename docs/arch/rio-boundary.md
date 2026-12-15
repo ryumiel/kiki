@@ -673,7 +673,7 @@ In the [World Model exchange](../ipc/rio-voice-v3.md#world-model-exchange),
 the Activity defines meaning, units, scope, freshness criteria and limits.
 Core qualifies sources and computes domain values. Integration carries the
 allowed subset on its verified publication. Rio indexes that subset once
-and reads altitude and mission clock observations. The following rules govern future
+and stores altitude, mission time, fuel, destinations and warnings. The following rules govern future
 consumer cutovers. Registration alone exposes no field name, description or value
 to the model.
 

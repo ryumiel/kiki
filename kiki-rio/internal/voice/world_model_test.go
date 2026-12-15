@@ -24,6 +24,11 @@ func replayWorld(t *testing.T, offer string) {
 		t.Skip("set KIKI_TEST_CORE_REPLAY_BINARY to runtime tests")
 	}
 	core := openRustReplay(t, binary, "protected_rio_transport::verified_core_relay::tests::replay_integration_condition_alert")
+	playWorldConnection(t, core, offer, "")
+}
+
+func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) {
+	t.Helper()
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &capabilityFixtureListener{Listener: ln}
 	}, nil, func(c *serviceConfig) {
@@ -109,15 +114,53 @@ func replayWorld(t *testing.T, offer string) {
 		}
 		v, ok := r.world.Read(0)
 		row := v.Rows[key]
-		raw := c.data["rows"].([]any)[0].([]any)
-		if !ok || v.Scope.Provider != provider || v.Definition.Fields[key.Field].Unit != "ft" || row.Value != want || row.Proof != raw[4] || float64(row.AtMS) != raw[3] || s.operation != nil || len(state.pending) != 0 {
+		if !ok || v.Scope.Provider != provider || v.Definition.Fields[key.Field].Unit != "ft" || row.Value != want || s.operation != nil || len(state.pending) != 0 {
 			t.Fatalf("unexpected sample or side effect %+v", v)
 		}
+		for _, item := range c.data["rows"].([]any) {
+			raw := item.([]any)
+			target, _ := raw[1].(string)
+			k := worldmodel.Key{Field: raw[0].(string), Target: target}
+			got, exists := v.Rows[k]
+			value, err := json.Marshal(raw[2])
+			if err != nil || !exists || got.Value != string(value) || got.Proof != raw[4] ||
+				float64(got.AtMS) != raw[3] || got.Changed != v.Version || raw[5] == true && got.Broken != v.Version {
+				t.Fatalf("Rust row %v became %+v in Rio at version %d", raw, got, v.Version)
+			}
+		}
 		return row
+	}
+	fuel := worldmodel.Key{Field: "fuel"}
+	selected := worldmodel.Key{Field: "selected"}
+	coverage := worldmodel.Key{Field: "destination.complete", Target: "terrain_airfield"}
+	nameA := worldmodel.Key{Field: "destination.name", Target: "airfield:A"}
+	nameB := worldmodel.Key{Field: "destination.name", Target: "airfield:B"}
+	etaA := worldmodel.Key{Field: "destination.eta", Target: "airfield:A"}
+	etaB := worldmodel.Key{Field: "destination.eta", Target: "airfield:B"}
+	warningA := worldmodel.Key{Field: "warning", Target: "PLT_WARN_A"}
+	warningB := worldmodel.Key{Field: "warning", Target: "PLT_WARN_B"}
+	if previousPlayer != "" {
+		apply(worldSnapshot, "null")
+		v, ok := r.world.Read(0)
+		if !ok || v.Version != 1 || v.Definition.Player == previousPlayer || v.Rows[fuel].Value != "null" ||
+			v.Rows[selected].Value != "null" || v.Rows[nameA].Changed != 0 || v.Rows[warningA].Changed != 0 {
+			t.Fatalf("seat recovery leaked evidence: %+v", v)
+		}
+		return
 	}
 	first := apply(worldSnapshot, "1200")
 	elapsed := worldmodel.Key{Field: "mission.elapsed_s"}
 	before, _ := r.world.Read(0)
+	var minutes float64
+	if err := json.Unmarshal([]byte(before.Rows[etaB].Value), &minutes); err != nil || minutes < 11.9 || minutes > 12.1 {
+		t.Fatal(before.Rows[etaB])
+	}
+	if before.Rows[coverage].Value != "true" || before.Definition.Fields["fuel"].Unit != "lb" || before.Definition.Fields["destination.eta"].Unit != "min" ||
+		before.Rows[fuel].Value != "0" || before.Rows[fuel].AtMS != 0 || before.Rows[fuel].Proof != "lua:0:1" ||
+		before.Rows[nameA].Value != `"Port"` || before.Rows[nameB].Value != `"Port"` ||
+		before.Rows[selected].Value != `"steer:WAY PT 1"` || before.Rows[warningA].Value != "false" || before.Rows[warningB].Value != "false" {
+		t.Fatal(before)
+	}
 	row := before.Rows[elapsed]
 	if before.Definition.Fields[elapsed.Field].Source != "DCS model time" || before.Definition.Fields[elapsed.Field].Tolerance != 1 || row.Value != "[3600,2]" {
 		t.Fatal(before)
@@ -148,6 +191,16 @@ func replayWorld(t *testing.T, offer string) {
 	}
 	lost := apply(worldDelta, "null")
 	after, _ := r.world.Read(0)
+	if after.Rows[etaB].Value != "null" || after.Rows[etaB].Broken != after.Version || after.Deleted[etaB] != 0 {
+		t.Fatal(after)
+	}
+	if after.Rows[fuel].Value != "null" || after.Rows[fuel].AtMS != 100 ||
+		after.Rows[selected].Value != `"steer:WAY PT 2"` || after.Rows[nameB] != before.Rows[nameB] ||
+		after.Deleted[nameA] != after.Version || after.Deleted[etaA] != after.Version ||
+		after.Rows[nameA].Broken != after.Version || after.Rows[nameA].Value != before.Rows[nameA].Value ||
+		after.Rows[warningA].Value != "true" || after.Rows[warningA].Broken != after.Version || after.Rows[warningB] != before.Rows[warningB] {
+		t.Fatal(after)
+	}
 	if after.Rows[elapsed] != row || after.Rows[local] != before.Rows[local] || after.Rows[utc].Value != "null" {
 		t.Fatal(after)
 	}
@@ -162,11 +215,23 @@ func replayWorld(t *testing.T, offer string) {
 	core.send(request)
 	apply(worldSnapshot, "0")
 	recovered, _ := r.world.Read(0)
+	if recovered.Rows[fuel].Value != "2204.62262185" || recovered.Rows[fuel].AtMS != 200 {
+		t.Fatal(recovered.Rows[fuel])
+	}
 	mapping.AtMS = 200
 	mapping.Uncertainty = 0
 	if got := reader(); !got.HasMeasurement || got.Measured != 3600.4 || got.Usable || got.Sample.AtMS != 200 || recovered.Rows[utc].Value != before.Rows[local].Value {
 		t.Fatal(got, recovered)
 	}
+	core.send(request)
+	apply(worldSnapshot, "0")
+	partial, _ := r.world.Read(0)
+	if partial.Rows[coverage].Value != "false" || partial.Rows[nameA].Value != "null" || partial.Rows[nameB].Value != "null" || len(partial.Deleted) != 0 {
+		t.Fatal(partial)
+	}
+	r.world.Retire()
+	conn.Close()
+	playWorldConnection(t, core, offer, before.Definition.Player)
 }
 
 func TestWorldModelForeignFrames(t *testing.T) {

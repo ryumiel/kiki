@@ -28,6 +28,7 @@ const WCS_LAMPS: [&str; 7] = [
 
 #[derive(Debug, Clone)]
 struct BiosField {
+    continuity: u64,
     value: u16,
     raw: ControlValue,
     at: ObservationTime,
@@ -48,6 +49,7 @@ struct TidObservation {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct F14DisplayState {
+    next_continuity: u64,
     binding: Option<Binding>,
     last_bios_receipt: Option<Instant>,
     bios: HashMap<String, BiosField>,
@@ -296,6 +298,7 @@ impl WorldModel {
             self.interrupt_f14_bios();
         }
         self.f14_display.last_bios_receipt = Some(at.instant);
+        self.sampling_started.get_or_insert(at.instant);
         for name in updated_controls {
             if let Some((raw, value)) = values.get(name).and_then(|raw| {
                 number(raw)
@@ -308,9 +311,24 @@ impl WorldModel {
                     .get(name)
                     .filter(|field| field.raw == *raw)
                     .map_or(at.instant, |field| field.changed);
+                let continuity = match self.f14_display.bios.get(name) {
+                    Some(old)
+                        if at.instant.saturating_duration_since(old.at.instant)
+                            <= MAX_FIELD_AGE
+                            && super::condition_samples::warning_value(&old.raw).is_some()
+                                == super::condition_samples::warning_value(raw).is_some() =>
+                    {
+                        old.continuity
+                    }
+                    _ => {
+                        self.f14_display.next_continuity += 1;
+                        self.f14_display.next_continuity
+                    }
+                };
                 self.f14_display.bios.insert(
                     name.clone(),
                     BiosField {
+                        continuity,
                         value,
                         raw: raw.clone(),
                         at,
@@ -323,6 +341,30 @@ impl WorldModel {
         }
         self.observe_f14_ins_bios(at);
         self.settle_f14_tid(at.instant);
+    }
+
+    pub(super) fn warning_samples(&self) -> Vec<super::WarningSample> {
+        let mut samples = Vec::new();
+        if self.f14_bios_watermark().is_none() || self.sources[SOURCE_DCS_BIOS].stale {
+            return samples;
+        }
+        for (id, field) in &self.f14_display.bios {
+            if !(id.starts_with("PLT_WARN_") || id == "PLT_MASTER_CAUTION") {
+                continue;
+            }
+            if samples.len() >= 128 || id.len() > 128 || id.contains('\0') {
+                return Vec::new();
+            }
+            samples.push(super::WarningSample {
+                id: id.clone(),
+                active: self
+                    .f14_bios_control(id)
+                    .and_then(|(raw, _, _)| super::condition_samples::warning_value(&raw)),
+                at_ms: self.sample_ms(field.at.instant),
+                continuity: field.continuity,
+            });
+        }
+        samples
     }
 
     pub fn observe_f14_tid(

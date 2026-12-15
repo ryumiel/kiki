@@ -21,6 +21,10 @@ struct SourceSnapshot {
 #[derive(Debug, Clone, Default)]
 pub(super) struct NavigationState {
     sources: HashMap<ReferenceSource, SourceSnapshot>,
+    // Only a complete publication can retire an incarnation.
+    members: HashMap<ReferenceSource, HashMap<String, u64>>,
+    next_incarnation: u64,
+    interruptions: HashMap<ReferenceSource, u64>,
     slot: Option<(u64, String)>,
     slot_player_revision: Option<u64>,
     mission_content: Option<String>,
@@ -226,6 +230,33 @@ impl WorldModel {
                 .entry(publication.source.id().into())
                 .or_default() += 1;
         }
+        let observed = Instant::now();
+        self.sampling_started.get_or_insert(observed);
+        if complete(&publication) {
+            let members = self
+                .navigation
+                .members
+                .entry(publication.source)
+                .or_default();
+            members.retain(|id, _| {
+                publication
+                    .references
+                    .binary_search_by(|r| r.id.cmp(id))
+                    .is_ok()
+            });
+            for point in &publication.references {
+                members.entry(point.id.clone()).or_insert_with(|| {
+                    self.navigation.next_incarnation += 1;
+                    self.navigation.next_incarnation
+                });
+            }
+        } else if previous.is_some_and(|entry| complete(&entry.publication)) {
+            *self
+                .navigation
+                .interruptions
+                .entry(publication.source)
+                .or_default() += 1;
+        }
         self.navigation.sources.insert(
             publication.source,
             SourceSnapshot {
@@ -233,11 +264,34 @@ impl WorldModel {
                 registration: registration.into(),
                 player_revision: self.context.lifecycle.player_revision,
                 active: true,
-                observed: Instant::now(),
+                observed,
             },
         );
         self.bump_revision();
         true
+    }
+
+    pub(super) fn reference_members(
+        &self,
+        source: ReferenceSource,
+    ) -> Option<(&HashMap<String, u64>, Instant, u64)> {
+        let entry = self.current_navigation_source(source)?;
+        let generation = self
+            .source_continuity
+            .get(source.id())
+            .copied()
+            .unwrap_or_default()
+            + self
+                .navigation
+                .interruptions
+                .get(&source)
+                .copied()
+                .unwrap_or_default();
+        complete(&entry.publication).then_some((
+            self.navigation.members.get(&source)?,
+            entry.observed,
+            generation,
+        ))
     }
 
     /// Called only after the handler validates mission/player Binding while
@@ -394,6 +448,15 @@ impl WorldModel {
         .into();
         result
     }
+}
+
+fn complete(publication: &ReferencePublication) -> bool {
+    publication.available
+        && publication.omitted_count == 0
+        && publication
+            .references
+            .iter()
+            .all(|p| !p.label.trim().is_empty() && !p.label.contains('\0') && !p.id.contains('\0'))
 }
 
 #[cfg(test)]
@@ -582,6 +645,32 @@ mod tests {
             .unwrap()
             .stale = true;
         assert!(model.pilot_alert_observation().fuel_lb.is_none());
+    }
+
+    #[test]
+    fn partial_membership_breaks_evidence_without_retiring_the_target() {
+        let mut world = model();
+        let read = |world: &WorldModel| {
+            let samples = world.condition_samples();
+            samples
+                .destinations
+                .into_iter()
+                .find(|d| d.id == "route:001")
+        };
+        assert!(world.update_navigation_references(publication(2), "registration"));
+        let first = read(&world).unwrap();
+        let mut partial = publication(1);
+        partial.omitted_count = 1;
+        assert!(world.update_navigation_references(partial, "registration"));
+        assert!(world.condition_samples().complete_families.is_empty());
+        assert!(read(&world).is_none());
+        assert!(world.update_navigation_references(publication(2), "registration"));
+        let recovered = read(&world).unwrap();
+        assert_eq!(first.incarnation, recovered.incarnation);
+        assert_ne!(first.generation, recovered.generation);
+        assert!(world.update_navigation_references(publication(1), "registration"));
+        assert!(world.update_navigation_references(publication(2), "registration"));
+        assert_ne!(first.incarnation, read(&world).unwrap().incarnation);
     }
 
     #[test]
