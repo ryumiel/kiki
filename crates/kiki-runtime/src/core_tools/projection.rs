@@ -44,23 +44,20 @@ pub(super) fn page(page: QueryResult, args: &Value) -> Option<Value> {
     if page.error.is_some() {
         return None;
     }
-    // Geometry depends on ownship position. The registered reference sources do not.
-    let references_only = page.status == "unavailable"
+    let partial_geometry = page.status == "unavailable"
         && args["select"] == "relative_geometry"
-        && page.data.as_ref().is_some_and(|data| {
-            data["kind"] == "navigation"
-                && data["references"]
-                    .as_array()
-                    .is_some_and(|rows| !rows.is_empty())
-        });
+        && page
+            .data
+            .as_ref()
+            .is_some_and(|data| data["kind"] == "navigation");
     match page.status.as_str() {
-        "unavailable" if references_only => {}
+        "unavailable" if partial_geometry => {}
         "unavailable" | "stale" => return Some(result(json!({}), false, page.status == "stale")),
         "ok" | "partial" | "no_match" => {}
         _ => return None,
     }
     let mut data = page.data?;
-    let mut complete = !references_only
+    let mut complete = !partial_geometry
         && page.status != "partial"
         && page.omitted_count == 0
         && page.next_cursor.is_none();
@@ -70,8 +67,18 @@ pub(super) fn page(page: QueryResult, args: &Value) -> Option<Value> {
                 .iter()
                 .all(|k| !data[*k].is_null());
         }
-        "navigation" if references_only => {
-            data = json!({"kind":"navigation", "references":data["references"]});
+        "navigation" if partial_geometry => {
+            // The producer qualifies these independently of the requested calculation.
+            let own = &data["ownship"];
+            let observed = own["position"].is_object() || own["magnetic_heading_deg"].is_number();
+            let references = data["references"]
+                .as_array()
+                .filter(|rows| !rows.is_empty());
+            if !observed && references.is_none() {
+                return Some(result(json!({}), false, false));
+            }
+            data = json!({"kind":"navigation", "references":references,
+                "ownship":observed.then_some(own)});
         }
         "navigation" if args["select"] == "ownship" => {
             let own = &data["ownship"];
@@ -222,6 +229,42 @@ mod tests {
         let result = display(value.clone());
         assert_eq!(result["status"], "partial");
         assert_eq!(result["data"]["tid"], value["tid"]);
+    }
+
+    #[test]
+    fn query_regression_independent_navigation_observations() {
+        let args = json!({"select":"relative_geometry"});
+        for flags in 0..8 {
+            let position = (flags & 1 != 0).then(|| json!({"latitude":0.0,"longitude":0.0}));
+            let heading = (flags & 2 != 0).then_some(0.0);
+            let rows = if flags & 4 != 0 {
+                json!([{"id":"sample"}])
+            } else {
+                json!([])
+            };
+            let input = sample(
+                "unavailable",
+                json!({"kind":"navigation","ownship":{
+                "position":position, "magnetic_heading_deg":heading,
+                "position_quality": if position.is_some() { "available" } else { "unavailable" },
+                "heading_quality": if heading.is_some() { "available" } else { "unavailable" }},
+                "references":rows,"geometry":[]}),
+            );
+            let output = page(input, &args).unwrap();
+            let data = &output["data"];
+            assert_eq!(
+                output["status"],
+                if flags == 0 { "unavailable" } else { "partial" },
+                "flags={flags}"
+            );
+            assert_eq!(data["ownship"]["position"], json!(position));
+            assert_eq!(data["ownship"]["magnetic_heading_deg"], json!(heading));
+            assert_eq!(
+                data["references"].as_array().is_some_and(|r| !r.is_empty()),
+                flags & 4 != 0
+            );
+            assert!(data.get("geometry").is_none());
+        }
     }
 
     #[test]
