@@ -302,6 +302,8 @@ func (h workingHistory) restore(ctx context.Context, p *realtimeProvider) error 
 
 func (s *voiceService) restartConversation() {
 	s.generalAdmitted = false
+	s.pausedGeneral.retire()
+	s.pausedGeneral = nil
 	s.retirePrivateTasks(nil)
 	for peer := range s.peers {
 		if peer.feedback != nil {

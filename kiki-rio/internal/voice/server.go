@@ -488,6 +488,7 @@ type generation struct {
 type voiceService struct {
 	guidance           *instructionSet
 	generalAdmitted    bool
+	pausedGeneral      *instructionSet
 	maintenance        memoryMaintenance
 	memoryConfigured   bool
 	memory             *memoryRegistry
@@ -836,12 +837,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 			case *memoryRegistry:
 				if e.current() {
 					s.maintenance.stop()
-					s.memory = e
-					s.refreshInstructions()
-					s.memoryScope = nil
-					if s.operation != nil && !s.operation.memoryContext.valid() {
-						s.lose()
-					}
+					s.installMemoryRegistry(e)
 				}
 			case memoryCompletion:
 				s.finishMemory(e)
@@ -2548,6 +2544,13 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 		case <-op.ctx.Done():
 			return
 		case action := <-op.writes:
+			if action.kind == providerClearInstructions {
+				if err := stream.writeAction(op.ctx, action); err != nil {
+					s.post(op.ctx, providerFailure{operation: op})
+					return
+				}
+				continue
+			}
 			id := action.providerActionID
 			permit := make(chan bool, 1)
 			if !s.post(op.ctx, providerWriteBegin{op, action, permit}) {

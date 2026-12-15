@@ -350,7 +350,12 @@ func memoryOverlap(a, b string) bool {
 }
 
 func memoryPath(p string) bool {
-	if p == "." || !fs.ValidPath(p) || !filepath.IsLocal(p) || strings.ContainsAny(p, "\\:\x00\r\n") {
+	return portableMemoryPath(p) && filepath.IsLocal(p)
+}
+
+// Wire syntax is portable. The reading host also checks its local filenames.
+func portableMemoryPath(p string) bool {
+	if p == "." || !fs.ValidPath(p) || strings.ContainsAny(p, "\\:\x00\r\n") {
 		return false
 	}
 	for part := range strings.SplitSeq(p, "/") {

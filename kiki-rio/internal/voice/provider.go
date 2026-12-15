@@ -81,6 +81,7 @@ const (
 	providerDelete
 	providerProbe
 	providerProgramReceipt
+	providerClearInstructions
 )
 
 type providerActionID struct {

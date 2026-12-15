@@ -9,6 +9,14 @@ func (s *voiceService) ensureGeneralInstructions() bool {
 	if s.guidance != nil {
 		return s.guidance.activity == "" && s.guidance.valid()
 	}
+	if paused := s.pausedGeneral; paused != nil {
+		if !paused.valid() {
+			s.restartConversation()
+			return false
+		}
+		s.guidance, s.pausedGeneral = paused, nil
+		return true
+	}
 	if s.generalAdmitted || s.memory == nil {
 		s.generalAdmitted = true
 		return true
@@ -24,9 +32,13 @@ func (s *voiceService) ensureGeneralInstructions() bool {
 }
 
 func (s *voiceService) sameInstructions(refs []instructionRef) bool {
+	return sameInstructionRefs(s.guidance, refs)
+}
+
+func sameInstructionRefs(set *instructionSet, refs []instructionRef) bool {
 	var current []instructionRef
-	if s.guidance != nil {
-		current = s.guidance.refs
+	if set != nil {
+		current = set.refs
 	}
 	var unique []instructionRef
 	for _, ref := range refs {
@@ -39,16 +51,45 @@ func (s *voiceService) sameInstructions(refs []instructionRef) bool {
 
 func (s *voiceService) replaceInstructions(next *instructionSet) {
 	if old := s.guidance; old != nil && old != next {
-		old.retire()
-		s.guidance = nil
-		// DCS selection changes expire their own memory and relay deliveries.
-		// The voice operation also owns independent elapsed timers.
 		if old.activity == "" {
-			s.generalAdmitted = false
-			s.retireActivityVoice()
+			// Fence old writes but retain this conversation's exact pins on return.
+			s.pausedGeneral = &instructionSet{refs: old.refs, pins: old.pins, text: old.text}
+		}
+		old.retire()
+		s.clearInstructionSession()
+		if op := s.operation; op != nil && old.activity == "" {
+			// Keep the ordinary document fences for items still in provider history.
+			// Do not mutate the scope already held by queued General writes.
+			if prior := op.generalMemory; prior != nil && prior.guidance == old {
+				retained := &memoryScope{registry: prior.registry}
+				retained.documents.Store(prior.documents.Load())
+				retained.references.Store(prior.references.Load())
+				retained.targets.Store(prior.targets.Load())
+				retained.expired.Store(prior.expired.Load())
+				op.generalMemory = retained
+			}
+			if op.memoryContext != nil && op.memoryContext.guidance == old {
+				op.memoryContext = op.generalMemory
+			}
 		}
 	}
 	s.guidance = next
+}
+
+// Serialize the reset behind already claimed writes and before the next turn.
+func (s *voiceService) clearInstructionSession() {
+	op := s.operation
+	if op == nil {
+		return
+	}
+	if p, ok := op.provider.(*realtimeProvider); ok && p.grok {
+		select {
+		case op.writes <- providerAction{providerActionID: providerActionID{kind: providerClearInstructions}}:
+		default:
+			// A saturated lane cannot guarantee removal of session instructions.
+			p.close()
+		}
+	}
 }
 
 // current() fences old deliveries before watchMemory can load the replacement.
@@ -81,35 +122,54 @@ func (s *voiceService) withdrawInstructions() {
 	}
 }
 
-// A registry reload may change an unrelated source. Rebind only to the
-// same checkout and grant, retaining the exact in-scope commits.
+func (s *voiceService) installMemoryRegistry(next *memoryRegistry) {
+	s.memory = next
+	if s.memoryScope != nil && s.memoryScope.guidance != nil {
+		s.expireMemoryActivity()
+	}
+	s.refreshInstructions()
+	s.memoryScope = nil
+	if s.operation != nil && !s.operation.memoryContext.valid() {
+		s.lose()
+	}
+}
+
 func (s *voiceService) refreshInstructions() {
+	// A failed publication for another relay must not skip an active withdrawal.
+	if paused := s.pausedGeneral; paused != nil {
+		if next := s.rebindInstructions(paused); next != nil {
+			s.pausedGeneral = next
+		} else {
+			paused.retire()
+		}
+	}
+	if s.guidance != nil {
+		if next := s.rebindInstructions(s.guidance); next != nil {
+			s.guidance = next
+		} else {
+			s.withdrawInstructions()
+		}
+	}
 	for peer := range s.peers {
 		if relay := peer.coreRelay; peer.corePublicationReady() {
-			if err := s.memory.designateFor("relay:"+relay.binding.logicalID, relay.definition.id, relay.definition.refs); err != nil {
+			if err := s.memory.designateFor(peer.designationOwner(), relay.definition.id, relay.definition.refs); err != nil {
 				s.memory.retired.Store(true)
 				return
 			}
 		}
 	}
-	old := s.guidance
-	if old == nil {
-		return
-	}
-	if old.retired.Load() {
-		s.withdrawInstructions()
-		return
-	}
-	if old.activity == "" && !s.sameInstructions(s.memory.GeneralInstructions) {
-		s.withdrawInstructions()
-		return
+}
+
+// Rebind only to the same checkout and grant, retaining in-scope commits.
+func (s *voiceService) rebindInstructions(old *instructionSet) *instructionSet {
+	if old.retired.Load() || old.activity == "" && !sameInstructionRefs(old, s.memory.GeneralInstructions) {
+		return nil
 	}
 	next := &instructionSet{activity: old.activity, refs: old.refs, text: old.text, pins: memorySnapshot{}}
 	for _, ref := range old.refs {
 		src, _ := s.memory.instructionSource(old.activity, ref)
 		if src == nil || !src.AllowInstructions {
-			s.withdrawInstructions()
-			return
+			return nil
 		}
 		for prev, pin := range old.pins {
 			if prev.ID == src.ID && prev.baseline == src.baseline {
@@ -119,8 +179,7 @@ func (s *voiceService) refreshInstructions() {
 		}
 	}
 	if len(next.pins) != len(old.pins) || !next.valid() {
-		s.withdrawInstructions()
-		return
+		return nil
 	}
-	s.guidance = next
+	return next
 }

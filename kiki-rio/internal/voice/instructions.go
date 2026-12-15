@@ -73,7 +73,7 @@ func decodeInstructionRefs(m object) ([]instructionRef, bool) {
 }
 
 func (ref instructionRef) valid() bool {
-	return isCapabilityID(ref.Source) && memoryPath(ref.Path) && utf8.RuneCountInString(ref.Path) <= 512 && strings.EqualFold(filepath.Ext(ref.Path), ".md") &&
+	return isCapabilityID(ref.Source) && portableMemoryPath(ref.Path) && utf8.RuneCountInString(ref.Path) <= 512 && strings.EqualFold(filepath.Ext(ref.Path), ".md") &&
 		(ref.Role == "assistant" || ref.Role == "instructor" || ref.Role == "evaluator")
 }
 

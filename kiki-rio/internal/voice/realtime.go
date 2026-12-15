@@ -247,7 +247,17 @@ func (a providerAction) memoryValid() bool {
 	return (a.dispatch == nil || a.dispatch.inherited.valid()) && (a.memory == nil || a.memory.scope.valid())
 }
 
+// A preceding transport operation may have waited for a remote receipt.
+func (a providerAction) deliveryValid(ctx context.Context) bool {
+	return a.memoryValid() && a.instructionsForTurn().verify(ctx)
+}
+
 func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) error {
+	if a.kind == providerClearInstructions {
+		ctx, cancel := context.WithTimeout(ctx, providerIOTimeout)
+		defer cancel()
+		return writeJSONMessage(ctx, p.conn, object{"type": "session.update", "session": object{"instructions": "", "tools": []object{}}})
+	}
 	if a.isInterruption() {
 		return p.writeInterruption(ctx, a)
 	}
@@ -487,6 +497,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				return err
 			}
 			outputID := dcsResultItemPrefix + dcsTurnSequenceID(a.turn, create.sequence)
+			if !a.deliveryValid(resultCtx) {
+				return context.Canceled
+			}
 			if err := writeJSONMessage(resultCtx, p.conn, object{"type": "conversation.item.create", "item": object{
 				"type": "function_call_output", "id": outputID, "call_id": a.tool.Native().Call, "output": string(result),
 			}}); err != nil {
@@ -576,7 +589,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		}
 		p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID, dcs: route != nil})
 	}
-	if !a.memoryValid() {
+	if !a.deliveryValid(ctx) {
 		return context.Canceled
 	}
 	return p.conn.Write(ctx, websocket.MessageText, raw)

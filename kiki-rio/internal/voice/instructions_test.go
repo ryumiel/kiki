@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 )
 
 var guideRef = instructionRef{"station", "guide.md", "assistant"}
@@ -533,10 +535,110 @@ func TestInstructionsUnrelatedReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.memory = next
-	s.refreshInstructions()
+	scope := &memoryScope{activity: "dcs", guidance: old, registry: r}
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	op := &voiceOperation{ctx: ctx, cancel: cancel, memoryContext: scope, realTimers: map[string]*time.Timer{"elapsed": timer}}
+	s.operation, s.memoryScope = op, scope
+	s.installMemoryRegistry(next)
+	if s.operation != op || !timer.Stop() || !scope.expired.Load() {
+		t.Fatal("reload stopped voice or reused stale delivery")
+	}
 	if s.activities.selection.id != "dcs" || s.guidance == nil || !s.guidance.valid() || s.guidance.pins[next.Sources[0]].revision != old.pins[r.Sources[0]].revision {
 		t.Fatal("unrelated change ended activity")
+	}
+}
+
+func TestInstructionsWithdrawalDuringPublicationFailure(t *testing.T) {
+	src := memoryStation(t, "station", "guide")
+	grantInstructions(t, src, "dcs", guideRef)
+	other := *src
+	other.ID = "second"
+	otherRef := instructionRef{"second", "guide.md", "assistant"}
+	grantInstructions(t, &other, "dcs", otherRef)
+	r := memoryFixture(t, src, &other)
+	set, err := r.loadInstructions(t.Context(), "dcs", []instructionRef{guideRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := newCoreRelayState("fixture", nil)
+	state.publish("instance", 0)
+	ch := make(chan struct{})
+	relay := &attachedCoreRelay{state: state, binding: activityCoreBinding{ch, "second"}, definition: activityDefinition{id: "dcs", refs: []instructionRef{otherRef}}}
+	peer := &voiceAttachment{attachment: &attachment{hello: true, send: func(object) error { return nil }}, capabilityEnrollment: capabilityEnrollment{revoked: ch}, coreRelay: relay}
+	s := &voiceService{ctx: t.Context(), memory: r, guidance: set, peers: map[*voiceAttachment]struct{}{peer: {}}}
+	s.activities.selection.start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	if err := os.Mkdir(r.config+".lock", 0700); err != nil {
+		t.Fatal(err)
+	}
+	r.Sources[0].AllowInstructions = false
+	s.refreshInstructions()
+	if !r.retired.Load() || s.guidance != nil || s.activities.selection.id != "" || !set.retired.Load() {
+		t.Fatal("publication failure masked withdrawal")
+	}
+	if err := os.Remove(r.config + ".lock"); err != nil {
+		t.Fatal(err)
+	}
+	s.memory, err = reloadMemory(t.Context(), r.config, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.refreshInstructions()
+	if s.guidance != nil || s.activities.selection.id != "" {
+		t.Fatal("regrant resumed withdrawn activity")
+	}
+}
+
+func TestInstructionsGeneralRoundTrip(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	src := memoryStation(t, "station", "first-version")
+	grantInstructions(t, src, "", guideRef)
+	r := memoryFixture(t, src)
+	r.GeneralInstructions = []instructionRef{guideRef}
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	op := &voiceOperation{ctx: ctx, cancel: cancel, realTimers: map[string]*time.Timer{"elapsed": timer}}
+	s := &voiceService{ctx: ctx, memory: r, operation: op}
+	if !s.ensureGeneralInstructions() {
+		t.Fatal("initial admission")
+	}
+	a := s.guidance
+	memoryWrite(t, filepath.Join(src.Root, "guide.md"), "next-version")
+	memoryGit(t, src.Root, "commit", "-qam", "sync")
+	if !r.Sources[0].adopt(memoryGit(t, src.Root, "rev-parse", "HEAD")) {
+		t.Fatal("sync")
+	}
+	s.replaceInstructions(&instructionSet{activity: "dcs"})
+	if a.valid() || s.operation != op || !timer.Stop() {
+		t.Error("outgoing send or timer")
+	}
+	s.replaceInstructions(nil)
+	if !s.ensureGeneralInstructions() || !strings.Contains(s.guidance.compose("assistant", ""), "first-version") {
+		t.Fatal("reloaded before new conversation")
+	}
+}
+
+func TestInstructionsSupervisedOwner(t *testing.T) {
+	src := memoryStation(t, "station", "guide")
+	grantInstructions(t, src, "dcs", guideRef)
+	r := memoryFixture(t, src)
+	for _, refs := range [][]instructionRef{{guideRef}, nil} {
+		conn := newSupervisedRelayConn(t.Context(), nil)
+		id, _, revoked, _, _ := conn.ClaimCoreRelay()
+		state := newCoreRelayState("fixture", nil)
+		state.publish("instance", 0)
+		relay := &attachedCoreRelay{state: state, binding: activityCoreBinding{revoked, id}, definition: activityDefinition{id: "dcs", refs: refs}}
+		p := &voiceAttachment{conn: conn, attachment: &attachment{hello: true}, capabilityEnrollment: capabilityEnrollment{revoked: revoked}, coreRelay: relay}
+		s := &voiceService{memory: r, peers: map[*voiceAttachment]struct{}{p: {}}}
+		s.refreshInstructions()
+		var err error
+		r, err = loadMemory(t.Context(), r.config)
+		if err != nil || r.Sources[0].excluded("guide.md") != (len(refs) > 0) {
+			t.Fatal("wrong exclusion after supervised restart", err)
+		}
 	}
 }
 
@@ -564,9 +666,81 @@ func (r revokeDuringReply) MarshalJSON() ([]byte, error) {
 	return []byte("true"), nil
 }
 
-func TestInstructionsGrokContinuation(t *testing.T) {
+type guideResultRoute struct{ genericInteractionRoute }
+
+func (guideResultRoute) resultScope(calls.Call) turnResultScope               { return scopedActionResult }
+func (guideResultRoute) canContinue(object, uint8) bool                       { return false }
+func (guideResultRoute) prepareResult(_ calls.Call, o object) (object, error) { return o, nil }
+func (guideResultRoute) claimResult() bool                                    { return true }
+func (guideResultRoute) discardResultHistory(calls.Call) bool                 { return true }
+
+func TestInstructionsResultAndSessionRetirement(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
+	client, remote := instructionSocket(t, ctx)
+	p := &realtimeProvider{conn: client, grok: true}
+	r := memoryFixture(t, memoryStation(t, "station", "guide"))
+	set := &instructionSet{activity: "dcs", text: map[string]string{"assistant": "outgoing-guide"}}
+	scope := &memoryScope{registry: r, guidance: set}
+	action := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: &providerDispatch{},
+		route: guideResultRoute{genericInteractionRoute{ctx: ctx, revision: "registered"}}, tool: &calls.Call{}, toolResult: object{"value": revokeDuringReply{set}},
+		memory: &memoryTurn{ctx: ctx, scope: scope, lookup: &memoryLookup{registry: r}}}
+	if err := p.writeAction(ctx, action); err != context.Canceled {
+		t.Fatal(err)
+	}
+	op := &voiceOperation{provider: p, writes: make(chan providerAction, 1)}
+	s := &voiceService{ctx: ctx, operation: op, guidance: set}
+	s.activities.selection.start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	s.withdrawInstructions()
+	if s.operation != op || len(op.writes) != 1 {
+		t.Error("missing session reset")
+		client.CloseNow()
+	} else if err := p.writeAction(ctx, <-op.writes); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"outgoing-guide", ""} {
+		_, data, err := remote.Read(ctx)
+		var frame object
+		if err != nil || json.Unmarshal(data, &frame) != nil || frame["type"] != "session.update" {
+			t.Fatal(err, string(data))
+		}
+		text := frame["session"].(object)["instructions"].(string)
+		if want == "" && text != "" || !strings.Contains(text, want) {
+			t.Fatal(text)
+		}
+	}
+}
+
+func TestInstructionsRevisionLostDuringCleanup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	src := memoryStation(t, "station", "old-guide")
+	grantInstructions(t, src, "", guideRef)
+	r := memoryFixture(t, src)
+	set, err := r.loadInstructions(ctx, "", []instructionRef{guideRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, remote := instructionSocket(t, ctx)
+	p := &realtimeProvider{conn: client, memoryOutputs: []string{"old-output"}}
+	p.memoryHistoryPending.Store(true)
+	scope := &memoryScope{registry: r, guidance: set}
+	a := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: &providerDispatch{}, memory: &memoryTurn{ctx: ctx, scope: scope, lookup: &memoryLookup{registry: r}}}
+	done := make(chan error, 1)
+	go func() { done <- p.writeAction(ctx, a) }()
+	_, data, err := remote.Read(ctx)
+	if err != nil || !strings.Contains(string(data), "conversation.item.delete") {
+		t.Fatal(err, string(data))
+	}
+	defer hideCommit(t, src.Root)()
+	p.dcsEditing.Load().ack <- struct{}{}
+	if err := awaitTestValue(t, ctx, done); err != context.Canceled || set.valid() {
+		t.Fatal("sent unavailable guide", err)
+	}
+}
+
+func instructionSocket(t *testing.T, ctx context.Context) (*websocket.Conn, *websocket.Conn) {
+	t.Helper()
 	accepted := make(chan *websocket.Conn, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ws, err := websocket.Accept(w, r, nil)
@@ -582,7 +756,13 @@ func TestInstructionsGrokContinuation(t *testing.T) {
 		t.Fatal(err)
 	}
 	remote := <-accepted
-	defer remote.CloseNow()
+	t.Cleanup(func() { client.CloseNow(); remote.CloseNow() })
+	return client, remote
+}
+func TestInstructionsGrokContinuation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, remote := instructionSocket(t, ctx)
 	p := &realtimeProvider{grok: true, conn: client}
 	reg := memoryFixture(t, memoryStation(t, "station", "guide"))
 	set := &instructionSet{text: map[string]string{"assistant": "only-before-revocation"}}
@@ -590,7 +770,7 @@ func TestInstructionsGrokContinuation(t *testing.T) {
 	action := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: &providerDispatch{},
 		memory:        &memoryTurn{ctx: ctx, scope: scope, lookup: &memoryLookup{registry: reg, timeLeft: time.Second}},
 		memoryEnabled: true, memorySequence: 2, rioResult: &realtimeToolReply{callID: "lookup", output: object{"partial": revokeDuringReply{set}}}}
-	err = p.writeAction(ctx, action)
+	err := p.writeAction(ctx, action)
 	client.CloseNow()
 	var frames []string
 	for {

@@ -14,7 +14,7 @@ import (
 var errGrokConfigurationRetired = fmt.Errorf("Grok turn authorization expired: %w", context.Canceled)
 
 func (p *realtimeProvider) configureGrokTurn(ctx context.Context, eventID string, action providerAction, definition interaction.Definition) error {
-	if !action.memoryValid() {
+	if !action.deliveryValid(ctx) {
 		return errGrokConfigurationRetired
 	}
 	return writeJSONMessage(ctx, p.conn, object{
