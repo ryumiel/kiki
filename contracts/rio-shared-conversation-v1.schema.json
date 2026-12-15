@@ -14,7 +14,12 @@
       },
       "if": { "properties": { "status": { "enum": ["current", "partial"] } } },
       "then": {
-        "properties": { "data": { "type": "object", "minProperties": 1 } }
+        "properties": {
+          "data": {
+            "type": "object",
+            "not": { "type": "object", "maxProperties": 0 }
+          }
+        }
       },
       "else": {
         "properties": { "data": { "type": "object", "maxProperties": 0 } }
@@ -3611,13 +3616,16 @@
             },
             "output": {
               "type": "object",
-              "dependencies": {
-                "observation": {
-                  "type": "object",
-                  "required": ["data"],
-                  "properties": {
-                    "data": { "$ref": "#/definitions/core_query_result" }
-                  }
+              "if": {
+                "type": "object",
+                "properties": { "observation": {} },
+                "required": ["observation"]
+              },
+              "then": {
+                "type": "object",
+                "required": ["data"],
+                "properties": {
+                  "data": { "$ref": "#/definitions/core_query_result" }
                 }
               },
               "properties": {
