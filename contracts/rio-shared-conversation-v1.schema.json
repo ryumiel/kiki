@@ -2707,10 +2707,17 @@
             "description": {
               "$ref": "#/definitions/world_label"
             },
+            "source": { "$ref": "#/definitions/world_label" },
+            "tolerance": { "type": "number", "minimum": 0 },
             "targeted": {
               "type": "boolean"
             }
           },
+          "if": {
+            "properties": { "tolerance": {} },
+            "required": ["tolerance"]
+          },
+          "then": { "properties": { "kind": { "const": "clock" } } },
           "required": ["name", "kind", "unit", "description", "targeted"],
           "additionalProperties": false
         }
@@ -2781,7 +2788,7 @@
                   "type": "number"
                 },
                 {
-                  "type": "number"
+                  "anyOf": [{ "type": "number" }, { "type": "null" }]
                 }
               ],
               "minItems": 2,

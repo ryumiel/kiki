@@ -49,7 +49,7 @@ func TestNormalize(t *testing.T) {
 	for _, nodes := range [][]any{{flight, route}, {route, flight}} {
 		raw["fields"] = nodes
 		d := Normalize(raw)
-		if d == nil || len(d.Fields) != 2 || d.Fields["flight.altitude"] != (Field{"number", "ft", "Current altitude", false}) || d.Fields["route.altitude"].Description != "Planned altitude" {
+		if d == nil || len(d.Fields) != 2 || d.Fields["flight.altitude"] != (Field{Kind: "number", Unit: "ft", Description: "Current altitude"}) || d.Fields["route.altitude"].Description != "Planned altitude" {
 			t.Fatal(d)
 		}
 	}

@@ -232,7 +232,9 @@
                   "name": "elapsed_s",
                   "kind": "clock",
                   "unit": "s",
-                  "description": "mission elapsed_s",
+                  "description": "Mission elapsed seconds",
+                  "source": "DCS model time",
+                  "tolerance": 1,
                   "targeted": false
                 },
                 {
@@ -241,15 +243,17 @@
                     {
                       "name": "date",
                       "kind": "string",
-                      "unit": "unitless",
-                      "description": "mission local date",
+                      "unit": "YYYY-MM-DD",
+                      "source": "DCS mission calendar",
+                      "description": "Juliet date",
                       "targeted": false
                     },
                     {
                       "name": "time",
                       "kind": "string",
-                      "unit": "unitless",
-                      "description": "mission local time",
+                      "unit": "HH:MM:SS",
+                      "source": "DCS mission calendar",
+                      "description": "Juliet time",
                       "targeted": false
                     }
                   ]
@@ -260,15 +264,17 @@
                     {
                       "name": "date",
                       "kind": "string",
-                      "unit": "unitless",
-                      "description": "mission utc date",
+                      "unit": "YYYY-MM-DD",
+                      "source": "DCS mission calendar",
+                      "description": "Zulu date",
                       "targeted": false
                     },
                     {
                       "name": "time",
                       "kind": "string",
-                      "unit": "unitless",
-                      "description": "mission utc time",
+                      "unit": "HH:MM:SS",
+                      "source": "DCS mission calendar",
+                      "description": "Zulu time",
                       "targeted": false
                     }
                   ]
@@ -502,6 +508,33 @@
             100,
             "nav1",
             false
+          ]
+        ],
+        "deleted": []
+      }
+    },
+    {
+      "id": "world_unconfirmed_rate",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "world_delta",
+        "provider_id": "11111111111111111111111111111111",
+        "publication_id": "00000000000000000000000000000001",
+        "definition_revision": "00000000000000000000000000000001",
+        "base": 12,
+        "version": 13,
+        "rows": [
+          [
+            "mission.elapsed_s",
+            null,
+            [
+              3601,
+              null
+            ],
+            500,
+            "clock2",
+            true
           ]
         ],
         "deleted": []

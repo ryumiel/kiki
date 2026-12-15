@@ -1238,9 +1238,16 @@ on a new connection.
 
 ### World Model exchange
 
-Integration offers `world-model/1` alongside Core Activity registration.
+Integration offers `world-model/2` alongside Core Activity registration.
+Version 1 peers cannot accept the extra leaf metadata or an unknown rate.
+A mixed pair keeps Core Activity registration and existing Core routes.
+It exchanges no World Model definition, altitude or clock observations.
 The [shared conversation contract](../../contracts/rio-shared-conversation-v1.schema.json)
-defines each direction. The only live field is `flight.altitude` in feet.
+defines each direction. The live DCS source supplies `flight.altitude` in feet
+and `mission.elapsed_s` in seconds when verified for the current capture.
+The registered Juliet (`mission.local`) and Zulu (`mission.utc`) groups each
+carry a `date` and a `time`. The current Export cannot attest the calendar
+basis, UTC offset or rate. Their verified examples use replay inputs.
 Rio stores observations without triggering model, tool or alert work.
 Dedicated condition samples stay in Integration.
 
@@ -1305,6 +1312,27 @@ and 1,024 deletion keys per baseline under the existing line limit.
 Incomplete Snapshots and inconsistent batches suspend use. Rio sends
 `world_resync` for a fresh complete baseline. Independent readers retain
 their version cursor and replace their cut on a newer baseline.
+
+A leaf can declare a `source`. A `clock` leaf carries a numeric value and
+rate per real second. An optional nonnegative `tolerance` opts into linear
+projection in field units. For elapsed seconds, `[3600, null]` is a
+measurement without a rate, `[3600, 0]` is paused and a null row value
+withdraws the measurement. With the same known rate, Integration sends
+a correction only when the absolute residual against the last sent
+anchor exceeds one second. Rate changes always refresh the anchor.
+Calendar evidence loss invalidates only the dependent rows.
+
+Rio's [clock reader](../../kiki-rio/internal/worldmodel/clock.go) keeps
+the measurement and timestamp intact. A caller can supply the matching
+observation instant in Rio's monotonic domain and its uncertainty,
+including unaccounted queueing and transit. Without a verified mapping,
+rate or tolerance the reader returns the measurement alone. Otherwise it
+reserves the full tolerance for corrections the producer may suppress and
+adds the timing uncertainty times absolute rate. Any additional timing
+error exceeds that budget. An exactly mapped delay adds no error.
+The bound assumes the stated rate continues. A measured residual needs
+a later measurement in the same continuous scope. The live relay supplies
+no clock mapping. Existing queries and timers keep their current owners.
 
 Retain `core_relay_observation_validity` for existing read proofs and
 `core_relay_withdraw` for publication retirement. See the [shared replay cases](../specs/world-model-observations.md)
