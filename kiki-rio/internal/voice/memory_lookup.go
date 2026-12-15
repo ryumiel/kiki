@@ -72,13 +72,17 @@ type memoryLookup struct {
 type memorySnapshot map[*memorySource]memoryReference
 
 func (r *memoryRegistry) snapshot(parent context.Context, activity string) memorySnapshot {
+	return r.snapshotSources(parent, activity, r.Sources)
+}
+
+func (r *memoryRegistry) snapshotSources(parent context.Context, activity string, sources []*memorySource) memorySnapshot {
 	pins := memorySnapshot{}
 	if !r.current() {
 		return pins
 	}
 	ctx, cancel := context.WithTimeout(parent, time.Duration(r.Limits.Millis)*time.Millisecond)
 	defer cancel()
-	for _, s := range r.Sources {
+	for _, s := range sources {
 		if ctx.Err() != nil {
 			break
 		}
@@ -298,7 +302,7 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 	case "memory_read":
 		h := p.hit
 		src := h.source
-		if !m.eligible(src) {
+		if !m.eligible(src) || src.excluded(h.Path) {
 			return object{"error": "stale"}
 		}
 		rev, err := m.version(ctx, src)
@@ -315,7 +319,7 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 		if err != nil {
 			return object{"partial": true, "error": "unavailable"}
 		}
-		if current, e := m.version(ctx, src); e != nil || current != rev || version != h.Version {
+		if current, e := m.version(ctx, src); e != nil || current != rev || version != h.Version || src.excluded(h.Path) {
 			m.hits[h.Match-1] = memoryHit{}
 			return stale
 		}
@@ -357,7 +361,7 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 		complete := true
 		prior := len(m.hits)
 		err = m.enumerate(ctx, s, rev, func(path string) error {
-			if !s.permits(path) {
+			if !s.permits(path) || s.excluded(path) {
 				return nil
 			}
 			b, version, err := s.document(ctx, path, rev, m.left.Scan)
@@ -502,7 +506,7 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 		}
 		kept := verified[:0]
 		for _, h := range verified {
-			if m.eligible(h.source) {
+			if m.eligible(h.source) && !h.source.excluded(h.Path) {
 				m.retain(h.source)
 				m.hits[h.Match-1] = h
 				kept = append(kept, h)
@@ -549,7 +553,7 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 			clear(result)
 			return false
 		}
-		if !m.eligible(s) || !s.permits(h.Path) {
+		if !m.eligible(s) || !s.permits(h.Path) || s.excluded(h.Path) {
 			if search {
 				continue
 			}
@@ -574,6 +578,9 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 				if m.scope != nil && m.scope.activity == "" {
 					m.scope.rememberTargets([]memoryHit{h})
 				}
+			}
+			if m.scope != nil {
+				m.scope.retainDocument(h)
 			}
 			verified = append(verified, h)
 		}

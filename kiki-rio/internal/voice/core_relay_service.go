@@ -258,6 +258,12 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			hasModuleToolMetadata(moduleTools) && !relay.ownsFlightRecords {
 			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
 		}
+		if selected.hasCore() && selected.core == relay.binding {
+			proposed, _ := decodeDefinition(definition, 8192)
+			if !s.sameInstructions(proposed.refs) {
+				return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
+			}
+		}
 		previous := relayPublicationID(m["previous_publication_id"])
 		if relay.state.current.id != 0 && relay.state.current.instance == m["source_instance_id"] && !relay.acceptsTransition(m) {
 			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "stale"})
@@ -283,6 +289,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 				relay.definition.id = relay.payload.DefaultActivity
 			} else {
 				relay.definition, _ = decodeDefinition(definition, 8192)
+				s.memory.designateFor("relay:"+relay.binding.logicalID, relay.definition.id, relay.definition.refs)
 			}
 			relay.context, _ = m["context"].(object)
 			relay.capabilities, _ = relay.payload.descriptors(m["capabilities"].([]any), true)

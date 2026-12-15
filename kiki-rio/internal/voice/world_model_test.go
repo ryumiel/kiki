@@ -18,7 +18,7 @@ func TestWorldModelNativeReplay(t *testing.T) {
 	}
 }
 
-func replayWorld(t *testing.T, offer string) {
+func replayWorld(t *testing.T, offer string, guided ...*instructionReplay) {
 	binary := os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY")
 	if binary == "" {
 		t.Skip("set KIKI_TEST_CORE_REPLAY_BINARY to runtime tests")
@@ -28,6 +28,9 @@ func replayWorld(t *testing.T, offer string) {
 		return &capabilityFixtureListener{Listener: ln}
 	}, nil, func(c *serviceConfig) {
 		c.mode = "general"
+		if len(guided) != 0 {
+			c.memoryLoaded = guided[0].loaded
+		}
 		c.clientPolicy = true
 		c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
 			return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture Integration"}, e.device == ([16]byte{1})
@@ -85,6 +88,9 @@ func replayWorld(t *testing.T, offer string) {
 	reply := fixtureReadUntil(client, "core_relay_publish_reply", nil)
 	if reply["result"] != "ok" {
 		t.Fatal(reply)
+	}
+	if len(guided) != 0 {
+		guided[0].start(t, client, initial, pub.data)
 	}
 	provider := reply["provider_id"].(string)
 	publication := reply["publication_id"].(string)
@@ -166,6 +172,9 @@ func replayWorld(t *testing.T, offer string) {
 	mapping.Uncertainty = 0
 	if got := reader(); !got.HasMeasurement || got.Measured != 3600.4 || got.Usable || got.Sample.AtMS != 200 || recovered.Rows[utc].Value != before.Rows[local].Value {
 		t.Fatal(got, recovered)
+	}
+	if len(guided) != 0 {
+		guided[0].check(t, client, f)
 	}
 }
 

@@ -16,6 +16,8 @@ import (
 // A scope travels with provider items, retained events and queued media.
 // Provider item IDs belong to the individual operation.
 type memoryScope struct {
+	guidance   *instructionSet
+	documents  atomic.Pointer[[]instructionKey]
 	registry   *memoryRegistry
 	activity   string
 	audience   map[*voiceAttachment]bool
@@ -60,7 +62,7 @@ func (m *memoryScope) validate(check func(memoryReference) bool) bool {
 	if m == nil {
 		return true
 	}
-	if m.expired.Load() || !m.registry.current() {
+	if !m.guidance.valid() || m.expired.Load() || !m.registry.current() || !m.documentsVisible() {
 		return false
 	}
 	if refs := m.references.Load(); refs != nil {
@@ -149,9 +151,10 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 	if id == "" {
 		// Scope a General result to this turn, without retroactively binding
 		// unrelated earlier history to a later Primary lookup.
-		scope := &memoryScope{registry: s.memory}
+		scope := &memoryScope{registry: s.memory, guidance: s.guidance}
 		if s.operation != nil && s.operation.generalMemory != nil {
 			prior := s.operation.generalMemory
+			scope.documents.Store(prior.documents.Load())
 			scope.references.Store(prior.references.Load())
 			scope.targets.Store(prior.targets.Load())
 		}
@@ -180,9 +183,10 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 		s.expireMemoryActivity()
 	}
 	if s.memoryScope == nil || s.memoryScope.activity != id {
-		s.memoryScope = &memoryScope{registry: s.memory, activity: id, audience: make(map[*voiceAttachment]bool)}
+		s.memoryScope = &memoryScope{registry: s.memory, guidance: s.guidance, activity: id, audience: make(map[*voiceAttachment]bool)}
 		if s.operation != nil && s.operation.generalMemory != nil {
 			prior := s.operation.generalMemory
+			s.memoryScope.documents.Store(prior.documents.Load())
 			s.memoryScope.references.Store(prior.references.Load())
 		}
 		for p := range s.peers {
@@ -589,5 +593,6 @@ func reloadMemory(ctx context.Context, name string, old *memoryRegistry) (*memor
 		return nil, err
 	}
 	r.initializeBaselines(ctx, old)
+	r.restoreDesignations(old)
 	return r, nil
 }

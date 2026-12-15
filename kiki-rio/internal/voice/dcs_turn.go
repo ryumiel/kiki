@@ -9,6 +9,7 @@ import (
 )
 
 type dcsTurn struct {
+	guidance           *instructionSet
 	base               *baseDefinition
 	previousTimerID    string
 	baseSpeakerActive  func() bool

@@ -2994,6 +2994,25 @@
               "minLength": 1,
               "maxLength": 8192
             },
+            "instruction_refs": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 16,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["source", "path", "role"],
+                "properties": {
+                  "source": { "$ref": "#/definitions/capability_identifier" },
+                  "path": {
+                    "type": "string",
+                    "maxLength": 512,
+                    "pattern": "^[^\\\\:\\r\\n]+[.][mM][dD]$"
+                  },
+                  "role": { "const": "assistant" }
+                }
+              }
+            },
             "execution_profile": {
               "const": "scoped-relay/1"
             }

@@ -117,7 +117,7 @@ func (d relayPayloadPolicy) validCoreRelayPublication(m object) bool {
 	if value, present := m["activity_definition"]; present {
 		definition, ok := value.(object)
 		_, valid := decodeDefinition(definition, 8192)
-		if !ok || !valid || definition["activity_id"] == LegacyTrainingActivity || definition["execution_profile"] != coreRelayFeature || !fields(definition, "activity_id definition_revision instructions execution_profile", "") {
+		if !ok || !valid || definition["activity_id"] == LegacyTrainingActivity || definition["execution_profile"] != coreRelayFeature || !fields(definition, "activity_id definition_revision instructions execution_profile", "instruction_refs") {
 			return false
 		}
 	}

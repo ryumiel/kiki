@@ -11,7 +11,7 @@ import (
 	"slices"
 )
 
-var errSourceUsage = errors.New("use sources list | add <source-json> | remove/enable/disable <id> | permission <id> read_only/read_write | create/edit/delete <id> <revision> <path> <expected-sha256-or-new>")
+var errSourceUsage = errors.New("use sources list | instruction-target <id> <path> <role> | add <source-json> | remove/enable/disable <id> | permission <id> read_only/read_write | create/edit/delete <id> <revision> <path> <expected-sha256-or-new>")
 
 // ManageSources accepts direct host requests only. No provider, document or
 // Supporting Task can call it through the conversational tool registry.
@@ -54,6 +54,23 @@ func ManageSources(ctx context.Context, name string, args []string, in io.Reader
 		selected = i
 		src := r.Sources[i]
 		switch args[0] {
+		case "instruction-target":
+			if len(args) != 4 || src.Kind != "git" {
+				return errSourceUsage
+			}
+			ref := instructionRef{src.ID, args[2], args[3]}
+			if !ref.valid() {
+				return errSourceUsage
+			}
+			if err := r.bindSource(ctx, src); err != nil {
+				return err
+			}
+			target, err := src.instructionTarget(ref)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(out, target)
+			return err
 		case "create", "edit", "delete":
 			if len(args) != 5 || args[2] != r.Revision {
 				return errSourceUsage

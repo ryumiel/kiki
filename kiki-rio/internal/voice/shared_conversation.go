@@ -165,45 +165,7 @@ func (s *voiceService) restartShared(requester *voiceAttachment, c command) erro
 	shared := &s.shared
 	result := "stale"
 	if c.data["conversation_id"] == shared.id {
-		s.retirePrivateTasks(nil)
-		for peer := range s.peers {
-			if peer.feedback != nil {
-				peer.feedback.restart()
-			}
-		}
-		if d := s.baseDefinition; d != nil {
-			s.retireBaseDefinition(d.author)
-		}
-		s.resetActivities()
-		for _, call := range s.capabilityCalls {
-			s.retireCapability(call, false)
-		}
-		// Fence the old operation before publishing the new identity. Media
-		// readiness and the selected attachment belong to the connection.
-		op := s.operation
-		if p := s.current; p != nil && op != nil {
-			if s.state.id != "" {
-				p.retiredMediaAfterRestart = true
-			}
-			if err := s.revoke(p, true); err != nil {
-				s.detach(p)
-			} else {
-				p.resetMedia()
-			}
-		}
-		s.end()
-		if op != nil && op.provider == nil {
-			s.setupStatus(op, s.current, "not_ready", "operation_ended")
-		} else if p := s.current; p != nil && p.hello {
-			if err := p.status("operation_ended"); err != nil {
-				s.detach(p)
-			}
-		}
-		s.maintenance.stop()
-		s.deliverSharedEvent(shared.restart())
-		s.broadcastCapabilities()
-		s.broadcastVoiceState(nil)
-		s.broadcastActivity()
+		s.restartConversation()
 		result = "ok"
 	}
 	if _, attached := s.peers[requester]; !attached {
@@ -239,6 +201,7 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 	})
 	var lines []json.RawMessage
 	var references []memoryReference
+	var documents []instructionKey
 	var targets *[]memoryHit
 	remaining := (16 << 10) - 1 // Include the enclosing JSON array and separators.
 	for i := len(events) - 1; i >= 0; i-- {
@@ -285,6 +248,9 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 			if history.scope == nil {
 				history.scope = e.memory
 			}
+			if docs := e.memory.documents.Load(); docs != nil {
+				documents = append(documents, (*docs)...)
+			}
 			if refs := e.memory.references.Load(); refs != nil {
 				references = append(references, (*refs)...)
 			}
@@ -292,10 +258,11 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 	}
 	if prior := history.scope; prior != nil {
 		held := prior.references.Load()
-		if prior.targets.Load() != targets || len(references) > 0 && (held == nil || !slices.Equal(*held, references)) {
+		if len(documents) > 0 || prior.targets.Load() != targets || len(references) > 0 && (held == nil || !slices.Equal(*held, references)) {
 			// Bind all included checkouts without changing the original events.
 			history.scope = &memoryScope{registry: prior.registry}
 			history.scope.targets.Store(targets)
+			history.scope.documents.Store(&documents)
 			for _, ref := range references {
 				history.scope.retainReference(ref)
 			}
@@ -329,4 +296,57 @@ func (h workingHistory) restore(ctx context.Context, p *realtimeProvider) error 
 	return writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.create", "item": object{
 		"type": "message", "role": "user", "content": []object{{"type": "input_text", "text": h.text}},
 	}})
+}
+
+func (s *voiceService) restartConversation() {
+	s.retirePrivateTasks(nil)
+	for peer := range s.peers {
+		if peer.feedback != nil {
+			peer.feedback.restart()
+		}
+	}
+	if d := s.baseDefinition; d != nil {
+		s.retireBaseDefinition(d.author)
+	}
+	if s.guidance != nil && s.guidance.activity == "dcs" {
+		s.expireMemoryActivity()
+		for peer := range s.peers {
+			if relay := peer.coreRelay; relay != nil {
+				relay.retireConversation(s.shared.id)
+			}
+		}
+	} else {
+		s.guidance.retire()
+		s.guidance = nil
+		s.resetActivities()
+	}
+	for _, call := range s.capabilityCalls {
+		s.retireCapability(call, false)
+	}
+	// Fence the old operation before publishing the new identity. Media
+	// readiness and the selected attachment belong to the connection.
+	op := s.operation
+	if p := s.current; p != nil && op != nil {
+		if s.state.id != "" {
+			p.retiredMediaAfterRestart = true
+		}
+		if err := s.revoke(p, true); err != nil {
+			s.detach(p)
+		} else {
+			p.resetMedia()
+		}
+	}
+	s.end()
+	if op != nil && op.provider == nil {
+		s.setupStatus(op, s.current, "not_ready", "operation_ended")
+	} else if p := s.current; p != nil && p.hello {
+		if err := p.status("operation_ended"); err != nil {
+			s.detach(p)
+		}
+	}
+	s.maintenance.stop()
+	s.deliverSharedEvent(s.shared.restart())
+	s.broadcastCapabilities()
+	s.broadcastVoiceState(nil)
+	s.broadcastActivity()
 }

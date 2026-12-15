@@ -20,6 +20,7 @@ const (
 )
 
 type activityDefinition struct {
+	refs                       []instructionRef
 	id, revision, instructions string
 }
 
@@ -31,7 +32,8 @@ func decodeDefinition(m object, limit int) (activityDefinition, bool) {
 	id, _ := m["activity_id"].(string)
 	revision, _ := m["definition_revision"].(string)
 	instructions, _ := m["instructions"].(string)
-	return activityDefinition{id: id, revision: revision, instructions: instructions},
+	refs, valid := decodeInstructionRefs(m)
+	return activityDefinition{id: id, revision: revision, instructions: instructions, refs: refs}, valid &&
 		isCapabilityID(id) && operation(revision) && instructions != "" && utf8.RuneCountInString(instructions) <= limit
 }
 

@@ -33,6 +33,7 @@ const (
 )
 
 type serviceConfig struct {
+	memoryLoaded              func(*memoryRegistry)
 	observeMemoryResult       func(name, status string)
 	observePreamble           func(bool)
 	observeVoiceStep          func(busy, syncPending bool, maintenanceResult string)
@@ -484,6 +485,7 @@ type generation struct {
 }
 
 type voiceService struct {
+	guidance           *instructionSet
 	maintenance        memoryMaintenance
 	memoryConfigured   bool
 	memory             *memoryRegistry
@@ -562,6 +564,9 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		fences: make(map[*deliveryEpoch]*voiceAttachment),
 	}
 	if registry != nil {
+		if cfg.memoryLoaded != nil {
+			cfg.memoryLoaded(registry)
+		}
 		s.launch(func() { s.watchMemory(registry) })
 	}
 	var pendingFrontend net.Conn
@@ -830,6 +835,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				if e.current() {
 					s.maintenance.stop()
 					s.memory = e
+					s.refreshInstructions()
 					s.memoryScope = nil
 					if s.operation != nil && !s.operation.memoryContext.valid() {
 						s.lose()
@@ -840,6 +846,10 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 			case dcsToolResult:
 				s.onDCSToolResult(e)
 			case providerUpdate:
+				if s.operation == e.operation && !s.guidance.valid() {
+					s.withdrawInstructions()
+					continue
+				}
 				if s.operation == e.operation && e.operation.activityAuthorized() {
 					s.onProvider(e.fact)
 					if observe := s.config.afterProviderFact; observe != nil {
@@ -861,6 +871,10 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 					observe(e, current)
 				}
 			case providerFailure:
+				if s.operation == e.operation && !s.guidance.valid() {
+					s.withdrawInstructions()
+					continue
+				}
 				if s.operation == e.operation && (e.token == 0 || (s.generation != nil && s.generation.token == e.token)) {
 					if s.config.immediate != nil && e.token != 0 {
 						origin := s.generation.origin
@@ -1813,6 +1827,9 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		state.prompts = nil
 		delete(s.shared.promptSets, "general")
 	}
+	if s.baseTurnApplies(p) && !s.ensureGeneralInstructions() {
+		return p.replyAndStatus(c, "not_ready", "activity_unavailable")
+	}
 	p.rejectedHealthRequests = nil
 	lifetime := s.ctx
 	if activityOwner != nil {
@@ -2342,7 +2359,31 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 		}
 	}
 	if kind == providerCommit {
+		if in.activityRevision != s.activities.selectionRevision && s.guidance != nil {
+			s.loseReason("activity_unavailable")
+			return
+		}
+		if s.baseTurnApplies(in.origin) && !s.ensureGeneralInstructions() {
+			s.loseReason("activity_unavailable")
+			return
+		}
 		dcs = s.composeVoiceTurn(in)
+		if s.guidance != nil && s.guidance.activity == "dcs" && (dcs == nil || dcs.catalog == nil || !dcs.catalog.registered || dcs.catalog.definitionRevision == "") {
+			if dcs != nil {
+				dcs.retire()
+			}
+			s.loseReason("activity_unavailable")
+			return
+		}
+		if s.guidance != nil && in.clientTurn == nil {
+			if !s.guidance.valid() {
+				s.withdrawInstructions()
+				return
+			}
+			if dcs != nil {
+				dcs.guidance = s.guidance
+			}
+		}
 		if in.activityRevision == s.activities.selectionRevision {
 			s.operation.bindPreviousTimer(in, dcs)
 		} else {
@@ -2350,6 +2391,13 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 		}
 		in.dcs = dcs
 		in.memory = s.admitMemory(in)
+		if s.guidance != nil && dcs == nil && in.memory == nil {
+			s.loseReason("activity_unavailable")
+			return
+		}
+		if s.guidance != nil && in.memory != nil {
+			s.operation.memoryContext = in.memory.scope
+		}
 		in.commitContext = s.operation.memoryContext
 		if s.config.mode == "general" && in.origin.shared && s.activities.selection.id == "" && in.clientTurn == nil && s.activities.unavailableClient == "" {
 			in.generalExchange = in.token
@@ -2554,14 +2602,14 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				action = s.providerInteraction(op, action)
 			}
 			err := stream.writeAction(op.ctx, action)
+			if observe := s.config.afterProviderWrite; observe != nil {
+				observe(id, action.dispatch.started())
+			}
 			if err != nil && (id.kind == providerCommit || id.kind == providerCreate) {
 				if scope := action.dispatch.inherited; scope != nil && !scope.registry.current() {
 					s.post(op.ctx, providerFailure{operation: op})
 					return
 				}
-			}
-			if observe := s.config.afterProviderWrite; observe != nil {
-				observe(id, action.dispatch.started())
 			}
 			if !op.activityAuthorized() {
 				s.post(s.ctx, providerFailure{operation: op})
@@ -2598,6 +2646,10 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 func (s *voiceService) beginProviderWrite(action providerAction) bool {
 	id := action.providerActionID
 	if id.kind == providerCommit || id.kind == providerCreate {
+		if !s.guidance.valid() {
+			s.withdrawInstructions()
+			return false
+		}
 		action.dispatch.inherited = s.operation.memoryContext
 	}
 	if action.isInterruption() {
@@ -2636,6 +2688,10 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 }
 
 func (s *voiceService) providerWriteFailed(e providerWriteFailure) {
+	if !s.guidance.valid() {
+		s.withdrawInstructions()
+		return
+	}
 	if e.baseRetired {
 		if g := s.generation; g != nil && g.token == e.id.turn {
 			unsentInitial := e.unsent && e.dispatch != nil && e.dispatch == g.baseInitialCreate

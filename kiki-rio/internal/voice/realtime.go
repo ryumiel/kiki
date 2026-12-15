@@ -161,6 +161,7 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 	}
 	c.endTool, c.clockTool = definition.End, definition.Clock
 	c.programTool = c.programTool || definition.Program
+	definition.Instructions = action.instructionsForTurn().compose("assistant", definition.Instructions)
 	c.localProposals = definition.LocalProposals
 	return definition
 }
@@ -229,7 +230,20 @@ func newRealtimeProvider(conn *websocket.Conn) *realtimeProvider {
 
 func (p *realtimeProvider) close() { p.conn.CloseNow() }
 
+func (a providerAction) instructionsForTurn() *instructionSet {
+	if t, ok := a.route.(*dcsTurn); ok {
+		return t.guidance
+	}
+	if a.memory != nil && a.memory.scope != nil {
+		return a.memory.scope.guidance
+	}
+	return nil
+}
+
 func (a providerAction) memoryValid() bool {
+	if t, ok := a.route.(*dcsTurn); ok && !t.guidance.valid() {
+		return false
+	}
 	return (a.dispatch == nil || a.dispatch.inherited.valid()) && (a.memory == nil || a.memory.scope.valid())
 }
 
@@ -378,6 +392,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		return nil
 	}
 	dcs, _ := route.(*dcsTurn)
+	if !a.instructionsForTurn().verify(ctx) {
+		return context.Canceled
+	}
 	if dcs != nil && dcs.base != nil && !dcs.base.author.active() {
 		return context.Canceled
 	}
@@ -422,6 +439,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			var updateErr error
 			if p.grok {
 				definition := create.definition(a)
+				if !a.memoryValid() {
+					return context.Canceled
+				}
 				updateErr = p.configureGrokTurn(ctx, eventID, definition)
 			} else {
 				if instructions, ok := route.sessionInstructions(); ok {
@@ -554,6 +574,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			p.expected.Store(&create)
 		}
 		p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID, dcs: route != nil})
+	}
+	if !a.memoryValid() {
+		return context.Canceled
 	}
 	return p.conn.Write(ctx, websocket.MessageText, raw)
 }

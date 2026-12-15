@@ -20,6 +20,76 @@ use condition_delivery::ConditionDelivery;
 mod local_core_observation;
 #[path = "world_model.rs"]
 mod world_model;
+
+fn attach_instruction_refs(frame: &mut Value, raw: &std::ffi::OsStr) -> io::Result<()> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid DCS instruction references",
+        )
+    };
+    let definition = frame.get_mut("activity_definition").ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "DCS instructions require Activity definitions",
+        )
+    })?;
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reference {
+        source: String,
+        path: String,
+        role: String,
+    }
+    let refs: Vec<Reference> =
+        serde_json::from_str(raw.to_str().ok_or_else(invalid)?).map_err(|_| invalid())?;
+    if !(1..=16).contains(&refs.len())
+        || refs.iter().any(|r| {
+            r.role != "assistant"
+                || r.source.is_empty()
+                || r.source.len() > 64
+                || !r
+                    .source
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                || r.path.chars().count() > 512
+                || !r.path.to_ascii_lowercase().ends_with(".md")
+                || r.path.contains(['\\', ':', '\r', '\n', '\0'])
+                || r.path
+                    .split('/')
+                    .any(|p| matches!(p, "" | "." | "..") || p.eq_ignore_ascii_case(".git"))
+        })
+    {
+        return Err(invalid());
+    }
+    definition["instruction_refs"] = Value::Array(
+        refs.into_iter()
+            .map(|r| json!({"source":r.source, "path":r.path, "role":r.role}))
+            .collect(),
+    );
+    Ok(())
+}
+
+#[test]
+fn required_instruction_refs_never_downgrade() {
+    let refs = r#"[{"source":"manual","path":"guide.md","role":"assistant"}]"#;
+    assert!(attach_instruction_refs(&mut json!({}), refs.as_ref()).is_err());
+    let mut frame = json!({"activity_definition":{"activity_id":"dcs"}});
+    for bad in [
+        "[]",
+        "null",
+        r#"[{"source":"manual","path":"../guide.md","role":"assistant"}]"#,
+        r#"[{"source":"manual","path":"guide.md","role":"assistant","body":"bad"}]"#,
+    ] {
+        assert!(attach_instruction_refs(&mut frame, bad.as_ref()).is_err());
+    }
+    attach_instruction_refs(&mut frame, refs.as_ref()).unwrap();
+    assert_eq!(
+        frame["activity_definition"]["instruction_refs"][0]["path"],
+        "guide.md"
+    );
+}
+
 pub(crate) const WORLD_FEATURE: &str = "world-model/2";
 use local_core_observation::{LocalCoreObserver, Observation};
 #[path = "records.rs"]
@@ -491,6 +561,9 @@ impl VerifiedCoreRelay {
             &local.capabilities,
             self.publish_activity_definition,
         );
+        if let Some(raw) = std::env::var_os("KIKI_DCS_INSTRUCTION_REFS") {
+            attach_instruction_refs(&mut frame, &raw)?;
+        }
         self.world = local
             .observation
             .mission

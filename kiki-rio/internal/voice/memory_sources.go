@@ -35,23 +35,25 @@ type memoryLimits struct {
 }
 
 type memorySource struct {
-	configuredRoot string
-	unavailable    bool
-	registry       *memoryRegistry
-	ID             string `json:"id"`
-	Root           string `json:"root"`
-	Kind           string `json:"kind"`
-	Activity       string `json:"activity"`
-	baseline       *memoryBinding
-	Disabled       bool   `json:"disabled,omitempty"`
-	Permission     string `json:"permission,omitempty"`
-	Branch         string `json:"branch,omitempty"`
-	primary        *primaryStore
-	generation     string
-	identity       fs.FileInfo
-	common         string
-	commonInfo     fs.FileInfo
-	checkoutInfo   fs.FileInfo
+	AllowInstructions  bool     `json:"allow_instructions,omitempty"`
+	InstructionTargets []string `json:"instruction_targets,omitempty"`
+	configuredRoot     string
+	unavailable        bool
+	registry           *memoryRegistry
+	ID                 string `json:"id"`
+	Root               string `json:"root"`
+	Kind               string `json:"kind"`
+	Activity           string `json:"activity"`
+	baseline           *memoryBinding
+	Disabled           bool   `json:"disabled,omitempty"`
+	Permission         string `json:"permission,omitempty"`
+	Branch             string `json:"branch,omitempty"`
+	primary            *primaryStore
+	generation         string
+	identity           fs.FileInfo
+	common             string
+	commonInfo         fs.FileInfo
+	checkoutInfo       fs.FileInfo
 }
 
 // Only the in-process agent harness binds an isolated local Git origin.
@@ -59,6 +61,8 @@ type memorySource struct {
 type fixtureOriginKey struct{}
 
 type memoryRegistry struct {
+	GeneralInstructions    []instructionRef `json:"general_instructions,omitempty"`
+	designations           atomic.Pointer[instructionDesignations]
 	fixtureOrigin          string
 	DisableMaintenance     bool     `json:"disable_maintenance,omitempty"`
 	RetainActivityOutcomes []string `json:"retain_activity_outcomes,omitempty"`
@@ -120,6 +124,7 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 		}
 	}
 	r.initializeBaselines(ctx, nil)
+	r.designate("", r.GeneralInstructions)
 	return r, nil
 }
 
@@ -159,7 +164,7 @@ func readRegistrations(name string) (*memoryRegistry, error) {
 
 func parseRegistry(name string, info fs.FileInfo, raw []byte) (*memoryRegistry, error) {
 	r := &memoryRegistry{config: name, file: info, Limits: memoryLimits{6, 8, 256, 8 << 20, 4096, 16, 16 << 10, 5000}}
-	if !decodeMemory(raw, r) {
+	if !decodeMemory(raw, r) || len(r.GeneralInstructions) > 16 {
 		return nil, errMemory
 	}
 	l := r.Limits

@@ -23,6 +23,10 @@ A successful local save or explicit sync supplies the next turn. Sync is
 currently available for a writable Primary in General. Restart Rio to
 adopt an external Secondary commit. Startup does not contact a remote.
 
+Use [Activity Instructions](../../kiki-rio/README.md#activity-instructions)
+to identify a document with `sources instruction-target` and authorize it
+for a model role.
+
 ## Before you start
 
 Set `KIKI_RIO_MEMORY_SOURCES` to the same private JSON file used by Rio.
