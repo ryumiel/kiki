@@ -953,11 +953,11 @@ func TestExplicitMemoryRestoredRead(t *testing.T) {
 		t.Error("narrowed read reused section identity")
 	}
 	service := &voiceService{memory: r, config: serviceConfig{mode: "general"}}
-	service.shared.open()
+	service.shared.Open()
 	for i, scope := range []*memoryScope{primarySearch(t, r, "Station", 1).scope, turn.scope} {
 		service.recordExchange(object{"type": "transcript", "speaker": "rio", "text": "Lobby seating", "final": true}, scope, uint64(i+1))
 	}
-	op := &voiceOperation{sharedID: service.shared.id, origin: &voiceAttachment{attachment: &attachment{shared: true}}, state: conversation{id: "replacement"}}
+	op := &voiceOperation{sharedID: service.shared.ID(), origin: &voiceAttachment{attachment: &attachment{shared: true}}, state: conversation{id: "replacement"}}
 	history := service.workingHistory(op)
 	if !strings.Contains(history.text, h.Target) || strings.Contains(history.text, "red bench") {
 		t.Errorf("expected citation metadata only: %s", history.text)

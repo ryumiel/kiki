@@ -91,7 +91,7 @@ func (s *voiceService) enqueueOwnerFact(a *clientActivity, fact object) (*voiceA
 		return p, nil
 	}
 	fact["type"] = "client_activity_fact"
-	fact["conversation_id"] = s.shared.id
+	fact["conversation_id"] = s.shared.ID()
 	fact["incarnation"] = a.incarnation
 	return p, p.send(fact)
 }
@@ -394,7 +394,7 @@ func (s *voiceService) finishClientActivityJob(job clientActivityJob) {
 	reply["activity_revision"] = s.activitySnapshot()["activity_revision"]
 	reply["result"] = "stale"
 	failedSpeech := false
-	if reply["conversation_id"] != s.shared.id {
+	if reply["conversation_id"] != s.shared.ID() {
 		return
 	}
 	if modelCurrent && s.currentClientActivityJob(a, job.media, job.turn, job.audioGen != nil || job.publicModel != 0) {

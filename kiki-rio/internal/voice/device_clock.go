@@ -154,11 +154,11 @@ func (s *voiceService) dispatchDeviceClock(g *generation, call *calls.Call) {
 	}
 	var authorized bool
 	if g.base == nil {
-		authorized = s.invokeCapability(g.clock, s.shared.id, s.state.id, object{}, answer)
+		authorized = s.invokeCapability(g.clock, s.shared.ID(), s.state.id, object{}, answer)
 	} else {
 		auth := &capabilityAuthorization{baseAuthor: g.base.author, clock: g, origin: g.origin,
 			operation: s.operation, epoch: g.epoch}
-		authorized = s.invokeDeviceCapability(g.clock, s.shared.id, s.state.id, object{},
+		authorized = s.invokeDeviceCapability(g.clock, s.shared.ID(), s.state.id, object{},
 			func(result, _ string, output object) { answer(result, output) }, auth)
 	}
 	if !authorized {

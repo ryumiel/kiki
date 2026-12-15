@@ -35,7 +35,7 @@ func (s *voiceService) voiceState(p *voiceAttachment) object {
 		role = "paused"
 	}
 	return object{
-		"type": voiceStateType, "conversation_id": s.shared.id,
+		"type": voiceStateType, "conversation_id": s.shared.ID(),
 		"voice_revision": strconv.FormatUint(s.voiceRevision, 10), "role": role,
 	}
 }
@@ -76,7 +76,7 @@ func (s *voiceService) selectVoice(p *voiceAttachment, c command) error {
 	request := c.num("request_id")
 	reply := func(result string) error {
 		return p.send(object{
-			"type": voiceSelectReply, "request_id": c.data["request_id"], "conversation_id": s.shared.id,
+			"type": voiceSelectReply, "request_id": c.data["request_id"], "conversation_id": s.shared.ID(),
 			"voice_revision": strconv.FormatUint(s.voiceRevision, 10), "result": result,
 		})
 	}
@@ -84,7 +84,7 @@ func (s *voiceService) selectVoice(p *voiceAttachment, c command) error {
 		return reply("stale")
 	}
 	p.lastVoiceSelection = request
-	if c.data["conversation_id"] != s.shared.id || c.data["voice_revision"] != strconv.FormatUint(s.voiceRevision, 10) {
+	if c.data["conversation_id"] != s.shared.ID() || c.data["voice_revision"] != strconv.FormatUint(s.voiceRevision, 10) {
 		return reply("stale")
 	}
 	if p.activityObserver {
@@ -131,7 +131,7 @@ func (s *voiceService) selectVoice(p *voiceAttachment, c command) error {
 func (s *voiceService) retainHandoffPilotFinal(previous *voiceAttachment) bool {
 	pilot, op := s.pilot, s.operation
 	if pilot == nil || pilot.origin != previous || pilot.epoch != previous.epoch ||
-		op == nil || op.sharedID == "" || op.sharedID != s.shared.id {
+		op == nil || op.sharedID == "" || op.sharedID != s.shared.ID() {
 		return true
 	}
 	if _, retained := op.handoffPilotFinals[pilot.item]; !retained {

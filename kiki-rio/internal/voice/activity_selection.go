@@ -1,5 +1,7 @@
 package voice
 
+import session "github.com/ryumiel/kiki/kiki-rio/internal/conversation"
+
 type activityStartResult uint8
 
 const (
@@ -15,6 +17,8 @@ type activityCoreBinding struct {
 	enrollment <-chan struct{}
 	logicalID  string
 }
+
+func (b activityCoreBinding) Enrollment() <-chan struct{} { return b.enrollment }
 
 // Candidates come from verified Core state. Ready requires current publication
 // and simulator state, which may explicitly report that no mission is running.
@@ -45,46 +49,15 @@ type activityCoreAvailability struct {
 	missionReady bool
 }
 
-// The voice event loop must serialize mutations and provide the current Core
-// snapshot. Media ownership is independent of this selection.
-type activitySelection struct {
-	id   string
-	core activityCoreBinding
-}
+type activitySelection = session.Selection[activityCoreBinding]
 
-func (s *activitySelection) start(id string, core activityCoreBinding) activityStartResult {
-	if s.id != "" {
-		return activityAlreadySelected
-	}
-	*s = activitySelection{id: id, core: core}
-	return activityStarted
-}
-
-func (s *activitySelection) end(id string) bool {
-	if id == "" || s.id != id {
-		return false
-	}
-	*s = activitySelection{}
-	return true
-}
-
-func (s activitySelection) hasCore() bool {
-	return s.core.enrollment != nil
-}
-
-func (s *activitySelection) revokeEnrollment(enrollment <-chan struct{}) {
-	if enrollment != nil && s.core.enrollment == enrollment {
-		*s = activitySelection{}
-	}
-}
-
-func (s activitySelection) coreAvailability(candidates []activityCoreCandidate) activityCoreAvailability {
-	if !s.hasCore() {
+func coreAvailability(s activitySelection, candidates []activityCoreCandidate) activityCoreAvailability {
+	if !s.HasCore() {
 		return activityCoreAvailability{}
 	}
 	var availability activityCoreAvailability
 	for _, candidate := range candidates {
-		if candidate.binding != s.core || !candidate.eligible() {
+		if candidate.binding != s.Core || !candidate.eligible() {
 			continue
 		}
 		if availability.ready {

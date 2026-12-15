@@ -694,7 +694,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 			case memoryPreparation:
 				// Let the connection reader preserve input order while Git runs
 				// outside the voice owner and provider delivery loops.
-				registry, activity := s.memory, s.activities.selection.id
+				registry, activity := s.memory, s.activities.selection.ID
 				if registry == nil || e.peer != s.current || !e.peer.hello || s.config.mode != "general" {
 					e.ready <- memorySnapshot{}
 					continue
@@ -1132,7 +1132,7 @@ func (s *voiceService) attach(conn net.Conn) bool {
 		return false
 	}
 	if paired && !shared {
-		s.shared.open()
+		s.shared.Open()
 	}
 	p := &voiceAttachment{conn: conn, out: make(chan deliveryItem, deliveryQueueSize), epoch: &deliveryEpoch{}, connectionDone: make(chan struct{})}
 	ownedDCS, _ := conn.(*integrationDCSConn)
@@ -1272,7 +1272,7 @@ func (s *voiceService) admitSharedHello(p *voiceAttachment) {
 	if s.current != nil && pairingRevoked(s.current.conn) {
 		s.detach(s.current)
 	}
-	s.shared.open()
+	s.shared.Open()
 	if !p.activityObserver && !s.voicePaused && s.current == nil && len(s.retiring) < maxRetiringWriters {
 		s.claimMediaOwner(p)
 	}
@@ -1785,7 +1785,7 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 	}
 	if _, supervised := p.conn.(*supervisedRelayConn); supervised && !(s.baseTurnApplies(p) && s.activeBaseDefinition() != nil) {
 		selection := s.activities.selection
-		if !p.corePublicationReady() || !selection.hasCore() || selection.core != p.coreRelay.binding {
+		if !p.corePublicationReady() || !selection.HasCore() || selection.Core != p.coreRelay.binding {
 			return p.replyAndStatus(c, "not_ready", "context_changed")
 		}
 	}
@@ -1823,7 +1823,7 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 	}
 	ctx, cancel := context.WithCancel(lifetime)
 	op := &voiceOperation{state: state, origin: p, start: c, ctx: ctx, cancel: cancel, dcsActions: p.dcsActions,
-		sharedID: s.shared.id, activityOwner: activityOwner}
+		sharedID: s.shared.ID(), activityOwner: activityOwner}
 	if s.config.application != nil && (!s.config.clientPolicy && p.shared || !p.shared && s.config.dcs != nil) {
 		op.application = s.config.application(op)
 	}
@@ -2242,7 +2242,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	s.nextToken++
 	routing, _ := c.data["context"].(map[string]any)
 	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch,
-		memoryPins: c.memoryPins, general: captured, routing: routing, base: base, activityRevision: s.activities.selectionRevision}
+		memoryPins: c.memoryPins, general: captured, routing: routing, base: base, activityRevision: s.activities.selection.Revision}
 	if base != nil && base.general && p.capabilityAccess() {
 		s.input.clock = p.deviceClock()
 	}
@@ -2343,7 +2343,7 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	}
 	if kind == providerCommit {
 		dcs = s.composeVoiceTurn(in)
-		if in.activityRevision == s.activities.selectionRevision {
+		if in.activityRevision == s.activities.selection.Revision {
 			s.operation.bindPreviousTimer(in, dcs)
 		} else {
 			s.operation.previousTimer = timerReference{}
@@ -2351,7 +2351,7 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 		in.dcs = dcs
 		in.memory = s.admitMemory(in)
 		in.commitContext = s.operation.memoryContext
-		if s.config.mode == "general" && in.origin.shared && s.activities.selection.id == "" && in.clientTurn == nil && s.activities.unavailableClient == "" {
+		if s.config.mode == "general" && in.origin.shared && s.activities.selection.ID == "" && in.clientTurn == nil && s.activities.unavailableClient == "" {
 			in.generalExchange = in.token
 		}
 	}
@@ -2986,7 +2986,7 @@ func (s *voiceService) retirePilot() {
 func (s *voiceService) receivePilotFinal(f providerFact) {
 	if op := s.operation; op != nil {
 		if pending, retained := op.handoffPilotFinals[f.item]; retained {
-			if !pending.published && op.sharedID == s.shared.id {
+			if !pending.published && op.sharedID == s.shared.ID() {
 				pending.published = true
 				op.handoffPilotFinals[f.item] = pending
 				s.recordExchange(object{"type": "transcript", "operation_id": op.state.id, "speaker": "pilot", "text": f.text, "final": true}, nil, pending.generalExchange)

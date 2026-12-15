@@ -61,7 +61,7 @@ func (s *voiceService) runBasePrimitive(g *generation, call *calls.Call, args ob
 		}
 	case "elapsed_timer_cancel":
 		if enrolled {
-			if g.activityRevision != s.activities.selectionRevision {
+			if g.activityRevision != s.activities.selection.Revision {
 				return object{"result": "stale"}
 			}
 			return s.handleRealTimer(s.operation, "cancel_real_timer", args)
@@ -77,7 +77,7 @@ func (s *voiceService) runConversationActivity(g *generation, args object, start
 		hasTarget && !(start && activity != LegacyTrainingActivity && activityText(target)) {
 		return object{"result": "invalid"}
 	}
-	if g.activityRevision != s.activities.selectionRevision {
+	if g.activityRevision != s.activities.selection.Revision {
 		return object{"result": "stale"}
 	}
 	args["op"] = "end"

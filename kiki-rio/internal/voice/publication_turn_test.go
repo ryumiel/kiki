@@ -30,7 +30,7 @@ func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
 	s := &voiceService{operation: &voiceOperation{ctx: context.Background()}, peers: map[*voiceAttachment]struct{}{peer: {}}}
 	s.config.mode = "general"
 	s.config.turnPolicy = kikiapp.GeneralPolicy()
-	s.activities.selection = activitySelection{id: legacyCoreActivity, core: relay.binding}
+	s.activities.selection = activitySelection{ID: legacyCoreActivity, Core: relay.binding}
 	relay.state.publish("one", 0)
 	relay.available = false
 	peer.activityFeatures = []string{coreActivityFeature}

@@ -62,9 +62,9 @@ func generalSpatialCatalog(in *inputLease) *publicationTurn {
 }
 
 func (s *voiceService) selectedFlightBinding() *relayAdmission {
-	if s.activities.selection.hasCore() {
+	if s.activities.selection.HasCore() {
 		for peer := range s.peers {
-			if peer.relayAccess() && peer.coreRelay.binding == s.activities.selection.core {
+			if peer.relayAccess() && peer.coreRelay.binding == s.activities.selection.Core {
 				return peer.coreRelay.marker()
 			}
 		}
@@ -76,7 +76,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *re
 	if !p.shared || s.config.mode != "general" {
 		return nil
 	}
-	catalog := &publicationTurn{generalActivity: !s.activities.selection.hasCore(), revision: s.activities.selectionRevision, byName: make(map[string]*publishedTool), tools: []object{}}
+	catalog := &publicationTurn{generalActivity: !s.activities.selection.HasCore(), revision: s.activities.selection.Revision, byName: make(map[string]*publishedTool), tools: []object{}}
 	used := map[string]bool{reportProblemName: true, endConversationToolName: true, savedProgramToolName: true, deviceClockCapability: true}
 	noteNames := make(map[string]bool, len(s.config.integration.Notes))
 	for _, tool := range s.config.integration.Notes {
@@ -102,10 +102,10 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *re
 		return name
 	}
 	prompts := s.state.prompts
-	if s.activities.selection.hasCore() {
+	if s.activities.selection.HasCore() {
 		for peer := range s.peers {
 			core := peer.coreRelay
-			if !peer.relayAccess() || core.binding != s.activities.selection.core {
+			if !peer.relayAccess() || core.binding != s.activities.selection.Core {
 				continue
 			}
 			catalog.registered = slices.Contains(peer.activityFeatures, coreActivityFeature)
@@ -118,7 +118,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *re
 			catalog.moduleOwnsNotes = core.ownsFlightRecords
 			catalog.core, catalog.publication = core, core.state.current.id
 			if !catalog.registered {
-				if retained, ok := s.shared.promptSets[s.activities.selection.id].(object); ok {
+				if retained, ok := s.shared.promptSets[s.activities.selection.ID].(object); ok {
 					prompts = retained
 				}
 			} else {
@@ -176,7 +176,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *re
 			}
 		}
 	}
-	if !s.activities.selection.hasCore() && len(catalog.tools) == 0 && !s.config.respondsOnCommit {
+	if !s.activities.selection.HasCore() && len(catalog.tools) == 0 && !s.config.respondsOnCommit {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(s.operation.ctx)

@@ -334,9 +334,9 @@ func TestClientActivityRevocationFencesQueuedCapabilityAtWriter(t *testing.T) {
 			case "owner":
 				close(providerRevoked)
 			case "replacement":
-				s := &voiceService{activities: sharedActivities{client: a, selection: activitySelection{id: a.definition.id}}}
+				s := &voiceService{activities: sharedActivities{client: a, selection: activitySelection{ID: a.definition.id}}}
 				s.retireClientActivityOwner(p, true)
-				if s.activities.selection.id != "" {
+				if s.activities.selection.ID != "" {
 					t.Fatal("replacement retained the original selection")
 				}
 			}
@@ -389,14 +389,14 @@ func testClientActivityBackpressure(t *testing.T, operation string) {
 	}
 	s := &voiceService{
 		ctx: t.Context(), current: p, peers: map[*voiceAttachment]struct{}{p: {}, observer: {}},
-		shared:    sharedConversation{id: newConversationID()},
+		shared:    openedSharedConversation(),
 		operation: &voiceOperation{ctx: ctx, cancel: cancel},
 		fences:    make(map[*deliveryEpoch]*voiceAttachment),
 		retiring:  make(map[*voiceAttachment]struct{}),
-		activities: sharedActivities{selection: activitySelection{id: a.definition.id}, client: a,
-			selectionRevision: 1, broadcastSelectionRevision: 1, stateRevision: 1},
+		activities: sharedActivities{selection: activitySelection{ID: a.definition.id, Revision: 1}, client: a,
+			broadcastSelectionRevision: 1, stateRevision: 1},
 	}
-	request := object{"request_id": float64(1), "op": operation, "conversation_id": s.shared.id,
+	request := object{"request_id": float64(1), "op": operation, "conversation_id": s.shared.ID(),
 		"activity_id": a.definition.id, "definition_revision": a.definition.revision}
 	wantRevision := uint64(3)
 	if operation == "end" {
@@ -454,8 +454,8 @@ func TestClientActivityPublicationReplacementSettlesOriginalWrites(t *testing.T)
 	a := &clientActivity{definition: def, incarnation: newConversationID(), ctx: ctx, cancel: cancel}
 	turn := &clientActivityTurn{activity: a, ctx: ctx}
 	s := &voiceService{
-		peers: map[*voiceAttachment]struct{}{p: {}}, shared: sharedConversation{id: newConversationID()},
-		activities:      sharedActivities{selection: activitySelection{id: a.definition.id}, client: a},
+		peers: map[*voiceAttachment]struct{}{p: {}}, shared: openedSharedConversation(),
+		activities:      sharedActivities{selection: activitySelection{ID: a.definition.id}, client: a},
 		capabilityCalls: make(map[string]*capabilityCall),
 	}
 	results := make(map[string]string)
@@ -467,7 +467,7 @@ func TestClientActivityPublicationReplacementSettlesOriginalWrites(t *testing.T)
 	// the second enqueued until after the replacement is handled.
 	for _, label := range []string{"writing", "queued"} {
 		finish := func(result, _ string, _ object) { results[label] = result }
-		if !s.invokeCapabilityCall(tool, s.shared.id, newConversationID(), object{}, finish, nil, &clientActivityCall{turn: turn, private: true}) {
+		if !s.invokeCapabilityCall(tool, s.shared.ID(), newConversationID(), object{}, finish, nil, &clientActivityCall{turn: turn, private: true}) {
 			t.Fatal("could not admit fixture call")
 		}
 	}
@@ -483,7 +483,7 @@ func TestClientActivityPublicationReplacementSettlesOriginalWrites(t *testing.T)
 	if queued.claimWriting(p) || results["queued"] != "rejected" || old == p.publication || s.activities.client != nil {
 		t.Fatal("replacement did not retire the queued call and its incarnation")
 	}
-	m := object{"call_id": writing.id, "conversation_id": s.shared.id, "provider_id": p.capabilityProvider,
+	m := object{"call_id": writing.id, "conversation_id": s.shared.ID(), "provider_id": p.capabilityProvider,
 		"publication_id": p.publication.revision, "result": "executed", "output": object{"clean": true}}
 	s.receiveCapabilityResult(p, command{data: m})
 	if results["writing"] != "" {
