@@ -2022,27 +2022,42 @@ enum EffectsStream {
     Test {
         stops: Arc<std::sync::atomic::AtomicUsize>,
         succeeds: bool,
+        _late_fault: Option<TestEffectsDrop>,
     },
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+struct TestEffectsDrop(Arc<AtomicUsize>);
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+impl Drop for TestEffectsDrop {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::AcqRel);
+    }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 impl EffectsStream {
-    fn stop(&self) -> bool {
-        match self {
+    fn stop(self, faults: &AtomicUsize) -> bool {
+        let before = faults.load(Ordering::Acquire);
+        let stopped = match &self {
             Self::Native(stream) => stream.pause().is_ok(),
             #[cfg(test)]
-            Self::Test { stops, succeeds } => {
+            Self::Test { stops, succeeds, .. } => {
                 stops.fetch_add(1, Ordering::AcqRel);
                 *succeeds
             }
-        }
+        };
+        // WASAPI queues pause; its worker reports Stop errors during drop/join.
+        drop(self);
+        stopped && faults.load(Ordering::Acquire) == before
     }
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 struct Effects {
     stream: EffectsStream,
-    failed: Arc<AtomicBool>,
+    failed: Arc<AtomicUsize>,
     samples: HeapProd<f32>,
     bank: SfxBank,
 }
@@ -2059,7 +2074,7 @@ impl Effects {
         let rate = config.sample_rate();
         let bank = SfxBank::load(&kiki_runtime::audio::resolve_sfx_dir(), rate).ok()?;
         let (samples, mut queue) = HeapRb::<f32>::new(rate as usize * 2).split();
-        let failed = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicUsize::new(0));
         let fault = failed.clone();
         let stream = device
             .build_output_stream(
@@ -2069,13 +2084,13 @@ impl Effects {
                         frame.fill(queue.try_pop().unwrap_or_default());
                     }
                 },
-                move |_| fault.store(true, Ordering::Release),
+                move |_| { fault.fetch_add(1, Ordering::AcqRel); },
                 None,
             )
             .ok()?;
         let started = stream.play().is_ok();
         let stream = EffectsStream::Native(stream);
-        let stream = Self::finish_start(stream, started, cleanup_failed)?;
+        let stream = Self::finish_start(stream, started, &failed, cleanup_failed)?;
         Some(Self {
             stream,
             failed,
@@ -2087,10 +2102,11 @@ impl Effects {
     fn finish_start(
         stream: EffectsStream,
         started: bool,
+        failed: &AtomicUsize,
         cleanup_failed: &mut bool,
     ) -> Option<EffectsStream> {
         if !started {
-            *cleanup_failed |= !stream.stop();
+            *cleanup_failed |= !stream.stop(failed);
             return None;
         }
         Some(stream)
@@ -2159,7 +2175,7 @@ impl DeviceMedia {
         if self
             .effects
             .as_ref()
-            .is_some_and(|stream| stream.failed.load(Ordering::Acquire))
+            .is_some_and(|stream| stream.failed.load(Ordering::Acquire) != 0)
         {
             self.retire_effects();
         }
@@ -2169,7 +2185,7 @@ impl DeviceMedia {
     #[cfg(any(windows, target_os = "macos"))]
     fn retire_effects(&mut self) {
         if let Some(effects) = self.effects.take() {
-            self.physical_cleanup_failed |= !effects.stream.stop();
+            self.physical_cleanup_failed |= !effects.stream.stop(&effects.failed);
         }
     }
 
@@ -3862,8 +3878,9 @@ mod tests {
             stream: EffectsStream::Test {
                 stops: stops.clone(),
                 succeeds: false,
+                _late_fault: None,
             },
-            failed: Arc::new(AtomicBool::new(false)),
+            failed: Arc::new(AtomicUsize::new(0)),
             samples,
             bank: SfxBank::load(&kiki_runtime::audio::resolve_sfx_dir(), 48_000).unwrap(),
         });
@@ -3890,8 +3907,9 @@ mod tests {
                 stream: EffectsStream::Test {
                     stops: stops.clone(),
                     succeeds,
+                    _late_fault: None,
                 },
-                failed: Arc::new(AtomicBool::new(true)),
+                failed: Arc::new(AtomicUsize::new(1)),
                 samples,
                 bank: SfxBank::load(&kiki_runtime::audio::resolve_sfx_dir(), 48_000).unwrap(),
             });
@@ -3906,9 +3924,11 @@ mod tests {
             assert!(Effects::finish_start(
                 EffectsStream::Test {
                     stops: stops.clone(),
-                    succeeds
+                    succeeds,
+                    _late_fault: None,
                 },
                 false,
+                &AtomicUsize::new(0),
                 &mut cleanup_failed
             )
             .is_none());
@@ -3924,8 +3944,9 @@ mod tests {
             stream: EffectsStream::Test {
                 stops: stops.clone(),
                 succeeds: true,
+                _late_fault: None,
             },
-            failed: Arc::new(AtomicBool::new(false)),
+            failed: Arc::new(AtomicUsize::new(0)),
             samples,
             bank: SfxBank::load(&kiki_runtime::audio::resolve_sfx_dir(), 48_000).unwrap(),
         });
@@ -3933,6 +3954,67 @@ mod tests {
         assert!(media.cleanup_confirmed());
         drop(media);
         assert_eq!(stops.load(Ordering::Acquire), 1);
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn effects_late_stop_callback_blocks_owner() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let stops = Arc::new(AtomicUsize::new(0));
+        let failed = Arc::new(AtomicUsize::new(0));
+        let (samples, _) = HeapRb::<f32>::new(8).split();
+        let mut media = DeviceMedia::test_ready();
+        media.effects = Some(Effects {
+            stream: EffectsStream::Test {
+                stops: stops.clone(),
+                succeeds: true,
+                _late_fault: Some(TestEffectsDrop(failed.clone())),
+            },
+            failed,
+            samples,
+            bank: SfxBank::load(&kiki_runtime::audio::resolve_sfx_dir(), 48_000).unwrap(),
+        });
+        media.end();
+        assert!(!media.cleanup_confirmed());
+        assert!(!media.prepare_effects());
+        media.end();
+        assert_eq!(stops.load(Ordering::Acquire), 1);
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn effects_late_stop_fault_survives_prior_fault_and_startup_rollback() {
+        let _guard = TEST_MEDIA_LOCK.lock();
+        let stops = Arc::new(AtomicUsize::new(0));
+        let failed = Arc::new(AtomicUsize::new(1));
+        let (samples, _) = HeapRb::<f32>::new(8).split();
+        let mut media = DeviceMedia::test_ready();
+        media.effects = Some(Effects {
+            stream: EffectsStream::Test {
+                stops: stops.clone(),
+                succeeds: true,
+                _late_fault: Some(TestEffectsDrop(failed.clone())),
+            },
+            failed: failed.clone(),
+            samples,
+            bank: SfxBank::load(&kiki_runtime::audio::resolve_sfx_dir(), 48_000).unwrap(),
+        });
+        assert!(!media.prepare_effects());
+        assert!(!media.cleanup_confirmed());
+        assert_eq!(stops.load(Ordering::Acquire), 1);
+        let mut cleanup_failed = false;
+        assert!(Effects::finish_start(
+            EffectsStream::Test {
+                stops: stops.clone(),
+                succeeds: true,
+                _late_fault: Some(TestEffectsDrop(failed.clone())),
+            },
+            false,
+            &failed,
+            &mut cleanup_failed,
+        ).is_none());
+        assert!(cleanup_failed);
+        assert_eq!(stops.load(Ordering::Acquire), 2);
     }
 
     #[cfg(any(windows, target_os = "macos"))]
