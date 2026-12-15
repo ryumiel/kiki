@@ -397,6 +397,157 @@ Conversation clears this context with the shared history.
 Run `go test ./internal/voice -run '^Test(ExplicitMemory|Memory)' -count=1` in `kiki-rio/`
 to exercise synthetic repositories and realtime continuation.
 
+## Rio execution and module boundaries
+
+### Current entry points
+
+Today `runVoice` in [server.go](../../kiki-rio/internal/voice/server.go)
+creates a `voiceService`. Its event loop orders session changes, including
+completions posted by workers. Several paths share the package even when
+they need no audio.
+
+| Entry | Processing order today |
+| --- | --- |
+| Voice Memory edit | [admitMemory](../../kiki-rio/internal/voice/memory_turn.go) binds the utterance and change job → the model proposes an edit → `startMemory` checks the call and target → the worker runs [apply](../../kiki-rio/internal/voice/memory_publish.go), stages the change and commits locally on success → `memoryCompletion` returns to `finishMemory` for settlement. |
+| CLI source management | [run](../../kiki-rio/cmd/kiki-rio/main.go) selects `sources` before provider startup → [voice.ManageSources](../../kiki-rio/internal/voice/memory_manage.go) reads and checks registrations → list returns them, registration mutations commit configuration, and permitted document edits call `changeDocument` → the CLI returns output or an error. |
+| Synthetic observation | [TestConditionalETAAlertUsesUpdatesAndRespectsCancellation](../../kiki-rio/internal/voice/conditional_alert_test.go) feeds a baseline to `Pilot.ObserveCondition` → the fixture's `handleConditionalAlert` registers a threshold → later samples drive the notice sink → cancellation suppresses further notices. The fixture uses Go `coremodule`. In production, [Integration](../../crates/kiki-runtime/src/application/integration/conditions.rs) evaluates conditions and [Rio](../../kiki-rio/internal/voice/core_relay_notices.go) handles scoped notices. |
+| Independent inference | [Feedback](../../kiki-rio/internal/voice/feedback.go) or [Memory maintenance](../../kiki-rio/internal/voice/memory_maintenance.go) supplies a bounded turn → [runTextTurn](../../kiki-rio/internal/voice/text_turn.go) validates input → `exchange` checks the binding, calls the model, decodes and rechecks → only the caller receives the reply. |
+
+### Target packages and ownership
+
+Rio owns the session. Voice attaches to it. The following names describe
+Go packages under `kiki-rio/internal` and their internal inputs and outputs.
+They specify the transition in [#1290](https://github.com/ryumiel/kiki/issues/1290)
+without changing IPC.
+
+| Package | Input → result | Exclusive responsibility |
+| --- | --- | --- |
+| `runloop` | `Request` (ID, origin, session and Activity binding), cancellation or completion → `Permit` or scoped `Outcome` | Serialize session events, start and retire requests, authorize each send and settle results against their original request. |
+| `conversation` | `Transition` or recipient and scope → `ConversationView` | Own conversation IDs, ordered records, Activity selection and its generation. Project eligible records on each read. |
+| `calls` | `Proposal` (request, model response and native call IDs, name, arguments) → `Call` → correlated `Result` | Allocate Rio call IDs and keep the sole bidirectional mapping, including call progress. Scope native IDs to their originating request and response. |
+| `sources` | `RegistrationCommand` → `SourceRef` or error | Own registration identity, revision, permissions and revocation. CLI and startup use the same checks. |
+| `memory` | `Lookup`, `Change` or `Sync` with source references and authority → versioned `Citation` values or `ChangeResult` | Own content versions, retrieval, local edits, recovery journal and Git synchronization. Keep local commit and explicit sync separately callable. |
+| `world` | Scoped observation → immutable `Snapshot` | Maintain publication identity, units, validity, continuity and shared extrapolation within publisher authority. |
+| `observer` | `Register`, `Cancel` or a snapshot → status and zero or more `Notice` values | Own Rio-local conditions, their baselines, alert lifetime and suppression. |
+| `model/openai`, `model/grok` | Frozen `ModelRequest` → provider messages, response events and proposals | Encode approved context and tools, extract and serialize native IDs, track provider message order. |
+| `voice`, `text` | Capture and playback events → input and acknowledgements, or `TextTurn` → private `TextReply` | Voice owns media buffers and interruption. Text validates the caller's bounded input and returns only its result. |
+
+Both [managed startup](../../kiki-rio/internal/lifecycle/service.go) and
+the CLI server paths will use `internal/rioapp` to construct the session,
+inject feature handlers and attach transports. The CLI source command
+can construct just registration and storage. Only composition imports
+concrete adapters and the loop together. The loop calls narrow interfaces
+using feature-owned value types. Adapters consume common request and call
+values. Features never receive the service, import the loop or reach
+through it to mutate a sibling. Memory imports sources. Observer consumes
+world values. Neither imports media, text or model implementations.
+
+For observations authorized for Rio, the common path feeds World Model
+once per accepted update. The [DCS relay](../ipc/rio-voice-v3.md#dcs-core-relay)
+retains Core's data semantics and Integration's ownership of existing
+DCS conditions, evaluation and alert lifetime. Rio routes the resulting
+scoped notices without evaluating those conditions a second time.
+Utterance context, permitted queries and conditions use projections of
+the same snapshot and evidence. A synthetic producer can supply that
+snapshot directly to Observer and collect notices without a session.
+Only the permitted projection reaches a model. Target handlers keep
+private field mappings and check authority at execution. In particular,
+the DCS handler binds calls to the verified Integration route. Device and Memory
+calls need only common call data and their own authority.
+
+### Ordering and failure cases
+
+The loop prepares immutable input and posts slow work back as tagged
+completions. A call ID correlates results. It grants no permission.
+For each external effect the loop binds a single-use permit to the
+request, destination and prepared payload. The sender consumes it at
+the start of that write, after queueing, configuration and history
+cleanup. Consumption and revocation share one ordering point. Check
+the live request, owner, connection, grant and cited versions there.
+Use the same gate for each subsequent send. Storage and execution owners
+still validate the target immediately before mutation.
+
+| Event to inject | Observable result |
+| --- | --- |
+| Revoke a grant or withdraw a citation after preparation, then repeat while model configuration blocks | Release the writer. The affected payload is sent **zero times** in both cases. Reusing the permit also fails. |
+| Cancel while guidance audio is playing | The loop retires pending execution. A later playback acknowledgement cannot start it. |
+| Cancel after dispatch or switch conversations, then deliver a late result | Only the expected provider on the original authenticated connection with valid result authority can settle a still-pending call once. The loop attributes it solely to the original request, with no replay or new response. |
+| Replace or revoke the original connection and re-register the owner with the same IDs | Retire pending result authority. Reject late results from both the retired connection and its replacement for the old call. Neither can settle it or trigger a retry. |
+| Restore history, deliver a live record or reuse provider context after access narrows | Conversation checks current evidence and audience separately at each boundary. Keep order, omit inaccessible records and invalidate unsafe model context before reuse. |
+| Hand playback to another device and interrupt it | Voice preserves the confirmed offset, retires old buffers and stops the affected output. The loop rejects stale acknowledgements. A media change alone preserves conversation and Activity. |
+
+The [Activity authority decision](../adr/activity-capability-and-client-boundaries.md#provider-authority)
+still binds hosted Core calls to the paired Integration and current
+authenticated connection. Revocation invalidates the grant even on
+re-enrollment with identical names. No local read exception is introduced
+by this transition. [#1249](https://github.com/ryumiel/kiki/issues/1249)
+owns that review.
+
+For a mixed utterance, admit one request. Route the model's distinct
+Memory and Activity intents separately and report each outcome once.
+Memory receives the explicit operation, target, origin and Activity,
+checks source permissions and never branches on Activity names. Under
+[#1278](https://github.com/ryumiel/kiki/issues/1278), Primary is readable
+across Activities and Secondary retains its registered scope. A failed
+save cannot replay Activity input. Training owns grading and progression.
+Keep today's author departure policy until the
+[Training cutover](https://github.com/ryumiel/kiki/issues/1288), then
+bind lessons to the Rio task across device changes without personal identity.
+
+For [Activity instructions](https://github.com/ryumiel/kiki/issues/1252),
+the operator designates eligible Secondary sources. The Activity selects
+documents, roles and replacement points. Memory supplies version evidence
+and excludes instruction documents from ordinary search, reads and citations.
+Rio checks role and scope before building model input. General uses its
+internal definition. Adapters never search repositories or grant access.
+
+Independent text retains the [caller contract](#independent-text-turns).
+Supply only caller-selected messages. No shared history, playback, event
+publication or execution rights follow from inference. A validated proposal
+returns to the caller for separate authorization.
+
+### Product migration and verification
+
+Move each decision once. A5 can run against the existing service loop,
+and A6 can run against the existing codecs. A6 transfers the decision
+handlers together, retaining one event loop. Preserve the checks at
+`providerWriteBegin` and after blocking writes in
+[realtime.go](../../kiki-rio/internal/voice/realtime.go). Compare traces
+in tests only. A7 joins both paths using whichever Memory implementation
+is present. The later of A2 and A7 removes the temporary Memory binding.
+
+| Unit | Product connection and temporary code to remove | Regression proof |
+| --- | --- | --- |
+| [A1](https://github.com/ryumiel/kiki/issues/1295) | Move CLI and startup registration together. Inject the existing document editor until A2. Remove Voice management and duplicate source references. | Compare startup and CLI acceptance, permission changes, revoked references and allowed edits. |
+| [A2](https://github.com/ryumiel/kiki/issues/1296) | Replace Voice lookup, change jobs and maintenance storage together with recovery and sync. Remove A1's editor bridge and Voice storage state. | Restart after withdrawal, read before retry, verify one local change and invoke sync independently. |
+| [A3](https://github.com/ryumiel/kiki/issues/1292) | Route existing tool handlers through Calls. Keep DCS binding in its handler and remove provider-local maps and DCS wrappers from common calls. | Reuse a native ID across requests. Match both results and exercise real device and Memory handlers without DCS fields. |
+| [A4](https://github.com/ryumiel/kiki/issues/1291) | Delegate shared records and Activity selection from attachment handlers, then remove their state copies. | Restart, reconnect, change audience and hand off playback. Inspect conversation and Activity without audio. |
+| [A5](https://github.com/ryumiel/kiki/issues/1293) | Plug both codecs into the existing realtime writer with A3 correlation. Remove inline conversion when fixtures agree. | Replay equivalent and malformed responses. Compare tool sets, native IDs, instruction timing, result and audio order. |
+| [A6](https://github.com/ryumiel/kiki/issues/1294) | Feed existing server events to the loop with A3 and A4. Use the current writer behind its permit interface. Remove legacy admission, cancellation and settlement decisions at cutover. | Run the ordering cases above against the existing transport with controlled waits and count sends and settlements. |
+| [A7](https://github.com/ryumiel/kiki/issues/1297) | Switch managed and CLI startup to Rio composition. Attach media and isolated text, then remove Voice-owned session startup and forwarding shims. | Test both launch paths, interruption, Training handoff under the integrated policy and text with no media or implicit tools. |
+
+As each feature lands, run its part of the following checks from
+`kiki-rio`. These are target packages. The current synthetic fixture
+still constructs a Voice operation.
+
+```sh
+go list -deps ./internal/memory ./internal/observer
+go test ./internal/memory ./internal/observer
+go list -deps ./internal/runloop
+go list -deps ./cmd/kiki-rio
+```
+
+For Memory and Observer, fail on a missing package or any transitive path to `internal/voice`,
+`internal/voiceruntime`, `internal/text`, `internal/model` or its adapters,
+`internal/runloop` or `internal/rioapp`. Exercise Memory directly with a
+temporary source and Observer with valid, stale and cancelled samples.
+Require the same results as the product handlers without a provider or
+microphone. Check that the CLI reaches the new composition and that the
+loop itself has no media or provider implementation dependency. Inspect
+both startup paths and loop fields as well. Passing
+imports cannot detect a second call map, journal, alert list, media
+buffer or provider message state hidden behind an interface.
+
 ## Intended Activity and Capability transition
 
 [Activity and Capability Authorization](../adr/activity-capability-and-client-boundaries.md)
