@@ -5826,9 +5826,41 @@ impl Worker {
         {
             return;
         }
+        // Shared records also describe queries, device actions and transport
+        // refusals. Only a Core mutation can carry a live action cue. Direct
+        // calls retain the requested intent instead of the published tool ID.
+        let Some(intent) = record["intent_id"].as_str() else {
+            return;
+        };
+        let published = matches!(
+            intent,
+            "execute_comm"
+                | "execute_checklist"
+                | "execute_jester"
+                | "start_mission_timer"
+                | "cancel_mission_timer"
+        );
+        let direct = intent.starts_with("CHK.")
+            || intent.starts_with("COMMS.")
+            || intent.starts_with("JESTER.");
+        if !published && !direct {
+            return;
+        }
+        match record["reason"].as_str() {
+            None
+            | Some(
+                "core_relay_rejected"
+                | "invalid_arguments"
+                | "tool_rejected"
+                | "core_authority_unavailable"
+                | "request_not_sent",
+            ) => return,
+            Some("context_changed") if direct => return,
+            _ => {}
+        }
         self.feedback(match record["result"].as_str() {
             Some("queued") => Fact::Action(ToolOutcome::Queued),
-            Some("executed") if record["intent_id"] == "execute_checklist" => {
+            Some("executed") if intent == "execute_checklist" || intent.starts_with("CHK.") => {
                 Fact::ChecklistChanged
             }
             Some("executed") => Fact::Action(ToolOutcome::Executed),
@@ -7566,8 +7598,8 @@ mod managed_windows_tests {
     fn live_feedback_is_owned_and_history_is_silent() {
         use kiki_runtime::audio::SfxId::*;
         let mut worker = shared_settings_fixture(None);
-        let mut record = json!({"operation_id":SHARED_OPERATION, "intent_id":"intent",
-            "result":"executed", "trace_id":"trace","reason":"executed"});
+        let mut record = json!({"operation_id":SHARED_OPERATION, "intent_id":"start_mission_timer",
+            "result":"executed", "trace_id":"trace","reason":"core_relay_executed"});
         worker.operation = Some(SHARED_OPERATION.into());
         worker.media = Some(DeviceMedia::test_ready());
         worker.ready_sent = true;
@@ -7601,6 +7633,16 @@ mod managed_windows_tests {
             revision: 3,
             role: VoiceRole::Owner,
         });
+        for (intent, result, reason) in [
+            ("query_flight_state", "executed", "core_relay_executed"),
+            ("start_mission_timer", "rejected", "core_relay_rejected"),
+            ("CHK.LANDING", "rejected", "request_not_sent"),
+            ("other", "executed", "device_executed"),
+        ] {
+            worker.live_result(&json!({"operation_id":SHARED_OPERATION, "intent_id":intent,
+                "result":result, "trace_id":"transport", "reason":reason}));
+        }
+        assert!(worker.media.as_ref().unwrap().recorded_effects.is_empty());
         worker.feedback(Fact::Started);
         worker.feedback(Fact::Ended);
         for (seq, result) in (3..).zip(["queued", "executed", "executed", "rejected", "unknown"]) {
