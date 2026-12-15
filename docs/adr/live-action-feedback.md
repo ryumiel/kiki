@@ -10,9 +10,11 @@ describe how those conditions affect presentation.
 ## Decision
 
 Use the actual response to each fresh invocation as the single source of
-its live action result. Integration owns feedback for DCS, including on
-Windows headless. Frontend owns feedback for its own input and observes
-DCS results silently. Keep independent events such as automatic checklist
+its live action result. Choose the playback owner from the input session
+and its output environment. Integration owns DCS host input, including on
+Windows headless. Frontend owns its own input, including a native DCS session
+using a paired Core. Relaying that request through Integration grants no
+second playback. A passive observer stays silent. Keep independent events such as automatic checklist
 progress tied to the change that produced them.
 
 ## Rationale

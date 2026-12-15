@@ -308,8 +308,9 @@ Rio approval alone leaves execution unconfirmed. Rio reply generation and
 spoken playback retain their existing policies.
 
 Follow the [live action feedback decision](../adr/live-action-feedback.md).
-For each fresh DCS action, route the actual action response once to
-Integration at the request return boundary, including early rejections.
+For each fresh DCS action, Integration handles the actual action response
+once at the request return boundary, including early rejections. Select
+the playback owner from the input session before any sound is triggered.
 On the `ToolRequest` path, have the runtime pass the returned `ToolResponse`
 and original request context directly to the owning client's feedback logic.
 Use the explicit outcome because `executed` can also be true for admission.
@@ -321,20 +322,32 @@ history. Keep the [correlation model](#correlation-model) for retained events.
 Two calls with the same intent and timestamp remain two calls.
 
 The client handling the input chooses wording, severity, color, display
-duration and sound. Integration handles DCS even without a connected
-Frontend. Frontend handles its own input and renders available observations
-in its own UI. For one live `Executed` with display and audio enabled, count
-actual result plays across all clients, excluding input tones.
+duration and sound. Integration handles DCS host input even without a
+connected Frontend. In a [paired native DCS session](../ipc/remote-client.md#dcs-and-fallon-on-a-paired-rio-host),
+Frontend owns input and playback. Core retains execution authority and
+Integration can present DCS state silently. A Frontend observing the host
+never takes over playback.
 
-| Input and environment | Integration display | Frontend display | Plays by Integration / Frontend |
-| --- | --- | --- | --- |
-| DCS, Integration alone | One completion card in VR | Absent | 1 / 0 |
-| Frontend's own input | No DCS card | One local completion | 0 / 1 |
-| DCS with Frontend observing | One completion card in VR | One completion if observed, no inferred result if missing | 1 / 0 |
-| Windows headless alone | One completion card in enabled VR, no desktop window | Absent | 1 / 0 |
-| Resume, reconnect or history read | No new live card | Restore available records with original times | 0 / 0 |
+For one live `Executed` delivered to the input owner with display and audio
+enabled, count actual result plays across all clients, excluding input tones.
+The Integration desktop [Action Feed](../../desktop/src/components/views/ActionFeedbackView.tsx)
+shows one completion when the traced completion event is retained. Without
+a trace or collector, expect no synthetic entry. Opening or restoring the
+feed never adds sound.
 
-An observer joining headless follows the same observation rule. Turning off
+| Input and environment | Integration VR | Integration Action Feed | Frontend display | Plays by Integration / Frontend |
+| --- | --- | --- | --- | --- |
+| DCS host input, Integration alone | One card | One completion if retained | Absent | 1 / 0 |
+| Frontend input without DCS | No card | No DCS entry | One local completion | 0 / 1 |
+| Native Frontend input through paired DCS | One card for a published DCS result | One completion if retained | One local completion | 0 / 1 |
+| DCS host input with Frontend observing | One card | One completion if retained | One completion if observed | 1 / 0 |
+| Windows headless alone | One card | No window | Absent | 1 / 0 |
+| Resume, reconnect or history read | No new card | Restore retained events | Restore available records with original times | 0 / 0 |
+
+An observer joining headless follows the same observation rule. Missing
+observations never imply completion. If the input owner lacks a live
+result, no client substitutes a success cue or replays one from history.
+Any new delivery interface requires separate agreement. Turning off
 display removes only that display. Muting effects leaves the display intact
 and reduces actual plays to zero.
 
@@ -363,7 +376,8 @@ elapsed time cannot promote admission to completion.
    and display updates separately. Repeat with display off and sound
    on, then sound off and display on. Check input edges, partial recognition
    (silent), final failure, ambiguity and timeout separately.
-2. Run each outcome with and without a trace and with the collector detached.
+2. For DCS host input, run each outcome with and without a trace and with
+   the collector detached.
    Include an early context rejection and a separate authenticated request
    rejected for scope before CoreRuntime. Neither executes the request.
    With both outputs enabled, expect zero Core cards and one rejection sound
@@ -376,7 +390,10 @@ elapsed time cannot promote admission to completion.
    two plays for two identical untraced completions in the same second.
    Verify traced dispatch precedes outcome and voice attribution survives
    restoration without replay. Repeat with an observer disconnected and
-   reattached. A dedicated checklist cue replaces the generic confirmation.
+   reattached. Compare the same action initiated by a paired native Frontend.
+   Only the input owner plays the result. Reopen the Action Feed and verify
+   the retained counts and silence in both cases. A dedicated checklist
+   cue replaces the generic confirmation.
 3. For [#1268](https://github.com/ryumiel/kiki/issues/1268), preserve the
    sound counts and check the target displays in both tables after moving
    visual publication. Each early rejection now yields one Integration
