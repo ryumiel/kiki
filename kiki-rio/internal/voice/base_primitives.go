@@ -1,6 +1,9 @@
 package voice
 
-import "github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
+import (
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
+	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
+)
 
 func baseArguments(properties object, required ...string) object {
 	return voiceruntime.FunctionDescriptor("", "", properties, required...)["parameters"].(object)
@@ -26,7 +29,7 @@ func primitiveName(tool object) string {
 	return name
 }
 
-func (s *voiceService) runBasePrimitive(g *generation, call *dcsToolCall, args object) object {
+func (s *voiceService) runBasePrimitive(g *generation, call *calls.Call, args object) object {
 	p := g.origin
 	enrolled := p.capabilityEnrollment.active() && !pairingRevoked(p.conn)
 	switch g.base.primitives[call.Name] {
@@ -45,7 +48,7 @@ func (s *voiceService) runBasePrimitive(g *generation, call *dcsToolCall, args o
 		}
 	case "device_clock":
 		if len(args) == 0 && !g.tools.clockUsed && !g.progress.terminal {
-			s.dispatchDeviceClock(g, call.CallID)
+			s.dispatchDeviceClock(g, call)
 			return nil
 		}
 	case "elapsed_timer_start":

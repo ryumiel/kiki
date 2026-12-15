@@ -2122,6 +2122,7 @@ impl Peer {
                     verified_core_relay::ACTIVITY_FEATURE,
                     verified_core_relay::NOTICE_FEATURE,
                     verified_core_relay::RECORDS_FEATURE,
+                    verified_core_relay::WORLD_FEATURE,
                 ]);
             }
             hello["optional_features"] = json!(features);
@@ -3132,6 +3133,7 @@ impl Peer {
                 if let Some(trace) = socket.voice_trace() {
                     trace.submitted(frame);
                 }
+                socket.world_submitted(frame);
                 socket.feedback_started(frame);
                 self.protected_write = None;
                 self.attachment.acknowledge_write();

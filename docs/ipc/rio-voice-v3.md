@@ -1236,14 +1236,20 @@ closes the attachment if a partial frame makes retirement unsafe or Rio's
 settlement receipt fails to arrive. Recovery then authenticates and negotiates
 on a new connection.
 
-### Proposed World Model exchange
+### World Model exchange
 
-The [current DCS relay](#dcs-core-relay) publishes context, dependency
-tokens and scoped notices. Dedicated condition samples stay in Integration.
-A validity revision carries no general value set. The following exchange
-is design guidance for the
-[shared conversation contract](../../contracts/rio-shared-conversation-v1.schema.json).
-No new messages are accepted today.
+Integration offers `world-model/2` alongside Core Activity registration.
+Version 1 peers cannot accept the extra leaf metadata or an unknown rate.
+A mixed pair keeps Core Activity registration and existing Core routes.
+It exchanges no World Model definition, altitude or clock observations.
+The [shared conversation contract](../../contracts/rio-shared-conversation-v1.schema.json)
+defines each direction. The live DCS source supplies `flight.altitude` in feet
+and `mission.elapsed_s` in seconds when verified for the current capture.
+The registered Juliet (`mission.local`) and Zulu (`mission.utc`) groups each
+carry a `date` and a `time`. The current Export cannot attest the calendar
+basis, UTC offset or rate. Their verified examples use replay inputs.
+Rio stores observations without triggering model, tool or alert work.
+Dedicated condition samples stay in Integration.
 
 For the condition migration, keep the verified route and apply the
 [registration rules](../specs/interaction-model.md#registration-and-lifetime)
@@ -1275,15 +1281,61 @@ Retire Integration’s condition path at cutover as described under
    alone cannot distinguish a stopped publisher from unchanged state.
    The first profile adds no heartbeat, history replay or inactivity expiry.
 
-A future schema change needs the feature agreement, a definition bound to
-`core_relay_publish_v2` or its successor, closed message alternatives for
-Snapshot, Delta and resynchronization, and direction and identity checks
-for each. Specify coverage and completeness, mission continuity proof,
-field and target keys, clocks, sample proofs, removal and continuity
-markers, version bounds and size limits there. Retain
-`core_relay_observation_validity` for existing read proofs and
-`core_relay_withdraw` for publication retirement. Never attach new values
-to a later token map. See the [shared replay cases](../specs/world-model-observations.md)
+An available `core_relay_publish_v2` can register one `world_model`.
+The Core instance, mission ID and generation identify the run. Player revision
+and context scope fence seat changes separately. The Activity definition
+revision names the tree. Each new accepted publication replaces the store.
+The provider, publication and definition revision on every extension frame
+must match this attachment. A publication without a model retires old data.
+
+The tree covers all declared singles and the full target set per targeted
+leaf. Each segment excludes dots. Flatten up to eight levels into at most
+128 fields. Require a finite positive `max_delta_hz`. DCS uses 10 Hz.
+Integration samples on the existing relay tick and flushes coalesced changes
+using monotonic time. The first Delta can follow a Snapshot immediately. Later Deltas wait
+for the preceding socket submission and its full interval. Runtime
+retirement drops unsent observations before flushing completed results.
+Rechecking an unchanged value and proof leaves its original time intact.
+
+Integration sends `world_snapshot` with `complete: true` or `world_delta`
+with a base and a list of deleted field and target pairs. Each frame
+carries a positive result version through 2^53 − 1. Each row contains
+field ID, target ID or null, typed value or null for invalid, observation
+time in monotonic milliseconds since local sampling began, source continuity
+proof and a break flag. Lua proof combines a source generation and a field continuity counter
+from the [Core capture](../../crates/kiki-api/src/world_model/samples.rs).
+A source without a qualified capture supplies null with proof
+`lua:unavailable` and time zero. The adapter receipt time precedes queueing. A delayed capture cannot extend freshness. Cache reads never refresh sample time. Never compare times across Core instances.
+Apply deletions before rows, so a returning target can retain both events.
+For target removal list each affected targeted leaf. Keep at most 1,024 rows
+and 1,024 deletion keys per baseline under the existing line limit.
+Incomplete Snapshots and inconsistent batches suspend use. Rio sends
+`world_resync` for a fresh complete baseline. Independent readers retain
+their version cursor and replace their cut on a newer baseline.
+
+A leaf can declare a `source`. A `clock` leaf carries a numeric value and
+rate per real second. An optional nonnegative `tolerance` opts into linear
+projection in field units. For elapsed seconds, `[3600, null]` is a
+measurement without a rate, `[3600, 0]` is paused and a null row value
+withdraws the measurement. With the same known rate, Integration sends
+a correction only when the absolute residual against the last sent
+anchor exceeds one second. Rate changes always refresh the anchor.
+Calendar evidence loss invalidates only the dependent rows.
+
+Rio's [clock reader](../../kiki-rio/internal/worldmodel/clock.go) keeps
+the measurement and timestamp intact. A caller can supply the matching
+observation instant in Rio's monotonic domain and its uncertainty,
+including unaccounted queueing and transit. Without a verified mapping,
+rate or tolerance the reader returns the measurement alone. Otherwise it
+reserves the full tolerance for corrections the producer may suppress and
+adds the timing uncertainty times absolute rate. Any additional timing
+error exceeds that budget. An exactly mapped delay adds no error.
+The bound assumes the stated rate continues. A measured residual needs
+a later measurement in the same continuous scope. The live relay supplies
+no clock mapping. Existing queries and timers keep their current owners.
+
+Retain `core_relay_observation_validity` for existing read proofs and
+`core_relay_withdraw` for publication retirement. See the [shared replay cases](../specs/world-model-observations.md)
 and [consumer boundary](../arch/rio-boundary.md#world-model-consumers).
 
 #### Condition replay across the migration

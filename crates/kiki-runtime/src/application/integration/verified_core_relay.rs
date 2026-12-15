@@ -18,6 +18,9 @@ mod conditions;
 use condition_delivery::ConditionDelivery;
 #[path = "local_core_observation.rs"]
 mod local_core_observation;
+#[path = "world_model.rs"]
+mod world_model;
+pub(crate) const WORLD_FEATURE: &str = "world-model/2";
 use local_core_observation::{LocalCoreObserver, Observation};
 #[path = "records.rs"]
 mod records;
@@ -79,6 +82,8 @@ pub struct VerifiedCoreRelay {
     projector: activity::Projector,
     gate: CoreRelayWriteGate<PinnedWriter>,
     publish_activity_definition: bool,
+    world_enabled: bool,
+    world: Option<world_model::Publisher>,
     condition_delivery: Option<ConditionDelivery>,
     phase: Phase,
 }
@@ -183,6 +188,14 @@ impl VerifiedCoreRelay {
                             feature == kiki_desktop_contracts::activity::MODULE_FEATURE
                         })
                 });
+        self.world_enabled = self.publish_activity_definition
+            && hello["optional_features"]
+                .as_array()
+                .is_some_and(|features| features.iter().any(|v| v == FEATURE))
+            && hello["optional_features"]
+                .as_array()
+                .is_some_and(|features| features.iter().any(|v| v == WORLD_FEATURE));
+        self.world = None;
         if self.publish_activity_definition
             && hello["optional_features"]
                 .as_array()
@@ -271,8 +284,16 @@ impl VerifiedCoreRelay {
             projector: activity::Projector::default(),
             gate: CoreRelayWriteGate::default(),
             publish_activity_definition: false,
+            world_enabled: false,
+            world: None,
             condition_delivery: None,
             phase: Phase::Idle { previous: None },
+        }
+    }
+
+    pub(crate) fn world_submitted(&mut self, frame: &Value) {
+        if let Some(world) = &mut self.world {
+            world.submitted(frame, Instant::now());
         }
     }
 
@@ -284,6 +305,7 @@ impl VerifiedCoreRelay {
                     | "core_relay_withdraw_reply"
                     | "core_relay_invoke"
                     | "core_relay_notice_scope"
+                    | "world_resync"
                     | "core_relay_notice_status"
             )
         )
@@ -344,6 +366,9 @@ impl VerifiedCoreRelay {
                             }
                         }
                     }
+                    if let Some(model) = self.world.as_mut().filter(|_| current.freshly_verified) {
+                        model.capture(current.lua);
+                    }
                     if !observation_capacity {
                         return Ok(None);
                     }
@@ -359,6 +384,11 @@ impl VerifiedCoreRelay {
                         stamp["provider_id"] = json!(reference.provider);
                         stamp["publication_id"] = json!(reference.publication);
                         return Ok(Some(stamp));
+                    }
+                    if let Some(model) = self.world.as_mut().filter(|_| current.freshly_verified) {
+                        if let Some(frame) = model.flush(reference, Instant::now())? {
+                            return Ok(Some(frame));
+                        }
                     }
                     if !owns_records {
                         if let Some((seq, id)) = current
@@ -461,6 +491,13 @@ impl VerifiedCoreRelay {
             &local.capabilities,
             self.publish_activity_definition,
         );
+        self.world = local
+            .observation
+            .mission
+            .binding()
+            .filter(|_| self.world_enabled)
+            .map(|binding| world_model::Publisher::register(&mut frame, binding))
+            .transpose()?;
         frame["type"] = json!("core_relay_publish_v2");
         frame["request_id"] = json!(request);
 
@@ -512,6 +549,17 @@ impl VerifiedCoreRelay {
     ) -> io::Result<Option<Value>> {
         self.gate.set_conversation(conversation.to_owned());
         match message["type"].as_str() {
+            Some("world_resync") => {
+                if !self.world_enabled {
+                    return Err(unavailable());
+                }
+                if let (Phase::Active { reference, .. }, Some(model)) =
+                    (&self.phase, &mut self.world)
+                {
+                    model.resync(reference, message)
+                }
+                Ok(None)
+            }
             Some("core_relay_publish_reply") => {
                 let Phase::Publishing {
                     request,
@@ -865,6 +913,7 @@ fn fixture_runtime(
 ) -> VerifiedLocalCore {
     VerifiedLocalCore {
         observation: Observation {
+            lua: None,
             timer_completions: Vec::new(),
             alert: Value::Null,
             freshly_verified: true,
@@ -1841,6 +1890,82 @@ mod tests {
     }
 
     #[test]
+    fn world_model_scopes_follow_publication_and_mission_identity() {
+        let local = Arc::new(Mutex::new(fixture_runtime(
+            "core",
+            Arc::new(AtomicUsize::new(0)),
+        )));
+        let connect = || {
+            let source = local.clone();
+            VerifiedCoreRelay::from_source(move || Some(source.lock().unwrap().clone()))
+        };
+        let mut old = connect();
+        old.negotiate_with_store(&json!({"optional_features":[FEATURE,ACTIVITY_FEATURE,kiki_desktop_contracts::activity::MODULE_FEATURE]}),||None);
+        // A Rio supporting only /1 cannot select our /2 offer.
+        let legacy = old.refresh("c", || Some(1)).unwrap().unwrap();
+        assert_eq!(legacy["type"], "core_relay_publish_v2");
+        assert!(legacy.get("world_model").is_none());
+        assert!(legacy["activity_definition"].is_object());
+        old.receive("c", &json!({"type":"core_relay_publish_reply","request_id":1,"result":"ok","provider_id":"provider","publication_id":"1"})).unwrap();
+        assert!(old.refresh("c", || None).unwrap().is_none());
+        let hello = json!({"optional_features":[FEATURE,ACTIVITY_FEATURE,kiki_desktop_contracts::activity::MODULE_FEATURE,WORLD_FEATURE]});
+        let publish = |relay: &mut VerifiedCoreRelay, n: u32| {
+            let frame = relay.refresh("c", || Some(n)).unwrap().unwrap();
+            assert_eq!(frame["type"], "core_relay_publish_v2");
+            relay.receive("c",&json!({"type":"core_relay_publish_reply","request_id":n,"result":"ok","provider_id":"provider","publication_id":n.to_string()})).unwrap();
+            let snapshot = relay.refresh("c", || None).unwrap().unwrap();
+            assert_eq!(snapshot["type"], "world_snapshot");
+            assert_eq!(snapshot["version"], 1);
+            assert_eq!(
+                snapshot["definition_revision"],
+                frame["activity_definition"]["definition_revision"]
+            );
+            assert!(relay.refresh("c", || None).unwrap().is_none());
+            frame
+        };
+        let mut relay = connect();
+        relay.negotiate_with_store(&hello, || None);
+        let first = publish(&mut relay, 1);
+        let change = |mission: &str, generation, player_revision| {
+            let mut local = local.lock().unwrap();
+            let MissionObservation::Current(binding) = &mut local.observation.mission else {
+                unreachable!()
+            };
+            binding.mission = mission.into();
+            binding.generation = generation;
+            binding.player_revision = player_revision;
+        };
+        change("fixture-mission", 1, 1);
+        let seat = publish(&mut relay, 2);
+        assert_ne!(seat["context_scope_id"], first["context_scope_id"]);
+        assert_eq!(
+            seat["world_model"]["mission"],
+            first["world_model"]["mission"]
+        );
+        assert_ne!(
+            seat["world_model"]["player"],
+            first["world_model"]["player"]
+        );
+        change("new-id", 2, 1);
+        let next = publish(&mut relay, 3);
+        assert_ne!(
+            next["world_model"]["mission"],
+            seat["world_model"]["mission"]
+        );
+        let mut reconnect = connect();
+        reconnect.negotiate_with_store(&hello, || None);
+        let fresh = publish(&mut reconnect, 4);
+        assert_eq!(next["world_model"], fresh["world_model"]);
+        assert_ne!(next["context_scope_id"], fresh["context_scope_id"]);
+        local.lock().unwrap().observation.instance = "other-core".into();
+        let mut restart = connect();
+        restart.negotiate_with_store(&hello, || None);
+        let unknown = publish(&mut restart, 5);
+        assert_ne!(unknown["source_instance_id"], fresh["source_instance_id"]);
+        assert_eq!(unknown["world_model"], fresh["world_model"]);
+    }
+
+    #[test]
     fn replay_integration_condition_alert() {
         use std::io::{BufRead, Write};
         use std::net::{SocketAddr, TcpStream};
@@ -1867,6 +1992,10 @@ mod tests {
 
         let initial = read();
         let conversation = initial["conversation_id"].as_str().unwrap();
+        if initial["world"] == true {
+            world_model::replay(&initial, &mut send, &mut read);
+            return;
+        }
         let timer = initial["timer"] == true;
         let notes = initial["notes"] == true;
         let writes = Arc::new(AtomicUsize::new(0));

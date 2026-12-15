@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 )
 
 const fixtureToken = "kiki-local-simulation-test-token"
@@ -419,7 +421,7 @@ func TestDCSAlreadySentSettlesAfterTurnRetirement(t *testing.T) {
 		fixtureCoreTurn(turn).Catalog.Store(&ownedCoreCatalog{Binding: object{"instance": "fixture"}, Tools: []object{{"id": "execute_comm", "readOnly": false}}})
 		result := make(chan object, 1)
 		go func() {
-			result <- turn.callCoreTool(ctx, context.Background(), dcsToolCall{Name: "execute_comm"}, object{"intent": "COMMS.GROUND_POWER_ON"}, coreContext{}, nil)
+			result <- turn.callCoreTool(ctx, context.Background(), calls.Call{Name: "execute_comm"}, object{"intent": "COMMS.GROUND_POWER_ON"}, coreContext{}, nil)
 		}()
 		select {
 		case <-gotRequest:

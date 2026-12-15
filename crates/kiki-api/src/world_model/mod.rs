@@ -11,6 +11,8 @@ mod navigation;
 mod note_observations;
 pub mod observations;
 mod recipients;
+mod samples;
+pub use samples::{LuaSamples, MissionClockInput, Observed};
 mod types;
 
 pub use committed_radio::{CommittedRadioContext, CommittedRadioReader, RadioAccess, RadioTxSlot};
@@ -76,6 +78,8 @@ pub struct WorldModel {
     pub sources: SourceStatusMap,
     source_continuity: HashMap<String, u64>,
     lua_field_revisions: [u64; 2],
+    sampling_started: Option<Instant>,
+    lua_capture: Option<samples::LuaCapture>,
     domain_validity: std::sync::Arc<std::sync::Mutex<HashMap<&'static str, (u64, u64)>>>,
     pub revision: u64,
     pub last_updated: Instant,
@@ -138,6 +142,8 @@ impl Default for WorldModel {
             sources,
             source_continuity: HashMap::new(),
             lua_field_revisions: [0; 2],
+            sampling_started: None,
+            lua_capture: None,
             domain_validity: Default::default(),
             revision: 0,
             last_updated: Instant::now(),
@@ -429,10 +435,19 @@ impl WorldModel {
         if self.producer_context_enabled {
             return;
         }
-        self.apply_lua(lua, false);
+        self.apply_lua(lua, None);
     }
 
     pub fn update_from_associated_lua(&mut self, lua: &LuaSnapshot) {
+        self.update_from_associated_lua_with_clock(lua, MissionClockInput::default());
+    }
+
+    /// Accept only evidence qualified for the same admitted Lua capture.
+    pub fn update_from_associated_lua_with_clock(
+        &mut self,
+        lua: &LuaSnapshot,
+        clock: MissionClockInput,
+    ) {
         let aircraft = lua.aircraft_type.as_deref().map(str::trim).filter(|name| {
             !name.is_empty() && name.chars().count() <= 128 && !name.chars().any(char::is_control)
         });
@@ -454,7 +469,7 @@ impl WorldModel {
             self.relay_scope_revision += 1;
             self.relay_aircraft = aircraft.map(str::to_owned);
         }
-        self.apply_lua(lua, true);
+        self.apply_lua(lua, Some(clock));
     }
 
     fn lua_field_availability(&self) -> [u8; 2] {
@@ -469,7 +484,8 @@ impl WorldModel {
         [ownship, flight]
     }
 
-    fn apply_lua(&mut self, lua: &LuaSnapshot, associated: bool) {
+    fn apply_lua(&mut self, lua: &LuaSnapshot, clock: Option<MissionClockInput>) {
+        let associated = clock.is_some();
         let previous_fields = self.lua_field_availability();
         if associated {
             // The flight-status tool reads these fields as one complete capture.
@@ -511,7 +527,16 @@ impl WorldModel {
                     .expect("Lua field revision exhausted");
             }
         }
-        self.touch_source(SOURCE_DCS_LUA);
+        let at = self.touch_source(SOURCE_DCS_LUA);
+        if let Some(clock) = clock {
+            self.capture_lua_samples(
+                clock,
+                self.snapshot_v2.lua.altitude_ft,
+                lua.updated_at.unwrap_or(at),
+            );
+        } else {
+            self.lua_capture = None;
+        }
         self.bump_revision();
         self.ownship_observation_id = position.map(|_| {
             format!(
@@ -673,7 +698,7 @@ impl WorldModel {
         comms.radios.get(index).map(|radio| radio.frequency_mhz)
     }
 
-    fn touch_source(&mut self, source: &str) {
+    fn touch_source(&mut self, source: &str) -> Instant {
         let now = Instant::now();
         let entry = self.sources.entry(source.to_string()).or_default();
         if !entry.connected || entry.stale || entry.realtime_stale() {
@@ -683,6 +708,7 @@ impl WorldModel {
         entry.stale = false;
         entry.epoch = entry.epoch.saturating_add(1);
         entry.last_seen_at = Some(now);
+        now
     }
 
     fn set_stale_threshold(&mut self, source: &str, secs: u64) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 	"net/http"
 	"net/http/httptest"
@@ -61,7 +62,7 @@ func TestMissionTimerCompletionUsesContextSequence(t *testing.T) {
 }
 
 func TestTimerDeliveryAssociatesExpiryAndHonorsCancel(t *testing.T) {
-	op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"a": ""}}}, realTimers: map[string]*time.Timer{"b": time.NewTimer(time.Hour)}}
+	op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*ApplicationCall]{Reminders: map[string]string{"a": ""}}}, realTimers: map[string]*time.Timer{"b": time.NewTimer(time.Hour)}}
 	defer op.realTimers["b"].Stop()
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
@@ -112,12 +113,12 @@ func TestTimerSpeechWaitsForPilotAndUsesExistingOutput(t *testing.T) {
 }
 
 func TestMissionTimerEarlyCompletionAssociatesOnce(t *testing.T) {
-	op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: make(map[string]string)}}}
-	op.fixtureApplication().Timers.PendingStarts = map[*dcsToolCall]bool{&dcsToolCall{Name: "start_mission_timer"}: true}
+	op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*ApplicationCall]{Reminders: make(map[string]string)}}}
+	op.fixtureApplication().Timers.PendingStarts = map[*ApplicationCall]bool{&ApplicationCall{Name: "start_mission_timer"}: true}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
 	s.onTimerExpired(timerExpired{operation: op, timerID: "m1", kind: "mission"})
-	op.fixtureApplication().ApplyToolResult(&dcsToolCall{Name: "start_mission_timer"}, object{"outcome": "executed", "timer_id": "m1"})
+	op.fixtureApplication().ApplyToolResult(&ApplicationCall{Name: "start_mission_timer"}, object{"outcome": "executed", "timer_id": "m1"})
 	s.onTimerExpired(timerExpired{operation: op, timerID: "m1", kind: "mission"})
 	if len(op.pendingTimerSpeech) != 1 {
 		t.Fatalf("got %d completions", len(op.pendingTimerSpeech))
@@ -127,7 +128,7 @@ func TestMissionTimerSharedResultAssociates(t *testing.T) {
 	op := &voiceOperation{}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
-	op.fixtureApplication().ApplyToolResult(&dcsToolCall{Name: "start_mission_timer"}, object{
+	op.fixtureApplication().ApplyToolResult(&ApplicationCall{Name: "start_mission_timer"}, object{
 		"outcome": "executed", "data": object{"status": "started", "timer_id": "shared"},
 	})
 	s.onTimerExpired(timerExpired{operation: op, timerID: "shared", kind: "mission"})
@@ -136,7 +137,7 @@ func TestMissionTimerSharedResultAssociates(t *testing.T) {
 	}
 }
 func TestSharedTimerEventRequiresSelectedPublishedCore(t *testing.T) {
-	op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"timer": ""}}}}
+	op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*ApplicationCall]{Reminders: map[string]string{"timer": ""}}}}
 	relay := &attachedCoreRelay{payload: integrationRelayPayload,
 		binding:   activityCoreBinding{logicalID: "core", enrollment: make(chan struct{})},
 		state:     &coreRelayState{provider: "00000000000000000000000000000001", current: coreRelayPublication{id: 1}},
@@ -184,7 +185,7 @@ func TestMissionTimerSnapshotRecoversMissedCompletion(t *testing.T) {
 		MissionTimerCompletions: []string{"timer"},
 	}
 	current.Lifecycle.Status = "active"
-	op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"timer": ""}}}}
+	op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*ApplicationCall]{Reminders: map[string]string{"timer": ""}}}}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
 	s.updateDCSContext(op, current)
@@ -196,15 +197,15 @@ func TestMissionTimerSnapshotRecoversMissedCompletion(t *testing.T) {
 
 func TestMissionTimerRemindersStayWithTheirIDs(t *testing.T) {
 	op := &voiceOperation{}
-	op.fixtureApplication().Timers.PendingStarts = map[*dcsToolCall]bool{&dcsToolCall{Name: "start_mission_timer"}: true}
+	op.fixtureApplication().Timers.PendingStarts = map[*ApplicationCall]bool{&ApplicationCall{Name: "start_mission_timer"}: true}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
 	// A timer may expire before its start response arrives.
 	s.onTimerExpired(timerExpired{operation: op, timerID: "one", kind: "mission"})
-	op.fixtureApplication().ApplyToolResult(&dcsToolCall{Name: "start_mission_timer", Arguments: `{"duration_seconds":1,"reminder":"check fuel"}`}, object{
+	op.fixtureApplication().ApplyToolResult(&ApplicationCall{Name: "start_mission_timer", Arguments: `{"duration_seconds":1,"reminder":"check fuel"}`}, object{
 		"outcome": "executed", "timer_id": "one",
 	})
-	op.fixtureApplication().ApplyToolResult(&dcsToolCall{Name: "start_mission_timer", Arguments: `{"duration_seconds":5,"reminder":"contact tower"}`}, object{
+	op.fixtureApplication().ApplyToolResult(&ApplicationCall{Name: "start_mission_timer", Arguments: `{"duration_seconds":5,"reminder":"contact tower"}`}, object{
 		"outcome": "executed", "data": object{"timer_id": "two"},
 	})
 	s.onTimerExpired(timerExpired{operation: op, timerID: "two", kind: "mission"})
@@ -268,7 +269,7 @@ func TestMissionTimerRecoveryAcrossStreamDisconnect(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"timer": ""}}}}
+			op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*ApplicationCall]{Reminders: map[string]string{"timer": ""}}}}
 			s := &voiceService{operation: op}
 			op.fixtureApplication()
 			route.reconnect = reconnect
@@ -295,20 +296,21 @@ func TestMissionTimerRecoveryAcrossStreamDisconnect(t *testing.T) {
 }
 
 func TestInterruptedTimerStartsSettleOutOfOrder(t *testing.T) {
-	first := &dcsToolCall{Name: "start_mission_timer"}
-	second := &dcsToolCall{Name: "start_mission_timer"}
-	op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*dcsToolCall]{PendingStarts: map[*dcsToolCall]bool{first: true, second: true}}}}
+	first := &ApplicationCall{Name: "start_mission_timer"}
+	second := &ApplicationCall{Name: "start_mission_timer"}
+	op := &voiceOperation{application: &integrationOperation{Timers: coremodule.MissionTimers[*ApplicationCall]{PendingStarts: map[*ApplicationCall]bool{first: true, second: true}}}}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
 	for _, id := range []string{"first", "second", "unrelated"} {
 		s.onTimerExpired(timerExpired{operation: op, timerID: id, kind: "mission"})
 	}
 	for _, entry := range []struct {
-		call *dcsToolCall
+		call *ApplicationCall
 		id   string
 	}{{second, "second"}, {first, "first"}} {
-		retired := &generation{retired: true, dcs: &dcsTurn{}, tools: toolInvocations{active: entry.call, retired: true}}
-		s.onDCSToolResult(dcsToolResult{operation: op, generation: retired, call: entry.call, result: object{"outcome": "executed", "timer_id": entry.id}})
+		common := &calls.Call{Name: entry.call.Name}
+		retired := &generation{applicationCall: entry.call, retired: true, dcs: &dcsTurn{}, tools: retiredTools(common)}
+		s.onDCSToolResult(dcsToolResult{operation: op, generation: retired, call: common, result: object{"outcome": "executed", "timer_id": entry.id}})
 		s.onTimerExpired(timerExpired{operation: op, timerID: entry.id, kind: "mission"})
 	}
 	if len(op.pendingTimerSpeech) != 2 || op.pendingTimerSpeech[0].timerID != "second" || op.pendingTimerSpeech[1].timerID != "first" || len(op.fixtureApplication().Timers.EarlyCompletions) != 0 || len(op.fixtureApplication().Timers.PendingStarts) != 0 {

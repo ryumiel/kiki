@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
@@ -721,7 +722,7 @@ func TestDCSLateRejectionFencesLastBindingAcrossGap(t *testing.T) {
 	defer func() { cancel(); service.workers.Wait() }()
 	turn := &dcsTurn{}
 	fixtureCoreTurn(turn).Baseline.Store(&old)
-	call := &dcsToolCall{CallID: "late-rejection"}
+	call := &calls.Call{CallID: "late-rejection"}
 	g := &generation{dcs: turn, origin: &voiceAttachment{}}
 	g.tools.admit(call, nil, false)
 	g.retire()
@@ -738,7 +739,7 @@ func TestDCSLateRejectionFencesLastBindingAcrossGap(t *testing.T) {
 	replacement.Binding.Revision++
 	service.updateDCSContext(op, &replacement)
 	other := &generation{dcs: turn, origin: g.origin}
-	otherCall := &dcsToolCall{CallID: "other-old-rejection"}
+	otherCall := &calls.Call{CallID: "other-old-rejection"}
 	other.tools.admit(otherCall, nil, false)
 	other.retire()
 	service.onDCSToolResult(dcsToolResult{operation: op, generation: other, call: otherCall, result: object{"reason": "context_changed"}})

@@ -20,7 +20,9 @@ type OperationApplication interface {
 }
 
 // ApplicationCall carries the exact dispatch identity into application policy.
-type ApplicationCall = dcsToolCall
+type ApplicationCall struct {
+	Name, Arguments string
+}
 
 type OperationEffects struct {
 	Enqueue func(group, id, text string)

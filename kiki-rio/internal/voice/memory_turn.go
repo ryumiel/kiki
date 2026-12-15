@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
@@ -106,7 +107,7 @@ type memoryTurn struct {
 	cancel     context.CancelFunc
 	scope      *memoryScope
 	lookup     *memoryLookup
-	pending    bool
+	pending    *calls.Call
 	calls      int
 }
 
@@ -119,7 +120,7 @@ func (t *memoryTurn) stopLookup() {
 type memoryCompletion struct {
 	turn       *memoryTurn
 	generation *generation
-	call       *dcsToolCall
+	call       *calls.Call
 	result     object
 }
 
@@ -194,7 +195,11 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 }
 
 func memoryName(name string) bool {
-	return name == "memory_sync" || name == "memory_observe" || name == "memory_change" || name == "memory_list" || name == "memory_search" || name == "memory_read"
+	return name == "memory_sync" || name == "memory_observe" || name == "memory_change" || memoryRead(name)
+}
+
+func memoryRead(name string) bool {
+	return name == "memory_list" || name == "memory_search" || name == "memory_read"
 }
 
 func memoryOffers(d *interaction.Definition, continuation, enabled, change, observe bool, intent string) bool {
@@ -344,9 +349,9 @@ func (t *memoryTurn) bindEdit(raw string) bool {
 	return true
 }
 
-func (s *voiceService) startMemory(g *generation, call *dcsToolCall) {
+func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 	t := g.memory
-	if t == nil || t.pending || !t.scope.valid() || !t.lookup.available() || s.operation == nil || g.tools.count != 0 {
+	if t == nil || t.pending != nil || !t.scope.valid() || !t.lookup.available() || s.operation == nil || g.tools.Count() != 0 {
 		s.lose()
 		return
 	}
@@ -367,7 +372,7 @@ func (s *voiceService) startMemory(g *generation, call *dcsToolCall) {
 	if call.Name == "memory_search" {
 		args = t.searchArgs(args)
 	}
-	t.pending = true
+	t.pending = call
 	// A status-only observation consumes no lookup or foreground tool slot.
 	if call.Name != "memory_observe" {
 		t.calls++
@@ -434,7 +439,10 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 	if s.generation != g || g.retired || s.operation == nil || s.current != g.origin || g.epoch.revoked.Load() {
 		return
 	}
-	t.pending = false
+	if t != g.memory || e.call == nil || t.pending != e.call {
+		return
+	}
+	t.pending = nil
 	t.trackEdit(e.call.Name, e.result)
 	if observe := s.config.observeMemoryResult; observe != nil {
 		status, _ := e.result["status"].(string)
@@ -467,7 +475,7 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 	g.createDispatch = &providerDispatch{}
 	a := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: g.token}, dispatch: g.createDispatch,
 		route: g.dcs.providerRoute(), memory: t, memorySequence: seq, memoryEnabled: e.call.Name != "memory_sync" && e.call.Name != "memory_change" && t.lookup.available(),
-		rioResult: &realtimeToolReply{callID: e.call.CallID, output: e.result, memoryID: outputID}}
+		rioResult: &realtimeToolReply{callID: e.call.Native().Call, output: e.result, memoryID: outputID}}
 	if g.clientTurn != nil {
 		a.route = g.clientTurn
 	}
@@ -497,7 +505,7 @@ func (s *voiceService) expireMemoryActivity() {
 	if active {
 		g.memory.stopLookup()
 	}
-	if active && g.memory != nil && g.memory.pending {
+	if active && g.memory != nil && g.memory.pending != nil {
 		// The proposal is terminal, and no continuation was submitted.
 		s.finishGeneration()
 		active = false

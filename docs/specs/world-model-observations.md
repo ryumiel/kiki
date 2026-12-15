@@ -1,7 +1,9 @@
 # World Model observations
 
-These are proposed Rust producer and Go consumer test cases for the
-[verified exchange](../ipc/rio-voice-v3.md#proposed-world-model-exchange).
+These Rust producer and Go consumer cases cover the
+[verified exchange](../ipc/rio-voice-v3.md#world-model-exchange).
+Altitude and elapsed seconds have live sources. Verified rates and calendar
+evidence are replay inputs. Other fields remain contract examples.
 Compare the state after each input. Names and arrays below are logical
 examples. The [consumer rules](../arch/rio-boundary.md#world-model-consumers)
 apply separately.

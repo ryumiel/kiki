@@ -18,6 +18,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
@@ -78,6 +79,7 @@ func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, 
 // The caller supplies the connected transport. Authentication and endpoint
 // selection are intentionally outside this internal serving boundary.
 type realtimeProvider struct {
+	operationID         string
 	conn                *websocket.Conn
 	grok                bool
 	beforeResultHistory func()
@@ -465,7 +467,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			}
 			outputID := dcsResultItemPrefix + dcsTurnSequenceID(a.turn, create.sequence)
 			if err := writeJSONMessage(resultCtx, p.conn, object{"type": "conversation.item.create", "item": object{
-				"type": "function_call_output", "id": outputID, "call_id": a.tool.CallID, "output": string(result),
+				"type": "function_call_output", "id": outputID, "call_id": a.tool.Native().Call, "output": string(result),
 			}}); err != nil {
 				p.close()
 				return err
@@ -600,7 +602,7 @@ func (p *realtimeProvider) rememberDCSHistoryLocked(edit historyEdit) {
 	}
 }
 
-func (p *realtimeProvider) settleResultHistory(route realtimeTurnRoute, tool dcsToolCall, outputID string) {
+func (p *realtimeProvider) settleResultHistory(route realtimeTurnRoute, tool calls.Call, outputID string) {
 	p.dcsHistoryMu.Lock()
 	defer p.dcsHistoryMu.Unlock()
 	// Retirement cancels the turn before it queues exact edits. Keep that
@@ -1109,7 +1111,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	var endAssistantItems map[string]struct{}
 	var clockTerminalAccepted bool
 	var settlement realtimeDCSSettlement
-	seenCalls := make(map[string]struct{})
+	registry := calls.NewRegistry(p.operationID, maxRealtimeResponses)
 	seenResponses := make(map[string]struct{})
 	dcsItems := make(map[string]realtimeDCSItemOwner)
 	var grokReply grokResponse
@@ -1321,7 +1323,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			if media.ambiguous && !media.namesCurrent || !media.ambiguous && media.id != "" && media.id != response {
 				continue
 			}
-			if media.ambiguous || grokReply.tools.observeArguments(raw, media.id == response, seenCalls, create.localProposals[reportProblemName] == interaction.ConversationProposal) != nil {
+			if media.ambiguous || grokReply.tools.observeArguments(raw, media.id == response, registry, dcsItems, response, create.localProposals[reportProblemName] == interaction.ConversationProposal) != nil {
 				fact = providerFact{kind: factInvalid, token: token, response: response}
 			}
 		case "response.output_audio.delta", "response.output_audio.done", "response.audio.delta", "response.audio.done",
@@ -1359,7 +1361,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 						fact.kind = factInvalid
 					} else if fact.kind == factScopedTool {
 						local := create.localProposals[fact.tool.Name] != 0
-						if (!local && !create.route.bindCall(fact.tool)) || !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
+						if (!local && !create.route.bindCall(fact.tool)) || !p.acceptDCSTool(create, &settlement, registry, &fact) {
 							fact.kind = factInvalid
 						} else if local {
 							fact.memoryCall = create.memoryOffered && memoryName(fact.tool.Name)
@@ -1379,13 +1381,13 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				continue
 			}
 			if h.Type == "response.done" && len(create.localProposals) != 0 && decodeLocalProposal(raw, &fact, create.localProposals) {
-				if !dcs && !claimCallID(seenCalls, fact.tool.CallID) {
+				if !dcs && !create.registerCall(registry, &fact) {
 					fact.kind = factInvalid
 					break
 				}
 				if dcs {
 					ids, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items)
-					if err != nil || settlement.terminal || !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
+					if err != nil || settlement.terminal || !p.acceptDCSTool(create, &settlement, registry, &fact) {
 						fact.kind = factInvalid
 						break
 					}
@@ -1406,13 +1408,15 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					continue
 				}
 				// Scoped clock and program calls are claimed by acceptDCSTool below.
-				id := fact.endCall
-				if !dcs && fact.kind == factDeviceClock {
-					id = fact.clockCall
-				} else if !dcs && fact.kind == factSavedProgram {
-					id = fact.program.callID
+				switch fact.kind {
+				case factSavedProgram:
+					fact.tool = &calls.Call{ItemID: fact.item, CallID: fact.program.callID, Name: savedProgramToolName}
+				case factEndConversation:
+					if fact.endCall != "" {
+						fact.tool = &calls.Call{ItemID: fact.item, CallID: fact.endCall, Name: endConversationToolName}
+					}
 				}
-				if id != "" && !claimCallID(seenCalls, id) {
+				if fact.tool != nil && (!dcs || fact.kind == factEndConversation) && !create.registerCall(registry, &fact) {
 					fact.kind = factInvalid
 					break
 				}
@@ -1427,16 +1431,11 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					}
 					if fact.kind == factDeviceClock || fact.kind == factSavedProgram {
 						kind := fact.kind
-						if kind == factDeviceClock {
-							fact.tool = &dcsToolCall{ItemID: fact.item, CallID: fact.clockCall, Name: deviceClockCapability}
-						} else {
-							fact.tool = &dcsToolCall{ItemID: fact.item, CallID: fact.program.callID, Name: savedProgramToolName}
-						}
-						if !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
+						if !p.acceptDCSTool(create, &settlement, registry, &fact) {
 							fact.kind = factInvalid
 							break
 						}
-						fact.kind, fact.tool = kind, nil
+						fact.kind = kind
 					} else {
 						settlement.terminal = true
 					}
@@ -1475,7 +1474,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				if call != nil {
 					fact.tool = call
 					ids, err := realtimeDCSResponseItems(raw, create, response, dcsItems, inputHistory.items)
-					if err != nil || !p.acceptDCSTool(create, &settlement, seenCalls, &fact) {
+					if err != nil || !p.acceptDCSTool(create, &settlement, registry, &fact) {
 						fact.kind = factInvalid
 					} else {
 						fact.terminalIDs = ids
@@ -1629,20 +1628,20 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 }
 
 // A completed tool can stand alone or accompany one assistant audio item.
-func decodeRealtimeCall(raw []byte, fact *providerFact, admit func(*dcsToolCall) bool) (*dcsToolCall, error) {
+func decodeRealtimeCall(raw []byte, fact *providerFact, admit func(*calls.Call) bool) (*calls.Call, error) {
 	return decodeOfferedCall(raw, fact, admit, false)
 }
 
 // An oversized offered report gets a private error from the Feedback handler.
 // Other calls keep their existing transport limit.
-func decodeOfferedCall(raw []byte, fact *providerFact, admit func(*dcsToolCall) bool, feedbackOffered bool) (*dcsToolCall, error) {
+func decodeOfferedCall(raw []byte, fact *providerFact, admit func(*calls.Call) bool, feedbackOffered bool) (*calls.Call, error) {
 	var event struct {
 		Response struct {
 			Status string `json:"status"`
 			Output []struct {
 				Type   string `json:"type"`
 				Status string `json:"status"`
-				dcsToolCall
+				calls.Call
 			} `json:"output"`
 		} `json:"response"`
 	}
@@ -1657,12 +1656,12 @@ func decodeOfferedCall(raw []byte, fact *providerFact, admit func(*dcsToolCall) 
 			!validRealtimeID(item.ItemID) || !validRealtimeID(item.CallID) || !validRealtimeID(item.Name) || (len(item.Arguments) > 2048 && !(feedbackOffered && item.Name == reportProblemName)) {
 			return nil, errRealtime
 		}
-		if admit != nil && !admit(&item.dcsToolCall) {
+		if admit != nil && !admit(&item.Call) {
 			return nil, errRealtime
 		}
 		switch len(event.Response.Output) {
 		case 1:
-			return &item.dcsToolCall, nil
+			return &item.Call, nil
 		case 2:
 			var media realtimeEnvelope
 			if json.Unmarshal(raw, &media) != nil {
@@ -1675,7 +1674,7 @@ func decodeOfferedCall(raw []byte, fact *providerFact, admit func(*dcsToolCall) 
 				return nil, errRealtime
 			}
 			fact.part, fact.text = part, text
-			return &item.dcsToolCall, nil
+			return &item.Call, nil
 		default:
 			return nil, errRealtime
 		}
@@ -1685,14 +1684,6 @@ func decodeOfferedCall(raw []byte, fact *providerFact, admit func(*dcsToolCall) 
 
 // Unscoped calls cannot reuse an earlier result. Scoped reads have their
 // own cache and replay rules in acceptDCSTool.
-func claimCallID(seen map[string]struct{}, id string) bool {
-	if _, spent := seen[id]; spent || len(seen) >= maxRealtimeResponses || !validRealtimeID(id) {
-		return false
-	}
-	seen[id] = struct{}{}
-	return true
-}
-
 func decodeLocalProposal(raw []byte, fact *providerFact, proposals map[string]interaction.ProposalCategory) bool {
 	if !endConversationIdentityIsUnambiguous(raw, fact.response) {
 		return false

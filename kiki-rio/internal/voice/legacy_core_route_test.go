@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 	"github.com/ryumiel/kiki/kiki-rio/internal/corewire"
 )
@@ -255,12 +256,12 @@ func (l *integrationDCSListener) authorize(conn net.Conn) *integrationDCSConn {
 	lifetime, retire := context.WithCancel(l.ctx)
 	return &integrationDCSConn{Conn: conn, token: token, client: l.route.client, ctx: lifetime, cancel: retire}
 }
-func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call dcsToolCall, args object, baseline coreContext, pending **dcsObservation) object {
-	return fixtureCoreTurn(t).Call(ctx, t.route.readJSON, t.writePermit(settlement), call.invocation(), args, baseline, pending)
+func (t *dcsTurn) callCoreTool(ctx, settlement context.Context, call calls.Call, args object, baseline coreContext, pending **dcsObservation) object {
+	return fixtureCoreTurn(t).Call(ctx, t.route.readJSON, t.writePermit(settlement), t.invocation(call), args, baseline, pending)
 }
 
-func (t *dcsTurn) qualifyResult(ctx context.Context, call dcsToolCall, result object, pending *dcsObservation) object {
-	if !call.readOnly() || pending == nil {
+func (t *dcsTurn) qualifyResult(ctx context.Context, call calls.Call, result object, pending *dcsObservation) object {
+	if !t.readOnly(call.Name) || pending == nil {
 		return result
 	}
 	return fixtureCoreTurn(t).QualifyResult(ctx, t.route.readJSON, result, pending)

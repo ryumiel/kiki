@@ -683,9 +683,9 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			}
 			endRelayReadActivity(t, p, initial["conversation_id"])
 			if live {
-				baseRequest(p, initial["conversation_id"], 23, "register", "ok", object{"definition": baseDefinitionFixture("General profile", "")})
+				baseRequest(p, initial["conversation_id"], 23, "register", "ok", object{"definition": baseDefinitionFixture("", "")})
 			}
-			verifyVoiceAfterRetiredRelayRead(t, f, p, op, 2, id)
+			verifyVoiceAfterRetiredRelayRead(t, f, p, op, 2, id, live)
 		case "replaced_core_clock", "stale_mission_clock":
 			want := "unavailable"
 			if tool == "stale_mission_clock" {
@@ -852,7 +852,7 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 		if reply := fixtureReadUntil(observer, "reply", func(m object) bool { return m["request_id"] == float64(31) }); reply["result"] != "ok" {
 			t.Fatal(reply)
 		}
-		truncated := verifyVoiceAfterRetiredRelayRead(t, f, observer, op, 3, item["id"])
+		truncated := verifyVoiceAfterRetiredRelayRead(t, f, observer, op, 3, item["id"], false)
 		want := []string{"assistant-" + answer}
 		if stage == "claimed_stop" {
 			want = nil
@@ -880,7 +880,7 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 			t.Fatal(abort)
 		}
 		endRelayReadActivity(t, p, call["conversation_id"])
-		verifyVoiceAfterRetiredRelayRead(t, f, p, op, 2, item["id"])
+		verifyVoiceAfterRetiredRelayRead(t, f, p, op, 2, item["id"], false)
 		return
 	}
 	var mission object
@@ -950,7 +950,7 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 			p.send(object{"type": "playback", "operation_id": op, "output_id": output["output_id"], "state": "complete", "played_samples": 48})
 		}
 		endRelayReadActivity(t, p, call["conversation_id"])
-		verifyVoiceAfterRetiredRelayRead(t, f, p, op, 2, item["id"])
+		verifyVoiceAfterRetiredRelayRead(t, f, p, op, 2, item["id"], false)
 		return
 	}
 }
@@ -964,7 +964,7 @@ func endRelayReadActivity(t *testing.T, p peer, conversationID any) {
 	}
 }
 
-func verifyVoiceAfterRetiredRelayRead(t *testing.T, f *realtimeFixture, p peer, op any, utterance int, resultItem any) []string {
+func verifyVoiceAfterRetiredRelayRead(t *testing.T, f *realtimeFixture, p peer, op any, utterance int, resultItem any, live bool) []string {
 	t.Helper()
 	p.send(object{"type": "utterance_start", "request_id": 24, "operation_id": op, "utterance_id": utterance, "interruption": object{"kind": "none"}})
 	if reply := fixtureReadUntil(p, "reply", func(m object) bool { return m["request_id"] == float64(24) }); reply["result"] != "ok" {
@@ -974,14 +974,20 @@ func verifyVoiceAfterRetiredRelayRead(t *testing.T, f *realtimeFixture, p peer, 
 	sendInputFrame(p, op, utterance, 0, pcm)
 	endInput(p, op, 25, utterance, len(pcm)/2)
 	f.wsCommand("input_audio_buffer.append")
-	var removedResult bool
+	var removedResult, cleared bool
 	var truncated []string
 	for {
 		select {
 		case command := <-f.commands:
 			switch command["type"] {
 			case "session.update":
-				if !strings.Contains(command["session"].(object)["instructions"].(string), "General profile") {
+				instructions := command["session"].(object)["instructions"].(string)
+				if live {
+					if instructions != "" {
+						t.Fatal("previous Activity instructions survived retirement", command)
+					}
+					cleared = true
+				} else if !strings.Contains(instructions, "General profile") {
 					t.Fatal(command)
 				}
 			case "conversation.item.delete":
@@ -1004,7 +1010,12 @@ func verifyVoiceAfterRetiredRelayRead(t *testing.T, f *realtimeFixture, p peer, 
 					t.Fatal(reply)
 				}
 				response := f.wsCommand("response.create")["response"].(object)
-				if !strings.Contains(response["instructions"].(string), "General profile") {
+				instructions := response["instructions"].(string)
+				if live {
+					if !cleared || !strings.Contains(instructions, "general conversation companion") || strings.Contains(instructions, "General profile") || strings.Contains(instructions, "DCS profile") || response["tool_choice"] != "none" || len(response["tools"].([]any)) != 0 {
+						t.Fatal("expected Rio General response after clearing the retired Activity", response)
+					}
+				} else if !strings.Contains(instructions, "General profile") {
 					t.Fatal(response)
 				}
 				return truncated

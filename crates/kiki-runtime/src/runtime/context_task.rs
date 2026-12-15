@@ -252,8 +252,15 @@ fn reduce_at(
                         envelope.epoch.as_deref(),
                         envelope.player_epoch.as_deref(),
                     ) {
-                        model.update_from_associated_lua(
-                            &kiki_dcs::dcs_lua::lua_payload_to_snapshot(&telemetry),
+                        let mut lua = kiki_dcs::dcs_lua::lua_payload_to_snapshot(&telemetry);
+                        lua.updated_at = Some(at.instant);
+                        // Export attests elapsed seconds. No verified rate or calendar basis yet.
+                        model.update_from_associated_lua_with_clock(
+                            &lua,
+                            kiki_api::world_model::MissionClockInput {
+                                elapsed_s: telemetry.model_time_s,
+                                ..Default::default()
+                            },
                         );
                         model.observe_note_lua(telemetry.model_time_s);
                         if envelope.producer_id == "kiki_export" {
@@ -690,6 +697,60 @@ mod tests {
             let slot = slots.iter().find(|slot| slot["slot"] == name).unwrap();
             assert_eq!(slot["mission"]["availability"], "absent");
         }
+    }
+
+    #[test]
+    fn world_model_preserves_timed_altitude_before_queueing() {
+        use std::time::{Duration, Instant, SystemTime};
+        let mut model = WorldModel::default();
+        apply_producer_event(
+            &mut model,
+            ProducerEvent::Connected(welcome(&OwnerHandshake::new(), "E1", "pilot")),
+        );
+        let now = Instant::now();
+        let capture = |model: &mut WorldModel, sequence: u64, age: u64| {
+            let envelope = serde_json::from_value(json!({
+                "protocol":1,"producer_id":"kiki_export","epoch":"E1","stream_id":"E1:export",
+                "sequence":sequence,"player_epoch":"pilot","frame_id":null,"kind":"state",
+                "registration_id":"export-registration","payload":{}
+            }))
+            .unwrap();
+            let telemetry = kiki_dcs::dcs_lua::TelemetryPayload {
+                altitude_ft_fallback: Some(1200.0),
+                model_time_s: Some(50.),
+                ..Default::default()
+            };
+            apply_producer_event(
+                model,
+                ProducerEvent::Timed {
+                    instant: now - Duration::from_millis(age),
+                    wall: SystemTime::now() - Duration::from_millis(age),
+                    event: Box::new(ProducerEvent::Capture {
+                        envelope,
+                        payload: CapturePayload::Telemetry(Box::new(telemetry)),
+                    }),
+                },
+            );
+            model.lua_samples().copied()
+        };
+        assert!(capture(&mut model, 3, 4000).is_none());
+        let first = capture(&mut model, 4, 300).unwrap();
+        assert!(first.source_generation > 0);
+        assert_eq!(first.elapsed_s.value, Some(50.));
+        assert_eq!(first.rate.value, None);
+        assert_eq!(
+            first.elapsed_s.observed_at_ms,
+            first.altitude_ft.observed_at_ms
+        );
+        assert_eq!(model.lua_samples().unwrap().altitude_ft, first.altitude_ft);
+        let next = capture(&mut model, 5, 100).unwrap();
+        assert_eq!(next.altitude_ft.value, Some(1200.0));
+        assert_eq!(
+            next.altitude_ft.observed_at_ms - first.altitude_ft.observed_at_ms,
+            200
+        );
+        assert_eq!(first.source_generation, next.source_generation);
+        assert_eq!(first.altitude_ft.continuity, next.altitude_ft.continuity);
     }
 
     #[test]

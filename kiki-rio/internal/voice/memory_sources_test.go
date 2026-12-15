@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 )
 
 func memoryWrite(t *testing.T, path, text string) {
@@ -279,6 +281,9 @@ func memoryRealtime(t *testing.T, git bool) {
 		f.provider(object{"type": "response.created", "response": object{"id": id, "metadata": response["metadata"]}})
 		f.provider(object{"type": "response.done", "response": object{"id": id, "status": "completed", "output": []object{{"id": "item-" + id, "type": "function_call", "status": "completed", "call_id": "call-" + id, "name": name, "arguments": args}}}})
 		item := f.wsCommand("conversation.item.create")["item"].(object)
+		if item["call_id"] != "call-"+id {
+			t.Fatalf("Memory result for wrong call: %v", item)
+		}
 		if i == 1 && !strings.Contains(item["output"].(string), "green clock") {
 			t.Fatal(item)
 		}
@@ -315,7 +320,16 @@ func memoryRealtime(t *testing.T, git bool) {
 	p.reply(7)
 	f.provider(pilotFinal("pilot-2", "What color was it?"))
 	expectSharedEvent(p, "conversation_event", snap, "3", "transcript")
-	f.provider(responseCreated("followup", token))
+	// A fresh request may reuse the model ID from the first search.
+	f.provider(responseCreated("repeat", token))
+	f.provider(object{"type": "response.done", "response": object{"id": "repeat", "status": "completed", "output": []object{
+		{"id": "item-repeat", "type": "function_call", "status": "completed", "call_id": "call-mem-0", "name": "memory_list", "arguments": "{}"},
+	}}})
+	if item := f.wsCommand("conversation.item.create")["item"].(object); item["call_id"] != "call-mem-0" {
+		t.Fatalf("new request lost its result: %v", item)
+	}
+	next := f.wsCommand("response.create")["response"].(object)
+	f.provider(object{"type": "response.created", "response": object{"id": "followup", "metadata": next["metadata"]}})
 	f.provider(responsePCM("followup", pcm))
 	p.status(op, false, true)
 	p.read("output_audio")
@@ -450,7 +464,7 @@ func TestMemoryPendingActivityEnd(t *testing.T) {
 	m := &memoryScope{activity: "tour", registry: r}
 	ordinary := &memoryScope{registry: r}
 	op := &voiceOperation{memoryContext: ordinary, generalMemory: ordinary, cancel: func() {}}
-	g := &generation{memory: &memoryTurn{pending: true, calls: 1, scope: m}, stop: func() {}}
+	g := &generation{memory: &memoryTurn{pending: &calls.Call{}, calls: 1, scope: m}, stop: func() {}}
 	s := &voiceService{operation: op, memoryScope: m, generation: g}
 	s.expireMemoryActivity()
 	if s.operation != op || op.memoryContext != ordinary || s.generation != nil {
@@ -747,7 +761,7 @@ func TestMemoryWorkerLifetime(t *testing.T) {
 	g := &generation{memory: &memoryTurn{lookup: r.lookup("tour"), scope: m}, stop: func() {}}
 	s := &voiceService{memoryScope: m, operation: &voiceOperation{ctx: ctx}, generation: g}
 	// No receiver for completion. Expiry alone must release the worker.
-	s.startMemory(g, &dcsToolCall{Name: "memory_search", Arguments: `{"query":"bench"}`, ItemID: "call"})
+	s.startMemory(g, &calls.Call{Name: "memory_search", Arguments: `{"query":"bench"}`, ItemID: "call"})
 	s.expireMemoryActivity()
 	if g.memory.ctx.Err() == nil {
 		t.Fatal("lookup still waiting on operation lifetime")
@@ -832,9 +846,15 @@ func TestMemoryInterruptedGeneralBeforeActivity(t *testing.T) {
 		turn := &memoryTurn{lookup: r.lookup(activity), scope: s.memoryScope, calls: 1}
 		g := &generation{memory: turn, epoch: &deliveryEpoch{}, stop: func() {}}
 		s.generation = g
-		s.finishMemory(memoryCompletion{turn, g, &dcsToolCall{CallID: text}, object{"text": text}})
+		turn.pending = &calls.Call{CallID: text}
+		completion := memoryCompletion{turn, g, turn.pending, object{"text": text}}
+		s.finishMemory(completion)
 		if a := <-op.writes; a.rioResult == nil || !a.dispatch.start() {
 			t.Fatal("result did not reach provider dispatch")
+		}
+		s.finishMemory(completion)
+		if len(op.writes) != 0 {
+			t.Fatal("duplicate Memory completion started another response")
 		}
 		// Interrupt the continuation before a successful terminal.
 		g.retired = true

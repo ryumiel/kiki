@@ -12,6 +12,626 @@
   ],
   "wire_cases": [
     {
+      "id": "world_dotted_segment",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "context": {},
+        "request_id": 21,
+        "capabilities": [],
+        "activity_definition": {
+          "activity_id": "dcs",
+          "definition_revision": "00000000000000000000000000000001",
+          "instructions": "Fixture guidance.",
+          "execution_profile": "scoped-relay/1"
+        },
+        "availability": "available",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1",
+        "world_model": {
+          "mission": "M",
+          "generation": "7",
+          "player": "1",
+          "max_delta_hz": 10,
+          "fields": [
+            {
+              "name": "flight.altitude",
+              "kind": "string",
+              "unit": "unitless",
+              "description": "aircraft",
+              "targeted": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "world_row_wrong_time",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "world_delta",
+        "provider_id": "11111111111111111111111111111111",
+        "publication_id": "00000000000000000000000000000001",
+        "definition_revision": "00000000000000000000000000000001",
+        "base": 10,
+        "version": 12,
+        "rows": [
+          [
+            "flight.altitude",
+            null,
+            950,
+            "90",
+            "lua1",
+            false
+          ]
+        ],
+        "deleted": []
+      }
+    },
+    {
+      "id": "world_row_extra_item",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "world_delta",
+        "provider_id": "11111111111111111111111111111111",
+        "publication_id": "00000000000000000000000000000001",
+        "definition_revision": "00000000000000000000000000000001",
+        "base": 10,
+        "version": 12,
+        "rows": [
+          [
+            "flight.altitude",
+            null,
+            950,
+            90,
+            "lua1",
+            false,
+            0
+          ]
+        ],
+        "deleted": []
+      }
+    },
+    {
+      "id": "world_delete_without_target",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "world_delta",
+        "provider_id": "11111111111111111111111111111111",
+        "publication_id": "00000000000000000000000000000001",
+        "definition_revision": "00000000000000000000000000000001",
+        "base": 10,
+        "version": 12,
+        "rows": [],
+        "deleted": [
+          [
+            "destination.name",
+            null
+          ]
+        ]
+      }
+    },
+    {
+      "id": "world_definition",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "context": {},
+        "request_id": 21,
+        "capabilities": [],
+        "activity_definition": {
+          "activity_id": "dcs",
+          "definition_revision": "00000000000000000000000000000001",
+          "instructions": "Fixture guidance.",
+          "execution_profile": "scoped-relay/1"
+        },
+        "availability": "available",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1",
+        "world_model": {
+          "mission": "M",
+          "generation": "7",
+          "player": "1",
+          "max_delta_hz": 10,
+          "fields": [
+            {
+              "name": "aircraft",
+              "kind": "string",
+              "unit": "unitless",
+              "description": "aircraft",
+              "targeted": false
+            },
+            {
+              "name": "seat",
+              "kind": "number",
+              "unit": "unitless",
+              "description": "seat",
+              "targeted": false
+            },
+            {
+              "name": "power",
+              "kind": "boolean",
+              "unit": "unitless",
+              "description": "power",
+              "targeted": false
+            },
+            {
+              "name": "wow",
+              "kind": "boolean",
+              "unit": "unitless",
+              "description": "wow",
+              "targeted": false
+            },
+            {
+              "name": "flight",
+              "children": [
+                {
+                  "name": "altitude",
+                  "kind": "number",
+                  "unit": "ft",
+                  "description": "Current altitude",
+                  "targeted": false
+                }
+              ]
+            },
+            {
+              "name": "fuel",
+              "kind": "number",
+              "unit": "lb",
+              "description": "fuel",
+              "targeted": false
+            },
+            {
+              "name": "selected",
+              "kind": "string",
+              "unit": "unitless",
+              "description": "selected",
+              "targeted": false
+            },
+            {
+              "name": "destination",
+              "children": [
+                {
+                  "name": "name",
+                  "kind": "string",
+                  "unit": "unitless",
+                  "description": "destination name",
+                  "targeted": true
+                },
+                {
+                  "name": "eta",
+                  "kind": "number",
+                  "unit": "min",
+                  "description": "destination eta",
+                  "targeted": true
+                }
+              ]
+            },
+            {
+              "name": "warning",
+              "kind": "boolean",
+              "unit": "unitless",
+              "description": "warning",
+              "targeted": true
+            },
+            {
+              "name": "mission",
+              "children": [
+                {
+                  "name": "elapsed_s",
+                  "kind": "clock",
+                  "unit": "s",
+                  "description": "Mission elapsed seconds",
+                  "source": "DCS model time",
+                  "tolerance": 1,
+                  "targeted": false
+                },
+                {
+                  "name": "local",
+                  "children": [
+                    {
+                      "name": "date",
+                      "kind": "string",
+                      "unit": "YYYY-MM-DD",
+                      "source": "DCS mission calendar",
+                      "description": "Juliet date",
+                      "targeted": false
+                    },
+                    {
+                      "name": "time",
+                      "kind": "string",
+                      "unit": "HH:MM:SS",
+                      "source": "DCS mission calendar",
+                      "description": "Juliet time",
+                      "targeted": false
+                    }
+                  ]
+                },
+                {
+                  "name": "utc",
+                  "children": [
+                    {
+                      "name": "date",
+                      "kind": "string",
+                      "unit": "YYYY-MM-DD",
+                      "source": "DCS mission calendar",
+                      "description": "Zulu date",
+                      "targeted": false
+                    },
+                    {
+                      "name": "time",
+                      "kind": "string",
+                      "unit": "HH:MM:SS",
+                      "source": "DCS mission calendar",
+                      "description": "Zulu time",
+                      "targeted": false
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "name": "radio",
+              "children": [
+                {
+                  "name": "recipients",
+                  "kind": "roster",
+                  "unit": "unitless",
+                  "description": "radio recipients",
+                  "targeted": true
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "world_snapshot",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "world_snapshot",
+        "provider_id": "11111111111111111111111111111111",
+        "publication_id": "00000000000000000000000000000001",
+        "definition_revision": "00000000000000000000000000000001",
+        "version": 10,
+        "complete": true,
+        "rows": [
+          [
+            "aircraft",
+            null,
+            "Type1",
+            0,
+            "player1",
+            false
+          ],
+          [
+            "seat",
+            null,
+            0,
+            0,
+            "player1",
+            false
+          ],
+          [
+            "power",
+            null,
+            true,
+            0,
+            "panel1",
+            false
+          ],
+          [
+            "wow",
+            null,
+            false,
+            0,
+            "panel1",
+            false
+          ],
+          [
+            "flight.altitude",
+            null,
+            1200,
+            0,
+            "lua1",
+            false
+          ],
+          [
+            "fuel",
+            null,
+            5000,
+            0,
+            "lua1",
+            false
+          ],
+          [
+            "selected",
+            null,
+            "A",
+            0,
+            "nav1",
+            false
+          ],
+          [
+            "destination.name",
+            "A",
+            "Port",
+            0,
+            "nav1",
+            false
+          ],
+          [
+            "destination.name",
+            "B",
+            "Port",
+            0,
+            "nav1",
+            false
+          ],
+          [
+            "destination.eta",
+            "A",
+            4,
+            0,
+            "nav1",
+            false
+          ],
+          [
+            "destination.eta",
+            "B",
+            8,
+            0,
+            "nav1",
+            false
+          ],
+          [
+            "warning",
+            "W",
+            false,
+            0,
+            "panel1",
+            false
+          ],
+          [
+            "mission.elapsed_s",
+            null,
+            [
+              3600,
+              2
+            ],
+            0,
+            "clock1",
+            false
+          ],
+          [
+            "mission.local.date",
+            null,
+            "2025-01-01",
+            0,
+            "clock1",
+            false
+          ],
+          [
+            "mission.local.time",
+            null,
+            "00:30:00",
+            0,
+            "clock1",
+            false
+          ],
+          [
+            "mission.utc.date",
+            null,
+            "2024-12-31",
+            0,
+            "clock1",
+            false
+          ],
+          [
+            "mission.utc.time",
+            null,
+            "21:30:00",
+            0,
+            "clock1",
+            false
+          ],
+          [
+            "radio.recipients",
+            "1",
+            [
+              [
+                "A",
+                "tower"
+              ],
+              [
+                "B",
+                "crew"
+              ]
+            ],
+            0,
+            "com1",
+            false
+          ],
+          [
+            "radio.recipients",
+            "2",
+            [
+              [
+                "D",
+                "tower"
+              ]
+            ],
+            0,
+            "com1",
+            false
+          ]
+        ]
+      }
+    },
+    {
+      "id": "world_delta",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "world_delta",
+        "provider_id": "11111111111111111111111111111111",
+        "publication_id": "00000000000000000000000000000001",
+        "definition_revision": "00000000000000000000000000000001",
+        "base": 10,
+        "version": 12,
+        "rows": [
+          [
+            "fuel",
+            null,
+            null,
+            30,
+            "lua2",
+            true
+          ],
+          [
+            "destination.eta",
+            "B",
+            6,
+            100,
+            "nav1",
+            false
+          ]
+        ],
+        "deleted": []
+      }
+    },
+    {
+      "id": "world_unconfirmed_rate",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "world_delta",
+        "provider_id": "11111111111111111111111111111111",
+        "publication_id": "00000000000000000000000000000001",
+        "definition_revision": "00000000000000000000000000000001",
+        "base": 12,
+        "version": 13,
+        "rows": [
+          [
+            "mission.elapsed_s",
+            null,
+            [
+              3601,
+              null
+            ],
+            500,
+            "clock2",
+            true
+          ]
+        ],
+        "deleted": []
+      }
+    },
+    {
+      "id": "world_resync",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "world_resync",
+        "provider_id": "11111111111111111111111111111111",
+        "publication_id": "00000000000000000000000000000001",
+        "definition_revision": "00000000000000000000000000000001"
+      }
+    },
+    {
+      "id": "world_wrong_direction",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "world_resync",
+        "provider_id": "11111111111111111111111111111111",
+        "publication_id": "00000000000000000000000000000001",
+        "definition_revision": "00000000000000000000000000000001"
+      }
+    },
+    {
+      "id": "world_zero_limit",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "context": {},
+        "request_id": 21,
+        "capabilities": [],
+        "activity_definition": {
+          "activity_id": "dcs",
+          "definition_revision": "00000000000000000000000000000001",
+          "instructions": "Fixture guidance.",
+          "execution_profile": "scoped-relay/1"
+        },
+        "availability": "available",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1",
+        "world_model": {
+          "mission": "M",
+          "generation": "7",
+          "player": "1",
+          "max_delta_hz": 0,
+          "fields": [
+            {
+              "name": "aircraft",
+              "kind": "string",
+              "unit": "unitless",
+              "description": "aircraft",
+              "targeted": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "world_missing_base",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "world_delta",
+        "provider_id": "11111111111111111111111111111111",
+        "publication_id": "00000000000000000000000000000001",
+        "definition_revision": "00000000000000000000000000000001",
+        "version": 12,
+        "rows": [
+          [
+            "fuel",
+            null,
+            null,
+            30,
+            "lua2",
+            true
+          ],
+          [
+            "destination.eta",
+            "B",
+            6,
+            100,
+            "nav1",
+            false
+          ]
+        ],
+        "deleted": []
+      }
+    },
+    {
       "id": "general_settings_get",
       "direction": "client",
       "valid": true,

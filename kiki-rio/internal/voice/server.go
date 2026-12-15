@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/general"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
@@ -318,7 +319,7 @@ type dcsToolResult struct {
 	reserved   bool
 	operation  *voiceOperation
 	generation *generation
-	call       *dcsToolCall
+	call       *calls.Call
 	result     object
 }
 type providerFailure struct {
@@ -455,6 +456,7 @@ type generation struct {
 	activityCore           *attachedCoreRelay
 	activityPublication    uint64
 	clock                  capabilitySelection
+	applicationCall        *ApplicationCall
 	tools                  toolInvocations
 	dcs                    *dcsTurn
 	dcsActionItem          string
@@ -703,7 +705,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 			case readCommand:
 				s.handleReadCommand(e)
 			case deviceReadExpired:
-				if g := s.generation; g != nil && g == e.generation && g.tools.afterPilot == e.call {
+				if g := s.generation; g != nil && g == e.generation && g.tools.AfterPilot() == e.call {
 					s.resumeDeviceRead(g)
 				}
 			case *savedCatalogRefresh:
@@ -1680,7 +1682,7 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 		}
 	}
 	unsent := g.createDispatch != nil && g.createDispatch.cancel()
-	if g.progress.terminal || unsent || g.memory != nil && g.memory.pending {
+	if g.progress.terminal || unsent || g.memory != nil && g.memory.pending != nil {
 		s.finishDCSRetirement(g, g.dcsTerminalItems)
 		// A completed response or one fenced before dispatch has no further
 		// provider evidence to await. The writer retires independently.
@@ -1995,6 +1997,9 @@ func (s *voiceService) setupFinished(e setupResult) {
 	op.stopSetup()
 	op.setupCtx, op.stopSetup = nil, nil
 	op.provider = e.provider
+	if realtime, ok := e.provider.(*realtimeProvider); ok {
+		realtime.operationID = op.state.id
+	}
 	s.state = op.state
 	op.writes = make(chan providerAction, providerQueueSize)
 	s.launch(func() { s.writeProvider(op, e.provider) })
@@ -3032,7 +3037,7 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	if s.current != pilot.origin {
 		return
 	}
-	if g := s.generation; g != nil && g.tools.afterPilot != nil {
+	if g := s.generation; g != nil && g.tools.AfterPilot() != nil {
 		s.resumeDeviceRead(g)
 		return
 	}
@@ -3310,12 +3315,15 @@ func (s *voiceService) onProvider(f providerFact) {
 			return
 		}
 	case factRioConversationTool, factDeviceClock, factScopedTool:
+		if s.operation == nil || f.tool == nil || !f.tool.Matches(s.operation.state.id, g.token, g.response) {
+			return
+		}
 		if f.kind == factScopedTool && g.clientTurn != nil {
 			s.admitClientActivityTool(g, f.tool)
 			return
 		}
 		if f.kind == factRioConversationTool {
-			if f.tool == nil || g.progress.terminal || g.progress.part != f.part {
+			if g.progress.terminal || g.progress.part != f.part {
 				s.lose()
 				return
 			}
@@ -3341,17 +3349,17 @@ func (s *voiceService) onProvider(f providerFact) {
 				return
 			}
 			if g.progress.part.item == "" {
-				s.dispatchDeviceClock(g, f.clockCall)
+				s.dispatchDeviceClock(g, f.tool)
 				return
 			}
-			if !g.tools.queueClock(f.clockCall) {
+			if !g.tools.queueClock(f.tool) {
 				return
 			}
 		} else {
 			if g.progress.terminal {
 				return
 			}
-			if g.dcs == nil || f.tool == nil || (g.progress.part.item != "" && g.progress.part != f.part) ||
+			if g.dcs == nil || (g.progress.part.item != "" && g.progress.part != f.part) ||
 				!g.tools.admit(f.tool, g.dcs.allowsFollowupRead, g.progress.part.item != "") {
 				s.lose()
 				return
@@ -3442,17 +3450,17 @@ func (s *voiceService) onProvider(f providerFact) {
 	}
 }
 
-func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
-	if !call.readOnly() && !g.dcs.isTurnLocalRead(call) {
+func (s *voiceService) dispatchDCSTool(g *generation, call *calls.Call) {
+	if !g.dcs.readOnly(call.Name) && !g.dcs.isTurnLocalRead(call) {
 		g.dcsActionItem = call.ItemID
 	}
 	g.response = ""
 	g.createDispatch = &providerDispatch{}
 	op := s.operation
-	reserved := call.reservesOutcome(g.dcs)
+	reserved := g.dcs.reservesOutcome(call)
 	s.expireOutcomes(time.Now())
 	if reserved && s.pendingOutcomes+len(s.outcomes) >= maxDCSOutcomes {
-		g.tools.settle(call)
+		g.tools.Settle(call)
 		s.operation.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 			dispatch:         g.createDispatch, route: g.dcs.providerRoute(), tool: call, toolResult: dcsOutcome("rejected", "outcomes_capacity"),
@@ -3463,7 +3471,8 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *dcsToolCall) {
 		s.pendingOutcomes++
 	}
 	if op.application != nil {
-		op.application.StartTool(call)
+		g.applicationCall = g.dcs.applicationCall(call)
+		op.application.StartTool(g.applicationCall)
 	}
 	if g.activityBound {
 		s.dispatchPublishedTool(g, op, call, reserved)

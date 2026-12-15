@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
@@ -40,7 +41,7 @@ func TestRetiredGeneralDefinitionDiscardsLateProposals(t *testing.T) {
 				s.onProvider(providerFact{kind: factEndConversation, token: g.token, response: g.response, part: g.progress.part})
 			case "alias":
 				s.onProvider(providerFact{kind: factRioConversationTool, token: g.token, response: g.response,
-					tool: &dcsToolCall{Name: "workshop_status", Arguments: "{}"}})
+					tool: &calls.Call{Name: "workshop_status", Arguments: "{}"}})
 			case "continuation_write":
 				s.providerWriteFailed(providerWriteFailure{op: op,
 					id: providerActionID{kind: providerCreate, turn: g.token}, baseRetired: true})
@@ -141,7 +142,7 @@ func TestGeneralActivityMutationUsesInputGrantRevision(t *testing.T) {
 		t.Fatal("fixture never created a generation")
 	}
 	defer s.finishGeneration()
-	result := s.runBasePrimitive(s.generation, &dcsToolCall{Name: "close_activity"}, object{"activity": "dcs"})
+	result := s.runBasePrimitive(s.generation, &calls.Call{Name: "close_activity"}, object{"activity": "dcs"})
 	if result["result"] != "stale" || s.activities.selection.id != "dcs" {
 		t.Fatalf("a captured turn changed a later activity selection: %v", result)
 	}

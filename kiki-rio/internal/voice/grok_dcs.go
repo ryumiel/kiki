@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
@@ -24,50 +25,103 @@ type grokFunctionArguments struct {
 	Arguments string `json:"arguments"`
 }
 
-func (a grokFunctionArguments) toolCall() dcsToolCall {
-	return dcsToolCall{ItemID: a.ItemID, Name: a.Name, CallID: a.CallID, Arguments: a.Arguments}
+func (a grokFunctionArguments) toolCall() calls.Call {
+	return calls.Call{ItemID: a.ItemID, Name: a.Name, CallID: a.CallID, Arguments: a.Arguments}
 }
+
+// Bound unconfirmed argument storage independently of the operation history.
+const maxProvisionalGrokItems = 8
 
 type grokToolEvents struct {
-	arguments *grokFunctionArguments
-	scoped    bool
+	provisional []grokFunctionArguments
+	scoped      *grokFunctionArguments
 }
 
-func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, seenCalls map[string]struct{}, feedbackOffered bool) error {
+func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, registry *calls.Registry, items map[string]realtimeDCSItemOwner, response string, feedbackOffered bool) error {
 	var event grokFunctionArguments
 	if json.Unmarshal(raw, &event) != nil || !validRealtimeID(event.CallID) ||
 		!validRealtimeID(event.Name) || (len(event.Arguments) > 2048 && !(feedbackOffered && event.Name == reportProblemName)) ||
 		(event.ItemID != "" && !validRealtimeID(event.ItemID)) {
 		return errRealtime
 	}
-	// An unscoped replay can arrive after a later response has opened.
-	if _, seen := seenCalls[event.CallID]; !scoped && seen {
+	if scoped {
+		if g.scoped != nil && *g.scoped != event {
+			return errRealtime
+		}
+		g.scoped = &event
 		return nil
 	}
-	if g.arguments != nil && *g.arguments != event {
+	// Cancelled responses can own items without registering a call.
+	if event.ItemID == "" {
+		if registry.Seen(event.CallID) {
+			return nil
+		}
+	} else if owner, known := items[event.ItemID]; known && owner.response != response {
+		return nil
+	}
+	// Unscoped packets may arrive after cancellation, in either order.
+	if slices.Contains(g.provisional, event) {
+		return nil
+	}
+	if len(g.provisional) >= maxProvisionalGrokItems {
 		return errRealtime
 	}
-	g.arguments = &event
-	g.scoped = g.scoped || scoped
+	g.provisional = append(g.provisional, event)
 	return nil
+}
+
+// Only a packet tied to this response may supply an omitted terminal item.
+// Otherwise match both IDs before filling gaps. Multiple unaddressed
+// packets require a complete terminal payload to distinguish their values.
+func (g *grokToolEvents) confirmedArguments(call *calls.Call) *grokFunctionArguments {
+	if g.scoped != nil {
+		return g.scoped
+	}
+	complete := call.Name != "" && call.Arguments != ""
+	var matched *grokFunctionArguments
+	for i := range g.provisional {
+		candidate := &g.provisional[i]
+		if candidate.CallID != call.CallID || (candidate.ItemID != "" && candidate.ItemID != call.ItemID) {
+			continue
+		}
+		if complete {
+			if candidate.Name == call.Name && candidate.Arguments == call.Arguments {
+				return candidate
+			}
+			continue
+		}
+		// A cancelled response may have used this item without confirming
+		// its ownership. An itemless packet can therefore contradict it.
+		if matched != nil && (matched.Name != candidate.Name || matched.Arguments != candidate.Arguments) {
+			return nil
+		}
+		if matched == nil || candidate.ItemID != "" {
+			matched = candidate
+		}
+	}
+	if matched != nil && matched.ItemID == "" && len(g.provisional) > 1 {
+		return nil
+	}
+	return matched
 }
 
 // Grok can omit output from response.done. A function call still needs a
 // provider item ID so cancellation and history cleanup can target it.
-func (g *grokToolEvents) terminalCall(raw []byte, media *realtimeEnvelope) (*dcsToolCall, error) {
+func (g *grokToolEvents) terminalCall(raw []byte, media *realtimeEnvelope) (*calls.Call, error) {
+	defer func() { *g = grokToolEvents{} }()
 	var event struct {
 		Response struct {
 			Output []struct {
 				Type   string `json:"type"`
 				Status string `json:"status"`
-				dcsToolCall
+				calls.Call
 			} `json:"output"`
 		} `json:"response"`
 	}
 	if json.Unmarshal(raw, &event) != nil {
 		return nil, errRealtime
 	}
-	var call *dcsToolCall
+	var call *calls.Call
 	var functionIndex int
 	for i, item := range event.Response.Output {
 		if item.Type != "function_call" {
@@ -76,35 +130,32 @@ func (g *grokToolEvents) terminalCall(raw []byte, media *realtimeEnvelope) (*dcs
 		if call != nil || (media.Response.Status == "completed" && item.Status != "" && item.Status != "completed") {
 			return nil, errRealtime
 		}
-		call = &item.dcsToolCall
+		call = &item.Call
 		functionIndex = i
 	}
 	if call != nil {
 		media.Response.Output = slices.Delete(media.Response.Output, functionIndex, functionIndex+1)
 	}
 	if media.Response.Status == "cancelled" {
-		if call == nil && g.arguments != nil && g.scoped && g.arguments.ItemID != "" {
-			cancelled := g.arguments.toolCall()
+		if call == nil && g.scoped != nil && g.scoped.ItemID != "" {
+			cancelled := g.scoped.toolCall()
 			call = &cancelled
 		}
 		return call, nil
 	}
-	pending := g.arguments
-	if pending == nil {
-		if call != nil {
-			return nil, errRealtime
-		}
-		return nil, nil
-	}
 	if call == nil {
-		if !g.scoped {
+		if g.scoped == nil {
 			return nil, nil
 		}
-		if event.Response.Output != nil || pending.ItemID == "" {
+		if event.Response.Output != nil || g.scoped.ItemID == "" {
 			return nil, errRealtime
 		}
-		call := pending.toolCall()
-		return &call, nil
+		scoped := g.scoped.toolCall()
+		call = &scoped
+	}
+	pending := g.confirmedArguments(call)
+	if pending == nil {
+		return nil, errRealtime
 	}
 	if !validRealtimeID(call.ItemID) || call.CallID != pending.CallID ||
 		(pending.ItemID != "" && call.ItemID != pending.ItemID) ||
