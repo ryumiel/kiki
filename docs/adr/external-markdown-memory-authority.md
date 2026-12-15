@@ -116,6 +116,11 @@ and provider requirements.
 
 ## Consequences
 
+Rio does not yet enforce whole-repository registration for both roles,
+retain revisions across turns or share Primary recall across Activities.
+Startup pulls and explicit per-source synchronization across Activities
+also await [implementation](../specs/rio-memory-sources.md#implementation-checklist).
+
 Operators who only want manual writes must opt out of maintenance. A model
 can misinterpret intent, so edits remain inspectable and correctable in Git.
 
