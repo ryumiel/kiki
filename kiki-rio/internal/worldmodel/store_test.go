@@ -148,6 +148,41 @@ func TestScopedReplay(t *testing.T) {
 	}
 }
 
+func TestConditionObservationChanges(t *testing.T) {
+	f := fixtures(t)
+	d := Normalize(f["world_definition"]["world_model"])
+	s := New(Scope{}, d)
+	for _, id := range []string{"world_snapshot", "world_delta", "world_unconfirmed_rate"} {
+		if s.Apply(f[id]) {
+			t.Fatal(id)
+		}
+	}
+	before, ok := s.Read(0)
+	fuel := Key{"fuel", ""}
+	if !ok || before.Rows[fuel].Value != "null" || d.Fields["fuel"].Unit != "lb" || d.Fields["destination.eta"].Unit != "min" {
+		t.Fatal(before)
+	}
+	if s.Apply(f["world_condition_changes"]) {
+		t.Fatal("unexpected resync")
+	}
+	v, ok := s.Read(before.Version)
+	if !ok || v.Rows[fuel] != (Sample{"0", 600, "lua3", 14, 14}) ||
+		v.Rows[Key{"warning", "W"}] != (Sample{"true", 600, "panel2", 14, 14}) {
+		t.Fatal(v)
+	}
+	etaB := Key{"destination.eta", "B"}
+	if v.Rows[Key{"selected", ""}].Value != `"B"` || v.Rows[Key{"destination.eta", "A"}].Value != "null" ||
+		v.Rows[etaB] != before.Rows[etaB] || len(v.Deleted) != 0 {
+		t.Fatal(v)
+	}
+	for _, id := range []string{"A", "B"} {
+		name := Key{"destination.name", id}
+		if v.Rows[name].Value != `"Port"` || v.Rows[name] != before.Rows[name] {
+			t.Fatal(v.Rows[name])
+		}
+	}
+}
+
 func TestIndependentReaders(t *testing.T) {
 	f := fixtures(t)
 	s := New(Scope{}, Normalize(f["world_definition"]["world_model"]))

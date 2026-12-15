@@ -9,6 +9,8 @@ use std::{
 
 #[path = "world_model/clock.rs"]
 mod clock;
+#[path = "world_model/conditions.rs"]
+mod conditions;
 const DCS_HZ: f64 = 10.0;
 const MAX_VERSION: u64 = (1 << 53) - 1;
 type Key = (String, Option<String>);
@@ -31,6 +33,8 @@ pub(super) struct Publisher {
     force_anchor: bool,
     breaks: BTreeSet<Key>,
     deleted: BTreeSet<Key>,
+    baseline_deleted: BTreeSet<Key>,
+    incarnations: BTreeMap<String, u64>,
 }
 
 impl Publisher {
@@ -39,7 +43,15 @@ impl Publisher {
           "mission":mission.mission,"generation":mission.generation.to_string(),"player":mission.player_revision.to_string(),
           "max_delta_hz":DCS_HZ,"fields":[{"name":"flight","children":[
             {"name":"altitude","kind":"number","unit":"ft","description":"Current altitude","targeted":false}
-          ]},clock::definition()]
+          ]},clock::definition(),
+            {"name":"fuel","kind":"number","unit":"lb","description":"Total fuel","targeted":false,"source":"DCS Lua"},
+            {"name":"selected","kind":"string","unit":"unitless","description":"Selected destination ID","targeted":false,"source":"DCS-BIOS"},
+            {"name":"destination","children":[
+                {"name":"complete","kind":"boolean","unit":"unitless","description":"Complete reference family","targeted":true,"source":"DCS navigation"},
+                {"name":"name","kind":"string","unit":"unitless","description":"Destination label","targeted":true,"source":"DCS navigation"},
+                {"name":"eta","kind":"number","unit":"min","description":"Time to destination","targeted":true,"source":"DCS navigation and ownship"}
+            ]},
+            {"name":"warning","kind":"boolean","unit":"unitless","description":"Warning active","targeted":true,"source":"DCS-BIOS"}]
         });
         Self::new(
             frame["activity_definition"]["definition_revision"]
@@ -70,6 +82,8 @@ impl Publisher {
             force_anchor: false,
             breaks: BTreeSet::new(),
             deleted: BTreeSet::new(),
+            baseline_deleted: BTreeSet::new(),
+            incarnations: BTreeMap::new(),
         })
     }
     pub(super) fn resync(&mut self, r: &PublicationRef, m: &Value) {
@@ -80,7 +94,11 @@ impl Publisher {
             self.snapshot = true;
         }
     }
-    pub(super) fn capture(&mut self, lua: Option<kiki_api::world_model::LuaSamples>) {
+    pub(super) fn capture(
+        &mut self,
+        lua: Option<kiki_api::world_model::LuaSamples>,
+        conditions: &kiki_api::world_model::ConditionSamples,
+    ) {
         let (value, at, proof) = match lua {
             Some(samples) => {
                 let field = samples.altitude_ft;
@@ -94,6 +112,7 @@ impl Publisher {
         };
         self.altitude(value, at, proof);
         self.capture_clock(lua);
+        self.capture_conditions(conditions, lua);
     }
 
     fn altitude(&mut self, value: Option<f32>, at: u64, proof: String) {
@@ -145,9 +164,29 @@ impl Publisher {
         {
             return Ok(None);
         }
+        // Rio retains distinct deletion keys until the next baseline.
+        if !self.baseline_deleted.is_empty()
+            && self
+                .baseline_deleted
+                .union(&self.deleted)
+                .take(1025)
+                .count()
+                > 1024
+        {
+            self.snapshot = true;
+        }
+        // A Snapshot cannot encode tombstones. Withdraw affected families
+        // until the following paced Delta can attest deletion and return.
+        let defer = self.snapshot && !self.deleted.is_empty();
         let mut rows = Vec::new();
         let mut emitted = Vec::new();
         for (key, s) in &self.current {
+            if defer && key.0.starts_with("destination.") {
+                if key.0 == "destination.complete" {
+                    rows.push(json!([key.0, key.1, false, 0, "replacing", true]));
+                }
+                continue;
+            }
             let broken = self.breaks.contains(key) || self.deleted.contains(key);
             if !self.snapshot
                 && !broken
@@ -175,21 +214,71 @@ impl Publisher {
         if self.snapshot {
             frame["type"] = json!("world_snapshot");
             frame["complete"] = json!(true);
+            self.baseline_deleted.clear();
+            self.sent.clear();
             self.snapshot = false;
         } else {
             frame["type"] = json!("world_delta");
             frame["base"] = json!(self.version);
             frame["deleted"] = json!(self.deleted);
+            // Keep deletion evidence even when tombstones and replacements
+            // cannot share a line. The normal submission gate paces both.
+            if self.deleted.len() > 1024 || serde_json::to_vec(&frame)?.len() >= 65_536 {
+                return Ok(Some(self.flush_deletions(frame)));
+            }
             self.pending_delta = Some(self.version + 1);
+            self.baseline_deleted.append(&mut self.deleted);
         }
         self.version += 1;
         // An unrelated Delta must never move a suppressed clock anchor.
         self.sent.retain(|key, _| self.current.contains_key(key));
         self.sent.extend(emitted);
         self.force_anchor = false;
-        self.deleted.clear();
-        self.breaks.clear();
+        self.breaks
+            .retain(|key| defer && key.0.starts_with("destination."));
         Ok(Some(frame))
+    }
+
+    fn flush_deletions(&mut self, mut frame: Value) -> Value {
+        // Never split the two leaves of one destination across frames.
+        let ids: BTreeSet<_> = self.deleted.iter().filter_map(|k| k.1.clone()).collect();
+        let mut deleted = Vec::new();
+        let mut bytes = 0;
+        let mut families = BTreeSet::new();
+        for id in ids {
+            let keys = ["destination.name", "destination.eta"]
+                .map(|field| (field.to_owned(), Some(id.clone())));
+            bytes += serde_json::to_vec(&keys).expect("destination keys").len();
+            if bytes > 60 * 1024 || deleted.len() >= 1024 {
+                break;
+            }
+            for key in keys {
+                if self.deleted.remove(&key) {
+                    self.baseline_deleted.insert(key.clone());
+                    self.sent.remove(&key);
+                    if self.current.contains_key(&key) {
+                        self.breaks.insert(key.clone());
+                    }
+                    deleted.push(key);
+                }
+            }
+            families.insert(if id.starts_with("route:") {
+                "ownship_route"
+            } else {
+                "terrain_airfield"
+            });
+        }
+        let mut rows = Vec::new();
+        for family in families {
+            let key = ("destination.complete".to_owned(), Some(family.to_owned()));
+            self.sent.remove(&key);
+            rows.push(json!([key.0, key.1, false, 0, "replacing", true]));
+        }
+        frame["rows"] = json!(rows);
+        frame["deleted"] = json!(deleted);
+        self.version += 1;
+        self.pending_delta = Some(self.version);
+        frame
     }
 }
 
@@ -206,6 +295,13 @@ pub(super) fn replay(
     let mut model = kiki_api::world_model::WorldModel::default();
     model.context.active("mission", Some("seat"));
     model.producer_context_enabled = true;
+    use kiki_api::world_model::{observations::ObservationTime, SOURCE_DCS_LUA};
+    model.observations.ready(
+        SOURCE_DCS_LUA,
+        "export",
+        model.context.lifecycle.mission_id.as_deref(),
+        ObservationTime::now(),
+    );
     let mut runtime = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
     runtime.context_fence = Some(model.context.dispatch_fence.clone());
     let instance = model.context.lifecycle.core_instance_id.clone();
@@ -221,6 +317,14 @@ pub(super) fn replay(
                 ..Default::default()
             });
         lua.updated_at = Some(base + Duration::from_millis(ms));
+        lua.fuel_internal_kg = Some(if ms == 200 { 1000. } else { 0. });
+        lua.fuel_external_kg = (ms != 100).then_some(0.);
+        lua.ownship_position =
+            (ms != 50 && ms != 200).then_some(kiki_core::context_v2::OwnshipPosition {
+                latitude_deg: 0.,
+                longitude_deg: 0.,
+                altitude_m: None,
+            });
         world
             .try_write()
             .unwrap()
@@ -234,7 +338,56 @@ pub(super) fn replay(
         local_minus_utc_s: Some(10800),
     };
     update(Some(1200.), 0, full);
-    let mut relay = super::VerifiedCoreRelay::from_local_runtime(instance, &world, &runtime);
+    let mut displays = kiki_core::f14_nav_display::F14NavDisplays::default();
+    displays.hsd.available = true;
+    displays.hsd.gs = Some("300".into());
+    world.try_write().unwrap().observe_f14_nav_displays(
+        &displays,
+        "export",
+        ObservationTime::now(),
+    );
+    let panel = |warning, destination| {
+        use kiki_core::context_v2::ControlValue::Integer;
+        let values = std::collections::HashMap::from([
+            ("PLT_WARN_A".to_owned(), Integer(warning)),
+            ("PLT_WARN_B".to_owned(), Integer(0)),
+            ("PLT_STEER_MODE".to_owned(), Integer(2)),
+            ("RIO_TID_MODE_DEST".to_owned(), Integer(destination)),
+        ]);
+        let mut model = world.try_write().unwrap();
+        let binding = model.context.lifecycle.binding();
+        assert!(model.update_from_bound_reconstructed_telemetry(
+            &binding,
+            &values,
+            Default::default()
+        ));
+        model.observe_f14_bios(
+            &values,
+            &values.keys().cloned().collect::<Vec<_>>(),
+            kiki_api::world_model::observations::ObservationTime::now(),
+        );
+    };
+    let airfields = |ids: &[&str], omitted| {
+        let publication = kiki_core::navigation::ReferencePublication::decode(json!({
+            "source":"terrain_airfield","available":true,"omitted_count":omitted,"limitations":[],
+            "references":ids.iter().map(|id| json!({
+                "id":format!("airfield:{id}"),"label":"Port","kind":"airfield","meaning":"fixed_reference",
+                "position":{"latitude_deg":0.0,"longitude_deg":1.0,"altitude_m":null}
+            })).collect::<Vec<_>>()
+        })).unwrap();
+        assert!(world
+            .try_write()
+            .unwrap()
+            .update_navigation_references(publication, "nav"));
+    };
+    world
+        .try_write()
+        .unwrap()
+        .issue_navigation_registration("nav".into());
+    airfields(&["A", "B"], 0);
+    panel(0, 0);
+    let mut relay =
+        super::VerifiedCoreRelay::from_local_runtime(instance.clone(), &world, &runtime);
     relay.negotiate_with_store(initial, || None);
     let conversation = initial["conversation_id"].as_str().unwrap();
     send(relay.refresh(conversation, || Some(1)).unwrap().unwrap());
@@ -254,6 +407,11 @@ pub(super) fn replay(
         panic!("missing world frame")
     };
     send(next(&mut relay));
+    panel(2, 0);
+    panel(1, 1);
+    airfields(&["B"], 0);
+    airfields(&["A", "B"], 0);
+    update(Some(1200.), 50, full);
     update(
         None,
         100,
@@ -278,7 +436,293 @@ pub(super) fn replay(
         },
     );
     send(next(&mut relay));
+    airfields(&["B"], 1);
+    relay.receive(conversation, &read()).unwrap();
+    send(next(&mut relay));
+    drop(relay);
+    world
+        .try_write()
+        .unwrap()
+        .context
+        .active("mission", Some("second-seat"));
+    let hello = read();
+    let conversation = hello["conversation_id"].as_str().unwrap();
+    let mut fresh = super::VerifiedCoreRelay::from_local_runtime(instance, &world, &runtime);
+    fresh.negotiate_with_store(&hello, || None);
+    send(fresh.refresh(conversation, || Some(1)).unwrap().unwrap());
+    let accepted = read();
+    fresh.receive(conversation, &accepted).unwrap();
+    send(fresh.refresh(conversation, || None).unwrap().unwrap());
+    let publisher = fresh.world.as_mut().unwrap();
+    let reference = super::PublicationRef {
+        provider: accepted["provider_id"].as_str().unwrap().into(),
+        publication: accepted["publication_id"].as_str().unwrap().into(),
+    };
+    update(None, 260, full);
+    panel(0, 0);
+    replay_eta_inputs(&mut world.try_write().unwrap(), publisher, &reference, send);
+    replay_large_replacement(publisher, &reference, send);
+    replay_limits(publisher, &reference, send, false);
+    replay_limits(publisher, &reference, send, true);
     assert!(requests.try_recv().is_err() && feedback.try_recv().is_err());
+}
+
+#[cfg(test)]
+fn replay_eta_inputs(
+    model: &mut kiki_api::world_model::WorldModel,
+    p: &mut Publisher,
+    r: &PublicationRef,
+    send: &mut impl FnMut(Value),
+) {
+    use kiki_api::world_model::observations::ObservationTime;
+    use kiki_core::{
+        context_v2::ControlValue::Integer, f14_display::TidSample, f14_nav_display::F14NavDisplays,
+    };
+    let now = ObservationTime::now();
+    let at = |ms| ObservationTime {
+        wall: now.wall - Duration::from_millis(2200 - ms),
+        instant: now.instant - Duration::from_millis(2200 - ms),
+    };
+    let mut values = std::collections::HashMap::from([
+        ("PLT_HUD_MODE".to_owned(), Integer(2)),
+        ("PLT_STEER_MODE".into(), Integer(1)),
+        ("PLT_TACAN_COMAND_PLT".into(), Integer(1)),
+        ("PLT_TACAN_COMAND_NFO".into(), Integer(0)),
+        ("PLT_TACAN_DIAL_TENS".into(), Integer(7)),
+        ("PLT_TACAN_DIAL_ONES".into(), Integer(4)),
+        ("PLT_TACAN_CHANNEL".into(), Integer(0)),
+        ("PLT_TACAN_MODE".into(), Integer(2)),
+        ("RIO_CAP_CATRGORY".into(), Integer(3)),
+        ("RIO_TID_SRC_ROLLER".into(), Integer(16383)),
+    ]);
+    for i in 1..=10 {
+        values.insert(format!("RIO_CAP_LIGHT_BTN{i}"), Integer(u16::from(i == 1)));
+    }
+    let keys = values.keys().cloned().collect::<Vec<_>>();
+    let bios =
+        |m: &mut kiki_api::world_model::WorldModel, ms| m.observe_f14_bios(&values, &keys, at(ms));
+    let point = |m: &mut kiki_api::world_model::WorldModel, ms, blank| {
+        let sample = TidSample {
+            available: true,
+            input: Some(String::new()),
+            left: Some(if blank { "" } else { "LN 00@30.0'" }.into()),
+            right: Some(if blank { "" } else { "LE 000@00.0'" }.into()),
+            extra_left: Some(String::new()),
+            extra_right: Some(String::new()),
+            track_br: false,
+            track_aspect: false,
+        };
+        m.observe_f14_tid(&sample, ms, "export", Some("export"), None, at(ms));
+    };
+    let display = |m: &mut kiki_api::world_model::WorldModel, ms, valid: bool| {
+        let mut d = F14NavDisplays::default();
+        d.hsd.available = true;
+        d.hsd.gs = Some("300".into());
+        d.hsd.distance = valid.then(|| "3.0".into());
+        d.hsd.distance_source = valid.then(|| "tacan".into());
+        m.observe_f14_nav_displays(&d, "export", at(ms));
+    };
+    let mut emit = |m: &kiki_api::world_model::WorldModel, ms| {
+        let tick = now.instant + Duration::from_millis(ms);
+        p.capture(m.lua_samples().copied(), &m.condition_samples());
+        let frame = p
+            .flush(r, tick)
+            .unwrap()
+            .unwrap_or_else(|| panic!("missing ETA/selection replay Delta at {ms}"));
+        p.submitted(&frame, tick);
+        send(frame);
+    };
+    bios(model, 0);
+    point(model, 550, false);
+    display(model, 550, true);
+    bios(model, 660);
+    emit(model, 750);
+    // REC retains the selected channel but withdraws the distance qualification.
+    model.observe_f14_bios(
+        &std::collections::HashMap::from([("PLT_TACAN_MODE".into(), Integer(1))]),
+        &["PLT_TACAN_MODE".into()],
+        at(680),
+    );
+    let rec = model.condition_samples();
+    assert_eq!(rec.selected.as_deref(), Some("tacan:74X"));
+    assert!(rec
+        .destinations
+        .iter()
+        .find(|d| d.id == "tacan:74X")
+        .unwrap()
+        .eta_minutes
+        .is_none());
+    bios(model, 690);
+    display(model, 1200, true);
+    bios(model, 1310);
+    emit(model, 1420);
+    // A different channel briefly owns the distance between relay reads.
+    model.observe_f14_bios(
+        &std::collections::HashMap::from([("PLT_TACAN_DIAL_ONES".into(), Integer(5))]),
+        &["PLT_TACAN_DIAL_ONES".into()],
+        at(1320),
+    );
+    bios(model, 1330);
+    display(model, 1840, true);
+    bios(model, 1950);
+    emit(model, 1800);
+    display(model, 1960, false);
+    display(model, 1970, true);
+    point(model, 1990, true);
+    point(model, 2000, false);
+    bios(model, 2080);
+    emit(model, 1950);
+    bios(model, 2105);
+    emit(model, 2100);
+    let select = |m: &mut kiki_api::world_model::WorldModel, index, ms| {
+        let controls = std::collections::HashMap::from([
+            ("PLT_STEER_MODE".to_owned(), Integer(2)),
+            ("RIO_TID_MODE_DEST".to_owned(), Integer(index)),
+        ]);
+        m.observe_f14_bios(
+            &controls,
+            &controls.keys().cloned().collect::<Vec<_>>(),
+            at(ms),
+        );
+    };
+    select(model, 0, 2110);
+    emit(model, 2210);
+    select(model, 7, 2120);
+    assert!(model.condition_samples().selected.is_none());
+    select(model, 0, 2130);
+    emit(model, 2320);
+    let mut fallback = F14NavDisplays::default();
+    fallback.ecmd.available = true;
+    fallback.ecmd.gs = Some("300".into());
+    model.observe_f14_nav_displays(&fallback, "export", at(2150));
+    display(model, 2190, true);
+    emit(model, 2430);
+}
+
+#[cfg(test)]
+fn replay_limits(
+    p: &mut Publisher,
+    r: &PublicationRef,
+    send: &mut impl FnMut(Value),
+    pressure: bool,
+) {
+    use kiki_api::world_model::{ConditionSamples, DestinationSample};
+    use kiki_core::navigation::ReferenceSource::{OwnshipRoute, TerrainAirfield};
+    let mut now = p.last_delta.unwrap_or_else(Instant::now) + Duration::from_millis(110);
+    let mut tick = |p: &mut Publisher, kind: &str| {
+        let frame = p.flush(r, now).unwrap().unwrap();
+        assert_eq!(frame["type"], kind);
+        assert!(serde_json::to_vec(&frame).unwrap().len() < 65536);
+        p.submitted(&frame, now);
+        now += Duration::from_millis(110);
+        send(frame);
+    };
+    let mut batch = ConditionSamples {
+        complete_families: vec![(OwnshipRoute, 1, 1), (TerrainAirfield, 1, 1)],
+        ..Default::default()
+    };
+    let row = |id: String| DestinationSample {
+        eta_proof: "nav:1:1:lua:0".into(),
+        id,
+        label: "a".into(),
+        eta_minutes: Some(5.),
+        at_ms: 1,
+        eta_at_ms: 1,
+        generation: 1,
+        incarnation: 1,
+    };
+    p.snapshot = true;
+    p.current.retain(|k, _| k.1.is_none());
+    p.incarnations.clear();
+    if !pressure {
+        for n in 0..6 {
+            batch.destinations = (0..128).map(|i| row(format!("route:{n}-{i}"))).collect();
+            p.capture_conditions(&batch, None);
+            if n == 0 || n == 5 {
+                tick(p, "world_snapshot");
+            }
+            if n > 0 {
+                tick(p, "world_delta");
+            }
+        }
+        for revision in [1, 2] {
+            for d in &mut batch.destinations {
+                d.eta_proof = format!("nav:1:1:lua:0:cap:{revision}");
+            }
+            p.capture_conditions(&batch, None);
+            tick(p, "world_delta");
+        }
+        return;
+    }
+    for i in 0..160 {
+        let prefix = if i < 110 { "route:" } else { "airfield:" };
+        batch.destinations.push(row(format!(
+            "{prefix}{i:03}{}",
+            "z".repeat(125 - prefix.len())
+        )));
+    }
+    p.capture_conditions(&batch, None);
+    tick(p, "world_snapshot");
+    assert!(p
+        .sent
+        .keys()
+        .any(|k| k.1.as_deref().is_some_and(|s| s.starts_with("airfield:"))));
+    batch.destinations[0].incarnation += 1;
+    for d in &mut batch.destinations[..110] {
+        d.label = "y".repeat(48);
+    }
+    p.capture_conditions(&batch, None);
+    tick(p, "world_snapshot");
+    assert!(!p.deleted.is_empty());
+    tick(p, "world_delta");
+    // The airfield disappeared and returned while that family was excluded.
+    let airfield = batch.destinations[110].id.clone();
+    let mut returning = batch.destinations.remove(110);
+    p.capture_conditions(&batch, None);
+    returning.incarnation += 1;
+    batch.destinations.push(returning);
+    for d in &mut batch.destinations[..110] {
+        d.label = "a".into();
+    }
+    p.capture_conditions(&batch, None);
+    assert!(p
+        .deleted
+        .contains(&("destination.name".into(), Some(airfield))));
+    tick(p, "world_delta");
+}
+
+#[cfg(test)]
+fn replay_large_replacement(p: &mut Publisher, r: &PublicationRef, send: &mut impl FnMut(Value)) {
+    use kiki_api::world_model::{ConditionSamples, DestinationSample};
+    let start = p.last_delta.unwrap_or_else(Instant::now) + Duration::from_millis(110);
+    let batch = |incarnation| ConditionSamples {
+        complete_families: vec![(kiki_core::navigation::ReferenceSource::OwnshipRoute, 1, 1)],
+        destinations: (0..128)
+            .map(|i| DestinationSample {
+                eta_proof: format!("nav:1:{incarnation}:lua:0"),
+                id: format!("route:{i:03}{}", "x".repeat(98)),
+                label: "y".repeat(120),
+                eta_minutes: Some(5.),
+                at_ms: 1,
+                eta_at_ms: 1,
+                generation: 1,
+                incarnation,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    for (ms, generation) in [(0, 1), (110, 2), (220, 2)] {
+        let now = start + Duration::from_millis(ms);
+        p.capture_conditions(&batch(generation), None);
+        let frame = p.flush(r, now).unwrap().unwrap();
+        assert_eq!(frame["type"], "world_delta");
+        assert!(serde_json::to_vec(&frame).unwrap().len() < 65_536);
+        if ms == 110 {
+            assert_eq!(frame["deleted"].as_array().unwrap().len(), 256);
+        }
+        p.submitted(&frame, now);
+        send(frame);
+    }
 }
 
 #[cfg(test)]
@@ -360,6 +804,85 @@ mod tests {
             p.submitted(&trailing, due);
             assert!(p.flush(&reference(), due + p.interval).unwrap().is_none());
         }
+    }
+
+    #[test]
+    fn family_pressure_preserves_deletions() {
+        let mut p = Publisher::new("r".into(), Some(10.)).unwrap();
+        replay_limits(&mut p, &reference(), &mut |_| {}, true);
+    }
+    #[test]
+    fn cumulative_deletions_renew_baseline() {
+        let mut p = Publisher::new("r".into(), Some(10.)).unwrap();
+        replay_limits(&mut p, &reference(), &mut |_| {}, false);
+    }
+    #[test]
+    fn large_replacement_keeps_deletions() {
+        let mut p = Publisher::new("r".into(), Some(10.)).unwrap();
+        p.capture(None, &Default::default());
+        p.flush(&reference(), Instant::now()).unwrap();
+        replay_large_replacement(&mut p, &reference(), &mut |_| {});
+    }
+
+    #[test]
+    fn oversize_family_cannot_publish_a_partial_target_set() {
+        use kiki_api::world_model::{ConditionSamples, DestinationSample};
+        let mut p = Publisher::new("r".into(), Some(10.)).unwrap();
+        let samples = ConditionSamples {
+            complete_families: vec![(kiki_core::navigation::ReferenceSource::OwnshipRoute, 1, 1)],
+            destinations: (0..128)
+                .map(|i| DestinationSample {
+                    eta_proof: "nav:1:1:lua:0".into(),
+                    id: format!("route:{i}{}", "x".repeat(110)),
+                    label: "\n".repeat(120),
+                    eta_minutes: Some(5.),
+                    at_ms: 1,
+                    eta_at_ms: 1,
+                    generation: 1,
+                    incarnation: i,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let now = Instant::now();
+        p.capture(None, &samples);
+        let snapshot = p.flush(&reference(), now).unwrap().unwrap();
+        assert!(serde_json::to_vec(&snapshot).unwrap().len() < 65_536);
+        let rows = snapshot["rows"].as_array().unwrap();
+        assert!(rows
+            .iter()
+            .any(|row| row[1] == "ownship_route" && row[2] == false));
+        assert!(!rows.iter().any(|row| row[0] == "destination.name"));
+        p.capture(None, &samples);
+        assert!(p.flush(&reference(), now).unwrap().is_none());
+    }
+
+    #[test]
+    fn merged_warning_break_is_local_to_the_affected_target() {
+        let mut publisher = Publisher::new("r".into(), Some(10.)).unwrap();
+        let start = Instant::now();
+        let warning = |id: &str| ("warning".into(), Some(id.into()));
+        let sample = |value, ms| Some((value, ms, "panel".into()));
+        for id in ["W", "V"] {
+            publisher.observe(warning(id), sample(json!(false), 0));
+        }
+        let initial = publisher.flush(&reference(), start).unwrap().unwrap();
+        assert_eq!(initial["type"], "world_snapshot");
+        publisher.observe(warning("W"), sample(Value::Null, 20));
+        publisher.observe(warning("W"), sample(json!(true), 40));
+        publisher.observe(warning("V"), sample(json!(true), 40));
+        let delta = publisher
+            .flush(&reference(), start + Duration::from_millis(50))
+            .unwrap()
+            .unwrap();
+        assert_eq!(delta["base"], initial["version"]);
+        assert_eq!(
+            delta["rows"],
+            json!([
+                ["warning", "V", true, 40, "panel", false],
+                ["warning", "W", true, 40, "panel", true]
+            ])
+        );
     }
 
     #[test]
