@@ -94,7 +94,10 @@ func (r *memoryRegistry) snapshot(parent context.Context, activity string) memor
 			continue
 		}
 		store, ok := s.storeGeneration()
-		if !ok || store != base.store || base.commit != "" && s.verifyCommit(ctx, base.commit) != nil {
+		if !ok || store != base.store && (base.pending == nil || store != base.next) {
+			continue
+		}
+		if base.commit != "" && s.verifyCommit(ctx, base.commit) != nil {
 			continue
 		}
 		ref := memoryReference{source: s, generation: gen, revision: base.commit, branch: s.Branch, pending: base.pending}

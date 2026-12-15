@@ -443,20 +443,19 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 		return errMemory
 	}
 	next := newConversationID()
-	// If retirement stops after the generation is visible, keep unrelated
-	// documents readable only under this exact pending withdrawal.
-	if err := s.advanceRecoveryGeneration(next); err != nil {
-		s.retainPending(w, previous, next, retained)
+	// Prepare the exact successor before publishing it. Until the rename
+	// succeeds readers still see the old generation and its existing pins.
+	s.preparePending(w, previous, next, retained)
+	s.primary.observe("generation-prepared")
+	if s.advanceRecoveryGeneration(next) != nil {
 		return errMemory
 	}
 	s.primary.observe("generation-written")
 	if !s.primaryHead(confirmed) || ctx.Err() != nil {
-		s.retainPending(w, previous, next, retained)
 		return errMemory
 	}
 	s.primary.observe("withdrawal-verified")
 	if err := os.Remove(filepath.Join(s.common, pendingName)); err != nil || syncPrimaryDirectory(s.common) != nil {
-		s.retainPending(w, previous, next, retained)
 		return errMemory
 	}
 	if !s.adopt(confirmed) {
@@ -470,26 +469,18 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 	return nil
 }
 
-// The caller holds the recovery lock. Rebind only verified pins from
-// this checkout, without advancing their commits or authorizing a retry.
-func (s *memorySource) retainPending(w primaryWithdrawal, previous, next string, retained map[*memoryBinding]string) {
-	if !s.rootBound() || !s.checkoutBound() {
-		return
-	}
-	if active, err := s.withdrawalState(); err != nil || active != w {
-		return
-	}
-	if current, ok := s.storeGeneration(); !ok || current != next {
-		return
-	}
-	retain := func(b *memoryBinding) {
-		if pin := b.Load(); pin != nil && pin.store == previous && pin.pending == nil {
-			b.CompareAndSwap(pin, &memoryBaseline{commit: pin.commit, store: next, pending: &w})
+// Reconciliation has checked the marker and checkout under the recovery
+// lock. Keep the old commit eligible for the next generation only while
+// that exact marker still filters it. No journal rights change.
+func (s *memorySource) preparePending(w primaryWithdrawal, previous, next string, retained map[*memoryBinding]string) {
+	prepare := func(b *memoryBinding) {
+		if pin := b.Load(); pin != nil && pin.store == previous {
+			b.CompareAndSwap(pin, &memoryBaseline{commit: pin.commit, store: previous, next: next, pending: &w})
 		}
 	}
-	retain(s.baseline)
+	prepare(s.baseline)
 	for b := range retained {
-		retain(b)
+		prepare(b)
 	}
 }
 

@@ -153,11 +153,14 @@ func TestMemorySharedPending(t *testing.T) {
 }
 
 func TestMemoryInterruptedGeneration(t *testing.T) {
-	t.Run("cancel", func(t *testing.T) { checkInterruptedGeneration(t, false) })
-	t.Run("disable", func(t *testing.T) { checkInterruptedGeneration(t, true) })
+	t.Run("cancel", func(t *testing.T) { checkInterruptedGeneration(t, "cancel") })
+	t.Run("disable", func(t *testing.T) { checkInterruptedGeneration(t, "disable") })
+	t.Run("write-failure", func(t *testing.T) { checkInterruptedGeneration(t, "write-failure") })
 }
 
-func checkInterruptedGeneration(t *testing.T, disable bool) {
+func checkInterruptedGeneration(t *testing.T, mode string) {
+	disable := mode == "disable"
+	fail := mode == "write-failure"
 	p := primaryFixture(t)
 	p.Permission = "read_write"
 	memoryWrite(t, filepath.Join(p.Root, "park.md"), "park")
@@ -175,21 +178,9 @@ func checkInterruptedGeneration(t *testing.T, disable bool) {
 	original := r.Sources[1].baseline.Load().commit
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	s.primary.checkpoint = func(step string) {
-		if step == "generation-written" {
-			if disable {
-				sourceCommand(t, r.config, true, "", "disable", s.ID)
-			}
-
-			cancel()
-		}
-	}
-	if got := admittedJob(t, r, "interrupted").apply(ctx, forgetNote); got != "committed_reconciliation_pending" || ctx.Err() == nil {
-		t.Fatalf("missed interruption: %s", got)
-	}
-	check := func(reg *memoryRegistry) {
+	check := func(reg *memoryRegistry, disabled bool) {
 		t.Helper()
-		if disable {
+		if disabled {
 			if len(reg.snapshot(t.Context(), "")) != 0 {
 				t.Fatal("disabled Primary readable")
 			}
@@ -208,19 +199,46 @@ func checkInterruptedGeneration(t *testing.T, disable bool) {
 			t.Fatal("withdrawn note or old handle revived")
 		}
 	}
+	generationPath := filepath.Join(s.common, recoveryGenerationName)
+	s.primary.checkpoint = func(step string) {
+		if step == "generation-prepared" && fail {
+			// A directory at the destination makes the generation rename fail.
+			if err := os.Mkdir(generationPath, 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if step == "generation-written" {
+			check(r, false)
+			if disable {
+				sourceCommand(t, r.config, true, "", "disable", s.ID)
+			}
+
+			cancel()
+		}
+	}
+	if got := admittedJob(t, r, "interrupted").apply(ctx, forgetNote); got != "committed_reconciliation_pending" || !fail && ctx.Err() == nil {
+		t.Fatalf("missed interruption: %s", got)
+	}
+	if fail {
+		if err := os.Remove(generationPath); err != nil {
+			t.Fatal(err)
+		}
+		check(r, false)
+		return
+	}
 	if disable {
 		next, err := reloadMemory(t.Context(), r.config, r)
 		if err != nil {
 			t.Fatal(err)
 		}
-		check(next)
+		check(next, true)
 		return
 	}
-	check(r)
+	check(r, false)
 	if r.Sources[1].baseline.Load().commit != original {
 		t.Fatal("advanced a retained Secondary")
 	}
-	check(sourceSnapshot(t, r.config))
+	check(sourceSnapshot(t, r.config), false)
 	w, err := s.pending()
 	if err != nil {
 		t.Fatal(err)
