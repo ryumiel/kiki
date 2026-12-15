@@ -1231,6 +1231,48 @@ closes the attachment if a partial frame makes retirement unsafe or Rio's
 settlement receipt fails to arrive. Recovery then authenticates and negotiates
 on a new connection.
 
+### Proposed World Model exchange
+
+The [current DCS relay](#dcs-core-relay) publishes context, dependency
+tokens and dedicated alert observations. A validity revision carries no
+general value set. The following exchange is design guidance for the
+[shared conversation contract](../../contracts/rio-shared-conversation-v1.schema.json).
+No new messages are accepted today.
+
+1. Negotiate a separate versioned optional feature in the protected shared
+   hello on each verified `scoped-relay/1` attachment. Require both peers
+   to select the same supported version and retain the existing grant.
+   Without agreement, send no extension frames and keep existing routes.
+2. Bind the model to the authorized provider, attachment, Core instance,
+   publication ID and revision, Activity, context incarnation and declared
+   coverage. Validate its definition and revision before accepting its
+   initial Snapshot. Until then Rio has no current model values. A new
+   definition or binding retires old state and pending updates.
+3. Replace the complete declared scope atomically on a verified Snapshot.
+   Apply a Delta only to its named definition and exact base state version.
+   Advance to the result version in the same operation. Reject foreign or
+   retired senders before comparing versions. Ignore stale results and
+   duplicates. On a newer Delta with a missing base, suspend that scope
+   and request a fresh Snapshot from its current publisher. Resume only
+   from a complete, current response. Keep the last accepted version as a
+   floor within the publication. Never repair a gap with later Deltas.
+4. Withdrawal, grant loss or disconnect immediately stops dependent use.
+   Discard pending sends and estimates. Even when the mission survives,
+   reconnect negotiates again and starts with a new Snapshot. Silence
+   alone cannot distinguish a stopped publisher from unchanged state.
+   The first profile adds no heartbeat, history replay or inactivity expiry.
+
+A future schema change needs the feature agreement, a definition bound to
+`core_relay_publish_v2` or its successor, closed message alternatives for
+Snapshot, Delta and resynchronization, and direction and identity checks
+for each. Specify coverage and completeness, mission continuity proof,
+field and target keys, clocks, sample proofs, removal and continuity
+markers, version bounds and size limits there. Retain
+`core_relay_observation_validity` for existing read proofs and
+`core_relay_withdraw` for publication retirement. Never attach new values
+to a later token map. See the [shared replay cases](../specs/world-model-observations.md)
+and [consumer boundary](../arch/rio-boundary.md#world-model-consumers).
+
 ### Saved programs
 
 Protected General peers may also negotiate `saved-programs/1` with
