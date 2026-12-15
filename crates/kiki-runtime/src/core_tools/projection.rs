@@ -44,19 +44,34 @@ pub(super) fn page(page: QueryResult, args: &Value) -> Option<Value> {
     if page.error.is_some() {
         return None;
     }
+    // Geometry depends on ownship position. The registered reference sources do not.
+    let references_only = page.status == "unavailable"
+        && args["select"] == "relative_geometry"
+        && page.data.as_ref().is_some_and(|data| {
+            data["kind"] == "navigation"
+                && data["references"]
+                    .as_array()
+                    .is_some_and(|rows| !rows.is_empty())
+        });
     match page.status.as_str() {
+        "unavailable" if references_only => {}
         "unavailable" | "stale" => return Some(result(json!({}), false, page.status == "stale")),
         "ok" | "partial" | "no_match" => {}
         _ => return None,
     }
     let mut data = page.data?;
-    let mut complete =
-        page.status != "partial" && page.omitted_count == 0 && page.next_cursor.is_none();
+    let mut complete = !references_only
+        && page.status != "partial"
+        && page.omitted_count == 0
+        && page.next_cursor.is_none();
     match data["kind"].as_str()? {
         "mission" if data["section"] == "summary" => {
             complete &= ["title", "theatre", "multiplayer"]
                 .iter()
                 .all(|k| !data[*k].is_null());
+        }
+        "navigation" if references_only => {
+            data = json!({"kind":"navigation", "references":data["references"]});
         }
         "navigation" if args["select"] == "ownship" => {
             let own = &data["ownship"];
@@ -99,7 +114,11 @@ pub(super) fn display(data: Value) -> Value {
         .values()
         .filter(|g| available(g))
         .count();
+    let observed_failure = data["tid"]["availability"] == "unavailable"
+        && data["tid"]["capture_sequence"].is_u64()
+        && data["tid"]["observed_at_ms"].is_u64();
     if count == 0
+        && !observed_failure
         && !data
             .as_object()
             .unwrap()
@@ -141,15 +160,31 @@ pub(super) fn navigation(mut data: Value) -> Value {
         "wind_direction",
     ]
     .map(|k| !steering[k].is_null());
+    let mode = ins["tid_mode_availability"] == "available" && ins["tid_mode"].is_string();
+    let tuning = &steering["tacan"];
     let target = match steering["source"].as_str() {
-        Some("dest") => !steering["destination_observed_at_ms"].is_null(),
-        Some("tacan") => !steering["tacan"].is_null(),
+        Some("dest") => {
+            steering["destination_observed_at_ms"].is_number()
+                && steering["destination_selector"].is_string()
+        }
+        Some("tacan") => {
+            tuning["channel"].is_number()
+                && tuning["band"].is_string()
+                && tuning["mode"].is_string()
+        }
         _ => false,
     };
-    let timing = steering["arrival"] == "overhead" || !steering["estimate"].is_null();
-    let complete =
-        numbers.iter().all(|v| *v) && entry && fields.iter().all(|v| *v) && target && timing;
-    if !numbers.contains(&true) && ins["tid_mode_observed_at"].is_null() {
+    let timing = steering["arrival"] == "overhead"
+        || steering["gs"]["value"].as_f64() == Some(0.0)
+        || (steering["source"] == "tacan" && tuning["mode"] == "aa")
+        || steering["estimate"].is_object();
+    let complete = numbers.iter().all(|v| *v)
+        && mode
+        && entry
+        && fields.iter().all(|v| *v)
+        && target
+        && timing;
+    if !numbers.contains(&true) && !mode && ins["tid_mode_observed_at"].is_null() {
         data["ins"] = Value::Null;
     }
     if !entry {
@@ -178,18 +213,60 @@ mod tests {
     }
 
     #[test]
+    fn query_regression_preserves_observed_availability() {
+        let mut value =
+            json!({"wcs":{"availability":"unavailable"},"tid":{"availability":"unavailable"}});
+        assert_eq!(display(value.clone())["status"], "unavailable");
+        value["tid"]["capture_sequence"] = json!(1);
+        value["tid"]["observed_at_ms"] = json!(0);
+        let result = display(value.clone());
+        assert_eq!(result["status"], "partial");
+        assert_eq!(result["data"]["tid"], value["tid"]);
+    }
+
+    #[test]
+    fn query_regression_preserves_verified_references() {
+        let args = json!({"select":"relative_geometry"});
+        let mut input = sample(
+            "unavailable",
+            json!({"kind":"navigation","references":[],"geometry":[]}),
+        );
+        assert_eq!(page(input.clone(), &args).unwrap()["status"], "unavailable");
+        input.limitations.push("missing position".into());
+        input.data.as_mut().unwrap()["references"] = json!([{"id":"sample"}]);
+        let value = page(input.clone(), &args).unwrap();
+        assert_eq!(value["status"], "partial");
+        assert_eq!(value["data"]["references"][0]["id"], "sample");
+        assert_eq!(value["data"]["limitations"][0], "missing position");
+        assert!(value["data"].get("geometry").is_none());
+        input.status = "stale".into();
+        assert_eq!(page(input, &args).unwrap()["status"], "stale");
+    }
+
+    #[test]
     fn query_regression_applies_conditional_fields() {
         let mut data = json!({"ins":{"selector":{"value":0},"ready":{"value":0},"stby":{"value":0}},
             "jester_entry":{"latest_observation":{"observed_at_ms":0}},
             "steering":{"source":"dest","source_observed_at_ms":0,"destination_observed_at_ms":0,
-                "distance":0,"tas":0,"gs":0,"wind_speed":0,"wind_direction":0,"arrival":"overhead"}});
+                "distance":{"value":0},"tas":{"value":0},"gs":{"value":1},"wind_speed":{"value":0},"wind_direction":{"value":0},"arrival":"overhead"}});
+        assert_eq!(navigation(data.clone())["status"], "partial");
+        data["ins"]["tid_mode"] = json!("IN");
+        data["ins"]["tid_mode_availability"] = json!("available");
+        data["steering"]["destination_selector"] = json!("MAN");
         assert_eq!(navigation(data.clone())["status"], "current");
         data["steering"]["source"] = json!("tacan");
         data["steering"]["destination_observed_at_ms"] = Value::Null;
         assert_eq!(navigation(data.clone())["status"], "partial");
-        data["steering"]["tacan"] = json!({"observed_at_ms":0});
+        data["steering"]["tacan"] = json!({"observed_at_ms":0,"channel":1,"band":"X","mode":"tr"});
         assert_eq!(navigation(data.clone())["status"], "current");
         data["steering"]["arrival"] = json!("nearby");
+        assert_eq!(navigation(data.clone())["status"], "partial");
+        data["steering"]["gs"]["value"] = json!(0);
+        assert_eq!(navigation(data.clone())["status"], "current");
+        data["steering"]["gs"]["value"] = json!(1);
+        data["steering"]["tacan"]["mode"] = json!("aa");
+        assert_eq!(navigation(data.clone())["status"], "current");
+        data["steering"]["tacan"]["band"] = Value::Null;
         assert_eq!(navigation(data)["status"], "partial");
     }
 
