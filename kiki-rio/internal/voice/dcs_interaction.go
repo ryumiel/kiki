@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
@@ -90,11 +91,11 @@ func (t *dcsTurn) prepareWrite() error {
 	return nil
 }
 
-func (t *dcsTurn) resultScope(call dcsToolCall) turnResultScope {
-	if t.route == nil && (call.publicationTool == nil || call.publicationTool.device != nil) {
+func (t *dcsTurn) resultScope(call calls.Call) turnResultScope {
+	if entry := t.published(call.Name); t.route == nil && (entry == nil || entry.device != nil) {
 		return unscopedResult
 	}
-	if call.readOnly() || t.isTurnLocalRead(&call) {
+	if t.readOnly(call.Name) || t.isTurnLocalRead(&call) {
 		return scopedReadResult
 	}
 	return scopedActionResult
@@ -107,7 +108,7 @@ func (t *dcsTurn) canContinue(result object, sequence uint8) bool {
 	return result["reason"] != "read_budget_exceeded" && sequence < maxOwnedReadProposals
 }
 
-func (t *dcsTurn) prepareResult(call dcsToolCall, result object) (object, error) {
+func (t *dcsTurn) prepareResult(call calls.Call, result object) (object, error) {
 	result = t.currentResult(call, result)
 	switch result["reason"] {
 	case "context_changed":
@@ -122,11 +123,11 @@ func (t *dcsTurn) claimResult() bool {
 	return t.resultDispatch.start()
 }
 
-func (t *dcsTurn) discardResultHistory(call dcsToolCall) bool {
-	return call.readOnly() || t.isTurnLocalRead(&call) || call.publicationTool == nil && !t.dispatch.started() && t.ctx.Err() != nil
+func (t *dcsTurn) discardResultHistory(call calls.Call) bool {
+	return t.readOnly(call.Name) || t.isTurnLocalRead(&call) || t.published(call.Name) == nil && !t.dispatch.started() && t.ctx.Err() != nil
 }
 
-func (t *dcsTurn) bindCall(call *dcsToolCall) bool {
+func (t *dcsTurn) bindCall(call *calls.Call) bool {
 	if t.base != nil {
 		return t.base.general && t.catalog != nil && t.base.author.active() && t.baseSpeakerActive() && t.catalog.bind(call)
 	}
@@ -136,24 +137,21 @@ func (t *dcsTurn) bindCall(call *dcsToolCall) bool {
 	return t.deferDirectBind || t.bindCoreDescriptor(call)
 }
 
-func (t *dcsTurn) classifyCall(call *dcsToolCall) {
-	t.bindCoreDescriptor(call)
+func (t *dcsTurn) isTurnLocalRead(call *calls.Call) bool {
+	entry := t.published(call.Name)
+	return entry != nil && (t.readOnly(call.Name) || entry.readContinuation)
 }
 
-func (t *dcsTurn) isTurnLocalRead(call *dcsToolCall) bool {
-	return call.publicationTool != nil && (call.readOnly() || call.publicationTool.readContinuation)
-}
-
-func (t *dcsTurn) allowsFollowupRead(call *dcsToolCall) bool {
+func (t *dcsTurn) allowsFollowupRead(call *calls.Call) bool {
 	if t == nil {
 		return false
 	}
 	if t.catalog != nil {
 		entry := t.catalog.byName[call.Name]
-		return entry != nil && entry == call.publicationTool && entry.device == nil &&
-			(call.readOnly() || entry.readContinuation)
+		return entry != nil && entry.device == nil &&
+			(t.readOnly(call.Name) || entry.readContinuation)
 	}
-	return call.readOnly() && t.route != nil && t.core.AllowsFollowupRead()
+	return t.readOnly(call.Name) && t.route != nil && t.core.AllowsFollowupRead()
 }
 
 func (t *dcsTurn) availableTools(followup, readFollowup bool) []object {

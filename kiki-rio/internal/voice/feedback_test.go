@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 )
 
 func (p capabilityFixtureConn) PairingFeedbackEnrollment() ([32]byte, <-chan struct{}) {
@@ -1155,13 +1157,13 @@ func TestFeedbackLateVoiceClarification(t *testing.T) {
 	a := s.admitVoiceReport(p, op, 1, "first")
 	s.handleFeedback(p, object{"type": "feedback_submit", "intent_id": newConversationID(), "request_id": 2, "title": "Window", "observation": "No contents."})
 	<-s.feedbackJobs
-	r := s.reportProblem(a, &dcsToolCall{Name: reportProblemName, Arguments: "{}"})
+	r := s.reportProblem(a, &calls.Call{Name: reportProblemName, Arguments: "{}"})
 	if r["result"] == "needs_observation" || result["result"] == "needs_observation" || s.admitVoiceReport(p, op, 2, "next").pending != nil {
 		t.Fatal("revived retired clarification")
 	}
 
 	first := s.admitVoiceReport(p, op, 3, "request")
-	s.reportProblem(first, &dcsToolCall{Name: reportProblemName, Arguments: "{}"})
+	s.reportProblem(first, &calls.Call{Name: reportProblemName, Arguments: "{}"})
 	answer := s.admitVoiceReport(p, op, 4, "answer")
 	if answer.pending == nil {
 		t.Fatal("missing pending report")
@@ -1169,7 +1171,7 @@ func TestFeedbackLateVoiceClarification(t *testing.T) {
 	s.handleFeedback(p, object{"type": "feedback_submit", "intent_id": newConversationID(), "request_id": 3, "title": "Another report", "observation": "No audio."})
 	<-s.feedbackJobs
 	result = nil
-	r = s.reportProblem(answer, &dcsToolCall{Name: reportProblemName, Arguments: `{"continuation":true,"observation":"Blank page."}`})
+	r = s.reportProblem(answer, &calls.Call{Name: reportProblemName, Arguments: `{"continuation":true,"observation":"Blank page."}`})
 	if len(s.feedbackJobs) != 0 || result["reason"] != "unavailable" || r["result"] == "pending" {
 		t.Fatal("saved retired voice continuation", r, result)
 	}
@@ -1188,7 +1190,7 @@ func TestFeedbackQueuedActivityChange(t *testing.T) {
 				s.activities.selection.core.enrollment = revoked
 			}
 			a := s.admitVoiceReport(p, op, 1, "committed")
-			r := s.reportProblem(a, &dcsToolCall{Name: reportProblemName, Arguments: "{\"observation\":\"Blank page.\"}"})
+			r := s.reportProblem(a, &calls.Call{Name: reportProblemName, Arguments: "{\"observation\":\"Blank page.\"}"})
 			if r["result"] != "pending" {
 				t.Fatal(r)
 			}
@@ -1234,8 +1236,8 @@ func TestFeedbackAdmissionLifetime(t *testing.T) {
 			case "expired":
 				s.shared.restart()
 			}
-			s.reportProblem(a, &dcsToolCall{Name: reportProblemName, Arguments: "{\"observation\":\"화면이 멈춤\"}"})
-			s.reportProblem(a, &dcsToolCall{Name: reportProblemName, Arguments: "{\"observation\":\"화면이 멈춤\"}"})
+			s.reportProblem(a, &calls.Call{Name: reportProblemName, Arguments: "{\"observation\":\"화면이 멈춤\"}"})
+			s.reportProblem(a, &calls.Call{Name: reportProblemName, Arguments: "{\"observation\":\"화면이 멈춤\"}"})
 			if scenario == "queued restart" {
 				p.feedback.restart()
 			}
@@ -1308,7 +1310,7 @@ func TestFeedbackVoiceCallBoundsAndContinuation(t *testing.T) {
 	s.shared.open()
 	call := func(n int, raw string) string {
 		a := s.admitVoiceReport(p, op, n, "item")
-		return s.reportProblem(a, &dcsToolCall{Name: reportProblemName, Arguments: raw})["result"].(string)
+		return s.reportProblem(a, &calls.Call{Name: reportProblemName, Arguments: raw})["result"].(string)
 	}
 	for _, args := range []string{"null", "{\"observation\":5}", "{\"observation\":\" \"}", "{\"observation\":\"A\",\"path\":\"folder\"}", "{\"observation\":\"A\",\"observation\":\"B\"}", "{\"continuation\":true,\"observation\":\"A\"}", "{\"observation\":\"\\ud800\"}"} {
 		if got := call(1, args); got != "invalid" {

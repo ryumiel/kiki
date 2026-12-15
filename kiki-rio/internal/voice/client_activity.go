@@ -9,6 +9,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
@@ -379,21 +380,20 @@ func (t *clientActivityTurn) prepareWrite() error {
 	}
 	return nil
 }
-func (*clientActivityTurn) resultScope(dcsToolCall) turnResultScope { return unscopedResult }
-func (*clientActivityTurn) canContinue(object, uint8) bool          { return false }
-func (t *clientActivityTurn) prepareResult(_ dcsToolCall, result object) (object, error) {
+func (*clientActivityTurn) resultScope(calls.Call) turnResultScope { return unscopedResult }
+func (*clientActivityTurn) canContinue(object, uint8) bool         { return false }
+func (t *clientActivityTurn) prepareResult(_ calls.Call, result object) (object, error) {
 	return result, nil
 }
-func (t *clientActivityTurn) claimResult() bool                   { return t.claim(t.resultDispatch.start) }
-func (*clientActivityTurn) discardResultHistory(dcsToolCall) bool { return true }
-func (t *clientActivityTurn) bindCall(call *dcsToolCall) bool {
+func (t *clientActivityTurn) claimResult() bool                  { return t.claim(t.resultDispatch.start) }
+func (*clientActivityTurn) discardResultHistory(calls.Call) bool { return true }
+func (t *clientActivityTurn) bindCall(call *calls.Call) bool {
 	_, ok := t.activity.definition.tools[call.Name]
 	return ok
 }
-func (*clientActivityTurn) classifyCall(*dcsToolCall)            {}
-func (*clientActivityTurn) allowsFollowupRead(*dcsToolCall) bool { return false }
-func (*clientActivityTurn) hasOwnedRead(dcsToolCall) bool        { return false }
-func (*clientActivityTurn) isTurnLocalRead(*dcsToolCall) bool    { return true }
+func (*clientActivityTurn) allowsFollowupRead(*calls.Call) bool { return false }
+func (*clientActivityTurn) hasOwnedRead(calls.Call) bool        { return false }
+func (*clientActivityTurn) isTurnLocalRead(*calls.Call) bool    { return true }
 func (t *clientActivityTurn) observationCurrent() bool {
 	return t.claim(func() bool { return true })
 }
@@ -449,7 +449,7 @@ func (s *voiceService) runClientActivityTask(p *voiceAttachment, a *clientActivi
 	return "pending"
 }
 
-func (s *voiceService) admitClientActivityTool(g *generation, tool *dcsToolCall) {
+func (s *voiceService) admitClientActivityTool(g *generation, tool *calls.Call) {
 	if g.progress.part.item != "" || g.progress.terminal || !g.tools.admit(tool, nil, false) {
 		s.lose()
 		return
@@ -463,7 +463,7 @@ func (s *voiceService) admitClientActivityTool(g *generation, tool *dcsToolCall)
 		args = nil
 	}
 	finish := func(result, reason string, output object) {
-		if !g.tools.settle(tool) || s.operation != op || s.generation != g || g.retired || g.epoch.revoked.Load() || turn.ctx.Err() != nil {
+		if !g.tools.Settle(tool) || s.operation != op || s.generation != g || g.retired || g.epoch.revoked.Load() || turn.ctx.Err() != nil {
 			return
 		}
 		body := object{"result": result, "reason": reason}
@@ -497,13 +497,13 @@ func (s *voiceService) submitDeterministicActivity(op *voiceOperation, g *genera
 		s.submitDeterministicReply(op, g, pcm)
 		return
 	}
-	call := &dcsToolCall{Name: turn.tools[0]["name"].(string)}
+	call := &calls.Call{Name: turn.tools[0]["name"].(string)}
 	if !g.tools.admit(call, nil, false) {
 		return
 	}
 	selected := turn.activity.definition.tools[call.Name]
 	finish := func(_, _ string, _ object) {
-		if g.tools.settle(call) && s.operation == op && s.generation == g && !g.retired && !g.epoch.revoked.Load() {
+		if g.tools.Settle(call) && s.operation == op && s.generation == g && !g.retired && !g.epoch.revoked.Load() {
 			s.submitDeterministicReply(op, g, pcm)
 		}
 	}

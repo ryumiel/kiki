@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
@@ -98,28 +99,28 @@ func TestManualCoreCatalogReadsAndWithdrawal(t *testing.T) {
 	if len(tools) != 2 || tools[0]["name"] != "query_flight_state" || tools[1]["name"] != "query_mission" {
 		t.Fatalf("manual catalog: %v", tools)
 	}
-	read := dcsToolCall{Name: "query_flight_state", Arguments: "{}", CallID: "flight"}
+	read := calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "flight"}
 	if got := turn.currentResult(read, turn.handle(ctx, read)); !reflect.DeepEqual(got, flight) {
 		t.Fatalf("flight result differs from Core: %v", got)
 	}
-	missionCall := dcsToolCall{Name: "query_mission", Arguments: `{"section":"summary","cursor":null}`, CallID: "mission"}
+	missionCall := calls.Call{Name: "query_mission", Arguments: `{"section":"summary","cursor":null}`, CallID: "mission"}
 	if got := turn.currentResult(missionCall, turn.handle(ctx, missionCall)); !reflect.DeepEqual(got, missionResult) {
 		t.Fatalf("mission result differs from Core: %v", got)
 	}
-	action := dcsToolCall{Name: "execute_jester", Arguments: `{"intent":"JESTER.NAV_WPT_NEXT"}`, CallID: "mutation"}
+	action := calls.Call{Name: "execute_jester", Arguments: `{"intent":"JESTER.NAV_WPT_NEXT"}`, CallID: "mutation"}
 	if got := turn.handle(ctx, action); got["outcome"] != "rejected" || posts.Load() != 2 {
 		t.Fatalf("unauthorized mutation sent: %v, posts=%d", got, posts.Load())
 	}
 
-	pending := turn.handle(ctx, dcsToolCall{Name: "query_flight_state", Arguments: "{}", CallID: "withdraw-source"})
+	pending := turn.handle(ctx, calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "withdraw-source"})
 	sourceLost.Store(true)
-	if got := turn.currentResult(dcsToolCall{Name: "query_flight_state", Arguments: "{}", CallID: "withdraw-source"}, pending); got["status"] == "current" {
+	if got := turn.currentResult(calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "withdraw-source"}, pending); got["status"] == "current" {
 		t.Fatalf("stale observation delivered: %v", got)
 	}
 	sourceLost.Store(false)
-	pending = turn.handle(ctx, dcsToolCall{Name: "query_flight_state", Arguments: "{}", CallID: "withdraw-player"})
+	pending = turn.handle(ctx, calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "withdraw-player"})
 	bindingChanged.Store(true)
-	if got := turn.currentResult(dcsToolCall{Name: "query_flight_state", Arguments: "{}", CallID: "withdraw-player"}, pending); got["status"] == "current" {
+	if got := turn.currentResult(calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "withdraw-player"}, pending); got["status"] == "current" {
 		t.Fatalf("old player observation delivered: %v", got)
 	}
 }
@@ -150,7 +151,7 @@ func TestManualCoreCatalogMissingFailsClosed(t *testing.T) {
 	if tools := turn.availableTools(false, false); len(tools) != 0 {
 		t.Fatalf("legacy tools offered: %v", tools)
 	}
-	call := dcsToolCall{Name: "query_flight_state", Arguments: "{}", CallID: "missing"}
+	call := calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "missing"}
 	if got := turn.handle(ctx, call); got["reason"] != "core_catalog_unavailable" || posts.Load() != 0 {
 		t.Fatalf("missing catalog was not fail-closed: %v", got)
 	}
@@ -184,7 +185,7 @@ func TestManualNativeCoreReadsMatchActualResults(t *testing.T) {
 		{"query_mission", `{"section":"summary","cursor":null}`, object{"section": "summary", "cursor": nil}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			call := dcsToolCall{Name: c.name, Arguments: c.args, CallID: c.name}
+			call := calls.Call{Name: c.name, Arguments: c.args, CallID: c.name}
 			got := turn.currentResult(call, turn.handle(ctx, call))
 			var expected object
 			err := route.readJSON(ctx, "/v1/tools/call", object{"name": c.name, "arguments": c.arguments, "binding": fixtureCoreTurn(turn).Catalog.Load().Binding}, 128<<10, &expected)

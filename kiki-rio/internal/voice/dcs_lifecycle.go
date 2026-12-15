@@ -218,7 +218,7 @@ func (s *voiceService) publishDCSHealth() {
 
 func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 	g := event.generation
-	if !g.tools.settle(event.call) {
+	if !g.tools.Settle(event.call) {
 		return
 	}
 	s.applyDCSToolResult(event)
@@ -228,13 +228,14 @@ func (s *voiceService) onDCSToolResult(event dcsToolResult) {
 func (s *voiceService) applyDCSToolResult(event dcsToolResult) {
 	s.settleDCSOutcome(event)
 	g, op := event.generation, event.operation
-	defer op.finishApplicationTool(event.call)
+	defer op.finishApplicationTool(g.applicationCall)
+	published := g.dcs.published(event.call.Name)
 	if s.operation != op || g.dcs.actionAuthorityRevoked() {
 		return
 	}
-	nativeRecords := g.dcs.catalog != nil && g.dcs.catalog.moduleOwnsNotes && event.call.publicationTool != nil
-	if g.dcs.missionEpoch == op.dcsMissionEpoch && !nativeRecords && op.application != nil && op.application.AcceptsToolResult(event.call) {
-		op.application.ApplyToolResult(event.call, event.result)
+	nativeRecords := g.dcs.catalog != nil && g.dcs.catalog.moduleOwnsNotes && published != nil
+	if g.dcs.missionEpoch == op.dcsMissionEpoch && !nativeRecords && op.application != nil && g.applicationCall != nil && op.application.AcceptsToolResult(g.applicationCall) {
+		op.application.ApplyToolResult(g.applicationCall, event.result)
 	}
 
 	if event.result["reason"] == "context_changed" {
@@ -249,14 +250,14 @@ func (s *voiceService) applyDCSToolResult(event dcsToolResult) {
 		return
 	}
 	if s.generation == g && !g.retired && s.current == g.origin && g.origin.epoch == g.epoch && g.origin.ready {
-		if nativeRecords && g.activityCore != nil && event.call.publicationTool != nil {
-			id, _ := event.call.publicationTool.descriptor["id"].(string)
+		if nativeRecords && g.activityCore != nil && published != nil {
+			id, _ := published.descriptor["id"].(string)
 			_, module := g.activityCore.moduleTools[id]
 			if data, ok := event.result["data"].(object); module && ok && s.finishQuietConversationTool(g, event.call, data) {
 				return
 			}
 		}
-		if entry := event.call.publicationTool; entry != nil && g.dcs.isTurnLocalRead(event.call) && event.result["data"] != nil {
+		if entry := published; entry != nil && g.dcs.isTurnLocalRead(event.call) && event.result["data"] != nil {
 			if entry.device != nil {
 				g.coreRelaySpeech = coreRelayReadSpeech{device: entry.device}
 			} else {
@@ -269,7 +270,7 @@ func (s *voiceService) applyDCSToolResult(event dcsToolResult) {
 		op.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 			dispatch:         g.createDispatch, route: g.dcs.providerRoute(), tool: event.call, toolResult: event.result,
-			dcsResultSequence: g.tools.count,
+			dcsResultSequence: g.tools.Count(),
 		}
 	}
 }

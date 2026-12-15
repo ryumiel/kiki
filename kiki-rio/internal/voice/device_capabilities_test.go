@@ -78,7 +78,7 @@ func TestDeviceClockCancelledTerminalDoesNotYieldInvocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	fact := providerFact{response: "cancelled"}
-	if !decodeDeviceClockTerminal(raw, &fact) || fact.kind != factTerminal || !fact.cancelled || fact.clockCall != "" {
+	if !decodeDeviceClockTerminal(raw, &fact) || fact.kind != factTerminal || !fact.cancelled || fact.tool != nil {
 		t.Fatalf("cancelled clock call must not execute: %+v", fact)
 	}
 }

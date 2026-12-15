@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"slices"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 )
 
 const deviceClockCapability = "read_device_clock"
@@ -99,7 +101,8 @@ func decodeDeviceClockTerminal(raw []byte, f *providerFact) bool {
 	if cancelled {
 		f.kind, f.cancelled = factTerminal, true
 	} else {
-		f.kind, f.item, f.clockCall = factDeviceClock, item.ID, item.CallID
+		f.kind, f.item = factDeviceClock, item.ID
+		f.tool = &calls.Call{ItemID: item.ID, CallID: item.CallID, Name: item.Name, Arguments: item.Arguments}
 	}
 	return true
 }
@@ -111,8 +114,8 @@ type realtimeToolReply struct {
 	output      object
 }
 
-func (s *voiceService) dispatchDeviceClock(g *generation, callID string) {
-	if g.progress.terminal || g.base == nil && g.clock.publication == nil || !g.tools.startClock(callID) {
+func (s *voiceService) dispatchDeviceClock(g *generation, call *calls.Call) {
+	if g.progress.terminal || g.base == nil && g.clock.publication == nil || !g.tools.startClock(call) {
 		return
 	}
 	// This provider response is already complete. If the capture retires
@@ -122,7 +125,7 @@ func (s *voiceService) dispatchDeviceClock(g *generation, callID string) {
 	answer := func(result string, output object) {
 		p := g.origin
 		_, attached := s.peers[p]
-		if !g.tools.settleClock(callID) || !attached || s.operation == nil || s.generation != g || g.retired || s.current != p || p.epoch != g.epoch {
+		if !g.tools.settleClock(call) || !attached || s.operation == nil || s.generation != g || g.retired || s.current != p || p.epoch != g.epoch {
 			return
 		}
 		response := object{"result": result}
@@ -134,7 +137,7 @@ func (s *voiceService) dispatchDeviceClock(g *generation, callID string) {
 			g.coreRelaySpeech = coreRelayReadSpeech{device: g.clock.publication}
 			response["local_time"] = output["local_time"]
 		}
-		toolReply := &realtimeToolReply{callID: callID, output: response, turnLocalID: dcsResultItemID(g.token)}
+		toolReply := &realtimeToolReply{callID: call.Native().Call, output: response, turnLocalID: dcsResultItemID(g.token)}
 		action := providerAction{
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 			dispatch:         g.createDispatch, route: g.dcs.providerRoute(),

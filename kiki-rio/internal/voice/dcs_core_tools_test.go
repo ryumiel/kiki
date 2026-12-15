@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 )
 
 func TestOwnedDCSUsesCoreCatalogAndCallsOnce(t *testing.T) {
@@ -85,7 +87,7 @@ func TestOwnedDCSUsesCoreCatalogAndCallsOnce(t *testing.T) {
 	if tools := turn.availableTools(true, true); len(tools) != 1 || tools[0]["name"] != "query_flight_state" {
 		t.Fatalf("follow-up did not restrict Core catalog to reads: %v", tools)
 	}
-	read := dcsToolCall{Name: "query_flight_state", Arguments: "{}", CallID: "read-1"}
+	read := calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "read-1"}
 	result := turn.currentResult(read, turn.handle(ctx, read))
 	if result["status"] != "current" || result["readings"].(map[string]any)["altitude_ft"] != float64(0) {
 		t.Fatalf("Core result was reshaped: %v", result)
@@ -93,7 +95,7 @@ func TestOwnedDCSUsesCoreCatalogAndCallsOnce(t *testing.T) {
 	if cached := turn.handle(ctx, read); cached["status"] != "current" || posts.Load() != 1 {
 		t.Fatalf("cached read was resent: %v", cached)
 	}
-	action := dcsToolCall{Name: "execute_jester", Arguments: `{"intent":"JESTER.NAV_WPT_NEXT"}`, CallID: "action-1"}
+	action := calls.Call{Name: "execute_jester", Arguments: `{"intent":"JESTER.NAV_WPT_NEXT"}`, CallID: "action-1"}
 	if got := turn.handle(ctx, action); got["outcome"] != "executed" || posts.Load() != 2 {
 		t.Fatalf("action result differs from Core: %v", got)
 	}
@@ -161,7 +163,7 @@ func TestCoreReadRequiresValidObservationAndKeepsUnavailableData(t *testing.T) {
 			turn := &dcsTurn{core: &fixtureDirectTurn{}, route: route, ctx: ctx}
 			fixtureCoreTurn(turn).Baseline.Store(&baseline)
 			fixtureCoreTurn(turn).Catalog.Store(&ownedCoreCatalog{Tools: []object{{"id": "query_flight_state", "readOnly": true}}})
-			call := dcsToolCall{Name: "query_flight_state", Arguments: "{}", CallID: "read"}
+			call := calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "read"}
 			result := turn.currentResult(call, turn.handle(ctx, call))
 			if tc.want == "" {
 				expected := "core_observation_unavailable"
@@ -183,13 +185,13 @@ func TestFailedProofDoesNotFenceNextTurn(t *testing.T) {
 	baseline := coreContext{Binding: coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1},
 		ObservationValidity: map[string]string{"source": "v1"}}
 	baseline.Lifecycle.Status = "active"
-	var calls atomic.Int32
+	var requests atomic.Int32
 	core := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/context/snapshot" {
 			_ = json.NewEncoder(w).Encode(baseline)
 			return
 		}
-		if calls.Add(1) == 1 {
+		if requests.Add(1) == 1 {
 			_ = json.NewEncoder(w).Encode(object{"data": object{"status": "current"}})
 			return
 		}
@@ -210,7 +212,7 @@ func TestFailedProofDoesNotFenceNextTurn(t *testing.T) {
 		fixtureCoreTurn(turn).Catalog.Store(&ownedCoreCatalog{Tools: []object{{"id": "query_flight_state", "readOnly": true}}})
 		return turn
 	}
-	call := dcsToolCall{Name: "query_flight_state", Arguments: "{}", CallID: "read"}
+	call := calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "read"}
 	old := newTurn()
 	result := old.currentResult(call, old.handle(ctx, call))
 	if result["reason"] != "core_observation_unavailable" {
@@ -218,14 +220,14 @@ func TestFailedProofDoesNotFenceNextTurn(t *testing.T) {
 	}
 	op := &voiceOperation{dcsCurrent: &baseline, dcsLast: &baseline}
 	s := &voiceService{operation: op}
-	s.onDCSToolResult(dcsToolResult{operation: op, generation: &generation{dcs: old, retired: true, tools: toolInvocations{active: &call, retired: true}}, call: &call, result: result})
+	s.onDCSToolResult(dcsToolResult{operation: op, generation: &generation{dcs: old, retired: true, tools: retiredTools(&call)}, call: &call, result: result})
 	if op.dcsFenced != nil || op.dcsCurrent != &baseline {
 		t.Fatal("malformed proof fenced the current flight")
 	}
 	next := newTurn()
 	result = next.currentResult(call, next.handle(ctx, call))
-	if result["status"] != "current" || calls.Load() != 2 {
-		t.Fatalf("subsequent same-flight read failed: %v, calls=%d", result, calls.Load())
+	if result["status"] != "current" || requests.Load() != 2 {
+		t.Fatalf("subsequent same-flight read failed: %v, calls=%d", result, requests.Load())
 	}
 }
 
@@ -244,7 +246,8 @@ func TestWithdrawnProofRetiresTurnWithoutFencingFlight(t *testing.T) {
 	}
 	turn := &dcsTurn{core: &fixtureDirectTurn{}, route: route, ctx: context.Background()}
 	fixtureCoreTurn(turn).Baseline.Store(current)
-	call := dcsToolCall{Name: "query_flight_state", coreDescriptor: object{"readOnly": true}}
+	fixtureCoreTurn(turn).Catalog.Store(&ownedCoreCatalog{Tools: []object{{"id": "query_flight_state", "readOnly": true}}})
+	call := calls.Call{Name: "query_flight_state"}
 	pending := &dcsObservation{Proof: observationProof{Binding: binding, Scopes: map[string]string{"source": "v1"}}}
 	if result := turn.qualifyResult(context.Background(), call, object{"status": "current"}, pending); result["reason"] != "observation_withdrawn" {
 		t.Fatalf("changed token was not withdrawn: %v", result)
@@ -335,7 +338,7 @@ func TestOwnedCoreMutationLostReplyIsUnknownAndNotRetried(t *testing.T) {
 	if err := turn.loadCoreCatalog(ctx, baseline); err != nil {
 		t.Fatal(err)
 	}
-	action := dcsToolCall{Name: "execute_jester", Arguments: `{"intent":"JESTER.NAV_WPT_NEXT"}`, CallID: "action-1"}
+	action := calls.Call{Name: "execute_jester", Arguments: `{"intent":"JESTER.NAV_WPT_NEXT"}`, CallID: "action-1"}
 	result := turn.handle(ctx, action)
 	if result["outcome"] != "unknown" || result["reason"] != "core_response_unconfirmed" || result["trace_id"] == "" || posts.Load() != 1 {
 		t.Fatalf("lost reply was not reported as an unknown single dispatch: %v, posts=%d", result, posts.Load())
@@ -350,7 +353,7 @@ func TestSupervisedMissingCatalogNeverFallsBack(t *testing.T) {
 	defer cancel()
 	turn := &dcsTurn{core: &fixtureDirectTurn{}, ctx: ctx, route: &DCSRoute{supervised: true}, attachment: &integrationDCSConn{ctx: ctx}, actions: true}
 	fixtureCoreTurn(turn).Baseline.Store(&baseline)
-	call := dcsToolCall{Name: "execute_jester", Arguments: `{"intent":"JESTER.NAV_WPT_NEXT"}`, CallID: "action"}
+	call := calls.Call{Name: "execute_jester", Arguments: `{"intent":"JESTER.NAV_WPT_NEXT"}`, CallID: "action"}
 	if tools := turn.availableTools(false, false); len(tools) != 0 {
 		t.Fatalf("offered legacy tools without a Core catalog: %v", tools)
 	}
@@ -392,12 +395,12 @@ func TestOwnedCoreNativeCatalogPublishesMissionTime(t *testing.T) {
 	if !found {
 		t.Fatalf("Core catalog did not publish mission clock: %v", turn.availableTools(false, false))
 	}
-	call := dcsToolCall{Name: "query_mission_time", Arguments: "{}", CallID: "clock"}
+	call := calls.Call{Name: "query_mission_time", Arguments: "{}", CallID: "clock"}
 	result := turn.currentResult(call, turn.handle(ctx, call))
 	if result["status"] == nil || result["outcome"] != nil {
 		t.Fatalf("native Core clock result not preserved: %v", result)
 	}
-	call = dcsToolCall{Name: "query_navigation", Arguments: `{"select":"ownship","reference_ids":[]}`, CallID: "nav"}
+	call = calls.Call{Name: "query_navigation", Arguments: `{"select":"ownship","reference_ids":[]}`, CallID: "nav"}
 	result = turn.currentResult(call, turn.handle(ctx, call))
 	if result["status"] != "unavailable" || result["data"] == nil || result["outcome"] != nil {
 		t.Fatalf("missing navigation evidence lost its Core result: %v", result)
@@ -407,7 +410,7 @@ func TestOwnedCoreNativeCatalogPublishesMissionTime(t *testing.T) {
 func TestCoreToolOutcomeRetainsIntentAndBlockedReason(t *testing.T) {
 	service := &voiceService{}
 	operation := &voiceOperation{state: conversation{id: "fixture-operation"}}
-	call := &dcsToolCall{Arguments: `{"intent":"JESTER.NAV_WPT_NEXT"}`}
+	call := &calls.Call{Arguments: `{"intent":"JESTER.NAV_WPT_NEXT"}`}
 	service.settleDCSOutcome(dcsToolResult{operation: operation, call: call, result: object{
 		"trace_id": "fixture-trace", "outcome": "blocked", "executed": false, "blocked_reason": "CONTEXT_CHANGED",
 	}})
@@ -456,7 +459,7 @@ func TestCoreToolConflictPreservesRejectionReason(t *testing.T) {
 			if err := turn.loadCoreCatalog(ctx, baseline); err != nil {
 				t.Fatal(err)
 			}
-			call := dcsToolCall{Name: "execute_jester", Arguments: `{"intent":"JESTER.NAV_WPT_NEXT"}`, CallID: "action"}
+			call := calls.Call{Name: "execute_jester", Arguments: `{"intent":"JESTER.NAV_WPT_NEXT"}`, CallID: "action"}
 			if result := turn.handle(ctx, call); result["reason"] != scenario.want {
 				t.Fatalf("lost Core rejection reason: %v", result)
 			}

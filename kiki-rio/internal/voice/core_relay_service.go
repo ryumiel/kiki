@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 )
 
@@ -501,25 +502,26 @@ func (s *voiceService) bindActivityGeneration(g *generation, p *voiceAttachment)
 	}
 }
 
-func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, call *dcsToolCall, reserved bool) {
+func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, call *calls.Call, reserved bool) {
+	registered := g.dcs.published(call.Name)
 	trace := newConversationID()
 	finish := func(result string, output object) {
-		if !g.tools.settle(call) {
+		if !g.tools.Settle(call) {
 			return
 		}
-		if call.reservesOutcome(g.dcs) && (result == "executed" || result == "unknown") {
+		if g.dcs.reservesOutcome(call) && (result == "executed" || result == "unknown") {
 			g.publishedActionSettled = true
 		}
 		family := "core_relay_"
-		if call.publicationTool != nil && call.publicationTool.device != nil {
+		if registered != nil && registered.device != nil {
 			family = "device_"
 		}
 		wire := dcsOutcome(result, family+result)
-		if call.publicationTool != nil && call.publicationTool.device == nil {
-			wire["trace_id"], wire["intent"] = trace, call.publicationTool.descriptor["id"]
+		if registered != nil && registered.device == nil {
+			wire["trace_id"], wire["intent"] = trace, registered.descriptor["id"]
 		}
 		if output != nil {
-			if call.publicationTool != nil && call.publicationTool.device == nil && call.readOnly() {
+			if registered != nil && registered.device == nil && g.dcs.readOnly(call.Name) {
 				proof, validProof := decodeRelayProof(output["observation"])
 				var binding *relayAdmission
 				if g.activityCore != nil {
@@ -535,10 +537,10 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 					output = data
 				}
 			}
-			if output != nil && call.publicationTool != nil && call.publicationTool.device == nil && g.activityCore != nil {
+			if output != nil && registered != nil && registered.device == nil && g.activityCore != nil {
 				if project := g.activityCore.payload.Result; project != nil {
-					output = project(call.publicationTool.descriptor, wire, output)
-				} else if !call.readOnly() {
+					output = project(registered.descriptor, wire, output)
+				} else if !g.dcs.readOnly(call.Name) {
 					projectRelayEffect(wire, output)
 				}
 			}
@@ -548,9 +550,9 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 		}
 		event := dcsToolResult{operation: op, generation: g, call: call, result: wire, reserved: reserved}
 		_, originAttached := s.peers[g.origin]
-		publicationRetired := call.publicationTool != nil && (call.publicationTool.device != nil && call.publicationTool.device.peer.publication != call.publicationTool.device || call.publicationTool.device == nil && g.activityCore != nil && g.activityCore.state.current.id != g.activityPublication)
+		publicationRetired := registered != nil && (registered.device != nil && registered.device.peer.publication != registered.device || registered.device == nil && g.activityCore != nil && g.activityCore.state.current.id != g.activityPublication)
 		if !originAttached || publicationRetired || g.activityRevision != s.activities.selectionRevision {
-			op.finishApplicationTool(call)
+			op.finishApplicationTool(g.applicationCall)
 			s.settleDCSOutcome(event)
 			if s.operation == op && s.generation == g {
 				s.finishGeneration()
@@ -559,9 +561,9 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 		}
 		s.applyDCSToolResult(event)
 	}
-	registered := call.publicationTool
+
 	var args object
-	if registered == nil || s.current != g.origin || g.origin.epoch != g.epoch || g.activityRevision != s.activities.selectionRevision || g.dcs.catalog.byName[call.Name] != registered || !uniqueCapabilityFields([]byte(call.Arguments)) || json.Unmarshal([]byte(call.Arguments), &args) != nil {
+	if registered == nil || s.current != g.origin || g.origin.epoch != g.epoch || g.activityRevision != s.activities.selectionRevision || !uniqueCapabilityFields([]byte(call.Arguments)) || json.Unmarshal([]byte(call.Arguments), &args) != nil {
 		finish("rejected", nil)
 		return
 	}
@@ -576,7 +578,7 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 			return
 		}
 		if routeByName && (s.pilot == nil || !s.pilot.published) && g.deviceReadTimer == nil {
-			g.tools.waitForPilot()
+			g.tools.WaitForPilot()
 			g.deviceReadTimer = time.AfterFunc(time.Second, func() { s.post(s.ctx, deviceReadExpired{g, call}) })
 			return
 		}
@@ -586,8 +588,8 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 		return
 	}
 	registeredName := registered.descriptor["tool"].(object)["name"].(string)
-	if (!call.readOnly() && (!g.origin.activityAccess() || !g.origin.capabilityEnrollment.active())) ||
-		!s.invokeSelectedCore(g.activityCore, g.activityPublication, registeredName, args, call.readOnly(), finish) {
+	if (!g.dcs.readOnly(call.Name) && (!g.origin.activityAccess() || !g.origin.capabilityEnrollment.active())) ||
+		!s.invokeSelectedCore(g.activityCore, g.activityPublication, registeredName, args, g.dcs.readOnly(call.Name), finish) {
 		finish("rejected", nil)
 	}
 }

@@ -3,6 +3,7 @@ package voice
 import (
 	"encoding/json"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
@@ -19,7 +20,7 @@ func (p *voiceAttachment) baseSpeakerActive() bool {
 	return paired
 }
 
-func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolCall) {
+func (s *voiceService) dispatchRioConversationTool(g *generation, call *calls.Call) {
 	var args object
 	result := object{"result": "invalid"}
 	p, op := g.origin, s.operation
@@ -81,13 +82,13 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *dcsToolC
 	s.replyRioConversationTool(g, call, result)
 }
 
-func (s *voiceService) finishQuietConversationTool(g *generation, call *dcsToolCall, result object) bool {
+func (s *voiceService) finishQuietConversationTool(g *generation, call *calls.Call, result object) bool {
 	if result["quiet"] == true && (result["result"] == "ok" || result["result"] == "pending") {
 		p, op := g.origin, s.operation
 		op.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerProgramReceipt, turn: g.token},
 			dispatch:         &providerDispatch{},
-			rioResult:        &realtimeToolReply{callID: call.CallID, output: result},
+			rioResult:        &realtimeToolReply{callID: call.Native().Call, output: result},
 		}
 		s.finishGeneration()
 		if p.status("response_completed") != nil {
@@ -98,14 +99,14 @@ func (s *voiceService) finishQuietConversationTool(g *generation, call *dcsToolC
 	return false
 }
 
-func (s *voiceService) replyRioConversationTool(g *generation, call *dcsToolCall, result object) {
+func (s *voiceService) replyRioConversationTool(g *generation, call *calls.Call, result object) {
 	op := s.operation
 	g.response = ""
 	g.createDispatch = &providerDispatch{}
 	reply := providerAction{
 		providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 		dispatch:         g.createDispatch,
-		rioResult:        &realtimeToolReply{callID: call.CallID, output: result},
+		rioResult:        &realtimeToolReply{callID: call.Native().Call, output: result},
 	}
 	// After End DCS the follow-up uses the normal General instructions.
 	if g.base != nil || s.activities.selection.hasCore() {

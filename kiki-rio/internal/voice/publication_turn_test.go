@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
 
@@ -63,15 +64,15 @@ func TestSharedTurnAdmittedBeforeSameSlotRestart(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			turn := s.publicationTurnForFlight(peer, tc.start)
 			defer turn.cancelCtx()
-			if turn.catalog.contextAvailable != tc.want || turn.catalog.bind(&dcsToolCall{Name: "query_checklist_status"}) != tc.want {
+			if turn.catalog.contextAvailable != tc.want || turn.catalog.bind(&calls.Call{Name: "query_checklist_status"}) != tc.want {
 				t.Fatalf("catalog does not match admission binding: %+v", turn.catalog)
 			}
 			if tc.want {
-				if turn.catalog.bind(&dcsToolCall{Name: "start_fallon_drill"}) {
+				if turn.catalog.bind(&calls.Call{Name: "start_fallon_drill"}) {
 					t.Fatal("external capability claimed a reserved conversation tool name")
 				}
-				aliased := &dcsToolCall{Name: "provider_tool_1"}
-				if !turn.catalog.bind(aliased) || aliased.publicationTool.descriptor["id"] != "synthetic" {
+				aliased := &calls.Call{Name: "provider_tool_1"}
+				if !turn.catalog.bind(aliased) || turn.published(aliased.Name).descriptor["id"] != "synthetic" {
 					t.Fatal("reserved-name collision did not resolve to the published capability")
 				}
 			}
@@ -99,7 +100,7 @@ func TestScopedTransitionsIncludeSourceOwner(t *testing.T) {
 	}
 }
 
-func TestSharedDCSFollowupRejectsOtherPublicationsAndDeviceReads(t *testing.T) {
+func TestSharedDCSFollowupRejectsUnpublishedToolsAndDeviceReads(t *testing.T) {
 	read := object{"readOnly": true}
 	current := &publishedTool{descriptor: read}
 	device := &publishedTool{descriptor: read, device: &capabilityPublication{}}
@@ -107,12 +108,12 @@ func TestSharedDCSFollowupRejectsOtherPublicationsAndDeviceReads(t *testing.T) {
 		"steering": current, "device": device,
 	}}}
 	for _, tc := range []struct {
-		call dcsToolCall
+		call calls.Call
 		want bool
 	}{
-		{dcsToolCall{Name: "steering", publicationTool: current}, true},
-		{dcsToolCall{Name: "steering", publicationTool: &publishedTool{descriptor: read}}, false},
-		{dcsToolCall{Name: "device", publicationTool: device}, false},
+		{calls.Call{Name: "steering"}, true},
+		{calls.Call{Name: "unpublished"}, false},
+		{calls.Call{Name: "device"}, false},
 	} {
 		if turn.allowsFollowupRead(&tc.call) != tc.want {
 			t.Fatalf("unexpected follow-up admission for %s, want %v", tc.call.Name, tc.want)
