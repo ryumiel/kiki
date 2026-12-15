@@ -94,6 +94,7 @@ pub(super) struct LuaCapture {
     marker: u64,
     connection: u64,
     samples: LuaSamples,
+    pub(super) position: Observed<()>,
 }
 
 impl WorldModel {
@@ -115,6 +116,12 @@ impl WorldModel {
         let mut receipt = self.sources[SOURCE_DCS_LUA].clone();
         receipt.last_seen_at = Some(at);
         let elapsed = at.duration_since(*self.sampling_started.get_or_insert(at));
+        let mut position = self
+            .lua_capture
+            .as_ref()
+            .map(|c| c.position)
+            .unwrap_or_default();
+        position.record(self.snapshot_v2.lua.ownship_position.map(|_| ()), elapsed);
         let mut samples = LuaSamples::default();
         if let Some(prev) = &self.lua_capture {
             samples = prev.samples;
@@ -181,6 +188,7 @@ impl WorldModel {
         samples.utc_date.record(date, elapsed);
         samples.utc_time.record(time, elapsed);
         self.lua_capture = Some(LuaCapture {
+            position,
             receipt,
             binding,
             marker,

@@ -69,7 +69,7 @@ struct PlanObservation {
 #[derive(Clone, Debug, Default)]
 pub(super) struct F14NavigationState {
     revisions: HashMap<String, u64>,
-    readouts: HashMap<String, std::time::Instant>,
+    readouts: HashMap<String, super::Observed<()>>,
     binding: Option<Binding>,
     plan: Option<PlanObservation>,
     cockpit: HashMap<String, CockpitSlot>,
@@ -241,7 +241,13 @@ impl WorldModel {
             .get(slot)
             .is_some_and(|s| s.state_observed_at_ms == Some(at.unix_ms()))
         {
-            self.f14_navigation.readouts.insert(slot.into(), at.instant);
+            let elapsed = std::time::Duration::from_millis(self.sample_ms(at.instant));
+            let valid = self.f14_navigation.cockpit[slot].state == ReadoutState::Confirmed;
+            self.f14_navigation
+                .readouts
+                .entry(slot.into())
+                .or_default()
+                .record(valid.then_some(()), elapsed);
         }
     }
 
@@ -256,11 +262,8 @@ impl WorldModel {
     pub(super) fn slot_evidence(&self, slot: &str) -> Option<(&'static str, u64, u64)> {
         let point = self.f14_navigation_coordinate(slot)?;
         if point.source == "tid_cap" {
-            Some((
-                point.source,
-                0,
-                self.sample_ms(*self.f14_navigation.readouts.get(slot)?),
-            ))
+            let evidence = self.f14_navigation.readouts.get(slot)?;
+            Some((point.source, evidence.continuity, evidence.observed_at_ms))
         } else {
             self.plan_evidence(slot)
         }
@@ -647,7 +650,9 @@ mod tests {
                 .find(|d| d.id == "steer:WAY PT 1")
                 .unwrap();
             assert_eq!(slot.eta_at_ms, expected);
-            assert_eq!(slot.coordinate, Some(("f14_mission_plan", expected / 10)));
+            assert!(slot
+                .eta_proof
+                .contains(&format!("f14_mission_plan:{}", expected / 10)));
             revised.slots[0].latitude_deg += 0.01;
         }
         assert!(world.update_f14_mission_plan(plan, "panel", 10));

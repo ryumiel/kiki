@@ -458,10 +458,90 @@ pub(super) fn replay(
         provider: accepted["provider_id"].as_str().unwrap().into(),
         publication: accepted["publication_id"].as_str().unwrap().into(),
     };
+    update(None, 260, full);
+    panel(0, 0);
+    replay_eta_inputs(&mut world.try_write().unwrap(), publisher, &reference, send);
     replay_large_replacement(publisher, &reference, send);
     replay_limits(publisher, &reference, send, false);
     replay_limits(publisher, &reference, send, true);
     assert!(requests.try_recv().is_err() && feedback.try_recv().is_err());
+}
+
+#[cfg(test)]
+fn replay_eta_inputs(
+    model: &mut kiki_api::world_model::WorldModel,
+    p: &mut Publisher,
+    r: &PublicationRef,
+    send: &mut impl FnMut(Value),
+) {
+    use kiki_api::world_model::observations::ObservationTime;
+    use kiki_core::{
+        context_v2::ControlValue::Integer, f14_display::TidSample, f14_nav_display::F14NavDisplays,
+    };
+    let now = ObservationTime::now();
+    let at = |ms| ObservationTime {
+        wall: now.wall - Duration::from_millis(1500 - ms),
+        instant: now.instant - Duration::from_millis(1500 - ms),
+    };
+    let mut values = std::collections::HashMap::from([
+        ("PLT_HUD_MODE".to_owned(), Integer(2)),
+        ("PLT_STEER_MODE".into(), Integer(1)),
+        ("PLT_TACAN_COMAND_PLT".into(), Integer(1)),
+        ("PLT_TACAN_COMAND_NFO".into(), Integer(0)),
+        ("PLT_TACAN_DIAL_TENS".into(), Integer(7)),
+        ("PLT_TACAN_DIAL_ONES".into(), Integer(4)),
+        ("PLT_TACAN_CHANNEL".into(), Integer(0)),
+        ("PLT_TACAN_MODE".into(), Integer(2)),
+        ("RIO_CAP_CATRGORY".into(), Integer(3)),
+        ("RIO_TID_SRC_ROLLER".into(), Integer(16383)),
+    ]);
+    for i in 1..=10 {
+        values.insert(format!("RIO_CAP_LIGHT_BTN{i}"), Integer(u16::from(i == 1)));
+    }
+    let keys = values.keys().cloned().collect::<Vec<_>>();
+    let bios =
+        |m: &mut kiki_api::world_model::WorldModel, ms| m.observe_f14_bios(&values, &keys, at(ms));
+    let point = |m: &mut kiki_api::world_model::WorldModel, ms, blank| {
+        let sample = TidSample {
+            available: true,
+            input: Some(String::new()),
+            left: Some(if blank { "" } else { "LN 00@30.0'" }.into()),
+            right: Some(if blank { "" } else { "LE 000@00.0'" }.into()),
+            extra_left: Some(String::new()),
+            extra_right: Some(String::new()),
+            track_br: false,
+            track_aspect: false,
+        };
+        m.observe_f14_tid(&sample, ms, "export", Some("export"), None, at(ms));
+    };
+    let display = |m: &mut kiki_api::world_model::WorldModel, ms, valid: bool| {
+        let mut d = F14NavDisplays::default();
+        d.hsd.available = true;
+        d.hsd.gs = Some("300".into());
+        d.hsd.distance = valid.then(|| "3.0".into());
+        d.hsd.distance_source = valid.then(|| "tacan".into());
+        m.observe_f14_nav_displays(&d, "export", at(ms));
+    };
+    let mut emit = |m: &kiki_api::world_model::WorldModel, ms| {
+        let tick = at(ms).instant;
+        p.capture(m.lua_samples().copied(), &m.condition_samples());
+        let frame = p.flush(r, tick).unwrap().unwrap();
+        p.submitted(&frame, tick);
+        send(frame);
+    };
+    bios(model, 0);
+    point(model, 600, false);
+    display(model, 600, true);
+    bios(model, 750);
+    emit(model, 750);
+    display(model, 800, false);
+    display(model, 950, true);
+    bios(model, 1100);
+    emit(model, 1100);
+    point(model, 1150, true);
+    point(model, 1250, false);
+    bios(model, 1400);
+    emit(model, 1400);
 }
 
 #[cfg(test)]
@@ -487,7 +567,7 @@ fn replay_limits(
         ..Default::default()
     };
     let row = |id: String| DestinationSample {
-        coordinate: None,
+        eta_proof: "nav:1:1:lua:0".into(),
         id,
         label: "a".into(),
         eta_minutes: Some(5.),
@@ -511,7 +591,9 @@ fn replay_limits(
             }
         }
         for revision in [1, 2] {
-            batch.cap_speed_revision = Some(revision);
+            for d in &mut batch.destinations {
+                d.eta_proof = format!("nav:1:1:lua:0:cap:{revision}");
+            }
             p.capture_conditions(&batch, None);
             tick(p, "world_delta");
         }
@@ -562,7 +644,7 @@ fn replay_large_replacement(p: &mut Publisher, r: &PublicationRef, send: &mut im
         complete_families: vec![(kiki_core::navigation::ReferenceSource::OwnshipRoute, 1, 1)],
         destinations: (0..128)
             .map(|i| DestinationSample {
-                coordinate: None,
+                eta_proof: format!("nav:1:{incarnation}:lua:0"),
                 id: format!("route:{i:03}{}", "x".repeat(98)),
                 label: "y".repeat(120),
                 eta_minutes: Some(5.),
@@ -695,7 +777,7 @@ mod tests {
             complete_families: vec![(kiki_core::navigation::ReferenceSource::OwnshipRoute, 1, 1)],
             destinations: (0..128)
                 .map(|i| DestinationSample {
-                    coordinate: None,
+                    eta_proof: "nav:1:1:lua:0".into(),
                     id: format!("route:{i}{}", "x".repeat(110)),
                     label: "\n".repeat(120),
                     eta_minutes: Some(5.),

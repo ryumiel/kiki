@@ -61,20 +61,14 @@ impl Publisher {
                 .insert(d.id.clone(), d.incarnation)
                 .is_some_and(|old| old != d.incarnation);
             let proof = format!("nav:{}:{}", d.generation, d.incarnation);
-            let mut eta_proof = format!("{proof}:{source}:{}", samples.eta_continuity);
-            if let Some(revision) = samples.cap_speed_revision {
-                eta_proof.push_str(&format!(":cap:{revision}"));
-            }
-            if let Some((origin, revision)) = d.coordinate {
-                eta_proof.push_str(&format!(":{origin}:{revision}"));
-            }
+
             for (field, value, at, evidence) in [
                 ("destination.name", json!(d.label), d.at_ms, proof.clone()),
                 (
                     "destination.eta",
                     json!(d.eta_minutes),
                     d.eta_at_ms,
-                    eta_proof,
+                    d.eta_proof.clone(),
                 ),
             ] {
                 let key = (field.to_owned(), Some(d.id.clone()));

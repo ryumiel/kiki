@@ -183,6 +183,24 @@ impl WorldModel {
             .collect()
     }
 
+    pub(super) fn cap_receipt(
+        &self,
+        stream: &str,
+        registration: &str,
+        sequence: u64,
+    ) -> Option<Instant> {
+        self.f14_display
+            .settled
+            .iter()
+            .rev()
+            .find(|o| {
+                o.capture_stream == stream
+                    && o.registration == registration
+                    && o.capture_sequence == sequence
+            })
+            .map(|o| o.at.instant)
+    }
+
     pub(super) fn withdraw_f14_bios(&mut self) {
         self.f14_display.bios.clear();
         self.f14_display.last_bios_receipt = None;

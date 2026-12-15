@@ -526,9 +526,7 @@ impl WorldModel {
         } else {
             (None, None)
         };
-        if self.snapshot_v2.lua.ownship_position.is_some() && position.is_none() {
-            self.f14_steering.eta_continuity += 1;
-        }
+
         self.snapshot_v2.lua.ownship_position = position;
         self.snapshot_v2.lua.magnetic_heading_deg = heading;
         for (index, availability) in self.lua_field_availability().into_iter().enumerate() {

@@ -147,13 +147,26 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 			v.Rows[selected].Value != "null" || v.Rows[nameA].Changed != 0 || v.Rows[warningA].Changed != 0 {
 			t.Fatalf("seat recovery leaked evidence: %+v", v)
 		}
+		dme := worldmodel.Key{Field: "destination.eta", Target: "tacan:74X"}
+		slot := worldmodel.Key{Field: "destination.eta", Target: "steer:WAY PT 1"}
+		apply(worldDelta, "null")
+		initialETA, _ := r.world.Read(0)
+		for _, pair := range [][2]worldmodel.Key{{dme, slot}, {slot, dme}} {
+			apply(worldDelta, "null")
+			after, _ := r.world.Read(0)
+			old, got := initialETA.Rows[pair[0]], after.Rows[pair[0]]
+			if old.Value == "" || old.Value == "null" || old.Value != got.Value || got.Broken != after.Version || got.Proof == old.Proof || initialETA.Rows[pair[1]] != after.Rows[pair[1]] {
+				t.Fatalf("ETA recovery %v: %v -> %v, unrelated %v -> %v", pair, old, got, initialETA.Rows[pair[1]], after.Rows[pair[1]])
+			}
+			initialETA = after
+		}
 		id := "route:000" + strings.Repeat("x", 98)
 		name := worldmodel.Key{Field: "destination.name", Target: id}
 		apply(worldDelta, "null")
 		apply(worldDelta, "null")
 		apply(worldDelta, "null")
 		replaced, _ := r.world.Read(2)
-		if replaced.Deleted[name] != 3 || replaced.Rows[name].Broken != 4 || replaced.Rows[name].Changed != 4 {
+		if replaced.Deleted[name] != replaced.Version-1 || replaced.Rows[name].Broken != replaced.Version || replaced.Rows[name].Changed != replaced.Version {
 			t.Fatal(replaced.Deleted[name], replaced.Rows[name])
 		}
 		apply(worldSnapshot, "null")

@@ -1257,6 +1257,12 @@ ID and `destination.name` and `destination.eta` (minutes) per stable ID.
 Each `warning` uses its panel control ID and retains its own continuity.
 An absent component invalidates total fuel. Zero remains a measurement.
 
+Core supplies the observation time and continuity proof for each ETA
+using the inputs that contributed to that estimate. A distance display
+or stored coordinate can disappear and return between relay reads.
+The affected ETA carries a break even when its value is unchanged.
+Integration forwards the proof without reconstructing the calculation.
+
 `destination.complete` reports coverage for `ownship_route` and
 `terrain_airfield` separately. A complete family can remove a target.
 Unavailable or truncated input invalidates prior rows without asserting

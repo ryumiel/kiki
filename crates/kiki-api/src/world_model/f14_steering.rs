@@ -21,12 +21,22 @@ struct DisplayObservation {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct F14SteeringState {
-    pub(super) eta_continuity: u64,
+    speed: super::Observed<()>,
+    distance: [super::Observed<()>; 2],
     binding: Option<Binding>,
     hsd: Option<DisplayObservation>,
     ecmd: Option<DisplayObservation>,
     hsd_history: VecDeque<DisplayObservation>,
     ecmd_history: VecDeque<DisplayObservation>,
+}
+
+/// The inputs selected by the steering calculation, before rendering its public view.
+#[derive(Default)]
+pub(super) struct EstimateInputs {
+    pub speed: Option<(&'static str, u64, u64)>,
+    pub distance: Option<(&'static str, u64, u64)>,
+    pub uses_beacon: bool,
+    pub overhead: bool,
 }
 
 fn integer(value: &ControlValue) -> Option<u16> {
@@ -238,23 +248,38 @@ impl WorldModel {
                 ..Default::default()
             };
         }
-        // A missing speed can recover before the next relay read.
-        let prior = [&self.f14_steering.hsd, &self.f14_steering.ecmd]
-            .into_iter()
-            .flatten()
-            .filter(|obs| obs.display.available)
-            .find(|obs| number(obs.display.gs.as_deref()).is_some());
+        let elapsed = Duration::from_millis(self.sample_ms(at.instant));
+        let expired = self.f14_steering.hsd.as_ref().is_some_and(|old| {
+            old.registration != registration
+                || at.instant.saturating_duration_since(old.at.instant) > Duration::from_secs(2)
+        });
         let speed = [&sample.hsd, &sample.ecmd]
             .into_iter()
             .filter(|d| d.available)
             .find_map(|d| number(d.gs.as_deref()));
-        if prior.is_some_and(|obs| {
-            obs.registration != registration
-                || at.instant.saturating_duration_since(obs.at.instant) > Duration::from_secs(2)
-                || (number(obs.display.gs.as_deref()).is_some_and(|v| v > 0.)
-                    && speed.is_none_or(|v| v <= 0.))
-        }) {
-            self.f14_steering.eta_continuity += 1;
+        let state = &mut self.f14_steering;
+        if expired {
+            state.speed.record(None, elapsed);
+        }
+        state
+            .speed
+            .record(speed.filter(|v| *v > 0.).map(|_| ()), elapsed);
+        for (index, (display, previous)) in [(&sample.hsd, &state.hsd), (&sample.ecmd, &state.ecmd)]
+            .into_iter()
+            .enumerate()
+        {
+            let evidence = &mut state.distance[index];
+            if expired
+                || previous
+                    .as_ref()
+                    .is_some_and(|old| old.display.distance_source != display.distance_source)
+            {
+                evidence.record(None, elapsed);
+            }
+            let valid = display.available
+                && display.distance_source.is_some()
+                && number(display.distance.as_deref()).is_some();
+            evidence.record(valid.then_some(()), elapsed);
         }
         self.f14_steering.hsd = Some(DisplayObservation {
             display: sample.hsd.clone(),
@@ -288,6 +313,10 @@ impl WorldModel {
     }
 
     fn f14_steering_status_at(&self, now: ObservationTime) -> Value {
+        self.steering_with_inputs(now).0
+    }
+
+    pub(super) fn steering_with_inputs(&self, now: ObservationTime) -> (Value, EstimateInputs) {
         let current = self.context.player_available()
             && self.sources.get(SOURCE_DCS_LUA).is_some_and(|source| {
                 source.connected && !source.stale && !source.realtime_stale()
@@ -445,6 +474,27 @@ impl WorldModel {
             .or_else(|| ecmd_distance.map(|(value, obs)| (value, "ecmd", obs)));
         let (_, tas) = air_reading(hsd, ecmd, |display| display.tas.as_deref(), "kt");
         let (mut gs_value, mut gs) = air_reading(hsd, ecmd, |display| display.gs.as_deref(), "kt");
+        let speed = match gs["source"].as_str() {
+            Some("hsd") => hsd.map(|obs| {
+                (
+                    "hsd",
+                    self.f14_steering.speed.continuity,
+                    self.sample_ms(obs.at.instant),
+                )
+            }),
+            Some("ecmd") => ecmd.map(|obs| {
+                (
+                    "ecmd",
+                    self.f14_steering.speed.continuity,
+                    self.sample_ms(obs.at.instant),
+                )
+            }),
+            _ => None,
+        };
+        let mut inputs = EstimateInputs {
+            speed,
+            ..Default::default()
+        };
         let (_, mut wind_speed) =
             air_reading(hsd, ecmd, |display| display.wind_speed.as_deref(), "kt");
         let (_, mut wind_direction) = air_reading(
@@ -475,6 +525,13 @@ impl WorldModel {
                 {
                     gs_value = cap_speed(sample.left.as_deref());
                     if let Some(value) = gs_value {
+                        inputs.speed = self
+                            .cap_receipt(
+                                &observation.capture_stream,
+                                &observation.registration,
+                                observation.capture_sequence,
+                            )
+                            .map(|at| ("cap", self.f14_display.cap_revision, self.sample_ms(at)));
                         gs = json!({"value":value,"unit":"kt","source":"tid_cap","observed_at_ms":observation.observed_at_ms});
                     }
                 }
@@ -600,6 +657,14 @@ impl WorldModel {
                     estimate(distance, gs, self.mission_clock_seconds().ok(), basis)
                 })
         };
+        inputs.overhead = arrival == Some("overhead");
+        inputs.uses_beacon = inferred_beacon.is_some();
+        if dest_horizontal.is_none() {
+            inputs.distance = selected_distance.map(|(_, src, obs)| {
+                let revision = self.f14_steering.distance[usize::from(src == "ecmd")].continuity;
+                (src, revision, self.sample_ms(obs.at.instant))
+            });
+        }
         let displayed = selected_distance.map_or(Value::Null, |(value, src, obs)| {
             reading(Some(value), src, "nm", obs)
         });
@@ -616,12 +681,15 @@ impl WorldModel {
                 "wind_direction_deg":number(obs.display.wind_direction.as_deref()).filter(|value| *value<=360.0)})
         })
         };
-        json!({"source":source,"source_observed_at_ms":steer.as_ref().map(|row|row.1.unix_ms()),
+        (
+            json!({"source":source,"source_observed_at_ms":steer.as_ref().map(|row|row.1.unix_ms()),
             "destination":slot,"destination_selector":selection,"destination_observed_at_ms":dest.as_ref().map(|row|row.1.unix_ms()),"distance":displayed,"coordinate_source":horizontal.map(|(_,src)|src),
             "tacan":tuning.as_ref().map(|tuning| json!({"channel":tuning.channel,"band":tuning.band,"mode":tuning.mode,"mode_observed_at_ms":tuning.mode_observed_at_ms,"authority":tuning.authority,"source":"dcs_bios","observed_at_ms":tuning.observed_at_ms,"received_identifier":null,"inferred_fixed_station":inferred_beacon})),
             "horizontal_distance_nm":horizontal.map(|(value,_)|value),"arrival":arrival,"estimate":eta,
             "tas":tas,"gs":gs,"wind_speed":wind_speed,"wind_direction":wind_direction,
-            "displays":{"hsd":display_data(hsd,hsd_distance,"hsd"),"ecmd":display_data(ecmd,ecmd_distance,"ecmd")}})
+            "displays":{"hsd":display_data(hsd,hsd_distance,"hsd"),"ecmd":display_data(ecmd,ecmd_distance,"ecmd")}}),
+            inputs,
+        )
     }
 }
 
@@ -882,10 +950,10 @@ mod tests {
         let (mut world, now) = setup();
         let sample = displays("091.");
         world.observe_f14_nav_displays(&sample, "export", now);
-        let first = world.condition_samples().eta_continuity;
+        let first = world.f14_steering.speed.continuity;
         world.observe_f14_nav_displays(&Default::default(), "export", now);
         world.observe_f14_nav_displays(&sample, "export", now);
-        assert_ne!(first, world.condition_samples().eta_continuity);
+        assert_ne!(first, world.f14_steering.speed.continuity);
     }
 
     #[test]
@@ -905,6 +973,44 @@ mod tests {
         let after = world.condition_samples();
         assert!(after.selected.as_deref().unwrap().starts_with("tacan:75"));
         assert_eq!(after.selected_at_ms, 100);
+    }
+
+    #[test]
+    fn distance_loss_breaks_only_the_display_estimate() {
+        let (mut world, now) = setup();
+        let base = ObservationTime {
+            wall: now.wall - Duration::from_millis(1400),
+            instant: now.instant - Duration::from_millis(1400),
+        };
+        bios(&mut world, base, 1, 0);
+        let valid = displays("3.0");
+        let mut missing = valid.clone();
+        for display in [&mut missing.hsd, &mut missing.ecmd] {
+            display.distance_source = None;
+            display.distance = None;
+        }
+        let mut capture = |ms, sample: &F14NavDisplays| {
+            world.observe_f14_nav_displays(sample, "export", at(base, ms));
+            bios(&mut world, at(base, ms + 120), 1, 0);
+            let samples = world.condition_samples();
+            let d = samples
+                .destinations
+                .iter()
+                .find(|d| d.id == "tacan:74X")
+                .unwrap();
+            (
+                d.eta_minutes,
+                d.eta_proof.clone(),
+                world.f14_steering.speed.continuity,
+            )
+        };
+        let first = capture(600, &valid);
+        assert!(first.0.is_some());
+        assert_eq!(capture(850, &missing).0, None);
+        let last = capture(1100, &valid);
+        assert_eq!(first.0, last.0);
+        assert_eq!(first.2, last.2);
+        assert_ne!(first.1, last.1);
     }
 
     #[test]
@@ -945,6 +1051,26 @@ mod tests {
             assert!((minutes - 30.0 / 296.0 * 60.0).abs() < 0.05);
             assert!(first.next().is_none());
         }
+        world.record_slot_receipt("WAY PT 1", now);
+        let other = TidClassification {
+            slot: Some("WAY PT 2"),
+            ..readout.clone()
+        };
+        world.apply_f14_navigation_readout(&other, &point, now.unix_ms());
+        world.record_slot_receipt("WAY PT 2", now);
+        let before = world.slot_evidence("WAY PT 1").unwrap();
+        let stable = world.slot_evidence("WAY PT 2").unwrap();
+        let blank = TidClassification {
+            function: Some("blank"),
+            ..readout.clone()
+        };
+        world.apply_f14_navigation_readout(&blank, &point, now.unix_ms());
+        world.record_slot_receipt("WAY PT 1", now);
+        assert!(world.slot_evidence("WAY PT 1").is_none());
+        world.apply_f14_navigation_readout(&readout, &point, now.unix_ms());
+        world.record_slot_receipt("WAY PT 1", now);
+        assert_ne!(before.1, world.slot_evidence("WAY PT 1").unwrap().1);
+        assert_eq!(stable, world.slot_evidence("WAY PT 2").unwrap());
     }
 
     #[test]
@@ -1116,7 +1242,12 @@ mod tests {
             if own {
                 assert_eq!(result["gs"]["value"], 303.0);
                 assert_eq!(result["gs"]["source"], "tid_cap");
-                let before = world.condition_samples().cap_speed_revision.unwrap();
+                let before = world
+                    .steering_with_inputs(at(start, 900))
+                    .1
+                    .speed
+                    .unwrap()
+                    .1;
                 let roller = ["RIO_TID_SRC_ROLLER".to_owned()];
                 world.observe_f14_bios(&controls(category, false), &roller, at(start, 950));
                 assert!(world.f14_steering_status_at(at(start, 960))["gs"].is_null());
@@ -1127,7 +1258,12 @@ mod tests {
                 );
                 assert_ne!(
                     before,
-                    world.condition_samples().cap_speed_revision.unwrap()
+                    world
+                        .steering_with_inputs(at(start, 1010))
+                        .1
+                        .speed
+                        .unwrap()
+                        .1
                 );
                 // Restore a settled CAP reading, then keep BIOS alive through
                 // expiry without moving the roller again.
@@ -1178,7 +1314,7 @@ mod tests {
                 .find(|d| d.id == "tacan:74X")
                 .unwrap()
         };
-        assert_eq!(selected(&world).coordinate, None);
+        assert!(!selected(&world).eta_proof.contains("f14_mission_plan"));
         world.observations.receive(
             super::super::SOURCE_VAICOM_STATE,
             "panel",
@@ -1204,7 +1340,7 @@ mod tests {
             "panel",
             now.unix_ms()
         ));
-        assert_eq!(selected(&world).coordinate, Some(("f14_mission_plan", 1)));
+        assert!(selected(&world).eta_proof.contains("f14_mission_plan:1"));
         assert_eq!(selected(&world).eta_at_ms, 900);
         let result = world.f14_steering_status_at(at(base, 850));
         assert_eq!(result["tacan"]["channel"], 74);

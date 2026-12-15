@@ -8,8 +8,7 @@ pub struct ConditionSamples {
     pub selected: Option<String>,
     pub selected_at_ms: u64,
     pub panel_generation: u64,
-    pub eta_continuity: u64,
-    pub cap_speed_revision: Option<u64>,
+
     pub destinations: Vec<DestinationSample>,
     /// Only these namespaces attest absence. Missing coverage never proves deletion.
     pub complete_families: Vec<(ReferenceSource, u64, u64)>,
@@ -23,7 +22,7 @@ pub struct DestinationSample {
     pub eta_minutes: Option<f64>,
     pub at_ms: u64,
     pub eta_at_ms: u64,
-    pub coordinate: Option<(&'static str, u64)>,
+    pub eta_proof: String,
     pub generation: u64,
     pub incarnation: u64,
 }
@@ -45,6 +44,22 @@ pub(super) fn warning_value(raw: &ControlValue) -> Option<bool> {
     }
 }
 
+/// Time advances with receipts. The proof changes only when dependencies
+/// change or their continuity breaks, even if the estimate is unchanged.
+struct EtaEvidence {
+    at_ms: u64,
+    proof: String,
+}
+
+impl EtaEvidence {
+    fn include(&mut self, input: Option<(&str, u64, u64)>) {
+        if let Some((source, revision, at)) = input {
+            self.at_ms = self.at_ms.max(at);
+            self.proof.push_str(&format!(":{source}:{revision:x}"));
+        }
+    }
+}
+
 impl WorldModel {
     pub(super) fn sample_ms(&self, at: Instant) -> u64 {
         self.sampling_started.map_or(0, |start| {
@@ -58,7 +73,8 @@ impl WorldModel {
         if !self.context.player_available() || !self.producer_context_enabled {
             return ConditionSamples::default();
         }
-        let steering = self.f14_steering_status();
+        let (steering, inputs) =
+            self.steering_with_inputs(super::observations::ObservationTime::now());
         let (selected, destinations, _) = self.destinations(&steering);
         let panel_generation = self
             .source_continuity
@@ -89,14 +105,27 @@ impl WorldModel {
             selected,
             selected_at_ms,
             panel_generation,
-            eta_continuity: self.f14_steering.eta_continuity,
-            cap_speed_revision: (steering["gs"]["source"] == "tid_cap")
-                .then_some(self.f14_display.cap_revision),
+
             warnings: self.warning_samples(),
             ..Default::default()
         };
         let lua = self.lua_samples();
-        let lua_ms = lua.map_or(0, |s| s.elapsed_s.observed_at_ms);
+        let position = lua.and(self.lua_capture.as_ref()).map(|capture| {
+            let position = capture.position;
+            ("pos", position.continuity, position.observed_at_ms)
+        });
+        let estimate = |generation: u64, incarnation: u64, at_ms: u64| {
+            let mut evidence = EtaEvidence {
+                at_ms,
+                proof: format!("nav:{generation:x}:{incarnation:x}"),
+            };
+            if let Some(lua) = lua {
+                evidence.include(Some(("lua", lua.source_generation, 0)));
+            } else {
+                evidence.proof.push_str(":unavailable");
+            }
+            evidence
+        };
         for source in [
             ReferenceSource::OwnshipRoute,
             ReferenceSource::TerrainAirfield,
@@ -110,15 +139,20 @@ impl WorldModel {
             }
             let at_ms = self.sample_ms(at);
             samples.complete_families.push((source, at_ms, generation));
-            samples.destinations.extend(rows.map(|d| DestinationSample {
-                id: d.id.clone(),
-                label: d.label.clone(),
-                eta_minutes: lua.and(d.eta_minutes),
-                at_ms,
-                eta_at_ms: at_ms.max(lua_ms),
-                coordinate: None,
-                generation,
-                incarnation: members[&d.id],
+            samples.destinations.extend(rows.map(|d| {
+                let mut eta = estimate(generation, members[&d.id], at_ms);
+                eta.include(position);
+                eta.include(inputs.speed);
+                DestinationSample {
+                    id: d.id.clone(),
+                    label: d.label.clone(),
+                    eta_minutes: lua.and(d.eta_minutes),
+                    at_ms,
+                    eta_at_ms: eta.at_ms,
+                    eta_proof: eta.proof,
+                    generation,
+                    incarnation: members[&d.id],
+                }
             }));
         }
         // Steering slots and tuned channels have no authoritative removal list.
@@ -127,27 +161,40 @@ impl WorldModel {
             .into_iter()
             .filter(|d| d.id.starts_with("steer:") || d.id.starts_with("tacan:"))
         {
-            let point = if d.id.starts_with("tacan:")
-                && steering["tacan"]["inferred_fixed_station"].is_string()
-            {
+            let selected = samples.selected.as_ref() == Some(&d.id);
+            let point = if selected && inputs.uses_beacon {
                 self.plan_evidence(&d.id)
             } else {
                 d.id.strip_prefix("steer:")
                     .and_then(|slot| self.slot_evidence(slot))
             };
             let point_ms = point.map_or(0, |(_, _, at)| at);
-            let at_ms = if samples.selected.as_ref() == Some(&d.id) {
-                selected_at_ms
+            let at_ms = if selected { selected_at_ms } else { point_ms };
+            // Stored points do not depend on the current panel selection.
+            let generation = if selected { panel_generation } else { 0 };
+            let mut eta = estimate(generation, 0, at_ms);
+            if selected {
+                eta.include(inputs.distance);
+            }
+            if !selected || inputs.distance.is_none() || inputs.uses_beacon {
+                eta.include(position);
+                eta.include(point);
+            }
+            let overhead = if selected {
+                inputs.overhead
             } else {
-                point_ms
+                d.eta_minutes == Some(0.)
             };
+            if !overhead {
+                eta.include(inputs.speed);
+            }
             samples.destinations.push(DestinationSample {
                 id: d.id,
                 label: d.label,
                 eta_minutes: lua.and(d.eta_minutes),
                 at_ms,
-                eta_at_ms: at_ms.max(lua_ms).max(point_ms),
-                coordinate: point.map(|(source, revision, _)| (source, revision)),
+                eta_at_ms: eta.at_ms,
+                eta_proof: eta.proof,
                 generation: panel_generation,
                 incarnation: 0,
             });
