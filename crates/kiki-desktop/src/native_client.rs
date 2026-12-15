@@ -319,6 +319,7 @@ const V3_PROFILE: &str = include_str!("../../../contracts/rio-voice-v3.json");
 const SHARED_SCHEMA: &str =
     include_str!("../../../contracts/rio-shared-conversation-v1.schema.json");
 pub(crate) const CONFIRMATION_FEATURE: &str = "command-confirmation-default/1";
+const INSTRUCTION_PATH: &str = r"^[^\\:\r\n]+[.][mM][dD]$";
 const KEYWORDS: &[&str] = &[
     "$schema",
     "$id",
@@ -564,6 +565,7 @@ fn check_schema(rule: &Value, root: &Value) -> Result<(), CodecError> {
                             | "^[0-9a-f]{64}$"
                             | "^(0|[1-9][0-9]{0,19})$"
                             | "^[a-z0-9][a-z0-9._/-]*$"
+                            | INSTRUCTION_PATH
                             | "^[A-Za-z0-9_-]{1,64}$"
                             | "^[1-9][0-9]{0,18}$"
                             | "^[1-9][0-9]{0,19}$"
@@ -679,6 +681,11 @@ fn format_valid(name: &str, text: &str, max_frame: usize) -> bool {
 
 fn pattern_valid(pattern: &str, text: &str) -> bool {
     match pattern {
+        INSTRUCTION_PATH => {
+            text.len() > 3
+                && text.to_ascii_lowercase().ends_with(".md")
+                && !text.contains(['\\', ':', '\r', '\n'])
+        }
         "^[^.\\u0000]+$" => !text.is_empty() && !text.contains(['.', '\0']),
         r"^v=0[\s\S]*a=candidate:" => text.starts_with("v=0") && text.contains("a=candidate:"),
         "^[0-9a-f]{32}$" => format_valid("kiki-hex-id", text, 0),
