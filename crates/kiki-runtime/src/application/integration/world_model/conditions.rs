@@ -43,6 +43,18 @@ impl Publisher {
             })
             .cloned()
             .collect();
+        // Keep the last complete Core roster independent of wire capacity.
+        // A dropped family has no rows in current to drive the missing pass.
+        for id in self.incarnations.keys().filter(|id| {
+            samples
+                .complete_families
+                .iter()
+                .any(|(s, _, _)| id.starts_with(s.prefix()))
+        }) {
+            for field in ["destination.name", "destination.eta"] {
+                missing.insert((field.into(), Some(id.clone())));
+            }
+        }
         for d in &samples.destinations {
             let replaced = self
                 .incarnations
@@ -146,7 +158,9 @@ impl Publisher {
                 self.snapshot = true;
             }
             self.current.retain(|key, _| !matches(key));
-            self.incarnations.retain(|id, _| !id.starts_with(prefix));
+            if !matches!(prefix, "route:" | "airfield:") {
+                self.incarnations.retain(|id, _| !id.starts_with(prefix));
+            }
             excluded.push(prefix);
         }
         excluded

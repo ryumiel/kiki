@@ -196,6 +196,31 @@ impl WorldModel {
                     .or_default() += 1;
             }
         }
+        // Channel and band form a bounded key space. Keep revisions across
+        // removal so an identical station returning still breaks continuity.
+        let old = self.f14_navigation.plan.as_ref();
+        let before = old.map_or(&[][..], |o| o.plan.fixed_beacons.as_slice());
+        let after = plan.fixed_beacons.as_slice();
+        let rebound = old.is_some_and(|o| o.registration != registration);
+        if before != after || rebound {
+            let channels = before
+                .iter()
+                .chain(after)
+                .map(|s| (s.channel, &s.band))
+                .collect::<std::collections::BTreeSet<_>>();
+            for (channel, band) in channels {
+                let tuned = |s: &&kiki_core::f14_navigation::F14FixedBeacon| {
+                    s.channel == channel && &s.band == band
+                };
+                if rebound || before.iter().filter(tuned).ne(after.iter().filter(tuned)) {
+                    *self
+                        .f14_navigation
+                        .revisions
+                        .entry(format!("tacan:{channel}{band}"))
+                        .or_default() += 1;
+                }
+            }
+        }
         self.f14_navigation.plan = Some(PlanObservation {
             instant,
             plan,
@@ -220,17 +245,25 @@ impl WorldModel {
         }
     }
 
+    pub(super) fn plan_evidence(&self, key: &str) -> Option<(&'static str, u64, u64)> {
+        Some((
+            "f14_mission_plan",
+            *self.f14_navigation.revisions.get(key)?,
+            self.sample_ms(self.f14_navigation.plan.as_ref()?.instant?),
+        ))
+    }
+
     pub(super) fn slot_evidence(&self, slot: &str) -> Option<(&'static str, u64, u64)> {
         let point = self.f14_navigation_coordinate(slot)?;
-        let (instant, revision) = if point.source == "tid_cap" {
-            (*self.f14_navigation.readouts.get(slot)?, 0)
+        if point.source == "tid_cap" {
+            Some((
+                point.source,
+                0,
+                self.sample_ms(*self.f14_navigation.readouts.get(slot)?),
+            ))
         } else {
-            (
-                self.f14_navigation.plan.as_ref()?.instant?,
-                *self.f14_navigation.revisions.get(slot)?,
-            )
-        };
-        Some((point.source, revision, self.sample_ms(instant)))
+            self.plan_evidence(slot)
+        }
     }
 
     pub(super) fn apply_f14_navigation_readout(

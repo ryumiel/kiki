@@ -51,6 +51,10 @@ fn number(value: Option<&str>) -> Option<f64> {
     (result.is_finite() && result >= 0.0).then_some(result)
 }
 
+pub(super) fn cap_speed(left: Option<&str>) -> Option<f64> {
+    number(left?.strip_prefix("GS "))
+}
+
 fn display_half_step(value: &str) -> f64 {
     let decimals = value
         .trim()
@@ -469,10 +473,7 @@ impl WorldModel {
                     && current_roller == Some(57343)
                     && gs_value.is_none()
                 {
-                    gs_value = sample
-                        .left
-                        .as_deref()
-                        .and_then(|s| number(s.strip_prefix("GS ")));
+                    gs_value = cap_speed(sample.left.as_deref());
                     if let Some(value) = gs_value {
                         gs = json!({"value":value,"unit":"kt","source":"tid_cap","observed_at_ms":observation.observed_at_ms});
                     }
@@ -1128,6 +1129,29 @@ mod tests {
                     before,
                     world.condition_samples().cap_speed_revision.unwrap()
                 );
+                // Restore a settled CAP reading, then keep BIOS alive through
+                // expiry without moving the roller again.
+                let refresh = |world: &mut WorldModel, ms, seq| {
+                    world.observe_f14_tid(
+                        &sample(left, right),
+                        seq,
+                        "export",
+                        Some("export"),
+                        None,
+                        at(start, ms),
+                    );
+                    world.observe_f14_bios(&values, &names, at(start, ms + 150));
+                };
+                refresh(&mut world, 1600, 2);
+                let revision = world.f14_display.cap_revision;
+                world.observe_f14_bios(&values, &names, at(start, 3000));
+                assert!(world.f14_steering_status_at(at(start, 3620))["gs"].is_null());
+                refresh(&mut world, 3550, 3);
+                assert_eq!(
+                    world.f14_steering_status_at(at(start, 3750))["gs"]["value"],
+                    303.
+                );
+                assert_ne!(world.f14_display.cap_revision, revision);
             } else {
                 assert_eq!(result["wind_speed"]["value"], 27.0);
                 assert_eq!(result["wind_direction"]["value"], 135.0);
@@ -1139,6 +1163,29 @@ mod tests {
     #[test]
     fn fixed_tacan_station_is_inferred_only_when_slant_range_corroborates() {
         let (mut world, now) = setup();
+        let base = ObservationTime {
+            wall: now.wall - Duration::from_millis(900),
+            instant: now.instant - Duration::from_millis(900),
+        };
+        world.sampling_started = Some(base.instant);
+        bios(&mut world, base, 1, 0);
+        world.observe_f14_nav_displays(&displays("3.0"), "export", at(base, 600));
+        bios(&mut world, at(base, 800), 1, 0);
+        let selected = |w: &WorldModel| {
+            w.condition_samples()
+                .destinations
+                .into_iter()
+                .find(|d| d.id == "tacan:74X")
+                .unwrap()
+        };
+        assert_eq!(selected(&world).coordinate, None);
+        world.observations.receive(
+            super::super::SOURCE_VAICOM_STATE,
+            "panel",
+            "reference",
+            None,
+            now,
+        );
         assert!(world.update_f14_mission_plan(
             F14MissionPlan {
                 source: "f14_mission_plan".into(),
@@ -1157,13 +1204,8 @@ mod tests {
             "panel",
             now.unix_ms()
         ));
-        let base = ObservationTime {
-            wall: now.wall - Duration::from_millis(900),
-            instant: now.instant - Duration::from_millis(900),
-        };
-        bios(&mut world, base, 1, 0);
-        world.observe_f14_nav_displays(&displays("3.0"), "export", at(base, 600));
-        bios(&mut world, at(base, 800), 1, 0);
+        assert_eq!(selected(&world).coordinate, Some(("f14_mission_plan", 1)));
+        assert_eq!(selected(&world).eta_at_ms, 900);
         let result = world.f14_steering_status_at(at(base, 850));
         assert_eq!(result["tacan"]["channel"], 74);
         assert_eq!(result["tacan"]["band"], "X");

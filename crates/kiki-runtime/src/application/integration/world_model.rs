@@ -510,6 +510,11 @@ fn replay_limits(
                 tick(p, "world_delta");
             }
         }
+        for revision in [1, 2] {
+            batch.cap_speed_revision = Some(revision);
+            p.capture_conditions(&batch, None);
+            tick(p, "world_delta");
+        }
         return;
     }
     for i in 0..160 {
@@ -532,6 +537,20 @@ fn replay_limits(
     p.capture_conditions(&batch, None);
     tick(p, "world_snapshot");
     assert!(!p.deleted.is_empty());
+    tick(p, "world_delta");
+    // The airfield disappeared and returned while that family was excluded.
+    let airfield = batch.destinations[110].id.clone();
+    let mut returning = batch.destinations.remove(110);
+    p.capture_conditions(&batch, None);
+    returning.incarnation += 1;
+    batch.destinations.push(returning);
+    for d in &mut batch.destinations[..110] {
+        d.label = "a".into();
+    }
+    p.capture_conditions(&batch, None);
+    assert!(p
+        .deleted
+        .contains(&("destination.name".into(), Some(airfield))));
     tick(p, "world_delta");
 }
 

@@ -127,9 +127,14 @@ impl WorldModel {
             .into_iter()
             .filter(|d| d.id.starts_with("steer:") || d.id.starts_with("tacan:"))
         {
-            let point =
+            let point = if d.id.starts_with("tacan:")
+                && steering["tacan"]["inferred_fixed_station"].is_string()
+            {
+                self.plan_evidence(&d.id)
+            } else {
                 d.id.strip_prefix("steer:")
-                    .and_then(|slot| self.slot_evidence(slot));
+                    .and_then(|slot| self.slot_evidence(slot))
+            };
             let point_ms = point.map_or(0, |(_, _, at)| at);
             let at_ms = if samples.selected.as_ref() == Some(&d.id) {
                 selected_at_ms

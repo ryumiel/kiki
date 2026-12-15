@@ -170,6 +170,14 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 		if len(renewed.Deleted) != 256 || renewed.Deleted[worldmodel.Key{Field: "destination.name", Target: "route:4-0"}] != renewed.Version {
 			t.Fatal("lost replacement after renewal")
 		}
+		apply(worldDelta, "null")
+		firstCAP, _ := r.world.Read(0)
+		apply(worldDelta, "null")
+		nextCAP, _ := r.world.Read(0)
+		eta := worldmodel.Key{Field: "destination.eta", Target: "route:5-0"}
+		if firstCAP.Rows[eta].Value != nextCAP.Rows[eta].Value || nextCAP.Rows[eta].Broken != nextCAP.Version || firstCAP.Rows[eta].Proof == nextCAP.Rows[eta].Proof {
+			t.Fatal("CAP recovery lost continuity break")
+		}
 		apply(worldSnapshot, "null")
 		apply(worldSnapshot, "null")
 		name.Target = "route:000" + strings.Repeat("z", 119)
@@ -181,6 +189,12 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 		current, _ := r.world.Read(0)
 		if current.Deleted[name] != current.Version || current.Rows[name].Broken != current.Version || current.Rows[coverage].Value != "false" {
 			t.Fatal("missing deletion across family pressure")
+		}
+		apply(worldDelta, "null")
+		restored, _ := r.world.Read(0)
+		airfield := worldmodel.Key{Field: "destination.name", Target: "airfield:110" + strings.Repeat("z", 116)}
+		if restored.Deleted[airfield] != restored.Version || restored.Rows[airfield].Broken != restored.Version || restored.Rows[coverage].Value != "true" {
+			t.Fatal("lost airfield deletion during coverage loss")
 		}
 		return
 	}

@@ -221,6 +221,29 @@ impl WorldModel {
             if self.f14_display.settled.len() == MAX_PENDING {
                 self.f14_display.settled.pop_front();
             }
+            // Settlement can follow expiry even when capture precedes it.
+            let speed = |o: &TidObservation| {
+                if o.classification.context == TidContext::OwnAircraft
+                    && o.classification.function == Some("groundspeed")
+                {
+                    super::f14_steering::cap_speed(o.sample.left.as_deref())
+                } else {
+                    None
+                }
+            };
+            if let Some(value) = speed(&observation) {
+                let previous = self.f14_display.settled.iter().rev().find(|old| {
+                    old.registration == observation.registration
+                        && old.classification.category == observation.classification.category
+                        && speed(old).is_some()
+                });
+                if previous.is_none_or(|old| {
+                    watermark.saturating_duration_since(old.at.instant) > Duration::from_secs(2)
+                        || (speed(old) == Some(0.)) != (value == 0.)
+                }) {
+                    self.f14_display.cap_revision += 1;
+                }
+            }
             self.apply_f14_navigation_readout(
                 &observation.classification,
                 &observation.sample,
