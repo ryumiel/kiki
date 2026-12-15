@@ -385,6 +385,10 @@ func TestInstructionsRejectPrimaryAlias(t *testing.T) {
 	if _, err := r.loadInstructions(t.Context(), "", []instructionRef{guideRef}); err == nil || r.Sources[1].excluded(guideRef.Path) {
 		t.Fatal("Primary alias accepted")
 	}
+	r.GeneralInstructions = []instructionRef{guideRef}
+	if r.permitsVersion(&instructionSet{refs: []instructionRef{guideRef}}) {
+		t.Fatal("observed Primary alias allowed")
+	}
 }
 
 func TestInstructionsRegistrationAndRenewal(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,5 +156,123 @@ func TestInstructionsQuietWithdrawal(t *testing.T) {
 	client.CloseNow()
 	if _, _, err := remote.Read(ctx); err == nil {
 		t.Fatal("quiet result escaped")
+	}
+}
+
+func TestInstructionsRejectedInputCleanup(t *testing.T) {
+	for _, activity := range []string{"", "dcs"} {
+		t.Run("activity-"+activity, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			timer := time.NewTimer(time.Hour)
+			defer timer.Stop()
+			p := &voiceAttachment{attachment: &attachment{shared: true}}
+			op := &voiceOperation{ctx: ctx, cancel: cancel, writes: make(chan providerAction, 2), realTimers: map[string]*time.Timer{"independent": timer}}
+			in := &inputLease{origin: p, token: 1, startedAppends: 1}
+			s := &voiceService{ctx: ctx, operation: op, current: p, input: in, config: serviceConfig{mode: "general"}}
+			if activity == "dcs" {
+				s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "retired"})
+				in.activityRevision = s.activities.selection.Revision
+				s.guidance = &instructionSet{activity: "dcs"}
+			} else {
+				src := memoryStation(t, "station", "guide")
+				grantInstructions(t, src, "", guideRef)
+				s.memory = memoryFixture(t, src)
+				s.memory.GeneralInstructions = []instructionRef{guideRef}
+				if !s.ensureGeneralInstructions() {
+					t.Fatal("initial admission")
+				}
+				s.memory.retired.Store(true)
+			}
+			s.queueTransition(providerCommit)
+			if s.operation != op || len(op.writes) != 1 {
+				t.Fatal("rejected commit ended operation")
+			}
+			clear := <-op.writes
+			if clear.kind != providerClear || !s.beginProviderWrite(clear) || !clear.dispatch.start() {
+				t.Fatal("clear not authorized")
+			}
+			f := providerFact{kind: factCleared, action: clear.providerActionID}
+			if !s.acceptProviderFact(f) {
+				t.Fatal("dropped clear acknowledgement")
+			}
+			s.onProvider(f)
+			if s.input != nil || s.operation != op || !timer.Stop() || ctx.Err() != nil {
+				t.Fatal("stale input or timer loss")
+			}
+		})
+	}
+}
+
+func TestInstructionsFollowupAdmission(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	r := memoryFixture(t, memoryStation(t, "station", "guide"))
+	set := &instructionSet{text: map[string]string{"assistant": "general-marker"}}
+	scope := &memoryScope{registry: r, guidance: set}
+	p := &voiceAttachment{attachment: &attachment{ready: true}}
+	op := &voiceOperation{writes: make(chan providerAction, 2), memoryContext: scope}
+	g := &generation{token: 4, origin: p, memory: &memoryTurn{scope: scope}, memoryContext: scope, stop: func() {}}
+	s := &voiceService{ctx: ctx, operation: op, current: p, generation: g, guidance: set}
+	s.replyRioConversationTool(g, &calls.Call{}, object{"result": "ok"})
+	a := <-op.writes
+	if !s.beginProviderWrite(a) {
+		t.Fatal("rejected followup")
+	}
+	client, remote := instructionSocket(t, ctx)
+	provider := &realtimeProvider{conn: client}
+	if err := provider.writeAction(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int{0, 1} {
+		_, msg, err := remote.Read(ctx)
+		if err != nil || strings.Count(string(msg), "general-marker") != want {
+			t.Fatal(err, string(msg))
+		}
+	}
+	receipt := providerAction{providerActionID: providerActionID{kind: providerProgramReceipt, turn: 4}, dispatch: g.receiptDispatch(), programReceipt: "proposal"}
+	s.replyRioConversationTool(g, &calls.Call{}, object{"result": "ok"})
+	delayed := <-op.writes
+	s.replaceInstructions(&instructionSet{activity: "dcs"})
+	if s.beginProviderWrite(delayed) || s.generation != nil {
+		t.Fatal("delayed followup authorized")
+	}
+	if err := provider.writeAction(ctx, receipt); err != errTurnRetired {
+		t.Fatal("late receipt", err)
+	}
+}
+
+func TestInstructionsPausedGeneralCleanup(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, remote := instructionSocket(t, ctx)
+	provider := &realtimeProvider{conn: client}
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	op := &voiceOperation{ctx: ctx, cancel: cancel, provider: provider, realTimers: map[string]*time.Timer{"elapsed": timer}}
+	s := &voiceService{ctx: ctx, operation: op, guidance: &instructionSet{activity: "dcs"}, generalVersion: &instructionSet{refs: []instructionRef{guideRef}}, generalAdmitted: true}
+	s.shared.Open()
+	op.sharedID = s.shared.ID()
+	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	s.rememberMemoryItem(&generation{memoryContext: &memoryScope{guidance: s.generalVersion}}, "general-answer")
+	s.applyInstructionDenials(&memoryRegistry{})
+	if s.operation != op || op.sharedID != s.shared.ID() || ctx.Err() != nil || !timer.Stop() {
+		t.Fatal("lost DCS or independent timer")
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- provider.writeAction(ctx, providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 2}, dispatch: &providerDispatch{}})
+	}()
+	_, msg, err := remote.Read(ctx)
+	if err != nil || !strings.Contains(string(msg), "conversation.item.delete") || !strings.Contains(string(msg), "general-answer") {
+		t.Fatal(err, string(msg))
+	}
+	provider.dcsEditing.Load().ack <- struct{}{}
+	if err := awaitTestValue(t, ctx, done); err != nil {
+		t.Fatal(err)
+	}
+	_, msg, err = remote.Read(ctx)
+	if err != nil || !strings.Contains(string(msg), "response.create") {
+		t.Fatal(err, string(msg))
 	}
 }

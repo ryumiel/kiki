@@ -90,6 +90,8 @@ type realtimeProvider struct {
 	dcsHistoryMu         sync.Mutex
 	dcsHistory           []historyEdit
 	memoryHistoryPending atomic.Bool
+	clearGeneral         atomic.Bool
+	generalItems         []string // guarded by dcsHistoryMu
 	// Writer-owned, bounded by the operation's unique interruption edit keys.
 	interruptionDeletes     map[string]chan struct{}
 	memoryOutputs           []string // Only the writer records successfully submitted Activity results.
@@ -231,6 +233,9 @@ func newRealtimeProvider(conn *websocket.Conn) *realtimeProvider {
 func (p *realtimeProvider) close() { p.conn.CloseNow() }
 
 func (a providerAction) instructionsForTurn() *instructionSet {
+	if a.dispatch != nil && a.dispatch.origin != nil {
+		return a.dispatch.origin
+	}
 	if t, ok := a.route.(*dcsTurn); ok {
 		return t.guidance
 	}
@@ -253,6 +258,9 @@ func (a providerAction) deliveryInstructions() *instructionSet {
 }
 
 func (a providerAction) memoryValid() bool {
+	if a.dispatch != nil && !a.dispatch.origin.valid() {
+		return false
+	}
 	if t, ok := a.route.(*dcsTurn); ok && !t.guidance.valid() {
 		return false
 	}
@@ -434,6 +442,18 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if dcs != nil && dcs.base != nil && !dcs.base.author.active() {
 		return context.Canceled
 	}
+	if (a.kind == providerCommit || a.kind == providerCreate) && p.clearGeneral.Swap(false) {
+		p.dcsHistoryMu.Lock()
+		for _, id := range p.generalItems {
+			p.rememberDCSHistoryLocked(historyEdit{kind: providerDelete, part: assistantPart{item: id}})
+		}
+		p.generalItems = nil
+		p.dcsHistoryMu.Unlock()
+		if err := p.clearDCSHistory(ctx); err != nil {
+			p.close()
+			return err
+		}
+	}
 	if (a.kind == providerCommit || a.kind == providerCreate) && p.memoryHistoryPending.Swap(false) {
 		for _, id := range p.memoryOutputs {
 			p.rememberDCSHistory(id)
@@ -599,6 +619,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			return errBaseContinuationRetired
 		}
 	}
+	if !a.deliveryValid(ctx) {
+		return context.Canceled
+	}
 	switch a.kind {
 	case providerCreate:
 		if !a.memoryValid() {
@@ -613,9 +636,6 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			p.expected.Store(&create)
 		}
 		p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID, dcs: route != nil})
-	}
-	if !a.deliveryValid(ctx) {
-		return context.Canceled
 	}
 	return p.conn.Write(ctx, websocket.MessageText, raw)
 }
@@ -646,6 +666,17 @@ func claimRealtimeResponse(a providerAction, followup bool) (bool, error) {
 		return started
 	})
 	return claimed, err
+}
+
+func (p *realtimeProvider) rememberGeneralItem(id string) {
+	if id == "" {
+		return
+	}
+	p.dcsHistoryMu.Lock()
+	defer p.dcsHistoryMu.Unlock()
+	if !slices.Contains(p.generalItems, id) {
+		p.generalItems = append(p.generalItems, id)
+	}
 }
 
 func (p *realtimeProvider) rememberDCSHistory(item string) {

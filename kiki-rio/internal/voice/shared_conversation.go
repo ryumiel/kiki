@@ -290,9 +290,12 @@ func (h workingHistory) restore(ctx context.Context, p *realtimeProvider) error 
 	if ctx.Err() != nil || !h.scope.valid() {
 		return context.Canceled
 	}
-	return p.writeTurnMessage(ctx, providerAction{dispatch: &providerDispatch{inherited: h.scope}}, object{"type": "conversation.item.create", "item": object{
-		"type": "message", "role": "user", "content": []object{{"type": "input_text", "text": h.text}},
-	}})
+	item := object{"type": "message", "role": "user", "content": []object{{"type": "input_text", "text": h.text}}}
+	if h.scope != nil && h.scope.guidance != nil {
+		item["id"] = "rio-general-restore"
+		p.rememberGeneralItem("rio-general-restore")
+	}
+	return p.writeTurnMessage(ctx, providerAction{dispatch: &providerDispatch{inherited: h.scope}}, object{"type": "conversation.item.create", "item": item})
 }
 
 type conversationTransition uint8
@@ -316,17 +319,29 @@ func (s *voiceService) transitionConversation(reason conversationTransition) {
 		s.retireBaseDefinition(d.author)
 	}
 	if reason == renewConversation && s.activities.selection.ID == "dcs" {
-		s.expireMemoryActivity()
-		for peer := range s.peers {
-			if relay := peer.coreRelay; relay != nil {
-				relay.retireConversation(s.shared.ID())
+		// The General owner has ended. Drop its model context before another
+		// inference without closing the selected Activity or its voice job.
+		event := s.shared.restart()
+		if op := s.operation; op != nil {
+			op.sharedID = s.shared.ID()
+			op.generalMemory = nil
+			if op.memoryContext != nil && op.memoryContext.activity == "" {
+				op.memoryContext = nil
+			}
+			if p, ok := op.provider.(*realtimeProvider); ok {
+				p.clearGeneral.Store(true)
 			}
 		}
-	} else {
-		s.guidance.retire()
-		s.guidance = nil
-		s.resetActivities()
+		s.deliverSharedEvent(event)
+		s.publishSharedState()
+		s.broadcastCapabilities()
+		s.broadcastVoiceState(nil)
+		s.broadcastActivity()
+		return
 	}
+	s.guidance.retire()
+	s.guidance = nil
+	s.resetActivities()
 	for _, call := range s.capabilityCalls {
 		s.retireCapability(call, false)
 	}

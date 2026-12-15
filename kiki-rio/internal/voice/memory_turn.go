@@ -539,6 +539,11 @@ func memorySequence(seq uint8) string { return strconv.Itoa(int(seq)) }
 
 func (s *voiceService) rememberMemoryItem(g *generation, id string) {
 	scope := g.memoryContext
+	if scope != nil && scope.activity == "" && scope.guidance != nil && s.operation != nil {
+		if p, ok := s.operation.provider.(*realtimeProvider); ok {
+			p.rememberGeneralItem(id)
+		}
+	}
 	if scope == nil || scope.activity == "" || id == "" {
 		return
 	}

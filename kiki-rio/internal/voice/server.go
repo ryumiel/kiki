@@ -849,8 +849,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 			case dcsToolResult:
 				s.onDCSToolResult(e)
 			case providerUpdate:
-				if s.operation == e.operation && !s.guidance.valid() {
-					s.rejectInstructionWrite()
+				if s.operation == e.operation && !s.acceptProviderFact(e.fact) {
 					continue
 				}
 				if s.operation == e.operation && e.operation.activityAuthorized() {
@@ -2363,11 +2362,13 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	}
 	if kind == providerCommit {
 		if in.activityRevision != s.activities.selection.Revision && s.guidance != nil {
-			s.loseReason("activity_unavailable")
+			s.rejectUnsentCommit(in)
 			return
 		}
 		if in.origin != nil && in.origin.attachment != nil && s.baseTurnApplies(in.origin) && !s.ensureGeneralInstructions() {
-			s.loseReason("activity_unavailable")
+			if s.input == in {
+				s.rejectUnsentCommit(in)
+			}
 			return
 		}
 		dcs = s.composeVoiceTurn(in)
@@ -2375,7 +2376,7 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 			if dcs != nil {
 				dcs.retire()
 			}
-			s.loseReason("activity_unavailable")
+			s.rejectUnsentCommit(in)
 			return
 		}
 		if s.guidance != nil && in.clientTurn == nil {
@@ -2402,7 +2403,7 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 		in.dcs = dcs
 		in.memory = s.admitMemory(in)
 		if s.guidance != nil && dcs == nil && in.memory == nil {
-			s.loseReason("activity_unavailable")
+			s.rejectUnsentCommit(in)
 			return
 		}
 		if s.guidance != nil && in.memory != nil {
@@ -2412,6 +2413,9 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 		if s.config.mode == "general" && in.origin.shared && s.activities.selection.ID == "" && in.clientTurn == nil && s.activities.unavailableClient == "" {
 			in.generalExchange = in.token
 		}
+	}
+	if kind == providerClear {
+		in.memory = nil
 	}
 	route := dcs.providerRoute()
 	if in.clientTurn != nil {
@@ -2691,6 +2695,14 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 			s.finishGeneration()
 			return false
 		}
+		// All continuations inherit the admitting turn even if they do not
+		// offer Memory tools or use a registered route.
+		if g.memory != nil && g.memory.scope != nil {
+			action.dispatch.origin = g.memory.scope.guidance
+			if s.settleInstructionTurn(action.dispatch.origin, id.turn) {
+				return false
+			}
+		}
 		return true
 	}
 	in := s.input
@@ -2797,6 +2809,17 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		s.finishDiscard(in)
 		return
 	}
+	// A matching commit receipt also retires the input deadline. Never
+	// start a generation against policy superseded while awaiting the ACK.
+	if in.commitContext != nil && in.commitContext.guidance != nil && !in.commitContext.guidance.valid() {
+		s.settleInputReply("not_ready", "activity_unavailable")
+		s.rememberRetiredDCSItem(f.item)
+		s.finishDiscard(in)
+		if !s.guidance.valid() {
+			s.rejectInstructionWrite()
+		}
+		return
+	}
 	dcs, clientTurn := in.dcs, in.clientTurn
 	in.dcs, in.clientTurn = nil, nil
 	s.finishInput()
@@ -2855,6 +2878,9 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		g.feedback = in.feedback
 	}
 	g.memory = in.memory
+	if in.generalExchange != 0 {
+		s.rememberMemoryItem(g, f.item)
+	}
 	g.maintenanceRef = primaryReference(in.memoryPins)
 	g.generalExchange = in.generalExchange
 	// A commit-driven response already has its provider context. Never
@@ -3235,6 +3261,20 @@ func (s *voiceService) loseReason(reason string) {
 			s.detach(p)
 		}
 	}
+}
+
+// Cleanup receipts complete a transport obligation even while model
+// delivery is fenced pending a policy reload.
+func (s *voiceService) acceptProviderFact(f providerFact) bool {
+	switch f.kind {
+	case factCommitted, factCleared, factHistoryEdited, factHistoryRejected:
+		return true
+	}
+	if !s.guidance.valid() {
+		s.rejectInstructionWrite()
+		return false
+	}
+	return true
 }
 
 func (s *voiceService) onProvider(f providerFact) {

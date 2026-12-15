@@ -198,9 +198,17 @@ func (p *realtimeProvider) writeToolReply(ctx context.Context, action providerAc
 	if reply.turnLocalID != "" {
 		item["id"] = reply.turnLocalID
 	}
+	generalID := ""
+	if set := action.instructionsForTurn(); set != nil && set.activity == "" && reply.turnLocalID == "" {
+		if reply.memoryID == "" {
+			item["id"] = newConversationID()
+		}
+		generalID = item["id"].(string)
+	}
 	if err := p.writeTurnMessage(ctx, action, object{"type": "conversation.item.create", "item": item}); err != nil {
 		return err
 	}
+	p.rememberGeneralItem(generalID)
 	if reply.turnLocalID != "" {
 		p.rememberDCSHistory(reply.turnLocalID)
 		p.relayReadHistoryPending.Store(true)

@@ -79,7 +79,7 @@ func (ref instructionRef) valid() bool {
 
 func (r *memoryRegistry) instructionSource(activity string, ref instructionRef) (*memorySource, string) {
 	src, target := r.instructionBinding(activity, ref)
-	if src == nil || !slices.Contains(src.InstructionTargets, target) {
+	if src == nil || !src.permits(ref.Path) || !slices.Contains(src.InstructionTargets, target) {
 		return nil, ""
 	}
 	return src, target
@@ -91,7 +91,7 @@ func (r *memoryRegistry) instructionBinding(activity string, ref instructionRef)
 		return nil, ""
 	}
 	for _, s := range r.Sources {
-		if s.ID != ref.Source || s.Kind != "git" || s.Activity != activity || !s.permits(ref.Path) || insideFeedback(s.Root) || !s.rootBound() || !s.checkoutBound() {
+		if s.ID != ref.Source || s.Kind != "git" || s.Activity != activity || insideFeedback(s.Root) || !s.rootBound() || !s.checkoutBound() {
 			continue
 		}
 		for _, other := range r.Sources {

@@ -82,13 +82,25 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *calls.Ca
 	s.replyRioConversationTool(g, call, result)
 }
 
+// Receipts can outlive the generation. Pin their authorization before
+// finishGeneration removes the owner's turn.
+func (g *generation) receiptDispatch() *providerDispatch {
+	d := &providerDispatch{inherited: g.memoryContext}
+	if g.memory != nil && g.memory.scope != nil {
+		d.origin = g.memory.scope.guidance
+	}
+	if g.dcs != nil && g.dcs.guidance != nil {
+		d.origin = g.dcs.guidance
+	}
+	return d
+}
+
 func (s *voiceService) finishQuietConversationTool(g *generation, call *calls.Call, result object) bool {
 	if result["quiet"] == true && (result["result"] == "ok" || result["result"] == "pending") {
 		p, op := g.origin, s.operation
 		op.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerProgramReceipt, turn: g.token},
-			dispatch:         &providerDispatch{inherited: g.memoryContext},
-			route:            g.dcs.providerRoute(),
+			dispatch:         g.receiptDispatch(),
 			rioResult:        &realtimeToolReply{callID: call.Native().Call, output: result},
 		}
 		s.finishGeneration()

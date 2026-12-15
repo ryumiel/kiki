@@ -174,18 +174,11 @@ func (r *memoryRegistry) permitsVersion(set *instructionSet) bool {
 		return false
 	}
 	for _, ref := range set.refs {
-		// Read policy values from the observed snapshot even when a newer
-		// registry has since invalidated its live read handles.
-		allowed := false
-		for _, src := range r.Sources {
-			if src.ID != ref.Source || src.Disabled || !src.AllowInstructions || src.Activity != set.activity || src.Kind != "git" {
-				continue
-			}
-			target, err := src.instructionTarget(ref)
-			allowed = err == nil && slices.Contains(src.InstructionTargets, target)
-			break
-		}
-		if !allowed {
+		// Bind identity and reject Primary aliases exactly as at admission.
+		// The observed registry may already have been superseded, so its live
+		// read handles cannot be used to infer a withdrawal.
+		src, target := r.instructionBinding(set.activity, ref)
+		if src == nil || src.Disabled || src.unavailable || !src.AllowInstructions || !slices.Contains(src.InstructionTargets, target) {
 			return false
 		}
 	}

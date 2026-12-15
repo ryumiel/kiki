@@ -146,6 +146,7 @@ func (c inputCutoff) expired() bool {
 type providerDispatch struct {
 	// Set by the owner before it grants the writer permission. A new turn
 	// may inherit provider history without offering any Memory tools.
+	origin    *instructionSet
 	inherited *memoryScope
 	mu        sync.Mutex
 	state     uint8
