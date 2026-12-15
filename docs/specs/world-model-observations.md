@@ -33,7 +33,10 @@ a higher state version under 1. Wait for the first Snapshot under 2.
 checks the active lifecycle and Core instance. Within that instance use
 mission ID and generation as evidence of one run. The
 [context projector](../../crates/kiki-runtime/src/application/integration/activity.rs)
-also tracks player and catalog changes. Rio sees opaque scope transitions
+also tracks player revisions. Catalog validation is separate. A changed
+[generation](../ipc/core-rio.md#observed-mission-context) retires the old
+binding even when a challenged reconnect restores the same mission ID.
+Rio sees opaque scope transitions
 and publication identity. These can retire data but cannot establish
 cross-publication mission continuity by themselves. The extension needs
 a verified run identity independent of seat and a separate binding for
@@ -45,7 +48,7 @@ each Activity, player, seat and model scope.
 | Core C, run M generation 7, seat 0, Snapshot s1 | Use s1 only for its current publication. |
 | Seat 1, same verified C/M/7 | Same mission, new scope. Stop using seat 0 and all s1 fields, including aircraft. Await replacement. |
 | Reconnect to C/M/7 in the same seat | Same logical scope, fresh attachment. Reject old frames and await a new complete baseline. |
-| Same mission name, generation 8 | New mission. Drop dates, offsets, targets and clock anchors. |
+| New mission ID, same name, generation 8 | New mission. Drop dates, offsets, targets and clock anchors. |
 | Core D restarts with matching labels and counters | Continuity unknown. Require fresh state. No inheritance without independent cross-instance proof. |
 
 ## Shared DCS baseline
