@@ -67,7 +67,7 @@ func TestLessonRetryAndReview(t *testing.T) {
 	if j.Admit(first, finish, now) || j.Admit(first, Decision{Action: Clear, Line: "approved"}, now) {
 		t.Fatal("skipped stage or approved partial line")
 	}
-	hear(t, j, first, Decision{Action: Clarify, Line: "repeat"}, InitialCall)
+	hear(t, j, first, Decision{Action: Clarify, Line: "Please repeat."}, InitialCall)
 	retry := input(t, j, id, 3)
 	if retry.Attempt != 2 || !j.Assess(first.Response, "late") || j.Assess(first.Response, "overwrite") {
 		t.Fatal("attempt isolation")
@@ -211,7 +211,7 @@ func TestFailure(t *testing.T) {
 		j, id := start(t)
 		hear(t, j, input(t, j, id, 1), brief, InitialCall)
 		p := input(t, j, id, 2)
-		preview := Decision{Action: Clarify, Line: "please repeat"}
+		preview := Decision{Action: Clarify, Line: "please repeat."}
 		if !j.Admit(p, preview, now) {
 			t.Fatal("clarification")
 		}
@@ -255,8 +255,25 @@ func TestPreviewNeverEarnsCredit(t *testing.T) {
 	p := input(t, j, id, 2)
 	preview := Decision{Action: Clarify, Line: "Please repeat."}
 	final := Decision{Action: Clarify, Line: "Please repeat. Take your time."}
+	for _, fragment := range []string{"Ple", "Please repeat", "Short.", "Check value 2.", "A complete line. trailing"} {
+		if j.Admit(p, Decision{Action: Clarify, Line: fragment}, now) {
+			t.Fatalf("admitted incomplete preview %q", fragment)
+		}
+	}
 	if !j.Admit(p, preview, now) || j.Apply(p, PartialPlayback, Decision{}, now) != Ignored ||
 		j.Apply(p, Terminal, final, now) != Waiting || j.Apply(p, FullPlayback, Decision{}, now) != Heard || j.active.stage != InitialCall {
 		t.Fatal("preview credited or valid clarification lost")
+	}
+}
+
+func TestFinalClarificationDoesNotRequirePreview(t *testing.T) {
+	j, id := start(t)
+	hear(t, j, input(t, j, id, 1), brief, InitialCall)
+	p := input(t, j, id, 2)
+	if j.AdmitFinalClarification(p, clearance, now) || !j.AdmitFinalClarification(p, Decision{Action: Clarify, Line: "Again?"}, now) {
+		t.Fatal("terminal admission")
+	}
+	if j.Apply(p, FullPlayback, Decision{}, now) != Heard || j.active.stage != InitialCall {
+		t.Fatal("clarification advanced")
 	}
 }

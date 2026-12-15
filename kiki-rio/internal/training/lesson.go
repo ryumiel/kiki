@@ -214,9 +214,44 @@ func (l *lesson) allows(d Decision) bool {
 	return false
 }
 
-// Admit checks the proposed line before synthesis. A clarification can
-// supply a complete preview phrase. The terminal must confirm that prefix.
+// Match the native director_preview boundary on already decoded speech.
+// Punctuation following a digit may be part of a number.
+func completePhrase(line string) bool {
+	var previous rune
+	count := 0
+	for offset, r := range line {
+		count++
+		if count > 1600 {
+			return false
+		}
+		if count >= 12 && strings.ContainsRune(".!?,;:", r) && (previous < '0' || previous > '9') {
+			return offset+1 == len(line) // all accepted delimiters are ASCII
+		}
+		previous = r
+	}
+	return false
+}
+
+// Admit checks the proposed line before synthesis. Only a complete
+// clarification phrase can be spoken ahead of its terminal.
 func (j *Job) Admit(p Playback, d Decision, now time.Time) bool {
+	if d.Action == Clarify && !completePhrase(d.Line) {
+		return false
+	}
+	return j.admit(p, d, now)
+}
+
+// A finished clarification can be short. No preview is needed when the
+// Director's terminal already supplied the entire line.
+func (j *Job) AdmitFinalClarification(p Playback, d Decision, now time.Time) bool {
+	if d.Action != Clarify || !j.admit(p, d, now) {
+		return false
+	}
+	j.active.delivery.final = true
+	return true
+}
+
+func (j *Job) admit(p Playback, d Decision, now time.Time) bool {
 	l := j.active
 	if l == nil || j.voice == "" || p.Epoch != j.epoch || p.Response != l.current || p.Lesson != l.id ||
 		p.Reservation == 0 || p.Operation == 0 || p.Output == 0 || l.delivery != nil || l.reservations[p.Reservation] || !l.allows(d) {
