@@ -40,7 +40,7 @@ pub(super) fn clock(sample: Result<LuaSamples, &str>) -> Value {
     result(data, complete, false)
 }
 
-pub(super) fn page(page: QueryResult, args: &Value) -> Option<Value> {
+pub(super) fn page(page: QueryResult, args: &Value, verified_empty: bool) -> Option<Value> {
     if page.error.is_some() {
         return None;
     }
@@ -73,7 +73,7 @@ pub(super) fn page(page: QueryResult, args: &Value) -> Option<Value> {
             let observed = own["position"].is_object() || own["magnetic_heading_deg"].is_number();
             let references = data["references"]
                 .as_array()
-                .filter(|rows| !rows.is_empty());
+                .filter(|rows| verified_empty || !rows.is_empty());
             if !observed && references.is_none() {
                 return Some(result(json!({}), false, false));
             }
@@ -210,6 +210,10 @@ pub(super) fn navigation(mut data: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn page(input: QueryResult, args: &Value) -> Option<Value> {
+        super::page(input, args, false)
+    }
 
     #[test]
     fn query_regression_preserves_conflict() {

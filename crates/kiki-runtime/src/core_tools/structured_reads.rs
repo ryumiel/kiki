@@ -68,5 +68,94 @@ pub(super) fn read(world: &WorldModel, name: &str, arguments: &Value) -> Option<
         return None;
     }
     let request: QueryRequest = serde_json::from_value(request).ok()?;
-    super::projection::page(kiki_api::server::query_context(world, request), arguments)
+    let page = kiki_api::server::query_context(world, request);
+    let verified_empty = name == "query_navigation"
+        && arguments["select"] == "relative_geometry"
+        && page.status == "unavailable"
+        && page.omitted_count == 0
+        && page
+            .data
+            .as_ref()
+            .is_some_and(|data| data["references"].as_array().is_some_and(Vec::is_empty))
+        && references_current(world, arguments["reference_ids"].as_array()?);
+    super::projection::page(page, arguments, verified_empty)
+}
+
+// An unavailable calculation does not say whether the selected sources were read.
+// Inspect the same locked world, without issuing another query or parsing limitations.
+fn references_current(world: &WorldModel, ids: &[Value]) -> bool {
+    use kiki_core::navigation::ReferenceSource;
+    let families = [
+        ReferenceSource::OwnshipRoute,
+        ReferenceSource::OwnCoalitionBullseye,
+        ReferenceSource::TerrainAirfield,
+    ];
+    let snapshot = world.context_snapshot();
+    let current = |family: ReferenceSource| {
+        snapshot
+            .sources
+            .iter()
+            .any(|source| source.source_id == family.id() && source.connected && !source.stale)
+    };
+    if ids.is_empty() {
+        return families.into_iter().all(current);
+    }
+    ids.iter().all(|id| {
+        id.as_str().is_some_and(|id| {
+            families
+                .into_iter()
+                .any(|family| id.starts_with(family.prefix()) && current(family))
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiki_core::navigation::ReferencePublication;
+
+    #[test]
+    fn query_regression_empty_references_need_complete_selected_sources() {
+        let mut world = WorldModel::default();
+        world.producer_context_enabled = true;
+        world.context.active("mission", Some("pilot"));
+        world.issue_navigation_registration("fixture".into());
+        let query = |world: &WorldModel, ids: Value| {
+            read(
+                world,
+                "query_navigation",
+                &json!({
+                    "select":"relative_geometry","reference_ids":ids
+                }),
+            )
+            .unwrap()
+        };
+        let chosen = json!(["airfield:999999"]);
+        assert_eq!(query(&world, chosen.clone())["status"], "unavailable");
+        for (available, count) in [(false, 0), (true, 1), (true, 0)] {
+            let publication = ReferencePublication::decode(json!({
+                "source":"terrain_airfield","available":available,
+                "omitted_count":count,"limitations":[],"references":[]
+            }))
+            .unwrap();
+            assert!(world.update_navigation_references(publication, "fixture"));
+            let output = query(&world, chosen.clone());
+            if available && count == 0 {
+                assert_eq!(output["status"], "partial");
+                assert_eq!(output["data"]["references"], json!([]));
+                assert!(output["data"].get("geometry").is_none());
+            } else {
+                assert_eq!(output["status"], "unavailable");
+            }
+        }
+        for ids in [
+            json!([]),
+            json!(["airfield:999999", "route:000"]),
+            json!(["unknown:1"]),
+        ] {
+            assert_eq!(query(&world, ids)["status"], "unavailable");
+        }
+        world.revoke_navigation_registration("fixture");
+        assert_eq!(query(&world, chosen)["status"], "unavailable");
+    }
 }
