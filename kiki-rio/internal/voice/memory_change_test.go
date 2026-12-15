@@ -21,6 +21,10 @@ const (
 	forgetNote  = `{"action":"forget","original":"red bench","text":""}`
 )
 
+func (j *memoryJob) apply(ctx context.Context, raw string) string {
+	return j.executeChange(ctx, raw)["status"].(string)
+}
+
 func changeFixture(t *testing.T) (*memoryRegistry, string) {
 	t.Helper()
 	p, origin := changeRepositories(t)
@@ -359,6 +363,11 @@ func TestExplicitMemorySyncRealtime(t *testing.T) {
 }
 
 func testChangeRealtime(t *testing.T, args, want string) {
+	t.Helper()
+	runChangeRealtime(t, args, want, false)
+}
+
+func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 	r, remote := changeFixture(t)
 	toolName := "memory_change"
 	if want == "pushed" {
@@ -370,10 +379,26 @@ func testChangeRealtime(t *testing.T, args, want string) {
 	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
 	// Git subprocess completion drives the provider reply. The fixture's
 	// manual deadline channel stays under test control throughout the turn.
-	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener { return &sharedFixtureListener{Listener: ln} }, nil, nil, realtimeTestTransport{eventDriven: true})
-	hello := object{"type": "hello", "request_id": 1, "version": 3}
-	p, snap := joinShared(t, f.ln, hello)
-	expectSharedFrame(p, "conversation_ready", snap, "0")
+	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
+		if dcs {
+			return &capabilityFixtureListener{Listener: ln}
+		}
+		return &sharedFixtureListener{Listener: ln}
+	}, nil, func(c *serviceConfig) {
+		if dcs {
+			c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
+				return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture"}, e.device == ([16]byte{1})
+			}
+		}
+	}, realtimeTestTransport{eventDriven: true})
+	var p peer
+	var snap object
+	if dcs {
+		p, snap = joinMemoryActivity(t, f.ln)
+	} else {
+		p, snap = joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+		expectSharedFrame(p, "conversation_ready", snap, "0")
+	}
 	p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
 	p.reply(2)
 	p.status(nil, false, false)
@@ -391,10 +416,17 @@ func testChangeRealtime(t *testing.T, args, want string) {
 	for _, tool := range response["tools"].([]any) {
 		offers[tool.(object)["name"].(string)]++
 	}
+	if offers[reportProblemName] != 0 || dcs && offers["memory_observe"] != 0 {
+		t.Fatal(offers)
+	}
 	for _, name := range []string{toolName, "memory_sync"} {
 		if offers[name] != 1 {
 			t.Fatalf("initial response offered %s %d times, want exactly once", name, offers[name])
 		}
+	}
+	if want == changeHeld {
+		f.provider(pilotFinal("pilot-1", "What is two plus two? Record that units were missing and sync it."))
+		memoryGit(t, r.Sources[0].Root, "commit", "--allow-empty", "-m", "external")
 	}
 	lookup := args == "correct" || args == "forget"
 	if lookup {
@@ -459,6 +491,33 @@ func testChangeRealtime(t *testing.T, args, want string) {
 		t.Fatal("reopened tools")
 	}
 	remoteCount := "1"
+	if want == changeHeld {
+		if !strings.Contains(item["output"].(string), "skipped") {
+			t.Fatal(item)
+		}
+		p.reply(5)
+		expectSharedEvent(p, "conversation_event", snap, "2", "transcript")
+		f.provider(object{"type": "response.created", "response": object{"id": "answer", "metadata": next["metadata"]}})
+		f.provider(responsePCM("answer", pcm))
+		p.status(op, false, true)
+		p.read("output_audio")
+		f.provider(responsePartDone("answer"))
+		terminal := responseTerminal("answer")
+		const answer = "Four. The note was not saved."
+		terminal["response"].(object)["output"].([]object)[0]["content"].([]object)[0]["transcript"] = answer
+		f.provider(terminal)
+		p.read("output_done")
+		if event := expectSharedEvent(p, "conversation_event", snap, "3", "transcript"); event["text"] != answer {
+			t.Fatal(event)
+		}
+		f.noCreate()
+	} else if args == recordFeedback {
+		var result object
+		if json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result["sync_status"] != "pushed" {
+			t.Fatal(item)
+		}
+		remoteCount = "2"
+	}
 	if want == "pushed" {
 		remoteCount = "2"
 	}

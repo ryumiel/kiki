@@ -171,7 +171,7 @@ func checkInterruptedGeneration(t *testing.T, mode string) {
 	s := r.Sources[0]
 	before := primarySearch(t, r, "bench", 1)
 	old := r.lookup("tour")
-	old.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	old.call(t.Context(), "memory_search", `{"source":"notes","query":"bench"}`)
 	if len(old.hits) != 1 {
 		t.Fatal("missing initial Secondary result")
 	}
@@ -189,12 +189,12 @@ func checkInterruptedGeneration(t *testing.T, mode string) {
 			primarySearch(t, reg, "bench", 0)
 		}
 		m := reg.lookup("tour")
-		m.call(t.Context(), "memory_search", `{"query":"park"}`)
+		m.call(t.Context(), "memory_search", `{"source":"notes","query":"park"}`)
 		if len(m.hits) != 1 {
 			t.Fatal("unrelated Secondary note lost")
 		}
 		m = reg.lookup("tour")
-		m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+		m.call(t.Context(), "memory_search", `{"source":"notes","query":"bench"}`)
 		if len(m.hits) != 0 || before.scope.valid() || old.call(t.Context(), "memory_read", `{"match":1}`)["text"] != nil {
 			t.Fatal("withdrawn note or old handle revived")
 		}
@@ -300,7 +300,7 @@ func TestMemoryReconciledSecondary(t *testing.T) {
 	service.activities.selection.ID = "tour"
 	turn := service.admitMemory(&inputLease{})
 	m := turn.lookup
-	out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	out := m.call(t.Context(), "memory_search", `{"source":"notes","query":"bench"}`)
 	if !turn.bindSources() || !m.verifyReply(t.Context(), out) || len(m.hits) != 1 {
 		t.Fatal(out)
 	}
@@ -327,11 +327,11 @@ func TestMemoryReconciledSecondary(t *testing.T) {
 	if fresh == nil || fresh.scope == turn.scope || !fresh.scope.valid() {
 		t.Fatal("expired Activity scope reused")
 	}
-	result := fresh.lookup.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	result := fresh.lookup.call(t.Context(), "memory_search", `{"source":"notes","query":"bench"}`)
 	if !fresh.bindSources() || !fresh.lookup.verifyReply(t.Context(), result) || len(fresh.lookup.hits) != 0 {
 		t.Fatal("fresh Activity lookup failed")
 	}
-	result = fresh.lookup.call(t.Context(), "memory_search", `{"query":"park"}`)
+	result = fresh.lookup.call(t.Context(), "memory_search", `{"source":"notes","query":"park"}`)
 	if !fresh.lookup.verifyReply(t.Context(), result) || len(fresh.lookup.hits) != 1 {
 		t.Fatal("unrelated note unavailable after reconciliation", result)
 	}
@@ -616,7 +616,7 @@ func TestMemorySecondaryListHold(t *testing.T) {
 	r := memoryFixture(t, p, ref)
 	m := r.lookup("tour")
 	out := m.call(t.Context(), "memory_list", "{}")
-	if len(out["sources"].([]object)) != 1 {
+	if len(out["sources"].([]object)) != 2 {
 		t.Fatal(out)
 	}
 	if _, err := r.Sources[0].withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "guide.md", ""); err != nil {
@@ -752,7 +752,7 @@ func TestMemoryLinkedDelivery(t *testing.T) {
 	close(queue)
 
 	independent := r.lookup("tour")
-	result := independent.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	result := independent.call(t.Context(), "memory_search", `{"source":"notes","query":"bench"}`)
 	unaffected := &memoryTurn{scope: &memoryScope{registry: r, activity: "tour"}, lookup: independent}
 	if !unaffected.bindSources() || !independent.verifyReply(t.Context(), result) || len(independent.hits) != 1 {
 		t.Fatal(result)

@@ -25,6 +25,7 @@ const ready: FeedbackReply = {
   sha256: null,
   items: [],
   next_cursor: null,
+  sync_status: null,
   uncertain: false,
   status_check: false,
   voice: null,
@@ -152,6 +153,30 @@ it("keeps an ambiguous form locked until status confirms its original", async ()
   expect(
     api.mock.calls.filter(([a]) => typeof a === "object" && "Submit" in a),
   ).toHaveLength(1);
+});
+
+it.each<[string | null, string]>([
+  [null, "Saved locally in Primary."],
+  ["pushed", "Saved locally in Primary and synchronized."],
+  [
+    "sync_failed",
+    "Saved locally in Primary. Sync failed. Request sync separately.",
+  ],
+  ["unknown", "Saved locally in Primary. Sync could not be confirmed."],
+  ["skipped", "Saved locally in Primary. Sync was skipped."],
+])("shows the Primary receipt with sync status %s", async (sync_status, message) => {
+  api.mockImplementation(async (action) =>
+    action === "Inspect"
+      ? ready
+      : { ...ready, result: "committed_local", sync_status },
+  );
+  open("Frontend");
+  fireEvent.change(await screen.findByLabelText("Message"), {
+    target: { value: "Record the blank page" },
+  });
+  fireEvent.click(screen.getByText("Send message"));
+  await screen.findByText(message);
+  expect(screen.queryByDisplayValue("Record the blank page")).toBeNull();
 });
 
 it("retires a clarification when another client restarts conversation", async () => {

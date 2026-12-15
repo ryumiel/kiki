@@ -345,9 +345,11 @@ cannot reach another host until synchronization.
 
 ## Explicit changes across Activities
 
-At the [Feedback conversation switch](feedback.md#recording-transition),
-use this same explicit change path to record a problem. Create one
-Markdown document classified as `feedback` with the user's observation.
+For a [conversational problem report](feedback.md#recording-transition),
+use the ordinary add path. Set `category` to `feedback` on `memory_change`.
+Rio writes YAML front matter with `category: feedback` between two lines
+of `---`, followed by a blank line and the user's observation. Omit the
+category for ordinary memories.
 Leave out inferred causes, transcripts and automatic diagnostics. A
 complaint alone cannot authorize a report. Keep Feedback requests and
 Outbox data out of [automatic collection](#eligibility-and-execution).
@@ -359,6 +361,11 @@ memories. With maintenance enabled, a merge may combine reports while
 preserving distinct dates, circumstances, uncertainty and user edits.
 With it disabled, neither class receives automatic edits. The original
 remains in Git history.
+
+For a mixed request, separate the question or Activity answer from the
+requested Memory operation. Ask before acting if the split is unclear.
+Use a single tool call per response. After saving, answer the question
+once even if saving failed. Never replay the Activity to retry storage.
 
 A user can ask Rio to remember, correct or forget something without a
 second approval. Accept direct voice or text requests in any Activity,
@@ -446,7 +453,9 @@ with `sync_after_save: true`. Rio first commits locally. On confirmed
 success, recheck the saved registration, repository, branch, new commit
 and grants, then sync that Primary once. Hold on any mismatch. Never
 expand to other sources or issue a follow-up `memory_sync`. Report both
-results separately. A remote failure leaves the new revision available. Retry only
+results separately. The tool returns `status` for the local change and
+`sync_status` for the requested sync. A skipped sync sends nothing.
+A remote failure leaves the new revision available. Retry only
 synchronization. Omitted or false means local only, as does maintenance.
 
 Revoking write access stops retries and preserves suppression. It leaves
@@ -602,7 +611,8 @@ nor cross-Activity lookup expands document authorship or maintenance.
 
 | Follow-up | Existing behavior and tests to revise in [voice](../../kiki-rio/internal/voice/) |
 | --- | --- |
-| [#1251](https://github.com/ryumiel/kiki/issues/1251) | Both roles register a whole checkout and a local branch. TestMemoryPinnedTurn, TestMaintenanceExternalEdit and TestExplicitMemoryFirstCreation cover revision lifetime, explicit sync and the first local save. Primary recall outside General remains with [#1278](https://github.com/ryumiel/kiki/issues/1278). |
+| [#1251](https://github.com/ryumiel/kiki/issues/1251) | Both roles register a whole checkout and a local branch. TestMemoryPinnedTurn, TestMaintenanceExternalEdit and TestExplicitMemoryFirstCreation cover revision lifetime, explicit sync and the first local save. |
+| [#1278](https://github.com/ryumiel/kiki/issues/1278) | `TestSharedMemoryRequests` exercises General and shared DCS. `TestSharedPrimaryScopes` uses a simulated Training selection. Driven lessons still belong to the client until [Training integration](https://github.com/ryumiel/kiki/issues/1279). |
 | [#1263](https://github.com/ryumiel/kiki/issues/1263) | Replace writable Primary-only sync in `memory_publish.go`. Extend TestExplicitMemorySync and TestMemoryPrimarySync for targeting, directions and failure isolation. Check combined requests with the [common request path](https://github.com/ryumiel/kiki/issues/1278). |
 | [#1264](https://github.com/ryumiel/kiki/issues/1264) | Separate process startup from reload in `memory_sources.go` and `memory_turn.go`. Extend TestMemoryReloadBranchPolicy with recovery, parallel deadline, late results and UI cases. |
 

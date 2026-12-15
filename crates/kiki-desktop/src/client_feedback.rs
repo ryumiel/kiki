@@ -409,7 +409,7 @@ impl Worker {
                 {
                     self.feedback.clarification = self.feedback.intent.take()
                 }
-                "saved" => {
+                "saved" | "committed_local" => {
                     // An epoch change can still prevent the receipt reaching the webview.
                     self.feedback.delivery = Some(exchange.delivered);
                     if let Some(id) = self.feedback.intent.take() {
@@ -426,10 +426,11 @@ impl Worker {
             }
         }
         let mut view = self.feedback.view(exchange.epoch, self.endpoint.label());
-        if result == "saved" && !voice_lookup {
+        if matches!(result.as_str(), "saved" | "committed_local") && !voice_lookup {
             view.uncertain = false;
         }
         view.result = result;
+        view.sync_status = text(&frame, "sync_status");
         view.reason = text(&frame, "reason");
         view.record_id = text(&frame, "record_id");
         view.markdown = text(&frame, "markdown");

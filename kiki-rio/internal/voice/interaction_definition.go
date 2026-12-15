@@ -1,9 +1,6 @@
 package voice
 
 import (
-	"maps"
-	"slices"
-
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
@@ -49,15 +46,6 @@ func (s *voiceService) providerInteraction(op *voiceOperation, action providerAc
 			} else {
 				d.Instructions += kikiapp.ActivityDetail(action.general.Settings)
 			}
-		}
-		if action.feedbackTool != nil && (admitted == nil || admitted.First && (!admitted.Registered || admitted.AllowApplicationOffers)) {
-			d.Tools = slices.Concat(d.Tools, []object{action.feedbackTool})
-			d.LocalProposals = maps.Clone(d.LocalProposals)
-			if d.LocalProposals == nil {
-				d.LocalProposals = map[string]interaction.ProposalCategory{}
-			}
-			d.LocalProposals[reportProblemName] = interaction.ConversationProposal
-			d.Instructions += "\n" + feedbackInstructions
 		}
 		return d
 	}

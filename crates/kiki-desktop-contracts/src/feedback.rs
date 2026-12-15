@@ -48,6 +48,7 @@ pub struct FeedbackReply {
     pub sha256: Option<String>,
     pub items: Vec<FeedbackRecord>,
     pub next_cursor: Option<String>,
+    pub sync_status: Option<String>,
     pub uncertain: bool,
     pub status_check: bool,
     pub voice: Option<String>,

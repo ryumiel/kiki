@@ -196,6 +196,13 @@ Integration interprets simulator context and forwards eligible calls to Core.
 Core validates and executes them. The native Training owner advances its drill
 from accepted results and playback receipts independently of Core.
 
+In General and shared DCS, Rio can search the same registered
+[Primary Memory](../specs/rio-memory-sources.md#primary-recall). Secondary
+sources and prior answers keep their own access limits. An explicit
+conversational problem report creates one local Markdown entry classified
+as `feedback`. Synchronizing it requires a user request. The dedicated
+[Feedback form](../specs/feedback.md#shared-outbox) still uses the Outbox.
+
 ## Persistent Runtime Orchestration
 
 The runtime is a long-lived service boundary shared by the desktop and headless wrappers. `kiki-runtime` supervises the persistent tasks that keep the system alive until explicit shutdown:

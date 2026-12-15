@@ -129,7 +129,7 @@ func (r *memoryRegistry) lookupAt(activity string, pins memorySnapshot) *memoryL
 	}
 	m := &memoryLookup{registry: r, refs: pins, left: r.Limits, timeLeft: time.Duration(r.Limits.Millis) * time.Millisecond, visited: make(map[*memorySource]bool)}
 	for _, s := range r.Sources {
-		if s.Disabled || s.Activity != activity {
+		if s.Disabled || s.Kind != "primary" && s.Activity != activity {
 			continue
 		}
 		if !s.readable() {
@@ -509,7 +509,7 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 			}
 		}
 		verified = kept
-		if m.scope != nil && m.scope.activity == "" {
+		if m.scope != nil {
 			m.scope.rememberTargets(verified)
 		}
 	}
@@ -571,7 +571,7 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 		if rev == h.Version {
 			if !search {
 				m.retain(s)
-				if m.scope != nil && m.scope.activity == "" {
+				if m.scope != nil {
 					m.scope.rememberTargets([]memoryHit{h})
 				}
 			}

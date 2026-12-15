@@ -623,10 +623,11 @@ fn feedback_remote_rio() {
                     .to_owned(),
                 text: "Report that problem.".into(),
             });
-            assert_eq!(report.result, "saved");
+            assert_eq!(report.result, "committed_local");
+            assert!(report.record_id.is_none() && report.sync_status.is_none());
+            assert_eq!(integration.request(Action::Status).result, "committed_local");
             let list = frontend.request(Action::List { cursor: None });
-            assert_eq!(list.items.len(), 4);
-            assert_eq!(Some(&list.items[0].record_id), report.record_id.as_ref());
+            assert_eq!(list.items.len(), 3);
         }
         drop(integration);
         control.get_mut().write_all(b"1").unwrap();
@@ -690,7 +691,7 @@ fn feedback_handoff(control: &mut BufReader<TcpStream>, drop_receipt: bool) {
     let samples: Vec<i16> = (0..17).map(|i| i * 41 + 17).collect();
     let (direct, receipt) = runtime.block_on(async {
         tokio::time::timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(30),
             kiki_runtime::ptt::event_loop::protected_feedback_fixture(
                 connect,
                 &samples,
@@ -701,8 +702,7 @@ fn feedback_handoff(control: &mut BufReader<TcpStream>, drop_receipt: bool) {
         .unwrap()
         .unwrap()
     });
-    assert_eq!(receipt["result"], "saved");
-    let id = receipt["record_id"].as_str().unwrap();
+    assert_eq!(receipt["event"]["text"], "Report the blank panel.");
     let mut observer = Peer::connect_pinned(&target, true, None, pin);
     observer.worker.feedback.inbox = inbox;
     let mut frontend = Peer::connect(&target, false, None);
@@ -744,15 +744,9 @@ fn feedback_handoff(control: &mut BufReader<TcpStream>, drop_receipt: bool) {
         }
     }
     assert_ne!(frontend.worker.shared_cursor.ready().unwrap().0, old);
-    let read = || Action::Read {
-        record_id: id.to_owned(),
-    };
-    let original = frontend.request(read()).markdown.unwrap();
-    assert!(original.ends_with("the panel went blank.\n"));
-    assert_eq!(observer.request(read()).markdown.as_ref(), Some(&original));
     let view = observer.request(Action::Inspect);
     assert!(view.voice_check);
-    assert_eq!(view.voice_record.as_deref(), (!drop_receipt).then_some(id));
+    assert!(view.voice_record.is_none());
     drop(direct);
     drop(frontend);
     drop(observer.socket);
@@ -765,12 +759,8 @@ fn feedback_handoff(control: &mut BufReader<TcpStream>, drop_receipt: bool) {
         pin,
     );
     let status = observer.request(Action::VoiceStatus);
-    assert_eq!(status.result, "saved");
-    assert_eq!(status.record_id.as_deref(), Some(id));
-    assert_eq!(observer.request(read()).markdown.as_ref(), Some(&original));
-    assert_eq!(
-        observer.request(Action::List { cursor: None }).items.len(),
-        if drop_receipt { 6 } else { 5 }
-    );
+    assert_eq!(status.result, "unknown");
+    assert!(status.record_id.is_none());
+    assert_eq!(observer.request(Action::List { cursor: None }).items.len(), 3);
     control.get_mut().write_all(b"1").unwrap();
 }

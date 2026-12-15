@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -75,6 +76,9 @@ func TestFeedbackDesktopPeers(t *testing.T) {
 	}
 	defer conn.Close()
 	dir := t.TempDir()
+	reg, remote := changeFixture(t)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+	commits := 1
 	for _, name := range []string{"write", "restart", "voice", "recover", "lost", "recoverLost"} {
 		if !t.Run(name, func(t *testing.T) {
 			listener := privateTaskFixtureListener
@@ -96,13 +100,13 @@ func TestFeedbackDesktopPeers(t *testing.T) {
 						if turns == 1 {
 							return textTerminal(textAnswer()), nil
 						}
-						call := reportCall()
-						call["arguments"] = `{"observation":"Panel froze."}`
+						call := feedbackChangeCall()
+						call["arguments"] = `{"action":"add","category":"feedback","text":"Panel froze."}`
 						return textTerminal(call), nil
 					}
 				}
 			})
-			conn.SetDeadline(time.Now().Add(10 * time.Second))
+			conn.SetDeadline(time.Now().Add(40 * time.Second))
 			if _, err := fmt.Fprintln(conn, f.ln.Addr().String()); err != nil {
 				t.Fatal(err)
 			}
@@ -115,13 +119,35 @@ func TestFeedbackDesktopPeers(t *testing.T) {
 				f.provider(f.committed("pilot-1"))
 				response := f.wsCommand("response.create")["response"].(object)
 				f.provider(responseCreated("first-1", response["metadata"].(object)["turn"].(string)))
-				f.provider(dcsToolTerminal("1", reportProblemName, `{"observation":"the panel went blank."}`))
-				f.wsCommand("conversation.item.create")
+				f.provider(dcsToolTerminal("1", "memory_change", `{"action":"add","category":"feedback","text":"the panel went blank."}`))
+				item := f.wsCommand("conversation.item.create")["item"].(object)
+				if !strings.Contains(item["output"].(string), changeCommitted) {
+					t.Fatal(item)
+				}
+				next := f.wsCommand("response.create")["response"].(object)
+				f.provider(object{"type": "response.created", "response": object{"id": "answer", "metadata": next["metadata"]}})
+				f.provider(object{"type": "response.done", "response": object{"id": "answer", "status": "completed", "output": []object{}}})
 				f.provider(pilotFinal("pilot-1", "Report the blank panel."))
 			}
 			var done [1]byte
 			if _, err := io.ReadFull(conn, done[:]); err != nil {
 				t.Fatal(err)
+			}
+			if name == "restart" || pin != "" {
+				commits++
+				root := reg.Sources[0].Root
+				if memoryGit(t, root, "rev-list", "--count", "main") != fmt.Sprint(commits) || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
+					t.Fatal("unexpected Primary history")
+				}
+				path := memoryGit(t, root, "diff", "--name-only", "HEAD^", "HEAD")
+				note := memoryGit(t, root, "show", "HEAD:"+path)
+				want := "the panel went blank."
+				if name == "restart" {
+					want = "Panel froze."
+				}
+				if !strings.Contains(note, want) || !strings.HasPrefix(note, feedbackHeader) {
+					t.Fatal(note)
+				}
 			}
 		}) {
 			return

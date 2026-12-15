@@ -117,7 +117,20 @@ function Outbox({ state }: { state: FeedbackReply }) {
           messages[result.reason ?? ""] ??
             "Rio could not complete this request.",
         );
-      else if (result.result === "saved" && result.record_id) {
+      else if (result.result === "committed_local") {
+        const sync = result.sync_status;
+        const notice = !sync
+          ? "Saved locally in Primary."
+          : ["pushed", "pulled", "up_to_date"].includes(sync)
+            ? "Saved locally in Primary and synchronized."
+            : sync === "unknown"
+              ? "Saved locally in Primary. Sync could not be confirmed."
+              : sync === "skipped"
+                ? "Saved locally in Primary. Sync was skipped."
+                : "Saved locally in Primary. Sync failed. Request sync separately.";
+        setNotice(notice);
+        if (action === "Status" && pending === "text") setText("");
+      } else if (result.result === "saved" && result.record_id) {
         setNotice(`Saved on Rio · ${result.record_id}`);
         if (action === "Status" && pending === "text") setText("");
         if (
@@ -262,8 +275,8 @@ function Outbox({ state }: { state: FeedbackReply }) {
         <details>
           <summary>Ask Rio in conversation</summary>
           <p>
-            Requires a conversation model. Ask explicitly to record a problem.
-            Sending a message never submits the form.
+            Ask the model to record feedback in Primary. Sync requires an
+            explicit request. Use the form above for the Outbox.
           </p>
           {clarification && (
             <p role="status">

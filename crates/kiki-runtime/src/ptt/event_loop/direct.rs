@@ -1843,7 +1843,8 @@ pub async fn protected_feedback_fixture(
             peer.write_one(&handler, &admission)?;
         }
         let frame = peer.socket.read().await?;
-        let receipt = frame["type"] == "feedback_voice_result";
+        let receipt = frame["type"] == "conversation_event"
+            && frame["event"]["text"] == "Report the blank panel.";
         if !receipt || !drop_receipt {
             peer.apply_message(&handler, &frame)?;
         }

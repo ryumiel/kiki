@@ -28,10 +28,6 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *calls.Ca
 		g.epoch.revoked.Load() || op.ctx.Err() != nil || pairingRevoked(p.conn) {
 		return
 	}
-	if call.Name == reportProblemName && g.feedback != nil {
-		s.dispatchReportProblem(g, call)
-		return
-	}
 	arguments := []byte(call.Arguments)
 	applicationTool := op.application != nil && op.application.OwnsLocalTool(call.Name)
 	if g.base != nil {

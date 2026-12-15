@@ -113,7 +113,6 @@ type providerAction struct {
 	dcsResultSequence uint8
 	clockTool         object
 	clockResult       *realtimeToolReply
-	feedbackTool      object
 	rioTools          []object
 	timerTools        bool
 	rioResult         *realtimeToolReply

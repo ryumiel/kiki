@@ -345,7 +345,6 @@ type providerWriteFailure struct {
 type inputLease struct {
 	memoryPins       memorySnapshot
 	general          *general.Snapshot
-	feedback         *feedbackAdmission
 	generalExchange  uint64
 	commitContext    *memoryScope
 	memory           *memoryTurn
@@ -438,7 +437,6 @@ type generation struct {
 	baseCallHandled        bool
 	spatialUtterance       int
 	spatialOperation       string
-	feedback               *feedbackAdmission
 	generalExchange        uint64
 	memory                 *memoryTurn
 	memoryContext          *memoryScope
@@ -2359,16 +2357,8 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	if in.clientTurn != nil {
 		route = in.clientTurn
 	}
-	// Commit-driven providers receive the admitted turn's tools before input is released.
-	var report object
-	if kind == providerCommit && s.config.respondsOnCommit && dcs != nil && in.clientTurn == nil &&
-		in.programReply == nil && canOfferFeedback(in.origin, in.base) {
-		in.feedback = s.admitVoiceReport(in.origin, s.operation.state.id, in.utterance, "")
-		report = feedbackTool(in.feedback.pending != nil)
-	}
 	s.operation.writes <- providerAction{
 		general:          in.general,
-		feedbackTool:     report,
 		providerActionID: id, dispatch: in.transitionDispatch, cutoff: in.cutoff, route: route, memory: in.memory, memoryEnabled: in.memory != nil,
 		timerTools: dcs != nil && dcs.base == nil && s.config.respondsOnCommit,
 	}
@@ -2770,10 +2760,6 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		g.activityRevision, g.activityCore, g.activityPublication = dcs.catalog.revision, dcs.catalog.core, dcs.catalog.publication
 	}
 	g.dcs = dcs
-	if in.feedback != nil {
-		in.feedback.item = f.item
-		g.feedback = in.feedback
-	}
 	g.memory = in.memory
 	g.maintenanceRef = primaryReference(in.memoryPins)
 	g.generalExchange = in.generalExchange
@@ -2844,10 +2830,6 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok {
 			action.rioTools = offers
 		}
-	}
-	if realtime, ok := op.provider.(*realtimeProvider); ok && !realtime.grok && f.item != "" && canOfferFeedback(p, g.base) {
-		g.feedback = s.admitVoiceReport(p, op.state.id, in.utterance, f.item)
-		action.feedbackTool = feedbackTool(g.feedback.pending != nil)
 	}
 	if action.route == nil && in.preference.Observe != nil {
 		action.preference = in.preference
