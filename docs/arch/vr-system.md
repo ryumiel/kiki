@@ -199,12 +199,16 @@ and the OpenXR layer composites the published shared-memory frame.
   Introduce an evidence mismatch on an unchanged step. Expect one warning
   subtitle, no extra widget or sound, and no repeat while the same mismatch
   persists. Compare these counts on both sides of the switch.
-- On Windows Integration and headless, reuse the existing host adapter
-  and renderer. Start once without Frontend, apply settings to that worker,
-  attach, quit and reconnect Frontend, then stop the host. Verify one live
-  producer until host shutdown and none afterward. Observation and opening
-  or closing Settings leave ordinary output running.
-- Exercise both [settings previews](#9-vr-preview-and-config). The desktop
+- On Windows desktop Integration, start with VR enabled and Frontend absent.
+  Apply settings to the existing worker. Attach, quit and reconnect Frontend,
+  then open and close Settings. Verify continuous ordinary output from one
+  producer until host shutdown and none afterward.
+- Run Windows headless separately with VR enabled in its configuration.
+  Verify one producer after Ready and none after shutdown. Repeat with
+  changed settings and check that the existing host adapter and renderer
+  use the new configuration. Test worker updates through `VrCommand::UpdateSettings`
+  independently of the desktop UI.
+- On desktop Integration, exercise both [settings previews](#9-vr-preview-and-config). The desktop
   window uses standalone samples. The headset demo borrows the existing
   worker and XR path. Revocation removes the demo while flight output
   continues. Neither preview starts another live producer or XR session.

@@ -344,7 +344,8 @@ feed never adds sound.
 | Windows headless alone | One card | No window | Absent | 1 / 0 |
 | Resume, reconnect or history read | No new card | Restore retained events | Restore available records with original times | 0 / 0 |
 
-An observer joining headless follows the same observation rule. Missing
+Frontend observation targets the selected desktop Integration. Test Windows
+headless independently, without a Frontend or Settings window. Missing
 observations never imply completion. If the input owner lacks a live
 result, no client substitutes a success cue or replays one from history.
 Any new delivery interface requires separate agreement. Turning off
@@ -389,8 +390,8 @@ elapsed time cannot promote admission to completion.
    the action on reconnect. Expect one live decision per fresh response and
    two plays for two identical untraced completions in the same second.
    Verify traced dispatch precedes outcome and voice attribution survives
-   restoration without replay. Repeat with an observer disconnected and
-   reattached. Compare the same action initiated by a paired native Frontend.
+   restoration without replay. On desktop Integration, repeat with an observer
+   disconnected and reattached. Compare the same action initiated by a paired native Frontend.
    Only the input owner plays the result. Reopen the Action Feed and verify
    the retained counts and silence in both cases. A dedicated checklist
    cue replaces the generic confirmation.
