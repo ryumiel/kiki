@@ -4,9 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
-	"io/fs"
-	"os"
+
 	"path/filepath"
 	"strings"
 	"time"
@@ -31,12 +29,13 @@ type memoryReference struct {
 	source     *memorySource
 	generation string
 	repository string
+	branch     string
 	revision   string
 }
 
 func (ref memoryReference) valid() bool {
 	s := ref.source
-	if !s.rootBound() || !s.readable() {
+	if ref.branch != "" && ref.branch != s.Branch || !s.rootBound() || !s.readable() {
 		return false
 	}
 	// Follow the registered checkout to its recovery store. The original
@@ -62,11 +61,11 @@ type memoryLookup struct {
 	visited     map[*memorySource]bool
 }
 
-// Resolve each relevant source once before model input. Git reads keep
+// Pin each relevant baseline before model input. Git reads keep
 // the immutable commit even if the checkout advances during this turn.
 type memorySnapshot map[*memorySource]memoryReference
 
-func (r *memoryRegistry) snapshot(parent context.Context, activity string, startup bool) memorySnapshot {
+func (r *memoryRegistry) snapshot(parent context.Context, activity string) memorySnapshot {
 	pins := memorySnapshot{}
 	if !r.current() {
 		return pins
@@ -77,30 +76,26 @@ func (r *memoryRegistry) snapshot(parent context.Context, activity string, start
 		if ctx.Err() != nil {
 			break
 		}
-		if !s.readable() || s.common == "" || !startup && s.Activity != "" && s.Activity != activity {
+		if !s.readable() || !s.rootBound() || !s.checkoutBound() || s.Activity != "" && s.Activity != activity {
 			continue
 		}
 		gen, ok := s.recoveryGeneration()
 		if !ok {
 			continue
 		}
-		rev, err := s.revision(ctx)
-		ref := memoryReference{source: s, generation: gen, revision: rev}
-		if s.maintainable() {
-			if err != nil && s.writeBound() {
-				// A failed revision check is not evidence of an empty repository.
-				if common, e := s.repository(ctx); e == nil && common == s.common {
-					if tip, e := s.localTip(ctx); e == nil && tip == "" {
-						err = nil
-					}
-				}
-			}
-			ref.repository = s.repositoryKey("")
-			if err == nil && !s.unblocked() {
-				ref.reconcileSynced(ctx)
-			}
+		base := s.baseline.Load()
+		if base == nil {
+			continue
 		}
-		if err == nil && ref.valid() {
+		store, ok := s.storeGeneration()
+		if !ok || store != base.store || base.commit != "" && s.verifyCommit(ctx, base.commit) != nil {
+			continue
+		}
+		ref := memoryReference{source: s, generation: gen, revision: base.commit, branch: s.Branch}
+		if s.maintainable() {
+			ref.repository = s.repositoryKey("")
+		}
+		if ref.valid() {
 			pins[s] = ref
 		}
 	}
@@ -108,7 +103,7 @@ func (r *memoryRegistry) snapshot(parent context.Context, activity string, start
 }
 
 func (r *memoryRegistry) lookup(activity string) *memoryLookup {
-	return r.lookupAt(activity, r.snapshot(context.Background(), activity, false))
+	return r.lookupAt(activity, r.snapshot(context.Background(), activity))
 }
 
 func (r *memoryRegistry) lookupAt(activity string, pins memorySnapshot) *memoryLookup {
@@ -135,21 +130,19 @@ func (r *memoryRegistry) lookupAt(activity string, pins memorySnapshot) *memoryL
 
 func (m *memoryLookup) eligible(s *memorySource) bool {
 	ref, ok := m.refs[s]
-	return s.readable() && (s.common == "" || ok && (s.Kind == "directory" || ref.revision != "") && ref.valid())
+	return s.readable() && ok && ref.revision != "" && ref.valid()
 }
 
 func (m *memoryLookup) version(ctx context.Context, s *memorySource) (string, error) {
 	if !m.eligible(s) {
 		return "", errMemory
 	}
-	if s.Kind == "directory" {
-		return s.revision(ctx)
-	}
 	// Validate the registered store without resolving the moving ref.
 	if common, err := s.repository(ctx); err != nil || common != s.common || !s.checkoutBound() {
 		return "", errMemory
 	}
-	return m.refs[s].revision, nil
+	rev := m.refs[s].revision
+	return rev, s.verifyCommit(ctx, rev)
 }
 
 func (m *memoryLookup) visit(s *memorySource) bool {
@@ -293,7 +286,7 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 		}
 		rev, err := m.version(ctx, src)
 		stale := object{"error": "stale"}
-		if err != nil || src.generation != h.Generation || rev != "" && rev != h.Version {
+		if err != nil || src.generation != h.Generation || rev != h.Version {
 			m.hits[h.Match-1] = memoryHit{}
 			return stale
 		}
@@ -402,7 +395,7 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 		if now, e := m.version(ctx, s); e != nil || now != rev {
 			m.hits = m.hits[:prior]
 			partial = true
-		} else if err == nil && complete && len(m.hits) == prior && s.common != "" {
+		} else if err == nil && complete && len(m.hits) == prior {
 			m.negative = append(m.negative, s)
 		}
 	}
@@ -417,87 +410,31 @@ func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev strin
 	if !m.registry.current() || m.left.Entries <= 0 || m.left.Scan <= 0 {
 		return errMemory
 	}
-	if rev != "" {
-		args := []string{"ls-tree", "-r", "-z", "--name-only", rev, "--"}
-		if s.Prefix != "" {
-			args = append(args, s.Prefix+"/")
-		}
-		paths, err := s.git(ctx, m.left.Scan, args...)
-		if err == errScanLimit {
-			m.left.Scan = 0
-		}
-		if err != nil {
-			return err
-		}
-		m.left.Scan -= len(paths)
-		for path := range bytes.SplitSeq(paths, []byte{0}) {
-			if len(path) == 0 {
-				continue
-			}
-			if m.left.Entries == 0 || m.left.Scan <= 0 || ctx.Err() != nil {
-				return errMemory
-			}
-			m.left.Entries--
-			if err := visit(string(path)); err != nil {
-				return err
-			}
-		}
-		return nil
+	if rev == "" {
+		return errMemory
 	}
-	root, err := os.OpenRoot(s.Root)
+	args := []string{"ls-tree", "-r", "-z", "--name-only", rev, "--"}
+	paths, err := s.git(ctx, m.left.Scan, args...)
+	if err == errScanLimit {
+		m.left.Scan = 0
+	}
 	if err != nil {
 		return err
 	}
-	defer root.Close()
-	var walk func(string) error
-	walk = func(dir string) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	m.left.Scan -= len(paths)
+	for path := range bytes.SplitSeq(paths, []byte{0}) {
+		if len(path) == 0 {
+			continue
 		}
-		f, err := root.Open(dir)
-		if err != nil {
+		if m.left.Entries == 0 || m.left.Scan <= 0 || ctx.Err() != nil {
+			return errMemory
+		}
+		m.left.Entries--
+		if err := visit(string(path)); err != nil {
 			return err
 		}
-		defer f.Close()
-		if insideFeedback(filepath.Join(s.Root, dir)) {
-			return nil
-		}
-		for {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if !m.registry.current() {
-				return errMemory
-			}
-			entries, err := f.ReadDir(1)
-			if err == io.EOF {
-				return nil
-			}
-			if err != nil || ctx.Err() != nil || m.left.Entries == 0 || m.left.Scan <= 0 {
-				return errMemory
-			}
-			m.left.Entries--
-			e := entries[0]
-			path := filepath.ToSlash(filepath.Join(dir, e.Name()))
-			if e.Type()&fs.ModeSymlink != 0 || !memoryPath(path) {
-				continue
-			}
-			if e.IsDir() {
-				if _, e := root.Lstat(filepath.Join(path, ".git")); !os.IsNotExist(e) {
-					continue
-				}
-				if s.Prefix != "" && path != s.Prefix && !strings.HasPrefix(path, s.Prefix+"/") && !strings.HasPrefix(s.Prefix, path+"/") {
-					continue
-				}
-				if err := walk(path); err != nil {
-					return err
-				}
-			} else if err := visit(path); err != nil {
-				return err
-			}
-		}
 	}
-	return walk(".")
+	return nil
 }
 
 // The writer can be delayed after the lookup worker returns. Validate
@@ -578,7 +515,6 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 		hits = []memoryHit{h}
 	}
 	revisions := map[*memorySource]string{}
-	versions := map[string]string{}
 	// Match numbers are stable. Only restore slots actually included in
 	// the verified search response, including a budget-limited prefix.
 	if search {
@@ -615,27 +551,7 @@ func (m *memoryLookup) verifyReply(parent context.Context, result object) bool {
 			}
 			revisions[s] = rev
 		}
-		version := rev
-		if rev == "" {
-			key := s.ID + "/" + h.Path
-			version, ok = versions[key]
-			if !ok {
-				if m.left.Scan <= 0 {
-					return partial()
-				}
-				data, current, err := s.document(ctx, h.Path, rev, m.left.Scan)
-				m.left.Scan -= len(data)
-				if err == errScanLimit || ctx.Err() != nil {
-					return partial()
-				}
-				if err != nil {
-					continue
-				}
-				version = current
-				versions[key] = version
-			}
-		}
-		if version == h.Version {
+		if rev == h.Version {
 			if !search {
 				m.retain(s)
 				if m.scope != nil && m.scope.activity == "" {

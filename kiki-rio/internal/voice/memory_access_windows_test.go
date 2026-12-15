@@ -45,7 +45,7 @@ func TestMemoryProtectedEdit(t *testing.T) {
 	if err != nil || string(before) != string(after) {
 		t.Fatal("restricted document changed")
 	}
-	if entries, err := os.ReadDir(a.Root); err != nil || len(entries) != 1 {
+	if entries, err := os.ReadDir(a.Root); err != nil || len(entries) != 2 || entries[0].Name() != ".git" || entries[1].Name() != "guide.md" {
 		t.Fatal("staging file left behind")
 	}
 }

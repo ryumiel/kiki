@@ -52,20 +52,21 @@ func memoryGit(t *testing.T, root string, args ...string) string {
 }
 
 func memoryStation(t *testing.T, id, text string) *memorySource {
+	s := stationFiles(t, id, text)
+	memoryGit(t, s.Root, "init", "-q", "-b", "main")
+	memoryGit(t, s.Root, "add", "guide.md")
+	memoryGit(t, s.Root, "commit", "-qm", "station")
+	return s
+}
+func stationFiles(t *testing.T, id, text string) *memorySource {
 	root := t.TempDir()
 	memoryWrite(t, filepath.Join(root, "guide.md"), "# Station\n\n## Lobby\n"+text+"\n")
-	return &memorySource{ID: id, Root: root, Kind: "directory"}
+	return &memorySource{ID: id, Root: root, Kind: "git", Branch: "main"}
 }
 
 func TestMemorySnapshots(t *testing.T) {
 	blue := memoryStation(t, "blue", "blue bench")
 	green := memoryStation(t, "green", "green clock")
-	for _, s := range []*memorySource{blue, green} {
-		memoryGit(t, s.Root, "init", "-q")
-		memoryGit(t, s.Root, "add", "guide.md")
-		memoryGit(t, s.Root, "commit", "-qm", "station")
-		s.Kind = "git"
-	}
 	r := memoryFixture(t, blue, green)
 	// Keep this snapshot identity test independent of Git process startup under CI load.
 	r.Limits.Millis = 60000
@@ -132,29 +133,29 @@ func TestMemoryBoundsAndRetirement(t *testing.T) {
 	}
 	m = r.lookup("")
 	m.call(ctx, "memory_search", `{"query":"bench"}`)
-	if len(m.hits) != 1 || len(m.hits[0].Version) != 64 {
+	if len(m.hits) != 1 || m.hits[0].Version != memoryGit(t, s.Root, "rev-parse", "main") {
 		t.Fatal(m.hits)
 	}
 	if out := m.call(ctx, "memory_read", `{"match":1,"last":5}`); out["text"] != nil {
 		t.Fatal(out)
 	}
 	memoryWrite(t, filepath.Join(s.Root, "guide.md"), "replaced")
-	if out := m.call(ctx, "memory_read", `{"match":1}`); out["error"] != "stale" {
+	if out := m.call(ctx, "memory_read", `{"match":1}`); out["text"] == nil {
 		t.Fatal(out)
 	}
 	for _, path := range []string{"../guide.md", "/guide.md", "C:/guide.md", "test/../guide.md", ".git/guide.md"} {
-		if _, _, err := r.Sources[0].document(ctx, path, "", 128); err == nil {
+		if _, _, err := r.Sources[0].workingDocument(ctx, path, 128); err == nil {
 			t.Fatal(path)
 		}
 	}
 	if err := os.Symlink(filepath.Join(s.Root, "guide.md"), filepath.Join(s.Root, "alias.md")); err == nil {
-		if _, _, err := r.Sources[0].document(ctx, "alias.md", "", 128); err == nil {
+		if _, _, err := r.Sources[0].workingDocument(ctx, "alias.md", 128); err == nil {
 			t.Fatal("link")
 		}
 	}
 	outside := memoryStation(t, "outside", "hidden")
 	if err := os.Link(filepath.Join(outside.Root, "guide.md"), filepath.Join(s.Root, "hard.md")); err == nil {
-		if _, _, err := r.Sources[0].document(ctx, "hard.md", "", 128); err == nil {
+		if _, _, err := r.Sources[0].workingDocument(ctx, "hard.md", 128); err == nil {
 			t.Fatal("hard link")
 		}
 	}
@@ -168,9 +169,6 @@ func TestMemoryPrimary(t *testing.T) {
 	p := memoryStation(t, "primary", "reserved")
 	p.Kind = "primary"
 	p.Branch = "main"
-	memoryGit(t, p.Root, "init", "-q", "-b", "main")
-	memoryGit(t, p.Root, "add", "guide.md")
-	memoryGit(t, p.Root, "commit", "-qm", "reserved")
 	if memoryFixture(t, p).lookup("") == nil {
 		t.Fatal("missing primary")
 	}
@@ -181,12 +179,15 @@ func TestMemoryPrimary(t *testing.T) {
 		t.Fatal(err)
 	}
 	memoryWrite(t, filepath.Join(nested, "draft.md"), "local note")
-	for _, other := range []*memorySource{{Kind: "primary", Branch: "main", Root: linked, ID: "two"}, {Kind: "directory", Root: nested, ID: p.ID}} {
+	for _, other := range []*memorySource{{Kind: "primary", Branch: "main", Root: linked, ID: "two"}, {Kind: "git", Branch: "main", Root: nested, ID: p.ID}} {
 		if _, err := loadMemory(t.Context(), memoryConfig(t, p, other)); err == nil {
 			t.Fatal("ambiguous registration")
 		}
 	}
-	for _, other := range []*memorySource{{Kind: "directory", Root: nested, ID: "nested"}, {Kind: "directory", Root: p.Root, ID: "alias"}} {
+	memoryGit(t, nested, "init", "-q", "-b", "main")
+	memoryGit(t, nested, "add", "draft.md")
+	memoryGit(t, nested, "commit", "-qm", "nested")
+	for _, other := range []*memorySource{{Kind: "git", Branch: "main", Root: nested, ID: "nested"}, {Kind: "git", Branch: "main", Root: p.Root, ID: "alias"}} {
 		for _, disabled := range []bool{false, true} {
 			p.Disabled = disabled
 			for _, sources := range [][]*memorySource{{p, other}, {other, p}} {
@@ -234,7 +235,7 @@ func TestMemoryActivityExpiry(t *testing.T) {
 }
 
 func TestMemoryRealtime(t *testing.T) {
-	t.Run("directory", func(t *testing.T) { memoryRealtime(t, false) })
+	t.Run("secondary", func(t *testing.T) { memoryRealtime(t, false) })
 	t.Run("git snapshot", func(t *testing.T) { memoryRealtime(t, true) })
 }
 
@@ -242,9 +243,6 @@ func memoryRealtime(t *testing.T, git bool) {
 	source := memoryStation(t, "green", "green clock")
 	if git {
 		source.Kind, source.Branch = "primary", "main"
-		memoryGit(t, source.Root, "init", "-q", "-b", "main")
-		memoryGit(t, source.Root, "add", "guide.md")
-		memoryGit(t, source.Root, "commit", "-qm", "initial")
 	}
 	r := memoryFixture(t, source)
 	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
@@ -309,19 +307,9 @@ func memoryRealtime(t *testing.T, git bool) {
 	if event := expectSharedEvent(p, "conversation_event", snap, "2", "transcript"); event["text"] != "The lobby has a green clock." {
 		t.Fatal(event)
 	}
-	if git {
-		requestTurn(p, op, 6, 2, true)
-	}
 	p.send(object{"type": "playback", "operation_id": op, "output_id": id, "state": "complete", "played_samples": 4})
 	p.status(op, false, false)
-	if git {
-		p.send(object{"type": "utterance_start", "request_id": 7, "operation_id": op, "utterance_id": 2, "interruption": object{"kind": "none"}})
-		if reply := p.read("reply"); reply["result"] != "not_ready" || reply["reason"] != "operation_ended" {
-			t.Fatal("provider reused stale context", reply)
-		}
-		primarySearch(t, r, "blue lamp", 1)
-		return
-	}
+	primarySearch(t, r, "green clock", 1)
 	sendTurn(p, op, 6, 2, pcm)
 	token := f.create(pcm)
 	p.reply(7)
@@ -412,7 +400,7 @@ func TestMemoryQueuedResultAndJoin(t *testing.T) {
 		t.Fatal("audience changed")
 	}
 	snapshot := s.shared.snapshot()
-	memoryWrite(t, filepath.Join(source.Root, "guide.md"), "changed")
+	hideCommit(t, source.Root)
 	if !lookup.verifyReply(ctx, reply) || reply["error"] != "stale" || len(reply) != 1 {
 		t.Fatal("stale result entered provider")
 	}
@@ -426,10 +414,7 @@ func TestMemoryPrimaryObjectStore(t *testing.T) {
 	p := memoryStation(t, "primary", "reserved")
 	p.Kind = "primary"
 	p.Branch = "main"
-	memoryGit(t, p.Root, "init", "-q", "-b", "main")
-	memoryGit(t, p.Root, "add", "guide.md")
-	memoryGit(t, p.Root, "commit", "-qm", "reserved")
-	secondary := &memorySource{ID: "secondary", Root: filepath.Join(t.TempDir(), "share"), Kind: "git"}
+	secondary := &memorySource{ID: "secondary", Root: filepath.Join(t.TempDir(), "share"), Kind: "git", Branch: "main"}
 	memoryGit(t, p.Root, "clone", "--shared", "-q", p.Root, secondary.Root)
 	if _, err := loadMemory(t.Context(), memoryConfig(t, p, secondary)); err == nil {
 		t.Fatal("shared Primary object store admitted")
@@ -439,9 +424,8 @@ func TestMemoryPrimaryObjectStore(t *testing.T) {
 func TestMemoryVerificationBudget(t *testing.T) {
 	s := memoryStation(t, "blue", "blue bench")
 	m := memoryFixture(t, s).lookup("")
-	info, _ := os.Stat(filepath.Join(s.Root, "guide.md"))
-	m.left.Scan = int(info.Size())
 	out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	m.timeLeft = 0
 	if !m.verifyReply(t.Context(), out) || out["partial"] != true || out["matches"] != nil {
 		t.Fatal("verification spent beyond scan budget")
 	}
@@ -567,7 +551,7 @@ func TestMemoryQueuedPartial(t *testing.T) {
 	green := memoryStation(t, "green", "green bench")
 	m := memoryFixture(t, blue, green).lookup("")
 	result := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
-	memoryWrite(t, filepath.Join(blue.Root, "guide.md"), "changed")
+	hideCommit(t, blue.Root)
 	if !m.verifyReply(t.Context(), result) || result["partial"] != true {
 		t.Fatal(result)
 	}
@@ -583,9 +567,6 @@ func TestMemoryQueuedPartial(t *testing.T) {
 func TestMemoryLinkedObject(t *testing.T) {
 	source := memoryStation(t, "blue", "blue bench")
 	source.Kind = "git"
-	memoryGit(t, source.Root, "init", "-q")
-	memoryGit(t, source.Root, "add", "guide.md")
-	memoryGit(t, source.Root, "commit", "-qm", "fixture")
 	registered := memoryFixture(t, source).Sources[0]
 	alias := filepath.Join(source.Root, ".git", "objects", "pack", "outside.pack")
 	if err := os.Link(filepath.Join(source.Root, "guide.md"), alias); err != nil {
@@ -600,11 +581,12 @@ func TestMemoryLinkedObject(t *testing.T) {
 }
 
 func TestMemoryReplacementContext(t *testing.T) {
-	primary := primaryFixture(t)
+	primary, _ := changeRepositories(t)
 	registry := memoryFixture(t, primary)
 	stale := primarySearch(t, registry, "bench", 1)
 	memoryWrite(t, filepath.Join(primary.Root, "guide.md"), "green clock")
 	memoryGit(t, primary.Root, "commit", "-qam", "sync")
+	requestSync(t, registry, "sync", "pushed")
 	current := primarySearch(t, registry, "clock", 1)
 	configs := make(chan serviceConfig, 1)
 	f := newRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) { configs <- *cfg })
@@ -727,11 +709,7 @@ func TestMemoryVerifiedPrefix(t *testing.T) {
 	first := memoryStation(t, "blue", "blue bench")
 	lookup := memoryFixture(t, first, memoryStation(t, "green", "green bench")).lookup("")
 	out := lookup.call(t.Context(), "memory_search", `{"query":"bench"}`)
-	info, err := os.Stat(filepath.Join(first.Root, "guide.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	lookup.left.Scan = int(info.Size())
+	hideCommit(t, lookup.sources[1].Root)
 	ok := lookup.verifyReply(t.Context(), out)
 	hits, _ := out["matches"].([]memoryHit)
 	if !ok || out["partial"] != true || len(hits) != 1 || hits[0].Source != "blue" {
@@ -783,7 +761,7 @@ func TestMemoryWorkerLifetime(t *testing.T) {
 func TestMemoryAmbiguousGrant(t *testing.T) {
 	source := memoryStation(t, "blue", "blue bench")
 	name := memoryConfig(t, source)
-	memoryWrite(t, name, fmt.Sprintf(`{"sources":[{"id":"blue","root":%q,"kind":"directory","activity":"tour","Activity":""}]}`, source.Root))
+	memoryWrite(t, name, fmt.Sprintf(`{"sources":[{"id":"blue","root":%q,"kind":"git","branch":"main","activity":"tour","Activity":""}]}`, source.Root))
 	if _, err := loadMemory(t.Context(), name); err == nil {
 		t.Fatal("ambiguous Activity became General")
 	}
@@ -837,7 +815,7 @@ func TestMemoryGrokEditDuringConfiguration(t *testing.T) {
 	}
 	f.wsCommand("session.update")
 	item := f.wsCommand("conversation.item.create")["item"].(object)
-	if item["output"] != `{"error":"stale"}` {
+	if !strings.Contains(item["output"].(string), "blue bench") {
 		t.Fatal(item)
 	}
 }
@@ -944,8 +922,7 @@ func TestMemoryProposalScope(t *testing.T) {
 	}
 	m = r.lookup("")
 	result := m.call(ctx, "memory_search", `{"query":"Lobby"}`)
-	path := filepath.Join(blue.Root, "guide.md")
-	memoryWrite(t, path, "changed")
+	restore := hideCommit(t, blue.Root)
 	if !m.verifyReply(ctx, result) {
 		t.Fatal("unexpected withdrawal")
 	}
@@ -958,7 +935,7 @@ func TestMemoryProposalScope(t *testing.T) {
 		t.Fatal("read lost the verified target or range")
 	}
 	// An omitted match stays unavailable even if the file reverts.
-	memoryWrite(t, path, "# Station\n\n## Lobby\nblue bench\n")
+	restore()
 	for _, args := range []string{`{"match":1}`, `{"match":2,"first":null}`, `{"match":2,"last":0}`} {
 		if out := m.call(ctx, "memory_read", args); out["error"] != "invalid" {
 			t.Errorf("unavailable match or ambiguous range accepted: %v", out)
@@ -1016,7 +993,7 @@ func TestMemoryStaleMatchRequiresNewSearch(t *testing.T) {
 			source := memoryStation(t, "green", "green clock")
 			m := memoryFixture(t, source).lookup("")
 			ctx := t.Context()
-			path := filepath.Join(source.Root, "guide.md")
+			var restore func()
 			search := func() {
 				t.Helper()
 				reply := m.call(ctx, "memory_search", `{"query":"clock"}`)
@@ -1026,11 +1003,11 @@ func TestMemoryStaleMatchRequiresNewSearch(t *testing.T) {
 			}
 			search()
 			if stage == "worker" {
-				memoryWrite(t, path, "changed")
+				restore = hideCommit(t, source.Root)
 			}
 			out := m.call(ctx, "memory_read", `{"match":1}`)
 			if stage == "writer" {
-				memoryWrite(t, path, "changed")
+				restore = hideCommit(t, source.Root)
 				if !m.verifyReply(ctx, out) {
 					t.Fatal("unexpected withdrawal")
 				}
@@ -1038,7 +1015,7 @@ func TestMemoryStaleMatchRequiresNewSearch(t *testing.T) {
 			if out["error"] != "stale" {
 				t.Fatal(out)
 			}
-			memoryWrite(t, path, "# Station\n\n## Lobby\ngreen clock\n")
+			restore()
 			if stale := m.call(ctx, "memory_read", `{"match":1}`); stale["text"] != nil {
 				t.Fatal("reused stale match")
 			}
@@ -1048,4 +1025,138 @@ func TestMemoryStaleMatchRequiresNewSearch(t *testing.T) {
 			}
 		})
 	}
+}
+
+func hideCommit(t *testing.T, root string) func() {
+	t.Helper()
+	rev := memoryGit(t, root, "rev-parse", "main")
+	path := filepath.Join(root, ".git", "objects", rev[:2], rev[2:])
+	if err := os.Rename(path, path+".held"); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if err := os.Rename(path+".held", path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMemoryRegistrationRoots(t *testing.T) {
+	for _, kind := range []string{"primary", "git"} {
+		t.Run(kind, func(t *testing.T) {
+			src := memoryStation(t, "notes", "base")
+			src.Kind = kind
+			name := memoryConfig(t)
+			nested := filepath.Join(src.Root, "content")
+			if err := os.Mkdir(nested, 0700); err != nil {
+				t.Fatal(err)
+			}
+			memoryWrite(t, filepath.Join(nested, "guide.md"), "nested guide")
+			memoryGit(t, src.Root, "add", "content")
+			memoryGit(t, src.Root, "commit", "-qm", "nested")
+			for _, bad := range []object{
+				{"root": nested}, {"root": t.TempDir()}, {"root": filepath.Join(src.Root, "guide.md")}, {"kind": "directory"}, {"prefix": ""}, {"prefix": "content"}, {"branch": ""}, {"branch": "bad..ref"},
+			} {
+				candidate := object{"root": src.Root, "id": src.ID, "kind": kind, "branch": "main"}
+				for k, v := range bad {
+					candidate[k] = v
+				}
+				raw, _ := json.Marshal(candidate)
+				sourceCommand(t, name, false, "", "add", string(raw))
+				config := memoryConfig(t)
+				memoryWrite(t, config, `{"sources":[`+string(raw)+`]}`)
+				if _, err := loadMemory(t.Context(), config); err == nil {
+					t.Fatal("accepted", bad)
+				}
+			}
+			raw, _ := json.Marshal(src)
+			sourceCommand(t, name, true, "", "add", string(raw))
+			turn := primarySearch(t, sourceSnapshot(t, name), "nested guide", 1)
+			if turn.lookup.hits[0].Path != "content/guide.md" {
+				t.Fatal(turn.lookup.hits)
+			}
+		})
+	}
+}
+
+func TestMemoryRegistrationLifetime(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	other := memoryStation(t, "other", "red bench")
+	for _, s := range []*memorySource{p, other} {
+		memoryGit(t, s.Root, "branch", "reference")
+		memoryGit(t, s.Root, "commit", "--allow-empty", "-qm", "unregistered HEAD")
+		s.Branch = "reference"
+	}
+	r := memoryFixture(t, p, other)
+	initial := primarySearch(t, r, "red bench", 2)
+	for _, hit := range initial.lookup.hits {
+		if hit.Version != memoryGit(t, hit.source.Root, "rev-parse", "reference") {
+			t.Fatal("used HEAD")
+		}
+	}
+	for _, s := range []*memorySource{p, other} {
+		memoryGit(t, s.Root, "switch", "-q", "reference")
+		memoryWrite(t, filepath.Join(s.Root, "guide.md"), "blue lamp")
+		memoryGit(t, s.Root, "commit", "-qam", "external")
+	}
+	// Trace Git itself, including calls from work scheduled with a fresh context.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	trace := filepath.Join(home, "events")
+	memoryWrite(t, filepath.Join(home, ".gitconfig"), "[trace2]\n eventTarget = \""+filepath.ToSlash(trace)+"\"\n")
+	check := func(reg *memoryRegistry) {
+		t.Helper()
+		turn := primarySearch(t, reg, "red bench", 2)
+		for i, hit := range turn.lookup.hits {
+			if hit.Version != initial.lookup.hits[i].Version {
+				t.Fatal("changed revision")
+			}
+		}
+	}
+	check(r)
+	s := &voiceService{memory: r, config: serviceConfig{mode: "general"}}
+	s.shared.open()
+	s.shared.restart()
+	turn := s.admitMemory(&inputLease{})
+	if !turn.bindSources() {
+		t.Fatal("new conversation")
+	}
+	turn.stopLookup()
+	check(r)
+	// A replacement registry retires old grants but carries forward the same targets.
+	raw, _ := json.Marshal(object{"sources": []*memorySource{p, other}, "revision": "replacement"})
+	memoryWrite(t, r.config, string(raw))
+	next, err := reloadMemory(t.Context(), r.config, r)
+	if err != nil || initial.scope.valid() {
+		t.Fatal("registration replacement", err)
+	}
+	check(next)
+	events, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	for _, line := range strings.Split(string(events), "\n") {
+		var event struct{ Argv []string }
+		if json.Unmarshal([]byte(line), &event) != nil || len(event.Argv) == 0 {
+			continue
+		}
+		calls++
+		for _, arg := range event.Argv {
+			switch arg {
+			case "show-ref", "for-each-ref", "ls-remote", "fetch", "pull", "push", "remote", "HEAD", "HEAD^{commit}", "--verify":
+				t.Fatalf("unexpected branch or remote probe %v", event.Argv)
+			}
+		}
+	}
+	if calls == 0 {
+		t.Fatal("missing Git trace")
+	}
+	restarted, err := loadMemory(t.Context(), r.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	primarySearch(t, restarted, "blue lamp", 2)
 }

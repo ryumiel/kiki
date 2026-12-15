@@ -233,14 +233,11 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	}
 	// A withdrawal can start and finish in a shared checkout while stdin
 	// is blocked, leaving this checkout's HEAD and file bytes unchanged.
-	ref := memoryReference{source: s}
-	if s.common != "" {
-		gen, ok := s.recoveryGeneration()
-		if !ok {
-			return errMemory
-		}
-		ref.generation = gen
+	gen, ok := s.recoveryGeneration()
+	if !ok {
+		return errMemory
 	}
+	ref := memoryReference{source: s, generation: gen}
 	initial, cancel := context.WithTimeout(ctx, generationTimeout)
 	baseRevision, err := s.revision(initial)
 	expired := initial.Err() != nil
@@ -263,15 +260,11 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	if err != nil {
 		return errMemory
 	}
-	// Validate the working file with the same regular-file, link and digest
-	// checks as a directory read, even in a Git checkout.
-	local := *s
-	local.Kind = "directory"
 	var original os.FileInfo
 	var protection string
 	checkErr := errMemory
 	stillAllowed := func(ctx context.Context) bool {
-		return ctx.Err() == nil && s.rootBound() && (s.common == "" || ref.valid()) && !insideFeedback(parent) && r.current()
+		return ctx.Err() == nil && s.rootBound() && ref.valid() && !insideFeedback(parent) && r.current()
 	}
 	check := func() bool {
 		w, err := s.withdrawalState()
@@ -281,11 +274,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 		access, cancel := context.WithTimeout(ctx, generationTimeout)
 		defer cancel()
 		if w.Original != "" {
-			// The CLI binds only this registration. Compare its target in
-			// checkout coordinates, even for a nested directory source.
-			prefix, err := s.git(access, 4096, "rev-parse", "--show-prefix")
-			target := strings.TrimRight(string(prefix), "\r\n") + path
-			if err != nil || target == w.Path || runtime.GOOS == "windows" && strings.EqualFold(target, w.Path) {
+			if path == w.Path || runtime.GOOS == "windows" && strings.EqualFold(path, w.Path) {
 				return false
 			}
 		}
@@ -321,7 +310,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 				}
 				protection = accessID
 			}
-			_, version, err := local.document(access, path, "", r.Limits.Scan)
+			_, version, err := s.workingDocument(access, path, r.Limits.Scan)
 			return err == nil && version == expected
 		}) || !stillAllowed(access) {
 			return false
@@ -403,13 +392,11 @@ func (s *memorySource) commitDocument(ctx context.Context, publish func() error)
 	}
 	// Serialize with Primary withdrawal and reconciliation across shared
 	// registrations. Take the registry lock last, after input and staging.
-	if s.common != "" {
-		lock, err := s.lockCheckout()
-		if err != nil {
-			return errMemory
-		}
-		defer lock.Close()
+	lock, err := s.lockCheckout()
+	if err != nil {
+		return errMemory
 	}
+	defer lock.Close()
 	return s.registry.commit(ctx, publish)
 }
 

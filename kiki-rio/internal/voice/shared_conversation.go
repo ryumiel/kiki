@@ -244,7 +244,7 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 	for i := len(events) - 1; i >= 0; i-- {
 		e := events[i]
 		if pins == nil && e.memory != nil {
-			pins = e.memory.registry.snapshot(context.Background(), "", false)
+			pins = e.memory.registry.snapshot(context.Background(), "")
 		}
 		if e.workingTurn == 0 || e.id != op.sharedID || !e.memory.reusable(pins) || e.memory != nil && e.memory.activity != "" {
 			continue

@@ -85,18 +85,13 @@ func (p *primaryStore) observe(step string) {
 // Resolve the small Git pointer files again at use, including for a
 // linked worktree. Checking the two directories separately misses retargeting.
 func (s *memorySource) checkoutBound() bool {
-	admin, info := checkoutIdentity(s.Root, s.Kind == "directory")
+	admin, info := checkoutIdentity(s.Root)
 	return admin != nil && s.checkoutInfo != nil && os.SameFile(admin, s.checkoutInfo) && info != nil && s.commonInfo != nil && os.SameFile(info, s.commonInfo)
 }
 
-func checkoutIdentity(root string, allowParent bool) (fs.FileInfo, fs.FileInfo) {
+func checkoutIdentity(root string) (fs.FileInfo, fs.FileInfo) {
 	dir := filepath.Join(root, ".git")
 	info, err := os.Lstat(dir)
-	for allowParent && os.IsNotExist(err) && filepath.Dir(root) != root {
-		root = filepath.Dir(root)
-		dir = filepath.Join(root, ".git")
-		info, err = os.Lstat(dir)
-	}
 	if err != nil {
 		return nil, nil
 	}
@@ -418,6 +413,7 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 	if err := os.Remove(filepath.Join(s.common, pendingName)); err != nil || syncPrimaryDirectory(s.common) != nil {
 		return errMemory
 	}
+	s.adopt(confirmed)
 	return nil
 }
 

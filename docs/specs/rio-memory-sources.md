@@ -589,7 +589,7 @@ nor cross-Activity lookup expands document authorship or maintenance.
 
 | Follow-up | Existing behavior and tests to revise in [voice](../../kiki-rio/internal/voice/) |
 | --- | --- |
-| [#1251](https://github.com/ryumiel/kiki/issues/1251) | Replace directory and prefix registration, Secondary branch rejection, General-only Primary selection and per-turn probing in `memory_sources.go`, `memory_manage.go`, `memory_lookup.go` and `memory_turn.go`. Update CLI examples, TestMemorySourceManagement, TestMemorySnapshots, TestMemoryActivityExpiry and TestMaintenanceExternalEdit. Preserve TestExplicitMemoryFirstCreation for the first local save without a push. Retain offline correction, forgetting and local maintenance coverage separately. |
+| [#1251](https://github.com/ryumiel/kiki/issues/1251) | Both roles register a whole checkout and a local branch. TestMemoryPinnedTurn, TestMaintenanceExternalEdit and TestExplicitMemoryFirstCreation cover revision lifetime, explicit sync and the first local save. Primary recall outside General remains with [#1278](https://github.com/ryumiel/kiki/issues/1278). |
 | [#1263](https://github.com/ryumiel/kiki/issues/1263) | Replace writable Primary-only sync in `memory_publish.go`. Extend TestExplicitMemorySync and TestMemoryPrimarySync for targeting, directions and failure isolation. Check combined requests with the [common request path](https://github.com/ryumiel/kiki/issues/1278). |
 | [#1264](https://github.com/ryumiel/kiki/issues/1264) | Separate process startup from reload in `memory_sources.go` and `memory_turn.go`. Extend TestMemoryReloadBranchPolicy with recovery, parallel deadline, late results and UI cases. |
 

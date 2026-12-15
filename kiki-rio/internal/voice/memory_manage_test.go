@@ -38,9 +38,6 @@ func sourceSnapshot(t *testing.T, name string) *memoryRegistry {
 func TestMemorySourceManagement(t *testing.T) {
 	a, b := memoryStation(t, "a", "first"), memoryStation(t, "b", "second")
 	b.Kind = "git"
-	memoryGit(t, b.Root, "init", "-q")
-	memoryGit(t, b.Root, "add", "guide.md")
-	memoryGit(t, b.Root, "commit", "-qm", "initial")
 	head := memoryGit(t, b.Root, "rev-parse", "HEAD")
 	name := memoryConfig(t)
 	add := func(src *memorySource, ok bool) {
@@ -51,7 +48,7 @@ func TestMemorySourceManagement(t *testing.T) {
 	add(b, true)
 	old := sourceSnapshot(t, name)
 	add(a, false)
-	add(&memorySource{Root: a.Root, ID: "bad", Permission: "maybe", Kind: "directory"}, false)
+	add(&memorySource{Root: a.Root, ID: "bad", Permission: "maybe", Kind: "git", Branch: "main"}, false)
 	if !old.current() {
 		t.Fatal("failed update replaced registration")
 	}
@@ -79,6 +76,7 @@ func TestMemorySourceManagement(t *testing.T) {
 		t.Fatal("permission enabled a disabled source")
 	}
 	memoryWrite(t, filepath.Join(a.Root, "guide.md"), "replacement")
+	memoryGit(t, a.Root, "commit", "-qam", "replacement")
 	sourceCommand(t, name, true, "", "enable", "a")
 	r = sourceSnapshot(t, name)
 	if !r.Sources[0].writable(false) || r.lookup("").call(t.Context(), "memory_search", `{"query":"replacement"}`)["matches"] == nil {
@@ -143,11 +141,8 @@ func TestMemoryPendingIndependentEdit(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/primaryFirst=%t", kind, first), func(t *testing.T) {
 				a := memoryStation(t, "notes", "original")
 				a.Kind, a.Permission = "git", "read_write"
-				memoryGit(t, a.Root, "init", "-q")
-				memoryGit(t, a.Root, "add", "guide.md")
-				memoryGit(t, a.Root, "commit", "-qm", "seed")
 				head := memoryGit(t, a.Root, "rev-parse", "HEAD")
-				p := &memorySource{ID: "away", Kind: "primary", Root: filepath.Join(t.TempDir(), "away"), Disabled: true}
+				p := &memorySource{ID: "away", Kind: "primary", Branch: "main", Root: filepath.Join(t.TempDir(), "away"), Disabled: true}
 				sources := []*memorySource{a, p}
 				if first {
 					sources[0], sources[1] = p, a
@@ -208,13 +203,10 @@ func TestMemoryPendingPolicy(t *testing.T) {
 
 func TestMemoryMovedWorktreeEdit(t *testing.T) {
 	repo := memoryStation(t, "repo", "original")
-	memoryGit(t, repo.Root, "init", "-q")
-	memoryGit(t, repo.Root, "add", "guide.md")
-	memoryGit(t, repo.Root, "commit", "-qm", "seed")
 	root := t.TempDir()
 	linked, moved := filepath.Join(root, "linked"), filepath.Join(root, "moved")
 	memoryGit(t, repo.Root, "clone", "--no-local", repo.Root, linked)
-	a := &memorySource{ID: "notes", Kind: "git", Root: linked, Permission: "read_write"}
+	a := &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: linked, Permission: "read_write"}
 	name := memoryConfig(t, a)
 	r := sourceSnapshot(t, name)
 	m := r.lookup("")
@@ -245,7 +237,7 @@ func TestMemorySelectedAliasMoved(t *testing.T) {
 	if err := os.Symlink(a.Root, link); err != nil {
 		t.Skipf("directory symlink unavailable: %v", err)
 	}
-	name := memoryConfig(t, &memorySource{ID: a.ID, Kind: "directory", Root: link, Permission: "read_write"})
+	name := memoryConfig(t, &memorySource{ID: a.ID, Kind: "git", Branch: "main", Root: link, Permission: "read_write"})
 	r := sourceSnapshot(t, name)
 	m := r.lookup("")
 	reply := m.call(t.Context(), "memory_search", `{"query":"previous"}`)
@@ -309,12 +301,10 @@ func TestMemoryRegistryReload(t *testing.T) {
 }
 func TestMemoryPrimaryPolicy(t *testing.T) {
 	a := memoryStation(t, "p", "primary")
-	memoryGit(t, a.Root, "init", "-q", "-b", "main")
-	memoryGit(t, a.Root, "add", "guide.md")
-	memoryGit(t, a.Root, "commit", "-qm", "seed")
 	a.Kind = "primary"
 	a.Permission = "read_write"
-	if memoryFixture(t, a).Sources[0].writable(true) {
+	a.Branch = ""
+	if _, err := loadMemory(t.Context(), memoryConfig(t, a)); err == nil {
 		t.Fatal("implicit HEAD")
 	}
 	a.Branch = "main"
@@ -337,9 +327,6 @@ func TestMemoryPrimaryPolicy(t *testing.T) {
 }
 func TestMemoryGitWorkingChange(t *testing.T) {
 	a := memoryStation(t, "guide", "initial")
-	memoryGit(t, a.Root, "init", "-q")
-	memoryGit(t, a.Root, "add", "guide.md")
-	memoryGit(t, a.Root, "commit", "-qm", "seed")
 	a.Kind = "git"
 	a.Permission = "read_write"
 	name := memoryConfig(t, a)
@@ -369,9 +356,8 @@ func TestMemoryOfflineRecovery(t *testing.T) {
 	if err := os.MkdirAll(nested, 0700); err != nil {
 		t.Fatal(err)
 	}
-	data, _ := json.Marshal(memorySource{ID: "nested", Root: nested, Kind: "directory"})
-	checkSourceWarning(t, sourceCommand(t, name, true, "", "add", string(data)), "a", "nested")
-	sourceCommand(t, name, true, "", "remove", "nested")
+	data, _ := json.Marshal(memorySource{ID: "nested", Root: nested, Kind: "git", Branch: "main"})
+	sourceCommand(t, name, false, "", "add", string(data))
 	r = sourceSnapshot(t, name)
 	if err := os.Remove(nested); err != nil {
 		t.Fatal(err)
@@ -465,7 +451,7 @@ func checkSourceWarning(t *testing.T, warning, a, b string) {
 func TestMemoryIndependentSourceCommands(t *testing.T) {
 	for _, first := range []bool{false, true} {
 		a := memoryStation(t, "first", "original")
-		b := &memorySource{ID: "second", Root: a.Root, Kind: "directory", Permission: "read_write"}
+		b := &memorySource{ID: "second", Root: a.Root, Kind: "git", Branch: "main", Permission: "read_write"}
 		pair := []*memorySource{a, b}
 		if first {
 			pair[0], pair[1] = b, a
@@ -493,9 +479,9 @@ func TestMemoryIndependentSourceCommands(t *testing.T) {
 		path := filepath.Join(a.Root, "guide.md")
 		memoryWrite(t, path, "external")
 		m = r.lookup("")
-		fresh := m.call(t.Context(), "memory_search", `{"query":"external"}`)["matches"].([]memoryHit)
+		fresh := m.call(t.Context(), "memory_search", `{"query":"original"}`)["matches"].([]memoryHit)
 		if len(fresh) != 1 || fresh[0].source.ID != b.ID {
-			t.Fatal("external update or attribution lost")
+			t.Fatal("pinned content or attribution lost")
 		}
 		hash := fmt.Sprintf("%x", sha256.Sum256([]byte("external")))
 		sourceCommand(t, name, true, "updated", "edit", b.ID, r.Revision, "guide.md", hash)
@@ -508,12 +494,12 @@ func TestMemoryIndependentSourceCommands(t *testing.T) {
 
 func TestMemoryAddWarningScope(t *testing.T) {
 	a := memoryStation(t, "original", "text")
-	name := memoryConfig(t, a, &memorySource{ID: "existing", Root: a.Root, Kind: "directory"})
+	name := memoryConfig(t, a, &memorySource{ID: "existing", Root: a.Root, Kind: "git", Branch: "main"})
 	raw, _ := json.Marshal(memoryStation(t, "unrelated", "other"))
 	if out := sourceCommand(t, name, true, "", "add", string(raw)); out != "" {
 		t.Fatalf("unrelated warning: %q", out)
 	}
-	raw, _ = json.Marshal(memorySource{ID: "third", Kind: "directory", Root: a.Root, Disabled: true})
+	raw, _ = json.Marshal(memorySource{ID: "third", Kind: "git", Branch: "main", Root: a.Root, Disabled: true})
 	out := sourceCommand(t, name, true, "", "add", string(raw))
 	if strings.Count(out, "warning:") != 1 || !strings.Contains(out, "third") || strings.Contains(out, a.Root) {
 		t.Fatalf("expected one warning without paths: %q", out)
@@ -540,12 +526,11 @@ func TestMemoryLinkedRegistration(t *testing.T) {
 	memoryWrite(t, filepath.Join(nested, "profile.md"), "Private note")
 	clone := filepath.Join(t.TempDir(), "clone")
 	memorySeparateClone(t, p.Root, clone)
-	healthy := &memorySource{ID: "clone", Kind: "git", Root: clone}
+	healthy := &memorySource{ID: "clone", Kind: "git", Branch: "main", Root: clone}
 	for _, bad := range []*memorySource{
 		{ID: "unsupported", Kind: "primary", Root: linked, Branch: "main"},
-		{ID: "unsupported", Kind: "git", Root: linked},
-		{ID: "unsupported", Kind: "directory", Root: linked},
-		{ID: "unsupported", Kind: "directory", Root: nested},
+		{ID: "unsupported", Kind: "git", Branch: "main", Root: linked},
+		{ID: "unsupported", Kind: "git", Branch: "main", Root: nested},
 	} {
 		t.Run(bad.Kind+"-"+filepath.Base(bad.Root), func(t *testing.T) {
 			bad.Permission = "read_write"
@@ -562,7 +547,7 @@ func TestMemoryLinkedRegistration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, load := range []func(context.Context, string) (*memoryRegistry, error){loadMemory, reloadMemory} {
+			for _, load := range []func(context.Context, string) (*memoryRegistry, error){loadMemory, func(ctx context.Context, name string) (*memoryRegistry, error) { return reloadMemory(ctx, name, nil) }} {
 				r, err := load(t.Context(), name)
 				if err != nil {
 					t.Fatal(err)
@@ -601,8 +586,12 @@ func TestMemoryCaseSensitiveRoots(t *testing.T) {
 	} else if err != nil {
 		t.Fatal(err)
 	}
+	for _, root := range []string{a, b} {
+		memoryGit(t, root, "init", "-q", "-b", "main")
+		memoryGit(t, root, "commit", "--allow-empty", "-qm", "notes")
+	}
 	for _, pair := range [][2]string{{a, b}, {b, a}} {
-		name := memoryConfig(t, &memorySource{ID: "a", Kind: "directory", Root: pair[0]}, &memorySource{ID: "b", Kind: "directory", Root: pair[1]})
+		name := memoryConfig(t, &memorySource{ID: "a", Kind: "git", Branch: "main", Root: pair[0]}, &memorySource{ID: "b", Kind: "git", Branch: "main", Root: pair[1]})
 		sourceCommand(t, name, true, "", "list")
 		if len(sourceSnapshot(t, name).lookup("").sources) != 2 {
 			t.Fatal("lost distinct roots")
@@ -611,14 +600,14 @@ func TestMemoryCaseSensitiveRoots(t *testing.T) {
 }
 
 func TestMemoryAliasWarning(t *testing.T) {
-	real := t.TempDir()
+	real := memoryStation(t, "alias", "notes").Root
 	alias := filepath.Join(t.TempDir(), "alias")
 	if err := os.Symlink(real, alias); err != nil {
 		t.Skipf("directory symlink unavailable: %v", err)
 	}
 	for _, pair := range [][2]string{{real, alias}, {alias, real}} {
-		name := memoryConfig(t, &memorySource{ID: "original", Root: pair[0], Kind: "directory", Disabled: true})
-		raw, _ := json.Marshal(memorySource{ID: "copy", Root: pair[1], Kind: "directory"})
+		name := memoryConfig(t, &memorySource{ID: "original", Root: pair[0], Kind: "git", Branch: "main", Disabled: true})
+		raw, _ := json.Marshal(memorySource{ID: "copy", Root: pair[1], Kind: "git", Branch: "main"})
 		checkSourceWarning(t, sourceCommand(t, name, true, "", "add", string(raw)), "original", "copy")
 	}
 }
@@ -634,7 +623,7 @@ func TestMemoryPendingCheckoutChange(t *testing.T) {
 				linked = filepath.Join(root, "clone")
 				memorySeparateClone(t, p.Root, linked)
 			}
-			a := &memorySource{ID: "notes", Kind: "git", Root: linked, Permission: "read_write"}
+			a := &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: linked, Permission: "read_write"}
 			name := memoryConfig(t, p, a)
 			r := sourceSnapshot(t, name)
 			rev := memoryGit(t, linked, "rev-parse", "HEAD")
@@ -682,15 +671,17 @@ func TestMemoryNoFeedbackCreate(t *testing.T) {
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
 	}
+	memoryGit(t, root, "init", "-q", "-b", "main")
+	memoryGit(t, root, "commit", "--allow-empty", "-qm", "start")
 	memoryWrite(t, filepath.Join(root, "outbox.db"), "ledger")
-	name := memoryConfig(t, &memorySource{ID: "private", Root: root, Kind: "directory", Permission: "read_write"})
+	name := memoryConfig(t, &memorySource{ID: "private", Root: root, Kind: "git", Branch: "main", Permission: "read_write"})
 	sourceCommand(t, name, false, "private", "create", "private", sourceSnapshot(t, name).Revision, "new.md", "new")
 }
 
 func TestMemorySharedCommitLock(t *testing.T) {
 	p := primaryFixture(t)
 	p.Permission = "read_write"
-	r := memoryFixture(t, p, &memorySource{ID: "notes", Root: p.Root, Kind: "git", Permission: "read_write"})
+	r := memoryFixture(t, p, &memorySource{ID: "notes", Root: p.Root, Kind: "git", Branch: "main", Permission: "read_write"})
 	primary, secondary := r.Sources[0], r.Sources[1]
 	rev := memoryGit(t, p.Root, "rev-parse", "HEAD")
 	// Try to start a withdrawal at the exact point a Secondary publishes.
@@ -722,7 +713,7 @@ func TestMemoryPinnedRootIdentity(t *testing.T) {
 					t.Skipf("symlink unavailable: %v", err)
 				}
 			}
-			r := memoryFixture(t, &memorySource{ID: "notes", Root: root, Kind: "git"})
+			r := memoryFixture(t, &memorySource{ID: "notes", Root: root, Kind: "git", Branch: "main"})
 			turn := primarySearch(t, r, "bench", 1)
 			delayed := turn.lookup.call(t.Context(), "memory_read", `{"match":1}`)
 			if delayed["text"] == nil || !turn.scope.valid() {
@@ -773,7 +764,7 @@ func TestMemoryIndependentOfflineReload(t *testing.T) {
 	if old.current() {
 		t.Fatal("old policy still valid")
 	}
-	next, err := reloadMemory(t.Context(), name)
+	next, err := reloadMemory(t.Context(), name, nil)
 	if err != nil {
 		t.Errorf("reload rejected healthy source: %v", err)
 	} else {
@@ -793,14 +784,14 @@ func TestMemoryIndependentOfflineReload(t *testing.T) {
 	sourceCommand(t, name, true, "allowed", "create", c.ID, list.Revision, "new.md", "new")
 	sourceCommand(t, name, true, "", "enable", a.ID)
 	memoryWrite(t, name, "{")
-	if _, err := reloadMemory(t.Context(), name); err == nil {
+	if _, err := reloadMemory(t.Context(), name, nil); err == nil {
 		t.Fatal("malformed registry loaded")
 	}
 }
 
 func TestMemoryLiveRevisionAfterDigest(t *testing.T) {
 	a := primaryFixture(t)
-	a.Kind, a.Branch, a.Permission = "git", "", "read_write"
+	a.Kind, a.Branch, a.Permission = "git", "main", "read_write"
 	s := memoryFixture(t, a).Sources[0]
 	base := memoryGit(t, a.Root, "rev-parse", "HEAD")
 	path := filepath.Join(a.Root, "guide.md")
@@ -810,9 +801,7 @@ func TestMemoryLiveRevisionAfterDigest(t *testing.T) {
 	}
 	changed := false
 	ok := s.checkChange(t.Context(), base, func() bool {
-		local := *s
-		local.Kind = "directory"
-		_, digest, err := local.document(t.Context(), "guide.md", "", 1<<20)
+		_, digest, err := s.workingDocument(t.Context(), "guide.md", 1<<20)
 		if err != nil || digest != fmt.Sprintf("%x", sha256.Sum256(original)) {
 			t.Fatal("digest mismatch")
 		}
@@ -833,13 +822,13 @@ func TestMemoryReloadBranchPolicy(t *testing.T) {
 			p.Root = filepath.Join(t.TempDir(), "offline")
 		}
 		p.Branch = "bad..branch"
-		next, err := reloadMemory(t.Context(), memoryConfig(t, healthy, p))
+		next, err := reloadMemory(t.Context(), memoryConfig(t, healthy, p), nil)
 		if err == nil {
 			t.Errorf("malformed branch installed sibling grant (offline=%v, readable=%v)", offline, next.Sources[0].readable())
 		}
 	}
 	p.Branch = "main"
-	next, err := reloadMemory(t.Context(), memoryConfig(t, healthy, p))
+	next, err := reloadMemory(t.Context(), memoryConfig(t, healthy, p), nil)
 	if err != nil || !next.Sources[0].readable() || next.Sources[1].readable() {
 		t.Fatal("valid offline branch blocked healthy source or acquired access")
 	}

@@ -276,20 +276,19 @@ go test ./internal/voice -run '^TestTrainingMeasurement'
 ## Read-only Markdown sources
 
 These examples describe the current implementation. See the
-[registration transition](../docs/tools/kiki-rio-sources.md#registration-policy-and-current-cli)
+[registration policy](../docs/tools/kiki-rio-sources.md#registration-policy-and-current-cli)
 before choosing a root or relying on automatic refresh.
 
 Set `KIKI_RIO_MEMORY_SOURCES` to a JSON file on the Rio host before starting
-the realtime service. Leave it unset to disable lookup. Use absolute roots
-and forward slashes in relative prefixes. For example, on Windows use
+the realtime service. Leave it unset to disable lookup. Use absolute Git checkout roots. For example, on Windows use
 `D:/Reference/Library` for a root. Adapt these sample paths to existing
-directories on the host.
+repositories on the host.
 
 ```json
 {
   "sources": [
-    { "id": "library", "kind": "directory", "root": "/srv/library" },
-    { "id": "guide", "kind": "git", "root": "/srv/guide", "prefix": "content", "activity": "tour" }
+    { "id": "library", "kind": "git", "root": "/srv/library", "branch": "main" },
+    { "id": "guide", "kind": "git", "root": "/srv/guide", "branch": "main", "activity": "tour" }
   ],
   "limits": {
     "calls": 6,
@@ -306,15 +305,15 @@ directories on the host.
 
 Use unique IDs of 1–64 letters, digits, underscores or hyphens. Omit
 `activity` for General. Supply an Activity ID for access only during that
-selection. A prefix selects one subtree. For a checkout, install Git with
+selection. Supply a short local branch name for each source. For a checkout, install Git with
 `--no-lazy-fetch` support on the host path. Rio requires that option to
 keep object reads local. Use an independent object store without linked
-directories, linked object files or Git alternates. Rio reads the local
-HEAD commit for ordinary Git sources and ignores uncommitted edits.
+directories, linked object files or Git alternates. Rio reads committed Markdown anywhere under the registered root,
+including subfolders. It ignores uncommitted edits and rejects `prefix`.
 Use a unique ID for each registration and at most one Primary. Rio warns
 once at startup about shared material, including nested roots and aliases.
 Use a main working directory or independent clone. Rio rejects linked
-worktrees and directory sources inside them. Existing linked registrations
+worktrees and subdirectories. Existing linked registrations
 remain inactive with a diagnostic until you choose a supported root.
 Each ID keeps its own permissions. Disabling one leaves other registrations
 eligible. Removing an entry preserves its files and Git history. Keep the
@@ -332,13 +331,12 @@ To recall long-term memories, add one entry to `sources` like this one.
 { "id": "personal", "kind": "primary", "root": "/srv/personal", "branch": "main" }
 ```
 
-Use a full checkout and supply the short local branch name. A missing
-branch setting keeps an old reservation unreadable. Leave out `activity` and
-`prefix` on Primary. Use a dedicated clone for writes. Edit independently in a separate clone or worktree.
-Rio asks Git for local commits at startup and each turn. A branch update
-takes effect next turn. In-flight replies use the original commit. A failed
-sync leaves the last verifiable local commit available within current grants
-and recovery limits. An unavailable branch prevents recall.
+Leave out `activity` on Primary. Use a dedicated clone for writes.
+Rio verifies the registered local branch after startup recovery. A successful
+local save or explicit sync updates the next turn. In-flight replies keep
+their original commit while access remains valid. External commits wait
+for sync or restart. A failed sync leaves the previous revision in use
+if it is still readable. A changed registration invalidates old results.
 
 Set `disabled` to `true` to retain a registration without access. The
 default is enabled. Set `permission` to `read_only` (default) or explicitly
@@ -374,7 +372,7 @@ Unrelated unreadable, malformed or large files need no cleanup.
 
 Rio runs one job and coalesces one waiting batch. The eight-note, 32 KiB
 cumulative input and 30-second limits include Git work and apply per job.
-Larger repositories are supported. The next turn uses the latest local commit. Forgetting invalidates old results without banning fresh evidence.
+Larger repositories are supported. The next turn uses the last verified revision. Forgetting invalidates old results without banning fresh evidence.
 Explicit changes and voice take priority.
 
 For [explicit General changes](../docs/specs/rio-memory-sources.md#explicit-changes-across-activities),

@@ -455,6 +455,7 @@ func (c *memoryCandidate) commitLocal(ctx context.Context, s *memorySource, db *
 		if !s.advance(ctx, c.Base, c.Commit, func() bool { return c.writable(ctx, s, "") }) {
 			return changeHeld
 		}
+		s.adopt(c.Commit)
 		c.started = true
 		s.primary.observe("committed")
 	}
@@ -489,14 +490,15 @@ func (j *memoryJob) synchronize(ctx context.Context, raw string) string {
 	if !j.live(ctx) || j.repository != s.repositoryKey("") || !s.unblocked() {
 		return changeHeld
 	}
-	if !s.cleanCheckout(ctx, j.base) {
+	base, err := s.localTip(ctx)
+	if err != nil || !s.cleanCheckout(ctx, base) {
 		return "checkout_blocked"
 	}
 	dest, err := s.destination(ctx)
 	if err != nil {
 		return "origin_unavailable"
 	}
-	c := memoryCandidate{Commit: j.base, Base: j.base, Branch: s.Branch, Repository: s.repositoryKey(dest), Generation: j.generation, Grant: s.writeGrant()}
+	c := memoryCandidate{Commit: base, Base: base, Branch: s.Branch, Repository: s.repositoryKey(dest), Generation: j.generation, Grant: s.writeGrant()}
 	if c.Commit == "" {
 		format, err := s.git(ctx, 64, "rev-parse", "--show-object-format")
 		if err != nil {
@@ -511,8 +513,17 @@ func (j *memoryJob) synchronize(ctx context.Context, raw string) string {
 	if err != nil {
 		return "sync_failed"
 	}
-	if head == j.base {
-		return "up_to_date"
+	finish := func(commit, result string) string {
+		if !j.live(ctx) || !s.cleanCheckout(ctx, commit) || !c.authorized(ctx, s, dest) {
+			return changeHeld
+		}
+		if !s.adopt(commit) {
+			return changeHeld
+		}
+		return result
+	}
+	if head == base {
+		return finish(base, "up_to_date")
 	}
 	ref := "refs/heads/" + s.Branch
 	if head != "" {
@@ -531,25 +542,25 @@ func (j *memoryJob) synchronize(ctx context.Context, raw string) string {
 		_, err := s.git(ctx, 128, "merge-base", "--is-ancestor", a, b)
 		return err == nil
 	}
-	if ancestor(j.base, head) {
+	if ancestor(base, head) {
 		if req.Action == "push" {
 			return "pull_required"
 		}
-		if !s.advance(ctx, j.base, head, func() bool { return c.writable(ctx, s, dest) }) {
+		if !s.advance(ctx, base, head, func() bool { return c.writable(ctx, s, dest) }) {
 			return "checkout_blocked"
 		}
-		return "pulled"
+		return finish(head, "pulled")
 	}
-	if !ancestor(head, j.base) {
+	if !ancestor(head, base) {
 		return "diverged"
 	}
 	if req.Action == "pull" {
 		return "local_ahead"
 	}
-	if _, err := c.transport(ctx, s, dest, 2048, "push", "--no-follow-tags", "--recurse-submodules=no", "--", dest, j.base+":"+ref); err != nil {
+	if _, err := c.transport(ctx, s, dest, 2048, "push", "--no-follow-tags", "--recurse-submodules=no", "--", dest, base+":"+ref); err != nil {
 		return "sync_failed"
 	}
-	return "pushed"
+	return finish(base, "pushed")
 }
 
 // A replaced registry can reconcile existing receipts but cannot send
