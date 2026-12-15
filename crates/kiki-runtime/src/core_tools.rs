@@ -232,7 +232,8 @@ pub(crate) fn run_read(
             world.f14_navigation_points(),
         )?)),
         Some("query_f14_navigation_status") => {
-            Ok(projection::navigation(world.f14_navigation_status()))
+            let (data, qualification) = world.f14_navigation_qualified();
+            Ok(projection::navigation(data, qualification))
         }
         _ => Ok(Value::Null),
     }

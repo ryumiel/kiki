@@ -1,5 +1,5 @@
 //! Public query results. Transport evidence stays on the enclosing observed read.
-use kiki_api::world_model::LuaSamples;
+use kiki_api::world_model::{LuaSamples, NavigationEvidence, NavigationQualification};
 use kiki_core::mission_context::QueryResult;
 use serde_json::{json, Value};
 
@@ -156,7 +156,23 @@ pub(super) fn points(data: Value) -> Value {
     result(data, complete, false)
 }
 
-pub(super) fn navigation(mut data: Value) -> Value {
+pub(super) fn navigation(mut data: Value, qualification: NavigationQualification) -> Value {
+    if qualification.mode != NavigationEvidence::Current {
+        if let Some(ins) = data["ins"].as_object_mut() {
+            for field in [
+                "tid_mode",
+                "tid_alignment_visible",
+                "tid_mode_source",
+                "tid_mode_observed_at",
+                "tid_mode_availability",
+            ] {
+                ins.remove(field);
+            }
+        }
+    }
+    if qualification.entry != NavigationEvidence::Current {
+        data["jester_entry"] = Value::Null;
+    }
     let ins = &data["ins"];
     let numbers = ["selector", "ready", "stby"].map(|k| ins[k]["value"].is_number());
     let entry = data["jester_entry"]["latest_observation"].is_object();
@@ -217,15 +233,178 @@ pub(super) fn navigation(mut data: Value) -> Value {
     {
         data["steering"] = Value::Null;
     }
-    result(data, complete, false)
+    result(
+        data,
+        complete,
+        qualification.mode == NavigationEvidence::Expired
+            || qualification.entry == NavigationEvidence::Expired,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn navigation(data: Value) -> Value {
+        super::navigation(
+            data,
+            NavigationQualification {
+                mode: NavigationEvidence::Current,
+                entry: NavigationEvidence::Current,
+            },
+        )
+    }
+
     fn page(input: QueryResult, args: &Value) -> Option<Value> {
         super::page(input, args, false)
+    }
+
+    #[test]
+    fn navigation_expired_mode_has_no_data() {
+        use kiki_api::world_model::{observations::ObservationTime, WorldModel, SOURCE_DCS_LUA};
+        use kiki_core::f14_nav_display::F14TidNav;
+        use std::time::Duration;
+        let now = ObservationTime::now();
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        world.observations.ready(
+            SOURCE_DCS_LUA,
+            "export",
+            world.context.lifecycle.mission_id.as_deref(),
+            now,
+        );
+        world.observe_f14_ins_tid(
+            &F14TidNav {
+                available: true,
+                sample_elapsed_s: Some(100.0),
+                mode: Some("IN".into()),
+                alignment_visible: Some(false),
+            },
+            "export",
+            ObservationTime {
+                wall: now.wall,
+                instant: now.instant - Duration::from_secs(3),
+            },
+        );
+        assert_eq!(
+            {
+                let (data, q) = world.f14_navigation_qualified();
+                super::navigation(data, q)
+            },
+            json!({"status":"stale", "data":{}})
+        );
+    }
+
+    #[test]
+    fn navigation_qualifies_real_world_samples_and_preserves_zero() {
+        use kiki_api::world_model::{
+            observations::ObservationTime, WorldModel, SOURCE_DCS_BIOS, SOURCE_DCS_LUA,
+        };
+        use kiki_core::{
+            context_v2::ControlValue, f14_display::TidSample, f14_nav_display::F14TidNav,
+        };
+        use std::{collections::HashMap, time::Duration};
+        let now = ObservationTime::now();
+        for (mode, entry, expected) in [
+            (None, None, "unavailable"),
+            (Some(3), None, "stale"),
+            (None, Some(3), "stale"),
+            (Some(3), Some(3), "stale"),
+            (Some(0), Some(3), "partial"),
+            (Some(0), None, "partial"),
+        ] {
+            let mut world = WorldModel::default();
+            world.context.active("mission", Some("pilot"));
+            world.observations.ready(
+                SOURCE_DCS_LUA,
+                "export",
+                world.context.lifecycle.mission_id.as_deref(),
+                now,
+            );
+            let at = |seconds| ObservationTime {
+                wall: now.wall,
+                instant: now.instant - Duration::from_secs(seconds),
+            };
+            if let Some(age) = entry {
+                let sample = TidSample {
+                    available: false,
+                    input: None,
+                    left: None,
+                    right: None,
+                    extra_left: None,
+                    extra_right: None,
+                    track_br: false,
+                    track_aspect: false,
+                };
+                world.observe_f14_tid(&sample, 1, "export", Some("export"), None, at(age));
+            }
+            if let Some(age) = mode {
+                world.observe_f14_ins_tid(
+                    &F14TidNav {
+                        available: true,
+                        sample_elapsed_s: Some(100.0),
+                        mode: Some("IN".into()),
+                        alignment_visible: Some(false),
+                    },
+                    "export",
+                    at(age),
+                );
+            }
+            let (data, q) = world.f14_navigation_qualified();
+            let out = super::navigation(data, q);
+            assert_eq!(out["status"], expected);
+            if expected != "partial" {
+                assert_eq!(out["data"], json!({}));
+            }
+            if mode == Some(0) && entry == Some(3) {
+                assert!(out["data"].get("jester_entry").is_none());
+            }
+        }
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        world.observations.ready(
+            SOURCE_DCS_LUA,
+            "export",
+            world.context.lifecycle.mission_id.as_deref(),
+            now,
+        );
+        world.observe_f14_ins_tid(
+            &F14TidNav {
+                available: true,
+                sample_elapsed_s: Some(100.0),
+                mode: Some("IN".into()),
+                alignment_visible: Some(false),
+            },
+            "export",
+            ObservationTime {
+                wall: now.wall,
+                instant: now.instant - Duration::from_secs(3),
+            },
+        );
+        world.observations.close(SOURCE_DCS_LUA, now);
+        let (data, q) = world.f14_navigation_qualified();
+        assert_eq!(
+            super::navigation(data, q),
+            json!({"status":"unavailable", "data":{}})
+        );
+        world.observations.ready(
+            SOURCE_DCS_LUA,
+            "export",
+            world.context.lifecycle.mission_id.as_deref(),
+            now,
+        );
+        let source = world.sources.get_mut(SOURCE_DCS_BIOS).unwrap();
+        source.connected = true;
+        source.stale = false;
+        source.last_seen_at = Some(now.instant);
+        let values = HashMap::from([("RIO_TID_MODE_NAV".to_string(), ControlValue::Integer(0))]);
+        world.observe_f14_bios(&values, &["RIO_TID_MODE_NAV".into()], now);
+        let (data, q) = world.f14_navigation_qualified();
+        let out = super::navigation(data, q);
+        assert_eq!(out["status"], "partial");
+        assert_eq!(out["data"]["ins"]["selector"]["value"], 0);
+        assert!(out["data"]["ins"].get("tid_mode_observed_at").is_none());
+        assert!(out["data"]["ins"].get("tid_mode_availability").is_none());
     }
 
     #[test]

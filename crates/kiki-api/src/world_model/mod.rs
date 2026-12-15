@@ -5,6 +5,7 @@ mod condition_samples;
 pub use condition_samples::{ConditionSamples, DestinationSample, WarningSample};
 mod f14_display;
 mod f14_ins_entry;
+pub use f14_ins_entry::{NavigationEvidence, NavigationQualification};
 mod f14_navigation;
 mod f14_steering;
 mod mission_reference;
@@ -290,12 +291,19 @@ impl WorldModel {
     }
 
     pub fn f14_navigation_status(&self) -> serde_json::Value {
-        let status = self.f14_ins_entry_status();
-        serde_json::json!({
-            "ins": status.ins,
-            "jester_entry": status.jester_entry,
-            "steering": self.f14_steering_status(),
-        })
+        self.f14_navigation_qualified().0
+    }
+
+    pub fn f14_navigation_qualified(&self) -> (serde_json::Value, NavigationQualification) {
+        let (status, qualification) = self.f14_ins_entry_evaluation();
+        (
+            serde_json::json!({
+                "ins": status.ins,
+                "jester_entry": status.jester_entry,
+                "steering": self.f14_steering_status(),
+            }),
+            qualification,
+        )
     }
 
     pub fn mark_radio_incomplete(&mut self) -> bool {
@@ -1027,7 +1035,7 @@ impl WorldModel {
             "f14_points".into(),
             self.domain_validity_token("f14_points", navigation_hash.finish()),
         );
-        let status = self.f14_navigation_status();
+        let (status, qualification) = self.f14_navigation_qualified();
         let status_state = serde_json::json!({
             "alignment": status["ins"]["alignment"],
             "selector": status["ins"]["selector"]["value"],
@@ -1053,6 +1061,7 @@ impl WorldModel {
         });
         let mut status_hash = std::collections::hash_map::DefaultHasher::new();
         status_state.to_string().hash(&mut status_hash);
+        qualification.hash(&mut status_hash);
         tokens.insert(
             "f14_navigation".into(),
             self.domain_validity_token("f14_navigation", status_hash.finish()),
