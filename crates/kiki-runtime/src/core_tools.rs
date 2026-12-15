@@ -156,7 +156,7 @@ pub(crate) fn flight_status(world: &kiki_api::world_model::WorldModel) -> Value 
         .filter(|p| *p != PowerState::Unknown);
     let airborne = airborne_report
         .filter(|_| has_vaicom)
-        .or(wow.filter(|_| has_bios));
+        .or(wow.filter(|_| has_bios).map(|on_ground| !on_ground));
     // Only classify with current inputs. A default snapshot alone yields a heuristic phase.
     let phase = if power.is_some() || (has_lua && snapshot.lua.ias_kts.is_some_and(f32::is_finite))
     {
@@ -815,6 +815,35 @@ mod tests {
         assert_eq!(flight_status(&world), json!({"status":"stale","data":{}}));
         world.withdraw_context(false);
         assert!(world.observed_radios().is_none());
+    }
+
+    #[test]
+    fn airborne_inverts_current_wow_unless_vaicom_reports_it() {
+        use kiki_core::world_model_types::SOURCE_DCS_BIOS;
+        for on_ground in [true, false] {
+            let mut world = kiki_api::world_model::WorldModel::default();
+            let source = world.sources.get_mut(SOURCE_DCS_BIOS).unwrap();
+            source.connected = true;
+            source.stale = false;
+            source.last_seen_at = Some(std::time::Instant::now());
+            for key in ["EXT_WOW_NOSE", "EXT_WOW_LEFT", "EXT_WOW_RIGHT"] {
+                world.snapshot_v2.bios.insert(
+                    key.into(),
+                    kiki_core::context_v2::ControlValue::Bool(on_ground),
+                );
+            }
+            assert_eq!(
+                flight_status(&world)["data"]["summary"]["airborne"],
+                !on_ground
+            );
+            let mut snapshot = kiki_core::comms::VaicomSnapshot::default();
+            snapshot.player.airborne = Some(on_ground);
+            world.update_from_vaicom(&snapshot);
+            assert_eq!(
+                flight_status(&world)["data"]["summary"]["airborne"],
+                on_ground
+            );
+        }
     }
 
     #[test]
