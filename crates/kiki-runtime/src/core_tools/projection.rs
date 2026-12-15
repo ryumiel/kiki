@@ -400,11 +400,19 @@ mod tests {
         let values = HashMap::from([("RIO_TID_MODE_NAV".to_string(), ControlValue::Integer(0))]);
         world.observe_f14_bios(&values, &["RIO_TID_MODE_NAV".into()], now);
         let (data, q) = world.f14_navigation_qualified();
+        assert_eq!(q.mode, NavigationEvidence::Expired);
         let out = super::navigation(data, q);
         assert_eq!(out["status"], "partial");
         assert_eq!(out["data"]["ins"]["selector"]["value"], 0);
-        assert!(out["data"]["ins"].get("tid_mode_observed_at").is_none());
-        assert!(out["data"]["ins"].get("tid_mode_availability").is_none());
+        for field in [
+            "tid_mode",
+            "tid_alignment_visible",
+            "tid_mode_source",
+            "tid_mode_observed_at",
+            "tid_mode_availability",
+        ] {
+            assert!(out["data"]["ins"].get(field).is_none(), "{field}");
+        }
     }
 
     #[test]
