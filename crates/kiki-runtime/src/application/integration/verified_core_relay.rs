@@ -43,7 +43,8 @@ fn attach_instruction_refs(frame: &mut Value, raw: &std::ffi::OsStr) -> io::Resu
     }
     let refs: Vec<Reference> =
         serde_json::from_str(raw.to_str().ok_or_else(invalid)?).map_err(|_| invalid())?;
-    if !(1..=16).contains(&refs.len())
+    if definition["activity_id"] != "dcs"
+        || !(1..=16).contains(&refs.len())
         || refs.iter().any(|r| {
             r.role != "assistant"
                 || r.source.is_empty()
@@ -53,6 +54,7 @@ fn attach_instruction_refs(frame: &mut Value, raw: &std::ffi::OsStr) -> io::Resu
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
                 || r.path.chars().count() > 512
+                || r.path.rsplit('/').next().is_none_or(|name| name.len() <= 3)
                 || !r.path.to_ascii_lowercase().ends_with(".md")
                 || r.path.contains(['\\', ':', '\r', '\n', '\0'])
                 || r.path
@@ -75,7 +77,13 @@ fn required_instruction_refs_never_downgrade() {
     let refs = r#"[{"source":"manual","path":"guide.md","role":"assistant"}]"#;
     assert!(attach_instruction_refs(&mut json!({}), refs.as_ref()).is_err());
     let mut frame = json!({"activity_definition":{"activity_id":"dcs"}});
+    let mut other = json!({"activity_definition":{"activity_id":"other"}});
+    assert!(attach_instruction_refs(&mut other, refs.as_ref()).is_err());
     for bad in [
+        r#"[{"source":"manual","path":".md","role":"assistant"}]"#,
+        r#"[{"source":"manual","path":"dir/.md","role":"assistant"}]"#,
+        r#"[{"source":"manual","path":"dir/.GiT/guide.md","role":"assistant"}]"#,
+        r#"[{"source":"manual","path":"dir//guide.md","role":"assistant"}]"#,
         "[]",
         "null",
         r#"[{"source":"manual","path":"../guide.md","role":"assistant"}]"#,

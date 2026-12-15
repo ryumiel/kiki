@@ -319,7 +319,8 @@ const V3_PROFILE: &str = include_str!("../../../contracts/rio-voice-v3.json");
 const SHARED_SCHEMA: &str =
     include_str!("../../../contracts/rio-shared-conversation-v1.schema.json");
 pub(crate) const CONFIRMATION_FEATURE: &str = "command-confirmation-default/1";
-const INSTRUCTION_PATH: &str = r"^[^\\:\r\n]+[.][mM][dD]$";
+const INSTRUCTION_PATH: &str =
+    r"^(?:(?![.](?:[.]|[gG][iI][tT])?/)[^/\\:\u0000\r\n]+/)*[^/\\:\u0000\r\n]+[.][mM][dD]$";
 const KEYWORDS: &[&str] = &[
     "$schema",
     "$id",
@@ -682,9 +683,12 @@ fn format_valid(name: &str, text: &str, max_frame: usize) -> bool {
 fn pattern_valid(pattern: &str, text: &str) -> bool {
     match pattern {
         INSTRUCTION_PATH => {
-            text.len() > 3
+            text.rsplit('/').next().is_some_and(|name| name.len() > 3)
                 && text.to_ascii_lowercase().ends_with(".md")
-                && !text.contains(['\\', ':', '\r', '\n'])
+                && !text.contains(['\\', ':', '\r', '\n', '\0'])
+                && !text
+                    .split('/')
+                    .any(|p| matches!(p, "" | "." | "..") || p.eq_ignore_ascii_case(".git"))
         }
         "^[^.\\u0000]+$" => !text.is_empty() && !text.contains(['.', '\0']),
         r"^v=0[\s\S]*a=candidate:" => text.starts_with("v=0") && text.contains("a=candidate:"),

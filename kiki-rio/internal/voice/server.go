@@ -34,6 +34,7 @@ const (
 
 type serviceConfig struct {
 	memoryLoaded              func(*memoryRegistry)
+	observeSelectedRelay      func(*attachedCoreRelay)
 	observeMemoryResult       func(name, status string)
 	observePreamble           func(bool)
 	observeVoiceStep          func(busy, syncPending bool, maintenanceResult string)
@@ -486,6 +487,7 @@ type generation struct {
 
 type voiceService struct {
 	guidance           *instructionSet
+	generalAdmitted    bool
 	maintenance        memoryMaintenance
 	memoryConfigured   bool
 	memory             *memoryRegistry
@@ -847,7 +849,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				s.onDCSToolResult(e)
 			case providerUpdate:
 				if s.operation == e.operation && !s.guidance.valid() {
-					s.withdrawInstructions()
+					s.rejectInstructionWrite()
 					continue
 				}
 				if s.operation == e.operation && e.operation.activityAuthorized() {
@@ -871,10 +873,6 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 					observe(e, current)
 				}
 			case providerFailure:
-				if s.operation == e.operation && !s.guidance.valid() {
-					s.withdrawInstructions()
-					continue
-				}
 				if s.operation == e.operation && (e.token == 0 || (s.generation != nil && s.generation.token == e.token)) {
 					if s.config.immediate != nil && e.token != 0 {
 						origin := s.generation.origin
@@ -1827,7 +1825,7 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		state.prompts = nil
 		delete(s.shared.promptSets, "general")
 	}
-	if s.memory != nil && len(s.memory.GeneralInstructions) != 0 && s.baseTurnApplies(p) && !s.ensureGeneralInstructions() {
+	if s.baseTurnApplies(p) && !s.ensureGeneralInstructions() {
 		return p.replyAndStatus(c, "not_ready", "activity_unavailable")
 	}
 	p.rejectedHealthRequests = nil
@@ -2363,7 +2361,7 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 			s.loseReason("activity_unavailable")
 			return
 		}
-		if s.memory != nil && len(s.memory.GeneralInstructions) != 0 && s.baseTurnApplies(in.origin) && !s.ensureGeneralInstructions() {
+		if in.origin != nil && in.origin.attachment != nil && s.baseTurnApplies(in.origin) && !s.ensureGeneralInstructions() {
 			s.loseReason("activity_unavailable")
 			return
 		}
@@ -2377,11 +2375,18 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 		}
 		if s.guidance != nil && in.clientTurn == nil {
 			if !s.guidance.valid() {
-				s.withdrawInstructions()
+				s.rejectInstructionWrite()
 				return
 			}
 			if dcs != nil {
 				dcs.guidance = s.guidance
+				if observe := s.config.observeSelectedRelay; observe != nil {
+					for peer := range s.peers {
+						if relay := peer.coreRelay; peer.corePublicationReady() && relay.binding == s.activities.selection.core {
+							observe(relay)
+						}
+					}
+				}
 			}
 		}
 		if in.activityRevision == s.activities.selectionRevision {
@@ -2606,7 +2611,7 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				observe(id, action.dispatch.started())
 			}
 			if err != nil && (id.kind == providerCommit || id.kind == providerCreate) {
-				if scope := action.dispatch.inherited; scope != nil && !scope.registry.current() {
+				if scope := action.dispatch.inherited; scope != nil && scope.guidance == nil && !scope.registry.current() {
 					s.post(op.ctx, providerFailure{operation: op})
 					return
 				}
@@ -2647,7 +2652,7 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 	id := action.providerActionID
 	if id.kind == providerCommit || id.kind == providerCreate {
 		if !s.guidance.valid() {
-			s.withdrawInstructions()
+			s.rejectInstructionWrite()
 			return false
 		}
 		action.dispatch.inherited = s.operation.memoryContext
@@ -2689,7 +2694,7 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 
 func (s *voiceService) providerWriteFailed(e providerWriteFailure) {
 	if !s.guidance.valid() {
-		s.withdrawInstructions()
+		s.rejectInstructionWrite()
 		return
 	}
 	if e.baseRetired {

@@ -439,10 +439,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			var updateErr error
 			if p.grok {
 				definition := create.definition(a)
-				if !a.memoryValid() {
-					return context.Canceled
-				}
-				updateErr = p.configureGrokTurn(ctx, eventID, definition)
+				updateErr = p.configureGrokTurn(ctx, eventID, a, definition)
 			} else {
 				if instructions, ok := route.sessionInstructions(); ok {
 					updateErr = writeJSONMessage(ctx, p.conn, object{"type": "session.update", "event_id": eventID,
@@ -450,7 +447,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				}
 			}
 			if updateErr != nil {
-				p.close()
+				if updateErr != errGrokConfigurationRetired {
+					p.close()
+				}
 				return updateErr
 			}
 		} else if a.tool != nil {
@@ -476,8 +475,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			}
 			if p.grok {
 				eventID := "rio-dcs-continuation-" + dcsTurnSequenceID(a.turn, create.sequence)
-				if err := p.configureGrokTurn(resultCtx, eventID, create.definition(a)); err != nil {
-					p.close()
+				if err := p.configureGrokTurn(resultCtx, eventID, a, create.definition(a)); err != nil {
+					if err != errGrokConfigurationRetired {
+						p.close()
+					}
 					return err
 				}
 			}
@@ -505,7 +506,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		}
 	}
 	if p.grok && a.rioResult != nil && (a.memory != nil || dcs != nil && dcs.base != nil) {
-		if err := p.configureGrokTurn(ctx, create.eventID()+"-config", create.definition(a)); err != nil {
+		if err := p.configureGrokTurn(ctx, create.eventID()+"-config", a, create.definition(a)); err != nil {
 			return err
 		}
 	}
@@ -552,7 +553,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			p.memoryOutputs = append(p.memoryOutputs, a.rioResult.memoryID)
 		}
 		if exhausted && p.grok {
-			if err := p.configureGrokTurn(ctx, create.eventID()+"-exhausted", create.definition(a)); err != nil {
+			if err := p.configureGrokTurn(ctx, create.eventID()+"-exhausted", a, create.definition(a)); err != nil {
 				return err
 			}
 		}

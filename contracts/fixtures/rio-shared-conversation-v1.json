@@ -12,6 +12,186 @@
   ],
   "wire_cases": [
     {
+      "id": "instruction_references_parent",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "context": {},
+        "request_id": 21,
+        "capabilities": [],
+        "activity_definition": {
+          "activity_id": "dcs",
+          "definition_revision": "00000000000000000000000000000001",
+          "instructions": "Fixture guidance.",
+          "execution_profile": "scoped-relay/1",
+          "instruction_refs": [
+            {
+              "source": "manual",
+              "path": "../guide.md",
+              "role": "assistant"
+            }
+          ]
+        },
+        "availability": "available",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
+      }
+    },
+    {
+      "id": "instruction_references_nul",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "context": {},
+        "request_id": 21,
+        "capabilities": [],
+        "activity_definition": {
+          "activity_id": "dcs",
+          "definition_revision": "00000000000000000000000000000001",
+          "instructions": "Fixture guidance.",
+          "execution_profile": "scoped-relay/1",
+          "instruction_refs": [
+            {
+              "source": "manual",
+              "path": "g\u0000.md",
+              "role": "assistant"
+            }
+          ]
+        },
+        "availability": "available",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
+      }
+    },
+    {
+      "id": "instruction_references_bare",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "context": {},
+        "request_id": 21,
+        "capabilities": [],
+        "activity_definition": {
+          "activity_id": "dcs",
+          "definition_revision": "00000000000000000000000000000001",
+          "instructions": "Fixture guidance.",
+          "execution_profile": "scoped-relay/1",
+          "instruction_refs": [
+            {
+              "source": "manual",
+              "path": ".md",
+              "role": "assistant"
+            }
+          ]
+        },
+        "availability": "available",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
+      }
+    },
+    {
+      "id": "instruction_references_other_activity",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "context": {},
+        "request_id": 21,
+        "capabilities": [],
+        "activity_definition": {
+          "activity_id": "other",
+          "definition_revision": "00000000000000000000000000000001",
+          "instructions": "Fixture guidance.",
+          "execution_profile": "scoped-relay/1",
+          "instruction_refs": [
+            {
+              "source": "manual",
+              "path": "guide.md",
+              "role": "assistant"
+            }
+          ]
+        },
+        "availability": "available",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
+      }
+    },
+    {
+      "id": "instruction_references_git",
+      "direction": "client",
+      "valid": false,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "context": {},
+        "request_id": 21,
+        "capabilities": [],
+        "activity_definition": {
+          "activity_id": "dcs",
+          "definition_revision": "00000000000000000000000000000001",
+          "instructions": "Fixture guidance.",
+          "execution_profile": "scoped-relay/1",
+          "instruction_refs": [
+            {
+              "source": "manual",
+              "path": "a/.Git/g.md",
+              "role": "assistant"
+            }
+          ]
+        },
+        "availability": "available",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
+      }
+    },
+    {
+      "id": "instruction_references_hidden",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "context": {},
+        "request_id": 21,
+        "capabilities": [],
+        "activity_definition": {
+          "activity_id": "dcs",
+          "definition_revision": "00000000000000000000000000000001",
+          "instructions": "Fixture guidance.",
+          "execution_profile": "scoped-relay/1",
+          "instruction_refs": [
+            {
+              "source": "manual",
+              "path": "a/.hidden.MD",
+              "role": "assistant"
+            }
+          ]
+        },
+        "availability": "available",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {},
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1"
+      }
+    },
+    {
       "id": "instruction_references_wrong_extension",
       "direction": "client",
       "valid": false,

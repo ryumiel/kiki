@@ -63,7 +63,7 @@ func decodeInstructionRefs(m object) ([]instructionRef, bool) {
 		source, _ := v["source"].(string)
 		path, _ := v["path"].(string)
 		ref := instructionRef{source, path, "assistant"}
-		if !ref.valid() {
+		if !ref.valid() || len(filepath.Base(ref.Path)) <= len(".md") {
 			return nil, false
 		}
 		refs = append(refs, ref)
@@ -285,7 +285,9 @@ func (set *instructionSet) verify(ctx context.Context) bool {
 	if set != nil {
 		for _, pin := range set.pins {
 			if pin.source.verifyCommit(ctx, pin.revision) != nil {
-				set.retire()
+				if ctx.Err() == nil && pin.source.registry.current() {
+					set.retire()
+				}
 				return false
 			}
 		}

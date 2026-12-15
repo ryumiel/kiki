@@ -30,6 +30,7 @@ func replayWorld(t *testing.T, offer string, guided ...*instructionReplay) {
 		c.mode = "general"
 		if len(guided) != 0 {
 			c.memoryLoaded = guided[0].loaded
+			c.observeSelectedRelay = guided[0].observe
 		}
 		c.clientPolicy = true
 		c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {

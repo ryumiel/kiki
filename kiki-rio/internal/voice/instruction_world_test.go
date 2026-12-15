@@ -6,9 +6,19 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 )
 
-type instructionReplay struct{ source chan *memorySource }
+type instructionReplay struct {
+	source      chan *memorySource
+	observation chan worldmodel.Projection
+}
+
+func (r *instructionReplay) observe(relay *attachedCoreRelay) {
+	r.observation <- relay.world.ReadClock(worldmodel.Key{Field: "mission.elapsed_s"}, time.Now(), nil)
+}
 
 func TestInstructionsWorldRecovery(t *testing.T) {
 	if os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY") == "" {
@@ -20,7 +30,7 @@ func TestInstructionsWorldRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("KIKI_DCS_INSTRUCTION_REFS", string(raw))
-	replayWorld(t, worldFeature, &instructionReplay{make(chan *memorySource, 1)})
+	replayWorld(t, worldFeature, &instructionReplay{source: make(chan *memorySource, 1), observation: make(chan worldmodel.Projection, 1)})
 }
 func (r *instructionReplay) loaded(registry *memoryRegistry) { r.source <- registry.Sources[0] }
 func (r *instructionReplay) start(t *testing.T, p peer, initial, pub object) {
@@ -58,6 +68,10 @@ func (r *instructionReplay) check(t *testing.T, p peer, f *realtimeFixture) {
 	f.commit(pcm)
 	f.provider(f.committed("after-recovery"))
 	response := f.wsCommand("response.create")["response"].(object)
+	got := awaitTestValue(t, f.ctx, r.observation)
+	if !got.HasMeasurement || got.Measured != 3600.4 || got.Sample.AtMS != 200 {
+		t.Fatal("selected relay did not recover", got)
+	}
 	text, _ := response["instructions"].(string)
 	if strings.Count(text, "scope-marker") != 1 || strings.Contains(text, "successor-marker") {
 		t.Fatal("Snapshot recovery replaced guidance", text)

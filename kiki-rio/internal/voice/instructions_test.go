@@ -4,11 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/coder/websocket"
 )
 
 var guideRef = instructionRef{"station", "guide.md", "assistant"}
@@ -207,7 +212,25 @@ func TestInstructionsLesson(t *testing.T) {
 	load(false)
 	memoryWrite(t, filepath.Join(s.Root, "rubric.md"), "private rubric")
 	advance()
-	a := load(true)
+	type lessonInput struct {
+		lesson, device string
+		attempt        int
+	}
+	var previous lessonInput
+	var active *instructionSet
+	enter := func(input lessonInput) *instructionSet {
+		t.Helper()
+		if input.lesson != previous.lesson {
+			active.retire()
+			active = load(true)
+		}
+		previous = input
+		if !active.verify(ctx) {
+			t.Fatal("lost lesson", input)
+		}
+		return active
+	}
+	a := enter(lessonInput{"one", "desktop", 1})
 	if strings.Contains(a.compose("instructor", ""), "private") || !strings.Contains(a.text["evaluator"], "private") || strings.Count(a.text["instructor"], "shared-A") != 1 {
 		t.Fatal(a.text)
 	}
@@ -217,13 +240,19 @@ func TestInstructionsLesson(t *testing.T) {
 	memoryWrite(t, filepath.Join(s.Root, "guide.md"), "shared-B")
 	advance()
 	load(false)
-	if !a.verify(ctx) || !strings.Contains(a.compose("instructor", ""), "shared-A") {
-		t.Fatal("lost authorized A")
+	for _, input := range []lessonInput{{"one", "desktop", 2}, {"one", "headset", 2}} {
+		set := enter(input)
+		for _, role := range []string{"instructor", "evaluator"} {
+			request := set.compose(role, "base")
+			if set != a || strings.Count(request, "shared-A") != 1 || strings.Contains(request, "shared-B") || strings.Contains(request, "private rubric") != (role == "evaluator") {
+				t.Fatal(input, role, request)
+			}
+		}
 	}
 	memoryWrite(t, filepath.Join(s.Root, "rubric.md"), "restored")
 	memoryWrite(t, filepath.Join(s.Root, "guide.md"), "shared-C")
 	advance()
-	if !strings.Contains(load(true).text["instructor"], "shared-C") {
+	if !strings.Contains(enter(lessonInput{"two", "headset", 1}).text["instructor"], "shared-C") || a.valid() {
 		t.Fatal("did not load C")
 	}
 	r.Limits.Output = 3
@@ -265,6 +294,11 @@ func TestInstructionsRegistrationAndRenewal(t *testing.T) {
 		t.Fatal("host registration rejected")
 	}
 	original := service.guidance
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if original.verify(cancelled) || !original.valid() {
+		t.Error("request cancellation retired an authorized conversation")
+	}
 	a := original.pins[s].revision
 	for _, change := range []string{"unrelated", "revision-B"} {
 		path := "guide.md"
@@ -333,8 +367,17 @@ func TestInstructionsWithdrawal(t *testing.T) {
 	if service.guidance != set || service.activities.selection.id != "dcs" || !set.valid() {
 		t.Fatal("DCS renewed with conversation")
 	}
+	opCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	op := &voiceOperation{ctx: opCtx, cancel: cancel, realTimers: map[string]*time.Timer{"independent": timer}}
+	service.operation = op
 	r.Sources[0].AllowInstructions = false
 	service.refreshInstructions()
+	if service.operation != op || opCtx.Err() != nil || !timer.Stop() {
+		t.Error("guidance withdrawal stopped voice or elapsed timer")
+	}
 	ended := service.activities.selectionRevision
 	service.refreshInstructions()
 	if service.guidance != nil || set.valid() || service.activities.selection.id != "" || service.activities.selectionRevision != ended || !r.Sources[0].excluded("guide.md") {
@@ -343,6 +386,125 @@ func TestInstructionsWithdrawal(t *testing.T) {
 	r.Sources[0].AllowInstructions = true
 	if set.valid() {
 		t.Fatal("restored a retired scope")
+	}
+}
+
+type withdrawnPairing struct {
+	net.Conn
+	protectedAttachment
+	checks int
+}
+
+func (c *withdrawnPairing) PairingRevoked() bool { c.checks++; return c.checks > 1 }
+
+func TestInstructionsLostRelay(t *testing.T) {
+	ch := make(chan struct{})
+	conn := &withdrawnPairing{}
+	state := newCoreRelayState("owner", nil)
+	state.publish("source", 0)
+	relay := &attachedCoreRelay{state: state, binding: activityCoreBinding{ch, "owner"}, definition: activityDefinition{id: "dcs", refs: []instructionRef{guideRef}}}
+	peer := &voiceAttachment{conn: conn, attachment: &attachment{hello: true}, capabilityEnrollment: capabilityEnrollment{revoked: ch}, coreRelay: relay}
+	s := &voiceService{ctx: t.Context(), peers: map[*voiceAttachment]struct{}{peer: {}}}
+	if status := s.applyActivity(peer, object{"op": "start", "activity": "dcs"}); status != "unavailable" || s.activities.selection.id != "" || s.activities.selectionRevision != 0 || conn.checks < 2 {
+		t.Fatal(status, conn.checks, s.activities.selection)
+	}
+}
+
+func TestInstructionsUnrelatedReload(t *testing.T) {
+	src := memoryStation(t, "station", "old")
+	grantInstructions(t, src, "dcs", guideRef)
+	r := memoryFixture(t, src)
+	old, err := r.loadInstructions(t.Context(), "dcs", []instructionRef{guideRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &voiceService{ctx: t.Context(), memory: r, guidance: old}
+	s.activities.selection.start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	raw, err := json.Marshal(object{"sources": []*memorySource{src}, "revision": "unrelated"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, r.config, string(raw))
+	if s.beginProviderWrite(providerAction{providerActionID: providerActionID{kind: providerCreate}}) {
+		t.Fatal("stale write allowed")
+	}
+	next, err := reloadMemory(t.Context(), r.config, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.memory = next
+	s.refreshInstructions()
+	if s.activities.selection.id != "dcs" || s.guidance == nil || !s.guidance.valid() || s.guidance.pins[next.Sources[0]].revision != old.pins[r.Sources[0]].revision {
+		t.Fatal("unrelated change ended activity")
+	}
+}
+
+func TestInstructionsEmptyAdmission(t *testing.T) {
+	s := &voiceService{ctx: t.Context()}
+	if !s.ensureGeneralInstructions() {
+		t.Fatal("empty admission rejected")
+	}
+	s.memory = &memoryRegistry{GeneralInstructions: []instructionRef{guideRef}}
+	s.refreshInstructions()
+	if !s.ensureGeneralInstructions() || s.guidance != nil {
+		t.Fatal("reloaded during conversation")
+	}
+	s.restartConversation()
+	if s.ensureGeneralInstructions() {
+		t.Fatal("new conversation skipped required reference")
+	}
+}
+
+// MarshalJSON runs after admission, inside the intervening tool-result write.
+type revokeDuringReply struct{ set *instructionSet }
+
+func (r revokeDuringReply) MarshalJSON() ([]byte, error) {
+	r.set.retire()
+	return []byte("true"), nil
+}
+
+func TestInstructionsGrokContinuation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	accepted := make(chan *websocket.Conn, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		accepted <- ws
+	}))
+	defer server.Close()
+	client, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := <-accepted
+	defer remote.CloseNow()
+	p := &realtimeProvider{grok: true, conn: client}
+	reg := memoryFixture(t, memoryStation(t, "station", "guide"))
+	set := &instructionSet{text: map[string]string{"assistant": "only-before-revocation"}}
+	scope := &memoryScope{guidance: set, registry: reg}
+	action := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: &providerDispatch{},
+		memory:        &memoryTurn{ctx: ctx, scope: scope, lookup: &memoryLookup{registry: reg, timeLeft: time.Second}},
+		memoryEnabled: true, memorySequence: 2, rioResult: &realtimeToolReply{callID: "lookup", output: object{"partial": revokeDuringReply{set}}}}
+	err = p.writeAction(ctx, action)
+	client.CloseNow()
+	var frames []string
+	for {
+		_, data, readErr := remote.Read(ctx)
+		if readErr != nil {
+			break
+		}
+		var frame object
+		if json.Unmarshal(data, &frame) != nil {
+			t.Fatal("invalid frame")
+		}
+		frames = append(frames, frame["type"].(string))
+	}
+	if err != errGrokConfigurationRetired || !slices.Equal(frames, []string{"session.update", "conversation.item.create"}) {
+		t.Fatal(err, frames)
 	}
 }
 

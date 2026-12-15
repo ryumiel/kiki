@@ -1147,6 +1147,9 @@ accepts this definition inside the publication.
 ```
 
 Omit the array when no guide is required. Integration sends references only.
+Use a repository-relative Markdown path with a nonempty filename stem and
+forward slashes. Empty components, `.`, `..`, `.git`, backslashes, colons,
+NUL and line breaks are invalid. Rio also checks the local checkout before use.
 An incompatible peer must fail publication without retrying a reduced
 definition. This extension has no separate feature negotiation. On Start,
 Rio checks the [local grants and required set](../specs/rio-memory-sources.md#activity-instructions)

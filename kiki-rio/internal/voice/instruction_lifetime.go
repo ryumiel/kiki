@@ -9,7 +9,8 @@ func (s *voiceService) ensureGeneralInstructions() bool {
 	if s.guidance != nil {
 		return s.guidance.activity == "" && s.guidance.valid()
 	}
-	if s.memory == nil {
+	if s.generalAdmitted || s.memory == nil {
+		s.generalAdmitted = true
 		return true
 	}
 	set, err := s.memory.loadInstructions(s.ctx, "", s.memory.GeneralInstructions)
@@ -17,6 +18,7 @@ func (s *voiceService) ensureGeneralInstructions() bool {
 		log.Printf("cannot start General: %v", err)
 		return false
 	}
+	s.generalAdmitted = true
 	s.guidance = set
 	return true
 }
@@ -39,9 +41,30 @@ func (s *voiceService) replaceInstructions(next *instructionSet) {
 	if old := s.guidance; old != nil && old != next {
 		old.retire()
 		s.guidance = nil
-		s.retireActivityVoice()
+		// DCS selection changes expire their own memory and relay deliveries.
+		// The voice operation also owns independent elapsed timers.
+		if old.activity == "" {
+			s.generalAdmitted = false
+			s.retireActivityVoice()
+		}
 	}
 	s.guidance = next
+}
+
+// current() fences old deliveries before watchMemory can load the replacement.
+// Only the refreshed registry can tell whether the selected grant changed.
+func (s *voiceService) rejectInstructionWrite() {
+	if s.memory != nil && !s.memory.current() && !s.guidance.retired.Load() {
+		s.expireMemoryActivity()
+		if s.input != nil {
+			s.retireInput(s.input.origin, true)
+		}
+		if s.generation != nil {
+			s.finishGeneration()
+		}
+		return
+	}
+	s.withdrawInstructions()
 }
 
 func (s *voiceService) withdrawInstructions() {

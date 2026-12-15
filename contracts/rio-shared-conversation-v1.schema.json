@@ -2982,6 +2982,13 @@
         },
         "activity_definition": {
           "type": "object",
+          "if": {
+            "properties": { "instruction_refs": {} },
+            "required": ["instruction_refs"]
+          },
+          "then": {
+            "properties": { "activity_id": { "const": "dcs" } }
+          },
           "properties": {
             "activity_id": {
               "$ref": "#/definitions/capability_identifier"
@@ -3007,7 +3014,7 @@
                   "path": {
                     "type": "string",
                     "maxLength": 512,
-                    "pattern": "^[^\\\\:\\r\\n]+[.][mM][dD]$"
+                    "pattern": "^(?:(?![.](?:[.]|[gG][iI][tT])?/)[^/\\\\:\\u0000\\r\\n]+/)*[^/\\\\:\\u0000\\r\\n]+[.][mM][dD]$"
                   },
                   "role": { "const": "assistant" }
                 }
