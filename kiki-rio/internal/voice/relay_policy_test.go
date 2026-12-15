@@ -66,7 +66,7 @@ var integrationRelayPayload = fixtureIntegration.Relay
 var conditionalAlertTools = fixtureIntegration.Conditions
 var flightNoteTools = fixtureIntegration.Notes
 
-type integrationOperation = coremodule.Operation[*dcsToolCall]
+type integrationOperation = coremodule.Operation[*ApplicationCall]
 
 func serveTestVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 	return serveVoice(WithIntegrationPolicy(ctx, fixtureIntegration), ln, cfg)

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 )
 
 func TestOwnedDCSContinuationAdmitsReadsOnly(t *testing.T) {
@@ -19,19 +21,19 @@ func TestOwnedDCSContinuationAdmitsReadsOnly(t *testing.T) {
 	}})
 	for _, tool := range turn.availableTools(true, true) {
 		name, _ := tool["name"].(string)
-		call := dcsToolCall{Name: name}
-		if !turn.bindCoreDescriptor(&call) || !call.readOnly() {
+		call := calls.Call{Name: name}
+		if !turn.bindCoreDescriptor(&call) || !turn.readOnly(call.Name) {
 			t.Fatalf("continuation offered action %s", name)
 		}
 	}
 	create := realtimeCreate{route: turn, followup: true, readFollowup: true, sequence: 2}
 	provider := &realtimeProvider{}
-	seen := make(map[string]struct{})
+	seen := calls.NewRegistry("op", maxRealtimeResponses)
 	settlement := &realtimeDCSSettlement{}
-	if provider.acceptDCSTool(create, settlement, seen, &providerFact{tool: &dcsToolCall{Name: "execute_comm", CallID: "action"}}) {
+	if provider.acceptDCSTool(create, settlement, seen, &providerFact{tool: &calls.Call{Name: "execute_comm", CallID: "action"}}) {
 		t.Fatal("continuation accepted an action")
 	}
-	if !provider.acceptDCSTool(create, settlement, seen, &providerFact{tool: &dcsToolCall{Name: "query_navigation", CallID: "read"}}) {
+	if !provider.acceptDCSTool(create, settlement, seen, &providerFact{tool: &calls.Call{Name: "query_navigation", CallID: "read"}}) {
 		t.Fatal("continuation dropped a permitted read")
 	}
 	if create.matchesReadSequence(map[string]string{"dcs_read_sequence": "1"}) {
@@ -107,7 +109,7 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 		{"query_radio_history", `{"cursor":"fixture-cursor"}`, "radio"},
 		{"query_mission", `{"section":"briefing","cursor":"fixture-cursor"}`, "mission"},
 	} {
-		result := newTurn().handle(ctx, dcsToolCall{Name: tt.name, Arguments: tt.args, CallID: tt.kind})
+		result := newTurn().handle(ctx, calls.Call{Name: tt.name, Arguments: tt.args, CallID: tt.kind})
 		cursor, _ := result["next_cursor"].(string)
 		if result["status"] != "partial" || cursor != "fixture-next" {
 			t.Fatalf("query %s lost result or cursor: %v", tt.name, result)
@@ -119,7 +121,7 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 		}
 	}
 	turn := newTurn()
-	first := dcsToolCall{Name: "query_navigation", Arguments: `{"select":"references","reference_ids":[]}`, CallID: "call-1"}
+	first := calls.Call{Name: "query_navigation", Arguments: `{"select":"references","reference_ids":[]}`, CallID: "call-1"}
 	if result := turn.handle(ctx, first); result["status"] != "partial" {
 		t.Fatalf("first read failed: %v", result)
 	}
@@ -138,24 +140,24 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 	if result := turn.currentResult(duplicate, turn.handle(ctx, duplicate)); result["reason"] != "invalid_arguments" || len(requests) != 0 {
 		t.Fatalf("changed tool reused an observation: %v", result)
 	}
-	detail := dcsToolCall{Name: "query_navigation", Arguments: `{"select":"relative_geometry","reference_ids":["route:fixture"]}`, CallID: "call-2"}
+	detail := calls.Call{Name: "query_navigation", Arguments: `{"select":"relative_geometry","reference_ids":["route:fixture"]}`, CallID: "call-2"}
 	if result := turn.handle(ctx, detail); result["status"] != "partial" {
 		t.Fatalf("second read failed: %v", result)
 	}
 	if query := (<-requests)["arguments"].(map[string]any); query["select"] != "relative_geometry" {
 		t.Fatalf("second read lost selected reference: %v", query)
 	}
-	rejected := turn.handle(ctx, dcsToolCall{Name: "query_radio_history", Arguments: `{"binding":{"core_instance_id":"model-supplied"}}`, CallID: "invalid"})
+	rejected := turn.handle(ctx, calls.Call{Name: "query_radio_history", Arguments: `{"binding":{"core_instance_id":"model-supplied"}}`, CallID: "invalid"})
 	if rejected["reason"] != "tool_rejected" || len(requests) != 0 {
 		t.Fatalf("Core accepted a model-supplied binding: %v", rejected)
 	}
-	if result := turn.handle(ctx, dcsToolCall{Name: "query_radio_history", Arguments: `{"cursor":"fixture-cursor"}`, CallID: "call-4"}); result["reason"] != "read_budget_exceeded" || len(requests) != 0 {
+	if result := turn.handle(ctx, calls.Call{Name: "query_radio_history", Arguments: `{"cursor":"fixture-cursor"}`, CallID: "call-4"}); result["reason"] != "read_budget_exceeded" || len(requests) != 0 {
 		t.Fatalf("fourth read was not fenced: %v", result)
 	}
 	turn = newTurn()
-	cockpit := dcsToolCall{Name: "query_cockpit", Arguments: `{"select":{"systems":["fixture"]}}`, CallID: "cockpit"}
-	mission := dcsToolCall{Name: "query_mission", Arguments: `{"section":"briefing","cursor":null}`, CallID: "mission"}
-	for _, call := range []dcsToolCall{cockpit, mission} {
+	cockpit := calls.Call{Name: "query_cockpit", Arguments: `{"select":{"systems":["fixture"]}}`, CallID: "cockpit"}
+	mission := calls.Call{Name: "query_mission", Arguments: `{"section":"briefing","cursor":null}`, CallID: "mission"}
+	for _, call := range []calls.Call{cockpit, mission} {
 		if result := turn.currentResult(call, turn.handle(ctx, call)); result["status"] != "partial" {
 			t.Fatalf("could not qualify %s: %v", call.Name, result)
 		}

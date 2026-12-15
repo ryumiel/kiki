@@ -3,6 +3,7 @@ package voice
 import (
 	"strings"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
@@ -44,21 +45,22 @@ func (s *voiceService) onTimerExpired(e timerExpired) {
 	op.pendingTimerSpeech = append(op.pendingTimerSpeech, e)
 }
 
-func (call *dcsToolCall) RawArguments() string { return call.Arguments }
+func (call *ApplicationCall) RawArguments() string { return call.Arguments }
+func (call *ApplicationCall) TimerName() string    { return call.Name }
 
-func (call *dcsToolCall) TimerName() string {
-	if call.publicationTool != nil {
-		if call.publicationTool.device != nil {
-			return ""
+func (t *dcsTurn) applicationCall(call *calls.Call) *ApplicationCall {
+	name := call.Name
+	if entry := t.published(call.Name); entry != nil {
+		name = ""
+		if entry.device == nil {
+			name, _ = entry.descriptor["id"].(string)
 		}
-		name, _ := call.publicationTool.descriptor["id"].(string)
-		return name
 	}
-	return call.Name
+	return &ApplicationCall{Name: name, Arguments: call.Arguments}
 }
 
-func (op *voiceOperation) finishApplicationTool(call *dcsToolCall) {
-	if op.application != nil {
+func (op *voiceOperation) finishApplicationTool(call *ApplicationCall) {
+	if op.application != nil && call != nil {
 		op.application.FinishTool(call)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
@@ -232,7 +233,7 @@ func TestTimerDispatchChecksCurrentAuthorityAndTarget(t *testing.T) {
 				t.Fatal("preceding start not uniquely bound")
 			}
 			args, _ := json.Marshal(object{"timer_id": id})
-			call := &dcsToolCall{CallID: "one", Name: "undo", Arguments: string(args)}
+			call := &calls.Call{CallID: "one", Name: "undo", Arguments: string(args)}
 			want := "invalid"
 			switch scenario {
 			case "selection after offer":

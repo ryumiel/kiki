@@ -36,25 +36,6 @@ type dcsTurn struct {
 	core               corewire.Turn
 }
 
-type dcsToolCall struct {
-	publicationTool *publishedTool
-	coreDescriptor  object
-	ItemID          string `json:"id"`
-	Name            string `json:"name"`
-	CallID          string `json:"call_id"`
-	Arguments       string `json:"arguments"`
-}
-
-func (c dcsToolCall) readOnly() bool {
-	if c.publicationTool != nil {
-		return c.publicationTool.descriptor["readOnly"] == true
-	}
-	if c.coreDescriptor != nil {
-		return c.coreDescriptor["readOnly"] == true
-	}
-	return false
-}
-
 func enum(values ...string) object { return object{"type": "string", "enum": values} }
 
 func dcsTool(name, description string, properties object, required ...string) object {
