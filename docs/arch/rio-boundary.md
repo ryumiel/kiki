@@ -464,6 +464,33 @@ a network peer. See the [remote deployment decision](../adr/remote-client-deploy
 and [remote spec](../specs/remote-client-voice-session.md#qualification-boundaries)
 for access and physical qualification limits.
 
+### World Model consumers
+
+In the [proposed exchange](../ipc/rio-voice-v3.md#proposed-world-model-exchange),
+the Activity defines meaning, units, scope, freshness criteria and limits.
+Core qualifies sources and computes domain values. Integration carries the
+allowed subset on its verified publication. Rio indexes that subset once
+and serves the same qualified samples to three independently authorized
+consumers. Registration alone exposes no field name, description or value
+to the model.
+
+- Shared DCS turn context uses aircraft, seat, power and weight on wheels.
+  At input completion copy only the latest valid candidates for the input
+  channel. An explicit addressee belongs to that turn. Never reconstruct
+  earlier lists, fetch on receipt or infer recipients from frequency.
+- A permitted read may use altitude, fuel, destination ETA, warnings or
+  mission time. Choose one route per request. Delegate to Core when the
+  authorized local evidence cannot meet the accuracy requirement. Keep
+  pending results bound to their original scope and dependencies.
+- Condition evaluation may consume fuel, destination ETA and warnings.
+  Registration, expiry, notification and speech remain separate decisions.
+  Keep existing alert and timer paths until each consumer switches over.
+  Give each operation one owner throughout, including during recovery.
+
+Observation delivery alone starts no model request, tool, timer or speech.
+The [observation examples](../specs/world-model-observations.md) leave
+flight phase, altitude conditions and timer migration outside this change.
+
 ## Strict Boundaries
 To maintain system modularity and prevent tight coupling with simulation-specific protocols, the following boundary rules are enforced:
 
