@@ -4,6 +4,7 @@ mod committed_radio;
 mod condition_samples;
 pub use condition_samples::{ConditionSamples, DestinationSample, WarningSample};
 mod f14_display;
+pub use f14_display::{DisplayEvidence, DisplayQualification};
 mod f14_ins_entry;
 pub use f14_ins_entry::{NavigationEvidence, NavigationQualification};
 mod f14_navigation;
@@ -993,7 +994,7 @@ impl WorldModel {
         // Only include domain state which changes validity or identifies the
         // displayed selection. Sample timestamps and moving aircraft values do
         // not revoke an otherwise usable point-in-time answer.
-        let display = self.f14_display_status();
+        let (display, qualification) = self.f14_display_qualified();
         let tid = &display.tid;
         let display_state = serde_json::json!({
             "wcs_availability": display.wcs.availability,
@@ -1007,6 +1008,7 @@ impl WorldModel {
         });
         let mut display_hash = std::collections::hash_map::DefaultHasher::new();
         display_state.to_string().hash(&mut display_hash);
+        qualification.hash(&mut display_hash);
         tokens.insert(
             "f14_display".into(),
             self.domain_validity_token("f14_display", display_hash.finish()),

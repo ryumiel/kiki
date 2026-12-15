@@ -225,9 +225,13 @@ pub(crate) fn run_read(
             Ok(projection::result(data, complete, false))
         }
         Some("query_flight_state") => Ok(flight_status(world)),
-        Some("query_f14_display_status") => Ok(projection::display(serde_json::to_value(
-            world.f14_display_status(),
-        )?)),
+        Some("query_f14_display_status") => {
+            let (display, qualification) = world.f14_display_qualified();
+            Ok(projection::display_qualified(
+                serde_json::to_value(display)?,
+                qualification,
+            ))
+        }
         Some("list_f14_navigation_points") => Ok(projection::points(serde_json::to_value(
             world.f14_navigation_points(),
         )?)),
@@ -643,6 +647,107 @@ mod tests {
             ownship["observation"]["scopes"]["ownship_fields"],
             restored["observation"]["scopes"]["ownship_fields"]
         );
+    }
+
+    #[test]
+    fn display_observed_read_qualifies_each_source_independently() {
+        use kiki_api::world_model::{
+            observations::ObservationTime, SOURCE_DCS_BIOS, SOURCE_DCS_LUA,
+        };
+        use kiki_core::{context_v2::ControlValue, f14_display::TidSample};
+        use std::{collections::HashMap, time::Duration};
+        let (commands, _) = mpsc::channel(4);
+        let (overlay, _) = broadcast::channel(4);
+        let runtime = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        let mut world = kiki_api::world_model::WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        let now = ObservationTime::now();
+        world.bios_receiver_ready("receiver", now);
+        world
+            .observations
+            .ready(SOURCE_DCS_LUA, "export", Some("mission"), now);
+        for source in [SOURCE_DCS_BIOS, SOURCE_DCS_LUA] {
+            let s = world.sources.get_mut(source).unwrap();
+            s.connected = true;
+            s.stale = false;
+            s.last_seen_at = Some(now.instant);
+        }
+        let request =
+            json!({"capability_id":"query_f14_display_status","read_only":true,"arguments":{}});
+        let read = |world: &kiki_api::world_model::WorldModel| {
+            run_observed_read(&runtime, world, &request).unwrap()["data"].clone()
+        };
+        assert_eq!(read(&world), json!({"status":"unavailable","data":{}}));
+        let sample = TidSample {
+            available: false,
+            input: None,
+            left: None,
+            right: None,
+            extra_left: None,
+            extra_right: None,
+            track_br: false,
+            track_aspect: false,
+        };
+        let old = ObservationTime {
+            instant: now.instant - Duration::from_secs(3),
+            wall: now.wall,
+        };
+        let positive = TidSample {
+            available: true,
+            ..sample.clone()
+        };
+        world.observe_f14_tid(&positive, 1, "stream", Some("export"), None, old);
+        assert_eq!(read(&world), json!({"status":"stale","data":{}}));
+        world.observe_f14_tid(&sample, 2, "stream", Some("export"), None, old);
+        assert_eq!(read(&world), json!({"status":"stale","data":{}}));
+        let names = [
+            "RIO_DDD_LIGHT_RWS_2",
+            "RIO_DDD_LIGHT_TWS_AUTO_2",
+            "RIO_DDD_LIGHT_TWS_MAN_2",
+            "RIO_DDD_LIGHT_PSEARCH_2",
+            "RIO_DDD_LIGHT_PDSEARCH_2",
+            "RIO_DDD_LIGHT_PSTT_2",
+            "RIO_DDD_LIGHT_PDSTT_2",
+        ];
+        let lamps = names
+            .iter()
+            .map(|n| (n.to_string(), ControlValue::Bool(false)))
+            .collect::<HashMap<_, _>>();
+        world.observe_f14_bios(
+            &lamps,
+            &names.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+            now,
+        );
+        let mixed = read(&world);
+        assert_eq!(mixed["status"], "partial");
+        assert_eq!(
+            mixed["data"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["wcs"]
+        );
+        world.sources.get_mut(SOURCE_DCS_LUA).unwrap().connected = false;
+        assert_eq!(read(&world)["data"], mixed["data"]);
+        world.sources.get_mut(SOURCE_DCS_BIOS).unwrap().connected = false;
+        assert_eq!(read(&world), json!({"status":"unavailable","data":{}}));
+        world.sources.get_mut(SOURCE_DCS_LUA).unwrap().connected = true;
+        world.observe_f14_tid(&sample, 3, "stream", Some("export"), None, now);
+        let failure = read(&world);
+        assert_eq!(failure["status"], "partial");
+        assert_eq!(
+            failure["data"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["tid"]
+        );
+        world.context.active("mission", None);
+        assert!(run_observed_read(&runtime, &world, &request)
+            .unwrap()
+            .is_null());
     }
 
     #[test]

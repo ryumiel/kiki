@@ -108,7 +108,33 @@ pub(super) fn page(page: QueryResult, args: &Value, verified_empty: bool) -> Opt
     Some(result(data, complete, false))
 }
 
+#[cfg(test)]
 pub(super) fn display(data: Value) -> Value {
+    use kiki_api::world_model::{DisplayEvidence, DisplayQualification};
+    display_qualified(
+        data,
+        DisplayQualification {
+            wcs: DisplayEvidence::Current,
+            tid: DisplayEvidence::Current,
+        },
+    )
+}
+
+pub(super) fn display_qualified(
+    mut data: Value,
+    qualification: kiki_api::world_model::DisplayQualification,
+) -> Value {
+    use kiki_api::world_model::DisplayEvidence;
+    let expired = qualification.wcs == DisplayEvidence::Expired
+        || qualification.tid == DisplayEvidence::Expired;
+    for (name, evidence) in [("wcs", qualification.wcs), ("tid", qualification.tid)] {
+        if matches!(
+            evidence,
+            DisplayEvidence::Expired | DisplayEvidence::Disqualified
+        ) {
+            data.as_object_mut().unwrap().remove(name);
+        }
+    }
     let available = |group: &Value| {
         matches!(
             group["availability"].as_str(),
@@ -132,7 +158,7 @@ pub(super) fn display(data: Value) -> Value {
             .values()
             .any(|g| g["availability"] == "conflicting")
     {
-        return result(json!({}), false, false);
+        return result(json!({}), false, expired);
     }
     let complete = count == 2
         && matches!(data["tid"]["context"].as_str(), Some(context) if context != "unknown");
