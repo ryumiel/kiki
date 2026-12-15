@@ -178,8 +178,13 @@ impl WorldModel {
             if selected {
                 eta.include(inputs.distance);
                 if inputs.distance.is_some() {
-                    let panel = self.f14_display.distance_eligible;
-                    eta.include(Some(("panel", panel.continuity, panel.observed_at_ms)));
+                    // Selection already accounts for the active controls. Only HUD mode
+                    // additionally qualifies the displayed distance.
+                    eta.include(Some((
+                        "panel",
+                        self.f14_display.distance_revision,
+                        receipt("PLT_HUD_MODE"),
+                    )));
                 }
             }
             if !selected || inputs.distance.is_none() || inputs.uses_beacon {

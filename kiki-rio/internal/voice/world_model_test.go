@@ -152,7 +152,7 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 		apply(worldDelta, "null")
 		initialETA, _ := r.world.Read(0)
 		// T/R qualification, raw display and stored coordinate recover in order.
-		for _, pair := range [][2]worldmodel.Key{{dme, slot}, {dme, slot}, {slot, dme}} {
+		for _, pair := range [][2]worldmodel.Key{{dme, slot}, {dme, slot}, {dme, slot}, {slot, dme}} {
 			apply(worldDelta, "null")
 			after, _ := r.world.Read(0)
 			old, got := initialETA.Rows[pair[0]], after.Rows[pair[0]]

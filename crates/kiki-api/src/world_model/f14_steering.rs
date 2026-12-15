@@ -208,6 +208,16 @@ fn air_reading(
     (None, Value::Null)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DistanceTarget {
+    Slot(&'static str),
+    Channel {
+        number: u16,
+        band: &'static str,
+        authority: &'static str,
+    },
+}
+
 struct Selection {
     source: Option<&'static str>,
     selection: Option<&'static str>,
@@ -319,19 +329,29 @@ impl WorldModel {
     }
 
     /// A tuned channel can remain selected while its distance is ineligible.
-    pub(super) fn panel_eligibility(&self, now: ObservationTime) -> (bool, bool) {
+    pub(super) fn panel_eligibility(&self, now: ObservationTime) -> (bool, Option<DistanceTarget>) {
         let selection = self.selection_at(now);
-        let slot = selection.selection.is_some_and(|s| s != "MAN");
-        let mode = selection
-            .tuning
-            .filter(|t| t.channel.is_some() && t.band.is_some())
-            .and_then(|t| t.mode);
-        let selected = slot || matches!(mode, Some("rec" | "tr"));
+        let slot = selection.selection.filter(|s| *s != "MAN");
+        let channel = selection.tuning.and_then(|t| {
+            Some((
+                t.mode?,
+                DistanceTarget::Channel {
+                    number: t.channel?,
+                    band: t.band?,
+                    authority: t.authority,
+                },
+            ))
+        });
+        let selected = slot.is_some() || matches!(channel, Some(("rec" | "tr", _)));
         let cruise = self
             .f14_bios_control_at("PLT_HUD_MODE", now)
             .and_then(|(v, _, _)| integer(&v))
             == Some(2);
-        (selected, cruise && (slot || mode == Some("tr")))
+        let target = match channel {
+            Some(("tr", target)) => Some(target),
+            _ => slot.map(DistanceTarget::Slot),
+        };
+        (selected, target.filter(|_| cruise))
     }
 
     fn selection_at(&self, now: ObservationTime) -> Selection {
@@ -1031,6 +1051,37 @@ mod tests {
         let after = world.condition_samples();
         assert!(after.selected.as_deref().unwrap().starts_with("tacan:75"));
         assert_eq!(after.selected_at_ms, 100);
+    }
+
+    #[test]
+    fn unrelated_selector_does_not_refresh_display_eta() {
+        let (mut world, now) = setup();
+        let base = ObservationTime {
+            wall: now.wall - Duration::from_millis(1200),
+            instant: now.instant - Duration::from_millis(1200),
+        };
+        world.sampling_started = Some(base.instant);
+        bios(&mut world, base, 1, 0);
+        world.observe_f14_nav_displays(&displays("3.0"), "export", at(base, 600));
+        bios(&mut world, at(base, 750), 1, 0);
+        let estimate = |w: &WorldModel| {
+            let d = w
+                .condition_samples()
+                .destinations
+                .into_iter()
+                .find(|d| d.id == "tacan:74X")
+                .unwrap();
+            assert!(d.eta_minutes.is_some());
+            (d.eta_at_ms, d.eta_proof)
+        };
+        let before = estimate(&world);
+        let key = "RIO_TID_MODE_DEST".to_owned();
+        world.observe_f14_bios(
+            &HashMap::from([(key.clone(), ControlValue::Integer(1))]),
+            &[key],
+            at(base, 800),
+        );
+        assert_eq!(estimate(&world), before);
     }
 
     #[test]

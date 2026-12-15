@@ -51,7 +51,8 @@ struct TidObservation {
 pub(super) struct F14DisplayState {
     pub(super) cap_revision: u64,
     pub(super) selected: super::Observed<()>,
-    pub(super) distance_eligible: super::Observed<()>,
+    distance_target: Option<super::f14_steering::DistanceTarget>,
+    pub(super) distance_revision: u64,
     next_continuity: u64,
     binding: Option<Binding>,
     last_bios_receipt: Option<Instant>,
@@ -417,9 +418,11 @@ impl WorldModel {
         self.f14_display
             .selected
             .record(selected.then_some(()), elapsed);
-        self.f14_display
-            .distance_eligible
-            .record(distance.then_some(()), elapsed);
+        // Switching between two valid targets also interrupts the old distance.
+        if self.f14_display.distance_target != distance {
+            self.f14_display.distance_target = distance;
+            self.f14_display.distance_revision += 1;
+        }
     }
 
     pub(super) fn warning_samples(&self) -> Vec<super::WarningSample> {

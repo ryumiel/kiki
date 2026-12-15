@@ -533,15 +533,15 @@ fn replay_eta_inputs(
         send(frame);
     };
     bios(model, 0);
-    point(model, 600, false);
-    display(model, 600, true);
-    bios(model, 750);
+    point(model, 550, false);
+    display(model, 550, true);
+    bios(model, 660);
     emit(model, 750);
     // REC retains the selected channel but withdraws the distance qualification.
     model.observe_f14_bios(
         &std::collections::HashMap::from([("PLT_TACAN_MODE".into(), Integer(1))]),
         &["PLT_TACAN_MODE".into()],
-        at(760),
+        at(680),
     );
     let rec = model.condition_samples();
     assert_eq!(rec.selected.as_deref(), Some("tacan:74X"));
@@ -552,17 +552,27 @@ fn replay_eta_inputs(
         .unwrap()
         .eta_minutes
         .is_none());
-    bios(model, 780);
-    display(model, 1300, true);
-    bios(model, 1420);
+    bios(model, 690);
+    display(model, 1200, true);
+    bios(model, 1310);
     emit(model, 1420);
-    display(model, 1500, false);
-    display(model, 1650, true);
-    bios(model, 1800);
+    // A different channel briefly owns the distance between relay reads.
+    model.observe_f14_bios(
+        &std::collections::HashMap::from([("PLT_TACAN_DIAL_ONES".into(), Integer(5))]),
+        &["PLT_TACAN_DIAL_ONES".into()],
+        at(1320),
+    );
+    bios(model, 1330);
+    display(model, 1840, true);
+    bios(model, 1950);
     emit(model, 1800);
-    point(model, 1850, true);
-    point(model, 1950, false);
-    bios(model, 2100);
+    display(model, 1960, false);
+    display(model, 1970, true);
+    point(model, 1990, true);
+    point(model, 2000, false);
+    bios(model, 2080);
+    emit(model, 1950);
+    bios(model, 2105);
     emit(model, 2100);
     let select = |m: &mut kiki_api::world_model::WorldModel, index, ms| {
         let controls = std::collections::HashMap::from([
