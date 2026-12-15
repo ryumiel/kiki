@@ -18,7 +18,7 @@ func (p *realtimeProvider) acceptDCSTool(create realtimeCreate, settlement *real
 		return false
 	}
 	memory := create.memoryOffered && memoryName(call.Name)
-	if create.memoryFollowup && !memory {
+	if create.memoryFollowup && !memory && !create.saveReads[call.Name] {
 		return false
 	}
 	if !(create.dcsFirst || create.readFollowup && (memory || create.route.allowsFollowupRead(call))) ||

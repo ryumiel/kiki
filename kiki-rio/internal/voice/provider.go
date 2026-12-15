@@ -93,6 +93,7 @@ type providerAction struct {
 	general        *general.Snapshot
 	memory         *memoryTurn
 	memoryEnabled  bool
+	afterSave      bool
 	memorySequence uint8
 	providerActionID
 	pcm               []byte

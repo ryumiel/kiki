@@ -252,12 +252,17 @@ func (s *voiceService) runFeedback() {
 			// A retired queued report still needs a private outcome if its
 			// original paired attachment remains connected.
 			result := feedbackError("unavailable")
-			switch {
-			case !j.eligible():
-			case j.arguments != "":
-				result = j.commitText(s.ctx)
-			case store.open() == nil && j.eligible():
-				result = j.resolve(s.ctx, &store, hex.EncodeToString(s.feedbackHost[:]))
+			if j.eligible() && store.open() == nil && j.eligible() {
+				if j.arguments == "" {
+					result = j.resolve(s.ctx, &store, hex.EncodeToString(s.feedbackHost[:]))
+				} else if j.change != nil {
+					// Reserve before dispatch, then release the form worker while
+					// the memory publisher performs Git operations.
+					if _, err := store.primaryBinding(j.intent.id, j.change); err == nil {
+						s.launch(func() { s.post(s.ctx, j.reply(j.commitText(s.ctx))) })
+						continue
+					}
+				}
 			}
 			s.post(s.ctx, j.reply(result))
 		}
@@ -265,30 +270,25 @@ func (s *voiceService) runFeedback() {
 }
 
 func (j *feedbackJob) resolve(ctx context.Context, store *feedbackStore, host string) object {
-	if j.candidate != nil {
-		if legacy := store.replayText(j.intent.id, j.fields.TextDigest); legacy != nil {
-			return legacy
-		}
-		return j.primaryReceipt(ctx, host)
-	}
 	if j.intent.id != "" {
-		if j.request["type"] == "feedback_status" {
-			if legacy := store.lookup(j.intent.id, false); legacy["result"] != "unknown" {
-				return legacy
-			}
-			if receipt := j.primaryReceipt(ctx, host); receipt != nil {
-				return receipt
-			}
-			return object{"result": "unknown"}
+		binding, err := store.primaryBinding(j.intent.id, nil)
+		if err != nil {
+			return feedbackError("unavailable")
 		}
-		if j.request["type"] == "feedback_submit" {
-			if receipt := j.primaryReceipt(ctx, host); receipt != nil {
-				if receipt["result"] == changeCommitted {
-					return feedbackError("conflict")
+		if j.candidate != nil {
+			if binding == "" {
+				if legacy := store.replayText(j.intent.id, j.fields.TextDigest); legacy != nil {
+					return legacy
 				}
-				return receipt
+			} else if binding[:64] != j.fields.TextDigest {
+				return feedbackError("conflict")
 			}
+		} else if binding == "" {
+			return j.execute(store)
+		} else if j.request["type"] == "feedback_submit" {
+			return feedbackError("conflict")
 		}
+		return j.primaryReceipt(ctx, host, binding)
 	}
 	return j.execute(store)
 }
@@ -392,16 +392,18 @@ const reportProblemName = "report_problem"
 
 // Resolve retries against the same host and intent before admitting inference.
 // Pin the destination here so a changed registration cannot redirect a save.
-func (j *feedbackJob) primaryReceipt(ctx context.Context, host string) object {
-	if j.registry == nil {
-		return nil
-	}
+func (j *feedbackJob) primaryReceipt(ctx context.Context, host, binding string) object {
 	j.change = j.registry.lookup("").changeJob("feedback-text", memoryDigest(host, j.intent.id))
 	m := j.change
-	if m == nil {
+	if binding == "" {
+		if m != nil {
+			m.textDigest = j.fields.TextDigest
+		}
 		return nil
 	}
-	m.textDigest = j.fields.TextDigest
+	if m == nil || binding[64:] != memoryDigest(m.repository, m.source.Branch) {
+		return feedbackError("unavailable")
+	}
 	db, err := m.source.lockRecovery()
 	if err != nil {
 		return feedbackError("unavailable")
@@ -411,14 +413,8 @@ func (j *feedbackJob) primaryReceipt(ctx context.Context, host string) object {
 	if err != nil {
 		return feedbackError("unavailable")
 	}
-	if c.Job == "" {
-		return nil
-	}
-	if c.TextDigest == "" || c.Repository != m.repository || c.Branch != m.source.Branch || !c.Published || !m.live(ctx) {
+	if c.Job == "" || c.TextDigest != binding[:64] || c.Repository != m.repository || c.Branch != m.source.Branch || !c.Published || !m.live(ctx) {
 		return feedbackError("unavailable")
-	}
-	if j.candidate != nil && c.TextDigest != m.textDigest {
-		return feedbackError("conflict")
 	}
 	if _, err = m.source.git(ctx, 128, "merge-base", "--is-ancestor", c.Commit, m.base); err != nil {
 		return feedbackError("unavailable")

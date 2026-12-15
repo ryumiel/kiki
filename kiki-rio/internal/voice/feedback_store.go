@@ -151,6 +151,39 @@ func (s *feedbackStore) close() {
 	}
 }
 
+// Use a separate key namespace in the existing host ledger. A binding
+// contains only two hashes. It is never an Outbox record or list entry.
+func (s *feedbackStore) primaryBinding(intent string, reserve *memoryJob) (string, error) {
+	key := []byte("primary/" + intent)
+	var binding string
+	access := func(tx *bolt.Tx) error {
+		b := tx.Bucket(bindings)
+		if raw := b.Get(key); raw != nil {
+			if len(raw) != 128 {
+				return os.ErrInvalid
+			}
+			binding = string(raw)
+			if reserve != nil {
+				return os.ErrExist
+			}
+			return nil
+		}
+		if reserve == nil {
+			return nil
+		}
+		if b.Get([]byte(intent)) != nil {
+			return os.ErrExist
+		}
+		binding = reserve.textDigest + memoryDigest(reserve.repository, reserve.source.Branch)
+		return b.Put(key, []byte(binding))
+	}
+	if reserve != nil {
+		return "", s.db.Update(access)
+	}
+	err := s.db.View(access)
+	return binding, err
+}
+
 func lookupFeedback(tx *bolt.Tx, key string) (feedbackRecord, error) {
 	var r feedbackRecord
 	raw := tx.Bucket(bindings).Get([]byte(key))

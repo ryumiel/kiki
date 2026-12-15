@@ -109,6 +109,35 @@ func TestRecordAndSyncPartial(t *testing.T) {
 	}
 }
 
+func memoryClockBinding() object {
+	return object{"core_instance_id": "local-runtime", "mission_id": "local-mission", "generation": 1, "player_revision": 1}
+}
+
+func TestMemoryUnavailableInstructions(t *testing.T) {
+	other := memoryStation(t, "private", "restricted")
+	other.Activity = "training"
+	for _, registry := range []*memoryRegistry{nil, memoryFixture(t, other)} {
+		for _, activity := range []string{"", "dcs"} {
+			s := voiceService{memory: registry, config: serviceConfig{mode: "general"}}
+			s.activities.selection.ID = activity
+			turn := s.admitMemory(&inputLease{utterance: 1})
+			if turn != nil {
+				t.Fatal("unexpected lookup")
+			}
+			c := realtimeCreate{}
+			if activity != "" {
+				c.route = &dcsTurn{relayTools: []object{}, catalog: &publicationTurn{}}
+				c.dcsFirst = true
+			}
+			action := s.providerInteraction(&voiceOperation{}, providerAction{providerActionID: providerActionID{kind: providerCreate}, memory: turn, route: c.route})
+			d := c.definition(action)
+			if !strings.Contains(d.Instructions, "No writable Primary") {
+				t.Errorf("missing failure notice for %q", activity)
+			}
+		}
+	}
+}
+
 func joinMemoryActivity(t *testing.T, ln net.Listener) (peer, object) {
 	t.Helper()
 	conn, err := net.DialTimeout("tcp", ln.Addr().String(), time.Second)
@@ -128,7 +157,8 @@ func joinMemoryActivity(t *testing.T, ln net.Listener) (peer, object) {
 	p.read("capability_availability")
 	p.read(voiceStateType)
 	p.read("activity_state")
-	p.send(object{"type": coreRelayPublish, "context": object{}, "request_id": 10, "core_instance_id": "local-runtime", "capabilities": []object{}, "mission_state": object{"status": "no_mission"}})
+	clock := object{"id": "fixture-clock", "readOnly": true, "purpose": "mission_time", "tool": dcsTool("read_simulator_clock", "Read the current simulator clock.", object{})}
+	p.send(object{"type": coreRelayPublish, "context": object{}, "request_id": 10, "core_instance_id": "local-runtime", "capabilities": []object{clock}, "mission_state": object{"status": "current", "binding": memoryClockBinding()}, "observation_validity": object{"test": "v1"}})
 	if result := p.read("core_relay_publish_reply"); result["result"] != "ok" {
 		t.Fatal(result)
 	}

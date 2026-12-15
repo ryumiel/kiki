@@ -742,7 +742,11 @@ return an error without a receipt. No Outbox ID applies.
 
 Rio binds the Primary job to the host and intent and records a SHA-256
 digest of the LF-normalized input that completed the request. Before
-inference, check earlier Outbox receipts and the Primary journal.
+dispatch, the host ledger binds this digest and the destination digest
+to the intent. It contains no copy of the text or Primary document.
+Check earlier bindings before inference. A replacement Primary cannot
+receive an old request. If the original result cannot be verified,
+return `unavailable`. A new form needs no Primary journal lock.
 Verify a committed result against the registered branch history. Changed
 input conflicts. Status does not repeat inference or dispatch.
 

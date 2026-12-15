@@ -424,8 +424,17 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 			t.Fatalf("initial response offered %s %d times, want exactly once", name, offers[name])
 		}
 	}
-	if want == changeHeld {
+	mixed := dcs && (args == recordFeedback || args == addNote)
+	if mixed {
+		request := "What is the mission time? Record that units were missing and sync it."
+		if args == addNote {
+			request = "What is the mission time? Remember Blue boat."
+		}
+		f.provider(pilotFinal("pilot-1", request))
+	} else if want == changeHeld {
 		f.provider(pilotFinal("pilot-1", "What is two plus two? Record that units were missing and sync it."))
+	}
+	if want == changeHeld {
 		memoryGit(t, r.Sources[0].Root, "commit", "--allow-empty", "-m", "external")
 	}
 	lookup := args == "correct" || args == "forget"
@@ -487,31 +496,68 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 		t.Fatal(item)
 	}
 	next := f.wsCommand("response.create")["response"].(object)
-	if tools, _ := next["tools"].([]any); len(tools) > 0 {
-		t.Fatal("reopened tools")
-	}
-	remoteCount := "1"
-	if want == changeHeld {
-		if !strings.Contains(item["output"].(string), "skipped") {
-			t.Fatal(item)
+	if mixed {
+		tools, _ := next["tools"].([]any)
+		if len(tools) != 1 || tools[0].(object)["name"] != "read_simulator_clock" || next["tool_choice"] != "auto" {
+			t.Fatal("expected only the authorized clock read", tools)
 		}
 		p.reply(5)
 		expectSharedEvent(p, "conversation_event", snap, "2", "transcript")
+		f.provider(object{"type": "response.created", "response": object{"id": "first-clock", "metadata": next["metadata"]}})
+		f.provider(dcsToolTerminal("clock", "read_simulator_clock", "{}"))
+		call := p.read("core_relay_invoke")
+		if call["capability_id"] != "fixture-clock" || call["read_only"] != true {
+			t.Fatal(call)
+		}
+		p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{"data": object{"status": "current", "display": "01:01:01"}, "observation": object{"binding": memoryClockBinding(), "scopes": object{"test": "v1"}}}})
+		read := f.wsCommand("conversation.item.create")["item"].(object)
+		if !strings.Contains(read["output"].(string), "01:01:01") {
+			t.Fatal(read)
+		}
+		next = f.wsCommand("response.create")["response"].(object)
+		if event := expectSharedEvent(p, "conversation_event", snap, "3", "outcome"); event["record"].(object)["result"] != "executed" {
+			t.Fatal(event)
+		}
+	}
+	if tools, _ := next["tools"].([]any); len(tools) > 0 {
+		t.Fatal("reopened tools", tools)
+	}
+	remoteCount := "1"
+	if want == changeHeld || mixed {
+		if want == changeHeld && !strings.Contains(item["output"].(string), "skipped") {
+			t.Fatal(item)
+		}
+		if !mixed {
+			p.reply(5)
+			expectSharedEvent(p, "conversation_event", snap, "2", "transcript")
+		}
 		f.provider(object{"type": "response.created", "response": object{"id": "answer", "metadata": next["metadata"]}})
 		f.provider(responsePCM("answer", pcm))
 		p.status(op, false, true)
 		p.read("output_audio")
 		f.provider(responsePartDone("answer"))
 		terminal := responseTerminal("answer")
-		const answer = "Four. The note was not saved."
+		answer := "Four. The note was not saved."
+		seq := "3"
+		if mixed {
+			seq = "4"
+			answer = "01:01:01. The note was not saved."
+			if want == changeCommitted {
+				answer = "01:01:01. Saved and synchronized."
+				if args == addNote {
+					answer = "01:01:01. Saved locally."
+				}
+			}
+		}
 		terminal["response"].(object)["output"].([]object)[0]["content"].([]object)[0]["transcript"] = answer
 		f.provider(terminal)
 		p.read("output_done")
-		if event := expectSharedEvent(p, "conversation_event", snap, "3", "transcript"); event["text"] != answer {
+		if event := expectSharedEvent(p, "conversation_event", snap, seq, "transcript"); event["text"] != answer {
 			t.Fatal(event)
 		}
 		f.noCreate()
-	} else if args == recordFeedback {
+	}
+	if args == recordFeedback && want == changeCommitted {
 		var result object
 		if json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result["sync_status"] != "pushed" {
 			t.Fatal(item)

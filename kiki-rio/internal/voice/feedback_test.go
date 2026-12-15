@@ -934,18 +934,41 @@ func TestFeedbackConversationalText(t *testing.T) {
 	}
 }
 
+func TestFeedbackFormDuringPrimarySync(t *testing.T) {
+	reg, _ := changeFixture(t)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+	dir := t.TempDir()
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.feedbackDir = dir })
+	p := feedbackClient(t, f.ln)
+	db, err := reg.Sources[0].lockRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	p.send(object{"type": "feedback_submit", "request_id": 2, "intent_id": newConversationID(), "title": "Display", "observation": "Blank page."})
+	if got := readBaseFixture(p, "feedback_submit_reply"); got["result"] != "saved" {
+		t.Fatal(got)
+	}
+}
+
 func TestFeedbackPrimaryPartialReplay(t *testing.T) {
 	reg, remote := changeFixture(t)
 	root := reg.Sources[0].Root
 	memoryGit(t, root, "remote", "remove", "origin")
 	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
 	dir, key := t.TempDir(), newConversationID()
-	for _, phase := range []string{"save", "restart"} {
+	replacement, otherRemote := changeFixture(t)
+	for _, phase := range []string{"save", "restart", "replacement"} {
 		t.Run(phase, func(t *testing.T) {
+			if phase == "replacement" {
+				t.Setenv("KIKI_RIO_MEMORY_SOURCES", replacement.config)
+			}
+			var calls atomic.Int32
 			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
 				c.feedbackDir = dir
-				if phase == "save" {
+				if phase != "restart" {
 					c.textModel = func(context.Context, textRequest) (object, error) {
+						calls.Add(1)
 						item := feedbackChangeCall()
 						item["arguments"] = `{"action":"add","category":"feedback","text":"Blank page.","sync_after_save":true}`
 						return textTerminal(item), nil
@@ -956,7 +979,14 @@ func TestFeedbackPrimaryPartialReplay(t *testing.T) {
 			p.send(object{"type": "feedback_submit", "request_id": 2, "intent_id": key, "text": "Record the blank page and sync it."})
 			check := func(kind string) {
 				t.Helper()
-				if r := readBaseFixture(p, kind); r["result"] != changeCommitted || r["sync_status"] != "origin_unavailable" || r["record_id"] != nil {
+				r := readBaseFixture(p, kind)
+				if phase == "replacement" {
+					if r["reason"] != "unavailable" || calls.Load() != 0 {
+						t.Fatal(r, calls.Load())
+					}
+					return
+				}
+				if r["result"] != changeCommitted || r["sync_status"] != "origin_unavailable" || r["record_id"] != nil {
 					t.Fatal(r)
 				}
 			}
@@ -978,6 +1008,11 @@ func TestFeedbackPrimaryPartialReplay(t *testing.T) {
 	}
 	if memoryGit(t, root, "rev-list", "--count", "main") != "2" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
 		t.Fatal("replayed a save or transfer")
+	}
+	for _, path := range []string{replacement.Sources[0].Root, otherRemote} {
+		if memoryGit(t, path, "rev-list", "--count", "main") != "1" {
+			t.Fatal("redirected request")
+		}
 	}
 }
 
