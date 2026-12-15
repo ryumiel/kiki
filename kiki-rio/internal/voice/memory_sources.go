@@ -124,7 +124,9 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 		}
 	}
 	r.initializeBaselines(ctx, nil)
-	r.designate("", r.GeneralInstructions)
+	if err := r.restoreDesignations(); err != nil {
+		return nil, err
+	}
 	return r, nil
 }
 

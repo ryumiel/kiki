@@ -379,6 +379,15 @@ ID, Activity, role or path. To withdraw use, set `allow_instructions` to
 false. Remove the corresponding Activity reference to return the document
 to ordinary lookup. See [scope lifetimes](../docs/specs/rio-memory-sources.md#loading-and-replacing-instructions).
 
+Keep the registry directory writable by Rio. Rio stores current approved
+designation identifiers in `<registry>.instruction-designations.json` beside
+the registry. Keep this file with the registry across restarts. It contains
+no Markdown or grants. A revoked guide stays excluded from ordinary lookup
+until its last owner removes the reference. For DCS, republish the definition
+without that reference. Rio removes the file when no designations remain.
+If the file is unreadable or malformed, restore the matching file before
+starting Rio. A failed update cannot publish a new designation.
+
 From the repository root, run the following checks. Set
 `KIKI_TEST_CORE_REPLAY_BINARY` to the absolute path of the runtime test
 executable printed by Cargo before running Go to include Snapshot recovery.

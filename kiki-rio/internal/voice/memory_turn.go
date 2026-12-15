@@ -593,6 +593,8 @@ func reloadMemory(ctx context.Context, name string, old *memoryRegistry) (*memor
 		return nil, err
 	}
 	r.initializeBaselines(ctx, old)
-	r.restoreDesignations(old)
+	if err := r.restoreDesignations(); err != nil {
+		return nil, err
+	}
 	return r, nil
 }

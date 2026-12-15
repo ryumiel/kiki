@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -76,9 +77,9 @@ func (ref instructionRef) valid() bool {
 		(ref.Role == "assistant" || ref.Role == "instructor" || ref.Role == "evaluator")
 }
 
-func (r *memoryRegistry) instructionSource(activity string, ref instructionRef) *memorySource {
+func (r *memoryRegistry) instructionSource(activity string, ref instructionRef) (*memorySource, string) {
 	if !ref.valid() || (activity == "" || activity == "dcs") && ref.Role != "assistant" {
-		return nil
+		return nil, ""
 	}
 	for _, s := range r.Sources {
 		if s.ID != ref.Source || s.Kind != "git" || s.Activity != activity || !s.permits(ref.Path) || insideFeedback(s.Root) || !s.rootBound() || !s.checkoutBound() {
@@ -90,58 +91,102 @@ func (r *memoryRegistry) instructionSource(activity string, ref instructionRef) 
 			}
 			root, _ := os.Stat(other.configuredRoot)
 			if root != nil && os.SameFile(root, s.identity) || other.commonInfo != nil && os.SameFile(other.commonInfo, s.commonInfo) {
-				return nil
+				return nil, ""
 			}
 		}
 		target, err := s.instructionTarget(ref)
 		if err == nil && slices.Contains(s.InstructionTargets, target) {
-			return s
+			return s, target
 		}
 	}
-	return nil
+	return nil, ""
 }
 
 type instructionKey struct{ source, path string }
-type instructionDesignations map[string][]instructionRef
+type instructionDesignation struct {
+	instructionRef
+	Target string `json:"target"`
+}
+type instructionDesignations map[string][]instructionDesignation
 
-// Published snapshots are immutable. A rejected declaration cannot make an
-// ordinary document disappear. Revoking use keeps an existing designation.
-func (r *memoryRegistry) designate(activity string, refs []instructionRef) {
-	r.designateFor(activity, activity, refs)
+// Exclusion data is never consulted by the loader to grant access.
+func (r *memoryRegistry) designate(activity string, refs []instructionRef) error {
+	return r.designateFor(activity, activity, refs)
 }
 
-func (r *memoryRegistry) designateFor(owner, activity string, refs []instructionRef) {
+func (r *memoryRegistry) designateFor(owner, activity string, refs []instructionRef) error {
 	if r == nil {
-		return
+		return nil
 	}
-	next := instructionDesignations{}
+	current := instructionDesignations{}
 	if old := r.designations.Load(); old != nil {
-		for k, v := range *old {
-			next[k] = v
+		current = *old
+	}
+	next := maps.Clone(current)
+	var admitted []instructionDesignation
+	for _, ref := range refs {
+		s, target := r.instructionSource(activity, ref)
+		if s == nil {
+			for _, d := range current[owner] {
+				if d.instructionRef == ref && r.suspendedDesignation(activity, d) && !slices.Contains(admitted, d) {
+					admitted = append(admitted, d)
+				}
+			}
+			continue
+		}
+		d := instructionDesignation{ref, target}
+		if (s.AllowInstructions || slices.Contains(current[owner], d)) && !slices.Contains(admitted, d) {
+			admitted = append(admitted, d)
 		}
 	}
-	var admitted []instructionRef
-	for _, ref := range refs {
-		s := r.instructionSource(activity, ref)
-		if s != nil && s.AllowInstructions || slices.Contains(next[owner], ref) {
-			if !slices.Contains(admitted, ref) {
-				admitted = append(admitted, ref)
-			}
-		}
+	if slices.Equal(current[owner], admitted) {
+		return nil
 	}
 	if len(admitted) == 0 {
 		delete(next, owner)
 	} else {
 		next[owner] = admitted
 	}
-	r.designations.Store(&next)
+	return r.publishDesignations(current, next)
 }
 
-func (r *memoryRegistry) restoreDesignations(old *memoryRegistry) {
-	if old != nil {
-		r.designations.Store(old.designations.Load())
+func (r *memoryRegistry) suspendedDesignation(activity string, d instructionDesignation) bool {
+	for _, s := range r.Sources {
+		if s.ID == d.Source && s.Kind == "git" && s.Activity == activity && slices.Contains(s.InstructionTargets, d.Target) && !s.readable() {
+			return true
+		}
 	}
-	r.designate("", r.GeneralInstructions)
+	return false
+}
+
+func (r *memoryRegistry) restoreDesignations() error {
+	saved, err := r.readDesignations()
+	if err != nil {
+		return err
+	}
+	next := instructionDesignations{}
+	for owner, items := range saved {
+		activity := "dcs"
+		if owner == "" {
+			activity = ""
+		}
+		for _, d := range items {
+			if owner == "" && !slices.Contains(r.GeneralInstructions, d.instructionRef) {
+				continue
+			}
+			if s, target := r.instructionSource(activity, d.instructionRef); s != nil && d.Target == target || r.suspendedDesignation(activity, d) {
+				next[owner] = append(next[owner], d)
+			}
+		}
+	}
+	if !maps.EqualFunc(saved, next, slices.Equal[[]instructionDesignation]) {
+		if err := r.publishDesignations(saved, next); err != nil {
+			return err
+		}
+	} else {
+		r.designations.Store(&next)
+	}
+	return r.designate("", r.GeneralInstructions)
 }
 
 func (r *memoryRegistry) excluded(key instructionKey) bool {
@@ -209,7 +254,7 @@ func (r *memoryRegistry) loadInstructions(parent context.Context, activity strin
 	var sources []*memorySource
 	selected := map[string]*memorySource{}
 	for _, ref := range refs {
-		source := r.instructionSource(activity, ref)
+		source, _ := r.instructionSource(activity, ref)
 		if source == nil || !source.AllowInstructions {
 			return nil, errInstructionPermission
 		}

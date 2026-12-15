@@ -182,6 +182,107 @@ func TestInstructionsLookup(t *testing.T) {
 	}
 }
 
+func TestInstructionsRestart(t *testing.T) {
+	for _, activity := range []string{"", "dcs"} {
+		t.Run("scope-"+activity, func(t *testing.T) {
+			ctx := t.Context()
+			src := memoryStation(t, "station", "secret-body-marker")
+			src.Activity = activity
+			alias := *src
+			alias.ID = "ordinary"
+			grantInstructions(t, src, activity, guideRef)
+			refs := []instructionRef{guideRef}
+			name := memoryConfig(t, src, &alias)
+			restart := func(allow, selected bool) *memoryRegistry {
+				t.Helper()
+				src.AllowInstructions = allow
+				cfg := object{"sources": []*memorySource{src, &alias}}
+				if activity == "" && selected {
+					cfg["general_instructions"] = refs
+				}
+				raw, err := json.Marshal(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				memoryWrite(t, name, string(raw))
+				r, err := loadMemory(ctx, name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if activity == "dcs" {
+					var declared []instructionRef
+					if selected {
+						declared = refs
+					}
+					if err := r.designateFor("relay:owner", activity, declared); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return r
+			}
+			check := func(r *memoryRegistry, excluded bool) {
+				t.Helper()
+				if r.Sources[0].excluded(guideRef.Path) != excluded || r.Sources[1].excluded(guideRef.Path) {
+					t.Fatal("wrong registration exclusion", excluded)
+				}
+				out := r.lookup(activity).call(ctx, "memory_search", `{"query":"marker"}`)
+				hits, _ := out["matches"].([]memoryHit)
+				if excluded && (len(hits) != 1 || hits[0].source.ID != "ordinary") || !excluded && len(hits) != 2 {
+					t.Fatal(out)
+				}
+			}
+			check(restart(false, true), false)
+			check(restart(true, true), true)
+			revoked := restart(false, true)
+			check(revoked, true)
+			if _, err := revoked.loadInstructions(ctx, activity, refs); err == nil {
+				t.Fatal("restored use permission")
+			}
+			check(restart(false, false), false)
+			check(restart(false, true), false)
+		})
+	}
+}
+
+func TestInstructionsDesignationPublication(t *testing.T) {
+	src := memoryStation(t, "station", "never-copy-this-body")
+	grantInstructions(t, src, "dcs", guideRef)
+	r := memoryFixture(t, src)
+	refs := []instructionRef{guideRef}
+	name := r.config + designationSuffix
+	for _, owner := range []string{"relay:a", "relay:b"} {
+		if err := r.designateFor(owner, "dcs", refs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(name)
+	if err != nil || strings.Contains(string(data), "never-copy-this-body") || strings.Contains(string(data), "allow_instructions") {
+		t.Fatal("unexpected persisted content", err)
+	}
+	if err := r.designateFor("relay:a", "dcs", nil); err != nil || !r.Sources[0].excluded("guide.md") {
+		t.Fatal("removed shared exclusion", err)
+	}
+	if err := os.Mkdir(r.config+".lock", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.designateFor("relay:b", "dcs", nil); err == nil || !r.Sources[0].excluded("guide.md") {
+		t.Fatal("lost exclusion on failed publication")
+	}
+	if err := os.Remove(r.config + ".lock"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.designateFor("relay:b", "dcs", nil); err != nil || r.Sources[0].excluded("guide.md") {
+		t.Fatal("last designation retained", err)
+	}
+	if _, err := os.Stat(name); !os.IsNotExist(err) {
+		t.Fatal("retained obsolete file", err)
+	}
+	memoryWrite(t, name, "{")
+	if _, err := loadMemory(t.Context(), r.config); err == nil {
+		t.Fatal("ignored malformed designation state")
+	}
+}
+
 func TestInstructionsLesson(t *testing.T) {
 	ctx := t.Context()
 	src := memoryStation(t, "station", "shared-A")

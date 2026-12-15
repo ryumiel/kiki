@@ -86,7 +86,10 @@ func (s *voiceService) withdrawInstructions() {
 func (s *voiceService) refreshInstructions() {
 	for peer := range s.peers {
 		if relay := peer.coreRelay; peer.corePublicationReady() {
-			s.memory.designateFor("relay:"+relay.binding.logicalID, relay.definition.id, relay.definition.refs)
+			if err := s.memory.designateFor("relay:"+relay.binding.logicalID, relay.definition.id, relay.definition.refs); err != nil {
+				s.memory.retired.Store(true)
+				return
+			}
 		}
 	}
 	old := s.guidance
@@ -103,7 +106,7 @@ func (s *voiceService) refreshInstructions() {
 	}
 	next := &instructionSet{activity: old.activity, refs: old.refs, text: old.text, pins: memorySnapshot{}}
 	for _, ref := range old.refs {
-		src := s.memory.instructionSource(old.activity, ref)
+		src, _ := s.memory.instructionSource(old.activity, ref)
 		if src == nil || !src.AllowInstructions {
 			s.withdrawInstructions()
 			return
