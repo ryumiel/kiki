@@ -61,9 +61,9 @@ assuming all ordinary source, Activity and path permissions are valid.
 | No | Yes | Refuse this scope. The attempt leaves ordinary lookup unchanged. |
 | Yes | Yes | Validate the full set before starting. Supply each document only to its designated roles. |
 
-Registration, read access and a partial repository registration confer no
-Instruction permission. Designation selects a document within the permitted
-paths and leaves registration and synchronization coverage unchanged.
+Registration and ordinary read access confer no Instruction permission.
+Designation selects a document within the permitted paths and leaves
+registration and synchronization coverage unchanged.
 Exclude Primary and Feedback even after a user or Supporting Task edits
 them. A Secondary alias of the same Primary repository and registered
 branch cannot qualify its documents. Test identical paths and contents in
@@ -73,22 +73,31 @@ links and model choices cannot select documents or expand their roles.
 
 ### Ordinary lookup and role isolation
 
-Exclude every validly designated document from ordinary Rio lookup across
-Activities, even before loading or while the role is inactive. Match the
-underlying repository, registered branch and path across registration IDs
-and overlapping roots. For a directory registration without a branch,
-resolve the file relative to its containing checkout. Exclude the same
-file even if the directory root gives it a different relative path.
-Check at candidate selection and again before reading, citing, delivering
-or restoring history. Only the authorized role loader may use the document.
-Exclude all versions and excerpts. Withdrawing Instruction permission alone leaves this exclusion
-in place while the designation remains. No separate publication setting or
-private repository is required. Git owners retain direct access.
+A valid designation excludes the **source ID and repository-relative path**
+from ordinary lookup across Activities, even before loading or while the role
+is inactive. Check this pair when selecting candidates and again before
+reading, citing, delivering or restoring history. Exclude all versions and
+excerpts for that pair. Only the authorized role loader may use it.
+Withdrawing Instruction permission alone keeps the exclusion while a
+designation remains. Git owners retain direct access.
+
+A separate registration of the same file follows its own ordinary grants.
+Rio does not trace the file across IDs to extend the exclusion. A fresh
+lookup there can return reference data but cannot confer Instruction
+authority or reuse a handle from the designated source. Operators who want
+a rubric kept private should avoid granting ordinary access to it elsewhere.
+No separate publication setting or private repository is required.
+
+The current registry also accepts overlapping directory roots. Under the
+[whole-repository policy](https://github.com/ryumiel/kiki/issues/1248),
+only Git roots qualify for registration. Selecting a document within a
+repository never creates a partial registration.
 
 | Exercise | Expected result |
 | --- | --- |
-| Search readable material, then designate the rubric for the evaluator | No search hit, direct read, citation or history replay through an old handle or another registration. Repeat after narrowing access. Undesignated course notes remain ordinary references. |
-| Register the Git checkout's lessons folder as a directory and find rubric.md there, then designate lessons/rubric.md through the Git Secondary | The directory yields no hit, read through the earlier result, citation or history replay for the rubric. Undesignated lessons/notes.md remains searchable as notes.md. |
+| Find lessons/rubric.md under source A, then designate that path in A for the evaluator | No ordinary search hit, direct read, citation or history reuse in A, including excerpts and earlier results. Repeat after narrowing access. Undesignated notes in A remain ordinary references. |
+| Register the same material under ID B and leave it undesignated there | A fresh search in B can find and cite the rubric with read permission. Deny it without permission. A's old handle never works in B. |
+| With current directory support, register the overlapping lessons folder as another source | Reading rubric.md follows that directory's grants. The designation in A neither blocks that read nor gives the result a role. |
 | Designate one guide for instructor and evaluator, then remove one role | Both receive it initially. Only the remaining role receives it afterward. Ordinary lookup stays blocked. |
 | Remove the last designation | Immediately use current ordinary grants and the current baseline commit. No historical exclusion or release approval. |
 | Replace rubric.md with a designation for rubric-v2.md | No rename tracking. The new path requires explicit designation. A retained old file becomes readable under ordinary grants. To withhold it, delete it and advance the baseline to include the deletion. |
@@ -115,7 +124,7 @@ pending deliveries and scope state. Leave unrelated scopes available.
 | All required documents load | Start with the complete set. For each role, check the proposed default of declaration order and one copy per identical source, path and role. |
 | One of two is missing, unreadable, unauthorized or over budget | Zero starts, partial sends or automatic substitutions, including older versions. Explain the cause without private text. Another Activity can start. |
 | External edit without a baseline advance, or failed sync leaving A current | Continue using A while readable and authorized. |
-| Explicit sync advances A to B after a document edit or unrelated commit | Zero reapprovals for the same Activity, source, repository, branch, path and role. Recheck grants and readability. Next turn finds ordinary notes at B and uses Instructions at A. Neither Instruction version appears in lookup. At replacement use B, or C if already current. |
+| Explicit sync advances A to B after a document edit or unrelated commit | Zero reapprovals for the same Activity, source, repository, branch, path and role. Recheck grants and readability. Next turn finds ordinary notes at B and uses Instructions at A. Neither Instruction version appears in ordinary lookup under the designated ID. At replacement use B, or C if already current. |
 | Replace repository or registered branch under the same ID, move the file or change role | Zero uses of the new target before explicit redesignation. Never infer a match from similar text. |
 | Sync deletes a requirement at B | Continue with readable, authorized A. Refuse the next entry if B still lacks the document. |
 | Revoke access or Instruction use for one requirement just before send, or disable its source | End the indicated scope immediately regardless of the pending task. Cancel pending sends and report why. Sync cannot restore permission. Revalidate everything on fresh entry after restoration. |
@@ -124,9 +133,10 @@ pending deliveries and scope state. Leave unrelated scopes available.
 
 For General, check that a designated response guide changes only the
 intended role's model input. For Training, give the evaluator a private
-rubric with a unique test phrase. Check the evaluator receives the pinned
-rubric and that neither its text nor private criteria reach instructor
-requests, public answers or restored conversation history. Repeat during
+rubric with a unique test phrase and no other readable registration.
+Check that the evaluator receives the pinned rubric. Keep its text and
+private criteria out of instructor requests, public answers and restored
+conversation history. Repeat during
 sync and after revocation. Late grading results and playback acknowledgments
 cannot advance an ended lesson.
 

@@ -114,7 +114,7 @@ This transition requires no client-supplied Markdown or wire change.
 
 | Decision | Owner and boundary |
 | --- | --- |
-| Admit a source | The operator explicitly allows a Git Secondary. Rio enforces current grants and excludes designated material from ordinary Memory paths. |
+| Admit a source | The operator explicitly allows a Git Secondary. Rio excludes the designated source ID and document path from ordinary Memory lookup. Other registrations retain their own grants. |
 | Select and load | The authorized Activity definition supplies source ID, path, role and replacement point. Rio validates the complete pinned set or refuses entry. Training owns lesson and evaluator policy. |
 | Assemble a request | Rio preserves common policy and the admitted definition, adds only the role's guidance in declared order and keeps Activity context, observations and ordinary references as data. Provider adapters preserve that separation on continuations. |
 | Authorize an effect | Rio still checks the current user request, Activity and capabilities. Guidance can shape style and teaching. It cannot select Activities, grant access, expose or run tools, authorize Memory changes or Git transfers, finalize grades or advance stages. |
