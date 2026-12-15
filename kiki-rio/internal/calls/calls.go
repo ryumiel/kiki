@@ -62,6 +62,17 @@ func NewRegistry(operation string, limit int) *Registry {
 
 func (r *Registry) Seen(native string) bool { return len(r.byCall[native]) != 0 }
 
+// SeenItem distinguishes a late argument packet from a new proposal whose
+// item must still be confirmed by the current terminal response.
+func (r *Registry) SeenItem(call, item string) bool {
+	for _, record := range r.byCall[call] {
+		if record.native.Item == item {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *Registry) Lookup(generation uint64, native Native) (ID, bool) {
 	for _, record := range r.byCall[native.Call] {
 		if record.id.Generation == generation && record.native == native {

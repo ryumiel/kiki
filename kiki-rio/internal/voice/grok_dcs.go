@@ -42,7 +42,7 @@ func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, registry *cal
 		return errRealtime
 	}
 	// An unscoped replay can arrive after a later response has opened.
-	if !scoped && registry.Seen(event.CallID) {
+	if !scoped && registry.Seen(event.CallID) && (event.ItemID == "" || registry.SeenItem(event.CallID, event.ItemID)) {
 		return nil
 	}
 	if g.arguments != nil && *g.arguments != event {

@@ -58,8 +58,10 @@ func (create realtimeCreate) registerCall(registry *calls.Registry, fact *provid
 	}
 	owned := false
 	if registry.Seen(call.CallID) {
+		turn, _ := create.route.(*dcsTurn)
+		clockAlias := turn != nil && turn.base != nil && turn.base.primitives[call.Name] == "device_clock"
 		switch {
-		case create.memoryOffered && memoryRead(call.Name), fact.kind == factDeviceClock:
+		case create.memoryOffered && memoryRead(call.Name), fact.kind == factDeviceClock, clockAlias:
 			// These reads still need a fresh generation.
 		case create.localProposals[call.Name] != 0 || create.route == nil || fact.kind == factSavedProgram || fact.kind == factEndConversation:
 			return false

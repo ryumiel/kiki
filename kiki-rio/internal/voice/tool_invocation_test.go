@@ -1,9 +1,11 @@
 package voice
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
+	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
 func TestScopedInvocationBudgetAndSettlement(t *testing.T) {
@@ -155,4 +157,39 @@ func TestProviderCallFromOtherOperationCannotSelectCurrentPublication(t *testing
 	if g.tools.Count() != 0 || g.response != "response" || s.operation != op {
 		t.Fatal("old call reached the replacement publication")
 	}
+}
+
+func TestReusedReadIDAcrossAdapters(t *testing.T) {
+	registry := calls.NewRegistry("op", 4)
+	if !registry.Register(1, "old", &calls.Call{ItemID: "old-item", CallID: "same"}, false) {
+		t.Fatal("initial call")
+	}
+	t.Run("Grok confirms a new item", func(t *testing.T) {
+		var events grokToolEvents
+		for _, item := range []string{"old-item", "new-item", "old-item"} {
+			raw, _ := json.Marshal(object{"item_id": item, "call_id": "same", "name": "clock_alias", "arguments": "{}"})
+			if err := events.observeArguments(raw, false, registry, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		terminal := []byte(`{"response":{"status":"completed","output":[{"id":"new-item","call_id":"same","type":"function_call"}]}}`)
+		var media realtimeEnvelope
+		if err := json.Unmarshal(terminal, &media); err != nil {
+			t.Fatal(err)
+		}
+		call, err := events.terminalCall(terminal, &media)
+		if err != nil || call == nil || call.ItemID != "new-item" || call.Name != "clock_alias" {
+			t.Fatalf("new item lost: %v, %v", call, err)
+		}
+	})
+	t.Run("registered alias", func(t *testing.T) {
+		turn := &dcsTurn{base: &baseDefinition{primitives: map[string]string{"clock_alias": "device_clock", "timer_alias": "elapsed_timer_start"}}}
+		create := realtimeCreate{route: turn, localProposals: map[string]interaction.ProposalCategory{"clock_alias": interaction.ConversationProposal, "timer_alias": interaction.ConversationProposal}}
+		for _, name := range []string{"timer_alias", "clock_alias"} {
+			fact := providerFact{token: 2, response: "new", tool: &calls.Call{Name: name, CallID: "same", ItemID: "new-item"}}
+			if create.registerCall(registry, &fact) != (name == "clock_alias") {
+				t.Fatalf("wrong replay decision for %s", name)
+			}
+		}
+	})
 }
