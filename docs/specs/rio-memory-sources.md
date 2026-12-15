@@ -76,15 +76,19 @@ links and model choices cannot select documents or expand their roles.
 Exclude every validly designated document from ordinary Rio lookup across
 Activities, even before loading or while the role is inactive. Match the
 underlying repository, registered branch and path across registration IDs
-and overlapping roots. Check at candidate selection and again before
-reading, citing, delivering or restoring history. Only the authorized role loader may use the document. Exclude all versions and
-excerpts. Withdrawing Instruction permission alone leaves this exclusion
+and overlapping roots. For a directory registration without a branch,
+resolve the file relative to its containing checkout. Exclude the same
+file even if the directory root gives it a different relative path.
+Check at candidate selection and again before reading, citing, delivering
+or restoring history. Only the authorized role loader may use the document.
+Exclude all versions and excerpts. Withdrawing Instruction permission alone leaves this exclusion
 in place while the designation remains. No separate publication setting or
 private repository is required. Git owners retain direct access.
 
 | Exercise | Expected result |
 | --- | --- |
 | Search readable material, then designate the rubric for the evaluator | No search hit, direct read, citation or history replay through an old handle or another registration. Repeat after narrowing access. Undesignated course notes remain ordinary references. |
+| Register the Git checkout's lessons folder as a directory and find rubric.md there, then designate lessons/rubric.md through the Git Secondary | The directory yields no hit, read through the earlier result, citation or history replay for the rubric. Undesignated lessons/notes.md remains searchable as notes.md. |
 | Designate one guide for instructor and evaluator, then remove one role | Both receive it initially. Only the remaining role receives it afterward. Ordinary lookup stays blocked. |
 | Remove the last designation | Immediately use current ordinary grants and the current baseline commit. No historical exclusion or release approval. |
 | Replace rubric.md with a designation for rubric-v2.md | No rename tracking. The new path requires explicit designation. A retained old file becomes readable under ordinary grants. To withhold it, delete it and advance the baseline to include the deletion. |
