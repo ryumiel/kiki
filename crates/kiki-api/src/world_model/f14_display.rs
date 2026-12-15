@@ -51,6 +51,7 @@ struct TidObservation {
 pub(super) struct F14DisplayState {
     pub(super) cap_revision: u64,
     pub(super) selected: super::Observed<()>,
+    pub(super) distance_eligible: super::Observed<()>,
     next_continuity: u64,
     binding: Option<Binding>,
     last_bios_receipt: Option<Instant>,
@@ -344,15 +345,15 @@ impl WorldModel {
             self.interrupt_f14_bios();
         }
         let selection_update = updated_controls.iter().any(|name| {
-            matches!(name.as_str(), "PLT_STEER_MODE" | "RIO_TID_MODE_DEST")
-                || name.contains("_TACAN_")
+            matches!(
+                name.as_str(),
+                "PLT_STEER_MODE" | "RIO_TID_MODE_DEST" | "PLT_HUD_MODE"
+            ) || name.contains("_TACAN_")
         });
         let elapsed = Duration::from_millis(self.sample_ms(at.instant));
-        if selection_update
-            && self.f14_display.selected.value.is_some()
-            && !self.has_selected_id(at)
-        {
-            self.f14_display.selected.record(None, elapsed);
+        if selection_update {
+            // Recheck the prior controls for expiry before refreshing them.
+            self.record_panel_eligibility(at, elapsed);
         }
         self.f14_display.last_bios_receipt = Some(at.instant);
         self.sampling_started.get_or_insert(at.instant);
@@ -405,13 +406,20 @@ impl WorldModel {
             }
         }
         if selection_update {
-            let selected = self.has_selected_id(at);
-            self.f14_display
-                .selected
-                .record(selected.then_some(()), elapsed);
+            self.record_panel_eligibility(at, elapsed);
         }
         self.observe_f14_ins_bios(at);
         self.settle_f14_tid(at.instant);
+    }
+
+    fn record_panel_eligibility(&mut self, at: ObservationTime, elapsed: Duration) {
+        let (selected, distance) = self.panel_eligibility(at);
+        self.f14_display
+            .selected
+            .record(selected.then_some(()), elapsed);
+        self.f14_display
+            .distance_eligible
+            .record(distance.then_some(()), elapsed);
     }
 
     pub(super) fn warning_samples(&self) -> Vec<super::WarningSample> {

@@ -480,8 +480,8 @@ fn replay_eta_inputs(
     };
     let now = ObservationTime::now();
     let at = |ms| ObservationTime {
-        wall: now.wall - Duration::from_millis(1500 - ms),
-        instant: now.instant - Duration::from_millis(1500 - ms),
+        wall: now.wall - Duration::from_millis(2200 - ms),
+        instant: now.instant - Duration::from_millis(2200 - ms),
     };
     let mut values = std::collections::HashMap::from([
         ("PLT_HUD_MODE".to_owned(), Integer(2)),
@@ -537,14 +537,33 @@ fn replay_eta_inputs(
     display(model, 600, true);
     bios(model, 750);
     emit(model, 750);
-    display(model, 800, false);
-    display(model, 950, true);
-    bios(model, 1100);
-    emit(model, 1100);
-    point(model, 1150, true);
-    point(model, 1250, false);
-    bios(model, 1400);
-    emit(model, 1400);
+    // REC retains the selected channel but withdraws the distance qualification.
+    model.observe_f14_bios(
+        &std::collections::HashMap::from([("PLT_TACAN_MODE".into(), Integer(1))]),
+        &["PLT_TACAN_MODE".into()],
+        at(760),
+    );
+    let rec = model.condition_samples();
+    assert_eq!(rec.selected.as_deref(), Some("tacan:74X"));
+    assert!(rec
+        .destinations
+        .iter()
+        .find(|d| d.id == "tacan:74X")
+        .unwrap()
+        .eta_minutes
+        .is_none());
+    bios(model, 780);
+    display(model, 1300, true);
+    bios(model, 1420);
+    emit(model, 1420);
+    display(model, 1500, false);
+    display(model, 1650, true);
+    bios(model, 1800);
+    emit(model, 1800);
+    point(model, 1850, true);
+    point(model, 1950, false);
+    bios(model, 2100);
+    emit(model, 2100);
     let select = |m: &mut kiki_api::world_model::WorldModel, index, ms| {
         let controls = std::collections::HashMap::from([
             ("PLT_STEER_MODE".to_owned(), Integer(2)),
@@ -556,18 +575,18 @@ fn replay_eta_inputs(
             at(ms),
         );
     };
-    select(model, 0, 1410);
-    emit(model, 1510);
-    select(model, 7, 1420);
+    select(model, 0, 2110);
+    emit(model, 2210);
+    select(model, 7, 2120);
     assert!(model.condition_samples().selected.is_none());
-    select(model, 0, 1430);
-    emit(model, 1620);
+    select(model, 0, 2130);
+    emit(model, 2320);
     let mut fallback = F14NavDisplays::default();
     fallback.ecmd.available = true;
     fallback.ecmd.gs = Some("300".into());
-    model.observe_f14_nav_displays(&fallback, "export", at(1450));
-    display(model, 1490, true);
-    emit(model, 1730);
+    model.observe_f14_nav_displays(&fallback, "export", at(2150));
+    display(model, 2190, true);
+    emit(model, 2430);
 }
 
 #[cfg(test)]

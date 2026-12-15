@@ -151,12 +151,16 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 		slot := worldmodel.Key{Field: "destination.eta", Target: "steer:WAY PT 1"}
 		apply(worldDelta, "null")
 		initialETA, _ := r.world.Read(0)
-		for _, pair := range [][2]worldmodel.Key{{dme, slot}, {slot, dme}} {
+		// T/R qualification, raw display and stored coordinate recover in order.
+		for _, pair := range [][2]worldmodel.Key{{dme, slot}, {dme, slot}, {slot, dme}} {
 			apply(worldDelta, "null")
 			after, _ := r.world.Read(0)
 			old, got := initialETA.Rows[pair[0]], after.Rows[pair[0]]
 			if old.Value == "" || old.Value == "null" || old.Value != got.Value || got.Broken != after.Version || got.Proof == old.Proof || initialETA.Rows[pair[1]] != after.Rows[pair[1]] {
 				t.Fatalf("ETA recovery %v: %v -> %v, unrelated %v -> %v", pair, old, got, initialETA.Rows[pair[1]], after.Rows[pair[1]])
+			}
+			if initialETA.Rows[selected] != after.Rows[selected] {
+				t.Fatal("distance recovery changed selected ID")
 			}
 			initialETA = after
 		}

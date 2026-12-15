@@ -318,12 +318,20 @@ impl WorldModel {
         }
     }
 
-    pub(super) fn has_selected_id(&self, now: ObservationTime) -> bool {
+    /// A tuned channel can remain selected while its distance is ineligible.
+    pub(super) fn panel_eligibility(&self, now: ObservationTime) -> (bool, bool) {
         let selection = self.selection_at(now);
-        selection.selection.is_some_and(|slot| slot != "MAN")
-            || selection.tuning.is_some_and(|t| {
-                t.channel.is_some() && t.band.is_some() && matches!(t.mode, Some("rec" | "tr"))
-            })
+        let slot = selection.selection.is_some_and(|s| s != "MAN");
+        let mode = selection
+            .tuning
+            .filter(|t| t.channel.is_some() && t.band.is_some())
+            .and_then(|t| t.mode);
+        let selected = slot || matches!(mode, Some("rec" | "tr"));
+        let cruise = self
+            .f14_bios_control_at("PLT_HUD_MODE", now)
+            .and_then(|(v, _, _)| integer(&v))
+            == Some(2);
+        (selected, cruise && (slot || mode == Some("tr")))
     }
 
     fn selection_at(&self, now: ObservationTime) -> Selection {

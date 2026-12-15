@@ -177,6 +177,10 @@ impl WorldModel {
             let mut eta = estimate(generation, 0, at_ms);
             if selected {
                 eta.include(inputs.distance);
+                if inputs.distance.is_some() {
+                    let panel = self.f14_display.distance_eligible;
+                    eta.include(Some(("panel", panel.continuity, panel.observed_at_ms)));
+                }
             }
             if !selected || inputs.distance.is_none() || inputs.uses_beacon {
                 eta.include(position);
