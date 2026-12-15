@@ -494,12 +494,11 @@ func (s *memorySource) revision(ctx context.Context) (string, error) {
 }
 
 func (s *memorySource) resolveCommit(ctx context.Context) (string, error) {
-	data, err := s.git(ctx, 128, "show-ref", "--verify", "--hash", "refs/heads/"+s.Branch)
-	rev := strings.TrimSpace(string(data))
-	if _, e := hex.DecodeString(rev); err != nil || e != nil || len(rev) != 40 && len(rev) != 64 {
+	rev, err := s.localTip(ctx)
+	if err != nil || rev == "" {
 		return "", errMemory
 	}
-	return rev, s.verifyCommit(ctx, rev)
+	return rev, nil
 }
 
 func (s *memorySource) verifyCommit(ctx context.Context, rev string) error {

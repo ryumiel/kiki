@@ -1061,6 +1061,31 @@ func hideCommit(t *testing.T, root string) func() {
 	}
 }
 
+func TestMemoryExactSecondaryBranch(t *testing.T) {
+	src := memoryStation(t, "notes", "red bench")
+	src.Branch = "Notes"
+	memoryGit(t, src.Root, "branch", src.Branch)
+	name := memoryConfig(t)
+	raw, err := json.Marshal(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceCommand(t, name, true, "", "add", string(raw))
+	r := sourceSnapshot(t, name)
+	primarySearch(t, r, "bench", 1)
+
+	// Use an intermediate name so the rename also works on case-folding filesystems.
+	memoryGit(t, src.Root, "branch", "-m", "Notes", "temporary")
+	memoryGit(t, src.Root, "branch", "-m", "temporary", "notes")
+	primarySearch(t, r, "bench", 1) // The running registry retains the pinned commit.
+	if sourceSnapshot(t, name).Sources[0].baseline.Load() != nil {
+		t.Error("restart adopted notes instead of Notes")
+	}
+	sourceCommand(t, memoryConfig(t), false, "", "add", string(raw))
+	sourceCommand(t, name, true, "", "disable", src.ID)
+	sourceCommand(t, name, false, "", "enable", src.ID)
+}
+
 func TestMemoryRegistrationRoots(t *testing.T) {
 	for _, kind := range []string{"primary", "git"} {
 		t.Run(kind, func(t *testing.T) {
