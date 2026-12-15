@@ -25,8 +25,9 @@ func TestProtectedSavedProgramListenerRetirementOrdersWriter(t *testing.T) {
 	for _, policy := range []string{"always", "never", "inherit"} {
 		for _, order := range []string{"close_first", "retire_first", "unrelated_first", "writer_first", "writer_first_unknown"} {
 			t.Run(policy+"/"+order, func(t *testing.T) {
-				host, originProfile := protectedGeneralProfiles(t)
-				_, providerProfile := protectedGeneralProfiles(t)
+				host := protectedGeneralHost(t)
+				originProfile := protectedGeneralProfile(t)
+				providerProfile := protectedGeneralProfile(t)
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 				t.Cleanup(cancel)
 				newListener := func() net.Listener {
@@ -240,7 +241,8 @@ func TestProtectedSavedProgramListenerRetirementOrdersWriter(t *testing.T) {
 func TestProtectedManagedGeneralAdapters(t *testing.T) {
 	for _, provider := range []string{"openai", "grok"} {
 		t.Run(provider, func(t *testing.T) {
-			host, client := protectedGeneralProfiles(t)
+			host := protectedGeneralHost(t)
+			client := protectedGeneralProfile(t)
 			admitted, detached := make(chan struct{}, 2), make(chan struct{}, 2)
 			lifecycle := &Lifecycle{
 				Admit: func(_ net.Conn, reply func() error) (func(), error) {
@@ -382,7 +384,7 @@ func (l *fixtureOptionalIngress) Close() error {
 	return l.Listener.Close()
 }
 
-func protectedGeneralProfiles(t *testing.T) (*pairing.Host, pairing.Profile) {
+func protectedGeneralProfile(t *testing.T) pairing.Profile {
 	t.Helper()
 	root, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
 	if err != nil {
@@ -392,24 +394,22 @@ func protectedGeneralProfiles(t *testing.T) (*pairing.Host, pairing.Profile) {
 	if _, err := rand.Read(nonce[:]); err != nil {
 		t.Fatal(err)
 	}
-	prefix := "fixture-general-" + hex.EncodeToString(nonce[:])
-	names := []string{prefix + "-host", prefix + "-client"}
+	name := "fixture-general-" + hex.EncodeToString(nonce[:])
 	t.Cleanup(func() {
-		for _, name := range names {
-			if err := os.RemoveAll(filepath.Join(root, "KikiRioPairing", name)); err != nil {
-				t.Error(err)
-			}
+		if err := os.RemoveAll(filepath.Join(root, "KikiRioPairing", name)); err != nil {
+			t.Error(err)
 		}
 	})
-	hostProfile, err := pairing.OpenProfile(names[0])
+	profile, err := pairing.OpenProfile(name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := pairing.OpenProfile(names[1])
-	if err != nil {
-		t.Fatal(err)
-	}
-	host, err := pairing.OpenHost(hostProfile)
+	return profile
+}
+
+func protectedGeneralHost(t *testing.T) *pairing.Host {
+	t.Helper()
+	host, err := pairing.OpenHost(protectedGeneralProfile(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,5 +418,5 @@ func protectedGeneralProfiles(t *testing.T) (*pairing.Host, pairing.Profile) {
 			t.Error(err)
 		}
 	})
-	return host, client
+	return host
 }
