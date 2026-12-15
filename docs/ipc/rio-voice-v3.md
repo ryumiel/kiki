@@ -1255,6 +1255,23 @@ unit. When deletions and replacements cannot fit together, Integration
 sends deletion Deltas first and marks affected families incomplete until
 the replacement arrives. Reconnect and seat changes start without inherited rows.
 
+The [Rio condition adapter](../../kiki-rio/internal/voice/condition_inputs.go)
+reads one verified store version per applied batch. It checks the DCS
+Activity's field types, sources, units and target bindings. Each input
+keeps its own sample time and continuity proof. For example, a Delta
+can invalidate Lua fuel and update B to 5.125 minutes (307.5 seconds).
+A retains its own estimate and evidence. An unknown selection leaves
+both IDs available, even when both display names are Port.
+
+Within one verified operation, compare Core instance, Activity, mission,
+generation and player before carrying watched IDs across publications.
+A fresh Snapshot resets warning baselines. Only a complete family can
+prove a watched ID absent there. A Delta deleting the name row records
+removal separately from any replacement under the same ID. A null ETA
+alone leaves membership intact. The [native replay](../../kiki-rio/internal/voice/world_model_test.go)
+checks warning A returning ON after a break while B stays continuous.
+Only tests consume these inputs until the evaluation cutover.
+
 For the condition migration, keep the verified route and apply the
 [registration rules](../specs/interaction-model.md#registration-and-lifetime)
 at Rio’s tool boundary. Tool visibility can precede the initial Snapshot.

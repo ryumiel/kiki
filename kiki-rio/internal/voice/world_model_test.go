@@ -230,6 +230,12 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 	first := apply(worldSnapshot, "1200")
 	elapsed := worldmodel.Key{Field: "mission.elapsed_s"}
 	before, _ := r.world.Read(0)
+	initialInputs, ok := readConditionInputs(r.world, conditionCursor{}, nil)
+	if !ok || !initialInputs.FuelLB.Valid || initialInputs.FuelLB.Value != 0 || initialInputs.FuelSource != "DCS Lua" ||
+		initialInputs.FuelLB.Sample != before.Rows[fuel] || initialInputs.Destinations[nameA.Target].Name.Value != "Port" ||
+		initialInputs.Destinations[nameB.Target].Name.Value != "Port" || initialInputs.Selected.Value != "steer:WAY PT 1" {
+		t.Fatal(initialInputs)
+	}
 	var minutes float64
 	if err := json.Unmarshal([]byte(before.Rows[etaB].Value), &minutes); err != nil || minutes < 11.9 || minutes > 12.1 {
 		t.Fatal(before.Rows[etaB])
@@ -270,6 +276,16 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 	}
 	lost := apply(worldDelta, "null")
 	after, _ := r.world.Read(0)
+	watched := []string{nameA.Target, nameB.Target}
+	changed, ok := readConditionInputs(r.world, initialInputs.Cursor, watched)
+	w := changed.Warnings[warningA.Target]
+	eta := changed.Destinations[etaB.Target].Seconds
+	if !ok || changed.FuelLB.Valid || changed.FuelLB.Sample != after.Rows[fuel] || changed.Selected.Value != "steer:WAY PT 2" ||
+		!changed.Removed[nameA.Target] || !changed.Destinations[nameA.Target].Name.Valid || changed.Removed[nameB.Target] ||
+		!eta.Valid || eta.Value != minutes*60 || !eta.Break || eta.Sample != after.Rows[etaB] ||
+		!w.Valid || !w.Value || !w.Break || w.Sample != after.Rows[warningA] || changed.Warnings[warningB.Target].Break {
+		t.Fatal(changed)
+	}
 	if after.Rows[etaB].Value != before.Rows[etaB].Value || after.Rows[etaB].Broken != after.Version || after.Deleted[etaB] != 0 {
 		t.Fatal(after)
 	}
@@ -294,6 +310,11 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 	core.send(request)
 	apply(worldSnapshot, "0")
 	recovered, _ := r.world.Read(0)
+	resumed, ok := readConditionInputs(r.world, changed.Cursor, watched)
+	if !ok || !resumed.SameScope || !resumed.Baseline || resumed.Destinations[nameB.Target].Seconds.Valid ||
+		!resumed.Destinations[nameB.Target].Name.Valid || resumed.Removed[nameB.Target] {
+		t.Fatal(resumed)
+	}
 	if recovered.Rows[etaB].Value != "null" || recovered.Rows[nameB].Value != before.Rows[nameB].Value {
 		t.Fatal(recovered.Rows[etaB], recovered.Rows[nameB])
 	}
@@ -308,6 +329,10 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 	core.send(request)
 	apply(worldSnapshot, "0")
 	partial, _ := r.world.Read(0)
+	uncertain, ok := readConditionInputs(r.world, resumed.Cursor, watched)
+	if !ok || len(uncertain.Removed) != 0 || uncertain.Destinations[nameB.Target].Name.Valid {
+		t.Fatal(uncertain)
+	}
 	if partial.Rows[coverage].Value != "false" || partial.Rows[nameA].Value != "null" || partial.Rows[nameB].Value != "null" || len(partial.Deleted) != 0 {
 		t.Fatal(partial)
 	}
