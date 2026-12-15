@@ -177,6 +177,12 @@ field cannot establish either authority or coverage of a composite read.
 
 ## Consequences
 
+Core still executes all DCS queries, including mission time.
+The [common query result](https://github.com/ryumiel/kiki/issues/1271)
+is not yet implemented. Rio cannot yet
+[complete mission time locally](https://github.com/ryumiel/kiki/issues/1272).
+Remove each transition statement when its implementing change lands.
+
 Integration holds the verified Core connection and interprets simulator
 bindings. Rio owns activity selection and routes calls to the authorized
 provider. Core validates and executes simulator requests. See the
