@@ -1106,7 +1106,7 @@ func TestExplicitMemoryLostLegacyReceipt(t *testing.T) {
 }
 
 func TestMemoryWithdrawalStartupBindings(t *testing.T) {
-	for _, mode := range []string{"disabled", "journal", "history", "deleted"} {
+	for _, mode := range []string{"disabled", "journal", "history", "deleted", "descendant"} {
 		t.Run(mode, func(t *testing.T) {
 			p := primaryFixture(t)
 			p.Permission = "read_write"
@@ -1140,11 +1140,17 @@ func TestMemoryWithdrawalStartupBindings(t *testing.T) {
 				primarySearch(t, sourceSnapshot(t, name), "red bench", 0)
 				return
 			}
-			if mode == "deleted" {
+			if mode == "deleted" || mode == "descendant" {
 				git("branch", "-D", "reference")
+				if mode == "descendant" {
+					git("branch", "reference/archive", original)
+				}
 				next := sourceSnapshot(t, name)
 				if !next.Sources[0].unblocked() {
 					t.Fatal("missing Secondary blocked recovery")
+				}
+				if mode == "descendant" {
+					git("branch", "-D", "reference/archive")
 				}
 				git("branch", "reference", original)
 				if _, ok := next.snapshot(t.Context(), "")[next.Sources[1]]; ok {

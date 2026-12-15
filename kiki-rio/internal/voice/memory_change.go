@@ -193,11 +193,14 @@ func (j *memoryJob) live(ctx context.Context) bool {
 
 // Only a successful empty listing proves that the local branch is unborn.
 func (s *memorySource) localTip(ctx context.Context) (string, error) {
-	out, err := s.git(ctx, 512, "for-each-ref", "--format=%(refname)", "refs/heads/"+s.Branch)
+	// for-each-ref also matches descendants. The exact ref sorts first
+	// when present, and a descendant alone does not establish this branch.
+	ref := "refs/heads/" + s.Branch
+	out, err := s.git(ctx, 1024, "for-each-ref", "--count=1", "--sort=refname", "--format=%(refname)", ref)
 	if err != nil {
 		return "", errMemory
 	}
-	if len(out) == 0 {
+	if strings.TrimRight(string(out), "\r\n") != ref {
 		return "", nil
 	}
 	return s.resolveCommit(ctx)
