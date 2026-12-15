@@ -239,7 +239,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	}
 	ref := memoryReference{source: s, generation: gen}
 	initial, cancel := context.WithTimeout(ctx, generationTimeout)
-	baseRevision, err := s.revision(initial)
+	baseRevision, err := s.workingRevision(initial)
 	expired := initial.Err() != nil
 	cancel()
 	if err != nil || expired {
@@ -400,13 +400,27 @@ func (s *memorySource) commitDocument(ctx context.Context, publish func() error)
 	return s.registry.commit(ctx, publish)
 }
 
+// File changes land in the checkout, so HEAD must still name the ref
+// whose tip was verified. A detached HEAD at the same commit is insufficient.
+func (s *memorySource) workingRevision(ctx context.Context) (string, error) {
+	rev, err := s.revision(ctx)
+	if err != nil {
+		return "", err
+	}
+	head, err := s.git(ctx, 1024, "symbolic-ref", "--quiet", "--no-recurse", "HEAD")
+	if err != nil || strings.TrimSpace(string(head)) != "refs/heads/"+s.Branch {
+		return "", errMemory
+	}
+	return rev, nil
+}
+
 func (s *memorySource) checkChange(ctx context.Context, base string, fileOK func() bool) bool {
 	if !fileOK() {
 		return false
 	}
 	// External Git operations do not take the Rio lock. Resolve the live
 	// revision after the potentially slow working-file digest.
-	now, err := s.revision(ctx)
+	now, err := s.workingRevision(ctx)
 	return err == nil && now == base && ctx.Err() == nil && s.writable(false)
 }
 

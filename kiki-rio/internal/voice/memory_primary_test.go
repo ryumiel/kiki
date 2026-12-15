@@ -155,6 +155,9 @@ func TestMemoryReconciledSecondary(t *testing.T) {
 	p := primaryFixture(t)
 	p.Permission = "read_write"
 	ref := &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Activity: "tour"}
+	memoryWrite(t, filepath.Join(p.Root, "park.md"), "park")
+	memoryGit(t, p.Root, "add", "park.md")
+	memoryGit(t, p.Root, "commit", "-qm", "park")
 	r := memoryFixture(t, p, ref)
 	r.Limits.Millis = 60000
 	service := &voiceService{memory: r}
@@ -192,6 +195,10 @@ func TestMemoryReconciledSecondary(t *testing.T) {
 	result := fresh.lookup.call(t.Context(), "memory_search", `{"query":"bench"}`)
 	if !fresh.bindSources() || !fresh.lookup.verifyReply(t.Context(), result) || len(fresh.lookup.hits) != 0 {
 		t.Fatal("fresh Activity lookup failed")
+	}
+	result = fresh.lookup.call(t.Context(), "memory_search", `{"query":"park"}`)
+	if !fresh.lookup.verifyReply(t.Context(), result) || len(fresh.lookup.hits) != 1 {
+		t.Fatal("unrelated note unavailable after reconciliation", result)
 	}
 }
 

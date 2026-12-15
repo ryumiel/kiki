@@ -691,14 +691,19 @@ func (s *memorySource) previousBinding(old *memoryRegistry) *memoryBinding {
 }
 
 func (r *memoryRegistry) initializeBaselines(parent context.Context, old *memoryRegistry) {
+	// Recovery on a new Primary must see all retained bindings regardless
+	// of registration order.
+	var fresh []*memorySource
 	for _, s := range r.Sources {
 		if prev := s.previousBinding(old); prev != nil {
 			s.baseline = prev
 			continue
 		}
-		if s.Disabled || s.unavailable {
-			continue
+		if !s.Disabled && !s.unavailable {
+			fresh = append(fresh, s)
 		}
+	}
+	for _, s := range fresh {
 		ctx, cancel := context.WithTimeout(parent, generationTimeout)
 		s.initializeBaseline(ctx)
 		cancel()

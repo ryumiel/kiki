@@ -413,7 +413,19 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 	if err := os.Remove(filepath.Join(s.common, pendingName)); err != nil || syncPrimaryDirectory(s.common) != nil {
 		return errMemory
 	}
-	s.adopt(confirmed)
+	if !s.adopt(confirmed) {
+		return errMemory
+	}
+	// Reconciliation invalidates the entire store generation. Registrations
+	// of this checkout and branch can resume at the same verified commit.
+	verified := s.baseline.Load()
+	for _, other := range s.registry.Sources {
+		b := other.baseline
+		if other.Kind == "git" && other.Branch == s.Branch && b != nil &&
+			os.SameFile(b.common, s.commonInfo) && os.SameFile(b.checkout, s.checkoutInfo) {
+			b.Store(verified)
+		}
+	}
 	return nil
 }
 

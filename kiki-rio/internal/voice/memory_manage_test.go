@@ -613,7 +613,7 @@ func TestMemoryAliasWarning(t *testing.T) {
 }
 
 func TestMemoryPendingCheckoutChange(t *testing.T) {
-	for _, change := range []string{"head", "pointer", "withdrawal", "reconciled"} {
+	for _, change := range []string{"head", "switch", "pointer", "withdrawal", "reconciled"} {
 		t.Run(change, func(t *testing.T) {
 			p := primaryFixture(t)
 			p.Permission = "read_write"
@@ -630,6 +630,9 @@ func TestMemoryPendingCheckoutChange(t *testing.T) {
 			changed := false
 			in := beforeRead(func() {
 				switch change {
+				case "switch":
+					memoryGit(t, linked, "switch", "-qc", "other")
+					memoryGit(t, linked, "commit", "--allow-empty", "-qm", "other tip")
 				case "head":
 					memoryGit(t, linked, "commit", "--allow-empty", "-qm", "advance")
 				case "pointer":

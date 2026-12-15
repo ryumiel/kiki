@@ -107,16 +107,14 @@ authority or reuse a handle from the designated source. Operators who want
 a rubric kept private should avoid granting ordinary access to it elsewhere.
 No separate publication setting or private repository is required.
 
-The [current implementation](#implementation-checklist) still accepts
-directory registrations. The [whole-repository rule](#what-a-turn-may-use)
-requires a Git root. Selecting a document within it never creates a
-partial registration.
+Both roles require a [whole Git repository](#what-a-turn-may-use).
+Selecting a document within it never creates a partial registration.
 
 | Exercise | Expected result |
 | --- | --- |
 | Find lessons/rubric.md under source A, then designate that path in A for the evaluator | No ordinary search hit, direct read, citation or history reuse in A, including excerpts and earlier results. Repeat after narrowing access. Undesignated notes in A remain ordinary references. |
 | Register the same material under ID B and leave it undesignated there | A fresh search in B can find and cite the rubric with read permission. Deny it without permission. A's old handle never works in B. |
-| Before directory support is removed, check an overlapping lessons directory registered under another ID | Reading rubric.md follows that directory's grants. The designation in A neither blocks that read nor gives the result a role. |
+| Try to register the lessons subdirectory under another ID | Registration fails. Register the repository root and branch to grant the new ID its own access. |
 | Designate one guide for instructor and evaluator, then remove one role | Both receive it initially. Only the remaining role receives it afterward. Ordinary lookup stays blocked. |
 | Remove the last designation | Immediately use current ordinary grants and the current revision. No historical exclusion or release approval. |
 | Replace rubric.md with a designation for rubric-v2.md | No rename tracking. The new path requires explicit designation. A retained old file becomes readable under ordinary grants. To withhold it, delete it and advance the revision to include the deletion. |
