@@ -307,6 +307,119 @@ For an illustrative altitude crossing below 1,000 ft, applying 1,200 →
 980 → 1,100 ft similarly gives one event. Applying only 1,200 → 1,100 ft
 gives zero. No replay of unseen transitions or altitude tool is required.
 
+## Mission timers
+
+“Remind me in five real minutes” keeps the [current real timer rules](../ipc/rio-voice-v3.md#timer-requests).
+“Give me five minutes of mission time” follows the
+[mission timer decision](../adr/mission-timer-ownership.md) after migration.
+The following tables are synthetic replays for that target.
+
+### Registration and expiry
+
+For each accepted request Rio keeps the ID, verified owner, voice
+operation, mission run and generation, reminder, deadline and processing
+state. Set the deadline once to qualified mission elapsed seconds plus
+the requested duration. Start date, UTC offset and calendar rollovers
+do not enter the calculation.
+
+Apply each valid measurement immediately, even if the rate is unknown.
+Between measurements use the [shared virtual clock](world-model-observations.md#virtual-clock)
+only while connected and within the DCS ±1 mission second error budget.
+A missing time mapping or excessive uncertainty can prevent projection
+while leaving the measured sample intact. Never subtract the tolerance
+from the deadline.
+
+At or beyond the deadline, move a waiting ID to pending speech once.
+Confirmed cancellation retires the ID and removes any unsaid reminder.
+For a waiting timer schedule one check after `(deadline_s - elapsed_s) / rate`
+real seconds for a qualified positive rate. Pause at zero and wait for
+new evidence at unknown rate. On a correction or rate change invalidate
+the old check and evaluate again. On disconnect or clock invalidation
+drop the check and suspend evaluation. At wake-up verify scope, waiting
+state and the current reservation, then recompute against the latest
+qualified clock. An early wake-up can only reschedule or wait.
+
+Unless stated otherwise, register 300 seconds at 1200 for a deadline of
+1500. Each row starts a separate run. Times prefixed with *t* are real
+seconds on a virtual monotonic clock. Assume exact time mapping unless
+the row introduces uncertainty. Every run makes zero periodic queries
+and zero Core requests to confirm expiry.
+
+| Ordered inputs | Expected result |
+| --- | --- |
+| Request before valid elapsed time → Snapshot at 1200 | Return `unavailable`. No ID or automatic registration on recovery. |
+| Register without start date or UTC offset → cross local or UTC midnight → 1499 → 1500 | Same deadline throughout. Zero notices at 1499, one at 1500. |
+| *t* = 0 at 1400, rate 2 → no Delta → *t* = 49.9 → 50 | Estimate 1499.8 then 1500. One scheduled check at 50 queues one notice. |
+| *t* = 0 at 1400, rate 2 → pause at 10 at 1420 → resume at 40 at rate 4 → old check at 50 → 60 | Replace the 50 check with one at 60. Ignore the stale wake-up at 1460. Queue once after 20 seconds at rate 4. |
+| 1498 at rate 4 → next measurement 1502 before callback → callback | Queue once on crossing. The callback adds zero. |
+| 1490 at rate 1 → correction to 1503 → correction to 1490 → 1500 | Queue once at 1503. Neither correction nor recrossing rearms the ID. |
+| *t* = 0 at 1490, rate 1 → correction at 5 to 1480 → old check at 10 → 25 | Ignore old check at 1485. Queue once at 25. |
+| Confirm cancellation at 1499.9 → scheduled check → 1501 | Zero expiries and zero speech. |
+| 1499 with unknown rate → wait → valid 1500 with unknown rate | No extrapolation. Queue once on the measurement. |
+| 1499 at rate 2 with 100 ms mapping uncertainty and 1 s source tolerance → 1 real second passes → measure 1501 | Combined bound 1.2 s excludes the estimate. Queue only on the valid measurement. |
+
+At the shared 10 Hz ceiling, let each change below occur just after a
+send and arrive 100 ms later. Each row starts at the change instant.
+Use the producer instant for the new anchor. The last column compares
+the old projection with actual elapsed time just before application.
+
+| Change → next Delta | Projection → corrected elapsed | Signed error (mission s) |
+| --- | --- | --- |
+| Pause at 1420 from rate 2 → rate 0 | 1420.2 → 1420 | +0.2 |
+| Resume at 1420 from rate 0 → rate 4 | 1420 → 1420.4 | −0.4 |
+| Change at 1460 from rate 4 → rate 2 | 1460.4 → 1460.2 | +0.2 |
+
+All three corrections leave the timer waiting. Measure speech delay
+separately. If expiry at *t* = 60 is exact and the first audible output
+starts at 63, clock error is zero and delivery delay is three real seconds.
+
+### Recovery and pending speech
+
+Keep waiting timers and unsaid reminders during an observation gap in
+the same operation. Verify owner, operation and mission generation before
+resuming. A Core instance change alone leaves continuity unknown.
+Evaluate immediately on the first valid elapsed value after a fresh
+Snapshot. Never add wall time spent disconnected.
+
+| Ordered inputs after registration | Expected result |
+| --- | --- |
+| Disconnect → same mission at 1400 | 100 mission seconds remain. |
+| Disconnect → same mission at 1500 or 1530 → repeat Snapshot → reconnect again at 1530 | One expiry and one queued reminder in either run. No replay after delivery. |
+| Disconnect → same mission paused at 1300 → wait | 200 seconds remain until progress resumes. |
+| Invalidate clock → old wake-up → reconnect without elapsed time → valid 1530 | No action through the incomplete Snapshot. Queue once at 1530. |
+| Core restarts → same name at 1530 → verified continuity and fresh 1530 | Hold while any identity is unknown. Queue once only after proof. Without proof remain suspended. |
+| Change seat in the same verified mission → fresh 1500 | Keep timer and queue once. Reacquire seat observations and discard old seat watches and pending alerts. |
+| Mission ends or changes → new run at 1530, even with the same name | Discard old mission timers and their queued reminders. Zero old speech. |
+| IDs A and B due together → 1500 → duplicate update | Two expiries, one reminder per ID. |
+| 1500 during pilot speech → disconnect → same scope at 1530 → output free | Keep one pending reminder. Speak once without registering again. |
+| Same sequence with confirmed cancellation before output frees | Discard pending speech. Zero deliveries even after reconnect. |
+| Start real and mission timers together → DCS disconnects for 300 real seconds with speech available → recover at 1400 | Real timer speaks at 300. Mission timer waits with 100 remaining. Pause or mission replacement also leaves the real timer running. |
+| Disconnect with a state watch and a change watch → same scope with qualifying state and changed value | Fire the state watch once. Silently reset the change baseline per [condition alerts](#condition-alerts). |
+
+### Operation lifetime
+
+Keep all three kinds in operation memory only. For each cell below run
+two independent interruptions, first ending the voice operation and
+separately restarting Rio. Reconnect to the same mission, apply the
+last column and free speech. In all twelve runs expect zero restored
+registrations, pending messages or utterances. Never recover deadlines,
+baselines or processing state from conversation history, Git Memory or
+Core completions.
+
+| Request | Interrupt while waiting | Interrupt with speech blocked | Input after reconnect |
+| --- | --- | --- | --- |
+| Real timer, 300 s | After 299 real seconds | Due at 300 | Advance another 300 real seconds |
+| Mission timer | At 1499 | Due at 1500 | Snapshot at 1530 |
+| Fuel alert at 2000 lb | At 2100 lb | Matched at 1900 lb | Snapshot at 1800 lb |
+
+### Migration checks
+
+| Existing evidence | Check at [cutover](https://github.com/ryumiel/kiki/issues/1275) |
+| --- | --- |
+| [Core tests](../../crates/kiki-api/src/world_model/mission_timers.rs) advance 1200 → 1499 → 1503 and recover current-generation completions from a history capped at 128. | Replay the crossing in Rio with no Core completion history. Expect one expiry even if a legacy completion arrives later. |
+| [Integration](../../crates/kiki-runtime/src/application/integration/records.rs) binds confirmed IDs to reminders. The [native replay](../../kiki-rio/internal/voice/core_relay_notices_test.go) starts a Core timer and checks its spoken reminder. | Switch registration and cancellation together. Expect one Rio ID, zero parallel Core starts and one spoken reminder, with no competing Integration notice. |
+| [Core tool callers](../../crates/kiki-runtime/src/core_tools.rs), [stream consumers](../../crates/kiki-runtime/src/runtime/lua_task.rs) and [local observations](../../crates/kiki-runtime/src/application/integration/local_core_observation.rs) use Core IDs, elapsed events or completion snapshots. | Check that legacy IDs cannot also register in Rio. Check direct start and cancellation, event delivery and snapshot recovery independently before retiring any shared path. |
+
 ## Two-Lane Interaction Model
 
 Kiki uses two complementary lanes.

@@ -12,7 +12,7 @@ mod note_observations;
 pub mod observations;
 mod recipients;
 mod samples;
-pub use samples::{LuaSamples, Observed};
+pub use samples::{LuaSamples, MissionClockInput, Observed};
 mod types;
 
 pub use committed_radio::{CommittedRadioContext, CommittedRadioReader, RadioAccess, RadioTxSlot};
@@ -435,10 +435,19 @@ impl WorldModel {
         if self.producer_context_enabled {
             return;
         }
-        self.apply_lua(lua, false);
+        self.apply_lua(lua, None);
     }
 
     pub fn update_from_associated_lua(&mut self, lua: &LuaSnapshot) {
+        self.update_from_associated_lua_with_clock(lua, MissionClockInput::default());
+    }
+
+    /// Accept only evidence qualified for the same admitted Lua capture.
+    pub fn update_from_associated_lua_with_clock(
+        &mut self,
+        lua: &LuaSnapshot,
+        clock: MissionClockInput,
+    ) {
         let aircraft = lua.aircraft_type.as_deref().map(str::trim).filter(|name| {
             !name.is_empty() && name.chars().count() <= 128 && !name.chars().any(char::is_control)
         });
@@ -460,7 +469,7 @@ impl WorldModel {
             self.relay_scope_revision += 1;
             self.relay_aircraft = aircraft.map(str::to_owned);
         }
-        self.apply_lua(lua, true);
+        self.apply_lua(lua, Some(clock));
     }
 
     fn lua_field_availability(&self) -> [u8; 2] {
@@ -475,7 +484,8 @@ impl WorldModel {
         [ownship, flight]
     }
 
-    fn apply_lua(&mut self, lua: &LuaSnapshot, associated: bool) {
+    fn apply_lua(&mut self, lua: &LuaSnapshot, clock: Option<MissionClockInput>) {
+        let associated = clock.is_some();
         let previous_fields = self.lua_field_availability();
         if associated {
             // The flight-status tool reads these fields as one complete capture.
@@ -518,8 +528,9 @@ impl WorldModel {
             }
         }
         let at = self.touch_source(SOURCE_DCS_LUA);
-        if associated {
+        if let Some(clock) = clock {
             self.capture_lua_samples(
+                clock,
                 self.snapshot_v2.lua.altitude_ft,
                 lua.updated_at.unwrap_or(at),
             );

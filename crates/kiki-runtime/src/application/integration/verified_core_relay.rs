@@ -20,7 +20,7 @@ use condition_delivery::ConditionDelivery;
 mod local_core_observation;
 #[path = "world_model.rs"]
 mod world_model;
-pub(crate) const WORLD_FEATURE: &str = "world-model/1";
+pub(crate) const WORLD_FEATURE: &str = "world-model/2";
 use local_core_observation::{LocalCoreObserver, Observation};
 #[path = "records.rs"]
 mod records;
@@ -1901,12 +1901,13 @@ mod tests {
         };
         let mut old = connect();
         old.negotiate_with_store(&json!({"optional_features":[FEATURE,ACTIVITY_FEATURE,kiki_desktop_contracts::activity::MODULE_FEATURE]}),||None);
-        assert!(old
-            .refresh("c", || Some(1))
-            .unwrap()
-            .unwrap()
-            .get("world_model")
-            .is_none());
+        // A Rio supporting only /1 cannot select our /2 offer.
+        let legacy = old.refresh("c", || Some(1)).unwrap().unwrap();
+        assert_eq!(legacy["type"], "core_relay_publish_v2");
+        assert!(legacy.get("world_model").is_none());
+        assert!(legacy["activity_definition"].is_object());
+        old.receive("c", &json!({"type":"core_relay_publish_reply","request_id":1,"result":"ok","provider_id":"provider","publication_id":"1"})).unwrap();
+        assert!(old.refresh("c", || None).unwrap().is_none());
         let hello = json!({"optional_features":[FEATURE,ACTIVITY_FEATURE,kiki_desktop_contracts::activity::MODULE_FEATURE,WORLD_FEATURE]});
         let publish = |relay: &mut VerifiedCoreRelay, n: u32| {
             let frame = relay.refresh("c", || Some(n)).unwrap().unwrap();

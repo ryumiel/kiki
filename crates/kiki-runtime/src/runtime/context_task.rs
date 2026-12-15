@@ -254,7 +254,14 @@ fn reduce_at(
                     ) {
                         let mut lua = kiki_dcs::dcs_lua::lua_payload_to_snapshot(&telemetry);
                         lua.updated_at = Some(at.instant);
-                        model.update_from_associated_lua(&lua);
+                        // Export attests elapsed seconds. No verified rate or calendar basis yet.
+                        model.update_from_associated_lua_with_clock(
+                            &lua,
+                            kiki_api::world_model::MissionClockInput {
+                                elapsed_s: telemetry.model_time_s,
+                                ..Default::default()
+                            },
+                        );
                         model.observe_note_lua(telemetry.model_time_s);
                         if envelope.producer_id == "kiki_export" {
                             if let (Some(displays), Some(registration)) = (
@@ -710,6 +717,7 @@ mod tests {
             .unwrap();
             let telemetry = kiki_dcs::dcs_lua::TelemetryPayload {
                 altitude_ft_fallback: Some(1200.0),
+                model_time_s: Some(50.),
                 ..Default::default()
             };
             apply_producer_event(
@@ -728,6 +736,12 @@ mod tests {
         assert!(capture(&mut model, 3, 4000).is_none());
         let first = capture(&mut model, 4, 300).unwrap();
         assert!(first.source_generation > 0);
+        assert_eq!(first.elapsed_s.value, Some(50.));
+        assert_eq!(first.rate.value, None);
+        assert_eq!(
+            first.elapsed_s.observed_at_ms,
+            first.altitude_ft.observed_at_ms
+        );
         assert_eq!(model.lua_samples().unwrap().altitude_ft, first.altitude_ft);
         let next = capture(&mut model, 5, 100).unwrap();
         assert_eq!(next.altitude_ft.value, Some(1200.0));

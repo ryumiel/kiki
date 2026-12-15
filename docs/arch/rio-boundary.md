@@ -643,6 +643,22 @@ The standalone [Fallon Training route](../../kiki-rio/README.md#fallon-training)
 uses the same native owner through a protected profile. Listener readiness
 is independent of drill admission and provider setup.
 
+The [Rio Training Activity](../../kiki-rio/internal/training/lesson.go)
+implements the [lesson transition cases](../specs/radio-training-transition.md#one-writer-per-lesson)
+in isolation. Only [Go tests](../../kiki-rio/internal/training/lesson_test.go)
+drive it before [product integration](https://github.com/ryumiel/kiki/issues/1288).
+The common loop supplies ordered job, cancellation and connection events.
+Voice supplies media facts. Training alone owns the scene and progression.
+
+| Event in the isolated Activity | Result |
+| --- | --- |
+| Start and finalized answer | Pin one lesson per selection. Retain the original answer and stage per attempt. A fresh retry gets a new attempt. |
+| Final decision and complete measured playback | Advance once when both match the current reservation. Completion leaves the lesson available for review. Private assessment updates only its own attempt. |
+| A leaves while B has voice | Continue on B. Losing B retires its delivery and holds the lesson without a reconnect deadline. Selecting voice again allows an explicit repeat with a fresh reservation. |
+| End or required Instruction revocation | End the affected lesson even offline. Reject outstanding work and release lesson state. |
+| Conversation restart, job end or Rio restart | Discard the lesson. A new job starts empty. |
+| Required service failure or expired playback deadline | Fail the drill visibly. Recovery requires a fresh Start. |
+
 The [remote guide](../ipc/remote-client.md#verification-and-qualification)
 records scoped Mac and iOS results. The iOS client uses native Swift media
 and the Rust worker. Protected Go v3 and the retained plaintext v2 adapter
@@ -657,7 +673,7 @@ In the [World Model exchange](../ipc/rio-voice-v3.md#world-model-exchange),
 the Activity defines meaning, units, scope, freshness criteria and limits.
 Core qualifies sources and computes domain values. Integration carries the
 allowed subset on its verified publication. Rio indexes that subset once
-and currently stores altitude only. The following rules govern future
+and reads altitude and mission clock observations. The following rules govern future
 consumer cutovers. Registration alone exposes no field name, description or value
 to the model.
 
