@@ -275,6 +275,10 @@ go test ./internal/voice -run '^TestTrainingMeasurement'
 
 ## Read-only Markdown sources
 
+These examples describe the current implementation. See the
+[registration transition](../docs/tools/kiki-rio-sources.md#registration-policy-and-current-cli)
+before choosing a root or relying on automatic refresh.
+
 Set `KIKI_RIO_MEMORY_SOURCES` to a JSON file on the Rio host before starting
 the realtime service. Leave it unset to disable lookup. Use absolute roots
 and forward slashes in relative prefixes. For example, on Windows use
@@ -373,7 +377,7 @@ cumulative input and 30-second limits include Git work and apply per job.
 Larger repositories are supported. The next turn uses the latest local commit. Forgetting invalidates old results without banning fresh evidence.
 Explicit changes and voice take priority.
 
-For [explicit General changes](../docs/specs/rio-memory-sources.md#explicit-changes-in-general),
+For [explicit General changes](../docs/specs/rio-memory-sources.md#explicit-changes-across-activities),
 set Primary to `read_write` on the checked-out branch of Rio's own full
 clone. You can also initialize a local repository without a remote. Try
 “Remember that I like blue boats”, “Change blue boats to green boats” and

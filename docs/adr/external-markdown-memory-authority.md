@@ -16,9 +16,17 @@ changes with source evidence, a stable candidate ID and the observed base.
 The publisher checks that base and records the candidate binding in the
 local commit. Reconcile interrupted changes against local history.
 
-Remote synchronization is optional. Only an explicit user request can
-publish or bring in changes. Users edit in a separate checkout and resolve
-divergence there. See [Git synchronization](../specs/rio-memory-sources.md#explicit-git-synchronization).
+Register whole Git repositories for both Primary and Secondary. Each
+registered local branch supplies committed Markdown at a revision Rio
+retains across turns. Primary recall follows the user across Activities
+on that Rio. Secondary retains its configured scope.
+
+Remote synchronization is optional. At process startup Rio may check
+configured remotes and safely fast-forward even a read-only source.
+Only an explicit current user request permits subsequent synchronization
+or any push. Publishing requires write and transfer grants. Users edit
+in a separate checkout and resolve divergence there. See
+[Git synchronization](../specs/rio-memory-sources.md#explicit-git-synchronization).
 
 Registering an enabled Read Write Git Primary gives Rio a standing grant
 to maintain it under the [Supporting Task policy](../specs/rio-memory-sources.md#supporting-tasks).
@@ -36,6 +44,12 @@ Local commits make corrections and forgetting effective offline and visible
 on the next turn. A dedicated checkout keeps Rio from competing with an
 editor for the same index. Separating storage from synchronization leaves
 the operator in control of when committed history reaches another host.
+
+A whole repository makes the registration boundary match the branch
+history that Git can transfer. Search still excludes non-Markdown files.
+Bounded startup checks bring in work completed while Rio was stopped.
+Retaining revisions keeps branch discovery and network delays out of
+ordinary turns and makes repeated citations stable.
 
 See [offline feedback](../specs/feedback.md) for the application of this decision to user reports.
 
@@ -67,6 +81,10 @@ agent and configuration, invokes the local memory commands, and makes zero
 model calls. The comparison ran on Windows with Git 2.45.1 and Node 24.22.2.
 
 ## Rejected alternatives
+
+**Refresh on every turn or read loose files.** Both let unrelated edits
+change recall mid-conversation. Repeated branch discovery also delays
+admission even when the user never asks for a document.
 
 **Require remote acceptance for every edit.** This ties local recall to
 network availability and leaves the checkout behind a successful push.
