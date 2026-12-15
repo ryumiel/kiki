@@ -252,6 +252,12 @@ func TestGrokItemlessReplay(t *testing.T) {
 	current := grokFunctionArguments{CallID: "Y", Name: "current", Arguments: "{}"}
 	sameID := current
 	sameID.CallID = "X"
+	sameValue := sameID
+	sameValue.ItemID = "B"
+	differentArgs := sameValue
+	differentArgs.Arguments = `{"value":1}`
+	// The same unscoped pair admits both histories: either packet could
+	// belong to the cancelled response. Item presence alone cannot decide.
 	for _, tc := range []struct {
 		name                 string
 		late, fresh          grokFunctionArguments
@@ -270,7 +276,13 @@ func TestGrokItemlessReplay(t *testing.T) {
 		{"scoped without item", stale, current, "", true, false, false},
 		{"multiple bare IDs", stale, current, "", false, false, true},
 		{"terminal confirms current", stale, current, "", false, true, false},
-		{"same ID with current item", stale, sameID, "B", false, false, false},
+		{"current item conflicts with bare", stale, sameID, "B", false, false, true},
+		{"current bare conflicts with reused item", reusedItem, sameID, "", false, false, true},
+		{"current item confirmed by terminal", stale, sameID, "B", false, true, false},
+		{"current bare explicitly scoped", reusedItem, sameID, "", true, false, false},
+		{"same values with and without item", sameValue, sameID, "", false, false, false},
+		{"conflicting arguments only", differentArgs, sameID, "", false, false, true},
+		{"terminal confirms arguments", differentArgs, sameID, "", false, true, false},
 		{"same ID with scoped item", stale, sameID, "B", true, false, false},
 		{"same ID with wrong item", stale, sameID, "A", false, false, true},
 		{"scoped mismatch", stale, sameID, "A", true, true, true},
@@ -367,5 +379,28 @@ func TestGrokCancelledBareReplaysNeedCurrentEvidence(t *testing.T) {
 	done := []byte(`{"response":{"status":"completed","output":[{"type":"function_call","id":"C","call_id":"X","name":"clock_alias","arguments":"{}"}]}}`)
 	if valid.finishDCS(done, nil, nil, &next) != nil || next.kind != factScopedTool || next.tool == nil || !registry.Register(4, "next", next.tool, false) || registry.Register(4, "next", next.tool, false) {
 		t.Fatal("expected exactly one confirmed call")
+	}
+}
+
+func TestGrokSingleBareCandidate(t *testing.T) {
+	registry := calls.NewRegistry("op", 4)
+	var events grokToolEvents
+	raw := []byte(`{"call_id":"X","name":"clock_alias","arguments":"{}"}`)
+	for i := 0; i < 2; i++ {
+		if err := events.observeArguments(raw, false, registry, nil, "current", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(events.provisional) != 1 {
+		t.Fatal("duplicate packet was not coalesced")
+	}
+	terminal := []byte(`{"response":{"status":"completed","output":[{"type":"function_call","id":"B","call_id":"X"}]}}`)
+	var media realtimeEnvelope
+	if err := json.Unmarshal(terminal, &media); err != nil {
+		t.Fatal(err)
+	}
+	call, err := events.terminalCall(terminal, &media)
+	if err != nil || call == nil || call.ItemID != "B" || call.Name != "clock_alias" || call.Arguments != "{}" || !registry.Register(2, "current", call, false) || registry.Register(2, "current", call, false) {
+		t.Fatalf("unexpected single call: %v %v", call, err)
 	}
 }

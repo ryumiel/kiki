@@ -90,15 +90,17 @@ func (g *grokToolEvents) confirmedArguments(call *calls.Call) *grokFunctionArgum
 			}
 			continue
 		}
-		if candidate.ItemID == "" && len(g.provisional) > 1 {
-			continue
-		}
-		// Identical packets were coalesced on receipt. Conflicting values
-		// for the same item and call need complete terminal evidence.
-		if matched != nil {
+		// A cancelled response may have used this item without confirming
+		// its ownership. An itemless packet can therefore contradict it.
+		if matched != nil && (matched.Name != candidate.Name || matched.Arguments != candidate.Arguments) {
 			return nil
 		}
-		matched = candidate
+		if matched == nil || candidate.ItemID != "" {
+			matched = candidate
+		}
+	}
+	if matched != nil && matched.ItemID == "" && len(g.provisional) > 1 {
+		return nil
 	}
 	return matched
 }
