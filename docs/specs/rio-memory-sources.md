@@ -184,9 +184,17 @@ external edits and request synchronization.
 
 Once per process, validate active registrations and grants, recover
 interrupted local changes and verify each registered branch's current tip.
-Respect withdrawals before serving any result. Exclude sources without
-read access or a readable commit. Use the current local tip even if it
-advanced while Rio was stopped. No previous process snapshot is required.
+Respect withdrawals before serving any result. Exclude sources from lookup
+when read access or a readable commit is missing. Use the current local
+tip even if it advanced while Rio was stopped. No previous process
+snapshot is required.
+
+An enabled Read Write Primary can still accept its first local save.
+Only a successful, empty listing of the registered branch in the verified
+checkout establishes that the branch is unborn. A failed lookup or an
+unreadable existing commit never qualifies. Recheck the live grants,
+checkout, recovery state and withdrawals before writing. A successful
+first save supplies the next turn's revision without automatic transfer.
 
 Check configured remotes in parallel. Start one five-second deadline
 after local work, when the remote phase begins. Late starts share the
@@ -487,7 +495,7 @@ nor cross-Activity lookup expands document authorship or maintenance.
 
 | Follow-up | Existing behavior and tests to revise in [voice](../../kiki-rio/internal/voice/) |
 | --- | --- |
-| [#1251](https://github.com/ryumiel/kiki/issues/1251) | Replace directory and prefix registration, Secondary branch rejection, General-only Primary selection and per-turn probing in `memory_sources.go`, `memory_manage.go`, `memory_lookup.go` and `memory_turn.go`. Update CLI examples, TestMemorySourceManagement, TestMemorySnapshots, TestMemoryActivityExpiry and TestMaintenanceExternalEdit. Retain offline correction, forgetting and local maintenance coverage separately. |
+| [#1251](https://github.com/ryumiel/kiki/issues/1251) | Replace directory and prefix registration, Secondary branch rejection, General-only Primary selection and per-turn probing in `memory_sources.go`, `memory_manage.go`, `memory_lookup.go` and `memory_turn.go`. Update CLI examples, TestMemorySourceManagement, TestMemorySnapshots, TestMemoryActivityExpiry and TestMaintenanceExternalEdit. Preserve TestExplicitMemoryFirstCreation for the first local save without a push. Retain offline correction, forgetting and local maintenance coverage separately. |
 | [#1263](https://github.com/ryumiel/kiki/issues/1263) | Replace writable Primary-only sync in `memory_publish.go`. Extend TestExplicitMemorySync and TestMemoryPrimarySync for targeting, directions and failure isolation. Check combined requests with the [common request path](https://github.com/ryumiel/kiki/issues/1278). |
 | [#1264](https://github.com/ryumiel/kiki/issues/1264) | Separate process startup from reload in `memory_sources.go` and `memory_turn.go`. Extend TestMemoryReloadBranchPolicy with recovery, parallel deadline, late results and UI cases. |
 
