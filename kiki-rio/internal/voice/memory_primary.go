@@ -383,28 +383,47 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 	if _, err = s.git(ctx, 128, "merge-base", "--is-ancestor", w.Base, confirmed); err != nil {
 		return errMemory
 	}
-	tree, err := s.git(ctx, s.primary.registry.Limits.Scan, "ls-tree", "-rz", confirmed)
-	if err != nil {
+	if !s.withdrawalTree(ctx, confirmed, w, w.Path) {
 		return errMemory
 	}
-	seen := ""
-	for line := range bytes.SplitSeq(tree, []byte{0}) {
-		if len(line) == 0 {
+	// Both the retained revision and the next startup tip must be free of
+	// identical copies before we retire the checkout-wide suppression marker.
+	retained := make(map[*memoryBinding]string)
+	tips := make(map[string]string)
+	for _, other := range s.registry.Sources {
+		if other.Kind != "git" {
 			continue
 		}
-		meta, path, ok := strings.Cut(string(line), "\t")
-		fields := strings.Fields(meta)
-		if !ok || len(fields) != 3 || fields[2] == w.Original {
+		b := other.baseline
+		if b != nil && os.SameFile(b.common, s.commonInfo) && os.SameFile(b.checkout, s.checkoutInfo) {
+			if other.Branch == s.Branch {
+				retained[b] = confirmed
+				continue
+			}
+			if base := b.Load(); base != nil {
+				retained[b] = base.commit
+			}
+		} else if other.Branch == s.Branch || other.configuredRoot != s.configuredRoot {
+			continue
+		}
+		branch := memorySource{Root: s.Root, registry: s.registry, Branch: other.Branch}
+		tip, err := branch.localTip(ctx)
+		if err != nil || tip != "" && !s.withdrawalTree(ctx, tip, w, "") {
 			return errMemory
 		}
-		if path == w.Path {
-			if !strings.HasPrefix(fields[0], "100") {
-				return errMemory
-			}
-			seen = fields[2]
+		tips[other.Branch] = tip
+		if pin := retained[b]; pin != "" && pin != tip && !s.withdrawalTree(ctx, pin, w, "") {
+			return errMemory
 		}
 	}
-	if current, err = s.pending(); err != nil || current != w || seen != w.Replacement || !s.primaryHead(confirmed) || ctx.Err() != nil {
+	// A branch can move while a different tree is being checked.
+	for name, tip := range tips {
+		branch := memorySource{Root: s.Root, registry: s.registry, Branch: name}
+		if now, err := branch.localTip(ctx); err != nil || now != tip {
+			return errMemory
+		}
+	}
+	if current, err = s.pending(); err != nil || current != w || !s.primaryHead(confirmed) || ctx.Err() != nil {
 		return errMemory
 	}
 	if s.advanceRecoveryGeneration() != nil || !s.primaryHead(confirmed) || ctx.Err() != nil {
@@ -416,17 +435,39 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 	if !s.adopt(confirmed) {
 		return errMemory
 	}
-	// Reconciliation invalidates the entire store generation. Registrations
-	// of this checkout and branch can resume at the same verified commit.
+	// Invalidate prior handles without advancing other branches.
 	verified := s.baseline.Load()
-	for _, other := range s.registry.Sources {
-		b := other.baseline
-		if other.Kind == "git" && other.Branch == s.Branch && b != nil &&
-			os.SameFile(b.common, s.commonInfo) && os.SameFile(b.checkout, s.checkoutInfo) {
-			b.Store(verified)
-		}
+	for b, commit := range retained {
+		b.Store(&memoryBaseline{commit: commit, store: verified.store})
 	}
 	return nil
+}
+
+// Every tree must exclude the original blob. Only the Primary tree
+// must also prove the requested replacement at the target path.
+func (s *memorySource) withdrawalTree(ctx context.Context, commit string, w primaryWithdrawal, target string) bool {
+	tree, err := s.git(ctx, s.primary.registry.Limits.Scan, "ls-tree", "-rz", commit)
+	if err != nil {
+		return false
+	}
+	seen := ""
+	for line := range bytes.SplitSeq(tree, []byte{0}) {
+		if len(line) == 0 {
+			continue
+		}
+		meta, path, ok := strings.Cut(string(line), "\t")
+		fields := strings.Fields(meta)
+		if !ok || len(fields) != 3 || fields[2] == w.Original {
+			return false
+		}
+		if path == target {
+			if !strings.HasPrefix(fields[0], "100") {
+				return false
+			}
+			seen = fields[2]
+		}
+	}
+	return target == "" || seen == w.Replacement
 }
 
 // Discard the superseded version and byte-identical aliases. For a

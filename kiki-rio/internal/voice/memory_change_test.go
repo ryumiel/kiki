@@ -1105,6 +1105,75 @@ func TestExplicitMemoryLostLegacyReceipt(t *testing.T) {
 	}
 }
 
+func TestMemoryWithdrawalAcrossBranches(t *testing.T) {
+	for _, variant := range []string{"clean", "alias"} {
+		t.Run(variant, func(t *testing.T) {
+			p := primaryFixture(t)
+			p.Permission = "read_write"
+			git := func(args ...string) string { return memoryGit(t, p.Root, args...) }
+			git("switch", "-qc", "reference")
+			if variant == "clean" {
+				git("rm", "guide.md")
+			}
+			memoryWrite(t, filepath.Join(p.Root, "park.md"), "park")
+			git("add", "park.md")
+			git("commit", "-qm", "park")
+			pinned := git("rev-parse", "HEAD")
+			git("switch", "-q", "main")
+			ref := &memorySource{ID: "notes", Kind: "git", Branch: "reference", Root: p.Root, Activity: "tour", Permission: "read_only"}
+			name := memoryConfig(t, p, ref)
+			r := sourceSnapshot(t, name)
+			lookup := func(q string, want int) *memoryLookup {
+				t.Helper()
+				r.Limits.Millis = 60000
+				m := r.lookup("tour")
+				result := m.call(t.Context(), "memory_search", `{"query":"`+q+`"}`)
+				if len(m.hits) != want || !m.verifyReply(t.Context(), result) {
+					t.Fatalf("%s: %v", q, result)
+				}
+				return m
+			}
+			old := lookup("park", 1)
+			want := changeCommitted
+			if variant == "alias" {
+				want = "committed_reconciliation_pending"
+			}
+			if got := admittedJob(t, r, "forget").apply(t.Context(), forgetNote); got != want {
+				t.Fatalf("got %s want %s", got, want)
+			}
+			check := func() {
+				t.Helper()
+				if lookup("park", 1).hits[0].Version != pinned || r.Sources[1].Permission != "read_only" {
+					t.Fatal("registration changed")
+				}
+				lookup("bench", 0)
+				if old.call(t.Context(), "memory_read", `{"match":1}`)["text"] != nil {
+					t.Fatal("prior handle revived")
+				}
+			}
+			check()
+			r = sourceSnapshot(t, name)
+			check()
+			if r.Sources[0].unblocked() != (variant == "clean") {
+				t.Fatal("unexpected recovery state")
+			}
+			git("switch", "-q", "reference")
+			memoryWrite(t, filepath.Join(p.Root, "guide.md"), "fresh")
+			git("add", "guide.md")
+			git("commit", "-qm", "independent evidence")
+			git("switch", "-q", "main")
+			check()
+			r = sourceSnapshot(t, name)
+			if !r.Sources[0].unblocked() {
+				t.Fatal("recovery did not finish")
+			}
+			lookup("park", 1)
+			lookup("bench", 0)
+			lookup("fresh", 1)
+		})
+	}
+}
+
 func TestExplicitMemoryIndependentAfterCorrection(t *testing.T) {
 	r, _ := changeFixture(t)
 	root := r.Sources[0].Root
