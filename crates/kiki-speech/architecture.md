@@ -144,14 +144,14 @@ Future work: surface metrics as Tauri events for real-time UI display.
 
 ## Dispatch Layer
 
-`ptt_dispatcher.rs` provides `PttDispatcher::dispatch()` which is the high-level dispatch orchestrator. It accepts a `RecognitionResult` + `RadioContext`, builds the dispatch payload, handles ambiguous recipients, and calls `dispatch_tool_request()` internally. Returns high-level `DispatchOutcome` enum: `Dispatched { intent_id }`, `Blocked { intent_id, blocked_reason }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)`.
+`ptt_dispatcher.rs` provides `PttDispatcher::dispatch()` which is the high-level dispatch orchestrator. It accepts a `RecognitionResult` + `RadioContext`, builds the dispatch payload, handles ambiguous recipients, and calls `dispatch_tool_request()` internally. Returns high-level `DispatchOutcome` enum: `Queued { intent_id }`, `Executed { intent_id }`, `Blocked { intent_id, blocked_reason }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)`.
 
 `dispatch.rs` provides the low-level `dispatch_tool_request()` which encapsulates ToolRequest construction and execution via the `IntentExecutor` trait:
 
 - Defines the `IntentExecutor` trait, decoupling the speech pipeline from the concrete `CoreRuntime`
 - Constructs `ToolRequest` with `CONTRACT_VERSION` and caller-supplied `context_id: &str`
 - Calls `executor.execute()` through the `IntentExecutor` trait abstraction
-- Returns `ToolDispatchResult { intent_id, executed, blocked_reason }`
+- Returns `ToolDispatchResult { intent_id, outcome, executed, blocked_reason }`. Use `outcome` to distinguish admission from completion. Only responses without an explicit outcome fall back to `executed`.
 
 This keeps speech-dispatch business logic in `kiki-speech` while UI and runtime layers handle lock acquisition, event routing, and user-facing logging.
 
@@ -240,8 +240,8 @@ When an intent is recognized (especially for parameterized or structured command
 **Outcome Types:**
 - `PttPressOutcome::SessionStarted { recipient_class, session_id }` — Session successfully started (defined in `lib.rs`)
 - `PttPressOutcome::UnmappedCategory { category }` — Radio context category not recognized
-- `ptt_dispatcher::DispatchOutcome` enum — High-level dispatch result: `Dispatched { intent_id }`, `Blocked { intent_id, blocked_reason }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)` (defined in `speech::ptt_dispatcher`)
-- `ToolDispatchResult { intent_id, executed, blocked_reason }` — Result of low-level ToolRequest dispatch (defined in `speech::dispatch`)
+- `ptt_dispatcher::DispatchOutcome` enum — High-level dispatch result: `Queued { intent_id }`, `Executed { intent_id }`, `Blocked { intent_id, blocked_reason }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)` (defined in `speech::ptt_dispatcher`)
+- `ToolDispatchResult { intent_id, outcome, executed, blocked_reason }` — Result of low-level ToolRequest dispatch (defined in `speech::dispatch`)
 - `RecognitionResult` enum: `Dispatched { intent_id, raw_transcript, session_id }`, `DispatchedWithParameter { intent_id, parameter, session_id }`, `DispatchedStructured { intent_id, resolved_class, command, session_id }`, `Fallback`, `Error(String)`
 
 ## Separability Boundary

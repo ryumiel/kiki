@@ -7,7 +7,7 @@
 //! [`CoreRuntime`] implements [`IntentExecutor`] so that existing call sites
 //! require no changes.
 
-use kiki_core::contracts::{ToolRequest, ToolResponse, CONTRACT_VERSION};
+use kiki_core::contracts::{ToolOutcome, ToolRequest, ToolResponse, CONTRACT_VERSION};
 use kiki_core::routing::CommAudience;
 use kiki_core::world_model_types::ToolValidationContext;
 
@@ -28,6 +28,8 @@ pub trait IntentExecutor: Send + Sync {
 pub struct ToolDispatchResult {
     /// The intent id that was dispatched.
     pub intent_id: String,
+    /// Core result, falling back to the legacy flag only for older responses.
+    pub outcome: ToolOutcome,
     /// Legacy success flag: true for queue admission or synchronous completion.
     pub executed: bool,
     /// Reason the request was blocked, if it was not executed.
@@ -62,6 +64,11 @@ pub fn dispatch_tool_request(
 
     ToolDispatchResult {
         intent_id,
+        outcome: response.outcome.unwrap_or(if response.executed {
+            ToolOutcome::Executed
+        } else {
+            ToolOutcome::Blocked
+        }),
         executed: response.executed,
         blocked_reason: response.blocked_reason,
     }

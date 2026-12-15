@@ -16,7 +16,8 @@ pub enum PttFeedbackEvent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DispatchOutcomeKind {
-    Dispatched,
+    Queued,
+    Executed,
     Blocked,
     NoMatch,
     Ambiguous,
@@ -27,11 +28,23 @@ impl From<&kiki_speech::ptt_dispatcher::DispatchOutcome> for DispatchOutcomeKind
     fn from(outcome: &kiki_speech::ptt_dispatcher::DispatchOutcome) -> Self {
         use kiki_speech::ptt_dispatcher::DispatchOutcome;
         match outcome {
-            DispatchOutcome::Dispatched { .. } => DispatchOutcomeKind::Dispatched,
+            DispatchOutcome::Queued { .. } => DispatchOutcomeKind::Queued,
+            DispatchOutcome::Executed { .. } => DispatchOutcomeKind::Executed,
             DispatchOutcome::Blocked { .. } => DispatchOutcomeKind::Blocked,
             DispatchOutcome::NoMatch => DispatchOutcomeKind::NoMatch,
             DispatchOutcome::AmbiguousRecipient { .. } => DispatchOutcomeKind::Ambiguous,
             DispatchOutcome::Error(_) => DispatchOutcomeKind::Error,
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+impl PttFeedbackEvent {
+    pub(crate) fn earcon(&self, enabled: bool) -> Option<crate::audio::SfxId> {
+        if enabled {
+            earcon_sfx_for_event(self)
+        } else {
+            None
         }
     }
 }
@@ -42,7 +55,8 @@ pub fn earcon_sfx_for_event(event: &PttFeedbackEvent) -> Option<crate::audio::Sf
     match event {
         PttFeedbackEvent::RecognitionPartial { .. } => None,
         PttFeedbackEvent::DispatchResult { outcome_kind } => match outcome_kind {
-            DispatchOutcomeKind::Dispatched => Some(SfxId::EarconConfirmed),
+            DispatchOutcomeKind::Queued => None,
+            DispatchOutcomeKind::Executed => Some(SfxId::EarconConfirmed),
             DispatchOutcomeKind::Blocked => Some(SfxId::EarconBlocked),
             DispatchOutcomeKind::NoMatch
             | DispatchOutcomeKind::Ambiguous
@@ -62,12 +76,18 @@ mod tests {
 
     #[test]
     fn dispatch_outcome_kind_from_all_variants() {
-        let dispatched = DispatchOutcome::Dispatched {
+        assert_eq!(
+            DispatchOutcomeKind::from(&DispatchOutcome::Queued {
+                intent_id: "TEST".into()
+            }),
+            DispatchOutcomeKind::Queued
+        );
+        let executed = DispatchOutcome::Executed {
             intent_id: "TEST".to_string(),
         };
         assert!(matches!(
-            DispatchOutcomeKind::from(&dispatched),
-            DispatchOutcomeKind::Dispatched
+            DispatchOutcomeKind::from(&executed),
+            DispatchOutcomeKind::Executed
         ));
 
         let blocked = DispatchOutcome::Blocked {
@@ -109,9 +129,9 @@ mod tests {
     }
 
     #[test]
-    fn dispatch_dispatched_maps_to_earcon_confirmed() {
+    fn dispatch_executed_maps_to_earcon_confirmed() {
         let event = PttFeedbackEvent::DispatchResult {
-            outcome_kind: DispatchOutcomeKind::Dispatched,
+            outcome_kind: DispatchOutcomeKind::Executed,
         };
         assert_eq!(earcon_sfx_for_event(&event), Some(SfxId::EarconConfirmed));
     }

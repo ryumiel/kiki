@@ -11,6 +11,7 @@ use tokio::sync::RwLock;
 use super::dispatch::{dispatch_tool_request, IntentExecutor};
 use super::structured_payload::build_dispatch_payload;
 use super::RecognitionResult;
+use kiki_core::contracts::ToolOutcome;
 use kiki_core::world_model_types::RadioContext;
 
 pub use kiki_core::world_model_types::ValidationContextProvider;
@@ -149,19 +150,19 @@ impl PttDispatcher {
                 );
                 drop(runtime);
 
-                if outcome.executed {
-                    log::info!("PttDispatcher: dispatched {}", intent_id);
-                    DispatchOutcome::Dispatched {
-                        intent_id: intent_id.clone(),
-                    }
-                } else {
-                    let blocked_reason = outcome
-                        .blocked_reason
-                        .unwrap_or_else(|| "unknown".to_string());
-                    log::warn!("PttDispatcher: blocked {} ({})", intent_id, blocked_reason);
-                    DispatchOutcome::Blocked {
-                        intent_id: intent_id.clone(),
-                        blocked_reason,
+                let intent_id = outcome.intent_id;
+                match outcome.outcome {
+                    ToolOutcome::Queued => DispatchOutcome::Queued { intent_id },
+                    ToolOutcome::Executed => DispatchOutcome::Executed { intent_id },
+                    ToolOutcome::Blocked => {
+                        let blocked_reason = outcome
+                            .blocked_reason
+                            .unwrap_or_else(|| "unknown".to_string());
+                        log::warn!("PttDispatcher: blocked {} ({})", intent_id, blocked_reason);
+                        DispatchOutcome::Blocked {
+                            intent_id,
+                            blocked_reason,
+                        }
                     }
                 }
             }
@@ -181,8 +182,10 @@ impl PttDispatcher {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub enum DispatchOutcome {
-    /// Tool request was admitted or synchronously completed; not a DCS receipt.
-    Dispatched { intent_id: String },
+    /// Core admitted the request to its queue. Completion is unknown.
+    Queued { intent_id: String },
+    /// Core reported synchronous completion.
+    Executed { intent_id: String },
     /// Recognition matched an intent but execution was blocked (e.g. validation
     /// rejected the request). Carries the intent and the blocking reason.
     Blocked {
@@ -331,7 +334,7 @@ mod tests {
                 .await;
             assert_eq!(
                 outcome,
-                DispatchOutcome::Dispatched {
+                DispatchOutcome::Executed {
                     intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string()
                 }
             );
@@ -419,7 +422,7 @@ mod tests {
 
             assert_eq!(
                 outcome,
-                DispatchOutcome::Dispatched {
+                DispatchOutcome::Executed {
                     intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string()
                 }
             );
@@ -461,7 +464,7 @@ mod tests {
 
             assert_eq!(
                 outcome,
-                DispatchOutcome::Dispatched {
+                DispatchOutcome::Executed {
                     intent_id: "COMMS.SET_FREQUENCY".to_string()
                 }
             );
@@ -522,7 +525,7 @@ mod tests {
 
             assert_eq!(
                 outcome,
-                DispatchOutcome::Dispatched {
+                DispatchOutcome::Executed {
                     intent_id: "COMMS.TANKER_INTENT_TO_REFUEL".to_string()
                 }
             );

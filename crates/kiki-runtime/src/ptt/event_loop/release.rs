@@ -51,7 +51,9 @@ fn emit_voice_session_channel_events(
         .unwrap_or_else(|| "unknown".to_string());
 
     match outcome {
-        DispatchOutcome::Dispatched { intent_id } | DispatchOutcome::Blocked { intent_id, .. } => {
+        DispatchOutcome::Queued { intent_id }
+        | DispatchOutcome::Executed { intent_id }
+        | DispatchOutcome::Blocked { intent_id, .. } => {
             let trace_id = session_id_from_result(result);
             ctx.session_event_coordinator.emit_voice_session_final(
                 session_id,
@@ -360,6 +362,179 @@ mod tests {
     use super::super::press::handle_pressed;
     use super::super::test_support::{make_dispatcher, make_test_context, setup_comms_for_jester};
     use super::*;
+    use kiki_core::contracts::{ToolOutcome, ToolRequest, ToolResponse};
+    use std::sync::Arc;
+    use tokio::sync::RwLock;
+
+    struct FakeExecutor {
+        outcome: Option<ToolOutcome>,
+        executed: bool,
+    }
+
+    impl kiki_speech::dispatch::IntentExecutor for FakeExecutor {
+        fn execute(
+            &mut self,
+            _: &kiki_core::world_model_types::ToolValidationContext,
+            request: ToolRequest,
+            _: Option<kiki_core::routing::CommAudience>,
+        ) -> ToolResponse {
+            ToolResponse {
+                version: CONTRACT_VERSION.into(),
+                outcome: self.outcome.clone(),
+                executed: self.executed,
+                blocked_reason: (!self.executed
+                    || matches!(self.outcome, Some(ToolOutcome::Blocked)))
+                .then(|| "NOT_READY".into()),
+                trace_id: request.trace_id,
+                timestamp: None,
+                suggestions: None,
+            }
+        }
+    }
+
+    fn recognition(trace: Option<&str>) -> RecognitionResult {
+        RecognitionResult::Dispatched {
+            intent_id: "TEST".into(),
+            raw_transcript: "test".into(),
+            session_id: trace.map(str::to_owned),
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_untraced_dispatches_keep_each_result_and_never_flush_a_fallback_trace() {
+        use DispatchOutcomeKind::{Blocked, Executed, Queued};
+        let (ctx, handles) = make_test_context();
+        let (radio, _) = resolve_release_radio_context(PttTxSlot::TX1, &ctx.world_model)
+            .await
+            .unwrap();
+        let executor = Arc::new(RwLock::new(FakeExecutor {
+            outcome: None,
+            executed: false,
+        }));
+        let dispatcher = PttDispatcher::new(executor.clone(), ctx.world_model.clone(), "test");
+        ctx.session_event_coordinator
+            .queue_action_completed("fallback", "TEST");
+        let result = recognition(None);
+        for (outcome, executed, expected, sound) in [
+            (Some(ToolOutcome::Queued), true, Queued, None),
+            (
+                Some(ToolOutcome::Executed),
+                true,
+                Executed,
+                Some(SfxId::EarconConfirmed),
+            ),
+            (
+                Some(ToolOutcome::Blocked),
+                false,
+                Blocked,
+                Some(SfxId::EarconBlocked),
+            ),
+            (
+                Some(ToolOutcome::Blocked),
+                true,
+                Blocked,
+                Some(SfxId::EarconBlocked),
+            ),
+            (None, true, Executed, Some(SfxId::EarconConfirmed)),
+            (None, false, Blocked, Some(SfxId::EarconBlocked)),
+        ] {
+            *executor.write().await = FakeExecutor { outcome, executed };
+            let dispatch = dispatcher.dispatch(&result, &radio).await;
+            if expected == Blocked {
+                assert_eq!(
+                    dispatch,
+                    DispatchOutcome::Blocked {
+                        intent_id: "TEST".into(),
+                        blocked_reason: "NOT_READY".into()
+                    }
+                );
+            }
+            let outcome_kind = DispatchOutcomeKind::from(&dispatch);
+            assert_eq!(outcome_kind, expected);
+            let event = PttFeedbackEvent::DispatchResult { outcome_kind };
+            assert_eq!(event.earcon(true), sound);
+            assert_eq!(event.earcon(false), None);
+            emit_voice_session_channel_events(&ctx, &result, &dispatch, &radio, Some("fallback"));
+        }
+        let events = handles.event_sink.events();
+        assert_eq!(events.len(), 6);
+        for (channel, payload) in events {
+            assert_eq!(channel, "voice-session");
+            assert_eq!(payload["kind"], "recognition_final");
+            assert_eq!(payload["intent_id"], "TEST");
+            assert!(payload["trace_id"].is_null());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn recognition_flushes_only_existing_core_evidence_for_its_trace() {
+        let (ctx, handles) = make_test_context();
+        let (radio, _) = resolve_release_radio_context(PttTxSlot::TX1, &ctx.world_model)
+            .await
+            .unwrap();
+        let coordinator = &ctx.session_event_coordinator;
+        coordinator.queue_action_completed("other", "TEST");
+        coordinator.queue_action_queued("q", "TEST");
+        coordinator.queue_action_completed("e", "TEST");
+        coordinator.queue_action_blocked("b", "TEST", "NOT_READY");
+        for (trace, dispatch, kind) in [
+            (
+                "q",
+                DispatchOutcome::Queued {
+                    intent_id: "TEST".into(),
+                },
+                "tool_queued",
+            ),
+            (
+                "e",
+                DispatchOutcome::Executed {
+                    intent_id: "TEST".into(),
+                },
+                "tool_completed",
+            ),
+            (
+                "b",
+                DispatchOutcome::Blocked {
+                    intent_id: "TEST".into(),
+                    blocked_reason: "NOT_READY".into(),
+                },
+                "tool_blocked",
+            ),
+        ] {
+            coordinator.register_voice_trace(trace, trace);
+            emit_voice_session_channel_events(
+                &ctx,
+                &recognition(Some(trace)),
+                &dispatch,
+                &radio,
+                None,
+            );
+            let events = handles.event_sink.events();
+            let pair = &events[events.len() - 2..];
+            assert_eq!(pair[0].0, "voice-session");
+            assert_eq!(pair[0].1["kind"], "recognition_final");
+            assert_eq!(pair[1].0, "action-outcome");
+            assert_eq!(pair[1].1["kind"], kind);
+            for (_, payload) in pair {
+                assert_eq!(payload["intent_id"], "TEST");
+                assert_eq!(payload["trace_id"], trace);
+                assert_eq!(payload["session_id"], trace);
+            }
+        }
+        emit_voice_session_channel_events(
+            &ctx,
+            &recognition(Some("alone")),
+            &DispatchOutcome::Queued {
+                intent_id: "TEST".into(),
+            },
+            &radio,
+            None,
+        );
+        tokio::time::advance(std::time::Duration::from_secs(3600)).await;
+        let events = handles.event_sink.events();
+        assert_eq!(events.len(), 7);
+        assert_eq!(events[6].1["kind"], "recognition_final");
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn release_without_prior_press_is_noop() {

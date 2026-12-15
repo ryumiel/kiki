@@ -429,22 +429,9 @@ pub fn emit_recognition_ux_events(
         .unwrap_or_else(|| "unknown".to_string());
 
     match outcome {
-        DispatchOutcome::Dispatched { intent_id } => {
-            sink.emit_ux_event(
-                "ux-event",
-                serde_json::to_value(RecognitionFinalPayload::new(
-                    &session_id,
-                    &raw_transcript,
-                    &recipient_class,
-                    Some(intent_id.clone()),
-                ))
-                .unwrap(),
-            );
-        }
-        DispatchOutcome::Blocked {
-            intent_id,
-            blocked_reason: _,
-        } => {
+        DispatchOutcome::Queued { intent_id }
+        | DispatchOutcome::Executed { intent_id }
+        | DispatchOutcome::Blocked { intent_id, .. } => {
             sink.emit_ux_event(
                 "ux-event",
                 serde_json::to_value(RecognitionFinalPayload::new(
