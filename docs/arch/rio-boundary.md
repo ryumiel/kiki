@@ -428,7 +428,7 @@ without changing IPC.
 | `sources` | `RegistrationCommand` → `SourceRef` or error | Own registration identity, revision, permissions and revocation. CLI and startup use the same checks. |
 | `memory` | `Lookup`, `Change` or `Sync` with source references and authority → versioned `Citation` values or `ChangeResult` | Own content versions, retrieval, local edits, recovery journal and Git synchronization. Keep local commit and explicit sync separately callable. |
 | `world` | Scoped observation → immutable `Snapshot` | Maintain publication identity, units, validity, continuity and shared extrapolation within publisher authority. |
-| `observer` | `Register`, `Cancel` or a snapshot → status and zero or more `Notice` values | Own conditions, baselines, alert lifetime and suppression. |
+| `observer` | `Register`, `Cancel` or a snapshot → status and zero or more `Notice` values | Own Rio-local conditions, their baselines, alert lifetime and suppression. |
 | `model/openai`, `model/grok` | Frozen `ModelRequest` → provider messages, response events and proposals | Encode approved context and tools, extract and serialize native IDs, track provider message order. |
 | `voice`, `text` | Capture and playback events → input and acknowledgements, or `TextTurn` → private `TextReply` | Voice owns media buffers and interruption. Text validates the caller's bounded input and returns only its result. |
 
@@ -442,7 +442,11 @@ values. Features never receive the service, import the loop or reach
 through it to mutate a sibling. Memory imports sources. Observer consumes
 world values. Neither imports media, text or model implementations.
 
-The common observation path feeds World Model once per accepted update.
+For observations authorized for Rio, the common path feeds World Model
+once per accepted update. The [DCS relay](../ipc/rio-voice-v3.md#dcs-core-relay)
+retains Core's data semantics and Integration's ownership of existing
+DCS conditions, evaluation and alert lifetime. Rio routes the resulting
+scoped notices without evaluating those conditions a second time.
 Utterance context, permitted queries and conditions use projections of
 the same snapshot and evidence. A synthetic producer can supply that
 snapshot directly to Observer and collect notices without a session.
@@ -467,7 +471,8 @@ still validate the target immediately before mutation.
 | --- | --- |
 | Revoke a grant or withdraw a citation after preparation, then repeat while model configuration blocks | Release the writer. The affected payload is sent **zero times** in both cases. Reusing the permit also fails. |
 | Cancel while guidance audio is playing | The loop retires pending execution. A later playback acknowledgement cannot start it. |
-| Cancel after dispatch, switch conversations or re-register the owner, then deliver a late result | Calls resolves the original ID. The loop settles only the old request. No replay, new response or transfer to the new owner occurs. |
+| Cancel after dispatch or switch conversations, then deliver a late result | Only the expected provider on the original authenticated connection with valid result authority can settle a still-pending call once. The loop attributes it solely to the original request, with no replay or new response. |
+| Replace or revoke the original connection and re-register the owner with the same IDs | Retire pending result authority. Reject late results from both the retired connection and its replacement for the old call. Neither can settle it or trigger a retry. |
 | Restore history, deliver a live record or reuse provider context after access narrows | Conversation checks current evidence and audience separately at each boundary. Keep order, omit inaccessible records and invalidate unsafe model context before reuse. |
 | Hand playback to another device and interrupt it | Voice preserves the confirmed offset, retires old buffers and stops the affected output. The loop rejects stale acknowledgements. A media change alone preserves conversation and Activity. |
 
