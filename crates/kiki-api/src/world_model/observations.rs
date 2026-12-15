@@ -31,6 +31,8 @@ impl ObservationTime {
 
 #[derive(Clone, Debug, Serialize)]
 struct Receipt {
+    #[serde(skip)]
+    instant: Instant,
     received_at_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     game_time: Option<GameTime>,
@@ -144,6 +146,17 @@ impl ObservationLedger {
             }
         }
         hash.finish()
+    }
+
+    pub(super) fn reference_instant(&self, source: &str, wall_ms: u64) -> Option<Instant> {
+        let receipt = self
+            .paths
+            .get(source)?
+            .current
+            .as_ref()?
+            .last
+            .get("reference")?;
+        (receipt.received_at_ms == wall_ms).then_some(receipt.instant)
     }
 
     pub fn registration(&self, source: &str) -> Option<&str> {
@@ -291,6 +304,7 @@ impl ObservationLedger {
             s.last.insert(
                 kind.into(),
                 Receipt {
+                    instant: at.instant,
                     received_at_ms: at.unix_ms(),
                     game_time,
                 },

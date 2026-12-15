@@ -156,6 +156,32 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 		if replaced.Deleted[name] != 3 || replaced.Rows[name].Broken != 4 || replaced.Rows[name].Changed != 4 {
 			t.Fatal(replaced.Deleted[name], replaced.Rows[name])
 		}
+		apply(worldSnapshot, "null")
+		for range 4 {
+			apply(worldDelta, "null")
+		}
+		full, _ := r.world.Read(0)
+		if len(full.Deleted) != 1024 {
+			t.Fatal(len(full.Deleted))
+		}
+		apply(worldSnapshot, "null")
+		apply(worldDelta, "null")
+		renewed, _ := r.world.Read(0)
+		if len(renewed.Deleted) != 256 || renewed.Deleted[worldmodel.Key{Field: "destination.name", Target: "route:4-0"}] != renewed.Version {
+			t.Fatal("lost replacement after renewal")
+		}
+		apply(worldSnapshot, "null")
+		apply(worldSnapshot, "null")
+		name.Target = "route:000" + strings.Repeat("z", 119)
+		recovering, _ := r.world.Read(0)
+		if recovering.Rows[name].Changed != 0 {
+			t.Fatal("premature return")
+		}
+		apply(worldDelta, "null")
+		current, _ := r.world.Read(0)
+		if current.Deleted[name] != current.Version || current.Rows[name].Broken != current.Version || current.Rows[coverage].Value != "false" {
+			t.Fatal("missing deletion across family pressure")
+		}
 		return
 	}
 	first := apply(worldSnapshot, "1200")

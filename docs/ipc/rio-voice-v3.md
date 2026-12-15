@@ -1324,6 +1324,10 @@ A source without a qualified capture supplies null with proof
 Apply deletions before rows, so a returning target can retain both events.
 For target removal list each affected targeted leaf. Keep at most 1,024 rows
 and 1,024 deletion keys per baseline under the existing line limit.
+Integration renews the baseline before a Delta would exceed the cumulative
+deletion limit. If a Snapshot interrupts pending deletions, it marks
+destination coverage incomplete and withholds destination members. The
+next paced Delta carries the deletions before restoring membership.
 Incomplete Snapshots and inconsistent batches suspend use. Rio sends
 `world_resync` for a fresh complete baseline. Independent readers retain
 their version cursor and replace their cut on a newer baseline.

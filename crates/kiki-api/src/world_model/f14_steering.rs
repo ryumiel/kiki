@@ -1062,8 +1062,8 @@ mod tests {
         use kiki_core::f14_display::TidSample;
         let (mut world, now) = setup();
         let base = ObservationTime {
-            wall: now.wall - Duration::from_secs(3),
-            instant: now.instant - Duration::from_secs(3),
+            wall: now.wall - Duration::from_millis(1100),
+            instant: now.instant - Duration::from_millis(1100),
         };
         let sample = |left: &str, right: &str| TidSample {
             available: true,
@@ -1115,6 +1115,19 @@ mod tests {
             if own {
                 assert_eq!(result["gs"]["value"], 303.0);
                 assert_eq!(result["gs"]["source"], "tid_cap");
+                let before = world.condition_samples().cap_speed_revision.unwrap();
+                let roller = ["RIO_TID_SRC_ROLLER".to_owned()];
+                world.observe_f14_bios(&controls(category, false), &roller, at(start, 950));
+                assert!(world.f14_steering_status_at(at(start, 960))["gs"].is_null());
+                world.observe_f14_bios(&values, &roller, at(start, 1000));
+                assert_eq!(
+                    world.f14_steering_status_at(at(start, 1010))["gs"]["value"],
+                    303.
+                );
+                assert_ne!(
+                    before,
+                    world.condition_samples().cap_speed_revision.unwrap()
+                );
             } else {
                 assert_eq!(result["wind_speed"]["value"], 27.0);
                 assert_eq!(result["wind_direction"]["value"], 135.0);

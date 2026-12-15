@@ -9,6 +9,7 @@ pub struct ConditionSamples {
     pub selected_at_ms: u64,
     pub panel_generation: u64,
     pub eta_continuity: u64,
+    pub cap_speed_revision: Option<u64>,
     pub destinations: Vec<DestinationSample>,
     /// Only these namespaces attest absence. Missing coverage never proves deletion.
     pub complete_families: Vec<(ReferenceSource, u64, u64)>,
@@ -22,6 +23,7 @@ pub struct DestinationSample {
     pub eta_minutes: Option<f64>,
     pub at_ms: u64,
     pub eta_at_ms: u64,
+    pub coordinate: Option<(&'static str, u64)>,
     pub generation: u64,
     pub incarnation: u64,
 }
@@ -88,6 +90,8 @@ impl WorldModel {
             selected_at_ms,
             panel_generation,
             eta_continuity: self.f14_steering.eta_continuity,
+            cap_speed_revision: (steering["gs"]["source"] == "tid_cap")
+                .then_some(self.f14_display.cap_revision),
             warnings: self.warning_samples(),
             ..Default::default()
         };
@@ -112,6 +116,7 @@ impl WorldModel {
                 eta_minutes: lua.and(d.eta_minutes),
                 at_ms,
                 eta_at_ms: at_ms.max(lua_ms),
+                coordinate: None,
                 generation,
                 incarnation: members[&d.id],
             }));
@@ -122,12 +127,22 @@ impl WorldModel {
             .into_iter()
             .filter(|d| d.id.starts_with("steer:") || d.id.starts_with("tacan:"))
         {
+            let point =
+                d.id.strip_prefix("steer:")
+                    .and_then(|slot| self.slot_evidence(slot));
+            let point_ms = point.map_or(0, |(_, _, at)| at);
+            let at_ms = if samples.selected.as_ref() == Some(&d.id) {
+                selected_at_ms
+            } else {
+                point_ms
+            };
             samples.destinations.push(DestinationSample {
                 id: d.id,
                 label: d.label,
                 eta_minutes: lua.and(d.eta_minutes),
-                at_ms: selected_at_ms,
-                eta_at_ms: selected_at_ms.max(lua_ms),
+                at_ms,
+                eta_at_ms: at_ms.max(lua_ms).max(point_ms),
+                coordinate: point.map(|(source, revision, _)| (source, revision)),
                 generation: panel_generation,
                 incarnation: 0,
             });

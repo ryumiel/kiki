@@ -49,6 +49,7 @@ struct TidObservation {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct F14DisplayState {
+    pub(super) cap_revision: u64,
     next_continuity: u64,
     binding: Option<Binding>,
     last_bios_receipt: Option<Instant>,
@@ -225,6 +226,9 @@ impl WorldModel {
                 &observation.sample,
                 observation.at.unix_ms(),
             );
+            if let Some(slot) = observation.classification.slot {
+                self.record_slot_receipt(slot, observation.at);
+            }
             self.observe_f14_entry_readout(
                 &observation.classification,
                 &observation.sample,
@@ -300,6 +304,14 @@ impl WorldModel {
         self.f14_display.last_bios_receipt = Some(at.instant);
         self.sampling_started.get_or_insert(at.instant);
         for name in updated_controls {
+            if matches!(name.as_str(), "RIO_CAP_CATRGORY" | "RIO_TID_SRC_ROLLER")
+                && self.f14_display.bios.get(name).is_none_or(|old| {
+                    Some(&old.raw) != values.get(name)
+                        || at.instant.saturating_duration_since(old.at.instant) > MAX_FIELD_AGE
+                })
+            {
+                self.f14_display.cap_revision += 1;
+            }
             if let Some((raw, value)) = values.get(name).and_then(|raw| {
                 number(raw)
                     .map(|value| (raw, value))
