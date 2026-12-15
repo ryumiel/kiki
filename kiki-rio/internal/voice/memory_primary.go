@@ -421,9 +421,7 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 		if bound && b.Load() == nil && !other.Disabled && !other.unavailable {
 			// Startup may reconcile before this registration initializes.
 			// Bind exactly the verified tip, never a later ref observation.
-			if tip == "" {
-				return errMemory
-			}
+			// An absent branch stays unreadable for this registration.
 			retained[b] = tip
 		}
 		if pin := retained[b]; pin != "" && pin != tip && !s.withdrawalTree(ctx, pin, w, "") {

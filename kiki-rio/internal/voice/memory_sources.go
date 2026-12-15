@@ -655,7 +655,8 @@ type memoryBinding struct {
 	atomic.Pointer[memoryBaseline]
 }
 
-// A nil baseline means unavailable. An empty commit means a verified unborn Primary.
+// A nil baseline means unavailable. An empty commit records a verified
+// missing branch. Only an unborn Primary can use it for a first save.
 type memoryBaseline struct{ commit, store string }
 
 func (s *memorySource) registrationTip(ctx context.Context) (string, error) {
