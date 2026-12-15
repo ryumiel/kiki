@@ -538,7 +538,10 @@ func (s *voiceService) expireMemoryActivity() {
 func memorySequence(seq uint8) string { return strconv.Itoa(int(seq)) }
 
 func (s *voiceService) rememberMemoryItem(g *generation, id string) {
-	scope := g.memoryContext
+	s.rememberScopedItem(g.memoryContext, id)
+}
+
+func (s *voiceService) rememberScopedItem(scope *memoryScope, id string) {
 	if scope != nil && scope.activity == "" && scope.guidance != nil && s.operation != nil {
 		if p, ok := s.operation.provider.(*realtimeProvider); ok {
 			p.rememberGeneralItem(id)

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 )
 
@@ -254,6 +255,18 @@ func TestInstructionsPausedGeneralCleanup(t *testing.T) {
 	s.shared.Open()
 	op.sharedID = s.shared.ID()
 	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	provider.rememberGeneralItem("timer-call")
+	provider.rememberDCSHistory("timer-call")
+	cleared := make(chan error, 1)
+	go func() { cleared <- provider.clearDCSHistory(ctx) }()
+	_, first, err := remote.Read(ctx)
+	if err != nil || !strings.Contains(string(first), "timer-call") {
+		t.Fatal(err, string(first))
+	}
+	provider.dcsEditing.Load().ack <- struct{}{}
+	if err := awaitTestValue(t, ctx, cleared); err != nil {
+		t.Fatal(err)
+	}
 	s.rememberMemoryItem(&generation{memoryContext: &memoryScope{guidance: s.generalVersion}}, "general-answer")
 	s.applyInstructionDenials(&memoryRegistry{})
 	if s.operation != op || op.sharedID != s.shared.ID() || ctx.Err() != nil || !timer.Stop() {
@@ -274,5 +287,116 @@ func TestInstructionsPausedGeneralCleanup(t *testing.T) {
 	_, msg, err = remote.Read(ctx)
 	if err != nil || !strings.Contains(string(msg), "response.create") {
 		t.Fatal(err, string(msg))
+	}
+}
+
+func TestInstructionsRenewWhileClientSelected(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	owner := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})}}
+	def := &clientActivityDefinition{activityDefinition: activityDefinition{id: "flight_training"}, publication: &capabilityPublication{peer: owner}, driven: true}
+	client := &clientActivity{definition: def, incarnation: newConversationID(), ctx: ctx, cancel: cancel}
+	op := &voiceOperation{ctx: ctx, cancel: cancel, activityOwner: client}
+	s := &voiceService{ctx: ctx, operation: op, generalVersion: &instructionSet{refs: []instructionRef{guideRef}}, generalAdmitted: true}
+	s.shared.Open()
+	op.sharedID = s.shared.ID()
+	s.activities.client = client
+	sel := &s.activities.selection
+	if !sel.Start(def.id, activityCoreBinding{}) || !sel.Activate(def.id) {
+		t.Fatal("selection")
+	}
+	before := *sel
+	old := op.sharedID
+	s.applyInstructionDenials(&memoryRegistry{})
+	if s.activities.client != client || *sel != before || s.operation != op || !op.activityAuthorized() || op.sharedID == old || op.sharedID != s.shared.ID() {
+		t.Fatal("General withdrawal disturbed client ownership")
+	}
+}
+
+func TestInstructionsRestoreAcrossRenewal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, remote := instructionSocket(t, ctx)
+	p := &realtimeProvider{conn: client}
+	op := &voiceOperation{ctx: ctx, cancel: cancel, origin: &voiceAttachment{attachment: &attachment{shared: true}}}
+	op.setupCtx, op.stopSetup = context.WithCancel(ctx)
+	s := &voiceService{ctx: ctx, operation: op, config: serviceConfig{mode: "general"}, generalVersion: &instructionSet{refs: []instructionRef{guideRef}}, generalAdmitted: true}
+	defer func() { cancel(); s.workers.Wait() }()
+	s.shared.Open()
+	op.sharedID = s.shared.ID()
+	s.recordExchange(object{"type": "transcript", "speaker": "pilot", "text": "previous", "final": true}, nil, 1)
+	op.handoffPilotFinals = map[string]handoffFinal{"late": {generalExchange: 2}}
+	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	history := s.workingHistory(op)
+	if history.scope != nil || !strings.Contains(history.text, "previous") {
+		t.Fatal("missing pilot-only history")
+	}
+	if err := history.restore(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	_, frame, err := remote.Read(ctx)
+	if err != nil || !strings.Contains(string(frame), "rio-general-restore") {
+		t.Fatal(err, string(frame))
+	}
+	s.applyInstructionDenials(&memoryRegistry{})
+	s.receivePilotFinal(providerFact{kind: factPilotFinal, item: "late", text: "old"})
+	if len(s.shared.Snapshot()) != 0 {
+		t.Fatal("late handoff final crossed conversation boundary")
+	}
+	s.setupFinished(setupResult{operation: op, provider: p})
+	if op.provider != p {
+		t.Fatal("provider not adopted")
+	}
+	verifyInstructionCleanup(t, ctx, p, remote, "rio-general-restore")
+}
+
+func TestInstructionsTerminalDuringRegistryChange(t *testing.T) {
+	src := memoryStation(t, "station", "DCS")
+	grantInstructions(t, src, "dcs", guideRef)
+	r := memoryFixture(t, src)
+	set, err := r.loadInstructions(t.Context(), "dcs", []instructionRef{guideRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, remote := instructionSocket(t, ctx)
+	p := &realtimeProvider{conn: client}
+	scope := &memoryScope{registry: r, guidance: set, activity: "dcs"}
+	op := &voiceOperation{ctx: ctx, cancel: cancel, provider: p, memoryContext: scope}
+	g := &generation{token: 1, response: "old", memoryContext: scope, stop: func() {}}
+	s := &voiceService{ctx: ctx, operation: op, generation: g, memory: r, memoryScope: scope, guidance: set}
+	r.retired.Store(true)
+	if s.acceptProviderFact(providerFact{kind: factTerminal, token: 1, response: "old", terminalIDs: []string{"text-only"}}) || s.generation != nil || !scope.expired.Load() {
+		t.Fatal("stale response accepted")
+	}
+	s.acceptProviderFact(providerFact{kind: factPartDone, token: 1, response: "old", part: assistantPart{item: "late"}, historyOwner: scope})
+	defer func() { cancel(); s.workers.Wait() }()
+	s.launch(func() { _ = p.run(ctx, func(providerFact) bool { return true }) })
+	verifyInstructionCleanup(t, ctx, p, remote, "text-only", "late")
+}
+
+func verifyInstructionCleanup(t *testing.T, ctx context.Context, p *realtimeProvider, remote *websocket.Conn, ids ...string) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		done <- p.writeAction(ctx, providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 2}, dispatch: &providerDispatch{}})
+	}()
+	for _, id := range ids {
+		_, frame, err := remote.Read(ctx)
+		var msg object
+		if err != nil || json.Unmarshal(frame, &msg) != nil || msg["type"] != "conversation.item.delete" || msg["item_id"] != id {
+			t.Fatal(err, string(frame), id)
+		}
+		if err := writeJSONMessage(ctx, remote, object{"type": "conversation.item.deleted", "item_id": id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := awaitTestValue(t, ctx, done); err != nil {
+		t.Fatal(err)
+	}
+	_, frame, err := remote.Read(ctx)
+	if err != nil || !strings.Contains(string(frame), "response.create") {
+		t.Fatal(err, string(frame))
 	}
 }

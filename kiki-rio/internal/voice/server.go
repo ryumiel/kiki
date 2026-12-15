@@ -2014,6 +2014,10 @@ func (s *voiceService) setupFinished(e setupResult) {
 	op.provider = e.provider
 	if realtime, ok := e.provider.(*realtimeProvider); ok {
 		realtime.operationID = op.state.id
+		// General may have renewed between restoration and adoption.
+		if realtime.restoredConversation != "" && realtime.restoredConversation != op.sharedID {
+			realtime.clearGeneral.Store(true)
+		}
 	}
 	s.state = op.state
 	op.writes = make(chan providerAction, providerQueueSize)
@@ -3266,6 +3270,24 @@ func (s *voiceService) loseReason(reason string) {
 // Cleanup receipts complete a transport obligation even while model
 // delivery is fenced pending a policy reload.
 func (s *voiceService) acceptProviderFact(f providerFact) bool {
+	// Disposal follows the original response even after withdrawal has
+	// fenced delivery and discarded its generation.
+	scope := f.historyOwner
+	if g := s.generation; scope == nil && g != nil && g.token == f.token && g.response != "" && g.response == f.response {
+		scope = g.memoryContext
+	}
+	if scope != nil && scope.activity != "" && f.kind != factInvalid {
+		for _, id := range f.terminalIDs {
+			s.rememberScopedItem(scope, id)
+		}
+		if f.kind == factAssistantItem {
+			s.rememberScopedItem(scope, f.item)
+		}
+		s.rememberScopedItem(scope, f.part.item)
+		if f.tool != nil {
+			s.rememberScopedItem(scope, f.tool.ItemID)
+		}
+	}
 	switch f.kind {
 	case factCommitted, factCleared, factHistoryEdited, factHistoryRejected:
 		return true

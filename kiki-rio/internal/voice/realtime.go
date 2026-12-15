@@ -91,9 +91,10 @@ type realtimeProvider struct {
 	dcsHistory           []historyEdit
 	memoryHistoryPending atomic.Bool
 	clearGeneral         atomic.Bool
+	restoredConversation string   // written during setup, immutable after adoption
 	generalItems         []string // guarded by dcsHistoryMu
-	// Writer-owned, bounded by the operation's unique interruption edit keys.
-	interruptionDeletes     map[string]chan struct{}
+	// Writer-owned. Interruption and scope cleanup can own the same item.
+	deleteReceipts          map[string]<-chan struct{}
 	memoryOutputs           []string // Only the writer records successfully submitted Activity results.
 	relayReadHistoryPending atomic.Bool
 	dcsEditing              atomic.Pointer[realtimeDCSHistoryEdit]
@@ -104,6 +105,7 @@ type realtimeProvider struct {
 }
 
 type realtimeCreate struct {
+	historyOwner                  *memoryScope
 	memoryOffered, memoryFollowup bool
 	route                         realtimeTurnRoute
 	token                         uint64
@@ -313,6 +315,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	m := object{"event_id": inputEventID(a.providerActionID)}
 	create := realtimeCreate{route: route, token: a.turn,
 		dcsFirst: route != nil && a.tool == nil && a.clockResult == nil && a.rioResult == nil, followup: a.tool != nil}
+	if a.dispatch != nil && a.dispatch.inherited != nil && a.dispatch.inherited.activity != "" {
+		create.historyOwner = a.dispatch.inherited
+	}
 	if a.clockResult != nil {
 		create.clockResult = true
 		create.sequence = 2
@@ -707,6 +712,13 @@ func (p *realtimeProvider) settleResultHistory(route realtimeTurnRoute, tool cal
 	p.dcsHistory = slices.DeleteFunc(p.dcsHistory, func(edit historyEdit) bool { return edit.part.item == tool.ItemID })
 }
 
+func (p *realtimeProvider) trackDelete(item string, receipt <-chan struct{}) {
+	if p.deleteReceipts == nil {
+		p.deleteReceipts = make(map[string]<-chan struct{})
+	}
+	p.deleteReceipts[item] = receipt
+}
+
 func (p *realtimeProvider) clearDCSHistory(ctx context.Context) error {
 	p.dcsHistoryMu.Lock()
 	history := p.dcsHistory
@@ -715,7 +727,10 @@ func (p *realtimeProvider) clearDCSHistory(ctx context.Context) error {
 	for _, edit := range history {
 		// An interruption may already have submitted this exact delete.
 		// Reuse its receipt even when expiry races the acknowledgement.
-		if ack := p.interruptionDeletes[edit.part.item]; edit.kind == providerDelete && ack != nil {
+		if ack, submitted := p.deleteReceipts[edit.part.item]; edit.kind == providerDelete && submitted {
+			if ack == nil {
+				continue
+			} // Already acknowledged by the writer.
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -736,6 +751,9 @@ func (p *realtimeProvider) clearDCSHistory(ctx context.Context) error {
 			case <-ctx.Done():
 				err = ctx.Err()
 			case <-pending.ack:
+				if edit.kind == providerDelete {
+					p.trackDelete(edit.part.item, nil)
+				}
 			}
 		}
 		p.dcsEditing.Store(nil)
@@ -829,10 +847,7 @@ func (p *realtimeProvider) writeInterruption(ctx context.Context, a providerActi
 		return context.DeadlineExceeded
 	}
 	if binding.deleted != nil {
-		if p.interruptionDeletes == nil {
-			p.interruptionDeletes = make(map[string]chan struct{})
-		}
-		p.interruptionDeletes[a.edit.part.item] = binding.deleted
+		p.trackDelete(a.edit.part.item, binding.deleted)
 	}
 	p.edits.Store(&edits)
 	p.editMu.Unlock()
@@ -1638,6 +1653,9 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			case factPCM, factPartDone:
 				endAssistantItems[fact.part.item] = struct{}{}
 			}
+		}
+		if fact.token != 0 && fact.token == create.token {
+			fact.historyOwner = create.historyOwner
 		}
 		if fact.kind != 0 && !emit(fact) {
 			return ctx.Err()

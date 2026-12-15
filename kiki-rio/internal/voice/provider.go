@@ -37,7 +37,8 @@ type providerFact struct {
 	program     *savedProgramProposal
 	reliableASR bool
 
-	terminalIDs []string
+	terminalIDs  []string
+	historyOwner *memoryScope
 }
 
 type providerFactKind uint8
