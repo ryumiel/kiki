@@ -553,7 +553,7 @@ export function ClientView({
             playback.operation_active &&
             playback.conversation_mode === "general" && (
               <CharacterPlayer
-                interrupting={pressing || playback.ptt_pressed}
+                interrupting={pressing || !!client?.ptt_pressed}
                 key={JSON.stringify([
                   transcriptSource,
                   playback.shared_conversation_id,

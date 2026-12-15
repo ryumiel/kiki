@@ -2170,6 +2170,7 @@ describe("deployment composition", () => {
         if (command === "read_native_state") return { ...state };
         if (command === "client_owned_effect") {
           effects.push(args.request);
+          state.ptt_pressed = args.request.action === "begin";
           return args.request.action === "reserve" ? { token: "held" } : null;
         }
         if (command === "client_character") {
@@ -2218,10 +2219,16 @@ describe("deployment composition", () => {
       await waitFor(() =>
         expect(effects).toContainEqual({ action: "begin", token: "held" }),
       );
+      await waitFor(() => expect(ptt).toHaveAttribute("aria-pressed", "true"));
+      expect(video).toHaveProperty("muted", true);
       fireEvent.blur(window);
       await waitFor(() =>
         expect(effects).toContainEqual({ action: "cleanup", token: "held" }),
       );
+      await waitFor(() => expect(identity).toBeUndefined());
+      const releasedAt = observationCalls.length;
+      await waitFor(() => expect(video).toHaveProperty("muted", false));
+      expect(observationCalls).toHaveLength(releasedAt);
       fireEvent.focus(window);
       await waitFor(() => expect(ptt).toBeEnabled());
       expect(effects.map((e) => e.action)).toEqual([
