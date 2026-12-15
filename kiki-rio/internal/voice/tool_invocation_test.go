@@ -2,6 +2,7 @@ package voice
 
 import (
 	"encoding/json"
+	"strconv"
 	"testing"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
@@ -174,8 +175,21 @@ func TestReusedReadIDAcrossAdapters(t *testing.T) {
 		if !rememberGrokDCSTerminal(owners, nil, &old) || interrupted.finishDCS(rawCancelled, nil, nil, &cancelled) != nil || !cancelled.cancelled || !rememberGrokDCSTerminal(owners, nil, &cancelled) {
 			t.Fatal("missing cancelled item ownership")
 		}
+		// Grok can also omit output, leaving no confirmed owner for a delayed packet.
+		var omitted grokResponse
+		unconfirmed := []byte(`{"item_id":"omitted","call_id":"same","name":"clock_alias","arguments":"{}"}`)
+		if err := omitted.tools.observeArguments(unconfirmed, false, registry, owners, "omitted-response", false); err != nil {
+			t.Fatal(err)
+		}
+		noOutput := providerFact{response: "omitted-response"}
+		if err := omitted.finishDCS([]byte(`{"response":{"status":"cancelled"}}`), nil, nil, &noOutput); err != nil || !noOutput.cancelled || !rememberGrokDCSTerminal(owners, nil, &noOutput) {
+			t.Fatalf("cancel without output: %v", err)
+		}
+		if omitted.tools.provisional != nil || noOutput.tool != nil {
+			t.Fatal("cancelled response retained an unconfirmed call")
+		}
 		var events grokToolEvents
-		for _, item := range []string{"old-item", "cancelled-item", "new-item", "old-item", "cancelled-item"} {
+		for _, item := range []string{"old-item", "cancelled-item", "omitted", "new-item", "old-item", "cancelled-item", "omitted"} {
 			raw, _ := json.Marshal(object{"item_id": item, "call_id": "same", "name": "clock_alias", "arguments": "{}"})
 			if err := events.observeArguments(raw, false, registry, owners, "new", false); err != nil {
 				t.Fatal(err)
@@ -190,6 +204,15 @@ func TestReusedReadIDAcrossAdapters(t *testing.T) {
 		if err != nil || call == nil || call.ItemID != "new-item" || call.Name != "clock_alias" {
 			t.Fatalf("new item lost: %v, %v", call, err)
 		}
+		if events.provisional != nil || !registry.Register(3, "new", call, false) {
+			t.Fatal("terminal did not settle the current item")
+		}
+		if err := json.Unmarshal(terminal, &media); err != nil {
+			t.Fatal(err)
+		}
+		if duplicate, err := events.terminalCall(terminal, &media); err == nil || duplicate != nil {
+			t.Fatal("duplicate terminal produced another invocation")
+		}
 	})
 	t.Run("registered alias", func(t *testing.T) {
 		turn := &dcsTurn{base: &baseDefinition{primitives: map[string]string{"clock_alias": "device_clock", "timer_alias": "elapsed_timer_start"}}}
@@ -201,4 +224,21 @@ func TestReusedReadIDAcrossAdapters(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestGrokProvisionalItemLimit(t *testing.T) {
+	var events grokToolEvents
+	registry := calls.NewRegistry("op", 1)
+	observe := func(i int, args string) error {
+		raw, _ := json.Marshal(object{"item_id": "i" + strconv.Itoa(i), "call_id": "same", "name": "clock_alias", "arguments": args})
+		return events.observeArguments(raw, false, registry, nil, "response", false)
+	}
+	for i := 0; i < maxProvisionalGrokItems; i++ {
+		if err := observe(i, "{}"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if observe(0, "{}") != nil || observe(0, "different") == nil || observe(maxProvisionalGrokItems, "{}") == nil || len(events.provisional) != maxProvisionalGrokItems {
+		t.Fatal("duplicate, conflicting, or excess arguments mishandled")
+	}
 }

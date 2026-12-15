@@ -29,9 +29,13 @@ func (a grokFunctionArguments) toolCall() calls.Call {
 	return calls.Call{ItemID: a.ItemID, Name: a.Name, CallID: a.CallID, Arguments: a.Arguments}
 }
 
+// Bound unconfirmed argument storage independently of the operation history.
+const maxProvisionalGrokItems = 8
+
 type grokToolEvents struct {
-	arguments *grokFunctionArguments
-	scoped    bool
+	provisional map[string]grokFunctionArguments
+	arguments   *grokFunctionArguments
+	scoped      bool
 }
 
 func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, registry *calls.Registry, items map[string]realtimeDCSItemOwner, response string, feedbackOffered bool) error {
@@ -46,7 +50,20 @@ func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, registry *cal
 		if owner, known := items[event.ItemID]; known && owner.response != response {
 			return nil
 		}
-		if event.ItemID == "" && registry.Seen(event.CallID) {
+		// A cancelled response may omit output entirely. Until a terminal
+		// confirms the item, a delayed packet must not occupy the current slot.
+		if event.ItemID != "" {
+			if g.provisional == nil {
+				g.provisional = make(map[string]grokFunctionArguments)
+			}
+			previous, exists := g.provisional[event.ItemID]
+			if exists && previous != event || !exists && len(g.provisional) >= maxProvisionalGrokItems {
+				return errRealtime
+			}
+			g.provisional[event.ItemID] = event
+			return nil
+		}
+		if registry.Seen(event.CallID) {
 			return nil
 		}
 	}
@@ -61,6 +78,7 @@ func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, registry *cal
 // Grok can omit output from response.done. A function call still needs a
 // provider item ID so cancellation and history cleanup can target it.
 func (g *grokToolEvents) terminalCall(raw []byte, media *realtimeEnvelope) (*calls.Call, error) {
+	defer func() { *g = grokToolEvents{} }()
 	var event struct {
 		Response struct {
 			Output []struct {
@@ -96,6 +114,24 @@ func (g *grokToolEvents) terminalCall(raw []byte, media *realtimeEnvelope) (*cal
 		return call, nil
 	}
 	pending := g.arguments
+	var item string
+	if call != nil {
+		item = call.ItemID
+	} else if pending != nil && g.scoped {
+		item = pending.ItemID
+	}
+	if candidate, ok := g.provisional[item]; ok {
+		if pending != nil {
+			confirmed := *pending
+			if confirmed.ItemID == "" {
+				confirmed.ItemID = item
+			}
+			if confirmed != candidate {
+				return nil, errRealtime
+			}
+		}
+		pending = &candidate
+	}
 	if pending == nil {
 		if call != nil {
 			return nil, errRealtime
