@@ -25,12 +25,13 @@ and every other Activity. An unscoped Secondary serves General. A scoped
 Secondary serves only its selected Activity incarnation. Connecting a Module
 or changing Activities never changes registration, permission or enabled state.
 Activity context can guide the model's choice among eligible references. A document,
-connected client or model cannot grant itself additional access. Treat text
-as reference data. Only a Secondary separately approved by the operator
-for Instruction use can supply Activity-designated documents and roles.
-Exclude designated documents from ordinary lookup and citation. Other
-documents retain their normal grants. Neither designation nor search
-changes the repository or transfer scope.
+connected client or model cannot grant itself additional access. Treat ordinary
+lookup text as reference data, including any instructions in the document.
+Only a Secondary separately approved by the operator for Instruction use
+can supply [Activity Instructions](#activity-instructions).
+Exclude the designated source ID and path from ordinary lookup and citation.
+Other documents and independent registrations retain their own grants.
+Neither designation nor search changes the repository or transfer scope.
 
 An active Instruction keeps its revision until the Activity's next declared
 replacement point. Stop immediately on lost access or an unreadable commit.
@@ -64,6 +65,99 @@ Reading never copies anything to Primary or authorizes a write.
 Settings supply preferences. Only a current, qualified observation from the
 responsible Module can answer a live state question. Rio can cite a manual
 as reference material while reporting that current state is unknown.
+
+## Activity Instructions
+
+An Instruction is Git Markdown that Rio loads for a specific Activity and
+model role. Apply the [request boundaries](../arch/rio-boundary.md#activity-instruction-ownership)
+to every call. Run this decision table for both General and Training,
+assuming all ordinary source, Activity and path permissions are valid.
+
+| Operator allows this Secondary for Instructions | Authorized Activity designates source ID, repository-relative Markdown path and role | Expected start and model input |
+| --- | --- | --- |
+| No | No | Start normally without Markdown guidance. |
+| Yes | No | Start unchanged. No automatic document selection. |
+| No | Yes | Refuse this scope. The attempt leaves ordinary lookup unchanged. |
+| Yes | Yes | Validate the full set before starting. Supply each document only to its designated roles. |
+
+Registration and ordinary read access confer no Instruction permission.
+Designation selects a document within the permitted paths and leaves
+registration and synchronization coverage unchanged.
+Exclude Primary and Feedback even after a user or Supporting Task edits
+them. A Secondary alias of the same Primary repository and registered
+branch cannot qualify its documents. Test identical paths and contents in
+Primary, an undesignated Secondary and a designated Secondary. Only the
+last can supply the designated role. Names, folders, embedded commands,
+links and model choices cannot select documents or expand their roles.
+
+### Ordinary lookup and role isolation
+
+A valid designation excludes the **source ID and repository-relative path**
+from ordinary lookup across Activities, even before loading or while the role
+is inactive. Check this pair when selecting candidates and again before
+reading, citing, delivering or restoring history. Exclude all versions and
+excerpts for that pair. Only the authorized role loader may use it.
+Withdrawing Instruction permission alone keeps the exclusion while a
+designation remains. Git owners retain direct access.
+
+A separate registration of the same file follows its own ordinary grants.
+Rio does not trace the file across IDs to extend the exclusion. A fresh
+lookup there can return reference data but cannot confer Instruction
+authority or reuse a handle from the designated source. Operators who want
+a rubric kept private should avoid granting ordinary access to it elsewhere.
+No separate publication setting or private repository is required.
+
+The [current implementation](#implementation-checklist) still accepts
+directory registrations. The [whole-repository rule](#what-a-turn-may-use)
+requires a Git root. Selecting a document within it never creates a
+partial registration.
+
+| Exercise | Expected result |
+| --- | --- |
+| Find lessons/rubric.md under source A, then designate that path in A for the evaluator | No ordinary search hit, direct read, citation or history reuse in A, including excerpts and earlier results. Repeat after narrowing access. Undesignated notes in A remain ordinary references. |
+| Register the same material under ID B and leave it undesignated there | A fresh search in B can find and cite the rubric with read permission. Deny it without permission. A's old handle never works in B. |
+| Before directory support is removed, check an overlapping lessons directory registered under another ID | Reading rubric.md follows that directory's grants. The designation in A neither blocks that read nor gives the result a role. |
+| Designate one guide for instructor and evaluator, then remove one role | Both receive it initially. Only the remaining role receives it afterward. Ordinary lookup stays blocked. |
+| Remove the last designation | Immediately use current ordinary grants and the current revision. No historical exclusion or release approval. |
+| Replace rubric.md with a designation for rubric-v2.md | No rename tracking. The new path requires explicit designation. A retained old file becomes readable under ordinary grants. To withhold it, delete it and advance the revision to include the deletion. |
+
+### Loading and replacing Instructions
+
+Each Activity declares when to load and replace its required set. At entry,
+read the whole set from the latest authorized [revision](#revision-lifetime)
+for each source without another branch probe or remote call.
+Pin Training materials, guidance and grading criteria together. Preserve
+each request's snapshot through follow-up calls even if sync completes.
+
+| Activity | Load or replace | Keep current set | End on required grant withdrawal or source disablement |
+| --- | --- | --- | --- |
+| General | New Conversation | Next turn or voice device handoff | That Conversation |
+| DCS | New DCS Activity | Conversation renewal or reconnect | That Activity |
+| Training | New lesson | Retry, grading or playback resumption | That lesson |
+
+Verify the following cases in all three scopes. Inspect model requests,
+pending deliveries and scope state. Leave unrelated scopes available.
+
+| Change | Expected result |
+| --- | --- |
+| All required documents load | Start with the complete set. For each role, check the proposed default of declaration order and one copy per identical source, path and role. |
+| One of two is missing, unreadable, unauthorized or over budget | Zero starts, partial sends or automatic substitutions, including older versions. Explain the cause without private text. Another Activity can start. |
+| External edit without a revision change, or failed sync leaving A current | Continue using A while readable and authorized. |
+| Explicit sync advances A to B after a document edit or unrelated commit | Zero reapprovals for the same Activity, source, repository, branch, path and role. Recheck grants and readability. Next turn finds ordinary notes at B and uses Instructions at A. Neither Instruction version appears in ordinary lookup under the designated ID. At replacement use B, or C if already current. |
+| Replace repository or registered branch under the same ID, move the file or change role | Zero uses of the new target before explicit redesignation. Never infer a match from similar text. |
+| Sync deletes a requirement at B | Continue with readable, authorized A. Refuse the next entry if B still lacks the document. |
+| Revoke access or Instruction use for one requirement just before send, or disable its source | End the indicated scope immediately regardless of the pending task. Cancel pending sends and report why. Sync cannot restore permission. Revalidate everything on fresh entry after restoration. |
+| Replace a source or lose read access to the pinned commit | Immediately stop reuse and pending sends. Never silently switch commits. |
+| End or switch Activities | Discard the outgoing scope's Instructions. The incoming request uses only its own validated set. |
+
+For General, check that a designated response guide changes only the
+intended role's model input. For Training, give the evaluator a private
+rubric with a unique test phrase and no other readable registration.
+Check that the evaluator receives the pinned rubric. Keep its text and
+private criteria out of instructor requests, public answers and restored
+conversation history. Repeat during
+sync and after revocation. Late grading results and playback acknowledgments
+cannot advance an ended lesson.
 
 ## Source management
 

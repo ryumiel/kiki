@@ -103,6 +103,23 @@ that record. Rio rejects General definitions containing preference tokens
 or instructions. See [retired preference storage](../tools/kiki-cli-memory.md)
 for how existing files are handled.
 
+### Activity Instruction ownership
+
+The intended [Activity Instruction rules](../specs/rio-memory-sources.md#activity-instructions)
+add role guidance at request assembly. Existing
+[General registration](../ipc/rio-voice-v3.md) still requires empty
+instructions. The Frontend continues to publish bindings and the output
+profile. Rio's internal General definition selects its documents and roles.
+This transition requires no client-supplied Markdown or wire change.
+
+| Decision | Owner and boundary |
+| --- | --- |
+| Admit a source | The operator explicitly allows a Git Secondary. Rio excludes the designated source ID and document path from ordinary Memory lookup. Other registrations retain their own grants. |
+| Select and load | The authorized Activity definition supplies source ID, path, role and replacement point. Rio validates the complete pinned set or refuses entry. Training owns lesson and evaluator policy. |
+| Assemble a request | Rio preserves common policy and the admitted definition, adds only the role's guidance in declared order and keeps Activity context, observations and ordinary references as data. Provider adapters preserve that separation on continuations. |
+| Authorize an effect | Rio still checks the current user request, Activity and capabilities. Guidance can shape style and teaching. It cannot select Activities, grant access, expose or run tools, authorize Memory changes or Git transfers, finalize grades or advance stages. |
+| Retire a scope | Rio stops pending delivery and uses the existing termination path on withdrawal. Ending DCS discards its condition watches and unspoken alerts. Timers retain their own lifetime. Activity end alone does not end a mission or Rio voice job. |
+
 ## Conversation and media providers
 
 Voice setup establishes provider transport and audio settings with empty
