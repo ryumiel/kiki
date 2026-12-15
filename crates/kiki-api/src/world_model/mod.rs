@@ -12,6 +12,7 @@ mod f14_steering;
 mod mission_reference;
 mod mission_timers;
 mod navigation;
+pub use navigation::QueryNavigationEvidence;
 mod note_observations;
 pub mod observations;
 mod recipients;
@@ -587,9 +588,29 @@ impl WorldModel {
                 .is_some_and(|source| source.connected && !source.stale && !source.realtime_stale())
     }
 
+    fn ownship_query_state(&self) -> (bool, bool) {
+        if !self.producer_context_enabled || !self.context.player_available() {
+            return (false, false);
+        }
+        let Some(source) = self.sources.get(SOURCE_DCS_LUA) else {
+            return (false, false);
+        };
+        if !source.connected {
+            return (false, false);
+        }
+        let stale = source.stale || source.realtime_stale();
+        let observed = self.snapshot_v2.lua.ownship_position.is_some()
+            || self.snapshot_v2.lua.magnetic_heading_deg.is_some();
+        (!stale, stale && source.last_seen_at.is_some() && observed)
+    }
+
     /// Caller holds the WorldModel read lock and checks the full player Binding.
     pub fn ownship_context_data(&self) -> serde_json::Value {
-        let (position, heading) = if self.ownship_source_current() {
+        self.ownship_context_data_current(self.ownship_source_current())
+    }
+
+    fn ownship_context_data_current(&self, current: bool) -> serde_json::Value {
+        let (position, heading) = if current {
             (
                 self.snapshot_v2.lua.ownship_position,
                 self.snapshot_v2.lua.magnetic_heading_deg,
@@ -608,6 +629,11 @@ impl WorldModel {
             "references": [],
             "geometry": []
         })
+    }
+
+    pub fn ownship_context_qualified(&self) -> (serde_json::Value, bool) {
+        let (current, expired) = self.ownship_query_state();
+        (self.ownship_context_data_current(current), expired)
     }
 
     pub fn update_from_vaicom(&mut self, snapshot: &VaicomSnapshot) {
@@ -954,15 +980,29 @@ impl WorldModel {
             } else {
                 0
             };
-            tokens.insert(
-                source.source_id.clone(),
-                format!(
-                    "{generation}:{}:{}:{reference}:{:x}",
-                    source.connected,
-                    source.stale,
-                    self.observations.validity_marker(&source.source_id)
-                ),
+            let mut token = format!(
+                "{generation}:{}:{}:{reference}:{:x}",
+                source.connected,
+                source.stale,
+                self.observations.validity_marker(&source.source_id)
             );
+            if source.source_id == SOURCE_DCS_LUA {
+                token.push_str(&format!(
+                    ":{}",
+                    self.sources
+                        .get(SOURCE_DCS_LUA)
+                        .is_some_and(|s| s.connected)
+                ));
+            } else if matches!(
+                source.source_id.as_str(),
+                "ownship_route" | "own_coalition_bullseye" | "terrain_airfield"
+            ) {
+                token.push_str(&format!(
+                    ":{}",
+                    self.navigation_source_eligible(&source.source_id)
+                ));
+            }
+            tokens.insert(source.source_id.clone(), token);
         }
         let checklist_revision = self
             .context

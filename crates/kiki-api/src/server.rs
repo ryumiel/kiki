@@ -434,11 +434,22 @@ pub fn query_context(
     model: &WorldModel,
     request: kiki_core::mission_context::QueryRequest,
 ) -> kiki_core::mission_context::QueryResult {
+    query_context_qualified(model, request).0
+}
+
+pub fn query_context_qualified(
+    model: &WorldModel,
+    request: kiki_core::mission_context::QueryRequest,
+) -> (
+    kiki_core::mission_context::QueryResult,
+    crate::world_model::QueryNavigationEvidence,
+) {
+    let mut evidence = crate::world_model::QueryNavigationEvidence::default();
     if request.query["kind"] == "radio" {
-        return context_radio::history(model, request);
+        return (context_radio::history(model, request), evidence);
     }
     if request.query["kind"] == "mission" {
-        return model.mission_queries.query(model, &request);
+        return (model.mission_queries.query(model, &request), evidence);
     }
     let snapshot = model.context_snapshot();
     let mut result = context_error(snapshot.clone(), "http".into(), "invalid_request");
@@ -456,7 +467,8 @@ pub fn query_context(
             };
         if matches && request.query["kind"] == "navigation" && request.query["select"] == "ownship"
         {
-            let data = model.ownship_context_data();
+            let (data, expired) = model.ownship_context_qualified();
+            evidence.expired = expired;
             let position = data["ownship"]["position"].is_object();
             let heading = data["ownship"]["magnetic_heading_deg"].is_number();
             result.status = match (position, heading) {
@@ -477,7 +489,7 @@ pub fn query_context(
                     .push("DCS magnetic heading unavailable".into());
             }
             result.data = Some(data);
-            return result;
+            return (result, evidence);
         }
         if matches
             && request.query["kind"] == "navigation"
@@ -493,7 +505,7 @@ pub fn query_context(
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect();
-            return model.navigation_query(
+            return model.navigation_query_qualified(
                 request.query["select"].as_str().unwrap_or_default(),
                 &ids,
                 result.call_id,
@@ -511,7 +523,7 @@ pub fn query_context(
             model.query_cockpit(&mut result, &request.query);
         }
     }
-    result
+    (result, evidence)
 }
 
 fn context_query_status(result: &kiki_core::mission_context::QueryResult) -> StatusCode {

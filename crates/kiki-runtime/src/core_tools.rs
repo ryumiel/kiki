@@ -534,6 +534,89 @@ mod tests {
     use tokio::sync::{broadcast, mpsc};
 
     #[test]
+    fn navigation_observed_read_retires_selected_expiry_revocation_and_recovery() {
+        use kiki_core::navigation::ReferencePublication;
+        let (commands, _) = mpsc::channel(4);
+        let (overlay, _) = broadcast::channel(4);
+        let runtime = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        let mut world = kiki_api::world_model::WorldModel::default();
+        world.producer_context_enabled = true;
+        world.context.active("mission", Some("pilot"));
+        world.issue_navigation_registration("fixture".into());
+        let publication = ReferencePublication::decode(json!({"source":"terrain_airfield",
+            "available":true,"omitted_count":0,"limitations":[],"references":[]}))
+        .unwrap();
+        assert!(world.update_navigation_references(publication.clone(), "fixture"));
+        let request = json!({"capability_id":"query_navigation","read_only":true,
+            "arguments":{"select":"references","reference_ids":["airfield:999999"]}});
+        let read = |world: &kiki_api::world_model::WorldModel| {
+            let before = world.context_snapshot().observation_validity;
+            let result = run_observed_read(&runtime, world, &request).unwrap();
+            let after = world.context_snapshot().observation_validity;
+            let scopes = result["observation"]["scopes"].as_object().unwrap();
+            for (name, token) in scopes {
+                assert_eq!(token.as_str(), before.get(name).map(String::as_str));
+                assert_eq!(token.as_str(), after.get(name).map(String::as_str));
+            }
+            result
+        };
+        let current = read(&world);
+        assert_eq!(current["data"]["status"], "current");
+        let lua = world
+            .sources
+            .get_mut(kiki_api::world_model::SOURCE_DCS_LUA)
+            .unwrap();
+        lua.connected = true;
+        lua.stale = false;
+        lua.last_seen_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(60));
+        assert_eq!(
+            current["observation"]["scopes"],
+            read(&world)["observation"]["scopes"]
+        );
+        std::thread::sleep(std::time::Duration::from_millis(3100));
+        let expired = read(&world);
+        assert_eq!(expired["data"], json!({"status":"stale","data":{}}));
+        world.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
+            magnetic_heading_deg: Some(0.0),
+            ..Default::default()
+        });
+        let mixed = structured_reads::read(
+            &world,
+            "query_navigation",
+            &json!({
+                "select":"relative_geometry", "reference_ids":["airfield:999999"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(mixed["status"], "partial");
+        assert_eq!(mixed["data"]["ownship"]["magnetic_heading_deg"], 0.0);
+        assert!(mixed["data"].get("references").is_none());
+        assert_ne!(
+            current["observation"]["scopes"]["terrain_airfield"],
+            expired["observation"]["scopes"]["terrain_airfield"]
+        );
+        world.revoke_navigation_registration("fixture");
+        let revoked = read(&world);
+        assert_eq!(revoked["data"]["status"], "unavailable");
+        assert_ne!(
+            expired["observation"]["scopes"]["terrain_airfield"],
+            revoked["observation"]["scopes"]["terrain_airfield"]
+        );
+        world.issue_navigation_registration("replacement".into());
+        assert!(world.update_navigation_references(publication, "replacement"));
+        let recovered = read(&world);
+        assert_eq!(recovered["data"]["status"], "current");
+        assert_ne!(
+            revoked["observation"]["scopes"]["terrain_airfield"],
+            recovered["observation"]["scopes"]["terrain_airfield"]
+        );
+        assert_ne!(
+            current["observation"]["scopes"]["terrain_airfield"],
+            recovered["observation"]["scopes"]["terrain_airfield"]
+        );
+    }
+
+    #[test]
     fn ownship_and_flight_proofs_follow_field_availability() {
         use kiki_core::context_v2::{LuaSnapshot, OwnshipPosition};
         let (commands, _) = mpsc::channel(4);

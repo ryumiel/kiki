@@ -40,7 +40,12 @@ pub(super) fn clock(sample: Result<LuaSamples, &str>) -> Value {
     result(data, complete, false)
 }
 
-pub(super) fn page(page: QueryResult, args: &Value, verified_empty: bool) -> Option<Value> {
+pub(super) fn page(
+    page: QueryResult,
+    args: &Value,
+    verified_empty: bool,
+    expired: bool,
+) -> Option<Value> {
     if page.error.is_some() {
         return None;
     }
@@ -52,7 +57,9 @@ pub(super) fn page(page: QueryResult, args: &Value, verified_empty: bool) -> Opt
             .is_some_and(|data| data["kind"] == "navigation");
     match page.status.as_str() {
         "unavailable" if partial_geometry => {}
-        "unavailable" | "stale" => return Some(result(json!({}), false, page.status == "stale")),
+        "unavailable" | "stale" => {
+            return Some(result(json!({}), false, expired || page.status == "stale"))
+        }
         "ok" | "partial" | "no_match" => {}
         _ => return None,
     }
@@ -75,7 +82,7 @@ pub(super) fn page(page: QueryResult, args: &Value, verified_empty: bool) -> Opt
                 .as_array()
                 .filter(|rows| verified_empty || !rows.is_empty());
             if !observed && references.is_none() {
-                return Some(result(json!({}), false, false));
+                return Some(result(json!({}), false, expired));
             }
             data = json!({"kind":"navigation", "references":references,
                 "ownship":observed.then_some(own)});
@@ -282,7 +289,7 @@ mod tests {
     }
 
     fn page(input: QueryResult, args: &Value) -> Option<Value> {
-        super::page(input, args, false)
+        super::page(input, args, false, false)
     }
 
     #[test]

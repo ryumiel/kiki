@@ -68,51 +68,51 @@ pub(super) fn read(world: &WorldModel, name: &str, arguments: &Value) -> Option<
         return None;
     }
     let request: QueryRequest = serde_json::from_value(request).ok()?;
-    let page = kiki_api::server::query_context(world, request);
-    let verified_empty = name == "query_navigation"
-        && arguments["select"] == "relative_geometry"
-        && page.status == "unavailable"
-        && page.omitted_count == 0
-        && page
-            .data
-            .as_ref()
-            .is_some_and(|data| data["references"].as_array().is_some_and(Vec::is_empty))
-        && references_current(world, arguments["reference_ids"].as_array()?);
-    super::projection::page(page, arguments, verified_empty)
+    let (page, evidence) = kiki_api::server::query_context_qualified(world, request);
+    super::projection::page(page, arguments, evidence.verified_empty, evidence.expired)
 }
-
-// An unavailable calculation does not say whether the selected sources were read.
-// Inspect the same locked world, without issuing another query or parsing limitations.
-fn references_current(world: &WorldModel, ids: &[Value]) -> bool {
-    use kiki_core::navigation::ReferenceSource;
-    let families = [
-        ReferenceSource::OwnshipRoute,
-        ReferenceSource::OwnCoalitionBullseye,
-        ReferenceSource::TerrainAirfield,
-    ];
-    let snapshot = world.context_snapshot();
-    let current = |family: ReferenceSource| {
-        snapshot
-            .sources
-            .iter()
-            .any(|source| source.source_id == family.id() && source.connected && !source.stale)
-    };
-    if ids.is_empty() {
-        return families.into_iter().all(current);
-    }
-    ids.iter().all(|id| {
-        id.as_str().is_some_and(|id| {
-            families
-                .into_iter()
-                .any(|family| id.starts_with(family.prefix()) && current(family))
-        })
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use kiki_core::navigation::ReferencePublication;
+
+    #[test]
+    fn query_navigation_ownship_expiry_and_disconnect_have_distinct_proofs() {
+        let mut world = WorldModel::default();
+        world.producer_context_enabled = true;
+        world.context.active("mission", Some("pilot"));
+        let args = json!({"select":"ownship", "reference_ids":[]});
+        let query = |world: &WorldModel| read(world, "query_navigation", &args).unwrap();
+        assert_eq!(query(&world)["status"], "unavailable");
+        world.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
+            magnetic_heading_deg: Some(0.0),
+            ..Default::default()
+        });
+        assert_eq!(query(&world)["status"], "partial");
+        let source = world
+            .sources
+            .get_mut(kiki_api::world_model::SOURCE_DCS_LUA)
+            .unwrap();
+        source.last_seen_at = None;
+        assert_eq!(query(&world), json!({"status":"unavailable", "data":{}}));
+        let source = world
+            .sources
+            .get_mut(kiki_api::world_model::SOURCE_DCS_LUA)
+            .unwrap();
+        source.last_seen_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(60));
+        assert_eq!(query(&world), json!({"status":"stale", "data":{}}));
+        let expired = world.context_snapshot().observation_validity["dcs_lua"].clone();
+        world
+            .sources
+            .get_mut(kiki_api::world_model::SOURCE_DCS_LUA)
+            .unwrap()
+            .connected = false;
+        assert_eq!(query(&world), json!({"status":"unavailable", "data":{}}));
+        assert_ne!(
+            expired,
+            world.context_snapshot().observation_validity["dcs_lua"]
+        );
+    }
 
     #[test]
     fn query_regression_empty_references_need_complete_selected_sources() {
@@ -151,6 +151,7 @@ mod tests {
         for ids in [
             json!([]),
             json!(["airfield:999999", "route:000"]),
+            json!(["airfield:999999", "unknown:1"]),
             json!(["unknown:1"]),
         ] {
             assert_eq!(query(&world, ids)["status"], "unavailable");

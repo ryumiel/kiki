@@ -9,6 +9,12 @@ use super::{PlayerInfo, WorldModel};
 
 const REFERENCE_MAX_AGE: Duration = Duration::from_secs(3);
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct QueryNavigationEvidence {
+    pub verified_empty: bool,
+    pub expired: bool,
+}
+
 #[derive(Debug, Clone)]
 struct SourceSnapshot {
     publication: ReferencePublication,
@@ -16,6 +22,10 @@ struct SourceSnapshot {
     player_revision: u64,
     active: bool,
     observed: Instant,
+}
+
+fn reference_current_at(entry: &SourceSnapshot, now: Instant) -> bool {
+    now.saturating_duration_since(entry.observed) < REFERENCE_MAX_AGE
 }
 
 #[derive(Debug, Clone, Default)]
@@ -103,15 +113,31 @@ impl WorldModel {
     }
 
     fn current_navigation_source(&self, source: ReferenceSource) -> Option<&SourceSnapshot> {
+        self.eligible_navigation_source(source)
+            .filter(|entry| reference_current_at(entry, Instant::now()))
+    }
+
+    fn eligible_navigation_source(&self, source: ReferenceSource) -> Option<&SourceSnapshot> {
         self.navigation.sources.get(&source).filter(|entry| {
             self.context.observation_is_current()
                 && entry.active
-                && entry.observed.elapsed() < REFERENCE_MAX_AGE
                 && entry.player_revision == self.context.lifecycle.player_revision
                 && (source == ReferenceSource::TerrainAirfield
                     || self.navigation.slot_player_revision
                         == Some(self.context.lifecycle.player_revision))
         })
+    }
+
+    pub(super) fn navigation_source_eligible(&self, id: &str) -> bool {
+        [
+            ReferenceSource::OwnshipRoute,
+            ReferenceSource::OwnCoalitionBullseye,
+            ReferenceSource::TerrainAirfield,
+        ]
+        .into_iter()
+        .find(|source| source.id() == id)
+        .and_then(|source| self.eligible_navigation_source(source))
+        .is_some_and(|entry| entry.publication.available)
     }
 
     pub(super) fn navigation_source_statuses(
@@ -297,6 +323,15 @@ impl WorldModel {
     /// Called only after the handler validates mission/player Binding while
     /// holding the WorldModel read lock. No I/O or action dispatch occurs here.
     pub fn navigation_query(&self, select: &str, ids: &[String], call_id: String) -> QueryResult {
+        self.navigation_query_qualified(select, ids, call_id).0
+    }
+
+    pub fn navigation_query_qualified(
+        &self,
+        select: &str,
+        ids: &[String],
+        call_id: String,
+    ) -> (QueryResult, QueryNavigationEvidence) {
         let snapshot = self.context_snapshot();
         let mut result = QueryResult {
             version: 1,
@@ -312,6 +347,10 @@ impl WorldModel {
         };
         let mut references = Vec::new();
         let mut unavailable = false;
+        let mut evidence = QueryNavigationEvidence::default();
+        let mut all_current = true;
+        let mut matched_ids = 0;
+        let evaluated_at = Instant::now();
         for source in [
             ReferenceSource::OwnshipRoute,
             ReferenceSource::OwnCoalitionBullseye,
@@ -322,7 +361,26 @@ impl WorldModel {
             if !selected_family {
                 continue;
             }
-            let current = self.current_navigation_source(source);
+            matched_ids += ids
+                .iter()
+                .filter(|id| id.starts_with(source.prefix()))
+                .count();
+            let entry = self.eligible_navigation_source(source);
+            let current = entry.filter(|entry| reference_current_at(entry, evaluated_at));
+            all_current &= current.is_some_and(|entry| {
+                entry.publication.available && entry.publication.omitted_count == 0
+            });
+            if current.is_none() {
+                evidence.expired |= entry.is_some_and(|entry| {
+                    entry.publication.available
+                        && (entry.publication.omitted_count == 0
+                            || entry
+                                .publication
+                                .references
+                                .iter()
+                                .any(|row| ids.is_empty() || ids.contains(&row.id)))
+                });
+            }
             let Some(entry) = current else {
                 unavailable = true;
                 result.limitations.push(format!(
@@ -368,12 +426,14 @@ impl WorldModel {
                 .limitations
                 .push("Some requested references are missing or unavailable".into());
         }
-        let ownship_data = self.ownship_context_data();
-        let ownship = self
-            .ownship_source_current()
+        evidence.verified_empty = all_current && (ids.is_empty() || matched_ids == ids.len());
+        let (ownship_data, ownship_expired) = self.ownship_context_qualified();
+        let ownship = ownship_data["ownship"]["position"]
+            .is_object()
             .then_some(self.snapshot_v2.lua.ownship_position)
             .flatten();
         if select == "relative_geometry" {
+            evidence.expired |= ownship_expired;
             if let Some(data) = &mut result.data {
                 data["ownship"] = ownship_data["ownship"].clone();
             }
@@ -446,7 +506,7 @@ impl WorldModel {
             "ok"
         }
         .into();
-        result
+        (result, evidence)
     }
 }
 
@@ -506,6 +566,112 @@ mod tests {
             .as_array()
             .unwrap()
             .len()
+    }
+
+    #[test]
+    fn selected_expiry_requires_available_evidence_for_the_requested_id() {
+        let mut model = model();
+        let ids = vec!["route:000".to_string()];
+        assert!(
+            !model
+                .navigation_query_qualified("references", &ids, "q".into())
+                .1
+                .expired
+        );
+        assert!(model.update_navigation_references(publication(1), "registration"));
+        let source = model
+            .navigation
+            .sources
+            .get_mut(&ReferenceSource::OwnshipRoute)
+            .unwrap();
+        source.observed = Instant::now() - Duration::from_secs(2);
+        assert!(reference_current_at(
+            source,
+            source.observed + REFERENCE_MAX_AGE - Duration::from_nanos(1)
+        ));
+        assert!(!reference_current_at(
+            source,
+            source.observed + REFERENCE_MAX_AGE
+        ));
+        assert!(
+            !model
+                .navigation_query_qualified("references", &ids, "q".into())
+                .1
+                .expired
+        );
+        model
+            .navigation
+            .sources
+            .get_mut(&ReferenceSource::OwnshipRoute)
+            .unwrap()
+            .observed = Instant::now() - REFERENCE_MAX_AGE;
+        let (_, evidence) = model.navigation_query_qualified("references", &ids, "q".into());
+        assert!(evidence.expired);
+        assert!(!evidence.verified_empty);
+        let source = model
+            .navigation
+            .sources
+            .get_mut(&ReferenceSource::OwnshipRoute)
+            .unwrap();
+        source.publication.omitted_count = 1;
+        let missing = vec!["route:missing".into()];
+        assert!(
+            !model
+                .navigation_query_qualified("references", &missing, "q".into())
+                .1
+                .expired
+        );
+        assert!(
+            model
+                .navigation_query_qualified("references", &ids, "q".into())
+                .1
+                .expired
+        );
+        assert!(
+            !model
+                .navigation_query_qualified("references", &["airfield:1".into()], "q".into())
+                .1
+                .expired
+        );
+        model.revoke_navigation_registration("registration");
+        assert!(
+            !model
+                .navigation_query_qualified("references", &ids, "q".into())
+                .1
+                .expired
+        );
+    }
+
+    #[test]
+    fn player_withdrawal_retires_expired_reference_evidence() {
+        let mut model = model();
+        assert!(model.update_navigation_references(publication(1), "registration"));
+        model
+            .navigation
+            .sources
+            .get_mut(&ReferenceSource::OwnshipRoute)
+            .unwrap()
+            .observed = Instant::now() - REFERENCE_MAX_AGE;
+        let ids = ["route:000".into()];
+        assert!(
+            model
+                .navigation_query_qualified("references", &ids, "q".into())
+                .1
+                .expired
+        );
+        let expired_token = model.context_snapshot().observation_validity["ownship_route"].clone();
+        model.context.player_changed(None);
+        model.withdraw_context(false);
+        assert!(
+            !model
+                .navigation_query_qualified("references", &ids, "q".into())
+                .1
+                .expired
+        );
+        assert_ne!(
+            expired_token,
+            model.context_snapshot().observation_validity["ownship_route"]
+        );
     }
 
     #[test]
