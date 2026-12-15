@@ -44,10 +44,15 @@ the Primary cases in the removal PR with no Outbox files created.
 Each implementation PR must reconcile both [Outbox](../adr/feedback-outbox-ownership.md)
 and [Memory](../adr/external-markdown-memory-authority.md) decisions with
 its row and update both specs, the [architecture overview](../arch/overview.md)
-and current user guidance. At the first switch replace conversational
-Outbox examples and checks. At removal also verify that neither desktop
-offers dedicated submission, retire the dedicated IPC and receipt guidance
-and update [publication instructions](../tools/feedback-publication.md).
+and current user guidance. At the conversation switch, update the
+[Rio boundary](../arch/rio-boundary.md) and the [IPC admission rules](../ipc/rio-voice-v3.md#conversational-input)
+for voice and model-mediated text. Align affected contract descriptions,
+fixtures, examples and checks with Primary ownership. Keep the form
+transport and its receipts until dedicated feature removal.
+
+At removal, verify that neither desktop offers dedicated submission,
+retire the remaining dedicated IPC and receipt guidance and update
+[publication instructions](../tools/feedback-publication.md).
 Neither step inspects, migrates or deletes old data or adds compatibility
 or publication work.
 
