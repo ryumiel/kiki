@@ -87,6 +87,7 @@ pub struct WorldModel {
     pub sources: SourceStatusMap,
     source_continuity: HashMap<String, u64>,
     lua_field_revisions: [u64; 2],
+    radio_list: Observed<()>,
     sampling_started: Option<Instant>,
     lua_capture: Option<samples::LuaCapture>,
     domain_validity: std::sync::Arc<std::sync::Mutex<HashMap<&'static str, (u64, u64)>>>,
@@ -152,6 +153,7 @@ impl Default for WorldModel {
             sources,
             source_continuity: HashMap::new(),
             lua_field_revisions: [0; 2],
+            radio_list: Observed::default(),
             sampling_started: None,
             lua_capture: None,
             domain_validity: Default::default(),
@@ -628,6 +630,12 @@ impl WorldModel {
         self.apply_vaicom(snapshot);
     }
 
+    /// Field presence in the last snapshot. The caller checks VAICOM freshness.
+    pub fn observed_radios(&self) -> Option<&[CommsRadio]> {
+        self.radio_list.value?;
+        Some(&self.comms.as_ref()?.radios)
+    }
+
     fn apply_vaicom(&mut self, snapshot: &VaicomSnapshot) {
         let same_aircraft = self.current_aircraft_id == snapshot.aircraft_id;
         if !same_aircraft
@@ -666,7 +674,12 @@ impl WorldModel {
 
         self.comms = Some(comms);
         self.aircraft_definition = aircraft_definition;
-        self.touch_source(SOURCE_VAICOM_STATE);
+        let at = self.touch_source(SOURCE_VAICOM_STATE);
+        let elapsed = at.duration_since(*self.sampling_started.get_or_insert(at));
+        self.radio_list.record(
+            (snapshot.radios_observed || !snapshot.radios.is_empty()).then_some(()),
+            elapsed,
+        );
         self.set_stale_threshold(SOURCE_VAICOM_STATE, VAICOM_STALE_AFTER_SECS);
         self.bump_revision();
         self.publish_committed_radio();
@@ -811,6 +824,7 @@ impl WorldModel {
     /// Retain discussion/radio transcripts across player-only invalidation.
     pub fn withdraw_context(&mut self, mission_changed: bool) {
         self.withdraw_f14_navigation(mission_changed);
+        self.radio_list = Observed::default();
         self.f14_display = Default::default();
         self.f14_ins_entry = Default::default();
         self.f14_steering = Default::default();
@@ -952,7 +966,10 @@ impl WorldModel {
         );
         tokens.insert(
             "flight_fields".into(),
-            self.lua_field_revisions[1].to_string(),
+            format!(
+                "{}:{}",
+                self.lua_field_revisions[1], self.radio_list.continuity
+            ),
         );
         let profile = self
             .context_catalog
@@ -1629,6 +1646,7 @@ mod tests {
                 device_id: None,
             }],
             recipients,
+            radios_observed: true,
             roster_observed: true,
             presets: None,
             aircraft_id: None,

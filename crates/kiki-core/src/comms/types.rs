@@ -98,6 +98,8 @@ pub struct VaicomSnapshot {
     pub mission: MissionContext,
     pub player: PlayerInfo,
     pub radios: Vec<CommsRadio>,
+    /// VAICOM explicitly supplied the list, including an empty one.
+    pub radios_observed: bool,
     pub recipients: HashMap<String, HashMap<u64, CommsRecipient>>,
     /// At least one VAICOM recipient field was present in this snapshot.
     pub roster_observed: bool,

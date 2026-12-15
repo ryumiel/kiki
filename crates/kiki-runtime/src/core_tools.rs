@@ -124,8 +124,8 @@ pub(crate) fn flight_status(world: &kiki_api::world_model::WorldModel) -> Value 
         }
     }
     let comms = world.comms.as_ref().filter(|_| fresh(SOURCE_VAICOM_STATE));
-    if let Some(comms) = comms {
-        let radios: Vec<_> = comms.radios.iter().take(8).map(|r| {
+    if let Some(list) = comms.and_then(|_| world.observed_radios()) {
+        let radios: Vec<_> = list.iter().take(8).map(|r| {
             let frequency = r.frequency_mhz;
             json!({"name":r.name,"frequency_mhz":(frequency.is_finite() && frequency > 0.0).then_some(frequency)})
         }).collect();
@@ -755,6 +755,57 @@ mod tests {
             run_mutation(&world, &mut runtime, &cancel).unwrap()["status"],
             "not_found"
         );
+    }
+
+    #[test]
+    fn flight_radio_presence_survives_conversion_and_withdrawal() {
+        use kiki_dcs::vaicom::{vaicom_state_to_snapshot, VaicomState};
+        let mut world = kiki_api::world_model::WorldModel::default();
+        world.producer_context_enabled = true;
+        world.context.active("mission", Some("pilot"));
+        let mut capture = |chunk: Value| {
+            let state: VaicomState = serde_json::from_value(json!({"chunk2":chunk})).unwrap();
+            world.update_from_associated_vaicom(&vaicom_state_to_snapshot(&state));
+            let comms = world.comms.as_ref().unwrap();
+            let wire = serde_json::to_value(comms).unwrap();
+            let value = flight_status(&world);
+            let proof = world.context_snapshot().observation_validity["flight_fields"].clone();
+            (value, wire, proof)
+        };
+        let (absent, original, first) = capture(json!({}));
+        assert_eq!(absent, json!({"status":"unavailable","data":{}}));
+        assert_eq!(original["radios"], json!([]));
+        assert!(original.get("radios_observed").is_none());
+        let (empty, wire, observed) = capture(json!({"radios":[]}));
+        assert_eq!(wire, original);
+        assert_eq!(empty["status"], "partial");
+        assert_eq!(empty["data"]["readings"]["radios"], json!([]));
+        assert_ne!(first, observed);
+        let (full, wire, _) = capture(json!({"radios":[{"name":"sample","freq":1.0}]}));
+        assert_eq!(
+            full["data"]["readings"]["radios"],
+            json!([{"name":"sample","frequency_mhz":1.0}])
+        );
+        assert_eq!(wire["radios"][0]["name"], "sample");
+        let (missing, wire, withdrawn) = capture(json!({}));
+        assert_eq!(missing, absent);
+        assert_eq!(wire, original);
+        assert_ne!(observed, withdrawn);
+        let (_, _, restored) = capture(json!({"radios":[]}));
+        assert_ne!(observed, restored);
+        let (partial, _, _) = capture(json!({"airborne":false}));
+        assert_eq!(partial["data"]["summary"]["airborne"], false);
+        assert!(partial["data"]["readings"].get("radios").is_none());
+        capture(json!({"radios":[]}));
+        assert_eq!(world.observed_radios().unwrap().len(), 0);
+        world
+            .sources
+            .get_mut(kiki_core::world_model_types::SOURCE_VAICOM_STATE)
+            .unwrap()
+            .stale = true;
+        assert_eq!(flight_status(&world), json!({"status":"stale","data":{}}));
+        world.withdraw_context(false);
+        assert!(world.observed_radios().is_none());
     }
 
     #[test]
