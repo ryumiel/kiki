@@ -242,3 +242,70 @@ func TestGrokProvisionalItemLimit(t *testing.T) {
 		t.Fatal("duplicate, conflicting, or excess arguments mishandled")
 	}
 }
+
+func TestGrokItemlessReplay(t *testing.T) {
+	registry := calls.NewRegistry("op", 4)
+	stale := []byte(`{"call_id":"old","name":"stale","arguments":"{}"}`)
+	var cancelled grokResponse
+	if err := cancelled.tools.observeArguments(stale, false, registry, nil, "cancelled", false); err != nil {
+		t.Fatal(err)
+	}
+	fact := providerFact{response: "cancelled"}
+	if err := cancelled.finishDCS([]byte(`{"response":{"status":"cancelled"}}`), nil, nil, &fact); err != nil || !fact.cancelled || fact.tool != nil {
+		t.Fatalf("unexpected cancellation: %v", err)
+	}
+	for _, tc := range []struct {
+		name              string
+		scoped            bool
+		current, terminal string
+		reject            bool
+	}{
+		{"current item", false, `{"item_id":"B","call_id":"new","name":"current","arguments":"{}"}`, "new", false},
+		{"current scoped", true, `{"item_id":"B","call_id":"new","name":"current","arguments":"{}"}`, "new", false},
+		{"current itemless", false, `{"call_id":"new","name":"current","arguments":"{}"}`, "new", false},
+		{"same ID with current item", false, `{"item_id":"B","call_id":"old","name":"current","arguments":"{}"}`, "old", false},
+		{"same ID with scoped item", true, `{"item_id":"B","call_id":"old","name":"current","arguments":"{}"}`, "old", false},
+		{"ambiguous bare ID", false, `{"call_id":"old","name":"current","arguments":"{}"}`, "old", true},
+		{"wrong item", false, `{"item_id":"A","call_id":"old","name":"stale","arguments":"{}"}`, "old", true},
+		{"scoped mismatch", true, `{"item_id":"A","call_id":"old","name":"stale","arguments":"{}"}`, "old", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, lateFirst := range []bool{true, false} {
+				var events grokToolEvents
+				var err error
+				for _, late := range []bool{lateFirst, !lateFirst} {
+					raw := []byte(tc.current)
+					if late {
+						raw = stale
+					}
+					err = events.observeArguments(raw, !late && tc.scoped, registry, nil, "current", false)
+					if err != nil {
+						break
+					}
+				}
+				if err != nil {
+					if tc.name == "ambiguous bare ID" {
+						continue
+					}
+					t.Fatal(err)
+				}
+				terminal, _ := json.Marshal(object{"response": object{"status": "completed", "output": []object{{"id": "B", "call_id": tc.terminal, "type": "function_call"}}}})
+				var media realtimeEnvelope
+				if err := json.Unmarshal(terminal, &media); err != nil {
+					t.Fatal(err)
+				}
+				got, err := events.terminalCall(terminal, &media)
+				if tc.reject {
+					if err == nil || got != nil {
+						t.Fatal("attached unconfirmed arguments to a different item")
+					}
+				} else if err != nil || got == nil || got.Name != "current" || got.ItemID != "B" {
+					t.Fatalf("wrong current call: %v %v", got, err)
+				}
+				if events.provisional != nil || events.scoped != nil {
+					t.Fatal("retained completed arguments")
+				}
+			}
+		})
+	}
+}
