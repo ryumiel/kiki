@@ -98,33 +98,53 @@ pub(crate) fn flight_status(world: &kiki_api::world_model::WorldModel) -> Value 
     use kiki_core::world_model_types::{SOURCE_DCS_BIOS, SOURCE_DCS_LUA, SOURCE_VAICOM_STATE};
 
     let mut readings = serde_json::Map::new();
-    let fresh = |name: &str| {
-        world
-            .sources
-            .get(name)
-            .is_some_and(|source| source.connected && !source.stale && !source.realtime_stale())
-    };
     let snapshot = world.get_snapshot_v2();
-    let has_lua = fresh(SOURCE_DCS_LUA);
-    let has_bios = fresh(SOURCE_DCS_BIOS);
+    let lua = &snapshot.lua;
+    let lua_fields = [
+        ("altitude_ft", lua.altitude_ft),
+        ("ias_kts", lua.ias_kts),
+        ("fuel_internal_kg", lua.fuel_internal_kg),
+        ("fuel_external_kg", lua.fuel_external_kg),
+    ];
+    let heading = lua.magnetic_heading_deg.filter(|v| v.is_finite());
+    let wow = wow_from_bios(&snapshot.bios);
+    let radios = world.observed_radios();
+    let airborne_report = world.comms.as_ref().and_then(|c| c.player.airborne);
+    // A heartbeat without any requested field cannot establish expiry.
+    let mut expired = false;
+    let mut fresh = |name: &str, observed: bool| {
+        world.sources.get(name).is_some_and(|source| {
+            let stale = source.stale || source.realtime_stale();
+            expired |= observed && source.last_seen_at.is_some() && stale;
+            source.connected && !stale
+        })
+    };
+    let has_lua = fresh(
+        SOURCE_DCS_LUA,
+        heading.is_some()
+            || lua_fields
+                .iter()
+                .any(|(_, v)| v.is_some_and(f32::is_finite)),
+    );
+    let has_bios = fresh(
+        SOURCE_DCS_BIOS,
+        wow.is_some() || snapshot.derived.power_state != PowerState::Unknown,
+    );
+    let has_vaicom = fresh(
+        SOURCE_VAICOM_STATE,
+        radios.is_some() || airborne_report.is_some(),
+    );
     if has_lua {
-        let lua = &snapshot.lua;
-        for (key, reading) in [
-            ("altitude_ft", lua.altitude_ft),
-            ("ias_kts", lua.ias_kts),
-            ("fuel_internal_kg", lua.fuel_internal_kg),
-            ("fuel_external_kg", lua.fuel_external_kg),
-        ] {
+        for (key, reading) in lua_fields {
             if let Some(value) = reading.filter(|value| value.is_finite()) {
                 readings.insert(key.to_owned(), json!(value));
             }
         }
-        if let Some(heading) = lua.magnetic_heading_deg.filter(|v| v.is_finite()) {
+        if let Some(heading) = heading {
             readings.insert("magnetic_heading_deg".into(), json!(heading));
         }
     }
-    let comms = world.comms.as_ref().filter(|_| fresh(SOURCE_VAICOM_STATE));
-    if let Some(list) = comms.and_then(|_| world.observed_radios()) {
+    if let Some(list) = radios.filter(|_| has_vaicom) {
         let radios: Vec<_> = list.iter().take(8).map(|r| {
             let frequency = r.frequency_mhz;
             json!({"name":r.name,"frequency_mhz":(frequency.is_finite() && frequency > 0.0).then_some(frequency)})
@@ -134,12 +154,9 @@ pub(crate) fn flight_status(world: &kiki_api::world_model::WorldModel) -> Value 
     let power = has_bios
         .then_some(snapshot.derived.power_state)
         .filter(|p| *p != PowerState::Unknown);
-    let airborne = comms.and_then(|c| c.player.airborne).or_else(|| {
-        has_bios
-            .then(|| wow_from_bios(&snapshot.bios))
-            .flatten()
-            .map(|wow| !wow)
-    });
+    let airborne = airborne_report
+        .filter(|_| has_vaicom)
+        .or(wow.filter(|_| has_bios));
     // Only classify with current inputs. A default snapshot alone yields a heuristic phase.
     let phase = if power.is_some() || (has_lua && snapshot.lua.ias_kts.is_some_and(f32::is_finite))
     {
@@ -156,14 +173,6 @@ pub(crate) fn flight_status(world: &kiki_api::world_model::WorldModel) -> Value 
     } else {
         None
     };
-    let expired = [SOURCE_DCS_LUA, SOURCE_DCS_BIOS, SOURCE_VAICOM_STATE]
-        .iter()
-        .any(|name| {
-            world
-                .sources
-                .get(*name)
-                .is_some_and(|s| s.last_seen_at.is_some() && (s.stale || s.realtime_stale()))
-        });
     let complete = readings.len() == 6
         && power.is_some()
         && airborne.is_some()
@@ -171,7 +180,7 @@ pub(crate) fn flight_status(world: &kiki_api::world_model::WorldModel) -> Value 
         && readings["radios"]
             .as_array()
             .is_some_and(|rows| rows.iter().all(|r| r["frequency_mhz"].is_number()))
-        && comms.is_some_and(|c| c.radios.len() <= 8);
+        && radios.is_some_and(|list| list.len() <= 8);
     projection::result(
         json!({"readings": readings, "summary":{
             "power_state":power, "airborne":airborne, "phase":phase.map(|(p,_)|p),
@@ -806,6 +815,39 @@ mod tests {
         assert_eq!(flight_status(&world), json!({"status":"stale","data":{}}));
         world.withdraw_context(false);
         assert!(world.observed_radios().is_none());
+    }
+
+    #[test]
+    fn flight_expiry_requires_observed_fields() {
+        use kiki_core::world_model_types::{SOURCE_DCS_BIOS, SOURCE_DCS_LUA, SOURCE_VAICOM_STATE};
+        let mut world = kiki_api::world_model::WorldModel::default();
+        world.update_from_vaicom(&Default::default());
+        for id in [SOURCE_VAICOM_STATE, SOURCE_DCS_LUA, SOURCE_DCS_BIOS] {
+            let source = world.sources.get_mut(id).unwrap();
+            source.connected = true;
+            source.last_seen_at =
+                Some(std::time::Instant::now() - std::time::Duration::from_secs(60));
+            assert_eq!(flight_status(&world)["status"], "unavailable", "{id}");
+        }
+        world.snapshot_v2.lua.ias_kts = Some(0.0);
+        assert_eq!(flight_status(&world)["status"], "stale");
+        world.snapshot_v2.lua.ias_kts = None;
+        for key in ["EXT_WOW_NOSE", "EXT_WOW_LEFT", "EXT_WOW_RIGHT"] {
+            world
+                .snapshot_v2
+                .bios
+                .insert(key.into(), kiki_core::context_v2::ControlValue::Bool(true));
+        }
+        assert_eq!(flight_status(&world)["status"], "stale");
+        world.snapshot_v2.bios.clear();
+        let mut snapshot = kiki_core::comms::VaicomSnapshot::default();
+        snapshot.player.airborne = Some(false);
+        world.update_from_vaicom(&snapshot);
+        world.sources.get_mut(SOURCE_VAICOM_STATE).unwrap().stale = true;
+        assert_eq!(flight_status(&world)["status"], "stale");
+        world.update_from_vaicom(&Default::default());
+        world.sources.get_mut(SOURCE_VAICOM_STATE).unwrap().stale = true;
+        assert_eq!(flight_status(&world)["status"], "unavailable");
     }
 
     #[test]
