@@ -12,7 +12,6 @@ type sharedActivities struct {
 	client                     *clientActivity
 	unavailableClient          string
 	selection                  activitySelection
-	selectionRevision          uint64
 	broadcastSelectionRevision uint64
 	stateRevision              uint64
 	view                       object
@@ -92,7 +91,7 @@ func (s *voiceService) handleActivityCommand(p *voiceAttachment, c command) erro
 func (s *voiceService) handleActivityRequest(p *voiceAttachment, m object) error {
 	result := "stale"
 	op := m["op"]
-	if m["conversation_id"] == s.shared.id && (op == "list" || relayWireID(m["activity_revision"]) == s.activities.selectionRevision) {
+	if m["conversation_id"] == s.shared.ID() && (op == "list" || relayWireID(m["activity_revision"]) == s.activities.selection.Revision) {
 		result = "ok"
 		if op != "list" {
 			result = s.applyActivity(p, m)
@@ -101,8 +100,8 @@ func (s *voiceService) handleActivityRequest(p *voiceAttachment, m object) error
 	if _, attached := s.peers[p]; !attached {
 		return errWire
 	}
-	err := p.send(object{"type": "activity_reply", "request_id": m["request_id"], "conversation_id": s.shared.id,
-		"activity_revision": strconv.FormatUint(s.activities.selectionRevision, 10), "state_revision": strconv.FormatUint(s.activities.stateRevision, 10), "result": result})
+	err := p.send(object{"type": "activity_reply", "request_id": m["request_id"], "conversation_id": s.shared.ID(),
+		"activity_revision": strconv.FormatUint(s.activities.selection.Revision, 10), "state_revision": strconv.FormatUint(s.activities.stateRevision, 10), "result": result})
 	if err == nil && op == "list" && result == "ok" {
 		return p.send(s.activitySnapshotFor(p))
 	}
@@ -123,11 +122,11 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 		}
 		// Legacy End acts on visible selections only. An owner releases
 		// an unstarted client selection with its own publication and revision.
-		if s.activities.client != nil || !selection.end(id) {
+		if s.activities.client != nil || !selection.End(id) {
 			return "not_selected"
 		}
 	} else {
-		if selection.id != "" {
+		if selection.ID != "" {
 			return "already_selected"
 		}
 		var binding activityCoreBinding
@@ -140,15 +139,17 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 		} else {
 			return "unavailable"
 		}
-		selection.start(id, binding)
+		if !selection.Start(id, binding) {
+			return "already_selected"
+		}
 	}
 	s.activities.unavailableClient = ""
 	s.activitySelectionChanged()
-	if before.hasCore() {
+	if before.HasCore() {
 		for peer := range s.peers {
-			if relay := peer.coreRelay; relay != nil && relay.binding == before.core {
+			if relay := peer.coreRelay; relay != nil && relay.binding == before.Core {
 				s.retireCoreRelayReadSpeech(relay, relay.state.current.id)
-				relay.retireConversation(s.shared.id)
+				relay.retireConversation(s.shared.ID())
 			}
 		}
 	}
@@ -216,7 +217,7 @@ func (s *voiceService) activitySelectionChanged() {
 		s.operation.reconcileApplication(nil, false)
 	}
 	a := &s.activities
-	a.selectionRevision++
+
 	// Retire queued conversational reports and clarification context.
 	// Dedicated forms and previously durable reservations are independent.
 	for peer := range s.peers {
@@ -228,7 +229,7 @@ func (s *voiceService) activitySelectionChanged() {
 		close(a.stopWatching)
 		a.stopWatching = nil
 	}
-	if enrollment := a.selection.core.enrollment; enrollment != nil {
+	if enrollment := a.selection.Core.enrollment; enrollment != nil {
 		stop := make(chan struct{})
 		a.stopWatching = stop
 		s.launch(func() {
@@ -243,9 +244,7 @@ func (s *voiceService) activitySelectionChanged() {
 }
 
 func (s *voiceService) revokeActivityEnrollment(enrollment <-chan struct{}) {
-	before := s.activities.selection
-	s.activities.selection.revokeEnrollment(enrollment)
-	if before != s.activities.selection {
+	if s.activities.selection.Revoke(enrollment) {
 		s.activitySelectionChanged()
 		s.broadcastActivity()
 	}
@@ -259,12 +258,11 @@ func (s *voiceService) resetActivities() {
 		a.cancel()
 		a.mu.Unlock()
 	}
-	s.activities.selection = activitySelection{}
-	s.activities.selectionRevision++
+	s.activities.selection.End(s.activities.selection.ID)
 	for peer := range s.peers {
 		peer.clientActivity = nil
 		if relay := peer.coreRelay; relay != nil {
-			relay.retireConversation(s.shared.id)
+			relay.retireConversation(s.shared.ID())
 		}
 	}
 	if stop := s.activities.stopWatching; stop != nil {
@@ -299,8 +297,8 @@ func (s *voiceService) activitySnapshot() object {
 		s.activities.view = s.activityView()
 	}
 	view := maps.Clone(s.activities.view)
-	view["type"], view["conversation_id"] = "activity_state", s.shared.id
-	view["activity_revision"] = strconv.FormatUint(s.activities.selectionRevision, 10)
+	view["type"], view["conversation_id"] = "activity_state", s.shared.ID()
+	view["activity_revision"] = strconv.FormatUint(s.activities.selection.Revision, 10)
 	view["state_revision"] = strconv.FormatUint(s.activities.stateRevision, 10)
 	return view
 }
@@ -331,16 +329,16 @@ func (s *voiceService) activityView() object {
 			"availability": activityAvailability(activityCoreAvailability{ready: true, missionReady: candidate.missionReady})})
 	}
 	var selected any
-	if selection.id != "" {
-		if selection.hasCore() {
-			selected = object{"activity": selection.id, "core_ref": selection.core.logicalID,
-				"availability": activityAvailability(selection.coreAvailability(candidates))}
-		} else if a := s.activities.client; selection.id == LegacyTrainingActivity && a != nil && a.definition.driven && a.incarnation != "" {
-			selected = object{"activity": selection.id}
+	if selection.ID != "" {
+		if selection.HasCore() {
+			selected = object{"activity": selection.ID, "core_ref": selection.Core.logicalID,
+				"availability": activityAvailability(coreAvailability(selection, candidates))}
+		} else if a := s.activities.client; selection.ID == LegacyTrainingActivity && a != nil && a.definition.driven && a.incarnation != "" {
+			selected = object{"activity": selection.ID}
 		}
 	}
 	view := object{"selection": selected, "cores": cores}
-	if selection.id == "" && s.activities.unavailableClient != "" {
+	if selection.ID == "" && s.activities.unavailableClient != "" {
 		view["unavailable_client_activity"] = s.activities.unavailableClient
 	}
 	return view
@@ -348,12 +346,12 @@ func (s *voiceService) activityView() object {
 
 func (s *voiceService) broadcastActivity() {
 	view := s.activityView()
-	if s.activities.broadcastSelectionRevision == s.activities.selectionRevision && reflect.DeepEqual(view, s.activities.view) {
+	if s.activities.broadcastSelectionRevision == s.activities.selection.Revision && reflect.DeepEqual(view, s.activities.view) {
 		return
 	}
 	s.activities.view = view
-	s.activities.broadcastSelectionRevision = s.activities.selectionRevision
-	s.activities.stateRevision = max(s.activities.stateRevision+1, s.activities.selectionRevision)
+	s.activities.broadcastSelectionRevision = s.activities.selection.Revision
+	s.activities.stateRevision = max(s.activities.stateRevision+1, s.activities.selection.Revision)
 	var failed []*voiceAttachment
 	for p := range s.peers {
 		if p.activityAccess() && p.send(s.activitySnapshotFor(p)) != nil {

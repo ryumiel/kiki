@@ -280,7 +280,7 @@ func TestMemoryRegistryReload(t *testing.T) {
 	go func() { defer close(done); s.watchMemoryTicks(r, ticks) }()
 	defer func() { cancel(); <-done }()
 	for _, id := range []string{"", "tour", "other", ""} {
-		s.activities.selection.id = id
+		s.activities.selection.ID = id
 		turn := s.admitMemory(&inputLease{})
 		if id == "other" && turn != nil || id == "tour" && (turn == nil || turn.lookup.sources[0].ID != "a") || id == "" && (turn == nil || turn.lookup.sources[0].ID != "b") {
 			t.Fatal("scope widened", id)

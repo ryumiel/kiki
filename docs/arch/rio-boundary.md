@@ -441,6 +441,14 @@ creates a `voiceService`. Its event loop orders session changes, including
 completions posted by workers. Several paths share the package even when
 they need no audio.
 
+The loop serializes changes to the shared [conversation log](../../kiki-rio/internal/conversation/log.go)
+and [Activity selection](../../kiki-rio/internal/conversation/selection.go).
+The log owns the conversation ID, record order and retention limits.
+Selection tracks the Activity, its Core binding and its revision. Changing
+playback devices alone preserves both. [Voice](../../kiki-rio/internal/voice/shared_conversation.go)
+checks which records each recipient can see and which the model can reuse
+when it builds context.
+
 | Entry | Processing order today |
 | --- | --- |
 | Voice Memory edit | [admitMemory](../../kiki-rio/internal/voice/memory_turn.go) binds the utterance and change job → the model proposes an edit → `startMemory` checks the call and target → the worker runs [apply](../../kiki-rio/internal/voice/memory_publish.go), stages the change and commits locally on success → `memoryCompletion` returns to `finishMemory` for settlement. |

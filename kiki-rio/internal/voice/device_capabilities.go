@@ -522,7 +522,7 @@ func (s *voiceService) capabilityAvailability(replace *voiceAttachment, next *ca
 	slices.SortFunc(providers, func(a, b object) int {
 		return cmp.Compare(a["provider_id"].(string), b["provider_id"].(string))
 	})
-	return object{"type": "capability_availability", "conversation_id": s.shared.id, "providers": providers}
+	return object{"type": "capability_availability", "conversation_id": s.shared.ID(), "providers": providers}
 }
 
 func (s *voiceService) broadcastCapabilities() {
@@ -612,7 +612,7 @@ func (g *generation) spatialArgs(p *voiceAttachment, operationID string) object 
 func (s *voiceService) invokeCapabilityCall(selected capabilitySelection, conversation, operationID string, args object, settle func(string, string, object), authorization *capabilityAuthorization, activity *clientActivityCall) bool {
 	publication := selected.publication
 	readOnly := selected.definition["readOnly"] == true
-	if publication == nil || conversation == "" || conversation != s.shared.id ||
+	if publication == nil || conversation == "" || conversation != s.shared.ID() ||
 		!operation(operationID) || (!readOnly && (authorization == nil || selected.definition["saved_program"] == nil)) ||
 		len(s.capabilityCalls) >= MaxVoiceAttachments || s.nextCapabilityCall == maxCapabilityCallID ||
 		args == nil || !validCapabilityArguments(selected.definition, args) {
@@ -668,7 +668,7 @@ func (s *voiceService) receiveCapabilityResult(p *voiceAttachment, cmd command) 
 	m := cmd.data
 	call := s.capabilityCalls[m["call_id"].(string)]
 	if call == nil || call.selection.publication.peer != p || call.state.Load() != capabilityWriting ||
-		call.conversation != s.shared.id || m["conversation_id"] != call.conversation ||
+		call.conversation != s.shared.ID() || m["conversation_id"] != call.conversation ||
 		m["provider_id"] != p.capabilityProvider || m["publication_id"] != call.selection.publication.revision {
 		return
 	}
@@ -721,7 +721,7 @@ func (s *voiceService) finishCapability(call *capabilityCall, result, reason str
 	call.state.Store(capabilityRetired)
 	call.timer.Stop()
 	delete(s.capabilityCalls, call.id)
-	if publish && call.conversation == s.shared.id && (call.activity == nil || !call.activity.private) {
+	if publish && call.conversation == s.shared.ID() && (call.activity == nil || !call.activity.private) {
 		// Only the public settlement of a current Activity turn qualifies.
 		// Its tool payload and any spoken live state never enter restored context.
 		var turn uint64

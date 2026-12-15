@@ -117,8 +117,8 @@ func (s *voiceService) handleBaseDefinition(p *voiceAttachment, m object) error 
 	if !p.shared || !p.hello || !p.capabilityEnrollment.active() || !slices.Contains(p.activityFeatures, baseDefinitionFeature) {
 		return errWire
 	}
-	reply := object{"type": "base_definition_reply", "request_id": m["request_id"], "conversation_id": s.shared.id, "result": "stale"}
-	if m["conversation_id"] != s.shared.id {
+	reply := object{"type": "base_definition_reply", "request_id": m["request_id"], "conversation_id": s.shared.ID(), "result": "stale"}
+	if m["conversation_id"] != s.shared.ID() {
 		return p.send(reply)
 	}
 	_, paired := p.conn.(generalStore)
@@ -245,7 +245,7 @@ func (s *voiceService) retireBaseDefinition(author *baseAuthor) {
 }
 
 func (s *voiceService) baseTurnApplies(p *voiceAttachment) bool {
-	return p.shared && s.config.mode == "general" && s.activities.client == nil && !s.activities.selection.hasCore() && s.activities.unavailableClient == ""
+	return p.shared && s.config.mode == "general" && s.activities.client == nil && !s.activities.selection.HasCore() && s.activities.unavailableClient == ""
 }
 
 func (s *voiceService) baseDefinitionRequired(p *voiceAttachment) bool {
@@ -274,7 +274,7 @@ func (s *voiceService) sendBaseAdmission(d *baseDefinition, turn uint64, input i
 		return
 	}
 	event := object{
-		"type": "base_definition_admission", "conversation_id": s.shared.id,
+		"type": "base_definition_admission", "conversation_id": s.shared.ID(),
 		"turn": strconv.FormatUint(turn, 10), "input_id": input,
 		"incarnation": d.author.incarnation, "revision": d.definition.Revision,
 	}

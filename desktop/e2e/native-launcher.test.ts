@@ -33,6 +33,15 @@ afterEach(async () => {
 
 const frontendReadinessMs = 1000;
 
+// Only advance the observer after the fixture has signalled its state.
+// Real startup and retirement continue to use the wall clock.
+function expiredClock() {
+  const started = Date.now();
+  return vi
+    .fn(() => started + frontendReadinessMs + 1)
+    .mockReturnValueOnce(started);
+}
+
 async function retireLauncher({
   child,
   exited,
@@ -410,7 +419,7 @@ it("reports a held marker write and retires the fake Frontend", async () => {
   const held = "Fake Frontend marker write held by fixture";
   await vi.waitUntil(() => readFileSync(stderrPath, "utf8").includes(held));
 
-  const readiness = waitForFrontend();
+  const readiness = waitForFrontend(true, expiredClock());
   await expect(readiness).rejects.toThrow("readiness deadline expired");
   await expect(readiness).rejects.toThrow(held);
   await expect(readiness).rejects.toThrow(
@@ -444,7 +453,7 @@ it("reports a completed marker missed by the observer", async () => {
     readFileSync(stderrPath, "utf8").includes("marker write completed"),
   );
 
-  const readiness = waitForFrontend(false);
+  const readiness = waitForFrontend(false, expiredClock());
   await expect(readiness).rejects.toThrow("readiness deadline expired");
   await expect(readiness).rejects.toThrow(
     "valid contents; write completion: before deadline",
@@ -461,12 +470,8 @@ it("rejects a valid marker when the observation finishes after the cutoff", asyn
   const { child, frontendMarker, waitForFrontend } = await controller();
   child.send({ type: "start-frontend" });
   await vi.waitUntil(() => markerPresent(frontendMarker));
-  const started = Date.now();
-  const now = vi
-    .fn(() => started + frontendReadinessMs + 1)
-    .mockReturnValueOnce(started);
 
-  await expect(waitForFrontend(true, now)).rejects.toThrow(
+  await expect(waitForFrontend(true, expiredClock())).rejects.toThrow(
     /readiness deadline expired[\s\S]*valid contents/,
   );
 });

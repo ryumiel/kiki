@@ -711,10 +711,10 @@ func TestFeedbackPrivateResponseOutsideMemory(t *testing.T) {
 			scope := &memoryScope{activity: "test"}
 			op := &voiceOperation{state: conversation{id: newConversationID()}, memoryContext: scope, provider: &realtimeProvider{}, writes: make(chan providerAction, 1)}
 			s := &voiceService{ctx: ctx, events: make(chan any, 1), operation: op, memoryScope: scope, peers: map[*voiceAttachment]struct{}{p: {}}, feedbackJobs: make(chan feedbackJob, 1)}
-			s.shared.open()
-			op.sharedID = s.shared.id
+			s.shared.Open()
+			op.sharedID = s.shared.ID()
 			core := make(chan struct{})
-			s.activities.selection.core.enrollment = core
+			s.activities.selection.Core.enrollment = core
 			p.hello = true
 			started := make(chan struct{})
 			s.config.textModel = func(ctx context.Context, r textRequest) (object, error) {
@@ -759,7 +759,7 @@ func TestFeedbackPrivateResponseOutsideMemory(t *testing.T) {
 			if scenario == "answer" && result["result"] != "ignored" || scenario != "answer" && result != nil && result["reason"] != "unavailable" {
 				t.Fatal(result)
 			}
-			if len(s.feedbackJobs) != 0 || len(s.feedbackCandidates) != 0 || s.feedbackTurnActive || s.operation != op || s.generation != nil || len(op.writes) != 0 || len(op.memoryItems) != 0 || len(s.shared.history) != 0 || s.workingHistory(op).text != "" {
+			if len(s.feedbackJobs) != 0 || len(s.feedbackCandidates) != 0 || s.feedbackTurnActive || s.operation != op || s.generation != nil || len(op.writes) != 0 || len(op.memoryItems) != 0 || len(s.shared.Snapshot()) != 0 || s.workingHistory(op).text != "" {
 				t.Fatal("private exchange affected shared state or reserved a report")
 			}
 			s.expireMemoryActivity()
@@ -1125,7 +1125,7 @@ func TestFeedbackRetiredDuringReplayLookup(t *testing.T) {
 	p := &voiceAttachment{attachment: &attachment{shared: true, send: func(m object) error { result = m; return nil }}, feedback: &feedbackSession{pendingText: key, revoked: make(chan struct{}), retired: make(chan struct{})}}
 	p.hello = true
 	s := &voiceService{ctx: ctx, events: make(chan any, 1), peers: map[*voiceAttachment]struct{}{p: {}}, feedbackJobs: make(chan feedbackJob, 2)}
-	s.shared.open()
+	s.shared.Open()
 	var calls atomic.Int32
 	s.config.textModel = func(context.Context, textRequest) (object, error) {
 		calls.Add(1)
@@ -1154,7 +1154,7 @@ func TestFeedbackLateVoiceClarification(t *testing.T) {
 	p.hello = true
 	op := newConversationID()
 	s := &voiceService{operation: &voiceOperation{state: conversation{id: op}}, peers: map[*voiceAttachment]struct{}{p: {}}, feedbackJobs: make(chan feedbackJob, 2)}
-	s.shared.open()
+	s.shared.Open()
 	a := s.admitVoiceReport(p, op, 1, "first")
 	s.handleFeedback(p, object{"type": "feedback_submit", "intent_id": newConversationID(), "request_id": 2, "title": "Window", "observation": "No contents."})
 	<-s.feedbackJobs
@@ -1185,10 +1185,10 @@ func TestFeedbackQueuedActivityChange(t *testing.T) {
 			p := &voiceAttachment{feedback: &feedbackSession{revoked: make(chan struct{}), retired: make(chan struct{})}}
 			op := newConversationID()
 			s := &voiceService{operation: &voiceOperation{state: conversation{id: op}}, peers: map[*voiceAttachment]struct{}{p: {}}, feedbackJobs: make(chan feedbackJob, 1)}
-			s.shared.open()
+			s.shared.Open()
 			revoked := make(chan struct{})
 			if scenario == "core revoked" {
-				s.activities.selection.core.enrollment = revoked
+				s.activities.selection.Core.enrollment = revoked
 			}
 			a := s.admitVoiceReport(p, op, 1, "committed")
 			r := s.reportProblem(a, &calls.Call{Name: reportProblemName, Arguments: "{\"observation\":\"Blank page.\"}"})
@@ -1219,7 +1219,7 @@ func TestFeedbackAdmissionLifetime(t *testing.T) {
 			revoked := make(chan struct{})
 			p := &voiceAttachment{connectionDone: make(chan struct{}), feedback: &feedbackSession{revoked: revoked, retired: make(chan struct{})}}
 			s := &voiceService{feedbackJobs: make(chan feedbackJob, 2), peers: map[*voiceAttachment]struct{}{p: {}}}
-			s.shared.open()
+			s.shared.Open()
 			id := feedbackIntent{operation: newConversationID(), utterance: 7}
 			s.operation = &voiceOperation{state: conversation{id: id.operation}}
 			a := s.admitVoiceReport(p, id.operation, id.utterance, "item")
@@ -1233,7 +1233,7 @@ func TestFeedbackAdmissionLifetime(t *testing.T) {
 			case "disconnected":
 				close(p.connectionDone)
 			case "activity changed":
-				s.activities.selectionRevision++
+				s.activities.selection.Revision++
 			case "expired":
 				s.shared.restart()
 			}
@@ -1308,7 +1308,7 @@ func TestFeedbackVoiceCallBoundsAndContinuation(t *testing.T) {
 	p := &voiceAttachment{attachment: &attachment{send: func(m object) error { response = m; return nil }}, feedback: &feedbackSession{revoked: make(chan struct{}), retired: make(chan struct{})}}
 	op := newConversationID()
 	s := &voiceService{operation: &voiceOperation{state: conversation{id: op}}, peers: map[*voiceAttachment]struct{}{p: {}}, feedbackJobs: make(chan feedbackJob, 2)}
-	s.shared.open()
+	s.shared.Open()
 	call := func(n int, raw string) string {
 		a := s.admitVoiceReport(p, op, n, "item")
 		return s.reportProblem(a, &calls.Call{Name: reportProblemName, Arguments: raw})["result"].(string)

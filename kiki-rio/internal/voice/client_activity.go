@@ -113,9 +113,9 @@ func (s *voiceService) handleClientActivity(p *voiceAttachment, m object) error 
 	if !p.clientActivityAccess() {
 		return errWire
 	}
-	reply := object{"type": "client_activity_reply", "request_id": m["request_id"], "conversation_id": s.shared.id, "result": "stale"}
+	reply := object{"type": "client_activity_reply", "request_id": m["request_id"], "conversation_id": s.shared.ID(), "result": "stale"}
 	result := "stale"
-	if m["conversation_id"] == s.shared.id {
+	if m["conversation_id"] == s.shared.ID() {
 		result = s.changeClientActivity(p, m, reply)
 	}
 	if _, attached := s.peers[p]; !attached {
@@ -140,10 +140,10 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 			if !slices.Contains(p.activityFeatures, clientActivityOutputFeature) {
 				return "unavailable"
 			}
-			if relayWireID(revision) != s.activities.selectionRevision {
+			if relayWireID(revision) != s.activities.selection.Revision {
 				return "stale"
 			}
-			if s.activities.selection.id != "" {
+			if s.activities.selection.ID != "" {
 				return "already_selected"
 			}
 		}
@@ -172,18 +172,17 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 	a := s.activities.client
 	switch m["op"] {
 	case "select", "start", "release":
-		if relayWireID(m["activity_revision"]) != s.activities.selectionRevision {
+		if relayWireID(m["activity_revision"]) != s.activities.selection.Revision {
 			return "stale"
 		}
 	}
 	switch m["op"] {
 	case "select":
-		if s.activities.selection.id != "" {
+		if !s.activities.selection.Start(definition.id, activityCoreBinding{}) {
 			return "already_selected"
 		}
 		s.activities.unavailableClient = ""
 		s.activities.client = &clientActivity{definition: definition}
-		s.activities.selection.start(definition.id, activityCoreBinding{})
 		s.activitySelectionChanged()
 		s.broadcastActivity()
 		return "ok"
@@ -193,6 +192,9 @@ func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object)
 		}
 		if a.incarnation != "" {
 			return "already_started"
+		}
+		if !s.activities.selection.Activate(definition.id) {
+			return "stale"
 		}
 		a.incarnation = newConversationID()
 		a.ctx, a.cancel = context.WithCancel(s.ctx)
@@ -300,7 +302,7 @@ func (s *voiceService) retireClientActivityOwner(p *voiceAttachment, lost bool) 
 		s.activities.unavailableClient = a.definition.id
 	}
 	s.activities.client = nil
-	s.activities.selection = activitySelection{}
+	s.activities.selection.End(a.definition.id)
 	s.activitySelectionChanged()
 	// Retire the provider operation and its media epoch so an old turn or
 	// already queued audio cannot escape after End or owner replacement.
@@ -443,7 +445,7 @@ func (s *voiceService) runClientActivityTask(p *voiceAttachment, a *clientActivi
 			s.detach(p)
 		}
 	}
-	if !s.invokeCapabilityCall(selected, s.shared.id, a.incarnation, m["arguments"].(object), finish, nil, call) {
+	if !s.invokeCapabilityCall(selected, s.shared.ID(), a.incarnation, m["arguments"].(object), finish, nil, call) {
 		return "unavailable"
 	}
 	return "pending"
@@ -475,7 +477,7 @@ func (s *voiceService) admitClientActivityTool(g *generation, tool *calls.Call) 
 			dispatch:         g.createDispatch, route: turn, tool: tool, toolResult: body,
 		}
 	}
-	if !turn.observationCurrent() || !s.invokeCapabilityCall(selected, s.shared.id, op.state.id, args, finish, nil, &clientActivityCall{turn: turn}) {
+	if !turn.observationCurrent() || !s.invokeCapabilityCall(selected, s.shared.ID(), op.state.id, args, finish, nil, &clientActivityCall{turn: turn}) {
 		finish("rejected", "capability_unavailable", nil)
 	}
 }
@@ -507,7 +509,7 @@ func (s *voiceService) submitDeterministicActivity(op *voiceOperation, g *genera
 			s.submitDeterministicReply(op, g, pcm)
 		}
 	}
-	if !s.invokeCapabilityCall(selected, s.shared.id, op.state.id, object{}, finish, nil, &clientActivityCall{turn: turn}) {
+	if !s.invokeCapabilityCall(selected, s.shared.ID(), op.state.id, object{}, finish, nil, &clientActivityCall{turn: turn}) {
 		finish("rejected", "capability_unavailable", nil)
 	}
 }

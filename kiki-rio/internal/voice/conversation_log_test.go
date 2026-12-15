@@ -3,21 +3,23 @@ package voice
 import (
 	"strings"
 	"testing"
+
+	session "github.com/ryumiel/kiki/kiki-rio/internal/conversation"
 )
 
 func TestConversationLogAdmissionAndRestart(t *testing.T) {
 	var c sharedConversation
-	c.open()
-	first, ok := c.append(object{"text": "first"})
-	if !ok || first.seq != 1 || first.id != c.id {
+	c.Open()
+	first, ok := c.append(object{"text": "first"}, nil, 0)
+	if !ok || first.seq != 1 || first.id != c.ID() {
 		t.Fatalf("first append = %+v, accepted = %v", first, ok)
 	}
-	if _, ok := c.append(object{"text": strings.Repeat("x", maxLine)}); ok {
+	if _, ok := c.append(object{"text": strings.Repeat("x", maxLine)}, nil, 0); ok {
 		t.Fatal("accepted oversized retained frame")
 	}
 	cutoff := c.snapshot()
 	for i := 0; i < maxSharedHistoryRecords; i++ {
-		if _, ok := c.append(object{"text": "next"}); !ok {
+		if _, ok := c.append(object{"text": "next"}, nil, 0); !ok {
 			t.Fatal("rejected small frame")
 		}
 	}
@@ -39,3 +41,10 @@ func TestConversationLogAdmissionAndRestart(t *testing.T) {
 		t.Fatalf("original cutoff changed: %+v", cutoff)
 	}
 }
+
+const (
+	maxSharedHistoryRecords   = session.MaxRecords
+	maxSharedHistoryWireBytes = session.MaxWireBytes
+)
+
+func openedSharedConversation() sharedConversation { var c sharedConversation; c.Open(); return c }

@@ -10,10 +10,18 @@ still useful.
 
 ## Decision
 
-Each Rio owns one persistent Outbox of Markdown originals and their save
-receipts. Explicit pairing with that Rio is the trust decision for shared
-access. It includes directly paired modules. The user decides when to file
-a report and what to share outside the Outbox.
+Each request has one owner, selected by its input route at admission.
+Until the [conversation switch](../specs/feedback.md#recording-transition),
+the paired Rio owns all reports in its Outbox. At the switch, explicit
+conversational reports become ordinary Primary memories. Rio's Memory
+publisher handles retries, and Primary governs recall, edits and automatic
+maintenance. A complaint alone grants no permission to record it.
+
+After the switch, the Outbox accepts new reports only through the
+dedicated form. Removing the dedicated feature ends that route.
+Explicit pairing grants shared Outbox access, including to directly
+paired modules. Users decide what to share externally. Neither a handoff
+nor a failed save changes the owner.
 
 ## Rationale
 
@@ -23,12 +31,15 @@ resolve a retry without asking a model to reconstruct the report. Binding
 access to the paired installation keeps that answer available across media
 handoffs and gives the host one place to revoke access.
 
-A report describes what the user observed. It may be incomplete or wrong.
-Keeping it separate from [external Markdown Memory](external-markdown-memory-authority.md)
-lets the user preserve the original without making it a source for future
-answers or authorizing publication.
+Users who ask Rio to remember a problem need to find and correct it later.
+[Primary](external-markdown-memory-authority.md) supports that work and
+keeps the original observation in Git history. A separate form still
+needs a receipt that a paired client can check without a model.
 
 ## Rejected alternatives
+
+- **Keep an Outbox copy for recovery.** Two originals would leave a
+  correction in Primary invisible to a client reading the other copy.
 
 - **Write back to the originating app.** Saving near the input works for
   one device but leaves other clients dependent on that app for recovery.
@@ -41,6 +52,10 @@ answers or authorizing publication.
   the original and choose a recipient.
 
 ## Consequences
+
+The conversation switch and form removal are both pending. Today the
+Outbox also handles conversational reports. The following access rules
+apply only to routes still using the Outbox.
 
 The shared Outbox requires a connection to the selected Rio. A paired
 module can see earlier reports, so users must understand that access when

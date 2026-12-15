@@ -220,7 +220,7 @@ func TestMemoryActivityExpiry(t *testing.T) {
 	scoped := &memoryScope{registry: r, activity: "tour"}
 	op := &voiceOperation{provider: p, memoryItems: []string{"tool", "result", "answer"}, memoryContext: scoped, generalMemory: ordinary}
 	s := &voiceService{memory: r, memoryScope: scoped, operation: op}
-	s.shared.open()
+	s.shared.Open()
 	s.publishMemoryRecord(object{"type": "transcript", "text": "clock"}, ordinary)
 	s.publishMemoryRecord(object{"type": "transcript", "text": "bench"}, scoped)
 	snapshot := s.shared.snapshot()
@@ -389,9 +389,9 @@ func TestMemoryQueuedResultAndJoin(t *testing.T) {
 	source.Activity = "tour"
 	r := memoryFixture(t, source)
 	s := &voiceService{memory: r, peers: make(map[*voiceAttachment]struct{})}
-	s.activities.selection.id = "tour"
+	s.activities.selection.ID = "tour"
 	s.config.mode = "general"
-	s.shared.open()
+	s.shared.Open()
 	peer := func() *voiceAttachment {
 		p := &voiceAttachment{attachment: &attachment{}, out: make(chan deliveryItem, 2)}
 		p.hello = true
@@ -450,8 +450,8 @@ func TestMemoryHandoff(t *testing.T) {
 	m := &memoryScope{activity: "tour", registry: memoryFixture(t)}
 	op := &voiceOperation{memoryContext: m, provider: &realtimeProvider{}}
 	s := &voiceService{operation: op, memoryScope: m}
-	s.shared.open()
-	if err := s.selectVoice(p, command{data: object{"request_id": float64(2), "conversation_id": s.shared.id, "voice_revision": "0"}}); err != nil {
+	s.shared.Open()
+	if err := s.selectVoice(p, command{data: object{"request_id": float64(2), "conversation_id": s.shared.ID(), "voice_revision": "0"}}); err != nil {
 		t.Fatal(err)
 	}
 	if s.current != p || op.memoryContext != nil || m.valid() {
@@ -606,7 +606,7 @@ func TestMemoryReplacementContext(t *testing.T) {
 	f := newRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) { configs <- *cfg })
 	s := &voiceService{ctx: f.ctx, config: <-configs, events: make(chan any, 4)}
 	s.config.mode = "general"
-	s.shared.open()
+	s.shared.Open()
 	ordinary := current.scope
 	scoped := &memoryScope{registry: ordinary.registry, activity: "tour"}
 	transcript := func(speaker, text string) object {
@@ -625,7 +625,7 @@ func TestMemoryReplacementContext(t *testing.T) {
 	a := &clientActivity{incarnation: newConversationID(), ctx: f.ctx, definition: &clientActivityDefinition{publication: &capabilityPublication{peer: p}}, detail: "live detail"}
 	a.media = clientActivityMedia{op: op, peer: p, epoch: p.epoch, id: 1}
 	s.current, s.operation, s.activities.client = p, op, a
-	op.sharedID = s.shared.id
+	op.sharedID = s.shared.ID()
 	for _, late := range []struct {
 		id, text string
 		general  uint64
@@ -642,7 +642,7 @@ func TestMemoryReplacementContext(t *testing.T) {
 	s.clientActivityDrained(p)
 	turn := &clientActivityTurn{activity: a, ctx: f.ctx}
 	s.generation = &generation{token: 3, clientTurn: turn, stop: func() {}}
-	call := &capabilityCall{activity: &clientActivityCall{turn: turn}, conversation: s.shared.id, operation: op.state.id, id: "1", selection: capabilitySelection{definition: object{"id": "tour-check"}}, timer: time.NewTimer(time.Minute)}
+	call := &capabilityCall{activity: &clientActivityCall{turn: turn}, conversation: s.shared.ID(), operation: op.state.id, id: "1", selection: capabilitySelection{definition: object{"id": "tour-check"}}, timer: time.NewTimer(time.Minute)}
 	s.finishCapability(call, "executed", "capability_executed", object{"text": "raw tool detail"}, true)
 	s.generation = nil
 	s.current = nil
@@ -714,7 +714,7 @@ func TestMemoryReplacementContext(t *testing.T) {
 		t.Fatal("replayed replaced source")
 	}
 	s.shared.restart()
-	if h := s.workingHistory(&voiceOperation{origin: p, sharedID: s.shared.id}); h.text != "" {
+	if h := s.workingHistory(&voiceOperation{origin: p, sharedID: s.shared.ID()}); h.text != "" {
 		t.Fatal("New Conversation restored old context")
 	}
 }
@@ -1162,7 +1162,7 @@ func TestMemoryRegistrationLifetime(t *testing.T) {
 	}
 	check(r)
 	s := &voiceService{memory: r, config: serviceConfig{mode: "general"}}
-	s.shared.open()
+	s.shared.Open()
 	s.shared.restart()
 	turn := s.admitMemory(&inputLease{})
 	if !turn.bindSources() {
@@ -1204,4 +1204,60 @@ func TestMemoryRegistrationLifetime(t *testing.T) {
 		t.Fatal(err)
 	}
 	primarySearch(t, restarted, "blue lamp", 2)
+}
+
+func TestMemoryWithdrawalDuringRecoveryAndHandoff(t *testing.T) {
+	r := memoryFixture(t, memoryStation(t, "blue", "blue bench"))
+	s := &voiceService{memory: r, config: serviceConfig{mode: "general"}}
+	s.shared.Open()
+	id := s.shared.ID()
+	s.activities.selection.Start("tour", activityCoreBinding{})
+	selected := s.activities.selection
+	peer := func() *voiceAttachment {
+		return &voiceAttachment{attachment: &attachment{hello: true, shared: true, send: func(object) error { return nil }}, out: make(chan deliveryItem, 4), epoch: &deliveryEpoch{}}
+	}
+	s.current = peer()
+	s.current.voiceHandoff = true
+	next := peer()
+	op := &voiceOperation{origin: next, sharedID: id}
+	emit := func(text string, m *memoryScope, turn uint64) {
+		s.recordExchange(object{"type": "transcript", "speaker": "rio", "final": true, "text": text}, m, turn)
+	}
+	emit("first", nil, 1)
+	emit("blue bench", &memoryScope{registry: r}, 2)
+	if !strings.Contains(s.workingHistory(op).text, "blue bench") {
+		t.Fatal("missing initial model context")
+	}
+	if err := s.subscribeShared(next); err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, r.config, "{}")
+	if err := s.selectVoice(next, command{data: object{"request_id": float64(1), "conversation_id": id, "voice_revision": "0"}}); err != nil {
+		t.Fatal(err)
+	}
+	emit("last", nil, 3)
+	late := peer()
+	if err := s.subscribeShared(late); err != nil {
+		t.Fatal(err)
+	}
+	if s.current != next || s.shared.ID() != id || s.activities.selection != selected {
+		t.Fatal("handoff changed session")
+	}
+	for i, p := range []*voiceAttachment{next, late} {
+		recovery := (<-p.out).recovery
+		if recovery == nil || len(recovery.history) != 2+i || recovery.seq != uint64(2+i) {
+			t.Fatal("wrong recovery boundary")
+		}
+		for j, event := range recovery.history {
+			text := event.wire("conversation_history")["event"].(object)["text"]
+			if event.seq != uint64(j+1) || text != []string{"first", "[Memory unavailable]", "last"}[j] {
+				t.Fatalf("history at %d: %v", j, text)
+			}
+		}
+		op.origin = p
+		h := s.workingHistory(op).text
+		if strings.Contains(h, "blue bench") || !strings.Contains(h, "first") || strings.Index(h, "last") <= strings.Index(h, "first") {
+			t.Fatal("invalid model context", h)
+		}
+	}
 }

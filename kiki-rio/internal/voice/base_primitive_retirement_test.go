@@ -121,15 +121,15 @@ func TestGeneralActivityMutationUsesInputGrantRevision(t *testing.T) {
 		activityFeatures: []string{activityFeature}, send: func(object) error { return nil }}
 	op := &voiceOperation{ctx: ctx, writes: make(chan providerAction, 1)}
 	s := &voiceService{config: serviceConfig{mode: "general"}, baseDefinition: base, current: media, operation: op,
-		activities: sharedActivities{selectionRevision: 7}}
+		activities: sharedActivities{selection: activitySelection{Revision: 7}}}
 	media.session = &s.state
 	if !s.admitInput(media, command{kind: "utterance_start", data: object{"utterance_id": float64(1)}}) {
 		t.Fatal("fixture input was rejected")
 	}
 	in := s.input
 	// The shared selection changes after the input grant.
-	s.activities.selection = activitySelection{id: "dcs"}
-	s.activities.selectionRevision++
+	s.activities.selection = activitySelection{ID: "dcs", Revision: 7}
+	s.activities.selection.Revision++
 	dispatch := &providerDispatch{}
 	if !dispatch.start() {
 		t.Fatal("fixture could not claim the original commit")
@@ -143,7 +143,7 @@ func TestGeneralActivityMutationUsesInputGrantRevision(t *testing.T) {
 	}
 	defer s.finishGeneration()
 	result := s.runBasePrimitive(s.generation, &calls.Call{Name: "close_activity"}, object{"activity": "dcs"})
-	if result["result"] != "stale" || s.activities.selection.id != "dcs" {
+	if result["result"] != "stale" || s.activities.selection.ID != "dcs" {
 		t.Fatalf("a captured turn changed a later activity selection: %v", result)
 	}
 }

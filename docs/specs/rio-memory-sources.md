@@ -345,6 +345,21 @@ cannot reach another host until synchronization.
 
 ## Explicit changes across Activities
 
+At the [Feedback conversation switch](feedback.md#recording-transition),
+use this same explicit change path to record a problem. Create one
+Markdown document classified as `feedback` with the user's observation.
+Leave out inferred causes, transcripts and automatic diagnostics. A
+complaint alone cannot authorize a report. Keep Feedback requests and
+Outbox data out of [automatic collection](#eligibility-and-execution).
+
+Once committed, the document participates in ordinary Primary search,
+citation, correction and forgetting across Activities. Apply the same
+permissions, revision checks and maintenance setting as for other
+memories. With maintenance enabled, a merge may combine reports while
+preserving distinct dates, circumstances, uncertainty and user edits.
+With it disabled, neither class receives automatic edits. The original
+remains in Git history.
+
 A user can ask Rio to remember, correct or forget something without a
 second approval. Accept direct voice or text requests in any Activity,
 including General, DCS and Training, without switching. Only the current
