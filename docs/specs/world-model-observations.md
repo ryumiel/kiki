@@ -162,13 +162,14 @@ The virtual clock starts with no prior Delta.
 | 5 | Unchanged | None | — | — | 0 |
 | 10 | 10→11 | `["flight.altitude",null,1210,10,"lua1"]` | 10 | 10 | 65 |
 | 30, 70, 100 | 11→14 | `["fuel",null,null,30,"lua2"]`, `["destination.eta","B",6,100,"nav1"]` | 110 | 210 | 91 |
-| 350 | 14→15 | `["fuel",null,5000,350,"lua3"]` | 350 | 350 | 55 |
+| 350 | 14→15 | `["fuel",null,5000,350,"lua3"]` | 350 | 410 | 55 |
 
 Version 12 invalidates fuel. At 13 B moves to 7 minutes and at 14 to 6.
 The last change wins per key without moving the deadline. Even if input
 stops at 100, flush once. The first pending row waits 80 ms for shared
 DCS and 180 ms for the example Activity. The last waits 10 and 110 ms.
-Send nothing on idle ticks. Total payload is 1003 bytes at either rate,
+At 350 ms DCS sends immediately. The 5 Hz model waits another 60 ms
+until the next interval ends. Send nothing on idle ticks. Total payload is 1003 bytes at either rate,
 excluding definitions, framing, transport and scheduling overhead.
 
 In a separate run install a complete recovery Snapshot 15 at 105 ms
