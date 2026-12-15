@@ -221,6 +221,92 @@ The [context protocol](../ipc/core-rio.md#detailed-cockpit-reads) owns exact
 selectors, quality fields and result bounds. General and Training remain free of
 DCS query dependencies.
 
+## Condition alerts
+
+In the target DCS interaction, “how much fuel is left?” is a single read.
+“Tell me at 2,000 pounds” asks Rio to watch the current aircraft. The
+[deployed relay](../ipc/rio-voice-v3.md#dcs-core-relay) still uses Integration
+for this policy. The following rules apply when Rio takes over.
+
+### Registration and lifetime
+
+Keep watches, baselines, first matches and pending speech in memory for
+one Rio voice operation. Require the same verified owner, Core instance,
+mission run, player, seat and Activity throughout that operation. Suspend
+affected evaluation while identity or observations are uncertain. Resume
+only after [scope and sample validation](world-model-observations.md).
+A matching destination or mission name alone cannot establish continuity.
+End the old watches and discard pending speech on scope change or end.
+
+Offer `set_condition_alert` and `cancel_condition_alert` whenever the
+Activity supports them and the caller is authorized, even before the
+first Snapshot or during resynchronization. Recheck current action
+authority on every create, change and cancellation. Check ownership of
+the alert ID on change and cancellation. Receiving observations grants
+neither action authority nor model access to the monitored fields.
+
+| Call in the current operation | Expected result |
+| --- | --- |
+| Set before the first Snapshot, then receive qualifying fuel | Return `unavailable`. Register nothing later and speak zero times. |
+| Change 2,000 to 1,500 lb during reconnect without current data | Return `unavailable`. Keep the original watch. Recovery at 1,900 lb triggers it once. |
+| Cancel that watch instead while disconnected from observations | With authority and ownership verified, discard the watch and any pending speech. Recovery at 1,900 lb produces zero alerts. |
+| Set ETA for known A with no valid estimate | Succeed and wait for A. The first valid estimate within the threshold triggers once. |
+| Lose call authority while samples remain valid | Reject creation, change and cancellation without applying the requested mutation. |
+
+### Evaluation and delivery
+
+Use only valid, ordered observations Rio applies from the verified source.
+Preserve the units, target identity, sample order, validity and continuity
+of each input. Evaluate on registration or successful replacement and
+on relevant updates. No minimum duration or model call per sample is
+required.
+
+| Watch | Minimum input and test |
+| --- | --- |
+| Fuel | Compare current ownship total in pounds with the requested pounds. At or below the threshold, fire once. |
+| ETA | Resolve an explicit ID, unique label or current selection to a stable destination ID at registration. Compare that ID’s Core estimate in minutes times 60 with the requested seconds. Fire once at or below the threshold. Changing the watch leaves steering alone. |
+| New warnings | Keep a Boolean baseline per warning ID. First valid ON or OFF is silent. Announce OFF → ON once. Require an observed clear before another activation. Missing evidence cannot establish OFF. |
+
+Keep the first qualifying one-shot sample through a full queue, a pilot
+turn or a verified same-scope reconnect. Stop matching that watch once
+it qualifies. When speech can proceed, describe a recovered condition
+in the past tense and deliver the event once. Successful cancellation
+or replacement discards the old pending event. Ignore late samples and
+queued work belonging to retired requests or scopes.
+
+### Shared observation cases
+
+Use these independent synthetic sequences for Rust observation tests
+and Go evaluation tests. Rust checks what survives merging and which
+items lose continuity. Go applies those results and counts alert
+utterances once output is available. Unless stated otherwise, use the
+same verified scope, a 2,000 lb watch, a 300 second watch on A or a
+new-warning watch on W. Each arrow denotes an applied update unless
+the row specifies a merge.
+
+| Input | Expected result |
+| --- | --- |
+| Register at 2,000 lb → 1,900 lb, or at A = 5 min → 4 min | One immediate alert in each run, zero repeats. |
+| Fuel 2,100 → 1,900 → 2,100 lb during pilot speech | One later report of 1,900 lb. Merging before delivery so Rio sees only 2,100 lb yields zero. |
+| W ON at registration → ON → OFF → ON | Zero through clear, then one. |
+| W OFF → Delta omits W → ON | Keep OFF and announce once. Normal merging of OFF → ON → OFF to final OFF yields zero. |
+| W OFF → disconnect → ON → OFF → ON | Rebaseline silently at recovery, then announce once on recurrence. |
+| W OFF → invalid → ON, separately or merged with a continuity break → OFF → ON | Zero at recovery, then one. A continuous fuel update can still trigger while W is invalid. |
+| Fuel 2,100 lb → disconnect or missing Delta base → fresh Snapshot at 1,900 lb | Suspend affected watches until resynchronized. One immediate fuel alert. A recovered W starts a fresh baseline. |
+| Fuel invalid → valid 1,900 lb, separately or merged | Preserve the break and evaluate the restored state immediately. One alert. |
+| A = 6 min → select B → omit A in a Delta → A ETA unknown → A = 4 min | Keep A throughout. One alert for A, zero for B. |
+| A = 6 min → explicit removal in a valid Delta → A = 4 min | End the unmatched watch. Zero even if removal and reappearance arrive together. Process removal first. |
+| A = 6 min → reconnect → complete same-scope Snapshot without A → A = 4 min | End the watch. Zero until registered again. If the recovery Snapshot contains A at 4 min instead, announce once. |
+| A = 6 min → truncated list, unready empty source or Snapshot covering another scope → valid A = 4 min in the original scope | None proves deletion. Retain the watch and announce once on valid recovery. |
+| A qualifies at 4 min while speech waits → remove A | Keep the earned alert and speak once. |
+| Full queue → fuel 1,900 → 1,800 lb → same-scope reconnect → free capacity | Deliver 1,900 lb once. Replaying the update adds zero. |
+| Same full queue case, but cancel, replace with 1,500 lb or end the operation before delivery → late 1,900 lb | Zero old alerts in all three runs. The replacement remains unmatched. |
+| Restart Rio with one pending alert and another armed watch → same qualifying Snapshot | Zero retained watches, pending alerts or utterances. |
+
+For an illustrative altitude crossing below 1,000 ft, applying 1,200 →
+980 → 1,100 ft similarly gives one event. Applying only 1,200 → 1,100 ft
+gives zero. No replay of unseen transitions or altitude tool is required.
+
 ## Two-Lane Interaction Model
 
 Kiki uses two complementary lanes.

@@ -3,6 +3,21 @@
 Use the [Rio host command](../../kiki-rio/internal/voice/memory_manage.go)
 to maintain your reference collection without starting an Activity.
 
+## Registration policy and current CLI
+
+Prepare an independent checkout for each source and identify its local
+branch. Review the entire branch history before authorizing outbound
+transfer. A search restriction cannot limit what Git sends. Allow inbound
+updates separately from document writes. See the
+[Git policy and rollout](../specs/rio-memory-sources.md#implementation-checklist).
+
+The commands below describe the current CLI. It still accepts directories
+and prefixes and rejects a branch on Secondary. Replace directory and partial registrations
+manually with whole repository roots when branch selection is supported.
+There is no automatic migration. The current service checks Git revisions
+each turn and limits sync to a writable Primary in General. Do not rely on
+startup updates until the startup implementation lands.
+
 ## Before you start
 
 Set `KIKI_RIO_MEMORY_SOURCES` to the same private JSON file used by Rio.
@@ -88,8 +103,9 @@ kiki-rio sources remove notes
 Run `kiki-rio sources list` and check the ID, root, disabled flag and
 permission. Inspect any changed files directly. After the registry reloads,
 restart voice if needed and start a fresh search in General. Disabled and
-removed IDs should be absent from results. Run a fresh lookup after an
-external edit. If you move a checkout, verify its configured path before
+removed IDs should be absent from results. The current CLI examples rely on a fresh lookup after an
+external edit. Under the new policy, sync or restart before verifying
+an external commit. If you move a checkout, verify its configured path before
 retrying. Register its new path if the old path is no longer valid.
 
 ## Recover
@@ -97,7 +113,9 @@ retrying. Register its new path if the old path is no longer valid.
 If a root goes offline, list the stored registrations and disable or remove
 that ID. During a reload, Rio withholds inaccessible sources and reports
 partial coverage for affected lookups. Other healthy sources remain usable.
-Startup still requires all enabled roots to pass validation. Restore the
+Current startup still requires all enabled roots to pass validation.
+The [target startup behavior](../specs/rio-memory-sources.md#process-startup)
+isolates failures by source. Restore the
 mount and run Enable to revalidate that source.
 
 Rio refuses edits when it cannot preserve the original file access rules.

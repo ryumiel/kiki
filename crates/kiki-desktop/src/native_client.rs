@@ -568,6 +568,7 @@ fn check_schema(rule: &Value, root: &Value) -> Result<(), CodecError> {
                             | "^[1-9][0-9]{0,18}$"
                             | "^[1-9][0-9]{0,19}$"
                             | "^[a-z][a-z0-9_]{0,63}$"
+                            | "^[^.\\u0000]+$"
                             | "^[^\\u0000]+$"
                             | "^[^\\u0000]*$"
                             | r"^[^\u0000-\u001f\u007f-\u009f]+$"
@@ -603,6 +604,11 @@ fn check_schema(rule: &Value, root: &Value) -> Result<(), CodecError> {
             }
             "definitions" | "properties" => {
                 for child in value.as_object().ok_or(CodecError::Contract)?.values() {
+                    check_schema(child, root)?;
+                }
+            }
+            "items" if value.is_array() => {
+                for child in value.as_array().ok_or(CodecError::Contract)? {
                     check_schema(child, root)?;
                 }
             }
@@ -673,6 +679,7 @@ fn format_valid(name: &str, text: &str, max_frame: usize) -> bool {
 
 fn pattern_valid(pattern: &str, text: &str) -> bool {
     match pattern {
+        "^[^.\\u0000]+$" => !text.is_empty() && !text.contains(['.', '\0']),
         r"^v=0[\s\S]*a=candidate:" => text.starts_with("v=0") && text.contains("a=candidate:"),
         "^[0-9a-f]{32}$" => format_valid("kiki-hex-id", text, 0),
         "^[0-9a-f]{64}$" => lowercase_hex(text, 64),
@@ -857,7 +864,16 @@ fn valid(rule: &Value, value: &Value, contract: &Contract) -> bool {
     {
         return false;
     }
-    if !rule["items"].is_null()
+    if let Some(tuple) = rule["items"].as_array() {
+        if value.as_array().is_none_or(|items| {
+            !tuple
+                .iter()
+                .zip(items)
+                .all(|(schema, item)| valid(schema, item, contract))
+        }) {
+            return false;
+        }
+    } else if !rule["items"].is_null()
         && value
             .as_array()
             .is_none_or(|a| !a.iter().all(|item| valid(&rule["items"], item, contract)))

@@ -243,7 +243,14 @@ disabled during an operation or pending deployment restart.
 The app enables the
 [document observation bridge](../docs/ipc/integration-admin.md#native-desktop-and-mobile-observation)
 while the conversation screen is visible and foregrounded. Blur and navigation
-release the captured push-to-talk gesture. Temporary observation failure also
+release the captured push-to-talk gesture. A visible desktop Frontend keeps
+the current Character response playing across focus changes. Only Character
+polls continue to check playback ownership while general observation is paused.
+Hiding the document, leaving the conversation screen, losing ownership,
+ending the operation or disconnecting stops playback. Returning to the window
+does not replay audio or press PTT again.
+
+Temporary observation failure also
 releases held PTT and preserves the active session until the native source or
 operation changes, or the user explicitly ends it. Retry resumes recoverable
 observation failures. If subscription removal fails, the app asks the user to

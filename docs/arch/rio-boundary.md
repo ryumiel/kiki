@@ -103,6 +103,23 @@ that record. Rio rejects General definitions containing preference tokens
 or instructions. See [retired preference storage](../tools/kiki-cli-memory.md)
 for how existing files are handled.
 
+### Activity Instruction ownership
+
+The intended [Activity Instruction rules](../specs/rio-memory-sources.md#activity-instructions)
+add role guidance at request assembly. Existing
+[General registration](../ipc/rio-voice-v3.md) still requires empty
+instructions. The Frontend continues to publish bindings and the output
+profile. Rio's internal General definition selects its documents and roles.
+This transition requires no client-supplied Markdown or wire change.
+
+| Decision | Owner and boundary |
+| --- | --- |
+| Admit a source | The operator explicitly allows a Git Secondary. Rio excludes the designated source ID and document path from ordinary Memory lookup. Other registrations retain their own grants. |
+| Select and load | The authorized Activity definition supplies source ID, path, role and replacement point. Rio validates the complete pinned set or refuses entry. Training owns lesson and evaluator policy. |
+| Assemble a request | Rio preserves common policy and the admitted definition, adds only the role's guidance in declared order and keeps Activity context, observations and ordinary references as data. Provider adapters preserve that separation on continuations. |
+| Authorize an effect | Rio still checks the current user request, Activity and capabilities. Guidance can shape style and teaching. It cannot select Activities, grant access, expose or run tools, authorize Memory changes or Git transfers, finalize grades or advance stages. |
+| Retire a scope | Rio stops pending delivery and uses the existing termination path on withdrawal. Ending DCS discards its condition watches and unspoken alerts. Timers retain their own lifetime. Activity end alone does not end a mission or Rio voice job. |
+
 ## Conversation and media providers
 
 Voice setup establishes provider transport and audio settings with empty
@@ -120,7 +137,7 @@ offers authorized at that stage.
 | --- | --- |
 | Registered instructions and capabilities | The [client activity owner](../../kiki-rio/internal/voice/client_activity.go) or the [Integration publication](../../crates/kiki-runtime/src/application/integration/activity.rs) supplies the definition and catalog. |
 | General conversation and application tools | The [native Frontend](../../crates/kiki-desktop/src/client_base_definition.rs) publishes tool bindings and the output profile with empty instructions. Rio validates primitive bindings and captures the admitted revision. |
-| Pilot alerts, flight notes and mission reminders | The [Integration module](../../crates/kiki-runtime/src/application/integration/verified_core_relay.rs) owns operation-scoped policy and retained notes. Core supplies mission time and executes verified timer calls. Rio carries scoped results and schedules notices. |
+| Pilot alerts, flight notes and mission reminders today | The [Integration module](../../crates/kiki-runtime/src/application/integration/verified_core_relay.rs) owns operation-scoped policy and retained notes. Core supplies mission time and executes verified timer calls. Rio carries scoped results and schedules notices. |
 | Training composition | The [native Training owner](../../crates/kiki-desktop/src/client_training.rs) owns role inputs, scene and progression. Rio runs model tasks, speech synthesis and playback receipt validation. |
 | Provider encoding and settlement | The OpenAI and Grok codecs own event shape, correlation and history edits. The client activity model task forwards correlated argument deltas only for opted-in public output. Rio owns cancellation and settles already dispatched effects under their original authority. |
 | Response and playback | Rio queues output completion when the provider terminal and audio part completion agree. The attachment retains delivery state through playback so an interruption can correct history at the confirmed offset. The [response and delivery transitions](../../kiki-rio/internal/voice/response_progress.go) run in the existing service loop. |
@@ -128,7 +145,13 @@ offers authorized at that stage.
 Paired and supervised Integration use the same verified relay. Rio binds
 the conversation, publication and call identities before dispatch. It settles
 late or uncertain effects using the original identities. The owner installs
-its catalog, evaluates observations and supplies the alert text. Rio bounds,
+its catalog. Today [Integration](../../crates/kiki-runtime/src/application/integration/conditions.rs)
+registers, replaces and cancels watches, compares fuel and ETA and tracks
+warning transitions. On registration it checks the current sample.
+Fuel and ETA can match immediately and complete once. A warning’s first
+value establishes a baseline and each observed clear permits a new
+activation. The current evaluator preserves known states across missing
+samples. Integration supplies the alert text. Rio bounds,
 queues and retires notices against the verified publication and active
 operation. See the [protected relay contract](../ipc/rio-voice-v3.md#dcs-core-relay).
 
@@ -344,9 +367,10 @@ Private Task confer no report authority.
 
 ## Rio Memory boundary
 
-The voice service owns [read-only Markdown lookup](../specs/rio-memory-sources.md).
-[Operator registration](../../kiki-rio/README.md#read-only-markdown-sources)
-supplies local roots. Rio reads the Git commit or local file directly.
+Rio owns [Memory lookup and revision selection](../specs/rio-memory-sources.md).
+The [current registry](../../kiki-rio/README.md#read-only-markdown-sources)
+still accepts local directories and partial sources during the transition.
+The target registry binds both roles to whole repositories and branches.
 The [host command](../../kiki-rio/internal/voice/memory_manage.go)
 serializes configuration replacement with explicit Secondary file changes.
 The service reloads registry replacements outside the voice event loop.
@@ -360,11 +384,11 @@ pending withdrawals in the host checkout's Git metadata, outside the
 searchable tree. Pending markers invalidate old results and mask superseded
 passages from local recall. Reconciliation advances the local
 generation so earlier results cannot return. Only the configured branch supplies
-Primary context. A worker resolves Git commits before turn admission. Lookup
-and delivery share that snapshot. External edits retire dependent context
-before reuse on the next turn. Explicit withdrawals and grant changes stop
-affected delivery immediately. Synchronization and remote publication
-remain separate from recall.
+Primary context. Today a worker resolves Git commits before turn admission.
+Under the [revision policy](../specs/rio-memory-sources.md#revision-lifetime),
+Rio retains source revisions across turns and pins them for lookup and
+delivery. Successful saves and syncs retire obsolete context for the next
+turn. Withdrawals and lost grants stop affected delivery immediately.
 
 The [turn adapter](../../kiki-rio/internal/voice/memory_turn.go) adds eligible
 Memory proposals to a General or selected Activity definition. The
@@ -380,10 +404,14 @@ combines selected observations outside the voice loop. It shares the
 [publication rules](../specs/rio-memory-sources.md#supporting-tasks)
 and has no access to the session-private queue.
 The [publisher](../../kiki-rio/internal/voice/memory_publish.go) serializes
-local commits and restart recovery with Primary withdrawal. Only an
-explicit General sync request runs remote Git transport. Rio advances
-the dedicated checkout by fast-forward and leaves merges to the operator. A change
-ends the tool sequence. An expired provider cannot receive a continuation.
+local commits and restart recovery with Primary withdrawal. Current
+transport requires an explicit General request for a writable Primary.
+The [startup policy](../specs/rio-memory-sources.md#process-startup)
+adds a bounded inbound check after recovery and per-source results for
+the UI. During operation Rio handles direct user requests across Activities
+for either role. Rio enforces live transfer grants and leaves merges to
+the operator. A change ends the tool sequence. An expired provider cannot
+receive a continuation.
 The relay's ordinary read rules and the client's own tools stay separate.
 
 The voice owner dispatches [lookup](../../kiki-rio/internal/voice/memory_lookup.go)
@@ -625,12 +653,12 @@ for access and physical qualification limits.
 
 ### World Model consumers
 
-In the [proposed exchange](../ipc/rio-voice-v3.md#proposed-world-model-exchange),
+In the [World Model exchange](../ipc/rio-voice-v3.md#world-model-exchange),
 the Activity defines meaning, units, scope, freshness criteria and limits.
 Core qualifies sources and computes domain values. Integration carries the
 allowed subset on its verified publication. Rio indexes that subset once
-and serves the same qualified samples to three independently authorized
-consumers. Registration alone exposes no field name, description or value
+and currently stores altitude only. The following rules govern future
+consumer cutovers. Registration alone exposes no field name, description or value
 to the model.
 
 - Shared DCS turn context uses aircraft, seat, power and weight on wheels.
@@ -641,10 +669,16 @@ to the model.
   mission time. Choose one route per request. Delegate to Core when the
   authorized local evidence cannot meet the accuracy requirement. Keep
   pending results bound to their original scope and dependencies.
-- Condition evaluation may consume fuel, destination ETA and warnings.
-  Registration, expiry, notification and speech remain separate decisions.
-  Keep existing alert and timer paths until each consumer switches over.
-  Give each operation one owner throughout, including during recovery.
+- For [condition alerts](../specs/interaction-model.md#condition-alerts),
+  Core supplies ordered, qualified fuel, destination ETA and warning
+  observations with units and source identity. Core computes ETA.
+  Integration verifies origin and coverage on the existing connection
+  and forwards changes. Rio owns registration, replacement, cancellation,
+  comparison, first matches, wording and speech timing. At cutover remove
+  Integration’s condition tools, watch list, thresholds, evaluation and
+  condition notices together. A data gap suspends evaluation in Rio.
+  There is no legacy fallback or new direct Core connection. Mission
+  timers retain their own path.
 
 Observation delivery alone starts no model request, tool, timer or speech.
 The [observation examples](../specs/world-model-observations.md) leave
