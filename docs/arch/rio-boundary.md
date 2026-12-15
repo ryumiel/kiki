@@ -410,7 +410,7 @@ they need no audio.
 | --- | --- |
 | Voice Memory edit | [admitMemory](../../kiki-rio/internal/voice/memory_turn.go) binds the utterance and change job → the model proposes an edit → `startMemory` checks the call and target → the worker runs [apply](../../kiki-rio/internal/voice/memory_publish.go), stages the change and commits locally on success → `memoryCompletion` returns to `finishMemory` for settlement. |
 | CLI source management | [run](../../kiki-rio/cmd/kiki-rio/main.go) selects `sources` before provider startup → [voice.ManageSources](../../kiki-rio/internal/voice/memory_manage.go) reads and checks registrations → list returns them, registration mutations commit configuration, and permitted document edits call `changeDocument` → the CLI returns output or an error. |
-| Synthetic observation | [TestConditionalETAAlertUsesUpdatesAndRespectsCancellation](../../kiki-rio/internal/voice/conditional_alert_test.go) feeds a baseline to `Pilot.ObserveCondition` → `handleConditionalAlert` registers a threshold → later samples drive the notice sink. Production [ApplyPilotObservation](../../kiki-rio/internal/coremodule/pilot_observation.go) projects the bound observation into that same evaluator. |
+| Synthetic observation | [TestConditionalETAAlertUsesUpdatesAndRespectsCancellation](../../kiki-rio/internal/voice/conditional_alert_test.go) feeds a baseline to `Pilot.ObserveCondition` → the fixture's `handleConditionalAlert` registers a threshold → later samples drive the notice sink → cancellation suppresses further notices. The fixture uses Go `coremodule`. In production, [Integration](../../crates/kiki-runtime/src/application/integration/conditions.rs) evaluates conditions and [Rio](../../kiki-rio/internal/voice/core_relay_notices.go) handles scoped notices. |
 | Independent inference | [Feedback](../../kiki-rio/internal/voice/feedback.go) or [Memory maintenance](../../kiki-rio/internal/voice/memory_maintenance.go) supplies a bounded turn → [runTextTurn](../../kiki-rio/internal/voice/text_turn.go) validates input → `exchange` checks the binding, calls the model, decodes and rechecks → only the caller receives the reply. |
 
 ### Target packages and ownership
@@ -448,7 +448,7 @@ the same snapshot and evidence. A synthetic producer can supply that
 snapshot directly to Observer and collect notices without a session.
 Only the permitted projection reaches a model. Target handlers keep
 private field mappings and check authority at execution. In particular,
-`coremodule` binds DCS calls to verified execution data. Device and Memory
+the DCS handler binds calls to the verified Integration route. Device and Memory
 calls need only common call data and their own authority.
 
 ### Ordering and failure cases
