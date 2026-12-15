@@ -1,6 +1,8 @@
 mod bios_mapping;
 mod bios_observation;
 mod committed_radio;
+mod condition_samples;
+pub use condition_samples::{ConditionSamples, DestinationSample, WarningSample};
 mod f14_display;
 mod f14_ins_entry;
 mod f14_navigation;
@@ -33,6 +35,12 @@ pub use kiki_core::world_model_types::{
     ActiveTx, SourceStatus, SourceStatusMap, SOURCE_DCS_BIOS, SOURCE_DCS_LUA, SOURCE_VAICOM_EVENTS,
     SOURCE_VAICOM_STATE, VAICOM_STALE_AFTER_SECS,
 };
+
+fn fuel_lb(lua: &LuaSnapshot) -> Option<f64> {
+    let (internal, external) = lua.fuel_internal_kg.zip(lua.fuel_external_kg)?;
+    (internal.is_finite() && external.is_finite() && internal >= 0.0 && external >= 0.0)
+        .then(|| (f64::from(internal) + f64::from(external)) * 2.204_622_621_85)
+}
 
 #[derive(Debug, Clone)]
 pub struct WorldModel {
@@ -168,10 +176,15 @@ impl WorldModel {
         observation
     }
 
-    pub fn pilot_alert_observation(&self) -> kiki_core::mission_context::PilotAlertObservation {
-        use kiki_core::context_v2::ControlValue;
-        use kiki_core::mission_context::{PilotAlertDestination, PilotAlertObservation};
-        let steering = self.f14_steering_status();
+    fn destinations(
+        &self,
+        steering: &serde_json::Value,
+    ) -> (
+        Option<String>,
+        Vec<kiki_core::mission_context::PilotAlertDestination>,
+        u64,
+    ) {
+        use kiki_core::mission_context::PilotAlertDestination;
         let gs = steering["gs"]["value"]
             .as_f64()
             .filter(|value| value.is_finite() && *value > 0.0);
@@ -236,17 +249,17 @@ impl WorldModel {
                 });
             }
         }
-        let lua = &self.snapshot_v2.lua;
-        let fuel_lb = lua_current
-            .then_some(lua.fuel_internal_kg.zip(lua.fuel_external_kg))
-            .flatten()
-            .filter(|(internal, external)| {
-                internal.is_finite() && external.is_finite() && *internal >= 0.0 && *external >= 0.0
-            })
-            .map(|(internal, external)| {
-                (f64::from(internal) + f64::from(external)) * 2.204_622_621_85
-            })
-            .filter(|value| value.is_finite() && *value >= 0.0);
+        (current_destination_id, destinations, omitted_count)
+    }
+
+    pub fn pilot_alert_observation(&self) -> kiki_core::mission_context::PilotAlertObservation {
+        use kiki_core::mission_context::PilotAlertObservation;
+        let (current_destination_id, destinations, omitted_count) =
+            self.destinations(&self.f14_steering_status());
+        let fuel_lb = self
+            .ownship_source_current()
+            .then(|| fuel_lb(&self.snapshot_v2.lua))
+            .flatten();
         let bios_current = self.context.player_available()
             && self.sources.get(SOURCE_DCS_BIOS).is_some_and(|source| {
                 source.connected && !source.stale && !source.realtime_stale()
@@ -258,12 +271,7 @@ impl WorldModel {
                 .filter(|name| name.starts_with("PLT_WARN_") || *name == "PLT_MASTER_CAUTION")
                 .filter_map(|name| {
                     let (raw, _, _) = self.f14_bios_control(name)?;
-                    let active = match raw {
-                        ControlValue::Bool(value) => value,
-                        ControlValue::Integer(0) => false,
-                        ControlValue::Integer(1) => true,
-                        _ => return None,
-                    };
+                    let active = condition_samples::warning_value(&raw)?;
                     Some((name.clone(), active))
                 })
                 .take(128)
@@ -520,6 +528,7 @@ impl WorldModel {
         } else {
             (None, None)
         };
+
         self.snapshot_v2.lua.ownship_position = position;
         self.snapshot_v2.lua.magnetic_heading_deg = heading;
         for (index, availability) in self.lua_field_availability().into_iter().enumerate() {

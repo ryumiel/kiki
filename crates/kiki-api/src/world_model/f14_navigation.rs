@@ -60,6 +60,7 @@ pub struct CockpitSlot {
 
 #[derive(Clone, Debug)]
 struct PlanObservation {
+    instant: Option<std::time::Instant>,
     plan: F14MissionPlan,
     registration: String,
     observed_at_ms: u64,
@@ -67,6 +68,8 @@ struct PlanObservation {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct F14NavigationState {
+    revisions: HashMap<String, u64>,
+    readouts: HashMap<String, super::Observed<()>>,
     binding: Option<Binding>,
     plan: Option<PlanObservation>,
     cockpit: HashMap<String, CockpitSlot>,
@@ -172,12 +175,98 @@ impl WorldModel {
             self.context_snapshot();
         }
         self.ensure_f14_navigation_binding();
+        let instant = self
+            .observations
+            .reference_instant(SOURCE_VAICOM_STATE, observed_at_ms);
+        if let Some(at) = instant {
+            self.sampling_started.get_or_insert(at);
+        }
+        for slot in SLOTS {
+            let previous = self.f14_navigation.plan.as_ref();
+            if previous.is_none_or(|old| {
+                old.registration != registration
+                    || old.plan.available != plan.available
+                    || old.plan.slots.iter().find(|s| s.slot == slot)
+                        != plan.slots.iter().find(|s| s.slot == slot)
+            }) {
+                *self
+                    .f14_navigation
+                    .revisions
+                    .entry(slot.into())
+                    .or_default() += 1;
+            }
+        }
+        // Channel and band form a bounded key space. Keep revisions across
+        // removal so an identical station returning still breaks continuity.
+        let old = self.f14_navigation.plan.as_ref();
+        let before = old.map_or(&[][..], |o| o.plan.fixed_beacons.as_slice());
+        let after = plan.fixed_beacons.as_slice();
+        let rebound = old.is_some_and(|o| o.registration != registration);
+        if before != after || rebound {
+            let channels = before
+                .iter()
+                .chain(after)
+                .map(|s| (s.channel, &s.band))
+                .collect::<std::collections::BTreeSet<_>>();
+            for (channel, band) in channels {
+                let tuned = |s: &&kiki_core::f14_navigation::F14FixedBeacon| {
+                    s.channel == channel && &s.band == band
+                };
+                if rebound || before.iter().filter(tuned).ne(after.iter().filter(tuned)) {
+                    *self
+                        .f14_navigation
+                        .revisions
+                        .entry(format!("tacan:{channel}{band}"))
+                        .or_default() += 1;
+                }
+            }
+        }
         self.f14_navigation.plan = Some(PlanObservation {
+            instant,
             plan,
             registration: registration.to_owned(),
             observed_at_ms,
         });
         true
+    }
+
+    pub(super) fn record_slot_receipt(
+        &mut self,
+        slot: &str,
+        at: super::observations::ObservationTime,
+    ) {
+        if self
+            .f14_navigation
+            .cockpit
+            .get(slot)
+            .is_some_and(|s| s.state_observed_at_ms == Some(at.unix_ms()))
+        {
+            let elapsed = std::time::Duration::from_millis(self.sample_ms(at.instant));
+            let valid = self.f14_navigation.cockpit[slot].state == ReadoutState::Confirmed;
+            self.f14_navigation
+                .readouts
+                .entry(slot.into())
+                .or_default()
+                .record(valid.then_some(()), elapsed);
+        }
+    }
+
+    pub(super) fn plan_evidence(&self, key: &str) -> Option<(&'static str, u64, u64)> {
+        Some((
+            "f14_mission_plan",
+            *self.f14_navigation.revisions.get(key)?,
+            self.sample_ms(self.f14_navigation.plan.as_ref()?.instant?),
+        ))
+    }
+
+    pub(super) fn slot_evidence(&self, slot: &str) -> Option<(&'static str, u64, u64)> {
+        let point = self.f14_navigation_coordinate(slot)?;
+        if point.source == "tid_cap" {
+            let evidence = self.f14_navigation.readouts.get(slot)?;
+            Some((point.source, evidence.continuity, evidence.observed_at_ms))
+        } else {
+            self.plan_evidence(slot)
+        }
     }
 
     pub(super) fn apply_f14_navigation_readout(
@@ -544,6 +633,28 @@ mod tests {
             slots,
             unknown_slots: Vec::new(),
         };
+        world.producer_context_enabled = true;
+        let mut time = ObservationTime::now();
+        world.sampling_started = Some(time.instant);
+        let mut revised = plan.clone();
+        for expected in [10, 20] {
+            time.instant += std::time::Duration::from_millis(10);
+            world
+                .observations
+                .receive(SOURCE_VAICOM_STATE, "panel", "reference", None, time);
+            assert!(world.update_f14_mission_plan(revised.clone(), "panel", time.unix_ms()));
+            let samples = world.condition_samples();
+            let slot = samples
+                .destinations
+                .iter()
+                .find(|d| d.id == "steer:WAY PT 1")
+                .unwrap();
+            assert_eq!(slot.eta_at_ms, expected);
+            assert!(slot
+                .eta_proof
+                .contains(&format!("f14_mission_plan:{}", expected / 10)));
+            revised.slots[0].latitude_deg += 0.01;
+        }
         assert!(world.update_f14_mission_plan(plan, "panel", 10));
         assert_eq!(
             world.f14_navigation_coordinate("WAY PT 1").unwrap().source,
