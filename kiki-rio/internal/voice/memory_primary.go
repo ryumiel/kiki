@@ -395,7 +395,8 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 			continue
 		}
 		b := other.baseline
-		if b != nil && os.SameFile(b.common, s.commonInfo) && os.SameFile(b.checkout, s.checkoutInfo) {
+		bound := b != nil && os.SameFile(b.common, s.commonInfo) && os.SameFile(b.checkout, s.checkoutInfo)
+		if bound {
 			if other.Branch == s.Branch {
 				retained[b] = confirmed
 				continue
@@ -403,8 +404,13 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 			if base := b.Load(); base != nil {
 				retained[b] = base.commit
 			}
-		} else if other.Branch == s.Branch || other.configuredRoot != s.configuredRoot {
-			continue
+		} else {
+			// Disabled registrations have no live binding. Match aliases by
+			// filesystem identity without opening the source for reads.
+			root, err := os.Stat(other.configuredRoot)
+			if other.Branch == s.Branch || other.configuredRoot != s.configuredRoot && (err != nil || !os.SameFile(root, s.identity)) {
+				continue
+			}
 		}
 		branch := memorySource{Root: s.Root, registry: s.registry, Branch: other.Branch}
 		tip, err := branch.localTip(ctx)
@@ -412,6 +418,14 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 			return errMemory
 		}
 		tips[other.Branch] = tip
+		if bound && b.Load() == nil && !other.Disabled && !other.unavailable {
+			// Startup may reconcile before this registration initializes.
+			// Bind exactly the verified tip, never a later ref observation.
+			if tip == "" {
+				return errMemory
+			}
+			retained[b] = tip
+		}
 		if pin := retained[b]; pin != "" && pin != tip && !s.withdrawalTree(ctx, pin, w, "") {
 			return errMemory
 		}
@@ -429,6 +443,7 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 	if s.advanceRecoveryGeneration() != nil || !s.primaryHead(confirmed) || ctx.Err() != nil {
 		return errMemory
 	}
+	s.primary.observe("withdrawal-verified")
 	if err := os.Remove(filepath.Join(s.common, pendingName)); err != nil || syncPrimaryDirectory(s.common) != nil {
 		return errMemory
 	}

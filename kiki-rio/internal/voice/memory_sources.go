@@ -704,6 +704,11 @@ func (r *memoryRegistry) initializeBaselines(parent context.Context, old *memory
 		}
 	}
 	for _, s := range fresh {
+		// Journal recovery or an earlier Primary in this loop may already
+		// have verified and installed this Secondary's startup revision.
+		if s.Kind == "git" && s.baseline.Load() != nil {
+			continue
+		}
 		ctx, cancel := context.WithTimeout(parent, generationTimeout)
 		s.initializeBaseline(ctx)
 		cancel()

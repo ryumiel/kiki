@@ -1105,6 +1105,71 @@ func TestExplicitMemoryLostLegacyReceipt(t *testing.T) {
 	}
 }
 
+func TestMemoryWithdrawalStartupBindings(t *testing.T) {
+	for _, mode := range []string{"disabled", "journal", "history"} {
+		t.Run(mode, func(t *testing.T) {
+			p := primaryFixture(t)
+			p.Permission = "read_write"
+			git := func(args ...string) string { return memoryGit(t, p.Root, args...) }
+			original := git("rev-parse", "HEAD")
+			git("branch", "reference")
+			ref := &memorySource{ID: "notes", Kind: "git", Branch: "reference", Root: p.Root}
+			if mode == "disabled" {
+				ref.Disabled = true
+				ref.Root = filepath.Join(t.TempDir(), "alias")
+				if err := os.Symlink(p.Root, ref.Root); err != nil {
+					if runtime.GOOS != "windows" {
+						t.Fatal(err)
+					}
+					ref.Root = strings.ToUpper(p.Root)
+					if _, err := os.Stat(ref.Root); err != nil || ref.Root == p.Root {
+						t.Skip("directory aliases unavailable")
+					}
+				}
+			}
+			name := memoryConfig(t, p, ref)
+			r := sourceSnapshot(t, name)
+			if got := admittedJob(t, r, "forget").apply(t.Context(), forgetNote); got != "committed_reconciliation_pending" {
+				t.Fatal(got)
+			}
+			if mode == "disabled" {
+				if sourceSnapshot(t, name).Sources[0].unblocked() {
+					t.Fatal("disabled alias released")
+				}
+				sourceCommand(t, name, true, "", "enable", ref.ID)
+				primarySearch(t, sourceSnapshot(t, name), "red bench", 0)
+				return
+			}
+			clean := git("rev-parse", "HEAD")
+			git("update-ref", "refs/heads/reference", clean)
+			if mode == "history" {
+				git("commit", "--allow-empty", "-qm", "later")
+			}
+			next, err := readRegistrations(name)
+			if err != nil || next.bindSources(t.Context(), false) != nil {
+				t.Fatal("bind failed", err)
+			}
+			src := next.Sources[0]
+			moved := false
+			src.primary.checkpoint = func(step string) {
+				if step == "withdrawal-verified" {
+					git("update-ref", "refs/heads/reference", original, clean)
+					moved = true
+				}
+			}
+			src.recoverChanges(t.Context())
+			next.initializeBaselines(t.Context(), nil)
+			if !moved || !src.unblocked() {
+				t.Fatal("missed recovery")
+			}
+			if base := next.Sources[1].baseline.Load(); base == nil || base.commit != clean {
+				t.Fatal("startup replaced the verified pin", base)
+			}
+			primarySearch(t, next, "red bench", 0)
+		})
+	}
+}
+
 func TestMemoryWithdrawalAcrossBranches(t *testing.T) {
 	for _, variant := range []string{"clean", "alias"} {
 		t.Run(variant, func(t *testing.T) {
