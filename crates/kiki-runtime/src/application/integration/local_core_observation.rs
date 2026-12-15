@@ -31,6 +31,7 @@ pub(super) struct Observation {
     pub(super) validity: Value,
     pub(super) freshly_verified: bool,
     pub(super) lua: Option<LuaSamples>,
+    pub(super) conditions: kiki_api::world_model::ConditionSamples,
     pub(super) timer_completions: Vec<(u64, String)>,
     pub(super) alert: Value,
 }
@@ -98,6 +99,7 @@ impl LocalCoreObserver {
                 validity,
                 freshly_verified: false,
                 lua: None,
+                conditions: Default::default(),
                 timer_completions: Vec::new(),
                 alert: Value::Null,
             });
@@ -129,6 +131,7 @@ impl LocalCoreObserver {
             validity,
             freshly_verified: true,
             lua,
+            conditions: world.condition_samples(),
             timer_completions,
             alert,
         })
@@ -225,7 +228,7 @@ mod tests {
         let (observer, world, _runtime) = altitude_fixture();
         let sample = |p: &mut Publisher| {
             let obs = observer.observe().unwrap();
-            p.capture(obs.lua);
+            p.capture(obs.lua, &obs.conditions);
             p.flush(
                 &PublicationRef {
                     provider: "p".into(),
@@ -240,7 +243,14 @@ mod tests {
             observer.observe().unwrap().mission.binding().unwrap(),
         )
         .unwrap();
-        assert_eq!(sample(&mut p).unwrap()["rows"][0][2], 1200.);
+        let initial = sample(&mut p).unwrap();
+        let altitude = initial["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row[0] == "flight.altitude")
+            .unwrap();
+        assert_eq!(altitude[2], 1200.);
         let update = |direct, altitude_ft_fallback| {
             let mut lua =
                 kiki_dcs::dcs_lua::lua_payload_to_snapshot(&kiki_dcs::dcs_lua::TelemetryPayload {
@@ -266,6 +276,8 @@ mod tests {
         );
         update(None, Some(1200.));
         let recovered = sample(&mut p).unwrap();
+        assert_eq!(recovered["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(recovered["rows"][0][0], "flight.altitude");
         assert_eq!(recovered["rows"][0][2], 1200.);
         assert_eq!(recovered["rows"][0][5], true);
     }

@@ -369,8 +369,7 @@ Private Task confer no report authority.
 
 Rio owns [Memory lookup and revision selection](../specs/rio-memory-sources.md).
 The [current registry](../../kiki-rio/README.md#read-only-markdown-sources)
-still accepts local directories and partial sources during the transition.
-The target registry binds both roles to whole repositories and branches.
+binds both roles to whole repositories and explicit local branches.
 The [host command](../../kiki-rio/internal/voice/memory_manage.go)
 serializes configuration replacement with explicit Secondary file changes.
 The service reloads registry replacements outside the voice event loop.
@@ -384,7 +383,7 @@ pending withdrawals in the host checkout's Git metadata, outside the
 searchable tree. Pending markers invalidate old results and mask superseded
 passages from local recall. Reconciliation advances the local
 generation so earlier results cannot return. Only the configured branch supplies
-Primary context. Today a worker resolves Git commits before turn admission.
+Primary context. Rio verifies local commits after startup recovery.
 Under the [revision policy](../specs/rio-memory-sources.md#revision-lifetime),
 Rio retains source revisions across turns and pins them for lookup and
 delivery. Successful saves and syncs retire obsolete context for the next
@@ -673,7 +672,7 @@ In the [World Model exchange](../ipc/rio-voice-v3.md#world-model-exchange),
 the Activity defines meaning, units, scope, freshness criteria and limits.
 Core qualifies sources and computes domain values. Integration carries the
 allowed subset on its verified publication. Rio indexes that subset once
-and reads altitude and mission clock observations. The following rules govern future
+and stores altitude, mission time, fuel, destinations and warnings. The following rules govern future
 consumer cutovers. Registration alone exposes no field name, description or value
 to the model.
 

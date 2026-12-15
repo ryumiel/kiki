@@ -139,7 +139,7 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 	}
 	pins := in.memoryPins
 	if pins == nil {
-		pins = s.memory.snapshot(context.Background(), id, false)
+		pins = s.memory.snapshot(context.Background(), id)
 	}
 	s.resumeMaintenance(primaryReference(pins))
 	m := s.memory.lookupAt(id, pins)
@@ -568,7 +568,7 @@ func (s *voiceService) watchMemoryTicks(r *memoryRegistry, ticks <-chan time.Tim
 			return
 		case <-ticks:
 			if !r.current() {
-				next, err := reloadMemory(s.ctx, r.config)
+				next, err := reloadMemory(s.ctx, r.config, r)
 				if err == nil && next.current() {
 					if !s.post(s.ctx, next) {
 						return
@@ -580,7 +580,7 @@ func (s *voiceService) watchMemoryTicks(r *memoryRegistry, ticks <-chan time.Tim
 	}
 }
 
-func reloadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
+func reloadMemory(ctx context.Context, name string, old *memoryRegistry) (*memoryRegistry, error) {
 	r, err := readRegistrations(name)
 	if err != nil {
 		return nil, err
@@ -588,6 +588,6 @@ func reloadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 	if err := r.bindSources(ctx, true); err != nil {
 		return nil, err
 	}
-	r.snapshot(ctx, "", true)
+	r.initializeBaselines(ctx, old)
 	return r, nil
 }

@@ -24,13 +24,13 @@ const recoveryGenerationName = "rio-memory-generation"
 
 // Advance an opaque generation before clearing the hold. Even an answer
 // that never saw the pending file must not revive after reconciliation.
-func (s *memorySource) advanceRecoveryGeneration() error {
+func (s *memorySource) advanceRecoveryGeneration(next string) error {
 	f, err := os.CreateTemp(s.common, "rio-generation-*")
 	if err != nil {
 		return errMemory
 	}
 	defer os.Remove(f.Name())
-	_, err = f.WriteString(newConversationID())
+	_, err = f.WriteString(next)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -85,18 +85,13 @@ func (p *primaryStore) observe(step string) {
 // Resolve the small Git pointer files again at use, including for a
 // linked worktree. Checking the two directories separately misses retargeting.
 func (s *memorySource) checkoutBound() bool {
-	admin, info := checkoutIdentity(s.Root, s.Kind == "directory")
+	admin, info := checkoutIdentity(s.Root)
 	return admin != nil && s.checkoutInfo != nil && os.SameFile(admin, s.checkoutInfo) && info != nil && s.commonInfo != nil && os.SameFile(info, s.commonInfo)
 }
 
-func checkoutIdentity(root string, allowParent bool) (fs.FileInfo, fs.FileInfo) {
+func checkoutIdentity(root string) (fs.FileInfo, fs.FileInfo) {
 	dir := filepath.Join(root, ".git")
 	info, err := os.Lstat(dir)
-	for allowParent && os.IsNotExist(err) && filepath.Dir(root) != root {
-		root = filepath.Dir(root)
-		dir = filepath.Join(root, ".git")
-		info, err = os.Lstat(dir)
-	}
 	if err != nil {
 		return nil, nil
 	}
@@ -388,9 +383,113 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 	if _, err = s.git(ctx, 128, "merge-base", "--is-ancestor", w.Base, confirmed); err != nil {
 		return errMemory
 	}
-	tree, err := s.git(ctx, s.primary.registry.Limits.Scan, "ls-tree", "-rz", confirmed)
-	if err != nil {
+	if !s.withdrawalTree(ctx, confirmed, w, w.Path) {
 		return errMemory
+	}
+	// Both the retained revision and the next startup tip must be free of
+	// identical copies before we retire the checkout-wide suppression marker.
+	retained := make(map[*memoryBinding]string)
+	tips := make(map[string]string)
+	for _, other := range s.registry.Sources {
+		if other.Kind != "git" {
+			continue
+		}
+		b := other.baseline
+		bound := b != nil && os.SameFile(b.common, s.commonInfo) && os.SameFile(b.checkout, s.checkoutInfo)
+		if bound {
+			if other.Branch == s.Branch {
+				retained[b] = confirmed
+				continue
+			}
+			if base := b.Load(); base != nil {
+				retained[b] = base.commit
+			}
+		} else {
+			// Disabled registrations have no live binding. Match aliases by
+			// filesystem identity without opening the source for reads.
+			root, err := os.Stat(other.configuredRoot)
+			if other.Branch == s.Branch || other.configuredRoot != s.configuredRoot && (err != nil || !os.SameFile(root, s.identity)) {
+				continue
+			}
+		}
+		branch := memorySource{Root: s.Root, registry: s.registry, Branch: other.Branch}
+		tip, err := branch.localTip(ctx)
+		if err != nil || tip != "" && !s.withdrawalTree(ctx, tip, w, "") {
+			return errMemory
+		}
+		tips[other.Branch] = tip
+		if bound && b.Load() == nil && !other.Disabled && !other.unavailable {
+			// Startup may reconcile before this registration initializes.
+			// Bind exactly the verified tip, never a later ref observation.
+			// An absent branch stays unreadable for this registration.
+			retained[b] = tip
+		}
+		if pin := retained[b]; pin != "" && pin != tip && !s.withdrawalTree(ctx, pin, w, "") {
+			return errMemory
+		}
+	}
+	// A branch can move while a different tree is being checked.
+	for name, tip := range tips {
+		branch := memorySource{Root: s.Root, registry: s.registry, Branch: name}
+		if now, err := branch.localTip(ctx); err != nil || now != tip {
+			return errMemory
+		}
+	}
+	if current, err = s.pending(); err != nil || current != w || !s.primaryHead(confirmed) || ctx.Err() != nil {
+		return errMemory
+	}
+	previous, ok := s.storeGeneration()
+	if !ok {
+		return errMemory
+	}
+	next := newConversationID()
+	// Prepare the exact successor before publishing it. Until the rename
+	// succeeds readers still see the old generation and its existing pins.
+	s.preparePending(w, previous, next, retained)
+	s.primary.observe("generation-prepared")
+	if s.advanceRecoveryGeneration(next) != nil {
+		return errMemory
+	}
+	s.primary.observe("generation-written")
+	if !s.primaryHead(confirmed) || ctx.Err() != nil {
+		return errMemory
+	}
+	s.primary.observe("withdrawal-verified")
+	if err := os.Remove(filepath.Join(s.common, pendingName)); err != nil || syncPrimaryDirectory(s.common) != nil {
+		return errMemory
+	}
+	if !s.adopt(confirmed) {
+		return errMemory
+	}
+	// Invalidate prior handles without advancing other branches.
+	verified := s.baseline.Load()
+	for b, commit := range retained {
+		b.Store(&memoryBaseline{commit: commit, store: verified.store})
+	}
+	return nil
+}
+
+// Reconciliation has checked the marker and checkout under the recovery
+// lock. Keep the old commit eligible for the next generation only while
+// that exact marker still filters it. No journal rights change.
+func (s *memorySource) preparePending(w primaryWithdrawal, previous, next string, retained map[*memoryBinding]string) {
+	prepare := func(b *memoryBinding) {
+		if pin := b.Load(); pin != nil && pin.store == previous {
+			b.CompareAndSwap(pin, &memoryBaseline{commit: pin.commit, store: previous, next: next, pending: &w})
+		}
+	}
+	prepare(s.baseline)
+	for b := range retained {
+		prepare(b)
+	}
+}
+
+// Every tree must exclude the original blob. Only the Primary tree
+// must also prove the requested replacement at the target path.
+func (s *memorySource) withdrawalTree(ctx context.Context, commit string, w primaryWithdrawal, target string) bool {
+	tree, err := s.git(ctx, s.primary.registry.Limits.Scan, "ls-tree", "-rz", commit)
+	if err != nil {
+		return false
 	}
 	seen := ""
 	for line := range bytes.SplitSeq(tree, []byte{0}) {
@@ -400,25 +499,16 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 		meta, path, ok := strings.Cut(string(line), "\t")
 		fields := strings.Fields(meta)
 		if !ok || len(fields) != 3 || fields[2] == w.Original {
-			return errMemory
+			return false
 		}
-		if path == w.Path {
+		if path == target {
 			if !strings.HasPrefix(fields[0], "100") {
-				return errMemory
+				return false
 			}
 			seen = fields[2]
 		}
 	}
-	if current, err = s.pending(); err != nil || current != w || seen != w.Replacement || !s.primaryHead(confirmed) || ctx.Err() != nil {
-		return errMemory
-	}
-	if s.advanceRecoveryGeneration() != nil || !s.primaryHead(confirmed) || ctx.Err() != nil {
-		return errMemory
-	}
-	if err := os.Remove(filepath.Join(s.common, pendingName)); err != nil || syncPrimaryDirectory(s.common) != nil {
-		return errMemory
-	}
-	return nil
+	return target == "" || seen == w.Replacement
 }
 
 // Discard the superseded version and byte-identical aliases. For a

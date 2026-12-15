@@ -37,7 +37,8 @@ presentation. The Rust worker connects to the Host over TCP. Native Swift owns
 iOS permissions and foreground audio. Rio manages provider sessions, and the
 protected native Training module owns the drill on its authoring attachment.
 Integration connects to Core and publishes scoped capabilities to Rio. When both peers negotiate the
-[World Model exchange](../ipc/rio-voice-v3.md#world-model-exchange), Rio also stores qualified DCS altitude and mission clock observations.
+[World Model exchange](../ipc/rio-voice-v3.md#world-model-exchange), Rio stores
+qualified altitude, mission clock, fuel, destination and warning observations.
 See the [Rio boundary](rio-boundary.md)
 and [remote setup and qualification](../ipc/remote-client.md).
 

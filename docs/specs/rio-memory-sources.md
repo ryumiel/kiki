@@ -107,16 +107,14 @@ authority or reuse a handle from the designated source. Operators who want
 a rubric kept private should avoid granting ordinary access to it elsewhere.
 No separate publication setting or private repository is required.
 
-The [current implementation](#implementation-checklist) still accepts
-directory registrations. The [whole-repository rule](#what-a-turn-may-use)
-requires a Git root. Selecting a document within it never creates a
-partial registration.
+Both roles require a [whole Git repository](#what-a-turn-may-use).
+Selecting a document within it never creates a partial registration.
 
 | Exercise | Expected result |
 | --- | --- |
 | Find lessons/rubric.md under source A, then designate that path in A for the evaluator | No ordinary search hit, direct read, citation or history reuse in A, including excerpts and earlier results. Repeat after narrowing access. Undesignated notes in A remain ordinary references. |
 | Register the same material under ID B and leave it undesignated there | A fresh search in B can find and cite the rubric with read permission. Deny it without permission. A's old handle never works in B. |
-| Before directory support is removed, check an overlapping lessons directory registered under another ID | Reading rubric.md follows that directory's grants. The designation in A neither blocks that read nor gives the result a role. |
+| Try to register the lessons subdirectory under another ID | Registration fails. Register the repository root and branch to grant the new ID its own access. |
 | Designate one guide for instructor and evaluator, then remove one role | Both receive it initially. Only the remaining role receives it afterward. Ordinary lookup stays blocked. |
 | Remove the last designation | Immediately use current ordinary grants and the current revision. No historical exclusion or release approval. |
 | Replace rubric.md with a designation for rubric-v2.md | No rename tracking. The new path requires explicit designation. A retained old file becomes readable under ordinary grants. To withhold it, delete it and advance the revision to include the deletion. |
@@ -589,7 +587,7 @@ nor cross-Activity lookup expands document authorship or maintenance.
 
 | Follow-up | Existing behavior and tests to revise in [voice](../../kiki-rio/internal/voice/) |
 | --- | --- |
-| [#1251](https://github.com/ryumiel/kiki/issues/1251) | Replace directory and prefix registration, Secondary branch rejection, General-only Primary selection and per-turn probing in `memory_sources.go`, `memory_manage.go`, `memory_lookup.go` and `memory_turn.go`. Update CLI examples, TestMemorySourceManagement, TestMemorySnapshots, TestMemoryActivityExpiry and TestMaintenanceExternalEdit. Preserve TestExplicitMemoryFirstCreation for the first local save without a push. Retain offline correction, forgetting and local maintenance coverage separately. |
+| [#1251](https://github.com/ryumiel/kiki/issues/1251) | Both roles register a whole checkout and a local branch. TestMemoryPinnedTurn, TestMaintenanceExternalEdit and TestExplicitMemoryFirstCreation cover revision lifetime, explicit sync and the first local save. Primary recall outside General remains with [#1278](https://github.com/ryumiel/kiki/issues/1278). |
 | [#1263](https://github.com/ryumiel/kiki/issues/1263) | Replace writable Primary-only sync in `memory_publish.go`. Extend TestExplicitMemorySync and TestMemoryPrimarySync for targeting, directions and failure isolation. Check combined requests with the [common request path](https://github.com/ryumiel/kiki/issues/1278). |
 | [#1264](https://github.com/ryumiel/kiki/issues/1264) | Separate process startup from reload in `memory_sources.go` and `memory_turn.go`. Extend TestMemoryReloadBranchPolicy with recovery, parallel deadline, late results and UI cases. |
 

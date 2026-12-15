@@ -11,41 +11,46 @@ transfer. A search restriction cannot limit what Git sends. Allow inbound
 updates separately from document writes. See the
 [Git policy and rollout](../specs/rio-memory-sources.md#implementation-checklist).
 
-The commands below describe the current CLI. It still accepts directories
-and prefixes and rejects a branch on Secondary. Replace directory and partial registrations
-manually with whole repository roots when branch selection is supported.
-There is no automatic migration. The current service checks Git revisions
-each turn and limits sync to a writable Primary in General. Do not rely on
-startup updates until the startup implementation lands.
+Both roles require the root of a Git checkout and a short local branch
+name. Rio rejects plain directories, subfolders and any `prefix` field.
+Replace old registrations manually before starting Rio. Check the entire
+repository before granting access. A nested repository qualifies only
+at its own root.
+
+Rio validates local commits at startup. For an existing registration,
+starting another conversation or reloading settings keeps the same commit.
+A successful local save or explicit sync supplies the next turn. Sync is
+currently available for a writable Primary in General. Restart Rio to
+adopt an external Secondary commit. Startup does not contact a remote.
 
 ## Before you start
 
 Set `KIKI_RIO_MEMORY_SOURCES` to the same private JSON file used by Rio.
 See [registry setup](../../kiki-rio/README.md#read-only-markdown-sources).
-Use an existing directory or independent Git checkout. Keep the registry
+Use an independent Git checkout. Keep the registry
 outside those roots. Use one configuration path and avoid concurrent manual
 edits. Back up any files you intend to change.
 
 Use the main working directory or an independent clone for Git sources.
 Rio rejects linked worktrees created by `git worktree add`, including
-directory sources inside them. Rio reports existing entries as inactive
+paths inside them. Rio reports existing entries as inactive
 on validation. Remove the entry and register a supported root to restore
 access. This leaves the working files intact. Other worktrees elsewhere
 do not affect the main checkout.
 
 ## Register a source
 
-Replace the example root with your directory. In Windows PowerShell 5.1,
+Replace the example root and branch with yours. In Windows PowerShell 5.1,
 use the stop-parsing token and escaped quotes on one line.
 
 ```powershell
-kiki-rio --% sources add "{\"id\":\"notes\",\"kind\":\"directory\",\"root\":\"D:/Reference/Notes\"}"
+kiki-rio --% sources add "{\"id\":\"notes\",\"kind\":\"git\",\"branch\":\"main\",\"root\":\"D:/Reference/Notes\"}"
 ```
 
 In a POSIX shell, pass the JSON in single quotes.
 
 ```sh
-kiki-rio sources add '{"id":"notes","kind":"directory","root":"/srv/notes"}'
+kiki-rio sources add '{"id":"notes","kind":"git","branch":"main","root":"/srv/notes"}'
 ```
 
 Use a unique ID. If the root shares material with another registration,
@@ -70,7 +75,7 @@ kiki-rio sources list
 
 Only use these examples for an enabled, writable Secondary without an
 Activity restriction. See [source access](../specs/rio-memory-sources.md#source-management).
-Choose a Markdown path within the configured prefix and an existing parent
+Choose a Markdown path under the registered root with an existing parent
 directory. Supply complete UTF-8 content within the scan budget.
 
 Copy REV from the latest list output's `revision` field. Before each edit or
@@ -86,7 +91,7 @@ kiki-rio sources delete notes REV entry.md HASH
 ```
 
 Git changes stay in the working tree. Lookup reads the committed revision
-until you commit changes yourself. Rio uses the shared Git metadata directory
+until you commit the change and restart Rio. Rio uses the shared Git metadata directory
 for a local lock during publication. A pending correction or withdrawal can
 block edits to the affected target. Check the active registration and
 checkout before retrying. To return to read-only use or unregister
@@ -103,9 +108,7 @@ kiki-rio sources remove notes
 Run `kiki-rio sources list` and check the ID, root, disabled flag and
 permission. Inspect any changed files directly. After the registry reloads,
 restart voice if needed and start a fresh search in General. Disabled and
-removed IDs should be absent from results. The current CLI examples rely on a fresh lookup after an
-external edit. Under the new policy, sync or restart before verifying
-an external commit. If you move a checkout, verify its configured path before
+removed IDs should be absent from results. If you move a checkout, verify its configured path before
 retrying. Register its new path if the old path is no longer valid.
 
 ## Recover

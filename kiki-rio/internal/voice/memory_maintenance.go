@@ -457,7 +457,8 @@ func (b *maintenanceBatch) run() (string, string) {
 	left := maintenanceLimit - b.admissionCost
 	for attempt := 0; attempt < 2; attempt++ {
 		tip, err := s.localTip(ctx)
-		if err != nil || !ref.valid() || ctx.Err() != nil {
+		base := s.baseline.Load()
+		if err != nil || base == nil || tip != base.commit || !ref.valid() || ctx.Err() != nil {
 			return changeHeld, ""
 		}
 		trial := *b
