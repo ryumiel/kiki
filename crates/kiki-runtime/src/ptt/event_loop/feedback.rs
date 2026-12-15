@@ -1,10 +1,14 @@
 use crate::ux_events::UxEventSink;
 
-use kiki_core::contracts::{OverlayPayload, OverlaySeverity, CONTRACT_VERSION};
-use kiki_speech::ptt_dispatcher::DispatchOutcome;
+#[cfg(test)]
+use crate::live_feedback::overlay_for_outcome;
+use crate::live_feedback::{recognition, Recognition};
+use kiki_core::contracts::{OverlayPayload, CONTRACT_VERSION};
 
 use super::super::feedback_event::PttFeedbackEvent;
 
+#[cfg(test)]
+use kiki_core::contracts::OverlaySeverity;
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast;
 
@@ -14,36 +18,17 @@ pub(crate) fn emit_timeout_feedback(
     feedback_tx: &broadcast::Sender<PttFeedbackEvent>,
     trace_id: Option<String>,
 ) {
-    let msg = "[Speech Timeout] Session timed out";
+    let (msg, severity, duration) = recognition(Recognition::Timeout);
     let _ = overlay_tx.send(OverlayPayload::Subtitle {
         version: CONTRACT_VERSION.to_string(),
         text: msg.to_string(),
-        severity: Some(OverlaySeverity::Warning),
+        severity: Some(severity),
         trace_id: trace_id.clone(),
     });
-    event_sink.emit_overlay(msg, Some(3_000));
+    event_sink.emit_overlay(&msg, Some(duration));
     let _ = feedback_tx.send(PttFeedbackEvent::Timeout {
         session_id: trace_id,
     });
-}
-
-pub(crate) fn overlay_for_outcome(outcome: &DispatchOutcome) -> (String, OverlaySeverity) {
-    match outcome {
-        DispatchOutcome::Queued { intent_id }
-        | DispatchOutcome::Executed { intent_id }
-        | DispatchOutcome::Blocked { intent_id, .. } => {
-            (format!("[Matched] {}", intent_id), OverlaySeverity::Info)
-        }
-        DispatchOutcome::NoMatch => ("[No Match]".to_string(), OverlaySeverity::Warning),
-        DispatchOutcome::AmbiguousRecipient { candidates } => {
-            let names = candidates.join(", ");
-            (
-                format!("[Ambiguous] {} \u{2014} say full callsign", names),
-                OverlaySeverity::Warning,
-            )
-        }
-        DispatchOutcome::Error(msg) => (format!("[Error] {}", msg), OverlaySeverity::Error),
-    }
 }
 
 pub(crate) fn emit_press_error_feedback_with_cooldown(
@@ -71,16 +56,16 @@ pub(crate) fn emit_press_error_feedback(
     feedback_tx: &broadcast::Sender<PttFeedbackEvent>,
     error: &str,
 ) {
-    let msg = format!("[Speech Error] {error}");
+    let (msg, severity, duration) = recognition(Recognition::PressError(error));
 
     let _ = overlay_tx.send(OverlayPayload::Subtitle {
         version: CONTRACT_VERSION.to_string(),
         text: msg.clone(),
-        severity: Some(OverlaySeverity::Error),
+        severity: Some(severity),
         trace_id: None,
     });
 
-    event_sink.emit_overlay(&msg, Some(5_000));
+    event_sink.emit_overlay(&msg, Some(duration));
 
     let _ = feedback_tx.send(PttFeedbackEvent::PressError {
         message: error.to_string(),

@@ -1,5 +1,4 @@
 use crate::application::HeadlessAdmission;
-use crate::audio::{AudioLane, SfxId};
 use crate::bridge::stream::BridgeClient;
 use crate::ux_events::AudioCaptureFailedPayload;
 use crate::ux_events::PttSessionState;
@@ -122,9 +121,7 @@ pub(crate) async fn handle_pressed(
         .flat_map(|s| s.to_le_bytes())
         .collect();
 
-    if let Some(ptt_sfx) = ctx.sfx_bank.lock().get(SfxId::PttPushed) {
-        ctx.audio_mixer.lock().play_oneshot(AudioLane::Sfx, ptt_sfx);
-    }
+    crate::live_feedback::input(&ctx.audio_mixer, &ctx.sfx_bank, true);
 
     log::info!(
         "[{}] PTT Pressed: on_ptt_press captured preroll_samples={}",

@@ -507,7 +507,7 @@ async fn run_selected(
                         &input,
                     );
                     if let Some(edge) = pending.release {
-                        peer.edge(&edge);
+                        peer.edge(ctx, &edge);
                     }
                     for packet in pending.packets {
                         peer.packet(packet, format, &input.epochs);
@@ -769,7 +769,7 @@ async fn run_selected(
                         }
                     }
                     if let Some(peer) = &mut peer {
-                        peer.edge(&edge);
+                        peer.edge(ctx, &edge);
                     }
                     if let Some(pending) = deferred.as_mut().filter(|pending| pending.press.id == edge.id) {
                         pending.release = Some(edge.clone());
@@ -2224,6 +2224,10 @@ impl Peer {
                         return Err(io::Error::other("v3 media readiness rejected"));
                     }
                     if shared {
+                        peer.socket
+                            .protected()
+                            .expect("shared socket")
+                            .media_admitted = true;
                         if let Some(launch) = peer.socket.retirement() {
                             launch.publish_dcs_voice_message(&message, None)?;
                         }
@@ -2348,6 +2352,7 @@ impl Peer {
             }) == Some(true)
             {
                 self.attachment.interrupt_output(self.sink.as_ref());
+                crate::live_feedback::input(&ctx.audio_mixer, &ctx.sfx_bank, true);
             }
             return;
         }
@@ -2362,6 +2367,7 @@ impl Peer {
         }
         if self.bind_capture(edge, operation, producer) {
             self.attachment.interrupt_output(self.sink.as_ref());
+            crate::live_feedback::input(&ctx.audio_mixer, &ctx.sfx_bank, true);
         }
     }
 
@@ -2414,8 +2420,13 @@ impl Peer {
         true
     }
 
-    fn edge(&mut self, edge: &DirectEdge) {
-        if let Some(capture) = self.capture.as_mut().filter(|c| c.press.edge == edge.id) {
+    fn edge(&mut self, ctx: &PttEventLoopContext, edge: &DirectEdge) {
+        if let Some(capture) = self
+            .capture
+            .as_mut()
+            .filter(|c| c.press.edge == edge.id && c.tagged.released.is_none())
+        {
+            crate::live_feedback::input(&ctx.audio_mixer, &ctx.sfx_bank, false);
             capture.tagged.released = Some(tokio::time::Instant::now());
         }
         self.finish();

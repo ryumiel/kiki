@@ -6,8 +6,6 @@
 //! startup worker and retain the resources through retirement.
 //!
 
-#[cfg(windows)]
-use crate::audio::SfxId;
 #[cfg(feature = "audio-hardware")]
 use crate::audio::{
     resolve_sfx_dir, AudioAdmission, DesktopAdmission, DesktopAudioLifecycle, MixerHandle,
@@ -595,6 +593,41 @@ impl VrRuntimeResources {
         let handle = Arc::into_inner(handle).expect("all VR forwarding tasks have exited");
         let joined = tokio::task::spawn_blocking(move || handle.join()).await;
         complete && matches!(joined, Ok(Ok(())))
+    }
+}
+
+#[cfg(windows)]
+async fn forward_overlays(
+    mut overlay_rx: broadcast::Receiver<kiki_core::contracts::OverlayPayload>,
+    mut overlay_forwarding: watch::Receiver<VrForwarding>,
+    mut overlay_admission: Option<crate::application::HeadlessAdmission>,
+    mut display: impl FnMut(kiki_core::contracts::OverlayPayload),
+) {
+    if let Some(admission) = &mut overlay_admission {
+        if !admission.wait_until_ready().await {
+            return;
+        }
+    }
+    loop {
+        let event = tokio::select! {
+            result = overlay_forwarding.changed() => {
+                if result.is_err() { break; }
+                continue;
+            }
+            event = overlay_rx.recv() => event,
+        };
+        match event {
+            Ok(payload) => {
+                // Intentional: send() logs internally on Full/Disconnected.
+                forward_vr_work(&overlay_forwarding, overlay_admission.as_ref(), || {
+                    display(payload);
+                });
+            }
+            Err(broadcast::error::RecvError::Lagged(n)) => {
+                log::warn!("[VrOverlay] Lagged by {n} messages");
+            }
+            Err(broadcast::error::RecvError::Closed) => break,
+        }
     }
 }
 
@@ -1848,7 +1881,7 @@ impl RuntimeWiring {
     /// Wire the VR overlay (Windows only).
     ///
     /// Reads VR settings, creates the `VrOverlayHandle`, spawns a phase-monitor
-    /// task and an earcon/overlay-forwarding task.  Returns the handle so the
+    /// task and a visual forwarding task.  Returns the handle so the
     /// caller can store it in Tauri managed state.
     #[cfg(windows)]
     pub fn wire_vr(&self) -> Arc<kiki_vr::VrOverlayHandle> {
@@ -1906,8 +1939,7 @@ impl RuntimeWiring {
     ) -> VrRuntimeResources {
         let mut tasks = Vec::new();
         let (forwarding, mut phase_forwarding) = watch::channel(initial_forwarding);
-        let mut overlay_forwarding = phase_forwarding.clone();
-        let mut earcon_forwarding = phase_forwarding.clone();
+        let overlay_forwarding = phase_forwarding.clone();
         // Create a watch channel for flight-phase updates.
         // The receiver is polled lock-free by the VrOverlay thread.
         let initial_phase = {
@@ -1985,128 +2017,22 @@ impl RuntimeWiring {
         });
 
         // Spawn VR overlay forwarding task.
-        // Invariant: Subtitle earcons are handled exclusively by the PTT earcon
-        // projector via feedback_tx. This task only plays earcons for CommsCard
-        // and Checklist payloads.
-        let earcon_mixer = self.audio_mixer.clone();
-        let earcon_sfx = self.sfx_bank.clone();
-        let mut overlay_rx = self.overlay_tx.subscribe();
+        let overlay_rx = self.overlay_tx.subscribe();
         let vr_handle_for_task = vr_handle.clone();
         let legacy_sender =
             (initial_forwarding == VrForwarding::Active).then(|| forwarding.clone());
-        let mut overlay_admission = admission.clone();
+        let overlay_admission = admission;
         spawn_service(&self.rt, &mut tasks, async move {
             let _legacy_sender = legacy_sender;
-            if let Some(admission) = &mut overlay_admission {
-                if !admission.wait_until_ready().await {
-                    return;
-                }
-            }
-            loop {
-                let event = tokio::select! {
-                    result = overlay_forwarding.changed() => {
-                        if result.is_err() { break; }
-                        continue;
-                    }
-                    event = overlay_rx.recv() => event,
-                };
-                match event {
-                    Ok(payload) => {
-                        // Re-read earcon config on each event so settings changes take effect
-                        // without requiring a restart.
-                        let earcon_cfg = crate::settings::get_settings()
-                            .map(|s| s.vr.earcons.clone())
-                            .unwrap_or_default();
-                        if earcon_cfg.enabled {
-                            use kiki_core::contracts::{OverlayPayload as P, OverlayStatus};
-                            let sfx_id = match &payload {
-                                P::CommsCard {
-                                    status: OverlayStatus::Executed,
-                                    ..
-                                } => Some(SfxId::EarconConfirmed),
-                                P::CommsCard {
-                                    status: OverlayStatus::Blocked,
-                                    ..
-                                } => Some(SfxId::EarconBlocked),
-                                // Invariant: Subtitle earcons are handled exclusively by the PTT earcon
-                                // projector via feedback_tx. This arm forwards to VR only — no earcon.
-                                P::CommsCard {
-                                    status: OverlayStatus::Queued,
-                                    ..
-                                }
-                                | P::Subtitle { .. } => None,
-                                P::Checklist { .. } => Some(SfxId::EarconConfirmed),
-                            };
-                            if let Some(id) = sfx_id {
-                                if let Some(buf) = earcon_sfx.lock().get(id) {
-                                    let volume = earcon_cfg.volume.clamp(0.0, 1.0);
-                                    let scaled: Vec<f32> = buf.iter().map(|s| s * volume).collect();
-                                    let mixer = earcon_mixer.lock();
-                                    forward_vr_work(
-                                        &overlay_forwarding,
-                                        overlay_admission.as_ref(),
-                                        || {
-                                            mixer.play_oneshot(AudioLane::Sfx, &scaled);
-                                        },
-                                    );
-                                }
-                            }
-                        }
-                        // Intentional: send() logs internally on Full/Disconnected.
-                        forward_vr_work(&overlay_forwarding, overlay_admission.as_ref(), || {
-                            let _ = vr_handle_for_task
-                                .send(kiki_vr::handle::VrCommand::Payload(payload));
-                        });
-                    }
-                    Err(broadcast::error::RecvError::Lagged(n)) => {
-                        log::warn!("[VrOverlay] Lagged by {n} messages");
-                    }
-                    Err(broadcast::error::RecvError::Closed) => break,
-                }
-            }
-        });
-
-        // Spawn PTT earcon projector — maps PttFeedbackEvent to SfxId.
-        let earcon_proj_mixer = self.audio_mixer.clone();
-        let earcon_proj_sfx = self.sfx_bank.clone();
-        let mut feedback_rx = self.feedback_tx.subscribe();
-        let mut admission = admission;
-        spawn_service(&self.rt, &mut tasks, async move {
-            if let Some(admission) = &mut admission {
-                if !admission.wait_until_ready().await {
-                    return;
-                }
-            }
-            loop {
-                let event = tokio::select! {
-                    result = earcon_forwarding.changed() => {
-                        if result.is_err() { break; }
-                        continue;
-                    }
-                    event = feedback_rx.recv() => event,
-                };
-                match event {
-                    Ok(event) => {
-                        let earcon_cfg = crate::settings::get_settings()
-                            .map(|s| s.vr.earcons.clone())
-                            .unwrap_or_default();
-                        if let Some(id) = event.earcon(earcon_cfg.enabled) {
-                            if let Some(buf) = earcon_proj_sfx.lock().get(id) {
-                                let volume = earcon_cfg.volume.clamp(0.0, 1.0);
-                                let scaled: Vec<f32> = buf.iter().map(|s| s * volume).collect();
-                                let mixer = earcon_proj_mixer.lock();
-                                forward_vr_work(&earcon_forwarding, admission.as_ref(), || {
-                                    mixer.play_oneshot(AudioLane::Sfx, &scaled);
-                                });
-                            }
-                        }
-                    }
-                    Err(broadcast::error::RecvError::Lagged(n)) => {
-                        log::warn!("[EarconProjector] Lagged by {n} messages");
-                    }
-                    Err(broadcast::error::RecvError::Closed) => break,
-                }
-            }
+            forward_overlays(
+                overlay_rx,
+                overlay_forwarding,
+                overlay_admission,
+                |payload| {
+                    let _ = vr_handle_for_task.send(kiki_vr::handle::VrCommand::Payload(payload));
+                },
+            )
+            .await;
         });
 
         VrRuntimeResources {
@@ -2273,13 +2199,39 @@ impl RuntimeWiring {
             .take()
             .expect("start_services must be called exactly once");
         let session_event_coordinator = Arc::new(SessionEventCoordinator::new(event_sink.clone()));
+        // The callback runs inside Core and sometimes under a relay admission
+        // guard. Keep configuration reads and mixer work off that call stack.
+        let (results, mut received) = mpsc::unbounded_channel();
+        let listener = crate::live_feedback::listener(move |fact| {
+            let _ = results.send(fact);
+        });
         self.rt.block_on(async {
-            self.core_runtime
-                .write()
-                .await
-                .set_session_event_coordinator(Some(session_event_coordinator.clone()));
+            let mut core = self.core_runtime.write().await;
+            core.live_feedback = Some(listener);
+            core.set_session_event_coordinator(Some(session_event_coordinator.clone()));
+        });
+        let gate = headless_ptt.as_ref().map(|(gate, _)| gate.clone());
+        let output = self.audio_mixer.clone();
+        let samples = self.sfx_bank.clone();
+        spawn_service(&self.rt, tasks, async move {
+            while let Some(fact) = received.recv().await {
+                if gate.as_ref().is_none_or(|gate| gate.allows_work()) {
+                    crate::live_feedback::play(&output, &samples, fact);
+                }
+            }
         });
 
+        // Recognition warnings belong to input services even with no VR worker.
+        let admission = headless_ptt.as_ref().map(|(gate, _)| gate.clone());
+        let mixer = self.audio_mixer.clone();
+        let bank = self.sfx_bank.clone();
+        spawn_service(
+            &self.rt,
+            tasks,
+            crate::live_feedback::subscribe(self.feedback_tx.subscribe(), admission, move |id| {
+                crate::live_feedback::play_warning(&mixer, &bank, id);
+            }),
+        );
         let ptt_ctx = crate::ptt::event_loop::PttEventLoopContext {
             ptt_handler: self.ptt_handler.clone(),
             bridge_client: self.bridge_client.clone(),
@@ -3967,6 +3919,104 @@ mod tests {
         vr.request_stop();
         forward_vr_work(&forwarding, None, || panic!("forwarded after retirement"));
         assert!(rt.block_on(vr.retire()));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(start_paused = true)]
+    async fn live_feedback_keeps_cards_ptt_echoes_and_owner_results_separate() {
+        use crate::audio::SfxId::*;
+        use crate::ptt::feedback_event::{DispatchOutcomeKind as Kind, PttFeedbackEvent as Event};
+        use kiki_core::contracts::{
+            OverlayPayload, OverlayStatus, ToolOutcome, ToolResponse, CONTRACT_VERSION,
+        };
+        for (display, enabled) in [(true, true), (false, true), (true, false)] {
+            let (tx, _) = mpsc::channel(1);
+            let (overlay, rx) = broadcast::channel(16);
+            let (ptt, events) = broadcast::channel(16);
+            let (_state, forwarding) = watch::channel(if display {
+                VrForwarding::Active
+            } else {
+                VrForwarding::Pending
+            });
+            let mut core = CoreRuntime::new(tx, false, overlay.clone(), None, None, None);
+            let plays = crate::live_feedback::record(&mut core, enabled);
+            let mut cards = Vec::new();
+            let visuals = forward_overlays(rx, forwarding, None, |payload| cards.push(payload));
+            let audio = crate::live_feedback::subscribe(events, None, |id| {
+                if enabled {
+                    plays.lock().push(id);
+                }
+            });
+            let run = async {
+                for (outcome, kind, status) in [
+                    (ToolOutcome::Queued, Kind::Queued, OverlayStatus::Queued),
+                    (
+                        ToolOutcome::Executed,
+                        Kind::Executed,
+                        OverlayStatus::Executed,
+                    ),
+                    (ToolOutcome::Blocked, Kind::Blocked, OverlayStatus::Blocked),
+                ] {
+                    let response = ToolResponse {
+                        version: CONTRACT_VERSION.into(),
+                        executed: !matches!(outcome, ToolOutcome::Blocked),
+                        outcome: Some(outcome),
+                        blocked_reason: None,
+                        suggestions: None,
+                        trace_id: None,
+                        timestamp: None,
+                    };
+                    let card = match status {
+                        OverlayStatus::Queued => {
+                            kiki_core::overlay::OverlayCard::queued("Agent", "TEST")
+                        }
+                        OverlayStatus::Executed => {
+                            kiki_core::overlay::OverlayCard::executed("Agent", "TEST")
+                        }
+                        OverlayStatus::Blocked => {
+                            kiki_core::overlay::OverlayCard::blocked("Agent", "TEST", "reason")
+                        }
+                    };
+                    kiki_core::overlay::Overlay::with_sender(overlay.clone()).render_card(card);
+                    core.finish_response("TEST", response);
+                    ptt.send(Event::DispatchResult { outcome_kind: kind })
+                        .unwrap();
+                    tokio::time::sleep(Duration::from_secs(6)).await;
+                }
+                ptt.send(Event::RecognitionPartial {
+                    session_id: "id".into(),
+                    text: "partial".into(),
+                })
+                .unwrap();
+                for outcome_kind in [Kind::NoMatch, Kind::Ambiguous, Kind::Error] {
+                    ptt.send(Event::DispatchResult { outcome_kind }).unwrap();
+                }
+                ptt.send(Event::Timeout { session_id: None }).unwrap();
+                drop(ptt);
+                drop(core);
+                drop(overlay);
+            };
+            tokio::join!(visuals, audio, run);
+            assert_eq!(cards.len(), if display { 3 } else { 0 });
+            assert!(cards
+                .iter()
+                .all(|card| matches!(card, OverlayPayload::CommsCard { .. })));
+            if enabled {
+                assert_eq!(
+                    *plays.lock(),
+                    [
+                        EarconConfirmed,
+                        EarconBlocked,
+                        EarconWarning,
+                        EarconWarning,
+                        EarconWarning,
+                        EarconWarning
+                    ]
+                );
+            } else {
+                assert!(plays.lock().is_empty());
+            }
+        }
     }
 
     #[cfg(windows)]
