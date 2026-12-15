@@ -7,6 +7,9 @@ import (
 )
 
 const (
+	worldFeature                 = "world-model/1"
+	worldSnapshot                = "world_snapshot"
+	worldDelta                   = "world_delta"
 	activityFeature              = "activity-selection/2"
 	coreRelayFeature             = "scoped-relay/1"
 	coreActivityFeature          = "core-activity-registration/1"
@@ -24,7 +27,7 @@ const (
 
 func isActivityCommand(kind string) bool {
 	switch kind {
-	case clientActivityRequest, activityRequest, coreRelayPublish, coreRelayWithdraw, coreRelayResult, coreRelayObservationValidity, coreRelayNotice:
+	case clientActivityRequest, activityRequest, coreRelayPublish, coreRelayWithdraw, coreRelayResult, coreRelayObservationValidity, coreRelayNotice, worldSnapshot, worldDelta:
 		return true
 	}
 	return false
@@ -39,6 +42,12 @@ func (d relayPayloadPolicy) decodeActivityCommand(line []byte, m object, kind st
 	}
 	if !uniqueCapabilityFields(line) {
 		return command{}, errWire
+	}
+	if kind == worldSnapshot || kind == worldDelta {
+		if !validWorldFrame(m, kind) {
+			return command{}, errWire
+		}
+		return command{kind: kind, data: m}, nil
 	}
 	if kind != coreRelayResult && kind != coreRelayTimerElapsed && kind != coreRelayAlertObservation && kind != coreRelayObservationValidity && kind != coreRelayNotice && !integer(m["request_id"], 1, maxID) {
 		return command{}, errWire
@@ -102,7 +111,7 @@ func activityText(v any) bool {
 }
 
 func (d relayPayloadPolicy) validCoreRelayPublication(m object) bool {
-	if !fields(m, "type request_id source_instance_id capabilities availability context context_scope_id transition_revision observation_revision observation_validity", "previous_publication_id activity_definition module_capabilities") || !activityText(m["source_instance_id"]) || !validStamp(m) || !positiveRevision(m["transition_revision"]) {
+	if !fields(m, "type request_id source_instance_id capabilities availability context context_scope_id transition_revision observation_revision observation_validity", "previous_publication_id activity_definition module_capabilities world_model") || !activityText(m["source_instance_id"]) || !validStamp(m) || !positiveRevision(m["transition_revision"]) {
 		return false
 	}
 	if value, present := m["activity_definition"]; present {

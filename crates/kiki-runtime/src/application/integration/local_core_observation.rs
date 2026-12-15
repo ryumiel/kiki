@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use kiki_api::world_model::WorldModel;
+use kiki_api::world_model::{LuaSamples, WorldModel};
 use kiki_core::mission_context::LifecycleStatus;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -30,6 +30,7 @@ pub(super) struct Observation {
     pub(super) mission: MissionObservation,
     pub(super) validity: Value,
     pub(super) freshly_verified: bool,
+    pub(super) lua: Option<LuaSamples>,
     pub(super) timer_completions: Vec<(u64, String)>,
     pub(super) alert: Value,
 }
@@ -96,6 +97,7 @@ impl LocalCoreObserver {
                 mission,
                 validity,
                 freshly_verified: false,
+                lua: None,
                 timer_completions: Vec::new(),
                 alert: Value::Null,
             });
@@ -107,6 +109,7 @@ impl LocalCoreObserver {
             return None;
         }
         let timer_completions = world.mission_timer_completions();
+        let lua = world.lua_samples().copied();
         let validity = serde_json::to_value(world.context_snapshot().observation_validity)
             .unwrap_or_else(|_| json!({}));
         let mission = match world.context.lifecycle.status {
@@ -125,6 +128,7 @@ impl LocalCoreObserver {
             mission,
             validity,
             freshly_verified: true,
+            lua,
             timer_completions,
             alert,
         })
@@ -154,6 +158,116 @@ mod tests {
             world,
             runtime,
         )
+    }
+
+    fn altitude_fixture() -> (
+        LocalCoreObserver,
+        Arc<RwLock<WorldModel>>,
+        Arc<RwLock<CoreRuntime>>,
+    ) {
+        use kiki_api::world_model::{observations::ObservationTime, SOURCE_DCS_LUA};
+        let (observer, world, runtime) = fixture();
+        {
+            let mut model = world.try_write().unwrap();
+            model.context.active("mission", Some("seat"));
+            model.producer_context_enabled = true;
+            let mission = model.context.lifecycle.mission_id.clone();
+            model.observations.ready(
+                SOURCE_DCS_LUA,
+                "reg",
+                mission.as_deref(),
+                ObservationTime::now(),
+            );
+            model
+                .observations
+                .sequence(SOURCE_DCS_LUA, "reg", 1, ObservationTime::now());
+            model.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
+                altitude_ft: Some(1200.),
+                fuel_internal_kg: Some(10.),
+                ..Default::default()
+            });
+        }
+        (observer, world, runtime)
+    }
+
+    #[test]
+    fn world_model_altitude_does_not_borrow_later_proof() {
+        use kiki_api::world_model::{observations::ObservationTime, SOURCE_DCS_LUA};
+        let (observer, world, _runtime) = altitude_fixture();
+        let before = observer.observe().unwrap();
+        assert_eq!(before.lua.unwrap().altitude_ft.value, Some(1200.));
+        world.try_write().unwrap().observations.sequence(
+            SOURCE_DCS_LUA,
+            "reg",
+            3,
+            ObservationTime::now(),
+        );
+        let after = observer.observe().unwrap();
+        assert_ne!(before.validity["dcs_lua"], after.validity["dcs_lua"]);
+        assert!(after.lua.is_none());
+        world.try_write().unwrap().update_from_associated_lua(
+            &kiki_core::context_v2::LuaSnapshot {
+                altitude_ft: Some(1200.),
+                ..Default::default()
+            },
+        );
+        let recovered = observer.observe().unwrap().lua.unwrap();
+        assert_eq!(recovered.altitude_ft.value, Some(1200.));
+        assert_ne!(
+            before.lua.unwrap().source_generation,
+            recovered.source_generation
+        );
+    }
+
+    #[test]
+    fn world_model_altitude_ignores_fuel_preserves_field_loss() {
+        use super::super::{world_model::Publisher, PublicationRef};
+        let (observer, world, _runtime) = altitude_fixture();
+        let sample = |p: &mut Publisher| {
+            let obs = observer.observe().unwrap();
+            p.capture(obs.lua);
+            p.flush(
+                &PublicationRef {
+                    provider: "p".into(),
+                    publication: "a".into(),
+                },
+                Instant::now(),
+            )
+            .unwrap()
+        };
+        let mut p = Publisher::register(
+            &mut json!({"activity_definition":{"definition_revision":"r"}}),
+            observer.observe().unwrap().mission.binding().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sample(&mut p).unwrap()["rows"][0][2], 1200.);
+        let update = |direct, altitude_ft_fallback| {
+            let mut lua =
+                kiki_dcs::dcs_lua::lua_payload_to_snapshot(&kiki_dcs::dcs_lua::TelemetryPayload {
+                    altitude_ft_fallback,
+                    ..Default::default()
+                });
+            lua.altitude_ft = direct;
+            world.try_write().unwrap().update_from_associated_lua(&lua);
+        };
+        let original = observer.observe().unwrap().lua.unwrap().altitude_ft;
+        assert_eq!(
+            observer.observe().unwrap().lua.unwrap().altitude_ft,
+            original
+        );
+        update(Some(1200.), Some(900.));
+        assert!(sample(&mut p).is_none(), "fuel loss changed altitude");
+        update(None, Some(1200.));
+        assert!(sample(&mut p).is_none(), "fallback changed altitude");
+        update(None, None);
+        assert_eq!(
+            observer.observe().unwrap().lua.unwrap().altitude_ft.value,
+            None
+        );
+        update(None, Some(1200.));
+        let recovered = sample(&mut p).unwrap();
+        assert_eq!(recovered["rows"][0][2], 1200.);
+        assert_eq!(recovered["rows"][0][5], true);
     }
 
     #[test]

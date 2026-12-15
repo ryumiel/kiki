@@ -645,12 +645,12 @@ for access and physical qualification limits.
 
 ### World Model consumers
 
-In the [proposed exchange](../ipc/rio-voice-v3.md#proposed-world-model-exchange),
+In the [World Model exchange](../ipc/rio-voice-v3.md#world-model-exchange),
 the Activity defines meaning, units, scope, freshness criteria and limits.
 Core qualifies sources and computes domain values. Integration carries the
 allowed subset on its verified publication. Rio indexes that subset once
-and serves the same qualified samples to three independently authorized
-consumers. Registration alone exposes no field name, description or value
+and currently stores altitude only. The following rules govern future
+consumer cutovers. Registration alone exposes no field name, description or value
 to the model.
 
 - Shared DCS turn context uses aircraft, seat, power and weight on wheels.
