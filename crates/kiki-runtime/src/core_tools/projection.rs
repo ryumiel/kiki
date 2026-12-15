@@ -68,6 +68,27 @@ pub(super) fn page(
         && page.status != "partial"
         && page.omitted_count == 0
         && page.next_cursor.is_none();
+    if data["kind"] == "navigation"
+        && matches!(
+            args["select"].as_str(),
+            Some("references" | "relative_geometry")
+        )
+        && !verified_empty
+        && data["references"].as_array().is_some_and(Vec::is_empty)
+    {
+        data.as_object_mut()?.remove("references");
+        if data["geometry"].as_array().is_some_and(Vec::is_empty) {
+            data.as_object_mut()?.remove("geometry");
+        }
+        let ownship = args["select"] == "relative_geometry"
+            && (data["ownship"]["position"].is_object()
+                || data["ownship"]["magnetic_heading_deg"].is_number());
+        let geometry = data["geometry"].as_array().is_some_and(|v| !v.is_empty());
+        if !ownship && !geometry {
+            return Some(result(json!({}), false, expired));
+        }
+        complete = false;
+    }
     match data["kind"].as_str()? {
         "mission" if data["section"] == "summary" => {
             complete &= ["title", "theatre", "multiplayer"]
@@ -290,6 +311,65 @@ mod tests {
 
     fn page(input: QueryResult, args: &Value) -> Option<Value> {
         super::page(input, args, false, false)
+    }
+
+    #[test]
+    fn navigation_unverified_empty_does_not_mask_expiry_or_leak_arrays() {
+        let input = sample(
+            "partial",
+            json!({"kind":"navigation", "ownship":null,
+            "references":[], "geometry":[]}),
+        );
+        let refs = json!({"select":"references"});
+        assert_eq!(
+            super::page(input.clone(), &refs, false, false).unwrap(),
+            json!({"status":"unavailable", "data":{}})
+        );
+        assert_eq!(
+            super::page(input.clone(), &refs, false, true).unwrap(),
+            json!({"status":"stale", "data":{}})
+        );
+    }
+
+    #[test]
+    fn relative_geometry_does_not_expose_unverified_empty_arrays() {
+        let mut geometry = sample(
+            "partial",
+            json!({"kind":"navigation", "ownship":null,
+            "references":[], "geometry":[]}),
+        );
+        geometry.data.as_mut().unwrap()["ownship"] =
+            json!({"position":{"latitude_deg":0.0,"longitude_deg":0.0}});
+        let output = super::page(
+            geometry,
+            &json!({"select":"relative_geometry"}),
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(output["status"], "partial");
+        assert!(output["data"]["ownship"]["position"].is_object());
+        assert!(output["data"].get("references").is_none());
+        assert!(output["data"].get("geometry").is_none());
+    }
+
+    #[test]
+    fn navigation_keeps_verified_empty_and_observed_rows_and_geometry() {
+        let args = json!({"select":"relative_geometry"});
+        let mut input = sample(
+            "partial",
+            json!({"kind":"navigation",
+            "ownship":{"position":{"latitude_deg":0.0,"longitude_deg":0.0}},
+            "references":[],"geometry":[]}),
+        );
+        let verified = super::page(input.clone(), &args, true, false).unwrap();
+        assert_eq!(verified["data"]["references"], json!([]));
+        assert_eq!(verified["data"]["geometry"], json!([]));
+        input.data.as_mut().unwrap()["references"] = json!([{"id":"airfield:1"}]);
+        input.data.as_mut().unwrap()["geometry"] = json!([{"id":"airfield:1"}]);
+        let observed = super::page(input, &args, false, true).unwrap();
+        assert_eq!(observed["data"]["references"][0]["id"], "airfield:1");
+        assert_eq!(observed["data"]["geometry"][0]["id"], "airfield:1");
     }
 
     #[test]

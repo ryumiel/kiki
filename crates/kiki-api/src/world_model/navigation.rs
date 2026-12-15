@@ -675,6 +675,36 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_empty_family_does_not_hide_another_selected_expiry() {
+        let mut model = model();
+        assert!(model.update_navigation_references(publication(1), "registration"));
+        model
+            .navigation
+            .sources
+            .get_mut(&ReferenceSource::OwnshipRoute)
+            .unwrap()
+            .observed = Instant::now() - REFERENCE_MAX_AGE;
+        let terrain = ReferencePublication::decode(json!({
+            "source":"terrain_airfield", "available":true,
+            "omitted_count":1, "limitations":[], "references":[]
+        }))
+        .unwrap();
+        assert!(model.update_navigation_references(terrain, "registration"));
+        let (page, evidence) = model.navigation_query_qualified(
+            "references",
+            &["route:000".into(), "airfield:missing".into()],
+            "q".into(),
+        );
+        assert!(evidence.expired);
+        assert!(!evidence.verified_empty);
+        assert!(page.data.unwrap()["references"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert_eq!(page.omitted_count, 1);
+    }
+
+    #[test]
     fn identical_reference_refresh_preserves_only_continuous_source_proofs() {
         let mut model = model();
         let token = |model: &WorldModel| {

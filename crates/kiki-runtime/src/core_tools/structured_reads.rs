@@ -77,6 +77,29 @@ mod tests {
     use kiki_core::navigation::ReferencePublication;
 
     #[test]
+    fn incomplete_empty_references_do_not_prove_a_current_value() {
+        let mut world = WorldModel::default();
+        world.producer_context_enabled = true;
+        world.context.active("mission", Some("pilot"));
+        world.issue_navigation_registration("fixture".into());
+        let publication = ReferencePublication::decode(json!({
+            "source":"terrain_airfield", "available":true,
+            "omitted_count":1, "limitations":[], "references":[]
+        }))
+        .unwrap();
+        assert!(world.update_navigation_references(publication, "fixture"));
+        let result = read(
+            &world,
+            "query_navigation",
+            &json!({
+                "select":"references", "reference_ids":["airfield:999999"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(result, json!({"status":"unavailable", "data":{}}));
+    }
+
+    #[test]
     fn query_navigation_ownship_expiry_and_disconnect_have_distinct_proofs() {
         let mut world = WorldModel::default();
         world.producer_context_enabled = true;
