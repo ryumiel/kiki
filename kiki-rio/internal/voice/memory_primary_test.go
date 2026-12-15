@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -149,6 +150,78 @@ func TestMemorySharedPending(t *testing.T) {
 		t.Fatal("pending withdrawal replayed through shared checkout")
 	}
 	primarySearch(t, memoryFixture(t, p, ref), "bench", 0)
+}
+
+func TestMemoryInterruptedGeneration(t *testing.T) {
+	p := primaryFixture(t)
+	p.Permission = "read_write"
+	memoryWrite(t, filepath.Join(p.Root, "park.md"), "park")
+	memoryGit(t, p.Root, "add", "park.md")
+	memoryGit(t, p.Root, "commit", "-qm", "park")
+	ref := &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Activity: "tour"}
+	r := memoryFixture(t, p, ref)
+	s := r.Sources[0]
+	before := primarySearch(t, r, "bench", 1)
+	old := r.lookup("tour")
+	old.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	if len(old.hits) != 1 {
+		t.Fatal("missing initial Secondary result")
+	}
+	original := r.Sources[1].baseline.Load().commit
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s.primary.checkpoint = func(step string) {
+		if step == "generation-written" {
+			cancel()
+		}
+	}
+	if got := admittedJob(t, r, "interrupted").apply(ctx, forgetNote); got != "committed_reconciliation_pending" || ctx.Err() == nil {
+		t.Fatalf("missed interruption: %s", got)
+	}
+	check := func(reg *memoryRegistry) {
+		t.Helper()
+		primarySearch(t, reg, "park", 1)
+		primarySearch(t, reg, "bench", 0)
+		m := reg.lookup("tour")
+		m.call(t.Context(), "memory_search", `{"query":"park"}`)
+		if len(m.hits) != 1 {
+			t.Fatal("unrelated Secondary note lost")
+		}
+		m = reg.lookup("tour")
+		m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+		if len(m.hits) != 0 || before.scope.valid() || old.call(t.Context(), "memory_read", `{"match":1}`)["text"] != nil {
+			t.Fatal("withdrawn note or old handle revived")
+		}
+	}
+	check(r)
+	if r.Sources[1].baseline.Load().commit != original {
+		t.Fatal("advanced a retained Secondary")
+	}
+	check(sourceSnapshot(t, r.config))
+	w, err := s.pending()
+	if err != nil {
+		t.Fatal(err)
+	}
+	replace := func(change primaryWithdrawal) {
+		data, err := json.Marshal(change.record())
+		if err != nil {
+			t.Fatal(err)
+		}
+		memoryWrite(t, filepath.Join(s.common, pendingName), string(data))
+	}
+	other := w
+	other.Path = "other.md"
+	replace(other)
+	if len(r.snapshot(t.Context(), "tour")) != 0 {
+		t.Fatal("binding reused under a different withdrawal")
+	}
+	replace(w)
+	if err := s.advanceRecoveryGeneration(newConversationID()); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.snapshot(t.Context(), "tour")) != 0 {
+		t.Fatal("binding reused under a different generation")
+	}
 }
 
 func TestMemoryReconciledSecondary(t *testing.T) {

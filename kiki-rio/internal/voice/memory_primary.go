@@ -24,13 +24,13 @@ const recoveryGenerationName = "rio-memory-generation"
 
 // Advance an opaque generation before clearing the hold. Even an answer
 // that never saw the pending file must not revive after reconciliation.
-func (s *memorySource) advanceRecoveryGeneration() error {
+func (s *memorySource) advanceRecoveryGeneration(next string) error {
 	f, err := os.CreateTemp(s.common, "rio-generation-*")
 	if err != nil {
 		return errMemory
 	}
 	defer os.Remove(f.Name())
-	_, err = f.WriteString(newConversationID())
+	_, err = f.WriteString(next)
 	if err == nil {
 		err = f.Sync()
 	}
@@ -438,11 +438,25 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 	if current, err = s.pending(); err != nil || current != w || !s.primaryHead(confirmed) || ctx.Err() != nil {
 		return errMemory
 	}
-	if s.advanceRecoveryGeneration() != nil || !s.primaryHead(confirmed) || ctx.Err() != nil {
+	previous, ok := s.storeGeneration()
+	if !ok {
+		return errMemory
+	}
+	next := newConversationID()
+	// If retirement stops after the generation is visible, keep unrelated
+	// documents readable only under this exact pending withdrawal.
+	if err := s.advanceRecoveryGeneration(next); err != nil {
+		s.retainPending(w, previous, next, retained)
+		return errMemory
+	}
+	s.primary.observe("generation-written")
+	if !s.primaryHead(confirmed) || ctx.Err() != nil {
+		s.retainPending(w, previous, next, retained)
 		return errMemory
 	}
 	s.primary.observe("withdrawal-verified")
 	if err := os.Remove(filepath.Join(s.common, pendingName)); err != nil || syncPrimaryDirectory(s.common) != nil {
+		s.retainPending(w, previous, next, retained)
 		return errMemory
 	}
 	if !s.adopt(confirmed) {
@@ -454,6 +468,29 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 		b.Store(&memoryBaseline{commit: commit, store: verified.store})
 	}
 	return nil
+}
+
+// The caller holds the recovery lock. Rebind only verified pins from
+// this checkout, without advancing their commits or authorizing a retry.
+func (s *memorySource) retainPending(w primaryWithdrawal, previous, next string, retained map[*memoryBinding]string) {
+	if !s.rootBound() || !s.checkoutBound() {
+		return
+	}
+	if active, err := s.pending(); err != nil || active != w {
+		return
+	}
+	if current, ok := s.storeGeneration(); !ok || current != next {
+		return
+	}
+	retain := func(b *memoryBinding) {
+		if pin := b.Load(); pin != nil && pin.store == previous && pin.pending == nil {
+			b.CompareAndSwap(pin, &memoryBaseline{commit: pin.commit, store: next, pending: &w})
+		}
+	}
+	retain(s.baseline)
+	for b := range retained {
+		retain(b)
+	}
 }
 
 // Every tree must exclude the original blob. Only the Primary tree

@@ -91,6 +91,11 @@ func (r *memoryRegistry) snapshot(parent context.Context, activity string) memor
 		if !ok || store != base.store || base.commit != "" && s.verifyCommit(ctx, base.commit) != nil {
 			continue
 		}
+		if base.pending != nil {
+			if active, err := s.withdrawalState(); err != nil || active != *base.pending {
+				continue
+			}
+		}
 		ref := memoryReference{source: s, generation: gen, revision: base.commit, branch: s.Branch}
 		if s.maintainable() {
 			ref.repository = s.repositoryKey("")

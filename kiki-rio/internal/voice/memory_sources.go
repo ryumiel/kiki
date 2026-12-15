@@ -657,7 +657,10 @@ type memoryBinding struct {
 
 // A nil baseline means unavailable. An empty commit records a verified
 // missing branch. Only an unborn Primary can use it for a first save.
-type memoryBaseline struct{ commit, store string }
+type memoryBaseline struct {
+	commit, store string
+	pending       *primaryWithdrawal
+}
 
 func (s *memorySource) registrationTip(ctx context.Context) (string, error) {
 	if s.Kind == "primary" {

@@ -188,7 +188,7 @@ func TestExplicitMemoryGuards(t *testing.T) {
 		t.Fatal(got)
 	}
 	j = admittedJob(t, r, "2")
-	if err := s.advanceRecoveryGeneration(); err != nil {
+	if err := s.advanceRecoveryGeneration(newConversationID()); err != nil {
 		t.Fatal(err)
 	}
 	if got := j.apply(t.Context(), addNote); got != changeHeld {

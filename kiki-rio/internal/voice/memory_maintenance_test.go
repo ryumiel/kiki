@@ -519,7 +519,7 @@ func testMaintenanceRecovery(t *testing.T, checkpoint string) {
 	if err != nil || pending != 0 {
 		t.Fatal("unsent proposal remains indexed", pending, err)
 	}
-	if err := ref.source.advanceRecoveryGeneration(); err != nil {
+	if err := ref.source.advanceRecoveryGeneration(newConversationID()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := loadMemory(s.ctx, s.memory.config); err != nil {
