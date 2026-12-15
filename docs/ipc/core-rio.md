@@ -193,6 +193,22 @@ by withholding the Snapshot in an otherwise authorized test. Require
 identical R including types and key absence. Counts below exclude the
 direct reference call.
 
+Supply private synthetic evidence for each row. Under the same authorized
+publication, mission and sample, Core has evaluated **all five** keys.
+Mark each returned key verified and each omitted key source-unavailable.
+For the stale row mark all five expired instead. Bind that assessment
+and the values to the same current read proof. For example, the unknown
+offset case has three verified keys and two confirmed unavailable UTC
+keys. In the reception-gap case Core verified five but Rio has evidence
+for only three. Missing or conflicting assessments, a broken version
+chain or a mismatch with the values disqualify local completion.
+
+A null World Model row proves invalidity alone. A continuity token cannot
+establish coverage or distinguish expiry from unavailability. Until the
+original source can substantiate the complete assessment, delegate once
+if still authorized. These are test inputs for the migration, with no
+new wire fields or public missing-key metadata.
+
 | Change to source or reception | Expected R relative to full example | Additional Core calls |
 | --- | --- | ---: |
 | All received, or verified offset zero | current, at zero both dates and times equal Juliet | 0 |
