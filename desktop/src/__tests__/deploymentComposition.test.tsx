@@ -12,16 +12,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import type { NativeOwnedEffectRequest } from "../contracts/NativeOwnedEffectRequest";
 import type { NativeStateIdentity } from "../contracts/NativeStateIdentity";
+import type { Request as CharacterRequest } from "../core/characterReceiver";
 import type { ClientSnapshot } from "../core/deploymentApi";
 
 vi.mock("@ionic/react", () => import("./ionicMock"));
-vi.stubGlobal(
-  "ResizeObserver",
-  class {
-    observe() {}
-    disconnect() {}
-  },
-);
+beforeEach(() => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+});
 
 const invoke = vi.hoisted(() => vi.fn());
 const observationCalls: Array<[string, Record<string, unknown> | undefined]> =
@@ -2084,6 +2087,214 @@ describe("deployment composition", () => {
         { action: "cleanup", token: "press-1" },
       ]),
     );
+  });
+
+  describe("visible Windows Character playback", () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    async function startCharacter() {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
+      const state = {
+        ...client,
+        endpoint: "tls+v3://rio:7202",
+        service_ready: true,
+        authorized: true,
+        provider_ready: true,
+        input_ready: true,
+        output_ready: true,
+        conversation_mode: "general",
+        core_applicable: false,
+        operation_active: true,
+        operation_generation: 1,
+        shared_conversation_id: "shared",
+        shared_voice_role: "owner",
+      };
+      const close = vi.fn();
+      let time = 0;
+      vi.spyOn(HTMLMediaElement.prototype, "paused", "get").mockReturnValue(
+        false,
+      );
+      vi.spyOn(HTMLMediaElement.prototype, "readyState", "get").mockReturnValue(
+        4,
+      );
+      vi.spyOn(
+        HTMLMediaElement.prototype,
+        "currentTime",
+        "get",
+      ).mockImplementation(() => {
+        time += 0.04;
+        return time;
+      });
+      vi.stubGlobal(
+        "MediaStream",
+        class {
+          getTracks() {
+            return [];
+          }
+        },
+      );
+      vi.stubGlobal(
+        "RTCPeerConnection",
+        class {
+          close = close;
+          getReceivers() {
+            return [
+              {
+                track: { kind: "audio" },
+                getSynchronizationSources: () => [{ timestamp: time }],
+              },
+            ];
+          }
+        },
+      );
+      let pending: Promise<unknown> | undefined;
+      const deferPoll = () => {
+        let finish = () => {};
+        pending = new Promise((resolve) => {
+          finish = () => {
+            pending = undefined;
+            resolve({ closed: true, renew: true });
+          };
+        });
+        return finish;
+      };
+      const requests: CharacterRequest[] = [];
+      const effects: NativeOwnedEffectRequest[] = [];
+      invoke.mockImplementation(async (command, args) => {
+        if (command === "get_bootstrap")
+          return { ...bootstrap, config_path: "C:/test/frontend.json" };
+        if (command === "get_frontend_selection")
+          return { last_view: "native" };
+        if (command === "read_native_state") return { ...state };
+        if (command === "client_owned_effect") {
+          effects.push(args.request);
+          return args.request.action === "reserve" ? { token: "held" } : null;
+        }
+        if (command === "client_character") {
+          requests.push(args.request);
+          if (args.request.op === "probe") return { enabled: true };
+          if (args.request.op === "poll") {
+            if (
+              !state.operation_active ||
+              state.shared_voice_role !== "owner" ||
+              !state.authorized
+            )
+              throw Error("Character subscription unavailable");
+            if (pending) return pending;
+            return { ready: true, playing: true, output: 7, count: 240000 };
+          }
+          return {};
+        }
+        throw Error(`unexpected command: ${command}`);
+      });
+      render(<App />);
+      fireEvent.click(
+        await screen.findByRole("button", { name: /Enable Character/ }),
+      );
+      const calls = (op: CharacterRequest["op"]) =>
+        requests.filter((r) => r.op === op);
+      const cursor = () => calls("poll").slice(-1)[0]?.cursor ?? 0;
+      await waitFor(() => expect(cursor()).toBeGreaterThan(0));
+      return { state, close, calls, cursor, effects, deferPoll };
+    }
+
+    it("advances the same output through blur and focus without restarting PTT or observation in the background", async () => {
+      const { close, calls, cursor, effects } = await startCharacter();
+      const video = screen.getByLabelText("Live character");
+      const before = cursor();
+      fireEvent.blur(window);
+      await waitFor(() => expect(identity).toBeUndefined());
+      const pausedAt = observationCalls.length;
+      await waitFor(() => expect(cursor()).toBeGreaterThan(before));
+      expect(observationCalls).toHaveLength(pausedAt);
+      const during = cursor();
+      fireEvent.focus(window);
+      await waitFor(() => expect(cursor()).toBeGreaterThan(during));
+      const ptt = screen.getByRole("button", { name: "PTT" });
+      await waitFor(() => expect(ptt).toBeEnabled());
+      fireEvent.keyDown(ptt, { key: " " });
+      await waitFor(() =>
+        expect(effects).toContainEqual({ action: "begin", token: "held" }),
+      );
+      fireEvent.blur(window);
+      await waitFor(() =>
+        expect(effects).toContainEqual({ action: "cleanup", token: "held" }),
+      );
+      fireEvent.focus(window);
+      await waitFor(() => expect(ptt).toBeEnabled());
+      expect(effects.map((e) => e.action)).toEqual([
+        "reserve",
+        "begin",
+        "cleanup",
+      ]);
+      expect(screen.getByLabelText("Live character")).toBe(video);
+      expect(calls("open")).toHaveLength(1);
+      expect(
+        calls("poll").every((r) => r.session === calls("open")[0].session),
+      ).toBe(true);
+      expect(calls("leave")).toHaveLength(0);
+      expect(close).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Use Voice Only" }));
+      await waitFor(() => expect(calls("leave")).toHaveLength(1));
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it("stops when a blurred document becomes hidden", async () => {
+      const { calls, close } = await startCharacter();
+      fireEvent.blur(window);
+      await waitFor(() => expect(identity).toBeUndefined());
+      expect(close).not.toHaveBeenCalled();
+      vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      fireEvent(document, new Event("visibilitychange"));
+      await waitFor(() => expect(calls("leave")).toHaveLength(1));
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(screen.queryByLabelText("Live character")).toBeNull();
+    });
+
+    it("ignores a late renewal after a new operation takes over", async () => {
+      const { state, calls, close, deferPoll } = await startCharacter();
+      fireEvent.blur(window);
+      await waitFor(() => expect(identity).toBeUndefined());
+      const finish = deferPoll();
+      const polls = calls("poll").length;
+      await waitFor(() => expect(calls("poll").length).toBeGreaterThan(polls));
+      state.operation_generation++;
+      fireEvent.focus(window);
+      const enable = await screen.findByRole("button", {
+        name: /Enable Character/,
+      });
+      expect(close).toHaveBeenCalledTimes(1);
+      await act(async () => finish());
+      expect(calls("open")).toHaveLength(1);
+      expect(enable).toHaveAttribute("aria-pressed", "false");
+      expect(close).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      "owner replacement",
+      "End",
+      "disconnect",
+    ])("retires the session once on %s while blurred", async (reason) => {
+      const { state, close, calls } = await startCharacter();
+      fireEvent.blur(window);
+      await waitFor(() => expect(identity).toBeUndefined());
+      expect(close).not.toHaveBeenCalled();
+      if (reason === "End") state.operation_active = false;
+      else if (reason === "disconnect") state.authorized = false;
+      else state.shared_voice_role = "observer";
+      await waitFor(() => expect(calls("leave")).toHaveLength(1));
+      expect(identity).toBeUndefined();
+      fireEvent.focus(window);
+      await waitFor(() => expect(identity).toBeDefined());
+      await waitFor(() =>
+        expect(screen.queryByLabelText("Character playback")).toBeNull(),
+      );
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(calls("leave")).toHaveLength(1);
+      expect(calls("open")).toHaveLength(1);
+    });
   });
 
   it("releases the captured key on window blur and admits only a fresh gesture after focus", async () => {

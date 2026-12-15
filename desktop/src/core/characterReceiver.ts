@@ -198,7 +198,10 @@ export async function receiveCharacter(
     let cursor = 0;
     let progress = performance.now();
     let started = false;
+    let stopped = false;
     const stop = () => {
+      if (stopped) return;
+      stopped = true;
       pc.ontrack = null;
       for (const track of stream.getTracks()) track.stop();
       pc.close();
