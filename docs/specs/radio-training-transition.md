@@ -1,0 +1,158 @@
+# Moving Radio Training into Rio
+
+**Status:** Proposed transition and acceptance cases for
+[#1253](https://github.com/ryumiel/kiki/issues/1253).
+The [native owner decision](../adr/standalone-training-state-ownership.md)
+and current [Radio Training requirements](radio-training.md) remain in force.
+Only the final integration below would switch either product path.
+
+## Who proves each change
+
+| Owner | Direct inputs | Evidence required |
+| --- | --- | --- |
+| [12-A](https://github.com/ryumiel/kiki/issues/1256) | This specification | Drive lesson state with synthetic events. Count accepted attempts and stage changes across device handoff and retirement. |
+| [12-B](https://github.com/ryumiel/kiki/issues/1286) | This specification and [the common loader](https://github.com/ryumiel/kiki/issues/1257) | Inspect the complete lesson snapshot, failed starts and revocation notifications. |
+| [12-C](https://github.com/ryumiel/kiki/issues/1287) | A's state and B's snapshot | Supply already separated answers. Inspect role requests, private results and playback credit. |
+| [12-D](https://github.com/ryumiel/kiki/issues/1279) | A's state and [shared Memory operations](https://github.com/ryumiel/kiki/issues/1278) | Use a fake assessment receiver. Count routed answers and Memory effects independently. |
+| [12-E](https://github.com/ryumiel/kiki/issues/1288) | C's execution and D's routing | Join both paths, switch standalone and paired clients together and prove removal of native progression. |
+
+A and B can proceed independently, as can C and D once their respective
+inputs exist. A through D leave the live drill on its existing owner.
+
+## One writer per lesson
+
+Follow the [Rio execution boundary](../arch/rio-boundary.md#target-packages-and-ownership).
+The common loop admits a finalized utterance once, orders responses, checks
+authority at each send and cancels retired work. Voice supplies input,
+interruption and measured output facts. Clients select, start and end
+Training, display state, capture and play media and report results.
+Only Rio's Training Activity interprets lesson events and changes the scene.
+The following identities describe correlations inside Rio and introduce
+no wire fields.
+
+| Event | Required binding and result |
+| --- | --- |
+| Start accepted | Within the live Rio job, Conversation and selected Activity generation, allocate a fresh lesson identity with B's complete snapshot. Replaying that Start creates no second lesson. A new run of the same lesson has a distinct identity. |
+| Final input | Bind the request and turn to the active lesson. Only an eligible answer creates an attempt. Keep its identity, original stage, answer and snapshot together. Duplicate delivery reuses that attempt. A learner retry on a fresh turn creates a new one even for identical words. |
+| Role result | Match the originating request, lesson and stage, plus attempt when applicable. Training validates the Director's final action. A private result can annotate only its own retained attempt. Discard obsolete results. |
+| Speech admitted | Bind the intended stage transition to its reservation, operation, media epoch, turn and output within this lesson. Include the attempt for answer responses. A briefing can precede any attempt. |
+| Played or interrupted | Require both a valid final decision and exact complete measured playback of the current Training reservation. Consume credit once. Interruption retires that delivery. A repeat gets a new reservation. |
+| End | Invalidate the lesson before accepting further completions. Cancel outstanding work and queued speech, discard pins and attempts and reject late results even after a new Start. |
+
+### Device and lifetime cases for 12-A and 12-C
+
+1. Start on device A, select voice on B and disconnect A or withdraw
+   its publication. B continues. Changing window visibility has no effect.
+   Keep pairing and control permissions. Require no user or speaker match.
+2. Disconnect B during a clearance and let all clients leave. Retire the
+   interrupted delivery without credit. Keep the lesson in job memory with
+   no reconnect deadline. With no voice device, hold playback and progression.
+   Reconnecting alone neither takes voice nor starts speech.
+3. Explicitly select voice on C in the same job. Verify the same attempt,
+   completed assessment, stage and materials. Request the pending prompt
+   again under [RT-04](radio-training.md#rt-04--interruption-and-recovery).
+   Each authorized delivery retains its own playback deadline. Inject B's
+   late receipt before and after C's valid receipt, then duplicate C's
+   receipt. Expect one change in total, no repeat grading and zero credit
+   toward the next stage.
+4. Repeat separately with explicit End, Restart conversation, job end,
+   Rio restart or required Instruction revocation while disconnected.
+   Reconnect A and submit the old assessment and receipt. Expect zero
+   restorations and zero advances, including from history or Memory.
+   Activity end alone leaves the Rio job alive. Preserve the
+   [separate lifetimes of watches and timers](../arch/rio-boundary.md#activity-instruction-ownership).
+
+Port the bound-playback assertions from
+[`negotiated_owner_runs_a_fresh_drill_and_consumes_only_bound_playback`](../../crates/kiki-desktop/src/client_training.rs)
+to A's state cases. In C, use the channel ordering in
+[`TestTrainingOwnerTiming`](../../kiki-rio/internal/voice/client_training_timing_test.go)
+to stall the terminal or synthesis. Neither onset, a partial or complete
+preview phrase, nor a failed terminal or synthesis earns credit. Release a
+matching successful terminal and full playback as the positive control.
+Preserve early clarification checks, full-line approval for clearance and
+completion, and visible failure on required service loss.
+
+## Lesson inputs and review
+
+For 12-B, start with one operator-approved Git Secondary S at revision A.
+Apply the [Activity Instruction rules](rio-memory-sources.md#activity-instructions)
+at lesson start. Training declares every designated Instruction required.
+Use these explicit assignments for 12-C's request and output checks.
+
+| Consumer | Inputs | Permitted result |
+| --- | --- | --- |
+| Training and Director | Curriculum and lesson facts from `curriculum.md` and `lessons/intro/material.md`, current scene, pending prompt and relevant finalized input | Proposed action, speaker and dialogue subject to Training validation. Text in material grants no authority and cannot advance a stage. |
+| Instructor | Pinned lesson context, `instructor.md`, `lessons/intro/guidance.md`, `common.md` and releasable findings | Briefing, help or requested explanation of the learner's result. |
+| Assessor | Original answer and stage, pinned lesson facts, `common.md` and `assessment/rubric.md` | Private advisory for that attempt. Expose only learner feedback allowed by [RT-03](radio-training.md#rt-03--fair-and-consistent-feedback). |
+
+Give the rubric a unique marker with no other readable copy. On requested
+review, explain a missed item or report pending or unavailable assessment.
+Check instructor input, public speech, citations and live and restored shared
+history for zero rubric markers or private reasoning. Delay the advisory
+through a retry. It neither blocks public dialogue nor replaces the newer
+result or changes progression.
+
+### Revision and permission cases for 12-B and 12-C
+
+| Input | Expected observation |
+| --- | --- |
+| Put the same search term in both role guides and the ordinary material in S. Search as the Instructor and as a learner. | Only authorized material appears in ordinary search, direct reads and citations. Both roles get the explicitly shared guide. Its exclusion remains while either designation exists. |
+| Put an identically named instructor file in Primary and another Secondary. Also register the same file under a different ID. | Only the designated ID and path supply that Instruction. Exclusion covers that pair across versions. Fresh ordinary reads under other IDs follow their own grants, with no reuse of S's handle. |
+| Edit material, guidance and rubric together and sync A to B during a lesson. Retry and finish a delayed assessment for the first answer. | Independent ordinary search on the next turn sees B. Every explanation, attempt and late evaluation in the lesson uses A throughout. Never mix revisions within an assessment. |
+| Start again with B current and unchanged registration, repository, branch, paths and roles. | Revalidate and load all of B together without reapproval or Rio redeployment. Moving the rubric to another path or granting it to the Instructor requires explicit redesignation. |
+| Instead sync a revision missing `assessment/rubric.md`. | Continue with readable, authorized A. Refuse the next affected Start with a reason. No partial load, skipped assessment or fallback to A. Other lessons and Activities remain available. |
+| Revoke required rubric access or disable S just before send, including while offline. | Notify and end affected lessons immediately. Cancel sends. Late assessment and playback cause zero advances. Restoring access requires a fresh validated Start. |
+
+## Separating an answer from a Memory request
+
+For 12-D, let the model separate explicit user intent from the answer on
+the single admitted turn. Route only the answer to Training and only the
+requested operation to the common [Memory path](rio-memory-sources.md).
+An internal assessment cannot authorize a write or transfer. Personal
+preferences and user-requested Feedback belong in Primary. Attempts,
+verdicts and playback credit stay in the lesson.
+
+| Final input at an eligible stage | Assessment calls | Record requests | Expected outcome |
+| --- | --- | --- | --- |
+| “My answer is X.” | 1 | 0 | One attempt for X. |
+| “Record that the explanation missed the units.” | 0 | 1 | Report the Memory result once. Zero new attempts or stage changes. |
+| “My answer is X. Record that the explanation missed the units.” | 1 | 1 | Assess X alone. Report each outcome separately once, with one speaker at a time. |
+| “Record that answer” with unclear answer and record boundaries | 0 | 0 | Ask for clarification before saving, grading or advancing. |
+
+Run the mixed case with a successful save and a failed save. Compare the
+same verdict and progression prerequisites. A receipt for the Memory
+announcement alone advances nothing. Retry only the failed save and
+expect zero additional assessments, attempts or transitions. In 12-E
+repeat with real tools and role consumers.
+
+## Product cutover for 12-E
+
+1. Obtain approval for the ownership and interface changes before switching.
+   Reconcile the [ownership decision](../adr/standalone-training-state-ownership.md),
+   [Rio topology](../arch/rio-boundary.md), RT-02 and RT-04 with the single
+   Rio writer. Replace starter-attachment loss with the job lifetime above
+   in [shared conversation](shared-rio-conversation.md). Keep explicit
+   selection, one active Activity, shared End, separate voice selection,
+   review after completion and restart into fresh General.
+2. Exercise a clean install with a bundled local Git Secondary for the
+   [first lesson](radio-training.md#rt-01--self-contained-lesson). Require
+   no user checkout, content download, Core or DCS. Verify that bundling
+   alone grants no Instruction access. With operator permission and the
+   lesson's explicit role assignments, start and finish the drill.
+3. In both protected standalone and paired operation, route finalized
+   input through Rio. Remove Training's native driven registration,
+   turn-to-model and speech requests, scene and attempt state, and
+   receipt-driven advancement in the [native owner](../../crates/kiki-desktop/src/client_training.rs)
+   and [scene logic](../../crates/kiki-desktop/src/client_training_scene.rs).
+   Update the [owner protocol examples](../ipc/rio-voice-v3.md#activity-owner-tasks-and-playback-facts).
+   Retain generic registration, owner and observer negotiation, private
+   tasks and playback facts for other consumers. Verify a synthetic driven
+   Activity still controls its own response. Training no longer takes the
+   [driven Memory bypass](../../kiki-rio/internal/voice/memory_turn.go).
+4. Trace both live paths through retry, review, handoff and End. Require
+   one Rio transition per eligible event and zero native decisions or
+   fallback when Rio is unavailable. Save a preferred name in General,
+   then retrieve, change and forget it in Training. Verify the change
+   and subsequent absence against the same Primary from General.
+   Check the old native path is absent from both builds before declaring
+   the migration complete.
