@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 )
 
 // The owner builds the catalog before committing input. Provider readers and
@@ -181,12 +183,11 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *re
 	return &dcsTurn{compatibility: s.config.turnPolicy.Compatibility, integration: s.config.integration, ctx: ctx, cancelCtx: cancel, prompts: prompts, catalog: catalog, relayTools: catalog.tools}
 }
 
-func (t *publicationTurn) bind(call *dcsToolCall) bool {
+func (t *publicationTurn) bind(call *calls.Call) bool {
 	if t == nil {
 		return true
 	}
-	call.publicationTool = t.byName[call.Name]
-	return call.publicationTool != nil
+	return t.byName[call.Name] != nil
 }
 
 func (s *voiceService) deviceReadDestination(g *generation, publication *capabilityPublication) bool {
@@ -255,11 +256,11 @@ func (s *voiceService) deviceReadDestination(g *generation, publication *capabil
 
 type deviceReadExpired struct {
 	generation *generation
-	call       *dcsToolCall
+	call       *calls.Call
 }
 
 func (s *voiceService) resumeDeviceRead(g *generation) {
-	call := g.tools.resumeAfterPilot()
+	call := g.tools.ResumeAfterPilot()
 	g.deviceReadTimer.Stop()
 	if s.current != g.origin || s.operation == nil || g.retired {
 		return

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 )
 
 // Both paths can read the resulting steering state after a requested change.
@@ -56,9 +57,9 @@ func TestPilotSteeringReadDoesNotAuthorizeMutation(t *testing.T) {
 	fixtureCoreTurn(turn).Baseline.Store(&coreContext{})
 	provider := &realtimeProvider{}
 	settlement := &realtimeDCSSettlement{}
-	seen := make(map[string]struct{})
+	seen := calls.NewRegistry("op", maxRealtimeResponses)
 	continuation := realtimeCreate{route: turn, followup: true, readFollowup: true, sequence: 2}
-	proposal := &providerFact{tool: &dcsToolCall{Name: "execute_jester", CallID: "change"}}
+	proposal := &providerFact{tool: &calls.Call{Name: "execute_jester", CallID: "change"}}
 	if provider.acceptDCSTool(continuation, settlement, seen, proposal) {
 		t.Fatal("a steering read continuation admitted a mutation")
 	}
@@ -74,8 +75,8 @@ func TestPilotChecklistNarrationHasNoCoreAction(t *testing.T) {
 	fixtureCoreTurn(turn).Baseline.Store(&coreContext{})
 	provider := &realtimeProvider{}
 	continuation := realtimeCreate{route: turn, followup: true, readFollowup: true}
-	proposal := &providerFact{tool: &dcsToolCall{Name: "execute_checklist", CallID: "advance"}}
-	if provider.acceptDCSTool(continuation, &realtimeDCSSettlement{}, map[string]struct{}{}, proposal) {
+	proposal := &providerFact{tool: &calls.Call{Name: "execute_checklist", CallID: "advance"}}
+	if provider.acceptDCSTool(continuation, &realtimeDCSSettlement{}, calls.NewRegistry("op", maxRealtimeResponses), proposal) {
 		t.Fatal("narration continuation advanced a Core checklist")
 	}
 }

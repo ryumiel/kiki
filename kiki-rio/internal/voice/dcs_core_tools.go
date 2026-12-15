@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/corewire"
 )
 
@@ -13,15 +14,32 @@ func decodeObservationProof(value any) (observationProof, bool) {
 	return corewire.DecodeProof(value)
 }
 
-func (t *dcsTurn) bindCoreDescriptor(call *dcsToolCall) bool {
+func (t *dcsTurn) bindCoreDescriptor(call *calls.Call) bool {
 	if t.core == nil {
 		return true
 	}
-	descriptor, allowed := t.core.Bind(call.Name)
-	if descriptor != nil {
-		call.coreDescriptor = descriptor
-	}
+	_, allowed := t.core.Bind(call.Name)
 	return allowed
+}
+
+// The immutable turn catalog owns the alias and original publication.
+// Model arguments cannot select a descriptor or grant read access.
+func (t *dcsTurn) published(name string) *publishedTool {
+	if t == nil || t.catalog == nil {
+		return nil
+	}
+	return t.catalog.byName[name]
+}
+
+func (t *dcsTurn) readOnly(name string) bool {
+	if entry := t.published(name); entry != nil {
+		return entry.descriptor["readOnly"] == true
+	}
+	if t == nil || t.core == nil || t.catalog != nil {
+		return false
+	}
+	descriptor, allowed := t.core.Bind(name)
+	return allowed && descriptor["readOnly"] == true
 }
 
 // actionLifetime belongs to the peer that proved authority for this turn.
@@ -53,38 +71,35 @@ func (t *dcsTurn) writePermit(settlement context.Context) corewire.WritePermit {
 	return permit
 }
 
-func (t *dcsTurn) handle(settlement context.Context, call dcsToolCall) object {
-	t.bindCoreDescriptor(&call)
+func (t *dcsTurn) handle(settlement context.Context, call calls.Call) object {
 	var reader corewire.Reader
 	if t.route != nil {
 		reader = t.route.readJSON
 	}
-	return t.core.Invoke(t.ctx, reader, providerIOTimeout, t.writePermit(settlement), call.invocation())
+	return t.core.Invoke(t.ctx, reader, providerIOTimeout, t.writePermit(settlement), t.invocation(call))
 }
 
-func (t *dcsTurn) currentResult(call dcsToolCall, result object) object {
+func (t *dcsTurn) currentResult(call calls.Call, result object) object {
 	if t.route == nil {
 		return result
 	}
-	t.bindCoreDescriptor(&call)
-	return t.core.CurrentResult(t.ctx, t.route.readJSON, call.invocation(), result)
+	return t.core.CurrentResult(t.ctx, t.route.readJSON, t.invocation(call), result)
 }
 
-func (t *dcsTurn) hasOwnedRead(call dcsToolCall) bool {
+func (t *dcsTurn) hasOwnedRead(call calls.Call) bool {
 	if t.core == nil {
 		return false
 	}
-	t.bindCoreDescriptor(&call)
-	return t.core.HasRead(call.invocation())
+	return t.core.HasRead(t.invocation(call))
 }
 
-func (c dcsToolCall) invocation() corewire.Invocation {
-	return corewire.Invocation{Name: c.Name, ID: c.CallID, Arguments: c.Arguments, ReadOnly: c.readOnly()}
+func (t *dcsTurn) invocation(c calls.Call) corewire.Invocation {
+	return corewire.Invocation{Name: c.Name, ID: c.Native().Call, Arguments: c.Arguments, ReadOnly: t.readOnly(c.Name)}
 }
 
-func (c dcsToolCall) reservesOutcome(t *dcsTurn) bool {
-	if c.publicationTool != nil {
-		return !c.readOnly() && !c.publicationTool.readContinuation
+func (t *dcsTurn) reservesOutcome(c *calls.Call) bool {
+	if entry := t.published(c.Name); entry != nil {
+		return !t.readOnly(c.Name) && !entry.readContinuation
 	}
 	return t != nil && t.core != nil && t.core.RetainsOutcome(c.Name)
 }

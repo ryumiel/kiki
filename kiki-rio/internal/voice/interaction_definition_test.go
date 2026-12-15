@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
@@ -32,12 +33,11 @@ func (r genericInteractionRoute) interactionContext(_, _, _ bool) *interaction.T
 	}}
 }
 
-func (r genericInteractionRoute) bindCall(call *dcsToolCall) bool {
+func (r genericInteractionRoute) bindCall(call *calls.Call) bool {
 	return call.Name == r.tool["name"]
 }
 
-func (genericInteractionRoute) classifyCall(*dcsToolCall)         {}
-func (genericInteractionRoute) isTurnLocalRead(*dcsToolCall) bool { return false }
+func (genericInteractionRoute) isTurnLocalRead(*calls.Call) bool { return false }
 
 func TestGenericInteractionDefinitionAcrossAdapters(t *testing.T) {
 	const offeredName = "workspace_status"
@@ -94,6 +94,7 @@ func TestGenericInteractionDefinitionAcrossAdapters(t *testing.T) {
 				p := newRealtimeProvider(ws)
 				defer p.close()
 				p.grok = provider.grok
+				p.operationID = "operation"
 				route := genericInteractionRoute{ctx: ctx, tool: tool, revision: proposal.revision}
 				action := providerAction{providerActionID: providerActionID{kind: provider.action, turn: 1}, dispatch: &providerDispatch{}, route: route}
 				if err := p.writeAction(ctx, action); err != nil {
@@ -138,6 +139,12 @@ func TestGenericInteractionDefinitionAcrossAdapters(t *testing.T) {
 					if fact.kind != proposal.want || fact.kind == factScopedTool && (fact.tool == nil || fact.tool.Name != proposal.tool) {
 						t.Fatalf("proposal %q produced fact %+v and error %v, want kind %v", proposal.tool, fact, result.err, proposal.want)
 					}
+					if fact.kind == factScopedTool {
+						want := calls.Native{Response: "generic-response", Item: "generic-item", Call: "generic-call-" + provider.name}
+						if !fact.tool.Matches("operation", 1, want.Response) || fact.tool.Native() != want {
+							t.Fatalf("lost original call: %v", fact.tool.Native())
+						}
+					}
 				case err := <-serverErrors:
 					t.Fatal(err)
 				case <-ctx.Done():
@@ -149,7 +156,11 @@ func TestGenericInteractionDefinitionAcrossAdapters(t *testing.T) {
 }
 
 func writeGenericProposal(ctx context.Context, ws *websocket.Conn, grok bool, name string) error {
-	const response, call, item, args = "generic-response", "generic-call", "generic-item", "{}"
+	const response, item, args = "generic-response", "generic-item", "{}"
+	call := "generic-call-OpenAI"
+	if grok {
+		call = "generic-call-Grok"
+	}
 	if !grok {
 		if err := writeJSONMessage(ctx, ws, responseCreated(response, "1")); err != nil {
 			return err

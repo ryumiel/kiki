@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 )
 
 type fixtureSocketAddrs struct {
@@ -290,7 +291,7 @@ func TestOwnedDCSVoiceEOFRevokesPendingProviderResultBeforeActorDetach(t *testin
 			<-continueWrite
 			return true
 		}}}
-	call := &dcsToolCall{Name: "execute_comm", CallID: "fixture-call"}
+	call := &calls.Call{Name: "execute_comm", CallID: "fixture-call"}
 	g.tools.admit(call, nil, false)
 	result := object{"outcome": "executed", "trace_id": "fixture-trace", "intent": "fixture-intent"}
 	op.writes <- providerAction{providerActionID: providerActionID{kind: providerCreate, turn: g.token},

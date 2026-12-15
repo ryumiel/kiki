@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/general"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
@@ -31,9 +32,8 @@ type providerFact struct {
 	cancelled   bool
 	edit        historyEdit
 	afterWrite  bool
-	tool        *dcsToolCall
+	tool        *calls.Call
 	endCall     string
-	clockCall   string
 	program     *savedProgramProposal
 	reliableASR bool
 
@@ -108,7 +108,7 @@ type providerAction struct {
 	probeUntil        time.Time
 	probeNow          func() time.Time
 	route             realtimeTurnRoute
-	tool              *dcsToolCall
+	tool              *calls.Call
 	toolResult        object
 	dcsResultSequence uint8
 	clockTool         object
@@ -217,16 +217,15 @@ type realtimeTurnRoute interface {
 	contextUpdate(previous uint64) (uint64, string)
 	sessionInstructions() (string, bool)
 	prepareWrite() error
-	resultScope(dcsToolCall) turnResultScope
+	resultScope(calls.Call) turnResultScope
 	canContinue(result object, sequence uint8) bool
-	prepareResult(dcsToolCall, object) (object, error)
+	prepareResult(calls.Call, object) (object, error)
 	claimResult() bool
-	discardResultHistory(dcsToolCall) bool
-	bindCall(*dcsToolCall) bool
-	classifyCall(*dcsToolCall)
-	allowsFollowupRead(*dcsToolCall) bool
-	hasOwnedRead(dcsToolCall) bool
-	isTurnLocalRead(*dcsToolCall) bool
+	discardResultHistory(calls.Call) bool
+	bindCall(*calls.Call) bool
+	allowsFollowupRead(*calls.Call) bool
+	hasOwnedRead(calls.Call) bool
+	isTurnLocalRead(*calls.Call) bool
 	observationCurrent() bool
 }
 

@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
@@ -283,7 +284,7 @@ func TestManualCoreAuthorityDoesNotReplayUnknownOrStaleMutation(t *testing.T) {
 			if err := turn.loadCoreCatalog(ctx, baseline); err != nil {
 				t.Fatal(err)
 			}
-			call := dcsToolCall{Name: "execute_comm", Arguments: `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`, CallID: "single"}
+			call := calls.Call{Name: "execute_comm", Arguments: `{"intent":"COMMS.TANKER_REQUEST_REFUEL","recipient":"Texaco"}`, CallID: "single"}
 			got := turn.handle(ctx, call)
 			if tc.drop && (got["outcome"] != "unknown" || got["reason"] != "core_response_unconfirmed") {
 				t.Fatalf("lost reply: %v", got)
@@ -317,7 +318,7 @@ func TestManualCoreAuthorityDoesNotReplayUnknownOrStaleMutation(t *testing.T) {
 			if err := untrusted.loadCoreCatalog(ctx, baseline); err != nil {
 				t.Fatal(err)
 			}
-			result := untrusted.handle(ctx, dcsToolCall{Name: "execute_comm", Arguments: call.Arguments, CallID: "other"})
+			result := untrusted.handle(ctx, calls.Call{Name: "execute_comm", Arguments: call.Arguments, CallID: "other"})
 			if result["outcome"] != "rejected" || posts.Load() != 1 {
 				t.Fatalf("grant leaked to new attachment: %v, posts=%d", result, posts.Load())
 			}

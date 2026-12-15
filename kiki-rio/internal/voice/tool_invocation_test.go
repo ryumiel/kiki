@@ -1,36 +1,40 @@
 package voice
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
+)
 
 func TestScopedInvocationBudgetAndSettlement(t *testing.T) {
 	read := &publishedTool{descriptor: object{"readOnly": true}}
 	action := &publishedTool{descriptor: object{"readOnly": false}}
 	turn := &dcsTurn{catalog: &publicationTurn{byName: map[string]*publishedTool{"read": read, "action": action}}}
 	var tools toolInvocations
-	first := &dcsToolCall{Name: "action", publicationTool: action}
-	if !tools.admit(first, turn.allowsFollowupRead, true) || !tools.waitingForAudio() || tools.settle(first) {
+	first := &calls.Call{Name: "action"}
+	if !tools.admit(first, turn.allowsFollowupRead, true) || !tools.waitingForAudio() || tools.Settle(first) {
 		t.Fatal("action must wait for playback")
 	}
 	call, clock := tools.drainAudio()
-	if call != first || clock != "" || !tools.settle(first) || tools.settle(first) {
+	if call != first || clock != nil || !tools.Settle(first) || tools.Settle(first) {
 		t.Fatal("first action did not settle exactly once")
 	}
 	if tools.admit(first, turn.allowsFollowupRead, false) {
 		t.Fatal("follow-up action admitted")
 	}
 	for i := 1; i < maxOwnedReadProposals; i++ {
-		next := &dcsToolCall{Name: "read", publicationTool: read}
-		if !tools.admit(next, turn.allowsFollowupRead, false) || tools.settle(first) || !tools.settle(next) {
+		next := &calls.Call{Name: "read"}
+		if !tools.admit(next, turn.allowsFollowupRead, false) || tools.Settle(first) || !tools.Settle(next) {
 			t.Fatalf("read %d lost correlation with its own result", i)
 		}
 	}
-	if tools.admit(&dcsToolCall{Name: "read", publicationTool: read}, turn.allowsFollowupRead, false) {
+	if tools.admit(&calls.Call{Name: "read"}, turn.allowsFollowupRead, false) {
 		t.Fatal("read admitted beyond budget")
 	}
 }
 
 func TestRetirementDiscardsDeferredToolsAndPrograms(t *testing.T) {
-	call := &dcsToolCall{CallID: "tool"}
+	call := &calls.Call{CallID: "tool"}
 	for _, clock := range []bool{false, true} {
 		g := &generation{}
 		g.program.offerPrograms([]capabilitySelection{{}}, nil)
@@ -38,15 +42,15 @@ func TestRetirementDiscardsDeferredToolsAndPrograms(t *testing.T) {
 			t.Fatal("missing program proposal")
 		}
 		if clock {
-			if !g.tools.queueClock("clock") {
+			if !g.tools.queueClock(&calls.Call{CallID: "clock"}) {
 				t.Fatal("clock admission")
 			}
 		} else if !g.tools.admit(call, nil, true) {
 			t.Fatal("scoped admission")
 		}
 		g.retire()
-		if g.program.pending() || g.tools.waitingForAudio() || g.tools.settle(call) ||
-			g.tools.admit(call, nil, false) || g.tools.startClock("clock") {
+		if g.program.pending() || g.tools.waitingForAudio() || g.tools.Settle(call) ||
+			g.tools.admit(call, nil, false) || g.tools.startClock(&calls.Call{CallID: "clock"}) {
 			t.Fatal("retired generation retained pending work or admitted another call")
 		}
 	}
@@ -54,14 +58,14 @@ func TestRetirementDiscardsDeferredToolsAndPrograms(t *testing.T) {
 
 func TestPublishedReadRetiredWhileAwaitingPilot(t *testing.T) {
 	var tools toolInvocations
-	call := &dcsToolCall{CallID: "device"}
+	call := &calls.Call{CallID: "device"}
 	tools.admit(call, nil, false)
-	tools.waitForPilot()
-	if tools.settle(call) {
+	tools.WaitForPilot()
+	if tools.Settle(call) {
 		t.Fatal("undispatched device read accepted a result")
 	}
 	tools.retire()
-	if tools.resumeAfterPilot() != nil || tools.settle(call) {
+	if tools.ResumeAfterPilot() != nil || tools.Settle(call) {
 		t.Fatal("retirement left the device read resumable")
 	}
 }
@@ -72,11 +76,15 @@ func TestReplacementSettlesOnlyItsOwnTool(t *testing.T) {
 	old := &generation{token: 1, dcs: &dcsTurn{}, origin: p, epoch: p.epoch}
 	current := &generation{token: 2, dcs: &dcsTurn{}, origin: p, epoch: p.epoch}
 	s := &voiceService{current: p, operation: op, generation: current, pendingOutcomes: 2}
-	oldCall, currentCall := &dcsToolCall{CallID: "same"}, &dcsToolCall{CallID: "same"}
+	oldCall, currentCall := &calls.Call{CallID: "same"}, &calls.Call{CallID: "same"}
+	registry := calls.NewRegistry("operation", 2)
+	if !registry.Register(old.token, "old", oldCall, false) || !registry.Register(current.token, "new", currentCall, false) || oldCall.ID() == currentCall.ID() {
+		t.Fatal("reused native ID did not get distinct Rio calls")
+	}
 	old.tools.admit(oldCall, nil, false)
 	old.retire()
 	current.tools.admit(currentCall, nil, false)
-	result := func(g *generation, call *dcsToolCall) {
+	result := func(g *generation, call *calls.Call) {
 		s.onDCSToolResult(dcsToolResult{operation: op, generation: g, call: call, reserved: true})
 	}
 	result(current, oldCall)
@@ -112,7 +120,7 @@ func TestDeterministicActivityOwnsItsPendingInvocation(t *testing.T) {
 	s.submitDeterministicActivity(op, g, nil)
 	transport := (<-p.out).capability
 	defer transport.timer.Stop()
-	if g.tools.active == nil || g.tools.count != 1 {
+	if g.tools.Active() == nil || g.tools.Count() != 1 {
 		t.Fatal("device invocation is pending but its generation has no admitted call")
 	}
 	s.submitDeterministicActivity(op, g, nil)
@@ -121,7 +129,30 @@ func TestDeterministicActivityOwnsItsPendingInvocation(t *testing.T) {
 	}
 	g.retire()
 	transport.settle("executed", "", nil)
-	if g.tools.active != nil {
+	if g.tools.Active() != nil {
 		t.Fatal("retired activity retained a settled call")
+	}
+}
+
+func retiredTools(call *calls.Call) toolInvocations {
+	var tools toolInvocations
+	tools.admit(call, nil, false)
+	tools.retire()
+	return tools
+}
+
+func TestProviderCallFromOtherOperationCannotSelectCurrentPublication(t *testing.T) {
+	p := &voiceAttachment{attachment: &attachment{ready: true}, epoch: &deliveryEpoch{}}
+	op := &voiceOperation{state: conversation{id: "current"}}
+	g := &generation{token: 1, response: "response", origin: p, epoch: p.epoch,
+		dcs: &dcsTurn{catalog: &publicationTurn{byName: map[string]*publishedTool{"shared": {descriptor: object{"readOnly": true}}}}}}
+	s := &voiceService{current: p, operation: op, generation: g}
+	call := &calls.Call{CallID: "same", ItemID: "item", Name: "shared", Arguments: "{}"}
+	if !calls.NewRegistry("earlier", 1).Register(g.token, g.response, call, false) {
+		t.Fatal("registration failed")
+	}
+	s.onProvider(providerFact{kind: factScopedTool, token: g.token, response: g.response, tool: call})
+	if g.tools.Count() != 0 || g.response != "response" || s.operation != op {
+		t.Fatal("old call reached the replacement publication")
 	}
 }

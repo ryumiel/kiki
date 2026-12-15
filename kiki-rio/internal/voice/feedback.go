@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 )
 
 const feedbackFeature = "feedback-outbox/1"
@@ -404,7 +406,7 @@ func (s *voiceService) admitVoiceReport(p *voiceAttachment, op string, n int, it
 
 // The completed provider call is bound to the same committed audio item as
 // the offer. A late transcript is display data and cannot create a second call.
-func (s *voiceService) dispatchReportProblem(g *generation, call *dcsToolCall) {
+func (s *voiceService) dispatchReportProblem(g *generation, call *calls.Call) {
 	a := g.feedback
 	if a == nil || a.consumed {
 		return
@@ -418,7 +420,7 @@ func (s *voiceService) dispatchReportProblem(g *generation, call *dcsToolCall) {
 	}
 }
 
-func (s *voiceService) reportProblem(a *feedbackAdmission, call *dcsToolCall) object {
+func (s *voiceService) reportProblem(a *feedbackAdmission, call *calls.Call) object {
 	if a.consumed {
 		return object{"result": "denied"}
 	}

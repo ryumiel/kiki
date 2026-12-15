@@ -1,10 +1,14 @@
 package voice
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
+)
 
 // Only owned DCS read continuations can accept another proposal. Its current
 // turn can return a cached read result for a previously spent call ID.
-func (p *realtimeProvider) acceptDCSTool(create realtimeCreate, settlement *realtimeDCSSettlement, seenCalls map[string]struct{}, fact *providerFact) bool {
+func (p *realtimeProvider) acceptDCSTool(create realtimeCreate, settlement *realtimeDCSSettlement, registry *calls.Registry, fact *providerFact) bool {
 	call := fact.tool
 	if call == nil {
 		return false
@@ -17,19 +21,14 @@ func (p *realtimeProvider) acceptDCSTool(create realtimeCreate, settlement *real
 	if create.memoryFollowup && !memory {
 		return false
 	}
-	if create.route != nil && !memory {
-		// This settlement also carries Rio-local tools. Only Core catalog
-		// entries acquire Core's read-only classification.
-		create.route.classifyCall(call)
-	}
-	if !(create.dcsFirst || create.readFollowup && (memory || create.route.allowsFollowupRead(call))) || len(seenCalls) >= maxRealtimeResponses ||
+	if !(create.dcsFirst || create.readFollowup && (memory || create.route.allowsFollowupRead(call))) ||
 		(settlement.audioPart.item != "" && settlement.audioPart != fact.part) {
 		return false
 	}
-	if _, duplicate := seenCalls[call.CallID]; duplicate && (memory || !create.route.hasOwnedRead(*call)) {
+	if !create.registerCall(registry, fact) {
 		return false
 	}
-	seenCalls[call.CallID] = struct{}{}
+
 	if !memory && create.route.isTurnLocalRead(call) {
 		p.relayReadHistoryPending.Store(true)
 	}
@@ -48,4 +47,28 @@ func checkRealtimeObservation(create realtimeCreate, fact providerFact, emit fun
 	return !create.followup || create.route == nil || create.route.turnContext().Err() != nil ||
 		create.route.observationCurrent() ||
 		emit(providerFact{kind: factObservationWithdrawn, token: fact.token, response: fact.response})
+}
+
+// Correlation permits a fresh request to reuse a native ID. Preserve the
+// operation-wide replay fence for effects, including registered aliases.
+func (create realtimeCreate) registerCall(registry *calls.Registry, fact *providerFact) bool {
+	call := fact.tool
+	if !validRealtimeID(call.CallID) {
+		return false
+	}
+	owned := false
+	if registry.Seen(call.CallID) {
+		switch {
+		case create.memoryOffered && memoryRead(call.Name), fact.kind == factDeviceClock:
+			// These reads still need a fresh generation.
+		case create.localProposals[call.Name] != 0 || create.route == nil || fact.kind == factSavedProgram || fact.kind == factEndConversation:
+			return false
+		default:
+			if !create.route.isTurnLocalRead(call) && create.route.resultScope(*call) != scopedReadResult {
+				return false
+			}
+			owned = create.route.hasOwnedRead(*call)
+		}
+	}
+	return registry.Register(fact.token, fact.response, call, owned)
 }

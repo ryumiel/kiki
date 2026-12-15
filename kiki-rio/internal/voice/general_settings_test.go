@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/general"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
@@ -137,7 +138,7 @@ func TestGeneralExecutionChecks(t *testing.T) {
 				definition: interaction.Definition{LocalProposals: map[string]interaction.ProposalCategory{"start": interaction.ConversationProposal, "stop": interaction.ConversationProposal}}}
 			g := &generation{base: base, origin: p, epoch: p.epoch}
 			s := &voiceService{operation: op, current: p, generation: g}
-			call := &dcsToolCall{CallID: "first", Name: "start", Arguments: "{\"duration_seconds\":300}"}
+			call := &calls.Call{CallID: "first", Name: "start", Arguments: "{\"duration_seconds\":300}"}
 			switch scenario {
 			case "unoffered":
 				call.Name = "other"

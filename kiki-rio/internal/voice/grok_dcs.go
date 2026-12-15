@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
@@ -24,8 +25,8 @@ type grokFunctionArguments struct {
 	Arguments string `json:"arguments"`
 }
 
-func (a grokFunctionArguments) toolCall() dcsToolCall {
-	return dcsToolCall{ItemID: a.ItemID, Name: a.Name, CallID: a.CallID, Arguments: a.Arguments}
+func (a grokFunctionArguments) toolCall() calls.Call {
+	return calls.Call{ItemID: a.ItemID, Name: a.Name, CallID: a.CallID, Arguments: a.Arguments}
 }
 
 type grokToolEvents struct {
@@ -33,7 +34,7 @@ type grokToolEvents struct {
 	scoped    bool
 }
 
-func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, seenCalls map[string]struct{}, feedbackOffered bool) error {
+func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, registry *calls.Registry, feedbackOffered bool) error {
 	var event grokFunctionArguments
 	if json.Unmarshal(raw, &event) != nil || !validRealtimeID(event.CallID) ||
 		!validRealtimeID(event.Name) || (len(event.Arguments) > 2048 && !(feedbackOffered && event.Name == reportProblemName)) ||
@@ -41,7 +42,7 @@ func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, seenCalls map
 		return errRealtime
 	}
 	// An unscoped replay can arrive after a later response has opened.
-	if _, seen := seenCalls[event.CallID]; !scoped && seen {
+	if !scoped && registry.Seen(event.CallID) {
 		return nil
 	}
 	if g.arguments != nil && *g.arguments != event {
@@ -54,20 +55,20 @@ func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, seenCalls map
 
 // Grok can omit output from response.done. A function call still needs a
 // provider item ID so cancellation and history cleanup can target it.
-func (g *grokToolEvents) terminalCall(raw []byte, media *realtimeEnvelope) (*dcsToolCall, error) {
+func (g *grokToolEvents) terminalCall(raw []byte, media *realtimeEnvelope) (*calls.Call, error) {
 	var event struct {
 		Response struct {
 			Output []struct {
 				Type   string `json:"type"`
 				Status string `json:"status"`
-				dcsToolCall
+				calls.Call
 			} `json:"output"`
 		} `json:"response"`
 	}
 	if json.Unmarshal(raw, &event) != nil {
 		return nil, errRealtime
 	}
-	var call *dcsToolCall
+	var call *calls.Call
 	var functionIndex int
 	for i, item := range event.Response.Output {
 		if item.Type != "function_call" {
@@ -76,7 +77,7 @@ func (g *grokToolEvents) terminalCall(raw []byte, media *realtimeEnvelope) (*dcs
 		if call != nil || (media.Response.Status == "completed" && item.Status != "" && item.Status != "completed") {
 			return nil, errRealtime
 		}
-		call = &item.dcsToolCall
+		call = &item.Call
 		functionIndex = i
 	}
 	if call != nil {

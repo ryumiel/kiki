@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
 )
 
@@ -16,7 +17,7 @@ func TestMissionTransitionPreservesConversationAndRetiresMissionTimers(t *testin
 	next.Lifecycle.Status = "active"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	op := &voiceOperation{ctx: ctx, dcsLast: old, dcsCurrent: old, dcsConfirmed: old, application: &integrationOperation{Timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"mission-timer": "fuel"}}},
+	op := &voiceOperation{ctx: ctx, dcsLast: old, dcsCurrent: old, dcsConfirmed: old, application: &integrationOperation{Timers: coremodule.MissionTimers[*ApplicationCall]{Reminders: map[string]string{"mission-timer": "fuel"}}},
 		pendingTimerSpeech: []timerExpired{{kind: "mission", timerID: "mission-timer"}, {kind: "real", timerID: "real-timer"}}}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
@@ -50,7 +51,7 @@ func TestSeatChangePreservesMissionTimer(t *testing.T) {
 	old.Lifecycle.Status = "active"
 	next := *old
 	next.Binding.Revision = 2
-	op := &voiceOperation{dcsLast: old, dcsCurrent: old, application: &integrationOperation{Timers: coremodule.MissionTimers[*dcsToolCall]{Reminders: map[string]string{"timer": "fuel"}}}}
+	op := &voiceOperation{dcsLast: old, dcsCurrent: old, application: &integrationOperation{Timers: coremodule.MissionTimers[*ApplicationCall]{Reminders: map[string]string{"timer": "fuel"}}}}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
 	s.updateDCSContext(op, &next)
@@ -93,21 +94,24 @@ func TestLateOldCoreSnapshotCannotReplaceNewCore(t *testing.T) {
 func TestTimerResultUsesTurnVersionForSharedAndDirect(t *testing.T) {
 	for _, shared := range []bool{false, true} {
 		t.Run(map[bool]string{false: "direct", true: "shared"}[shared], func(t *testing.T) {
-			call := &dcsToolCall{Name: "start_mission_timer", Arguments: `{"duration_seconds":1,"reminder":"fuel"}`}
+			call := &calls.Call{Name: "start_mission_timer", Arguments: `{"duration_seconds":1,"reminder":"fuel"}`}
+			turn := &dcsTurn{}
 			if shared {
-				call.publicationTool = &publishedTool{descriptor: object{"id": "start_mission_timer"}}
+				call.Name = "alias"
+				turn.catalog = &publicationTurn{byName: map[string]*publishedTool{"alias": {descriptor: object{"id": "start_mission_timer"}}}}
 			}
-			op := &voiceOperation{dcsMissionVersion: 1, application: &integrationOperation{Timers: coremodule.MissionTimers[*dcsToolCall]{PendingStarts: map[*dcsToolCall]bool{call: true}}}}
-			g := &generation{retired: true, dcs: &dcsTurn{missionVersion: 0}, tools: toolInvocations{active: call, retired: true}}
+			app := turn.applicationCall(call)
+			op := &voiceOperation{dcsMissionVersion: 1, application: &integrationOperation{Timers: coremodule.MissionTimers[*ApplicationCall]{PendingStarts: map[*ApplicationCall]bool{app: true}}}}
+			g := &generation{retired: true, dcs: turn, applicationCall: app, tools: retiredTools(call)}
 			s := &voiceService{operation: op}
 			op.fixtureApplication()
 			s.onDCSToolResult(dcsToolResult{operation: op, generation: g, call: call, result: object{"outcome": "executed", "timer_id": "new"}})
 			if op.fixtureApplication().Timers.Reminders["new"] != "fuel" {
 				t.Fatal("current mission timer result was lost after seat transition")
 			}
-			op.fixtureApplication().Timers.PendingStarts[call] = true
+			op.fixtureApplication().Timers.PendingStarts[app] = true
 			op.changeMission()
-			oldTurn := &generation{retired: true, dcs: g.dcs, tools: toolInvocations{active: call, retired: true}}
+			oldTurn := &generation{retired: true, dcs: g.dcs, applicationCall: app, tools: retiredTools(call)}
 			s.onDCSToolResult(dcsToolResult{operation: op, generation: oldTurn, call: call, result: object{"outcome": "executed", "timer_id": "old"}})
 			if len(op.fixtureApplication().Timers.Reminders) != 0 {
 				t.Fatal("old mission timer was restored after transition")
@@ -120,7 +124,7 @@ func TestOldMissionTimerReceiptIsRetained(t *testing.T) {
 	op := &voiceOperation{state: conversation{id: "operation"}}
 	s := &voiceService{operation: op}
 	op.fixtureApplication()
-	call := &dcsToolCall{Name: "start_mission_timer", Arguments: `{"duration_seconds":60}`}
+	call := &calls.Call{Name: "start_mission_timer", Arguments: `{"duration_seconds":60}`}
 	s.settleDCSOutcome(dcsToolResult{operation: op, call: call, result: object{"trace_id": "trace", "outcome": "executed"}})
 	if len(s.outcomes) != 1 || s.outcomes[0].wire["intent_id"] != "start_mission_timer" {
 		t.Fatal("timer receipt was not retained")
