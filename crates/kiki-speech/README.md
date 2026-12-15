@@ -21,7 +21,7 @@ Local speech recognition engine for DCS communication intent detection. This mod
 
 **`dispatch_tool_request()`** (`dispatch.rs`) — ToolRequest construction and dispatch via `IntentExecutor` trait:
 - Takes the executor, validation context, intent ID, payload, context ID, optional trace ID and local PTT audience
-- Returns `ToolDispatchResult { intent_id, executed, blocked_reason }`
+- Returns `ToolDispatchResult { intent_id, outcome, executed, blocked_reason }`. Use `outcome` to distinguish admission from completion. Only responses without an explicit outcome fall back to `executed`.
 
 **`RecognitionOrchestrator`** — Core orchestration layer for the speech pipeline:
 - `new()` — Create orchestrator with intent catalog and backend
@@ -44,8 +44,8 @@ Local speech recognition engine for DCS communication intent detection. This mod
 ## Key Types
 
 - **`PttPressOutcome`** — Result of PTT press: `SessionStarted { recipient_class, session_id }`, `UnmappedCategory { category }`, `Error(String)`. Defined in `lib.rs`.
-- **`ptt_dispatcher::DispatchOutcome`** — High-level dispatch result: `Dispatched { intent_id }`, `Blocked { intent_id, blocked_reason }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)`.
-- **`ToolDispatchResult`** — Result of low-level ToolRequest dispatch: `{ intent_id, executed, blocked_reason }`. Defined in `speech::dispatch`.
+- **`ptt_dispatcher::DispatchOutcome`** — High-level dispatch result: `Queued { intent_id }`, `Executed { intent_id }`, `Blocked { intent_id, blocked_reason }`, `AmbiguousRecipient { candidates }`, `NoMatch`, `Error(String)`.
+- **`ToolDispatchResult`** — Result of low-level ToolRequest dispatch: `{ intent_id, outcome, executed, blocked_reason }`. Defined in `speech::dispatch`.
 - **`RadioContext`** — Radio state and context from `world_model.rs`, used for recipient resolution.
 - **`RecipientClass`** — Classification for grammar selection: ATC, Carrier, AWACS, Tanker, Flight, GroundCrew, JTAC, Jester.
 - **`ParsedCommand`** — Output of `CommandParser` with recipient, sender, cue, command phrase, and appendices.

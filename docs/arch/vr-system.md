@@ -169,7 +169,9 @@ projections of PTT lifecycle events. A parallel `feedback_tx: broadcast::Sender<
 channel carries semantic events (`RecognitionPartial`, `DispatchResult`, `Timeout`, `PressError`,
 `Backpressure`) to the PTT earcon projector task in `wiring.rs`. The VR overlay forwarding task
 subscribes to `overlay_tx` for visual forwarding only — `Subtitle` payloads produce no earcon.
-Non-PTT overlays (`CommsCard`, `Checklist`) still play earcons via `overlay_tx`.
+Queued requests are silent on both the PTT and `CommsCard` paths. Synchronous completion
+plays the confirmation earcon and rejection plays the blocked earcon. `Checklist` keeps its
+separate confirmation earcon via `overlay_tx`.
 Code: `crates/kiki-runtime/src/ptt/feedback_event.rs`, `crates/kiki-runtime/src/wiring.rs`.
 
 ### 9. VR Preview and Config

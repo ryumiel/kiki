@@ -29,10 +29,9 @@ pub(crate) fn emit_timeout_feedback(
 
 pub(crate) fn overlay_for_outcome(outcome: &DispatchOutcome) -> (String, OverlaySeverity) {
     match outcome {
-        DispatchOutcome::Dispatched { intent_id } => {
-            (format!("[Matched] {}", intent_id), OverlaySeverity::Info)
-        }
-        DispatchOutcome::Blocked { intent_id, .. } => {
+        DispatchOutcome::Queued { intent_id }
+        | DispatchOutcome::Executed { intent_id }
+        | DispatchOutcome::Blocked { intent_id, .. } => {
             (format!("[Matched] {}", intent_id), OverlaySeverity::Info)
         }
         DispatchOutcome::NoMatch => ("[No Match]".to_string(), OverlaySeverity::Warning),
@@ -97,8 +96,8 @@ mod tests {
     use tokio::sync::broadcast;
 
     #[test]
-    fn maps_dispatched_outcome_to_matched_info() {
-        let outcome = DispatchOutcome::Dispatched {
+    fn maps_queued_outcome_to_matched_info() {
+        let outcome = DispatchOutcome::Queued {
             intent_id: "COMMS.TANKER_REQUEST_REFUEL".to_string(),
         };
         let (text, severity) = overlay_for_outcome(&outcome);

@@ -2090,11 +2090,7 @@ impl RuntimeWiring {
                         let earcon_cfg = crate::settings::get_settings()
                             .map(|s| s.vr.earcons.clone())
                             .unwrap_or_default();
-                        if !earcon_cfg.enabled {
-                            continue;
-                        }
-                        let sfx_id = crate::ptt::feedback_event::earcon_sfx_for_event(&event);
-                        if let Some(id) = sfx_id {
+                        if let Some(id) = event.earcon(earcon_cfg.enabled) {
                             if let Some(buf) = earcon_proj_sfx.lock().get(id) {
                                 let volume = earcon_cfg.volume.clamp(0.0, 1.0);
                                 let scaled: Vec<f32> = buf.iter().map(|s| s * volume).collect();

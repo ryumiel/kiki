@@ -1054,7 +1054,8 @@ mod vosk_integration {
         assert!(
             matches!(
                 outcome,
-                DispatchOutcome::Dispatched { .. }
+                DispatchOutcome::Queued { .. }
+                    | DispatchOutcome::Executed { .. }
                     | DispatchOutcome::Error(_)
                     | DispatchOutcome::NoMatch
             ),
@@ -1081,7 +1082,8 @@ mod vosk_integration {
         assert!(
             matches!(
                 outcome,
-                DispatchOutcome::Dispatched { .. }
+                DispatchOutcome::Queued { .. }
+                    | DispatchOutcome::Executed { .. }
                     | DispatchOutcome::Error(_)
                     | DispatchOutcome::NoMatch
             ),
