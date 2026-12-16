@@ -34,22 +34,46 @@ enum Stage {
 }
 
 pub(super) struct Attempt {
+    pub(super) key: uuid::Uuid,
     operation: String,
     utterance: u32,
     progress: Instant,
     stage: Stage,
     visible: bool,
+    wait_mixer: Option<std::sync::Arc<parking_lot::Mutex<crate::audio::AudioMixer>>>,
 }
 
 impl Attempt {
     pub(super) fn new(operation: String, utterance: u32, now: Instant) -> Self {
         Self {
+            key: uuid::Uuid::new_v4(),
             operation,
             utterance,
             progress: now,
             stage: Stage::Admission { start: None },
             visible: true,
+            wait_mixer: None,
         }
+    }
+
+    pub(super) fn expire_grant(&mut self, now: Instant) -> bool {
+        if matches!(self.stage, Stage::Admission { .. })
+            && now.duration_since(self.progress) >= SHORT
+        {
+            self.stage = Stage::Terminal(Notice::Failed);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn check_send_deadline(&self) -> std::io::Result<()> {
+        if matches!(self.stage, Stage::Admission { .. } | Stage::Sending { .. })
+            && self.progress.elapsed() >= SHORT
+        {
+            // Leave retirement to the event loop after releasing the write fences.
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        Ok(())
     }
 
     pub(super) fn written(&mut self, frame: &Value, complete: bool, now: Instant) {
@@ -78,6 +102,12 @@ impl Attempt {
         }
     }
 
+    fn cancel_tone(&mut self) {
+        if let Some(mixer) = self.wait_mixer.take() {
+            mixer.lock().set_wait_tone(None);
+        }
+    }
+
     pub(super) fn received(&mut self, msg: &Value, first_audio: bool, now: Instant) {
         if matches!(self.stage, Stage::Terminal(_)) {
             return;
@@ -88,6 +118,7 @@ impl Attempt {
             && msg["utterance_id"] == self.utterance
             && !matches!(self.stage, Stage::Response { active: true, .. })
         {
+            self.cancel_tone();
             self.stage = Stage::Terminal(Notice::Failed);
             return;
         }
@@ -113,8 +144,17 @@ impl Attempt {
                     self.stage = Stage::Terminal(
                         if same
                             && matches!(
-                                msg["result"].as_str(),
-                                Some("busy" | "invalid" | "capacity" | "not_ready")
+                                (msg["result"].as_str(), msg["reason"].as_str()),
+                                (Some("busy" | "invalid" | "capacity"), _)
+                                    | (
+                                        Some("not_ready"),
+                                        Some(
+                                            "definition_required"
+                                                | "provider_input_failed"
+                                                | "provider_unavailable"
+                                                | "media_not_ready"
+                                        )
+                                    )
                             )
                         {
                             Notice::Failed
@@ -141,6 +181,9 @@ impl Attempt {
                 self.stage = Stage::Terminal(Notice::Finished);
             }
             _ => {}
+        }
+        if matches!(self.stage, Stage::Terminal(_)) {
+            self.cancel_tone();
         }
     }
 
@@ -192,6 +235,7 @@ impl Peer {
         let notice = attempt.poll(now, connected)?;
         let visible = attempt.visible;
         if notice != Notice::Delayed {
+            attempt.cancel_tone();
             self.delivery = None;
             if sending && owns && !self.closed {
                 // A held late grant must still pass through the discarded
@@ -215,15 +259,51 @@ impl Peer {
     }
 
     pub(super) fn present_delivery(&mut self, ctx: &PttEventLoopContext) {
+        let Some(key) = self.delivery.as_ref().map(|a| a.key) else {
+            return;
+        };
         if let Some(notice) = self.delivery_notice(Instant::now()) {
-            present(ctx, notice);
+            if let Some(attempt) = &mut self.delivery {
+                attempt.wait_mixer = Some(ctx.audio_mixer.clone());
+            }
+            present(ctx, notice, Some(key));
         }
+    }
+
+    // Rio assigns increasing output IDs within one operation. A local
+    // device error cannot change whether an authenticated first frame arrived.
+    pub(super) fn observe_first_audio(&mut self, message: &Value) {
+        if message["type"] != "output_audio"
+            || message["start_sample"] != 0
+            || message["operation_id"].as_str() != self.attachment.operation()
+            || self.attachment.has_output()
+        {
+            return;
+        }
+        let Some(id) = message["output_id"]
+            .as_u64()
+            .filter(|id| *id > self.last_output_id)
+        else {
+            return;
+        };
+        if let Some(attempt) = &mut self.delivery {
+            // The attachment validates again before handing PCM to the sink.
+            // Cancel the delayed cue before the callback can consume speech.
+            if super::validate_server(message).is_err() {
+                return;
+            }
+            attempt.received(message, true, Instant::now());
+        }
+        self.last_output_id = id;
     }
 
     pub(super) fn supersede_delivery(&mut self, ctx: &PttEventLoopContext) {
         if let Some(attempt) = &mut self.delivery {
-            attempt.visible = false;
-            ctx.audio_mixer.lock().set_wait_tone(None);
+            if attempt.visible {
+                attempt.visible = false;
+                attempt.cancel_tone();
+                present(ctx, Notice::Finished, Some(attempt.key));
+            }
         }
     }
 }
@@ -255,14 +335,24 @@ impl Notice {
     }
 }
 
-pub(super) fn present(ctx: &PttEventLoopContext, notice: Notice) {
+pub(super) fn present(ctx: &PttEventLoopContext, notice: Notice, key: Option<uuid::Uuid>) {
+    if notice == Notice::Finished {
+        render(ctx, notice, key, false, 0.);
+        return;
+    }
     let config = crate::settings::get_settings()
         .map(|s| s.vr.earcons)
         .unwrap_or_default();
-    render(ctx, notice, config.enabled, config.volume);
+    render(ctx, notice, key, config.enabled, config.volume);
 }
 
-pub(super) fn render(ctx: &PttEventLoopContext, notice: Notice, enabled: bool, volume: f32) {
+pub(super) fn render(
+    ctx: &PttEventLoopContext,
+    notice: Notice,
+    key: Option<uuid::Uuid>,
+    enabled: bool,
+    volume: f32,
+) {
     let (text, severity, cue) = notice.presentation(enabled);
     ctx.audio_mixer
         .lock()
@@ -270,11 +360,15 @@ pub(super) fn render(ctx: &PttEventLoopContext, notice: Notice, enabled: bool, v
     if cue == Some(Cue::Warning) {
         crate::live_feedback::play_warning(&ctx.audio_mixer, &ctx.sfx_bank, SfxId::EarconWarning);
     }
+    // Never emit an ordinary empty subtitle. Only the scoped wait can be cleared.
+    if notice == Notice::Finished && key.is_none() {
+        return;
+    }
     let _ = ctx.overlay_tx.send(OverlayPayload::Subtitle {
         version: CONTRACT_VERSION.into(),
         text: text.into(),
         severity: Some(severity),
-        trace_id: None,
+        trace_id: key.map(|key| format!("rio-wait:{key}")),
     });
 }
 
@@ -378,6 +472,21 @@ mod tests {
                 a.received(&msg, audio, t + delta);
                 assert_eq!(a.poll(t + SILENCE, true), Some(Notice::Finished));
             }
+        }
+    }
+
+    #[test]
+    fn provider_loss_does_not_prove_rejection() {
+        let t = Instant::now();
+        for (reason, expected) in [
+            ("provider_input_failed", Notice::Failed),
+            ("provider_lost", Notice::Unconfirmed),
+        ] {
+            let mut a = sent(t);
+            let mut message = reply(11, reason);
+            message["result"] = json!("not_ready");
+            a.received(&message, false, t);
+            assert_eq!(a.poll(t, true), Some(expected));
         }
     }
 

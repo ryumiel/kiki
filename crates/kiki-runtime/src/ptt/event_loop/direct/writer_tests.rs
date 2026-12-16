@@ -233,6 +233,7 @@ impl WriterFixture {
                 attachment,
                 mode: "general".into(),
                 delivery: None,
+                last_output_id: 0,
                 lease: None,
                 capture: None,
                 voice_media: None,
@@ -464,6 +465,7 @@ struct IoState {
     flush_error: Option<io::ErrorKind>,
     queue_would_block: bool,
     next_queue_limit: Option<usize>,
+    flush_limit: Option<usize>,
 }
 struct TlsFixture {
     state: Arc<parking_lot::Mutex<IoState>>,
@@ -522,6 +524,10 @@ impl ProtectedRioIo for TlsFixture {
         Ok(count)
     }
 
+    fn submitted_bytes(&self) -> u64 {
+        self.state.lock().submitted.len() as u64
+    }
+
     fn try_flush_tls(&mut self) -> io::Result<()> {
         let mut state = self.state.lock();
         assert!(!state.closed);
@@ -530,6 +536,14 @@ impl ProtectedRioIo for TlsFixture {
         }
         if state.blocked {
             return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if let Some(limit) = state.flush_limit {
+            let count = limit.min(state.pending.len());
+            let bytes: Vec<_> = state.pending.drain(..count).collect();
+            state.submitted.extend(bytes);
+            if !state.pending.is_empty() {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
         }
         let pending = std::mem::take(&mut state.pending);
         state.submitted.extend(pending);
@@ -2413,7 +2427,7 @@ async fn verified_voice_status_clears_after_context_denial_end_and_provider_loss
 }
 
 impl WriterFixture {
-    async fn radio_delivery(&mut self) -> Value {
+    async fn prepare_radio_delivery(&mut self) -> kiki_api::world_model::WorldModel {
         use kiki_api::world_model::{RadioTxSlot, WorldModel};
         let mut world = WorldModel::default();
         world.update_from_vaicom(&crate::ptt::event_loop::test_support::jester_radio_snapshot(1));
@@ -2433,6 +2447,11 @@ impl WriterFixture {
         assert!(self
             .peer
             .offer_fallback(&self.epochs, press, &[5; 480], radio));
+        world
+    }
+
+    async fn radio_delivery(&mut self) -> Value {
+        let _world = self.prepare_radio_delivery().await;
         self.flush().await;
         let start = self.read_frame().await;
         assert_eq!(start["type"], "utterance_start");
@@ -2514,7 +2533,7 @@ async fn delivery_disconnect_and_rejections_warn_once() {
         }
         let notice = f.peer.delivery_notice(Instant::now()).unwrap();
         assert_eq!(notice, expected, "{step}");
-        delivery::render(&ctx, notice, true, 1.0);
+        delivery::render(&ctx, notice, None, true, 1.0);
         let OverlayPayload::Subtitle { text, .. } = handles.overlay_rx.try_recv().unwrap() else {
             panic!("missing subtitle")
         };
@@ -2552,7 +2571,8 @@ async fn delivery_uses_end_receipt_for_visible_wait_and_silent_completion() {
     *ctx.sfx_bank.lock() = SfxBank::load(&crate::audio::resolve_sfx_dir(), 48_000).unwrap();
     let mut f = WriterFixture::connect().await;
     let start = f.radio_delivery().await;
-    delivery::present(&ctx, Notice::Processing);
+    let key = f.peer.delivery.as_ref().unwrap().key;
+    delivery::present(&ctx, Notice::Processing, Some(key));
     f.delivery_reply(&start, "ok", "input_admitted");
     f.flush().await;
     assert_eq!(f.read_frame().await["type"], "input_audio");
@@ -2564,7 +2584,7 @@ async fn delivery_uses_end_receipt_for_visible_wait_and_silent_completion() {
     let now = Instant::now() + Duration::from_secs(5);
     let delayed = f.peer.delivery_notice(now).unwrap();
     assert_eq!(delayed, Notice::Delayed);
-    delivery::render(&ctx, delayed, true, 1.0);
+    delivery::render(&ctx, delayed, Some(key), true, 1.0);
     assert!(ctx
         .audio_mixer
         .lock()
@@ -2583,7 +2603,7 @@ async fn delivery_uses_end_receipt_for_visible_wait_and_silent_completion() {
     assert_eq!(f.peer.delivery_notice(now + Duration::from_secs(45)), None);
     for expected in ["Processing…", "Still processing…", ""] {
         assert!(
-            matches!(handles.overlay_rx.try_recv().unwrap(),OverlayPayload::Subtitle{text,..} if text==expected)
+            matches!(handles.overlay_rx.try_recv().unwrap(),OverlayPayload::Subtitle{text,trace_id,..} if text==expected && trace_id==Some(format!("rio-wait:{key}")))
         );
     }
     assert!(handles.overlay_rx.try_recv().is_err());
@@ -2616,4 +2636,122 @@ async fn delivery_tls_would_block_does_not_restart_stall_deadline() {
         f.peer.attachment.outgoing_front().unwrap()["type"],
         "input_abort"
     );
+}
+
+#[tokio::test]
+async fn delivery_only_positive_socket_writes_extend_the_deadline() {
+    use tokio::time::{advance, pause, Instant};
+    let mut f = WriterFixture::connect().await;
+    let start = f.radio_delivery().await;
+    pause();
+    f.delivery_reply(&start, "ok", "input_admitted");
+    let state = Arc::new(parking_lot::Mutex::new(IoState::default()));
+    f.peer.socket = PeerSocket::new_protected(Box::new(TlsFixture {
+        state: state.clone(),
+        max_queue: usize::MAX,
+        alpn: ProtectedRioAlpn::VoiceV3,
+    }));
+    state.lock().flush_limit = Some(1);
+    f.peer.write_one(&f.handler, &f.admission).unwrap();
+    for count in 1..=3 {
+        advance(Duration::from_secs(4)).await;
+        f.peer.write_one(&f.handler, &f.admission).unwrap();
+        assert_eq!(state.lock().submitted.len(), count);
+        assert_eq!(f.peer.delivery_notice(Instant::now()), None);
+    }
+    state.lock().blocked = true;
+    advance(Duration::from_secs(4)).await;
+    f.peer.write_one(&f.handler, &f.admission).unwrap();
+    state.lock().blocked = false;
+    advance(Duration::from_secs(1)).await;
+    f.peer.write_one(&f.handler, &f.admission).unwrap();
+    assert_eq!(state.lock().submitted.len(), 3);
+    assert_eq!(f.peer.delivery_notice(Instant::now()), Some(Notice::Failed));
+    assert!(state.lock().closed);
+}
+
+#[tokio::test]
+async fn delivery_grant_held_across_expiry_cannot_release_pcm() {
+    let mut f = WriterFixture::connect().await;
+    let start = f.radio_delivery().await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(5)).await;
+    f.delivery_reply(&start, "ok", "input_admitted");
+    assert_eq!(
+        f.peer.delivery_notice(tokio::time::Instant::now()),
+        Some(Notice::Failed)
+    );
+    let frames = f.peer.attachment.take_outgoing();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0]["type"], "input_abort");
+}
+
+#[tokio::test]
+async fn delivery_first_valid_audio_ends_wait_even_if_device_is_unavailable() {
+    use tokio::time::Instant;
+    for device_busy in [true, false] {
+        let mut f = WriterFixture::connect().await;
+        let start = f.radio_delivery().await;
+        f.delivery_reply(&start, "ok", "input_admitted");
+        f.flush().await;
+        assert_eq!(f.read_frame().await["type"], "input_audio");
+        let end = f.read_frame().await;
+        f.delivery_reply(&end, "ok", "output_active");
+        if device_busy {
+            f.peer.sink.begin().unwrap();
+        }
+        f.peer.last_output_id = 3;
+        let mut frame = json!({"type":"output_audio","operation_id":OPERATION,
+            "output_id":3,"start_sample":0,"pcm_base64":encode_pcm(&[10])});
+        f.peer.observe_first_audio(&frame);
+        assert_eq!(f.peer.delivery_notice(Instant::now()), None);
+        frame["output_id"] = json!(4);
+        frame["start_sample"] = json!(1);
+        f.peer.apply_message(&f.handler, &frame).unwrap();
+        assert_eq!(f.peer.delivery_notice(Instant::now()), None);
+        frame["start_sample"] = json!(0);
+        f.peer.apply_message(&f.handler, &frame).unwrap();
+        assert_eq!(f.peer.attachment.has_output(), !device_busy);
+        assert_eq!(f.peer.sink.progress(), 0);
+        assert_eq!(
+            f.peer.delivery_notice(Instant::now()),
+            Some(Notice::Finished)
+        );
+        assert_eq!(
+            f.peer
+                .delivery_notice(Instant::now() + Duration::from_secs(45)),
+            None
+        );
+    }
+}
+
+#[tokio::test]
+async fn delivery_withdrawal_before_first_write_replaces_only_the_pending_trace() {
+    use kiki_core::contracts::OverlayPayload;
+    let (ctx, mut handles) = crate::ptt::event_loop::test_support::make_test_context();
+    for disconnect in [false, true] {
+        let mut f = WriterFixture::connect().await;
+        let mut world = f.prepare_radio_delivery().await;
+        let key = f.peer.delivery.as_ref().unwrap().key;
+        delivery::present(&ctx, Notice::Processing, Some(key));
+        if disconnect {
+            f.peer.close();
+        } else {
+            world.withdraw_context(false);
+            f.peer.reap(&f.epochs).unwrap();
+        }
+        f.peer.present_delivery(&ctx);
+        f.peer.present_delivery(&ctx);
+        assert!(f.peer.attachment.outgoing_front().is_none());
+        for expected in ["Processing…", "Could not deliver the request."] {
+            let OverlayPayload::Subtitle { text, trace_id, .. } =
+                handles.overlay_rx.try_recv().unwrap()
+            else {
+                panic!("subtitle")
+            };
+            assert_eq!(trace_id, Some(format!("rio-wait:{key}")));
+            assert_eq!(text, expected);
+        }
+        assert!(handles.overlay_rx.try_recv().is_err());
+    }
 }

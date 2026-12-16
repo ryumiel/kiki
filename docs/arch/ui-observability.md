@@ -400,7 +400,10 @@ and reduces actual plays to zero.
 When a local radio recognition session supplies a matching fallback request,
 [Integration](../../crates/kiki-runtime/src/ptt/event_loop/direct/delivery.rs)
 shows processing and suppresses the local no-match warning. Direct TX4 and
-ordinary recognition failures retain their existing feedback. The observing
+ordinary recognition failures retain their existing feedback. Each radio wait
+has its own subtitle trace. The [VR bridge](../../crates/kiki-vr/src/vr_bridge.rs)
+replaces that wait on failure and removes only that wait on completion or
+supersession, including in a stack of sticky subtitles. The observing
 Frontend never plays a second cue or restores sounds from history.
 
 Each attempt uses monotonic time and the existing
@@ -418,7 +421,8 @@ one short wait tone if effects are enabled. Only the first matching
 `output_active` reply restarts the 45-second silence limit. Expiry reports
 uncertainty without cancelling Rio work. First audio or a matching silent
 `response_completed` ends the wait and discards any pending wait tone.
-Delivery feedback never declares a Core action complete.
+Valid audio ends the response wait even when local playback is unavailable
+or buffered. Arrival alone never indicates playback or Core action completion.
 
 ### Migration checks
 

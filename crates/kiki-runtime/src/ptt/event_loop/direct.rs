@@ -267,9 +267,8 @@ pub(crate) async fn run_selected_desktop_ptt_event_loop(
         () = run => false,
     };
     if let Some(connection) = &mut peer {
-        if connection.delivery.take().is_some() {
-            delivery::present(&ctx, Notice::Finished);
-        }
+        connection.supersede_delivery(&ctx);
+        connection.delivery = None;
     }
     if let Some((owner, peer)) = owner.zip(peer).filter(|_| retired) {
         owner.return_attachment(peer).await;
@@ -523,6 +522,7 @@ async fn run_selected(
                     .is_some_and(|pending| peer.matches_repress(pending))
             {
                 if let Some(grant) = peer.held_grant.take() {
+                    peer.present_delivery(ctx);
                     if peer
                         .apply_with_retry(
                             &ctx.ptt_handler,
@@ -972,7 +972,8 @@ async fn run_selected(
                         }
                         _ => false,
                     };
-                    delivery::present(ctx, if offered { Notice::Processing } else { Notice::Failed });
+                    let key = peer.as_ref().and_then(|peer| peer.delivery.as_ref()).filter(|_| offered).map(|a| a.key);
+                    delivery::present(ctx, if offered { Notice::Processing } else { Notice::Failed }, key);
                 }
             }
             (epoch, generation, assessment) = async {
@@ -1467,6 +1468,7 @@ struct Peer {
     attachment: Attachment,
     mode: String,
     delivery: Option<Attempt>,
+    last_output_id: u64,
     lease: Option<Lease>,
     capture: Option<Capture>,
     voice_media: Option<VoiceMediaPreparation>,
@@ -2200,6 +2202,7 @@ impl Peer {
             attachment: Attachment::after_handshake(generation),
             mode,
             delivery: None,
+            last_output_id: 0,
             lease: None,
             capture: None,
             voice_media: None,
@@ -3002,7 +3005,20 @@ impl Peer {
         if self.socket.observes_only() {
             return validate_server(message).map_err(io::Error::other);
         }
-        let had_output = self.attachment.has_output();
+        // A held grant may have crossed the deadline while waiting for
+        // another input edge or the launch guard. Discard before reply()
+        // can turn the buffered speech into outgoing frames.
+        if self.attachment.is_pending_grant(message)
+            && self
+                .delivery
+                .as_mut()
+                .is_some_and(|a| a.expire_grant(tokio::time::Instant::now()))
+        {
+            if let Some(lease) = &self.lease {
+                self.attachment.cancel(&lease.last_press);
+            }
+        }
+        self.observe_first_audio(message);
         let previous = self.attachment.operation().map(str::to_owned);
         let pending_at_output_abort =
             message["type"] == "output_abort" && self.attachment.pending_identity().is_some();
@@ -3010,14 +3026,13 @@ impl Peer {
             .receive(self.sink.as_ref(), self.attachment.generation(), message)
             .map_err(io::Error::other)?;
         if let Some(attempt) = &mut self.delivery {
-            let first_audio =
-                message["type"] == "output_audio" && !had_output && self.attachment.has_output();
-            attempt.received(message, first_audio, tokio::time::Instant::now());
+            attempt.received(message, false, tokio::time::Instant::now());
         }
         self.remember_first_status(message);
         #[cfg(windows)]
         self.trace_received(message);
         if previous.as_deref() != self.attachment.operation() {
+            self.last_output_id = 0;
             // Presses already accepted by the physical handler remain
             // attached to the previous gate, even if still queued.
             self.operation_floor = handler.latest_direct_epoch();
@@ -3087,7 +3102,12 @@ impl Peer {
             Some(limit) => &remaining[..limit.min(remaining.len())],
             None => remaining,
         };
-        let write = || self.socket.try_write_tcp(remaining);
+        let write = || {
+            if let Some(attempt) = self.delivery.as_ref().filter(|_| lease.is_some()) {
+                attempt.check_send_deadline()?;
+            }
+            self.socket.try_write_tcp(remaining)
+        };
         let result = publish_voice_write(handler, admission, lease, write)?;
         let offset = match result {
             Some(Ok(0)) => return Err(io::ErrorKind::WriteZero.into()),
@@ -3161,7 +3181,7 @@ impl Peer {
             ));
         }
         let (_, write) = self.protected_write.as_mut().expect("protected Rio write");
-        let before = write.accepted_bytes();
+        let before = write.submitted_bytes();
         let guarded_voice = selection.is_some() || readiness.is_some();
         let step = if guarded_voice {
             // The route, desktop admission and producer guards are acquired
@@ -3174,10 +3194,15 @@ impl Peer {
                 })
             })
         } else {
-            publish_voice_write(handler, admission, lease, || socket.try_step(write))?
+            publish_voice_write(handler, admission, lease, || {
+                if let Some(attempt) = self.delivery.as_ref().filter(|_| lease.is_some()) {
+                    attempt.check_send_deadline()?;
+                }
+                socket.try_step(write)
+            })?
         };
         let complete = matches!(step, Some(Ok(FrameStep::Submitted)));
-        if complete || write.accepted_bytes() > before {
+        if complete || write.submitted_bytes() > before {
             if let Some(attempt) = &mut self.delivery {
                 attempt.written(frame, complete, tokio::time::Instant::now());
             }
