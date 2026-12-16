@@ -244,11 +244,11 @@ func TestDCSNativeFixture(t *testing.T) {
 			f.provider(object{"type": "error", "error": object{"event_id": "rio-" + token}})
 			observation := settleDCSTool(f, p, op, "one", speech)
 			if scenario.name == "stale" {
-				if observation["status"] != "unavailable" || len(observation["readings"].(object)) != 0 {
+				if observation["status"] != "stale" || len(observation["data"].(object)) != 0 {
 					t.Fatal(observation)
 				}
 			} else {
-				readings, _ := observation["readings"].(object)
+				readings, _ := observation["data"].(object)["readings"].(object)
 				radios, _ := readings["radios"].([]any)
 				want := float64(265)
 				if scenario.name == "rejected" {
@@ -350,7 +350,7 @@ func TestDCSWithdrawnObservationSuppressesSpeech(t *testing.T) {
 				"tools":   []object{{"id": "query_flight_state", "readOnly": true, "tool": dcsTool("query_flight_state", "Read flight", object{})}},
 			})
 		case "/v1/tools/call":
-			json.NewEncoder(w).Encode(object{"data": object{"status": "current", "readings": object{"radios": []object{{"name": "UHF", "frequency_mhz": 265}}}}, "observation": object{"binding": baseline["binding"], "scopes": object{"radio": "available"}}})
+			json.NewEncoder(w).Encode(object{"data": object{"status": "partial", "data": object{"readings": object{"radios": []object{{"name": "UHF", "frequency_mhz": 265}}}}}, "observation": object{"binding": baseline["binding"], "scopes": object{"radio": "available"}}})
 		case "/v1/context/snapshot":
 			json.NewEncoder(w).Encode(baseline)
 		case "/v1/stream":

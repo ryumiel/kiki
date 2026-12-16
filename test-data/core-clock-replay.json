@@ -1,7 +1,7 @@
 {
   "clock": {
-    "display": "00:00:01",
-    "status": "current"
+    "data": { "elapsed": 2.0 },
+    "status": "partial"
   },
   "ended": {
     "capabilities": [],

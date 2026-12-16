@@ -601,7 +601,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			if call["capability_id"] != expectedID || call["read_only"] != true || call["publication_id"] != publication["publication_id"] {
 				t.Fatal(call)
 			}
-			output := object{"status": "current", "display": "01:01:01"}
+			output := object{"status": "partial", "data": object{"elapsed": 3661.0}}
 			if observed {
 				output = replay.Clock
 			}
@@ -611,7 +611,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 				} else {
 					if tool == "stale_mission_clock" {
 						output["status"] = "stale"
-						delete(output, "display")
+						output["data"] = object{}
 					}
 					output = object{"data": output, "observation": object{"binding": binding, "scopes": object{"test": "v1"}}}
 				}
@@ -619,7 +619,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			switch tool {
 			case "replaced_core_clock":
 				p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": "0000000000000000000000000000ffff", "call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": output})
-				output = object{"data": object{"status": "unavailable"}, "observation": object{"binding": binding, "scopes": object{"test": "v1"}}}
+				output = object{"data": object{"status": "unavailable", "data": object{}}, "observation": object{"binding": binding, "scopes": object{"test": "v1"}}}
 			}
 			if live {
 				core.send(call)
@@ -644,11 +644,11 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		}
 		switch tool {
 		case "current_mission_clock":
-			display := "01:01:01"
+			elapsed := 3661.0
 			if observed {
-				display = "00:00:01"
+				elapsed = 2.0
 			}
-			if data, ok := result["data"].(object); !ok || data["display"] != display || data["status"] != "current" {
+			if data, ok := result["data"].(object); !ok || data["status"] != "partial" || data["data"].(object)["elapsed"] != elapsed {
 				t.Fatal(result)
 			}
 			id, ok := item["id"].(string)
@@ -659,7 +659,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			f.provider(object{"type": "response.created", "response": object{"id": "clock-speech", "metadata": followup["metadata"]}})
 			f.provider(responsePCM("clock-speech", []byte{1, 2}))
 			f.provider(responsePartDone("clock-speech"))
-			f.provider(assistantTerminalText("clock-speech", "The mission time is "+display+"."))
+			f.provider(assistantTerminalText("clock-speech", "Mission elapsed time received."))
 			fixturePlayback(p, op)
 			end := object{"type": coreRelayPublish, "context": map[string]any{}, "request_id": 22, "previous_publication_id": publication["publication_id"],
 				"core_instance_id": "local-runtime", "capabilities": []object{}, "mission_state": object{"status": "no_mission"}}
@@ -691,7 +691,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			if tool == "stale_mission_clock" {
 				want = "stale"
 			}
-			if data, ok := result["data"].(object); !ok || data["status"] != want || len(data) != 1 {
+			if data, ok := result["data"].(object); !ok || data["status"] != want || len(data) != 2 || len(data["data"].(object)) != 0 {
 				t.Fatal(result)
 			}
 		case "get_kiki_status":
@@ -783,7 +783,7 @@ func testCoreRelayReadSpeechRetirement(t *testing.T, stage string, f *realtimeFi
 		t.Fatal(call)
 	}
 	p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"],
-		"call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{"data": object{"altitude": 1200}, "observation": object{"binding": object{"core_instance_id": "local-runtime", "mission_id": "local-mission", "generation": 1, "player_revision": 1}, "scopes": object{"test": "v1"}}}})
+		"call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{"data": object{"status": "partial", "data": object{"readings": object{"altitude_ft": 1200}}}, "observation": object{"binding": object{"core_instance_id": "local-runtime", "mission_id": "local-mission", "generation": 1, "player_revision": 1}, "scopes": object{"test": "v1"}}}})
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	if !strings.Contains(item["output"].(string), "1200") {
 		t.Fatal(item)

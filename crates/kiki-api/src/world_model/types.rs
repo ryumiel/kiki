@@ -233,6 +233,7 @@ mod tests {
                     )]),
                 ),
             ]),
+            radios_observed: true,
             roster_observed: true,
             presets: None,
             aircraft_id: None,

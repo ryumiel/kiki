@@ -434,11 +434,22 @@ pub fn query_context(
     model: &WorldModel,
     request: kiki_core::mission_context::QueryRequest,
 ) -> kiki_core::mission_context::QueryResult {
+    query_context_qualified(model, request).0
+}
+
+pub fn query_context_qualified(
+    model: &WorldModel,
+    request: kiki_core::mission_context::QueryRequest,
+) -> (
+    kiki_core::mission_context::QueryResult,
+    crate::world_model::QueryNavigationEvidence,
+) {
+    let mut evidence = crate::world_model::QueryNavigationEvidence::default();
     if request.query["kind"] == "radio" {
-        return context_radio::history(model, request);
+        return (context_radio::history(model, request), evidence);
     }
     if request.query["kind"] == "mission" {
-        return model.mission_queries.query(model, &request);
+        return (model.mission_queries.query(model, &request), evidence);
     }
     let snapshot = model.context_snapshot();
     let mut result = context_error(snapshot.clone(), "http".into(), "invalid_request");
@@ -456,7 +467,8 @@ pub fn query_context(
             };
         if matches && request.query["kind"] == "navigation" && request.query["select"] == "ownship"
         {
-            let data = model.ownship_context_data();
+            let (data, expired) = model.ownship_context_qualified();
+            evidence.expired = expired;
             let position = data["ownship"]["position"].is_object();
             let heading = data["ownship"]["magnetic_heading_deg"].is_number();
             result.status = match (position, heading) {
@@ -477,7 +489,7 @@ pub fn query_context(
                     .push("DCS magnetic heading unavailable".into());
             }
             result.data = Some(data);
-            return result;
+            return (result, evidence);
         }
         if matches
             && request.query["kind"] == "navigation"
@@ -493,7 +505,7 @@ pub fn query_context(
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect();
-            return model.navigation_query(
+            return model.navigation_query_qualified(
                 request.query["select"].as_str().unwrap_or_default(),
                 &ids,
                 result.call_id,
@@ -508,10 +520,10 @@ pub fn query_context(
             .into(),
         );
         if matches && request.query["kind"] == "cockpit" {
-            model.query_cockpit(&mut result, &request.query);
+            evidence.expired = model.query_cockpit_qualified(&mut result, &request.query);
         }
     }
-    result
+    (result, evidence)
 }
 
 fn context_query_status(result: &kiki_core::mission_context::QueryResult) -> StatusCode {
@@ -2125,6 +2137,98 @@ mod tests {
             }]
         })).unwrap();
         model.update_from_reconstructed_telemetry(&Default::default(), gauges);
+        let request: kiki_core::mission_context::QueryRequest =
+            serde_json::from_value(serde_json::json!({
+                "version":1,"call_id":"expired","binding":model.context.lifecycle.binding(),
+                "query":{"kind":"cockpit","aircraft_id":"F-14B","profile_revision":profile,
+                    "select":{"controls":[{"id":"PLT_WARN_LGEN","output_index":0}]}}
+            }))
+            .unwrap();
+        model
+            .sources
+            .get_mut(crate::world_model::SOURCE_DCS_BIOS)
+            .unwrap()
+            .last_seen_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(60));
+        let before_clear = model.context_snapshot().observation_validity;
+        let (page, evidence) = query_context_qualified(&model, request.clone());
+        assert_eq!(page.status, "unavailable");
+        assert!(page.data.is_none());
+        assert!(evidence.expired);
+        let mut other = request.clone();
+        other.query["select"] =
+            serde_json::json!({"controls":[{"id":"NOT_A_CONTROL","output_index":0}]});
+        assert!(!query_context_qualified(&model, other).1.expired);
+        let mut search = request.clone();
+        search.query["select"] = serde_json::json!({"search":"PLT_WARN_LGEN","seat":null});
+        let (search_page, search_evidence) = query_context_qualified(&model, search);
+        assert!(!search_evidence.expired);
+        assert!(!search_page.data.unwrap()["candidates"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        let mut mismatch = request.clone();
+        mismatch.query["profile_revision"] = serde_json::json!("different");
+        let (page, evidence) = query_context_qualified(&model, mismatch);
+        assert_eq!(page.error.as_deref(), Some("profile_changed"));
+        assert!(!evidence.expired);
+        let stable = model.context_snapshot().observation_validity;
+        let original_gauges = model.snapshot_v2.gauges.clone();
+        let mut moved = original_gauges.clone();
+        moved.outputs[0].categorical_state = Some("lamp_unlit".into());
+        model.project_bios_memory(&Default::default(), moved);
+        let moved_proof = model.context_snapshot().observation_validity;
+        assert_eq!(stable["profile"], moved_proof["profile"]);
+        model.project_bios_memory(&Default::default(), original_gauges);
+        let before_lost = model.context_snapshot().observation_validity;
+        assert_eq!(stable["profile"], before_lost["profile"]);
+        let mut missing = model.snapshot_v2.gauges.clone();
+        missing.outputs[0].categorical_state = None;
+        let restored = model.snapshot_v2.gauges.clone();
+        model.project_bios_memory(&Default::default(), missing.clone());
+        assert!(!query_context_qualified(&model, request.clone()).1.expired);
+        let lost = model.context_snapshot().observation_validity;
+        assert_ne!(before_lost["profile"], lost["profile"]);
+        assert_eq!(before_lost["dcs_bios"], lost["dcs_bios"]);
+        model.project_bios_memory(&Default::default(), restored.clone());
+        let before_cycle = model.context_snapshot().observation_validity;
+        model.project_bios_memory(&Default::default(), missing);
+        model.project_bios_memory(&Default::default(), restored);
+        let after_cycle = model.context_snapshot().observation_validity;
+        assert_ne!(before_cycle["profile"], after_cycle["profile"]);
+        assert_eq!(before_cycle["dcs_bios"], after_cycle["dcs_bios"]);
+        model
+            .sources
+            .get_mut(crate::world_model::SOURCE_DCS_BIOS)
+            .unwrap()
+            .connected = false;
+        let disconnected = model.context_snapshot().observation_validity;
+        assert_ne!(before_clear["dcs_bios"], disconnected["dcs_bios"]);
+        assert!(!query_context_qualified(&model, request.clone()).1.expired);
+        model
+            .sources
+            .get_mut(crate::world_model::SOURCE_DCS_BIOS)
+            .unwrap()
+            .connected = true;
+        model.expire_gauges();
+        let after_clear = model.context_snapshot().observation_validity;
+        assert_ne!(before_clear["profile"], after_clear["profile"]);
+        assert_eq!(before_clear["dcs_bios"], after_clear["dcs_bios"]);
+        for scope in [
+            "dcs_lua",
+            "vaicom_state",
+            "flight_fields",
+            "f14_display",
+            "f14_navigation",
+        ] {
+            assert_eq!(before_clear[scope], after_clear[scope], "{scope}");
+        }
+        assert!(!query_context_qualified(&model, request).1.expired);
+        // Restore the fixture for the HTTP checks below.
+        model.update_from_reconstructed_telemetry(&Default::default(), serde_json::from_value(serde_json::json!({
+            "source":{"profile_fingerprint":"test","expected_aircraft":"F-14B","expected_dcs_version":"test","expected_sources":{},"observed_fingerprints":{},"exporter_matches":true,"aircraft_matches":true},"unavailable_reason":null,"outputs":[{
+                "identifier":"PLT_WARN_LGEN","component_id":"test","output_index":0,"output_spec":{},"role":"lamp","role_status":"verified","raw":1,"export_fraction":null,"draw_argument":null,"argument_number":null,"reading":null,"categorical_state":"lamp_lit","units":null,"status":"source-derived-categorical","reason":"test"
+            }]
+        })).unwrap());
         let binding = model.context.lifecycle.binding();
         let world = Arc::new(RwLock::new(model));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

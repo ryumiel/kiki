@@ -134,7 +134,7 @@ func TestPilotSharedGenerationReadsAfterSteeringChange(t *testing.T) {
 	}
 }
 
-func pilotSharedSteering(t *testing.T, scenario string) {
+func startSharedQueryTurn(t *testing.T, publicationFrame object) (*realtimeFixture, peer, object, any, object, string) {
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &capabilityFixtureListener{Listener: ln}
 	}, nil, func(c *serviceConfig) {
@@ -147,7 +147,7 @@ func pilotSharedSteering(t *testing.T, scenario string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	t.Cleanup(func() { conn.Close() })
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -164,12 +164,7 @@ func pilotSharedSteering(t *testing.T, scenario string) {
 		t.Fatal(reply)
 	}
 	p.read("capability_availability")
-	binding := object{"core_instance_id": "local-runtime", "mission_id": "local-mission", "generation": 1, "player_revision": 1}
-	capabilities := []object{
-		{"id": "query_f14_navigation_status", "readOnly": true, "tool": dcsTool("query_f14_navigation_status", "Read steering", object{})},
-		{"id": "execute_jester", "readOnly": false, "tool": dcsTool("execute_jester", "Select navigation", object{"intent": object{"type": "string"}}, "intent")},
-	}
-	p.send(object{"type": coreRelayPublish, "context": object{}, "request_id": 2, "core_instance_id": "local-runtime", "capabilities": capabilities, "mission_state": object{"status": "current", "binding": binding}, "observation_validity": object{"flight": "1"}})
+	p.send(publicationFrame)
 	publication := p.read("core_relay_publish_reply")
 	if publication["result"] != "ok" {
 		t.Fatal(publication)
@@ -195,6 +190,16 @@ func pilotSharedSteering(t *testing.T, scenario string) {
 	first := f.wsCommand("response.create")["response"].(object)
 	token := first["metadata"].(object)["turn"].(string)
 	p.reply(7)
+	return f, p, initial, op, first, token
+}
+
+func pilotSharedSteering(t *testing.T, scenario string) {
+	binding := object{"core_instance_id": "local-runtime", "mission_id": "local-mission", "generation": 1, "player_revision": 1}
+	capabilities := []object{
+		{"id": "query_f14_navigation_status", "readOnly": true, "tool": dcsTool("query_f14_navigation_status", "Read steering", object{})},
+		{"id": "execute_jester", "readOnly": false, "tool": dcsTool("execute_jester", "Select navigation", object{"intent": object{"type": "string"}}, "intent")},
+	}
+	f, p, initial, op, first, token := startSharedQueryTurn(t, object{"type": coreRelayPublish, "context": object{}, "request_id": 2, "core_instance_id": "local-runtime", "capabilities": capabilities, "mission_state": object{"status": "current", "binding": binding}, "observation_validity": object{"flight": "1"}})
 	utterance := "Select the next waypoint."
 	if scenario == "current" {
 		utterance = "Which waypoint are we steering to?"
@@ -215,7 +220,7 @@ func pilotSharedSteering(t *testing.T, scenario string) {
 		if read["capability_id"] != "query_f14_navigation_status" || read["read_only"] != true {
 			t.Fatalf("steering question sent a mutation: %v", read)
 		}
-		p.send(object{"type": coreRelayResult, "provider_id": read["provider_id"], "publication_id": read["publication_id"], "call_id": read["call_id"], "conversation_id": read["conversation_id"], "result": "executed", "observation_validity": object{"flight": "2"}, "output": object{"data": object{"destination": "WAY PT 1"}, "observation": object{"binding": binding, "scopes": object{"flight": "2"}}}})
+		p.send(object{"type": coreRelayResult, "provider_id": read["provider_id"], "publication_id": read["publication_id"], "call_id": read["call_id"], "conversation_id": read["conversation_id"], "result": "executed", "observation_validity": object{"flight": "2"}, "output": object{"data": object{"status": "partial", "data": object{"steering": object{"destination": "WAY PT 1"}}}, "observation": object{"binding": binding, "scopes": object{"flight": "2"}}}})
 		item := f.wsCommand("conversation.item.create")["item"].(object)
 		if !strings.Contains(item["output"].(string), "WAY PT 1") {
 			t.Fatalf("current steering observation missing: %v", item)
@@ -254,7 +259,7 @@ func pilotSharedSteering(t *testing.T, scenario string) {
 	if read["capability_id"] != "query_f14_navigation_status" || read["read_only"] != true {
 		t.Fatalf("the post-action read was not sent independently: %v", read)
 	}
-	p.send(object{"type": coreRelayResult, "provider_id": read["provider_id"], "publication_id": read["publication_id"], "call_id": read["call_id"], "conversation_id": read["conversation_id"], "result": "executed", "output": object{"data": object{"destination": "WAY PT 2"}, "observation": object{"binding": binding, "scopes": object{"flight": "1"}}}})
+	p.send(object{"type": coreRelayResult, "provider_id": read["provider_id"], "publication_id": read["publication_id"], "call_id": read["call_id"], "conversation_id": read["conversation_id"], "result": "executed", "output": object{"data": object{"status": "partial", "data": object{"steering": object{"destination": "WAY PT 2"}}}, "observation": object{"binding": binding, "scopes": object{"flight": "1"}}}})
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	if !strings.Contains(item["output"].(string), "WAY PT 2") {
 		t.Fatalf("steering observation missing: %v", item)
@@ -319,7 +324,7 @@ func pilotSupervisedSteering(t *testing.T, scenario string) {
 			if actions.Load() != 0 {
 				destination = "WAY PT 2"
 			}
-			_ = json.NewEncoder(w).Encode(object{"data": object{"destination": destination}, "observation": object{"binding": snapshot["binding"], "scopes": object{"flight": "1"}}})
+			_ = json.NewEncoder(w).Encode(object{"data": object{"status": "partial", "data": object{"steering": object{"destination": destination}}}, "observation": object{"binding": snapshot["binding"], "scopes": object{"flight": "1"}}})
 		case "/":
 			ws, err := websocket.Accept(w, r, nil)
 			if err != nil {
@@ -459,7 +464,7 @@ func TestPilotNarrationInterruptionPreservesChecklist(t *testing.T) {
 			if request.Name == "query_checklist_status" {
 				queries.Add(1)
 				id, current := item()
-				json.NewEncoder(w).Encode(object{"data": object{"status": "active", "checklist_id": id, "current_step": current}, "observation": object{"binding": snapshot["binding"], "scopes": object{"flight": "1"}}})
+				json.NewEncoder(w).Encode(object{"data": object{"status": "current", "data": object{"status": "active", "checklist_id": id, "current_step": current}}, "observation": object{"binding": snapshot["binding"], "scopes": object{"flight": "1"}}})
 				return
 			}
 			if request.Name != "execute_checklist" || request.Arguments["action"] != "abort" {
@@ -535,7 +540,7 @@ func TestPilotNarrationInterruptionPreservesChecklist(t *testing.T) {
 	token := resume["metadata"].(object)["turn"].(string)
 	proposeDCSTool(f, token, "resume", "query_checklist_status", "{}")
 	result := settleDCSTool(f, p, op, "resume", "Check flaps")
-	if result["current_step"] != "Check flaps" || queries.Load() != 1 {
+	if result["data"].(object)["current_step"] != "Check flaps" || queries.Load() != 1 {
 		t.Fatalf("expected fresh read: %v", result)
 	}
 	if id, current := item(); id != "CHK.LANDING" || current != "Check flaps" || mutations.Load() != 0 {

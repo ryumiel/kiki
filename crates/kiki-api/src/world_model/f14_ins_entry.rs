@@ -15,6 +15,34 @@ const STABLE: Duration = Duration::from_millis(500);
 const OWN_GAP: Duration = Duration::from_secs(5);
 const OWN_SUSTAINED_SECONDS: f64 = 25.0;
 
+/// Eligibility of retained Lua navigation evidence at the time of a read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NavigationEvidence {
+    Missing,
+    Current,
+    Expired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NavigationQualification {
+    pub mode: NavigationEvidence,
+    pub entry: NavigationEvidence,
+}
+
+fn qualify_navigation_evidence(
+    now: Instant,
+    instant: Option<Instant>,
+    eligible: bool,
+) -> NavigationEvidence {
+    match instant {
+        Some(instant) if eligible && now.saturating_duration_since(instant) <= SOURCE_GAP => {
+            NavigationEvidence::Current
+        }
+        Some(_) if eligible => NavigationEvidence::Expired,
+        _ => NavigationEvidence::Missing,
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize)]
 pub(super) struct EvidenceTime {
     pub received_at_ms: u64,
@@ -376,7 +404,12 @@ impl WorldModel {
         });
     }
 
+    #[cfg(test)]
     pub(super) fn f14_ins_entry_status(&self) -> InsEntryStatus {
+        self.f14_ins_entry_evaluation().0
+    }
+
+    pub(super) fn f14_ins_entry_evaluation(&self) -> (InsEntryStatus, NavigationQualification) {
         let direct = |name| match self.f14_bios_control(name) {
             Some((value, at, _)) => DirectNumber {
                 value: numeric(value),
@@ -418,21 +451,28 @@ impl WorldModel {
             "unknown"
         };
         let tid = self.f14_ins_entry.tid_mode.as_ref();
-        let tid_current = tid.is_some_and(|mode| {
-            mode.at.instant.elapsed() <= SOURCE_GAP
-                && self.context.player_available()
-                && self.observations.registration(SOURCE_DCS_LUA)
-                    == Some(mode.registration.as_str())
-        });
-        let tid_valid = tid_current && tid.is_some_and(|mode| mode.available);
         let entry = &self.f14_ins_entry;
-        let current = entry
-            .last_instant
-            .is_some_and(|instant| instant.elapsed() <= SOURCE_GAP)
-            && self.context.player_available()
-            && entry.registration.as_deref().is_some_and(|registration| {
-                self.observations.registration(SOURCE_DCS_LUA) == Some(registration)
-            });
+        let now = Instant::now();
+        let qualify = |instant: Option<Instant>, registration: Option<&str>| {
+            qualify_navigation_evidence(
+                now,
+                instant,
+                self.context.player_available()
+                    && registration.is_some_and(|registration| {
+                        self.observations.registration(SOURCE_DCS_LUA) == Some(registration)
+                    }),
+            )
+        };
+        let qualification = NavigationQualification {
+            mode: qualify(
+                tid.map(|mode| mode.at.instant),
+                tid.map(|mode| mode.registration.as_str()),
+            ),
+            entry: qualify(entry.last_instant, entry.registration.as_deref()),
+        };
+        let tid_valid = qualification.mode == NavigationEvidence::Current
+            && tid.is_some_and(|mode| mode.available);
+        let current = qualification.entry == NavigationEvidence::Current;
         let state = if entry.last_observation.is_none() {
             "unknown"
         } else if !current {
@@ -448,65 +488,68 @@ impl WorldModel {
         } else {
             "unknown"
         };
-        InsEntryStatus {
-            ins: InsStatus {
-                selector,
-                ready,
-                stby,
-                alignment,
-                alignment_basis: if alignment == "unknown" {
-                    "unknown"
-                } else {
-                    "observed_sequence"
+        (
+            InsEntryStatus {
+                ins: InsStatus {
+                    selector,
+                    ready,
+                    stby,
+                    alignment,
+                    alignment_basis: if alignment == "unknown" {
+                        "unknown"
+                    } else {
+                        "observed_sequence"
+                    },
+                    completion_observed_at_ms: completion,
+                    tid_mode: tid.filter(|_| tid_valid).and_then(|mode| mode.mode.clone()),
+                    tid_alignment_visible: tid
+                        .filter(|_| tid_valid)
+                        .and_then(|mode| mode.alignment_visible),
+                    tid_mode_source: "kiki_export_tid",
+                    tid_mode_observed_at: tid.map(|mode| EvidenceTime {
+                        received_at_ms: mode.at.unix_ms(),
+                        model_time_s: mode.model_time_s,
+                    }),
+                    tid_mode_availability: if tid_valid {
+                        "available"
+                    } else {
+                        "unavailable"
+                    },
                 },
-                completion_observed_at_ms: completion,
-                tid_mode: tid.filter(|_| tid_valid).and_then(|mode| mode.mode.clone()),
-                tid_alignment_visible: tid
-                    .filter(|_| tid_valid)
-                    .and_then(|mode| mode.alignment_visible),
-                tid_mode_source: "kiki_export_tid",
-                tid_mode_observed_at: tid.map(|mode| EvidenceTime {
-                    received_at_ms: mode.at.unix_ms(),
-                    model_time_s: mode.model_time_s,
-                }),
-                tid_mode_availability: if tid_valid {
-                    "available"
-                } else {
-                    "unavailable"
+                jester_entry: EntryStatus {
+                    state,
+                    basis: match state {
+                        "procedure_end_inferred" | "in_progress_inferred" => "inferred",
+                        "not_observed" => "observed",
+                        _ => "unknown",
+                    },
+                    actor: "unknown",
+                    input_basis: if entry.first_entry.is_some() {
+                        "observed"
+                    } else {
+                        "unknown"
+                    },
+                    source: "tid_and_dcs_bios",
+                    first_entry: entry.first_entry,
+                    last_entry: entry.last_entry,
+                    last_slot: entry.last_slot.clone(),
+                    last_field: entry.last_field,
+                    input_active: if current { entry.input_active } else { None },
+                    latest_observation: entry.last_observation,
+                    own_aircraft_return: entry
+                        .completed_own
+                        .as_ref()
+                        .or(entry.own.as_ref())
+                        .map(|own| own.start),
+                    own_aircraft_confirmed_through: entry
+                        .completed_own
+                        .as_ref()
+                        .or(entry.own.as_ref())
+                        .map(|own| own.latest),
                 },
             },
-            jester_entry: EntryStatus {
-                state,
-                basis: match state {
-                    "procedure_end_inferred" | "in_progress_inferred" => "inferred",
-                    "not_observed" => "observed",
-                    _ => "unknown",
-                },
-                actor: "unknown",
-                input_basis: if entry.first_entry.is_some() {
-                    "observed"
-                } else {
-                    "unknown"
-                },
-                source: "tid_and_dcs_bios",
-                first_entry: entry.first_entry,
-                last_entry: entry.last_entry,
-                last_slot: entry.last_slot.clone(),
-                last_field: entry.last_field,
-                input_active: if current { entry.input_active } else { None },
-                latest_observation: entry.last_observation,
-                own_aircraft_return: entry
-                    .completed_own
-                    .as_ref()
-                    .or(entry.own.as_ref())
-                    .map(|own| own.start),
-                own_aircraft_confirmed_through: entry
-                    .completed_own
-                    .as_ref()
-                    .or(entry.own.as_ref())
-                    .map(|own| own.latest),
-            },
-        }
+            qualification,
+        )
     }
 }
 
@@ -514,6 +557,139 @@ impl WorldModel {
 mod tests {
     use super::*;
     use kiki_core::f14_display::classify_tid;
+
+    #[test]
+    fn qualification_uses_inclusive_gap_and_eligibility() {
+        let now = Instant::now();
+        let edge = now - SOURCE_GAP;
+        assert_eq!(
+            qualify_navigation_evidence(now, Some(edge), true),
+            NavigationEvidence::Current
+        );
+        assert_eq!(
+            qualify_navigation_evidence(now, Some(edge - Duration::from_nanos(1)), true),
+            NavigationEvidence::Expired
+        );
+        assert_eq!(
+            qualify_navigation_evidence(now, Some(edge - Duration::from_nanos(1)), false),
+            NavigationEvidence::Missing
+        );
+        assert_eq!(
+            qualify_navigation_evidence(now, None, true),
+            NavigationEvidence::Missing
+        );
+    }
+
+    #[test]
+    fn qualification_changes_token_without_changing_serialization() {
+        use kiki_core::f14_nav_display::F14TidNav;
+        let now = ObservationTime::now();
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        world.observations.ready(
+            SOURCE_DCS_LUA,
+            "export",
+            world.context.lifecycle.mission_id.as_deref(),
+            now,
+        );
+        world.observe_f14_ins_tid(
+            &F14TidNav {
+                available: false,
+                sample_elapsed_s: Some(100.0),
+                mode: Some("IN".into()),
+                alignment_visible: Some(false),
+            },
+            "export",
+            ObservationTime {
+                wall: now.wall,
+                instant: now.instant - Duration::from_secs(3),
+            },
+        );
+        let original = world.f14_navigation_status();
+        let expired = world.context_snapshot().observation_validity["f14_navigation"].clone();
+        assert_eq!(
+            world.f14_navigation_qualified().1.mode,
+            NavigationEvidence::Expired
+        );
+        assert_eq!(
+            expired,
+            world.context_snapshot().observation_validity["f14_navigation"]
+        );
+        world.f14_ins_entry.tid_mode.as_mut().unwrap().at.instant = now.instant;
+        assert_eq!(original, world.f14_navigation_status());
+        let current = world.context_snapshot().observation_validity["f14_navigation"].clone();
+        assert_ne!(expired, current);
+        assert_eq!(
+            world.f14_navigation_qualified().1.mode,
+            NavigationEvidence::Current
+        );
+        world.observations.close(SOURCE_DCS_LUA, now);
+        assert_eq!(original, world.f14_navigation_status());
+        let revoked = world.context_snapshot().observation_validity["f14_navigation"].clone();
+        assert_ne!(current, revoked);
+        assert_eq!(
+            world.f14_navigation_qualified().1.mode,
+            NavigationEvidence::Missing
+        );
+        world.observations.ready(
+            SOURCE_DCS_LUA,
+            "replacement",
+            world.context.lifecycle.mission_id.as_deref(),
+            now,
+        );
+        assert_eq!(
+            world.f14_navigation_qualified().1.mode,
+            NavigationEvidence::Missing
+        );
+        world.observe_f14_ins_tid(
+            &F14TidNav {
+                available: true,
+                sample_elapsed_s: Some(101.0),
+                mode: Some("MV".into()),
+                alignment_visible: Some(false),
+            },
+            "replacement",
+            now,
+        );
+        assert_eq!(
+            world.f14_navigation_qualified().1.mode,
+            NavigationEvidence::Current
+        );
+        assert_eq!(world.f14_navigation_status()["ins"]["tid_mode"], "MV");
+    }
+
+    #[test]
+    fn current_incomplete_entry_is_distinct_from_expired_history() {
+        let now = ObservationTime::now();
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        world.observations.ready(
+            SOURCE_DCS_LUA,
+            "export",
+            world.context.lifecycle.mission_id.as_deref(),
+            now,
+        );
+        let sample = TidSample {
+            available: false,
+            input: None,
+            left: None,
+            right: None,
+            extra_left: None,
+            extra_right: None,
+            track_br: false,
+            track_aspect: false,
+        };
+        world.observe_f14_tid(&sample, 1, "export", Some("export"), None, now);
+        world.f14_ins_entry.first_entry = Some(EvidenceTime::new(now, None));
+        world.f14_ins_entry.continuity = false;
+        let (current, q) = world.f14_navigation_qualified();
+        assert_eq!(current["jester_entry"]["state"], "history_incomplete");
+        assert_eq!(q.entry, NavigationEvidence::Current);
+        world.f14_ins_entry.last_instant = Some(now.instant - Duration::from_secs(3));
+        let (expired, q) = world.f14_navigation_qualified();
+        assert_eq!(expired["jester_entry"]["state"], "history_incomplete");
+        assert_eq!(q.entry, NavigationEvidence::Expired);
+    }
 
     fn observation(start: ObservationTime, elapsed: f64) -> ObservationTime {
         let delay = Duration::from_secs_f64(elapsed);

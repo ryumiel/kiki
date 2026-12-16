@@ -1,6 +1,6 @@
 package coremodule
 
-import "time"
+import "github.com/ryumiel/kiki/kiki-rio/internal/corewire"
 
 func LegacyPublicationHint(purpose any, name string) string {
 	switch purpose {
@@ -31,24 +31,8 @@ func ProjectRelayResult(descriptor, result, data object) object {
 			}
 		}
 	}
-	if descriptor["purpose"] == "mission_time" {
-		return publishedClockOutput(data)
+	if descriptor["readOnly"] == true && !corewire.ValidQueryResult(descriptor, data) {
+		return nil
 	}
 	return data
-}
-
-func publishedClockOutput(output object) object {
-	switch output["status"] {
-	case "current":
-		display, ok := output["display"].(string)
-		if parsed, err := time.Parse("15:04:05", display); ok && len(output) == 2 && err == nil && parsed.Format("15:04:05") == display {
-			return output
-		}
-
-	case "stale", "unavailable":
-		if len(output) == 1 {
-			return output
-		}
-	}
-	return object{"status": "unavailable"}
 }
