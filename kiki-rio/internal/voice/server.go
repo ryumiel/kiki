@@ -3256,11 +3256,18 @@ func (s *voiceService) loseReason(reason string) {
 func (s *voiceService) acceptProviderFact(f providerFact) bool {
 	// Disposal follows the original response even after withdrawal has
 	// fenced delivery and discarded its generation.
+	if f.historyDone != nil {
+		select {
+		case <-f.historyDone:
+		default:
+			defer close(f.historyDone)
+		}
+	}
 	scope := f.historyOwner
 	if g := s.generation; scope == nil && g != nil && g.token == f.token && g.response != "" && g.response == f.response {
 		scope = g.memoryContext
 	}
-	if scope != nil && scope.activity != "" && f.kind != factInvalid {
+	if scope != nil && (scope.activity != "" || scope.guidance != nil) && f.kind != factInvalid {
 		for _, id := range f.terminalIDs {
 			s.rememberScopedItem(scope, id)
 		}

@@ -106,6 +106,7 @@ type realtimeProvider struct {
 
 type realtimeCreate struct {
 	historyOwner                  *memoryScope
+	historyDone                   chan struct{}
 	memoryOffered, memoryFollowup bool
 	saveReads                     map[string]bool
 	route                         realtimeTurnRoute
@@ -358,8 +359,12 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	m := object{"event_id": inputEventID(a.providerActionID)}
 	create := realtimeCreate{route: route, token: a.turn,
 		dcsFirst: route != nil && a.tool == nil && a.clockResult == nil && a.rioResult == nil, followup: a.tool != nil}
-	if a.dispatch != nil && a.dispatch.inherited != nil && a.dispatch.inherited.activity != "" {
-		create.historyOwner = a.dispatch.inherited
+	if a.dispatch != nil {
+		// Correlate cleanup with the submitted turn, independently of whether
+		// its generation is still eligible to deliver an answer.
+		if scope := a.dispatch.inherited; scope != nil && (scope.activity != "" || a.instructionsForTurn() != nil) {
+			create.historyOwner = scope
+		}
 	}
 	if a.clockResult != nil {
 		create.clockResult = true
@@ -501,6 +506,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		return context.Canceled
 	}
 	if (a.kind == providerCommit || a.kind == providerCreate) && p.clearGeneral.Swap(false) {
+		if err := p.awaitHistory(ctx, true); err != nil {
+			p.clearGeneral.Store(true)
+			return err
+		}
 		p.dcsHistoryMu.Lock()
 		for _, id := range p.generalItems {
 			p.rememberDCSHistoryLocked(historyEdit{kind: providerDelete, part: assistantPart{item: id}})
@@ -513,6 +522,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		}
 	}
 	if (a.kind == providerCommit || a.kind == providerCreate) && p.memoryHistoryPending.Swap(false) {
+		if err := p.awaitHistory(ctx, false); err != nil {
+			p.memoryHistoryPending.Store(true)
+			return err
+		}
 		for _, id := range p.memoryOutputs {
 			p.rememberDCSHistory(id)
 		}
@@ -685,13 +698,13 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		if !a.memoryValid() {
 			return context.Canceled
 		}
-		p.expected.Store(&create)
+		p.expectResponse(&create)
 	case providerCommit, providerClear:
 		if !a.memoryValid() {
 			return context.Canceled
 		}
 		if p.grok && a.kind == providerCommit {
-			p.expected.Store(&create)
+			p.expectResponse(&create)
 		}
 		p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID, dcs: route != nil})
 	}
@@ -724,6 +737,32 @@ func claimRealtimeResponse(a providerAction, followup bool) (bool, error) {
 		return started
 	})
 	return claimed, err
+}
+
+func (p *realtimeProvider) expectResponse(create *realtimeCreate) {
+	if owner := create.historyOwner; owner != nil && owner.guidance != nil {
+		create.historyDone = make(chan struct{})
+	}
+	p.expected.Store(create)
+}
+
+// Only a pending purge of this response's own history needs its final
+// item IDs. Keep the correlation until the service has recorded them.
+func (p *realtimeProvider) awaitHistory(ctx context.Context, general bool) error {
+	prior := p.expected.Load()
+	if prior == nil || prior.historyDone == nil {
+		return nil
+	}
+	owner := prior.historyOwner
+	if general != (owner.activity == "") || (!general && !owner.expired.Load()) {
+		return nil
+	}
+	select {
+	case <-prior.historyDone:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (p *realtimeProvider) rememberGeneralItem(id string) {
@@ -1709,6 +1748,9 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 		}
 		if fact.token != 0 && fact.token == create.token {
 			fact.historyOwner = create.historyOwner
+			if h.Type == "response.done" || h.Type == "error" {
+				fact.historyDone = create.historyDone
+			}
 		}
 		if fact.kind != 0 && !emit(fact) {
 			return ctx.Err()

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -377,18 +378,80 @@ func TestInstructionsTerminalDuringRegistryChange(t *testing.T) {
 	verifyInstructionCleanup(t, ctx, p, remote, "text-only", "late")
 }
 
+// The provider has finished, but its terminal is still in the owner's queue
+// when a registry change fences delivery of the earlier response.created.
+func TestInstructionsQueuedTerminalBeforeReuse(t *testing.T) {
+	src := memoryStation(t, "station", "DCS")
+	grantInstructions(t, src, "dcs", guideRef)
+	r := memoryFixture(t, src)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	set, err := r.loadInstructions(ctx, "dcs", []instructionRef{guideRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, remote := instructionSocket(t, ctx)
+	p := &realtimeProvider{conn: client}
+	scope := &memoryScope{registry: r, guidance: set, activity: "dcs"}
+	op := &voiceOperation{ctx: ctx, cancel: cancel, provider: p, memoryContext: scope}
+	g := &generation{token: 1, memoryContext: scope, stop: func() {}}
+	s := &voiceService{ctx: ctx, operation: op, generation: g, memory: r, memoryScope: scope, guidance: set, events: make(chan any, 4)}
+	defer func() { cancel(); s.workers.Wait() }()
+	s.launch(func() { _ = p.run(ctx, s.forwarder(op)) })
+	a := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: &providerDispatch{origin: set, inherited: scope}, route: genericInteractionRoute{ctx: ctx, tool: object{"name": "workspace_status"}, revision: "test"}}
+	if err := p.writeAction(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := remote.Read(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeJSONMessage(ctx, remote, responseCreated("old", "1")); err != nil {
+		t.Fatal(err)
+	}
+	item := object{"type": "message", "id": "queued", "role": "assistant", "status": "completed", "content": []object{{"type": "output_text", "text": "previous"}}}
+	if err := writeJSONMessage(ctx, remote, object{"type": "response.done", "response": object{"id": "old", "status": "completed", "output": []object{item}}}); err != nil {
+		t.Fatal(err)
+	}
+	created := awaitTestValue(t, ctx, s.events).(providerUpdate).fact
+	terminal := awaitTestValue(t, ctx, s.events).(providerUpdate).fact
+	if created.kind != factCreated || terminal.kind != factTerminal || !slices.Equal(terminal.terminalIDs, []string{"queued"}) {
+		t.Fatal(created.kind, terminal.kind, terminal.terminalIDs)
+	}
+	// An unrelated General purge must not wait for this Activity.
+	if err := p.awaitHistory(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	r.Retire()
+	if s.acceptProviderFact(created) || s.generation != nil || !scope.expired.Load() {
+		t.Fatal("expected retirement")
+	}
+	next, cancelNext := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancelNext()
+	if err := p.writeAction(next, providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 2}, dispatch: &providerDispatch{}}); err != context.DeadlineExceeded {
+		t.Fatal("reused conversation before terminal accounting", err)
+	}
+	s.acceptProviderFact(terminal)
+	verifyInstructionCleanup(t, ctx, p, remote, "queued")
+}
+
 func verifyInstructionCleanup(t *testing.T, ctx context.Context, p *realtimeProvider, remote *websocket.Conn, ids ...string) {
 	t.Helper()
 	done := make(chan error, 1)
 	go func() {
 		done <- p.writeAction(ctx, providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 2}, dispatch: &providerDispatch{}})
 	}()
-	for _, id := range ids {
+	for len(ids) > 0 {
 		_, frame, err := remote.Read(ctx)
 		var msg object
-		if err != nil || json.Unmarshal(frame, &msg) != nil || msg["type"] != "conversation.item.delete" || msg["item_id"] != id {
-			t.Fatal(err, string(frame), id)
+		if err != nil || json.Unmarshal(frame, &msg) != nil || msg["type"] != "conversation.item.delete" {
+			t.Fatal("expected deletion before next inference", ids, err, string(frame))
 		}
+		id, _ := msg["item_id"].(string)
+		i := slices.Index(ids, id)
+		if i < 0 {
+			t.Fatal("unexpected deletion", id)
+		}
+		ids = slices.Delete(ids, i, i+1)
 		if err := writeJSONMessage(ctx, remote, object{"type": "conversation.item.deleted", "item_id": id}); err != nil {
 			t.Fatal(err)
 		}
@@ -400,4 +463,163 @@ func verifyInstructionCleanup(t *testing.T, ctx context.Context, p *realtimeProv
 	if err != nil || !strings.Contains(string(frame), "response.create") {
 		t.Fatal(err, string(frame))
 	}
+}
+
+// Exercise the OpenAI General path without a registered Activity definition.
+// The next inference uses the same provider after General has been withdrawn.
+func TestInstructionsGeneralProviderHistory(t *testing.T) {
+	instructionFixture(t, "")
+	r, err := loadMemory(t.Context(), os.Getenv("KIKI_RIO_MEMORY_SOURCES"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, late := range []bool{false, true} {
+		name := "memory_search"
+		if late {
+			name = "late_answer"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			client, remote := instructionSocket(t, ctx)
+			p := &realtimeProvider{conn: client, operationID: "op"}
+			op := &voiceOperation{ctx: ctx, cancel: cancel, state: conversation{id: "op"}, provider: p, writes: make(chan providerAction, 1)}
+			origin := &voiceAttachment{attachment: &attachment{shared: true, ready: true, session: &op.state, send: func(object) error { return nil }}, epoch: &deliveryEpoch{}}
+			s := &voiceService{ctx: ctx, events: make(chan any, 4), config: serviceConfig{mode: "general"}, memory: r, current: origin, operation: op}
+			defer func() { cancel(); s.workers.Wait() }()
+			s.shared.Open()
+			op.sharedID = s.shared.ID()
+			if !s.ensureGeneralInstructions() {
+				t.Fatal("admission")
+			}
+			turn := s.admitMemory(&inputLease{origin: origin, token: 1, utterance: 1})
+			op.memoryContext = turn.scope
+			g := &generation{origin: origin, epoch: origin.epoch, token: 1, memory: turn, memoryContext: turn.scope, stop: func() {}}
+			s.generation = g
+			s.launch(func() { _ = p.run(ctx, s.forwarder(op)) })
+			send := func(m object) {
+				t.Helper()
+				if err := writeJSONMessage(ctx, remote, m); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := func(kind string) object {
+				t.Helper()
+				_, raw, err := remote.Read(ctx)
+				var frame object
+				if err != nil || json.Unmarshal(raw, &frame) != nil || frame["type"] != kind {
+					t.Fatal(err, string(raw))
+				}
+				return frame
+			}
+			accept := func(kind providerFactKind) {
+				t.Helper()
+				f := awaitTestValue(t, ctx, s.events).(providerUpdate).fact
+				if f.kind != kind || !s.acceptProviderFact(f) {
+					t.Fatal(f.kind, kind)
+				}
+				s.onProvider(f)
+			}
+			write := func(a providerAction) {
+				t.Helper()
+				if !s.beginProviderWrite(a) {
+					t.Fatal("admission failed")
+				}
+				if err := p.writeAction(ctx, s.providerInteraction(op, a)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: &providerDispatch{}, memory: turn, memoryEnabled: true})
+			request := read("response.create")["response"].(object)
+			checkInstructionRequest(t, request, "memory_search")
+			selectDCS := func() {
+				s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+				s.replaceInstructions(nil)
+				s.activitySelectionChanged()
+			}
+			if late {
+				selectDCS()
+			}
+			send(responseCreated("response", "1"))
+			accept(factCreated)
+			var ids []string
+			if late {
+				if s.generation != nil {
+					t.Fatal("retired generation still active")
+				}
+				send(object{"type": "response.output_item.added", "response_id": "response", "item": object{"type": "message", "role": "assistant", "id": "late"}})
+				accept(factAssistantItem)
+				send(object{"type": "response.done", "response": object{"id": "response", "status": "completed", "output": []object{{"type": "message", "id": "late", "status": "completed", "role": "assistant", "content": []object{{"type": "output_text", "text": "previous"}}}}}})
+				accept(factTerminal)
+				ids = []string{"late"}
+			} else {
+				send(object{"type": "response.done", "response": object{"id": "response", "status": "completed", "output": []object{{"type": "function_call", "status": "completed", "id": "search", "call_id": "call", "name": "memory_search", "arguments": `{"query":"clock"}`}}}})
+				accept(factRioConversationTool)
+				s.finishMemory(awaitTestValue(t, ctx, s.events).(memoryCompletion))
+				write(awaitTestValue(t, ctx, op.writes))
+				result := read("conversation.item.create")["item"].(object)
+				if result["call_id"] != "call" {
+					t.Fatal(result)
+				}
+				follow := read("response.create")["response"].(object)
+				send(object{"type": "response.created", "response": object{"id": "answer", "metadata": follow["metadata"]}})
+				accept(factCreated)
+				send(object{"type": "response.done", "response": object{"id": "answer", "status": "completed", "output": []object{}}})
+				accept(factTerminal)
+				if s.generation != nil {
+					t.Fatal("unfinished search")
+				}
+				ids = []string{"search", result["id"].(string)}
+				selectDCS()
+			}
+			s.applyInstructionDenials(memoryBindings(&sources.Registry{}))
+			if s.operation != op || s.activities.selection.ID != "dcs" {
+				t.Fatal("lost DCS")
+			}
+			verifyInstructionCleanup(t, ctx, p, remote, ids...)
+		})
+	}
+}
+
+func TestInstructionsRenewBeforeRestore(t *testing.T) {
+	instructionFixture(t, "")
+	r, err := loadMemory(t.Context(), os.Getenv("KIKI_RIO_MEMORY_SOURCES"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	client, remote := instructionSocket(t, ctx)
+	p := &realtimeProvider{conn: client}
+	connected := make(chan struct{})
+	op := &voiceOperation{ctx: ctx, cancel: cancel, origin: &voiceAttachment{attachment: &attachment{shared: true}}}
+	op.setupCtx, op.stopSetup = context.WithCancel(ctx)
+	s := &voiceService{ctx: ctx, memory: r, operation: op, events: make(chan any, 1), config: serviceConfig{mode: "general", setup: func(ctx context.Context, _ object) (streamingProvider, error) {
+		select {
+		case <-connected:
+			return p, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}}}
+	defer func() { cancel(); s.workers.Wait() }()
+	s.shared.Open()
+	op.sharedID = s.shared.ID()
+	if !s.ensureGeneralInstructions() {
+		t.Fatal("admission")
+	}
+	s.recordExchange(object{"type": "transcript", "speaker": "rio", "text": "previous", "final": true}, s.completedMemory(&memoryScope{registry: r, guidance: s.guidance}), 1)
+	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	s.replaceInstructions(nil)
+	s.startProviderSetup(op)
+	if op.generalMemory == nil || !op.generalMemory.valid() {
+		t.Fatal("expected restorable General answer")
+	}
+	s.applyInstructionDenials(memoryBindings(&sources.Registry{}))
+	close(connected)
+	result := awaitTestValue(t, ctx, s.events).(setupResult)
+	s.setupFinished(result)
+	if s.operation != op || op.provider != p || s.activities.selection.ID != "dcs" || ctx.Err() != nil {
+		t.Fatal("lost DCS during General renewal", result.err)
+	}
+	// A skipped restore must produce neither an old item nor a spurious delete.
+	verifyInstructionCleanup(t, ctx, p, remote)
 }
