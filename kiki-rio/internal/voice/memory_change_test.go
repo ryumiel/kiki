@@ -1,10 +1,9 @@
 package voice
 
 import (
-	"archive/zip"
-	"bytes"
 	"context"
 	"encoding/json"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -12,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"testing/synctest"
 	"time"
 
@@ -30,30 +30,45 @@ func changeFixture(t *testing.T) (*memoryRegistry, string) {
 	return memoryFixture(t, p), origin
 }
 
-// Only the archive survives the creating test. Each caller gets new files
+// Only the snapshot survives the creating test. Each caller gets new files
 // (including the index, refs and objects) and a private writable origin.
 type changeRepositorySeed struct {
 	once             sync.Once
-	checkout, origin *zip.Reader
+	checkout, origin fstest.MapFS
 }
 
-func repositoryArchive(t *testing.T, root string) *zip.Reader {
+func repositorySnapshot(t *testing.T, source fs.FS) fstest.MapFS {
 	t.Helper()
-	var buf bytes.Buffer
-	w := zip.NewWriter(&buf)
-	if err := w.AddFS(os.DirFS(root)); err != nil {
-		// Git templates may include symlinks that AddFS cannot represent.
+	snapshot := fstest.MapFS{}
+	err := fs.WalkDir(source, ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil || name == "." {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		file := &fstest.MapFile{Mode: info.Mode()}
+		switch {
+		case info.IsDir():
+			// Preserve empty Git directories as well.
+		case info.Mode().IsRegular():
+			file.Data, err = fs.ReadFile(source, name)
+			if err != nil {
+				return err
+			}
+		default:
+			// Let Git recreate template links without following them.
+			return &fs.PathError{Op: "snapshot", Path: name, Err: fs.ErrInvalid}
+		}
+		snapshot[name] = file
+		return nil
+	})
+	if err != nil {
 		t.Logf("using fresh Git fixtures: %v", err)
 		return nil
 	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
-	r, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r
+	return snapshot
 }
 
 func freshChangeRepositories(t *testing.T) (*memorySource, string) {
@@ -78,9 +93,9 @@ func (seed *changeRepositorySeed) repositories(t *testing.T) (*memorySource, str
 	t.Helper()
 	seed.once.Do(func() {
 		p, origin := freshChangeRepositories(t)
-		seed.checkout = repositoryArchive(t, p.Root)
+		seed.checkout = repositorySnapshot(t, os.DirFS(p.Root))
 		if seed.checkout != nil {
-			seed.origin = repositoryArchive(t, origin)
+			seed.origin = repositorySnapshot(t, os.DirFS(origin))
 		}
 	})
 	if seed.origin == nil {
@@ -95,6 +110,30 @@ func (seed *changeRepositorySeed) repositories(t *testing.T) (*memorySource, str
 	}
 	memoryGit(t, root, "remote", "set-url", "origin", origin)
 	return &memorySource{ID: "personal", Root: root, Kind: "primary", Branch: "main", Permission: "read_write"}, origin
+}
+
+func TestRepositorySnapshot(t *testing.T) {
+	// A backslash is part of a POSIX filename, even on a Windows test host.
+	const name = "info/proof\\note"
+	const contents = "example\x00\xff"
+	src := fstest.MapFS{name: {Data: []byte(contents), Mode: 0755}, "empty": {Mode: fs.ModeDir | 0755}}
+	snapshot := repositorySnapshot(t, src)
+	if snapshot == nil {
+		t.Fatal("regular template not reusable")
+	}
+	src[name].Data[0] = 'x'
+	data, err := fs.ReadFile(snapshot, name)
+	if err != nil || string(data) != contents {
+		t.Fatalf("template contents = %q, %v", data, err)
+	}
+	info, err := fs.Stat(snapshot, name)
+	if err != nil || info.Mode().Perm() != 0755 {
+		t.Fatal("lost template mode", err)
+	}
+	empty, err := fs.Stat(snapshot, "empty")
+	if err != nil || !empty.IsDir() {
+		t.Fatal("lost empty directory", err)
+	}
 }
 
 func TestChangeRepositoryTemplateLink(t *testing.T) {
