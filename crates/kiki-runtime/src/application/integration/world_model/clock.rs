@@ -276,20 +276,20 @@ mod tests {
             provider: "p".into(),
             publication: "1".into(),
         };
-        for rate in [0., 2.] {
+        for rate in [Some(0.), None, Some(2.)] {
             let mut publisher = Publisher::new("r".into(), Some(10.)).unwrap();
             publisher.mapped_clock = true;
             let mut sample = super::LuaSamples::default();
             sample.elapsed_s.value = Some(100.);
-            sample.rate.value = Some(rate);
+            sample.rate.value = rate;
             let start = Instant::now();
-            for (step, ms) in [0, 0, 1000].into_iter().enumerate() {
+            for (step, ms) in [0, 0, 1000, 2000, 3000, 3000].into_iter().enumerate() {
                 sample.elapsed_s.observed_at_ms = ms;
                 publisher.capture_query(Some(Ok(sample)), &json!({"mission_clock":"same"}));
                 let at = start + Duration::from_secs(step as u64);
                 let frame = publisher.flush(&reference, at).unwrap();
-                if step == 0 || rate != 0. && ms != 0 {
-                    let frame = frame.expect("new moving anchor must replace the projected value");
+                if matches!(step, 0 | 2..=4) {
+                    let frame = frame.expect("fresh capture must replace the query cut");
                     let rows = frame["rows"].as_array().unwrap();
                     assert_eq!(rows.len(), 7);
                     assert!(rows.iter().all(|row| row[3] == ms));

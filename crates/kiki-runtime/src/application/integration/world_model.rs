@@ -203,11 +203,9 @@ impl Publisher {
                 key.0.starts_with(clock::QUERY)
                     && (self.breaks.contains(key)
                         || self.sent.get(key).is_none_or(|old| {
-                            old.value != s.value || old.proof != s.proof
-                                    // Same reading later at nonzero rate corrects the projection.
-                                    || (key.0 == "query_mission_time.elapsed"
-                                        && old.at != s.at
-                                        && s.value[1].as_f64().is_some_and(|rate| rate != 0.))
+                            // A new measurement renews a paused cut and can correct
+                            // a moving one. Re-reading the same capture does neither.
+                            old.value != s.value || old.proof != s.proof || old.at != s.at
                         }))
             });
         for (key, s) in &self.current {

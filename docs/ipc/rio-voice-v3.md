@@ -1455,9 +1455,10 @@ A silent connection cannot extend it. Delegate once when freshness
 is uncertain. Never use receipt time as the observation instant.
 
 For a fresh measurement without a rate, return the measured value.
-A confirmed pause keeps that value fixed. A moving source that repeats
-the same value at a new instant corrects the previous projection, so
-Integration sends the whole group again. A replay longer than the source
+A confirmed pause keeps that value fixed. Integration sends the whole
+query group again on a new capture timestamp, even if the value repeats.
+This renews evidence for a pause and corrects a moving projection.
+Reusing a cached sample never advances that timestamp. A replay longer than the source
 lifetime needs fresh observations with their own mappings.
 
 #### One call and one result
