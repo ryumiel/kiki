@@ -1086,6 +1086,7 @@ func TestExplicitMemoryReceiverPolicy(t *testing.T) {
 }
 
 func TestExplicitMemoryObjectStore(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	j := admittedJob(t, r, "store")
 	s := j.source
@@ -1105,6 +1106,7 @@ func TestExplicitMemoryObjectStore(t *testing.T) {
 }
 
 func TestExplicitMemoryDispatchPermission(t *testing.T) {
+	parallelGitTest(t)
 	r, origin := changeFixture(t)
 	j := admittedJob(t, r, "grant")
 	s := j.source
@@ -1123,6 +1125,7 @@ func TestExplicitMemoryDispatchPermission(t *testing.T) {
 }
 
 func TestExplicitMemoryDispatchTip(t *testing.T) {
+	parallelGitTest(t)
 	r, origin := changeFixture(t)
 	j := admittedJob(t, r, "local-tip")
 	j.source.primary.checkpoint = func(step string) {
@@ -1645,6 +1648,7 @@ func TestExplicitMemoryIndependentAfterCorrection(t *testing.T) {
 }
 
 func TestExplicitMemoryLegacyRecovery(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	j := admittedJob(t, r, "legacy")
 	ctx, s := t.Context(), j.source
@@ -1753,6 +1757,7 @@ func TestExplicitMemoryRecoveredAddRetry(t *testing.T) {
 }
 
 func TestExplicitMemoryRecoveredAddPreservesNewerBaseline(t *testing.T) {
+	parallelGitTest(t)
 	r, _ := changeFixture(t)
 	j := admittedJob(t, r, "rewound-add")
 	s := j.source

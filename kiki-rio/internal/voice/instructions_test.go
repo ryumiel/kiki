@@ -275,6 +275,7 @@ func TestInstructionsRestart(t *testing.T) {
 }
 
 func TestInstructionsDesignationPublication(t *testing.T) {
+	parallelGitTest(t)
 	src := memoryStation(t, "station", "never-copy-this-body")
 	grantInstructions(t, src, "dcs", guideRef)
 	r := memoryFixture(t, src)
@@ -314,6 +315,7 @@ func TestInstructionsDesignationPublication(t *testing.T) {
 }
 
 func TestInstructionsLesson(t *testing.T) {
+	parallelGitTest(t)
 	ctx := t.Context()
 	src := memoryStation(t, "station", "shared-A")
 	instructor, evaluator := guideRef, guideRef
@@ -399,6 +401,7 @@ func TestInstructionsLesson(t *testing.T) {
 }
 
 func TestInstructionsRejectPrimaryAlias(t *testing.T) {
+	parallelGitTest(t)
 	src := primaryFixture(t)
 	alias := &memorySource{SourceRef: &sources.SourceRef{ID: "station", Root: src.Root, Kind: "git", Branch: src.Branch}}
 	grantInstructions(t, alias, "", guideRef)

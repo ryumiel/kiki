@@ -240,6 +240,7 @@ func TestMemoryMovedWorktreeEdit(t *testing.T) {
 }
 
 func TestMemorySelectedAliasMoved(t *testing.T) {
+	parallelGitTest(t)
 	a, b := memoryStation(t, "notes", "previous"), memoryStation(t, "other", "replacement")
 	link := filepath.Join(t.TempDir(), "current")
 	if err := os.Symlink(a.Root, link); err != nil {
@@ -277,6 +278,7 @@ func TestMemorySelectedAliasMoved(t *testing.T) {
 }
 
 func TestMemoryRegistryReload(t *testing.T) {
+	parallelGitTest(t)
 	a := memoryStation(t, "a", "first")
 	a.Activity = "tour"
 	name := memoryConfig(t, a, memoryStation(t, "b", "second"))
@@ -308,6 +310,7 @@ func TestMemoryRegistryReload(t *testing.T) {
 
 }
 func TestMemoryPrimaryPolicy(t *testing.T) {
+	parallelGitTest(t)
 	a := memoryStation(t, "p", "primary")
 	a.Kind = "primary"
 	a.Permission = "read_write"
@@ -334,6 +337,7 @@ func TestMemoryPrimaryPolicy(t *testing.T) {
 	}
 }
 func TestMemoryGitWorkingChange(t *testing.T) {
+	parallelGitTest(t)
 	a := memoryStation(t, "guide", "initial")
 	a.Kind = "git"
 	a.Permission = "read_write"
@@ -346,6 +350,7 @@ func TestMemoryGitWorkingChange(t *testing.T) {
 }
 
 func TestMemoryOfflineRecovery(t *testing.T) {
+	parallelGitTest(t)
 	a, b := memoryStation(t, "a", "first"), memoryStation(t, "b", "second")
 	name := memoryConfig(t, a, b)
 	if err := os.Rename(a.Root, filepath.Join(t.TempDir(), "offline")); err != nil {
@@ -518,6 +523,7 @@ func TestMemoryIndependentSourceCommands(t *testing.T) {
 }
 
 func TestMemoryAddWarningScope(t *testing.T) {
+	parallelGitTest(t)
 	a := memoryStation(t, "original", "text")
 	name := memoryConfig(t, a, &memorySource{SourceRef: &sources.SourceRef{ID: "existing", Root: a.Root, Kind: "git", Branch: "main"}})
 	raw, _ := json.Marshal(memoryStation(t, "unrelated", "other"))
@@ -626,6 +632,7 @@ func TestMemoryCaseSensitiveRoots(t *testing.T) {
 }
 
 func TestMemoryAliasWarning(t *testing.T) {
+	parallelGitTest(t)
 	real := memoryStation(t, "alias", "notes").Root
 	alias := filepath.Join(t.TempDir(), "alias")
 	if err := os.Symlink(real, alias); err != nil {
@@ -698,6 +705,7 @@ func TestMemoryPendingCheckoutChange(t *testing.T) {
 }
 
 func TestMemoryNoFeedbackCreate(t *testing.T) {
+	parallelGitTest(t)
 	root := filepath.Join(t.TempDir(), strings.Repeat("a", 64))
 	if err := os.Mkdir(root, 0700); err != nil {
 		t.Fatal(err)
@@ -824,6 +832,7 @@ func TestMemoryIndependentOfflineReload(t *testing.T) {
 }
 
 func TestMemoryLiveRevisionAfterDigest(t *testing.T) {
+	parallelGitTest(t)
 	a := primaryFixture(t)
 	a.Kind, a.Branch, a.Permission = "git", "main", "read_write"
 	s := memoryFixture(t, a).Sources[0]
@@ -849,6 +858,7 @@ func TestMemoryLiveRevisionAfterDigest(t *testing.T) {
 }
 
 func TestMemoryDisabledBranchPolicy(t *testing.T) {
+	parallelGitTest(t)
 	healthy := memoryStation(t, "healthy", "available")
 	disabled := stationFiles(t, "disabled", "unused")
 	disabled.Disabled = true
@@ -879,6 +889,7 @@ func TestMemoryDisabledBranchPolicy(t *testing.T) {
 }
 
 func TestMemoryReloadBranchPolicy(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	healthy := memoryStation(t, "healthy", "available")
 	for _, offline := range []bool{false, true} {

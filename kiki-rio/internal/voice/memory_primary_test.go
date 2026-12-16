@@ -389,6 +389,7 @@ func TestMemoryWorktreeLocalHead(t *testing.T) {
 }
 
 func TestMemoryRecoveryStoreIdentity(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	r := memoryFixture(t, p)
 	turn := primarySearch(t, r, "bench", 1)
@@ -632,6 +633,7 @@ func TestMemoryDetachedSecondary(t *testing.T) {
 }
 
 func TestMemorySecondaryPointer(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	linked := filepath.Join(t.TempDir(), "linked")
 	memorySeparateClone(t, p.Root, linked)
@@ -650,6 +652,7 @@ func TestMemorySecondaryPointer(t *testing.T) {
 }
 
 func TestMemorySecondaryListHold(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	p.Permission = "read_write"
 	ref := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Activity: "tour"}}
@@ -739,6 +742,7 @@ func TestMemoryPreparationEnd(t *testing.T) {
 }
 
 func TestMemoryScopeWithdrawal(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	r := memoryFixture(t, p)
 	turn := primarySearch(t, r, "bench", 1)
@@ -896,6 +900,7 @@ func TestMemoryGrantDuringResolution(t *testing.T) {
 }
 
 func TestMemoryExactPrimaryBranch(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	p.Permission = "read_write"
 	head := memoryGit(t, p.Root, "rev-parse", "HEAD")
@@ -1044,6 +1049,7 @@ func checkMemoryCompletion(t *testing.T, duringTranscript, advance bool) {
 }
 
 func TestMemoryPrimaryGuard(t *testing.T) {
+	parallelGitTest(t)
 	t.Run("disabled offline", func(t *testing.T) {
 		p := &memorySource{SourceRef: &sources.SourceRef{ID: "away", Root: filepath.Join(t.TempDir(), "offline"), Branch: "main", Kind: "primary", Disabled: true}}
 		r := memoryFixture(t, p, memoryStation(t, "other", "safe"))
@@ -1296,6 +1302,7 @@ func TestMemoryPrimaryRecovery(t *testing.T) {
 }
 
 func TestMemoryPrimaryAccess(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	for _, permission := range []string{"", "read_only"} {
 		p.Permission = permission

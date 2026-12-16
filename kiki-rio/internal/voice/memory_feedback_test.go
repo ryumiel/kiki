@@ -347,11 +347,20 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 
 func TestSharedMemoryRequests(t *testing.T) {
 	t.Run("General feedback", func(t *testing.T) { runChangeRealtime(t, recordFeedback, changeCommitted, false) })
-	t.Run("DCS feedback", func(t *testing.T) { runChangeRealtime(t, recordFeedback, changeCommitted, true) })
-	t.Run("DCS memory", func(t *testing.T) { runChangeRealtime(t, addNote, changeCommitted, true) })
-	t.Run("DCS forget", func(t *testing.T) { runChangeRealtime(t, "forget", changeCommitted, true) })
-	t.Run("DCS edit", func(t *testing.T) { runChangeRealtime(t, "correct", changeCommitted, true) })
-	t.Run("DCS sync", func(t *testing.T) { runChangeRealtime(t, `{"action":"push"}`, "pushed", true) })
+	// Finish the short-deadline General exchange before the independent DCS
+	// connections compete for Git slots. Each case owns its service and origin.
+	for _, tc := range []struct{ name, args, want string }{
+		{"DCS feedback", recordFeedback, changeCommitted},
+		{"DCS memory", addNote, changeCommitted},
+		{"DCS forget", "forget", changeCommitted},
+		{"DCS edit", "correct", changeCommitted},
+		{"DCS sync", `{"action":"push"}`, "pushed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parallelGitTest(t)
+			runChangeRealtime(t, tc.args, tc.want, true)
+		})
+	}
 }
 
 func TestSharedPrimaryScopes(t *testing.T) {
