@@ -333,8 +333,12 @@ Key design decisions:
 
 The [desktop launcher](../../crates/kiki-desktop/src/wiring.rs) selects the
 [Integration startup](../../crates/kiki-runtime/src/application/integration.rs) route.
-It can select managed Rio with audio hardware on Windows, an owned foreground
-service on macOS, or an explicit protected route on either platform.
+With audio hardware enabled, an explicit protected route takes precedence
+on Windows and macOS. Otherwise macOS uses an owned foreground service.
+[Windows selection](../../crates/kiki-runtime/src/application.rs) tries managed
+Rio first and starts the bundled foreground service only on confirmed absence.
+Setting `KIKI_RIO_SUPERVISOR=v3` selects that foreground route directly.
+A selected route still needs an active operation for direct TX4.
 [Runtime wiring](../../crates/kiki-runtime/src/wiring.rs) installs direct PTT
 admission and microphone capture for selected inputs. The injected endpoint
 and synthetic edges in the Windows test harness exercise this path only in tests.
@@ -379,9 +383,12 @@ flowchart TD
 ### Local timing
 
 The [release handler](../../crates/kiki-runtime/src/ptt/event_loop/release.rs)
-measures `[speech::latency]` from release handling through finalization,
-dispatch and the attempts to send subtitle and feedback events. The timer
-stops before confirming any display or sound. Its warning thresholds provide
+starts the `[speech::latency]` timer on entry. When it calls the speech
+actor to finalize recognition, that wait contributes to `vosk_finalize`.
+For tagged radio on the direct v3 path, the direct loop awaits finalization
+before passing a ready result to the handler. Both `vosk_finalize` and the
+total exclude that earlier wait. The timer stops after dispatch and the
+attempts to send subtitle and feedback events. Its warning thresholds provide
 no bound on rendering, device playback or a Rio response.
 
 ### Local recognition details
