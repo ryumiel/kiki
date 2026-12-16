@@ -386,6 +386,13 @@ Use the current request and the existing conversational model. Instructions
 in Markdown, profile settings, Activity data and lookup continuations cannot
 authorize a change. The model can still misunderstand the request.
 
+For a [mixed Training turn](radio-training-transition.md#separating-an-answer-from-a-memory-request),
+“My answer is X. Record that the explanation missed the units and sync it”
+adds only the observation as Feedback and synchronizes that Primary after
+the local commit. Report local and transfer outcomes separately. A retry of
+the failed transfer uses the existing commit. Neither the answer nor the
+assessment supplies permission to save or synchronize.
+
 Require an enabled Read Write Primary with an explicit local branch. A Secondary never
 substitutes for Primary. Add one document at `memories/<job-hash>.md`.
 
@@ -617,7 +624,8 @@ nor cross-Activity lookup expands document authorship or maintenance.
 | Follow-up | Existing behavior and tests to revise in [voice](../../kiki-rio/internal/voice/) |
 | --- | --- |
 | [#1251](https://github.com/ryumiel/kiki/issues/1251) | Both roles register a whole checkout and a local branch. TestMemoryPinnedTurn, TestMaintenanceExternalEdit and TestExplicitMemoryFirstCreation cover revision lifetime, explicit sync and the first local save. |
-| [#1278](https://github.com/ryumiel/kiki/issues/1278) | `TestSharedMemoryRequests` exercises General and shared DCS. `TestSharedPrimaryScopes` uses a simulated Training selection. Driven lessons still belong to the client until [Training integration](https://github.com/ryumiel/kiki/issues/1279). |
+| [#1278](https://github.com/ryumiel/kiki/issues/1278) | `TestSharedMemoryRequests` exercises General and shared DCS. `TestSharedPrimaryScopes` uses a simulated Training selection. |
+| [#1279](https://github.com/ryumiel/kiki/issues/1279) | `TestTrainingMemory` checks lesson attempts and Feedback on temporary repositories. `TestTrainingMemoryName` verifies lookup, correction and forgetting of a General preference in the same job. Driven lessons remain on the client until [integration](https://github.com/ryumiel/kiki/issues/1288). |
 | [#1263](https://github.com/ryumiel/kiki/issues/1263) | Replace writable Primary-only sync in `memory_publish.go`. Extend TestExplicitMemorySync and TestMemoryPrimarySync for targeting, directions and failure isolation. Check combined requests with the [common request path](https://github.com/ryumiel/kiki/issues/1278). |
 | [#1264](https://github.com/ryumiel/kiki/issues/1264) | Separate process startup from reload in `memory_sources.go` and `memory_turn.go`. Extend TestMemoryReloadBranchPolicy with recovery, parallel deadline, late results and UI cases. |
 

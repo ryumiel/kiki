@@ -122,8 +122,20 @@ verdicts and playback credit stay in the lesson.
 Run the mixed case with a successful save and a failed save. Compare the
 same verdict and progression prerequisites. A receipt for the Memory
 announcement alone advances nothing. Retry only the failed save and
-expect zero additional assessments, attempts or transitions. In 12-E
-repeat with real tools and role consumers.
+expect zero additional assessments, attempts or transitions.
+
+The staged [Rio turn](../../kiki-rio/internal/voice/training_turn.go)
+accepts one conversation model decision per generation. The answer and
+request must be separate excerpts of the final input, in either order.
+Rio associates the answer with a fresh lesson attempt. Only the Memory
+tool receives the record proposal. A lookup continuation or save receipt
+cannot submit another answer.
+
+The [routing tests](../../kiki-rio/internal/voice/training_turn_test.go)
+use controlled model proposals and a fake assessment receiver. They check
+the next attempt after playback and inspect the local and remote Primary.
+In 12-E repeat with live model routing and real role consumers, including
+sequential speech for the lesson and the Memory announcement.
 
 ## Product cutover for 12-E
 

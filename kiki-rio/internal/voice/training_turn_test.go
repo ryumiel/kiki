@@ -1,0 +1,316 @@
+package voice
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
+	"github.com/ryumiel/kiki/kiki-rio/internal/training"
+)
+
+type trainingFixture struct {
+	*voiceService
+	router   trainingRouter
+	registry *calls.Registry
+	assessed []training.Attempt
+	remote   string
+	receipts []string
+}
+
+func newTrainingFixture(t *testing.T) *trainingFixture {
+	t.Helper()
+	r, remote := changeFixture(t)
+	r.Limits.Millis = 60000
+	op := &voiceOperation{state: conversation{id: "job"}, ctx: t.Context(), cancel: func() {}, writes: make(chan providerAction, 2)}
+	p := &voiceAttachment{attachment: &attachment{session: &op.state}, epoch: &deliveryEpoch{}}
+	s := &voiceService{operation: op, current: p, memory: r, events: make(chan any, 2)}
+	s.shared.Open()
+	s.config.mode = "general"
+	t.Cleanup(s.workers.Wait)
+	j := new(training.Job)
+	id, _ := j.Start(training.Scope{Conversation: 1, Generation: 1}, training.Snapshot{Revision: "one", Clearance: "approved", Completion: "done"})
+	j.SelectVoice("speaker", 1)
+	response, ok := j.Input(training.Request{Lesson: id, Turn: 1, ID: 1}, "begin")
+	d := training.Decision{Action: training.Brief, Line: "briefing"}
+	p1 := training.Playback{Response: response, Reservation: 1, Operation: 1, Epoch: 1, Output: 1}
+	now := time.Now()
+	if !ok || !j.AdmitFinal(p1, training.DirectorResult{Response: response, Decision: d, Success: true}, now) ||
+		j.Apply(p1, training.Terminal, d, now) != training.Waiting || j.Apply(p1, training.FullPlayback, training.Decision{}, now) != training.Heard {
+		t.Fatal("briefing")
+	}
+	f := &trainingFixture{voiceService: s, router: trainingRouter{job: j, lesson: id, last: 1}, registry: calls.NewRegistry("job", 100), remote: remote}
+	p.send = func(m object) error { f.receipts = append(f.receipts, m["text"].(string)); return nil }
+	return f
+}
+
+func (f *trainingFixture) begin(t *testing.T, final string) *trainingTurn {
+	t.Helper()
+	f.activities.selection.ID = LegacyTrainingActivity
+	n := f.router.last + 1
+	g := &generation{token: n, origin: f.current, epoch: f.current.epoch, response: "model", stop: func() {}}
+	f.generation = g
+	g.memory = f.admitMemory(&inputLease{utterance: int(n)})
+	if g.memory == nil || !g.memory.bindSources() {
+		t.Fatal("memory admission")
+	}
+	turn := f.beginTrainingTurn(&f.router, final)
+	if turn == nil || f.beginTrainingTurn(&f.router, final) != nil || !strings.Contains(turn.definition.Instructions, separateTraining) {
+		t.Fatal("input admission")
+	}
+	return turn
+}
+
+func (f *trainingFixture) resolve(t *testing.T, turn *trainingTurn, split trainingSplit) bool {
+	t.Helper()
+	if c := split.call; c != nil {
+		c.ItemID, c.CallID = "item", "call"
+		if !f.registry.Register(f.generation.token, "model", c, false) {
+			t.Fatal("call registration")
+		}
+	}
+	assess := func(a training.Attempt) {
+		f.assessed = append(f.assessed, a)
+		if !f.router.job.Assess(a.Response, "accepted") {
+			t.Fatal("assessment")
+		}
+	}
+	ask := f.resolveTraining(turn, split, assess)
+	if f.resolveTraining(turn, split, assess) {
+		t.Fatal("duplicate question")
+	}
+	return ask
+}
+
+func (f *trainingFixture) result(t *testing.T) object {
+	t.Helper()
+	select {
+	case event := <-f.events:
+		e := event.(memoryCompletion)
+		f.finishMemory(e)
+		f.finishMemory(e)
+		if f.operation == nil {
+			// A correction can revoke the provider's own citation. Keep the
+			// job and lesson, but start the next lookup on a fresh provider.
+			if len(f.receipts) != 1 || f.receipts[0] != "Memory change: "+changeCommitted {
+				t.Fatal(f.receipts)
+			}
+			f.receipts = nil
+			f.operation = &voiceOperation{state: conversation{id: "job"}, ctx: t.Context(), cancel: func() {}, writes: make(chan providerAction, 2)}
+			f.registry = calls.NewRegistry("job", 100)
+			return e.result
+		}
+		if len(f.operation.writes) != 1 {
+			t.Fatal("expected one continuation")
+		}
+		a := <-f.operation.writes
+		if a.rioResult == nil || a.rioResult.callID != "call" {
+			t.Fatal("uncorrelated result")
+		}
+		return e.result
+	case <-time.After(30 * time.Second):
+		t.Fatal("missing Memory result")
+	}
+	return nil
+}
+
+func (f *trainingFixture) checkLesson(t *testing.T, want int) {
+	t.Helper()
+	a, exists := f.router.job.Review(f.router.lesson)
+	if len(f.assessed) != want || exists != (want == 1) {
+		t.Fatal(f.assessed, a)
+	}
+	if exists && (a.Stage != training.InitialCall || a.Attempt != 1 || a.Answer != "X" || a.Assessment != "accepted" || f.assessed[0].Response != a.Response) {
+		t.Fatal(a)
+	}
+}
+
+func TestTrainingMemory(t *testing.T) {
+	const request = "단위가 빠졌어. 피드백으로 기록하고 동기화해 줘."
+	for _, tc := range []struct {
+		name, final, answer, request string
+		ask, fail                    bool
+	}{
+		{"answer", "My answer is X.", "X", "", false, false},
+		{"record", request, "", request, false, false},
+		{"mixed", "My answer is X. " + request, "X", request, false, false},
+		{"failed", "My answer is X. " + request, "X", request, false, true},
+		{"ambiguous", "Record that answer", "", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newTrainingFixture(t)
+			root := f.memory.Sources[0].Root
+			turn := f.begin(t, tc.final)
+			split := trainingSplit{answer: tc.answer, request: tc.request, clarify: tc.ask}
+			want := 0
+			if tc.answer != "" {
+				want = 1
+			}
+			if tc.request != "" {
+				split.call = &calls.Call{Name: "memory_change", Arguments: recordFeedback}
+			}
+			guide := filepath.Join(root, "guide.md")
+			if tc.fail {
+				memoryWrite(t, guide, "operator edit")
+			}
+			if f.resolve(t, turn, split) != tc.ask {
+				t.Fatal("clarification")
+			}
+			f.checkLesson(t, want)
+			count := "1"
+			if tc.request != "" {
+				result := f.result(t)
+				if tc.fail {
+					if result["status"] != "checkout_blocked" || result["sync_status"] != "skipped" || memoryGit(t, root, "rev-list", "--count", "main") != "1" {
+						t.Fatal(result)
+					}
+					memoryGit(t, root, "restore", "guide.md")
+					retry := f.begin(t, request)
+					if f.resolve(t, retry, trainingSplit{request: request, call: &calls.Call{Name: "memory_change", Arguments: recordFeedback}}) {
+						t.Fatal("retry")
+					}
+					result = f.result(t)
+				}
+				if result["status"] != changeCommitted || result["sync_status"] != "pushed" {
+					t.Fatal(result)
+				}
+				count = "2"
+				path := "memories/" + f.generation.memory.change.id + ".md"
+				if got := memoryGit(t, f.remote, "show", "main:"+path); got != strings.TrimSpace(feedbackHeader+"단위가 빠졌어") {
+					t.Fatal(got)
+				}
+			} else if f.generation.memory.calls != 0 {
+				t.Fatal("unexpected Memory call")
+			}
+			if memoryGit(t, root, "rev-list", "--count", "main") != count || memoryGit(t, f.remote, "rev-list", "--count", "main") != count {
+				t.Fatal("save or sync count")
+			}
+			f.checkLesson(t, want)
+			j := f.router.job
+			if want == 1 {
+				a := f.assessed[0]
+				p := training.Playback{Response: a.Response, Reservation: 2, Operation: 1, Epoch: 1, Output: 2}
+				d := training.Decision{Action: training.Clear, Line: "approved"}
+				now := time.Now()
+				if !j.AdmitFinal(p, training.DirectorResult{Response: a.Response, Decision: d, Success: true}, now) {
+					t.Fatal("clearance")
+				}
+				announcement := p
+				announcement.Output++
+				if j.Apply(announcement, training.FullPlayback, training.Decision{}, now) != training.Ignored || j.Apply(p, training.Terminal, d, now) != training.Waiting || j.Apply(p, training.FullPlayback, training.Decision{}, now) != training.Heard {
+					t.Fatal("playback credit")
+				}
+			}
+			next, ok := j.Input(training.Request{Lesson: f.router.lesson, Turn: 10, ID: 10}, "next")
+			if !ok || next.Attempt != uint64(want+1) || (want == 0 && next.Stage != training.InitialCall) || (want == 1 && next.Stage != training.Readback) {
+				t.Fatal(next)
+			}
+		})
+	}
+}
+
+func TestTrainingMemoryName(t *testing.T) {
+	f := newTrainingFixture(t)
+	general := f.admitMemory(&inputLease{utterance: 1})
+	if out := general.change.executeChange(t.Context(), `{"action":"add","original":"","text":"호칭은 민수"}`); out["status"] != changeCommitted {
+		t.Fatal(out)
+	}
+	run := func(request, name, args string) object {
+		t.Helper()
+		turn := f.begin(t, request)
+		if f.resolve(t, turn, trainingSplit{request: request, call: &calls.Call{Name: name, Arguments: args}}) {
+			t.Fatal(request)
+		}
+		return f.result(t)
+	}
+	lookup := func(word string, want int) {
+		t.Helper()
+		out := run("호칭 찾아 줘 "+word, "memory_search", `{"query":"`+word+`","intent":"lookup"}`)
+		if len(f.generation.memory.lookup.hits) != want {
+			t.Fatal(out)
+		}
+	}
+	lookup("민수", 1)
+	if out := run("호칭은 민수 대신 민재로 수정해", "memory_change", `{"action":"correct","original":"민수","text":"민재"}`); out["status"] != changeCommitted {
+		t.Fatal(out)
+	}
+	lookup("민재", 1)
+	if out := run("호칭은 민재라는 기록을 잊어 줘", "memory_change", `{"action":"forget","original":"호칭은 민재","text":""}`); out["status"] != changeCommitted {
+		t.Fatal(out)
+	}
+	lookup("민재", 0)
+	f.checkLesson(t, 0)
+	if memoryGit(t, f.remote, "rev-list", "--count", "main") != "1" {
+		t.Fatal("implicit sync")
+	}
+}
+
+func TestTrainingMemoryBoundaries(t *testing.T) {
+	f := newTrainingFixture(t)
+	for _, tc := range []struct {
+		name, final, quote string
+		cancel, exhaust    bool
+	}{
+		{"assessment alone", "X", "", false, false},
+		{"invented instruction", "X", "record feedback", false, false},
+		{"overlapping answer", "record X", "record X", false, false},
+		{"cancelled", "X record feedback", "record feedback", true, false},
+		{"limit", "X record feedback", "record feedback", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			turn := f.begin(t, tc.final)
+			g := f.generation
+			g.retired = tc.cancel
+			if tc.exhaust {
+				g.memory.lookup.left.Calls = 0
+			}
+			ask := f.resolve(t, turn, trainingSplit{answer: "X", request: tc.quote, call: &calls.Call{Name: "memory_change", Arguments: recordFeedback}})
+			if ask == tc.cancel || g.memory.calls != 0 {
+				t.Fatal(ask, g.memory.calls)
+			}
+			f.checkLesson(t, 0)
+		})
+	}
+}
+
+func TestTrainingMemoryReadOnly(t *testing.T) {
+	f := newTrainingFixture(t)
+	primary := primaryFixture(t)
+	f.memory = memoryFixture(t, primary)
+	before := memoryGit(t, primary.Root, "rev-parse", "HEAD")
+	const request = "Record the missing units."
+	for _, answer := range []string{"", "X"} {
+		turn := f.begin(t, answer+" "+request)
+		if _, offered := turn.definition.LocalProposals["memory_change"]; offered || !strings.Contains(turn.definition.Instructions, memoryUnavailable) {
+			t.Fatal("missing unavailable notice or writable grant")
+		}
+		if f.resolve(t, turn, trainingSplit{answer: answer, request: request}) || f.generation.memory.calls != 0 {
+			t.Errorf("clear request with answer %q prompted or dispatched a tool", answer)
+		}
+		if answer == "" {
+			f.checkLesson(t, 0)
+		} else {
+			f.checkLesson(t, 1)
+		}
+	}
+	if memoryGit(t, primary.Root, "rev-parse", "HEAD") != before || memoryGit(t, primary.Root, "status", "--porcelain") != "" {
+		t.Fatal("read-only repository changed")
+	}
+}
+
+func TestTrainingMemoryTransferFailure(t *testing.T) {
+	f := newTrainingFixture(t)
+	root := f.memory.Sources[0].Root
+	memoryGit(t, root, "remote", "remove", "origin")
+	const request = "단위가 빠졌어. 기록하고 동기화해 줘."
+	turn := f.begin(t, request+" X")
+	if f.resolve(t, turn, trainingSplit{answer: "X", request: request, call: &calls.Call{Name: "memory_change", Arguments: recordFeedback}}) {
+		t.Fatal("unexpected question")
+	}
+	out := f.result(t)
+	if out["status"] != changeCommitted || out["sync_status"] != "origin_unavailable" || memoryGit(t, f.remote, "rev-list", "--count", "main") != "1" {
+		t.Fatal(out)
+	}
+	f.checkLesson(t, 1)
+}
