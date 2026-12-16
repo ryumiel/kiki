@@ -136,9 +136,18 @@ func (g *generation) followsGeneralGrant(before *memoryScope) bool {
 	return g != nil && g.announcement && g.memoryContext == before && before != nil && before.guidance != nil && before.activity == ""
 }
 
+func (s *voiceService) awaitingInstructionRefresh() bool {
+	return s.memory != nil && !s.memory.current() && !s.guidance.retired.Load()
+}
+
+func (s *voiceService) submittedGeneralNotice() bool {
+	g := s.generation
+	return s.operation != nil && g.followsGeneralGrant(s.operation.memoryContext) && g.createDispatch.started()
+}
+
 // Only the refreshed registry can tell whether the selected grant changed.
 func (s *voiceService) rejectInstructionWrite(turn uint64) {
-	if s.memory != nil && !s.memory.current() && !s.guidance.retired.Load() {
+	if s.awaitingInstructionRefresh() {
 		s.expireMemoryActivity()
 		if s.input != nil {
 			s.retireInput(s.input.origin, true)
@@ -147,7 +156,7 @@ func (s *voiceService) rejectInstructionWrite(turn uint64) {
 			s.retainUnsentReminder(g.token)
 			// A stale event from another turn cannot cancel a submitted notice.
 			// Delivery remains fenced until installation checks the same grant.
-			if g.token != turn && g.createDispatch.started() && s.operation != nil && g.followsGeneralGrant(s.operation.memoryContext) {
+			if g.token != turn && s.submittedGeneralNotice() {
 				return
 			}
 			s.finishGeneration()

@@ -3286,18 +3286,7 @@ func (s *voiceService) loseReason(reason string) {
 	}
 }
 
-// Cleanup receipts complete a transport obligation even while model
-// delivery is fenced pending a policy reload.
-func (s *voiceService) acceptProviderFact(f providerFact) bool {
-	// Disposal follows the original response even after withdrawal has
-	// fenced delivery and discarded its generation.
-	if f.historyDone != nil {
-		select {
-		case <-f.historyDone:
-		default:
-			defer close(f.historyDone)
-		}
-	}
+func (s *voiceService) recordProviderHistory(f providerFact) {
 	scope := f.historyOwner
 	if g := s.generation; scope == nil && g != nil && g.token == f.token && g.response != "" && g.response == f.response {
 		scope = g.memoryContext
@@ -3314,15 +3303,59 @@ func (s *voiceService) acceptProviderFact(f providerFact) bool {
 			s.rememberScopedItem(scope, f.tool.ItemID)
 		}
 	}
+}
+
+// Input and edit receipts settle an existing write. Their handlers check
+// the original dispatch even when no new delivery is authorized.
+func (s *voiceService) acceptProviderFact(f providerFact) bool {
+	// Disposal follows the original response even after withdrawal has
+	// fenced delivery and discarded its generation.
+	if f.historyDone != nil {
+		select {
+		case <-f.historyDone:
+		default:
+			defer close(f.historyDone)
+		}
+	}
+	s.recordProviderHistory(f)
 	switch f.kind {
-	case factCommitted, factCleared, factHistoryEdited, factHistoryRejected:
+	case factCommitted, factCleared, factInputError, factHistoryEdited, factHistoryRejected:
 		return true
 	}
-	if !s.guidance.valid() {
+	if s.guidance.valid() {
+		return true
+	}
+	if !s.recordPendingNoticeIdentity(f) {
 		s.rejectInstructionWrite(f.token)
+	}
+	return false
+}
+
+// Metadata can identify a submitted notice without authorizing playback.
+// Payload and terminal events must still take the rejection path during
+// refresh. Never retain their contents to replay after installation.
+func (s *voiceService) recordPendingNoticeIdentity(f providerFact) bool {
+	g := s.generation
+	if g == nil || g.token != f.token || g.retired || !s.submittedGeneralNotice() ||
+		!s.operation.activityAuthorized() || !s.awaitingInstructionRefresh() {
 		return false
 	}
-	return true
+	switch f.kind {
+	case factCreated:
+		s.identifyResponse(g, f.response)
+		return true
+	case factAssistantItem:
+		// The item ID was already recorded for cleanup above.
+		return true
+	}
+	return false
+}
+
+func (s *voiceService) identifyResponse(g *generation, id string) {
+	if g.response == "" {
+		g.response = id
+		s.cancelRetiredGeneration(g)
+	}
 }
 
 func (s *voiceService) onProvider(f providerFact) {
@@ -3397,10 +3430,7 @@ func (s *voiceService) onProvider(f providerFact) {
 		return
 	}
 	if f.kind == factCreated {
-		if g.response == "" {
-			g.response = f.response
-			s.cancelRetiredGeneration(g)
-		}
+		s.identifyResponse(g, f.response)
 		return
 	}
 	if g.response == "" || g.response != f.response {
