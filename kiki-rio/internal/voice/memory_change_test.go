@@ -703,7 +703,11 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 		if call["capability_id"] != "fixture-clock" || call["read_only"] != true {
 			t.Fatal(call)
 		}
-		p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{"data": object{"status": "current", "display": "01:01:01"}, "observation": object{"binding": memoryClockBinding(), "scopes": object{"test": "v1"}}}})
+		clock := object{"status": "current", "data": object{
+			"local_date": "2026-12-12", "local": "01:01:01",
+			"zulu_date": "2026-12-12", "zulu": "01:01:01", "elapsed": 3661,
+		}}
+		p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{"data": clock, "observation": object{"binding": memoryClockBinding(), "scopes": object{"test": "v1"}}}})
 		read := f.wsCommand("conversation.item.create")["item"].(object)
 		if !strings.Contains(read["output"].(string), "01:01:01") {
 			t.Fatal(read)
