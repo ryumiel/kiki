@@ -426,7 +426,6 @@ impl WorldModel {
                 .limitations
                 .push("Some requested references are missing or unavailable".into());
         }
-        evidence.verified_empty = all_current && (ids.is_empty() || matched_ids == ids.len());
         let (ownship_data, ownship_expired) = self.ownship_context_qualified();
         let ownship = ownship_data["ownship"]["position"]
             .is_object()
@@ -490,6 +489,10 @@ impl WorldModel {
             }
         }
         result.omitted_count = result.omitted_count.min(9_007_199_254_740_991);
+        evidence.verified_empty = all_current
+            && (ids.is_empty() || matched_ids == ids.len())
+            && references.is_empty()
+            && result.omitted_count == 0;
         let rows = result
             .data
             .as_ref()
@@ -1036,10 +1039,37 @@ mod tests {
             .collect();
         let id = data.references[0].id.clone();
         assert!(model.update_navigation_references(data, "registration"));
-        let result = model.navigation_query("references", &[id], "\u{0001}".repeat(128));
+        let result = model.navigation_query(
+            "references",
+            std::slice::from_ref(&id),
+            "\u{0001}".repeat(128),
+        );
         assert_eq!(rows(&result), 0);
         assert_eq!(result.status, "partial");
         assert_eq!(result.omitted_count, 1);
         assert!(serde_json::to_vec(&result).unwrap().len() <= 8192);
+        model.update_from_associated_lua(&LuaSnapshot {
+            ownship_position: Some(OwnshipPosition {
+                latitude_deg: 0.0,
+                longitude_deg: 0.0,
+                altitude_m: None,
+            }),
+            ..Default::default()
+        });
+        let (geometry, evidence) = model.navigation_query_qualified(
+            "relative_geometry",
+            std::slice::from_ref(&id),
+            "\u{0001}".repeat(128),
+        );
+        assert_eq!(rows(&geometry), 0);
+        assert_eq!(geometry.omitted_count, 1);
+        assert_eq!(geometry.status, "partial");
+        assert!(geometry.data.as_ref().unwrap()["ownship"]["position"].is_object());
+        assert!(!evidence.verified_empty);
+        let legacy = model.navigation_query("relative_geometry", &[id], "\u{0001}".repeat(128));
+        assert_eq!(
+            serde_json::to_value(geometry).unwrap(),
+            serde_json::to_value(legacy).unwrap()
+        );
     }
 }

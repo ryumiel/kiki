@@ -340,6 +340,7 @@ mod tests {
         );
         geometry.data.as_mut().unwrap()["ownship"] =
             json!({"position":{"latitude_deg":0.0,"longitude_deg":0.0}});
+        geometry.omitted_count = 1;
         let output = super::page(
             geometry,
             &json!({"select":"relative_geometry"}),
@@ -351,6 +352,7 @@ mod tests {
         assert!(output["data"]["ownship"]["position"].is_object());
         assert!(output["data"].get("references").is_none());
         assert!(output["data"].get("geometry").is_none());
+        assert_eq!(output["data"]["omitted_count"], 1);
     }
 
     #[test]
