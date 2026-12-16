@@ -98,7 +98,7 @@ type serviceConfig struct {
 	relayPayload             relayPayloadPolicy
 	application              func(*voiceOperation) OperationApplication
 	coreRelayGrant           func(capabilityEnrollment) (coreRelayGrant, bool)
-	mapMissionClock          func(worldmodel.Scope) *worldmodel.ClockMapping
+	mapMissionClock          func(worldmodel.Scope) missionClockReader
 }
 
 // Lifecycle coordinates managed attachment admission with the host Stop fence.

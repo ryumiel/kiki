@@ -220,13 +220,15 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	if len(readRetirement) != 0 {
 		stage = readRetirement[0]
 	}
-	revoke := stage == "mapped_local_revoke"
+	retireAttachment := stage == "mapped_local_detach"
+	revoke := stage == "mapped_local_revoke" || retireAttachment
+	supervisedClock := stage == "mapped_local_supervised" || stage == "mapped_gap_supervised"
 	var grantRetired, armed atomic.Bool
 	writeDone := make(chan struct{}, 1)
 	mapped := strings.HasPrefix(stage, "mapped_")
 	grok := strings.HasSuffix(stage, "_grok")
 	local := strings.HasPrefix(stage, "mapped_local")
-	withSnapshot := local || stage == "mapped_unmapped"
+	withSnapshot := local || stage == "mapped_unmapped" || stage == "mapped_uncertain_midnight"
 	observed := stage == "observed_core" || mapped
 	live := !mapped && observed && os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY") != ""
 	supervisedReceipt := stage == "supervised_receipt"
@@ -238,6 +240,7 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	t.Cleanup(releaseWriter)
 	retired, completion, lateTerminal := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
 	var transport realtimeTestTransport
+	transport.ownedProvider = supervisedClock
 	var gate *relayCreateGate
 	if stage == "outage_before_audio" || stage == "mission_end_with_queued_audio" {
 		gate = &relayCreateGate{entered: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{})}
@@ -251,12 +254,12 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 					return bytes.Contains(frame, []byte(`"type":"status"`)) && bytes.Contains(frame, []byte(`"reason":"output_active"`))
 				}}
 		}
-		if supervisedReceipt {
+		if supervisedReceipt || supervisedClock {
 			return supervisedRelayFixtureListener{Listener: ln, ctx: t.Context()}
 		}
 		capabilities := &capabilityFixtureListener{Listener: ln}
 		if revoke {
-			return clockGrantListener{capabilities, &grantRetired}
+			return clockGrantListener{capabilities, &grantRetired, retireAttachment}
 		}
 		if tool == savedProgramToolName {
 			return savedProgramSettingsListener{capabilities, false}
@@ -265,15 +268,20 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	}
 	configure := func(c *serviceConfig) {
 		c.clientPolicy = live
-		if local {
-			// This replay supplies an exact producer mapping before delivery.
+		if local || stage == "mapped_uncertain_midnight" {
+			// Replay the same capture and invocation instant. Only uncertainty changes.
+			var uncertainty time.Duration
+			if stage == "mapped_uncertain_midnight" {
+				uncertainty = time.Millisecond
+			}
 			observed := time.Now()
 			var at uint64
 			if sample != nil {
 				at = uint64(sample["rows"].([]any)[0].([]any)[3].(float64))
 			}
-			c.mapMissionClock = func(scope worldmodel.Scope) *worldmodel.ClockMapping {
-				return &worldmodel.ClockMapping{Scope: scope, AtMS: at, Observed: observed}
+			c.mapMissionClock = func(scope worldmodel.Scope) missionClockReader {
+				mapping := &worldmodel.ClockMapping{Scope: scope, AtMS: at, Observed: observed, Uncertainty: uncertainty}
+				return func() (time.Time, *worldmodel.ClockMapping) { return observed, mapping }
 			}
 		}
 		if gate != nil {
@@ -320,7 +328,7 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 					}
 				}
 			}
-		} else if !supervisedReceipt {
+		} else if !supervisedReceipt && !supervisedClock {
 			c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
 				return coreRelayGrant{coreRef: fixtureCoreRef, name: "Isolated Core"}, e.device == ([16]byte{1})
 			}
@@ -782,7 +790,7 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 				if !reflect.DeepEqual(result["data"], replay.Clock) || result["intent"] != clockQuery {
 					t.Fatal(result)
 				}
-				if grok || !local || sample != nil {
+				if grok || !local || sample != nil || supervisedClock {
 					return
 				}
 			}

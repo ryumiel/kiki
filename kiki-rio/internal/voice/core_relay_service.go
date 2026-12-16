@@ -39,10 +39,11 @@ func (proof *relayProofNode) matches(binding relayAdmission, validity map[string
 }
 
 type attachedCoreRelay struct {
-	world *worldmodel.Store
+	source net.Conn
+	world  *worldmodel.Store
 	// Only a trusted monotonic mapping can enable projection. Live sockets
 	// currently provide none. Receipt time is not an observation instant.
-	clockMapping            *worldmodel.ClockMapping
+	clockMapping            missionClockReader
 	payload                 relayPayloadPolicy
 	grant                   coreRelayGrant
 	binding                 activityCoreBinding
@@ -162,7 +163,7 @@ func (s *voiceService) admitCoreRelay(p *voiceAttachment) {
 			s.detachCoreRelay(other)
 		}
 	}
-	relay := &attachedCoreRelay{payload: s.config.relayPayload, grant: grant, binding: binding, calls: make(map[coreRelayCallRef]relayCompletion), revoked: revoked, admit: admit, retired: retired}
+	relay := &attachedCoreRelay{source: p.conn, payload: s.config.relayPayload, grant: grant, binding: binding, calls: make(map[coreRelayCallRef]relayCompletion), revoked: revoked, admit: admit, retired: retired}
 	relay.state = newCoreRelayState(newConversationID(), func(settlement coreRelaySettlement) {
 		result := "rejected"
 		if settlement.unknown {
@@ -487,7 +488,12 @@ func (s *voiceService) invokeSelectedCore(bound *attachedCoreRelay, publication 
 					!primitive && validCoreArguments(shape, args)
 				if tool["name"] == name && descriptor["readOnly"] == readOnly && valid {
 					if readOnly && descriptor["id"] == clockQuery && len(args) == 0 && (s.generation == nil || !s.generation.publishedActionSettled) {
-						if output := relay.localClock(descriptor, time.Now(), relay.clockMapping, 1); output != nil {
+						var now time.Time
+						var mapping *worldmodel.ClockMapping
+						if relay.clockMapping != nil {
+							now, mapping = relay.clockMapping()
+						}
+						if output := relay.localClock(descriptor, now, mapping, 1); output != nil {
 							if !p.relayAccess() {
 								return false
 							}

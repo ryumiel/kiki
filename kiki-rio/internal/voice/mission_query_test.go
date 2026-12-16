@@ -46,7 +46,8 @@ func clockFixture(t *testing.T) (object, object) {
 
 type clockGrantListener struct {
 	net.Listener
-	retired *atomic.Bool
+	retired    *atomic.Bool
+	attachment bool
 }
 
 func (l clockGrantListener) Accept() (net.Conn, error) {
@@ -54,20 +55,34 @@ func (l clockGrantListener) Accept() (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return clockGrantConn{c.(capabilityFixtureConn), l.retired}, nil
+	return clockGrantConn{c.(capabilityFixtureConn), l.retired, l.attachment}, nil
 }
 
 type clockGrantConn struct {
 	capabilityFixtureConn
-	retired *atomic.Bool
+	retired    *atomic.Bool
+	attachment bool
 }
+
+func (c clockGrantConn) PairingRevoked() bool         { return c.attachment && c.retired.Load() }
+func (c clockGrantConn) ClaimPairingAttachment() bool { return true }
+func (c clockGrantConn) PairingAttachmentRetired()    {}
 
 // The Core grant is separate from pilot enrollment. Hold back its notification
 // so the test cannot pass merely because the voice loop has detached the peer.
 func (c clockGrantConn) ClaimCoreRelay() (string, string, <-chan struct{}, func(func() bool) bool, func()) {
 	return fixtureCoreRef, "Isolated Core", nil, func(begin func() bool) bool {
-		return !c.retired.Load() && begin()
+		return (c.attachment || !c.retired.Load()) && begin()
 	}, nil
+}
+
+func TestMappedClockSupervised(t *testing.T) {
+	for _, stage := range []string{"mapped_local_supervised", "mapped_gap_supervised"} {
+		t.Run(stage, func(t *testing.T) { testSelectedActivityTool(t, "current_mission_clock", stage) })
+	}
+}
+func TestMappedClockAttachmentAtWrite(t *testing.T) {
+	testSelectedActivityTool(t, "current_mission_clock", "mapped_local_detach")
 }
 
 func TestMappedClockGrantAtWrite(t *testing.T) {
@@ -81,11 +96,21 @@ func TestMappedClockNativeCases(t *testing.T) {
 	}
 	core := openRustReplay(t, binary, "protected_rio_transport::verified_core_relay::tests::replay_integration_condition_alert")
 	core.send(object{"world": true, "query_cases": true, "conversation_id": "clock"})
-	for i := 0; i < 8; i++ {
+	for i := 0; i < 10; i++ {
 		sample := core.read("clock_case")
 		sample["peer"] = core
 		if sample["direct"] == nil || sample["proof"] == nil {
 			t.Fatal(sample)
+		}
+		if i >= 8 {
+			zone := []string{"local", "zulu"}[i-8]
+			if sample["direct"].(object)["data"].(object)[zone] != "00:00:00" {
+				t.Fatal(sample)
+			}
+			for _, stage := range []string{"mapped_local_midnight", "mapped_uncertain_midnight"} {
+				t.Run(zone+"_"+stage, func(t *testing.T) { testClockActivity(t, "current_mission_clock", sample, stage) })
+			}
+			continue
 		}
 		for _, stage := range []string{"mapped_local_native", "mapped_gap_native"} {
 			t.Run(stage, func(t *testing.T) { testClockActivity(t, "current_mission_clock", sample, stage) })
@@ -342,13 +367,13 @@ func TestMappedClockDispatch(t *testing.T) {
 				wantCalls, wantLocal = 1, 0
 			case "silent":
 				m.Observed = time.Now().Add(-3 * time.Second)
-				r.clockMapping = m
+				r.clockMapping = func() (time.Time, *worldmodel.ClockMapping) { return time.Now(), m }
 				wantCalls, wantLocal = 1, 0
 			case "unmapped":
 				wantCalls, wantLocal = 1, 0
 			case "local":
 				m.Observed = time.Now()
-				r.clockMapping = m
+				r.clockMapping = func() (time.Time, *worldmodel.ClockMapping) { return time.Now(), m }
 			case "after-action":
 				s.generation = &generation{publishedActionSettled: true}
 				wantCalls, wantLocal = 1, 0
@@ -356,7 +381,7 @@ func TestMappedClockDispatch(t *testing.T) {
 				wantCalls, wantLocal = 1, 0
 			case "projection":
 				m.Observed = time.Now().Add(-time.Second)
-				r.clockMapping = m
+				r.clockMapping = func() (time.Time, *worldmodel.ClockMapping) { return time.Now(), m }
 			}
 			completions := 0
 			accepted := s.invokeSelectedCore(r, id, clockQuery, args, true, func(status string, output object) {

@@ -10,8 +10,30 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 )
 
+// A trusted clock binds the invocation instant and observation to one time domain.
+type missionClockReader func() (time.Time, *worldmodel.ClockMapping)
+
 const clockQuery = "query_mission_time"
 const clockPrefix = clockQuery + "."
+
+// A supervised provider already arbitrates writes on its own transport.
+// Reentering its grant would lock the same mutex twice. For a separate
+// source, retain its exact connection as well as its enrollment grant.
+func (r *attachedCoreRelay) clockResultGate(owner *integrationDCSConn) func(func() bool) bool {
+	source, admit, revoked, enrollment := r.source, r.admit, r.revoked, r.binding.enrollment
+	if owner != nil && supervisedVoiceOwner(source) == owner {
+		return nil
+	}
+	return func(write func() bool) bool {
+		release := func() bool {
+			return !pairingRevoked(source) && !relayRevoked(revoked) && !relayRevoked(enrollment) && write()
+		}
+		if admit == nil {
+			return release()
+		}
+		return admit(release)
+	}
+}
 
 // Registration declares one closed, read-only projection. A tool alias never
 // selects a field. Only the capability id from this publication can do that.

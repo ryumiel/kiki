@@ -53,6 +53,7 @@ func newRealtimeFixtureWithConfig(t *testing.T, wrap func(net.Listener) net.List
 
 type realtimeTestTransport struct {
 	fixtureOrigin string
+	ownedProvider bool
 	eventDriven   bool // Keep the transport alive until the test cancels it.
 	tls           bool
 	timeout       time.Duration
@@ -117,7 +118,11 @@ func newRealtimeTransportFixture(t *testing.T, wrap func(net.Listener) net.Liste
 		t.Cleanup(rt.CloseIdleConnections)
 	}
 	connect := func(ctx context.Context, _ object) (*websocket.Conn, error) {
-		ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(httpServer.URL, "http"), &websocket.DialOptions{HTTPClient: client})
+		dialClient := client
+		if transport.ownedProvider {
+			dialClient = providerUpgradeClient(ctx, client)
+		}
+		ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(httpServer.URL, "http"), &websocket.DialOptions{HTTPClient: dialClient})
 		if err == nil && afterDial != nil {
 			afterDial()
 		}

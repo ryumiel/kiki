@@ -269,7 +269,7 @@ func (s *voiceService) applyDCSToolResult(event dcsToolResult) {
 		}
 		var admitClock func(func() bool) bool
 		if published != nil && published.device == nil && published.descriptor["id"] == clockQuery && g.activityCore != nil && event.result["data"] != nil {
-			admitClock = g.activityCore.admit
+			admitClock = g.activityCore.clockResultGate(supervisedVoiceOwner(op.origin.conn))
 		}
 		op.writes <- providerAction{
 			admitClockResult: admitClock,

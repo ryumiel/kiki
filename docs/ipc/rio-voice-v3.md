@@ -1496,8 +1496,10 @@ original call ID, trace and transport outcome separately from R. Direct
 HTTP returns R. For an observed read the transport carries R in its data
 slot beside observation. Build that same pair internally for local
 completion. Validate context_scope_id, dependency tokens and prior proofs
-against current validity before releasing R. The provider writer serializes
-the mission-time result write with revocation of the selected Core grant.
+against current validity before releasing R. When the supervised Core also owns
+the provider connection, the transport checks that owner at write time.
+For a separate Core, the writer checks the original attachment and its
+enrollment under the selected grant before releasing mission time.
 A live pilot connection alone cannot authorize release. Never fabricate a proof from
 a field value. Consume the observation wrapper once and put R directly in
 the existing tool outcome's data slot. Consumers read R.status and R.data

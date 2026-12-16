@@ -175,7 +175,8 @@ pub(super) fn replay_queries(
         provider: "p".into(),
         publication: "1".into(),
     };
-    for row in cases {
+    let midnight = [1800.,12600.].map(|elapsed|json!({"elapsed":elapsed,"date":"2024-12-31","local_start":84600,"offset":10800,"rate":1.0}));
+    for row in cases.into_iter().chain(midnight) {
         let mut world = WorldModel::default();
         world.producer_context_enabled = true;
         world.context.active("mission", Some("seat"));
@@ -195,11 +196,13 @@ pub(super) fn replay_queries(
                     (d.year(), d.month(), d.day())
                 }),
                 local_minus_utc_s: row["offset"].as_i64().map(|v| v as i32),
-                ..Default::default()
+                rate: row["rate"].as_f64(),
             },
         );
         let direct = crate::core_tools::run_read(runtime, &world, &request).unwrap();
-        assert_eq!(direct, row["result"]);
+        if let Some(expected) = row.get("result") {
+            assert_eq!(&direct, expected);
+        }
         let validity = serde_json::to_value(world.context_snapshot().observation_validity).unwrap();
         let mut publisher = Publisher::new("r".into(), Some(10.)).unwrap();
         publisher.mapped_clock = true;
