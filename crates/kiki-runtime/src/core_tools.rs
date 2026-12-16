@@ -1216,6 +1216,71 @@ mod tests {
     }
 
     #[test]
+    fn flight_radio_frequency_validity_retires_actual_read_proof() {
+        use kiki_core::context_v2::ControlValue;
+        use kiki_core::world_model_types::SOURCE_DCS_LUA;
+        let mut world = kiki_api::world_model::WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        world.update_from_telemetry(&std::collections::HashMap::from([(
+            "PLT_GUN_RATE_HIGH".into(),
+            ControlValue::Bool(true),
+        )]));
+        let lua = &mut world.snapshot_v2.lua;
+        lua.altitude_ft = Some(1.0);
+        lua.ias_kts = Some(2.0);
+        lua.fuel_internal_kg = Some(3.0);
+        lua.fuel_external_kg = Some(4.0);
+        lua.magnetic_heading_deg = Some(5.0);
+        let source = world.sources.get_mut(SOURCE_DCS_LUA).unwrap();
+        source.connected = true;
+        source.stale = false;
+        source.last_seen_at = Some(std::time::Instant::now());
+        let mut capture = kiki_core::comms::VaicomSnapshot {
+            radios_observed: true,
+            radios: vec![kiki_core::comms::CommsRadio {
+                name: "UHF".into(),
+                frequency_mhz: 250.0,
+                modulation: None,
+                volume: None,
+                guard: None,
+                intercom: None,
+                device_id: None,
+            }],
+            ..Default::default()
+        };
+        capture.player.airborne = Some(false);
+        world.update_from_vaicom(&capture);
+        let (commands, _) = mpsc::channel(4);
+        let (overlay, _) = broadcast::channel(4);
+        let runtime = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        let request = json!({"capability_id":"query_flight_state","read_only":true,"arguments":{}});
+        let read = |world: &kiki_api::world_model::WorldModel| {
+            run_observed_read_with_validity(&runtime, world, &request).unwrap()
+        };
+        let current = read(&world);
+        assert_eq!(current["data"]["status"], "current");
+        capture.radios[0].frequency_mhz = 0.0;
+        world.update_from_vaicom(&capture);
+        let partial = read(&world);
+        assert_eq!(partial["data"]["status"], "partial");
+        assert!(partial["data"]["data"]["readings"]["radios"][0]
+            .get("frequency_mhz")
+            .is_none());
+        assert_ne!(
+            current["observation"]["scopes"]["flight_fields"],
+            partial["observation"]["scopes"]["flight_fields"]
+        );
+        capture.radios[0].frequency_mhz = 250.0;
+        world.update_from_vaicom(&capture);
+        let recovered = read(&world);
+        assert_eq!(recovered["data"]["status"], "current");
+        assert_ne!(
+            partial["observation"]["scopes"]["flight_fields"],
+            recovered["observation"]["scopes"]["flight_fields"]
+        );
+    }
+
+    #[test]
     fn flight_expiry_requires_observed_fields() {
         use kiki_core::world_model_types::{SOURCE_DCS_BIOS, SOURCE_DCS_LUA, SOURCE_VAICOM_STATE};
         let mut world = kiki_api::world_model::WorldModel::default();

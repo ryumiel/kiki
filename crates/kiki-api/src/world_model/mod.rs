@@ -122,7 +122,7 @@ impl Default for WorldModel {
         sources.insert(SOURCE_VAICOM_STATE.to_string(), SourceStatus::default());
         sources.insert(SOURCE_VAICOM_EVENTS.to_string(), SourceStatus::default());
 
-        Self {
+        let world = Self {
             context: Default::default(),
             observations: Default::default(),
             radio_history: Default::default(),
@@ -163,7 +163,9 @@ impl Default for WorldModel {
             revision: 0,
             last_updated: Instant::now(),
             aircraft_definition: None,
-        }
+        };
+        world.profile_validity_token();
+        world
     }
 }
 
@@ -339,12 +341,15 @@ impl WorldModel {
         if self.producer_context_enabled {
             return;
         }
+        let qualified_gauges = self.snapshot_v2.gauges.unavailable_reason.is_none();
         self.snapshot_v2
             .gauges
             .invalidate("Telemetry update did not include reconstructed readings");
         self.update_bios_sections(bios_map);
         self.touch_source(SOURCE_DCS_BIOS);
-        self.profile_validity_token();
+        if qualified_gauges {
+            self.profile_validity_token();
+        }
         self.flight_extra_validity_token();
         self.bump_revision();
     }
@@ -395,9 +400,12 @@ impl WorldModel {
         bios_map: &HashMap<String, ControlValue>,
         gauges: kiki_core::gauges::GaugeSnapshot,
     ) {
+        let gauges_changed = self.snapshot_v2.gauges != gauges;
         self.snapshot_v2.gauges = gauges;
         self.update_bios_sections(bios_map);
-        self.profile_validity_token();
+        if gauges_changed {
+            self.profile_validity_token();
+        }
         self.flight_extra_validity_token();
         self.bump_revision();
     }
@@ -411,10 +419,13 @@ impl WorldModel {
             && self.snapshot_v2.gauges.unavailable_reason.as_deref()
                 != Some("DCS-BIOS stream is stale")
         {
+            let qualified_gauges = self.snapshot_v2.gauges.unavailable_reason.is_none();
             self.snapshot_v2
                 .gauges
                 .invalidate("DCS-BIOS stream is stale");
-            self.profile_validity_token();
+            if qualified_gauges {
+                self.profile_validity_token();
+            }
             if self
                 .snapshot_v2
                 .gauges
@@ -524,17 +535,21 @@ impl WorldModel {
         }
         // Lua may arrive between BIOS timeout ticks; expired flap evidence must
         // be withdrawn before deriving phase from the merged snapshot.
+        let mut gauge_qualification_changed = false;
         if self
             .sources
             .get(SOURCE_DCS_BIOS)
             .is_none_or(|source| source.realtime_stale())
         {
+            gauge_qualification_changed = self.snapshot_v2.gauges.unavailable_reason.is_none();
             self.snapshot_v2
                 .gauges
                 .invalidate("DCS-BIOS stream is stale");
         }
         self.merge_lua(lua);
-        self.profile_validity_token();
+        if gauge_qualification_changed {
+            self.profile_validity_token();
+        }
         // A complete capture replaces these independent facts, including an
         // unavailable accessor. Compatibility telemetry cannot authorize them.
         let (position, heading) = if associated {
@@ -726,8 +741,9 @@ impl WorldModel {
         };
 
         self.comms = Some(comms);
-        self.profile_validity_token();
-        self.flight_extra_validity_token();
+        if !same_aircraft {
+            self.profile_validity_token();
+        }
         self.aircraft_definition = aircraft_definition;
         let at = self.touch_source(SOURCE_VAICOM_STATE);
         let elapsed = at.duration_since(*self.sampling_started.get_or_insert(at));
@@ -735,6 +751,7 @@ impl WorldModel {
             (snapshot.radios_observed || !snapshot.radios.is_empty()).then_some(()),
             elapsed,
         );
+        self.flight_extra_validity_token();
         self.set_stale_threshold(SOURCE_VAICOM_STATE, VAICOM_STALE_AFTER_SECS);
         self.bump_revision();
         self.publish_committed_radio();
@@ -878,6 +895,8 @@ impl WorldModel {
     /// Called in the same write critical section as the reducer transition.
     /// Retain discussion/radio transcripts across player-only invalidation.
     pub fn withdraw_context(&mut self, mission_changed: bool) {
+        let profile_changed =
+            self.current_aircraft_id.is_some() || self.snapshot_v2.gauges != Default::default();
         self.withdraw_f14_navigation(mission_changed);
         self.radio_list = Observed::default();
         self.f14_display = Default::default();
@@ -927,7 +946,9 @@ impl WorldModel {
             source.stale = true;
             source.last_seen_at = None;
         }
-        self.profile_validity_token();
+        if profile_changed {
+            self.profile_validity_token();
+        }
         self.flight_extra_validity_token();
         self.bump_revision();
     }
@@ -1016,6 +1037,13 @@ impl WorldModel {
             .and_then(|c| c.player.airborne)
             .is_some()
             .hash(&mut hash);
+        if let Some(radios) = self.observed_radios() {
+            radios.len().min(8).hash(&mut hash);
+            (radios.len() > 8).hash(&mut hash);
+            for radio in radios.iter().take(8) {
+                (radio.frequency_mhz.is_finite() && radio.frequency_mhz > 0.0).hash(&mut hash);
+            }
+        }
         self.domain_validity_token("flight_fields", hash.finish())
     }
 
@@ -1084,7 +1112,15 @@ impl WorldModel {
                 self.flight_extra_validity_token()
             ),
         );
-        tokens.insert("profile".into(), self.profile_validity_token());
+        tokens.insert(
+            "profile".into(),
+            self.domain_validity
+                .lock()
+                .expect("domain validity")
+                .get("profile")
+                .map_or(0, |entry| entry.1)
+                .to_string(),
+        );
         // Only include domain state which changes validity or identifies the
         // displayed selection. Sample timestamps and moving aircraft values do
         // not revoke an otherwise usable point-in-time answer.
@@ -1226,8 +1262,15 @@ impl WorldModel {
         &mut self,
         catalog: Option<std::sync::Arc<kiki_core::cockpit_metadata::CockpitCatalog>>,
     ) {
+        let changed = match (&self.context_catalog, &catalog) {
+            (Some(old), Some(new)) => !std::sync::Arc::ptr_eq(old, new),
+            (None, None) => false,
+            _ => true,
+        };
         self.context_catalog = catalog;
-        self.profile_validity_token();
+        if changed {
+            self.profile_validity_token();
+        }
     }
 
     pub fn query_cockpit(
@@ -1834,6 +1877,49 @@ mod tests {
             presets: None,
             aircraft_id: None,
         }
+    }
+
+    #[test]
+    fn radio_frequency_proof_tracks_published_leaf_validity_without_value_churn() {
+        let mut world = WorldModel::default();
+        let mut capture = sample_snapshot();
+        world.update_from_vaicom(&capture);
+        let first = world.context_snapshot().observation_validity;
+        capture.radios[0].frequency_mhz = 250.0;
+        world.update_from_vaicom(&capture);
+        let moved = world.context_snapshot().observation_validity;
+        assert_eq!(first["flight_fields"], moved["flight_fields"]);
+        capture.radios[0].frequency_mhz = 0.0;
+        world.update_from_vaicom(&capture);
+        let invalid = world.context_snapshot().observation_validity;
+        assert_ne!(moved["flight_fields"], invalid["flight_fields"]);
+        assert_eq!(moved["profile"], invalid["profile"]);
+        capture.radios[0].frequency_mhz = 250.0;
+        world.update_from_vaicom(&capture);
+        let recovered = world.context_snapshot().observation_validity;
+        capture.radios[0].frequency_mhz = 0.0;
+        world.update_from_vaicom(&capture);
+        capture.radios[0].frequency_mhz = 250.0;
+        world.update_from_vaicom(&capture);
+        assert_ne!(
+            recovered["flight_fields"],
+            world.context_snapshot().observation_validity["flight_fields"]
+        );
+        capture.radios = vec![capture.radios[0].clone(); 9];
+        world.update_from_vaicom(&capture);
+        let overflow = world.context_snapshot().observation_validity;
+        capture.radios[8].frequency_mhz = 0.0;
+        world.update_from_vaicom(&capture);
+        assert_eq!(
+            overflow["flight_fields"],
+            world.context_snapshot().observation_validity["flight_fields"]
+        );
+        capture.radios.pop();
+        world.update_from_vaicom(&capture);
+        assert_ne!(
+            overflow["flight_fields"],
+            world.context_snapshot().observation_validity["flight_fields"]
+        );
     }
 
     fn sample_event() -> TransmissionEvent {
