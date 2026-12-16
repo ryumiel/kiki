@@ -199,6 +199,7 @@ pub(super) fn connect_error(error: PairingError) -> ProtectedRioConnectError {
 pub(super) struct IntegrationRioTls {
     socket: Option<TcpStream>,
     tls: ClientConnection,
+    submitted: u64,
     settings_identity: Option<String>,
     prefix: Cursor<Vec<u8>>,
     alpn: ProtectedRioAlpn,
@@ -234,6 +235,7 @@ impl IntegrationRioTls {
         Ok(Self {
             socket: Some(TcpStream::from_std(socket)?),
             tls,
+            submitted: 0,
             settings_identity,
             prefix: Cursor::new(prefix),
             alpn,
@@ -328,11 +330,19 @@ impl ProtectedRioIo for IntegrationRioTls {
         Ok(count)
     }
 
+    fn submitted_bytes(&self) -> u64 {
+        self.submitted
+    }
+
     fn try_flush_tls(&mut self) -> io::Result<()> {
         let socket = self.socket.as_ref().ok_or(io::ErrorKind::NotConnected)?;
         self.tls.writer().flush()?;
-        if self.tls.wants_write() && self.tls.write_tls(&mut WriteSocket(socket))? == 0 {
-            return Err(io::ErrorKind::WriteZero.into());
+        if self.tls.wants_write() {
+            let count = self.tls.write_tls(&mut WriteSocket(socket))?;
+            if count == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            self.submitted = self.submitted.saturating_add(count as u64);
         }
         if self.tls.wants_write() {
             return Err(io::ErrorKind::WouldBlock.into());
