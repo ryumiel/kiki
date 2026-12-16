@@ -69,7 +69,7 @@ func (op *voiceOperation) finishApplicationTool(call *ApplicationCall) {
 // The service loop calls this after handling every event.
 func (s *voiceService) advanceTimerSpeech() {
 	op, p := s.operation, s.current
-	if op == nil || p == nil || len(op.pendingTimerSpeech) == 0 ||
+	if op == nil || p == nil ||
 		!p.ready || p.output != 0 || p.input != 0 || s.input != nil || s.admissionBlocked() ||
 		op.interrupt.waiting != nil || len(op.interrupt.writes) != 0 ||
 		(op.interrupt.current != nil && !op.interrupt.current.resolved) {
@@ -77,6 +77,14 @@ func (s *voiceService) advanceTimerSpeech() {
 	}
 	_, ok := op.provider.(*realtimeProvider)
 	if !ok {
+		return
+	}
+	if len(op.pendingTimerSpeech) == 0 {
+		if c := op.watches; c != nil && c.ready {
+			if notice, ok := c.evaluator.Next(c.scope); ok {
+				s.announceTimerSpeech(p, op, notice.Text, nil)
+			}
+		}
 		return
 	}
 	e := op.pendingTimerSpeech[0]
@@ -95,10 +103,13 @@ func (s *voiceService) advanceTimerSpeech() {
 		text = op.application.NoticeSpeech(e.kind, e.timerID, text)
 	}
 
+	s.announceTimerSpeech(p, op, text, e.relayNotice)
+}
+func (s *voiceService) announceTimerSpeech(p *voiceAttachment, op *voiceOperation, text string, notice *relayNotice) {
 	s.nextToken++
 	g := s.reserveGeneration(s.nextToken, p)
-	if e.relayNotice != nil {
-		relay := e.relayNotice.peer.coreRelay
+	if notice != nil {
+		relay := notice.peer.coreRelay
 		g.coreRelaySpeech = coreRelayReadSpeech{relay: relay, publication: relay.noticeScope.publication}
 	}
 	if g.createDispatch == nil {

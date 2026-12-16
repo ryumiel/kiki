@@ -27,6 +27,7 @@ func TestIntegrationFlightNotePaginationNativeReplay(t *testing.T) {
 
 func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	t.Helper()
+	condition := kind == "condition"
 	timer, notes := kind == "timer", kind == "notes"
 	binary := os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY")
 	if binary == "" {
@@ -53,7 +54,7 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
 	features := []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature, clientActivityFeature,
 		coreActivityFeature, coreRelayNoticeFeature}
-	features = append(features, coreRelayRecordsFeature)
+	features = append(features, coreRelayRecordsFeature, worldFeature)
 	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": features})
 	hello := p.read("hello_reply")
 	if features := hello["optional_features"].([]any); !slices.Contains(features, coreRelayNoticeFeature) || !slices.Contains(features, coreRelayRecordsFeature) {
@@ -103,6 +104,9 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 		t.Fatal(scope)
 	}
 	core.send(scope)
+	if condition {
+		p.send(core.read(worldSnapshot))
+	}
 
 	expectSharedEvent(p, "conversation_event", initial, "1", "state")
 	f.watch(f.peers)
@@ -117,17 +121,22 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	f.provider(f.committed("fixture-pilot"))
 	p.reply(7)
 	response := f.wsCommand("response.create")["response"].(object)
+	counts := map[string]int{}
 	name, noteOffers := "", 0
 	for _, raw := range response["tools"].([]any) {
 		tool := raw.(object)
+		counts[tool["name"].(string)]++
 		switch {
 		case notes && tool["name"] == "list_flight_notes", timer && tool["name"] == "start_mission_timer":
 			name = tool["name"].(string)
-		case !timer && !notes && strings.HasPrefix(tool["description"].(string), "Set a condition alert."):
+		case condition && tool["name"] == "set_condition_alert":
 			name = tool["name"].(string)
 		case tool["name"] == "save_flight_note":
 			noteOffers++
 		}
+	}
+	if condition && (counts["set_condition_alert"] != 1 || counts["cancel_condition_alert"] != 1) {
+		t.Fatal(counts)
 	}
 	if name == "" || noteOffers != 1 {
 		t.Fatal("expected one Integration tool of each kind", response)
@@ -143,12 +152,14 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	f.provider(object{"type": "response.done", "response": object{"id": "condition-start", "status": "completed",
 		"output": []object{{"type": "function_call", "id": "tool-item", "call_id": "tool-call", "status": "completed",
 			"name": name, "arguments": arguments}}}})
-	call := fixtureReadUntil(p, "core_relay_invoke", nil)
-	if call["scope_id"] != scope["scope_id"] {
-		t.Fatal(call)
+	if !condition {
+		call := fixtureReadUntil(p, "core_relay_invoke", nil)
+		if call["scope_id"] != scope["scope_id"] {
+			t.Fatal(call)
+		}
+		core.send(call)
+		p.send(core.read(coreRelayResult))
 	}
-	core.send(call)
-	p.send(core.read(coreRelayResult))
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	var result object
 	if err := json.Unmarshal([]byte(item["output"].(string)), &result); err != nil {
@@ -159,23 +170,42 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 		checkNoteContinuation(t, f, p, core, scope, data)
 		return
 	}
-	if timer && data["outcome"] != "executed" || !timer && data["result"] != "ok" {
+	if timer && data["outcome"] != "executed" || condition && (result["result"] != "ok" || result["alert_id"] == nil) {
 		t.Fatal("native tool did not register", result)
 	}
 	followup := f.wsCommand("response.create")["response"].(object)
 	f.provider(object{"type": "response.created", "response": object{"id": "condition-result", "metadata": followup["metadata"]}})
 	f.provider(object{"type": "response.done", "response": object{"id": "condition-result", "status": "completed", "output": []object{}}})
 
-	core.send(object{"step": "cross_threshold"})
-	notice := core.read(coreRelayNotice)
-	p.send(notice)
-	status := fixtureReadUntil(p, "core_relay_notice_status", nil)
-	if status["status"] != "selected" || status["scope_id"] != scope["scope_id"] {
-		t.Fatal(status)
+	if condition {
+		p.status(op, false, false)
+		heartbeat(p)
+		f.wsBarrier()
+		f.noCreate()
+		requestTurn(p, op, 8, 2, false)
 	}
-	core.send(status)
+	core.send(object{"step": "cross_threshold"})
+	var delta object
+	if condition {
+		delta = core.read(worldDelta)
+		p.send(delta)
+		heartbeat(p)
+		f.wsBarrier()
+		f.noCreate()
+		abortInput(p, op, 9, 2)
+		p.reply(9)
+		p.status(op, false, false)
+	} else {
+		notice := core.read(coreRelayNotice)
+		p.send(notice)
+		status := fixtureReadUntil(p, "core_relay_notice_status", nil)
+		if status["status"] != "selected" || status["scope_id"] != scope["scope_id"] {
+			t.Fatal(status)
+		}
+		core.send(status)
+	}
 	response = f.wsCommand("response.create")["response"].(object)
-	expected := "Estimated time to Checkpoint is about 4.0 minutes."
+	expected := "Estimated time to Checkpoint was 240 seconds."
 	if timer {
 		expected = "Your mission timer is complete. fixture reminder"
 	}
@@ -187,11 +217,25 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	f.provider(responsePartDone("condition-notice"))
 	f.provider(responseTerminal("condition-notice"))
 	fixturePlayback(p, op)
-	p.send(object{"type": activityRequest, "request_id": 8, "conversation_id": initial["conversation_id"],
+	if condition {
+		p.send(delta)
+		heartbeat(p)
+		f.wsBarrier()
+		f.noCreate()
+	}
+	p.send(object{"type": activityRequest, "request_id": 10, "conversation_id": initial["conversation_id"],
 		"activity": "dcs", "op": "end", "activity_revision": revision["activity_revision"]})
 	retired := fixtureReadUntil(p, "core_relay_notice_scope", nil)
 	if retired["retired_scope_id"] != scope["scope_id"] {
 		t.Fatal(retired)
+	}
+	if condition {
+		p.send(delta)
+		p.send(object{"type": "heartbeat"})
+		fixtureReadUntil(p, "heartbeat", nil)
+		f.wsBarrier()
+		f.noCreate()
+		return
 	}
 	core.send(retired)
 	p.send(core.read(coreRelayNotice))
