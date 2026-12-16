@@ -2,8 +2,10 @@ package voice
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"slices"
@@ -15,6 +17,8 @@ import (
 
 func TestIntegrationConditionNoticeNativeReplay(t *testing.T) {
 	testIntegrationNoticeNativeReplay(t, "condition")
+	t.Run("missing player", func(t *testing.T) { testIntegrationNoticeNativeReplay(t, "missing") })
+	t.Run("seat change before audio", func(t *testing.T) { testIntegrationNoticeNativeReplay(t, "seat") })
 }
 
 func TestIntegrationTimerNoticeNativeReplay(t *testing.T) {
@@ -27,6 +31,11 @@ func TestIntegrationFlightNotePaginationNativeReplay(t *testing.T) {
 
 func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	t.Helper()
+	seat := kind == "seat"
+	missing := kind == "missing"
+	condition := kind == "condition" || seat || missing
+	terminal := make(chan struct{}, 1)
+	created := make(chan struct{}, 1)
 	timer, notes := kind == "timer", kind == "notes"
 	binary := os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY")
 	if binary == "" {
@@ -36,6 +45,18 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &capabilityFixtureListener{Listener: ln}
 	}, nil, func(c *serviceConfig) {
+		if seat {
+			c.afterProviderFact = func(fact providerFact) {
+				if fact.response == "condition-notice" {
+					switch fact.kind {
+					case factCreated:
+						created <- struct{}{}
+					case factTerminal:
+						terminal <- struct{}{}
+					}
+				}
+			}
+		}
 		c.mode = "general"
 		c.clientPolicy = true
 		c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
@@ -50,10 +71,30 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	var traffic bytes.Buffer
+	p := peer{t, conn, bufio.NewReaderSize(io.TeeReader(conn, &traffic), maxLine)}
+	if condition {
+		defer func() {
+			invokes := 0
+			scanner := bufio.NewScanner(&traffic)
+			scanner.Buffer(nil, maxLine)
+			for scanner.Scan() {
+				var frame object
+				if err := json.Unmarshal(scanner.Bytes(), &frame); err != nil {
+					t.Fatal(err)
+				}
+				if frame["type"] == "core_relay_invoke" {
+					invokes++
+				}
+			}
+			if scanner.Err() != nil || invokes != 0 {
+				t.Errorf("condition invocations %d, scan %v", invokes, scanner.Err())
+			}
+		}()
+	}
 	features := []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature, clientActivityFeature,
 		coreActivityFeature, coreRelayNoticeFeature}
-	features = append(features, coreRelayRecordsFeature)
+	features = append(features, coreRelayRecordsFeature, worldFeature)
 	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": features})
 	hello := p.read("hello_reply")
 	if features := hello["optional_features"].([]any); !slices.Contains(features, coreRelayNoticeFeature) || !slices.Contains(features, coreRelayRecordsFeature) {
@@ -61,8 +102,9 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	}
 	initial := fixtureReadUntil(p, "conversation_snapshot", nil)
 	fixtureReadUntil(p, "conversation_ready", nil)
-	core.send(object{"conversation_id": initial["conversation_id"], "timer": timer, "notes": notes})
-	p.send(core.read(coreRelayPublish))
+	core.send(object{"conversation_id": initial["conversation_id"], "timer": timer, "notes": notes, "missing_player": missing})
+	publish := core.read(coreRelayPublish)
+	p.send(publish)
 	publication := fixtureReadUntil(p, "core_relay_publish_reply", nil)
 	if publication["result"] != "ok" {
 		t.Fatal(publication)
@@ -103,6 +145,9 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 		t.Fatal(scope)
 	}
 	core.send(scope)
+	if condition {
+		p.send(core.read(worldSnapshot))
+	}
 
 	expectSharedEvent(p, "conversation_event", initial, "1", "state")
 	f.watch(f.peers)
@@ -117,17 +162,22 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	f.provider(f.committed("fixture-pilot"))
 	p.reply(7)
 	response := f.wsCommand("response.create")["response"].(object)
+	counts := map[string]int{}
 	name, noteOffers := "", 0
 	for _, raw := range response["tools"].([]any) {
 		tool := raw.(object)
+		counts[tool["name"].(string)]++
 		switch {
 		case notes && tool["name"] == "list_flight_notes", timer && tool["name"] == "start_mission_timer":
 			name = tool["name"].(string)
-		case !timer && !notes && strings.HasPrefix(tool["description"].(string), "Set a condition alert."):
+		case condition && tool["name"] == "set_condition_alert":
 			name = tool["name"].(string)
 		case tool["name"] == "save_flight_note":
 			noteOffers++
 		}
+	}
+	if condition && (counts["set_condition_alert"] != 1 || counts["cancel_condition_alert"] != 1) {
+		t.Fatal(counts)
 	}
 	if name == "" || noteOffers != 1 {
 		t.Fatal("expected one Integration tool of each kind", response)
@@ -143,12 +193,14 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	f.provider(object{"type": "response.done", "response": object{"id": "condition-start", "status": "completed",
 		"output": []object{{"type": "function_call", "id": "tool-item", "call_id": "tool-call", "status": "completed",
 			"name": name, "arguments": arguments}}}})
-	call := fixtureReadUntil(p, "core_relay_invoke", nil)
-	if call["scope_id"] != scope["scope_id"] {
-		t.Fatal(call)
+	if !condition {
+		call := fixtureReadUntil(p, "core_relay_invoke", nil)
+		if call["scope_id"] != scope["scope_id"] {
+			t.Fatal(call)
+		}
+		core.send(call)
+		p.send(core.read(coreRelayResult))
 	}
-	core.send(call)
-	p.send(core.read(coreRelayResult))
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	var result object
 	if err := json.Unmarshal([]byte(item["output"].(string)), &result); err != nil {
@@ -159,23 +211,55 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 		checkNoteContinuation(t, f, p, core, scope, data)
 		return
 	}
-	if timer && data["outcome"] != "executed" || !timer && data["result"] != "ok" {
+	if missing {
+		if result["result"] != "unavailable" || result["alert_id"] != nil {
+			t.Fatal("unverified player registered", result)
+		}
+	} else if timer && data["outcome"] != "executed" || condition && (result["result"] != "ok" || result["alert_id"] == nil) {
 		t.Fatal("native tool did not register", result)
 	}
 	followup := f.wsCommand("response.create")["response"].(object)
 	f.provider(object{"type": "response.created", "response": object{"id": "condition-result", "metadata": followup["metadata"]}})
 	f.provider(object{"type": "response.done", "response": object{"id": "condition-result", "status": "completed", "output": []object{}}})
 
-	core.send(object{"step": "cross_threshold"})
-	notice := core.read(coreRelayNotice)
-	p.send(notice)
-	status := fixtureReadUntil(p, "core_relay_notice_status", nil)
-	if status["status"] != "selected" || status["scope_id"] != scope["scope_id"] {
-		t.Fatal(status)
+	if condition {
+		p.status(op, false, false)
+		heartbeat(p)
+		f.wsBarrier()
+		f.noCreate()
+		requestTurn(p, op, 8, 2, false)
 	}
-	core.send(status)
+	core.send(object{"step": "cross_threshold"})
+	var delta object
+	if condition {
+		delta = core.read(worldDelta)
+		if drain := core.read("drained"); drain["condition_notices"] != float64(0) {
+			t.Fatal(drain)
+		}
+		p.send(delta)
+		heartbeat(p)
+		f.wsBarrier()
+		f.noCreate()
+		abortInput(p, op, 9, 2)
+		p.reply(9)
+		p.status(op, false, false)
+		if missing {
+			heartbeat(p)
+			f.wsBarrier()
+			f.noCreate()
+			return
+		}
+	} else {
+		notice := core.read(coreRelayNotice)
+		p.send(notice)
+		status := fixtureReadUntil(p, "core_relay_notice_status", nil)
+		if status["status"] != "selected" || status["scope_id"] != scope["scope_id"] {
+			t.Fatal(status)
+		}
+		core.send(status)
+	}
 	response = f.wsCommand("response.create")["response"].(object)
-	expected := "Estimated time to Checkpoint is about 4.0 minutes."
+	expected := "Estimated time to Checkpoint was 240 seconds."
 	if timer {
 		expected = "Your mission timer is complete. fixture reminder"
 	}
@@ -183,15 +267,75 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 		t.Fatal(response)
 	}
 	f.provider(object{"type": "response.created", "response": object{"id": "condition-notice", "metadata": response["metadata"]}})
+	if seat {
+		select {
+		case <-created:
+		case <-f.ctx.Done():
+			t.Fatal("announcement not admitted")
+		}
+		publish["request_id"] = 10
+		publish["previous_publication_id"] = publication["publication_id"]
+		publish["context_scope_id"] = newConversationID()
+		publish["transition_revision"] = "2"
+		publish["observation_revision"] = "2"
+		publish["world_model"].(object)["player"] = "2"
+		publish["activity_definition"].(object)["definition_revision"] = newConversationID()
+		p.send(publish)
+		if reply := fixtureReadUntil(p, "core_relay_publish_reply", nil); reply["result"] != "ok" {
+			t.Fatal(reply)
+		}
+		if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != "condition-notice" {
+			t.Fatal(cancel)
+		}
+		f.provider(responsePCM("condition-notice", testPCM(48, 3)))
+		f.provider(assistantTerminalText("condition-notice", "Late speech."))
+		select {
+		case <-terminal:
+		case <-f.ctx.Done():
+			t.Fatal("late provider terminal not consumed")
+		}
+		p.send(object{"type": "heartbeat"})
+		for {
+			raw, err := readLine(p.r)
+			var m object
+			if err != nil || json.Unmarshal(raw, &m) != nil {
+				t.Fatal(err)
+			}
+			if m["type"] == "output_audio" || m["type"] == "output_done" {
+				t.Fatal("stale audio", m)
+			}
+			if m["type"] == "heartbeat" {
+				break
+			}
+		}
+		requestTurn(p, op, 11, 3, false)
+		abortInput(p, op, 12, 3)
+		p.reply(12)
+		return
+	}
 	f.provider(responsePCM("condition-notice", []byte{1, 2}))
 	f.provider(responsePartDone("condition-notice"))
 	f.provider(responseTerminal("condition-notice"))
 	fixturePlayback(p, op)
-	p.send(object{"type": activityRequest, "request_id": 8, "conversation_id": initial["conversation_id"],
+	if condition {
+		p.send(delta)
+		heartbeat(p)
+		f.wsBarrier()
+		f.noCreate()
+	}
+	p.send(object{"type": activityRequest, "request_id": 10, "conversation_id": initial["conversation_id"],
 		"activity": "dcs", "op": "end", "activity_revision": revision["activity_revision"]})
 	retired := fixtureReadUntil(p, "core_relay_notice_scope", nil)
 	if retired["retired_scope_id"] != scope["scope_id"] {
 		t.Fatal(retired)
+	}
+	if condition {
+		p.send(delta)
+		p.send(object{"type": "heartbeat"})
+		fixtureReadUntil(p, "heartbeat", nil)
+		f.wsBarrier()
+		f.noCreate()
+		return
 	}
 	core.send(retired)
 	p.send(core.read(coreRelayNotice))

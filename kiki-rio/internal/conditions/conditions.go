@@ -63,7 +63,16 @@ type watch struct {
 	held             string // first qualifying report awaiting queue capacity
 }
 
+// SpeechQueue reserves a position alongside other operation notices.
+// The owner removes the front position before calling Next.
+type SpeechQueue interface {
+	TryQueueCondition(id string) bool
+	// An empty id discards all positions on scope retirement.
+	DiscardCondition(id string)
+}
+
 type Evaluator struct {
+	queue   SpeechQueue
 	scope   Scope
 	current *Observation
 	active  []*watch
@@ -72,6 +81,10 @@ type Evaluator struct {
 
 func New(scope Scope) *Evaluator { return &Evaluator{scope: scope} }
 
+func NewWithQueue(scope Scope, queue SpeechQueue) *Evaluator {
+	return &Evaluator{scope: scope, queue: queue}
+}
+
 func (e *Evaluator) owns(scope Scope) bool {
 	return scope == e.scope && scope.Owner != "" && scope.Operation != "" && scope.Core != "" &&
 		scope.Mission != "" && scope.Generation != "" && scope.Player != "" && scope.Seat != "" && scope.Activity != ""
@@ -79,6 +92,9 @@ func (e *Evaluator) owns(scope Scope) bool {
 
 func (e *Evaluator) End(scope Scope) {
 	if e.owns(scope) {
+		if e.queue != nil {
+			e.queue.DiscardCondition("")
+		}
 		*e = Evaluator{}
 	}
 }
@@ -214,6 +230,9 @@ func (e *Evaluator) Cancel(scope Scope, authorized bool, id string) string {
 		return "not_found"
 	}
 	e.active = slices.Delete(e.active, i, i+1)
+	if e.queue != nil {
+		e.queue.DiscardCondition(id)
+	}
 	e.pending = slices.DeleteFunc(e.pending, func(n Notice) bool { return n.ID == id })
 	e.refill()
 	return "ok"
@@ -250,7 +269,7 @@ func (e *Evaluator) evaluate(w *watch, raised []string) {
 		text = "Warning activated: " + strings.Join(raised, ", ") + "."
 	}
 	w.matched = w.kind != "warning"
-	if len(e.pending) < maxPending {
+	if e.reserve(w.id) {
 		e.pending = append(e.pending, Notice{w.id, text})
 	} else if w.matched {
 		w.held = text
@@ -265,12 +284,23 @@ func (e *Evaluator) evaluate(w *watch, raised []string) {
 	}
 }
 
+func (e *Evaluator) reserve(id string) bool {
+	return len(e.pending) < maxPending && (e.queue == nil || e.queue.TryQueueCondition(id))
+}
+
+// Resume admits retained one-shots after other notices release capacity.
+func (e *Evaluator) Resume(scope Scope) {
+	if e.owns(scope) {
+		e.refill()
+	}
+}
+
 func (e *Evaluator) refill() {
 	for _, w := range e.active {
-		if len(e.pending) == maxPending {
-			return
-		}
 		if w.held != "" {
+			if !e.reserve(w.id) {
+				return
+			}
 			e.pending = append(e.pending, Notice{w.id, w.held})
 			w.held = ""
 		}

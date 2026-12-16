@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
+	"github.com/ryumiel/kiki/kiki-rio/internal/conditions"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
@@ -50,6 +51,8 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *calls.Ca
 		switch {
 		case isRealTimerTool(call.Name):
 			result = s.handleRealTimer(op, call.Name, args)
+		case p.shared && conditions.IsTool(call.Name):
+			result = s.callCondition(g, call.Name, args)
 		case applicationTool:
 			if op.ctx.Err() == nil {
 				result = op.application.LocalTool(call.Name, args)

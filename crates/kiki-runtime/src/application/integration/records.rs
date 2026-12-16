@@ -3,8 +3,13 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
-use super::conditions::Effect;
 use crate::application::integration::flight_note_store::{FlightNoteStore, NoteRecord};
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Effect {
+    Announce { alert_id: String, text: String },
+    Discard { alert_id: String },
+}
 
 pub(super) const START_TIMER: &str = "start_mission_timer";
 pub(super) const CANCEL_TIMER: &str = "cancel_mission_timer";

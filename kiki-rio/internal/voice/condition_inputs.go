@@ -62,12 +62,24 @@ func readConditionInputs(store *worldmodel.Store, prev conditionCursor, watched 
 		return conditionInputs{}, false
 	}
 	d := v.Definition
+	if !supportsConditions(&d) {
+		return conditionInputs{}, false
+	}
+	return projectConditions(v, prev, watched), true
+}
+
+func supportsConditions(d *worldmodel.Definition) bool {
 	for path, want := range dcsConditionFields {
 		f := d.Fields[path]
 		if f.Kind != want.Kind || f.Unit != want.Unit || f.Targeted != want.Targeted || f.Source != want.Source {
-			return conditionInputs{}, false
+			return false
 		}
 	}
+	return true
+}
+
+func projectConditions(v worldmodel.View, prev conditionCursor, watched []string) conditionInputs {
+	d := v.Definition
 	same := prev.Version != 0 && prev.Publication.Instance == v.Scope.Instance && prev.Publication.Activity == v.Scope.Activity &&
 		prev.Mission == d.Mission && prev.Generation == d.Generation && prev.Player == d.Player
 	since := uint64(0)
@@ -119,7 +131,7 @@ func readConditionInputs(store *worldmodel.Store, prev conditionCursor, watched 
 			}
 		}
 	}
-	return out, true
+	return out
 }
 
 func completeDestinationFamily(v worldmodel.View, id string) bool {

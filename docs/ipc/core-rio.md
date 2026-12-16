@@ -240,15 +240,18 @@ match these IDs against its pending reminders and deduplicate them against live
 completion events. IDs are unique across Core restarts. Mission replacement
 withdraws the previous generation's completions.
 
-Integration uses the mission-bound `pilot_alert_observation` to evaluate a pilot's
-conditional alerts. Destination entries carry stable IDs, display labels and
-direct-to ETA estimates in minutes. A route point and a cockpit steering slot
-can have different positions and retain distinct IDs. Resolving an alternate
-airfield for an alert leaves steering unchanged. The observation also carries
-fuel in pounds and the currently observed pilot warning lamp states.
-In `warning_states`, a lamp with value `false` was observed unlit. An
-absent lamp supplies no evidence of a change. Integration uses the first observed
-state of each lamp as its baseline, then announces a transition to lit.
+The mission-bound `pilot_alert_observation` includes fuel in pounds,
+pilot warning lamp states and destinations with stable IDs, display labels
+and direct-to ETA estimates in minutes. A route point and a cockpit steering
+slot can have different positions and retain distinct IDs. In `warning_states`,
+`false` means the lamp was observed unlit. An absent lamp supplies no
+evidence of a change.
+
+For shared DCS [condition alerts](../specs/interaction-model.md#condition-alerts),
+Rio evaluates qualified Core observations that Integration forwards through
+the [World Model exchange](rio-voice-v3.md#world-model-exchange). Rio sets
+the warning baseline and announces observed transitions to lit. Resolving
+an alternate airfield for an alert leaves steering unchanged.
 
 The optional `note_observation` associates Core's flight observations with a
 sortie and mission time. Integration uses those facts to mark a comparison point or

@@ -6,16 +6,12 @@ use serde_json::{json, Value};
 
 use super::records::{Records, CANCEL_TIMER, START_TIMER};
 
-use super::{
-    conditions::{Conditions, Effect, CANCEL, SET},
-    MissionRef, PublicationRef,
-};
+use super::{records::Effect, MissionRef, PublicationRef};
 
 const MAX_OUTSTANDING_NOTICES: usize = 64;
 
 #[derive(Default)]
-pub(super) struct ConditionDelivery {
-    policy: Conditions,
+pub(super) struct RecordDelivery {
     records: Option<Records>,
     scope: Option<Scope>,
     binding: Option<(String, String, String, MissionRef)>,
@@ -30,7 +26,7 @@ struct Scope {
     id: String,
 }
 
-impl ConditionDelivery {
+impl RecordDelivery {
     pub(super) fn enable_records(&mut self, records: Records) {
         self.records = Some(records);
     }
@@ -74,7 +70,6 @@ impl ConditionDelivery {
             },
         );
         if !same_binding {
-            self.policy = Conditions::default();
             if let Some(records) = &mut self.records {
                 records.reset();
             }
@@ -103,8 +98,7 @@ impl ConditionDelivery {
             })
         {
             self.scope = None;
-            self.policy.observe(None);
-            // Preserve unselected notices and policy if a replacement keeps the binding.
+            // Preserve unselected notices if a replacement keeps the binding.
             for (_, notice) in std::mem::take(&mut self.in_flight).into_iter().rev() {
                 self.pending.push_front(notice);
             }
@@ -118,9 +112,7 @@ impl ConditionDelivery {
                 && message["scope_id"] == scope.id
                 && message["read_only"] == false
                 && message["capability_id"].as_str().is_some_and(|name| {
-                    matches!(name, SET | CANCEL)
-                        || self.owns_records() && Records::accepts(name)
-                        || self.observes_timer(name)
+                    self.owns_records() && Records::accepts(name) || self.observes_timer(name)
                 })
         })
     }
@@ -178,40 +170,23 @@ impl ConditionDelivery {
             .as_ref()
             .is_some_and(|scope| &scope.publication == publication)
         {
-            let effects = self
-                .policy
-                .observe(serde_json::from_value(sample.clone()).ok());
-            let _ = self.apply(effects);
             self.observe_records(sample);
         }
     }
 
-    pub(super) fn invoke(
-        &mut self,
-        message: &Value,
-        sample: &Value,
-    ) -> io::Result<(Value, Option<String>)> {
+    pub(super) fn invoke(&mut self, message: &Value, sample: &Value) -> io::Result<Value> {
         let capability = message["capability_id"]
             .as_str()
             .ok_or(io::ErrorKind::InvalidData)?;
-        let effects = self
-            .policy
-            .observe(serde_json::from_value(sample.clone()).ok());
-        let _ = self.apply(effects);
         self.observe_records(sample);
-        if Records::accepts(capability) {
-            let Some((_, _, _, mission)) = &self.binding else {
-                return Err(io::ErrorKind::InvalidData.into());
-            };
-            let records = self.records.as_mut().ok_or(io::ErrorKind::InvalidData)?;
-            return Ok((
-                records.invoke(&mission.mission, sample, capability, &message["arguments"]),
-                None,
-            ));
+        if !Records::accepts(capability) {
+            return Err(io::ErrorKind::InvalidData.into());
         }
-        let (result, effects) = self.policy.invoke(capability, &message["arguments"]);
-        let discarded = self.apply(effects);
-        Ok((result, discarded))
+        let Some((_, _, _, mission)) = &self.binding else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        let records = self.records.as_mut().ok_or(io::ErrorKind::InvalidData)?;
+        Ok(records.invoke(&mission.mission, sample, capability, &message["arguments"]))
     }
 
     fn apply(&mut self, effects: Vec<Effect>) -> Option<String> {
@@ -225,7 +200,6 @@ impl ConditionDelivery {
                 }
                 Effect::Announce { alert_id, text } => {
                     if self.pending.len() + self.in_flight.len() < MAX_OUTSTANDING_NOTICES {
-                        self.policy.notice_queued(&alert_id);
                         self.pending.push_back((alert_id, text));
                     } else if let Some((_, existing)) = self
                         .pending
@@ -286,100 +260,28 @@ impl ConditionDelivery {
         let Some((alert_id, text)) = self.in_flight.remove(&sequence) else {
             return;
         };
-        match message["status"].as_str() {
-            Some("selected") => self.policy.selected_for_output(&alert_id),
-            Some("full") => {
-                self.retry_after = Some(Instant::now() + Duration::from_millis(250));
-                self.pending.push_back((alert_id, text));
-            }
-            _ => {}
+        if message["status"] == "full" {
+            self.retry_after = Some(Instant::now() + Duration::from_millis(250));
+            self.pending.push_back((alert_id, text));
         }
     }
-}
-
-pub(super) fn capabilities() -> Value {
-    json!([
-        {"notice_discard_argument":"alert_id","capability":{"id":SET,"readOnly":false,"tool":{"type":"function","name":SET,
-            "description":"Set a condition alert. Kind is eta, fuel or warning. ETA thresholds are in seconds and fuel thresholds in pounds. An omitted ETA destination uses the current destination. Supply an alert ID to replace an existing alert.",
-            "parameters":{"type":"object","properties":{"kind":{"type":"string"},"destination_id":{"type":"string"},
-                "threshold":{"type":"number"},"alert_id":{"type":"string"}},
-                "required":["kind"],"additionalProperties":false}}}},
-        {"notice_discard_argument":"alert_id","capability":{"id":CANCEL,"readOnly":false,"tool":{"type":"function","name":CANCEL,
-            "description":"Cancel a condition alert by its ID.",
-            "parameters":{"type":"object","properties":{"alert_id":{"type":"string"}},
-                "required":["alert_id"],"additionalProperties":false}}}}
-    ])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_one_shot_latches_the_first_qualifying_sample_at_capacity() {
-        let publication = PublicationRef {
-            provider: "fixture-owner".into(),
-            publication: "p1".into(),
-        };
-        for initial_fuel in [80, 120] {
-            let mut delivery = ConditionDelivery {
-                scope: Some(Scope {
-                    publication: publication.clone(),
-                    id: "scope-a".into(),
-                }),
-                ..ConditionDelivery::default()
-            };
-            for sample in 0..MAX_OUTSTANDING_NOTICES {
-                let _ = delivery.apply(vec![Effect::Announce {
-                    alert_id: "other-notice".into(),
-                    text: format!("Fixture sample {sample}."),
-                }]);
-                assert!(delivery.next_frame(&publication).is_some());
-            }
-            let sample = |fuel| {
-                json!({"current_destination_id":null,"omitted_count":0,
-                "destinations":[],"fuel_lb":fuel,"warning_states":{},"note_observation":null})
-            };
-            let (result, discard) = delivery
-                .invoke(
-                    &json!({
-                        "capability_id":SET,"arguments":{"kind":"fuel","threshold":100}
-                    }),
-                    &sample(initial_fuel),
-                )
-                .unwrap();
-            assert_eq!(result["result"], "ok");
-            assert!(discard.is_none());
-            delivery.observe(&publication, &sample(80));
-            delivery.observe(&publication, &sample(120));
-            assert!(delivery.next_frame(&publication).is_none());
-
-            delivery.status(&json!({"scope_id":"scope-a","sequence":"1",
-                "notice_id":"other-notice","status":"selected"}));
-            delivery.observe(&publication, &sample(120));
-            let notice = delivery.next_frame(&publication).unwrap();
-            assert_eq!(notice["notice_id"], result["alert_id"]);
-            assert_eq!(
-                notice["text"],
-                "Fuel is 80 pounds, at or below your requested threshold."
-            );
-            delivery.observe(&publication, &sample(120));
-            assert!(delivery.next_frame(&publication).is_none());
-        }
-    }
-
     #[test]
     fn recurring_notices_stay_bounded_with_no_playback_status() {
         let publication = PublicationRef {
             provider: "fixture-owner".to_owned(),
             publication: "p1".to_owned(),
         };
-        let mut delivery = ConditionDelivery {
+        let mut delivery = RecordDelivery {
             scope: Some(Scope {
                 publication: publication.clone(),
                 id: "scope-a".to_owned(),
             }),
-            ..ConditionDelivery::default()
+            ..RecordDelivery::default()
         };
         let notice = |sample| Effect::Announce {
             alert_id: "fixture-alert".into(),

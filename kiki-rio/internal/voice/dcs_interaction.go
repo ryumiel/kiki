@@ -42,7 +42,7 @@ func (t *dcsTurn) interactionContext(first, followup, readFollowup bool) *intera
 			Registered: true, AllowApplicationOffers: true,
 			Definition: interaction.Definition{Revision: t.catalog.definitionRevision, Instructions: instructions, Tools: tools},
 			First:      first, AllowProgram: true,
-			SuppressLocalConditions: t.catalog.moduleOwnsConditions, SuppressLocalNotes: t.catalog.moduleOwnsNotes,
+			AllowConditions: t.catalog.allowConditions, SuppressLocalNotes: true,
 		}
 	}
 	return &interaction.TurnContext{

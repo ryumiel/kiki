@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"github.com/ryumiel/kiki/kiki-rio/internal/conditions"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
@@ -30,6 +31,9 @@ func (s *voiceService) providerInteraction(op *voiceOperation, action providerAc
 	action.defineInteraction = func(admitted *interaction.TurnContext) interaction.Definition {
 		input := turn
 		input.Context = admitted
+		if admitted != nil && admitted.Registered && admitted.AllowConditions {
+			input.ConditionTools = conditions.Tools
+		}
 		if action.general != nil {
 			input.Preferences = nil
 			input.Preference = interaction.Preference{}

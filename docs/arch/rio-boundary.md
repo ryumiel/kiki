@@ -137,7 +137,7 @@ offers authorized at that stage.
 | --- | --- |
 | Registered instructions and capabilities | The [client activity owner](../../kiki-rio/internal/voice/client_activity.go) or the [Integration publication](../../crates/kiki-runtime/src/application/integration/activity.rs) supplies the definition and catalog. |
 | General conversation and application tools | The [native Frontend](../../crates/kiki-desktop/src/client_base_definition.rs) publishes tool bindings and the output profile with empty instructions. Rio validates primitive bindings and captures the admitted revision. |
-| Pilot alerts, flight notes and mission reminders today | The [Integration module](../../crates/kiki-runtime/src/application/integration/verified_core_relay.rs) owns operation-scoped policy and retained notes. Core supplies mission time and executes verified timer calls. Rio carries scoped results and schedules notices. |
+| Flight notes and mission reminders | The [Integration module](../../crates/kiki-runtime/src/application/integration/verified_core_relay.rs) owns operation-scoped policy and retained notes. Core supplies mission time and executes verified timer calls. Rio carries scoped results and schedules notices. |
 | Training composition | The [native Training owner](../../crates/kiki-desktop/src/client_training.rs) owns role inputs, scene and progression. Rio runs model tasks, speech synthesis and playback receipt validation. |
 | Provider encoding and settlement | The OpenAI and Grok codecs own event shape, correlation and history edits. The client activity model task forwards correlated argument deltas only for opted-in public output. Rio owns cancellation and settles already dispatched effects under their original authority. |
 | Response and playback | Rio queues output completion when the provider terminal and audio part completion agree. The attachment retains delivery state through playback so an interruption can correct history at the confirmed offset. The [response and delivery transitions](../../kiki-rio/internal/voice/response_progress.go) run in the existing service loop. |
@@ -145,15 +145,12 @@ offers authorized at that stage.
 Paired and supervised Integration use the same verified relay. Rio binds
 the conversation, publication and call identities before dispatch. It settles
 late or uncertain effects using the original identities. The owner installs
-its catalog. Today [Integration](../../crates/kiki-runtime/src/application/integration/conditions.rs)
-registers, replaces and cancels watches, compares fuel and ETA and tracks
-warning transitions. On registration it checks the current sample.
-Fuel and ETA can match immediately and complete once. A warning’s first
-value establishes a baseline and each observed clear permits a new
-activation. The current evaluator preserves known states across missing
-samples. Integration supplies the alert text. Rio bounds,
-queues and retires notices against the verified publication and active
-operation. See the [protected relay contract](../ipc/rio-voice-v3.md#dcs-core-relay).
+its catalog. [Rio](../../kiki-rio/internal/voice/conditional_alert.go)
+binds condition tools to the active voice operation and selected DCS
+Activity. It checks action authority at invocation and passes each applied
+World Model update to the [evaluator](../../kiki-rio/internal/conditions/conditions.go).
+Integration retains delivery of timer and flight note notices.
+See the [protected relay contract](../ipc/rio-voice-v3.md#dcs-core-relay).
 
 The [provider input type](../../kiki-rio/internal/interaction/definition.go)
 carries the admitted revision inside Rio. The adapters encode instructions and
@@ -455,7 +452,7 @@ when it builds context.
 | --- | --- |
 | Voice Memory edit | [admitMemory](../../kiki-rio/internal/voice/memory_turn.go) binds the utterance and change job → the model proposes an edit → `startMemory` checks the call and target → the worker runs [apply](../../kiki-rio/internal/voice/memory_publish.go), stages the change and commits locally on success → `memoryCompletion` returns to `finishMemory` for settlement. |
 | CLI source management | [run](../../kiki-rio/cmd/kiki-rio/main.go) selects `sources` before provider startup → [voice.ManageSources](../../kiki-rio/internal/voice/memory_manage.go) reads and checks registrations → list returns them, registration mutations commit configuration, and permitted document edits call `changeDocument` → the CLI returns output or an error. |
-| Synthetic observation | [TestConditionalETAAlertUsesUpdatesAndRespectsCancellation](../../kiki-rio/internal/voice/conditional_alert_test.go) feeds a baseline to `Pilot.ObserveCondition` → the fixture's `handleConditionalAlert` registers a threshold → later samples drive the notice sink → cancellation suppresses further notices. The fixture uses Go `coremodule`. In production, [Integration](../../crates/kiki-runtime/src/application/integration/conditions.rs) evaluates conditions and [Rio](../../kiki-rio/internal/voice/core_relay_notices.go) handles scoped notices. |
+| Synthetic observation | [TestConditionalETAAlertUsesUpdatesAndRespectsCancellation](../../kiki-rio/internal/voice/conditional_alert_test.go) feeds a baseline to `Pilot.ObserveCondition` → the fixture's `handleConditionalAlert` registers a threshold → later samples drive the notice sink → cancellation suppresses further notices. The fixture uses Go `coremodule`. In production, [Rio](../../kiki-rio/internal/voice/conditional_alert.go) evaluates the verified World Model projection. |
 | Independent inference | [Feedback](../../kiki-rio/internal/voice/feedback.go) or [Memory maintenance](../../kiki-rio/internal/voice/memory_maintenance.go) supplies a bounded turn → [runTextTurn](../../kiki-rio/internal/voice/text_turn.go) validates input → `exchange` checks the binding, calls the model, decodes and rechecks → only the caller receives the reply. |
 
 ### Target packages and ownership
@@ -489,9 +486,7 @@ world values. Neither imports media, text or model implementations.
 
 For observations authorized for Rio, the common path feeds World Model
 once per accepted update. The [DCS relay](../ipc/rio-voice-v3.md#dcs-core-relay)
-retains Core's data semantics and Integration's ownership of existing
-DCS conditions, evaluation and alert lifetime. Rio routes the resulting
-scoped notices without evaluating those conditions a second time.
+preserves Core's data semantics. Rio owns DCS watches and speech selection.
 Utterance context, permitted queries and conditions use projections of
 the same snapshot and evidence. A synthetic producer can supply that
 snapshot directly to Observer and collect notices without a session.
@@ -699,13 +694,11 @@ to the model.
   observations with units and source identity. Core computes ETA.
   Integration verifies origin and coverage on the existing connection
   and forwards changes. Rio owns registration, replacement, cancellation,
-  comparison, first matches, wording and speech timing. At cutover remove
-  Integration’s condition tools, watch list, thresholds, evaluation and
-  condition notices together. A data gap suspends evaluation in Rio.
+  comparison, first matches, wording and speech timing. A data gap suspends evaluation in Rio.
   There is no legacy fallback or new direct Core connection. Mission
   timers retain their own path.
 
-Observation delivery alone starts no model request, tool, timer or speech.
+Only a registered watch can turn an observation into a condition alert.
 The [observation examples](../specs/world-model-observations.md) leave
 flight phase, altitude conditions and timer migration outside this change.
 
