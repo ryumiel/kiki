@@ -274,6 +274,31 @@ func TestTrainingMemoryBoundaries(t *testing.T) {
 	}
 }
 
+func TestTrainingMemoryReadOnly(t *testing.T) {
+	f := newTrainingFixture(t)
+	primary := primaryFixture(t)
+	f.memory = memoryFixture(t, primary)
+	before := memoryGit(t, primary.Root, "rev-parse", "HEAD")
+	const request = "Record the missing units."
+	for _, answer := range []string{"", "X"} {
+		turn := f.begin(t, answer+" "+request)
+		if _, offered := turn.definition.LocalProposals["memory_change"]; offered || !strings.Contains(turn.definition.Instructions, memoryUnavailable) {
+			t.Fatal("missing unavailable notice or writable grant")
+		}
+		if f.resolve(t, turn, trainingSplit{answer: answer, request: request}) || f.generation.memory.calls != 0 {
+			t.Errorf("clear request with answer %q prompted or dispatched a tool", answer)
+		}
+		if answer == "" {
+			f.checkLesson(t, 0)
+		} else {
+			f.checkLesson(t, 1)
+		}
+	}
+	if memoryGit(t, primary.Root, "rev-parse", "HEAD") != before || memoryGit(t, primary.Root, "status", "--porcelain") != "" {
+		t.Fatal("read-only repository changed")
+	}
+}
+
 func TestTrainingMemoryTransferFailure(t *testing.T) {
 	f := newTrainingFixture(t)
 	root := f.memory.Sources[0].Root

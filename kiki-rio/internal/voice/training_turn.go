@@ -74,8 +74,11 @@ func (s *voiceService) resolveTraining(t *trainingTurn, split trainingSplit, ass
 	}
 	t.generation = nil
 	answer, request := strings.TrimSpace(split.answer), strings.TrimSpace(split.request)
+	// With no writable Primary the model reports unavailability directly.
+	// A clear answer still belongs to the lesson even without a tool call.
+	_, canChange := t.definition.LocalProposals["memory_change"]
 	if split.clarify || answer == "" && request == "" || !separateExcerpts(t.final, answer, request) ||
-		(request == "") != (split.call == nil) {
+		request == "" && split.call != nil || request != "" && split.call == nil && canChange {
 		return true
 	}
 	if c := split.call; c != nil {
