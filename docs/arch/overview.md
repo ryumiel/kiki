@@ -181,8 +181,10 @@ flowchart TD
     I -->|Local frames| W[Python worker]
     W -->|Current observations| I
     I -->|Read-only focus result| R[Rio]
-    M[Git Memory] -->|Eligible passages| R
-    R -->|Submitted reports| F[Private Feedback Outbox]
+    M[Primary Memory] -->|Eligible passages| R
+    S[Secondary Memory] -->|Activity-specific passages| R
+    R -->|Explicit conversational reports| M
+    R -->|Dedicated form submissions| F[Private Feedback Outbox]
     D[Frontend voice owner] <-->|Signaling and playback reports| R
     R <-->|Signaling| C[Character service]
     R -->|Response audio and optional transcript| C
@@ -199,17 +201,20 @@ flowchart TD
   begins. [Rio](../../kiki-rio/internal/voice/character.go) relays the offer
   and answer. The device receives media from the publisher and reports playback
   to Rio. Without a ready subscription, the response stays Voice Only.
-- **[Memory](rio-boundary.md#rio-memory-boundary)** adds no passages without
-  eligible sources. [Rio lookup](../../kiki-rio/internal/voice/memory_lookup.go)
-  matches the registered Activity exactly. Primary recall is currently limited
-  to General. Secondary follows its registration.
-- **[Feedback](rio-boundary.md#feedback-boundary)** from conversation and
-  connected forms goes to [Rio's shared Outbox](../../kiki-rio/internal/voice/feedback.go)
-  outside Memory and its index. The paired Feedback exchange serves originals.
+- **[Memory](rio-boundary.md#rio-memory-boundary)** supplies passages only
+  from eligible sources. In General and shared DCS, [Rio lookup](../../kiki-rio/internal/voice/memory_lookup.go)
+  can search the same registered [Primary Memory](../specs/rio-memory-sources.md#primary-recall).
+  Secondary sources remain scoped to their registered Activity. Prior answers
+  retain their original access limits.
+- **[Feedback](rio-boundary.md#feedback-boundary)** follows the submission path.
+  An explicit conversational report creates one local Markdown entry in
+  writable Primary under the `feedback` category. Rio synchronizes it only
+  on request. The [dedicated form](../specs/feedback.md#shared-outbox) writes
+  to the shared Outbox outside Memory and its index. The paired Feedback
+  exchange still serves earlier Outbox originals.
 
-Update these paths with the product changes for
-[Primary across Activities](https://github.com/ryumiel/kiki/issues/1278)
-and [Feedback storage](https://github.com/ryumiel/kiki/issues/1280).
+Update the form and Outbox paths when
+[Feedback storage](https://github.com/ryumiel/kiki/issues/1280) changes.
 Likewise, show shared World Model delivery and each consumer when its
 integration ships.
 
@@ -237,13 +242,6 @@ The local lane handles the following tasks.
 Integration interprets simulator context and forwards eligible calls to Core.
 Core validates and executes them. The native Training owner advances its drill
 from accepted results and playback receipts independently of Core.
-
-In General and shared DCS, Rio can search the same registered
-[Primary Memory](../specs/rio-memory-sources.md#primary-recall). Secondary
-sources and prior answers keep their own access limits. An explicit
-conversational problem report creates one local Markdown entry classified
-as `feedback`. Synchronizing it requires a user request. The dedicated
-[Feedback form](../specs/feedback.md#shared-outbox) still uses the Outbox.
 
 ## Persistent Runtime Orchestration
 
