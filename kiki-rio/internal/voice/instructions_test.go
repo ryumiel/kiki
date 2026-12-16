@@ -42,7 +42,8 @@ func instructionFixture(t *testing.T, activity string) {
 	grantInstructions(t, s, activity, guideRef)
 	cfg := object{"sources": []*memorySource{s}}
 	if activity == "" {
-		cfg["general_instructions"] = []instructionRef{guideRef, guideRef}
+		// Repeat beyond the DCS wire limit. General must load the guide once.
+		cfg["general_instructions"] = slices.Repeat([]instructionRef{guideRef}, 17)
 	}
 	data, err := json.Marshal(cfg)
 	if err != nil {
@@ -72,6 +73,17 @@ func TestInstructionsGeneral(t *testing.T) {
 	instructionFixture(t, "")
 	testDefinitionRevisionAcrossRealtimeAdapters(t, "guided")
 }
+
+func TestInstructionsDCSReferenceLimit(t *testing.T) {
+	ref := object{"source": guideRef.Source, "path": guideRef.Path, "role": guideRef.Role}
+	for _, n := range []int{16, 17} {
+		_, ok := decodeInstructionRefs(object{"activity_id": "dcs", "instruction_refs": slices.Repeat([]any{ref}, n)})
+		if ok != (n == 16) {
+			t.Fatalf("DCS accepted %d references: %t", n, ok)
+		}
+	}
+}
+
 func TestInstructionsDCS(t *testing.T) {
 	instructionFixture(t, "dcs")
 	testSelectedActivityTool(t, "registered_mission_clock", "guided")

@@ -166,7 +166,7 @@ func readRegistrations(name string) (*memoryRegistry, error) {
 
 func parseRegistry(name string, info fs.FileInfo, raw []byte) (*memoryRegistry, error) {
 	r := &memoryRegistry{config: name, file: info, Limits: memoryLimits{6, 8, 256, 8 << 20, 4096, 16, 16 << 10, 5000}}
-	if !decodeMemory(raw, r) || len(r.GeneralInstructions) > 16 {
+	if !decodeMemory(raw, r) {
 		return nil, errMemory
 	}
 	l := r.Limits

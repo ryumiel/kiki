@@ -258,7 +258,7 @@ func (r *memoryRegistry) loadInstructions(parent context.Context, activity strin
 	if len(refs) == 0 {
 		return nil, nil
 	}
-	if !r.current() || len(refs) > 16 {
+	if !r.current() {
 		return nil, errInstructionPermission
 	}
 	ctx, cancel := context.WithTimeout(parent, time.Duration(r.Limits.Millis)*time.Millisecond)
