@@ -73,6 +73,9 @@ type memoryLookup struct {
 type memorySnapshot map[*memorySource]memoryReference
 
 func (r *memoryRegistry) snapshot(parent context.Context, activity string) memorySnapshot {
+	if r == nil {
+		return memorySnapshot{}
+	}
 	return r.snapshotSources(parent, activity, r.Sources)
 }
 

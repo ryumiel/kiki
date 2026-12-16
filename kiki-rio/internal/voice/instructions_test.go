@@ -690,6 +690,9 @@ func TestInstructionsSupervisedOwner(t *testing.T) {
 
 func TestInstructionsEmptyAdmission(t *testing.T) {
 	s := &voiceService{ctx: t.Context()}
+	if pins := s.memory.snapshot(t.Context(), ""); len(pins) != 0 {
+		t.Fatal("unconfigured Memory returned sources")
+	}
 	if !s.ensureGeneralInstructions() {
 		t.Fatal("empty admission rejected")
 	}
