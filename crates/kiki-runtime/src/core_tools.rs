@@ -403,7 +403,12 @@ pub(crate) fn run_mutation(
             .get("outcome")
             .and_then(|v| serde_json::from_value(v.clone()).ok())
         {
-            runtime.publish_result(crate::live_feedback::ResultFact::Direct(outcome));
+            runtime.publish_result(crate::live_feedback::ResultFact::Action {
+                intent: name,
+                outcome,
+                reason: response["status"].as_str(),
+                trace: response["trace_id"].as_str(),
+            });
         }
         return Ok(response);
     }
@@ -959,12 +964,13 @@ mod tests {
     #[test]
     fn mission_timer_tools_bind_clock_and_return_action_outcomes() {
         let (commands, _) = mpsc::channel(4);
-        let (overlay, _) = broadcast::channel(4);
+        let (overlay, mut cards) = broadcast::channel(4);
         let mut world = kiki_api::world_model::WorldModel::default();
         world.context.active("mission-one", Some("player-one"));
         world.observe_mission_clock(Some(0.0), Some(1200.0));
         let mut runtime =
             crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        let plays = crate::live_feedback::record(&mut runtime, true);
         let start = json!({"capability_id":"start_mission_timer", "read_only":false,
             "arguments":{"duration_seconds":300, "reminder":"check fuel"}, "trace_id":"trace"});
         let result = run_mutation(&world, &mut runtime, &start).unwrap();
@@ -984,6 +990,19 @@ mod tests {
         assert_eq!(
             run_mutation(&world, &mut runtime, &cancel).unwrap()["status"],
             "not_found"
+        );
+        use crate::audio::SfxId;
+        use kiki_core::contracts::{OverlayPayload, OverlayStatus};
+        assert!(matches!(cards.try_recv(), Ok(OverlayPayload::CommsCard {
+            intent, status: OverlayStatus::Executed, trace_id: Some(trace), ..
+        }) if intent == "start_mission_timer" && trace == "trace"));
+        assert!(matches!(cards.try_recv(), Ok(OverlayPayload::CommsCard {
+            intent, status: OverlayStatus::Blocked, blocked_reason: Some(reason), ..
+        }) if intent == "cancel_mission_timer" && reason == "not_found"));
+        assert!(cards.try_recv().is_err());
+        assert_eq!(
+            *plays.lock(),
+            [SfxId::EarconConfirmed, SfxId::EarconBlocked]
         );
     }
 

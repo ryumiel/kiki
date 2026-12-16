@@ -6,8 +6,8 @@ The VR overlay system renders HUD widgets (subtitle, comms card, checklist) onto
 cylinder inside DCS World using an OpenXR implicit API layer. The Rust compositor
 (`crates/kiki-vr-compositor/`) owns atlas generation and shared-memory publishing; the C++ OpenXR layer
 (`openxr-layer/`) reads that shared memory and injects textured quads into every `xrEndFrame`
-call. The Tauri desktop runtime (`crates/kiki-vr/`) sits between Core events and the compositor,
-translating `OverlayPayload` messages into zone-aware widget state.
+call. The Windows worker (`crates/kiki-vr/`) translates Integration’s
+`OverlayPayload` messages into zone-aware widget state for desktop and headless hosts.
 
 This note complements the canonical protocol and architecture docs in [../ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md) and [overview.md](overview.md), plus the supporting subsystem note [../../crates/kiki-vr/vr-widget-zone-layout.md](../../crates/kiki-vr/vr-widget-zone-layout.md) and [../../crates/kiki-vr-compositor/README.md](../../crates/kiki-vr-compositor/README.md). It keeps the implementation details, failure modes, and preview/settings patterns that would overload those canonical docs.
 
@@ -92,27 +92,23 @@ widgets → compute zone placements → publish a coherent SHM frame when a slot
   inside the spawned thread; only move `VrSettings` (Clone + Send) across the boundary.
 - Code: `crates/kiki-vr/src/vr_bridge.rs`, `crates/kiki-vr/src/vr_overlay.rs`, `crates/kiki-vr/src/handle.rs`
 
-### 5. VrCommand Channel and Tauri State
+### 5. VrCommand Channel and Host Lifetime
 
-`VrOverlayHandle` uses `mpsc::SyncSender<VrCommand>` where `VrCommand` is either
-`Payload(OverlayPayload)` or `UpdateSettings(VrSettings)`.
+[Runtime wiring](../../crates/kiki-runtime/src/wiring.rs) acquires one
+`VrOverlayHandle` and its phase and payload forwarders for each Windows host.
+Desktop Integration holds these resources in the application. Headless
+holds them directly. Both wait for activation and application readiness.
+An observer can disconnect or reconnect without registering a worker.
 
-- The Runtime adapter owns the command handle and its forwarding tasks. Tauri
-  registers the adapter in `VrHandleState` before starting the native overlay
-  or opening forwarding. Headless native startup waits for Ready, and
-  forwarding checks the application owner at each handoff.
-- `update_vr_preview` Tauri command is `#[cfg(windows)]`-gated; non-Windows returns an error
-  string. Two `#[cfg]` variants avoids needing `VrHandleState` type on non-Windows.
-- `PreviewProcess(Mutex<Option<std::process::Child>>)` tracks the preview binary PID
-  cross-platform.
-- Code: `crates/kiki-desktop/src/main.rs` (VrHandleState, PreviewProcess),
-  `crates/kiki-desktop/src/commands/vr.rs` (`update_vr_preview`)
+The host reads applied VR settings at startup. Saved VR changes follow
+[configuration restart rules](../specs/application-roles-and-lifecycle.md).
+A worker receiving `VrCommand::UpdateSettings` updates the existing bridge
+in place. Closing [Settings](#9-vr-preview-and-config) releases temporary
+resources and leaves the ordinary worker running.
 
-The Windows Desktop and headless lifecycles own applied VR through this adapter.
-Hiding the Desktop window preserves applied VR. Application Quit closes the
-command channel before waiting for the worker thread and stops and joins the
-phase and overlay tasks. The application observes these results under
-its Quit deadline. An expired wait leaves cleanup responsible for the worker.
+Quit fences forwarding, closes the command channel and joins the phase
+and overlay tasks and the native worker. If the application Quit deadline
+expires, cleanup retains responsibility for the worker.
 
 ### 6. Health diagnostics
 
@@ -160,11 +156,15 @@ inject overlay quad layers in VIEW space.
 The internal `overlay_tx` broadcast channel carries `OverlayPayload` (not JSON strings). The
 WS protocol layer handles JSON serialization/deserialization at the network boundary.
 
-- VAICOM and DCS-Lua supply information. Today Core creates action cards and
-  checklist output, while PTT can publish recognition subtitles directly.
-- The radio message task only needs `overlay_tx.clone()` — no `CoreRuntime` write lock
-  required. `broadcast::Sender` is Clone and its `send()` is O(1) non-blocking.
-- Code: `crates/kiki-runtime/src/runtime/mod.rs` (overlay_tx, radio_message_tx)
+[CoreRuntime](../../crates/kiki-runtime/src/runtime/mod.rs) passes the
+outcome, intent, reason and trace of each fresh action to
+[Integration feedback](../../crates/kiki-runtime/src/live_feedback.rs).
+Integration publishes a card even for an early scope or context rejection.
+Explicit checklist operations instead pass engine state and evidence for a
+dedicated widget and any mismatch warning. Automatic updates suppress
+unchanged steps and repeated mismatches. The radio task passes sender and
+text without locking Core. PTT publishes the recognition state selected by
+Integration. Rio delay and clearance retain their matching trace.
 
 The VR forwarder handles visuals only. Integration services consume
 `PttFeedbackEvent` for recognition warnings, independently of the VR
@@ -175,19 +175,16 @@ for response ownership and the recording tests.
 
 #### Feedback transition checks
 
-The [client feedback rules](ui-observability.md#live-input-and-action-feedback)
-move sound first. Then Windows Integration takes over card, subtitle and
-checklist creation using the same live decisions and original content.
-Retire each old publisher when its replacement starts. Integration chooses
-text, color and requested duration. The VR forwarder only forwards the
-chosen visuals. `kiki-vr` manages widget placement, expiry and rendering,
-and the OpenXR layer composites the published shared-memory frame.
+Follow the [client feedback rules](ui-observability.md#live-input-and-action-feedback).
+Integration chooses presentation and sound independently. The forwarder
+delivers the visual payload to `kiki-vr`, which owns placement, expiry and
+rendering. The OpenXR layer composites the published shared-memory frame.
 
 - Compare captured payloads before and after the move. Preserve one card
   for each admission, completion or rejection that already produces a card.
   For the [early rejections](ui-observability.md#migration-checks), expect
-  zero cards in #1266 and one card with the reason in #1268, with one
-  rejection sound at both stages when effects are enabled. Check recognition
+  one card with the reason and one rejection sound on the input owner
+  when effects are enabled. Check recognition
   and radio subtitles, priority and suppression. A checklist keeps its own
   widget without an extra generic card. Count identical audio plays across
   the switch even when VR is disabled.

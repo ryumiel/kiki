@@ -30,7 +30,7 @@ The system follows a **domain crates + runtime wrappers** architecture with a se
 3. **Wrappers and operator entry points** (`kiki-desktop`, `kiki-headless`, `kiki-cli`, `kiki-tools`) - Fixed Tauri Frontend and Integration targets, client-only iOS entry, headless runtime host, and CLI/ops tools.
 4. **Rio** (`kiki-rio/`) - Go service managing conversation, provider sessions and tool admission.
 
-On Windows, `kiki-runtime` bootstraps a typed overlay broadcast, the desktop app subscribes to it, and `kiki-vr` provides a Send+Sync `VrOverlayHandle` that renders overlay payloads on a dedicated thread. `kiki-vr` translates `kiki-core` overlay contracts into atlas updates via `kiki-vr-compositor` and publishes them to named shared memory for the OpenXR API layer (`openxr-layer/`).
+On Windows, Integration and headless use the same [live feedback and VR worker](vr-system.md#8-overlay-channel-ownership). Integration turns Core results, checklist state and radio content into typed overlay payloads. The host owns the worker independently of Frontend connections. `kiki-vr` renders those payloads via `kiki-vr-compositor` and publishes frames to shared memory for the OpenXR API layer (`openxr-layer/`).
 
 The iOS entry in `kiki-desktop` initializes only Rio client commands and shared
 presentation. The Rust worker connects to the Host over TCP. Native Swift owns
