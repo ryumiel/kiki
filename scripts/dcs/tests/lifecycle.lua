@@ -1100,6 +1100,23 @@ local function registeredPanel(trace)
     return h, assert(h.bridgeSockets.kiki_panel_state)
 end
 
+test('associated roster count includes omitted entries and stays off legacy UDP', function()
+    local h, state = registeredPanel(true)
+    collectState(h, 'Fixture')
+    h.env.vaicom.state.availablerecipients.ATC[50] = {}
+    local legacy = {}
+    function h.env.vaicom.sender:send(bytes) legacy[#legacy + 1] = bytes; return #bytes end
+    h.env.vaicom.state.sendupdateall(); h:tick()
+    local total
+    for line in table.concat(state.writes):gmatch('[^\n]+') do
+        local frame = DcsJSON:decode(line)
+        if frame.kind == 'state' and frame.payload.cid == 8 then total = frame.payload.roster_count end
+    end
+    eq(total, 2)
+    eq(DcsJSON:decode(legacy[8]).roster_count, nil)
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
 test('panel diagnostics identify frame and queue bounds without payload text', function()
     local h, state = registeredPanel(true)
     collectState(h, 'PRIVATE_BRIEFING' .. string.rep('x', 65536))
@@ -1277,6 +1294,9 @@ test('associated state repairs malformed native UTF8 without changing legacy byt
                     eq(frame.payload.availablerecipients.ATC[1].id_, 42)
                     eq(original.availablerecipients.ATC[1].fullname, input)
                     if replaced == 0 then eq(rawPayload, legacy[5], 'valid JSON bytes changed') end
+                elseif frame.payload.cid == 8 then
+                    eq(frame.payload.roster_count, 1)
+                    eq(original.roster_count, nil)
                 else eq(rawPayload, legacy[frame.payload.cid], 'unaffected chunk bytes changed') end
             end
         end
@@ -1413,6 +1433,7 @@ test('export clock failures preserve telemetry and references use their own obse
         if frame.kind == 'state' and not sample then sample = frame end
         if frame.kind == 'references' then reference = frame end
     end
+    eq(sample.payload.seat_index, 0)
     eq(sample.game_time.elapsed_s, sample.payload.model_time_s)
     eq(sample.game_time.mission_start_s, 86399)
     assert(reference.game_time.elapsed_s > sample.game_time.elapsed_s)

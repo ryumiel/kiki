@@ -259,12 +259,15 @@ fn reduce_at(
                         let mut lua = kiki_dcs::dcs_lua::lua_payload_to_snapshot(&telemetry);
                         lua.updated_at = Some(at.instant);
                         // Export attests elapsed seconds. No verified rate or calendar basis yet.
-                        model.update_from_associated_lua_with_clock(
+                        model.update_from_export(
                             &lua,
                             kiki_api::world_model::MissionClockInput {
                                 elapsed_s: telemetry.model_time_s,
                                 ..Default::default()
                             },
+                            telemetry
+                                .seat_index
+                                .filter(|_| envelope.producer_id == "kiki_export"),
                         );
                         model.observe_note_lua(telemetry.model_time_s);
                         if envelope.producer_id == "kiki_export" {
@@ -305,7 +308,7 @@ fn reduce_at(
                     {
                         model.withdraw_context(false);
                     }
-                    model.update_from_associated_vaicom(&snapshot);
+                    model.update_from_panel(&snapshot, state.roster_count(), at.instant);
                     published = true;
                 }
                 CapturePayload::References(references)

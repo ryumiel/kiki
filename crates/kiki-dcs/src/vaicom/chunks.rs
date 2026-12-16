@@ -148,6 +148,8 @@ pub struct Chunk7Payload {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Chunk8Payload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roster_count: Option<usize>,
     pub availablerecipients: Option<HashMap<String, Vec<Recipient>>>,
 }
 

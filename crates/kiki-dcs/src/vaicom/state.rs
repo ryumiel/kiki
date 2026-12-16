@@ -37,6 +37,24 @@ pub struct VaicomState {
 }
 
 impl VaicomState {
+    /// The associated panel counts all candidates before its per-category caps.
+    pub fn roster_count(&self) -> Option<usize> {
+        let last = self.chunk8.as_ref()?;
+        let chunks = [
+            self.chunk4.as_ref()?.availablerecipients.as_ref()?,
+            self.chunk5.as_ref()?.availablerecipients.as_ref()?,
+            self.chunk6.as_ref()?.availablerecipients.as_ref()?,
+            self.chunk7.as_ref()?.availablerecipients.as_ref()?,
+            last.availablerecipients.as_ref()?,
+        ];
+        let count = chunks
+            .iter()
+            .flat_map(|c| c.values())
+            .map(Vec::len)
+            .sum::<usize>();
+        last.roster_count.filter(|n| *n == count)
+    }
+
     /// Convenience: Get theatre from chunk1
     pub fn theatre(&self) -> Option<&str> {
         self.chunk1.as_ref().and_then(|c| c.theatre.as_deref())
@@ -429,6 +447,24 @@ impl StateBuffer {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn roster_count_requires_all_chunks_and_uncapped_total() {
+        let mut state: VaicomState = serde_json::from_value(json!({
+            "chunk4":{"availablerecipients":{}}, "chunk5":{"availablerecipients":{}},
+            "chunk6":{"availablerecipients":{}}, "chunk7":{"availablerecipients":{}},
+            "chunk8":{"availablerecipients":{}}
+        }))
+        .unwrap();
+        assert_eq!(state.roster_count(), None);
+        state.chunk8.as_mut().unwrap().roster_count = Some(0);
+        assert_eq!(state.roster_count(), Some(0));
+        state.chunk8.as_mut().unwrap().roster_count = Some(1);
+        assert_eq!(state.roster_count(), None);
+        state.chunk8.as_mut().unwrap().roster_count = Some(0);
+        state.chunk6 = None;
+        assert_eq!(state.roster_count(), None);
+    }
 
     fn state_with_identity(
         id: Option<&str>,

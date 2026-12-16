@@ -317,6 +317,18 @@ still fails Export/Core validation; this conversion grants no admission authorit
 
 `ProducerSession` uses a 1,024-sequence window per issued registration. Reordering
 is accepted once; duplicates/too-old values are rejected and gaps remain explicit.
+
+An associated Export state can include `seat_index` from the current guarded
+`LoGetPlayerSeat` observation. Zero is a real index. An absent field provides
+no seat evidence. The opaque player epoch only fences captures.
+
+An associated panel frame can include `roster_count` in chunk 8. Count all
+recipients before splitting categories across chunks 4 through 8 and before
+applying their limits. Core requires all five recipient maps, the same count
+after assembly and the same count after conversion to domain identities.
+Any mismatch or absent count leaves coverage unknown. Legacy UDP omits this
+field and retains its existing presence checks.
+
 Eleven state chunks join only within identical registration/session/stream/player/
 frame identity and consistent capture sequence. Old/incomplete/mixed frames cannot
 complete a newer collection. Standalone fixed-reference publications use their

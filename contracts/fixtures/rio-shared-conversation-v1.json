@@ -149,28 +149,32 @@
               "name": "aircraft",
               "kind": "string",
               "unit": "unitless",
-              "description": "aircraft",
+              "description": "Aircraft type",
+              "source": "DCS Export",
               "targeted": false
             },
             {
               "name": "seat",
               "kind": "number",
               "unit": "unitless",
-              "description": "seat",
+              "description": "Observed seat index",
+              "source": "LoGetPlayerSeat",
               "targeted": false
             },
             {
               "name": "power",
               "kind": "boolean",
               "unit": "unitless",
-              "description": "power",
+              "description": "Estimated power",
+              "source": "DCS-BIOS estimate",
               "targeted": false
             },
             {
               "name": "wow",
               "kind": "boolean",
               "unit": "unitless",
-              "description": "wow",
+              "description": "Weight on wheels",
+              "source": "DCS-BIOS",
               "targeted": false
             },
             {
@@ -296,7 +300,8 @@
                   "name": "recipients",
                   "kind": "roster",
                   "unit": "unitless",
-                  "description": "radio recipients",
+                  "description": "Radio recipients",
+                  "source": "VAICOM panel",
                   "targeted": true
                 }
               ]
@@ -509,6 +514,23 @@
         "base": 10,
         "version": 12,
         "rows": [
+          [
+            "radio.recipients",
+            "1",
+            [
+              [
+                "B",
+                "crew"
+              ],
+              [
+                "C",
+                "tower"
+              ]
+            ],
+            30,
+            "com1",
+            false
+          ],
           [
             "fuel",
             null,

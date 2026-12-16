@@ -2524,8 +2524,11 @@ base.vaicom.state = {
 									}						
 					base.table.insert(chunk[2].radios, radio)
 				end					
+				-- Count before chunk limits. Only the associated frame carries this evidence.
+				local rosterCount = 0
 				for recipientclass,_ in base.pairs(base.vaicom.state.availablerecipients) do
 					for n,k in base.pairs(base.vaicom.state.availablerecipients[recipientclass]) do
+						rosterCount = rosterCount + 1
 						local dcsunit = {
 										index = n,
 										id_ = base.vaicom.properties.id(k),
@@ -2567,7 +2570,9 @@ base.vaicom.state = {
 					sndtbl.client 			= "VAICOMPRO"
 					sndtbl.mode 			= "normal"
 					sndtbl.type 			= "missiondata.update"
+					if i == 8 and data.initialized then sndtbl.roster_count = rosterCount end
 					sendStateChunk(collectedFrame, i, sndtbl)
+					sndtbl.roster_count = nil
 					sendLegacyState(i, JSON:encode(sndtbl))
 				end	
 			end,								

@@ -344,6 +344,16 @@
               "payload": {
                 "type": "object",
                 "properties": {
+                  "roster_count": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "seat_index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
                   "f14_nav_displays": {
                     "type": "object",
                     "additionalProperties": false,

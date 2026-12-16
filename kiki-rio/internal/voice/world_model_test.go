@@ -140,10 +140,15 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 	etaB := worldmodel.Key{Field: "destination.eta", Target: "airfield:B"}
 	warningA := worldmodel.Key{Field: "warning", Target: "PLT_WARN_A"}
 	warningB := worldmodel.Key{Field: "warning", Target: "PLT_WARN_B"}
+	one := worldmodel.Key{Field: "radio.recipients", Target: "1"}
+	two := worldmodel.Key{Field: "radio.recipients", Target: "2"}
+	seat := worldmodel.Key{Field: "seat"}
+	power := worldmodel.Key{Field: "power"}
+	wow := worldmodel.Key{Field: "wow"}
 	if previousPlayer != "" {
 		apply(worldSnapshot, "null")
 		v, ok := r.world.Read(0)
-		if !ok || v.Version != 1 || v.Definition.Player == previousPlayer || v.Rows[fuel].Value != "null" ||
+		if !ok || v.Rows[one].Changed != 0 || v.Rows[two].Changed != 0 || v.Rows[seat].Value != "null" || v.Version != 1 || v.Definition.Player == previousPlayer || v.Rows[fuel].Value != "null" ||
 			v.Rows[selected].Value != "null" || v.Rows[nameA].Changed != 0 || v.Rows[warningA].Changed != 0 {
 			t.Fatalf("seat recovery leaked evidence: %+v", v)
 		}
@@ -230,6 +235,11 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 	first := apply(worldSnapshot, "1200")
 	elapsed := worldmodel.Key{Field: "mission.elapsed_s"}
 	before, _ := r.world.Read(0)
+	if before.Rows[one].Value != `[["A","crew"],["B","crew"]]` || before.Rows[two].Value != `[["D","crew"]]` ||
+		before.Rows[seat].Value != "0" || before.Rows[worldmodel.Key{Field: "aircraft"}].Value != `"F-14B"` ||
+		before.Rows[power].Value != "false" || before.Rows[wow].Value != "false" || before.Definition.Fields["power"].Source != "DCS-BIOS estimate" {
+		t.Fatal("missing DCS observations", before.Rows)
+	}
 	initialInputs, ok := readConditionInputs(r.world, conditionCursor{}, nil)
 	if !ok || !initialInputs.FuelLB.Valid || initialInputs.FuelLB.Value != 0 || initialInputs.FuelSource != "DCS Lua" ||
 		initialInputs.FuelLB.Sample != before.Rows[fuel] || initialInputs.Destinations[nameA.Target].Name.Value != "Port" ||
@@ -277,6 +287,10 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 	lost := apply(worldDelta, "null")
 	after, _ := r.world.Read(0)
 	watched := []string{nameA.Target, nameB.Target}
+	if after.Rows[one].Value != `[["B","crew"],["C","crew"]]` || after.Rows[two] != before.Rows[two] ||
+		after.Rows[power].Value != "true" || after.Rows[wow].Value != "true" {
+		t.Fatal("unexpected channel or panel delta", after.Rows)
+	}
 	changed, ok := readConditionInputs(r.world, initialInputs.Cursor, watched)
 	w := changed.Warnings[warningA.Target]
 	eta := changed.Destinations[etaB.Target].Seconds

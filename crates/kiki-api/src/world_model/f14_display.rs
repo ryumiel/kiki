@@ -459,6 +459,13 @@ impl WorldModel {
         }
     }
 
+    pub(super) fn bios_continuity(&self, name: &str) -> u64 {
+        self.f14_display
+            .bios
+            .get(name)
+            .map_or(0, |field| field.continuity)
+    }
+
     pub(super) fn warning_samples(&self) -> Vec<super::WarningSample> {
         let mut samples = Vec::new();
         if self.f14_bios_watermark().is_none() || self.sources[SOURCE_DCS_BIOS].stale {

@@ -2,7 +2,9 @@ mod bios_mapping;
 mod bios_observation;
 mod committed_radio;
 mod condition_samples;
+mod dcs_samples;
 pub use condition_samples::{ConditionSamples, DestinationSample, WarningSample};
+pub use dcs_samples::{ChannelRoster, DcsSamples, RadioSamples};
 mod f14_display;
 pub use f14_display::{DisplayEvidence, DisplayQualification};
 mod f14_ins_entry;
@@ -91,6 +93,7 @@ pub struct WorldModel {
     source_continuity: HashMap<String, u64>,
     lua_field_revisions: [u64; 2],
     radio_list: Observed<()>,
+    panel_capture: Option<dcs_samples::PanelCapture>,
     sampling_started: Option<Instant>,
     lua_capture: Option<samples::LuaCapture>,
     domain_validity: std::sync::Arc<std::sync::Mutex<HashMap<&'static str, (u64, u64)>>>,
@@ -157,6 +160,7 @@ impl Default for WorldModel {
             source_continuity: HashMap::new(),
             lua_field_revisions: [0; 2],
             radio_list: Observed::default(),
+            panel_capture: None,
             sampling_started: None,
             lua_capture: None,
             domain_validity: Default::default(),
@@ -473,7 +477,7 @@ impl WorldModel {
         if self.producer_context_enabled {
             return;
         }
-        self.apply_lua(lua, None);
+        self.apply_lua(lua, None, None);
     }
 
     pub fn update_from_associated_lua(&mut self, lua: &LuaSnapshot) {
@@ -485,6 +489,15 @@ impl WorldModel {
         &mut self,
         lua: &LuaSnapshot,
         clock: MissionClockInput,
+    ) {
+        self.update_from_export(lua, clock, None);
+    }
+
+    pub fn update_from_export(
+        &mut self,
+        lua: &LuaSnapshot,
+        clock: MissionClockInput,
+        seat: Option<u64>,
     ) {
         let aircraft = lua.aircraft_type.as_deref().map(str::trim).filter(|name| {
             !name.is_empty() && name.chars().count() <= 128 && !name.chars().any(char::is_control)
@@ -507,7 +520,7 @@ impl WorldModel {
             self.relay_scope_revision += 1;
             self.relay_aircraft = aircraft.map(str::to_owned);
         }
-        self.apply_lua(lua, Some(clock));
+        self.apply_lua(lua, Some(clock), seat);
     }
 
     fn lua_field_availability(&self) -> [u8; 2] {
@@ -522,7 +535,12 @@ impl WorldModel {
         [ownship, flight]
     }
 
-    fn apply_lua(&mut self, lua: &LuaSnapshot, clock: Option<MissionClockInput>) {
+    fn apply_lua(
+        &mut self,
+        lua: &LuaSnapshot,
+        clock: Option<MissionClockInput>,
+        seat: Option<u64>,
+    ) {
         let associated = clock.is_some();
         let previous_fields = self.lua_field_availability();
         if associated {
@@ -575,6 +593,7 @@ impl WorldModel {
         if let Some(clock) = clock {
             self.capture_lua_samples(
                 clock,
+                seat,
                 self.snapshot_v2.lua.altitude_ft,
                 lua.updated_at.unwrap_or(at),
             );
@@ -898,6 +917,7 @@ impl WorldModel {
         let profile_changed =
             self.current_aircraft_id.is_some() || self.snapshot_v2.gauges != Default::default();
         self.withdraw_f14_navigation(mission_changed);
+        self.panel_capture = None;
         self.radio_list = Observed::default();
         self.f14_display = Default::default();
         self.f14_ins_entry = Default::default();

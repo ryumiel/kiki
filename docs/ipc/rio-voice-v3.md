@@ -1348,8 +1348,25 @@ Incomplete Snapshots and inconsistent batches suspend use. Rio sends
 `world_resync` for a fresh complete baseline. Independent readers retain
 their version cursor and replace their cut on a newer baseline.
 
+The shared DCS tree includes `aircraft` and numeric `seat` from associated
+Export state. The [producer evidence](vaicom-dcs-udp.md) distinguishes a real
+zero from an unknown seat. A new player starts without prior cockpit samples.
+`power` is a DCS-BIOS estimate. `wow` requires the complete weight-on-wheels
+observation. Each boolean can independently become null and recover to false.
+Flight phase is absent.
+
+The targeted `radio.recipients` roster uses one-based positions in the
+observed radio array, excluding intercom entries without renumbering.
+Each row replaces all callsign and category pairs on that frequency.
+An empty array proves no matches. Unknown coverage, a truncated source,
+an invalid label or a list beyond the 256-pair or frame budget invalidates
+the row. Only an observed radio list can prove channel removal. Reconnect
+replaces the baseline. These observations grant no tool access and do not
+change model requests.
+
 In the [shared replay](../../contracts/fixtures/rio-shared-conversation-v1.json),
-`world_condition_changes` follows `world_unconfirmed_rate`. Fuel recovers to
+`world_delta` replaces channel 1's A and B with B and C while channel 2
+retains D. `world_condition_changes` follows `world_unconfirmed_rate`. Fuel recovers to
 zero pounds. Selection moves to B while A loses its ETA. Both destinations
 keep the name Port and B retains its previous six-minute ETA. Warning W
 arrives active with a break, so readers cannot infer a continuous OFF to

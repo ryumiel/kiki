@@ -361,7 +361,7 @@ impl VerifiedCoreRelay {
                         }
                     }
                     if let Some(model) = self.world.as_mut().filter(|_| current.freshly_verified) {
-                        model.capture(current.lua, &current.conditions);
+                        model.capture(current.lua, &current.conditions, &current.dcs);
                     }
                     if !observation_capacity {
                         return Ok(None);
@@ -883,6 +883,7 @@ fn fixture_runtime(
     VerifiedLocalCore {
         observation: Observation {
             lua: None,
+            dcs: Default::default(),
             conditions: Default::default(),
             timer_completions: Vec::new(),
             record_sample: Value::Null,
