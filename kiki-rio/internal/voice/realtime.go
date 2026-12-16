@@ -520,7 +520,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	// OpenAI out-of-band responses have no input or conversation.
 	usesHistory := a.kind == providerCommit || a.kind == providerCreate && (p.grok || !a.announcement && !a.programClarify)
 	// Grok supplies no turn metadata. A later request on this connection
-	// cannot take the prior reply's slot until the reader has its ID.
+	// cannot take the prior slot until the reader has its ID or exact rejection.
 	// Delivery may already be retired. Never wait for audio or completion here.
 	if prior := p.expected.Load(); usesHistory && prior != nil && prior.identified != nil {
 		select {
@@ -782,6 +782,18 @@ func claimRealtimeResponse(a providerAction, followup bool) (bool, error) {
 		return started
 	})
 	return claimed, err
+}
+
+// Only the socket reader settles the identity. A matching error after
+// response.created cannot release the same slot twice.
+func (c realtimeCreate) settleIdentity() {
+	if c.identified != nil {
+		select {
+		case <-c.identified:
+		default:
+			close(c.identified)
+		}
+	}
 }
 
 func (p *realtimeProvider) expectResponse(create *realtimeCreate) {
@@ -1627,7 +1639,7 @@ readLoop:
 				*history = retiredResponseHistory{id: id, create: pending}
 				if p.grok {
 					history.grok = grokReply
-					close(create.identified)
+					create.settleIdentity()
 				}
 			}
 			clockTerminalAccepted = false
@@ -1919,6 +1931,11 @@ readLoop:
 					continue
 				}
 				settlement.terminal = true
+				// Only a followup sent response.create with this event ID.
+				// The initial Grok request belongs to the input commit.
+				if create.followup {
+					create.settleIdentity()
+				}
 			}
 			fact = providerFact{kind: factInvalid, token: origin}
 		default:

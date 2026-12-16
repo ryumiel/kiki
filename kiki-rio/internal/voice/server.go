@@ -2408,7 +2408,7 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 		}
 		if s.guidance != nil && in.clientTurn == nil {
 			if !s.guidance.valid() {
-				s.rejectInstructionWrite()
+				s.rejectInstructionWrite(in.token)
 				return
 			}
 			if dcs != nil {
@@ -2692,7 +2692,7 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 	if id.kind == providerCommit || id.kind == providerCreate {
 		if !s.guidance.valid() {
 			s.retainUnsentReminder(id.turn)
-			s.rejectInstructionWrite()
+			s.rejectInstructionWrite(id.turn)
 			return false
 		}
 		action.dispatch.inherited = s.operation.memoryContext
@@ -2754,7 +2754,7 @@ func (s *voiceService) providerWriteFailed(e providerWriteFailure) {
 		return
 	}
 	if !s.guidance.valid() {
-		s.rejectInstructionWrite()
+		s.rejectInstructionWrite(e.id.turn)
 		return
 	}
 	if e.baseRetired {
@@ -2845,7 +2845,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		s.rememberRetiredDCSItem(f.item)
 		s.finishDiscard(in)
 		if !s.guidance.valid() {
-			s.rejectInstructionWrite()
+			s.rejectInstructionWrite(in.token)
 		}
 		return
 	}
@@ -3319,7 +3319,7 @@ func (s *voiceService) acceptProviderFact(f providerFact) bool {
 		return true
 	}
 	if !s.guidance.valid() {
-		s.rejectInstructionWrite()
+		s.rejectInstructionWrite(f.token)
 		return false
 	}
 	return true

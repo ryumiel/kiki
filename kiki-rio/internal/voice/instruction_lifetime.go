@@ -94,7 +94,7 @@ func (s *voiceService) settleInstructionTurn(set *instructionSet, turn uint64) b
 		return false
 	}
 	if set == s.guidance {
-		s.rejectInstructionWrite()
+		s.rejectInstructionWrite(turn)
 		return true
 	}
 	if g := s.generation; g != nil && g.token == turn {
@@ -132,16 +132,24 @@ func (s *voiceService) clearInstructionSession() {
 	}
 }
 
-// current() fences old deliveries before watchMemory can load the replacement.
+func (g *generation) followsGeneralGrant(before *memoryScope) bool {
+	return g != nil && g.announcement && g.memoryContext == before && before != nil && before.guidance != nil && before.activity == ""
+}
+
 // Only the refreshed registry can tell whether the selected grant changed.
-func (s *voiceService) rejectInstructionWrite() {
+func (s *voiceService) rejectInstructionWrite(turn uint64) {
 	if s.memory != nil && !s.memory.current() && !s.guidance.retired.Load() {
 		s.expireMemoryActivity()
 		if s.input != nil {
 			s.retireInput(s.input.origin, true)
 		}
-		if s.generation != nil {
-			s.retainUnsentReminder(s.generation.token)
+		if g := s.generation; g != nil {
+			s.retainUnsentReminder(g.token)
+			// A stale event from another turn cannot cancel a submitted notice.
+			// Delivery remains fenced until installation checks the same grant.
+			if g.token != turn && g.createDispatch.started() && s.operation != nil && g.followsGeneralGrant(s.operation.memoryContext) {
+				return
+			}
 			s.finishGeneration()
 		}
 		return
@@ -234,7 +242,7 @@ func (s *voiceService) installMemoryRegistry(next *memoryRegistry) {
 		}
 		// Independent notices have no user turn. Follow only the same verified
 		// General binding. Never retarget a submitted conversational request.
-		if g := s.generation; g != nil && g.announcement && g.memoryContext == before && before != nil && before.guidance != nil && before.activity == "" && op.memoryContext != before {
+		if g := s.generation; g.followsGeneralGrant(before) && op.memoryContext != before {
 			g.memoryContext = op.memoryContext
 		}
 	}
