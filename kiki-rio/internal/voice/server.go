@@ -399,6 +399,7 @@ type pilotTurn struct {
 }
 
 type voiceOperation struct {
+	watches                      *conditionSession
 	memoryItems                  []string
 	memoryContext, generalMemory *memoryScope
 	activityOwner                *clientActivity
@@ -875,6 +876,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		s.advanceInterruption()
 
 		s.syncCoreRelayNoticeScopes()
+		s.syncConditions()
 		s.advanceTimerSpeech()
 		s.syncClientActivityMedia()
 		s.publishSharedState()

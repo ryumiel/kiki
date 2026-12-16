@@ -44,6 +44,8 @@ type attachedCoreRelay struct {
 	// Only a trusted monotonic mapping can enable projection. Live sockets
 	// currently provide none. Receipt time is not an observation instant.
 	clockMapping            missionClockReader
+	conditionDefinition     *worldmodel.Definition
+	conditionDirty          bool
 	payload                 relayPayloadPolicy
 	grant                   coreRelayGrant
 	binding                 activityCoreBinding
@@ -237,6 +239,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 	relay, m := p.coreRelay, c.data
 	switch c.kind {
 	case worldSnapshot, worldDelta:
+		relay.conditionDirty = true
 		return relay.receiveWorld(p, m)
 	case coreRelayNotice:
 		return s.acceptRelayNotice(p, m)
@@ -258,7 +261,10 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			activity, _ = definition["activity_id"].(string)
 		}
 		selected := s.activities.selection
-		if c.world != nil && !slices.Contains(p.activityFeatures, worldFeature) || c.invalidCapabilityBody || activity == "" || selected.HasCore() && selected.Core == relay.binding && selected.ID != activity || hasModuleTools && !slices.Contains(p.activityFeatures, coreRelayNoticeFeature) ||
+		if c.invalidCapabilityBody || activity == "" || legacyConditionPublication(m) ||
+			c.world != nil && !slices.Contains(p.activityFeatures, worldFeature) ||
+			selected.HasCore() && selected.Core == relay.binding && selected.ID != activity ||
+			hasModuleTools && !slices.Contains(p.activityFeatures, coreRelayNoticeFeature) ||
 			hasDefinition != slices.Contains(p.activityFeatures, coreActivityFeature) ||
 			hasModuleToolMetadata(moduleTools) && !relay.ownsFlightRecords {
 			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
@@ -284,6 +290,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			relay.world.Retire()
 			relay.world = nil
 			relay.clockMapping = nil
+			relay.conditionDefinition = nil
 			relay.receipt = nil
 			if !hasDefinition {
 				relay.definition.id = relay.payload.DefaultActivity
@@ -299,6 +306,9 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 				relay.world = worldmodel.New(scope, c.world)
 				if s.config.mapMissionClock != nil {
 					relay.clockMapping = s.config.mapMissionClock(scope)
+				}
+				if activity == "dcs" && hasDefinition && supportsConditions(c.world) {
+					relay.conditionDefinition = c.world
 				}
 			}
 			relay.available = m["availability"] == "available"
@@ -330,6 +340,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			result = "settled"
 			relay.world.Retire()
 			relay.world = nil
+			relay.conditionDefinition = nil
 			relay.available, relay.capabilities, relay.context = false, nil, nil
 			relay.definition = activityDefinition{}
 			relay.validity = nil

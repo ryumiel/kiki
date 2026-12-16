@@ -459,9 +459,10 @@ go -C kiki-rio test -mod=readonly -count=1 -v ./cmd/kiki-rio -run '^TestProtecte
 ```
 
 Build the runtime test executable with `audio-hardware` and set
-`KIKI_TEST_CORE_REPLAY_BINARY` to its absolute path. The replay feeds synthetic
-context, call receipts, and notice and note events through the native module and
-Rio's shared relay.
+`KIKI_TEST_CORE_REPLAY_BINARY` to its absolute path. The condition replay sends World Model
+updates to Rio. The timer and flight note replays use the scoped records
+route. Verify that all three tests print `PASS`. A missing executable
+causes a skip and leaves the replay unverified.
 
 ```sh
 cargo test --locked -p kiki-runtime --no-default-features --features audio-hardware --lib --no-run

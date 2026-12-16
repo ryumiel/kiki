@@ -31,40 +31,41 @@ pub(super) struct Observation {
     pub(super) validity: Value,
     pub(super) freshly_verified: bool,
     pub(super) query_clock: Option<Result<LuaSamples, &'static str>>,
+    pub(super) player_available: bool,
     pub(super) lua: Option<LuaSamples>,
     pub(super) conditions: kiki_api::world_model::ConditionSamples,
     pub(super) timer_completions: Vec<(u64, String)>,
-    pub(super) alert: Value,
+    pub(super) record_sample: Value,
 }
 
 #[derive(Default)]
 struct Cache {
-    last: Option<(MissionObservation, Value)>,
-    alert: Option<AlertSample>,
+    last: Option<(MissionObservation, Value, bool)>,
+    record_sample: Option<RecordSample>,
 }
 
-struct AlertSample {
+struct RecordSample {
     binding: Option<MissionRef>,
     sampled_at: Instant,
     value: Value,
 }
 
 impl Cache {
-    fn sample_alert(
+    fn sample_record(
         &mut self,
         binding: Option<&MissionRef>,
         now: Instant,
         sample: impl FnOnce() -> Value,
     ) -> Value {
-        if let Some(alert) = &self.alert {
-            if alert.binding.as_ref() == binding
-                && now.duration_since(alert.sampled_at) < Duration::from_secs(1)
+        if let Some(record_sample) = &self.record_sample {
+            if record_sample.binding.as_ref() == binding
+                && now.duration_since(record_sample.sampled_at) < Duration::from_secs(1)
             {
-                return alert.value.clone();
+                return record_sample.value.clone();
             }
         }
         let value = sample();
-        self.alert = Some(AlertSample {
+        self.record_sample = Some(RecordSample {
             binding: binding.cloned(),
             sampled_at: now,
             value: value.clone(),
@@ -93,17 +94,18 @@ impl LocalCoreObserver {
         let mut cache = self.cache.lock();
         let (Ok(world), Ok(runtime)) = (world.try_read(), runtime.try_read()) else {
             // Contention preserves the binding, but cannot replay events or attest freshness.
-            let (mission, validity) = cache.last.clone()?;
+            let (mission, validity, player_available) = cache.last.clone()?;
             return Some(Observation {
                 instance: self.instance.clone(),
                 mission,
                 validity,
                 freshly_verified: false,
                 query_clock: None,
+                player_available,
                 lua: None,
                 conditions: Default::default(),
                 timer_completions: Vec::new(),
-                alert: Value::Null,
+                record_sample: Value::Null,
             });
         };
         if !owns_world(&runtime, &world)
@@ -124,10 +126,13 @@ impl LocalCoreObserver {
             _ => mission_ref(&world, &self.instance)
                 .map_or(MissionObservation::Unavailable, MissionObservation::Current),
         };
-        let alert = cache.sample_alert(mission.binding(), Instant::now(), || {
-            serde_json::to_value(world.pilot_alert_observation()).unwrap_or(Value::Null)
-        });
-        cache.last = Some((mission.clone(), validity.clone()));
+        let record_sample = cache.sample_record(
+            mission.binding(),
+            Instant::now(),
+            || json!({"note_observation":world.pilot_alert_observation().note_observation}),
+        );
+        let player_available = world.context.player_available();
+        cache.last = Some((mission.clone(), validity.clone(), player_available));
         Some(Observation {
             instance: self.instance.clone(),
             mission,
@@ -135,10 +140,11 @@ impl LocalCoreObserver {
             freshly_verified: true,
             // A read lock freezes updates, but expiry can cross the validity read.
             query_clock: (clock.is_ok() == world.query_clock_sample().is_ok()).then_some(clock),
+            player_available,
             lua,
             conditions: world.condition_samples(),
             timer_completions,
-            alert,
+            record_sample,
         })
     }
 }
@@ -300,14 +306,14 @@ mod tests {
             timer
         };
         let fresh = observer.observe().unwrap();
-        assert!(fresh.freshly_verified && fresh.alert.is_object());
+        assert!(fresh.freshly_verified && fresh.record_sample.is_object());
         assert_eq!(fresh.timer_completions, vec![(1, timer)]);
         let assert_cached = || {
             let cached = observer.observe().unwrap();
             assert!(!cached.freshly_verified);
             assert_eq!(cached.mission.binding(), fresh.mission.binding());
             assert_eq!(cached.validity, fresh.validity);
-            assert!(cached.alert.is_null() && cached.timer_completions.is_empty());
+            assert!(cached.record_sample.is_null() && cached.timer_completions.is_empty());
         };
         {
             let mut world = world.try_write().unwrap();
@@ -363,15 +369,15 @@ mod tests {
     }
 
     #[test]
-    fn alerts_resample_at_one_second_or_on_binding_change() {
+    fn records_resample_at_one_second_or_on_binding_change() {
         let mut cache = Cache::default();
         let mut world = WorldModel::default();
         world.context.active("mission", Some("one"));
         let binding = mission_ref(&world, &world.context.lifecycle.core_instance_id).unwrap();
         let start = Instant::now();
-        assert_eq!(cache.sample_alert(Some(&binding), start, || json!(1)), 1);
+        assert_eq!(cache.sample_record(Some(&binding), start, || json!(1)), 1);
         assert_eq!(
-            cache.sample_alert(
+            cache.sample_record(
                 Some(&binding),
                 start + Duration::from_millis(999),
                 || panic!("sampled early")
@@ -379,12 +385,12 @@ mod tests {
             1
         );
         let due = start + Duration::from_secs(1);
-        assert_eq!(cache.sample_alert(Some(&binding), due, || json!(2)), 2);
+        assert_eq!(cache.sample_record(Some(&binding), due, || json!(2)), 2);
         let changed = MissionRef {
             player_revision: binding.player_revision + 1,
             ..binding
         };
-        assert_eq!(cache.sample_alert(Some(&changed), due, || json!(3)), 3);
-        assert_eq!(cache.sample_alert(None, due, || json!(4)), 4);
+        assert_eq!(cache.sample_record(Some(&changed), due, || json!(3)), 3);
+        assert_eq!(cache.sample_record(None, due, || json!(4)), 4);
     }
 }

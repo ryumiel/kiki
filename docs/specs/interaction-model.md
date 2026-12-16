@@ -326,10 +326,9 @@ DCS query dependencies.
 
 ## Condition alerts
 
-In the target DCS interaction, “how much fuel is left?” is a single read.
-“Tell me at 2,000 pounds” asks Rio to watch the current aircraft. The
-[deployed relay](../ipc/rio-voice-v3.md#dcs-core-relay) still uses Integration
-for this policy. The following rules apply when Rio takes over.
+In the shared DCS interaction, “how much fuel is left?” is a single read.
+“Tell me at 2,000 pounds” asks Rio to watch the current aircraft. See the
+[shared relay](../ipc/rio-voice-v3.md#dcs-core-relay) for delivery.
 
 ### Registration and lifetime
 

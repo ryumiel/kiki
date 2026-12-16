@@ -32,9 +32,7 @@ and ongoing output to finish.
 
 ## Conditional flight alerts
 
-Today [Integration evaluates conditions](#dcs-core-relay) and Rio schedules
-the supplied notices. The following examples describe the intended
-[Rio-owned watches](../specs/interaction-model.md#condition-alerts).
+The shared DCS Activity uses [Rio-owned watches](../specs/interaction-model.md#condition-alerts).
 
 “Tell me when we’re five minutes from the alternate” registers a watch
 for that destination and a five-minute threshold. Core supplies the
@@ -1126,29 +1124,38 @@ this registration. Result acceptance matches the conversation, provider,
 publication and call, and applies only to its pending invocation.
 
 Integration and Rio can additionally negotiate `core-relay-notices/1`.
-The following notice flow describes the deployed implementation.
-Integration publishes its local condition tools separately from the Core
-catalog. They run on the verified Integration owner attachment and update
-only module state. Core reads and writes continue through the verified Core
-gate. The initiating media peer still needs the existing action authority
-for module tool calls.
+Rio offers both [condition tools](#conditional-flight-alerts) when the
+selected DCS Activity declares the qualified World Model fields and the
+requester has action authority. Rio checks the current operation, Activity,
+publication and caller again on each call. Observation access alone grants
+no action rights. Before the first Snapshot or during resynchronization,
+set and replacement return `unavailable` without changing watches or
+deferring a request. An authorized caller can still cancel an owned watch.
+When the mission is active without a verified player epoch, Integration
+sets the World Model `player` to `unavailable`. Rio keeps the tools visible
+but cannot arm watches until the next verified player publication.
+Publication retirement also cancels selected speech awaiting provider audio.
 
-Rio opens a notice scope for the selected current publication and active voice
-operation. Scope retirement discards queued notices, and a late notice or call
-under an old scope cannot act in the next operation. Integration evaluates
-condition samples locally and sends a notice only for an armed condition.
-Each notice carries the scope and a strictly increasing sequence. Rio queues
-at most 64 notices and reports selection for speech or a full queue. Selection
-acknowledges the notice lifecycle before speech starts. A successful tool
-cancellation or replacement discards pending notices in the same result.
-Rio checks the discard ID against the argument named by the capability's
-descriptor and the original call's publication and scope.
-Integration keeps at most 64 outstanding notices and coalesces repeated
-warnings for an alert that already has a pending notice when capacity is
-reached. A one-shot condition retains its first qualifying sample until there
-is room to queue it. Integration accepts up to 64 active conditions per
-operation. The original Core relay call identity settles an already dispatched tool
-after retirement.
+Rio evaluates up to 64 watches per operation. Condition alerts and scoped
+record notices share 64 pending positions in arrival order. Real timers
+do not count toward this limit. A suspended alert waits for verification
+while eligible reminders can proceed. When a position opens, Rio admits
+a retained match. At capacity it coalesces repeated warnings for the same watch and
+retains the first matching sample of each one-shot until space opens.
+Cancellation and replacement discard the previous pending speech.
+[Registration and lifetime](../specs/interaction-model.md#registration-and-lifetime)
+defines the scope and recovery rules. A restart loses watches and pending speech.
+
+Condition requests never use `core_relay_invoke` or `core_relay_notice`.
+If a provider advertises either condition tool, Rio replies `invalid`
+before accepting any part of that publication, including bundled records
+and observations. The connection and other valid publications remain intact.
+
+Rio opens a notice scope for record delivery on the selected publication
+and active operation. Each notice carries the scope and an increasing
+sequence. Rio acknowledges selection before speech starts or reports
+that the shared queue is full. Scope retirement discards queued
+notices. A late notice or call cannot affect the next operation.
 
 Integration negotiates `core-relay-records/2` on the protected notice route.
 It publishes flight notes and timer operations as module capabilities. A
@@ -1243,9 +1250,8 @@ and `mission.elapsed_s` in seconds when verified for the current capture.
 The registered Juliet (`mission.local`) and Zulu (`mission.utc`) groups each
 carry a `date` and a `time`. The current Export cannot attest the calendar
 basis, UTC offset or rate. Their verified examples use replay inputs.
-Rio stores observations without triggering model, tool or alert work.
-Integration still evaluates conditions and delivers their notices through
-the existing path. The [Core projection](../../crates/kiki-api/src/world_model/condition_samples.rs)
+Rio evaluates registered watches after each applied update.
+The [Core projection](../../crates/kiki-api/src/world_model/condition_samples.rs)
 supplies independent evidence for storage. The live definition includes
 `fuel` in pounds from one qualified Lua capture, `selected` as a destination
 ID and `destination.name` and `destination.eta` (minutes) per stable ID.
@@ -1282,14 +1288,6 @@ prove a watched ID absent there. A Delta deleting the name row records
 removal separately from any replacement under the same ID. A null ETA
 alone leaves membership intact. The [native replay](../../kiki-rio/internal/voice/world_model_test.go)
 checks warning A returning ON after a break while B stays continuous.
-Only tests consume these inputs until the evaluation cutover.
-
-For the condition migration, keep the verified route and apply the
-[registration rules](../specs/interaction-model.md#registration-and-lifetime)
-at Rio’s tool boundary. Tool visibility can precede the initial Snapshot.
-Recheck action authority at invocation independently of observation access.
-Retire Integration’s condition path at cutover as described under
-[World Model consumers](../arch/rio-boundary.md#world-model-consumers).
 
 1. Negotiate a separate versioned optional feature in the protected shared
    hello on each verified `scoped-relay/1` attachment. Require both peers
@@ -1385,7 +1383,7 @@ Retain `core_relay_observation_validity` for existing read proofs and
 `core_relay_withdraw` for publication retirement. See the [shared replay cases](../specs/world-model-observations.md)
 and [consumer boundary](../arch/rio-boundary.md#world-model-consumers).
 
-#### Condition replay across the migration
+#### Condition replay
 
 `TestWorldModelNativeReplay` in the [receiver tests](../../kiki-rio/internal/voice/world_model_test.go)
 checks the Rust publisher against Rio across negotiation, merged changes,
@@ -1396,20 +1394,14 @@ Use the [Rust fixture](../../crates/kiki-runtime/src/application/integration/ver
 `TestIntegrationConditionNoticeNativeReplay`. Supply the native runtime
 test binary through `KIKI_TEST_CORE_REPLAY_BINARY` so the test runs.
 
-1. Today, start with `fixture-checkpoint` selected at 6 minutes. Request
-   ETA at 300 seconds without a destination ID. Integration registers
-   the watch. Expect zero alert utterances before `cross_threshold`.
-2. Change Checkpoint to 4 minutes. Integration sends a scoped notice.
-   Rio selects it and requests speech about Checkpoint at 4.0 minutes
-   once. Count alert speech separately from the tool acknowledgement.
-3. For [08-D](https://github.com/ryumiel/kiki/issues/1273), replay those
-   same observations through verified Integration delivery. Apply the
-   initial Snapshot in Rio, register locally, then apply the changed ETA
-   in Rio. Assert zero Integration condition calls or notices and the
-   same zero then one alert counts. Repeat the last update and drain
-   output to check for duplicates. Keep the legacy observation message
-   rejected by the [receiver](../../kiki-rio/internal/voice/core_relay_service.go).
-   Extend both sides with the [shared cases](../specs/interaction-model.md#shared-observation-cases).
+1. Apply the Rust Snapshot with Checkpoint selected at six minutes.
+   Register a 300-second ETA watch through Rio and verify silence.
+2. Apply the four-minute Delta during pilot input. Verify that speech
+   waits and Rio selects exactly one alert reporting 240 seconds.
+3. Repeat the update and send it again after Activity end. Expect no
+   additional speech. The fixture exchanges no condition tool invocation
+   or notice with Integration. Run the [three native replays](../../kiki-rio/README.md)
+   and verify a separate pass for each.
 
 ### Mapped query completion
 
