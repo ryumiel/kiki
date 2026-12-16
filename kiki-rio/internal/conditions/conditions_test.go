@@ -324,3 +324,13 @@ func TestRestartDoesNotCarryOperationState(t *testing.T) {
 	silent(t, fresh)
 	next(t, old, pending, "Fuel reached 2100 pounds.")
 }
+
+func TestFuelRecoversBeforeSpeech(t *testing.T) {
+	e := New(scope)
+	e.Observe(scope, sample(2100, false))
+	id := set(t, e, fuel(2000))
+	e.Observe(scope, sample(1900, false))
+	e.Observe(scope, sample(2100, false))
+	next(t, e, id, "Fuel reached 1900 pounds.")
+	silent(t, e)
+}
