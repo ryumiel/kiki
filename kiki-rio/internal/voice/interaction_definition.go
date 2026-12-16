@@ -1,9 +1,6 @@
 package voice
 
 import (
-	"maps"
-	"slices"
-
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 )
@@ -50,14 +47,14 @@ func (s *voiceService) providerInteraction(op *voiceOperation, action providerAc
 				d.Instructions += kikiapp.ActivityDetail(action.general.Settings)
 			}
 		}
-		if action.feedbackTool != nil && (admitted == nil || admitted.First && (!admitted.Registered || admitted.AllowApplicationOffers)) {
-			d.Tools = slices.Concat(d.Tools, []object{action.feedbackTool})
-			d.LocalProposals = maps.Clone(d.LocalProposals)
-			if d.LocalProposals == nil {
-				d.LocalProposals = map[string]interaction.ProposalCategory{}
+		if s.config.mode == "general" && action.memory == nil && action.saveSequence == 0 {
+			route, _ := action.route.(*dcsTurn)
+			initial := !turn.LocalResult && !turn.ClockResult && action.tool == nil
+			// A registered General turn keeps the same instructions through
+			// the provider's bounded foreground continuation.
+			if route != nil && route.base != nil && route.base.general || initial && (action.route == nil || route != nil && route.base == nil) {
+				d.Instructions += memoryUnavailable
 			}
-			d.LocalProposals[reportProblemName] = interaction.ConversationProposal
-			d.Instructions += "\n" + feedbackInstructions
 		}
 		return d
 	}

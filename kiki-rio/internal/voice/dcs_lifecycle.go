@@ -275,7 +275,7 @@ func (s *voiceService) applyDCSToolResult(event dcsToolResult) {
 			admitClockResult: admitClock,
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 			dispatch:         g.createDispatch, route: g.dcs.providerRoute(), tool: event.call, toolResult: event.result,
-			dcsResultSequence: g.tools.Count(),
+			dcsResultSequence: g.tools.Count(), saveSequence: g.memory.completedChange(),
 		}
 	}
 }

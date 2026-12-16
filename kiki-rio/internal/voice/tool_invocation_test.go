@@ -178,7 +178,7 @@ func TestReusedReadIDAcrossAdapters(t *testing.T) {
 		// Grok can also omit output, leaving no confirmed owner for a delayed packet.
 		var omitted grokResponse
 		unconfirmed := []byte(`{"item_id":"omitted","call_id":"same","name":"clock_alias","arguments":"{}"}`)
-		if err := omitted.tools.observeArguments(unconfirmed, false, registry, owners, "omitted-response", false); err != nil {
+		if err := omitted.tools.observeArguments(unconfirmed, false, registry, owners, "omitted-response"); err != nil {
 			t.Fatal(err)
 		}
 		noOutput := providerFact{response: "omitted-response"}
@@ -191,7 +191,7 @@ func TestReusedReadIDAcrossAdapters(t *testing.T) {
 		var events grokToolEvents
 		for _, item := range []string{"old-item", "cancelled-item", "omitted", "new-item", "old-item", "cancelled-item", "omitted"} {
 			raw, _ := json.Marshal(object{"item_id": item, "call_id": "same", "name": "clock_alias", "arguments": "{}"})
-			if err := events.observeArguments(raw, false, registry, owners, "new", false); err != nil {
+			if err := events.observeArguments(raw, false, registry, owners, "new"); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -231,7 +231,7 @@ func TestGrokProvisionalItemLimit(t *testing.T) {
 	registry := calls.NewRegistry("op", 1)
 	observe := func(i int, args string) error {
 		raw, _ := json.Marshal(object{"item_id": "i" + strconv.Itoa(i), "call_id": "same", "name": "clock_alias", "arguments": args})
-		return events.observeArguments(raw, false, registry, nil, "response", false)
+		return events.observeArguments(raw, false, registry, nil, "response")
 	}
 	for i := 0; i < maxProvisionalGrokItems; i++ {
 		if err := observe(i, "{}"); err != nil {
@@ -297,7 +297,7 @@ func TestGrokItemlessReplay(t *testing.T) {
 				registry := calls.NewRegistry("op", 4)
 				var cancelled grokResponse
 				raw, _ := json.Marshal(tc.late)
-				if err := cancelled.tools.observeArguments(raw, false, registry, nil, "cancelled", false); err != nil {
+				if err := cancelled.tools.observeArguments(raw, false, registry, nil, "cancelled"); err != nil {
 					t.Fatal(err)
 				}
 				fact := providerFact{response: "cancelled"}
@@ -312,7 +312,7 @@ func TestGrokItemlessReplay(t *testing.T) {
 						event = tc.late
 					}
 					packet, _ := json.Marshal(event)
-					if err := events.observeArguments(packet, !late && tc.scoped, registry, nil, "current", false); err != nil {
+					if err := events.observeArguments(packet, !late && tc.scoped, registry, nil, "current"); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -351,7 +351,7 @@ func TestGrokCancelledBareReplaysNeedCurrentEvidence(t *testing.T) {
 	for i, packet := range packets {
 		var cancelled grokResponse
 		prior := providerFact{response: "cancelled-" + strconv.Itoa(i)}
-		if err := cancelled.tools.observeArguments(packet, false, registry, owners, prior.response, false); err != nil {
+		if err := cancelled.tools.observeArguments(packet, false, registry, owners, prior.response); err != nil {
 			t.Fatal(err)
 		}
 		if cancelled.finishDCS([]byte(`{"response":{"status":"cancelled"}}`), nil, nil, &prior) != nil || !prior.cancelled || prior.tool != nil || !rememberGrokDCSTerminal(owners, nil, &prior) {
@@ -361,7 +361,7 @@ func TestGrokCancelledBareReplaysNeedCurrentEvidence(t *testing.T) {
 	for _, extra := range []string{"", `,"name":"clock_alias"`, `,"arguments":"{}"`, `,"name":"clock_alias","arguments":"different"`} {
 		var reply grokResponse
 		for _, packet := range packets {
-			if err := reply.tools.observeArguments(packet, false, registry, owners, "current", false); err != nil {
+			if err := reply.tools.observeArguments(packet, false, registry, owners, "current"); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -372,7 +372,7 @@ func TestGrokCancelledBareReplaysNeedCurrentEvidence(t *testing.T) {
 		}
 	}
 	var valid grokResponse
-	if err := valid.tools.observeArguments(packets[0], false, registry, owners, "next", false); err != nil {
+	if err := valid.tools.observeArguments(packets[0], false, registry, owners, "next"); err != nil {
 		t.Fatal(err)
 	}
 	next := providerFact{response: "next"}
@@ -387,7 +387,7 @@ func TestGrokSingleBareCandidate(t *testing.T) {
 	var events grokToolEvents
 	raw := []byte(`{"call_id":"X","name":"clock_alias","arguments":"{}"}`)
 	for i := 0; i < 2; i++ {
-		if err := events.observeArguments(raw, false, registry, nil, "current", false); err != nil {
+		if err := events.observeArguments(raw, false, registry, nil, "current"); err != nil {
 			t.Fatal(err)
 		}
 	}

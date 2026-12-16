@@ -1038,6 +1038,49 @@
       }
     },
     {
+      "id": "feedback_primary_local",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "feedback_submit_reply",
+        "request_id": 2,
+        "result": "committed_local"
+      }
+    },
+    {
+      "id": "feedback_primary_partial",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "feedback_status_reply",
+        "request_id": 2,
+        "result": "committed_local",
+        "sync_status": "sync_failed"
+      }
+    },
+    {
+      "id": "feedback_primary_invalid_sync",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "feedback_submit_reply",
+        "request_id": 2,
+        "result": "committed_local",
+        "sync_status": "saved"
+      }
+    },
+    {
+      "id": "feedback_primary_outbox_id",
+      "direction": "server",
+      "valid": false,
+      "message": {
+        "type": "feedback_status_reply",
+        "request_id": 2,
+        "result": "committed_local",
+        "record_id": "2b930ec948fe435ea88ed416e2830b07"
+      }
+    },
+    {
       "id": "feedback_submit_saved",
       "direction": "server",
       "valid": true,

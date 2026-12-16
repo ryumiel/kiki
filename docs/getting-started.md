@@ -1034,9 +1034,14 @@ alone grants no access. See [Feedback](specs/feedback.md#shared-outbox).
 In Frontend or Integration, open **Report a problem** and verify the
 connected address. Use **Submit to Rio** for a form even without a model.
 For conversational requests use voice or **Ask Rio in conversation**.
-After a lost reply, use **Check submission status** or **Check recent voice
-report** on the same Rio. If the key is gone, choose **Browse reports**
-and inspect the original before submitting anything else. **Copy original
+For either conversational route, configure a [writable Primary](../kiki-rio/README.md#read-only-markdown-sources).
+Check its Git history if you lose a voice reply. Use **Check submission status**
+for a lost text reply. For a separate development
+computer, explicitly ask Rio to push or synchronize the record. Clone the
+private repository once, then pull to review later changes.
+
+For a lost form reply, use **Check submission status** on the same Rio.
+If the key is gone, choose **Browse reports** and inspect the original. **Copy original
 Markdown** copies only that report. No shared folder is required.
 
 Rio stores the ledger and Markdown together under `Kiki/Rio/Feedback/<host-pin>` in

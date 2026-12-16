@@ -712,23 +712,51 @@ For a form or typed request the client creates a random `intent_id` before
 dispatch and retains it with the pinned Rio identity. Submit either the
 form below or a single nonblank `text` field up to 16,384 UTF-8 bytes.
 
-For voice send ordinary [v3 input](../../contracts/fixtures/rio-voice-v3.json).
-Never send a candidate frame. Rio offers `report_problem` on the existing
-conversational response for a committed audio item. The operation and
-utterance IDs come from that input. The model selects the tool and supplies
-the observation. Rio admits one matching call for the original attachment,
-conversation and Activity. Neither a delayed transcript nor a duplicate
-terminal event can trigger another save. With no call, ordinary voice
-produces no Feedback frame.
+Voice uses ordinary [v3 input](../../contracts/fixtures/rio-voice-v3.json).
+General and shared DCS admit one [Primary Memory request](../specs/rio-memory-sources.md#explicit-changes-across-activities)
+per operation and utterance. The provider supplies the observation.
+Only the Memory publisher can confirm local storage. A delayed transcript,
+duplicate terminal or playback handoff cannot start a second save.
+Voice recording needs no Outbox negotiation and produces no new
+`feedback_voice_result`. Earlier Outbox receipts remain queryable.
+
 A form submits directly even without an active voice operation. Typed input
 uses one [private text turn](../../kiki-rio/README.md#independent-text-turns)
 on OpenAI or Grok, including for observers before voice Start. The text
 interface accepts up to 16,000 UTF-8 bytes. Longer wire-valid inputs return
 `too_large` without inference. Rio sends only the sender’s current input and
 eligible preceding text or clarification from the same session. Only
-`report_problem` is offered. An ordinary answer returns `ignored`. No
+`memory_change` for adding feedback to Primary is offered. An ordinary answer returns `ignored`. No
 separate intent inference or tool continuation runs. Private input and
-results stay out of shared history, restoration and Activity Memory.
+results stay out of shared history and restoration. The saved observation
+is subject to ordinary Primary access rules.
+
+For a confirmed local commit, submit and status return
+`{"type":"feedback_submit_reply","request_id":2,"result":"committed_local","sync_status":"sync_failed"}`
+with the matching reply type and request ID. Omit `sync_status` unless the
+user also requested synchronization. The example confirms a local save
+despite transfer failure. Only `pushed`, `pulled` and `up_to_date` confirm
+sync. A lost transfer outcome is `unknown`. Never issue a second save or
+transfer on replay. If local storage fails or is held, skip sync and
+return an error without a receipt. No Outbox ID applies.
+
+Rio binds the Primary job to the host and intent and records a SHA-256
+digest of the LF-normalized input that completed the request. Before
+dispatch, the host ledger binds this digest and the destination digest
+to the intent. It contains no copy of the text or Primary document.
+Check earlier bindings before inference. A replacement Primary cannot
+receive an old request. If the original result cannot be verified,
+return `unavailable`. When the worker that claimed a fresh intent
+exits before staging, including on checkout lock timeout, mark the
+binding as rejected. Submit and status return `error` with `not_found`
+for a rejected intent. The client can then start a new request. Never
+replay the rejected one. An existing job, unreadable job evidence or a
+lost worker outcome cannot establish rejection. A new form does not
+wait for a Primary save or receipt check.
+
+Verify a committed result against the registered branch history. Changed
+input conflicts. Status returns `pending` while the typed request is
+active. It never repeats inference or dispatch.
 
 For voice, OpenAI receives the offer on the response. Grok receives it
 before the audio commit that starts its automatic response.
@@ -740,36 +768,6 @@ No report or reservation is created. Tool arguments must
 fit the 2,048-byte provider call limit, with at most 2,000 observation
 characters. Use a form for longer observations. Never convert chat to form submission automatically.
 
-The following exchange omits audio and ordinary acknowledgements. After
-“Report that the settings panel went blank”, Rio returns a private result.
-If it is lost, reconnect to the same Rio and use the last frame.
-
-```json
-[
-  {
-    "type": "utterance_start",
-    "request_id": 8,
-    "operation_id": "0123456789abcdef0123456789abcdef",
-    "utterance_id": 1,
-    "interruption": { "kind": "none" }
-  },
-  {
-    "type": "feedback_voice_result",
-    "operation_id": "0123456789abcdef0123456789abcdef",
-    "utterance_id": 1,
-    "result": "saved",
-    "record_id": "2b930ec948fe435ea88ed416e2830b07",
-    "created_at": "2026-12-12T03:04:05Z"
-  },
-  {
-    "type": "feedback_status",
-    "request_id": 2,
-    "operation_id": "0123456789abcdef0123456789abcdef",
-    "utterance_id": 1
-  }
-]
-```
-
 A status request selects exactly one key, either the original voice pair
 or the form or text intent ID. Never derive keys from wording. Reuse the
 same binding across duplicate calls. Keep only the key and pinned host
@@ -777,8 +775,7 @@ for recovery. Never automatically replay input or transfer it to another Rio.
 
 For `needs_observation` prompt for the missing fact without reserving a
 file. Check that the answer on the same attachment supplies the missing
-observation for the pending report. Keep the same intent for text. A voice answer uses
-ordinary input and completes the first utterance’s binding. An unrelated
+observation for the pending report. Keep the same intent for text. An unrelated
 turn, an independent report, restart or disconnect retires clarification.
 Recover an uncertain outcome by status only. Inspect the list if the
 binding is lost.
@@ -879,8 +876,8 @@ After losing reply 2, use request 5 on a fresh connection to the same Rio.
 - **Read** accepts only a record ID besides framing. Return the complete
   verified Markdown as one string. No paths, directory access, range reads,
   staging files or partial text. Missing IDs return `not_found`.
-- **Status** looks up one intent without writing. Submit and status return
-  `saved` with record ID and UTC time only after durable completion.
+- **Status** looks up one intent without writing. For Outbox records, submit and status
+  return `saved` with record ID and UTC time only after durable completion.
   `pending` means reserved, `unknown` means no reliable outcome. Neither
   carries receipt fields. Status never composes or retries a report.
 - All four operations use `result: "error"` plus only a bounded `reason` on
@@ -892,7 +889,7 @@ After losing reply 2, use request 5 on a fresh connection to the same Rio.
 
 #### Persistence and recovery
 
-Rio's serializer produces the exact read example above, substituting the
+For the Outbox, Rio's serializer produces the exact read example above, substituting the
 title, Rio-assigned ID, UTC creation time (whole seconds) and observation.
 Insert optional `Corrects: <id>` directly after the Created line. Append
 optional Expected and Steps sections in that order using the Observation
@@ -903,9 +900,7 @@ including headers, separators and final LF. Accept 16,384 bytes and reject
 Serialize admission per Rio store and intent. Atomically reserve normalized
 fields, ID, timestamp and exact bytes before any file write. Compare fields
 as well as bytes using the winning metadata. Concurrent equals join or
-replay. Different content conflicts even while pending. For typed input bind a SHA-256 digest of the LF-normalized text that
-completed the report. Check this before inference on retries. Retain the
-binding across restarts. Publish a flushed staging file without replacement, ensure
+replay. Different content conflicts even while pending. Publish a flushed staging file without replacement, ensure
 durable publication, verify final bytes and commit the receipt before
 listing, reading or acknowledging. Originals are immutable.
 
@@ -924,7 +919,7 @@ and [bidirectional fixtures](../../contracts/fixtures/rio-shared-conversation-v1
 cover negotiation and private frames. The [registry](../../contracts/README.md)
 records Rio serialization and the desktop bridge. From `kiki-rio`, run
 `go test ./internal/voice -run TestFeedbackSharedRestart -count=1` to replay
-ordinary input, observer access and same-host recovery for client cutover.
+a form submission and verify same-host recovery across a restart.
 See the [desktop acceptance matrix](../specs/feedback.md#cutover-acceptance).
 
 ### Shared activity selection
@@ -1782,6 +1777,41 @@ cannot interrupt the current turn. Context remains local to the utterance and
 conveys no Core or DCS action authority.
 
 ## Configured DCS turns
+
+### Input completion and scope
+
+For the [Activity defaults](../specs/interaction-model.md#activity-defaults-and-input-specific-observations)
+required by [#1284](https://github.com/ryumiel/kiki/issues/1284), keep the
+transmit route chosen at press, any explicit addressee evidence and any
+already resolved spatial referent. The current [start context](../../kiki-rio/internal/voice/wire.go)
+can carry a single recipient or a class. It cannot prove explicit selection
+from a filled recipient alone. Input needs a route that matches the observation
+and evidence of user designation when present. Never send the roster with
+the utterance.
+
+When Rio processes a nonempty PTT release or text submission, bind that input
+to its Activity and copy the latest valid observations already applied in
+that scope. Use Rio processing order even for delayed inputs. Do not wait
+for a Delta or reconstruct a past Snapshot. Run both completion events
+through each sequence below, starting with estimated power off and channel
+1 candidates A and B.
+
+| Order at Rio | First model request | Subsequent evidence |
+| --- | --- | --- |
+| Apply power on and B,C just before completion, then queue | Estimated on and B,C | An allowed read after power goes off returns the new estimate |
+| Complete, then apply the same changes before recognition or provider commit | Estimated off and A,B, even if the Delta has an earlier observation time | A new input on channel 1 gets estimated on and B,C |
+| Apply on, complete, apply off while queued | Estimated on and A,B | A fresh permitted read gives estimated off |
+
+Ordinary updates never rebuild that copy or continuously revise a one-shot
+answer. Use valid evidence at call time for a new read. On mission, seat
+or Activity replacement, or explicit withdrawal, invalidate affected evidence
+and pending output under the owning path's rules. An old turn cannot acquire
+new authority or carry its results into the replacement scope. For example,
+switching to an Activity with empty defaults while a turn waits supplies no
+old aircraft or seat to its next input. Preserve the existing
+[client revision checks](#client-provided-activity) and relay checks below.
+
+### Current publication and flight transitions
 
 Rio keeps the admitted routing context with the input and its corresponding
 provider response. Integration publishes context from its verified Core

@@ -304,7 +304,8 @@ repositories on the host.
 ```
 
 Use unique IDs of 1–64 letters, digits, underscores or hyphens. Omit
-`activity` for General. Supply an Activity ID for access only during that
+`activity` on Primary to make it available across Activities. On Secondary,
+omit it for General or supply an Activity ID to restrict access to that
 selection. Supply a short local branch name for each source. For a checkout, install Git with
 `--no-lazy-fetch` support on the host path. Rio requires that option to
 keep object reads local. Use an independent object store without linked
@@ -375,12 +376,14 @@ cumulative input and 30-second limits include Git work and apply per job.
 Larger repositories are supported. The next turn uses the last verified revision. Forgetting invalidates old results without banning fresh evidence.
 Explicit changes and voice take priority.
 
-For [explicit General changes](../docs/specs/rio-memory-sources.md#explicit-changes-across-activities),
+For [explicit changes in General and shared DCS](../docs/specs/rio-memory-sources.md#explicit-changes-across-activities),
 set Primary to `read_write` on the checked-out branch of Rio's own full
 clone. You can also initialize a local repository without a remote. Try
 “Remember that I like blue boats”, “Change blue boats to green boats” and
 “Forget green boats” in successive turns. Check the local Git log and
-Markdown. No restart or remote access is required. Preserve the Git
+Markdown. Try “Record that the panel was blank.” The new file includes
+`category: feedback`. Only “Record that the panel was blank and sync it”
+also requests a transfer in the same turn. No restart is required. Preserve the Git
 metadata, including `rio-primary-pending.json.lock` and private
 `refs/rio/pending/` references, for interruption recovery.
 

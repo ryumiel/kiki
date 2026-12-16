@@ -311,7 +311,7 @@ catalog and authority before execution.
 | End conversation and saved programs | Require the current terminal identity or a bound program offer with its required confirmation. See `TestPersonalSetupVoiceEndRetiresOnlyCurrentConversation` and `TestSavedProgramProtectedVoiceConfirmation`. |
 | Local conditions and notes | Apply the operation's domain policy against current observations. See `TestConditionalAlertVoicePath` and `TestFlightNoteQuietAtProviderBoundary`. |
 | Memory search, list and read | Recheck source grants, match version, turn budget and delivery scope. See `TestMemoryRealtime`, `TestMemoryDuplicateCall` and `TestMemoryWithdrawalBeforeProviderDispatch`. |
-| Feedback by voice or text | Bind the report to the admitted dialogue and Activity, consume clarification once and retain Outbox replay protection. See `TestFeedbackVoiceCallBoundsAndContinuation`, `TestFeedbackConversationalText` and `TestTextContinuationRequiresOriginalAuthority`. |
+| Feedback by voice or text | Bind the change to the admitted request and verified Primary. See `TestSharedMemoryRequests`, `TestRecordAndSyncPrimary` and `TestTextContinuationRequiresOriginalAuthority`. |
 | Core, Module and device forwarding | Match catalog, publication, target, action permission and observation scope. See `TestOwnedDCSUsesCoreCatalogAndCallsOnce`, `TestSharedRelayForwardsStructuredSelectors`, `TestPublishedDeviceReadAtRealtimeBoundary` and `TestSharedDCSFollowupRejectsUnpublishedToolsAndDeviceReads`. |
 | [Client Activity](../../kiki-rio/internal/voice/client_activity.go) and deterministic adapter | Require a scoped read, current owner, incarnation, arguments and writer claim. See `TestClientActivityRealtimeAdapters`, `TestClientActivityRevocationFencesQueuedCapabilityAtWriter` and `TestDeterministicActivityOwnsItsPendingInvocation`. |
 | Explicit private tasks | Keep owner requests on their own authority path. Bind module reads to the Activity and private model results to the requesting session. See `TestClientActivityPrivateDispatch` and `TestSessionPrivateTaskCancelAtDispatchClaim`. |
@@ -358,8 +358,10 @@ does not publish events, change playback or authorize Feedback submission.
 
 Under the [Feedback ownership decision](../adr/feedback-outbox-ownership.md),
 Rio owns the [shared Outbox](../specs/feedback.md#shared-outbox)
-and serializes submissions from conversation and connected forms through
-one durable store. Keep its private directory and recovery data outside
+for connected form submissions. Conversational reports follow the
+[Primary change path](../specs/rio-memory-sources.md#explicit-changes-across-activities).
+A failed change cannot fall back to the Outbox. Keep the Outbox directory
+and recovery data outside
 Memory roots, conversation history and Activity state. Exclude them from
 indexing and model retrieval. Only the [paired Feedback exchange](../ipc/rio-voice-v3.md#feedback-outbox)
 serves originals to clients. Core, media ownership, read-only tools and
@@ -393,9 +395,9 @@ The [turn adapter](../../kiki-rio/internal/voice/memory_turn.go) adds eligible
 Memory proposals to a General or selected Activity definition. The
 [realtime adapter](../../kiki-rio/internal/voice/realtime.go) gives each local
 result a continuation sequence. Only Memory proposals remain during lookup.
-For explicit General requests the [change resolver](../../kiki-rio/internal/voice/memory_change.go)
+For explicit General and shared DCS requests the [change resolver](../../kiki-rio/internal/voice/memory_change.go)
 binds an admitted utterance before inference and resolves a single edit.
-The General conversation retains verified Primary citation metadata so a
+Each scope retains its own verified Primary citation metadata so a
 later request can identify a document, commit and passage. The publisher
 checks current write authority independently of that lookup evidence.
 The [Supporting Task worker](../../kiki-rio/internal/voice/memory_maintenance.go)
@@ -404,7 +406,7 @@ combines selected observations outside the voice loop. It shares the
 and has no access to the session-private queue.
 The [publisher](../../kiki-rio/internal/voice/memory_publish.go) serializes
 local commits and restart recovery with Primary withdrawal. Current
-transport requires an explicit General request for a writable Primary.
+transport requires an explicit user request for a writable Primary.
 The [startup policy](../specs/rio-memory-sources.md#process-startup)
 adds a bounded inbound check after recovery and per-source results for
 the UI. During operation Rio handles direct user requests across Activities

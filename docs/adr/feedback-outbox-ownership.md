@@ -11,9 +11,8 @@ still useful.
 ## Decision
 
 Each request has one owner, selected by its input route at admission.
-Until the [conversation switch](../specs/feedback.md#recording-transition),
-the paired Rio owns all reports in its Outbox. At the switch, explicit
-conversational reports become ordinary Primary memories. Rio's Memory
+After the [conversation switch](../specs/feedback.md#recording-transition),
+explicit conversational reports become ordinary Primary memories. Rio's Memory
 publisher handles retries, and Primary governs recall, edits and automatic
 maintenance. A complaint alone grants no permission to record it.
 
@@ -53,9 +52,10 @@ needs a receipt that a paired client can check without a model.
 
 ## Consequences
 
-The conversation switch and form removal are both pending. Today the
-Outbox also handles conversational reports. The following access rules
-apply only to routes still using the Outbox.
+The conversation switch covers General and shared DCS voice and
+model-mediated panel text.
+Form removal is pending. The following access rules apply to the
+remaining Outbox routes and earlier originals.
 
 The shared Outbox requires a connection to the selected Rio. A paired
 module can see earlier reports, so users must understand that access when
