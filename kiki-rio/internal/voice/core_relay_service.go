@@ -59,6 +59,8 @@ type attachedCoreRelay struct {
 	capabilities            []object
 	moduleTools             map[string]relayModuleTool
 	ownsFlightRecords       bool
+	rioTimers               bool
+	worldUpdates            uint64
 	noticeScope             relayNoticeScope
 	calls                   map[coreRelayCallRef]relayCompletion
 	receipt                 *coreRelayReceipt
@@ -249,6 +251,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 	switch c.kind {
 	case worldSnapshot, worldDelta:
 		relay.conditionDirty = true
+		relay.worldUpdates++
 		return relay.receiveWorld(p, m)
 	case coreRelayNotice:
 		return s.acceptRelayNotice(p, m)
@@ -318,6 +321,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			relay.context, _ = m["context"].(object)
 			relay.capabilities, _ = relay.payload.descriptors(m["capabilities"].([]any), true)
 			relay.moduleTools = mergeRelayModuleCapabilities(&relay.capabilities, moduleTools)
+			relay.filterMissionTimers(activity, c.world)
 			relay.scope = m["context_scope_id"].(string)
 			if c.world != nil {
 				scope := worldmodel.Scope{Provider: relay.state.provider, Instance: relay.state.current.instance, Activity: relay.definition.id, Context: relay.scope, Revision: relay.definition.revision, Publication: id}
@@ -394,6 +398,9 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 				scope.discard(discard)
 			}
 			output, _ := m["output"].(object)
+			if call.moduleScope != "" && scope.id != call.moduleScope && output["timer_authorized"] == true {
+				output = nil
+			}
 			if call.readOnly && m["result"] == "executed" {
 				proof, valid := decodeRelayProof(output["observation"])
 				admitted := relay.admission()
@@ -558,9 +565,16 @@ func (s *voiceService) bindActivityGeneration(g *generation, p *voiceAttachment)
 func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, call *calls.Call, reserved bool) {
 	registered := g.dcs.published(call.Name)
 	trace := newConversationID()
+	var args object
 	finish := func(result string, output object) {
 		if !g.tools.Settle(call) {
 			return
+		}
+		if registered != nil && registered.device == nil && isMissionTimer(registered.descriptor["id"]) && result == "executed" {
+			output = s.commitMissionTimer(op, g, registered.descriptor["id"], args, output, trace)
+			if output == nil {
+				result = "rejected"
+			}
 		}
 		if g.dcs.reservesOutcome(call) && (result == "executed" || result == "unknown") {
 			g.publishedActionSettled = true
@@ -615,7 +629,6 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 		s.applyDCSToolResult(event)
 	}
 
-	var args object
 	if registered == nil || s.current != g.origin || g.origin.epoch != g.epoch || g.activityRevision != s.activities.selection.Revision || !uniqueCapabilityFields([]byte(call.Arguments)) || json.Unmarshal([]byte(call.Arguments), &args) != nil {
 		finish("rejected", nil)
 		return
@@ -665,6 +678,11 @@ func projectRelayEffect(receipt, output object) {
 }
 
 func (s *voiceService) queueCoreRelay(p *voiceAttachment, relay *attachedCoreRelay, capabilityID string, args object, readOnly bool, finish func(string, object)) bool {
+	if isMissionTimer(capabilityID) {
+		if _, scoped := relay.moduleTools[capabilityID]; !scoped || !relay.rioTimers {
+			return false
+		}
+	}
 	call := relay.state.queue(s.shared.ID(), relay.state.current.id)
 	if call == nil {
 		return false

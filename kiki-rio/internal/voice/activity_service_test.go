@@ -620,6 +620,12 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 		wantTools++
 	}
 	if observed {
+		// The clock-only peer does not negotiate Rio timer ownership.
+		for _, raw := range tools {
+			if isMissionTimer(raw.(object)["name"]) {
+				t.Fatal("legacy timer exposed")
+			}
+		}
 		wantTools = len(publish["capabilities"].([]any)) + 1 + len(kikiapp.GeneralPolicy().ConversationTools)
 		if !strings.Contains(response["instructions"].(string), "F-14B") {
 			t.Fatal(response)
@@ -631,7 +637,7 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 			t.Fatal("wrong module preference source")
 		}
 	} else if grok {
-		if len(tools) != 16 {
+		if len(tools) != 14 {
 			t.Fatalf("Grok offered %d activity and device tools", len(tools))
 		}
 	} else if len(tools) != wantTools || !slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == "execute_checklist" }) ||

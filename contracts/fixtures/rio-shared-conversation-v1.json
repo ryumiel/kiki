@@ -3161,6 +3161,20 @@
       }
     },
     {
+      "id": "relay_result_scoped_mission_timer_permit",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_result",
+        "provider_id": "abcdef0123456789abcdef0123456789",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "publication_id": "00000000000000000000000000000001",
+        "call_id": "6",
+        "result": "executed",
+        "output": { "timer_authorized": true }
+      }
+    },
+    {
       "id": "relay_invoke_structured_query",
       "direction": "server",
       "valid": true,
@@ -4020,6 +4034,7 @@
         "request_id": 1,
         "version": 3,
         "optional_features": [
+          "rio-mission-timers/1",
           "future-feature/7",
           "other.feature"
         ]
