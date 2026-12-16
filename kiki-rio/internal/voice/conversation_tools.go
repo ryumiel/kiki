@@ -104,7 +104,7 @@ func (s *voiceService) replyRioConversationTool(g *generation, call *calls.Call,
 		dispatch:         g.createDispatch,
 		rioResult:        &realtimeToolReply{callID: call.Native().Call, output: result},
 	}
-	reply.afterSave = g.memory != nil && g.memory.calls > 0
+	reply.saveSequence = g.memory.completedChange()
 	// After End DCS the follow-up uses the normal General instructions.
 	if g.base != nil || s.activities.selection.HasCore() {
 		reply.route = g.dcs.providerRoute()

@@ -109,6 +109,24 @@ type memoryTurn struct {
 	lookup     *memoryLookup
 	pending    *calls.Call
 	calls      int
+	// Only a completed change with a live context can precede a foreground read.
+	saveSequence uint8
+}
+
+func (t *memoryTurn) completedChange() uint8 {
+	if t == nil {
+		return 0
+	}
+	return t.saveSequence
+}
+
+func (g *generation) allowsSaveRead() bool {
+	t := g.memory
+	if t.completedChange() == 0 || !t.scope.valid() {
+		return false
+	}
+	return t.scope.activity == "dcs" ||
+		t.scope.activity == "" && g.clock.publication != nil && g.clock.publication == g.origin.publication && g.origin.capabilityAccess()
 }
 
 func (t *memoryTurn) stopLookup() {
@@ -488,6 +506,9 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 		return
 	}
 	seq := uint8(t.calls + 1)
+	if e.call.Name == "memory_change" {
+		t.saveSequence = seq
+	}
 	outputID := "rio-memory-" + dcsTurnSequenceID(g.token, seq)
 
 	g.memoryContext = t.scope
@@ -498,10 +519,11 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 	}
 	g.createDispatch = &providerDispatch{}
 	a := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: g.token}, dispatch: g.createDispatch,
-		afterSave: e.call.Name == "memory_change" && t.calls == 1 && (t.scope.activity == "dcs" ||
-			t.scope.activity == "" && g.clock.publication != nil && g.clock.publication == g.origin.publication && g.origin.capabilityAccess()),
 		route: g.dcs.providerRoute(), memory: t, memorySequence: seq, memoryEnabled: e.call.Name != "memory_sync" && e.call.Name != "memory_change" && t.lookup.available(),
 		rioResult: &realtimeToolReply{callID: e.call.Native().Call, output: e.result, memoryID: outputID}}
+	if g.allowsSaveRead() {
+		a.saveSequence = seq
+	}
 	if g.clientTurn != nil {
 		a.route = g.clientTurn
 	}

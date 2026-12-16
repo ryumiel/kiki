@@ -115,6 +115,10 @@ type realtimeToolReply struct {
 }
 
 func (s *voiceService) dispatchDeviceClock(g *generation, call *calls.Call) {
+	if g.memory != nil && g.memory.calls > 0 && !g.allowsSaveRead() {
+		s.lose()
+		return
+	}
 	if g.progress.terminal || g.base == nil && g.clock.publication == nil || !g.tools.startClock(call) {
 		return
 	}
@@ -142,7 +146,7 @@ func (s *voiceService) dispatchDeviceClock(g *generation, call *calls.Call) {
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 			dispatch:         g.createDispatch, route: g.dcs.providerRoute(),
 		}
-		action.afterSave = g.memory != nil && g.memory.calls > 0
+		action.saveSequence = g.memory.completedChange()
 		if g.base == nil {
 			action.clockResult = toolReply
 		} else if g.base.author.active() {

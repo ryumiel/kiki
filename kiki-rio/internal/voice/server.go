@@ -3310,7 +3310,7 @@ func (s *voiceService) onProvider(f providerFact) {
 				return
 			}
 			if !f.memoryCall {
-				registeredClock := g.base != nil && g.base.general && g.base.primitives[f.tool.Name] == "device_clock" && g.memory != nil && g.memory.calls == 1
+				registeredClock := g.base != nil && g.base.general && g.base.primitives[f.tool.Name] == "device_clock" && g.allowsSaveRead()
 				if f.part.item != "" || (g.memory != nil && g.memory.calls > 0 && !registeredClock) {
 					s.lose()
 					return

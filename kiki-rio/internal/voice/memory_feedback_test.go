@@ -185,9 +185,10 @@ func joinMemoryActivity(t *testing.T, ln net.Listener) (peer, object) {
 }
 
 func TestRegisteredGeneralSaveClock(t *testing.T) {
-	for _, mode := range []string{"saved", "held", "Grok"} {
+	for _, mode := range []string{"saved", "held", "Grok", "blocked-edit", "Grok-blocked-edit"} {
 		t.Run(mode, func(t *testing.T) {
-			grok, held := mode == "Grok", mode == "held"
+			grok, held := strings.HasPrefix(mode, "Grok"), mode == "held"
+			blockedEdit := strings.HasSuffix(mode, "blocked-edit")
 			r, remote := changeFixture(t)
 			t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
 			var f *realtimeFixture
@@ -224,9 +225,19 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 				f.provider(f.committed("pilot"))
 				first = f.wsCommand("response.create")["response"].(object)
 			}
-			f.provider(object{"type": "response.created", "response": object{"id": "first-save", "metadata": first["metadata"]}})
-			f.provider(pilotFinal("pilot", "What time is it in the real world? Record that units were missing and sync it."))
-			want, syncStatus, count := changeCommitted, "pushed", "2"
+			start := func(id string, offer object) {
+				f.provider(object{"type": "response.created", "response": object{"id": "first-" + id, "metadata": offer["metadata"]}})
+			}
+			request := "What time is it in the real world? Record that units were missing and sync it."
+			if blockedEdit {
+				start("search", first)
+				request = "What time is it in the real world? Correct red bench to blue bench."
+			} else {
+				start("save", first)
+			}
+			f.provider(pilotFinal("pilot", request))
+			want, count := changeCommitted, "2"
+			var syncStatus any = "pushed"
 			if held {
 				memoryGit(t, r.Sources[0].Root, "commit", "--allow-empty", "-m", "external")
 				want, syncStatus, count = changeHeld, "skipped", "1"
@@ -253,7 +264,28 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 				}
 				return item, next
 			}
-			propose("save", "memory_change", recordFeedback)
+			args, localCount := recordFeedback, "2"
+
+			if blockedEdit {
+				propose("search", "memory_search", `{"query":"bench","intent":"correct"}`)
+				_, offer := continuation()
+				start("read", offer)
+				propose("read", "memory_read", `{"match":1}`)
+				citation, offer := continuation()
+				var read struct {
+					Citation memoryHit
+					Text     string
+				}
+				if json.Unmarshal([]byte(citation["output"].(string)), &read) != nil || read.Citation.Target == "" || read.Text != "red bench" {
+					t.Fatal(citation)
+				}
+				raw, _ := json.Marshal(memoryEdit{Action: "correct", Target: read.Citation.Target, Original: read.Text, Text: "blue bench"})
+				args = string(raw)
+				memoryWrite(t, filepath.Join(r.Sources[0].Root, "guide.md"), "operator edit")
+				want, syncStatus, count, localCount = "checkout_blocked", nil, "1", "1"
+				start("save", offer)
+			}
+			propose("save", "memory_change", args)
 			item, next := continuation()
 			var out object
 			if json.Unmarshal([]byte(item["output"].(string)), &out) != nil || out["status"] != want || out["sync_status"] != syncStatus {
@@ -281,7 +313,7 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 			f.provider(object{"type": "response.done", "response": object{"id": "answer", "status": "completed", "output": []object{}}})
 			for readBaseFixture(p, "status")["reason"] != "response_completed" {
 			}
-			if memoryGit(t, remote, "rev-list", "--count", "main") != count || memoryGit(t, r.Sources[0].Root, "rev-list", "--count", "main") != "2" {
+			if memoryGit(t, remote, "rev-list", "--count", "main") != count || memoryGit(t, r.Sources[0].Root, "rev-list", "--count", "main") != localCount {
 				t.Fatal("duplicate save or transfer")
 			}
 		})

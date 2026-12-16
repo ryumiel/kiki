@@ -416,6 +416,11 @@ func TestExplicitMemoryRealtime(t *testing.T) {
 	}
 }
 
+func TestBlockedMemoryEditClock(t *testing.T) {
+	t.Run("General", func(t *testing.T) { runChangeRealtime(t, "forget", "checkout_blocked", false) })
+	t.Run("DCS", func(t *testing.T) { runChangeRealtime(t, "forget", "checkout_blocked", true) })
+}
+
 func TestMemoryEditAfterLookup(t *testing.T) {
 	for _, action := range []string{"correct", "forget"} {
 		t.Run(action, func(t *testing.T) { testChangeRealtime(t, action, changeCommitted) })
@@ -511,7 +516,8 @@ func testChangeRealtime(t *testing.T, args, want string) {
 }
 
 func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
-	deviceTime := !dcs && args == recordFeedback
+	blockedEdit := want == "checkout_blocked"
+	deviceTime := !dcs && (args == recordFeedback || blockedEdit)
 	r, remote := changeFixture(t)
 	toolName := "memory_change"
 	if want == "pushed" {
@@ -576,8 +582,14 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 			t.Fatalf("initial response offered %s %d times, want exactly once", name, offers[name])
 		}
 	}
-	mixed := deviceTime || dcs && (args == recordFeedback || args == addNote)
-	if deviceTime {
+	mixed := deviceTime || dcs && (args == recordFeedback || args == addNote || blockedEdit)
+	if blockedEdit {
+		question := "What is the real-world time?"
+		if dcs {
+			question = "What is the mission time?"
+		}
+		f.provider(pilotFinal("pilot-1", question+" Forget the red bench."))
+	} else if deviceTime {
 		if offers[deviceClockCapability] != 1 {
 			t.Fatal(offers)
 		}
@@ -635,9 +647,12 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 			}
 		}
 	}
+	if blockedEdit {
+		memoryWrite(t, filepath.Join(r.Sources[0].Root, "guide.md"), "operator edit")
+	}
 	f.provider(object{"type": "response.created", "response": object{"id": "explicit", "metadata": response["metadata"]}})
 	f.provider(object{"type": "response.done", "response": object{"id": "explicit", "status": "completed", "output": []object{{"id": "item", "type": "function_call", "status": "completed", "call_id": "call", "name": toolName, "arguments": args}}}})
-	if lookup {
+	if lookup && !blockedEdit {
 		p.reply(5)
 		msg := expectSharedEvent(p, "conversation_event", snap, "2", "transcript")
 		if status := p.read("status"); status["reason"] != "operation_ended" || status["operation_id"] != nil {
@@ -746,7 +761,11 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 	if want == "pushed" {
 		remoteCount = "2"
 	}
-	if memoryGit(t, remote, "rev-list", "--count", "main") != remoteCount || memoryGit(t, r.Sources[0].Root, "rev-list", "--count", "main") != "2" {
+	localCount := "2"
+	if blockedEdit {
+		localCount = "1"
+	}
+	if memoryGit(t, remote, "rev-list", "--count", "main") != remoteCount || memoryGit(t, r.Sources[0].Root, "rev-list", "--count", "main") != localCount {
 		t.Fatal("no change")
 	}
 }

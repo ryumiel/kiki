@@ -156,7 +156,7 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 		resumeEdit := c.memoryFollowup && action.memory.editTarget != ""
 		c.memoryOffered = memoryOffers(&definition, c.memoryFollowup, action.memoryEnabled && action.memory.scope.valid(),
 			initialWrite || resumeEdit, action.memory.scope.activity == "" && !action.memory.lookup.registry.DisableMaintenance, action.memory.intent)
-		if action.afterSave && c.memoryFollowup && action.memory.scope.valid() {
+		if action.saveSequence != 0 && c.memoryFollowup && action.memory.scope.valid() {
 			// Restore only an originally offered, still eligible read. Do not
 			// reopen application actions or any Memory tool on this continuation.
 			if original := action.memory.foreground; c.route == nil && original != nil && original.Clock {
@@ -301,16 +301,15 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if a.clockResult != nil {
 		create.clockResult = true
 		create.sequence = 2
-		if a.afterSave {
-			// The save result already consumed sequence two.
-			create.sequence = 3
+		if a.saveSequence != 0 {
+			create.sequence = a.saveSequence + 1
 		}
 	}
 	if a.rioResult != nil {
 		create.rioResult = true
 		create.sequence = 2
-		if a.afterSave && a.memory == nil {
-			create.sequence = 3
+		if a.saveSequence != 0 && a.memory == nil {
+			create.sequence = a.saveSequence + 1
 		}
 		if a.memory != nil {
 			// Resume the original General turn at sequence 1. The foreground
@@ -326,12 +325,11 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		resultScope = route.resultScope(*a.tool)
 		if resultScope != unscopedResult {
 			create.sequence = a.dcsResultSequence
-			if a.afterSave {
-				// The save result occupied sequence 2. Keep the read result
-				// strictly newer without spending another foreground call.
-				create.sequence += 2
+			if a.saveSequence != 0 {
+				// Lookup-backed edits can consume several responses before the read.
+				create.sequence = a.saveSequence + 1
 			}
-			create.readFollowup = !a.afterSave && route.canContinue(a.toolResult, create.sequence)
+			create.readFollowup = a.saveSequence == 0 && route.canContinue(a.toolResult, create.sequence)
 		}
 	}
 	switch a.kind {

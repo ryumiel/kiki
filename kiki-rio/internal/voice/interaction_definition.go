@@ -47,7 +47,7 @@ func (s *voiceService) providerInteraction(op *voiceOperation, action providerAc
 				d.Instructions += kikiapp.ActivityDetail(action.general.Settings)
 			}
 		}
-		if s.config.mode == "general" && action.memory == nil && !action.afterSave {
+		if s.config.mode == "general" && action.memory == nil && action.saveSequence == 0 {
 			route, _ := action.route.(*dcsTurn)
 			initial := !turn.LocalResult && !turn.ClockResult && action.tool == nil
 			// A registered General turn keeps the same instructions through
