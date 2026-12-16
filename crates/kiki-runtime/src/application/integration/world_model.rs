@@ -191,6 +191,9 @@ impl Publisher {
         let mut rows = Vec::new();
         let mut emitted = Vec::new();
         for (key, s) in &self.current {
+            if defer && key.0 == dcs::RADIO && self.deleted.contains(key) {
+                continue;
+            }
             if defer && key.0.starts_with("destination.") {
                 if key.0 == "destination.complete" {
                     rows.push(json!([key.0, key.1, false, 0, "replacing", true]));

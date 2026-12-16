@@ -73,7 +73,6 @@ impl Publisher {
             );
         }
         let proof = format!("panel:{}", panel.generation);
-        let valid = |s: &str| !s.trim().is_empty() && !s.contains('\0') && s.chars().count() <= 128;
         let overhead = panel.channels.len() * 160;
         if remaining < overhead || self.current.len() - previous.len() + panel.channels.len() > 1024
         {
@@ -93,17 +92,14 @@ impl Publisher {
             if previous.remove(&key) && old.get(&id).is_some_and(|v| *v != channel.incarnation) {
                 self.observe(key.clone(), None);
             }
-            let whole = list
-                .as_ref()
-                .filter(|rows| rows.len() <= 256 && rows.iter().all(|(a, b)| valid(a) && valid(b)))
-                .filter(|rows| {
-                    let bytes = serde_json::to_vec(rows).unwrap().len();
-                    if bytes > remaining {
-                        return false;
-                    }
-                    remaining -= bytes;
-                    true
-                });
+            let whole = list.as_ref().filter(|rows| {
+                let bytes = serde_json::to_vec(rows).unwrap().len();
+                if bytes > remaining {
+                    return false;
+                }
+                remaining -= bytes;
+                true
+            });
             self.observe(
                 key,
                 Some((
@@ -176,6 +172,90 @@ mod tests {
         let replaced = publish(&m);
         assert_eq!(replaced["deleted"], json!([[RADIO, "1"]]));
         assert_eq!(replaced["rows"][0][2], json!([]));
+
+        // A complete count cannot certify an invalid label between reads.
+        snapshot.radios.push(CommsRadio {
+            frequency_mhz: 252.,
+            ..snapshot.radios[0].clone()
+        });
+        let mut receive = |m: &mut WorldModel, len| {
+            snapshot
+                .recipients
+                .entry("tower".into())
+                .or_default()
+                .insert(
+                    1,
+                    kiki_api::world_model::CommsRecipient {
+                        id: 1,
+                        callsign: "A".repeat(len),
+                        freq: Some(251.),
+                        ..Default::default()
+                    },
+                );
+            m.update_from_panel(&snapshot, Some(1), Instant::now());
+        };
+        receive(&mut m, 128);
+        let valid = publish(&m);
+        let expected = json!([["A".repeat(128), "tower"]]);
+        assert_eq!(valid["rows"][0][2], expected);
+        receive(&mut m, 129);
+        receive(&mut m, 128);
+        let restored = publish(&m);
+        assert_eq!(restored["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(restored["rows"][0][1], "1");
+        assert_eq!(restored["rows"][0][2], expected);
+        assert_eq!(restored["rows"][0][5], true);
+        assert_eq!(restored["deleted"], json!([]));
+    }
+
+    #[test]
+    fn world_model_resync_orders_radio_removal_before_reappearance() {
+        let mut p = Publisher::new("r".into(), Some(10.)).unwrap();
+        let r = PublicationRef {
+            provider: "p".into(),
+            publication: "a".into(),
+        };
+        let now = Instant::now();
+        let channel = |id, incarnation| kiki_api::world_model::ChannelRoster {
+            id,
+            incarnation,
+            pairs: Some(vec![]),
+            ..Default::default()
+        };
+        let capture = |p: &mut Publisher, incarnation| {
+            let samples = DcsSamples {
+                radios: Some(RadioSamples {
+                    generation: 1,
+                    at_ms: incarnation,
+                    channels: vec![channel(1, incarnation), channel(2, 1)],
+                }),
+                ..Default::default()
+            };
+            p.capture_dcs(&samples, None);
+        };
+        capture(&mut p, 1);
+        p.flush(&r, now).unwrap().unwrap();
+        capture(&mut p, 2);
+        p.resync(
+            &r,
+            &json!({"provider_id":"p","publication_id":"a","definition_revision":"r"}),
+        );
+        let recovery = p.flush(&r, now).unwrap().unwrap();
+        assert_eq!(recovery["type"], "world_snapshot");
+        let radios: Vec<_> = recovery["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row[0] == RADIO)
+            .map(|row| &row[1])
+            .collect();
+        assert_eq!(radios, vec![&json!("2")]);
+        let delta = p.flush(&r, now).unwrap().unwrap();
+        assert_eq!(delta["deleted"], json!([[RADIO, "1"]]));
+        assert_eq!(delta["rows"].as_array().unwrap().len(), 1);
+        assert_eq!(delta["rows"][0][1], "1");
+        assert_eq!(delta["rows"][0][2], json!([]));
+        assert_eq!(delta["rows"][0][5], true);
     }
 
     #[test]

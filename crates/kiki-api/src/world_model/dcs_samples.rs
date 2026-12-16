@@ -41,6 +41,13 @@ pub(super) struct PanelCapture {
     radios: RadioSamples,
 }
 
+// Check intrinsic roster limits on every capture, including those that
+// will be coalesced before Integration budgets the outbound frame.
+fn valid_roster(rows: &[(String, String)]) -> bool {
+    let valid = |s: &str| !s.trim().is_empty() && !s.contains('\0') && s.chars().count() <= 128;
+    rows.len() <= 256 && rows.iter().all(|(a, b)| valid(a) && valid(b))
+}
+
 impl WorldModel {
     pub fn update_from_panel(
         &mut self,
@@ -80,7 +87,7 @@ impl WorldModel {
                             });
                     ChannelRoster {
                         id: index + 1,
-                        pairs: rows,
+                        pairs: rows.filter(|pairs| valid_roster(pairs)),
                         ..Default::default()
                     }
                 })
