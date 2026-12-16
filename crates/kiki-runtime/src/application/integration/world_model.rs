@@ -37,6 +37,7 @@ pub(super) struct Publisher {
     deleted: BTreeSet<Key>,
     baseline_deleted: BTreeSet<Key>,
     incarnations: BTreeMap<String, u64>,
+    radio_incarnations: BTreeMap<usize, u64>,
 }
 
 impl Publisher {
@@ -90,6 +91,7 @@ impl Publisher {
             deleted: BTreeSet::new(),
             baseline_deleted: BTreeSet::new(),
             incarnations: BTreeMap::new(),
+            radio_incarnations: BTreeMap::new(),
         })
     }
     pub(super) fn resync(&mut self, r: &PublicationRef, m: &Value) {

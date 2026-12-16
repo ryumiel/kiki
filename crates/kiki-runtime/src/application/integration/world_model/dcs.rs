@@ -74,7 +74,7 @@ impl Publisher {
         }
         let proof = format!("panel:{}", panel.generation);
         let valid = |s: &str| !s.trim().is_empty() && !s.contains('\0') && s.chars().count() <= 128;
-        let overhead = panel.channels.len() * 128;
+        let overhead = panel.channels.len() * 160;
         if remaining < overhead || self.current.len() - previous.len() + panel.channels.len() > 1024
         {
             if !previous.is_empty() {
@@ -84,9 +84,15 @@ impl Publisher {
             return;
         }
         remaining -= overhead;
-        for (id, list) in &panel.channels {
+        let old = std::mem::take(&mut self.radio_incarnations);
+        for channel in &panel.channels {
+            let id = channel.id;
+            let list = &channel.pairs;
+            self.radio_incarnations.insert(id, channel.incarnation);
             let key = (RADIO.into(), Some(id.to_string()));
-            previous.remove(&key);
+            if previous.remove(&key) && old.get(&id).is_some_and(|v| *v != channel.incarnation) {
+                self.observe(key.clone(), None);
+            }
             let whole = list
                 .as_ref()
                 .filter(|rows| rows.len() <= 256 && rows.iter().all(|(a, b)| valid(a) && valid(b)))
@@ -98,7 +104,14 @@ impl Publisher {
                     remaining -= bytes;
                     true
                 });
-            self.observe(key, Some((json!(whole), panel.at_ms, proof.clone())));
+            self.observe(
+                key,
+                Some((
+                    json!(whole),
+                    panel.at_ms,
+                    format!("{proof}:{}:{}", channel.incarnation, channel.continuity),
+                )),
+            );
         }
         for key in previous {
             self.observe(key, None);
@@ -112,6 +125,58 @@ mod tests {
     use super::*;
     use kiki_api::world_model::RadioSamples;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn world_model_coalesced_channel_loss_and_reappearance() {
+        use kiki_api::world_model::{CommsRadio, VaicomSnapshot, WorldModel};
+        let mut m = WorldModel::default();
+        m.context.active("run", Some("player"));
+        m.producer_context_enabled = true;
+        let mut snapshot = VaicomSnapshot {
+            radios_observed: true,
+            roster_observed: true,
+            radios: vec![CommsRadio {
+                name: "one".into(),
+                frequency_mhz: 251.,
+                modulation: None,
+                volume: None,
+                guard: None,
+                intercom: None,
+                device_id: None,
+            }],
+            ..Default::default()
+        };
+        let r = PublicationRef {
+            provider: "p".into(),
+            publication: "a".into(),
+        };
+        let mut p = Publisher::new("r".into(), Some(10.)).unwrap();
+        let mut now = Instant::now();
+        let mut publish = |m: &WorldModel| {
+            p.capture_dcs(&m.dcs_samples(), None);
+            let frame = p
+                .flush(&r, now)
+                .unwrap()
+                .expect("a same-value recovery needs a new row");
+            p.submitted(&frame, now);
+            now += Duration::from_millis(110);
+            frame
+        };
+        m.update_from_panel(&snapshot, Some(0), Instant::now());
+        publish(&m);
+        m.update_from_panel(&snapshot, None, Instant::now());
+        m.update_from_panel(&snapshot, Some(0), Instant::now());
+        let recovered = publish(&m);
+        assert_eq!(recovered["rows"][0][5], true);
+        assert_eq!(recovered["deleted"], json!([]));
+        let channel = snapshot.radios.pop().unwrap();
+        m.update_from_panel(&snapshot, Some(0), Instant::now());
+        snapshot.radios.push(channel);
+        m.update_from_panel(&snapshot, Some(0), Instant::now());
+        let replaced = publish(&m);
+        assert_eq!(replaced["deleted"], json!([[RADIO, "1"]]));
+        assert_eq!(replaced["rows"][0][2], json!([]));
+    }
 
     #[test]
     fn full_rosters_or_invalidation_and_independent_boolean_recovery() {
@@ -135,7 +200,11 @@ mod tests {
         s.radios = Some(RadioSamples {
             generation: 1,
             at_ms: 1,
-            channels: vec![(1, Some(vec![]))],
+            channels: vec![kiki_api::world_model::ChannelRoster {
+                id: 1,
+                pairs: Some(vec![]),
+                ..Default::default()
+            }],
         });
         let first = tick(&s);
         assert!(first["rows"]
@@ -145,7 +214,7 @@ mod tests {
             .any(|row| row[0] == RADIO && row[2] == json!([])));
         s.power.value = None;
         s.wow.value = None;
-        s.radios.as_mut().unwrap().channels[0].1 =
+        s.radios.as_mut().unwrap().channels[0].pairs =
             Some(vec![("X".repeat(128), "Y".repeat(128)); 256]);
         let lost = tick(&s);
         assert_eq!(lost["rows"].as_array().unwrap().len(), 3);

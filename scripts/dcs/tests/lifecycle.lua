@@ -1100,6 +1100,28 @@ local function registeredPanel(trace)
     return h, assert(h.bridgeSockets.kiki_panel_state)
 end
 
+test('missing player enumeration cannot certify an empty roster', function()
+    for _,mode in ipairs({'empty', 'missing', 'nil'}) do
+        local h = panelBridgeHarness(true); loadPanel(h)
+        local allies = h.env.vaicom.get.missiondata.listby.Allies
+        prepareState(h); startPanel(h)
+        h.env.vaicom.get.missiondata.listby.Allies = allies
+        h.env.data.pUnit.getCoalition = function() return 1 end
+        if mode == 'empty' then h.env.coalition.getPlayers = function() return {} end end
+        if mode == 'nil' then h.env.coalition.getPlayers = function() return nil end end
+        h.wall = h.wall + 2; h:tick(); h:tick()
+        local state = assert(h.bridgeSockets.kiki_panel_state)
+        h.env.vaicom.state.update.all(); h.env.vaicom.state.sendupdateall(); h:tick()
+        local chunk
+        for line in table.concat(state.writes):gmatch('[^\n]+') do
+            local frame = DcsJSON:decode(line)
+            if frame.kind == 'state' and frame.payload.cid == 8 then chunk = frame.payload end
+        end
+        eq(assert(chunk).roster_count, mode == 'empty' and 0 or nil, mode)
+        h.env.vaicom.init.stop(); h:closed()
+    end
+end)
+
 test('associated roster count includes omitted entries and stays off legacy UDP', function()
     local h, state = registeredPanel(true)
     collectState(h, 'Fixture')

@@ -79,7 +79,13 @@ local function observePlayerSeat(context)
 	end
 	return seat, seatObservation.revision
 end
-local collectedSeatRevision, collectedFrame
+local collectedSeatRevision, collectedFrame, collectedRoster
+-- Existing list helpers tolerate missing providers by merging an empty
+-- contribution. Keep that legacy behavior but withhold coverage for this frame.
+local function rosterSource(rows)
+    if base.type(rows) ~= 'table' then collectedRoster = false end
+    return rows
+end
 
 local colorByRecepientState = {
 		[RecepientState.VOID] 				= utils.COLOR.LIGHT_GRAY,	 
@@ -2056,22 +2062,22 @@ base.vaicom.objects = {
 	end,	
 	localJTACs = function(getside)
 		local Collection = {}	
-			Collection = base.coalition.getServiceProviders(getside, base.coalition.service.FAC)
+			Collection = rosterSource(base.coalition.getServiceProviders(getside, base.coalition.service.FAC))
 		return Collection
 	end,	
 	localATCs = function(getside)
 		local Collection = {}
-			Collection = base.coalition.getServiceProviders(getside, base.coalition.service.ATC)
+			Collection = rosterSource(base.coalition.getServiceProviders(getside, base.coalition.service.ATC))
 		return Collection	
 	end,
 	localAWACSs = function(getside)
 		local Collection = {}
-			Collection = base.coalition.getServiceProviders(getside, base.coalition.service.AWACS)
+			Collection = rosterSource(base.coalition.getServiceProviders(getside, base.coalition.service.AWACS))
 		return Collection
 	end,	
 	localTankers = function(getside)
 		local Collection = {}
-			Collection = base.coalition.getServiceProviders(getside, base.coalition.service.TANKER)
+			Collection = rosterSource(base.coalition.getServiceProviders(getside, base.coalition.service.TANKER))
 		return Collection
 	end,	
 	localCrew = function(getside)
@@ -2092,7 +2098,7 @@ base.vaicom.objects = {
 	end,
 	localAllies = function(getside)
 		local Collection = {}
-			Collection = base.coalition.getPlayers and base.coalition.getPlayers(getside)
+			Collection = rosterSource(base.coalition.getPlayers and base.coalition.getPlayers(getside))
 		return Collection
 	end,	
 }
@@ -2185,7 +2191,7 @@ base.vaicom.list = {
 		local coalition = data.pUnit and data.pUnit:getCoalition()
 		if coalition then
 			Listing = base.vaicom.helper.mergetables(Listing, base.vaicom.objects.localAllies(coalition))
-		end
+		else collectedRoster = false end
 		return Listing
 	end,
 }
@@ -2356,6 +2362,7 @@ base.vaicom.state = {
 		update =					{		
 			all = function()
 				collectedSeatRevision = nil
+				collectedRoster = data.initialized and data.pUnit ~= nil
 				local _, seatRevision = observePlayerSeat('collection_begin')
 				local gameTime, start = captureGameTime()
 				collectedFrame = beginStateFrame(gameTime)
@@ -2570,7 +2577,7 @@ base.vaicom.state = {
 					sndtbl.client 			= "VAICOMPRO"
 					sndtbl.mode 			= "normal"
 					sndtbl.type 			= "missiondata.update"
-					if i == 8 and data.initialized then sndtbl.roster_count = rosterCount end
+					if i == 8 and collectedRoster and data.initialized then sndtbl.roster_count = rosterCount end
 					sendStateChunk(collectedFrame, i, sndtbl)
 					sndtbl.roster_count = nil
 					sendLegacyState(i, JSON:encode(sndtbl))

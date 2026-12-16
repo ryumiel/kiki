@@ -170,6 +170,42 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn world_model_power_uses_only_complete_packets() {
+        use kiki_dcs::dcs_bios::OutputDef;
+        let json_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../third_party/dcs-bios/Scripts/DCS-BIOS/doc/json");
+        let mut ingest = IngestCoordinator::for_aircraft("F-14B", &json_dir, None, None).unwrap();
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        world.producer_context_enabled = true;
+        let binding = world.context.lifecycle.binding();
+        world.bios_receiver_ready("receiver", ObservationTime::now());
+        assert_eq!(world.dcs_samples().power.value, None);
+        for enabled in [false, true, false] {
+            for name in ["PLT_GUN_RATE_HIGH", "PLT_GUN_RATE_LOW"] {
+                let OutputDef::Integer {
+                    address, shift_by, ..
+                } = ingest.controls()[name].outputs[0]
+                else {
+                    panic!("expected indicator")
+                };
+                let mut packet = vec![0x55; 4];
+                packet.extend(address.to_le_bytes());
+                packet.extend([2, 0]);
+                packet.extend((u16::from(enabled) << shift_by).to_le_bytes());
+                let at = ObservationTime::now();
+                let n = ingest.process_dcs_bios_packet(&packet);
+                let (values, updated) = f14_bios_packet(&ingest);
+                world.observe_bios_records("receiver", &binding, ingest.bios_receipts(), n, at);
+                world.observe_f14_bios(&values, &updated, at);
+            }
+            assert_eq!(world.dcs_samples().power.value, Some(enabled));
+        }
+        world.bios_receiver_stopped("receiver", ObservationTime::now());
+        assert_eq!(world.dcs_samples().power.value, None);
+    }
+
+    #[test]
     fn packed_f14_bios_packet_qualifies_stable_waypoint_readout() {
         let json_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../third_party/dcs-bios/Scripts/DCS-BIOS/doc/json");

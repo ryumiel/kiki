@@ -17,7 +17,13 @@ pub struct DcsSamples {
     pub radios: Option<RadioSamples>,
 }
 
-pub type ChannelRoster = (usize, Option<Vec<(String, String)>>);
+#[derive(Clone, Debug, Default)]
+pub struct ChannelRoster {
+    pub id: usize,
+    pub incarnation: u64,
+    pub continuity: u64,
+    pub pairs: Option<Vec<(String, String)>>,
+}
 
 #[derive(Clone, Debug)]
 pub struct RadioSamples {
@@ -49,26 +55,61 @@ impl WorldModel {
         let marker = self.observations.validity_marker(source);
         let complete = snapshot.roster_observed
             && count == Some(snapshot.recipients.values().map(HashMap::len).sum());
-        let channels = snapshot
-            .radios
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.intercom != Some(true))
-            .map(|(index, radio)| {
-                let rows = (complete
-                    && radio.frequency_mhz.is_finite()
-                    && radio.frequency_mhz > 0.)
-                    .then(|| {
-                        let mut pairs =
-                            self.resolve_recipients_on_active_freq_for(ActiveTx::Radio(index));
-                        pairs.sort_unstable();
-                        pairs
-                    });
-                (index + 1, rows)
-            })
-            .collect();
-        self.panel_capture = snapshot.radios_observed.then(|| PanelCapture {
-            binding: self.context.lifecycle.binding(),
+        let binding = self.context.lifecycle.binding();
+        let prior = self
+            .panel_capture
+            .as_ref()
+            .filter(|old| old.binding.player_matches(&binding));
+        // Keep target identity through uncertain coverage. Only a complete
+        // radio array establishes that a missing position was removed.
+        let epoch = receipt.epoch;
+        let mut channels = if snapshot.radios_observed {
+            snapshot
+                .radios
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.intercom != Some(true))
+                .map(|(index, radio)| {
+                    let rows =
+                        (complete && radio.frequency_mhz.is_finite() && radio.frequency_mhz > 0.)
+                            .then(|| {
+                                let mut pairs = self
+                                    .resolve_recipients_on_active_freq_for(ActiveTx::Radio(index));
+                                pairs.sort_unstable();
+                                pairs
+                            });
+                    ChannelRoster {
+                        id: index + 1,
+                        pairs: rows,
+                        ..Default::default()
+                    }
+                })
+                .collect::<Vec<_>>()
+        } else {
+            prior
+                .into_iter()
+                .flat_map(|old| &old.radios.channels)
+                .map(|old| ChannelRoster {
+                    id: old.id,
+                    ..Default::default()
+                })
+                .collect()
+        };
+        for channel in &mut channels {
+            let prev = prior.and_then(|old| {
+                old.radios
+                    .channels
+                    .binary_search_by_key(&channel.id, |c| c.id)
+                    .ok()
+                    .map(|i| &old.radios.channels[i])
+            });
+            channel.incarnation = prev.map_or(epoch, |c| c.incarnation);
+            channel.continuity = prev
+                .filter(|c| c.pairs.is_some() == channel.pairs.is_some())
+                .map_or(epoch, |c| c.continuity);
+        }
+        self.panel_capture = Some(PanelCapture {
+            binding,
             marker,
             receipt,
             radios: RadioSamples {
@@ -182,10 +223,10 @@ mod tests {
             (Some(0), Some(vec![])),
         ] {
             m.update_from_panel(&snapshot, count, Instant::now());
-            assert_eq!(
-                m.dcs_samples().radios.unwrap().channels,
-                vec![(1, expected)]
-            );
+            let radios = m.dcs_samples().radios.unwrap();
+            assert_eq!(radios.channels.len(), 1);
+            assert_eq!(radios.channels[0].id, 1);
+            assert_eq!(radios.channels[0].pairs, expected);
         }
         m.context.player_changed(Some("other"));
         assert!(m.dcs_samples().radios.is_none());

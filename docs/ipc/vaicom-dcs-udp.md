@@ -326,6 +326,7 @@ An associated panel frame can include `roster_count` in chunk 8. Count all
 recipients before splitting categories across chunks 4 through 8 and before
 applying their limits. Core requires all five recipient maps, the same count
 after assembly and the same count after conversion to domain identities.
+If a provider cannot enumerate its list, the panel withholds the count.
 Any mismatch or absent count leaves coverage unknown. Legacy UDP omits this
 field and retains its existing presence checks.
 
