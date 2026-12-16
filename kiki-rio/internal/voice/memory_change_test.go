@@ -54,14 +54,21 @@ func repositoryArchive(t *testing.T, root string) *zip.Reader {
 	return r
 }
 
+func freshChangeRepositories(t *testing.T) (*memorySource, string) {
+	t.Helper()
+	p := primaryFixture(t)
+	origin := t.TempDir()
+	memoryGit(t, origin, "init", "--bare", "-b", "main")
+	memoryGit(t, p.Root, "remote", "add", "origin", origin)
+	memoryGit(t, p.Root, "push", "origin", "main")
+	p.Permission = "read_write"
+	return p, origin
+}
+
 func changeRepositories(t *testing.T) (*memorySource, string) {
 	t.Helper()
 	changeSeed.once.Do(func() {
-		p := primaryFixture(t)
-		origin := t.TempDir()
-		memoryGit(t, origin, "init", "--bare", "-b", "main")
-		memoryGit(t, p.Root, "remote", "add", "origin", origin)
-		memoryGit(t, p.Root, "push", "origin", "main")
+		p, origin := freshChangeRepositories(t)
 		changeSeed.checkout = repositoryArchive(t, p.Root)
 		changeSeed.origin = repositoryArchive(t, origin)
 	})
