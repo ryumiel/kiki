@@ -97,7 +97,9 @@ for the owning lifecycle contract. Focused in-process checks run with
 - `wiring.rs` — subsystem assembly, staged startup, and watcher tasks.
 - `application.rs` — headless admission fence, startup result, and shared Quit observation.
 
-`CoreRuntime` owns checklist action execution after Core-Rio request validation. It uses current observed DCS-BIOS values plus existing DCS freshness to evaluate the landing gear predicate. When the existing connectivity window expires, it clears receipt provenance before parsing resumed traffic while preserving the cockpit memory snapshot; only complete frames received after reconnection can restore checklist evidence. It emits changed checklist cards through the existing overlay broadcast and reconciles each checklist episode from evaluated telemetry or an accepted action's current phase. It never issues a DCS command for a checklist action.
+`CoreRuntime` owns checklist action execution after Core-Rio request validation. It uses current observed DCS-BIOS values plus existing DCS freshness to evaluate the landing gear predicate. When the existing connectivity window expires, it clears receipt provenance before parsing resumed traffic while preserving the cockpit memory snapshot; only complete frames received after reconnection can restore checklist evidence. It reconciles each checklist episode from evaluated telemetry or an accepted action's current phase. Checklist actions never issue a DCS command.
+
+[Integration feedback](src/live_feedback.rs) uses the engine state and operation result to publish a dedicated checklist widget and any evidence warning. Windows Integration and headless share the [VR output path](../../docs/arch/vr-system.md#8-overlay-channel-ownership).
 
 ## Headless audio lifetime
 

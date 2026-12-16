@@ -6,8 +6,8 @@ The VR overlay system renders HUD widgets (subtitle, comms card, checklist) onto
 cylinder inside DCS World using an OpenXR implicit API layer. The Rust compositor
 (`crates/kiki-vr-compositor/`) owns atlas generation and shared-memory publishing; the C++ OpenXR layer
 (`openxr-layer/`) reads that shared memory and injects textured quads into every `xrEndFrame`
-call. The Tauri desktop runtime (`crates/kiki-vr/`) sits between Core events and the compositor,
-translating `OverlayPayload` messages into zone-aware widget state.
+call. The Windows worker (`crates/kiki-vr/`) translates Integration’s
+`OverlayPayload` messages into zone-aware widget state for desktop and headless hosts.
 
 This note complements the canonical protocol and architecture docs in [../ipc/vr-overlay-shmem.md](../ipc/vr-overlay-shmem.md) and [overview.md](overview.md), plus the supporting subsystem note [../../crates/kiki-vr/vr-widget-zone-layout.md](../../crates/kiki-vr/vr-widget-zone-layout.md) and [../../crates/kiki-vr-compositor/README.md](../../crates/kiki-vr-compositor/README.md). It keeps the implementation details, failure modes, and preview/settings patterns that would overload those canonical docs.
 
@@ -92,7 +92,7 @@ widgets → compute zone placements → publish a coherent SHM frame when a slot
   inside the spawned thread; only move `VrSettings` (Clone + Send) across the boundary.
 - Code: `crates/kiki-vr/src/vr_bridge.rs`, `crates/kiki-vr/src/vr_overlay.rs`, `crates/kiki-vr/src/handle.rs`
 
-### 5. VrCommand Channel and Tauri State
+### 5. VrCommand Channel and Host Lifetime
 
 [Runtime wiring](../../crates/kiki-runtime/src/wiring.rs) acquires one
 `VrOverlayHandle` and its phase and payload forwarders for each Windows host.
