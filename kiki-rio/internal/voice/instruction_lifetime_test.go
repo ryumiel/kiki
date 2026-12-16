@@ -1427,19 +1427,20 @@ func TestInstructionsPlaybackOwnership(t *testing.T) {
 	}
 }
 
-func checkInstructionPlayback(t *testing.T, order string) {
+func instructionPlaybackFixture(t *testing.T, grok bool) (*voiceService, *realtimeProvider, *websocket.Conn, *memorySource) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
+	t.Cleanup(cancel)
 	src := memoryStation(t, "station", "DCS")
 	grantInstructions(t, src, "", guideRef)
 	r := memoryFixture(t, src)
 	r.GeneralInstructions = []instructionRef{guideRef}
 	client, remote := instructionSocket(t, ctx)
-	p := &realtimeProvider{conn: client, grok: order == "grok"}
+	p := &realtimeProvider{conn: client, grok: grok}
 	op := &voiceOperation{ctx: ctx, cancel: cancel, provider: p, writes: make(chan providerAction, 6), state: conversation{id: "op"}}
 	peer := &voiceAttachment{attachment: &attachment{shared: true, ready: true, session: &op.state, send: func(object) error { return nil }}, epoch: &deliveryEpoch{}, out: make(chan deliveryItem, 24)}
 	s := &voiceService{ctx: ctx, operation: op, current: peer, memory: r, config: serviceConfig{mode: "general"}, events: make(chan any, 6), fences: make(map[*deliveryEpoch]*voiceAttachment)}
-	defer func() { cancel(); s.workers.Wait() }()
+	t.Cleanup(func() { cancel(); s.workers.Wait() })
 	s.shared.Open()
 	op.sharedID = s.shared.ID()
 	if !s.ensureGeneralInstructions() {
@@ -1448,7 +1449,12 @@ func checkInstructionPlayback(t *testing.T, order string) {
 	scope := &memoryScope{registry: r, guidance: s.guidance}
 	op.memoryContext, op.generalMemory = scope, scope
 	s.memoryScope = scope
+	return s, p, remote, src
+}
 
+func checkInstructionPlayback(t *testing.T, order string) {
+	s, p, remote, src := instructionPlaybackFixture(t, order == "grok")
+	ctx, op, peer, r, scope := s.ctx, s.operation, s.current, s.memory, s.memoryScope
 	notice := func(id string) {
 		op.pendingTimerSpeech = append(op.pendingTimerSpeech, timerExpired{operation: op, kind: "real", timerID: id})
 		s.advanceTimerSpeech()
@@ -1485,7 +1491,10 @@ func checkInstructionPlayback(t *testing.T, order string) {
 	}
 	part := assistantPart{item: "notice-item"}
 	pcm := providerFact{kind: factPCM, part: part, pcm: testPCM(8, 1)}
-	end := providerFact{kind: factTerminal, part: part, terminalIDs: []string{"notice-item"}}
+	// Mirror the reader's response.created and terminal receipts.
+	requestOwner := p.expected.Load()
+	requestOwner.settleIdentity()
+	end := providerFact{kind: factTerminal, part: part, terminalIDs: []string{"notice-item"}, historyOwner: requestOwner.historyOwner, historyDone: requestOwner.historyDone}
 	deliver(providerFact{kind: factCreated})
 	// An explicit owner on a prior response takes precedence over the
 	// current response's conversation mode.
@@ -1613,6 +1622,166 @@ func checkInstructionPlayback(t *testing.T, order string) {
 	if next := <-op.writes; !next.announcement || next.turn == a.turn {
 		t.Fatal("unexpected next write", next.kind, next.turn)
 	}
+}
+
+func TestInstructionsLateNoticeHistory(t *testing.T) {
+	for _, order := range []string{"switch", "withdraw", "openai", "reject", "overlap", "reverse", "close"} {
+		t.Run(order, func(t *testing.T) { checkLateNoticeHistory(t, order) })
+	}
+}
+
+func checkLateNoticeHistory(t *testing.T, order string) {
+	s, p, remote, _ := instructionPlaybackFixture(t, order != "openai")
+	ctx, op, peer := s.ctx, s.operation, s.current
+	p.rememberGeneralItem("real-general")
+	stopped := make(chan error, 1)
+	s.launch(func() { stopped <- p.run(ctx, s.forwarder(op)) })
+	send := func(m object) {
+		t.Helper()
+		if err := writeJSONMessage(ctx, remote, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	accept := func(kind providerFactKind, id string) {
+		t.Helper()
+		e := awaitTestValue(t, ctx, s.events)
+		f := e.(providerUpdate).fact
+		if f.kind != kind || f.response != id || f.tool != nil {
+			t.Fatal("unexpected provider effect", f.kind, f.response, f.tool)
+		}
+		if s.acceptProviderFact(f) {
+			s.onProvider(f)
+		}
+	}
+	write := func(kind string) object {
+		t.Helper()
+		a := awaitTestValue(t, ctx, op.writes)
+		if a.announcement {
+			if !s.beginProviderWrite(a) {
+				t.Fatal("notice rejected")
+			}
+			a = s.providerInteraction(op, a)
+		}
+		if err := p.writeAction(ctx, a); err != nil {
+			t.Fatal(err)
+		}
+		_, raw, err := remote.Read(ctx)
+		var m object
+		if err != nil || json.Unmarshal(raw, &m) != nil || m["type"] != kind {
+			t.Fatal(err, string(raw))
+		}
+		return m
+	}
+	notice := func(id string) object {
+		op.pendingTimerSpeech = append(op.pendingTimerSpeech, timerExpired{operation: op, kind: "real", timerID: id})
+		s.advanceTimerSpeech()
+		return write("response.create")
+	}
+	pending := func() int { p.dcsHistoryMu.Lock(); defer p.dcsHistoryMu.Unlock(); return len(p.pendingHistory) }
+	first := notice("first")
+	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	s.replaceInstructions(nil)
+	if p.grok {
+		write("session.update")
+	}
+	s.activitySelectionChanged()
+	if order == "close" {
+		remote.CloseNow()
+		if awaitTestValue(t, ctx, stopped) == nil || pending() != 0 {
+			t.Fatal("history survived disconnect")
+		}
+		return
+	}
+	revoke := func() { s.applyInstructionDenials(memoryBindings(&sources.Registry{})) }
+	if order == "withdraw" {
+		revoke()
+	}
+	ids := []string{"real-general"}
+	if order == "reject" {
+		send(object{"type": "error", "error": object{"event_id": "rio-tool-1"}})
+		send(pilotFinal("marker", "unrelated"))
+		if f := awaitTestValue(t, ctx, s.events).(providerUpdate).fact; f.kind != factPilotFinal || pending() != 1 {
+			t.Fatal("wrong ID settled notice", f.kind)
+		}
+		select {
+		case <-p.expected.Load().identified:
+			t.Fatal("wrong ID released identity")
+		default:
+		}
+		send(providerCommandError(first))
+		accept(factInvalid, "")
+	} else {
+		send(responseCreated("notice", "1"))
+		accept(factCreated, "notice")
+		if order == "switch" {
+			send(responseTerminal("unrelated"))
+			send(providerCommandError(first))
+			send(pilotFinal("marker", "identified"))
+			if f := awaitTestValue(t, ctx, s.events).(providerUpdate).fact; f.kind != factPilotFinal || pending() != 1 {
+				t.Fatal("wrong terminal or late error settled notice", f.kind)
+			}
+		}
+		if p.grok {
+			ids = append(ids, "assistant-notice")
+		}
+		overlap := order == "overlap" || order == "reverse"
+		finishSecond := func() { send(responseTerminal("second")); accept(factTerminal, "second") }
+		if overlap {
+			notice("second")
+			send(responseCreated("second", "2"))
+			accept(factCreated, "second")
+			if pending() != 2 {
+				t.Fatal("prior request replaced")
+			}
+			send(responsePCM("second", testPCM(8, 1)))
+			accept(factPCM, "second")
+			send(responsePartDone("second"))
+			accept(factPartDone, "second")
+			ids = append(ids, "assistant-second")
+			if order == "reverse" {
+				finishSecond()
+				// Even after the newer reply is settled, only a General purge
+				// must still wait for the old notice. Cancellation probes the wait
+				// without relying on scheduling or a test-only timeout.
+				probe, cancel := context.WithCancel(ctx)
+				cancel()
+				if p.awaitHistory(probe, true) != context.Canceled || p.awaitHistory(probe, false) != nil {
+					t.Fatal("incorrect purge scope")
+				}
+			}
+		}
+		send(responsePCM("notice", testPCM(8, 1)))
+		if !overlap {
+			accept(factPCM, "notice")
+		}
+		send(responsePartDone("notice"))
+		if !overlap {
+			accept(factPartDone, "notice")
+		}
+		send(responseTerminal("notice"))
+		accept(factTerminal, "notice")
+		if overlap {
+			if order == "overlap" {
+				finishSecond()
+			}
+			if peer.outputSamples != 8 || peer.delivery.response != "second" {
+				t.Fatal("wrong playback")
+			}
+			peer.retirePlayback()
+		} else if peer.outputSamples != 0 {
+			t.Fatal("retired audio delivered")
+		}
+	}
+	if pending() != 0 {
+		t.Fatal("unsettled requests", pending())
+	}
+	if order != "withdraw" {
+		revoke()
+	}
+	if s.operation != op || s.activities.selection.ID != "dcs" || len(op.writes) != 0 {
+		t.Fatal("unexpected transition or replay")
+	}
+	verifyInstructionCleanup(t, ctx, p, remote, ids...)
 }
 
 func TestInstructionsRenewBeforeRestore(t *testing.T) {

@@ -3315,11 +3315,7 @@ func (s *voiceService) acceptProviderFact(f providerFact) bool {
 	// Disposal follows the original response even after withdrawal has
 	// fenced delivery and discarded its generation.
 	if f.historyDone != nil {
-		select {
-		case <-f.historyDone:
-		default:
-			defer close(f.historyDone)
-		}
+		defer f.historyDone()
 	}
 	s.recordProviderHistory(f)
 	switch f.kind {

@@ -39,7 +39,7 @@ type providerFact struct {
 
 	terminalIDs  []string
 	historyOwner *memoryScope
-	historyDone  chan struct{}
+	historyDone  func()
 }
 
 type providerFactKind uint8

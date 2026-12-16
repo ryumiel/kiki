@@ -87,8 +87,7 @@ type realtimeProvider struct {
 	contextRevision     uint64
 
 	expected             atomic.Pointer[realtimeCreate]
-	generalHistory       atomic.Pointer[realtimeCreate]
-	activityHistory      atomic.Pointer[realtimeCreate]
+	pendingHistory       map[*realtimeCreate]chan struct{} // guarded by dcsHistoryMu
 	dcsHistoryMu         sync.Mutex
 	dcsHistory           []historyEdit
 	memoryHistoryPending atomic.Bool
@@ -108,7 +107,8 @@ type realtimeProvider struct {
 
 type realtimeCreate struct {
 	historyOwner                  *memoryScope
-	historyDone                   chan struct{}
+	historyDone                   func()
+	historyClaimed                bool // reader only, including while the terminal is queued
 	identified                    chan struct{}
 	memoryOffered, memoryFollowup bool
 	saveReads                     map[string]bool
@@ -375,10 +375,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	m := object{"event_id": inputEventID(a.providerActionID)}
 	create := realtimeCreate{route: route, token: a.turn,
 		dcsFirst: route != nil && a.tool == nil && a.clockResult == nil && a.rioResult == nil, followup: a.tool != nil}
-	if a.dispatch != nil && !a.announcement && !a.programClarify {
+	if a.dispatch != nil && !p.outsideConversation(a) {
 		// Correlate cleanup with the submitted turn, independently of whether
 		// its generation is still eligible to deliver an answer.
-		if scope := a.dispatch.inherited; scope != nil && (scope.activity != "" || a.instructionsForTurn() != nil) {
+		if scope := a.dispatch.inherited; scope != nil && (scope.activity != "" || a.instructionsForTurn() != nil || a.announcement && scope.guidance != nil) {
 			create.historyOwner = scope
 		}
 	}
@@ -747,13 +747,17 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				return err
 			}
 		}
-		p.expectResponse(&create)
+		if err := p.expectResponse(&create); err != nil {
+			return err
+		}
 	case providerCommit, providerClear:
 		if !a.memoryValid() {
 			return context.Canceled
 		}
 		if p.grok && a.kind == providerCommit {
-			p.expectResponse(&create)
+			if err := p.expectResponse(&create); err != nil {
+				return err
+			}
 		}
 		p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID, dcs: route != nil})
 	}
@@ -800,38 +804,55 @@ func (c realtimeCreate) settleIdentity() {
 	}
 }
 
-func (p *realtimeProvider) expectResponse(create *realtimeCreate) {
+func (p *realtimeProvider) expectResponse(create *realtimeCreate) error {
 	if owner := create.historyOwner; owner != nil && owner.guidance != nil {
-		create.historyDone = make(chan struct{})
 		if p.grok {
 			create.identified = make(chan struct{})
 		}
-		if owner.activity == "" {
-			p.generalHistory.Store(create)
-		} else {
-			p.activityHistory.Store(create)
+		p.dcsHistoryMu.Lock()
+		defer p.dcsHistoryMu.Unlock()
+		if len(p.pendingHistory) >= maxRealtimeResponses {
+			return errRealtime
+		}
+		if p.pendingHistory == nil {
+			p.pendingHistory = make(map[*realtimeCreate]chan struct{})
+		}
+		p.pendingHistory[create] = make(chan struct{})
+		// The reader may have moved on to an independent notice by the time
+		// the service records the terminal's item IDs. Release only this write.
+		create.historyDone = func() {
+			p.dcsHistoryMu.Lock()
+			defer p.dcsHistoryMu.Unlock()
+			if done := p.pendingHistory[create]; done != nil {
+				delete(p.pendingHistory, create)
+				close(done)
+			}
 		}
 	}
 	p.expected.Store(create)
+	return nil
 }
 
-// Only a pending purge of this response's own history needs its final
-// item IDs. Keep the correlation until the service has recorded them.
+// Only a pending purge needs the final IDs of responses in its scope.
+// The single writer cannot add more requests while waiting for the service.
 func (p *realtimeProvider) awaitHistory(ctx context.Context, general bool) error {
-	prior := p.generalHistory.Load()
-	if !general {
-		prior = p.activityHistory.Load()
+	p.dcsHistoryMu.Lock()
+	var waits []chan struct{}
+	for request, done := range p.pendingHistory {
+		owner := request.historyOwner
+		if general && owner.activity == "" || !general && owner.activity != "" && owner.expired.Load() {
+			waits = append(waits, done)
+		}
 	}
-	if prior == nil || !general && !prior.historyOwner.expired.Load() {
-		return nil
+	p.dcsHistoryMu.Unlock()
+	for _, done := range waits {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
-	done := prior.historyDone
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return nil
 }
 
 func (p *realtimeProvider) rememberGeneralItem(id string) {
@@ -1375,71 +1396,50 @@ func (m realtimeEnvelope) terminalAudio() (assistantPart, string, error) {
 // An independent announcement can replace the delivery token before the
 // guided reply ends. Keep only the original response's cleanup authority.
 type retiredResponseHistory struct {
-	id     string
 	create *realtimeCreate
 	grok   *grokResponse
 }
 
-func (g *retiredResponseHistory) settle(raw []byte, h realtimeHeader, media grokMediaAddress, isGrokMedia bool, current *realtimeCreate, grokItems map[string]string, items map[string]realtimeDCSItemOwner, inputs map[string]struct{}, registry *calls.Registry, emit func(providerFact) bool) (bool, error) {
-	id := h.Response.ID
-	if g.grok != nil {
-		id = media.id
-	}
-	// Grok may omit the response ID on arguments. Keep them provisional
-	// until a matching terminal proves item ownership, just as on delivery.
-	if g.grok != nil && current != g.create && h.Type == "response.function_call_arguments.done" && id == "" && !media.ambiguous {
-		return false, g.grok.tools.observeArguments(raw, false, registry, items, g.id)
-	}
-	if id != g.id || media.ambiguous {
-		return false, nil
-	}
+func (g *retiredResponseHistory) settle(raw []byte, h realtimeHeader, id string, grokItems map[string]string, items map[string]realtimeDCSItemOwner, inputs map[string]struct{}, registry *calls.Registry, emit func(providerFact) bool) error {
 	prior := g.create
-	if h.Type == "response.done" {
-		g.id = "" // Retain the request identity to reject duplicate registrations.
-	}
-	if current == prior {
-		return false, nil
-	}
 	f := providerFact{token: prior.token, response: id, historyOwner: prior.historyOwner}
-	if g.grok != nil && isGrokMedia {
+	if g.grok != nil {
 		switch h.Type {
 		case "response.function_call_arguments.done":
-			return true, g.grok.tools.observeArguments(raw, true, registry, items, id)
+			return g.grok.tools.observeArguments(raw, true, registry, items, id)
 		case "response.done":
 			if err := g.grok.finishDCS(raw, grokItems, inputs, &f); err != nil || !rememberGrokDCSTerminal(items, inputs, &f) {
-				return true, errRealtime
+				return errRealtime
 			}
 		default:
-			return true, g.grok.decode(raw, h, grokItems, inputs, &f)
+			return g.grok.decode(raw, h, grokItems, inputs, &f)
 		}
-	} else if h.Type == "response.done" {
+	} else {
 		ids, err := realtimeDCSResponseItems(raw, *prior, id, items, inputs)
 		if err != nil {
-			return true, err
+			return err
 		}
 		f.terminalIDs = ids
-	} else {
-		return false, nil
 	}
 	// Do not replay media, text or tool requests from a retired generation.
 	if !emit(providerFact{kind: factTerminal, token: prior.token, response: id, terminalIDs: f.terminalIDs, historyOwner: prior.historyOwner, historyDone: prior.historyDone}) {
-		return true, context.Canceled
+		return context.Canceled
 	}
-	return true, nil
+	return nil
 }
 
 // Match receipts only while the submitted request has no response ID.
 // A response already registered by the reader must settle via its terminal.
-func (p *realtimeProvider) unregisteredHistory(general, activity *retiredResponseHistory, expected uint64, matches func(*realtimeCreate) bool) (*retiredResponseHistory, *realtimeCreate) {
-	for _, slot := range []struct {
-		history *retiredResponseHistory
-		request *realtimeCreate
-	}{{general, p.generalHistory.Load()}, {activity, p.activityHistory.Load()}} {
-		if c := slot.request; c != nil && c.token < expected && c != slot.history.create && matches(c) {
-			return slot.history, c
+func (p *realtimeProvider) unregisteredHistory(expected uint64, matches func(*realtimeCreate) bool) *realtimeCreate {
+	p.dcsHistoryMu.Lock()
+	defer p.dcsHistoryMu.Unlock()
+	for c := range p.pendingHistory {
+		if c.token < expected && !c.historyClaimed && matches(c) {
+			c.historyClaimed = true
+			return c
 		}
 	}
-	return nil, nil
+	return nil
 }
 
 func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool) error {
@@ -1450,8 +1450,12 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	var endAssistantItems map[string]struct{}
 	var clockTerminalAccepted bool
 	var settlement realtimeDCSSettlement
-	var general, activity retiredResponseHistory
-	histories := [...]*retiredResponseHistory{&general, &activity}
+	histories := make(map[string]*retiredResponseHistory)
+	defer func() {
+		p.dcsHistoryMu.Lock()
+		clear(p.pendingHistory)
+		p.dcsHistoryMu.Unlock()
+	}()
 	registry := calls.NewRegistry(p.operationID, maxRealtimeResponses)
 	seenResponses := make(map[string]struct{})
 	dcsItems := make(map[string]realtimeDCSItemOwner)
@@ -1463,7 +1467,6 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	}
 	inputHistory := realtimeInputHistory{acks: make(map[string]realtimeInputReceipt), items: make(map[string]struct{})}
 	asr := make(savedProgramASR)
-readLoop:
 	for {
 		kind, raw, err := p.conn.Read(ctx)
 		if err != nil {
@@ -1507,16 +1510,31 @@ readLoop:
 				expected = create.token
 			}
 		}
-		for _, history := range histories {
-			if history.id == "" {
+		historyID := h.Response.ID
+		if p.grok {
+			historyID = media.id
+			// Unscoped arguments are provisional until the matching terminal.
+			// Announcements offer no tools and cannot own these arguments.
+			if h.Type == "response.function_call_arguments.done" && historyID == "" && !media.ambiguous {
+				for id, prior := range histories {
+					if prior.create != pending && !prior.create.announcement {
+						if err := prior.grok.tools.observeArguments(raw, false, registry, dcsItems, id); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+		if history := histories[historyID]; history != nil && !media.ambiguous && (isGrokMedia || h.Type == "response.done") {
+			if h.Type == "response.done" {
+				delete(histories, historyID)
+			}
+			if history.create != pending {
+				err := history.settle(raw, h, historyID, grokItems, dcsItems, inputHistory.items, registry, emit)
+				if err != nil {
+					return err
+				}
 				continue
-			}
-			handled, err := history.settle(raw, h, media, isGrokMedia, pending, grokItems, dcsItems, inputHistory.items, registry, emit)
-			if err != nil {
-				return err
-			}
-			if handled {
-				continue readLoop
 			}
 		}
 		var fact providerFact
@@ -1607,16 +1625,15 @@ readLoop:
 				}
 				// The independent notice can be submitted before the original
 				// response.created arrives. Register it for cleanup only.
-				var retired *retiredResponseHistory
 				var prior *realtimeCreate
 				if !create.matchesMetadata(metadata) {
-					retired, prior = p.unregisteredHistory(&general, &activity, expected, func(c *realtimeCreate) bool { return c.matchesMetadata(metadata) })
-					if retired == nil {
+					prior = p.unregisteredHistory(expected, func(c *realtimeCreate) bool { return c.matchesMetadata(metadata) })
+					if prior == nil {
 						continue
 					}
 				}
 				wantsFollowup := create.followup || create.clockResult || create.rioResult
-				if retired == nil && (dcs && settlement.terminal || expected < token || (expected == token && (!wantsFollowup || isFollowup && create.sequence <= activeSequence))) {
+				if prior == nil && (dcs && settlement.terminal || expected < token || (expected == token && (!wantsFollowup || isFollowup && create.sequence <= activeSequence))) {
 					continue
 				}
 				_, reused := seenResponses[id]
@@ -1624,8 +1641,8 @@ readLoop:
 					return errRealtime
 				}
 				seenResponses[id] = struct{}{}
-				if retired != nil {
-					*retired = retiredResponseHistory{id: id, create: prior}
+				if prior != nil {
+					histories[id] = &retiredResponseHistory{create: prior}
 					continue
 				}
 				isFollowup = wantsFollowup
@@ -1636,11 +1653,9 @@ readLoop:
 			}
 			token, response = expected, id
 			if create.historyDone != nil {
-				history := &general
-				if create.historyOwner.activity != "" {
-					history = &activity
-				}
-				*history = retiredResponseHistory{id: id, create: pending}
+				pending.historyClaimed = true
+				history := &retiredResponseHistory{create: pending}
+				histories[id] = history
 				if p.grok {
 					history.grok = grokReply
 					create.settleIdentity()
@@ -1668,13 +1683,10 @@ readLoop:
 					continue
 				}
 				reply = nil
-				for _, history := range histories {
-					if history.id == id && history.create != pending {
-						reply = history.grok
-						create = *history.create
-						dcs = create.route != nil
-						break
-					}
+				if history := histories[id]; history != nil && history.create != pending {
+					reply = history.grok
+					create = *history.create
+					dcs = create.route != nil
 				}
 				if reply == nil {
 					continue
@@ -1915,15 +1927,17 @@ readLoop:
 				break
 			}
 			origin := createEventToken(h.Error.EventID)
+			if create.announcement && create.identified != nil && origin != 0 && (h.Error.EventID != create.eventID() || create.historyClaimed) {
+				continue
+			}
 			if origin == 0 || origin > expected || p.grok && !dcs && strings.HasPrefix(h.Error.EventID, "rio-tool-") {
 				return errRealtime
 			}
 			if !p.grok && origin < expected {
-				history, prior := p.unregisteredHistory(&general, &activity, expected, func(c *realtimeCreate) bool { return c.eventID() == h.Error.EventID })
+				prior := p.unregisteredHistory(expected, func(c *realtimeCreate) bool { return c.eventID() == h.Error.EventID })
 				if prior == nil {
 					continue
 				}
-				*history = retiredResponseHistory{create: prior}
 				fact = providerFact{kind: factInvalid, token: prior.token, historyDone: prior.historyDone}
 				break
 			}
@@ -1935,11 +1949,14 @@ readLoop:
 					continue
 				}
 				settlement.terminal = true
-				// Only a followup sent response.create with this event ID.
-				// The initial Grok request belongs to the input commit.
-				if create.followup {
-					create.settleIdentity()
-				}
+			}
+			if pending != nil {
+				pending.historyClaimed = true
+			}
+			// Announcements and DCS followups sent response.create. The
+			// initial Grok request belongs to the input commit instead.
+			if create.announcement || dcs && create.followup {
+				create.settleIdentity()
 			}
 			fact = providerFact{kind: factInvalid, token: origin}
 		default:
