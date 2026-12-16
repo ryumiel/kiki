@@ -102,7 +102,7 @@ impl Attempt {
         }
     }
 
-    fn cancel_tone(&mut self) {
+    pub(super) fn cancel_tone(&mut self) {
         if let Some(mixer) = self.wait_mixer.take() {
             mixer.lock().set_wait_tone(None);
         }

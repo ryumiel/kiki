@@ -2755,3 +2755,46 @@ async fn delivery_withdrawal_before_first_write_replaces_only_the_pending_trace(
         assert!(handles.overlay_rx.try_recv().is_err());
     }
 }
+
+#[tokio::test]
+async fn delivery_eof_preempts_due_cue_and_disarms_queued_cue_before_next_poll() {
+    use tokio::time::{advance, pause, Instant};
+    pause();
+    for queued in [false, true] {
+        let (ctx, mut handles) = crate::ptt::event_loop::test_support::make_test_context();
+        let mut f = WriterFixture::connect().await;
+        let start = f.radio_delivery().await;
+        f.delivery_reply(&start, "ok", "input_admitted");
+        f.flush().await;
+        assert_eq!(f.read_frame().await["type"], "input_audio");
+        let end = f.read_frame().await;
+        f.delivery_reply(&end, "ok", "output_active");
+        advance(Duration::from_secs(5)).await;
+        if queued {
+            f.peer.present_delivery(&ctx);
+            handles.overlay_rx.try_recv().unwrap();
+            // Force an audible cursor regardless of the developer's earcon settings.
+            ctx.audio_mixer.lock().set_wait_tone(Some(1.0));
+        }
+        let step = SocketStep::Read(Err(io::ErrorKind::UnexpectedEof.into()));
+        f.peer.before_socket_step(&ctx, &step);
+        assert!(handles.overlay_rx.try_recv().is_err());
+        assert!(f
+            .peer
+            .apply_with_retry(&f.handler, &f.admission, step)
+            .await
+            .is_err());
+        f.peer.close();
+        assert!(ctx
+            .audio_mixer
+            .lock()
+            .mix_for_test(4800)
+            .iter()
+            .all(|v| *v == 0.0));
+        assert_eq!(
+            f.peer.delivery_notice(Instant::now()),
+            Some(Notice::Unconfirmed)
+        );
+        assert_eq!(f.peer.delivery_notice(Instant::now()), None);
+    }
+}

@@ -1075,7 +1075,7 @@ async fn run_selected(
                         SocketStep::Read(Ok(message)) => Some(message.clone()),
                         _ => None,
                     };
-                    peer.present_delivery(ctx);
+                    peer.before_socket_step(ctx, &step);
                     if peer.closed { continue; }
                     match step {
                         SocketStep::Read(Ok(message))
@@ -2627,6 +2627,13 @@ impl Peer {
         }
     }
 
+    fn before_socket_step(&mut self, ctx: &PttEventLoopContext, step: &SocketStep) {
+        // An already observed socket failure precedes any newly due wait cue.
+        if matches!(step, SocketStep::Read(Ok(_)) | SocketStep::Write(Ok(()))) {
+            self.present_delivery(ctx);
+        }
+    }
+
     async fn apply_with_retry(
         &mut self,
         handler: &PttHandler,
@@ -3315,6 +3322,9 @@ impl Peer {
 
     fn close(&mut self) {
         if !self.closed {
+            if let Some(attempt) = &mut self.delivery {
+                attempt.cancel_tone();
+            }
             self.closed = true;
             if let Some(socket) = self.socket.protected() {
                 socket.abort();
