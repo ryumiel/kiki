@@ -30,6 +30,7 @@ pub(super) struct Publisher {
     snapshot: bool,
     current: BTreeMap<Key, Sample>,
     sent: BTreeMap<Key, Sample>,
+    mapped_clock: bool,
     force_anchor: bool,
     breaks: BTreeSet<Key>,
     deleted: BTreeSet<Key>,
@@ -53,13 +54,28 @@ impl Publisher {
             ]},
             {"name":"warning","kind":"boolean","unit":"unitless","description":"Warning active","targeted":true,"source":"DCS-BIOS"}]
         });
-        Self::new(
+        let mapped = frame["capabilities"].as_array().is_some_and(|tools| {
+            tools.iter().any(|d| {
+                d["id"] == "query_mission_time"
+                    && d["readOnly"] == true
+                    && d["purpose"] == "mission_time"
+            })
+        });
+        if mapped {
+            frame["world_model"]["fields"]
+                .as_array_mut()
+                .unwrap()
+                .push(clock::query_definition());
+        }
+        let mut publisher = Self::new(
             frame["activity_definition"]["definition_revision"]
                 .as_str()
                 .ok_or(io::ErrorKind::InvalidData)?
                 .into(),
             frame["world_model"]["max_delta_hz"].as_f64(),
-        )
+        )?;
+        publisher.mapped_clock = mapped;
+        Ok(publisher)
     }
     fn new(revision: String, hz: Option<f64>) -> io::Result<Self> {
         let hz = hz
@@ -79,6 +95,7 @@ impl Publisher {
             snapshot: true,
             current: BTreeMap::new(),
             sent: BTreeMap::new(),
+            mapped_clock: false,
             force_anchor: false,
             breaks: BTreeSet::new(),
             deleted: BTreeSet::new(),
@@ -180,6 +197,16 @@ impl Publisher {
         let defer = self.snapshot && !self.deleted.is_empty();
         let mut rows = Vec::new();
         let mut emitted = Vec::new();
+        // A query assessment and its five values form one indivisible cut.
+        let query_changed = self.mapped_clock
+            && self.current.iter().any(|(key, s)| {
+                key.0.starts_with(clock::QUERY)
+                    && (self.breaks.contains(key)
+                        || self
+                            .sent
+                            .get(key)
+                            .is_none_or(|old| old.value != s.value || old.proof != s.proof))
+            });
         for (key, s) in &self.current {
             if defer && key.0.starts_with("destination.") {
                 if key.0 == "destination.complete" {
@@ -189,6 +216,7 @@ impl Publisher {
             }
             let broken = self.breaks.contains(key) || self.deleted.contains(key);
             if !self.snapshot
+                && !(query_changed && key.0.starts_with(clock::QUERY))
                 && !broken
                 && self.sent.get(key).is_some_and(|prev| {
                     prev.proof == s.proof

@@ -119,6 +119,191 @@
       }
     },
     {
+      "id": "clock_query_definition",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "core_relay_publish_v2",
+        "context": {},
+        "request_id": 21,
+        "capabilities": [
+          {
+            "id": "query_mission_time",
+            "readOnly": true,
+            "tool": {
+              "description": "Read the current simulator clock.",
+              "name": "query_mission_time",
+              "parameters": {
+                "additionalProperties": false,
+                "properties": {},
+                "required": [],
+                "type": "object"
+              },
+              "type": "function"
+            }
+          }
+        ],
+        "activity_definition": {
+          "activity_id": "dcs",
+          "definition_revision": "00000000000000000000000000000001",
+          "instructions": "Fixture guidance.",
+          "execution_profile": "scoped-relay/1"
+        },
+        "availability": "available",
+        "source_instance_id": "local-core-1",
+        "transition_revision": "1",
+        "observation_validity": {
+          "mission_clock": "clock-v1"
+        },
+        "context_scope_id": "fixture-context",
+        "observation_revision": "1",
+        "world_model": {
+          "mission": "M",
+          "generation": "7",
+          "player": "1",
+          "max_delta_hz": 10,
+          "fields": [
+            {
+              "name": "query_mission_time",
+              "children": [
+                {
+                  "name": "elapsed",
+                  "kind": "clock",
+                  "unit": "s",
+                  "source": "mission.elapsed_s",
+                  "description": "Mission clock query sample",
+                  "targeted": false,
+                  "tolerance": 0
+                },
+                {
+                  "name": "local",
+                  "kind": "string",
+                  "unit": "HH:MM:SS",
+                  "source": "mission.local.time",
+                  "description": "Mission clock query sample",
+                  "targeted": false
+                },
+                {
+                  "name": "local_date",
+                  "kind": "string",
+                  "unit": "YYYY-MM-DD",
+                  "source": "mission.local.date",
+                  "description": "Mission clock query sample",
+                  "targeted": false
+                },
+                {
+                  "name": "zulu",
+                  "kind": "string",
+                  "unit": "HH:MM:SS",
+                  "source": "mission.utc.time",
+                  "description": "Mission clock query sample",
+                  "targeted": false
+                },
+                {
+                  "name": "zulu_date",
+                  "kind": "string",
+                  "unit": "YYYY-MM-DD",
+                  "source": "mission.utc.date",
+                  "description": "Mission clock query sample",
+                  "targeted": false
+                },
+                {
+                  "name": "phase",
+                  "kind": "number",
+                  "unit": "s",
+                  "source": "mission.local.time",
+                  "description": "Mission clock query sample",
+                  "targeted": false
+                },
+                {
+                  "name": "coverage",
+                  "kind": "string",
+                  "unit": "unitless",
+                  "source": "mission_clock",
+                  "description": "Mission clock query sample",
+                  "targeted": false
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "clock_query_snapshot",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "world_snapshot",
+        "provider_id": "11111111111111111111111111111111",
+        "publication_id": "00000000000000000000000000000001",
+        "definition_revision": "00000000000000000000000000000001",
+        "version": 10,
+        "complete": true,
+        "rows": [
+          [
+            "query_mission_time.coverage",
+            null,
+            "+----",
+            0,
+            "clock-v1",
+            false
+          ],
+          [
+            "query_mission_time.elapsed",
+            null,
+            [
+              2.0,
+              null
+            ],
+            0,
+            "clock-v1",
+            false
+          ],
+          [
+            "query_mission_time.local",
+            null,
+            null,
+            0,
+            "clock-v1",
+            false
+          ],
+          [
+            "query_mission_time.local_date",
+            null,
+            null,
+            0,
+            "clock-v1",
+            false
+          ],
+          [
+            "query_mission_time.phase",
+            null,
+            null,
+            0,
+            "clock-v1",
+            false
+          ],
+          [
+            "query_mission_time.zulu",
+            null,
+            null,
+            0,
+            "clock-v1",
+            false
+          ],
+          [
+            "query_mission_time.zulu_date",
+            null,
+            null,
+            0,
+            "clock-v1",
+            false
+          ]
+        ]
+      }
+    },
+    {
       "id": "world_definition",
       "direction": "client",
       "valid": true,

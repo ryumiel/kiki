@@ -45,9 +45,23 @@ func (s *Store) ReadClock(key Key, now time.Time, mapping *ClockMapping) Project
 	return project(s.view.Rows[key], s.scope, now, mapping, field.Tolerance)
 }
 
+// ProjectClock uses a single immutable cut for compound reads. The reader's
+// budget is independent of corrections suppressed by the publisher.
+func (v View) ProjectClock(key Key, now time.Time, mapping *ClockMapping, budget float64) Projection {
+	field := v.Definition.Fields[key.Field]
+	if field.Kind != "clock" || !field.Linear {
+		return Projection{}
+	}
+	return projectWithin(v.Rows[key], v.Scope, now, mapping, field.Tolerance, budget)
+}
+
 // Project from the original sample on each read. A timing bound is not a
 // measured residual against a subsequent producer capture.
 func project(sample Sample, scope Scope, now time.Time, mapping *ClockMapping, tolerance float64) Projection {
+	return projectWithin(sample, scope, now, mapping, tolerance, tolerance)
+}
+
+func projectWithin(sample Sample, scope Scope, now time.Time, mapping *ClockMapping, tolerance, budget float64) Projection {
 	result := Projection{Sample: sample}
 	var pair []*float64
 	if json.Unmarshal([]byte(sample.Value), &pair) != nil || len(pair) != 2 || pair[0] == nil {
@@ -71,7 +85,7 @@ func project(sample Sample, scope Scope, now time.Time, mapping *ClockMapping, t
 		return result
 	}
 	result.ErrorBound, result.Bounded = bound, true
-	if timing == 0 && !math.IsInf(tolerance, 0) {
+	if timing <= budget-tolerance && !math.IsInf(budget, 0) {
 		result.Estimate, result.Usable = estimate, true
 	}
 	return result

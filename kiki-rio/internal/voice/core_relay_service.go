@@ -39,7 +39,10 @@ func (proof *relayProofNode) matches(binding relayAdmission, validity map[string
 }
 
 type attachedCoreRelay struct {
-	world                   *worldmodel.Store
+	world *worldmodel.Store
+	// Only a trusted monotonic mapping can enable projection. Live sockets
+	// currently provide none. Receipt time is not an observation instant.
+	clockMapping            *worldmodel.ClockMapping
 	payload                 relayPayloadPolicy
 	grant                   coreRelayGrant
 	binding                 activityCoreBinding
@@ -279,6 +282,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		if status == coreRelayAccepted {
 			relay.world.Retire()
 			relay.world = nil
+			relay.clockMapping = nil
 			relay.receipt = nil
 			if !hasDefinition {
 				relay.definition.id = relay.payload.DefaultActivity
@@ -478,6 +482,15 @@ func (s *voiceService) invokeSelectedCore(bound *attachedCoreRelay, publication 
 				valid := primitive && validCapabilityArguments(shape, args) ||
 					!primitive && validCoreArguments(shape, args)
 				if tool["name"] == name && descriptor["readOnly"] == readOnly && valid {
+					if readOnly && descriptor["id"] == clockQuery && len(args) == 0 && (s.generation == nil || !s.generation.publishedActionSettled) {
+						if output := relay.localClock(descriptor, time.Now(), relay.clockMapping, 1); output != nil {
+							if !p.relayAccess() || relay.admit != nil && !relay.admit(func() bool { return true }) {
+								return false
+							}
+							finish("executed", output)
+							return true
+						}
+					}
 					return s.queueCoreRelay(p, relay, descriptor["id"].(string), args, readOnly, finish)
 				}
 			}
@@ -586,6 +599,10 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 		if !g.origin.capabilityAccess() || (routeByName && !s.deviceReadDestination(g, registered.device)) || !s.invokeCapability(capabilitySelection{registered.device, registered.descriptor}, s.shared.ID(), s.state.id, args, finish) {
 			finish("rejected", nil)
 		}
+		return
+	}
+	if registered.descriptor["id"] == clockQuery && (s.generation != g || s.operation != op || pairingRevoked(g.origin.conn)) {
+		finish("rejected", nil)
 		return
 	}
 	registeredName := registered.descriptor["tool"].(object)["name"].(string)
