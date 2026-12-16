@@ -1141,8 +1141,11 @@ sets the World Model `player` to `unavailable`. Rio keeps the tools visible
 but cannot arm watches until the next verified player publication.
 Publication retirement also cancels selected speech awaiting provider audio.
 
-Rio evaluates up to 64 watches per operation and holds up to 64 pending
-alerts. At capacity it coalesces repeated warnings for the same watch and
+Rio evaluates up to 64 watches per operation. Condition alerts and scoped
+record notices share 64 pending positions in arrival order. Real timers
+do not count toward this limit. A suspended alert waits for verification
+while eligible reminders can proceed. When a position opens, Rio admits
+a retained match. At capacity it coalesces repeated warnings for the same watch and
 retains the first matching sample of each one-shot until space opens.
 Cancellation and replacement discard the previous pending speech.
 [Registration and lifetime](../specs/interaction-model.md#registration-and-lifetime)
@@ -1155,8 +1158,8 @@ and observations. The connection and other valid publications remain intact.
 
 Rio opens a notice scope for record delivery on the selected publication
 and active operation. Each notice carries the scope and an increasing
-sequence. Rio queues up to 64 notices and acknowledges selection before
-speech starts or reports a full queue. Scope retirement discards queued
+sequence. Rio acknowledges selection before speech starts or reports
+that the shared queue is full. Scope retirement discards queued
 notices. A late notice or call cannot affect the next operation.
 
 Integration negotiates `core-relay-records/2` on the protected notice route.

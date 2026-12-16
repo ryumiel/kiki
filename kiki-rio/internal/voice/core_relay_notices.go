@@ -204,13 +204,7 @@ func (s *voiceService) acceptRelayNotice(p *voiceAttachment, m object) error {
 		scope.discard(event.id)
 		return nil
 	}
-	count := 0
-	for _, e := range *pending {
-		if e.relayNotice != nil {
-			count++
-		}
-	}
-	if count >= maxRelayNotices {
+	if !s.operation.noticeRoom() {
 		return event.reply("full")
 	}
 	*pending = append(*pending, timerExpired{operation: s.operation, reminder: m["text"].(string), relayNotice: event})

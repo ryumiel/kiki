@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
@@ -16,6 +17,7 @@ type timerExpired struct {
 	reminder    string
 	instance    string
 	relayNotice *relayNotice
+	conditionID string
 }
 
 func (s *voiceService) onTimerExpired(e timerExpired) {
@@ -79,16 +81,10 @@ func (s *voiceService) advanceTimerSpeech() {
 	if !ok {
 		return
 	}
-	if len(op.pendingTimerSpeech) == 0 {
-		if c := op.watches; c != nil && c.ready {
-			if notice, ok := c.evaluator.Next(c.scope); ok {
-				s.announceTimerSpeech(p, op, notice.Text, true, nil)
-			}
-		}
+	e, ok := op.nextTimerSpeech()
+	if !ok {
 		return
 	}
-	e := op.pendingTimerSpeech[0]
-	op.pendingTimerSpeech = op.pendingTimerSpeech[1:]
 	text := e.reminder
 	if e.kind == "real" {
 		text = "Your timer is complete."
@@ -99,21 +95,17 @@ func (s *voiceService) advanceTimerSpeech() {
 		if !s.selectRelayNotice(e.relayNotice, p) {
 			return
 		}
-	} else if op.application != nil {
+	} else if e.conditionID == "" && op.application != nil {
 		text = op.application.NoticeSpeech(e.kind, e.timerID, text)
 	}
 
-	s.announceTimerSpeech(p, op, text, false, e.relayNotice)
-}
-
-func (s *voiceService) announceTimerSpeech(p *voiceAttachment, op *voiceOperation, text string, condition bool, notice *relayNotice) {
 	s.nextToken++
 	g := s.reserveGeneration(s.nextToken, p)
-	if condition {
+	if e.conditionID != "" {
 		// Keep the publication fence after Next consumes the one-shot.
 		g.coreRelaySpeech = coreRelayReadSpeech{relay: g.activityCore, publication: g.activityPublication}
-	} else if notice != nil {
-		relay := notice.peer.coreRelay
+	} else if e.relayNotice != nil {
+		relay := e.relayNotice.peer.coreRelay
 		g.coreRelaySpeech = coreRelayReadSpeech{relay: relay, publication: relay.noticeScope.publication}
 	}
 	if g.createDispatch == nil {
@@ -137,4 +129,59 @@ func (op *voiceOperation) discardNotices(group, id string) {
 		}
 	}
 	op.pendingTimerSpeech = pending
+}
+
+// Local conditions and scoped relay notices share the original bound.
+// Real timers and application reminders retain their independent admission.
+func (op *voiceOperation) noticeRoom() bool {
+	n := 0
+	for _, e := range op.pendingTimerSpeech {
+		if e.relayNotice != nil || e.conditionID != "" {
+			n++
+		}
+	}
+	return n < maxRelayNotices
+}
+
+func (op *voiceOperation) TryQueueCondition(id string) bool {
+	if !op.noticeRoom() {
+		return false
+	}
+	op.pendingTimerSpeech = append(op.pendingTimerSpeech, timerExpired{operation: op, conditionID: id})
+	return true
+}
+
+func (op *voiceOperation) DiscardCondition(id string) {
+	op.pendingTimerSpeech = slices.DeleteFunc(op.pendingTimerSpeech, func(e timerExpired) bool {
+		return e.conditionID != "" && (id == "" || e.conditionID == id)
+	})
+}
+
+func (op *voiceOperation) retireConditions() {
+	if op.watches != nil {
+		op.watches.evaluator.End(op.watches.scope)
+		op.watches = nil
+	}
+}
+
+func (op *voiceOperation) nextTimerSpeech() (timerExpired, bool) {
+	c := op.watches
+	for i, e := range op.pendingTimerSpeech {
+		// A suspended watch cannot hold up unrelated reminders.
+		if e.conditionID != "" && (c == nil || !c.ready) {
+			continue
+		}
+		op.pendingTimerSpeech = slices.Delete(op.pendingTimerSpeech, i, i+1)
+		if e.conditionID != "" {
+			notice, ok := c.evaluator.Next(c.scope)
+			if !ok || notice.ID != e.conditionID {
+				return timerExpired{}, false
+			}
+			e.reminder = notice.Text
+		} else if e.relayNotice != nil && c != nil && c.ready {
+			c.evaluator.Resume(c.scope)
+		}
+		return e, true
+	}
+	return timerExpired{}, false
 }

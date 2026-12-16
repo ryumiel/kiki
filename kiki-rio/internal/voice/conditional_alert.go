@@ -56,7 +56,7 @@ func (s *voiceService) syncConditions() {
 	selection := s.activities.selection
 	c := op.watches
 	if c != nil && (selection.Core != c.binding || selection.Revision != c.revision || selection.ID != c.scope.Activity) {
-		op.watches = nil
+		op.retireConditions()
 		c = nil
 	}
 	if !selection.HasCore() {
@@ -69,7 +69,7 @@ func (s *voiceService) syncConditions() {
 		}
 		d := r.conditionDefinition
 		if d == nil || d.Player == "unavailable" {
-			op.watches = nil
+			op.retireConditions()
 			return
 		}
 		// Core advances player_revision on seat changes. The connection-local
@@ -79,12 +79,16 @@ func (s *voiceService) syncConditions() {
 			Activity: selection.ID, Mission: d.Mission, Generation: d.Generation, Player: d.Player, Seat: d.Player,
 		}
 		if c == nil || c.scope != scope {
-			c = &conditionSession{binding: r.binding, revision: selection.Revision, scope: scope, evaluator: conditions.New(scope)}
+			op.retireConditions()
+			c = &conditionSession{binding: r.binding, revision: selection.Revision, scope: scope, evaluator: conditions.NewWithQueue(scope, op)}
 			op.watches = c
 		}
 		if c.store != r.world || r.conditionDirty {
 			r.conditionDirty = false
 			c.observe(r.world)
+		}
+		if c.ready {
+			c.evaluator.Resume(c.scope)
 		}
 		return
 	}
