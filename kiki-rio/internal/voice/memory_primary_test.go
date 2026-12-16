@@ -13,6 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -38,7 +39,7 @@ func primarySearch(t *testing.T, r *memoryRegistry, query string, want int) *mem
 func TestMemoryIndependentRegistrations(t *testing.T) {
 	p := primaryFixture(t)
 	p.Permission = "read_write"
-	other := &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Activity: "tour", Permission: "read_write"}
+	other := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Activity: "tour", Permission: "read_write"}}
 	r := memoryFixture(t, p, other)
 	old := primarySearch(t, r, "bench", 1)
 	delayed := old.lookup.call(t.Context(), "memory_read", `{"match":1}`)
@@ -48,10 +49,10 @@ func TestMemoryIndependentRegistrations(t *testing.T) {
 	p.Disabled = true
 	// Replace the registration without changing its checkout or commit.
 	replacement := memoryConfig(t, p, other)
-	if err := os.Rename(replacement, r.config); err != nil {
+	if err := os.Rename(replacement, r.Path()); err != nil {
 		t.Fatal(err)
 	}
-	next, err := loadMemory(t.Context(), r.config)
+	next, err := loadMemory(t.Context(), r.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +81,7 @@ func TestMemoryIndependentWorktree(t *testing.T) {
 	p.Disabled = true
 	path := filepath.Join(t.TempDir(), "linked")
 	memoryGit(t, p.Root, "clone", "--no-local", p.Root, path)
-	other := &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: path}
+	other := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: path}}
 	r := memoryFixture(t, p, other)
 	turn := primarySearch(t, r, "bench", 1)
 	moved := filepath.Join(t.TempDir(), "moved")
@@ -99,7 +100,7 @@ func TestMemoryIndependentReconnect(t *testing.T) {
 	s := primaryFixture(t)
 	s.Kind, s.Branch = "git", "main"
 	path := filepath.Join(t.TempDir(), "offline")
-	p := &memorySource{ID: "away", Kind: "primary", Disabled: true, Root: path, Branch: "main"}
+	p := &memorySource{SourceRef: &sources.SourceRef{ID: "away", Kind: "primary", Disabled: true, Root: path, Branch: "main"}}
 	r := memoryFixture(t, p, s)
 	if len(r.overlaps) != 0 {
 		t.Fatal("unrelated offline warning")
@@ -131,7 +132,7 @@ func TestMemoryIndependentReconnect(t *testing.T) {
 func TestMemorySharedPending(t *testing.T) {
 	p := primaryFixture(t)
 	p.Permission = "read_write"
-	ref := &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: p.Root}
+	ref := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root}}
 	r := memoryFixture(t, p, ref)
 	r.Limits.Millis = 60000
 	m := r.lookup("")
@@ -166,7 +167,7 @@ func checkInterruptedGeneration(t *testing.T, mode string) {
 	memoryWrite(t, filepath.Join(p.Root, "park.md"), "park")
 	memoryGit(t, p.Root, "add", "park.md")
 	memoryGit(t, p.Root, "commit", "-qm", "park")
-	ref := &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Activity: "tour"}
+	ref := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Activity: "tour"}}
 	r := memoryFixture(t, p, ref)
 	s := r.Sources[0]
 	before := primarySearch(t, r, "bench", 1)
@@ -218,7 +219,7 @@ func checkInterruptedGeneration(t *testing.T, mode string) {
 		if step == "generation-written" {
 			check(r, false)
 			if disable {
-				sourceCommand(t, r.config, true, "", "disable", s.ID)
+				sourceCommand(t, r.Path(), true, "", "disable", s.ID)
 			}
 
 			cancel()
@@ -238,7 +239,7 @@ func checkInterruptedGeneration(t *testing.T, mode string) {
 		return
 	}
 	if disable {
-		next, err := reloadMemory(t.Context(), r.config, r)
+		next, err := reloadMemory(t.Context(), r.Path(), r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -249,7 +250,7 @@ func checkInterruptedGeneration(t *testing.T, mode string) {
 	if r.Sources[1].baseline.Load().commit != original {
 		t.Fatal("advanced a retained Secondary")
 	}
-	check(sourceSnapshot(t, r.config), false)
+	check(sourceSnapshot(t, r.Path()), false)
 	w, err := s.pending()
 	if err != nil {
 		t.Fatal(err)
@@ -289,7 +290,7 @@ func checkInterruptedGeneration(t *testing.T, mode string) {
 func TestMemoryReconciledSecondary(t *testing.T) {
 	p := primaryFixture(t)
 	p.Permission = "read_write"
-	ref := &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Activity: "tour"}
+	ref := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Activity: "tour"}}
 	memoryWrite(t, filepath.Join(p.Root, "park.md"), "park")
 	memoryGit(t, p.Root, "add", "park.md")
 	memoryGit(t, p.Root, "commit", "-qm", "park")
@@ -343,7 +344,7 @@ func TestMemoryWorktreeLocalHead(t *testing.T) {
 	memorySeparateClone(t, p.Root, root)
 	memoryGit(t, root, "update-ref", "refs/worktree/memory", "HEAD")
 	memoryGit(t, root, "symbolic-ref", "HEAD", "refs/worktree/memory")
-	r := memoryFixture(t, &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: root})
+	r := memoryFixture(t, &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: root}})
 	turn := primarySearch(t, r, "bench", 1)
 	out := turn.lookup.call(t.Context(), "memory_read", `{"match":1}`)
 	if !turn.lookup.verifyReply(t.Context(), out) || out["text"] == nil || len(*turn.scope.references.Load()) != 1 {
@@ -432,7 +433,7 @@ func TestMemoryIndependentPartialTurn(t *testing.T) {
 
 func TestMemoryPinnedTurn(t *testing.T) {
 	p := primaryFixture(t)
-	notes := &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: p.Root}
+	notes := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root}}
 	r := memoryFixture(t, p, notes)
 	r.Limits.Millis = 60000
 	base := memoryGit(t, p.Root, "rev-parse", "HEAD")
@@ -506,7 +507,7 @@ func TestMemorySecondaryRefStorage(t *testing.T) {
 
 func TestMemoryObservedRevision(t *testing.T) {
 	p := primaryFixture(t)
-	notes := &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: p.Root}
+	notes := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root}}
 	other := primaryFixture(t)
 	other.Kind, other.ID, other.Branch = "git", "other", "main"
 	r := memoryFixture(t, p, notes, other)
@@ -563,7 +564,7 @@ func TestMemoryDetachedSecondary(t *testing.T) {
 	linked := filepath.Join(t.TempDir(), "linked")
 	memorySeparateClone(t, p.Root, linked)
 	memoryGit(t, linked, "switch", "--detach")
-	s := &memorySource{ID: "independent", Kind: "git", Branch: "main", Root: linked}
+	s := &memorySource{SourceRef: &sources.SourceRef{ID: "independent", Kind: "git", Branch: "main", Root: linked}}
 	r := memoryFixture(t, p, s)
 	base := memoryGit(t, p.Root, "rev-parse", "HEAD")
 	w, err := r.Sources[0].withdraw(t.Context(), base, "guide.md", "")
@@ -596,7 +597,7 @@ func TestMemorySecondaryPointer(t *testing.T) {
 	p := primaryFixture(t)
 	linked := filepath.Join(t.TempDir(), "linked")
 	memorySeparateClone(t, p.Root, linked)
-	s := &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: linked, Disabled: true}
+	s := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: linked, Disabled: true}}
 	p.Disabled = true
 	if pairs := memoryFixture(t, p, s).overlaps; len(pairs) != 0 {
 		t.Errorf("independent clone warning %v", pairs)
@@ -613,7 +614,7 @@ func TestMemorySecondaryPointer(t *testing.T) {
 func TestMemorySecondaryListHold(t *testing.T) {
 	p := primaryFixture(t)
 	p.Permission = "read_write"
-	ref := &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Activity: "tour"}
+	ref := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Activity: "tour"}}
 	r := memoryFixture(t, p, ref)
 	m := r.lookup("tour")
 	out := m.call(t.Context(), "memory_list", "{}")
@@ -728,7 +729,7 @@ func TestMemoryScopeWithdrawal(t *testing.T) {
 	case <-result:
 		t.Fatal("missing dependency check")
 	}
-	err := os.Rename(config, r.config)
+	err := os.Rename(config, r.Path())
 	close(release)
 	if err != nil || <-result {
 		t.Fatal("disabled source remained valid through metadata reads", err)
@@ -742,7 +743,7 @@ func TestMemoryLinkedDelivery(t *testing.T) {
 	memorySeparateClone(t, main, linked)
 	memoryGit(t, main, "worktree", "add", "--detach", other)
 	p.Root = linked
-	notes := &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: main, Activity: "tour"}
+	notes := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: main, Activity: "tour"}}
 	r := memoryFixture(t, p, notes)
 	turn := primarySearch(t, r, "bench", 1)
 	continuation := providerAction{dispatch: &providerDispatch{inherited: turn.scope}}
@@ -831,7 +832,7 @@ func TestMemoryGrantDuringResolution(t *testing.T) {
 			t.Fatal("unexpected branch", err)
 		}
 		p.Disabled = true
-		if err := os.Rename(memoryConfig(t, p), r.config); err != nil {
+		if err := os.Rename(memoryConfig(t, p), r.Path()); err != nil {
 			t.Fatal(err)
 		}
 		checked = true
@@ -1002,7 +1003,7 @@ func checkMemoryCompletion(t *testing.T, duringTranscript, advance bool) {
 
 func TestMemoryPrimaryGuard(t *testing.T) {
 	t.Run("disabled offline", func(t *testing.T) {
-		p := &memorySource{ID: "away", Root: filepath.Join(t.TempDir(), "offline"), Branch: "main", Kind: "primary", Disabled: true}
+		p := &memorySource{SourceRef: &sources.SourceRef{ID: "away", Root: filepath.Join(t.TempDir(), "offline"), Branch: "main", Kind: "primary", Disabled: true}}
 		r := memoryFixture(t, p, memoryStation(t, "other", "safe"))
 		primarySearch(t, r, "safe", 1)
 	})
@@ -1158,6 +1159,8 @@ func TestMemoryPrimarySync(t *testing.T) {
 	clone := filepath.Join(t.TempDir(), "host")
 	memoryGit(t, root, "clone", "--no-local", "-q", root, clone)
 	second := *p
+	ref := *p.SourceRef
+	second.SourceRef = &ref
 	second.Root = clone
 	fresh := memoryFixture(t, &second)
 	delayed := primarySearch(t, fresh, "silver lamp", 1)
@@ -1271,7 +1274,7 @@ func TestMemoryPrimaryAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Disabled = true
-	memoryWrite(t, r.config, "{}")
+	memoryWrite(t, r.Path(), "{}")
 	disabled := memoryFixture(t, p)
 	if old.canPublish(w) || disabled.lookup("") != nil || disabled.Sources[0].canPublish(w) || disabled.Sources[0].maintainable() {
 		t.Fatal("disabled")
@@ -1290,7 +1293,7 @@ func TestMemoryPrimaryAccess(t *testing.T) {
 	if corrupt.canPublish(w) || corrupt.primaryCurrent(w.Base) {
 		t.Fatal("corrupt recovery")
 	}
-	alias := &memorySource{Kind: "git", Branch: "main", ID: "alias", Root: p.Root}
+	alias := &memorySource{SourceRef: &sources.SourceRef{Kind: "git", Branch: "main", ID: "alias", Root: p.Root}}
 	if memoryFixture(t, alias).lookup("") != nil {
 		t.Fatal("registration bypassed pending suppression")
 	}

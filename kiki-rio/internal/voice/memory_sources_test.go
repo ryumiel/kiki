@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 )
 
 func memoryWrite(t *testing.T, path, text string) {
@@ -63,7 +64,7 @@ func memoryStation(t *testing.T, id, text string) *memorySource {
 func stationFiles(t *testing.T, id, text string) *memorySource {
 	root := t.TempDir()
 	memoryWrite(t, filepath.Join(root, "guide.md"), "# Station\n\n## Lobby\n"+text+"\n")
-	return &memorySource{ID: id, Root: root, Kind: "git", Branch: "main"}
+	return &memorySource{SourceRef: &sources.SourceRef{ID: id, Root: root, Kind: "git", Branch: "main"}}
 }
 
 func TestMemorySnapshots(t *testing.T) {
@@ -161,7 +162,7 @@ func TestMemoryBoundsAndRetirement(t *testing.T) {
 			t.Fatal("hard link")
 		}
 	}
-	memoryWrite(t, r.config, "{}")
+	memoryWrite(t, r.Path(), "{}")
 	if out := m.call(ctx, "memory_list", "{}"); out["sources"] != nil {
 		t.Fatal(out)
 	}
@@ -181,7 +182,7 @@ func TestMemoryPrimary(t *testing.T) {
 		t.Fatal(err)
 	}
 	memoryWrite(t, filepath.Join(nested, "draft.md"), "local note")
-	for _, other := range []*memorySource{{Kind: "primary", Branch: "main", Root: linked, ID: "two"}, {Kind: "git", Branch: "main", Root: nested, ID: p.ID}} {
+	for _, other := range []*memorySource{{SourceRef: &sources.SourceRef{Kind: "primary", Branch: "main", Root: linked, ID: "two"}}, {SourceRef: &sources.SourceRef{Kind: "git", Branch: "main", Root: nested, ID: p.ID}}} {
 		if _, err := loadMemory(t.Context(), memoryConfig(t, p, other)); err == nil {
 			t.Fatal("ambiguous registration")
 		}
@@ -189,7 +190,7 @@ func TestMemoryPrimary(t *testing.T) {
 	memoryGit(t, nested, "init", "-q", "-b", "main")
 	memoryGit(t, nested, "add", "draft.md")
 	memoryGit(t, nested, "commit", "-qm", "nested")
-	for _, other := range []*memorySource{{Kind: "git", Branch: "main", Root: nested, ID: "nested"}, {Kind: "git", Branch: "main", Root: p.Root, ID: "alias"}} {
+	for _, other := range []*memorySource{{SourceRef: &sources.SourceRef{Kind: "git", Branch: "main", Root: nested, ID: "nested"}}, {SourceRef: &sources.SourceRef{Kind: "git", Branch: "main", Root: p.Root, ID: "alias"}}} {
 		for _, disabled := range []bool{false, true} {
 			p.Disabled = disabled
 			for _, sources := range [][]*memorySource{{p, other}, {other, p}} {
@@ -247,7 +248,7 @@ func memoryRealtime(t *testing.T, git bool) {
 		source.Kind, source.Branch = "primary", "main"
 	}
 	r := memoryFixture(t, source)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
 	f := newRealtimeFixture(t, func(ln net.Listener) net.Listener { return &sharedFixtureListener{Listener: ln} })
 	hello := object{"type": "hello", "request_id": 1, "version": 3}
 	p, snap := joinShared(t, f.ln, hello)
@@ -418,7 +419,7 @@ func TestMemoryQueuedResultAndJoin(t *testing.T) {
 	if !lookup.verifyReply(ctx, reply) || reply["error"] != "stale" || len(reply) != 1 {
 		t.Fatal("stale result entered provider")
 	}
-	memoryWrite(t, r.config, "{}")
+	memoryWrite(t, r.Path(), "{}")
 	if turn.scope.valid() || snapshot.history[0].wire("conversation_history")["event"].(object)["text"] == "blue bench" {
 		t.Fatal("retired registration replayed")
 	}
@@ -428,7 +429,7 @@ func TestMemoryPrimaryObjectStore(t *testing.T) {
 	p := memoryStation(t, "primary", "reserved")
 	p.Kind = "primary"
 	p.Branch = "main"
-	secondary := &memorySource{ID: "secondary", Root: filepath.Join(t.TempDir(), "share"), Kind: "git", Branch: "main"}
+	secondary := &memorySource{SourceRef: &sources.SourceRef{ID: "secondary", Root: filepath.Join(t.TempDir(), "share"), Kind: "git", Branch: "main"}}
 	memoryGit(t, p.Root, "clone", "--shared", "-q", p.Root, secondary.Root)
 	if _, err := loadMemory(t.Context(), memoryConfig(t, p, secondary)); err == nil {
 		t.Fatal("shared Primary object store admitted")
@@ -709,7 +710,7 @@ func TestMemoryReplacementContext(t *testing.T) {
 		t.Fatal("missing follow-up")
 	}
 	history := s.workingHistory(s.operation)
-	memoryWrite(t, ordinary.registry.config, "{}")
+	memoryWrite(t, ordinary.registry.Path(), "{}")
 	if history.restore(f.ctx, result.provider.(*realtimeProvider)) == nil || strings.Contains(s.workingHistory(s.operation).text, "green clock") {
 		t.Fatal("replayed replaced source")
 	}
@@ -867,7 +868,7 @@ func TestMemoryInterruptedGeneralBeforeActivity(t *testing.T) {
 	if !op.memoryContext.valid() {
 		t.Fatal("Activity expiry invalidated General context")
 	}
-	memoryWrite(t, r.config, "{}")
+	memoryWrite(t, r.Path(), "{}")
 	if op.memoryContext.valid() {
 		t.Fatal("provider context still eligible after General registration replacement")
 	}
@@ -906,7 +907,7 @@ func TestMemoryWithdrawalBeforeProviderDispatch(t *testing.T) {
 			if !scope.valid() {
 				t.Fatal("ineligible at utterance start")
 			}
-			memoryWrite(t, r.config, "{}")
+			memoryWrite(t, r.Path(), "{}")
 			if s.admitMemory(in) != nil {
 				t.Fatal("withdrawn registry offered")
 			}
@@ -978,7 +979,7 @@ func checkMemoryInstructions(t *testing.T, body object) {
 
 func TestMemoryDuplicateCall(t *testing.T) {
 	r := memoryFixture(t, memoryStation(t, "green", "clock"))
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
 	f := newRealtimeFixture(t, nil)
 	p := realPeer(t, f.ln)
 	op := beginOperation(p)
@@ -1172,8 +1173,8 @@ func TestMemoryRegistrationLifetime(t *testing.T) {
 	check(r)
 	// A replacement registry retires old grants but carries forward the same targets.
 	raw, _ := json.Marshal(object{"sources": []*memorySource{p, other}, "revision": "replacement"})
-	memoryWrite(t, r.config, string(raw))
-	next, err := reloadMemory(t.Context(), r.config, r)
+	memoryWrite(t, r.Path(), string(raw))
+	next, err := reloadMemory(t.Context(), r.Path(), r)
 	if err != nil || initial.scope.valid() {
 		t.Fatal("registration replacement", err)
 	}
@@ -1199,7 +1200,7 @@ func TestMemoryRegistrationLifetime(t *testing.T) {
 	if calls == 0 {
 		t.Fatal("missing Git trace")
 	}
-	restarted, err := loadMemory(t.Context(), r.config)
+	restarted, err := loadMemory(t.Context(), r.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1231,7 +1232,7 @@ func TestMemoryWithdrawalDuringRecoveryAndHandoff(t *testing.T) {
 	if err := s.subscribeShared(next); err != nil {
 		t.Fatal(err)
 	}
-	memoryWrite(t, r.config, "{}")
+	memoryWrite(t, r.Path(), "{}")
 	if err := s.selectVoice(next, command{data: object{"request_id": float64(1), "conversation_id": id, "voice_revision": "0"}}); err != nil {
 		t.Fatal(err)
 	}

@@ -30,6 +30,7 @@ pub(super) struct Observation {
     pub(super) mission: MissionObservation,
     pub(super) validity: Value,
     pub(super) freshly_verified: bool,
+    pub(super) query_clock: Option<Result<LuaSamples, &'static str>>,
     pub(super) player_available: bool,
     pub(super) lua: Option<LuaSamples>,
     pub(super) dcs: kiki_api::world_model::DcsSamples,
@@ -100,6 +101,7 @@ impl LocalCoreObserver {
                 mission,
                 validity,
                 freshly_verified: false,
+                query_clock: None,
                 player_available,
                 lua: None,
                 dcs: Default::default(),
@@ -116,6 +118,7 @@ impl LocalCoreObserver {
         }
         let timer_completions = world.mission_timer_completions();
         let lua = world.lua_samples().copied();
+        let clock = world.query_clock_sample();
         let validity = serde_json::to_value(world.context_snapshot().observation_validity)
             .unwrap_or_else(|_| json!({}));
         let mission = match world.context.lifecycle.status {
@@ -137,6 +140,8 @@ impl LocalCoreObserver {
             mission,
             validity,
             freshly_verified: true,
+            // A read lock freezes updates, but expiry can cross the validity read.
+            query_clock: (clock.is_ok() == world.query_clock_sample().is_ok()).then_some(clock),
             player_available,
             lua,
             dcs: world.dcs_samples(),

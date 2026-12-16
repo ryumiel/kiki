@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -456,7 +457,7 @@ func (s *memorySource) cleanCheckout(ctx context.Context, base string) bool {
 // fast-forward checkout. Never reset the index or resolve a conflict.
 func (s *memorySource) advance(ctx context.Context, base, oid string, check func() bool) bool {
 	s.primary.observe("dispatch")
-	if s.registry.commit(ctx, func() error {
+	if s.registry.Commit(ctx, func() error {
 		if !s.cleanCheckout(ctx, base) || !check() {
 			return errMemory
 		}
@@ -532,7 +533,7 @@ func (j *memoryJob) synchronize(ctx context.Context, raw string) string {
 	var req struct {
 		Action string `json:"action"`
 	}
-	if len(raw) > 256 || !decodeMemory([]byte(raw), &req) || (req.Action != "sync" && req.Action != "push" && req.Action != "pull") {
+	if len(raw) > 256 || !sources.Decode([]byte(raw), &req) || (req.Action != "sync" && req.Action != "push" && req.Action != "pull") {
 		return changeClarify
 	}
 	return j.syncDirection(ctx, req.Action, "")
@@ -657,10 +658,10 @@ func (j *memoryJob) syncLocked(ctx context.Context, action, saved string) string
 // changes on behalf of the previous registration.
 func (s *memorySource) writeGrant() string {
 	r := s.primary.registry
-	if !r.current() || r.configDigest == "" {
+	if !r.current() || r.Revision == "" {
 		return ""
 	}
-	return memoryDigest(r.config, r.configDigest, s.ID, s.Permission)
+	return memoryDigest(r.Path(), r.Revision, s.ID, s.Permission)
 }
 
 func pendingJobs(ctx context.Context, db *bolt.DB) ([]string, error) {
@@ -789,7 +790,7 @@ func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest s
 			env = append(env, "LC_ALL=C")
 		}
 		dispatch.start = func(start func() error) error {
-			return s.registry.commit(ctx, func() error {
+			return s.registry.Commit(ctx, func() error {
 				if !s.cleanCheckout(ctx, c.Base) || !c.writable(ctx, s, dest) {
 					return errMemory
 				}

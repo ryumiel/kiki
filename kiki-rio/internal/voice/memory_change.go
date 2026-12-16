@@ -13,6 +13,8 @@ import (
 	"runtime"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 )
 
 // The event is chosen by Rio before the conversational model sees its tools.
@@ -62,7 +64,7 @@ type memoryEdit struct {
 
 func parseMemoryEdit(raw string) (memoryEdit, bool) {
 	var e memoryEdit
-	if len(raw) > 16384 || !utf8.ValidString(raw) || !decodeMemory([]byte(raw), &e) || e.Target != "" && e.Heading != "" || strings.ContainsAny(e.Original+e.Text+e.Target+e.Heading, "\x00�") {
+	if len(raw) > 16384 || !utf8.ValidString(raw) || !sources.Decode([]byte(raw), &e) || e.Target != "" && e.Heading != "" || strings.ContainsAny(e.Original+e.Text+e.Target+e.Heading, "\x00�") {
 		return e, false
 	}
 	// A JSON null silently becomes the Go zero value. It is neither an
@@ -330,7 +332,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 			if op == "create" {
 				return expected == "new" && os.IsNotExist(err) && stillAllowed(access)
 			}
-			if err != nil || os.SameFile(info, r.file) {
+			if err != nil || os.SameFile(info, r.File()) {
 				return false
 			}
 			if original == nil {
@@ -433,7 +435,7 @@ func (s *memorySource) commitDocument(ctx context.Context, publish func() error)
 		return errMemory
 	}
 	defer lock.Close()
-	return s.registry.commit(ctx, publish)
+	return s.registry.Commit(ctx, publish)
 }
 
 // File changes land in the checkout, so HEAD must still name the ref

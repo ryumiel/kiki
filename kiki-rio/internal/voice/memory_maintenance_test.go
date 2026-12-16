@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -188,7 +189,7 @@ func TestMaintenanceLateWork(t *testing.T) {
 			case "end":
 				cancel()
 			case "revoke":
-				s.memory.retired.Store(true)
+				s.memory.Retire()
 			default:
 				args := correctNote
 				if kind == "forget" {
@@ -211,8 +212,8 @@ func TestMaintenanceLateWork(t *testing.T) {
 func TestMaintenanceOptOut(t *testing.T) {
 	s, ref, _ := maintenanceFixture(t)
 	raw, _ := json.Marshal(object{"sources": s.memory.Sources, "disable_maintenance": true})
-	memoryWrite(t, s.memory.config, string(raw))
-	r, err := loadMemory(t.Context(), s.memory.config)
+	memoryWrite(t, s.memory.Path(), string(raw))
+	r, err := loadMemory(t.Context(), s.memory.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +235,7 @@ func maintenancePin(t *testing.T) memoryReference {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	r, err := readRegistrations(memoryConfig(t, &memorySource{ID: "personal", Root: root, Kind: "primary", Branch: "main", Permission: "read_write"}))
+	r, err := readRegistrations(memoryConfig(t, &memorySource{SourceRef: &sources.SourceRef{ID: "personal", Root: root, Kind: "primary", Branch: "main", Permission: "read_write"}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +367,7 @@ func checkObservationTools(t *testing.T, tools []any, clock string) {
 
 func maintenanceVoice(t *testing.T, late, lookup bool) {
 	r, _ := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
 	steps, release := make(chan string, 2), make(chan struct{})
 	private := newPrivateTaskEvents()
 	f := newRealtimeTransportFixture(t, privateTaskFixtureListener, nil, func(cfg *serviceConfig) {
@@ -532,7 +533,7 @@ func maintenanceAnswer(t *testing.T, f *realtimeFixture, p peer, pcm []byte, ans
 
 func TestMaintenanceRegisteredClock(t *testing.T) {
 	r, _ := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
 	f := newRealtimeTransportFixture(t, settingsFixture, nil, func(c *serviceConfig) { c.textModel = fixtureProposal }, realtimeTestTransport{eventDriven: true})
 	p, conversation := basePeer(t, f.ln, baseGeneralFeature, generalFeature, capabilityFeature)
 	p.send(object{"type": capabilityPublish, "context": object{}, "request_id": 20, "capabilities": []object{{"id": deviceClockCapability, "readOnly": true, "tool": deviceClockTool}}})
@@ -618,7 +619,7 @@ func testMaintenanceRecovery(t *testing.T, checkpoint string) {
 	if err := ref.source.advanceRecoveryGeneration(newConversationID()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadMemory(s.ctx, s.memory.config); err != nil {
+	if _, err := loadMemory(s.ctx, s.memory.Path()); err != nil {
 		t.Fatal(err)
 	}
 	if memoryGit(t, checkout, "rev-parse", "main") != ref.revision || memoryGit(t, ref.source.Root, "for-each-ref", "refs/rio/pending/") != "" {
@@ -1040,7 +1041,7 @@ func TestMaintenanceClarificationSurvivesAdmission(t *testing.T) {
 	if !g.memoryContext.valid() {
 		t.Fatal("scope missing before withdrawal")
 	}
-	s.memory.retired.Store(true)
+	s.memory.Retire()
 	if g.memoryContext.valid() || strings.Contains(fmt.Sprint(event.wire("conversation_history")), "Paris") {
 		t.Fatal("unscoped clarification")
 	}
@@ -1378,7 +1379,7 @@ func TestMaintenancePartialWithdrawal(t *testing.T) {
 	if got := admittedJob(t, r, "partial").apply(t.Context(), raw); got != changeCommitted {
 		t.Fatal(got)
 	}
-	restarted, err := loadMemory(t.Context(), r.config)
+	restarted, err := loadMemory(t.Context(), r.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1399,7 +1400,7 @@ func TestMaintenanceScopedWithdrawal(t *testing.T) {
 	memoryGit(t, root, "add", "park.md")
 	memoryGit(t, root, "commit", "-m", "Independent memory")
 	memoryGit(t, root, "push", "origin", "main")
-	secondary := &memorySource{ID: "reference", Kind: "git", Branch: "main", Root: root, Permission: "read_write"}
+	secondary := &memorySource{SourceRef: &sources.SourceRef{ID: "reference", Kind: "git", Branch: "main", Root: root, Permission: "read_write"}}
 	r = memoryFixture(t, p, secondary)
 	r.Limits.Millis = 60000
 	prior := primarySearch(t, r, "bench", 2)
@@ -1410,7 +1411,7 @@ func TestMaintenanceScopedWithdrawal(t *testing.T) {
 	if delayed.valid() || prior.scope.valid() {
 		t.Fatal("old context reused")
 	}
-	restarted, err := loadMemory(t.Context(), r.config)
+	restarted, err := loadMemory(t.Context(), r.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1434,7 +1435,7 @@ func TestMaintenanceScopedWithdrawal(t *testing.T) {
 		t.Fatal("resurrected forgotten content")
 	}
 
-	s.memory, err = loadMemory(t.Context(), r.config)
+	s.memory, err = loadMemory(t.Context(), r.Path())
 	if err != nil || !s.memory.Sources[0].unblocked() {
 		t.Fatal("reconciliation", err)
 	}
@@ -1473,7 +1474,7 @@ func TestMaintenanceNestedWithdrawal(t *testing.T) {
 	memoryWrite(t, file, "Old profile\n")
 	memoryGit(t, p.Root, "add", "notes/profile.md")
 	memoryGit(t, p.Root, "commit", "-m", "Profile")
-	r = memoryFixture(t, p, &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Permission: "read_write"})
+	r = memoryFixture(t, p, &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Permission: "read_write"}})
 	prior := primarySearch(t, r, "Old profile", 2)
 	if _, err := r.Sources[0].withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "notes/profile.md", ""); err != nil {
 		t.Fatal(err)
@@ -1514,7 +1515,7 @@ func TestMaintenanceIndependentFilename(t *testing.T) {
 	memoryGit(t, nested, "init", "-q", "-b", "main")
 	memoryGit(t, nested, "add", "guide.md")
 	memoryGit(t, nested, "commit", "-qm", "nested note")
-	r = memoryFixture(t, p, &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: nested, Permission: "read_write"}, &memorySource{ID: "same", Kind: "git", Branch: "main", Root: p.Root, Permission: "read_write"})
+	r = memoryFixture(t, p, &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: nested, Permission: "read_write"}}, &memorySource{SourceRef: &sources.SourceRef{ID: "same", Kind: "git", Branch: "main", Root: p.Root, Permission: "read_write"}})
 	_, targetVersion, err := r.Sources[2].workingDocument(t.Context(), "guide.md", 1024)
 	if err != nil {
 		t.Fatal(err)
@@ -1530,9 +1531,9 @@ func TestMaintenanceIndependentFilename(t *testing.T) {
 	if _, _, err := secondary.workingDocument(t.Context(), "guide.md", 1024); err != nil {
 		t.Error("independent read", err)
 	}
-	sourceCommand(t, r.config, true, "Updated note\n", "edit", "notes", r.Revision, "guide.md", version)
+	sourceCommand(t, r.Path(), true, "Updated note\n", "edit", "notes", r.Revision, "guide.md", version)
 	for _, op := range []string{"edit", "delete"} {
-		sourceCommand(t, r.config, false, "Overwrite", op, "same", r.Revision, "guide.md", targetVersion)
+		sourceCommand(t, r.Path(), false, "Overwrite", op, "same", r.Revision, "guide.md", targetVersion)
 	}
 	primarySearch(t, r, "Updated note", 0)
 	primarySearch(t, r, "Independent note", 1)

@@ -1392,7 +1392,9 @@ adds the timing uncertainty times absolute rate. Any additional timing
 error exceeds that budget. An exactly mapped delay adds no error.
 The bound assumes the stated rate continues. A measured residual needs
 a later measurement in the same continuous scope. The live relay supplies
-no clock mapping. Existing queries and timers keep their current owners.
+no monotonic mapping. It delegates [mission time](#mapped-query-completion)
+when the result contains a measurement. Core-confirmed expiry and
+unavailability need no projection. Timers retain their own path.
 
 Retain `core_relay_observation_validity` for existing read proofs and
 `core_relay_withdraw` for publication retirement. See the [shared replay cases](../specs/world-model-observations.md)
@@ -1429,18 +1431,44 @@ on every read. Local completion still requires verified clock mappings.
    or populated stale result fails the call. A verified report of expiry
    passes through unchanged. The [clock examples](../../test-data/core-query-clock.json)
    exercise the same values in both languages.
-2. Enable local reads separately. Extend the private registration contract
-   and both ends' strict validation together before sending mappings.
-   Bind each declared public key to a compatible definition, type, unit
-   and scope in the same publication. Reject unknown fields, duplicate
-   destinations and mappings on actions. Keep the public function schema
-   closed. A compatible publication without mappings continues via Core.
-3. Update the [DCS instructions](../../kiki-rio/internal/kikiapp/core_interaction.txt)
-   and provider hints to require a fresh authorized query for current
-   facts. Speak only verified values, distinguish partial from no current
-   values and call failure, and never ask the model to choose a route.
-   Keep action, timer registration and cancellation, and immediate
-   post-action verification on their existing paths.
+2. The [publisher](../../crates/kiki-runtime/src/application/integration/world_model/clock.rs)
+   registers a private `query_mission_time` subtree only for that read-only
+   capability in DCS. Each result leaf names its source from the
+   [Activity mapping](core-rio.md#mission-clock-projection). Rio checks
+   the complete set, types, units, source names and empty arguments.
+   Without the subtree, dispatch goes to Core. The model sees the same
+   public tool and result on either route.
+3. The [DCS instructions](../../kiki-rio/internal/kikiapp/core_interaction.txt)
+   require a fresh query and verified values. Keep actions, timer
+   registration and cancellation, and immediate post-action verification
+   on their existing paths.
+
+The [wire examples](../../contracts/fixtures/rio-shared-conversation-v1.json)
+`clock_query_definition` and `clock_query_snapshot` show the additional
+rows. In order, `coverage` assesses elapsed, local time, local date, Zulu
+time and Zulu date. A plus sign confirms a value, a minus sign confirms
+absence and `xxxxx` reports expiry of the whole source. For example,
+`+----` with elapsed `[2,null]` reports only two measured seconds.
+`phase` preserves the fractional second of the verified time bases.
+It is independent of the integer UTC offset.
+
+Each change sends the entire group at one version, timestamp and
+`mission_clock` token. These rows use zero correction suppression.
+The regular `mission.elapsed_s` anchor retains its one-second suppression.
+A missing assessment, split version or mismatch with the current proof
+requires delegation. The [reader](../../kiki-rio/internal/voice/mission_query.go)
+requires a verified monotonic mapping for any populated result. The
+observation age plus mapping uncertainty must fit within Core's
+[two-second source lifetime](../../crates/kiki-core/src/world_model_types.rs).
+A silent connection cannot extend it. Delegate once when freshness
+is uncertain. Never use receipt time as the observation instant.
+
+For a fresh measurement without a rate, return the measured value.
+A confirmed pause keeps that value fixed. Integration sends the whole
+query group again on a new capture timestamp, even if the value repeats.
+This renews evidence for a pause and corrects a moving projection.
+Reusing a cached sample never advances that timestamp. A replay longer than the source
+lifetime needs fresh observations with their own mappings.
 
 #### One call and one result
 
@@ -1465,7 +1493,7 @@ sees the query result `{"status":"partial","data":{"elapsed":3606}}`.
 | Situation at dispatch | New Core calls | Completion |
 | --- | ---: | --- |
 | Eligible mapped read with current proof of full, partial or empty result | 0 | Complete locally |
-| No mapping, reception gap, resync, uncertain time or missing local proof with valid original route | 1 | Use the original Core result alone, including any failure |
+| Missing required mapping, reception gap, resync, uncertain time or missing local proof with valid original route | 1 | Use the original Core result alone, including any failure |
 | Revoked grant, changed target or retired publication | 0 | Suppress the result, never redirect |
 | Revoked after sending, late or duplicate reply | 0 more | No new disclosure or second settlement |
 
@@ -1478,7 +1506,11 @@ original call ID, trace and transport outcome separately from R. Direct
 HTTP returns R. For an observed read the transport carries R in its data
 slot beside observation. Build that same pair internally for local
 completion. Validate context_scope_id, dependency tokens and prior proofs
-against current validity before releasing R. Never fabricate a proof from
+against current validity before releasing R. When the supervised Core also owns
+the provider connection, the transport checks that owner at write time.
+For a separate Core, the writer checks the original attachment and its
+enrollment under the selected grant before releasing mission time.
+A live pilot connection alone cannot authorize release. Never fabricate a proof from
 a field value. Consume the observation wrapper once and put R directly in
 the existing tool outcome's data slot. Consumers read R.status and R.data
 once on either route. Settle once, retain the proof for playback and
@@ -1530,8 +1562,9 @@ delay at rate 2. Each requires one call under unchanged authority.
 Compare unrounded mission seconds at invocation against the declared
 ±1 s target, excluding speech capture and playback delay. Budget suppressed
 corrections, anchor uncertainty, accumulated rate error and credible
-rate-change notification lag. The current reader reserves the full second
-for suppression, so even a further 0.01 s bound requires delegation.
+rate-change notification lag. For the ordinary one-second suppression
+anchor even a further 0.01 s bound requires delegation. For the dedicated
+query rows the full second is available for bounded timing error.
 At real 12 an alternative Core sample of 3609 versus 3608 is within
 tolerance, with a one-second display difference. The 3609.1 correction
 above replaces the anchor. Record unexpected late changes separately.

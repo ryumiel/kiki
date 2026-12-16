@@ -105,8 +105,8 @@ for all ten reads. The CLI prints it directly. The [observed HTTP response](../.
 carries it in `data`, and the shared relay in `output.data`. The proof stays
 outside that result. The [context endpoint](../../contracts/context.schema.json)
 retains its own query envelope. Upgrade Core and Rio together. Legacy
-`display` responses fail validation. [Local mission time](https://github.com/ryumiel/kiki/issues/1272)
-remains separate. The [Activity decision](../adr/activity-capability-and-client-boundaries.md#provider-authority)
+`display` responses fail validation. The shared mission clock can also complete from
+[qualified observations](rio-voice-v3.md#mapped-query-completion). The [Activity decision](../adr/activity-capability-and-client-boundaries.md#provider-authority)
 assigns authority. The [World Model](../specs/world-model-observations.md)
 owns observation semantics. The [relay procedure](rio-voice-v3.md#mapped-query-completion)
 owns admission and settlement.
@@ -198,7 +198,9 @@ by withholding the Snapshot in an otherwise authorized test. Require
 identical R including types and key absence. Counts below exclude the
 direct reference call.
 
-Supply private synthetic evidence for each row. Under the same authorized
+Use the private `query_mission_time` group in the
+[registration and Snapshot examples](../../contracts/fixtures/rio-shared-conversation-v1.json)
+to replay each row. Under the same authorized
 publication, mission and sample, Core has evaluated **all five** keys.
 Mark each returned key verified and each omitted key source-unavailable.
 For the stale row mark all five expired instead. Bind that assessment
@@ -208,11 +210,12 @@ keys. In the reception-gap case Core verified five but Rio has evidence
 for only three. Missing or conflicting assessments, a broken version
 chain or a mismatch with the values disqualify local completion.
 
-A null World Model row proves invalidity alone. A continuity token cannot
-establish coverage or distinguish expiry from unavailability. Until the
-original source can substantiate the complete assessment, delegate once
-if still authorized. These are test inputs for the migration, with no
-new wire fields or public missing-key metadata.
+A null World Model row proves invalidity alone. The publisher captures
+`query_clock_sample()` and the `mission_clock` validity token under one
+read lock. It sends the five mapped values with their assessment and
+fractional phase as an atomic group of existing World Model rows.
+If expiry crosses the read, the assessment is null and Rio delegates
+once if still authorized. Only the public result reaches the model.
 
 | Change to source or reception | Expected R relative to full example | Additional Core calls |
 | --- | --- | ---: |

@@ -1960,7 +1960,7 @@ mod tests {
         assert!(uuid::Uuid::parse_str(revision).is_ok());
         let instructions = definition["instructions"].as_str().unwrap();
         assert!(instructions.chars().count() <= 2048);
-        assert!(instructions.contains("Use a current Core query"));
+        assert!(instructions.contains("Use a fresh authorized query"));
         assert!(instructions.contains("An earlier instruction does not authorize an action"));
         assert!(instructions.contains("Use the simulator clock for mission or unspecified time."));
         assert!(

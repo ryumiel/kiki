@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -327,7 +328,7 @@ func TestFeedbackStorageFailure(t *testing.T) {
 
 func TestFeedbackGrokCommitOffer(t *testing.T) {
 	r, remote := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
 	dir := t.TempDir()
 	f := newGrokFixtureWithListener(t, func(c *serviceConfig) { c.feedbackDir = dir }, nil, privateTaskFixtureListener, nil)
 	p := feedbackClient(t, f.ln)
@@ -604,7 +605,7 @@ func TestFeedbackExcludedFromWorkingFiles(t *testing.T) {
 	if rel, err := filepath.Rel(parent, root); err != nil || !filepath.IsLocal(rel) {
 		t.Fatal("expected private test root")
 	}
-	guide := &memorySource{ID: "notes", Root: parent, Kind: "git", Branch: "main"}
+	guide := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Root: parent, Kind: "git", Branch: "main"}}
 	memoryWrite(t, filepath.Join(parent, "guide.md"), "visible reference")
 	memoryGit(t, parent, "init", "-q", "-b", "main")
 	memoryGit(t, parent, "add", "guide.md")
@@ -790,7 +791,7 @@ func feedbackChangeCall() object {
 
 func TestFeedbackConversationalText(t *testing.T) {
 	reg, remote := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
 	dir := t.TempDir()
 	requests := make(chan textRequest, 1)
 	replies := make(chan object, 1)
@@ -949,7 +950,7 @@ func TestFeedbackConversationalText(t *testing.T) {
 
 func TestFeedbackRetiredBeforeOpenAIWrite(t *testing.T) {
 	reg, remote := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
 	provider := newSetupFixture(t, setupFixtureOptions{})
 	dir := t.TempDir()
 	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
@@ -1013,7 +1014,7 @@ func TestFeedbackReplacementClarification(t *testing.T) {
 	for _, name := range []string{"grok", "openai"} {
 		t.Run(name, func(t *testing.T) {
 			reg, remote := changeFixture(t)
-			t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+			t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
 			provider := newSetupFixture(t, setupFixtureOptions{})
 			want := []textMessage{{"user", replacement}, {"assistant", question}, {"user", amendment}, {"assistant", question}, {"user", answer}}
 			grok := grokTextFixture(func(r *http.Request) (*http.Response, error) {
@@ -1108,7 +1109,7 @@ func TestFeedbackClarificationScope(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reg, remote := changeFixture(t)
-			t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+			t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
 			requests := make(chan []textMessage, 4)
 			dir := t.TempDir()
 			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
@@ -1199,7 +1200,7 @@ func TestFeedbackClarificationLimits(t *testing.T) {
 	for _, mode := range []string{"raw", "count", "grok", "openai", "ambiguous"} {
 		t.Run(mode, func(t *testing.T) {
 			reg, remote := changeFixture(t)
-			t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+			t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
 			provider := newSetupFixture(t, setupFixtureOptions{})
 			sizes := make(chan int, 4)
 			sentSize := func() int {
@@ -1336,7 +1337,7 @@ func TestFeedbackClarificationLimits(t *testing.T) {
 
 func TestFeedbackFormDuringPrimarySync(t *testing.T) {
 	reg, _ := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
 	dir := t.TempDir()
 	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.feedbackDir = dir })
 	p := feedbackClient(t, f.ln)
@@ -1353,7 +1354,7 @@ func TestFeedbackFormDuringPrimarySync(t *testing.T) {
 
 func primaryTextPeer(t *testing.T, reg *memoryRegistry) peer {
 	t.Helper()
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
 	dir := t.TempDir()
 	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
 		c.feedbackDir = dir
@@ -1688,13 +1689,13 @@ func TestFeedbackPrimaryPartialReplay(t *testing.T) {
 	reg, remote := changeFixture(t)
 	root := reg.Sources[0].Root
 	memoryGit(t, root, "remote", "remove", "origin")
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
 	dir, key := t.TempDir(), newConversationID()
 	replacement, otherRemote := changeFixture(t)
 	for _, phase := range []string{"save", "restart", "replacement"} {
 		t.Run(phase, func(t *testing.T) {
 			if phase == "replacement" {
-				t.Setenv("KIKI_RIO_MEMORY_SOURCES", replacement.config)
+				t.Setenv("KIKI_RIO_MEMORY_SOURCES", replacement.Path())
 			}
 			var calls atomic.Int32
 			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
@@ -1751,7 +1752,7 @@ func TestFeedbackPrimaryPartialReplay(t *testing.T) {
 
 func TestFeedbackOpenAITextWithoutVoice(t *testing.T) {
 	reg, _ := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
 	provider := newSetupFixture(t, setupFixtureOptions{})
 	dir := t.TempDir()
 	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
@@ -1810,7 +1811,7 @@ func TestFeedbackOpenAITextWithoutVoice(t *testing.T) {
 
 func TestFeedbackGrokTextWithoutVoice(t *testing.T) {
 	reg, _ := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
 	dir := t.TempDir()
 	var calls atomic.Int32
 	model := grokTextFixture(func(r *http.Request) (*http.Response, error) {

@@ -369,7 +369,11 @@ Private Task confer no report authority.
 Rio owns [Memory lookup and revision selection](../specs/rio-memory-sources.md).
 The [current registry](../../kiki-rio/README.md#read-only-markdown-sources)
 binds both roles to whole repositories and explicit local branches.
-The [host command](../../kiki-rio/internal/voice/memory_manage.go)
+The [registration package](../../kiki-rio/internal/sources/registry.go)
+checks configuration for startup, reload and host commands without opening
+the repositories. Reads and writes share a `SourceRef` whose grant expires
+when the registry is replaced. Voice binds checkouts and pins local commits.
+The [host command](../../kiki-rio/internal/sources/manage.go)
 serializes configuration replacement with explicit Secondary file changes.
 The service reloads registry replacements outside the voice event loop.
 No Module, Core transport or preference reader registers a source.
@@ -451,7 +455,7 @@ when it builds context.
 | Entry | Processing order today |
 | --- | --- |
 | Voice Memory edit | [admitMemory](../../kiki-rio/internal/voice/memory_turn.go) binds the utterance and change job → the model proposes an edit → `startMemory` checks the call and target → the worker runs [apply](../../kiki-rio/internal/voice/memory_publish.go), stages the change and commits locally on success → `memoryCompletion` returns to `finishMemory` for settlement. |
-| CLI source management | [run](../../kiki-rio/cmd/kiki-rio/main.go) selects `sources` before provider startup → [voice.ManageSources](../../kiki-rio/internal/voice/memory_manage.go) reads and checks registrations → list returns them, registration mutations commit configuration, and permitted document edits call `changeDocument` → the CLI returns output or an error. |
+| CLI source management | [run](../../kiki-rio/cmd/kiki-rio/main.go) selects `sources` before provider startup → [sources.Manage](../../kiki-rio/internal/sources/manage.go) reads and checks registrations → list returns them, registration mutations commit configuration, and [the storage adapter](../../kiki-rio/internal/voice/memory_manage.go) checks roots and applies permitted document edits → the CLI returns output or an error. |
 | Synthetic observation | [TestConditionalETAAlertUsesUpdatesAndRespectsCancellation](../../kiki-rio/internal/voice/conditional_alert_test.go) feeds a baseline to `Pilot.ObserveCondition` → the fixture's `handleConditionalAlert` registers a threshold → later samples drive the notice sink → cancellation suppresses further notices. The fixture uses Go `coremodule`. In production, [Rio](../../kiki-rio/internal/voice/conditional_alert.go) evaluates the verified World Model projection. |
 | Independent inference | [Feedback](../../kiki-rio/internal/voice/feedback.go) or [Memory maintenance](../../kiki-rio/internal/voice/memory_maintenance.go) supplies a bounded turn → [runTextTurn](../../kiki-rio/internal/voice/text_turn.go) validates input → `exchange` checks the binding, calls the model, decodes and rechecks → only the caller receives the reply. |
 
@@ -678,16 +682,15 @@ the Activity defines meaning, units, scope, freshness criteria and limits.
 Core qualifies sources and computes domain values. Integration carries the
 allowed subset on its verified publication. Rio indexes that subset once
 and stores aircraft, seat, estimated power, weight on wheels, channel rosters,
-altitude, mission time, fuel, destinations and warnings. The following rules govern future
-consumer cutovers. Registration alone exposes no field name, description or value
-to the model.
+altitude, mission time, fuel, destinations and warnings.
+Registration alone exposes no field name, description or value to the model.
 
 - Shared DCS turn context uses aircraft, seat, power and weight on wheels.
   At input completion copy only the latest valid candidates for the input
   channel. An explicit addressee belongs to that turn. Never reconstruct
   earlier lists, fetch on receipt or infer recipients from frequency.
-- A permitted read may use altitude, fuel, destination ETA, warnings or
-  mission time. Choose one route per request. Delegate to Core when the
+- [Mission time](../ipc/rio-voice-v3.md#mapped-query-completion) is the
+  first local read. Choose one route per request. Delegate to Core when the
   authorized local evidence cannot meet the accuracy requirement. Keep
   pending results bound to their original scope and dependencies.
 - For [condition alerts](../specs/interaction-model.md#condition-alerts),

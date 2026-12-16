@@ -5,7 +5,7 @@ import "github.com/ryumiel/kiki/kiki-rio/internal/corewire"
 func LegacyPublicationHint(purpose any, name string) string {
 	switch purpose {
 	case "mission_time":
-		return "\nUse " + name + " for mission time and unspecified time in this mission."
+		return "\nUse " + name + " for mission time and unspecified time in this mission. Report only verified clock values."
 	case "flight_status":
 		return "\nUse " + name + " for flight status and unspecified status in this mission."
 	}
