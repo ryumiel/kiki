@@ -213,6 +213,7 @@ func (s *voiceService) installMemoryRegistry(next *memoryRegistry) {
 		return event
 	})
 	if op := s.operation; op != nil {
+		before := op.memoryContext
 		prior := op.generalMemory
 		op.generalMemory = s.rebindGeneralMemory(prior)
 		if op.memoryContext == prior {
@@ -229,6 +230,12 @@ func (s *voiceService) installMemoryRegistry(next *memoryRegistry) {
 		}
 		if !op.memoryContext.valid() || !op.generalMemory.valid() {
 			s.lose()
+			return
+		}
+		// Independent notices have no user turn. Follow only the same verified
+		// General binding. Never retarget a submitted conversational request.
+		if g := s.generation; g != nil && g.announcement && g.memoryContext == before && before != nil && before.guidance != nil && before.activity == "" && op.memoryContext != before {
+			g.memoryContext = op.memoryContext
 		}
 	}
 }

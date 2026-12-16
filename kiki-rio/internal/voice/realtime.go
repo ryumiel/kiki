@@ -109,6 +109,7 @@ type realtimeProvider struct {
 type realtimeCreate struct {
 	historyOwner                  *memoryScope
 	historyDone                   chan struct{}
+	identified                    chan struct{}
 	memoryOffered, memoryFollowup bool
 	saveReads                     map[string]bool
 	route                         realtimeTurnRoute
@@ -518,6 +519,16 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	}
 	// OpenAI out-of-band responses have no input or conversation.
 	usesHistory := a.kind == providerCommit || a.kind == providerCreate && (p.grok || !a.announcement && !a.programClarify)
+	// Grok supplies no turn metadata. A later request on this connection
+	// cannot take the prior reply's slot until the reader has its ID.
+	// Delivery may already be retired. Never wait for audio or completion here.
+	if prior := p.expected.Load(); usesHistory && prior != nil && prior.identified != nil {
+		select {
+		case <-prior.identified:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	if usesHistory && p.clearGeneral.Swap(false) {
 		if err := p.awaitHistory(ctx, true); err != nil {
 			p.clearGeneral.Store(true)
@@ -776,6 +787,9 @@ func claimRealtimeResponse(a providerAction, followup bool) (bool, error) {
 func (p *realtimeProvider) expectResponse(create *realtimeCreate) {
 	if owner := create.historyOwner; owner != nil && owner.guidance != nil {
 		create.historyDone = make(chan struct{})
+		if p.grok {
+			create.identified = make(chan struct{})
+		}
 		if owner.activity == "" {
 			p.generalHistory.Store(create)
 		} else {
@@ -1613,6 +1627,7 @@ readLoop:
 				*history = retiredResponseHistory{id: id, create: pending}
 				if p.grok {
 					history.grok = grokReply
+					close(create.identified)
 				}
 			}
 			clockTerminalAccepted = false

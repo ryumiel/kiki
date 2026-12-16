@@ -88,7 +88,8 @@ func (s *voiceService) advanceTimerSpeech() {
 	if len(op.pendingTimerSpeech) == 0 || !s.guidance.valid() {
 		return
 	}
-	e, ok := op.nextTimerSpeech()
+	dispatch := &providerDispatch{}
+	e, ok := op.selectTimerSpeech(dispatch)
 	if !ok {
 		return
 	}
@@ -118,9 +119,7 @@ func (s *voiceService) advanceTimerSpeech() {
 		relay := e.relayNotice.peer.coreRelay
 		g.coreRelaySpeech = coreRelayReadSpeech{relay: relay, publication: relay.noticeScope.publication}
 	}
-	if g.createDispatch == nil {
-		g.createDispatch = &providerDispatch{}
-	}
+	g.createDispatch = dispatch
 	if e.kind == "real" || e.conditionID != "" {
 		g.pendingReminder = &e
 	}
@@ -130,21 +129,43 @@ func (s *voiceService) advanceTimerSpeech() {
 	}
 }
 
-// Retain an independent one-shot only while the writer can prove
-// no delivery was started. A claimed write must never be replayed.
+// A registry interruption can return an unsent notice only to the
+// operation and watch that selected it. Other retirement consumes it.
+func (op *voiceOperation) settleReminder(g *generation, restore bool) {
+	e := g.pendingReminder
+	if e == nil || op == nil || e.operation != op {
+		return
+	}
+	g.pendingReminder = nil
+	c := e.conditionOwner
+	if c != nil {
+		if c != op.watches || c.selected != g.createDispatch {
+			return
+		}
+		c.selected = nil
+	}
+	if restore {
+		op.pendingTimerSpeech = append([]timerExpired{*e}, op.pendingTimerSpeech...)
+	}
+	if c != nil && c.ready {
+		c.evaluator.Resume(c.scope)
+	}
+}
+
+// Refill on the first owner step after claim, before a new scoped record
+// can take the selected condition's place.
+func (s *voiceService) settleClaimedCondition() {
+	g := s.generation
+	if g != nil && g.pendingReminder != nil && g.pendingReminder.conditionOwner != nil && g.createDispatch.started() {
+		s.operation.settleReminder(g, false)
+	}
+}
+
 func (s *voiceService) retainUnsentReminder(turn uint64) {
 	g := s.generation
-	if g == nil || g.token != turn || g.pendingReminder == nil || g.pendingReminder.operation != s.operation {
-		return
+	if g != nil && g.token == turn && g.pendingReminder != nil && g.createDispatch != nil && g.createDispatch.cancel() {
+		s.operation.settleReminder(g, true)
 	}
-	if owner := g.pendingReminder.conditionOwner; owner != nil && owner != s.operation.watches {
-		return
-	}
-	if g.createDispatch == nil || !g.createDispatch.cancel() {
-		return
-	}
-	s.operation.pendingTimerSpeech = append([]timerExpired{*g.pendingReminder}, s.operation.pendingTimerSpeech...)
-	g.pendingReminder = nil
 }
 
 func (op *voiceOperation) enqueueNotice(group, id, text string) {
@@ -165,6 +186,10 @@ func (op *voiceOperation) discardNotices(group, id string) {
 // Real timers and application reminders retain their independent admission.
 func (op *voiceOperation) noticeRoom() bool {
 	n := 0
+	// During Next's refill the selected notice can still return to the queue.
+	if c := op.watches; c != nil && c.selected != nil {
+		n++
+	}
 	for _, e := range op.pendingTimerSpeech {
 		if e.relayNotice != nil || e.conditionID != "" {
 			n++
@@ -194,7 +219,7 @@ func (op *voiceOperation) retireConditions() {
 	}
 }
 
-func (op *voiceOperation) nextTimerSpeech() (timerExpired, bool) {
+func (op *voiceOperation) selectTimerSpeech(dispatch *providerDispatch) (timerExpired, bool) {
 	c := op.watches
 	for i, e := range op.pendingTimerSpeech {
 		// A suspended watch cannot hold up unrelated reminders.
@@ -211,10 +236,13 @@ func (op *voiceOperation) nextTimerSpeech() (timerExpired, bool) {
 				if e.conditionOwner != c {
 					return timerExpired{}, false
 				}
+				c.selected = dispatch
 				return e, true
 			}
+			c.selected = dispatch
 			notice, ok := c.evaluator.Next(c.scope)
 			if !ok || notice.ID != e.conditionID {
+				c.selected = nil
 				return timerExpired{}, false
 			}
 			e.reminder = notice.Text

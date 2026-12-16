@@ -440,6 +440,7 @@ type voiceOperation struct {
 }
 
 type generation struct {
+	announcement           bool
 	pendingReminder        *timerExpired
 	maintenanceRef         memoryReference
 	baseCallHandled        bool
@@ -2714,6 +2715,12 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 			s.finishGeneration()
 			return false
 		}
+		// An independent announcement takes its delivery context at the
+		// same point as the writer, after any completed registry refresh.
+		if action.announcement {
+			g.announcement = true
+			g.memoryContext = action.dispatch.inherited
+		}
 		// All continuations inherit the admitting turn even if they do not
 		// offer Memory tools or use a registered route.
 		if g.memory != nil && g.memory.scope != nil {
@@ -2834,19 +2841,11 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	// A matching commit receipt retires the input deadline. A superseded
 	// commit can still produce a reply, but cannot authorize delivery.
 	if in.commitContext != nil && in.commitContext.guidance != nil && !in.commitContext.guidance.valid() {
-		op := s.operation
 		s.settleInputReply("not_ready", "activity_unavailable")
 		s.rememberRetiredDCSItem(f.item)
 		s.finishDiscard(in)
 		if !s.guidance.valid() {
 			s.rejectInstructionWrite()
-		}
-		// Grok creates a response on commit without turn metadata. Keep
-		// its original slot until response.created identifies the reply.
-		if s.config.respondsOnCommit && op != nil && op == s.operation {
-			g := s.reserveGeneration(in.token, in.origin)
-			g.epoch = in.epoch
-			g.memoryContext = in.commitContext
 		}
 		return
 	}
@@ -3218,6 +3217,7 @@ func (s *voiceService) finishGeneration() {
 		if s.generation.createDispatch != nil {
 			unsent := s.generation.createDispatch.cancel()
 			s.operation.settleMissionSpeech(s.generation.missionSpeech, unsent)
+			s.operation.settleReminder(s.generation, false)
 		}
 		if s.generation.cancelWrite != nil {
 			s.generation.cancelWrite.cancel()

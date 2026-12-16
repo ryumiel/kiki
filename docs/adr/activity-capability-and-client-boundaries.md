@@ -54,6 +54,11 @@ activity definition with the current Core publication. Frontend and Integration
 can each publish and execute their own device capabilities. Independently connected
 modules use their own paired installation and publish their own capabilities.
 
+When Integration designates DCS instructions, it publishes references as
+part of the Activity definition. Rio resolves them under its local Memory
+permissions. Peers that cannot preserve the designation must fail publication.
+The [DCS Core relay](../ipc/rio-voice-v3.md#dcs-core-relay) defines the wire rules.
+
 For [mapped reads](../ipc/core-rio.md#query-result-migration), the Activity
 defines public result keys and explicitly maps eligible read-only keys to
 published observations. Core owns qualification and domain calculations.
@@ -137,6 +142,11 @@ state from replacing the selected exercise. Model-led evaluation permits natural
 coaching and equivalent wording beyond literal reference checks, at the cost of
 probabilistic semantic decisions that require live evaluation.
 
+A designated guide changes how Rio must interpret the Activity. Removing
+it would let a user start a different Activity under the same name.
+References keep the choice with Integration while Rio retains control of
+which local revision it may read and use.
+
 A shared conversation needs to route to the same simulator while voice moves
 between devices. Keeping capability ownership with the executor gives it the
 context to reject stale or unauthorized work. Separate provider sets let a Core
@@ -156,6 +166,9 @@ field cannot establish either authority or coverage of a composite read.
 
 ## Rejected alternatives
 
+- Negotiate instructions separately or retry without them. A separate
+  capability cannot make a required guide optional. Retrying a reduced
+  definition would silently change what the user selected.
 - Require simulated Core for all voice use: retains a cockpit dependency for
   conversations that need no cockpit state or actions.
 - Grant execution rights from registration or connectivity: exposes domain
@@ -176,6 +189,9 @@ field cannot establish either authority or coverage of a composite read.
   coaching and acceptance of equivalent wording to the checker's patterns.
 
 ## Consequences
+
+Definitions without a guide remain compatible. Deployments that designate
+a guide need peers that can publish and consume the complete definition.
 
 Rio can complete [mission time](../ipc/rio-voice-v3.md#mapped-query-completion)
 from the same authorized publication. Core still executes other DCS
