@@ -184,6 +184,110 @@ func joinMemoryActivity(t *testing.T, ln net.Listener) (peer, object) {
 	return p, initial
 }
 
+func TestRegisteredGeneralSaveClock(t *testing.T) {
+	for _, mode := range []string{"saved", "held", "Grok"} {
+		t.Run(mode, func(t *testing.T) {
+			grok, held := mode == "Grok", mode == "held"
+			r, remote := changeFixture(t)
+			t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
+			var f *realtimeFixture
+			if grok {
+				f = newGrokFixtureWithListener(t, nil, nil, settingsFixture, nil)
+			} else {
+				f = newRealtimeTransportFixture(t, settingsFixture, nil, nil, realtimeTestTransport{eventDriven: true})
+			}
+			p, conversation := basePeer(t, f.ln, baseGeneralFeature, generalFeature, capabilityFeature)
+			p.c.SetDeadline(time.Now().Add(15 * time.Second))
+			p.send(object{"type": capabilityPublish, "context": object{}, "request_id": 20, "capabilities": []object{{"id": deviceClockCapability, "readOnly": true, "tool": deviceClockTool}}})
+			if reply := readBaseFixture(p, "capability_publish_reply"); reply["result"] != "ok" {
+				t.Fatal(reply)
+			}
+			const alias = "workshop_clock"
+			def := baseDefinitionFixture("", "", object{"name": alias, "description": "Read local time", "primitive": "device_clock"}, object{"name": "set_break_timer", "description": "Start a timer", "primitive": "elapsed_timer_start"})
+			baseRequest(p, conversation, 2, "register", "ok", object{"definition": def})
+			p.send(object{"type": "media_ready", "request_id": 3, "ready": true})
+			readBaseFixture(p, "reply")
+			p.send(object{"type": "start", "request_id": 4})
+			op := readBaseFixture(p, "reply")["operation_id"]
+			f.watch(f.peers)
+			p.send(object{"type": "utterance_start", "request_id": 5, "operation_id": op, "utterance_id": 1, "interruption": object{"kind": "none"}})
+			readBaseFixture(p, "base_definition_admission")
+			readBaseFixture(p, "reply")
+			sendInputFrame(p, op, 1, 0, testPCM(4, 1))
+			endInput(p, op, 6, 1, 4)
+			f.wsCommand("input_audio_buffer.append")
+			first := f.wsCommand("session.update")["session"].(object)
+			f.wsCommand("input_audio_buffer.commit")
+			if grok {
+				f.provider(object{"type": "input_audio_buffer.committed", "item_id": "pilot"})
+			} else {
+				f.provider(f.committed("pilot"))
+				first = f.wsCommand("response.create")["response"].(object)
+			}
+			f.provider(object{"type": "response.created", "response": object{"id": "first-save", "metadata": first["metadata"]}})
+			f.provider(pilotFinal("pilot", "What time is it in the real world? Record that units were missing and sync it."))
+			want, syncStatus, count := changeCommitted, "pushed", "2"
+			if held {
+				memoryGit(t, r.Sources[0].Root, "commit", "--allow-empty", "-m", "external")
+				want, syncStatus, count = changeHeld, "skipped", "1"
+			}
+			propose := func(id, name, args string) {
+				t.Helper()
+				terminal := dcsToolTerminal(id, name, args)
+				if grok {
+					terminal["response_id"] = "first-" + id
+					f.provider(object{"type": "response.function_call_arguments.done", "response_id": "first-" + id, "name": name, "call_id": "call-" + id, "arguments": args})
+				}
+				f.provider(terminal)
+			}
+			continuation := func() (object, object) {
+				t.Helper()
+				var offer object
+				if grok {
+					offer = f.wsCommand("session.update")["session"].(object)
+				}
+				item := f.wsCommand("conversation.item.create")["item"].(object)
+				next, _ := f.wsCommand("response.create")["response"].(object)
+				if grok {
+					return item, offer
+				}
+				return item, next
+			}
+			propose("save", "memory_change", recordFeedback)
+			item, next := continuation()
+			var out object
+			if json.Unmarshal([]byte(item["output"].(string)), &out) != nil || out["status"] != want || out["sync_status"] != syncStatus {
+				t.Fatal(item)
+			}
+			tools, _ := next["tools"].([]any)
+			if len(tools) != 1 || tools[0].(object)["name"] != alias || !grok && next["tool_choice"] != "auto" {
+				t.Fatal("expected registered clock only", tools)
+			}
+			f.provider(object{"type": "response.created", "response": object{"id": "first-clock", "metadata": next["metadata"]}})
+			propose("clock", alias, "{}")
+			call := readBaseFixture(p, "capability_invoke")
+			if call["capability_id"] != deviceClockCapability || call["read_only"] != true {
+				t.Fatal(call)
+			}
+			p.send(object{"type": capabilityResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "call_id": call["call_id"], "conversation_id": conversation, "result": "executed", "output": object{"local_time": "2026-12-12T01:01:01Z"}})
+			reply, last := continuation()
+			if !strings.Contains(reply["output"].(string), "01:01:01") {
+				t.Fatal(reply)
+			}
+			if tools, _ := last["tools"].([]any); len(tools) != 0 {
+				t.Fatal(tools)
+			}
+			f.provider(object{"type": "response.created", "response": object{"id": "answer", "metadata": last["metadata"]}})
+			f.provider(object{"type": "response.done", "response": object{"id": "answer", "status": "completed", "output": []object{}}})
+			for readBaseFixture(p, "status")["reason"] != "response_completed" {
+			}
+			if memoryGit(t, remote, "rev-list", "--count", "main") != count || memoryGit(t, r.Sources[0].Root, "rev-list", "--count", "main") != "2" {
+				t.Fatal("duplicate save or transfer")
+			}
+		})
+	}
+}
+
 func TestSharedMemoryRequests(t *testing.T) {
 	t.Run("General feedback", func(t *testing.T) { runChangeRealtime(t, recordFeedback, changeCommitted, false) })
 	t.Run("DCS feedback", func(t *testing.T) { runChangeRealtime(t, recordFeedback, changeCommitted, true) })

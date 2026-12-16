@@ -21,7 +21,7 @@ func (p *realtimeProvider) acceptDCSTool(create realtimeCreate, settlement *real
 	if create.memoryFollowup && !memory && !create.saveReads[call.Name] {
 		return false
 	}
-	if !(create.dcsFirst || create.readFollowup && (memory || create.route.allowsFollowupRead(call))) ||
+	if !(create.dcsFirst || create.readFollowup && (memory || create.saveReads[call.Name] || create.route.allowsFollowupRead(call))) ||
 		(settlement.audioPart.item != "" && settlement.audioPart != fact.part) {
 		return false
 	}

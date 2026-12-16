@@ -139,6 +139,8 @@ func TestFeedbackDesktopPeers(t *testing.T) {
 			}
 			if name == "restart" || pin != "" {
 				commits++
+			}
+			if commits > 1 {
 				root := reg.Sources[0].Root
 				if memoryGit(t, root, "rev-list", "--count", "main") != fmt.Sprint(commits) || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
 					t.Fatal("unexpected Primary history")

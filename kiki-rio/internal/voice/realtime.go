@@ -169,7 +169,21 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 					}
 				}
 			}
-			if t, ok := c.route.(*dcsTurn); ok && t.catalog != nil && action.memory.foreground != nil {
+			if t, ok := c.route.(*dcsTurn); ok && t.base != nil && t.base.general && action.memory.foreground != nil {
+				// Registered General names its clock through the installed
+				// primitive mapping, independently of published catalog reads.
+				for _, tool := range action.memory.foreground.Tools {
+					name, _ := tool["name"].(string)
+					if t.base.primitives[name] == "device_clock" && action.memory.foreground.LocalProposals[name] == interaction.ConversationProposal {
+						definition.Tools = append(definition.Tools, tool)
+						definition.LocalProposals = map[string]interaction.ProposalCategory{name: interaction.ConversationProposal}
+						definition.Instructions += "\nOnly for a separate real-world time question, read the capturing device clock once. Never repeat the save or sync."
+						c.saveReads = map[string]bool{name: true}
+						c.readFollowup = true
+						break
+					}
+				}
+			} else if t, ok := c.route.(*dcsTurn); ok && t.catalog != nil && action.memory.foreground != nil {
 				c.saveReads = make(map[string]bool)
 				for _, tool := range action.memory.foreground.Tools {
 					name, _ := tool["name"].(string)
@@ -295,6 +309,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if a.rioResult != nil {
 		create.rioResult = true
 		create.sequence = 2
+		if a.afterSave && a.memory == nil {
+			create.sequence = 3
+		}
 		if a.memory != nil {
 			// Resume the original General turn at sequence 1. The foreground
 			// tool result still owns sequence 2.

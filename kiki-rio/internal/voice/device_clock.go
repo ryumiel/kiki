@@ -142,9 +142,9 @@ func (s *voiceService) dispatchDeviceClock(g *generation, call *calls.Call) {
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 			dispatch:         g.createDispatch, route: g.dcs.providerRoute(),
 		}
+		action.afterSave = g.memory != nil && g.memory.calls > 0
 		if g.base == nil {
 			action.clockResult = toolReply
-			action.afterSave = g.memory != nil && g.memory.calls > 0
 		} else if g.base.author.active() {
 			action.rioResult = toolReply
 		} else {
