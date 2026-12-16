@@ -12,6 +12,7 @@
 - Where are product and domain specs indexed? → [docs/specs/README.md](docs/specs/README.md)
 - Where are desktop Audio/PTT settings workflows specified? → [docs/specs/desktop-ui-workflows.md](docs/specs/desktop-ui-workflows.md)
 - Where is the self-contained Fallon radio lesson? → [docs/specs/radio-training-fallon-departure.md](docs/specs/radio-training-fallon-departure.md)
+- How do I package and authorize the Fallon lesson? → [Local Fallon materials](kiki-rio/README.md#local-fallon-materials)
 - How would Rio take over Training? → [Training transition](docs/specs/radio-training-transition.md)
 - Where is the guidelines bucket index? → [docs/guidelines/README.md](docs/guidelines/README.md)
 - What is the documentation standard for this repo? → [docs/guidelines/documentation-standard.md](docs/guidelines/documentation-standard.md)

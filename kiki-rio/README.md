@@ -257,6 +257,55 @@ The [v3 protocol](../docs/ipc/rio-voice-v3.md#training) describes playback and
 interruption. Synthetic tests establish transport behavior, not live semantic,
 device, or physical qualification.
 
+#### Local Fallon materials
+
+The macOS build seeds `fallon/` beside the executable with a local Git
+Secondary on `main`. It preserves an existing directory on rebuild. To
+stage just the lesson in a fresh directory from the repository root, run
+
+```sh
+mkdir -p target/lesson-check
+bash kiki-rio/scripts/package-fallon.sh target/lesson-check
+git -C target/lesson-check/fallon ls-tree -r --name-only HEAD
+```
+
+Expect six Markdown files, including the complete lesson card at
+`lessons/intro/material.md`. No content download or manual checkout is
+needed. This package grants no access. For the staged Rio lesson, register
+the absolute repository root in `KIKI_RIO_MEMORY_SOURCES` as follows,
+substituting your local path. Keep Rio stopped during initial setup since
+ordinary read access alone does not reserve private paths.
+
+```json
+{
+  "sources": [
+    { "id": "fallon", "kind": "git", "activity": "training",
+      "root": "/absolute/path/to/fallon", "branch": "main" }
+  ]
+}
+```
+
+Review the [role assignments](../docs/specs/radio-training-transition.md#lesson-inputs-and-review).
+From the executable directory, print the five target identifiers.
+
+```sh
+./kiki-rio sources instruction-target fallon common.md instructor
+./kiki-rio sources instruction-target fallon instructor.md instructor
+./kiki-rio sources instruction-target fallon lessons/intro/guidance.md instructor
+./kiki-rio sources instruction-target fallon common.md evaluator
+./kiki-rio sources instruction-target fallon assessment/rubric.md evaluator
+```
+
+Set `instruction_targets` on that source to the JSON array of approved
+identifiers and `allow_instructions` to `true`. Replace the registry atomically.
+Keep the rubric out of other readable registrations. Revoke use by setting
+`allow_instructions` to `false`. A fresh lesson requires all five grants.
+
+From `kiki-rio/`, run `go test -count=1 ./internal/voice -run '^TestTrainingMaterials$'`
+for the [synthetic lesson checks](../docs/specs/radio-training.md#rt-01--self-contained-lesson).
+The native drill above still uses its existing inputs until
+[the Rio transition](https://github.com/ryumiel/kiki/issues/1287).
+
 ### Measure reply PCM arrival
 
 Qualify the current standalone listener with the protected native owner.

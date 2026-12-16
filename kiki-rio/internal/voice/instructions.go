@@ -167,7 +167,9 @@ func (r *memoryRegistry) restoreDesignations() error {
 	next := instructionDesignations{}
 	for owner, items := range saved {
 		activity := "dcs"
-		if owner == "" {
+		if owner == "training" {
+			activity = owner
+		} else if owner == "" {
 			activity = ""
 		}
 		for _, d := range items {
@@ -186,7 +188,10 @@ func (r *memoryRegistry) restoreDesignations() error {
 	} else {
 		r.designations.Store(&next)
 	}
-	return r.designate("", r.GeneralInstructions)
+	if err := r.designate("", r.GeneralInstructions); err != nil {
+		return err
+	}
+	return r.designate("training", fallonInstructions())
 }
 
 func (r *memoryRegistry) excluded(key instructionKey) bool {

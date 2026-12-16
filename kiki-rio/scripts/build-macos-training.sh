@@ -76,4 +76,5 @@ cp "$products/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib" "$stage
 
 (cd "$rio" && CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -tags= -o "$stage/kiki-rio" ./cmd/kiki-rio)
 rsync -a --checksum "$stage"/{kiki-rio,libKikiKokoro.dylib,mlx.metallib,kokoro,licenses,swift} "$dest/"
+bash "$rio/scripts/package-fallon.sh" "$dest"
 echo "Built macOS Training in $dest"
