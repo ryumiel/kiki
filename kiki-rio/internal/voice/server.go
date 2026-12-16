@@ -439,6 +439,7 @@ type voiceOperation struct {
 }
 
 type generation struct {
+	realReminder           *timerExpired
 	maintenanceRef         memoryReference
 	baseCallHandled        bool
 	spatialUtterance       int
@@ -2002,11 +2003,15 @@ func (s *voiceService) setupFinished(e setupResult) {
 	if e.admission != nil && e.admission.Err() != nil {
 		e.err = e.admission.Err()
 	}
-	// Registration replacement can fence the restore before the owner
-	// receives the policy update. An empty provider has no General
-	// history dependencies to carry into an independent Activity.
-	if p, ok := e.provider.(*realtimeProvider); ok && e.err == nil && p.restoredConversation == "" &&
-		s.activities.selection.ID != "" && op.memoryContext == op.generalMemory {
+	// The setup worker restores only General history. When another
+	// Activity owns admission, discard any stale restoration separately.
+	// A successfully written item still needs its deletion receipt.
+	if p, ok := e.provider.(*realtimeProvider); ok && e.err == nil && s.activities.selection.ID != "" &&
+		op.generalMemory != nil && op.memoryContext == op.generalMemory &&
+		(p.restoredConversation == "" || !op.generalMemory.valid()) {
+		if p.restoredConversation != "" {
+			p.clearGeneral.Store(true)
+		}
 		op.memoryContext, op.generalMemory = nil, nil
 	}
 	if !op.activityAuthorized() || !op.memoryContext.valid() {
@@ -2677,11 +2682,7 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 	id := action.providerActionID
 	if id.kind == providerCommit || id.kind == providerCreate {
 		if !s.guidance.valid() {
-			// The real timer was consumed, but the writer has not received
-			// permission yet. Restore it only to its original operation.
-			if e := action.realReminder; e != nil && e.operation == s.operation && s.generation != nil && s.generation.token == id.turn {
-				s.operation.pendingTimerSpeech = append([]timerExpired{*e}, s.operation.pendingTimerSpeech...)
-			}
+			s.retainUnsentReminder(id.turn)
 			s.rejectInstructionWrite()
 			return false
 		}
@@ -2731,6 +2732,9 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 }
 
 func (s *voiceService) providerWriteFailed(e providerWriteFailure) {
+	if e.unsent && e.expiredAdmission != nil && !e.expiredAdmission.valid() {
+		s.retainUnsentReminder(e.id.turn)
+	}
 	if s.settleInstructionTurn(e.expiredAdmission, e.id.turn) {
 		return
 	}

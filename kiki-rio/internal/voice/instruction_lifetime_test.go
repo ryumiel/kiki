@@ -438,7 +438,7 @@ func verifyInstructionCleanup(t *testing.T, ctx context.Context, p *realtimeProv
 	t.Helper()
 	done := make(chan error, 1)
 	go func() {
-		done <- p.writeAction(ctx, providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 2}, dispatch: &providerDispatch{}})
+		done <- p.writeAction(ctx, providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 3}, dispatch: &providerDispatch{}, announcement: p.grok})
 	}()
 	for len(ids) > 0 {
 		_, frame, err := remote.Read(ctx)
@@ -473,12 +473,13 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"memory_search", "late_answer", "timer_first"} {
+	for _, name := range []string{"memory_search", "late_answer", "timer_first", "withdraw_first", "grok_timer"} {
 		late := name != "memory_search"
+		withTimer := late && name != "late_answer"
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			client, remote := instructionSocket(t, ctx)
-			p := &realtimeProvider{conn: client, operationID: "op"}
+			p := &realtimeProvider{conn: client, operationID: "op", grok: name == "grok_timer"}
 			op := &voiceOperation{ctx: ctx, cancel: cancel, state: conversation{id: "op"}, provider: p, writes: make(chan providerAction, 1)}
 			origin := &voiceAttachment{attachment: &attachment{shared: true, ready: true, session: &op.state, send: func(object) error { return nil }}, epoch: &deliveryEpoch{}}
 			s := &voiceService{ctx: ctx, events: make(chan any, 4), config: serviceConfig{mode: "general"}, memory: r, current: origin, operation: op}
@@ -525,12 +526,31 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			write(providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: &providerDispatch{}, memory: turn, memoryEnabled: true})
-			request := read("response.create")["response"].(object)
-			checkInstructionRequest(t, request, "memory_search")
+			if name == "grok_timer" {
+				a := providerAction{providerActionID: providerActionID{kind: providerCommit, turn: 1}, dispatch: &providerDispatch{origin: s.guidance, inherited: turn.scope}, route: genericInteractionRoute{ctx: ctx, revision: "general", tool: object{"name": "general"}}, memory: turn, memoryEnabled: true}
+				if err := p.writeAction(ctx, s.providerInteraction(op, a)); err != nil {
+					t.Fatal(err)
+				}
+				read("session.update")
+				read("input_audio_buffer.commit")
+				send(object{"type": "input_audio_buffer.committed", "event_id": "server-1", "item_id": "pilot"})
+				if awaitTestValue(t, ctx, s.events).(providerUpdate).fact.kind != factCommitted {
+					t.Fatal("missing commit")
+				}
+			} else {
+				write(providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: &providerDispatch{}, memory: turn, memoryEnabled: true})
+				request := read("response.create")["response"].(object)
+				checkInstructionRequest(t, request, "memory_search")
+			}
 			selectDCS := func() {
 				s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
 				s.replaceInstructions(nil)
+				if p.grok {
+					if err := p.writeAction(ctx, awaitTestValue(t, ctx, op.writes)); err != nil {
+						t.Fatal(err)
+					}
+					read("session.update")
+				}
 				s.activitySelectionChanged()
 			}
 			if late {
@@ -543,23 +563,26 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 				if s.generation != nil {
 					t.Fatal("retired generation still active")
 				}
-				if name == "timer_first" {
+				if withTimer {
+					if name == "withdraw_first" {
+						s.applyInstructionDenials(memoryBindings(&sources.Registry{}))
+					}
 					s.nextToken = 1
 					op.pendingTimerSpeech = []timerExpired{{operation: op, kind: "real", timerID: "elapsed"}}
 					s.advanceTimerSpeech()
 					write(awaitTestValue(t, ctx, op.writes))
-					if read("response.create")["response"].(object)["conversation"] != "none" {
+					if read("response.create")["response"].(object)["conversation"] != "none" && !p.grok {
 						t.Fatal("timer used conversation")
 					}
 					send(responseCreated("notice", "2"))
 					accept(factCreated)
 				}
 				send(object{"type": "response.output_item.added", "response_id": "response", "item": object{"type": "message", "role": "assistant", "id": "late"}})
-				if name != "timer_first" {
+				if !withTimer {
 					accept(factAssistantItem)
 				}
 				send(object{"type": "response.done", "response": object{"id": "response", "status": "completed", "output": []object{{"type": "message", "id": "late", "status": "completed", "role": "assistant", "content": []object{{"type": "output_text", "text": "previous"}}}}}})
-				if name == "timer_first" {
+				if withTimer {
 					send(object{"type": "response.done", "response": object{"id": "notice", "status": "completed", "output": []object{}}})
 					accept(factTerminal)
 					if s.generation == nil || s.generation.response != "notice" {
@@ -603,10 +626,12 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 }
 
 func TestInstructionsRealTimerDuringReload(t *testing.T) {
-	t.Run("before_queue", func(t *testing.T) { testRealTimerDuringReload(t, false) })
-	t.Run("before_write", func(t *testing.T) { testRealTimerDuringReload(t, true) })
+	t.Run("before_queue", func(t *testing.T) { testRealTimerDuringReload(t, "before_queue") })
+	t.Run("before_write", func(t *testing.T) { testRealTimerDuringReload(t, "before_write") })
+	t.Run("after_permit", func(t *testing.T) { testRealTimerDuringReload(t, "after_permit") })
 }
-func testRealTimerDuringReload(t *testing.T, queued bool) {
+func testRealTimerDuringReload(t *testing.T, order string) {
+	queued := order != "before_queue"
 	src := memoryStation(t, "station", "DCS")
 	grantInstructions(t, src, "dcs", guideRef)
 	r := memoryFixture(t, src)
@@ -632,8 +657,26 @@ func testRealTimerDuringReload(t *testing.T, queued bool) {
 		s.onTimerExpired(timerExpired{operation: op, kind: "real", timerID: "elapsed"})
 		s.advanceTimerSpeech()
 	}
+	var permit providerWriteBegin
+	if order == "after_permit" {
+		s.fences = make(map[*deliveryEpoch]*voiceAttachment)
+		peer.out = make(chan deliveryItem, 6)
+		peer.session = &op.state
+		peer.send = func(object) error { return nil }
+		s.memoryScope = &memoryScope{registry: r, guidance: set, activity: "dcs"}
+		op.memoryContext = s.memoryScope
+		s.events = make(chan any, 4)
+		defer func() { cancel(); s.workers.Wait() }()
+		s.launch(func() { s.writeProvider(op, provider) })
+	}
 	if queued {
 		expire()
+	}
+	if order == "after_permit" {
+		permit = awaitTestValue(t, ctx, s.events).(providerWriteBegin)
+		if !s.beginProviderWrite(permit.action) {
+			t.Fatal("no permit")
+		}
 	}
 	memoryWrite(t, r.Path(), string(raw))
 	if r.current() {
@@ -642,7 +685,17 @@ func testRealTimerDuringReload(t *testing.T, queued bool) {
 	if !queued {
 		expire()
 	}
-	if queued && s.beginProviderWrite(awaitTestValue(t, ctx, op.writes)) {
+	if order == "after_permit" {
+		permit.permit <- true
+		f := awaitTestValue(t, ctx, s.events).(providerWriteFailure)
+		if !f.unsent {
+			t.Fatal("unexpected socket write")
+		}
+		s.providerWriteFailed(f)
+		if len(peer.out) > 0 {
+			delete(s.fences, (<-peer.out).fence)
+		}
+	} else if queued && s.beginProviderWrite(awaitTestValue(t, ctx, op.writes)) {
 		t.Fatal("admitted before policy refresh")
 	}
 	if len(op.pendingTimerSpeech) != 1 || len(op.writes) != 0 {
@@ -654,7 +707,12 @@ func testRealTimerDuringReload(t *testing.T, queued bool) {
 	}
 	s.installMemoryRegistry(next)
 	s.advanceTimerSpeech()
-	a := awaitTestValue(t, ctx, op.writes)
+	var a providerAction
+	if order == "after_permit" {
+		a = awaitTestValue(t, ctx, s.events).(providerWriteBegin).action
+	} else {
+		a = awaitTestValue(t, ctx, op.writes)
+	}
 	if !a.announcement || !s.beginProviderWrite(a) || s.guidance == nil || !s.guidance.valid() {
 		t.Fatal("missing timer after refresh")
 	}
@@ -673,10 +731,11 @@ func testRealTimerDuringReload(t *testing.T, queued bool) {
 }
 
 func TestInstructionsRenewBeforeRestore(t *testing.T) {
-	t.Run("owner_first", func(t *testing.T) { testRenewBeforeRestore(t, true) })
-	t.Run("registry_first", func(t *testing.T) { testRenewBeforeRestore(t, false) })
+	t.Run("owner_first", func(t *testing.T) { testRenewBeforeRestore(t, "owner_first") })
+	t.Run("registry_first", func(t *testing.T) { testRenewBeforeRestore(t, "registry_first") })
+	t.Run("after_restore", func(t *testing.T) { testRenewBeforeRestore(t, "after_restore") })
 }
-func testRenewBeforeRestore(t *testing.T, ownerFirst bool) {
+func testRenewBeforeRestore(t *testing.T, order string) {
 	instructionFixture(t, "")
 	r, err := loadMemory(t.Context(), os.Getenv("KIKI_RIO_MEMORY_SOURCES"))
 	if err != nil {
@@ -709,9 +768,9 @@ func testRenewBeforeRestore(t *testing.T, ownerFirst bool) {
 	if op.generalMemory == nil || !op.generalMemory.valid() {
 		t.Fatal("expected restorable General answer")
 	}
-	if ownerFirst {
+	if order == "owner_first" {
 		s.applyInstructionDenials(memoryBindings(&sources.Registry{}))
-	} else {
+	} else if order == "registry_first" {
 		memoryWrite(t, r.Path(), "{\"sources\":[]}")
 		if r.current() || s.generalVersion.retired.Load() {
 			t.Fatal("expected pending policy event")
@@ -719,9 +778,20 @@ func testRenewBeforeRestore(t *testing.T, ownerFirst bool) {
 	}
 	close(connected)
 	result := awaitTestValue(t, ctx, s.events).(setupResult)
+	if order == "after_restore" {
+		_, frame, err := remote.Read(ctx)
+		if err != nil || !strings.Contains(string(frame), "rio-general-restore") {
+			t.Fatal(err, string(frame))
+		}
+		memoryWrite(t, r.Path(), "{\"sources\":[]}")
+	}
 	s.setupFinished(result)
 	if s.operation != op || op.provider != p || s.activities.selection.ID != "dcs" || ctx.Err() != nil {
 		t.Fatal("lost DCS during General renewal", result.err)
+	}
+	if order == "after_restore" {
+		verifyInstructionCleanup(t, ctx, p, remote, "rio-general-restore")
+		return
 	}
 	// A skipped restore must produce neither an old item nor a spurious delete.
 	verifyInstructionCleanup(t, ctx, p, remote)

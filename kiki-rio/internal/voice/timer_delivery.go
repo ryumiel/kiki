@@ -116,14 +116,24 @@ func (s *voiceService) advanceTimerSpeech() {
 	if g.createDispatch == nil {
 		g.createDispatch = &providerDispatch{}
 	}
-	action := providerAction{
+	if e.kind == "real" {
+		g.realReminder = &e
+	}
+	op.writes <- providerAction{
 		providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 		dispatch:         g.createDispatch, announcement: true, instructions: interaction.AnnouncementInstructions(text),
 	}
-	if e.kind == "real" {
-		action.realReminder = &e
+}
+
+// Retain an independent one-shot only while the writer can prove
+// no delivery was started. A claimed write must never be replayed.
+func (s *voiceService) retainUnsentReminder(turn uint64) {
+	g := s.generation
+	if g == nil || g.token != turn || g.realReminder == nil || g.realReminder.operation != s.operation {
+		return
 	}
-	op.writes <- action
+	s.operation.pendingTimerSpeech = append([]timerExpired{*g.realReminder}, s.operation.pendingTimerSpeech...)
+	g.realReminder = nil
 }
 
 func (op *voiceOperation) enqueueNotice(group, id, text string) {

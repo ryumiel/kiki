@@ -124,7 +124,6 @@ type providerAction struct {
 	programTool       object
 	programClarify    bool
 	announcement      bool
-	realReminder      *timerExpired
 	programReceipt    string
 }
 

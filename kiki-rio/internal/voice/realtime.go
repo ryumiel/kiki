@@ -506,7 +506,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if dcs != nil && dcs.base != nil && !dcs.base.author.active() {
 		return context.Canceled
 	}
-	if (a.kind == providerCommit || a.kind == providerCreate) && p.clearGeneral.Swap(false) {
+	// OpenAI out-of-band responses have no input or conversation.
+	usesHistory := a.kind == providerCommit || a.kind == providerCreate && (p.grok || !a.announcement && !a.programClarify)
+	if usesHistory && p.clearGeneral.Swap(false) {
 		if err := p.awaitHistory(ctx, true); err != nil {
 			p.clearGeneral.Store(true)
 			return err
@@ -1322,6 +1324,57 @@ func (m realtimeEnvelope) terminalAudio() (assistantPart, string, error) {
 	return part, "", nil
 }
 
+// An independent announcement can replace the delivery token before the
+// General reply ends. Keep only the original response's cleanup authority.
+type generalResponseHistory struct {
+	id     string
+	create *realtimeCreate
+	grok   *grokResponse
+}
+
+func (g *generalResponseHistory) settle(raw []byte, h realtimeHeader, media grokMediaAddress, isGrokMedia bool, current *realtimeCreate, grokItems map[string]string, items map[string]realtimeDCSItemOwner, inputs map[string]struct{}, emit func(providerFact) bool) (bool, error) {
+	id := h.Response.ID
+	if g.grok != nil {
+		id = media.id
+	}
+	if id != g.id || media.ambiguous {
+		return false, nil
+	}
+	prior := g.create
+	if h.Type == "response.done" {
+		g.create = nil
+	}
+	if current == prior {
+		return false, nil
+	}
+	f := providerFact{token: prior.token, response: id, historyOwner: prior.historyOwner}
+	if g.grok != nil && isGrokMedia {
+		// Retain scoped media evidence if the terminal omits the output.
+		if err := g.grok.decode(raw, h, grokItems, inputs, &f); err != nil {
+			return true, err
+		}
+		if h.Type != "response.done" {
+			return true, nil
+		}
+		if g.grok.item != "" {
+			f.terminalIDs = []string{g.grok.item}
+		}
+	} else if h.Type == "response.done" {
+		ids, err := realtimeDCSResponseItems(raw, *prior, id, items, inputs)
+		if err != nil {
+			return true, err
+		}
+		f.terminalIDs = ids
+	} else {
+		return false, nil
+	}
+	// Do not replay media, text or tool requests from a retired generation.
+	if !emit(providerFact{kind: factTerminal, token: prior.token, response: id, terminalIDs: f.terminalIDs, historyOwner: prior.historyOwner, historyDone: prior.historyDone}) {
+		return true, context.Canceled
+	}
+	return true, nil
+}
+
 func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool) error {
 	var token uint64
 	var response string
@@ -1330,12 +1383,11 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	var endAssistantItems map[string]struct{}
 	var clockTerminalAccepted bool
 	var settlement realtimeDCSSettlement
-	var generalID string
-	var general *realtimeCreate
+	var general generalResponseHistory
 	registry := calls.NewRegistry(p.operationID, maxRealtimeResponses)
 	seenResponses := make(map[string]struct{})
 	dcsItems := make(map[string]realtimeDCSItemOwner)
-	var grokReply grokResponse
+	grokReply := &grokResponse{}
 	var grokCommittedTurn uint64
 	var grokItems map[string]string
 	if p.grok {
@@ -1386,20 +1438,12 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				expected = create.token
 			}
 		}
-		// An independent announcement can replace the delivery token before
-		// the previous General response finishes. Its terminal still owns
-		// cleanup, never a second delivery or a tool invocation.
-		if generalID != "" && h.Type == "response.done" && h.Response.ID == generalID {
-			id, prior := generalID, general
-			generalID, general = "", nil
-			if pending != prior {
-				ids, err := realtimeDCSResponseItems(raw, *prior, id, dcsItems, inputHistory.items)
-				if err != nil {
-					return err
-				}
-				if !emit(providerFact{kind: factTerminal, token: prior.token, response: id, terminalIDs: ids, historyOwner: prior.historyOwner, historyDone: prior.historyDone}) {
-					return ctx.Err()
-				}
+		if general.create != nil {
+			handled, err := general.settle(raw, h, media, isGrokMedia, pending, grokItems, dcsItems, inputHistory.items, emit)
+			if err != nil {
+				return err
+			}
+			if handled {
 				continue
 			}
 		}
@@ -1478,7 +1522,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					return errRealtime
 				}
 				seenResponses[id] = struct{}{}
-				grokReply = grokResponse{}
+				grokReply = &grokResponse{}
 				isFollowup = wantsFollowup
 				activeSequence = create.sequence
 				if dcs {
@@ -1509,8 +1553,11 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				}
 			}
 			token, response = expected, id
-			if !p.grok && create.historyDone != nil && create.historyOwner.activity == "" {
-				generalID, general = id, pending
+			if create.historyDone != nil && create.historyOwner.activity == "" {
+				general = generalResponseHistory{id: id, create: pending}
+				if p.grok {
+					general.grok = grokReply
+				}
 			}
 			clockTerminalAccepted = false
 			if create.endTool || create.clockTool || create.programTool {
