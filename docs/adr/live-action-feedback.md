@@ -35,8 +35,6 @@ without waiting for another client or reconstructing request identity.
 
 ## Consequences
 
-The transition is incomplete. [#1266](https://github.com/ryumiel/kiki/issues/1266)
-must move sound selection to the owning client and retire duplicate triggers.
-[#1268](https://github.com/ryumiel/kiki/issues/1268) must then move visual
-publication while preserving [VR output and lifecycle](../arch/vr-system.md#feedback-transition-checks).
-Neither step requires a new history field or a second VR producer.
+The owning client selects sound from the live result. Integration also
+uses that result for [VR output](../arch/vr-system.md#feedback-transition-checks).
+The transition preserves the existing history fields and VR producer.
