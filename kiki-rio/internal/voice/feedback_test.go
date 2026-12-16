@@ -1418,6 +1418,132 @@ func TestFeedbackUnreadableJournal(t *testing.T) {
 	}
 }
 
+func TestFeedbackPushFailure(t *testing.T) {
+	const refspec = "abc:refs/heads/main"
+	push := &memoryPush{feedbackRefspec: refspec}
+	for _, output := range []string{"", "!\tabc:refs/heads/other\t[rejected] (stale info)\n", "!\t" + refspec + "\t[remote failure] (remote failed to report status)\n"} {
+		if push.failure([]byte(output), errMemory) != errPushUnknown {
+			t.Fatal("unconfirmed rejection", output)
+		}
+	}
+	if push.failure([]byte("!\t"+refspec+"\t[rejected] (fetch first)\n"), errMemory) != errMemory {
+		t.Fatal("confirmed rejection")
+	}
+}
+
+func TestFeedbackPushReceipt(t *testing.T) {
+	for _, mode := range []string{"before-start", "rejected", "lost"} {
+		t.Run(mode, func(t *testing.T) {
+			reg, remote := changeFixture(t)
+			src := reg.Sources[0]
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			dispatches := 0
+			committed := false
+			src.primary.checkpoint = func(step string) {
+				if step == "committed" {
+					committed = true
+				}
+				if committed && step == "dispatch" {
+					dispatches++
+					if mode == "before-start" {
+						cancel()
+					}
+				}
+			}
+			hooks := t.TempDir()
+			memoryGit(t, remote, "config", "core.hooksPath", filepath.ToSlash(hooks))
+			hook, script := "pre-receive", "#!/bin/sh\necho received >> attempts\nexit 1\n"
+			if mode == "lost" {
+				// The ref has moved but receive-pack has not acknowledged the push.
+				hook, script = "post-receive", `#!/bin/sh
+echo received >> attempts
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    if test -f release; then touch done; exit 0; fi
+    sleep 1
+done
+exit 1
+`
+			}
+			if err := os.WriteFile(filepath.Join(hooks, hook), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			p := &voiceAttachment{attachment: &attachment{}, feedback: &feedbackSession{revoked: make(chan struct{})}}
+			j := feedbackJob{registry: reg, peer: p, intent: feedbackIntent{id: newConversationID()}, candidate: &feedbackCandidate{}, request: object{"type": "feedback_submit"}}
+			j.fields.TextDigest = memoryDigest("Report the blank page and sync it.")
+			j.arguments = `{"action":"add","category":"feedback","text":"Blank page.","sync_after_save":true}`
+			store := feedbackStore{dir: t.TempDir()}
+			if err := store.open(); err != nil {
+				t.Fatal(err)
+			}
+			defer store.close()
+			if r := j.primaryReceipt(ctx, "host", ""); r != nil || j.change == nil {
+				t.Fatal(r)
+			}
+			if _, err := store.primaryBinding(j.intent.id, j.change); err != nil {
+				t.Fatal(err)
+			}
+			want, remoteCount := "sync_failed", "1"
+			waitFile := func(name string) {
+				t.Helper()
+				deadline := time.Now().Add(8 * time.Second)
+				for {
+					if _, err := os.Stat(filepath.Join(remote, name)); err == nil {
+						return
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("missing receiver signal", name)
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			var result object
+			if mode == "lost" {
+				want, remoteCount = "unknown", "2"
+				response := make(chan object, 1)
+				go func() { response <- j.commitText(ctx) }()
+				waitFile("attempts")
+				cancel()
+				result = <-response
+				memoryWrite(t, filepath.Join(remote, "release"), "")
+				waitFile("done")
+			} else {
+				result = j.commitText(ctx)
+			}
+			check := func(r object) {
+				t.Helper()
+				if r["result"] != changeCommitted || r["sync_status"] != want {
+					t.Error(mode, r)
+				}
+			}
+			check(result)
+			for _, kind := range []string{"feedback_status", "feedback_submit"} {
+				j.request = object{"type": kind}
+				if kind == "feedback_status" {
+					j.candidate = nil
+				} else {
+					j.candidate = &feedbackCandidate{}
+				}
+				if r := j.resolve(&store); r != nil || j.binding == "" {
+					t.Fatal(r)
+				}
+				check(j.primaryReceipt(t.Context(), "host", j.binding))
+			}
+			if dispatches != 1 || memoryGit(t, src.Root, "rev-list", "--count", "main") != "2" || memoryGit(t, remote, "rev-list", "--count", "main") != remoteCount {
+				t.Fatal("unexpected publication or transfer", dispatches)
+			}
+			b, err := os.ReadFile(filepath.Join(remote, "attempts"))
+			if mode == "before-start" {
+				if !os.IsNotExist(err) {
+					t.Fatal("unexpected receiver")
+				}
+			} else if err != nil || strings.TrimSpace(string(b)) != "received" {
+				t.Fatal("unexpected receiver count", err)
+			}
+		})
+	}
+}
+
 func TestFeedbackDisconnectedReceipt(t *testing.T) {
 	reg, _ := changeFixture(t)
 	done := make(chan struct{})

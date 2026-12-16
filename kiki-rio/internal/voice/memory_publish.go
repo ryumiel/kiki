@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -558,7 +559,7 @@ func (j *memoryJob) syncDirection(ctx context.Context, action, saved string) str
 	if err != nil {
 		return "origin_unavailable"
 	}
-	c := memoryCandidate{Commit: base, Base: base, Branch: s.Branch, Repository: s.repositoryKey(dest), Generation: j.generation, Grant: s.writeGrant()}
+	c := memoryCandidate{Commit: base, Base: base, Branch: s.Branch, Repository: s.repositoryKey(dest), Generation: j.generation, Grant: s.writeGrant(), TextDigest: j.textDigest}
 	if c.Commit == "" {
 		format, err := s.git(ctx, 64, "rev-parse", "--show-object-format")
 		if err != nil {
@@ -618,6 +619,9 @@ func (j *memoryJob) syncDirection(ctx context.Context, action, saved string) str
 		return "local_ahead"
 	}
 	if _, err := c.transport(ctx, s, dest, 2048, "push", "--no-follow-tags", "--recurse-submodules=no", "--", dest, base+":"+ref); err != nil {
+		if err == errPushUnknown {
+			return "unknown"
+		}
 		return "sync_failed"
 	}
 	return finish(base, "pushed")
@@ -686,6 +690,33 @@ func (c *memoryCandidate) pin(ctx context.Context, s *memorySource) bool {
 	return err == nil && strings.TrimSpace(string(actual)) == c.Commit
 }
 
+var errPushUnknown = errors.New("unconfirmed feedback push")
+
+type memoryPush struct {
+	start           func(func() error) error
+	feedbackRefspec string
+}
+
+// Only a started typed Feedback push needs a durable transfer receipt.
+// A failed process can follow a successful ref update. Trust an explicit
+// rejection for the requested ref, never the remote's free-form reason.
+func (p *memoryPush) failure(output []byte, fallback error) error {
+	if p == nil || p.feedbackRefspec == "" {
+		return fallback
+	}
+	for line := range strings.SplitSeq(string(output), "\n") {
+		fields := strings.SplitN(line, "\t", 3)
+		if len(fields) != 3 || fields[0] != "!" || fields[1] != p.feedbackRefspec {
+			continue
+		}
+		summary, _, _ := strings.Cut(strings.TrimSuffix(fields[2], "\r"), " (")
+		if summary == "[rejected]" || summary == "[remote rejected]" {
+			return errMemory
+		}
+	}
+	return errPushUnknown
+}
+
 // Transport gets the exact expanded origin, with no mutable remote names
 // or URL rewrite rules. Only the object directory is shared with the user.
 func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest string, limit int, args ...string) ([]byte, error) {
@@ -710,7 +741,7 @@ func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest s
 		return nil, err
 	}
 	env = append(env, "GIT_DIR="+dir, "GIT_OBJECT_DIRECTORY="+filepath.Join(s.common, "objects"))
-	var dispatch func(func() error) error
+	var dispatch *memoryPush
 	if args[0] == "push" {
 		if !s.cleanCheckout(ctx, c.Base) || !c.writable(ctx, s, dest) {
 			return nil, errMemory
@@ -725,7 +756,13 @@ func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest s
 		if !s.writeBound() || !memoryObjectStore(ctx, filepath.Join(s.common, "objects")) {
 			return nil, errMemory
 		}
-		dispatch = func(start func() error) error {
+		dispatch = &memoryPush{}
+		if c.TextDigest != "" {
+			dispatch.feedbackRefspec = args[len(args)-1]
+			args = append([]string{"push", "--porcelain"}, args[1:]...)
+			env = append(env, "LC_ALL=C")
+		}
+		dispatch.start = func(start func() error) error {
 			return s.registry.commit(ctx, func() error {
 				if !s.cleanCheckout(ctx, c.Base) || !c.writable(ctx, s, dest) {
 					return errMemory
