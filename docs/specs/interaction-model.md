@@ -277,7 +277,8 @@ queued work belonging to retired requests or scopes.
 ### Shared observation cases
 
 Use these independent synthetic sequences for Rust observation tests
-and Go evaluation tests. Rust checks what survives merging and which
+and [Go evaluation tests](../../kiki-rio/internal/conditions/conditions_test.go).
+Rust checks what survives merging and which
 items lose continuity. Go applies those results and counts alert
 utterances once output is available. Unless stated otherwise, use the
 same verified scope, a 2,000 lb watch, a 300 second watch on A or a
