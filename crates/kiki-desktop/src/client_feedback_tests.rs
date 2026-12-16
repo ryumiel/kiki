@@ -233,8 +233,8 @@ fn feedback_rejected_primary_releases_only_after_definitive_status() {
     w.feedback.disconnect();
     w.feedback.attach(Some([1; 32]));
     w.feedback.available = true;
+    assert!(begin(&mut w, form("Other")).try_recv().unwrap().is_err());
     for reason in ["unavailable", "not_found"] {
-        assert!(begin(&mut w, form("Other")).try_recv().unwrap().is_err());
         let mut status = begin(&mut w, Action::Status);
         let query = frames(&w, "feedback_status").pop().unwrap();
         assert_eq!(query["intent_id"], original["intent_id"]);
@@ -248,6 +248,53 @@ fn feedback_rejected_primary_releases_only_after_definitive_status() {
     let _fresh = begin(&mut w, form("Other"));
     let next = frames(&w, "feedback_submit").pop().unwrap();
     assert_ne!(next["intent_id"], original["intent_id"]);
+}
+
+#[test]
+fn feedback_separate_form_preserves_checked_text() {
+    let (mut w, _selected) = client(false);
+    let text = || Action::Text {
+        conversation: SHARED_CONVERSATION.into(),
+        text: "Record the blank page.".into(),
+    };
+    let reconnect = |w: &mut Worker| {
+        w.feedback.disconnect();
+        w.feedback.attach(Some([1; 32]));
+        w.feedback.available = true;
+    };
+    let _lost = begin(&mut w, text());
+    let original = frames(&w, "feedback_submit").pop().unwrap();
+    reconnect(&mut w);
+    assert!(begin(&mut w, form("Other")).try_recv().unwrap().is_err());
+    let mut status = begin(&mut w, Action::Status);
+    let query = frames(&w, "feedback_status").pop().unwrap();
+    assert_eq!(query["intent_id"], original["intent_id"]);
+    assert!(begin(&mut w, form("Other")).try_recv().unwrap().is_err());
+    w.receive(json!({"type":"feedback_status_reply","request_id":query["request_id"],"result":"error","reason":"unavailable"}));
+    assert!(status.try_recv().unwrap().unwrap().uncertain);
+    reconnect(&mut w);
+    assert!(begin(&mut w, text()).try_recv().unwrap().is_err());
+    let reopened = begin(&mut w, Action::Inspect).try_recv().unwrap().unwrap();
+    assert!(reopened.uncertain && reopened.form_available);
+    let _form = begin(&mut w, form("Other"));
+    let separate = frames(&w, "feedback_submit").pop().unwrap();
+    assert_ne!(separate["intent_id"], original["intent_id"]);
+    reconnect(&mut w);
+    assert!(begin(&mut w, form("Third")).try_recv().unwrap().is_err());
+    let mut form_status = begin(&mut w, Action::Status);
+    let query = frames(&w, "feedback_status").pop().unwrap();
+    assert_eq!(query["intent_id"], separate["intent_id"]);
+    w.receive(json!({"type":"feedback_status_reply","request_id":query["request_id"],"result":"saved","record_id":SHARED_CONVERSATION,"created_at":"2026-12-12T03:04:05Z"}));
+    assert_eq!(form_status.try_recv().unwrap().unwrap().result, "saved");
+    assert!(begin(&mut w, text()).try_recv().unwrap().is_err());
+    let mut text_status = begin(&mut w, Action::Status);
+    let query = frames(&w, "feedback_status").pop().unwrap();
+    assert_eq!(query["intent_id"], original["intent_id"]);
+    w.receive(json!({"type":"feedback_status_reply","request_id":query["request_id"],"result":"committed_local","sync_status":"sync_failed"}));
+    let result = text_status.try_recv().unwrap().unwrap();
+    assert!(!result.uncertain);
+    assert_eq!(result.sync_status.as_deref(), Some("sync_failed"));
+    assert_eq!(frames(&w, "feedback_submit").len(), 2);
 }
 
 fn restart(w: &mut Worker) {
@@ -656,7 +703,10 @@ fn feedback_remote_rio() {
             });
             assert_eq!(report.result, "committed_local");
             assert!(report.record_id.is_none() && report.sync_status.is_none());
-            assert_eq!(integration.request(Action::Status).result, "committed_local");
+            assert_eq!(
+                integration.request(Action::Status).result,
+                "committed_local"
+            );
             let list = frontend.request(Action::List { cursor: None });
             assert_eq!(list.items.len(), 3);
         }
@@ -792,6 +842,9 @@ fn feedback_handoff(control: &mut BufReader<TcpStream>, drop_receipt: bool) {
     let status = observer.request(Action::VoiceStatus);
     assert_eq!(status.result, "unknown");
     assert!(status.record_id.is_none());
-    assert_eq!(observer.request(Action::List { cursor: None }).items.len(), 3);
+    assert_eq!(
+        observer.request(Action::List { cursor: None }).items.len(),
+        3
+    );
     control.get_mut().write_all(b"1").unwrap();
 }

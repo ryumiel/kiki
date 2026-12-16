@@ -50,6 +50,7 @@ pub struct FeedbackReply {
     pub next_cursor: Option<String>,
     pub sync_status: Option<String>,
     pub uncertain: bool,
+    pub form_available: bool,
     pub status_check: bool,
     pub voice: Option<String>,
     pub voice_record: Option<String>,

@@ -992,6 +992,38 @@ func TestFeedbackBoundReceiptDuringSync(t *testing.T) {
 	}
 }
 
+func TestFeedbackUnreadableJournal(t *testing.T) {
+	reg, _ := changeFixture(t)
+	p, key := primaryTextPeer(t, reg), newConversationID()
+	src := reg.Sources[0]
+	path := filepath.Join(src.common, pendingName+".lock")
+	db, err := src.lockRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, path, "not a readable journal")
+	if got := primaryTextSubmit(p, key, 2); got["reason"] != "unavailable" {
+		t.Error(got)
+	}
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p.send(object{"type": "feedback_status", "request_id": 3, "intent_id": key})
+	if got := readBaseFixture(p, "feedback_status_reply"); got["reason"] != "unavailable" {
+		t.Error(got)
+	}
+	if got := primaryTextSubmit(p, key, 4); got["reason"] != "unavailable" || memoryGit(t, src.Root, "rev-list", "--count", "main") != "1" {
+		t.Fatal(got)
+	}
+}
+
 func TestFeedbackDisconnectedReceipt(t *testing.T) {
 	reg, _ := changeFixture(t)
 	done := make(chan struct{})

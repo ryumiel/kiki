@@ -27,6 +27,7 @@ const ready: FeedbackReply = {
   next_cursor: null,
   sync_status: null,
   uncertain: false,
+  form_available: true,
   status_check: false,
   voice: null,
   voice_record: null,
@@ -118,13 +119,35 @@ it.each([
 });
 it("checks an uncertain operation without replaying its contents", async () => {
   api
-    .mockResolvedValueOnce({ ...ready, uncertain: true })
+    .mockResolvedValueOnce({ ...ready, uncertain: true, form_available: false })
     .mockResolvedValue({ ...ready, result: "saved", record_id: "original" });
   open("Frontend");
   fireEvent.click(await screen.findByText("Check submission status"));
   await screen.findByText(/Saved on Rio · original/);
   expect(api).toHaveBeenLastCalledWith("Status", "epoch-A");
 });
+it("reopens a separate form while preserving the checked text request", async () => {
+  const checked = { ...ready, uncertain: true, form_available: true };
+  api.mockImplementation(async (action) => {
+    if (action === "Inspect") return checked;
+    if (action === "Status") return { ...ready, result: "committed_local" };
+    return { ...checked, result: "saved", record_id: "separate" };
+  });
+  open("Frontend");
+  const title = await screen.findByLabelText("Title");
+  expect(title.matches(":disabled")).toBe(false);
+  expect(screen.getByLabelText("Message").matches(":disabled")).toBe(true);
+  fireEvent.change(title, { target: { value: "Other" } });
+  fireEvent.change(screen.getByLabelText("What happened?"), {
+    target: { value: "A different issue" },
+  });
+  fireEvent.click(screen.getByText("Submit to Rio"));
+  await screen.findByText(/Saved on Rio · separate/);
+  fireEvent.click(screen.getByText("Check submission status"));
+  await screen.findByText("Saved locally in Primary.");
+  expect(api.mock.calls.filter(([a]) => typeof a === "object")).toHaveLength(1);
+});
+
 it("keeps an ambiguous form locked until status confirms its original", async () => {
   api.mockImplementation(async (action) => {
     if (action === "Inspect") return ready;
@@ -135,6 +158,7 @@ it("keeps an ambiguous form locked until status confirms its original", async ()
       result: "error",
       reason: "unavailable",
       uncertain: true,
+      form_available: false,
     };
   });
   open("Integration");

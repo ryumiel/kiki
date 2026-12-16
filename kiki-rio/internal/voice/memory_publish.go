@@ -193,6 +193,11 @@ func (j *memoryJob) applyEdit(ctx context.Context, e memoryEdit) string {
 	s := j.source
 	db, err := s.lockRecovery()
 	if err != nil {
+		// Contention is a known pre-staging exit for a fresh worker.
+		// Other open failures can conceal an unreadable journal.
+		if err != bolt.ErrTimeout {
+			j.noCandidate = false
+		}
 		return changeHeld
 	}
 	defer db.Close()

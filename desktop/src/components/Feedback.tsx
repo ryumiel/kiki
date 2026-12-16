@@ -103,12 +103,25 @@ function Outbox({ state }: { state: FeedbackReply }) {
       const result = await rioFeedback(action, connection);
       if (result.connection !== connection)
         throw new Error("Rio connection changed.");
-      if (typeof action === "object" && result.uncertain) {
+      if (
+        typeof action === "object" &&
+        result.uncertain &&
+        !result.form_available
+      ) {
         if ("Submit" in action) setPending("form");
         if ("Text" in action) setPending("text");
       }
-      if (action === "Status" && !result.uncertain) setPending(undefined);
-      if (result.result === "error" && result.uncertain)
+      if (action === "Status" && (!result.uncertain || result.form_available))
+        setPending(undefined);
+      if (
+        result.result === "error" &&
+        result.uncertain &&
+        result.form_available
+      )
+        setError(
+          "The earlier message is still unconfirmed. Check its status again or use the form for a separate report.",
+        );
+      else if (result.result === "error" && result.uncertain)
         setError(
           "Save not confirmed. Check submission status on this Rio first. If no model is available and no report was saved, use the form.",
         );
@@ -129,7 +142,7 @@ function Outbox({ state }: { state: FeedbackReply }) {
                 ? "Saved locally in Primary. Sync was skipped."
                 : "Saved locally in Primary. Sync failed. Request sync separately.";
         setNotice(notice);
-        if (action === "Status" && pending === "text") setText("");
+        if (action === "Status") setText("");
       } else if (result.result === "saved" && result.record_id) {
         setNotice(`Saved on Rio · ${result.record_id}`);
         if (action === "Status" && pending === "text") setText("");
@@ -245,7 +258,13 @@ function Outbox({ state }: { state: FeedbackReply }) {
           Check submission status
         </button>
       )}
-      <fieldset disabled={busy || state.uncertain || !!pending}>
+      {state.uncertain && state.form_available && (
+        <p>
+          Check the earlier message before sending another. The form is
+          available for a separate report.
+        </p>
+      )}
+      <fieldset disabled={busy || !state.form_available || !!pending}>
         <legend>Report a problem</legend>
         {field("title", "Title")}
         {field("observation", "What happened?", true)}
@@ -288,13 +307,14 @@ function Outbox({ state }: { state: FeedbackReply }) {
           <label>
             Message
             <textarea
+              disabled={state.uncertain}
               value={text}
               onChange={(event) => setText(event.target.value)}
             />
           </label>
           <button
             type="button"
-            disabled={!text.trim()}
+            disabled={state.uncertain || !text.trim()}
             onClick={() =>
               void run({ Text: { conversation: state.conversation, text } })
             }

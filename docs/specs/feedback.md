@@ -87,6 +87,12 @@ user to submit. Never convert chat into a form. For an explicit text request,
 show local success only for `committed_local`. Show any requested sync
 outcome separately. After a failed transfer, ask for sync alone by voice.
 Use **Check submission status** to recover a lost text receipt.
+If that check returns `unavailable`, keep the original key for status
+on this Rio. Allow a separate, explicit form submission while the
+message remains unconfirmed. Keep new conversational submissions
+disabled. If the form also needs recovery, check the form first,
+then return to the earlier message. Never submit either request again
+as part of a status check.
 Preserve form text. Include expectations and steps only when supplied.
 Corrections are new submissions referencing an earlier record ID.
 

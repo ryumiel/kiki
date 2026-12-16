@@ -61,6 +61,10 @@ pub(super) struct Client {
     pub(super) available: bool,
     pub(super) clarification: Option<String>,
     intent: Option<String>,
+    typed: bool,
+    // A completed but inconclusive status check permits a distinct form.
+    // Keep the original key for status only. A form awaiting delivery goes first.
+    checked_text: Option<String>,
     last_saved: Option<String>,
     delivery: Option<Arc<AtomicBool>>,
     pending: Option<Exchange>,
@@ -113,7 +117,7 @@ impl Client {
         }
     }
 
-    fn uncertain(&self) -> bool {
+    fn awaiting_receipt(&self) -> bool {
         self.intent.is_some()
             || self
                 .delivery
@@ -131,7 +135,8 @@ impl Client {
                 "unsupported"
             }
             .into(),
-            uncertain: self.available && self.uncertain(),
+            uncertain: self.available && (self.awaiting_receipt() || self.checked_text.is_some()),
+            form_available: self.available && !self.awaiting_receipt() && self.pending.is_none(),
             voice: self.voice.clone(),
             voice_record: self.voice_record.clone(),
             status_check: self.available && self.last_saved.is_some(),
@@ -274,6 +279,7 @@ impl Worker {
             return;
         }
         let mut voice = None;
+        let mut resume_text = false;
         let (kind, fields) = match action {
             FeedbackDraft::Inspect => unreachable!(),
             FeedbackDraft::List { cursor } => {
@@ -288,7 +294,13 @@ impl Worker {
                 ("feedback_read", json!({"record_id": record_id}))
             }
             FeedbackDraft::Status => {
-                let Some(id) = client.intent.as_ref().or(client.last_saved.as_ref()) else {
+                resume_text = !client.awaiting_receipt() && client.checked_text.is_some();
+                let target = if resume_text {
+                    client.checked_text.as_ref()
+                } else {
+                    client.intent.as_ref().or(client.last_saved.as_ref())
+                };
+                let Some(id) = target else {
                     let _ = reply.send(Err(unavailable("Inspect the Outbox for earlier reports.")));
                     return;
                 };
@@ -331,13 +343,23 @@ impl Worker {
             }
         };
         let submission = intent_id;
-        if submission.is_some() && client.uncertain() {
+        if submission.is_some()
+            && (client.awaiting_receipt()
+                || conversation.is_some() && client.checked_text.is_some())
+        {
             let _ = reply.send(Err(unavailable("Check the previous submission first.")));
             return;
         }
         match self.issue(kind, fields, None) {
             Ok(id) => {
+                if resume_text {
+                    self.feedback.intent = self.feedback.checked_text.take();
+                    self.feedback.typed = true;
+                    self.feedback.last_saved = None;
+                    self.feedback.delivery = None;
+                }
                 if submission.is_some() {
+                    self.feedback.typed = conversation.is_some();
                     self.feedback.last_saved = None;
                     self.feedback.delivery = None;
                     self.feedback.intent = submission;
@@ -417,6 +439,19 @@ impl Worker {
                     }
                 }
                 "pending" => (),
+                "error"
+                    if exchange.kind == "feedback_status"
+                        && frame["reason"] == "unavailable"
+                        && self.feedback.typed
+                        && self.feedback.awaiting_receipt() =>
+                {
+                    self.feedback.checked_text = self
+                        .feedback
+                        .intent
+                        .take()
+                        .or_else(|| self.feedback.last_saved.take());
+                    self.feedback.delivery = None;
+                }
                 // Rio sealed this intent before staging a Primary candidate.
                 "error" if exchange.kind == "feedback_status" && frame["reason"] == "not_found" => {
                     self.feedback.intent = None;
@@ -431,7 +466,8 @@ impl Worker {
         }
         let mut view = self.feedback.view(exchange.epoch, self.endpoint.label());
         if matches!(result.as_str(), "saved" | "committed_local") && !voice_lookup {
-            view.uncertain = false;
+            view.uncertain = self.feedback.checked_text.is_some();
+            view.form_available = true;
         }
         view.result = result;
         view.sync_status = text(&frame, "sync_status");
