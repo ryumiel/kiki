@@ -139,6 +139,7 @@ func TestMemoryPendingIndependentEdit(t *testing.T) {
 	for _, kind := range []string{"symlink", "worktree"} {
 		for _, first := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/primaryFirst=%t", kind, first), func(t *testing.T) {
+				t.Parallel()
 				a := memoryStation(t, "notes", "original")
 				a.Kind, a.Permission = "git", "read_write"
 				head := memoryGit(t, a.Root, "rev-parse", "HEAD")
@@ -615,6 +616,7 @@ func TestMemoryAliasWarning(t *testing.T) {
 func TestMemoryPendingCheckoutChange(t *testing.T) {
 	for _, change := range []string{"head", "switch", "pointer", "withdrawal", "reconciled"} {
 		t.Run(change, func(t *testing.T) {
+			t.Parallel()
 			p := primaryFixture(t)
 			p.Permission = "read_write"
 			root := t.TempDir()
@@ -708,6 +710,7 @@ func TestMemorySharedCommitLock(t *testing.T) {
 func TestMemoryPinnedRootIdentity(t *testing.T) {
 	for _, kind := range []string{"direct", "alias", "symlink-back"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 			a, b := primaryFixture(t), primaryFixture(t)
 			root := a.Root
 			if kind == "alias" {
