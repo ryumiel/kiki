@@ -682,16 +682,15 @@ In the [World Model exchange](../ipc/rio-voice-v3.md#world-model-exchange),
 the Activity defines meaning, units, scope, freshness criteria and limits.
 Core qualifies sources and computes domain values. Integration carries the
 allowed subset on its verified publication. Rio indexes that subset once
-and stores altitude, mission time, fuel, destinations and warnings. The following rules govern future
-consumer cutovers. Registration alone exposes no field name, description or value
-to the model.
+and stores altitude, mission time, fuel, destinations and warnings.
+Registration alone exposes no field name, description or value to the model.
 
 - Shared DCS turn context uses aircraft, seat, power and weight on wheels.
   At input completion copy only the latest valid candidates for the input
   channel. An explicit addressee belongs to that turn. Never reconstruct
   earlier lists, fetch on receipt or infer recipients from frequency.
-- A permitted read may use altitude, fuel, destination ETA, warnings or
-  mission time. Choose one route per request. Delegate to Core when the
+- [Mission time](../ipc/rio-voice-v3.md#mapped-query-completion) is the
+  first local read. Choose one route per request. Delegate to Core when the
   authorized local evidence cannot meet the accuracy requirement. Keep
   pending results bound to their original scope and dependencies.
 - For [condition alerts](../specs/interaction-model.md#condition-alerts),

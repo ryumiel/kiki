@@ -85,9 +85,222 @@ impl super::Publisher {
     }
 }
 
+pub(super) const QUERY: &str = "query_mission_time.";
+
+// Registration is private to the Activity. The leaf name selects the output
+// key and source names the qualified observation, never a model argument.
+pub(super) fn query_definition() -> Value {
+    let leaf = |name, kind, unit, source| {
+        json!({"name":name,"kind":kind,"unit":unit,
+        "source":source,"description":"Mission clock query sample","targeted":false})
+    };
+    let mut elapsed = leaf("elapsed", "clock", "s", ELAPSED);
+    // Unlike the general anchor the query cut suppresses no corrections.
+    elapsed["tolerance"] = json!(0);
+    json!({"name":"query_mission_time","children":[elapsed,
+        leaf("local","string","HH:MM:SS","mission.local.time"),
+        leaf("local_date","string","YYYY-MM-DD","mission.local.date"),
+        leaf("zulu","string","HH:MM:SS","mission.utc.time"),
+        leaf("zulu_date","string","YYYY-MM-DD","mission.utc.date"),
+        leaf("phase","number","s","mission.local.time"),
+        leaf("coverage","string","unitless","mission_clock")
+    ]})
+}
+
+impl super::Publisher {
+    pub(in super::super) fn capture_query(
+        &mut self,
+        clock: Option<Result<LuaSamples, &str>>,
+        validity: &Value,
+    ) {
+        if !self.mapped_clock {
+            return;
+        }
+        let token = validity["mission_clock"].as_str().unwrap_or("unproven");
+        let s = clock.and_then(Result::ok).unwrap_or_default();
+        let elapsed = s.elapsed_s.value;
+        let phase = elapsed
+            .zip(s.local_start_s.value)
+            .map(|(e, start)| (start + e).fract());
+        let values = [
+            (
+                "elapsed",
+                elapsed
+                    .map(|e| json!([e, s.rate.value]))
+                    .unwrap_or_default(),
+            ),
+            ("local", json!(s.local_time.value)),
+            ("local_date", json!(s.local_date.value)),
+            ("zulu", json!(s.utc_time.value)),
+            ("zulu_date", json!(s.utc_date.value)),
+        ];
+        let coverage = match clock {
+            None => Value::Null,
+            Some(Err("stale")) => json!("xxxxx"),
+            Some(_) => json!(values
+                .iter()
+                .map(|(_, v)| if v.is_null() { '-' } else { '+' })
+                .collect::<String>()),
+        };
+        for (name, value) in values
+            .into_iter()
+            .chain([("phase", json!(phase)), ("coverage", coverage)])
+        {
+            self.observe(
+                (format!("{QUERY}{name}"), None),
+                Some((value, s.elapsed_s.observed_at_ms, token.into())),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) fn replay_queries(
+    runtime: &crate::runtime::CoreRuntime,
+    send: &mut impl FnMut(Value),
+    read: &mut impl FnMut() -> Value,
+) {
+    use super::{PublicationRef, Publisher};
+    use chrono::Datelike;
+    use kiki_api::world_model::{MissionClockInput, WorldModel};
+    use std::time::{Duration, Instant};
+
+    let cases: Vec<Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../test-data/core-query-clock.json"
+    )))
+    .unwrap();
+    let request = json!({"capability_id":"query_mission_time","read_only":true,"arguments":{}});
+    let reference = PublicationRef {
+        provider: "p".into(),
+        publication: "1".into(),
+    };
+    let midnight = [1800.,12600.].map(|elapsed|json!({"elapsed":elapsed,"date":"2024-12-31","local_start":84600,"offset":10800,"rate":1.0}));
+    for row in cases.into_iter().chain(midnight) {
+        let mut world = WorldModel::default();
+        world.producer_context_enabled = true;
+        world.context.active("mission", Some("seat"));
+        let mut lua = kiki_core::context_v2::LuaSnapshot::default();
+        if row["expired"] == true {
+            lua.updated_at = Some(Instant::now() - Duration::from_secs(30));
+        }
+        world.update_from_associated_lua_with_clock(
+            &lua,
+            MissionClockInput {
+                elapsed_s: row["elapsed"]
+                    .as_f64()
+                    .or_else(|| (row["expired"] == true).then_some(1.)),
+                local_start_s: row["local_start"].as_f64(),
+                start_date: row["date"].as_str().map(|s| {
+                    let d = s.parse::<chrono::NaiveDate>().unwrap();
+                    (d.year(), d.month(), d.day())
+                }),
+                local_minus_utc_s: row["offset"].as_i64().map(|v| v as i32),
+                rate: row["rate"].as_f64(),
+            },
+        );
+        let direct = crate::core_tools::run_read(runtime, &world, &request).unwrap();
+        if let Some(expected) = row.get("result") {
+            assert_eq!(&direct, expected);
+        }
+        let validity = serde_json::to_value(world.context_snapshot().observation_validity).unwrap();
+        let mut publisher = Publisher::new("r".into(), Some(10.)).unwrap();
+        publisher.mapped_clock = true;
+        publisher.capture_query(Some(world.query_clock_sample()), &validity);
+        let frame = publisher
+            .flush(&reference, Instant::now())
+            .unwrap()
+            .unwrap();
+        send(json!({"type":"clock_case","direct":direct,
+                    "rows":frame["rows"],"proof":validity["mission_clock"]}));
+        let call = read();
+        assert_eq!(call["type"], "core_relay_invoke");
+        let delegated = crate::core_tools::run_read(runtime, &world, &call).unwrap();
+        send(json!({"type":"clock_answer","call_id":call["call_id"],"result":delegated}));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use kiki_api::world_model::{MissionClockInput, WorldModel};
+    #[test]
+    fn query_cut_matches_rio_fixture_and_updates_atomically() {
+        use super::super::{PublicationRef, Publisher};
+        use serde_json::{json, Value};
+        use std::time::{Duration, Instant};
+        let cases: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../contracts/fixtures/rio-shared-conversation-v1.json"
+        )))
+        .unwrap();
+        let case = |id: &str| {
+            cases["wire_cases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap()["message"]
+                .clone()
+        };
+        assert_eq!(
+            super::query_definition(),
+            case("clock_query_definition")["world_model"]["fields"][0]
+        );
+        let mut publisher = Publisher::new("r".into(), Some(10.)).unwrap();
+        publisher.mapped_clock = true;
+        let reference = PublicationRef {
+            provider: "p".into(),
+            publication: "1".into(),
+        };
+        let now = Instant::now();
+        let mut world = WorldModel::default();
+        let proof = json!({"mission_clock":"clock-v1"});
+        for i in 0..2 {
+            world.observe_mission_clock(None, Some(2. + f64::from(i)));
+            publisher.capture_query(Some(world.query_clock_sample()), &proof);
+            let at = now + Duration::from_secs(i as u64);
+            let frame = publisher.flush(&reference, at).unwrap().unwrap();
+            publisher.submitted(&frame, at);
+            let mut rows = case("clock_query_snapshot")["rows"].clone();
+            rows[1][2][0] = json!(2. + f64::from(i));
+            assert_eq!(frame["rows"], rows);
+        }
+    }
+
+    #[test]
+    fn query_cut_corrects_identical_moving_values_at_a_new_instant() {
+        use super::super::{PublicationRef, Publisher};
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+        let reference = PublicationRef {
+            provider: "p".into(),
+            publication: "1".into(),
+        };
+        for rate in [Some(0.), None, Some(2.)] {
+            let mut publisher = Publisher::new("r".into(), Some(10.)).unwrap();
+            publisher.mapped_clock = true;
+            let mut sample = super::LuaSamples::default();
+            sample.elapsed_s.value = Some(100.);
+            sample.rate.value = rate;
+            let start = Instant::now();
+            for (step, ms) in [0, 0, 1000, 2000, 3000, 3000].into_iter().enumerate() {
+                sample.elapsed_s.observed_at_ms = ms;
+                publisher.capture_query(Some(Ok(sample)), &json!({"mission_clock":"same"}));
+                let at = start + Duration::from_secs(step as u64);
+                let frame = publisher.flush(&reference, at).unwrap();
+                if matches!(step, 0 | 2..=4) {
+                    let frame = frame.expect("fresh capture must replace the query cut");
+                    let rows = frame["rows"].as_array().unwrap();
+                    assert_eq!(rows.len(), 7);
+                    assert!(rows.iter().all(|row| row[3] == ms));
+                    publisher.submitted(&frame, at);
+                } else {
+                    assert!(frame.is_none());
+                }
+            }
+        }
+    }
+
     #[test]
     fn calendar_only_changes_do_not_publish_a_clock_anchor() {
         use super::super::{PublicationRef, Publisher};

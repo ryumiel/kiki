@@ -114,6 +114,7 @@ type providerAction struct {
 	route             realtimeTurnRoute
 	tool              *calls.Call
 	toolResult        object
+	admitClockResult  func(func() bool) bool
 	dcsResultSequence uint8
 	clockTool         object
 	clockResult       *realtimeToolReply

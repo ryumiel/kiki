@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
@@ -206,6 +207,10 @@ func (g *relayCreateGate) configure(c *serviceConfig) {
 }
 
 func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...string) {
+	testClockActivity(t, tool, nil, readRetirement...)
+}
+
+func testClockActivity(t *testing.T, tool string, sample object, readRetirement ...string) {
 	registered := tool == "registered_mission_clock"
 	if registered {
 		tool = "current_mission_clock"
@@ -221,8 +226,17 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	if guided {
 		stage = ""
 	}
-	observed := stage == "observed_core"
-	live := observed && os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY") != ""
+	retireAttachment := stage == "mapped_local_detach"
+	revoke := stage == "mapped_local_revoke" || retireAttachment
+	supervisedClock := stage == "mapped_local_supervised" || stage == "mapped_gap_supervised"
+	var grantRetired, armed atomic.Bool
+	writeDone := make(chan struct{}, 1)
+	mapped := strings.HasPrefix(stage, "mapped_")
+	grok := strings.HasSuffix(stage, "_grok")
+	local := strings.HasPrefix(stage, "mapped_local")
+	withSnapshot := local || stage == "mapped_unmapped" || stage == "mapped_uncertain_midnight"
+	observed := stage == "observed_core" || mapped
+	live := !mapped && observed && os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY") != ""
 	supervisedReceipt := stage == "supervised_receipt"
 	if supervisedReceipt {
 		stage = ""
@@ -232,31 +246,52 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	t.Cleanup(releaseWriter)
 	retired, completion, lateTerminal := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
 	var transport realtimeTestTransport
+	transport.ownedProvider = supervisedClock
 	var gate *relayCreateGate
 	if stage == "outage_before_audio" || stage == "mission_end_with_queued_audio" {
 		gate = &relayCreateGate{entered: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{})}
 		gate.releaseWriter = sync.OnceFunc(func() { close(gate.release) })
 		transport.wrapSocket = gate.wrap
 	}
-	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
+	wrap := func(ln net.Listener) net.Listener {
 		if stage == "mission_end_with_queued_audio" {
 			ln = &firstWriteListener{Listener: ln, entered: writerEntered, release: writerRelease,
 				match: func(frame []byte) bool {
 					return bytes.Contains(frame, []byte(`"type":"status"`)) && bytes.Contains(frame, []byte(`"reason":"output_active"`))
 				}}
 		}
-		if supervisedReceipt {
+		if supervisedReceipt || supervisedClock {
 			return supervisedRelayFixtureListener{Listener: ln, ctx: t.Context()}
 		}
 		capabilities := &capabilityFixtureListener{Listener: ln}
+		if revoke {
+			return clockGrantListener{capabilities, &grantRetired, retireAttachment}
+		}
 		if tool == savedProgramToolName {
 			return savedProgramSettingsListener{capabilities, false}
 		}
 		return capabilities
-	}, nil, func(c *serviceConfig) {
+	}
+	configure := func(c *serviceConfig) {
 		c.clientPolicy = live
 		if revokeGuide {
 			instructionWriteFence(t, c, dispatchedGuide)
+		}
+		if local || stage == "mapped_uncertain_midnight" {
+			// Replay the same capture and invocation instant. Only uncertainty changes.
+			var uncertainty time.Duration
+			if stage == "mapped_uncertain_midnight" {
+				uncertainty = time.Millisecond
+			}
+			observed := time.Now()
+			var at uint64
+			if sample != nil {
+				at = uint64(sample["rows"].([]any)[0].([]any)[3].(float64))
+			}
+			c.mapMissionClock = func(scope worldmodel.Scope) missionClockReader {
+				mapping := &worldmodel.ClockMapping{Scope: scope, AtMS: at, Observed: observed, Uncertainty: uncertainty}
+				return func() (time.Time, *worldmodel.ClockMapping) { return observed, mapping }
+			}
 		}
 		if gate != nil {
 			gate.configure(c)
@@ -287,12 +322,33 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 				}
 			}
 		}
-		if !supervisedReceipt {
+		if revoke {
+			c.beforeProviderWrite = func(_ context.Context, id providerActionID) bool {
+				if id.kind == providerCreate && armed.Load() {
+					grantRetired.Store(true)
+				}
+				return true
+			}
+			c.afterProviderWrite = func(id providerActionID, _ bool) {
+				if id.kind == providerCreate && grantRetired.Load() {
+					select {
+					case writeDone <- struct{}{}:
+					default:
+					}
+				}
+			}
+		} else if !supervisedReceipt && !supervisedClock {
 			c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
 				return coreRelayGrant{coreRef: fixtureCoreRef, name: "Isolated Core"}, e.device == ([16]byte{1})
 			}
 		}
-	}, transport)
+	}
+	var f *realtimeFixture
+	if grok {
+		f = newGrokFixtureWithListener(t, configure, nil, wrap, nil)
+	} else {
+		f = newRealtimeTransportFixture(t, wrap, nil, configure, transport)
+	}
 	if gate != nil {
 		defer gate.releaseWriter()
 	}
@@ -309,6 +365,9 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	features := []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature}
 	if live {
 		features = append(features, clientActivityFeature, coreActivityFeature, coreRelayNoticeFeature, coreRelayRecordsFeature, baseDefinitionFeature)
+	}
+	if mapped {
+		features = append(features, clientActivityFeature, coreActivityFeature, worldFeature)
 	}
 	if registered {
 		features = append(features, clientActivityFeature, coreActivityFeature)
@@ -378,6 +437,25 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	}
 	definition := object{"activity_id": "dcs", "definition_revision": fixtureCoreRef,
 		"instructions": "DCS profile. Use the registered fixture clock. If the ownship source is unavailable, report that the readings are unavailable."}
+	var snapshot object
+	if mapped {
+		reg, snap := clockFixture(t)
+		snapshot = snap
+		if sample != nil {
+			replay.Clock = sample["direct"].(object)
+			snapshot["rows"] = sample["rows"]
+			publish["observation_validity"].(object)["mission_clock"] = sample["proof"]
+		}
+		definition["execution_profile"] = coreRelayFeature
+		definition["instructions"] = "DCS profile. Request a fresh mission clock query."
+		publish["activity_definition"] = definition
+		for _, raw := range publish["capabilities"].([]any) {
+			delete(raw.(object), "purpose")
+		}
+		if !strings.HasPrefix(stage, "mapped_baseline") {
+			publish["world_model"] = reg["world_model"]
+		}
+	}
 	if registered {
 		p.send(publish)
 		if reply := p.read("core_relay_publish_reply"); reply["result"] != "invalid" {
@@ -394,6 +472,11 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	publication := p.read("core_relay_publish_reply")
 	if publication["result"] != "ok" {
 		t.Fatal(publication)
+	}
+	if withSnapshot {
+		snapshot["definition_revision"] = definition["definition_revision"]
+		snapshot["provider_id"], snapshot["publication_id"] = publication["provider_id"], publication["publication_id"]
+		p.send(snapshot)
 	}
 	if live {
 		core.send(publication)
@@ -460,7 +543,12 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	}
 	pcm := testPCM(12, 9)
 	sendTurn(p, op, 6, 1, pcm)
-	if stage == "registered_no_mission" {
+	var response object
+	if grok {
+		f.wsCommand("input_audio_buffer.append")
+		response = f.wsCommand("session.update")["session"].(object)
+		f.wsCommand("input_audio_buffer.commit")
+	} else if stage == "registered_no_mission" {
 		f.wsCommand("input_audio_buffer.append")
 		update := f.wsCommand("conversation.item.create")["item"].(object)
 		text := update["content"].([]any)[0].(object)["text"]
@@ -482,7 +570,9 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		fixtureReadUntil(p, "activity_state", nil)
 		return
 	}
-	response := f.wsCommand("response.create")["response"].(object)
+	if !grok {
+		response = f.wsCommand("response.create")["response"].(object)
+	}
 	if stage == "registered_withdrawal" || stage == "registered_no_mission" {
 		instructions := response["instructions"].(string)
 		tools := response["tools"].([]any)
@@ -540,6 +630,10 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		if !strings.Contains(instructions, "Inert owner profile") || !strings.Contains(instructions, "Inert owner style") || strings.Contains(instructions, "DCS profile") {
 			t.Fatal("wrong module preference source")
 		}
+	} else if grok {
+		if len(tools) != 16 {
+			t.Fatalf("Grok offered %d activity and device tools", len(tools))
+		}
 	} else if len(tools) != wantTools || !slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == "execute_checklist" }) ||
 		!slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == deviceClockCapability }) ||
 		slices.ContainsFunc(tools, func(t any) bool { return t.(object)["name"] == "start_fallon_drill" }) ||
@@ -554,7 +648,15 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		}
 		return
 	}
-	f.provider(responseCreated("checklist-response", response["metadata"].(object)["turn"].(string)))
+	if mapped {
+		checkClockTools(t, publish, response, snapshot, withSnapshot, local)
+	}
+	if grok {
+		f.provider(object{"type": "response.created", "response": object{"id": "checklist-response"}})
+		f.provider(object{"type": "response.function_call_arguments.done", "response_id": "checklist-response", "call_id": "builtin-call", "name": clockQuery, "arguments": "{}"})
+	} else {
+		f.provider(responseCreated("checklist-response", response["metadata"].(object)["turn"].(string)))
+	}
 	p.reply(7)
 	if tool == savedProgramToolName {
 		if !slices.ContainsFunc(tools, func(tool any) bool { return tool.(object)["name"] == savedProgramToolName }) {
@@ -612,11 +714,26 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		if tool == "end_rio_activity" {
 			args = `{"activity":"dcs"}`
 		}
+		started := time.Now()
+		armed.Store(true)
 		f.provider(object{"type": "response.done", "response": object{"id": "checklist-response", "status": "completed", "output": []object{
 			{"type": "function_call", "status": "completed", "id": "builtin-item", "call_id": "builtin-call",
 				"name": name, "arguments": args},
 		}}})
-		if clockRead {
+		if revoke {
+			select {
+			case <-writeDone:
+			case <-time.After(2 * time.Second):
+				t.Fatal("writer did not reach result")
+			}
+			select {
+			case out := <-f.commands:
+				t.Fatalf("retired read reached provider: %v", out)
+			case <-time.After(100 * time.Millisecond):
+			}
+			return
+		}
+		if clockRead && !local {
 			call := fixtureReadUntil(p, "core_relay_invoke", nil)
 			expectedID := "fixture-clock"
 			if observed {
@@ -628,6 +745,16 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			output := object{"status": "partial", "data": object{"elapsed": 3661.0}}
 			if observed {
 				output = replay.Clock
+				if sample != nil {
+					source := sample["peer"].(peer)
+					source.t = t
+					source.send(call)
+					answer := source.read("clock_answer")
+					if answer["call_id"] != call["call_id"] {
+						t.Fatal(answer)
+					}
+					output = answer["result"].(object)
+				}
 			}
 			if !live {
 				if observed {
@@ -661,6 +788,9 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 				t.Fatal(state)
 			}
 		}
+		if grok {
+			f.wsCommand("session.update")
+		}
 		item := f.wsCommand("conversation.item.create")["item"].(object)
 		var result object
 		if item["call_id"] != "builtin-call" || json.Unmarshal([]byte(item["output"].(string)), &result) != nil {
@@ -672,8 +802,21 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			if observed {
 				elapsed = 2.0
 			}
-			if data, ok := result["data"].(object); !ok || data["status"] != "partial" || data["data"].(object)["elapsed"] != elapsed {
+			if sample == nil {
+				if data, ok := result["data"].(object); !ok || data["status"] != "partial" || data["data"].(object)["elapsed"] != elapsed {
+					t.Fatal(result)
+				}
+			} else if !reflect.DeepEqual(result["data"], sample["direct"]) {
 				t.Fatal(result)
+			}
+			if mapped {
+				t.Logf("validated result %d bytes after %v", len(item["output"].(string)), time.Since(started))
+				if !reflect.DeepEqual(result["data"], replay.Clock) || result["intent"] != clockQuery {
+					t.Fatal(result)
+				}
+				if grok || !local || sample != nil || supervisedClock {
+					return
+				}
 			}
 			id, ok := item["id"].(string)
 			if !ok || id == "" {
@@ -694,7 +837,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 				end["request_id"] = 22
 				end["previous_publication_id"] = publication["publication_id"]
 			}
-			if registered {
+			if registered || mapped {
 				end["activity_definition"] = definition
 			}
 			p.send(end)

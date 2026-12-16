@@ -19,6 +19,7 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/general"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 )
 
 const (
@@ -99,6 +100,7 @@ type serviceConfig struct {
 	relayPayload             relayPayloadPolicy
 	application              func(*voiceOperation) OperationApplication
 	coreRelayGrant           func(capabilityEnrollment) (coreRelayGrant, bool)
+	mapMissionClock          func(worldmodel.Scope) missionClockReader
 }
 
 // Lifecycle coordinates managed attachment admission with the host Stop fence.

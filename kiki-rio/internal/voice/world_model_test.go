@@ -107,7 +107,9 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string, 
 		t.Fatal(reply)
 	}
 	def, _ := decodeDefinition(pub.data["activity_definition"].(object), 8192)
-	r := &attachedCoreRelay{world: worldmodel.New(worldmodel.Scope{Provider: provider, Publication: state.current.id, Revision: def.revision}, pub.world), state: state, definition: def, available: true}
+	scope := worldmodel.Scope{Provider: provider, Publication: state.current.id, Revision: def.revision,
+		Instance: state.current.instance, Activity: def.id, Context: pub.data["context_scope_id"].(string)}
+	r := &attachedCoreRelay{world: worldmodel.New(scope, pub.world), state: state, definition: def, available: true, scope: scope.Context, validity: relayObservationValidity(pub.data["observation_validity"])}
 	p := &voiceAttachment{coreRelay: r, attachment: &attachment{activityFeatures: []string{worldFeature}}}
 	s := &voiceService{}
 	if _, ok := r.world.Read(0); ok {
@@ -261,6 +263,22 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string, 
 	origin := time.Unix(12345, 0)
 	receipt := origin.Add(600 * time.Millisecond)
 	mapping := worldmodel.ClockMapping{Scope: before.Scope, AtMS: row.AtMS, Observed: origin, Uncertainty: 0}
+	// Verify the actual mapping, assessment and proof emitted by Rust.
+	var descriptor object
+	for _, raw := range pub.data["capabilities"].([]any) {
+		if d := raw.(object); d["id"] == clockQuery {
+			descriptor = d
+		}
+	}
+	output := r.localClock(descriptor, receipt, &mapping, 1)
+	proof, valid := decodeRelayProof(output["observation"])
+	if !valid || !proof.matches(*r.admission(), r.validity) {
+		t.Fatalf("native clock proof: %v", output)
+	}
+	data := output["data"].(object)["data"].(object)
+	if data["elapsed"] != 3601.2 || data["local"] != "00:30:01" || data["local_date"] != "2025-01-01" || data["zulu"] != "21:30:01" || data["zulu_date"] != "2024-12-31" {
+		t.Fatal(data)
+	}
 	reader := func() worldmodel.Projection { return r.world.ReadClock(elapsed, receipt, &mapping) }
 	// Independent readers on the same store must not advance each other's anchor.
 	other := make(chan worldmodel.Projection, 1)
@@ -270,6 +288,9 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string, 
 		t.Fatal(a, b)
 	}
 	mapping.Uncertainty = 600 * time.Millisecond
+	if r.localClock(descriptor, receipt, &mapping, 1) != nil {
+		t.Fatal("accepted 1.2 seconds of timing error")
+	}
 	if delayed := reader(); delayed.Usable || !delayed.Bounded || delayed.ErrorBound != 2.2 {
 		t.Fatal(delayed)
 	}

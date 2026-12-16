@@ -39,7 +39,11 @@ func (proof *relayProofNode) matches(binding relayAdmission, validity map[string
 }
 
 type attachedCoreRelay struct {
-	world                   *worldmodel.Store
+	source net.Conn
+	world  *worldmodel.Store
+	// Only a trusted monotonic mapping can enable projection. Live sockets
+	// currently provide none. Receipt time is not an observation instant.
+	clockMapping            missionClockReader
 	conditionDefinition     *worldmodel.Definition
 	conditionDirty          bool
 	payload                 relayPayloadPolicy
@@ -170,7 +174,7 @@ func (s *voiceService) admitCoreRelay(p *voiceAttachment) {
 			s.detachCoreRelay(other)
 		}
 	}
-	relay := &attachedCoreRelay{payload: s.config.relayPayload, grant: grant, binding: binding, calls: make(map[coreRelayCallRef]relayCompletion), revoked: revoked, admit: admit, retired: retired}
+	relay := &attachedCoreRelay{source: p.conn, payload: s.config.relayPayload, grant: grant, binding: binding, calls: make(map[coreRelayCallRef]relayCompletion), revoked: revoked, admit: admit, retired: retired}
 	relay.state = newCoreRelayState(newConversationID(), func(settlement coreRelaySettlement) {
 		result := "rejected"
 		if settlement.unknown {
@@ -300,6 +304,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		if status == coreRelayAccepted {
 			relay.world.Retire()
 			relay.world = nil
+			relay.clockMapping = nil
 			relay.conditionDefinition = nil
 			relay.receipt = nil
 			if !hasDefinition {
@@ -315,10 +320,14 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			relay.moduleTools = mergeRelayModuleCapabilities(&relay.capabilities, moduleTools)
 			relay.scope = m["context_scope_id"].(string)
 			if c.world != nil {
+				scope := worldmodel.Scope{Provider: relay.state.provider, Instance: relay.state.current.instance, Activity: relay.definition.id, Context: relay.scope, Revision: relay.definition.revision, Publication: id}
+				relay.world = worldmodel.New(scope, c.world)
+				if s.config.mapMissionClock != nil {
+					relay.clockMapping = s.config.mapMissionClock(scope)
+				}
 				if activity == "dcs" && hasDefinition && supportsConditions(c.world) {
 					relay.conditionDefinition = c.world
 				}
-				relay.world = worldmodel.New(worldmodel.Scope{Provider: relay.state.provider, Instance: relay.state.current.instance, Activity: relay.definition.id, Context: relay.scope, Revision: relay.definition.revision, Publication: id}, c.world)
 			}
 			relay.available = m["availability"] == "available"
 			relay.transition = relayWireID(m["transition_revision"])
@@ -507,6 +516,20 @@ func (s *voiceService) invokeSelectedCore(bound *attachedCoreRelay, publication 
 				valid := primitive && validCapabilityArguments(shape, args) ||
 					!primitive && validCoreArguments(shape, args)
 				if tool["name"] == name && descriptor["readOnly"] == readOnly && valid {
+					if readOnly && descriptor["id"] == clockQuery && len(args) == 0 && (s.generation == nil || !s.generation.publishedActionSettled) {
+						var now time.Time
+						var mapping *worldmodel.ClockMapping
+						if relay.clockMapping != nil {
+							now, mapping = relay.clockMapping()
+						}
+						if output := relay.localClock(descriptor, now, mapping, 1); output != nil {
+							if !p.relayAccess() {
+								return false
+							}
+							finish("executed", output)
+							return true
+						}
+					}
 					return s.queueCoreRelay(p, relay, descriptor["id"].(string), args, readOnly, finish)
 				}
 			}
@@ -615,6 +638,10 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 		if !g.origin.capabilityAccess() || (routeByName && !s.deviceReadDestination(g, registered.device)) || !s.invokeCapability(capabilitySelection{registered.device, registered.descriptor}, s.shared.ID(), s.state.id, args, finish) {
 			finish("rejected", nil)
 		}
+		return
+	}
+	if registered.descriptor["id"] == clockQuery && (s.generation != g || s.operation != op || pairingRevoked(g.origin.conn)) {
+		finish("rejected", nil)
 		return
 	}
 	registeredName := registered.descriptor["tool"].(object)["name"].(string)
