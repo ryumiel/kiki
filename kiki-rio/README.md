@@ -326,6 +326,80 @@ and change registrations or edit a writable Secondary. Rio checks for
 registry replacements once a second. A replacement invalidates old results
 and may end an affected voice session.
 
+### Activity Instructions
+
+Start with a read-only Secondary in the registry named by
+`KIKI_RIO_MEMORY_SOURCES`. For a General guide, register a source without
+an Activity restriction. For example, start with this file.
+
+```json
+{
+  "sources": [
+    { "id": "manual", "kind": "git", "root": "/srv/manual", "branch": "main" }
+  ]
+}
+```
+
+Review the repository, branch and document. Run this host command to print
+the identifier for that exact target. It leaves the registry unchanged.
+
+```sh
+kiki-rio sources instruction-target manual instructions/guide.md assistant
+```
+
+Replace the placeholder below with the printed identifier. Save the complete
+registry by atomic replacement. The Secondary grants permission and Rio's
+General definition separately selects its required documents.
+
+```json
+{
+  "sources": [
+    {
+      "id": "manual", "kind": "git", "root": "/srv/manual", "branch": "main",
+      "allow_instructions": true, "instruction_targets": ["REPLACE_WITH_TARGET"]
+    }
+  ],
+  "general_instructions": [
+    { "source": "manual", "path": "instructions/guide.md", "role": "assistant" }
+  ]
+}
+```
+
+For shared DCS use a separate registration with `"activity": "dcs"`.
+Generate its target after setting the Activity. Set
+`KIKI_DCS_INSTRUCTION_REFS` on the Integration host to a JSON array such as
+`[{"source":"flight","path":"brief.md","role":"assistant"}]`.
+Leave the variable unset for no guidance. Update both processes together.
+See the [publication rules](../docs/ipc/rio-voice-v3.md#dcs-core-relay).
+
+Rio checks all required documents against the local baseline and the
+registry's combined `limits.result_bytes` budget before starting. Check the
+Rio log if a start is unavailable. A commit advance alone keeps the target
+identifier. Generate a new one after replacing a checkout, branch, source
+ID, Activity, role or path. To withdraw use, set `allow_instructions` to
+false. Remove the corresponding Activity reference to return the document
+to ordinary lookup. See [scope lifetimes](../docs/specs/rio-memory-sources.md#loading-and-replacing-instructions).
+
+Keep the registry directory writable by Rio. Rio stores current approved
+designation identifiers in `<registry>.instruction-designations.json` beside
+the registry. Keep this file with the registry across restarts. It contains
+no Markdown or grants. A revoked guide stays excluded from ordinary lookup
+until its last owner removes the reference. For DCS, republish the definition
+without that reference. Rio removes the file when no designations remain.
+If the file is unreadable or malformed, restore the matching file before
+starting Rio. A failed update cannot publish a new designation.
+
+From the repository root, run the following checks. Set
+`KIKI_TEST_CORE_REPLAY_BINARY` to the absolute path of the runtime test
+executable printed by Cargo before running Go to include Snapshot recovery.
+
+```sh
+cargo test --locked -p kiki-runtime --no-default-features --features audio-hardware --lib required_instruction_refs_never_downgrade
+go -C kiki-rio test -mod=readonly -count=1 -v ./internal/voice -run '^Test(Instructions|WorldModelNativeReplay)'
+```
+
+### Primary registration
+
 To recall long-term memories, add one entry to `sources` like this one.
 
 ```json

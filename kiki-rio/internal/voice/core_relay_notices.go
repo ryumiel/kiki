@@ -204,6 +204,7 @@ func (s *voiceService) acceptRelayNotice(p *voiceAttachment, m object) error {
 		scope.discard(event.id)
 		return nil
 	}
+	s.settleClaimedCondition()
 	if !s.operation.noticeRoom() {
 		return event.reply("full")
 	}

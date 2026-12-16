@@ -13,10 +13,11 @@ import (
 	"slices"
 )
 
-var errSourceUsage = errors.New("use sources list | add <source-json> | remove/enable/disable <id> | permission <id> read_only/read_write | create/edit/delete <id> <revision> <path> <expected-sha256-or-new>")
+var errSourceUsage = errors.New("use sources list | instruction-target <id> <path> <role> | add <source-json> | remove/enable/disable <id> | permission <id> read_only/read_write | create/edit/delete <id> <revision> <path> <expected-sha256-or-new>")
 
 // Storage binds only the selected registration for a host operation.
 type Storage interface {
+	InstructionTarget(ctx context.Context, registry *Registry, selected int, ref InstructionRef) (string, error)
 	Check(ctx context.Context, registry *Registry, selected int, overlaps bool) ([][2]string, error)
 	Edit(ctx context.Context, registry *Registry, selected int, op, path, expected string, in io.Reader) error
 }
@@ -62,6 +63,20 @@ func Manage(ctx context.Context, name string, args []string, in io.Reader, out i
 		selected = i
 		src := r.Sources[i]
 		switch args[0] {
+		case "instruction-target":
+			if len(args) != 4 || src.Kind != "git" {
+				return errSourceUsage
+			}
+			ref := InstructionRef{Source: src.ID, Path: args[2], Role: args[3]}
+			if !ref.Valid() {
+				return errSourceUsage
+			}
+			target, err := storage.InstructionTarget(ctx, r, i, ref)
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(out, target)
+			return err
 		case "create", "edit", "delete":
 			if len(args) != 5 || args[2] != r.Revision {
 				return errSourceUsage

@@ -15,6 +15,8 @@ func TestRegistrationPolicy(t *testing.T) {
 	source := fmt.Sprintf(`{"id":"notes","kind":"git","root":%q,"branch":"main"}`, root)
 	for i, bad := range []string{
 		"null", source + "," + source,
+		source[:len(source)-1] + `,"allow_instructions":false,"allow_instructions":true}`,
+		source[:len(source)-1] + `,"Instruction_targets":[]}`,
 		source[:len(source)-1] + `,"paths":["docs"]}`,
 		source[:len(source)-1] + `,"permission":"owner"}`,
 		source[:len(source)-1] + `,"Permission":"read_write"}`,

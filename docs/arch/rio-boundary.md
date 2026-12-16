@@ -105,12 +105,13 @@ for how existing files are handled.
 
 ### Activity Instruction ownership
 
-The intended [Activity Instruction rules](../specs/rio-memory-sources.md#activity-instructions)
+The [Activity Instruction rules](../specs/rio-memory-sources.md#activity-instructions)
 add role guidance at request assembly. Existing
 [General registration](../ipc/rio-voice-v3.md) still requires empty
 instructions. The Frontend continues to publish bindings and the output
 profile. Rio's internal General definition selects its documents and roles.
-This transition requires no client-supplied Markdown or wire change.
+General registration stays unchanged. Integration publishes optional DCS
+references through the [shared relay](../ipc/rio-voice-v3.md#dcs-core-relay).
 
 | Decision | Owner and boundary |
 | --- | --- |

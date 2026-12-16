@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"log"
 	"maps"
 	"net"
 	"reflect"
@@ -143,9 +144,32 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 		} else {
 			return "unavailable"
 		}
+		var selected *voiceAttachment
+		for peer := range s.peers {
+			if relay := peer.coreRelay; relay != nil && relay.binding == binding && peer.corePublicationReady() {
+				selected = peer
+				break
+			}
+		}
+		if selected == nil {
+			return "unavailable"
+		}
+		relay := selected.coreRelay
+
+		set, err := s.memory.loadInstructions(s.ctx, id, relay.definition.refs)
+		if err != nil {
+			log.Printf("cannot start %s: %v", id, err)
+			return "unavailable"
+		}
+		if !selected.corePublicationReady() || !set.valid() {
+			set.retire()
+			return "unavailable"
+		}
 		if !selection.Start(id, binding) {
+			set.retire()
 			return "already_selected"
 		}
+		s.replaceInstructions(set)
 	}
 	s.activities.unavailableClient = ""
 	s.activitySelectionChanged()
@@ -215,6 +239,9 @@ func activityStartStatus(r activityStartResult) string {
 }
 
 func (s *voiceService) activitySelectionChanged() {
+	if s.guidance != nil && s.guidance.activity != s.activities.selection.ID {
+		s.replaceInstructions(nil)
+	}
 	s.maintenance.endActivity()
 	s.expireMemoryActivity()
 	if s.operation != nil {

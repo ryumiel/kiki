@@ -34,6 +34,8 @@ const (
 )
 
 type serviceConfig struct {
+	memoryLoaded              func(*memoryRegistry)
+	observeSelectedRelay      func(*attachedCoreRelay)
 	observeMemoryResult       func(name, status string)
 	observePreamble           func(bool)
 	observeVoiceStep          func(busy, syncPending bool, maintenanceResult string)
@@ -336,12 +338,13 @@ type providerWriteBegin struct {
 }
 
 type providerWriteFailure struct {
-	op            *voiceOperation
-	id            providerActionID
-	unsent        bool
-	memoryRetired bool
-	baseRetired   bool
-	dispatch      *providerDispatch
+	op               *voiceOperation
+	id               providerActionID
+	unsent           bool
+	expiredAdmission *instructionSet
+	memoryRetired    bool
+	baseRetired      bool
+	dispatch         *providerDispatch
 }
 
 type inputLease struct {
@@ -437,6 +440,9 @@ type voiceOperation struct {
 }
 
 type generation struct {
+	outsideConversation    bool
+	announcement           bool
+	pendingReminder        *timerExpired
 	maintenanceRef         memoryReference
 	baseCallHandled        bool
 	spatialUtterance       int
@@ -487,6 +493,9 @@ type generation struct {
 }
 
 type voiceService struct {
+	guidance           *instructionSet
+	generalAdmitted    bool
+	generalVersion     *instructionSet
 	maintenance        memoryMaintenance
 	memoryConfigured   bool
 	memory             *memoryRegistry
@@ -565,6 +574,9 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 		fences: make(map[*deliveryEpoch]*voiceAttachment),
 	}
 	if registry != nil {
+		if cfg.memoryLoaded != nil {
+			cfg.memoryLoaded(registry)
+		}
 		s.launch(func() { s.watchMemory(registry) })
 	}
 	var pendingFrontend net.Conn
@@ -833,20 +845,23 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 			case maintenanceResult:
 				s.finishMaintenance(e)
 				completedMaintenance = e.status
+			case instructionPolicyObserved:
+				s.applyInstructionDenials(e.registry)
 			case *memoryRegistry:
-				if e.current() {
-					s.maintenance.stop()
-					s.memory = e
-					s.memoryScope = nil
-					if s.operation != nil && !s.operation.memoryContext.valid() {
-						s.lose()
-					}
+				if !e.current() {
+					s.applyInstructionDenials(e)
+					continue
 				}
+				s.maintenance.stop()
+				s.installMemoryRegistry(e)
 			case memoryCompletion:
 				s.finishMemory(e)
 			case dcsToolResult:
 				s.onDCSToolResult(e)
 			case providerUpdate:
+				if s.operation == e.operation && !s.acceptProviderFact(e.fact) {
+					continue
+				}
 				if s.operation == e.operation && e.operation.activityAuthorized() {
 					s.onProvider(e.fact)
 					if observe := s.config.afterProviderFact; observe != nil {
@@ -1822,6 +1837,9 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		state.prompts = nil
 		delete(s.shared.promptSets, "general")
 	}
+	if s.baseTurnApplies(p) && !s.ensureGeneralInstructions() {
+		return p.replyAndStatus(c, "not_ready", "activity_unavailable")
+	}
 	p.rejectedHealthRequests = nil
 	lifetime := s.ctx
 	if activityOwner != nil {
@@ -1994,6 +2012,17 @@ func (s *voiceService) setupFinished(e setupResult) {
 	if e.admission != nil && e.admission.Err() != nil {
 		e.err = e.admission.Err()
 	}
+	// The setup worker restores only General history. When another
+	// Activity owns admission, discard any stale restoration separately.
+	// A successfully written item still needs its deletion receipt.
+	if p, ok := e.provider.(*realtimeProvider); ok && e.err == nil && s.activities.selection.ID != "" &&
+		op.generalMemory != nil && op.memoryContext == op.generalMemory &&
+		(p.restoredConversation == "" || !op.generalMemory.valid()) {
+		if p.restoredConversation != "" {
+			p.clearGeneral.Store(true)
+		}
+		op.memoryContext, op.generalMemory = nil, nil
+	}
 	if !op.activityAuthorized() || !op.memoryContext.valid() {
 		e.err = context.Canceled
 	}
@@ -2008,6 +2037,10 @@ func (s *voiceService) setupFinished(e setupResult) {
 	op.provider = e.provider
 	if realtime, ok := e.provider.(*realtimeProvider); ok {
 		realtime.operationID = op.state.id
+		// General may have renewed between restoration and adoption.
+		if realtime.restoredConversation != "" && realtime.restoredConversation != op.sharedID {
+			realtime.clearGeneral.Store(true)
+		}
 	}
 	s.state = op.state
 	op.writes = make(chan providerAction, providerQueueSize)
@@ -2218,6 +2251,10 @@ func (s *voiceService) reserveGeneration(token uint64, p *voiceAttachment) *gene
 func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	// A busy or stale request cannot retire the preceding turn's playback.
 	// grantInput runs only after media and utterance checks have succeeded.
+	if s.memory != nil && (s.generalVersion != nil || s.guidance != nil) && !s.memory.current() {
+		p.admissionFailure = "activity_unavailable"
+		return false
+	}
 	if s.operation != nil && !s.operation.memoryContext.reusable(c.memoryPins) {
 		s.end()
 		p.resetMedia()
@@ -2352,7 +2389,40 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 		}
 	}
 	if kind == providerCommit {
+		if in.activityRevision != s.activities.selection.Revision && s.guidance != nil {
+			s.rejectUnsentCommit(in)
+			return
+		}
+		if in.origin != nil && in.origin.attachment != nil && s.baseTurnApplies(in.origin) && !s.ensureGeneralInstructions() {
+			if s.input == in {
+				s.rejectUnsentCommit(in)
+			}
+			return
+		}
 		dcs = s.composeVoiceTurn(in)
+		if s.guidance != nil && s.guidance.activity == "dcs" && (dcs == nil || dcs.catalog == nil || !dcs.catalog.registered || dcs.catalog.definitionRevision == "") {
+			if dcs != nil {
+				dcs.retire()
+			}
+			s.rejectUnsentCommit(in)
+			return
+		}
+		if s.guidance != nil && in.clientTurn == nil {
+			if !s.guidance.valid() {
+				s.rejectInstructionWrite(in.token)
+				return
+			}
+			if dcs != nil {
+				dcs.guidance = s.guidance
+				if observe := s.config.observeSelectedRelay; observe != nil {
+					for peer := range s.peers {
+						if relay := peer.coreRelay; peer.corePublicationReady() && relay.binding == s.activities.selection.Core {
+							observe(relay)
+						}
+					}
+				}
+			}
+		}
 		if in.activityRevision == s.activities.selection.Revision {
 			s.operation.bindPreviousTimer(in, dcs)
 		} else {
@@ -2360,10 +2430,20 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 		}
 		in.dcs = dcs
 		in.memory = s.admitMemory(in)
+		if s.guidance != nil && dcs == nil && in.memory == nil {
+			s.rejectUnsentCommit(in)
+			return
+		}
+		if s.guidance != nil && in.memory != nil {
+			s.operation.memoryContext = in.memory.scope
+		}
 		in.commitContext = s.operation.memoryContext
 		if s.config.mode == "general" && in.origin.shared && s.activities.selection.ID == "" && in.clientTurn == nil && s.activities.unavailableClient == "" {
 			in.generalExchange = in.token
 		}
+	}
+	if kind == providerClear {
+		in.memory = nil
 	}
 	route := dcs.providerRoute()
 	if in.clientTurn != nil {
@@ -2497,6 +2577,13 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 		case <-op.ctx.Done():
 			return
 		case action := <-op.writes:
+			if action.kind == providerClearInstructions {
+				if err := stream.writeAction(op.ctx, action); err != nil {
+					s.post(op.ctx, providerFailure{operation: op})
+					return
+				}
+				continue
+			}
 			id := action.providerActionID
 			permit := make(chan bool, 1)
 			if !s.post(op.ctx, providerWriteBegin{op, action, permit}) {
@@ -2521,7 +2608,7 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				if action.isInterruption() {
 					s.post(op.ctx, interruptionWriteResult{op: op, action: action, err: context.Canceled})
 				} else {
-					s.post(op.ctx, providerWriteFailure{op: op, id: id, unsent: true})
+					s.post(op.ctx, providerWriteFailure{op: op, id: id, unsent: true, expiredAdmission: action.deliveryInstructions()})
 				}
 				continue
 			}
@@ -2556,14 +2643,14 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				action = s.providerInteraction(op, action)
 			}
 			err := stream.writeAction(op.ctx, action)
+			if observe := s.config.afterProviderWrite; observe != nil {
+				observe(id, action.dispatch.started())
+			}
 			if err != nil && (id.kind == providerCommit || id.kind == providerCreate) {
-				if scope := action.dispatch.inherited; scope != nil && !scope.registry.current() {
+				if scope := action.dispatch.inherited; scope != nil && scope.guidance == nil && !scope.registry.current() {
 					s.post(op.ctx, providerFailure{operation: op})
 					return
 				}
-			}
-			if observe := s.config.afterProviderWrite; observe != nil {
-				observe(id, action.dispatch.started())
 			}
 			if !op.activityAuthorized() {
 				s.post(s.ctx, providerFailure{operation: op})
@@ -2591,7 +2678,11 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				unsent := !action.dispatch.started()
 				baseRetired := id.kind == providerCreate && author != nil && (!author.active() || !action.baseResultAuthorized()) &&
 					(errors.Is(err, errBaseContinuationRetired) || unsent && errors.Is(err, context.Canceled))
-				s.post(op.ctx, providerWriteFailure{op: op, id: id, unsent: unsent, baseRetired: baseRetired, dispatch: action.dispatch, memoryRetired: action.memory != nil && action.memory.scope.expired.Load() && errors.Is(err, context.Canceled)})
+				var expired *instructionSet
+				if errors.Is(err, context.Canceled) {
+					expired = action.deliveryInstructions()
+				}
+				s.post(op.ctx, providerWriteFailure{op: op, id: id, expiredAdmission: expired, unsent: unsent, baseRetired: baseRetired, dispatch: action.dispatch, memoryRetired: action.memory != nil && action.memory.scope.expired.Load() && errors.Is(err, context.Canceled)})
 			}
 		}
 	}
@@ -2600,6 +2691,11 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 func (s *voiceService) beginProviderWrite(action providerAction) bool {
 	id := action.providerActionID
 	if id.kind == providerCommit || id.kind == providerCreate {
+		if !s.guidance.valid() {
+			s.retainUnsentReminder(id.turn)
+			s.rejectInstructionWrite(id.turn)
+			return false
+		}
 		action.dispatch.inherited = s.operation.memoryContext
 	}
 	if action.isInterruption() {
@@ -2620,6 +2716,23 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 			s.finishGeneration()
 			return false
 		}
+		if provider, ok := s.operation.provider.(*realtimeProvider); ok {
+			g.outsideConversation = provider.outsideConversation(action)
+		}
+		// An independent announcement takes its delivery context at the
+		// same point as the writer, after any completed registry refresh.
+		if action.announcement {
+			g.announcement = true
+			g.memoryContext = action.dispatch.inherited
+		}
+		// All continuations inherit the admitting turn even if they do not
+		// offer Memory tools or use a registered route.
+		if g.memory != nil && g.memory.scope != nil {
+			action.dispatch.origin = g.memory.scope.guidance
+			if s.settleInstructionTurn(action.dispatch.origin, id.turn) {
+				return false
+			}
+		}
 		return true
 	}
 	in := s.input
@@ -2638,6 +2751,16 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 }
 
 func (s *voiceService) providerWriteFailed(e providerWriteFailure) {
+	if e.unsent && e.expiredAdmission != nil && !e.expiredAdmission.valid() {
+		s.retainUnsentReminder(e.id.turn)
+	}
+	if s.settleInstructionTurn(e.expiredAdmission, e.id.turn) {
+		return
+	}
+	if !s.guidance.valid() {
+		s.rejectInstructionWrite(e.id.turn)
+		return
+	}
 	if e.baseRetired {
 		if g := s.generation; g != nil && g.token == e.id.turn {
 			unsentInitial := e.unsent && e.dispatch != nil && e.dispatch == g.baseInitialCreate
@@ -2719,6 +2842,17 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		s.finishDiscard(in)
 		return
 	}
+	// A matching commit receipt retires the input deadline. A superseded
+	// commit can still produce a reply, but cannot authorize delivery.
+	if in.commitContext != nil && in.commitContext.guidance != nil && !in.commitContext.guidance.valid() {
+		s.settleInputReply("not_ready", "activity_unavailable")
+		s.rememberRetiredDCSItem(f.item)
+		s.finishDiscard(in)
+		if !s.guidance.valid() {
+			s.rejectInstructionWrite(in.token)
+		}
+		return
+	}
 	dcs, clientTurn := in.dcs, in.clientTurn
 	in.dcs, in.clientTurn = nil, nil
 	s.finishInput()
@@ -2773,6 +2907,9 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	}
 	g.dcs = dcs
 	g.memory = in.memory
+	if in.generalExchange != 0 {
+		s.rememberMemoryItem(g, f.item)
+	}
 	g.maintenanceRef = primaryReference(in.memoryPins)
 	g.generalExchange = in.generalExchange
 	// A commit-driven response already has its provider context. Never
@@ -3084,6 +3221,7 @@ func (s *voiceService) finishGeneration() {
 		if s.generation.createDispatch != nil {
 			unsent := s.generation.createDispatch.cancel()
 			s.operation.settleMissionSpeech(s.generation.missionSpeech, unsent)
+			s.operation.settleReminder(s.generation, false)
 		}
 		if s.generation.cancelWrite != nil {
 			s.generation.cancelWrite.cancel()
@@ -3152,6 +3290,74 @@ func (s *voiceService) loseReason(reason string) {
 	}
 }
 
+func (s *voiceService) recordProviderHistory(f providerFact) {
+	scope := f.historyOwner
+	if g := s.generation; scope == nil && g != nil && g.token == f.token && g.response != "" && g.response == f.response {
+		scope = g.historyScope()
+	}
+	if scope != nil && (scope.activity != "" || scope.guidance != nil) && f.kind != factInvalid {
+		for _, id := range f.terminalIDs {
+			s.rememberScopedItem(scope, id)
+		}
+		if f.kind == factAssistantItem {
+			s.rememberScopedItem(scope, f.item)
+		}
+		s.rememberScopedItem(scope, f.part.item)
+		if f.tool != nil {
+			s.rememberScopedItem(scope, f.tool.ItemID)
+		}
+	}
+}
+
+// Input and edit receipts settle an existing write. Their handlers check
+// the original dispatch even when no new delivery is authorized.
+func (s *voiceService) acceptProviderFact(f providerFact) bool {
+	// Disposal follows the original response even after withdrawal has
+	// fenced delivery and discarded its generation.
+	if f.historyDone != nil {
+		defer f.historyDone()
+	}
+	s.recordProviderHistory(f)
+	switch f.kind {
+	case factCommitted, factCleared, factInputError, factHistoryEdited, factHistoryRejected:
+		return true
+	}
+	if s.guidance.valid() {
+		return true
+	}
+	if !s.recordPendingNoticeIdentity(f) {
+		s.rejectInstructionWrite(f.token)
+	}
+	return false
+}
+
+// Metadata can identify a submitted notice without authorizing playback.
+// Payload and terminal events must still take the rejection path during
+// refresh. Never retain their contents to replay after installation.
+func (s *voiceService) recordPendingNoticeIdentity(f providerFact) bool {
+	g := s.generation
+	if g == nil || g.token != f.token || g.retired || !s.submittedGeneralNotice() ||
+		!s.operation.activityAuthorized() || !s.awaitingInstructionRefresh() {
+		return false
+	}
+	switch f.kind {
+	case factCreated:
+		s.identifyResponse(g, f.response)
+		return true
+	case factAssistantItem:
+		// The item ID was already recorded for cleanup above.
+		return true
+	}
+	return false
+}
+
+func (s *voiceService) identifyResponse(g *generation, id string) {
+	if g.response == "" {
+		g.response = id
+		s.cancelRetiredGeneration(g)
+	}
+}
+
 func (s *voiceService) onProvider(f providerFact) {
 	switch f.kind {
 	case factCommitted, factCleared:
@@ -3175,6 +3381,9 @@ func (s *voiceService) onProvider(f providerFact) {
 		return
 	}
 	if !g.retired && !g.memoryContext.valid() {
+		if s.settleInstructionTurn(g.memoryContext.guidance, g.token) {
+			return
+		}
 		s.lose()
 		return
 	}
@@ -3221,10 +3430,7 @@ func (s *voiceService) onProvider(f providerFact) {
 		return
 	}
 	if f.kind == factCreated {
-		if g.response == "" {
-			g.response = f.response
-			s.cancelRetiredGeneration(g)
-		}
+		s.identifyResponse(g, f.response)
 		return
 	}
 	if g.response == "" || g.response != f.response {
@@ -3437,7 +3643,7 @@ func (s *voiceService) onProvider(f providerFact) {
 			observe(p.delivery)
 		}
 		if transcript != nil {
-			s.recordExchange(transcript, g.memoryContext, g.generalExchange)
+			s.recordExchange(transcript, s.completedMemory(g.memoryContext), g.generalExchange)
 			// A transcript does not establish that a memory conflict was resolved.
 		}
 		if !g.tools.waitingForAudio() {

@@ -47,6 +47,11 @@ func conditionTurn(t *testing.T, s *voiceService, p *voiceAttachment) *generatio
 	return g
 }
 
+// Direct queue tests consume a notice immediately, without a writer.
+func (op *voiceOperation) nextTimerSpeech() (timerExpired, bool) {
+	return op.selectTimerSpeech(nil)
+}
+
 func wantAlerts(t *testing.T, s *voiceService, ids ...any) {
 	t.Helper()
 	s.syncConditions()

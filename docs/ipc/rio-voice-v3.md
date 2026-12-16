@@ -1128,6 +1128,32 @@ its requests. Rio holds no alternate Core route or credential on behalf of
 this registration. Result acceptance matches the conversation, provider,
 publication and call, and applies only to its pending invocation.
 
+Integration can include `instruction_refs` in the DCS Activity definition.
+For example, the [shared conversation contract](../../contracts/rio-shared-conversation-v1.schema.json)
+accepts this definition inside the publication.
+
+```json
+{
+  "activity_id": "dcs",
+  "definition_revision": "00000000000000000000000000000001",
+  "execution_profile": "scoped-relay/1",
+  "instructions": "Use the registered tools.",
+  "instruction_refs": [
+    { "source": "flight", "path": "brief.md", "role": "assistant" }
+  ]
+}
+```
+
+Omit the array when no guide is required. Integration sends references only.
+Use a repository-relative Markdown path with a nonempty filename stem and
+forward slashes. Empty components, `.`, `..`, `.git`, backslashes, colons,
+NUL and line breaks are invalid. Rio also checks the local checkout before use.
+An incompatible peer must fail publication without retrying a reduced
+definition. This extension has no separate feature negotiation. On Start,
+Rio checks the [local grants and required set](../specs/rio-memory-sources.md#activity-instructions)
+and replies `unavailable` on failure. A reconnect must retain the same
+references for an active selection. End the Activity before changing them.
+
 Integration and Rio can additionally negotiate `core-relay-notices/1`.
 Rio offers both [condition tools](#conditional-flight-alerts) when the
 selected DCS Activity declares the qualified World Model fields and the

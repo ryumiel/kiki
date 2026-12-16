@@ -17,6 +17,8 @@ import (
 // A scope travels with provider items, retained events and queued media.
 // Provider item IDs belong to the individual operation.
 type memoryScope struct {
+	guidance   *instructionSet
+	documents  atomic.Pointer[[]instructionKey]
 	registry   *memoryRegistry
 	activity   string
 	audience   map[*voiceAttachment]bool
@@ -61,7 +63,7 @@ func (m *memoryScope) validate(check func(memoryReference) bool) bool {
 	if m == nil {
 		return true
 	}
-	if m.expired.Load() || !m.registry.current() {
+	if !m.guidance.valid() || m.expired.Load() || !m.registry.current() || !m.documentsVisible() {
 		return false
 	}
 	if refs := m.references.Load(); refs != nil {
@@ -168,9 +170,10 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 	if id == "" {
 		// Scope a General result to this turn, without retroactively binding
 		// unrelated earlier history to a later Primary lookup.
-		scope := &memoryScope{registry: s.memory}
+		scope := &memoryScope{registry: s.memory, guidance: s.guidance}
 		if s.operation != nil && s.operation.generalMemory != nil {
 			prior := s.operation.generalMemory
+			scope.documents.Store(prior.documents.Load())
 			scope.references.Store(prior.references.Load())
 			scope.targets.Store(prior.targets.Load())
 		}
@@ -192,9 +195,10 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 		s.expireMemoryActivity()
 	}
 	if s.memoryScope == nil || s.memoryScope.activity != id {
-		s.memoryScope = &memoryScope{registry: s.memory, activity: id, audience: make(map[*voiceAttachment]bool)}
+		s.memoryScope = &memoryScope{registry: s.memory, guidance: s.guidance, activity: id, audience: make(map[*voiceAttachment]bool)}
 		if s.operation != nil && s.operation.generalMemory != nil {
 			prior := s.operation.generalMemory
+			s.memoryScope.documents.Store(prior.documents.Load())
 			s.memoryScope.references.Store(prior.references.Load())
 		}
 		for p := range s.peers {
@@ -503,6 +507,9 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 		return
 	}
 	if !t.bindSources() {
+		if s.settleInstructionTurn(t.scope.guidance, g.token) {
+			return
+		}
 		s.lose()
 		return
 	}
@@ -553,6 +560,7 @@ func (s *voiceService) expireMemoryActivity() {
 	g := s.generation
 	active := g != nil && (g.memoryContext == scope || g.memory != nil && g.memory.scope == scope && g.memory.calls > 0)
 	if active {
+		s.retainUnsentReminder(g.token)
 		g.memory.stopLookup()
 	}
 	if active && g.memory != nil && g.memory.pending != nil {
@@ -579,8 +587,25 @@ func (s *voiceService) expireMemoryActivity() {
 
 func memorySequence(seq uint16) string { return strconv.Itoa(int(seq)) }
 
+// A notice can depend on a grant for playback while its provider items
+// live outside the conversation being edited.
+func (g *generation) historyScope() *memoryScope {
+	if g.outsideConversation {
+		return nil
+	}
+	return g.memoryContext
+}
+
 func (s *voiceService) rememberMemoryItem(g *generation, id string) {
-	scope := g.memoryContext
+	s.rememberScopedItem(g.historyScope(), id)
+}
+
+func (s *voiceService) rememberScopedItem(scope *memoryScope, id string) {
+	if scope != nil && scope.activity == "" && scope.guidance != nil && s.operation != nil {
+		if p, ok := s.operation.provider.(*realtimeProvider); ok {
+			p.rememberGeneralItem(id)
+		}
+	}
 	if scope == nil || scope.activity == "" || id == "" {
 		return
 	}
@@ -619,7 +644,13 @@ func (s *voiceService) watchMemoryTicks(r *memoryRegistry, ticks <-chan time.Tim
 		case <-ticks:
 			if !r.current() {
 				next, err := reloadMemory(s.ctx, r.Path(), r)
-				if err == nil && next.current() {
+				if next != nil && (err != nil || !next.current()) {
+					// Never install incomplete exclusions. Still report an observed denial
+					// even if a subsequent registry already grants access again.
+					if !s.post(s.ctx, instructionPolicyObserved{next}) {
+						return
+					}
+				} else if err == nil {
 					if !s.post(s.ctx, next) {
 						return
 					}
@@ -639,5 +670,8 @@ func reloadMemory(ctx context.Context, name string, old *memoryRegistry) (*memor
 		return nil, err
 	}
 	r.initializeBaselines(ctx, old)
+	if err := r.restoreDesignations(); err != nil {
+		return r, err
+	}
 	return r, nil
 }

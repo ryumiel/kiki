@@ -15,25 +15,29 @@ import (
 
 func TestWorldModelNativeReplay(t *testing.T) {
 	for _, offer := range []string{"world-model/1", "world-model/2"} {
-		t.Run(offer, func(t *testing.T) { replayWorld(t, offer) })
+		t.Run(offer, func(t *testing.T) { replayWorld(t, offer, nil) })
 	}
 }
 
-func replayWorld(t *testing.T, offer string) {
+func replayWorld(t *testing.T, offer string, guided *instructionReplay) {
 	binary := os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY")
 	if binary == "" {
 		t.Skip("set KIKI_TEST_CORE_REPLAY_BINARY to runtime tests")
 	}
 	core := openRustReplay(t, binary, "protected_rio_transport::verified_core_relay::tests::replay_integration_condition_alert")
-	playWorldConnection(t, core, offer, "")
+	playWorldConnection(t, core, offer, "", guided)
 }
 
-func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) {
+func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string, guided *instructionReplay) {
 	t.Helper()
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &capabilityFixtureListener{Listener: ln}
 	}, nil, func(c *serviceConfig) {
 		c.mode = "general"
+		if guided != nil {
+			c.memoryLoaded = guided.loaded
+			c.observeSelectedRelay = guided.observe
+		}
 		c.clientPolicy = true
 		c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
 			return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture Integration"}, e.device == ([16]byte{1})
@@ -91,6 +95,9 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 	reply := fixtureReadUntil(client, "core_relay_publish_reply", nil)
 	if reply["result"] != "ok" {
 		t.Fatal(reply)
+	}
+	if guided != nil {
+		guided.start(t, client, initial, pub.data)
 	}
 	provider := reply["provider_id"].(string)
 	publication := reply["publication_id"].(string)
@@ -347,6 +354,9 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 	if got := reader(); !got.HasMeasurement || got.Measured != 3600.4 || got.Usable || got.Sample.AtMS != 200 || recovered.Rows[utc].Value != before.Rows[local].Value {
 		t.Fatal(got, recovered)
 	}
+	if guided != nil {
+		guided.check(t, client, f)
+	}
 	core.send(request)
 	apply(worldSnapshot, "0")
 	partial, _ := r.world.Read(0)
@@ -359,7 +369,7 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 	}
 	r.world.Retire()
 	conn.Close()
-	playWorldConnection(t, core, offer, before.Definition.Player)
+	playWorldConnection(t, core, offer, before.Definition.Player, nil)
 }
 
 func TestWorldModelForeignFrames(t *testing.T) {

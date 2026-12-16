@@ -87,11 +87,15 @@ type realtimeProvider struct {
 	contextRevision     uint64
 
 	expected             atomic.Pointer[realtimeCreate]
+	pendingHistory       map[*realtimeCreate]chan struct{} // guarded by dcsHistoryMu
 	dcsHistoryMu         sync.Mutex
 	dcsHistory           []historyEdit
 	memoryHistoryPending atomic.Bool
-	// Writer-owned, bounded by the operation's unique interruption edit keys.
-	interruptionDeletes     map[string]chan struct{}
+	clearGeneral         atomic.Bool
+	restoredConversation string   // written during setup, immutable after adoption
+	generalItems         []string // guarded by dcsHistoryMu
+	// Writer-owned. Interruption and scope cleanup can own the same item.
+	deleteReceipts          map[string]<-chan struct{}
 	memoryOutputs           []string // Only the writer records successfully submitted Activity results.
 	relayReadHistoryPending atomic.Bool
 	dcsEditing              atomic.Pointer[realtimeDCSHistoryEdit]
@@ -102,6 +106,10 @@ type realtimeProvider struct {
 }
 
 type realtimeCreate struct {
+	historyOwner                  *memoryScope
+	historyDone                   func()
+	historyClaimed                bool // reader only, including while the terminal is queued
+	identified                    chan struct{}
 	memoryOffered, memoryFollowup bool
 	saveReads                     map[string]bool
 	route                         realtimeTurnRoute
@@ -204,6 +212,7 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 	}
 	c.endTool, c.clockTool = definition.End, definition.Clock
 	c.programTool = c.programTool || definition.Program
+	definition.Instructions = action.instructionsForTurn().compose("assistant", definition.Instructions)
 	c.localProposals = definition.LocalProposals
 	return definition
 }
@@ -217,6 +226,15 @@ func (c realtimeCreate) eventID() string {
 		prefix = "rio-tool-"
 	}
 	return prefix + dcsTurnSequenceID(c.token, c.sequence)
+}
+
+func (c realtimeCreate) matchesMetadata(m map[string]string) bool {
+	return m["turn"] == strconv.FormatUint(c.token, 10) &&
+		(m["dcs_tool_result"] == "true") == c.followup &&
+		(m["device_clock_result"] == "true") == c.clockResult &&
+		(m["rio_tool_result"] == "true") == c.rioResult &&
+		(!c.memoryFollowup || m["memory_sequence"] == memorySequence(c.sequence)) &&
+		(c.clockResult || c.rioResult || c.matchesReadSequence(m))
 }
 
 func (c realtimeCreate) matchesReadSequence(metadata map[string]string) bool {
@@ -272,11 +290,70 @@ func newRealtimeProvider(conn *websocket.Conn) *realtimeProvider {
 
 func (p *realtimeProvider) close() { p.conn.CloseNow() }
 
+func (a providerAction) instructionsForTurn() *instructionSet {
+	if a.dispatch != nil && a.dispatch.origin != nil {
+		return a.dispatch.origin
+	}
+	if t, ok := a.route.(*dcsTurn); ok {
+		return t.guidance
+	}
+	if a.memory != nil && a.memory.scope != nil {
+		return a.memory.scope.guidance
+	}
+	return nil
+}
+
+// Inherited history can constrain a write without supplying instructions
+// to a different Activity or restoring a prior role.
+func (a providerAction) deliveryInstructions() *instructionSet {
+	if set := a.instructionsForTurn(); set != nil {
+		return set
+	}
+	if a.dispatch != nil && a.dispatch.inherited != nil {
+		return a.dispatch.inherited.guidance
+	}
+	return nil
+}
+
 func (a providerAction) memoryValid() bool {
+	if a.dispatch != nil && !a.dispatch.origin.valid() {
+		return false
+	}
+	if t, ok := a.route.(*dcsTurn); ok && !t.guidance.valid() {
+		return false
+	}
 	return (a.dispatch == nil || a.dispatch.inherited.valid()) && (a.memory == nil || a.memory.scope.valid())
 }
 
+// A preceding transport operation may have waited for a remote receipt.
+func (a providerAction) deliveryValid(ctx context.Context) bool {
+	return a.memoryValid() && a.deliveryInstructions().verify(ctx) && a.memoryValid()
+}
+
+// Rejected before socket I/O. The transport is still usable.
+var errTurnRetired = fmt.Errorf("turn authorization expired: %w", context.Canceled)
+
+func (p *realtimeProvider) writeTurnMessage(ctx context.Context, a providerAction, message object) error {
+	raw, err := json.Marshal(message)
+	if err != nil {
+		return err
+	}
+	if !a.deliveryValid(ctx) {
+		return errTurnRetired
+	}
+	return p.conn.Write(ctx, websocket.MessageText, raw)
+}
+
+func (p *realtimeProvider) outsideConversation(a providerAction) bool {
+	return !p.grok && a.kind == providerCreate && (a.announcement || a.programClarify)
+}
+
 func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) error {
+	if a.kind == providerClearInstructions {
+		ctx, cancel := context.WithTimeout(ctx, providerIOTimeout)
+		defer cancel()
+		return writeJSONMessage(ctx, p.conn, object{"type": "session.update", "session": object{"instructions": "", "tools": []object{}}})
+	}
 	if a.isInterruption() {
 		return p.writeInterruption(ctx, a)
 	}
@@ -287,9 +364,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			return nil
 		}
 		if a.rioResult != nil {
-			return p.writeToolReply(ctx, a.rioResult)
+			return p.writeToolReply(ctx, a, a.rioResult)
 		}
-		return p.writeToolReply(ctx, &realtimeToolReply{callID: a.programReceipt, output: object{"result": "proposal_only"}})
+		return p.writeToolReply(ctx, a, &realtimeToolReply{callID: a.programReceipt, output: object{"result": "proposal_only"}})
 	}
 	route := a.route
 	if !a.memoryValid() {
@@ -298,6 +375,13 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	m := object{"event_id": inputEventID(a.providerActionID)}
 	create := realtimeCreate{route: route, token: a.turn,
 		dcsFirst: route != nil && a.tool == nil && a.clockResult == nil && a.rioResult == nil, followup: a.tool != nil}
+	if a.dispatch != nil && !p.outsideConversation(a) {
+		// Correlate cleanup with the submitted turn, independently of whether
+		// its generation is still eligible to deliver an answer.
+		if scope := a.dispatch.inherited; scope != nil && (scope.activity != "" || a.instructionsForTurn() != nil || a.announcement && scope.guidance != nil) {
+			create.historyOwner = scope
+		}
+	}
 	if a.clockResult != nil {
 		create.clockResult = true
 		create.sequence = 2
@@ -356,14 +440,14 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		id := strconv.FormatUint(a.turn, 10)
 		metadata := object{"turn": id}
 		response := object{"metadata": metadata}
-		if a.announcement {
+		if p.outsideConversation(a) {
 			response["conversation"] = "none"
 			response["input"] = []object{}
+		}
+		if a.announcement {
 			response["instructions"] = a.instructions
 			response["tool_choice"] = "none"
 		} else if a.programClarify {
-			response["conversation"] = "none"
-			response["input"] = []object{}
 			response["tools"], response["tool_choice"] = []object{a.programTool}, "auto"
 			create.programTool = true
 		}
@@ -389,7 +473,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				}
 			}
 		}
-		if route != nil || (!a.announcement && !a.programClarify) {
+		if route != nil || !p.outsideConversation(a) {
 			definition := create.definition(a)
 			if definition.Instructions != "" || route != nil {
 				response["instructions"] = definition.Instructions
@@ -431,10 +515,45 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		return nil
 	}
 	dcs, _ := route.(*dcsTurn)
+	if !a.deliveryInstructions().verify(ctx) {
+		return context.Canceled
+	}
 	if dcs != nil && dcs.base != nil && !dcs.base.author.active() {
 		return context.Canceled
 	}
-	if (a.kind == providerCommit || a.kind == providerCreate) && p.memoryHistoryPending.Swap(false) {
+	// OpenAI out-of-band responses have no input or conversation.
+	usesHistory := a.kind == providerCommit || a.kind == providerCreate && !p.outsideConversation(a)
+	// Grok supplies no turn metadata. A later request on this connection
+	// cannot take the prior slot until the reader has its ID or exact rejection.
+	// Delivery may already be retired. Never wait for audio or completion here.
+	if prior := p.expected.Load(); usesHistory && prior != nil && prior.identified != nil {
+		select {
+		case <-prior.identified:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	if usesHistory && p.clearGeneral.Swap(false) {
+		if err := p.awaitHistory(ctx, true); err != nil {
+			p.clearGeneral.Store(true)
+			return err
+		}
+		p.dcsHistoryMu.Lock()
+		for _, id := range p.generalItems {
+			p.rememberDCSHistoryLocked(historyEdit{kind: providerDelete, part: assistantPart{item: id}})
+		}
+		p.generalItems = nil
+		p.dcsHistoryMu.Unlock()
+		if err := p.clearDCSHistory(ctx); err != nil {
+			p.close()
+			return err
+		}
+	}
+	if usesHistory && p.memoryHistoryPending.Swap(false) {
+		if err := p.awaitHistory(ctx, false); err != nil {
+			p.memoryHistoryPending.Store(true)
+			return err
+		}
 		for _, id := range p.memoryOutputs {
 			p.rememberDCSHistory(id)
 		}
@@ -458,7 +577,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		if a.kind == providerCommit {
 			revision, message := route.contextUpdate(p.contextRevision)
 			if message != "" {
-				if err := writeJSONMessage(ctx, p.conn, object{"type": "conversation.item.create", "item": object{
+				if err := p.writeTurnMessage(ctx, a, object{"type": "conversation.item.create", "item": object{
 					"type": "message", "role": "system", "content": []object{{"type": "input_text", "text": message}},
 				}}); err != nil {
 					return err
@@ -475,15 +594,17 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			var updateErr error
 			if p.grok {
 				definition := create.definition(a)
-				updateErr = p.configureGrokTurn(ctx, eventID, definition)
+				updateErr = p.configureGrokTurn(ctx, eventID, a, definition)
 			} else {
 				if instructions, ok := route.sessionInstructions(); ok {
-					updateErr = writeJSONMessage(ctx, p.conn, object{"type": "session.update", "event_id": eventID,
+					updateErr = p.writeTurnMessage(ctx, a, object{"type": "session.update", "event_id": eventID,
 						"session": object{"type": "realtime", "instructions": instructions}})
 				}
 			}
 			if updateErr != nil {
-				p.close()
+				if updateErr != errTurnRetired {
+					p.close()
+				}
 				return updateErr
 			}
 		} else if a.tool != nil {
@@ -509,8 +630,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			}
 			if p.grok {
 				eventID := "rio-dcs-continuation-" + dcsTurnSequenceID(a.turn, create.sequence)
-				if err := p.configureGrokTurn(resultCtx, eventID, create.definition(a)); err != nil {
-					p.close()
+				if err := p.configureGrokTurn(resultCtx, eventID, a, create.definition(a)); err != nil {
+					if err != errTurnRetired {
+						p.close()
+					}
 					return err
 				}
 			}
@@ -523,7 +646,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			// Serialize the bounded output write with grant closure, even if
 			// the voice loop has not processed the retirement event yet.
 			writeResult := func() bool {
-				err = writeJSONMessage(resultCtx, p.conn, object{"type": "conversation.item.create", "item": object{
+				err = p.writeTurnMessage(resultCtx, a, object{"type": "conversation.item.create", "item": object{
 					"type": "function_call_output", "id": outputID, "call_id": a.tool.Native().Call, "output": string(result),
 				}})
 				return true
@@ -534,7 +657,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				return nil
 			}
 			if err != nil {
-				p.close()
+				if err != errTurnRetired {
+					p.close()
+				}
 				return err
 			}
 			if resultScope == scopedReadResult && p.observeReadContexts != nil {
@@ -550,7 +675,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		}
 	}
 	if p.grok && a.rioResult != nil && (a.memory != nil || dcs != nil && dcs.base != nil) {
-		if err := p.configureGrokTurn(ctx, create.eventID()+"-config", create.definition(a)); err != nil {
+		if err := p.configureGrokTurn(ctx, create.eventID()+"-config", a, create.definition(a)); err != nil {
 			return err
 		}
 	}
@@ -578,11 +703,13 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			}
 		}
 	}
-	if started, err := claimRealtimeResponse(a, create.followup || create.memoryFollowup); !started {
-		return err
+	if !a.announcement {
+		if started, err := claimRealtimeResponse(a, create.followup || create.memoryFollowup); !started {
+			return err
+		}
 	}
 	if a.clockResult != nil {
-		if err := p.writeToolReply(ctx, a.clockResult); err != nil {
+		if err := p.writeToolReply(ctx, a, a.clockResult); err != nil {
 			return err
 		}
 	}
@@ -590,14 +717,14 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		if !a.memoryValid() {
 			return context.Canceled
 		}
-		if err := p.writeToolReply(ctx, a.rioResult); err != nil {
+		if err := p.writeToolReply(ctx, a, a.rioResult); err != nil {
 			return err
 		}
 		if a.memory != nil && a.memory.scope.activity != "" {
 			p.memoryOutputs = append(p.memoryOutputs, a.rioResult.memoryID)
 		}
 		if exhausted && p.grok {
-			if err := p.configureGrokTurn(ctx, create.eventID()+"-exhausted", create.definition(a)); err != nil {
+			if err := p.configureGrokTurn(ctx, create.eventID()+"-exhausted", a, create.definition(a)); err != nil {
 				return err
 			}
 		}
@@ -605,18 +732,32 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			return errBaseContinuationRetired
 		}
 	}
+	if !a.deliveryValid(ctx) {
+		return context.Canceled
+	}
 	switch a.kind {
 	case providerCreate:
 		if !a.memoryValid() {
 			return context.Canceled
 		}
-		p.expected.Store(&create)
+		// Announcements have no preceding tool write. Claim them only
+		// at socket entry so a rejected policy check is provably unsent.
+		if a.announcement {
+			if started, err := a.dispatch.claimChecked(a.cutoff, a.memoryValid); !started {
+				return err
+			}
+		}
+		if err := p.expectResponse(&create); err != nil {
+			return err
+		}
 	case providerCommit, providerClear:
 		if !a.memoryValid() {
 			return context.Canceled
 		}
 		if p.grok && a.kind == providerCommit {
-			p.expected.Store(&create)
+			if err := p.expectResponse(&create); err != nil {
+				return err
+			}
 		}
 		p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID, dcs: route != nil})
 	}
@@ -651,6 +792,80 @@ func claimRealtimeResponse(a providerAction, followup bool) (bool, error) {
 	return claimed, err
 }
 
+// Only the socket reader settles the identity. A matching error after
+// response.created cannot release the same slot twice.
+func (c realtimeCreate) settleIdentity() {
+	if c.identified != nil {
+		select {
+		case <-c.identified:
+		default:
+			close(c.identified)
+		}
+	}
+}
+
+func (p *realtimeProvider) expectResponse(create *realtimeCreate) error {
+	if owner := create.historyOwner; owner != nil && owner.guidance != nil {
+		if p.grok {
+			create.identified = make(chan struct{})
+		}
+		p.dcsHistoryMu.Lock()
+		defer p.dcsHistoryMu.Unlock()
+		if len(p.pendingHistory) >= maxRealtimeResponses {
+			return errRealtime
+		}
+		if p.pendingHistory == nil {
+			p.pendingHistory = make(map[*realtimeCreate]chan struct{})
+		}
+		p.pendingHistory[create] = make(chan struct{})
+		// The reader may have moved on to an independent notice by the time
+		// the service records the terminal's item IDs. Release only this write.
+		create.historyDone = func() {
+			p.dcsHistoryMu.Lock()
+			defer p.dcsHistoryMu.Unlock()
+			if done := p.pendingHistory[create]; done != nil {
+				delete(p.pendingHistory, create)
+				close(done)
+			}
+		}
+	}
+	p.expected.Store(create)
+	return nil
+}
+
+// Only a pending purge needs the final IDs of responses in its scope.
+// The single writer cannot add more requests while waiting for the service.
+func (p *realtimeProvider) awaitHistory(ctx context.Context, general bool) error {
+	p.dcsHistoryMu.Lock()
+	var waits []chan struct{}
+	for request, done := range p.pendingHistory {
+		owner := request.historyOwner
+		if general && owner.activity == "" || !general && owner.activity != "" && owner.expired.Load() {
+			waits = append(waits, done)
+		}
+	}
+	p.dcsHistoryMu.Unlock()
+	for _, done := range waits {
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func (p *realtimeProvider) rememberGeneralItem(id string) {
+	if id == "" {
+		return
+	}
+	p.dcsHistoryMu.Lock()
+	defer p.dcsHistoryMu.Unlock()
+	if !slices.Contains(p.generalItems, id) {
+		p.generalItems = append(p.generalItems, id)
+	}
+}
+
 func (p *realtimeProvider) rememberDCSHistory(item string) {
 	p.rememberDCSHistoryEdit(historyEdit{kind: providerDelete, part: assistantPart{item: item}})
 }
@@ -679,6 +894,13 @@ func (p *realtimeProvider) settleResultHistory(route realtimeTurnRoute, tool cal
 	p.dcsHistory = slices.DeleteFunc(p.dcsHistory, func(edit historyEdit) bool { return edit.part.item == tool.ItemID })
 }
 
+func (p *realtimeProvider) trackDelete(item string, receipt <-chan struct{}) {
+	if p.deleteReceipts == nil {
+		p.deleteReceipts = make(map[string]<-chan struct{})
+	}
+	p.deleteReceipts[item] = receipt
+}
+
 func (p *realtimeProvider) clearDCSHistory(ctx context.Context) error {
 	p.dcsHistoryMu.Lock()
 	history := p.dcsHistory
@@ -687,7 +909,10 @@ func (p *realtimeProvider) clearDCSHistory(ctx context.Context) error {
 	for _, edit := range history {
 		// An interruption may already have submitted this exact delete.
 		// Reuse its receipt even when expiry races the acknowledgement.
-		if ack := p.interruptionDeletes[edit.part.item]; edit.kind == providerDelete && ack != nil {
+		if ack, submitted := p.deleteReceipts[edit.part.item]; edit.kind == providerDelete && submitted {
+			if ack == nil {
+				continue
+			} // Already acknowledged by the writer.
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -708,6 +933,9 @@ func (p *realtimeProvider) clearDCSHistory(ctx context.Context) error {
 			case <-ctx.Done():
 				err = ctx.Err()
 			case <-pending.ack:
+				if edit.kind == providerDelete {
+					p.trackDelete(edit.part.item, nil)
+				}
 			}
 		}
 		p.dcsEditing.Store(nil)
@@ -801,10 +1029,7 @@ func (p *realtimeProvider) writeInterruption(ctx context.Context, a providerActi
 		return context.DeadlineExceeded
 	}
 	if binding.deleted != nil {
-		if p.interruptionDeletes == nil {
-			p.interruptionDeletes = make(map[string]chan struct{})
-		}
-		p.interruptionDeletes[a.edit.part.item] = binding.deleted
+		p.trackDelete(a.edit.part.item, binding.deleted)
 	}
 	p.edits.Store(&edits)
 	p.editMu.Unlock()
@@ -1168,6 +1393,55 @@ func (m realtimeEnvelope) terminalAudio() (assistantPart, string, error) {
 	return part, "", nil
 }
 
+// An independent announcement can replace the delivery token before the
+// guided reply ends. Keep only the original response's cleanup authority.
+type retiredResponseHistory struct {
+	create *realtimeCreate
+	grok   *grokResponse
+}
+
+func (g *retiredResponseHistory) settle(raw []byte, h realtimeHeader, id string, grokItems map[string]string, items map[string]realtimeDCSItemOwner, inputs map[string]struct{}, registry *calls.Registry, emit func(providerFact) bool) error {
+	prior := g.create
+	f := providerFact{token: prior.token, response: id, historyOwner: prior.historyOwner}
+	if g.grok != nil {
+		switch h.Type {
+		case "response.function_call_arguments.done":
+			return g.grok.tools.observeArguments(raw, true, registry, items, id)
+		case "response.done":
+			if err := g.grok.finishDCS(raw, grokItems, inputs, &f); err != nil || !rememberGrokDCSTerminal(items, inputs, &f) {
+				return errRealtime
+			}
+		default:
+			return g.grok.decode(raw, h, grokItems, inputs, &f)
+		}
+	} else {
+		ids, err := realtimeDCSResponseItems(raw, *prior, id, items, inputs)
+		if err != nil {
+			return err
+		}
+		f.terminalIDs = ids
+	}
+	// Do not replay media, text or tool requests from a retired generation.
+	if !emit(providerFact{kind: factTerminal, token: prior.token, response: id, terminalIDs: f.terminalIDs, historyOwner: prior.historyOwner, historyDone: prior.historyDone}) {
+		return context.Canceled
+	}
+	return nil
+}
+
+// Match receipts only while the submitted request has no response ID.
+// A response already registered by the reader must settle via its terminal.
+func (p *realtimeProvider) unregisteredHistory(expected uint64, matches func(*realtimeCreate) bool) *realtimeCreate {
+	p.dcsHistoryMu.Lock()
+	defer p.dcsHistoryMu.Unlock()
+	for c := range p.pendingHistory {
+		if c.token < expected && !c.historyClaimed && matches(c) {
+			c.historyClaimed = true
+			return c
+		}
+	}
+	return nil
+}
+
 func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool) error {
 	var token uint64
 	var response string
@@ -1176,10 +1450,16 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	var endAssistantItems map[string]struct{}
 	var clockTerminalAccepted bool
 	var settlement realtimeDCSSettlement
+	histories := make(map[string]*retiredResponseHistory)
+	defer func() {
+		p.dcsHistoryMu.Lock()
+		clear(p.pendingHistory)
+		p.dcsHistoryMu.Unlock()
+	}()
 	registry := calls.NewRegistry(p.operationID, maxRealtimeResponses)
 	seenResponses := make(map[string]struct{})
 	dcsItems := make(map[string]realtimeDCSItemOwner)
-	var grokReply grokResponse
+	grokReply := &grokResponse{}
 	var grokCommittedTurn uint64
 	var grokItems map[string]string
 	if p.grok {
@@ -1215,7 +1495,8 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			return errRealtime
 		}
 		var create realtimeCreate
-		if pending := p.expected.Load(); pending != nil {
+		pending := p.expected.Load()
+		if pending != nil {
 			create = *pending
 			if create.route != nil && settlement.create != pending {
 				settlement = realtimeDCSSettlement{create: pending}
@@ -1227,6 +1508,33 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			expected = grokCommittedTurn
 			if create.announcement {
 				expected = create.token
+			}
+		}
+		historyID := h.Response.ID
+		if p.grok {
+			historyID = media.id
+			// Unscoped arguments are provisional until the matching terminal.
+			// Announcements offer no tools and cannot own these arguments.
+			if h.Type == "response.function_call_arguments.done" && historyID == "" && !media.ambiguous {
+				for id, prior := range histories {
+					if prior.create != pending && !prior.create.announcement {
+						if err := prior.grok.tools.observeArguments(raw, false, registry, dcsItems, id); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+		if history := histories[historyID]; history != nil && !media.ambiguous && (isGrokMedia || h.Type == "response.done") {
+			if h.Type == "response.done" {
+				delete(histories, historyID)
+			}
+			if history.create != pending {
+				err := history.settle(raw, h, historyID, grokItems, dcsItems, inputHistory.items, registry, emit)
+				if err != nil {
+					return err
+				}
+				continue
 			}
 		}
 		var fact providerFact
@@ -1304,23 +1612,28 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					return errRealtime
 				}
 				seenResponses[id] = struct{}{}
-				grokReply = grokResponse{}
+				grokReply = &grokResponse{}
 				isFollowup = wantsFollowup
 				activeSequence = create.sequence
 				if dcs {
 					settlement.response = id
 				}
 			} else {
-				wantsFollowup := create.followup || create.clockResult || create.rioResult
-				if dcs && settlement.terminal || expected < token || (expected == token && (!wantsFollowup || isFollowup && create.sequence <= activeSequence)) {
+				var metadata map[string]string
+				if json.Unmarshal(h.Response.Metadata, &metadata) != nil {
 					continue
 				}
-				var metadata map[string]string
-				if json.Unmarshal(h.Response.Metadata, &metadata) != nil || metadata["turn"] != strconv.FormatUint(expected, 10) ||
-					(metadata["dcs_tool_result"] == "true") != create.followup ||
-					(metadata["device_clock_result"] == "true") != create.clockResult ||
-					(metadata["rio_tool_result"] == "true") != create.rioResult || create.memoryFollowup && metadata["memory_sequence"] != memorySequence(create.sequence) ||
-					(!create.clockResult && !create.rioResult && !create.matchesReadSequence(metadata)) {
+				// The independent notice can be submitted before the original
+				// response.created arrives. Register it for cleanup only.
+				var prior *realtimeCreate
+				if !create.matchesMetadata(metadata) {
+					prior = p.unregisteredHistory(expected, func(c *realtimeCreate) bool { return c.matchesMetadata(metadata) })
+					if prior == nil {
+						continue
+					}
+				}
+				wantsFollowup := create.followup || create.clockResult || create.rioResult
+				if prior == nil && (dcs && settlement.terminal || expected < token || (expected == token && (!wantsFollowup || isFollowup && create.sequence <= activeSequence))) {
 					continue
 				}
 				_, reused := seenResponses[id]
@@ -1328,6 +1641,10 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					return errRealtime
 				}
 				seenResponses[id] = struct{}{}
+				if prior != nil {
+					histories[id] = &retiredResponseHistory{create: prior}
+					continue
+				}
 				isFollowup = wantsFollowup
 				activeSequence = create.sequence
 				if dcs {
@@ -1335,6 +1652,15 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				}
 			}
 			token, response = expected, id
+			if create.historyDone != nil {
+				pending.historyClaimed = true
+				history := &retiredResponseHistory{create: pending}
+				histories[id] = history
+				if p.grok {
+					history.grok = grokReply
+					create.settleIdentity()
+				}
+			}
 			clockTerminalAccepted = false
 			if create.endTool || create.clockTool || create.programTool {
 				endAssistantItems = make(map[string]struct{})
@@ -1348,9 +1674,23 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					continue
 				}
 			}
+			reply := grokReply
 			if response == "" || id != response || token != expected || (p.grok && grokReply.terminal) ||
 				dcs && (settlement.response != response || settlement.terminal) {
-				continue
+				// A cancelled Grok terminal may omit the item. Apply the same
+				// ownership checks to the original reply without resuming it.
+				if !p.grok || id == "" {
+					continue
+				}
+				reply = nil
+				if history := histories[id]; history != nil && history.create != pending {
+					reply = history.grok
+					create = *history.create
+					dcs = create.route != nil
+				}
+				if reply == nil {
+					continue
+				}
 			}
 			var output struct {
 				Item struct {
@@ -1364,18 +1704,18 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			if p.grok {
 				// Grok history becomes eligible only after response.done.
 				if dcs && validItem && output.Item.Type == "function_call" {
-					if !(create.dcsFirst || create.readFollowup) || !rememberRealtimeDCSItem(dcsItems, inputHistory.items, output.Item.ID, response, output.Item.Type) {
+					if !(create.dcsFirst || create.readFollowup) || !rememberRealtimeDCSItem(dcsItems, inputHistory.items, output.Item.ID, id, output.Item.Type) {
 						return errRealtime
 					}
 					continue
 				}
-				if !assistant || !grokReply.observeItem(grokItems, inputHistory.items, response, output.Item.ID) {
+				if !assistant || !reply.observeItem(grokItems, inputHistory.items, id, output.Item.ID) {
 					return errRealtime
 				}
 				continue
 			}
 			if dcs && validItem && (assistant || output.Item.Type == "function_call") &&
-				!rememberRealtimeDCSItem(dcsItems, inputHistory.items, output.Item.ID, response, output.Item.Type) {
+				!rememberRealtimeDCSItem(dcsItems, inputHistory.items, output.Item.ID, id, output.Item.Type) {
 				return errRealtime
 			}
 			if assistant {
@@ -1587,8 +1927,19 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				break
 			}
 			origin := createEventToken(h.Error.EventID)
+			if create.announcement && create.identified != nil && origin != 0 && (h.Error.EventID != create.eventID() || create.historyClaimed) {
+				continue
+			}
 			if origin == 0 || origin > expected || p.grok && !dcs && strings.HasPrefix(h.Error.EventID, "rio-tool-") {
 				return errRealtime
+			}
+			if !p.grok && origin < expected {
+				prior := p.unregisteredHistory(expected, func(c *realtimeCreate) bool { return c.eventID() == h.Error.EventID })
+				if prior == nil {
+					continue
+				}
+				fact = providerFact{kind: factInvalid, token: prior.token, historyDone: prior.historyDone}
+				break
 			}
 			if origin != expected || (!p.grok || dcs) && h.Error.EventID != create.eventID() {
 				continue
@@ -1598,6 +1949,14 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 					continue
 				}
 				settlement.terminal = true
+			}
+			if pending != nil {
+				pending.historyClaimed = true
+			}
+			// Announcements and DCS followups sent response.create. The
+			// initial Grok request belongs to the input commit instead.
+			if create.announcement || dcs && create.followup {
+				create.settleIdentity()
 			}
 			fact = providerFact{kind: factInvalid, token: origin}
 		default:
@@ -1609,6 +1968,12 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				endAssistantItems[fact.item] = struct{}{}
 			case factPCM, factPartDone:
 				endAssistantItems[fact.part.item] = struct{}{}
+			}
+		}
+		if fact.token != 0 && fact.token == create.token {
+			fact.historyOwner = create.historyOwner
+			if h.Type == "response.done" || h.Type == "error" {
+				fact.historyDone = create.historyDone
 			}
 		}
 		if fact.kind != 0 && !emit(fact) {
@@ -1657,12 +2022,7 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 	if json.Unmarshal(raw, &event) != nil || event.Response.Output == nil || len(event.Response.Output) > 8 {
 		return nil, errRealtime
 	}
-	if m := event.Response.Metadata; m != nil &&
-		(m["turn"] != strconv.FormatUint(create.token, 10) ||
-			(m["dcs_tool_result"] == "true") != create.followup ||
-			(m["device_clock_result"] == "true") != create.clockResult ||
-			(m["rio_tool_result"] == "true") != create.rioResult || create.memoryFollowup && m["memory_sequence"] != memorySequence(create.sequence) ||
-			(!create.clockResult && !create.rioResult && !create.matchesReadSequence(m))) {
+	if m := event.Response.Metadata; m != nil && !create.matchesMetadata(m) {
 		return nil, errRealtime
 	}
 	ids := make([]string, 0, len(event.Response.Output))

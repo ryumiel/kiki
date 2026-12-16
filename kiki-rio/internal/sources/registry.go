@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 )
 
 var validID = regexp.MustCompile("^[A-Za-z0-9_-]{1,64}$")
@@ -34,17 +35,33 @@ type Limits struct {
 	Millis  int `json:"timeout_ms"`
 }
 
+// InstructionRef identifies a declaration independently of the source grant.
+type InstructionRef struct {
+	Source string `json:"source"`
+	Path   string `json:"path"`
+	Role   string `json:"role"`
+}
+
+// Valid checks portable declaration syntax. The reading host additionally
+// checks the local filename when binding the document.
+func (ref InstructionRef) Valid() bool {
+	return validID.MatchString(ref.Source) && portablePath(ref.Path) && utf8.RuneCountInString(ref.Path) <= 512 && strings.EqualFold(filepath.Ext(ref.Path), ".md") &&
+		(ref.Role == "assistant" || ref.Role == "instructor" || ref.Role == "evaluator")
+}
+
 // SourceRef shares one registration lifetime across reads and writes.
 // Repository bindings and pinned commits belong to storage.
 type SourceRef struct {
-	ID         string `json:"id"`
-	Root       string `json:"root"`
-	Kind       string `json:"kind"`
-	Activity   string `json:"activity"`
-	Disabled   bool   `json:"disabled,omitempty"`
-	Permission string `json:"permission,omitempty"`
-	Branch     string `json:"branch,omitempty"`
-	registry   *Registry
+	AllowInstructions  bool     `json:"allow_instructions,omitempty"`
+	InstructionTargets []string `json:"instruction_targets,omitempty"`
+	ID                 string   `json:"id"`
+	Root               string   `json:"root"`
+	Kind               string   `json:"kind"`
+	Activity           string   `json:"activity"`
+	Disabled           bool     `json:"disabled,omitempty"`
+	Permission         string   `json:"permission,omitempty"`
+	Branch             string   `json:"branch,omitempty"`
+	registry           *Registry
 }
 
 func (s *SourceRef) Active() bool {
@@ -56,9 +73,10 @@ func (s *SourceRef) Writable(autonomous bool) bool {
 }
 
 type Registry struct {
-	DisableMaintenance     bool     `json:"disable_maintenance,omitempty"`
-	RetainActivityOutcomes []string `json:"retain_activity_outcomes,omitempty"`
-	Revision               string   `json:"revision,omitempty"`
+	GeneralInstructions    []InstructionRef `json:"general_instructions,omitempty"`
+	DisableMaintenance     bool             `json:"disable_maintenance,omitempty"`
+	RetainActivityOutcomes []string         `json:"retain_activity_outcomes,omitempty"`
+	Revision               string           `json:"revision,omitempty"`
 	configDigest           string
 	Sources                []*SourceRef `json:"sources"`
 	Limits                 Limits       `json:"limits"`
@@ -107,6 +125,15 @@ func validFields(tokens *json.Decoder, start json.Token) bool {
 	}
 	_, err := tokens.Token()
 	return err == nil
+}
+
+// FileID exposes the same host identity used to bind registrations.
+func FileID(f *os.File) (string, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	return memoryFileID(f, info)
 }
 
 // Reading the stored policy must not require mounting any of its roots.
@@ -220,7 +247,11 @@ func validBranch(branch string) bool {
 }
 
 func ValidPath(p string) bool {
-	if p == "." || !fs.ValidPath(p) || !filepath.IsLocal(p) || strings.ContainsAny(p, "\\:\x00\r\n") {
+	return portablePath(p) && filepath.IsLocal(p)
+}
+
+func portablePath(p string) bool {
+	if p == "." || !fs.ValidPath(p) || strings.ContainsAny(p, "\\:\x00\r\n") {
 		return false
 	}
 	for part := range strings.SplitSeq(p, "/") {
