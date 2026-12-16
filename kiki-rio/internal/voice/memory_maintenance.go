@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 )
 
 const (
@@ -39,7 +41,7 @@ func generalObservation(text, raw string) (observation, bool) {
 		observation
 		Retention string `json:"retention"`
 	}
-	if len(raw) > 4096 || !utf8.ValidString(raw) || !utf8.ValidString(text) || !decodeMemory([]byte(raw), &selection) || selection.Retention != "durable" {
+	if len(raw) > 4096 || !utf8.ValidString(raw) || !utf8.ValidString(text) || !sources.Decode([]byte(raw), &selection) || selection.Retention != "durable" {
 		return observation{}, false
 	}
 	o := selection.observation
@@ -692,7 +694,7 @@ func (b *maintenanceBatch) plan(limit int) ([]memoryPatch, bool) {
 		}
 		Unchanged []int
 	}
-	if !utf8.ValidString(reply) || !decodeMemory([]byte(reply), &proposal) || proposal.Changes == nil || proposal.Questions == nil || proposal.Unchanged == nil || len(proposal.Changes) > maintenanceNotes {
+	if !utf8.ValidString(reply) || !sources.Decode([]byte(reply), &proposal) || proposal.Changes == nil || proposal.Questions == nil || proposal.Unchanged == nil || len(proposal.Changes) > maintenanceNotes {
 		return nil, false
 	}
 	valid := func(i int) bool { return i > 0 && i <= len(b.notes) }

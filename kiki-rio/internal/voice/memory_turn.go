@@ -11,6 +11,7 @@ import (
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 )
 
 // A scope travels with provider items, retained events and queued media.
@@ -330,7 +331,7 @@ func (t *memoryTurn) searchArgs(raw string) string {
 		Source json.RawMessage
 		Intent string
 	}
-	if !decodeMemory([]byte(raw), &a) || (a.Intent != "correct" && a.Intent != "forget" && a.Intent != "lookup") {
+	if !sources.Decode([]byte(raw), &a) || (a.Intent != "correct" && a.Intent != "forget" && a.Intent != "lookup") {
 		return raw
 	}
 	args := object{"query": a.Query}
@@ -617,7 +618,7 @@ func (s *voiceService) watchMemoryTicks(r *memoryRegistry, ticks <-chan time.Tim
 			return
 		case <-ticks:
 			if !r.current() {
-				next, err := reloadMemory(s.ctx, r.config, r)
+				next, err := reloadMemory(s.ctx, r.Path(), r)
 				if err == nil && next.current() {
 					if !s.post(s.ctx, next) {
 						return

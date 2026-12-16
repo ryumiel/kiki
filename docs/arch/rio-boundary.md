@@ -369,7 +369,11 @@ Private Task confer no report authority.
 Rio owns [Memory lookup and revision selection](../specs/rio-memory-sources.md).
 The [current registry](../../kiki-rio/README.md#read-only-markdown-sources)
 binds both roles to whole repositories and explicit local branches.
-The [host command](../../kiki-rio/internal/voice/memory_manage.go)
+The [registration package](../../kiki-rio/internal/sources/registry.go)
+checks configuration for startup, reload and host commands without opening
+the repositories. Reads and writes share a `SourceRef` whose grant expires
+when the registry is replaced. Voice binds checkouts and pins local commits.
+The [host command](../../kiki-rio/internal/sources/manage.go)
 serializes configuration replacement with explicit Secondary file changes.
 The service reloads registry replacements outside the voice event loop.
 No Module, Core transport or preference reader registers a source.
@@ -451,7 +455,7 @@ when it builds context.
 | Entry | Processing order today |
 | --- | --- |
 | Voice Memory edit | [admitMemory](../../kiki-rio/internal/voice/memory_turn.go) binds the utterance and change job → the model proposes an edit → `startMemory` checks the call and target → the worker runs [apply](../../kiki-rio/internal/voice/memory_publish.go), stages the change and commits locally on success → `memoryCompletion` returns to `finishMemory` for settlement. |
-| CLI source management | [run](../../kiki-rio/cmd/kiki-rio/main.go) selects `sources` before provider startup → [voice.ManageSources](../../kiki-rio/internal/voice/memory_manage.go) reads and checks registrations → list returns them, registration mutations commit configuration, and permitted document edits call `changeDocument` → the CLI returns output or an error. |
+| CLI source management | [run](../../kiki-rio/cmd/kiki-rio/main.go) selects `sources` before provider startup → [sources.Manage](../../kiki-rio/internal/sources/manage.go) reads and checks registrations → list returns them, registration mutations commit configuration, and [the storage adapter](../../kiki-rio/internal/voice/memory_manage.go) checks roots and applies permitted document edits → the CLI returns output or an error. |
 | Synthetic observation | [TestConditionalETAAlertUsesUpdatesAndRespectsCancellation](../../kiki-rio/internal/voice/conditional_alert_test.go) feeds a baseline to `Pilot.ObserveCondition` → the fixture's `handleConditionalAlert` registers a threshold → later samples drive the notice sink → cancellation suppresses further notices. The fixture uses Go `coremodule`. In production, [Rio](../../kiki-rio/internal/voice/conditional_alert.go) evaluates the verified World Model projection. |
 | Independent inference | [Feedback](../../kiki-rio/internal/voice/feedback.go) or [Memory maintenance](../../kiki-rio/internal/voice/memory_maintenance.go) supplies a bounded turn → [runTextTurn](../../kiki-rio/internal/voice/text_turn.go) validates input → `exchange` checks the binding, calls the model, decodes and rechecks → only the caller receives the reply. |
 

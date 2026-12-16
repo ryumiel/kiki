@@ -76,7 +76,7 @@ func TestRecordAndSyncRevoked(t *testing.T) {
 	j := admittedJob(t, r, "revoked")
 	j.source.primary.checkpoint = func(step string) {
 		if step == "committed" {
-			r.retired.Store(true)
+			r.Retire()
 		}
 	}
 	got := j.executeChange(t.Context(), recordFeedback)
@@ -200,9 +200,9 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				memoryWrite(t, r.config, string(raw))
+				memoryWrite(t, r.Path(), string(raw))
 			}
-			t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
+			t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
 			var f *realtimeFixture
 			if grok {
 				f = newGrokFixtureWithListener(t, nil, nil, settingsFixture, nil)

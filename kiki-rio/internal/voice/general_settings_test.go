@@ -268,7 +268,7 @@ func TestGeneralPairedReaderWithoutDevice(t *testing.T) {
 				args := "{}"
 				if name == "memory_search" {
 					r := memoryFixture(t, memoryStation(t, "green", "green clock"))
-					t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
+					t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
 					args = `{"query":"clock"}`
 				}
 				wrap := func(ln net.Listener) net.Listener {

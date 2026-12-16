@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 )
 
 const (
@@ -113,7 +114,7 @@ func (seed *changeRepositorySeed) repositories(t *testing.T) (*memorySource, str
 		t.Fatal(err)
 	}
 	memoryGit(t, root, "remote", "set-url", "origin", origin)
-	return &memorySource{ID: "personal", Root: root, Kind: "primary", Branch: "main", Permission: "read_write"}, origin
+	return &memorySource{SourceRef: &sources.SourceRef{ID: "personal", Root: root, Kind: "primary", Branch: "main", Permission: "read_write"}}, origin
 }
 
 func TestRepositorySnapshot(t *testing.T) {
@@ -213,7 +214,7 @@ func TestExplicitMemoryLocalTurn(t *testing.T) {
 	}
 	primarySearch(t, r, "bench", 0)
 	requestSync(t, r, "sync", "origin_unavailable")
-	r, err := loadMemory(t.Context(), r.config)
+	r, err := loadMemory(t.Context(), r.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +287,7 @@ func TestExplicitMemoryDirtyCheckout(t *testing.T) {
 	}
 	j := admittedJob(t, r, "retired")
 	memoryGit(t, root, "remote", "remove", "origin")
-	r.retired.Store(true)
+	r.Retire()
 	if j.synchronize(t.Context(), `{"action":"push"}`) != changeHeld {
 		t.Fatal("revoked grant")
 	}
@@ -345,7 +346,7 @@ func TestExplicitMemoryGuards(t *testing.T) {
 	}
 	r = memoryFixture(t, s)
 	j = admittedJob(t, r, "3")
-	if err := os.Rename(r.config, filepath.Join(filepath.Dir(r.config), "old")); err != nil {
+	if err := os.Rename(r.Path(), filepath.Join(filepath.Dir(r.Path()), "old")); err != nil {
 		t.Fatal(err)
 	}
 	if got := j.apply(t.Context(), forgetNote); got != changeHeld {
@@ -374,7 +375,7 @@ func TestExplicitMemoryLostReply(t *testing.T) {
 	if j.source.unblocked() {
 		t.Fatal("missing hold before recovery")
 	}
-	restarted, err := loadMemory(t.Context(), r.config)
+	restarted, err := loadMemory(t.Context(), r.Path())
 	if err != nil || !restarted.Sources[0].unblocked() {
 		t.Fatal("missing recovery", err)
 	}
@@ -389,7 +390,7 @@ func TestExplicitMemoryFirstCreation(t *testing.T) {
 	memoryGit(t, remote, "init", "--bare", "-b", "main")
 	var jobs []*memoryJob
 	for _, id := range []string{"a", "b"} {
-		p := &memorySource{ID: id, Kind: "primary", Permission: "read_write", Branch: "main", Root: t.TempDir()}
+		p := &memorySource{SourceRef: &sources.SourceRef{ID: id, Kind: "primary", Permission: "read_write", Branch: "main", Root: t.TempDir()}}
 		memoryGit(t, p.Root, "init", "-b", "main")
 		memoryGit(t, p.Root, "remote", "add", "origin", remote)
 		jobs = append(jobs, admittedJob(t, memoryFixture(t, p), id))
@@ -526,7 +527,7 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 			t.Fatal(got)
 		}
 	}
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
 	// Git subprocess completion drives the provider reply. The fixture's
 	// manual deadline channel stays under test control throughout the turn.
 	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
@@ -868,6 +869,8 @@ func TestExplicitMemoryRetarget(t *testing.T) {
 					t.Skipf("directory links unavailable: %v", err)
 				}
 				registration := *source
+				ref := *source.SourceRef
+				registration.SourceRef = &ref
 				registration.Root = alias
 				r = memoryFixture(t, &registration)
 				root = alias
@@ -938,7 +941,7 @@ func TestExplicitMemoryInterruptedWithdrawal(t *testing.T) {
 	if j.source.unblocked() || memoryGit(t, remote, "rev-parse", "main") != j.base {
 		t.Fatal("invalid interruption point")
 	}
-	restarted, err := loadMemory(t.Context(), r.config)
+	restarted, err := loadMemory(t.Context(), r.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -962,7 +965,7 @@ func TestExplicitMemoryPrune(t *testing.T) {
 	if err := os.Rename(offline, remote); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadMemory(t.Context(), r.config); err != nil {
+	if _, err := loadMemory(t.Context(), r.Path()); err != nil {
 		t.Fatal(err)
 	}
 	if memoryGit(t, s.Root, "rev-parse", "main") == j.base {
@@ -1014,7 +1017,7 @@ func TestExplicitMemoryInterruptedStage(t *testing.T) {
 				t.Fatal("missed cut point")
 			}
 			memoryGit(t, j.source.Root, "gc", "--prune=now")
-			restarted, err := loadMemory(t.Context(), r.config)
+			restarted, err := loadMemory(t.Context(), r.Path())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1072,13 +1075,13 @@ func TestExplicitMemoryDispatchPermission(t *testing.T) {
 	s := j.source
 	s.primary.checkpoint = func(step string) {
 		if step == "dispatch" {
-			sourceCommand(t, r.config, true, "", "permission", s.ID, "read_only")
+			sourceCommand(t, r.Path(), true, "", "permission", s.ID, "read_only")
 		}
 	}
 	if got := j.apply(t.Context(), addNote); got != changeHeld || memoryGit(t, origin, "rev-parse", "main") != j.base {
 		t.Fatalf("publication after permission change: %s", got)
 	}
-	fresh := sourceSnapshot(t, r.config)
+	fresh := sourceSnapshot(t, r.Path())
 	if !fresh.Sources[0].readable() || fresh.lookup("").changeJob("operation", "next") != nil {
 		t.Fatal("read-only grant must retain lookup without offering a change")
 	}
@@ -1206,7 +1209,7 @@ func TestExplicitMemoryConversationTarget(t *testing.T) {
 			case "stale":
 				memoryGit(t, s.Root, "commit", "--allow-empty", "-m", "external change")
 			case "revoked":
-				sourceCommand(t, r.config, true, "", "permission", s.ID, "read_only")
+				sourceCommand(t, r.Path(), true, "", "permission", s.ID, "read_only")
 			}
 			got := job.apply(t.Context(), withTarget(target))
 			if tc.name == "stale" || tc.name == "revoked" {
@@ -1400,14 +1403,14 @@ func TestExplicitMemoryLostLegacyReceipt(t *testing.T) {
 	db.Close()
 	// The old publisher sent the commit but lost its receipt before restart.
 	memoryGit(t, s.Root, "push", "origin", c.Commit+":refs/heads/main")
-	restarted, err := loadMemory(ctx, r.config)
+	restarted, err := loadMemory(ctx, r.Path())
 	if err != nil || restarted.Sources[0].unblocked() {
 		t.Fatal("remote alone cannot clear a local hold", err)
 	}
 	memoryGit(t, s.Root, "pull", "--ff-only", "origin", "main")
 	memoryGit(t, s.Root, "commit", "--allow-empty", "-m", "later change")
 	memoryGit(t, s.Root, "remote", "remove", "origin")
-	restarted, err = loadMemory(ctx, r.config)
+	restarted, err = loadMemory(ctx, r.Path())
 	if err != nil || !restarted.Sources[0].unblocked() {
 		t.Fatal("hold after local recovery", err)
 	}
@@ -1426,7 +1429,7 @@ func TestMemoryWithdrawalStartupBindings(t *testing.T) {
 			git := func(args ...string) string { return memoryGit(t, p.Root, args...) }
 			original := git("rev-parse", "HEAD")
 			git("branch", "reference")
-			ref := &memorySource{ID: "notes", Kind: "git", Branch: "reference", Root: p.Root}
+			ref := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "reference", Root: p.Root}}
 			if mode == "disabled" {
 				ref.Disabled = true
 				ref.Root = filepath.Join(t.TempDir(), "alias")
@@ -1518,7 +1521,7 @@ func TestMemoryWithdrawalAcrossBranches(t *testing.T) {
 			git("commit", "-qm", "park")
 			pinned := git("rev-parse", "HEAD")
 			git("switch", "-q", "main")
-			ref := &memorySource{ID: "notes", Kind: "git", Branch: "reference", Root: p.Root, Activity: "tour", Permission: "read_only"}
+			ref := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "reference", Root: p.Root, Activity: "tour", Permission: "read_only"}}
 			name := memoryConfig(t, p, ref)
 			r := sourceSnapshot(t, name)
 			lookup := func(q string, want int) *memoryLookup {
@@ -1584,7 +1587,7 @@ func TestExplicitMemoryIndependentAfterCorrection(t *testing.T) {
 	if got := j.apply(t.Context(), correctNote); got != "committed_reconciliation_pending" {
 		t.Fatal(got)
 	}
-	r, err := loadMemory(t.Context(), r.config)
+	r, err := loadMemory(t.Context(), r.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1612,7 +1615,7 @@ func TestExplicitMemoryLegacyRecovery(t *testing.T) {
 		t.Fatal("fixture")
 	}
 	db.Close()
-	if _, err := loadMemory(ctx, r.config); err != nil {
+	if _, err := loadMemory(ctx, r.Path()); err != nil {
 		t.Fatal(err)
 	}
 	if memoryGit(t, s.Root, "rev-parse", "HEAD") != j.base || memoryGit(t, remote, "rev-parse", "main") != j.base || memoryGit(t, s.Root, "rev-parse", "refs/rio/pending/"+c.Job) != c.Commit {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 	"golang.org/x/sys/windows"
 )
 
@@ -47,7 +48,7 @@ func TestMemoryPrimaryCaseMismatch(t *testing.T) {
 	if got := refs(); got != want {
 		t.Errorf("branches after pull: %s", got)
 	}
-	if sourceSnapshot(t, r.config).Sources[0].baseline.Load() != nil {
+	if sourceSnapshot(t, r.Path()).Sources[0].baseline.Load() != nil {
 		t.Fatal("restart treated an existing branch as unborn")
 	}
 }
@@ -77,7 +78,7 @@ func TestMemoryProtectedEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := []string{"edit", a.ID, sourceSnapshot(t, name).Revision, "guide.md", fmt.Sprintf("%x", sha256.Sum256(before))}
-	if err := ManageSources(t.Context(), name, args, strings.NewReader("replacement"), io.Discard); !errors.Is(err, errDocumentProtection) {
+	if err := sources.Manage(t.Context(), name, args, strings.NewReader("replacement"), io.Discard, SourceStorage{}); !errors.Is(err, errDocumentProtection) {
 		t.Fatalf("expected safe refusal explaining file protection, got %v", err)
 	}
 	after, err := os.ReadFile(path)
