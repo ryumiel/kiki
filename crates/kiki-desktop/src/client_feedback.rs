@@ -417,6 +417,10 @@ impl Worker {
                     }
                 }
                 "pending" => (),
+                // Rio sealed this intent before staging a Primary candidate.
+                "error" if exchange.kind == "feedback_status" && frame["reason"] == "not_found" => {
+                    self.feedback.intent = None;
+                }
                 "error"
                     if exchange.kind == "feedback_status" || frame["reason"] == "unavailable" =>
                 {

@@ -746,9 +746,14 @@ dispatch, the host ledger binds this digest and the destination digest
 to the intent. It contains no copy of the text or Primary document.
 Check earlier bindings before inference. A replacement Primary cannot
 receive an old request. If the original result cannot be verified,
-return `unavailable`. A new form needs no Primary journal lock.
+return `unavailable`. When an empty journal and a pre-staging rejection
+prove that no save occurred, mark the binding as rejected. Submit and
+status return `error` with `not_found` for that intent. The client can
+then start a new request. Never replay the rejected one. A new form
+does not wait for a Primary save or receipt check.
 Verify a committed result against the registered branch history. Changed
-input conflicts. Status does not repeat inference or dispatch.
+input conflicts. Status returns `pending` while the typed request is active. It never
+repeats inference or dispatch.
 
 For voice, OpenAI receives the offer on the response. Grok receives it
 before the audio commit that starts its automatic response.

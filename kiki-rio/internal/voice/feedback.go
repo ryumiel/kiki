@@ -167,6 +167,7 @@ type feedbackCandidate struct {
 }
 
 type feedbackJob struct {
+	binding     string
 	registry    *memoryRegistry
 	change      *memoryJob
 	arguments   string
@@ -243,33 +244,70 @@ func (s *voiceService) runFeedback() {
 	}
 	store := feedbackStore{dir: dir, fault: s.config.feedbackFault}
 	defer store.close()
+	host := hex.EncodeToString(s.feedbackHost[:])
+	receipts := make(chan struct{}, cap(s.feedbackJobs))
+	rejected := make(chan feedbackJob)
 	_ = store.open() // Recover existing reservations at startup. Retry temporary failures below.
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
-		case j := <-s.feedbackJobs:
-			// A retired queued report still needs a private outcome if its
-			// original paired attachment remains connected.
+		case j := <-rejected:
 			result := feedbackError("unavailable")
-			if j.eligible() && store.open() == nil && j.eligible() {
-				if j.arguments == "" {
-					result = j.resolve(s.ctx, &store, hex.EncodeToString(s.feedbackHost[:]))
-				} else if j.change != nil {
-					// Reserve before dispatch, then release the form worker while
-					// the memory publisher performs Git operations.
-					if _, err := store.primaryBinding(j.intent.id, j.change); err == nil {
-						s.launch(func() { s.post(s.ctx, j.reply(j.commitText(s.ctx))) })
-						continue
-					}
-				}
+			if store.open() == nil && store.rejectPrimary(j.intent.id, j.change) == nil {
+				result = feedbackError("not_found")
 			}
 			s.post(s.ctx, j.reply(result))
+		case j := <-s.feedbackJobs:
+			if !j.eligible() || store.open() != nil || !j.eligible() {
+				s.post(s.ctx, j.reply(feedbackError("unavailable")))
+				continue
+			}
+			if j.arguments != "" {
+				// Reserve before dispatch, then release the form worker while
+				// the memory publisher performs Git operations.
+				if j.change == nil {
+					s.post(s.ctx, j.reply(feedbackError("unavailable")))
+					continue
+				}
+				if _, err := store.primaryBinding(j.intent.id, j.change); err != nil {
+					s.post(s.ctx, j.reply(feedbackError("unavailable")))
+					continue
+				}
+				s.launch(func() {
+					reply := j.commitText(s.ctx)
+					if j.change.noCandidate {
+						select {
+						case rejected <- j:
+						case <-s.ctx.Done():
+						}
+						return
+					}
+					s.post(s.ctx, j.reply(reply))
+				})
+				continue
+			}
+			if result := j.resolve(&store); result != nil {
+				s.post(s.ctx, j.reply(result))
+				continue
+			}
+			// Even admission of a new text request reads Git. Never
+			// wait for a Primary checkout on the Outbox worker.
+			select {
+			case receipts <- struct{}{}:
+				s.launch(func() {
+					defer func() { <-receipts }()
+					reply := j.primaryReceipt(s.ctx, host, j.binding)
+					s.post(s.ctx, j.reply(reply))
+				})
+			default:
+				s.post(s.ctx, j.reply(feedbackError("unavailable")))
+			}
 		}
 	}
 }
 
-func (j *feedbackJob) resolve(ctx context.Context, store *feedbackStore, host string) object {
+func (j *feedbackJob) resolve(store *feedbackStore) object {
 	if j.intent.id != "" {
 		binding, err := store.primaryBinding(j.intent.id, nil)
 		if err != nil {
@@ -288,7 +326,11 @@ func (j *feedbackJob) resolve(ctx context.Context, store *feedbackStore, host st
 		} else if j.request["type"] == "feedback_submit" {
 			return feedbackError("conflict")
 		}
-		return j.primaryReceipt(ctx, host, binding)
+		if len(binding) > 128 {
+			return feedbackError("not_found")
+		}
+		j.binding = binding
+		return nil
 	}
 	return j.execute(store)
 }
@@ -416,7 +458,14 @@ func (j *feedbackJob) primaryReceipt(ctx context.Context, host, binding string) 
 	if c.Job == "" || c.TextDigest != binding[:64] || c.Repository != m.repository || c.Branch != m.source.Branch || !c.Published || !m.live(ctx) {
 		return feedbackError("unavailable")
 	}
-	if _, err = m.source.git(ctx, 128, "merge-base", "--is-ancestor", c.Commit, m.base); err != nil {
+	tip, err := m.source.localTip(ctx)
+	if err != nil || tip == "" {
+		return feedbackError("unavailable")
+	}
+	if _, err = m.source.git(ctx, 128, "merge-base", "--is-ancestor", c.Commit, tip); err != nil {
+		return feedbackError("unavailable")
+	}
+	if now, err := m.source.localTip(ctx); err != nil || now != tip || !m.live(ctx) {
 		return feedbackError("unavailable")
 	}
 	result := object{"result": changeCommitted}
@@ -442,7 +491,7 @@ func (j feedbackJob) commitText(parent context.Context) object {
 		}
 		cancel()
 	}()
-	outcome := j.change.executeChange(ctx, j.arguments)
+	outcome := j.change.executeAttempt(ctx, j.arguments)
 	if outcome["status"] != changeCommitted {
 		return feedbackError("unavailable")
 	}
@@ -490,6 +539,12 @@ func (s *voiceService) handleFeedback(p *voiceAttachment, m object) {
 		return
 	}
 	j := feedbackJob{registry: s.memory, peer: p, request: m, intent: feedbackIdentity(m)}
+	// The publisher has no binding yet during inference. A status query
+	// must not clear the client's key while this request can still save.
+	if m["type"] == "feedback_status" && s.feedbackCandidates[j.intent.id] != nil {
+		s.deliverFeedback(j.reply(object{"result": "pending"}))
+		return
+	}
 	if m["type"] == "feedback_submit" {
 		text, conversational := m["text"].(string)
 		if conversational {

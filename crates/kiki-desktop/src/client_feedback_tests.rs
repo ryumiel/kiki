@@ -219,6 +219,37 @@ fn feedback_storage_failure_preserves_status_key() {
     );
 }
 
+#[test]
+fn feedback_rejected_primary_releases_only_after_definitive_status() {
+    let (mut w, _selected) = client(false);
+    let _submit = begin(
+        &mut w,
+        Action::Text {
+            conversation: SHARED_CONVERSATION.into(),
+            text: "Record the blank page.".into(),
+        },
+    );
+    let original = frames(&w, "feedback_submit").pop().unwrap();
+    w.feedback.disconnect();
+    w.feedback.attach(Some([1; 32]));
+    w.feedback.available = true;
+    for reason in ["unavailable", "not_found"] {
+        assert!(begin(&mut w, form("Other")).try_recv().unwrap().is_err());
+        let mut status = begin(&mut w, Action::Status);
+        let query = frames(&w, "feedback_status").pop().unwrap();
+        assert_eq!(query["intent_id"], original["intent_id"]);
+        w.receive(json!({"type":"feedback_status_reply","request_id":query["request_id"],"result":"error","reason":reason}));
+        assert_eq!(
+            status.try_recv().unwrap().unwrap().uncertain,
+            reason == "unavailable"
+        );
+    }
+    assert_eq!(frames(&w, "feedback_submit").len(), 1);
+    let _fresh = begin(&mut w, form("Other"));
+    let next = frames(&w, "feedback_submit").pop().unwrap();
+    assert_ne!(next["intent_id"], original["intent_id"]);
+}
+
 fn restart(w: &mut Worker) {
     assert!(w.receive_shared(
         &json!({"type":"conversation_event","conversation_id":SHARED_OPERATION,"seq":"1",

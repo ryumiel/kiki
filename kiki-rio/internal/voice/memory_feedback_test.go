@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
 
@@ -80,6 +81,18 @@ func TestRecordAndSyncRevoked(t *testing.T) {
 	got := j.executeChange(t.Context(), recordFeedback)
 	if got["status"] != changeCommitted || got["sync_status"] != changeHeld || memoryGit(t, remote, "rev-parse", "main") != j.base {
 		t.Fatal(got)
+	}
+	for _, activity := range []string{"", "dcs"} {
+		var receipt object
+		p := &voiceAttachment{attachment: &attachment{session: &conversation{id: "test"}, send: func(m object) error { receipt = m; return nil }}}
+		turn := &memoryTurn{scope: &memoryScope{registry: r, activity: activity}, pending: &calls.Call{Name: "memory_change"}}
+		g := &generation{memory: turn, origin: p, epoch: &deliveryEpoch{}, stop: func() {}}
+		op := &voiceOperation{cancel: func() {}, writes: make(chan providerAction, 1)}
+		s := &voiceService{current: p, generation: g, operation: op}
+		s.finishMemory(memoryCompletion{turn, g, turn.pending, got})
+		if receipt["text"] != "Memory change: committed_local, sync: held" || len(op.writes) != 0 || s.operation != nil {
+			t.Fatal(activity, receipt)
+		}
 	}
 }
 

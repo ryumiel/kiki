@@ -152,14 +152,14 @@ func (s *feedbackStore) close() {
 }
 
 // Use a separate key namespace in the existing host ledger. A binding
-// contains only two hashes. It is never an Outbox record or list entry.
+// contains two hashes and an optional terminal failure marker. It is never an Outbox record.
 func (s *feedbackStore) primaryBinding(intent string, reserve *memoryJob) (string, error) {
 	key := []byte("primary/" + intent)
 	var binding string
 	access := func(tx *bolt.Tx) error {
 		b := tx.Bucket(bindings)
 		if raw := b.Get(key); raw != nil {
-			if len(raw) != 128 {
+			if len(raw) != 128 && (len(raw) != 129 || raw[128] != 1) {
 				return os.ErrInvalid
 			}
 			binding = string(raw)
@@ -182,6 +182,19 @@ func (s *feedbackStore) primaryBinding(intent string, reserve *memoryJob) (strin
 	}
 	err := s.db.View(access)
 	return binding, err
+}
+
+// Keep a rejected intent sealed even when the user fixes the checkout.
+func (s *feedbackStore) rejectPrimary(intent string, job *memoryJob) error {
+	key := []byte("primary/" + intent)
+	want := job.textDigest + memoryDigest(job.repository, job.source.Branch)
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bindings)
+		if string(b.Get(key)) != want {
+			return os.ErrInvalid
+		}
+		return b.Put(key, append([]byte(want), 1))
+	})
 }
 
 func lookupFeedback(tx *bolt.Tx, key string) (feedbackRecord, error) {

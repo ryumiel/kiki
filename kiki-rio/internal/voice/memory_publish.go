@@ -166,11 +166,16 @@ func (c *memoryCandidate) build(ctx context.Context, s *memorySource, p memoryPa
 // Only the worker that actually committed may initiate that transfer. A replay
 // can reconcile the receipt, but needs a fresh explicit request to retry sync.
 func (j memoryJob) executeChange(ctx context.Context, raw string) object {
+	return j.executeAttempt(ctx, raw)
+}
+
+func (j *memoryJob) executeAttempt(ctx context.Context, raw string) object {
 	e, ok := parseMemoryEdit(raw)
 	if !ok {
 		return object{"status": changeClarify}
 	}
 	j.dispatched = ""
+	j.noCandidate = false
 	if j.textDigest != "" && e.SyncAfterSave {
 		j.syncReceipt = "unknown"
 	}
@@ -212,6 +217,9 @@ func (j *memoryJob) applyEdit(ctx context.Context, e memoryEdit) string {
 		}
 		return c.commitLocalRetry(ctx, s, db, e.Action == "add")
 	}
+	// Only an empty journal followed by rejection before staging proves
+	// this intent did not commit. A lost response never supplies that proof.
+	j.noCandidate = true
 	base, err := s.localTip(ctx)
 	if err != nil || base != j.base || e.Action != "add" && !s.unblocked() {
 		return changeHeld
@@ -265,6 +273,7 @@ func (j *memoryJob) stage(ctx context.Context, db *bolt.DB, evidence string, p m
 	}
 	// Stage the complete proposal before the withdrawal marker. Recovery
 	// finishes the same transition if interrupted on either side of it.
+	j.noCandidate = false
 	if !maintenance && !c.pin(ctx, s) || c.save(db) != nil || syncPrimaryDirectory(s.common) != nil {
 		return changeHeld
 	}

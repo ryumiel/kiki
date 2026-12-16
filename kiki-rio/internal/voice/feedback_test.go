@@ -836,6 +836,10 @@ func TestFeedbackConversationalText(t *testing.T) {
 			t.Fatal(r)
 		}
 		if n == 3 {
+			observer.send(object{"type": "feedback_status", "request_id": 22, "intent_id": key})
+			if status := readBaseFixture(observer, "feedback_status_reply"); status["result"] != "pending" {
+				t.Fatal("live request lost before the publisher took ownership", status)
+			}
 			observer.send(object{"type": "feedback_submit", "request_id": 23, "intent_id": key, "text": text})
 			heartbeat(observer)
 		}
@@ -949,6 +953,93 @@ func TestFeedbackFormDuringPrimarySync(t *testing.T) {
 	if got := readBaseFixture(p, "feedback_submit_reply"); got["result"] != "saved" {
 		t.Fatal(got)
 	}
+}
+
+func primaryTextPeer(t *testing.T, reg *memoryRegistry) peer {
+	t.Helper()
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+	dir := t.TempDir()
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+		c.feedbackDir = dir
+		c.textModel = func(context.Context, textRequest) (object, error) { return textTerminal(feedbackChangeCall()), nil }
+	})
+	return feedbackClient(t, f.ln)
+}
+
+func primaryTextSubmit(p peer, key string, id int) object {
+	p.send(object{"type": "feedback_submit", "request_id": id, "intent_id": key, "text": "Record the blank page."})
+	return readBaseFixture(p, "feedback_submit_reply")
+}
+
+func TestFeedbackBoundReceiptDuringSync(t *testing.T) {
+	reg, _ := changeFixture(t)
+	p, key := primaryTextPeer(t, reg), newConversationID()
+	if got := primaryTextSubmit(p, key, 2); got["result"] != changeCommitted {
+		t.Fatal(got)
+	}
+	db, err := reg.Sources[0].lockRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	p.send(object{"type": "feedback_status", "request_id": 3, "intent_id": key})
+	p.send(object{"type": "feedback_submit", "request_id": 4, "intent_id": newConversationID(), "title": "Problem", "observation": "Blank."})
+	if got := p.read("feedback_submit_reply"); got["result"] != "saved" {
+		t.Fatal(got)
+	}
+	if got := p.read("feedback_status_reply"); got["reason"] != "unavailable" {
+		t.Fatal(got)
+	}
+}
+
+func TestFeedbackPrimaryRejected(t *testing.T) {
+	reg, _ := changeFixture(t)
+	p, key := primaryTextPeer(t, reg), newConversationID()
+	root := reg.Sources[0].Root
+	memoryWrite(t, filepath.Join(root, "guide.md"), "operator edit")
+	if got := primaryTextSubmit(p, key, 2); got["reason"] != "not_found" {
+		t.Error(got)
+	}
+	memoryGit(t, root, "restore", "guide.md")
+	p.send(object{"type": "feedback_status", "request_id": 3, "intent_id": key})
+	if got := readBaseFixture(p, "feedback_status_reply"); got["reason"] != "not_found" {
+		t.Error(got)
+	}
+	if got := primaryTextSubmit(p, key, 4); got["reason"] != "not_found" {
+		t.Error(got)
+	}
+	if got := primaryTextSubmit(p, newConversationID(), 5); got["result"] != changeCommitted || memoryGit(t, root, "rev-list", "--count", "main") != "2" {
+		t.Fatal(got)
+	}
+}
+
+func TestFeedbackPrimaryHistory(t *testing.T) {
+	reg, remote := changeFixture(t)
+	p, key := primaryTextPeer(t, reg), newConversationID()
+	root := reg.Sources[0].Root
+	base := memoryGit(t, root, "rev-parse", "main")
+	if got := primaryTextSubmit(p, key, 2); got["result"] != changeCommitted {
+		t.Fatal(got)
+	}
+	memoryGit(t, root, "commit", "--allow-empty", "-m", "advance")
+	tip := memoryGit(t, root, "rev-parse", "main")
+	check := func(id int, confirmed bool) {
+		t.Helper()
+		p.send(object{"type": "feedback_status", "request_id": id, "intent_id": key})
+		for _, got := range []object{readBaseFixture(p, "feedback_status_reply"), primaryTextSubmit(p, key, id+1)} {
+			if confirmed && got["result"] != changeCommitted || !confirmed && got["reason"] != "unavailable" {
+				t.Error(got)
+			}
+		}
+	}
+	check(3, true)
+	memoryGit(t, root, "update-ref", "refs/heads/main", base, tip)
+	check(5, false)
+	if memoryGit(t, root, "rev-parse", "main") != base || memoryGit(t, remote, "rev-parse", "main") != base {
+		t.Fatal("replayed save or sync")
+	}
+	memoryGit(t, root, "update-ref", "refs/heads/main", tip, base)
+	check(7, true)
 }
 
 func TestFeedbackPrimaryPartialReplay(t *testing.T) {

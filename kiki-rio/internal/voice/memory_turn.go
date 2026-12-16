@@ -471,7 +471,11 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 	if e.call.Name == "memory_change" && !t.scope.valid() {
 		// A withdrawal can invalidate this very provider. Never feed it the
 		// old context again. Deliver only a host-owned, content-free receipt.
-		msg := object{"type": "transcript", "operation_id": g.origin.id(), "speaker": "rio", "final": true, "text": "Memory change: " + e.result["status"].(string)}
+		text := "Memory change: " + e.result["status"].(string)
+		if syncStatus, ok := e.result["sync_status"].(string); ok {
+			text += ", sync: " + syncStatus
+		}
+		msg := object{"type": "transcript", "operation_id": g.origin.id(), "speaker": "rio", "final": true, "text": text}
 		if !g.origin.shared {
 			_ = g.origin.send(msg)
 		}
