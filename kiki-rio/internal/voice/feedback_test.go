@@ -945,6 +945,149 @@ func TestFeedbackConversationalText(t *testing.T) {
 	}
 }
 
+func TestFeedbackRetiredBeforeOpenAIWrite(t *testing.T) {
+	reg, remote := changeFixture(t)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+	provider := newSetupFixture(t, setupFixtureOptions{})
+	dir := t.TempDir()
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+		c.feedbackDir = dir
+		c.textModel = func(ctx context.Context, r textRequest) (object, error) {
+			if len(r.messages) == 1 {
+				item := feedbackChangeCall()
+				item["arguments"] = "{}"
+				return textTerminal(item), nil
+			}
+			return provider.setup.openAIText(ctx, r)
+		}
+	})
+	p := feedbackClient(t, f.ln)
+	key := newConversationID()
+	p.send(object{"type": "feedback_submit", "request_id": 2, "intent_id": key, "text": "Record and sync a report."})
+	if r := readBaseFixture(p, "feedback_submit_reply"); r["result"] != "needs_observation" {
+		t.Fatal(r)
+	}
+	p.send(object{"type": "feedback_submit", "request_id": 3, "intent_id": key, "text": "Blank page."})
+	provider.watch(provider.peers)
+	session := provider.wsCommand("session.update")["session"]
+	p.send(object{"type": "feedback_submit", "request_id": 4, "intent_id": newConversationID(), "title": "Separate", "observation": "No audio."})
+	if r := readBaseFixture(p, "feedback_submit_reply"); r["result"] != "saved" {
+		t.Fatal(r)
+	}
+	provider.provider(object{"type": "session.updated", "session": session})
+	select {
+	case _, ok := <-provider.commands:
+		if ok {
+			t.Fatal("retired clarification sent after form")
+		}
+	case <-provider.ctx.Done():
+		t.Fatal("provider did not disconnect")
+	}
+	if r := readBaseFixture(p, "feedback_submit_reply"); r["reason"] != "unavailable" {
+		t.Fatal(r)
+	}
+	if memoryGit(t, reg.Sources[0].Root, "rev-list", "--count", "main") != "1" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
+		t.Fatal("retired save or sync")
+	}
+}
+
+func TestFeedbackContinueReportScope(t *testing.T) {
+	for _, raw := range []string{`{"continue_report":false}`, `{"continue_report":"true"}`, `{"continue_report":true,"sync_after_save":true}`, `{"action":"add","category":"feedback","text":"Blank page.","continue_report":true}`} {
+		if _, _, ok := parseReport([]byte(raw), true); ok {
+			t.Fatal(raw)
+		}
+	}
+	if _, _, ok := parseReport([]byte(`{"continue_report":true}`), false); ok {
+		t.Fatal("continuation outside clarification")
+	}
+}
+
+func TestFeedbackReplacementClarification(t *testing.T) {
+	const original = "Record and synchronize my original report."
+	const replacement = "Instead, record a different problem locally."
+	const amendment = "It happened after launch."
+	const question = "What did you observe for your pending problem report?"
+	const answer = "Blank page."
+	for _, name := range []string{"grok", "openai"} {
+		t.Run(name, func(t *testing.T) {
+			reg, remote := changeFixture(t)
+			t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+			provider := newSetupFixture(t, setupFixtureOptions{})
+			want := []textMessage{{"user", replacement}, {"assistant", question}, {"user", amendment}, {"assistant", question}, {"user", answer}}
+			grok := grokTextFixture(func(r *http.Request) (*http.Response, error) {
+				var body object
+				if json.NewDecoder(r.Body).Decode(&body) != nil {
+					return nil, errTextInvalid
+				}
+				var got []textMessage
+				for _, m := range body["input"].([]any)[1:] {
+					msg := m.(object)
+					got = append(got, textMessage{msg["role"].(string), msg["content"].(string)})
+				}
+				if !slices.Equal(got, want) {
+					t.Error("Grok replacement history", got)
+				}
+				b, _ := json.Marshal(textTerminal(feedbackChangeCall()))
+				return peerResponse(200, string(b)), nil
+			}).config.textModel
+			dir := t.TempDir()
+			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+				c.feedbackDir = dir
+				c.textModel = func(ctx context.Context, r textRequest) (object, error) {
+					if msg := r.messages[len(r.messages)-1].Text; msg != answer {
+						item := feedbackChangeCall()
+						item["arguments"] = "{}"
+						if msg == amendment {
+							item["arguments"] = `{"continue_report":true}`
+						}
+						return textTerminal(item), nil
+					}
+					if name == "grok" {
+						return grok(ctx, r)
+					}
+					return provider.setup.openAIText(ctx, r)
+				}
+			})
+			p := feedbackClient(t, f.ln)
+			key := newConversationID()
+			// Without retirement these replacements exhaust the 16-message limit.
+			messages := append(slices.Repeat([]string{original}, 8), replacement, amendment, answer)
+			for i, msg := range messages {
+				p.send(object{"type": "feedback_submit", "request_id": i + 2, "intent_id": key, "text": msg})
+				if msg != answer {
+					if r := readBaseFixture(p, "feedback_submit_reply"); r["result"] != "needs_observation" {
+						t.Fatal(r)
+					}
+				}
+			}
+			if name == "openai" {
+				provider.watch(provider.peers)
+				session := provider.wsCommand("session.update")["session"]
+				provider.provider(object{"type": "session.updated", "session": session})
+				req := provider.wsCommand("response.create")["response"].(object)
+				var got []textMessage
+				for _, m := range req["input"].([]any) {
+					msg := m.(object)
+					got = append(got, textMessage{msg["role"].(string), msg["content"].([]any)[0].(object)["text"].(string)})
+				}
+				if !slices.Equal(got, want) {
+					t.Error("OpenAI replacement history", got)
+				}
+				provider.provider(object{"type": "response.created", "response": object{"id": "response", "metadata": req["metadata"]}})
+				response := textTerminal(feedbackChangeCall())
+				response["metadata"] = req["metadata"]
+				provider.provider(object{"type": "response.done", "response": response})
+			}
+			if r := readBaseFixture(p, "feedback_submit_reply"); r["result"] != changeCommitted || r["sync_status"] != nil {
+				t.Fatal(r)
+			}
+			if memoryGit(t, reg.Sources[0].Root, "rev-list", "--count", "main") != "2" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
+				t.Fatal("unexpected commit or sync")
+			}
+		})
+	}
+}
+
 func TestFeedbackClarificationScope(t *testing.T) {
 	const original = "Record a problem and synchronize it."
 	const question = "What did you observe for your pending problem report?"
@@ -953,6 +1096,7 @@ func TestFeedbackClarificationScope(t *testing.T) {
 		newIntent, save bool
 	}{
 		{"cancel", "Cancel the report.", false, false},
+		{"new-observation", "Record what I just described locally.", false, true},
 		{"withdraw-sync", "Blank page. Save locally only.", false, true},
 		{"replace", "Instead, record a different problem locally. Blank page.", false, true},
 		{"unrelated", "What is the weather?", false, false},
@@ -970,7 +1114,9 @@ func TestFeedbackClarificationScope(t *testing.T) {
 					msg := r.messages[len(r.messages)-1].Text
 					item := feedbackChangeCall()
 					switch msg {
-					case original, "Don't synchronize.":
+					case "Don't synchronize.":
+						item["arguments"] = `{"continue_report":true}`
+					case original:
 						item["arguments"] = "{}"
 					case tc.answer:
 						if !tc.save {
@@ -1007,6 +1153,12 @@ func TestFeedbackClarificationScope(t *testing.T) {
 				key = newConversationID()
 				prior = nil
 			}
+			if tc.name == "new-observation" {
+				const latest = "Cancel that report. Separately, the page is blank."
+				send(latest, "ignored", prior...)
+				key = newConversationID()
+				prior = []textMessage{{"user", latest}}
+			}
 			if tc.name == "withdraw-sync" {
 				send("Don't synchronize.", "needs_observation", prior...)
 				prior = append(prior, textMessage{"user", "Don't synchronize."}, textMessage{"assistant", question})
@@ -1017,7 +1169,11 @@ func TestFeedbackClarificationScope(t *testing.T) {
 			}
 			send(tc.answer, result, prior...)
 			key = newConversationID()
-			send("Next turn.", "ignored")
+			if tc.save {
+				send("Next turn.", "ignored")
+			} else {
+				send("Next turn.", "ignored", textMessage{"user", tc.answer})
+			}
 			if memoryGit(t, reg.Sources[0].Root, "rev-list", "--count", "main") != commits || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
 				t.Fatal("inherited report or transfer")
 			}
@@ -1074,6 +1230,9 @@ func TestFeedbackClarificationLimits(t *testing.T) {
 					if strings.HasPrefix(msg, "Report") {
 						item := feedbackChangeCall()
 						item["arguments"] = "{}"
+						if len(r.messages) > 1 && (mode == "count" || mode == "raw") {
+							item["arguments"] = `{"continue_report":true}`
+						}
 						return textTerminal(item), nil
 					}
 					if msg == "x" {
