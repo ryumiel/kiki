@@ -209,6 +209,68 @@ mod tests {
     }
 
     #[test]
+    fn world_model_unreadable_recipient_frequency_breaks_only_uncertain_channels() {
+        use kiki_api::world_model::WorldModel;
+        let mut m = WorldModel::default();
+        m.context.active("run", Some("player"));
+        m.producer_context_enabled = true;
+        let mut p = Publisher::new("r".into(), Some(10.)).unwrap();
+        let r = PublicationRef {
+            provider: "p".into(),
+            publication: "a".into(),
+        };
+        let mut now = Instant::now();
+        let mut publish = |m: &WorldModel| {
+            p.capture_dcs(&m.dcs_samples(), None);
+            let frame = p.flush(&r, now).unwrap().expect("expected radio change");
+            p.submitted(&frame, now);
+            now += Duration::from_millis(110);
+            frame
+        };
+        let receive = |m: &mut WorldModel, freq: &str| {
+            let state: kiki_dcs::vaicom::state::VaicomState = serde_json::from_value(json!({
+                "chunk2":{"playerunitid":17,"radios":[{"name":"one","freq":251.0},{"name":"two","freq":252.0}]},
+                "chunk4":{"availablerecipients":{}},
+                "chunk5":{"availablerecipients":{"ATC":[
+                    {"id_":17,"callsign":"Self","freq":"0","altfreq":[]},
+                    {"id_":42,"callsign":"A","freq":freq,"altfreq":[252000000]}]}},
+                "chunk6":{"availablerecipients":{}}, "chunk7":{"availablerecipients":{}},
+                "chunk8":{"availablerecipients":{},"roster_count":2}
+            })).unwrap();
+            let snapshot = kiki_dcs::vaicom::vaicom_state_to_snapshot(&state);
+            m.update_from_panel(&snapshot, state.roster_count(), Instant::now());
+        };
+        receive(&mut m, "251000000");
+        let initial = publish(&m);
+        let roster = json!([["A", "ATC"]]);
+        for id in ["1", "2"] {
+            assert!(initial["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row[0] == RADIO && row[1] == id && row[2] == roster));
+        }
+        let check = |frame: Value, value: Value, broken: bool| {
+            let rows = frame["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0][0], RADIO);
+            assert_eq!(rows[0][1], "1");
+            assert_eq!(rows[0][2], value);
+            assert_eq!(rows[0][5], broken);
+            assert_eq!(frame["deleted"], json!([]));
+        };
+        receive(&mut m, "0");
+        check(publish(&m), Value::Null, true);
+        receive(&mut m, "251000000");
+        check(publish(&m), roster.clone(), true);
+        receive(&mut m, "0");
+        receive(&mut m, "251000000");
+        check(publish(&m), roster, true);
+        receive(&mut m, "253000000");
+        check(publish(&m), json!([]), false);
+    }
+
+    #[test]
     fn world_model_resync_orders_radio_removal_before_reappearance() {
         let mut p = Publisher::new("r".into(), Some(10.)).unwrap();
         let r = PublicationRef {

@@ -357,7 +357,13 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 	if lost.Broken == 0 || lost.Proof == first.Proof {
 		t.Fatal(lost)
 	}
-	client.send(object{"type": worldDelta, "base": 3, "version": 4, "provider_id": provider, "publication_id": publication, "definition_revision": def.revision, "rows": []any{}, "deleted": []any{}})
+	apply(worldDelta, "null")
+	rechecked, _ := r.world.Read(0)
+	if rechecked.Rows[one].Value != after.Rows[one].Value || rechecked.Rows[one].Proof == after.Rows[one].Proof ||
+		rechecked.Rows[one].Broken != rechecked.Version || rechecked.Rows[two] != after.Rows[two] {
+		t.Fatal("frequency recovery lost its break or changed the alternate channel")
+	}
+	client.send(object{"type": worldDelta, "base": rechecked.Version + 1, "version": rechecked.Version + 2, "provider_id": provider, "publication_id": publication, "definition_revision": def.revision, "rows": []any{}, "deleted": []any{}})
 	request := fixtureReadUntil(client, "world_resync", nil)
 	if request["definition_revision"] != def.revision || request["publication_id"] != publication {
 		t.Fatal(request)

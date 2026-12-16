@@ -462,13 +462,13 @@ pub(super) fn replay(
         .try_write()
         .unwrap()
         .issue_navigation_registration("nav".into());
-    let radio = |first: &str, second: &str| {
+    let radio = |first: &str, second: &str, primary: &str| {
         let state: kiki_dcs::vaicom::state::VaicomState = serde_json::from_value(json!({
             "chunk2":{"id":"F-14B","radios":[{"name":"one","freq":251.0},{"name":"two","freq":252.0}]},
             "chunk4":{"availablerecipients":{"crew":[
                 {"id_":1,"callsign":first,"freq":251.0},
                 {"id_":2,"callsign":second,"freq":251.0},
-                {"id_":3,"callsign":"D","freq":252.0}]}},
+                {"id_":3,"callsign":"D","freq":primary,"altfreq":[252000000]}]}},
             "chunk5":{"availablerecipients":{}}, "chunk6":{"availablerecipients":{}},
             "chunk7":{"availablerecipients":{}}, "chunk8":{"availablerecipients":{},"roster_count":3}
         })).unwrap();
@@ -479,7 +479,7 @@ pub(super) fn replay(
             Instant::now(),
         );
     };
-    radio("A", "B");
+    radio("A", "B", "252000000");
     airfields(&["A", "B"], 0);
     panel(0, 0);
     let mut relay =
@@ -503,7 +503,7 @@ pub(super) fn replay(
         panic!("missing world frame")
     };
     send(next(&mut relay));
-    radio("B", "C");
+    radio("B", "C", "252000000");
     panel(2, 0);
     panel(1, 1);
     airfields(&["B"], 0);
@@ -521,6 +521,23 @@ pub(super) fn replay(
     let delta = next(&mut relay);
     send(delta.clone());
     relay.world_submitted(&delta);
+
+    // The alternate keeps D on channel 2. A gap in D's primary makes
+    // channel 1 uncertain even though B and C never change.
+    radio("B", "C", "0");
+    radio("B", "C", "252000000");
+    let p = relay.world.as_mut().unwrap();
+    let tick = p.last_delta.unwrap() + p.interval;
+    {
+        let m = world.try_read().unwrap();
+        p.capture_dcs(&m.dcs_samples(), m.lua_samples().copied());
+    }
+    let restored = p
+        .flush(&super::reference(&delta).unwrap(), tick)
+        .unwrap()
+        .unwrap();
+    p.submitted(&restored, tick);
+    send(restored);
     relay.receive(conversation, &read()).unwrap();
     update(
         Some(0.),

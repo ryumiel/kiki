@@ -1122,6 +1122,47 @@ test('missing player enumeration cannot certify an empty roster', function()
     end
 end)
 
+test('an unreadable ATC frequency still contributes to the associated count', function()
+    local h = panelBridgeHarness(true); loadPanel(h)
+    local e = h.env
+    local list = e.vaicom.get.missiondata.listby.ATC
+    prepareState(h); startPanel(h)
+    h.wall = h.wall + 2; h:tick(); h:tick()
+    local state = assert(h.bridgeSockets.kiki_panel_state)
+    local props = e.vaicom.properties
+    local primary, alternates = props.frequency, props.altfreq
+    collectState(h, 'Fixture')
+    props.frequency, props.altfreq = primary, alternates
+    local frequency
+    local radio = {hasTransiver = function() return true end, countTransivers = function() return 2 end,
+        getFrequency = function(_, index)
+            if index == 1 then return 252000000 end
+            return frequency
+        end}
+    local unit = {getCommunicator = function() return radio end}
+    e.data.pUnit.getCoalition = function() return 1 end
+    e.coalition.side = {NEUTRAL = 0}
+    e.coalition.service = {ATC = 1}
+    e.coalition.getServiceProviders = function(side) return side == 1 and {unit} or {} end
+    e.vaicom.get.missiondata.listby.ATC = list
+    for _,hz in ipairs({251000000, 0, 251000000}) do
+        frequency = hz ~= 0 and hz or nil
+        state.writes = {}
+        e.vaicom.state.update.all(); e.vaicom.state.sendupdateall(); h:tick()
+        local chunks = {}
+        for line in table.concat(state.writes):gmatch('[^\n]+') do
+            local frame = DcsJSON:decode(line)
+            if frame.kind == 'state' then chunks[frame.payload.cid] = frame.payload end
+        end
+        eq(#chunks, 11)
+        local row = chunks[5].availablerecipients.ATC[1]
+        eq(tonumber(row.freq), hz)
+        eq(row.altfreq[1], 252000000)
+        eq(chunks[8].roster_count, 1)
+    end
+    e.vaicom.init.stop(); h:closed()
+end)
+
 test('associated roster count includes omitted entries and stays off legacy UDP', function()
     local h, state = registeredPanel(true)
     collectState(h, 'Fixture')

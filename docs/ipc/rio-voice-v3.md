@@ -1374,7 +1374,9 @@ Flight phase is absent.
 The targeted `radio.recipients` roster uses one-based positions in the
 observed radio array, excluding intercom entries without renumbering.
 Each row replaces all callsign and category pairs on that frequency.
-An empty array proves no matches. Unknown coverage, a truncated source,
+An empty array proves no matches. When a candidate's primary frequency
+is unavailable, a matching alternate confirms membership on that channel.
+Membership on other channels remains unknown. Unknown coverage, a truncated source,
 an invalid label or a list beyond the 256-pair or frame budget invalidates
 the row. Only an observed radio list can prove channel removal. Reconnect
 replaces the baseline. These observations grant no tool access and do not

@@ -1,7 +1,7 @@
 //! DCS fields are derived only from captures admitted for this player.
 use super::{
-    ActiveTx, Observed, SourceStatus, VaicomSnapshot, WorldModel, SOURCE_DCS_BIOS,
-    SOURCE_VAICOM_STATE,
+    recipients::{freq_to_khz, recipient_matches_frequency},
+    Observed, SourceStatus, VaicomSnapshot, WorldModel, SOURCE_DCS_BIOS, SOURCE_VAICOM_STATE,
 };
 use kiki_core::{
     context_v2::{derive_power_state, wow_from_bios, PowerState},
@@ -41,11 +41,34 @@ pub(super) struct PanelCapture {
     radios: RadioSamples,
 }
 
-// Check intrinsic roster limits on every capture, including those that
-// will be coalesced before Integration budgets the outbound frame.
-fn valid_roster(rows: &[(String, String)]) -> bool {
+// A complete enumeration establishes who must be checked, not who is
+// on this channel. Qualify each capture before comparing continuity.
+fn channel_roster(snapshot: &VaicomSnapshot, mhz: f64) -> Option<Vec<(String, String)>> {
+    if !mhz.is_finite() || mhz <= 0. {
+        return None;
+    }
+    let channel = freq_to_khz(mhz);
     let valid = |s: &str| !s.trim().is_empty() && !s.contains('\0') && s.chars().count() <= 128;
-    rows.len() <= 256 && rows.iter().all(|(a, b)| valid(a) && valid(b))
+    let mut pairs = Vec::new();
+    for (category, entries) in &snapshot.recipients {
+        for recipient in entries.values() {
+            if snapshot.player.unit_id == Some(recipient.id) {
+                continue;
+            }
+            if recipient_matches_frequency(recipient, channel) {
+                if pairs.len() >= 256 || !valid(&recipient.callsign) || !valid(category) {
+                    return None;
+                }
+                pairs.push((recipient.callsign.clone(), category.clone()));
+            } else if !recipient.freq.is_some_and(|f| f.is_finite() && f > 0.) {
+                // Zero is the panel fallback for an unreadable primary.
+                // A matching alternate above can still prove membership.
+                return None;
+            }
+        }
+    }
+    pairs.sort_unstable();
+    Some(pairs)
 }
 
 impl WorldModel {
@@ -76,20 +99,14 @@ impl WorldModel {
                 .iter()
                 .enumerate()
                 .filter(|(_, r)| r.intercom != Some(true))
-                .map(|(index, radio)| {
-                    let rows =
-                        (complete && radio.frequency_mhz.is_finite() && radio.frequency_mhz > 0.)
-                            .then(|| {
-                                let mut pairs = self
-                                    .resolve_recipients_on_active_freq_for(ActiveTx::Radio(index));
-                                pairs.sort_unstable();
-                                pairs
-                            });
-                    ChannelRoster {
-                        id: index + 1,
-                        pairs: rows.filter(|pairs| valid_roster(pairs)),
-                        ..Default::default()
-                    }
+                .map(|(index, radio)| ChannelRoster {
+                    id: index + 1,
+                    pairs: if complete {
+                        channel_roster(snapshot, radio.frequency_mhz)
+                    } else {
+                        None
+                    },
+                    ..Default::default()
                 })
                 .collect::<Vec<_>>()
         } else {
