@@ -45,6 +45,7 @@ pub(super) fn page(
     args: &Value,
     verified_empty: bool,
     expired: bool,
+    truncated_current: bool,
 ) -> Option<Value> {
     if page.error.is_some() {
         return None;
@@ -84,7 +85,7 @@ pub(super) fn page(
             && (data["ownship"]["position"].is_object()
                 || data["ownship"]["magnetic_heading_deg"].is_number());
         let geometry = data["geometry"].as_array().is_some_and(|v| !v.is_empty());
-        if !ownship && !geometry {
+        if !ownship && !geometry && !truncated_current {
             return Some(result(json!({}), false, expired));
         }
         complete = false;
@@ -102,7 +103,7 @@ pub(super) fn page(
             let references = data["references"]
                 .as_array()
                 .filter(|rows| verified_empty || !rows.is_empty());
-            if !observed && references.is_none() {
+            if !observed && references.is_none() && !truncated_current {
                 return Some(result(json!({}), false, expired));
             }
             data = json!({"kind":"navigation", "references":references,
@@ -310,7 +311,7 @@ mod tests {
     }
 
     fn page(input: QueryResult, args: &Value) -> Option<Value> {
-        super::page(input, args, false, false)
+        super::page(input, args, false, false, false)
     }
 
     #[test]
@@ -322,13 +323,37 @@ mod tests {
         );
         let refs = json!({"select":"references"});
         assert_eq!(
-            super::page(input.clone(), &refs, false, false).unwrap(),
+            super::page(input.clone(), &refs, false, false, false).unwrap(),
             json!({"status":"unavailable", "data":{}})
         );
         assert_eq!(
-            super::page(input.clone(), &refs, false, true).unwrap(),
+            super::page(input.clone(), &refs, false, true, false).unwrap(),
             json!({"status":"stale", "data":{}})
         );
+    }
+
+    #[test]
+    fn truncated_current_geometry_without_ownship_retains_partial_evidence() {
+        let mut input = sample(
+            "unavailable",
+            json!({"kind":"navigation", "ownship":null,
+            "references":[], "geometry":[]}),
+        );
+        input.omitted_count = 1;
+        input.limitations.push("limit".into());
+        let output = super::page(
+            input,
+            &json!({"select":"relative_geometry"}),
+            false,
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(output["status"], "partial");
+        assert_eq!(output["data"]["omitted_count"], 1);
+        assert_eq!(output["data"]["limitations"], json!(["limit"]));
+        assert!(output["data"].get("references").is_none());
+        assert!(output["data"].get("geometry").is_none());
     }
 
     #[test]
@@ -346,6 +371,7 @@ mod tests {
             &json!({"select":"relative_geometry"}),
             false,
             true,
+            false,
         )
         .unwrap();
         assert_eq!(output["status"], "partial");
@@ -364,12 +390,12 @@ mod tests {
             "ownship":{"position":{"latitude_deg":0.0,"longitude_deg":0.0}},
             "references":[],"geometry":[]}),
         );
-        let verified = super::page(input.clone(), &args, true, false).unwrap();
+        let verified = super::page(input.clone(), &args, true, false, false).unwrap();
         assert_eq!(verified["data"]["references"], json!([]));
         assert_eq!(verified["data"]["geometry"], json!([]));
         input.data.as_mut().unwrap()["references"] = json!([{"id":"airfield:1"}]);
         input.data.as_mut().unwrap()["geometry"] = json!([{"id":"airfield:1"}]);
-        let observed = super::page(input, &args, false, true).unwrap();
+        let observed = super::page(input, &args, false, true, false).unwrap();
         assert_eq!(observed["data"]["references"][0]["id"], "airfield:1");
         assert_eq!(observed["data"]["geometry"][0]["id"], "airfield:1");
     }

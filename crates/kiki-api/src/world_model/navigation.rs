@@ -13,6 +13,7 @@ const REFERENCE_MAX_AGE: Duration = Duration::from_secs(3);
 pub struct QueryNavigationEvidence {
     pub verified_empty: bool,
     pub expired: bool,
+    pub truncated_current: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -497,6 +498,8 @@ impl WorldModel {
             .data
             .as_ref()
             .map_or(0, |data| data["references"].as_array().map_or(0, Vec::len));
+        evidence.truncated_current =
+            !references.is_empty() && rows == 0 && result.omitted_count > 0;
         result.status = if (select == "relative_geometry" && ownship.is_none())
             || (rows == 0 && unavailable && result.omitted_count == 0)
         {
@@ -611,6 +614,7 @@ mod tests {
         let (_, evidence) = model.navigation_query_qualified("references", &ids, "q".into());
         assert!(evidence.expired);
         assert!(!evidence.verified_empty);
+        assert!(!evidence.truncated_current);
         let source = model
             .navigation
             .sources
@@ -700,6 +704,7 @@ mod tests {
         );
         assert!(evidence.expired);
         assert!(!evidence.verified_empty);
+        assert!(!evidence.truncated_current);
         assert!(page.data.unwrap()["references"]
             .as_array()
             .unwrap()
@@ -1066,6 +1071,7 @@ mod tests {
         assert_eq!(geometry.status, "partial");
         assert!(geometry.data.as_ref().unwrap()["ownship"]["position"].is_object());
         assert!(!evidence.verified_empty);
+        assert!(evidence.truncated_current);
         let legacy = model.navigation_query("relative_geometry", &[id], "\u{0001}".repeat(128));
         assert_eq!(
             serde_json::to_value(geometry).unwrap(),

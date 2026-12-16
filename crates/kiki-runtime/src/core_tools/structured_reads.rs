@@ -69,12 +69,67 @@ pub(super) fn read(world: &WorldModel, name: &str, arguments: &Value) -> Option<
     }
     let request: QueryRequest = serde_json::from_value(request).ok()?;
     let (page, evidence) = kiki_api::server::query_context_qualified(world, request);
-    super::projection::page(page, arguments, evidence.verified_empty, evidence.expired)
+    super::projection::page(
+        page,
+        arguments,
+        evidence.verified_empty,
+        evidence.expired,
+        evidence.truncated_current,
+    )
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use kiki_core::navigation::ReferencePublication;
+
+    #[test]
+    fn truncated_current_match_keeps_partial_evidence_without_empty_rows() {
+        let mut world = WorldModel::default();
+        world.producer_context_enabled = true;
+        world.context.active("mission", Some("pilot"));
+        world.issue_navigation_registration("fixture".into());
+        let id = format!("airfield:{}", "\u{0001}".repeat(119));
+        let limits: Vec<_> = (0..8)
+            .map(|i| format!("{}{i}", "\u{0001}".repeat(127)))
+            .collect();
+        let publication = ReferencePublication::decode(json!({
+            "source":"terrain_airfield", "available":true, "omitted_count":0,
+            "limitations":limits, "references":[{"id":id,"label":"\u{0001}".repeat(128),
+                "kind":"airfield", "meaning":"fixed_reference",
+                "position":{"latitude_deg":0.0,"longitude_deg":1.0,"altitude_m":null}}]
+        }))
+        .unwrap();
+        assert!(world.update_navigation_references(publication, "fixture"));
+        let output = read(
+            &world,
+            "query_navigation",
+            &json!({"select":"references",
+                "reference_ids":[id]}),
+        )
+        .unwrap();
+        assert_eq!(output["status"], "partial");
+        assert_eq!(output["data"]["kind"], "navigation");
+        assert_eq!(output["data"]["omitted_count"], 1);
+        assert!(output["data"]["limitations"].is_array());
+        assert!(output["data"].get("references").is_none());
+        assert!(output["data"].get("geometry").is_none());
+        let (commands, _) = tokio::sync::mpsc::channel(4);
+        let (overlay, _) = tokio::sync::broadcast::channel(4);
+        let runtime = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        let observed = super::super::run_observed_read(
+            &runtime,
+            &world,
+            &json!({
+                "capability_id":"query_navigation", "read_only":true,
+                "arguments":{"select":"references", "reference_ids":[id]}
+            }),
+        )
+        .unwrap();
+        assert_eq!(observed["data"]["status"], "partial");
+        assert_eq!(observed["data"]["data"]["omitted_count"], 1);
+        assert!(observed["data"]["data"].get("references").is_none());
+        assert!(observed["observation"]["scopes"]["terrain_airfield"].is_string());
+    }
 
     #[test]
     fn incomplete_empty_references_do_not_prove_a_current_value() {
