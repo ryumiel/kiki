@@ -169,16 +169,22 @@ impl Attempt {
             }
             // v3 serializes generation after the matching end reply. A status
             // has no request id. Only accept the cursor advanced by this input.
+            Stage::Response { active: true, .. } if same && first_audio => {
+                self.stage = Stage::Terminal(Notice::Finished);
+            }
             Stage::Response { active: true, .. }
                 if same
-                    && (first_audio
-                        || (msg["type"] == "status"
-                            && msg["reason"] == "response_completed"
-                            && msg["next_utterance_id"] == u64::from(self.utterance) + 1
-                            && msg["input_active"] == false
-                            && msg["output_active"] == false)) =>
+                    && msg["type"] == "status"
+                    && msg["next_utterance_id"] == u64::from(self.utterance) + 1
+                    && msg["input_active"] == false
+                    && msg["output_active"] == false =>
             {
-                self.stage = Stage::Terminal(Notice::Finished);
+                self.stage = Stage::Terminal(match msg["reason"].as_str() {
+                    Some("response_completed") => Notice::Finished,
+                    // Rio retired the response, but a Core action may have run.
+                    Some("context_changed") if msg["mode"] == "dcs" => Notice::Unconfirmed,
+                    _ => return,
+                });
             }
             _ => {}
         }
@@ -473,6 +479,39 @@ mod tests {
                 assert_eq!(a.poll(t + SILENCE, true), Some(Notice::Finished));
             }
         }
+    }
+
+    #[test]
+    fn context_retirement_requires_the_acknowledged_idle_turn_before_first_audio() {
+        let t = Instant::now();
+        let retired = json!({"type":"status","mode":"dcs","reason":"context_changed",
+            "operation_id":"op","next_utterance_id":8,"input_active":false,"output_active":false});
+        let mut a = sent(t);
+        a.received(&retired, false, t);
+        assert_eq!(a.poll(t, true), None);
+        a.received(&reply(11, "output_active"), false, t);
+        for (field, value) in [
+            ("operation_id", json!("other")),
+            ("next_utterance_id", json!(7)),
+            ("next_utterance_id", json!(9)),
+            ("input_active", json!(true)),
+            ("output_active", json!(true)),
+            ("mode", json!("general")),
+        ] {
+            let mut unrelated = retired.clone();
+            unrelated[field] = value;
+            a.received(&unrelated, false, t);
+            assert_eq!(a.poll(t, true), None);
+        }
+        a.received(&frame("output_audio", 0), true, t);
+        a.received(&retired, false, t);
+        assert_eq!(a.poll(t, true), Some(Notice::Finished));
+
+        let mut next = sent(t);
+        next.utterance = 8;
+        next.received(&reply(11, "output_active"), false, t);
+        next.received(&retired, false, t);
+        assert_eq!(next.poll(t + SHORT, true), Some(Notice::Delayed));
     }
 
     #[test]

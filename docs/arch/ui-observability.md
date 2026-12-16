@@ -421,6 +421,9 @@ one short wait tone if effects are enabled. Only the first matching
 `output_active` reply restarts the 45-second silence limit. Expiry reports
 uncertainty without cancelling Rio work. First audio or a matching silent
 `response_completed` ends the wait and discards any pending wait tone.
+If Rio retires the acknowledged DCS response before audio arrives, a
+matching idle `context_changed` status ends the wait immediately and reports
+uncertainty about processing. It does not determine the Core action result.
 Valid audio ends the response wait even when local playback is unavailable
 or buffered. Arrival alone never indicates playback or Core action completion.
 

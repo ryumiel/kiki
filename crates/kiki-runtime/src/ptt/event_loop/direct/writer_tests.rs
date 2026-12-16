@@ -2798,3 +2798,45 @@ async fn delivery_eof_preempts_due_cue_and_disarms_queued_cue_before_next_poll()
         assert_eq!(f.peer.delivery_notice(Instant::now()), None);
     }
 }
+
+#[tokio::test]
+async fn delivery_dcs_retirement_ends_the_matching_response_once_before_or_after_delay() {
+    use tokio::time::{advance, pause, Instant};
+    pause();
+    for delayed in [false, true] {
+        let (ctx, mut handles) = crate::ptt::event_loop::test_support::make_test_context();
+        let mut f = WriterFixture::connect().await;
+        let start = f.radio_delivery().await;
+        f.delivery_reply(&start, "ok", "input_admitted");
+        f.flush().await;
+        assert_eq!(f.read_frame().await["type"], "input_audio");
+        let end = f.read_frame().await;
+        f.delivery_reply(&end, "ok", "output_active");
+        if delayed {
+            advance(Duration::from_secs(5)).await;
+            f.peer.present_delivery(&ctx);
+            handles.overlay_rx.try_recv().unwrap();
+            ctx.audio_mixer.lock().set_wait_tone(Some(1.0));
+        }
+        let retired = json!({"type":"status","operation_id":OPERATION,
+            "mode":"dcs","provider":"ready","core":"ready","input_active":false,
+            "output_active":false,"next_utterance_id":2,"reason":"context_changed"});
+        f.peer.apply_message(&f.handler, &retired).unwrap();
+        assert!(ctx
+            .audio_mixer
+            .lock()
+            .mix_for_test(4800)
+            .iter()
+            .all(|v| *v == 0.0));
+        assert_eq!(
+            f.peer.delivery_notice(Instant::now()),
+            Some(Notice::Unconfirmed)
+        );
+        f.peer.apply_message(&f.handler, &retired).unwrap();
+        assert_eq!(
+            f.peer
+                .delivery_notice(Instant::now() + Duration::from_secs(45)),
+            None
+        );
+    }
+}
