@@ -37,10 +37,10 @@ type grokToolEvents struct {
 	scoped      *grokFunctionArguments
 }
 
-func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, registry *calls.Registry, items map[string]realtimeDCSItemOwner, response string, feedbackOffered bool) error {
+func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, registry *calls.Registry, items map[string]realtimeDCSItemOwner, response string) error {
 	var event grokFunctionArguments
 	if json.Unmarshal(raw, &event) != nil || !validRealtimeID(event.CallID) ||
-		!validRealtimeID(event.Name) || (len(event.Arguments) > 2048 && !(feedbackOffered && event.Name == reportProblemName)) ||
+		!validRealtimeID(event.Name) || len(event.Arguments) > 2048 ||
 		(event.ItemID != "" && !validRealtimeID(event.ItemID)) {
 		return errRealtime
 	}

@@ -12,7 +12,9 @@ export type FeedbackReply = {
   sha256: string | null;
   items: Array<FeedbackRecord>;
   next_cursor: string | null;
+  sync_status: string | null;
   uncertain: boolean;
+  form_available: boolean;
   status_check: boolean;
   voice: string | null;
   voice_record: string | null;

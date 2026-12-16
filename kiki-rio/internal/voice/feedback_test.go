@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
+	bolt "go.etcd.io/bbolt"
 )
 
 func (p capabilityFixtureConn) PairingFeedbackEnrollment() ([32]byte, <-chan struct{}) {
@@ -220,115 +220,27 @@ func TestFeedbackLineSeparators(t *testing.T) {
 }
 
 func TestFeedbackSharedRestart(t *testing.T) {
-	reserved, resume := make(chan struct{}), make(chan struct{})
-	release := sync.OnceFunc(func() { close(resume) })
 	dir := t.TempDir()
-	var op, id, original any
-	run := func(t *testing.T) *realtimeFixture {
-		return newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
-			c.feedbackDir = dir
-			c.feedbackFault = func(at string) error {
-				if at == "reserved" {
-					close(reserved)
-					<-resume
-				}
-				return nil
+	key := newConversationID()
+	var id any
+	for _, phase := range []string{"submit", "recover"} {
+		t.Run(phase, func(t *testing.T) {
+			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.feedbackDir = dir })
+			p := feedbackClient(t, f.ln)
+			if phase == "submit" {
+				p.send(object{"type": "feedback_submit", "request_id": 2, "intent_id": key, "title": "Panel", "observation": "the panel went blank."})
+				id = readBaseFixture(p, "feedback_submit_reply")["record_id"]
+			}
+			p.send(object{"type": "feedback_status", "request_id": 3, "intent_id": key})
+			if id == nil || readBaseFixture(p, "feedback_status_reply")["record_id"] != id {
+				t.Fatal("form receipt")
+			}
+			p.send(object{"type": "feedback_read", "request_id": 4, "record_id": id})
+			if !strings.HasSuffix(readBaseFixture(p, "feedback_read_reply")["markdown"].(string), "the panel went blank.\n") {
+				t.Fatal("form original")
 			}
 		})
 	}
-	read := func(p peer) any {
-		p.send(object{"type": "feedback_read", "request_id": 11, "record_id": id})
-		return readBaseFixture(p, "feedback_read_reply")["markdown"]
-	}
-	t.Run("ordinary voice", func(t *testing.T) {
-		f := run(t)
-		defer release()
-		p, _ := joinFeedbackHandoff(t, f.ln, "owner")
-		p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
-		p.reply(2)
-		p.status(nil, false, false)
-		p.send(object{"type": "start", "request_id": 3})
-		op = p.reply(3)["operation_id"]
-		p.status(op, false, false)
-		p.read("conversation_event")
-		f.watch(f.peers)
-		pcm := testPCM(17, 41)
-		sendTurn(p, op, 4, 1, pcm)
-		f.commit(pcm)
-		f.provider(f.committed("pilot-1"))
-		response := f.wsCommand("response.create")["response"].(object)
-		if !strings.Contains(feedbackText(response, "instructions"), "personalization only") {
-			t.Fatal("missing feedback instructions")
-		}
-		count := 0
-		for _, tool := range response["tools"].([]any) {
-			if tool.(object)["name"] == reportProblemName {
-				count++
-			}
-		}
-		if count != 1 {
-			t.Fatal("missing or duplicated offer")
-		}
-		f.provider(responseCreated("first-1", response["metadata"].(object)["turn"].(string)))
-		p.reply(5)
-		terminal := dcsToolTerminal("1", reportProblemName, "{\"observation\":\"the panel went blank.\"}")
-		f.provider(terminal)
-		receipt := f.wsCommand("conversation.item.create")["item"].(object)
-		if receipt["call_id"] != "call-1" || !strings.Contains(feedbackText(receipt, "output"), "pending") {
-			t.Fatal(receipt)
-		}
-		f.provider(terminal)
-		f.provider(pilotFinal("pilot-1", "화면이 빈 상태로 바뀐 문제를 신고해 줘."))
-		f.provider(pilotFinal("pilot-1", "duplicate"))
-		// Do not read the private result. Observe commit from a different
-		// attachment before discarding the submitting socket and its unread bytes.
-		select {
-		case <-reserved:
-		case <-f.ctx.Done():
-			t.Fatal("no reservation")
-		}
-		other, state := joinFeedbackHandoff(t, f.ln, "observer")
-		other.send(selectVoiceRequest(state, 2))
-		if r := readBaseFixture(other, voiceSelectReply); r["result"] != "ok" {
-			t.Fatal(r)
-		}
-		release()
-		for attempt := 0; id == nil; attempt++ {
-			if attempt > 500 {
-				t.Fatal("missing durable voice receipt")
-			}
-			other.send(object{"type": "feedback_status", "request_id": 100 + attempt, "operation_id": op, "utterance_id": 1})
-			status := readBaseFixture(other, "feedback_status_reply")
-			if status["result"] == "saved" {
-				id = status["record_id"]
-				break
-			}
-			if status["result"] != "unknown" {
-				t.Fatal(status)
-			}
-			time.Sleep(time.Millisecond)
-		}
-		f.noCreate()
-		p.c.Close()
-		original = read(other)
-		if !strings.HasSuffix(original.(string), "the panel went blank.\n") {
-			t.Fatal(original)
-		}
-		other.send(object{"type": "feedback_list", "request_id": 12, "limit": 50})
-		if len(readBaseFixture(other, "feedback_list_reply")["items"].([]any)) != 1 {
-			t.Fatal("duplicate")
-		}
-	})
-	if id == nil {
-		t.FailNow()
-	}
-	t.Run("recover lost reply", func(t *testing.T) {
-		p := feedbackClient(t, run(t).ln)
-		p.send(object{"type": "feedback_status", "request_id": 2, "operation_id": op, "utterance_id": 1})
-		if readBaseFixture(p, "feedback_status_reply")["record_id"] != id || read(p) != original {
-			t.Fatal("restart changed original")
-		}
-	})
 }
 
 func TestFeedbackIntentAndRestart(t *testing.T) {
@@ -414,6 +326,8 @@ func TestFeedbackStorageFailure(t *testing.T) {
 }
 
 func TestFeedbackGrokCommitOffer(t *testing.T) {
+	r, remote := changeFixture(t)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
 	dir := t.TempDir()
 	f := newGrokFixtureWithListener(t, func(c *serviceConfig) { c.feedbackDir = dir }, nil, privateTaskFixtureListener, nil)
 	p := feedbackClient(t, f.ln)
@@ -433,22 +347,33 @@ func TestFeedbackGrokCommitOffer(t *testing.T) {
 	sendTurn(p, op, 5, 1, testPCM(8, 13))
 	f.wsCommand("input_audio_buffer.append")
 	update := f.wsCommand("session.update")["session"].(object)
-	if !slices.ContainsFunc(update["tools"].([]any), func(tool any) bool { return tool.(object)["name"] == reportProblemName }) {
-		t.Fatal("missing offer")
+	if tools, _ := update["tools"].([]any); slices.ContainsFunc(tools, func(tool any) bool { return tool.(object)["name"] == reportProblemName }) {
+		t.Fatal("legacy Outbox offer")
+	}
+	if !slices.ContainsFunc(update["tools"].([]any), func(tool any) bool { return tool.(object)["name"] == "memory_change" }) {
+		t.Fatal("missing Memory offer")
 	}
 	f.wsCommand("input_audio_buffer.commit")
 	f.provider(f.committed("grok-pilot"))
 	p.reply(6)
 	f.provider(object{"type": "response.created", "response": object{"id": "grok-feedback"}})
-	f.provider(object{"type": "response.function_call_arguments.done", "call_id": "report-call", "name": reportProblemName, "arguments": "{\"observation\":\"Blank page.\"}"})
+	args := strings.Replace(recordFeedback, "true", "false", 1)
+	f.provider(object{"type": "response.function_call_arguments.done", "response_id": "grok-feedback", "call_id": "report-call", "name": "memory_change", "arguments": args})
 	f.provider(object{"type": "response.done", "response_id": "grok-feedback", "response": object{"status": "completed", "output": []object{{"type": "function_call", "id": "report-item", "call_id": "report-call"}}}})
-	if item := f.wsCommand("conversation.item.create")["item"].(object); item["call_id"] != "report-call" {
+	if tools := f.wsCommand("session.update")["session"].(object)["tools"].([]any); len(tools) != 0 {
+		t.Fatal(tools)
+	}
+	if item := f.wsCommand("conversation.item.create")["item"].(object); item["call_id"] != "report-call" || !strings.Contains(item["output"].(string), changeCommitted) {
 		t.Fatal(item)
 	}
-	if r := readBaseFixture(p, "feedback_voice_result"); r["result"] != "saved" || r["operation_id"] != op || r["utterance_id"] != float64(1) {
-		t.Fatal(r)
+	f.wsCommand("response.create")
+	p.send(object{"type": "feedback_list", "request_id": 7, "limit": 50})
+	if len(readBaseFixture(p, "feedback_list_reply")["items"].([]any)) != 0 || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
+		t.Fatal("Outbox or remote write")
 	}
-	f.noCreate()
+	if !strings.Contains(memoryGit(t, r.Sources[0].Root, "show", "HEAD"), "category: feedback") {
+		t.Fatal("missing local feedback")
+	}
 }
 
 func TestFeedbackDrivenActivityRetainsResponseOwnership(t *testing.T) {
@@ -513,7 +438,11 @@ func TestFeedbackNoImplicitVoice(t *testing.T) {
 	sendTurn(p, op, 4, 1, pcm)
 	f.commit(pcm)
 	f.provider(f.committed("pilot-1"))
-	f.provider(responseCreated("r1", f.responseCreate()))
+	response := f.wsCommand("response.create")["response"].(object)
+	if tools, _ := response["tools"].([]any); slices.ContainsFunc(tools, func(tool any) bool { return tool.(object)["name"] == reportProblemName }) {
+		t.Fatal("legacy Outbox offer")
+	}
+	f.provider(responseCreated("r1", response["metadata"].(object)["turn"].(string)))
 	p.reply(5)
 	f.provider(pilotFinal("pilot-1", "The panel went blank."))
 	p.read("conversation_event")
@@ -723,8 +652,7 @@ func TestFeedbackPrivateResponseOutsideMemory(t *testing.T) {
 					return textTerminal(textAnswer()), nil
 				}
 				<-ctx.Done()
-				item := reportCall()
-				item["arguments"] = `{"observation":"Blank page."}`
+				item := feedbackChangeCall()
 				return textTerminal(item), nil
 			}
 			s.handleFeedback(p, object{"type": "feedback_submit", "intent_id": newConversationID(), "request_id": 2, "text": "The settings page is blank."})
@@ -853,7 +781,16 @@ func TestFeedbackObserverFormWithoutModel(t *testing.T) {
 }
 
 // Scripted model output checks dispatch, not the provider's interpretation.
+func feedbackChangeCall() object {
+	item := reportCall()
+	item["name"] = "memory_change"
+	item["arguments"] = `{"action":"add","category":"feedback","text":"Blank page."}`
+	return item
+}
+
 func TestFeedbackConversationalText(t *testing.T) {
+	reg, remote := changeFixture(t)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
 	dir := t.TempDir()
 	requests := make(chan textRequest, 1)
 	replies := make(chan object, 1)
@@ -897,22 +834,26 @@ func TestFeedbackConversationalText(t *testing.T) {
 		observer.send(object{"type": "feedback_submit", "request_id": n, "intent_id": key, "text": text})
 		r := request()
 		input := r.messages
-		if len(r.tools) != 1 || r.tools[0]["name"] != reportProblemName || input[len(input)-1] != (textMessage{"user", text}) || r.instructions != feedbackInstructions {
+		if len(r.tools) != 1 || r.tools[0]["name"] != "memory_change" || input[len(input)-1] != (textMessage{"user", text}) || r.instructions != feedbackInstructions {
 			t.Fatal(r)
 		}
 		if n == 3 {
+			observer.send(object{"type": "feedback_status", "request_id": 22, "intent_id": key})
+			if status := readBaseFixture(observer, "feedback_status_reply"); status["result"] != "pending" {
+				t.Fatal("live request lost before the publisher took ownership", status)
+			}
 			observer.send(object{"type": "feedback_submit", "request_id": 23, "intent_id": key, "text": text})
 			heartbeat(observer)
 		}
 		if n == 3 && (len(input) != 2 || input[0] != (textMessage{"user", "설정 화면이 안 보여."})) {
 			t.Fatal("missing prior observation")
 		}
-		if strings.Contains(args, "continuation") && (len(input) != 2 || input[0].Role != "assistant") {
+		if text == "The window is blank." && (len(input) != 3 || input[0] != (textMessage{"user", "Report a problem and sync it."}) || input[1].Role != "assistant") {
 			t.Fatal("missing pending clarification")
 		}
 		item := textAnswer()
 		if args != "" {
-			item = reportCall()
+			item = feedbackChangeCall()
 			item["arguments"] = args
 		}
 		replies <- textTerminal(item)
@@ -934,8 +875,8 @@ func TestFeedbackConversationalText(t *testing.T) {
 	}
 	turn("설정 화면이 안 보여.", "", "ignored")
 	key = newConversationID()
-	args := "{\"observation\":\"설정 화면이 안 보여.\"}"
-	id := turn("방금 말한 문제를 신고해 줘.", args, "saved")["record_id"]
+	args := "{\"action\":\"add\",\"category\":\"feedback\",\"text\":\"설정 화면이 안 보여.\"}"
+	turn("방금 말한 문제를 신고해 줘.", args, changeCommitted)
 	retry := func(text string) object {
 		n++
 		observer.send(object{"type": "feedback_submit", "request_id": n, "intent_id": key, "text": text})
@@ -943,13 +884,13 @@ func TestFeedbackConversationalText(t *testing.T) {
 		f.noCreate()
 		return result
 	}
-	if retry("방금 말한 문제를 신고해 줘.")["record_id"] != id {
+	if retry("방금 말한 문제를 신고해 줘.")["result"] != changeCommitted {
 		t.Fatal("retry")
 	}
 	if retry("Report another problem.")["reason"] != "conflict" {
 		t.Fatal("conflicting content")
 	}
-	for _, failure := range []object{nil, {"status": "incomplete"}, textTerminal(reportCall(), reportCall())} {
+	for _, failure := range []object{nil, {"status": "incomplete"}, textTerminal(feedbackChangeCall(), feedbackChangeCall())} {
 		n++
 		observer.send(object{"type": "feedback_submit", "request_id": n, "intent_id": newConversationID(), "text": "Report the blank panel."})
 		request()
@@ -959,14 +900,21 @@ func TestFeedbackConversationalText(t *testing.T) {
 		}
 	}
 	key = newConversationID()
-	if oversized := turn("Report this.", "{\"observation\":\""+strings.Repeat("x", 3000)+"\"}", "error"); oversized["reason"] != "too_large" {
+	if oversized := turn("Report this.", "{\"action\":\"add\",\"category\":\"feedback\",\"text\":\""+strings.Repeat("x", 3000)+"\"}", "error"); oversized["reason"] != "too_large" {
 		t.Fatal(oversized)
 	}
 	key = newConversationID()
-	turn("Report a problem.", "{}", "needs_observation")
-	turn("The window is blank.", "{\"continuation\":true,\"observation\":\"The window is blank.\"}", "saved")
+	turn("Report a problem and sync it.", "{}", "needs_observation")
+	if memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
+		t.Fatal("transfer before clarification")
+	}
+	saved := turn("The window is blank.", `{"action":"add","category":"feedback","text":"The window is blank.","sync_after_save":true}`, changeCommitted)
+	if saved["sync_status"] != "pushed" || retry("The window is blank.")["sync_status"] != "pushed" ||
+		memoryGit(t, remote, "rev-list", "--count", "main") != "3" || memoryGit(t, reg.Sources[0].Root, "rev-list", "--count", "main") != "3" {
+		t.Fatal("clarified transfer or replay", saved)
+	}
 	observer.send(object{"type": "feedback_list", "request_id": 30, "limit": 50})
-	if len(readBaseFixture(observer, "feedback_list_reply")["items"].([]any)) != 2 {
+	if len(readBaseFixture(observer, "feedback_list_reply")["items"].([]any)) != 0 {
 		t.Fatal("wrong count")
 	}
 	key = newConversationID()
@@ -977,15 +925,15 @@ func TestFeedbackConversationalText(t *testing.T) {
 	turn("Report a problem.", "{}", "needs_observation")
 	n++
 	observer.send(object{"type": "feedback_submit", "request_id": n, "intent_id": key, "text": "Blank page."})
-	if r := request(); len(r.messages) != 2 || r.messages[0].Role != "assistant" {
+	if r := request(); len(r.messages) != 3 || r.messages[0] != (textMessage{"user", "Report a problem."}) || r.messages[1].Role != "assistant" {
 		t.Fatal("missing clarification")
 	}
 	observer.send(object{"type": "feedback_submit", "request_id": 40, "intent_id": newConversationID(), "title": "Another report", "observation": "No audio."})
 	if r := readBaseFixture(observer, "feedback_submit_reply"); r["result"] != "saved" {
 		t.Fatal(r)
 	}
-	item := reportCall()
-	item["arguments"] = `{"continuation":true,"observation":"Blank page."}`
+	item := feedbackChangeCall()
+	item["arguments"] = `{"action":"add","category":"feedback","text":"Blank page."}`
 	replies <- textTerminal(item)
 	if r := readBaseFixture(observer, "feedback_submit_reply"); r["reason"] != "unavailable" {
 		t.Fatal(r)
@@ -999,52 +947,880 @@ func TestFeedbackConversationalText(t *testing.T) {
 	}
 }
 
+func TestFeedbackRetiredBeforeOpenAIWrite(t *testing.T) {
+	reg, remote := changeFixture(t)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+	provider := newSetupFixture(t, setupFixtureOptions{})
+	dir := t.TempDir()
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+		c.feedbackDir = dir
+		c.textModel = func(ctx context.Context, r textRequest) (object, error) {
+			if len(r.messages) == 1 {
+				item := feedbackChangeCall()
+				item["arguments"] = "{}"
+				return textTerminal(item), nil
+			}
+			return provider.setup.openAIText(ctx, r)
+		}
+	})
+	p := feedbackClient(t, f.ln)
+	key := newConversationID()
+	p.send(object{"type": "feedback_submit", "request_id": 2, "intent_id": key, "text": "Record and sync a report."})
+	if r := readBaseFixture(p, "feedback_submit_reply"); r["result"] != "needs_observation" {
+		t.Fatal(r)
+	}
+	p.send(object{"type": "feedback_submit", "request_id": 3, "intent_id": key, "text": "Blank page."})
+	provider.watch(provider.peers)
+	session := provider.wsCommand("session.update")["session"]
+	p.send(object{"type": "feedback_submit", "request_id": 4, "intent_id": newConversationID(), "title": "Separate", "observation": "No audio."})
+	if r := readBaseFixture(p, "feedback_submit_reply"); r["result"] != "saved" {
+		t.Fatal(r)
+	}
+	provider.provider(object{"type": "session.updated", "session": session})
+	select {
+	case _, ok := <-provider.commands:
+		if ok {
+			t.Fatal("retired clarification sent after form")
+		}
+	case <-provider.ctx.Done():
+		t.Fatal("provider did not disconnect")
+	}
+	if r := readBaseFixture(p, "feedback_submit_reply"); r["reason"] != "unavailable" {
+		t.Fatal(r)
+	}
+	if memoryGit(t, reg.Sources[0].Root, "rev-list", "--count", "main") != "1" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
+		t.Fatal("retired save or sync")
+	}
+}
+
+func TestFeedbackContinueReportScope(t *testing.T) {
+	for _, raw := range []string{`{"continue_report":false}`, `{"continue_report":"true"}`, `{"continue_report":true,"sync_after_save":true}`, `{"action":"add","category":"feedback","text":"Blank page.","continue_report":true}`} {
+		if _, _, ok := parseReport([]byte(raw), true); ok {
+			t.Fatal(raw)
+		}
+	}
+	if _, _, ok := parseReport([]byte(`{"continue_report":true}`), false); ok {
+		t.Fatal("continuation outside clarification")
+	}
+}
+
+func TestFeedbackReplacementClarification(t *testing.T) {
+	const original = "Record and synchronize my original report."
+	const replacement = "Instead, record a different problem locally."
+	const amendment = "It happened after launch."
+	const question = "What did you observe for your pending problem report?"
+	const answer = "Blank page."
+	for _, name := range []string{"grok", "openai"} {
+		t.Run(name, func(t *testing.T) {
+			reg, remote := changeFixture(t)
+			t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+			provider := newSetupFixture(t, setupFixtureOptions{})
+			want := []textMessage{{"user", replacement}, {"assistant", question}, {"user", amendment}, {"assistant", question}, {"user", answer}}
+			grok := grokTextFixture(func(r *http.Request) (*http.Response, error) {
+				var body object
+				if json.NewDecoder(r.Body).Decode(&body) != nil {
+					return nil, errTextInvalid
+				}
+				var got []textMessage
+				for _, m := range body["input"].([]any)[1:] {
+					msg := m.(object)
+					got = append(got, textMessage{msg["role"].(string), msg["content"].(string)})
+				}
+				if !slices.Equal(got, want) {
+					t.Error("Grok replacement history", got)
+				}
+				b, _ := json.Marshal(textTerminal(feedbackChangeCall()))
+				return peerResponse(200, string(b)), nil
+			}).config.textModel
+			dir := t.TempDir()
+			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+				c.feedbackDir = dir
+				c.textModel = func(ctx context.Context, r textRequest) (object, error) {
+					if msg := r.messages[len(r.messages)-1].Text; msg != answer {
+						item := feedbackChangeCall()
+						item["arguments"] = "{}"
+						if msg == amendment {
+							item["arguments"] = `{"continue_report":true}`
+						}
+						return textTerminal(item), nil
+					}
+					if name == "grok" {
+						return grok(ctx, r)
+					}
+					return provider.setup.openAIText(ctx, r)
+				}
+			})
+			p := feedbackClient(t, f.ln)
+			key := newConversationID()
+			// Without retirement these replacements exhaust the 16-message limit.
+			messages := append(slices.Repeat([]string{original}, 8), replacement, amendment, answer)
+			for i, msg := range messages {
+				p.send(object{"type": "feedback_submit", "request_id": i + 2, "intent_id": key, "text": msg})
+				if msg != answer {
+					if r := readBaseFixture(p, "feedback_submit_reply"); r["result"] != "needs_observation" {
+						t.Fatal(r)
+					}
+				}
+			}
+			if name == "openai" {
+				provider.watch(provider.peers)
+				session := provider.wsCommand("session.update")["session"]
+				provider.provider(object{"type": "session.updated", "session": session})
+				req := provider.wsCommand("response.create")["response"].(object)
+				var got []textMessage
+				for _, m := range req["input"].([]any) {
+					msg := m.(object)
+					got = append(got, textMessage{msg["role"].(string), msg["content"].([]any)[0].(object)["text"].(string)})
+				}
+				if !slices.Equal(got, want) {
+					t.Error("OpenAI replacement history", got)
+				}
+				provider.provider(object{"type": "response.created", "response": object{"id": "response", "metadata": req["metadata"]}})
+				response := textTerminal(feedbackChangeCall())
+				response["metadata"] = req["metadata"]
+				provider.provider(object{"type": "response.done", "response": response})
+			}
+			if r := readBaseFixture(p, "feedback_submit_reply"); r["result"] != changeCommitted || r["sync_status"] != nil {
+				t.Fatal(r)
+			}
+			if memoryGit(t, reg.Sources[0].Root, "rev-list", "--count", "main") != "2" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
+				t.Fatal("unexpected commit or sync")
+			}
+		})
+	}
+}
+
+func TestFeedbackClarificationScope(t *testing.T) {
+	const original = "Record a problem and synchronize it."
+	const reference = "Record a problem with the second page locally. I will describe the symptom."
+	const question = "What did you observe for your pending problem report?"
+	for _, tc := range []struct {
+		name, answer    string
+		newIntent, save bool
+	}{
+		{"cancel", "Cancel the report.", false, false},
+		{"new-observation", "Record what I just described locally.", false, true},
+		{"reference", "It was blank.", false, true},
+		{"withdraw-sync", "Blank page. Save locally only.", false, true},
+		{"replace", "Instead, record a different problem locally. Blank page.", false, true},
+		{"unrelated", "What is the weather?", false, false},
+		{"new-intent", "Record the blank page.", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg, remote := changeFixture(t)
+			t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+			requests := make(chan []textMessage, 4)
+			dir := t.TempDir()
+			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+				c.feedbackDir = dir
+				c.textModel = func(_ context.Context, r textRequest) (object, error) {
+					requests <- r.messages
+					msg := r.messages[len(r.messages)-1].Text
+					item := feedbackChangeCall()
+					switch msg {
+					case "Don't synchronize.":
+						item["arguments"] = `{"continue_report":true}`
+					case original, reference:
+						item["arguments"] = "{}"
+					case tc.answer:
+						if !tc.save {
+							return textTerminal(textAnswer()), nil
+						}
+					default:
+						return textTerminal(textAnswer()), nil
+					}
+					return textTerminal(item), nil
+				}
+			})
+			p := feedbackClient(t, f.ln)
+			key := newConversationID()
+			n := 1
+			send := func(text, want string, prior ...textMessage) {
+				t.Helper()
+				n++
+				p.send(object{"type": "feedback_submit", "request_id": n, "intent_id": key, "text": text})
+				if result := readBaseFixture(p, "feedback_submit_reply"); result["result"] != want || result["sync_status"] != nil {
+					t.Fatal(result)
+				}
+				select {
+				case got := <-requests:
+					if !slices.Equal(got, append(prior, textMessage{"user", text})) {
+						t.Fatal(got)
+					}
+				default:
+					t.Fatal("missing model request")
+				}
+			}
+			send(original, "needs_observation")
+			prior := []textMessage{{"user", original}, {"assistant", question}}
+			if tc.newIntent {
+				key = newConversationID()
+				prior = nil
+			}
+			if tc.name == "reference" {
+				const latest = "Cancel that report. Separately, I opened the home page and then the settings page."
+				send(latest, "ignored", prior...)
+				key = newConversationID()
+				prior = []textMessage{{"user", latest}}
+				send(reference, "needs_observation", prior...)
+				prior = append(prior, textMessage{"user", reference}, textMessage{"assistant", question})
+			}
+			if tc.name == "new-observation" {
+				const latest = "Cancel that report. Separately, the page is blank."
+				send(latest, "ignored", prior...)
+				key = newConversationID()
+				prior = []textMessage{{"user", latest}}
+			}
+			if tc.name == "withdraw-sync" {
+				send("Don't synchronize.", "needs_observation", prior...)
+				prior = append(prior, textMessage{"user", "Don't synchronize."}, textMessage{"assistant", question})
+			}
+			result, commits := "ignored", "1"
+			if tc.save {
+				result, commits = changeCommitted, "2"
+			}
+			send(tc.answer, result, prior...)
+			key = newConversationID()
+			if tc.save {
+				send("Next turn.", "ignored")
+			} else {
+				send("Next turn.", "ignored", textMessage{"user", tc.answer})
+			}
+			if memoryGit(t, reg.Sources[0].Root, "rev-list", "--count", "main") != commits || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
+				t.Fatal("inherited report or transfer")
+			}
+		})
+	}
+}
+
+func TestFeedbackClarificationLimits(t *testing.T) {
+	// Observe the real Grok envelope size. The same user messages then fill
+	// its request exactly, exceeding the larger OpenAI envelope.
+	for _, mode := range []string{"raw", "count", "grok", "openai", "ambiguous"} {
+		t.Run(mode, func(t *testing.T) {
+			reg, remote := changeFixture(t)
+			t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+			provider := newSetupFixture(t, setupFixtureOptions{})
+			sizes := make(chan int, 4)
+			sentSize := func() int {
+				t.Helper()
+				select {
+				case size := <-sizes:
+					return size
+				default:
+					t.Fatal("missing Grok request")
+					return 0
+				}
+			}
+			grok := grokTextFixture(func(r *http.Request) (*http.Response, error) {
+				var body object
+				if json.NewDecoder(r.Body).Decode(&body) != nil {
+					t.Error("invalid request")
+				}
+				messages := body["input"].([]any)
+				if len(messages) != 4 || messages[0].(object)["role"] != "system" || messages[1].(object)["role"] != "user" || messages[2].(object)["role"] != "assistant" || messages[3].(object)["role"] != "user" {
+					t.Error("wrong Grok clarification order")
+				}
+				sizes <- int(r.ContentLength)
+				b, _ := json.Marshal(textTerminal(textAnswer()))
+				return peerResponse(200, string(b)), nil
+			}).config.textModel
+			var calls atomic.Int32
+
+			dir := t.TempDir()
+			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+				c.feedbackDir = dir
+				c.textModel = func(ctx context.Context, r textRequest) (object, error) {
+					calls.Add(1)
+					msg := r.messages[len(r.messages)-1].Text
+					if msg == "Fresh." {
+						if len(r.messages) != 1 {
+							t.Error("rejected history survived")
+						}
+						return textTerminal(textAnswer()), nil
+					}
+					if strings.HasPrefix(msg, "Report") {
+						item := feedbackChangeCall()
+						item["arguments"] = "{}"
+						if len(r.messages) > 1 && (mode == "count" || mode == "raw") {
+							item["arguments"] = `{"continue_report":true}`
+						}
+						return textTerminal(item), nil
+					}
+					if msg == "x" {
+						return grok(ctx, r)
+					}
+					switch mode {
+					case "openai":
+						return provider.setup.openAIText(ctx, r)
+					case "grok":
+						return grok(ctx, r)
+					default:
+						return nil, errTextInvalid
+					}
+				}
+			})
+			p := feedbackClient(t, f.ln)
+			id := 1
+			key := newConversationID()
+			send := func(msg, want string) {
+				t.Helper()
+				id++
+				p.send(object{"type": "feedback_submit", "request_id": id, "intent_id": key, "text": msg})
+				r := readBaseFixture(p, "feedback_submit_reply")
+				if r["result"] != want && !(r["result"] == "error" && r["reason"] == want) {
+					t.Fatal(r)
+				}
+			}
+			const prompt = "Report and sync. "
+			switch mode {
+			case "count", "raw":
+				n, size := 9, 1
+				if mode == "raw" {
+					n, size = 2, 15000
+				}
+				for range n {
+					send(prompt+strings.Repeat("a", size), "needs_observation")
+				}
+				send(strings.Repeat("x", 3000), "too_large")
+				if calls.Load() != int32(n) {
+					t.Fatal("oversize sent")
+				}
+			case "ambiguous":
+				send(prompt, "needs_observation")
+				send("Observation", "unavailable")
+				if calls.Load() != 2 {
+					t.Fatal("expected uncertain exchange")
+				}
+				return
+			default:
+				first := prompt + strings.Repeat("<", 6000)
+
+				send(first, "needs_observation")
+				send("x", "ignored")
+				room := maxLine - sentSize() + 1
+				boundary := strings.Repeat("<", room/6) + strings.Repeat("x", room%6)
+
+				// Calibrate and exercise the boundary with identical fresh histories.
+				p = feedbackClient(t, f.ln)
+				key = newConversationID()
+				send(first, "needs_observation")
+				if mode == "grok" {
+					send(boundary, "ignored")
+					if sentSize() != maxLine {
+						t.Fatal("wrong Grok boundary")
+					}
+				} else {
+					send(boundary, "too_large")
+				}
+				p = feedbackClient(t, f.ln)
+				key = newConversationID()
+				send(first, "needs_observation")
+				send(strings.Repeat("<", 6000), "too_large")
+				if len(sizes) != 0 {
+					t.Fatal("oversized Grok request sent")
+				}
+				provider.expectCounts(0, 0, 0)
+			}
+			send("Fresh.", "ignored")
+			p.send(object{"type": "feedback_submit", "request_id": 100, "intent_id": newConversationID(), "title": "New report", "observation": "Blank page."})
+			if r := readBaseFixture(p, "feedback_submit_reply"); r["result"] != "saved" {
+				t.Fatal(r)
+			}
+			if memoryGit(t, reg.Sources[0].Root, "rev-list", "--count", "main") != "1" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
+				t.Fatal("unexpected save or sync")
+			}
+		})
+	}
+}
+
+func TestFeedbackFormDuringPrimarySync(t *testing.T) {
+	reg, _ := changeFixture(t)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+	dir := t.TempDir()
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.feedbackDir = dir })
+	p := feedbackClient(t, f.ln)
+	db, err := reg.Sources[0].lockRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	p.send(object{"type": "feedback_submit", "request_id": 2, "intent_id": newConversationID(), "title": "Display", "observation": "Blank page."})
+	if got := readBaseFixture(p, "feedback_submit_reply"); got["result"] != "saved" {
+		t.Fatal(got)
+	}
+}
+
+func primaryTextPeer(t *testing.T, reg *memoryRegistry) peer {
+	t.Helper()
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+	dir := t.TempDir()
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+		c.feedbackDir = dir
+		c.textModel = func(context.Context, textRequest) (object, error) { return textTerminal(feedbackChangeCall()), nil }
+	})
+	return feedbackClient(t, f.ln)
+}
+
+func primaryTextSubmit(p peer, key string, id int) object {
+	p.send(object{"type": "feedback_submit", "request_id": id, "intent_id": key, "text": "Record the blank page."})
+	return readBaseFixture(p, "feedback_submit_reply")
+}
+
+func TestFeedbackBoundReceiptDuringSync(t *testing.T) {
+	reg, _ := changeFixture(t)
+	p, key := primaryTextPeer(t, reg), newConversationID()
+	if got := primaryTextSubmit(p, key, 2); got["result"] != changeCommitted {
+		t.Fatal(got)
+	}
+	db, err := reg.Sources[0].lockRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	p.send(object{"type": "feedback_status", "request_id": 3, "intent_id": key})
+	p.send(object{"type": "feedback_submit", "request_id": 4, "intent_id": newConversationID(), "title": "Problem", "observation": "Blank."})
+	if got := p.read("feedback_submit_reply"); got["result"] != "saved" {
+		t.Fatal(got)
+	}
+	if got := p.read("feedback_status_reply"); got["reason"] != "unavailable" {
+		t.Fatal(got)
+	}
+}
+
+func TestFeedbackUnreadableJournal(t *testing.T) {
+	reg, _ := changeFixture(t)
+	p, key := primaryTextPeer(t, reg), newConversationID()
+	src := reg.Sources[0]
+	path := filepath.Join(src.common, pendingName+".lock")
+	db, err := src.lockRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, path, "not a readable journal")
+	if got := primaryTextSubmit(p, key, 2); got["reason"] != "unavailable" {
+		t.Error(got)
+	}
+	if err := os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p.send(object{"type": "feedback_status", "request_id": 3, "intent_id": key})
+	if got := readBaseFixture(p, "feedback_status_reply"); got["reason"] != "unavailable" {
+		t.Error(got)
+	}
+	if got := primaryTextSubmit(p, key, 4); got["reason"] != "unavailable" || memoryGit(t, src.Root, "rev-list", "--count", "main") != "1" {
+		t.Fatal(got)
+	}
+}
+
+func TestFeedbackPushFailure(t *testing.T) {
+	const refspec = "abc:refs/heads/main"
+	push := &memoryPush{feedbackRefspec: refspec}
+	for _, output := range []string{"", "!\tabc:refs/heads/other\t[rejected] (stale info)\n", "!\t" + refspec + "\t[remote failure] (remote failed to report status)\n"} {
+		if push.failure([]byte(output), errMemory) != errPushUnknown {
+			t.Fatal("unconfirmed rejection", output)
+		}
+	}
+	if push.failure([]byte("!\t"+refspec+"\t[rejected] (fetch first)\n"), errMemory) != errMemory {
+		t.Fatal("confirmed rejection")
+	}
+}
+
+func TestFeedbackUnwritableSyncReceipt(t *testing.T) {
+	reg, remote := changeFixture(t)
+	p := &voiceAttachment{attachment: &attachment{}, feedback: &feedbackSession{revoked: make(chan struct{})}}
+	j := feedbackJob{registry: reg, peer: p, intent: feedbackIntent{id: newConversationID()}}
+	m := reg.lookup("").changeJob("feedback-text", memoryDigest("host", j.intent.id))
+	m.textDigest = memoryDigest("Report the blank page and sync it.")
+	m.syncReceipt = "unknown"
+	e, ok := parseMemoryEdit(`{"action":"add","category":"feedback","text":"Blank page.","sync_after_save":true}`)
+	if !ok || m.applyEdit(t.Context(), e) != changeCommitted || m.dispatched == "" {
+		t.Fatal("missing local commit")
+	}
+	path := filepath.Join(m.source.common, pendingName+".lock")
+	db, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := m.syncDirection(t.Context(), "sync", m.dispatched)
+	status := m.recordFeedbackSync(db, m.dispatched, "sync_failed")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	binding := m.textDigest + memoryDigest(m.repository, m.source.Branch)
+	got := j.primaryReceipt(t.Context(), "host", binding)
+	if blocked != "unknown" || status != "unknown" || got["result"] != changeCommitted || got["sync_status"] != status {
+		t.Fatal(blocked, status, got)
+	}
+	if memoryGit(t, m.source.Root, "rev-list", "--count", "main") != "2" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
+		t.Fatal("unexpected publication or transfer")
+	}
+}
+
+func TestFeedbackPushReceipt(t *testing.T) {
+	for _, mode := range []string{"before-start", "rejected", "lost", "contended"} {
+		t.Run(mode, func(t *testing.T) {
+			reg, remote := changeFixture(t)
+			src := reg.Sources[0]
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			dispatches := 0
+			committed := false
+			var unlock func() error
+			src.primary.checkpoint = func(step string) {
+				if step == "sync-returned" && mode == "contended" {
+					db, err := src.lockRecovery()
+					if err != nil {
+						t.Fatal(err)
+					}
+					unlock = db.Close
+				}
+				if step == "committed" {
+					committed = true
+				}
+				if committed && step == "dispatch" {
+					dispatches++
+					if mode == "before-start" {
+						cancel()
+					}
+				}
+			}
+			hooks := t.TempDir()
+			memoryGit(t, remote, "config", "core.hooksPath", filepath.ToSlash(hooks))
+			hook, script := "pre-receive", "#!/bin/sh\necho received >> attempts\nexit 1\n"
+			if mode == "lost" {
+				// The ref has moved but receive-pack has not acknowledged the push.
+				hook, script = "post-receive", `#!/bin/sh
+echo received >> attempts
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    if test -f release; then touch done; exit 0; fi
+    sleep 1
+done
+exit 1
+`
+			}
+			if err := os.WriteFile(filepath.Join(hooks, hook), []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			p := &voiceAttachment{attachment: &attachment{}, feedback: &feedbackSession{revoked: make(chan struct{})}}
+			j := feedbackJob{registry: reg, peer: p, intent: feedbackIntent{id: newConversationID()}, candidate: &feedbackCandidate{}, request: object{"type": "feedback_submit"}}
+			j.fields.TextDigest = memoryDigest("Report the blank page and sync it.")
+			j.arguments = `{"action":"add","category":"feedback","text":"Blank page.","sync_after_save":true}`
+			store := feedbackStore{dir: t.TempDir()}
+			if err := store.open(); err != nil {
+				t.Fatal(err)
+			}
+			defer store.close()
+			if r := j.primaryReceipt(ctx, "host", ""); r != nil || j.change == nil {
+				t.Fatal(r)
+			}
+			if _, err := store.primaryBinding(j.intent.id, j.change); err != nil {
+				t.Fatal(err)
+			}
+			want, remoteCount := "sync_failed", "1"
+			waitFile := func(name string) {
+				t.Helper()
+				deadline := time.Now().Add(8 * time.Second)
+				for {
+					if _, err := os.Stat(filepath.Join(remote, name)); err == nil {
+						return
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("missing receiver signal", name)
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
+			var result object
+			if mode == "lost" {
+				want, remoteCount = "unknown", "2"
+				response := make(chan object, 1)
+				go func() { response <- j.commitText(ctx) }()
+				waitFile("attempts")
+				cancel()
+				result = <-response
+				memoryWrite(t, filepath.Join(remote, "release"), "")
+				waitFile("done")
+			} else {
+				result = j.commitText(ctx)
+			}
+			check := func(r object) {
+				t.Helper()
+				if r["result"] != changeCommitted || r["sync_status"] != want {
+					t.Error(mode, r)
+				}
+			}
+			check(result)
+			if mode == "contended" && (unlock == nil || unlock() != nil) {
+				t.Fatal("missing checkout contention")
+			}
+			for _, kind := range []string{"feedback_status", "feedback_submit"} {
+				j.request = object{"type": kind}
+				if kind == "feedback_status" {
+					j.candidate = nil
+				} else {
+					j.candidate = &feedbackCandidate{}
+				}
+				if r := j.resolve(&store); r != nil || j.binding == "" {
+					t.Fatal(r)
+				}
+				check(j.primaryReceipt(t.Context(), "host", j.binding))
+			}
+			if dispatches != 1 || memoryGit(t, src.Root, "rev-list", "--count", "main") != "2" || memoryGit(t, remote, "rev-list", "--count", "main") != remoteCount {
+				t.Fatal("unexpected publication or transfer", dispatches)
+			}
+			b, err := os.ReadFile(filepath.Join(remote, "attempts"))
+			if mode == "before-start" {
+				if !os.IsNotExist(err) {
+					t.Fatal("unexpected receiver")
+				}
+			} else if err != nil || strings.TrimSpace(string(b)) != "received" {
+				t.Fatal("unexpected receiver count", err)
+			}
+		})
+	}
+}
+
+func TestFeedbackDisconnectedReceipt(t *testing.T) {
+	reg, _ := changeFixture(t)
+	done := make(chan struct{})
+	p := &voiceAttachment{attachment: &attachment{}, connectionDone: done, feedback: &feedbackSession{revoked: make(chan struct{})}}
+	j := feedbackJob{registry: reg, peer: p, intent: feedbackIntent{id: newConversationID()}}
+	m := reg.lookup("").changeJob("feedback-text", memoryDigest("host", j.intent.id))
+	m.textDigest = memoryDigest("observation")
+	if got := m.executeChange(t.Context(), addNote); got["status"] != changeCommitted {
+		t.Fatal(got)
+	}
+	binding := m.textDigest + memoryDigest(m.repository, m.source.Branch)
+	if got := j.primaryReceipt(t.Context(), "host", binding); got["result"] != changeCommitted {
+		t.Fatal(got)
+	}
+	ctx, cancel := j.primaryContext(t.Context())
+	defer cancel()
+	if _, ok := ctx.Deadline(); !ok {
+		t.Fatal("receipt has no deadline")
+	}
+	close(done)
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("receipt survived its connection")
+	}
+	if got := j.primaryReceipt(t.Context(), "host", binding); got["reason"] != "unavailable" {
+		t.Fatal("disconnected receipt continued", got)
+	}
+}
+
+func TestFeedbackPrimaryRejected(t *testing.T) {
+	for _, mode := range []string{"dirty", "busy"} {
+		t.Run(mode, func(t *testing.T) { checkRejectedPrimary(t, mode) })
+	}
+}
+
+func checkRejectedPrimary(t *testing.T, mode string) {
+	reg, _ := changeFixture(t)
+	p, key := primaryTextPeer(t, reg), newConversationID()
+	root := reg.Sources[0].Root
+	func() {
+		if mode == "dirty" {
+			memoryWrite(t, filepath.Join(root, "guide.md"), "operator edit")
+			defer memoryGit(t, root, "restore", "guide.md")
+		} else {
+			db, err := reg.Sources[0].lockRecovery()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+		}
+		if got := primaryTextSubmit(p, key, 2); got["reason"] != "not_found" {
+			t.Error(got)
+		}
+	}()
+	p.send(object{"type": "feedback_status", "request_id": 3, "intent_id": key})
+	if got := readBaseFixture(p, "feedback_status_reply"); got["reason"] != "not_found" {
+		t.Error(got)
+	}
+	if got := primaryTextSubmit(p, key, 4); got["reason"] != "not_found" {
+		t.Error(got)
+	}
+	if got := primaryTextSubmit(p, newConversationID(), 5); got["result"] != changeCommitted || memoryGit(t, root, "rev-list", "--count", "main") != "2" {
+		t.Fatal(got)
+	}
+}
+
+func TestFeedbackPrimaryHistory(t *testing.T) {
+	reg, remote := changeFixture(t)
+	p, key := primaryTextPeer(t, reg), newConversationID()
+	root := reg.Sources[0].Root
+	base := memoryGit(t, root, "rev-parse", "main")
+	if got := primaryTextSubmit(p, key, 2); got["result"] != changeCommitted {
+		t.Fatal(got)
+	}
+	memoryGit(t, root, "commit", "--allow-empty", "-m", "advance")
+	tip := memoryGit(t, root, "rev-parse", "main")
+	check := func(id int, confirmed bool) {
+		t.Helper()
+		p.send(object{"type": "feedback_status", "request_id": id, "intent_id": key})
+		for _, got := range []object{readBaseFixture(p, "feedback_status_reply"), primaryTextSubmit(p, key, id+1)} {
+			if confirmed && got["result"] != changeCommitted || !confirmed && got["reason"] != "unavailable" {
+				t.Error(got)
+			}
+		}
+	}
+	check(3, true)
+	memoryGit(t, root, "update-ref", "refs/heads/main", base, tip)
+	check(5, false)
+	if memoryGit(t, root, "rev-parse", "main") != base || memoryGit(t, remote, "rev-parse", "main") != base {
+		t.Fatal("replayed save or sync")
+	}
+	memoryGit(t, root, "update-ref", "refs/heads/main", tip, base)
+	check(7, true)
+}
+
+func TestFeedbackPrimaryPartialReplay(t *testing.T) {
+	reg, remote := changeFixture(t)
+	root := reg.Sources[0].Root
+	memoryGit(t, root, "remote", "remove", "origin")
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+	dir, key := t.TempDir(), newConversationID()
+	replacement, otherRemote := changeFixture(t)
+	for _, phase := range []string{"save", "restart", "replacement"} {
+		t.Run(phase, func(t *testing.T) {
+			if phase == "replacement" {
+				t.Setenv("KIKI_RIO_MEMORY_SOURCES", replacement.config)
+			}
+			var calls atomic.Int32
+			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+				c.feedbackDir = dir
+				if phase != "restart" {
+					c.textModel = func(context.Context, textRequest) (object, error) {
+						calls.Add(1)
+						item := feedbackChangeCall()
+						item["arguments"] = `{"action":"add","category":"feedback","text":"Blank page.","sync_after_save":true}`
+						return textTerminal(item), nil
+					}
+				}
+			})
+			p := feedbackClient(t, f.ln)
+			p.send(object{"type": "feedback_submit", "request_id": 2, "intent_id": key, "text": "Record the blank page and sync it."})
+			check := func(kind string) {
+				t.Helper()
+				r := readBaseFixture(p, kind)
+				if phase == "replacement" {
+					if r["reason"] != "unavailable" || calls.Load() != 0 {
+						t.Fatal(r, calls.Load())
+					}
+					return
+				}
+				if r["result"] != changeCommitted || r["sync_status"] != "origin_unavailable" || r["record_id"] != nil {
+					t.Fatal(r)
+				}
+			}
+			check("feedback_submit_reply")
+			p.send(object{"type": "feedback_status", "request_id": 3, "intent_id": key})
+			check("feedback_status_reply")
+			p.send(object{"type": "feedback_submit", "request_id": 4, "intent_id": key, "title": "Problem", "observation": "Blank page."})
+			if r := readBaseFixture(p, "feedback_submit_reply"); r["reason"] != "conflict" {
+				t.Fatal(r)
+			}
+			p.send(object{"type": "feedback_list", "request_id": 5, "limit": 10})
+			if len(readBaseFixture(p, "feedback_list_reply")["items"].([]any)) != 0 {
+				t.Fatal("Outbox write")
+			}
+		})
+		if phase == "save" {
+			memoryGit(t, root, "remote", "add", "origin", remote)
+		}
+	}
+	if memoryGit(t, root, "rev-list", "--count", "main") != "2" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
+		t.Fatal("replayed a save or transfer")
+	}
+	for _, path := range []string{replacement.Sources[0].Root, otherRemote} {
+		if memoryGit(t, path, "rev-list", "--count", "main") != "1" {
+			t.Fatal("redirected request")
+		}
+	}
+}
+
 func TestFeedbackOpenAITextWithoutVoice(t *testing.T) {
+	reg, _ := changeFixture(t)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
 	provider := newSetupFixture(t, setupFixtureOptions{})
 	dir := t.TempDir()
 	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
 		c.feedbackDir = dir
 		c.clientPolicy = true
-		c.textModel = provider.setup.openAIText
+		c.textModel = func(ctx context.Context, r textRequest) (object, error) {
+			if len(r.messages) == 1 && r.messages[0].Text == "Report a problem." {
+				item := feedbackChangeCall()
+				item["arguments"] = "{}"
+				return textTerminal(item), nil
+			}
+			return provider.setup.openAIText(ctx, r)
+		}
 	})
 	observer := feedbackClient(t, f.ln)
 	key := newConversationID()
-	observer.send(object{"type": "feedback_submit", "request_id": 2, "intent_id": key, "text": "Report the blank page."})
+	observer.send(object{"type": "feedback_submit", "request_id": 2, "intent_id": key, "text": "Report a problem."})
+	if reply := readBaseFixture(observer, "feedback_submit_reply"); reply["result"] != "needs_observation" {
+		t.Fatal(reply)
+	}
+	observer.send(object{"type": "feedback_submit", "request_id": 3, "intent_id": key, "text": "Blank page."})
 	provider.watch(provider.peers)
 	session := provider.wsCommand("session.update")["session"]
 	provider.provider(object{"type": "session.updated", "session": session})
 	req := provider.wsCommand("response.create")["response"].(object)
-	if req["conversation"] != "none" || req["tools"].([]any)[0].(object)["name"] != reportProblemName || req["instructions"] != feedbackInstructions {
+	if req["conversation"] != "none" || req["tools"].([]any)[0].(object)["name"] != "memory_change" || req["instructions"] != feedbackInstructions {
 		t.Fatal("wrong text exchange")
 	}
+	messages := req["input"].([]any)
+	want := []textMessage{{"user", "Report a problem."}, {"assistant", "What did you observe for your pending problem report?"}, {"user", "Blank page."}}
+	if len(messages) != len(want) {
+		t.Fatal(messages)
+	}
+	for i, msg := range want {
+		got := messages[i].(object)
+		if got["role"] != msg.Role || got["content"].([]any)[0].(object)["text"] != msg.Text {
+			t.Fatal(got)
+		}
+	}
 	provider.provider(object{"type": "response.created", "response": object{"id": "response", "metadata": req["metadata"]}})
-	item := reportCall()
-	item["arguments"] = `{"observation":"Blank page."}`
+	item := feedbackChangeCall()
+	item["arguments"] = `{"action":"add","category":"feedback","text":"Blank page."}`
 	response := textTerminal(item)
 	response["metadata"] = req["metadata"]
 	provider.provider(object{"type": "response.done", "response": response})
 	r := readBaseFixture(observer, "feedback_submit_reply")
-	if r["result"] != "saved" {
+	if r["result"] != changeCommitted {
 		t.Fatal(r)
 	}
-	observer.send(object{"type": "feedback_submit", "request_id": 3, "intent_id": key, "text": "Report the blank page."})
-	if retry := readBaseFixture(observer, "feedback_submit_reply"); retry["record_id"] != r["record_id"] {
+	observer.send(object{"type": "feedback_submit", "request_id": 4, "intent_id": key, "text": "Blank page."})
+	if retry := readBaseFixture(observer, "feedback_submit_reply"); retry["result"] != changeCommitted {
 		t.Fatal(retry)
 	}
 	provider.expectCounts(1, 1, 1)
 }
 
 func TestFeedbackGrokTextWithoutVoice(t *testing.T) {
+	reg, _ := changeFixture(t)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
 	dir := t.TempDir()
 	var calls atomic.Int32
 	model := grokTextFixture(func(r *http.Request) (*http.Response, error) {
 		calls.Add(1)
 		var body object
-		if json.NewDecoder(r.Body).Decode(&body) != nil || body["input"].([]any)[1].(object)["content"] != "Report the blank page." || body["tools"].([]any)[0].(object)["name"] != reportProblemName {
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body["input"].([]any)[1].(object)["content"] != "Report the blank page." || body["tools"].([]any)[0].(object)["name"] != "memory_change" {
 			t.Error("wrong text exchange")
 		}
-		item := reportCall()
-		item["arguments"] = `{"observation":"Blank page."}`
+		item := feedbackChangeCall()
+		item["arguments"] = `{"action":"add","category":"feedback","text":"Blank page."}`
 		b, _ := json.Marshal(textTerminal(item))
 		return peerResponse(200, string(b)), nil
 	}).config.textModel
@@ -1058,7 +1834,7 @@ func TestFeedbackGrokTextWithoutVoice(t *testing.T) {
 	key := newConversationID()
 	for n := 2; n <= 3; n++ {
 		observer.send(object{"type": "feedback_submit", "request_id": n, "intent_id": key, "text": "Report the blank page."})
-		if r := readBaseFixture(observer, "feedback_submit_reply"); r["result"] != "saved" {
+		if r := readBaseFixture(observer, "feedback_submit_reply"); r["result"] != changeCommitted {
 			t.Fatal(r)
 		}
 	}
@@ -1087,14 +1863,14 @@ func TestFeedbackHostDirectoryReplacement(t *testing.T) {
 	}
 }
 
-func TestFeedbackRetiredVoiceResult(t *testing.T) {
+func TestFeedbackRetiredTextResult(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	var reply object
 	p := &voiceAttachment{attachment: &attachment{send: func(m object) error { reply = m; return nil }}, feedback: &feedbackSession{revoked: make(chan struct{}), retired: make(chan struct{})}}
 	s := &voiceService{ctx: ctx, events: make(chan any, 1), peers: map[*voiceAttachment]struct{}{p: {}}, feedbackJobs: make(chan feedbackJob, 1), config: serviceConfig{feedbackDir: t.TempDir()}}
 	defer func() { cancel(); s.workers.Wait() }()
-	id := feedbackIntent{operation: newConversationID(), utterance: 3}
-	s.feedbackJobs <- feedbackJob{peer: p, retired: p.feedback.retired, intent: id, request: object{"type": "feedback_voice_result"}}
+	id := feedbackIntent{id: newConversationID()}
+	s.feedbackJobs <- feedbackJob{peer: p, retired: p.feedback.retired, intent: id, request: object{"type": "feedback_submit", "request_id": 1, "text": "Report the blank page."}}
 	s.activitySelectionChanged()
 	s.launch(s.runFeedback)
 	select {
@@ -1112,7 +1888,7 @@ func TestFeedbackRetiredVoiceResult(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("missing status")
 	}
-	if reply["reason"] != "unavailable" || reply["type"] != "feedback_voice_result" || feedbackIdentity(reply) != id {
+	if reply["reason"] != "unavailable" || reply["type"] != "feedback_submit_reply" || reply["request_id"] != 1 {
 		t.Fatal(reply)
 	}
 }
@@ -1129,8 +1905,7 @@ func TestFeedbackRetiredDuringReplayLookup(t *testing.T) {
 	var calls atomic.Int32
 	s.config.textModel = func(context.Context, textRequest) (object, error) {
 		calls.Add(1)
-		item := reportCall()
-		item["arguments"] = `{"observation":"Blank page."}`
+		item := feedbackChangeCall()
 		return textTerminal(item), nil
 	}
 	store := openFeedbackTest(t, t.TempDir())
@@ -1148,116 +1923,6 @@ func TestFeedbackRetiredDuringReplayLookup(t *testing.T) {
 	}
 }
 
-func TestFeedbackLateVoiceClarification(t *testing.T) {
-	var result object
-	p := &voiceAttachment{attachment: &attachment{shared: true, send: func(m object) error { result = m; return nil }}, feedback: &feedbackSession{revoked: make(chan struct{}), retired: make(chan struct{})}}
-	p.hello = true
-	op := newConversationID()
-	s := &voiceService{operation: &voiceOperation{state: conversation{id: op}}, peers: map[*voiceAttachment]struct{}{p: {}}, feedbackJobs: make(chan feedbackJob, 2)}
-	s.shared.Open()
-	a := s.admitVoiceReport(p, op, 1, "first")
-	s.handleFeedback(p, object{"type": "feedback_submit", "intent_id": newConversationID(), "request_id": 2, "title": "Window", "observation": "No contents."})
-	<-s.feedbackJobs
-	r := s.reportProblem(a, &calls.Call{Name: reportProblemName, Arguments: "{}"})
-	if r["result"] == "needs_observation" || result["result"] == "needs_observation" || s.admitVoiceReport(p, op, 2, "next").pending != nil {
-		t.Fatal("revived retired clarification")
-	}
-
-	first := s.admitVoiceReport(p, op, 3, "request")
-	s.reportProblem(first, &calls.Call{Name: reportProblemName, Arguments: "{}"})
-	answer := s.admitVoiceReport(p, op, 4, "answer")
-	if answer.pending == nil {
-		t.Fatal("missing pending report")
-	}
-	s.handleFeedback(p, object{"type": "feedback_submit", "intent_id": newConversationID(), "request_id": 3, "title": "Another report", "observation": "No audio."})
-	<-s.feedbackJobs
-	result = nil
-	r = s.reportProblem(answer, &calls.Call{Name: reportProblemName, Arguments: `{"continuation":true,"observation":"Blank page."}`})
-	if len(s.feedbackJobs) != 0 || result["reason"] != "unavailable" || r["result"] == "pending" {
-		t.Fatal("saved retired voice continuation", r, result)
-	}
-}
-
-func TestFeedbackQueuedActivityChange(t *testing.T) {
-	for _, scenario := range []string{"selection change", "core revoked"} {
-		t.Run(scenario, func(t *testing.T) {
-			store := openFeedbackTest(t, t.TempDir())
-			p := &voiceAttachment{feedback: &feedbackSession{revoked: make(chan struct{}), retired: make(chan struct{})}}
-			op := newConversationID()
-			s := &voiceService{operation: &voiceOperation{state: conversation{id: op}}, peers: map[*voiceAttachment]struct{}{p: {}}, feedbackJobs: make(chan feedbackJob, 1)}
-			s.shared.Open()
-			revoked := make(chan struct{})
-			if scenario == "core revoked" {
-				s.activities.selection.Core.enrollment = revoked
-			}
-			a := s.admitVoiceReport(p, op, 1, "committed")
-			r := s.reportProblem(a, &calls.Call{Name: reportProblemName, Arguments: "{\"observation\":\"Blank page.\"}"})
-			if r["result"] != "pending" {
-				t.Fatal(r)
-			}
-			// Hold the worker until the service changes Activity. Even a stale
-			// worker admission cannot create a reservation in the transaction.
-			if scenario == "core revoked" {
-				close(revoked)
-			} else {
-				s.activitySelectionChanged()
-			}
-			j := <-s.feedbackJobs
-			if j.eligible() || j.execute(store)["reason"] != "unavailable" {
-				t.Fatal("retired job claimed")
-			}
-			if store.lookup(j.intent.key(), false)["result"] != "unknown" || len(store.list(&feedbackPage{}, 1, "")["items"].([]object)) != 0 {
-				t.Fatal("retired report reserved")
-			}
-		})
-	}
-}
-
-func TestFeedbackAdmissionLifetime(t *testing.T) {
-	for _, scenario := range []string{"handoff", "restart", "revoked", "disconnected", "expired", "activity changed", "queued restart"} {
-		t.Run(scenario, func(t *testing.T) {
-			revoked := make(chan struct{})
-			p := &voiceAttachment{connectionDone: make(chan struct{}), feedback: &feedbackSession{revoked: revoked, retired: make(chan struct{})}}
-			s := &voiceService{feedbackJobs: make(chan feedbackJob, 2), peers: map[*voiceAttachment]struct{}{p: {}}}
-			s.shared.Open()
-			id := feedbackIntent{operation: newConversationID(), utterance: 7}
-			s.operation = &voiceOperation{state: conversation{id: id.operation}}
-			a := s.admitVoiceReport(p, id.operation, id.utterance, "item")
-			switch scenario {
-			case "handoff":
-				s.current = &voiceAttachment{}
-			case "restart":
-				p.feedback.restart()
-			case "revoked":
-				close(revoked)
-			case "disconnected":
-				close(p.connectionDone)
-			case "activity changed":
-				s.activities.selection.Revision++
-			case "expired":
-				s.shared.restart()
-			}
-			s.reportProblem(a, &calls.Call{Name: reportProblemName, Arguments: "{\"observation\":\"화면이 멈춤\"}"})
-			s.reportProblem(a, &calls.Call{Name: reportProblemName, Arguments: "{\"observation\":\"화면이 멈춤\"}"})
-			if scenario == "queued restart" {
-				p.feedback.restart()
-			}
-			if scenario == "handoff" || scenario == "queued restart" {
-				if len(s.feedbackJobs) != 1 {
-					t.Fatal("missing or duplicate delivery")
-				}
-				j := <-s.feedbackJobs
-				if j.intent != id || j.peer != p || j.eligible() != (scenario == "handoff") {
-					t.Fatal("wrong binding at commit")
-				}
-			} else if len(s.feedbackJobs) != 0 {
-				t.Fatal("stale admission")
-			}
-		})
-	}
-}
-
-// This directly paired client carries no device capability enrollment.
 type feedbackOnlyConn struct {
 	sharedFixtureConn
 	revoked <-chan struct{}
@@ -1300,39 +1965,5 @@ func TestFeedbackPairedWithoutDeviceID(t *testing.T) {
 	first.send(object{"type": "feedback_read", "request_id": 3, "record_id": r["record_id"]})
 	if line, err := readLine(first.r); err == nil {
 		t.Fatalf("revoked client received %s", line)
-	}
-}
-
-func TestFeedbackVoiceCallBoundsAndContinuation(t *testing.T) {
-	var response object
-	p := &voiceAttachment{attachment: &attachment{send: func(m object) error { response = m; return nil }}, feedback: &feedbackSession{revoked: make(chan struct{}), retired: make(chan struct{})}}
-	op := newConversationID()
-	s := &voiceService{operation: &voiceOperation{state: conversation{id: op}}, peers: map[*voiceAttachment]struct{}{p: {}}, feedbackJobs: make(chan feedbackJob, 2)}
-	s.shared.Open()
-	call := func(n int, raw string) string {
-		a := s.admitVoiceReport(p, op, n, "item")
-		return s.reportProblem(a, &calls.Call{Name: reportProblemName, Arguments: raw})["result"].(string)
-	}
-	for _, args := range []string{"null", "{\"observation\":5}", "{\"observation\":\" \"}", "{\"observation\":\"A\",\"path\":\"folder\"}", "{\"observation\":\"A\",\"observation\":\"B\"}", "{\"continuation\":true,\"observation\":\"A\"}", "{\"observation\":\"\\ud800\"}"} {
-		if got := call(1, args); got != "invalid" {
-			t.Fatalf("%q: %s", args, got)
-		}
-	}
-	if got := call(2, "{}"); got != "needs_observation" || response["utterance_id"] != 2 || len(s.feedbackJobs) != 0 {
-		t.Fatal(got, response)
-	}
-	if got := call(3, "{\"continuation\":true,\"observation\":\"화면이 비어 있어요\"}"); got != "pending" {
-		t.Fatal(got)
-	}
-	job := <-s.feedbackJobs
-	if job.intent.utterance != 2 || job.fields.Observation != "화면이 비어 있어요" {
-		t.Fatal(job.intent)
-	}
-	if got := call(4, "{}"); got != "needs_observation" {
-		t.Fatal(got)
-	}
-	p.feedback.restart()
-	if got := call(5, "{\"continuation\":true,\"observation\":\"A\"}"); got != "invalid" || len(s.feedbackJobs) != 0 {
-		t.Fatal(got)
 	}
 }

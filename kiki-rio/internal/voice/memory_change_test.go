@@ -24,6 +24,10 @@ const (
 	forgetNote  = `{"action":"forget","original":"red bench","text":""}`
 )
 
+func (j *memoryJob) apply(ctx context.Context, raw string) string {
+	return j.executeChange(ctx, raw)["status"].(string)
+}
+
 func changeFixture(t *testing.T) (*memoryRegistry, string) {
 	t.Helper()
 	p, origin := changeRepositories(t)
@@ -412,6 +416,11 @@ func TestExplicitMemoryRealtime(t *testing.T) {
 	}
 }
 
+func TestBlockedMemoryEditClock(t *testing.T) {
+	t.Run("General", func(t *testing.T) { runChangeRealtime(t, "forget", "checkout_blocked", false) })
+	t.Run("DCS", func(t *testing.T) { runChangeRealtime(t, "forget", "checkout_blocked", true) })
+}
+
 func TestMemoryEditAfterLookup(t *testing.T) {
 	for _, action := range []string{"correct", "forget"} {
 		t.Run(action, func(t *testing.T) { testChangeRealtime(t, action, changeCommitted) })
@@ -502,6 +511,13 @@ func TestExplicitMemorySyncRealtime(t *testing.T) {
 }
 
 func testChangeRealtime(t *testing.T, args, want string) {
+	t.Helper()
+	runChangeRealtime(t, args, want, false)
+}
+
+func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
+	blockedEdit := want == "checkout_blocked"
+	deviceTime := !dcs && (args == recordFeedback || blockedEdit)
 	r, remote := changeFixture(t)
 	toolName := "memory_change"
 	if want == "pushed" {
@@ -513,10 +529,34 @@ func testChangeRealtime(t *testing.T, args, want string) {
 	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
 	// Git subprocess completion drives the provider reply. The fixture's
 	// manual deadline channel stays under test control throughout the turn.
-	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener { return &sharedFixtureListener{Listener: ln} }, nil, nil, realtimeTestTransport{eventDriven: true})
-	hello := object{"type": "hello", "request_id": 1, "version": 3}
-	p, snap := joinShared(t, f.ln, hello)
-	expectSharedFrame(p, "conversation_ready", snap, "0")
+	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
+		if dcs || deviceTime {
+			return &capabilityFixtureListener{Listener: ln}
+		}
+		return &sharedFixtureListener{Listener: ln}
+	}, nil, func(c *serviceConfig) {
+		if dcs {
+			c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
+				return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture"}, e.device == ([16]byte{1})
+			}
+		}
+	}, realtimeTestTransport{eventDriven: true})
+	var p peer
+	var snap object
+	if dcs {
+		p, snap = joinMemoryActivity(t, f.ln)
+	} else if deviceTime {
+		p, snap = capabilityPeer(t, f.ln)
+		expectSharedFrame(p, "conversation_ready", snap, "0")
+		p.read("capability_availability")
+		if got := publishClock(p, 20, true); got["result"] != "ok" {
+			t.Fatal(got)
+		}
+		p.read("capability_availability")
+	} else {
+		p, snap = joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
+		expectSharedFrame(p, "conversation_ready", snap, "0")
+	}
 	p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
 	p.reply(2)
 	p.status(nil, false, false)
@@ -534,10 +574,37 @@ func testChangeRealtime(t *testing.T, args, want string) {
 	for _, tool := range response["tools"].([]any) {
 		offers[tool.(object)["name"].(string)]++
 	}
+	if offers[reportProblemName] != 0 || dcs && offers["memory_observe"] != 0 {
+		t.Fatal(offers)
+	}
 	for _, name := range []string{toolName, "memory_sync"} {
 		if offers[name] != 1 {
 			t.Fatalf("initial response offered %s %d times, want exactly once", name, offers[name])
 		}
+	}
+	mixed := deviceTime || dcs && (args == recordFeedback || args == addNote || blockedEdit)
+	if blockedEdit {
+		question := "What is the real-world time?"
+		if dcs {
+			question = "What is the mission time?"
+		}
+		f.provider(pilotFinal("pilot-1", question+" Forget the red bench."))
+	} else if deviceTime {
+		if offers[deviceClockCapability] != 1 {
+			t.Fatal(offers)
+		}
+		f.provider(pilotFinal("pilot-1", "What is the real-world time? Record that units were missing and sync it."))
+	} else if mixed {
+		request := "What is the mission time? Record that units were missing and sync it."
+		if args == addNote {
+			request = "What is the mission time? Remember Blue boat."
+		}
+		f.provider(pilotFinal("pilot-1", request))
+	} else if want == changeHeld {
+		f.provider(pilotFinal("pilot-1", "What is two plus two? Record that units were missing and sync it."))
+	}
+	if want == changeHeld {
+		memoryGit(t, r.Sources[0].Root, "commit", "--allow-empty", "-m", "external")
 	}
 	lookup := args == "correct" || args == "forget"
 	if lookup {
@@ -580,9 +647,12 @@ func testChangeRealtime(t *testing.T, args, want string) {
 			}
 		}
 	}
+	if blockedEdit {
+		memoryWrite(t, filepath.Join(r.Sources[0].Root, "guide.md"), "operator edit")
+	}
 	f.provider(object{"type": "response.created", "response": object{"id": "explicit", "metadata": response["metadata"]}})
 	f.provider(object{"type": "response.done", "response": object{"id": "explicit", "status": "completed", "output": []object{{"id": "item", "type": "function_call", "status": "completed", "call_id": "call", "name": toolName, "arguments": args}}}})
-	if lookup {
+	if lookup && !blockedEdit {
 		p.reply(5)
 		msg := expectSharedEvent(p, "conversation_event", snap, "2", "transcript")
 		if status := p.read("status"); status["reason"] != "operation_ended" || status["operation_id"] != nil {
@@ -598,14 +668,108 @@ func testChangeRealtime(t *testing.T, args, want string) {
 		t.Fatal(item)
 	}
 	next := f.wsCommand("response.create")["response"].(object)
+	if deviceTime {
+		tools, _ := next["tools"].([]any)
+		if len(tools) != 1 || tools[0].(object)["name"] != deviceClockCapability || next["tool_choice"] != "auto" {
+			t.Fatal("expected only the device clock", tools)
+		}
+		p.reply(5)
+		expectSharedEvent(p, "conversation_event", snap, "2", "transcript")
+		f.provider(object{"type": "response.created", "response": object{"id": "device-clock", "metadata": next["metadata"]}})
+		f.provider(clockTerminal("device-clock"))
+		call := p.read("capability_invoke")
+		if call["capability_id"] != deviceClockCapability || call["read_only"] != true {
+			t.Fatal(call)
+		}
+		p.send(object{"type": capabilityResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{"local_time": "2026-12-12T01:01:01Z"}})
+		if event := expectSharedEvent(p, "conversation_event", snap, "3", "outcome"); event["record"].(object)["result"] != "executed" {
+			t.Fatal(event)
+		}
+		read := f.wsCommand("conversation.item.create")["item"].(object)
+		if !strings.Contains(read["output"].(string), "01:01:01") {
+			t.Fatal(read)
+		}
+		next = f.wsCommand("response.create")["response"].(object)
+	} else if mixed {
+		tools, _ := next["tools"].([]any)
+		if len(tools) != 1 || tools[0].(object)["name"] != "read_simulator_clock" || next["tool_choice"] != "auto" {
+			t.Fatal("expected only the authorized clock read", tools)
+		}
+		p.reply(5)
+		expectSharedEvent(p, "conversation_event", snap, "2", "transcript")
+		f.provider(object{"type": "response.created", "response": object{"id": "first-clock", "metadata": next["metadata"]}})
+		f.provider(dcsToolTerminal("clock", "read_simulator_clock", "{}"))
+		call := p.read("core_relay_invoke")
+		if call["capability_id"] != "fixture-clock" || call["read_only"] != true {
+			t.Fatal(call)
+		}
+		clock := object{"status": "current", "data": object{
+			"local_date": "2026-12-12", "local": "01:01:01",
+			"zulu_date": "2026-12-12", "zulu": "01:01:01", "elapsed": 3661,
+		}}
+		p.send(object{"type": coreRelayResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{"data": clock, "observation": object{"binding": memoryClockBinding(), "scopes": object{"test": "v1"}}}})
+		read := f.wsCommand("conversation.item.create")["item"].(object)
+		if !strings.Contains(read["output"].(string), "01:01:01") {
+			t.Fatal(read)
+		}
+		next = f.wsCommand("response.create")["response"].(object)
+		if event := expectSharedEvent(p, "conversation_event", snap, "3", "outcome"); event["record"].(object)["result"] != "executed" {
+			t.Fatal(event)
+		}
+	}
 	if tools, _ := next["tools"].([]any); len(tools) > 0 {
-		t.Fatal("reopened tools")
+		t.Fatal("reopened tools", tools)
 	}
 	remoteCount := "1"
+	if want == changeHeld || mixed {
+		if want == changeHeld && !strings.Contains(item["output"].(string), "skipped") {
+			t.Fatal(item)
+		}
+		if !mixed {
+			p.reply(5)
+			expectSharedEvent(p, "conversation_event", snap, "2", "transcript")
+		}
+		f.provider(object{"type": "response.created", "response": object{"id": "answer", "metadata": next["metadata"]}})
+		f.provider(responsePCM("answer", pcm))
+		p.status(op, false, true)
+		p.read("output_audio")
+		f.provider(responsePartDone("answer"))
+		terminal := responseTerminal("answer")
+		answer := "Four. The note was not saved."
+		seq := "3"
+		if mixed {
+			seq = "4"
+			answer = "01:01:01. The note was not saved."
+			if want == changeCommitted {
+				answer = "01:01:01. Saved and synchronized."
+				if args == addNote {
+					answer = "01:01:01. Saved locally."
+				}
+			}
+		}
+		terminal["response"].(object)["output"].([]object)[0]["content"].([]object)[0]["transcript"] = answer
+		f.provider(terminal)
+		p.read("output_done")
+		if event := expectSharedEvent(p, "conversation_event", snap, seq, "transcript"); event["text"] != answer {
+			t.Fatal(event)
+		}
+		f.noCreate()
+	}
+	if args == recordFeedback && want == changeCommitted {
+		var result object
+		if json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result["sync_status"] != "pushed" {
+			t.Fatal(item)
+		}
+		remoteCount = "2"
+	}
 	if want == "pushed" {
 		remoteCount = "2"
 	}
-	if memoryGit(t, remote, "rev-list", "--count", "main") != remoteCount || memoryGit(t, r.Sources[0].Root, "rev-list", "--count", "main") != "2" {
+	localCount := "2"
+	if blockedEdit {
+		localCount = "1"
+	}
+	if memoryGit(t, remote, "rev-list", "--count", "main") != remoteCount || memoryGit(t, r.Sources[0].Root, "rev-list", "--count", "main") != localCount {
 		t.Fatal("no change")
 	}
 }

@@ -22,8 +22,11 @@ func (s grokSetup) grokText(ctx context.Context, turn textRequest) (object, erro
 		"max_output_tokens": 4096,
 		"input":             append(input, turn.result...), "tools": turn.tools,
 	})
-	if err != nil || len(raw) > maxLine {
+	if err != nil {
 		return nil, errTextInvalid
+	}
+	if len(raw) > maxLine {
+		return nil, errTextTooLarge
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.x.ai/v1/responses", bytes.NewReader(raw))
 	if err != nil {
@@ -73,8 +76,11 @@ func (s personalSetup) openAIText(ctx context.Context, turn textRequest) (object
 	// send all caller data together after the final authority check.
 	session := personalTextSession("Reply in text.", []object{})
 	config, configErr := json.Marshal(session)
-	if err != nil || configErr != nil || len(raw) > maxLine || len(config) > maxLine {
+	if err != nil || configErr != nil || len(config) > maxLine {
 		return nil, errTextInvalid
+	}
+	if len(raw) > maxLine {
+		return nil, errTextTooLarge
 	}
 	access, err := s.source.load(ctx, s.authPath)
 	if err != nil {
