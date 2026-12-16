@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -312,5 +313,22 @@ func TestProtectedMemorySources(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "invalid or unavailable Rio memory source") {
 			t.Fatalf("%s did not validate registration: %v", provider, err)
 		}
+	}
+}
+
+func TestSourcesCommandBeforeStartup(t *testing.T) {
+	name := filepath.Join(t.TempDir(), "sources.json")
+	if err := os.WriteFile(name, []byte(`{"sources":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	lookup := func(key string) string {
+		if key != "KIKI_RIO_MEMORY_SOURCES" {
+			t.Fatalf("unexpected startup lookup %s", key)
+		}
+		return name
+	}
+	if err := run(t.Context(), []string{"sources", "list"}, nil, &out, io.Discard, lookup, nil, nil, nil); err != nil || !strings.Contains(out.String(), `"sources":[]`) {
+		t.Fatalf("sources list: %v, %s", err, out.String())
 	}
 }

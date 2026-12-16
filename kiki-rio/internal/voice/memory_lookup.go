@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-
 	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 )
 
 type memoryHit struct {
@@ -61,7 +62,7 @@ type memoryLookup struct {
 	refs        map[*memorySource]memoryReference
 	registry    *memoryRegistry
 	sources     []*memorySource
-	left        memoryLimits
+	left        sources.Limits
 	timeLeft    time.Duration
 	hits        []memoryHit
 	visited     map[*memorySource]bool
@@ -219,13 +220,13 @@ func (m *memoryLookup) proposal(name string, args []byte) (memoryProposal, bool)
 	p := memoryProposal{operation: name}
 	switch name {
 	case "memory_list":
-		return p, decodeMemory(args, &struct{}{})
+		return p, sources.Decode(args, &struct{}{})
 	case "memory_search":
 		var a struct {
 			Query  string
 			Source json.RawMessage
 		}
-		if !decodeMemory(args, &a) || strings.TrimSpace(a.Query) == "" || len(a.Query) > m.left.Query {
+		if !sources.Decode(args, &a) || strings.TrimSpace(a.Query) == "" || len(a.Query) > m.left.Query {
 			return p, false
 		}
 		p.query = strings.ToLower(a.Query)
@@ -245,7 +246,7 @@ func (m *memoryLookup) proposal(name string, args []byte) (memoryProposal, bool)
 			Match       int
 			First, Last json.RawMessage
 		}
-		if !decodeMemory(args, &a) || a.Match < 1 || a.Match > len(m.hits) {
+		if !sources.Decode(args, &a) || a.Match < 1 || a.Match > len(m.hits) {
 			return p, false
 		}
 		h := m.hits[a.Match-1]

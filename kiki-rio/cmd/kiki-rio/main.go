@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/lifecycle"
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
@@ -34,7 +35,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		case "flight-notes":
 			return errors.New("flight notes moved to kiki-cli flight-notes; use a transfer-aware pre-cutover Rio for legacy export and rollback (docs/tools/integration-flight-notes.md)")
 		case "sources":
-			return voice.ManageSources(ctx, lookup("KIKI_RIO_MEMORY_SOURCES"), args[1:], stdin, stdout)
+			return sources.Manage(ctx, lookup("KIKI_RIO_MEMORY_SOURCES"), args[1:], stdin, stdout, voice.SourceStorage{})
 		case "status", "stop", "pair-code", "pair-list", "pair-revoke", "pair-core-grant", "pair-core-revoke", "lan-status", "lan-enable", "lan-disable", "command-confirmation-default":
 			return runManagement(ctx, args, stdin, stdout)
 		case "start", "_serve":

@@ -77,7 +77,7 @@ func TestFeedbackDesktopPeers(t *testing.T) {
 	defer conn.Close()
 	dir := t.TempDir()
 	reg, remote := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.config)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
 	commits := 1
 	for _, name := range []string{"write", "restart", "voice", "recover", "lost", "recoverLost"} {
 		if !t.Run(name, func(t *testing.T) {

@@ -5,9 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -16,36 +14,21 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 )
 
 var errLinkedMemory = errors.New("Rio Memory does not support linked Git worktrees. Use the main working directory or an independent clone")
 var errScanLimit = errors.New("memory scan limit reached")
 var errMissingRef = errors.New("Git reference does not exist")
-var errMemory = errors.New("invalid or unavailable Rio memory source")
-
-type memoryLimits struct {
-	Calls   int `json:"calls"`
-	Sources int `json:"sources"`
-	Query   int `json:"query_bytes"`
-	Scan    int `json:"scan_bytes"`
-	Entries int `json:"entries"`
-	Hits    int `json:"hits"`
-	Output  int `json:"result_bytes"`
-	Millis  int `json:"timeout_ms"`
-}
+var errMemory = sources.ErrInvalid
 
 type memorySource struct {
+	*sources.SourceRef
 	configuredRoot string
 	unavailable    bool
 	registry       *memoryRegistry
-	ID             string `json:"id"`
-	Root           string `json:"root"`
-	Kind           string `json:"kind"`
-	Activity       string `json:"activity"`
 	baseline       *memoryBinding
-	Disabled       bool   `json:"disabled,omitempty"`
-	Permission     string `json:"permission,omitempty"`
-	Branch         string `json:"branch,omitempty"`
 	primary        *primaryStore
 	generation     string
 	identity       fs.FileInfo
@@ -59,48 +42,10 @@ type memorySource struct {
 type fixtureOriginKey struct{}
 
 type memoryRegistry struct {
-	fixtureOrigin          string
-	DisableMaintenance     bool     `json:"disable_maintenance,omitempty"`
-	RetainActivityOutcomes []string `json:"retain_activity_outcomes,omitempty"`
-	Revision               string   `json:"revision,omitempty"`
-	configDigest           string
-	Sources                []*memorySource `json:"sources"`
-	Limits                 memoryLimits    `json:"limits"`
-	config                 string
-	file                   fs.FileInfo
-	retired                atomic.Bool
-	overlaps               [][2]string
-}
-
-// Go's JSON struct binding folds names even with DisallowUnknownFields.
-// The operator and tool schemas use only lowercase ASCII keys. Check the
-// decoded names (including escaped letters) before binding any policy.
-func canonicalMemoryKeys(value any) bool {
-	switch v := value.(type) {
-	case map[string]any:
-		for key, child := range v {
-			if key == "" || strings.Trim(key, "abcdefghijklmnopqrstuvwxyz_") != "" || !canonicalMemoryKeys(child) {
-				return false
-			}
-		}
-	case []any:
-		for _, child := range v {
-			if !canonicalMemoryKeys(child) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func decodeMemory(data []byte, dst any) bool {
-	var fields map[string]any
-	if json.Unmarshal(data, &fields) != nil || fields == nil || !canonicalMemoryKeys(fields) {
-		return false
-	}
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	return uniqueCapabilityFields(data) && d.Decode(dst) == nil
+	*sources.Registry
+	fixtureOrigin string
+	Sources       []*memorySource
+	overlaps      [][2]string
 }
 
 func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
@@ -123,80 +68,20 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 	return r, nil
 }
 
-// Reading the stored policy must not require mounting any of its roots.
-// Only bindSources grants access to the actual files.
 func readRegistrations(name string) (*memoryRegistry, error) {
-	f, err := os.Open(name)
-	if err != nil {
-		return nil, errMemory
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
-		return nil, errMemory
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, 1<<20))
-	if err != nil {
-		return nil, errMemory
-	}
-	r, err := parseRegistry(name, info, raw)
+	reg, err := sources.Read(name)
 	if err != nil {
 		return nil, err
 	}
-	// Include the file identity as well as the whole policy. A persisted
-	// revision may be absent or copied between independently managed files.
-	identity, err := memoryFileID(f, info)
-	if err != nil {
-		return nil, err
-	}
-	digest := sha256.New()
-	fmt.Fprintf(digest, "%s:%d:", identity, info.ModTime().UnixNano())
-	digest.Write(raw)
-	r.configDigest = hex.EncodeToString(digest.Sum(nil))
-	r.Revision = r.configDigest
-	return r, nil
+	return memoryBindings(reg), nil
 }
 
-func parseRegistry(name string, info fs.FileInfo, raw []byte) (*memoryRegistry, error) {
-	r := &memoryRegistry{config: name, file: info, Limits: memoryLimits{6, 8, 256, 8 << 20, 4096, 16, 16 << 10, 5000}}
-	if !decodeMemory(raw, r) {
-		return nil, errMemory
+func memoryBindings(reg *sources.Registry) *memoryRegistry {
+	r := &memoryRegistry{Registry: reg}
+	for _, ref := range reg.Sources {
+		r.Sources = append(r.Sources, &memorySource{SourceRef: ref, configuredRoot: filepath.Clean(ref.Root)})
 	}
-	l := r.Limits
-	if l.Calls < 1 || l.Calls > 254 || l.Sources < 1 || l.Query < 1 || l.Scan < 1 || l.Scan > 1<<30 || l.Entries < 1 || l.Hits < 1 || l.Output < 64 || l.Output > maxLine/2 || l.Millis < 1 || l.Millis > 60000 {
-		return nil, errMemory
-	}
-	for _, id := range r.RetainActivityOutcomes {
-		if !isCapabilityID(id) {
-			return nil, errMemory
-		}
-	}
-	primary := false
-	for i, s := range r.Sources {
-		if s == nil || !isCapabilityID(s.ID) || s.Activity != "" && !isCapabilityID(s.Activity) || !filepath.IsAbs(s.Root) {
-			return nil, errMemory
-		}
-		if s.Permission != "" && s.Permission != "read_only" && s.Permission != "read_write" || !memoryPath(s.Branch) || strings.HasPrefix(s.Branch, "-") || strings.HasPrefix(s.Branch, "refs/") {
-			return nil, errMemory
-		}
-		switch s.Kind {
-		case "primary":
-			if primary || s.Activity != "" {
-				return nil, errMemory
-			}
-			primary = true
-		case "git":
-		default:
-			return nil, errMemory
-		}
-		s.configuredRoot = filepath.Clean(s.Root)
-		for _, other := range r.Sources[:i] {
-			if other.ID == s.ID {
-				return nil, errMemory
-			}
-		}
-	}
-	return r, nil
+	return r
 }
 
 func (r *memoryRegistry) bindSources(ctx context.Context, partial bool) error {
@@ -206,7 +91,7 @@ func (r *memoryRegistry) bindSources(ctx context.Context, partial bool) error {
 	if partial {
 		for _, s := range r.Sources {
 			check, cancel := context.WithTimeout(ctx, generationTimeout)
-			_, err := (&memorySource{Root: "."}).git(check, 128, "check-ref-format", "refs/heads/"+s.Branch)
+			_, err := (&memorySource{SourceRef: &sources.SourceRef{Root: "."}}).git(check, 128, "check-ref-format", "refs/heads/"+s.Branch)
 			cancel()
 			if err != nil {
 				return errMemory
@@ -297,18 +182,8 @@ func (r *memoryRegistry) detectOverlaps() {
 	}
 }
 
-// A configuration is a single registration lifetime. Replacing the file
-// withdraws the entire snapshot. A restart assigns fresh generations.
 func (r *memoryRegistry) current() bool {
-	if r == nil || r.retired.Load() {
-		return false
-	}
-	info, err := os.Stat(r.config)
-	if err != nil || !os.SameFile(info, r.file) || info.Size() != r.file.Size() || !info.ModTime().Equal(r.file.ModTime()) {
-		r.retired.Store(true)
-		return false
-	}
-	return true
+	return r != nil && r.Registry.Current()
 }
 
 func memoryOverlap(a, b string) bool {
@@ -342,20 +217,8 @@ func memoryOverlap(a, b string) bool {
 	return false
 }
 
-func memoryPath(p string) bool {
-	if p == "." || !fs.ValidPath(p) || !filepath.IsLocal(p) || strings.ContainsAny(p, "\\:\x00\r\n") {
-		return false
-	}
-	for part := range strings.SplitSeq(p, "/") {
-		if strings.EqualFold(part, ".git") {
-			return false
-		}
-	}
-	return true
-}
-
 func (s *memorySource) readable() bool {
-	if s.unavailable || s.Disabled || s.registry != nil && !s.registry.current() {
+	if s.unavailable || !s.Active() {
 		return false
 	}
 	if s.Kind == "primary" {
@@ -366,7 +229,7 @@ func (s *memorySource) readable() bool {
 }
 
 func (s *memorySource) permits(p string) bool {
-	return s.readable() && (s.Kind != "primary" || primaryPath(p)) && memoryPath(p) && strings.EqualFold(filepath.Ext(p), ".md")
+	return s.readable() && (s.Kind != "primary" || primaryPath(p)) && sources.ValidPath(p) && strings.EqualFold(filepath.Ext(p), ".md")
 }
 
 func (s *memorySource) git(ctx context.Context, limit int, args ...string) ([]byte, error) {

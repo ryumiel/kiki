@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -262,7 +263,7 @@ func syncPrimaryDirectory(path string) error {
 }
 
 func (s *memorySource) maintainable() bool {
-	return s.primary != nil && !s.Disabled && s.Permission == "read_write" && s.primary.registry.current()
+	return s.primary != nil && s.Writable(true)
 }
 
 func (s *memorySource) withdraw(ctx context.Context, base, path, replacement string) (primaryWithdrawal, error) {
@@ -350,7 +351,7 @@ func (s *memorySource) withdrawalState() (primaryWithdrawal, error) {
 		return w, errMemory
 	}
 	w = record.Change
-	if w.Branch == "" || !memoryPath(w.Path) || !primaryPath(w.Path) || w.Original == "" || w.Base == "" {
+	if w.Branch == "" || !sources.ValidPath(w.Path) || !primaryPath(w.Path) || w.Original == "" || w.Base == "" {
 		return primaryWithdrawal{}, errMemory
 	}
 	return w, nil
@@ -412,7 +413,7 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 				continue
 			}
 		}
-		branch := memorySource{Root: s.Root, registry: s.registry, Branch: other.Branch}
+		branch := memorySource{registry: s.registry, SourceRef: &sources.SourceRef{Root: s.Root, Branch: other.Branch}}
 		tip, err := branch.localTip(ctx)
 		if err != nil || tip != "" && !s.withdrawalTree(ctx, tip, w, "") {
 			return errMemory
@@ -430,7 +431,7 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 	}
 	// A branch can move while a different tree is being checked.
 	for name, tip := range tips {
-		branch := memorySource{Root: s.Root, registry: s.registry, Branch: name}
+		branch := memorySource{registry: s.registry, SourceRef: &sources.SourceRef{Root: s.Root, Branch: name}}
 		if now, err := branch.localTip(ctx); err != nil || now != tip {
 			return errMemory
 		}
