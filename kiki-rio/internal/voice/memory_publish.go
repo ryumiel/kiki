@@ -539,12 +539,38 @@ func (j *memoryJob) synchronize(ctx context.Context, raw string) string {
 }
 
 func (j *memoryJob) syncDirection(ctx context.Context, action, saved string) string {
-	s := j.source
-	db, err := s.lockRecovery()
+	typed := j.textDigest != "" && saved != ""
+	db, err := j.source.lockRecovery()
 	if err != nil {
+		if typed {
+			return "unknown"
+		}
 		return changeHeld
 	}
 	defer db.Close()
+	status := j.syncLocked(ctx, action, saved)
+	if !typed || status == "unknown" {
+		return status
+	}
+	return j.recordFeedbackSync(db, saved, status)
+}
+
+// Publish only a durable result. Keep the pre-dispatch unknown receipt
+// if the outcome cannot be recorded under the same checkout lock.
+func (j *memoryJob) recordFeedbackSync(db *bolt.DB, saved, status string) string {
+	c, err := readCandidate(db, j.id)
+	if err != nil || !c.Published || c.Commit != saved || c.TextDigest != j.textDigest || c.SyncStatus != "unknown" {
+		return "unknown"
+	}
+	c.SyncStatus = status
+	if c.save(db) != nil {
+		return "unknown"
+	}
+	return status
+}
+
+func (j *memoryJob) syncLocked(ctx context.Context, action, saved string) string {
+	s := j.source
 	if !j.live(ctx) || j.repository != s.repositoryKey("") || !s.unblocked() {
 		return changeHeld
 	}

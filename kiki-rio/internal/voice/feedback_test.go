@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	bolt "go.etcd.io/bbolt"
 )
 
 func (p capabilityFixtureConn) PairingFeedbackEnrollment() ([32]byte, <-chan struct{}) {
@@ -1431,8 +1433,39 @@ func TestFeedbackPushFailure(t *testing.T) {
 	}
 }
 
+func TestFeedbackUnwritableSyncReceipt(t *testing.T) {
+	reg, remote := changeFixture(t)
+	p := &voiceAttachment{attachment: &attachment{}, feedback: &feedbackSession{revoked: make(chan struct{})}}
+	j := feedbackJob{registry: reg, peer: p, intent: feedbackIntent{id: newConversationID()}}
+	m := reg.lookup("").changeJob("feedback-text", memoryDigest("host", j.intent.id))
+	m.textDigest = memoryDigest("Report the blank page and sync it.")
+	m.syncReceipt = "unknown"
+	e, ok := parseMemoryEdit(`{"action":"add","category":"feedback","text":"Blank page.","sync_after_save":true}`)
+	if !ok || m.applyEdit(t.Context(), e) != changeCommitted || m.dispatched == "" {
+		t.Fatal("missing local commit")
+	}
+	path := filepath.Join(m.source.common, pendingName+".lock")
+	db, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked := m.syncDirection(t.Context(), "sync", m.dispatched)
+	status := m.recordFeedbackSync(db, m.dispatched, "sync_failed")
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	binding := m.textDigest + memoryDigest(m.repository, m.source.Branch)
+	got := j.primaryReceipt(t.Context(), "host", binding)
+	if blocked != "unknown" || status != "unknown" || got["result"] != changeCommitted || got["sync_status"] != status {
+		t.Fatal(blocked, status, got)
+	}
+	if memoryGit(t, m.source.Root, "rev-list", "--count", "main") != "2" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
+		t.Fatal("unexpected publication or transfer")
+	}
+}
+
 func TestFeedbackPushReceipt(t *testing.T) {
-	for _, mode := range []string{"before-start", "rejected", "lost"} {
+	for _, mode := range []string{"before-start", "rejected", "lost", "contended"} {
 		t.Run(mode, func(t *testing.T) {
 			reg, remote := changeFixture(t)
 			src := reg.Sources[0]
@@ -1440,7 +1473,15 @@ func TestFeedbackPushReceipt(t *testing.T) {
 			defer cancel()
 			dispatches := 0
 			committed := false
+			var unlock func() error
 			src.primary.checkpoint = func(step string) {
+				if step == "sync-returned" && mode == "contended" {
+					db, err := src.lockRecovery()
+					if err != nil {
+						t.Fatal(err)
+					}
+					unlock = db.Close
+				}
 				if step == "committed" {
 					committed = true
 				}
@@ -1517,6 +1558,9 @@ exit 1
 				}
 			}
 			check(result)
+			if mode == "contended" && (unlock == nil || unlock() != nil) {
+				t.Fatal("missing checkout contention")
+			}
 			for _, kind := range []string{"feedback_status", "feedback_submit"} {
 				j.request = object{"type": kind}
 				if kind == "feedback_status" {

@@ -512,15 +512,8 @@ func (j feedbackJob) commitText(parent context.Context) object {
 	}
 	result := object{"result": changeCommitted}
 	if status, ok := outcome["sync_status"].(string); ok {
+		j.change.source.primary.observe("sync-returned")
 		result["sync_status"] = status
-		// The pre-dispatch receipt remains unknown after a crash. Never resend.
-		if db, err := j.change.source.lockRecovery(); err == nil {
-			defer db.Close()
-			if c, err := readCandidate(db, j.change.id); err == nil && c.Published && c.SyncStatus == "unknown" {
-				c.SyncStatus = status
-				_ = c.save(db)
-			}
-		}
 	}
 	return result
 }
