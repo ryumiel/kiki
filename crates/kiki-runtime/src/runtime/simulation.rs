@@ -344,16 +344,22 @@ mod tests {
     }
 
     fn runtime(scenario: SimulationScenario) -> CoreRuntime {
+        runtime_with_cards(scenario).0
+    }
+
+    fn runtime_with_cards(
+        scenario: SimulationScenario,
+    ) -> (CoreRuntime, broadcast::Receiver<OverlayPayload>) {
         let (tx, rx) = mpsc::channel(1);
         drop(rx);
-        let (overlay, _) = broadcast::channel(1);
+        let (overlay, cards) = broadcast::channel(8);
         let mut core = CoreRuntime::new(tx, false, overlay, None, None, None);
         core.simulation = Some(SimulatedExecutor {
             scenario,
             executions: 0,
             results: HashMap::new(),
         });
-        core
+        (core, cards)
     }
     fn request(trace: &str) -> ToolRequest {
         ToolRequest {
@@ -432,7 +438,7 @@ mod tests {
         ] {
             for traced in [false, true] {
                 for observed in [false, true] {
-                    let mut core = runtime(scenario);
+                    let (mut core, mut cards) = runtime_with_cards(scenario);
                     let plays = record(&mut core, true);
                     let ctx = simulated_world(scenario).validation_context();
                     let sink = Arc::new(crate::ux_events::CollectingEventSink::new());
@@ -454,6 +460,12 @@ mod tests {
                     assert_eq!(*plays.lock(), [expected]);
                     invoke("two");
                     assert_eq!(*plays.lock(), [expected, expected]);
+                    for id in ["frontend", "one", "two"] {
+                        assert!(
+                            matches!(cards.try_recv(), Ok(OverlayPayload::CommsCard {trace_id, ..}) if trace_id.as_deref() == traced.then_some(id))
+                        );
+                    }
+                    assert!(cards.try_recv().is_err());
                     assert_eq!(sink.events().len(), if traced && observed { 6 } else { 0 });
                 }
             }
@@ -461,14 +473,40 @@ mod tests {
     }
 
     #[test]
+    fn live_feedback_context_rejection_has_one_reason_without_execution() {
+        for traced in [true, false] {
+            let (mut core, mut cards) = runtime_with_cards(SimulationScenario::Ready);
+            let plays = crate::live_feedback::record(&mut core, true);
+            let mut req = request("early");
+            req.context_id = "rio-context-v1".into();
+            req.expected_context = None;
+            req.trace_id = traced.then(|| "early".into());
+            let ctx = simulated_world(SimulationScenario::Ready).validation_context();
+            let response = core.process_tool_request(&ctx, req);
+            assert!(!response.executed);
+            assert_eq!(core.simulation.as_ref().unwrap().executions, 0);
+            assert!(matches!(cards.try_recv(), Ok(OverlayPayload::CommsCard {
+                status: kiki_core::contracts::OverlayStatus::Blocked, blocked_reason: Some(reason), trace_id, ..
+            }) if reason == "context_changed" && trace_id == response.trace_id));
+            assert!(cards.try_recv().is_err());
+            assert_eq!(*plays.lock(), [crate::audio::SfxId::EarconBlocked]);
+        }
+    }
+
+    #[test]
     fn duplicate_trace_does_not_execute_twice_or_accept_conflicting_payload() {
-        let mut core = runtime(SimulationScenario::Ready);
+        let (mut core, mut cards) = runtime_with_cards(SimulationScenario::Ready);
         let ctx = simulated_world(SimulationScenario::Ready).validation_context();
         let plays = crate::live_feedback::record(&mut core, true);
         let first = core.process_tool_request(&ctx, request("same"));
         let duplicate = core.process_tool_request(&ctx, request("same"));
         assert_eq!(first.executed, duplicate.executed);
         assert_eq!(first.suggestions, duplicate.suggestions);
+        assert!(matches!(
+            cards.try_recv(),
+            Ok(OverlayPayload::CommsCard { .. })
+        ));
+        assert!(cards.try_recv().is_err());
         let mut conflict = request("same");
         conflict.payload = None;
         assert!(!core.process_tool_request(&ctx, conflict).executed);

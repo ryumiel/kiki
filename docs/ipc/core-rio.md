@@ -594,7 +594,7 @@ Matching version strings do not make these fields interchangeable.
 2. Core processes the request (e.g., interacting with DCS-BIOS).
 3. Core returns a `tool_response` with the matching `trace_id`.
 
-Checklist requests use a named `CHK.*` intent (legacy `CHECKLIST.*` is normalized by Core) and the conditional checklist action contract. Rio advertises explicit pilot `start`, `advance`, and `abort` actions only. Core validates the request, active checklist, and current receipt-aware evidence before it mutates progression; a failed response is not a completion acknowledgement. Checklist actions do not send a DCS command. Core emits the existing local checklist overlay payload and corrective subtitle when known evidence disagrees with the current step.
+Checklist requests use a named `CHK.*` intent (legacy `CHECKLIST.*` is normalized by Core) and the conditional checklist action contract. Rio advertises explicit pilot `start`, `advance`, and `abort` actions only. Core validates the request, active checklist, and current receipt-aware evidence before it mutates progression; a failed response is not a completion acknowledgement. Checklist actions do not send a DCS command. Integration uses Core’s checklist state to publish the [local checklist widget](../arch/vr-system.md#8-overlay-channel-ownership) and adds a corrective subtitle when known evidence disagrees with the current step.
 
 A successful `execute_checklist` result includes a `checklist` object.
 The read-only `query_checklist_status` returns the same shape for the bound

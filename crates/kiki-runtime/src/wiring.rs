@@ -2202,12 +2202,12 @@ impl RuntimeWiring {
         // The callback runs inside Core and sometimes under a relay admission
         // guard. Keep configuration reads and mixer work off that call stack.
         let (results, mut received) = mpsc::unbounded_channel();
-        let listener = crate::live_feedback::listener(move |fact| {
+        let listener = move |fact| {
             let _ = results.send(fact);
-        });
+        };
         self.rt.block_on(async {
             let mut core = self.core_runtime.write().await;
-            core.live_feedback = Some(listener);
+            core.live_feedback.listen(listener);
             core.set_session_event_coordinator(Some(session_event_coordinator.clone()));
         });
         let gate = headless_ptt.as_ref().map(|(gate, _)| gate.clone());
@@ -3922,6 +3922,73 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    fn live_feedback_worker_survives_observers_and_settings_until_host_retirement() {
+        use kiki_vr::handle::VrCommand;
+
+        for desktop in [true, false] {
+            let rt = test_runtime();
+            let wiring = Arc::new(event_bus_test_wiring(&rt));
+            let (admission, quit) =
+                rt.block_on(async { crate::application::HeadlessAdmission::ready_for_test() });
+            // Exercise command ownership without opening the machine-wide SHM mapping.
+            let mut settings = kiki_vr::VrSettings::default();
+            settings.subtitle.enabled = false;
+            settings.comms_card.enabled = false;
+            settings.checklist.enabled = false;
+            let vr =
+                wiring.wire_vr_with_settings(&settings, Some(admission), VrForwarding::Pending);
+            let handle = Arc::downgrade(&vr.handle);
+            vr.activate();
+            let mut resources = HeadlessResources {
+                wiring: Some(wiring.clone()),
+                ..Default::default()
+            };
+            if desktop {
+                *wiring.application_vr.lock() = Some(vr);
+            } else {
+                resources.vr = Some(vr);
+            }
+            assert_eq!(wiring.overlay_tx.receiver_count(), 1);
+            for width in [1.2, 1.4] {
+                settings.subtitle.width_m = width;
+                let update = VrCommand::UpdateSettings(settings.clone());
+                if desktop {
+                    let observer = wiring.overlay_tx.subscribe();
+                    wiring
+                        .with_application_vr(|worker| {
+                            assert!(std::ptr::eq(worker, handle.as_ptr()));
+                            worker.send(update).unwrap();
+                            drop(worker.headset_demo_endpoint().unwrap());
+                        })
+                        .unwrap();
+                    drop(observer);
+                } else {
+                    resources
+                        .vr
+                        .as_ref()
+                        .unwrap()
+                        .overlay()
+                        .send(update)
+                        .unwrap();
+                }
+                assert_eq!(wiring.overlay_tx.receiver_count(), 1);
+                crate::live_feedback::radio(
+                    &wiring.overlay_tx,
+                    &crate::runtime::RadioMessage {
+                        sender: "Tower".into(),
+                        text: "Ready".into(),
+                    },
+                );
+            }
+            quit();
+            assert!(rt.block_on(resources.retire()));
+            assert!(handle.upgrade().is_none());
+            assert_eq!(wiring.overlay_tx.receiver_count(), 0);
+        }
+    }
+
+    #[cfg(windows)]
     #[tokio::test(start_paused = true)]
     async fn live_feedback_keeps_cards_ptt_echoes_and_owner_results_separate() {
         use crate::audio::SfxId::*;
@@ -3948,36 +4015,20 @@ mod tests {
                 }
             });
             let run = async {
-                for (outcome, kind, status) in [
-                    (ToolOutcome::Queued, Kind::Queued, OverlayStatus::Queued),
-                    (
-                        ToolOutcome::Executed,
-                        Kind::Executed,
-                        OverlayStatus::Executed,
-                    ),
-                    (ToolOutcome::Blocked, Kind::Blocked, OverlayStatus::Blocked),
+                for (outcome, kind) in [
+                    (ToolOutcome::Queued, Kind::Queued),
+                    (ToolOutcome::Executed, Kind::Executed),
+                    (ToolOutcome::Blocked, Kind::Blocked),
                 ] {
                     let response = ToolResponse {
                         version: CONTRACT_VERSION.into(),
                         executed: !matches!(outcome, ToolOutcome::Blocked),
                         outcome: Some(outcome),
-                        blocked_reason: None,
+                        blocked_reason: matches!(kind, Kind::Blocked).then(|| "reason".into()),
                         suggestions: None,
-                        trace_id: None,
+                        trace_id: Some("trace".into()),
                         timestamp: None,
                     };
-                    let card = match status {
-                        OverlayStatus::Queued => {
-                            kiki_core::overlay::OverlayCard::queued("Agent", "TEST")
-                        }
-                        OverlayStatus::Executed => {
-                            kiki_core::overlay::OverlayCard::executed("Agent", "TEST")
-                        }
-                        OverlayStatus::Blocked => {
-                            kiki_core::overlay::OverlayCard::blocked("Agent", "TEST", "reason")
-                        }
-                    };
-                    kiki_core::overlay::Overlay::with_sender(overlay.clone()).render_card(card);
                     core.finish_response("TEST", response);
                     ptt.send(Event::DispatchResult { outcome_kind: kind })
                         .unwrap();
@@ -3998,9 +4049,13 @@ mod tests {
             };
             tokio::join!(visuals, audio, run);
             assert_eq!(cards.len(), if display { 3 } else { 0 });
-            assert!(cards
-                .iter()
-                .all(|card| matches!(card, OverlayPayload::CommsCard { .. })));
+            if display {
+                assert!(matches!(&cards[..], [
+                    OverlayPayload::CommsCard { status: OverlayStatus::Queued, .. },
+                    OverlayPayload::CommsCard { status: OverlayStatus::Executed, .. },
+                    OverlayPayload::CommsCard { status: OverlayStatus::Blocked, blocked_reason: Some(reason), trace_id: Some(trace), .. }
+                ] if reason == "reason" && trace == "trace"));
+            }
             if enabled {
                 assert_eq!(
                     *plays.lock(),

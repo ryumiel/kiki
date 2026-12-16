@@ -1545,10 +1545,11 @@ mod tests {
 
         for supported in [false, true] {
             let (commands, _rx) = mpsc::channel(4);
-            let (overlay, _) = broadcast::channel(4);
+            let (overlay, mut cards) = broadcast::channel(4);
             let mut world = kiki_api::world_model::WorldModel::default();
             let mut runtime =
                 crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+            let plays = crate::live_feedback::record(&mut runtime, true);
             runtime.context_fence = Some(world.context.dispatch_fence.clone());
             let instance = world.context.lifecycle.core_instance_id.clone();
             world.context.active("mission", Some("player"));
@@ -1604,6 +1605,11 @@ mod tests {
                     assert_eq!(reply["result"], "rejected");
                 }
             }
+            assert!(matches!(
+                cards.try_recv(),
+                Err(broadcast::error::TryRecvError::Empty)
+            ));
+            assert!(plays.lock().is_empty());
             let mut model = world.try_write().unwrap();
             model.observe_mission_clock(Some(0.), Some(1205.));
             assert_eq!(model.pending_mission_timer_events, vec![direct]);
