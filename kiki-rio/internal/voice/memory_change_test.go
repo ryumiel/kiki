@@ -32,7 +32,7 @@ func changeFixture(t *testing.T) (*memoryRegistry, string) {
 
 // Only the archive survives the creating test. Each caller gets new files
 // (including the index, refs and objects) and a private writable origin.
-var changeSeed struct {
+type changeRepositorySeed struct {
 	once             sync.Once
 	checkout, origin *zip.Reader
 }
@@ -42,7 +42,9 @@ func repositoryArchive(t *testing.T, root string) *zip.Reader {
 	var buf bytes.Buffer
 	w := zip.NewWriter(&buf)
 	if err := w.AddFS(os.DirFS(root)); err != nil {
-		t.Fatal(err)
+		// Git templates may include symlinks that AddFS cannot represent.
+		t.Logf("using fresh Git fixtures: %v", err)
+		return nil
 	}
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
@@ -65,40 +67,72 @@ func freshChangeRepositories(t *testing.T) (*memorySource, string) {
 	return p, origin
 }
 
+var changeSeed changeRepositorySeed
+
 func changeRepositories(t *testing.T) (*memorySource, string) {
 	t.Helper()
-	changeSeed.once.Do(func() {
+	return changeSeed.repositories(t)
+}
+
+func (seed *changeRepositorySeed) repositories(t *testing.T) (*memorySource, string) {
+	t.Helper()
+	seed.once.Do(func() {
 		p, origin := freshChangeRepositories(t)
-		changeSeed.checkout = repositoryArchive(t, p.Root)
-		changeSeed.origin = repositoryArchive(t, origin)
+		seed.checkout = repositoryArchive(t, p.Root)
+		if seed.checkout != nil {
+			seed.origin = repositoryArchive(t, origin)
+		}
 	})
-	if changeSeed.origin == nil {
-		t.Fatal("failed to prepare Git repositories")
+	if seed.origin == nil {
+		return freshChangeRepositories(t)
 	}
 	root, origin := t.TempDir(), t.TempDir()
-	if err := os.CopyFS(root, changeSeed.checkout); err != nil {
+	if err := os.CopyFS(root, seed.checkout); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.CopyFS(origin, changeSeed.origin); err != nil {
+	if err := os.CopyFS(origin, seed.origin); err != nil {
 		t.Fatal(err)
 	}
 	memoryGit(t, root, "remote", "set-url", "origin", origin)
 	return &memorySource{ID: "personal", Root: root, Kind: "primary", Branch: "main", Permission: "read_write"}, origin
 }
 
+func TestChangeRepositoryTemplateLink(t *testing.T) {
+	template := t.TempDir()
+	memoryWrite(t, filepath.Join(template, "note"), "example")
+	if err := os.Symlink("note", filepath.Join(template, "example")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	t.Setenv("GIT_TEMPLATE_DIR", template)
+	var seed changeRepositorySeed
+	for range 2 {
+		p, origin := seed.repositories(t)
+		for _, dir := range []string{filepath.Join(p.Root, ".git"), origin} {
+			target, err := os.Readlink(filepath.Join(dir, "example"))
+			if err != nil || target != "note" {
+				t.Fatalf("template link = %q, %v", target, err)
+			}
+		}
+		if memoryGit(t, p.Root, "rev-parse", "HEAD") != memoryGit(t, origin, "rev-parse", "main") {
+			t.Fatal("missing initial push")
+		}
+	}
+}
+
 func TestChangeRepositoriesIsolated(t *testing.T) {
 	a, remote := changeRepositories(t)
 	b, other := changeRepositories(t)
-	base := memoryGit(t, b.Root, "rev-parse", "HEAD")
+	// Fresh fixtures may have different commit timestamps. Compare trees.
+	base := memoryGit(t, b.Root, "rev-parse", "HEAD^{tree}")
 	memoryWrite(t, filepath.Join(a.Root, "guide.md"), "private")
 	memoryGit(t, a.Root, "commit", "-qam", "private")
 	memoryGit(t, a.Root, "push", "origin", "main")
-	if memoryGit(t, remote, "rev-parse", "main") == base {
+	if memoryGit(t, remote, "rev-parse", "main^{tree}") == base {
 		t.Fatal("private push missing")
 	}
 	check := func(p *memorySource, origin string) {
 		t.Helper()
-		if memoryGit(t, p.Root, "rev-parse", "HEAD") != base || memoryGit(t, origin, "rev-parse", "main") != base || memoryGit(t, p.Root, "status", "--porcelain") != "" {
+		if memoryGit(t, p.Root, "rev-parse", "HEAD^{tree}") != base || memoryGit(t, origin, "rev-parse", "main^{tree}") != base || memoryGit(t, p.Root, "status", "--porcelain") != "" {
 			t.Fatal("fixture mutation leaked")
 		}
 	}
