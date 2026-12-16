@@ -1803,6 +1803,7 @@ mod tests {
             instance: None,
             attachment: Attachment::after_handshake(1),
             mode: "general".into(),
+            delivery: None,
             lease: None,
             capture: None,
             voice_media: None,

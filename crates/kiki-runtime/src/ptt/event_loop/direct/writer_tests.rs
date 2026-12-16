@@ -232,6 +232,7 @@ impl WriterFixture {
                 instance: None,
                 attachment,
                 mode: "general".into(),
+                delivery: None,
                 lease: None,
                 capture: None,
                 voice_media: None,
@@ -2408,5 +2409,211 @@ async fn verified_voice_status_clears_after_context_denial_end_and_provider_loss
             Some(RioVoiceState::ProviderUnavailable),
             None
         ]
+    );
+}
+
+impl WriterFixture {
+    async fn radio_delivery(&mut self) -> Value {
+        use kiki_api::world_model::{RadioTxSlot, WorldModel};
+        let mut world = WorldModel::default();
+        world.update_from_vaicom(&crate::ptt::event_loop::test_support::jester_radio_snapshot(1));
+        let radio = world
+            .committed_radio_reader()
+            .get(RadioTxSlot::Tx1)
+            .unwrap();
+        self.handler.on_joystick_button_down(&self.button).unwrap();
+        let edge = self.edges.recv().await.unwrap();
+        let press = Press {
+            control: edge.control(),
+            edge: edge.id,
+            generation: 1,
+            operation: OPERATION.into(),
+            context: json!({"recipient_class":"Jester"}),
+        };
+        assert!(self
+            .peer
+            .offer_fallback(&self.epochs, press, &[5; 480], radio));
+        self.flush().await;
+        let start = self.read_frame().await;
+        assert_eq!(start["type"], "utterance_start");
+        assert!(self.peer.attachment.outgoing_front().is_none());
+        start
+    }
+
+    fn delivery_reply(&mut self, frame: &Value, result: &str, reason: &str) {
+        self.peer
+            .apply_message(
+                &self.handler,
+                &json!({"type":"reply","request_id":frame["request_id"],
+            "result":result,"operation_id":OPERATION,"reason":reason}),
+            )
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn delivery_expiry_retires_audio_before_late_grant() {
+    let mut f = WriterFixture::connect().await;
+    let start = f.radio_delivery().await;
+    let now = tokio::time::Instant::now() + Duration::from_secs(5);
+    assert_eq!(f.peer.delivery_notice(now), Some(Notice::Failed));
+    f.delivery_reply(&start, "ok", "input_admitted");
+    f.flush().await;
+    assert_eq!(f.read_frame().await["type"], "input_abort");
+    assert!(f.peer.attachment.outgoing_front().is_none());
+    assert_eq!(f.peer.delivery_notice(now), None);
+}
+
+#[tokio::test]
+async fn delivery_disconnect_and_rejections_warn_once() {
+    use crate::audio::{SfxBank, SfxId};
+    use kiki_core::contracts::OverlayPayload;
+    use tokio::time::Instant;
+    let (ctx, mut handles) = crate::ptt::event_loop::test_support::make_test_context();
+    let bank = SfxBank::load(&crate::audio::resolve_sfx_dir(), 48_000).unwrap();
+    let frames = bank.get(SfxId::EarconWarning).unwrap().len();
+    *ctx.sfx_bank.lock() = bank;
+    for (step, expected) in [
+        ("busy", Notice::Failed),
+        ("abort", Notice::Failed),
+        ("before", Notice::Failed),
+        ("after", Notice::Unconfirmed),
+        ("reject", Notice::Failed),
+    ] {
+        let mut f = WriterFixture::connect().await;
+        let start = f.radio_delivery().await;
+        if step == "busy" {
+            f.delivery_reply(&start, "busy", "media_active");
+            f.delivery_reply(&start, "busy", "media_active");
+        } else {
+            f.delivery_reply(&start, "ok", "input_admitted");
+            assert_eq!(f.peer.delivery_notice(Instant::now()), None);
+            match step {
+                "before" => f.peer.close(),
+                "abort" => {
+                    f.peer
+                        .apply_message(
+                            &f.handler,
+                            &json!({"type":"input_aborted","operation_id":OPERATION,
+                        "utterance_id":1,"reason":"provider_input_failed"}),
+                        )
+                        .unwrap();
+                }
+                _ => {
+                    f.flush().await;
+                    assert_eq!(f.read_frame().await["type"], "input_audio");
+                    let end = f.read_frame().await;
+                    assert_eq!(end["type"], "utterance_end");
+                    if step == "reject" {
+                        f.delivery_reply(&end, "invalid", "sample_count_mismatch");
+                    } else {
+                        f.peer.close();
+                    }
+                }
+            }
+        }
+        let notice = f.peer.delivery_notice(Instant::now()).unwrap();
+        assert_eq!(notice, expected, "{step}");
+        delivery::render(&ctx, notice, true, 1.0);
+        let OverlayPayload::Subtitle { text, .. } = handles.overlay_rx.try_recv().unwrap() else {
+            panic!("missing subtitle")
+        };
+        assert!(text.contains(if step == "after" {
+            "confirm"
+        } else {
+            "deliver"
+        }));
+        assert!(handles.overlay_rx.try_recv().is_err());
+        assert!(ctx
+            .audio_mixer
+            .lock()
+            .mix_for_test(frames)
+            .iter()
+            .any(|v| v.abs() > 0.0001));
+        assert!(ctx
+            .audio_mixer
+            .lock()
+            .mix_for_test(frames)
+            .iter()
+            .all(|v| *v == 0.));
+        f.peer.close();
+        assert_eq!(f.peer.delivery_notice(Instant::now()), None);
+        assert!(f.peer.attachment.outgoing_front().is_none());
+    }
+}
+
+#[tokio::test]
+async fn delivery_uses_end_receipt_for_visible_wait_and_silent_completion() {
+    use crate::audio::SfxBank;
+    use crate::ptt::event_loop::test_support::make_test_context;
+    use kiki_core::contracts::OverlayPayload;
+    use tokio::time::Instant;
+    let (ctx, mut handles) = make_test_context();
+    *ctx.sfx_bank.lock() = SfxBank::load(&crate::audio::resolve_sfx_dir(), 48_000).unwrap();
+    let mut f = WriterFixture::connect().await;
+    let start = f.radio_delivery().await;
+    delivery::present(&ctx, Notice::Processing);
+    f.delivery_reply(&start, "ok", "input_admitted");
+    f.flush().await;
+    assert_eq!(f.read_frame().await["type"], "input_audio");
+    let end = f.read_frame().await;
+    assert_eq!(end["type"], "utterance_end");
+    assert_ne!(start["request_id"], end["request_id"]);
+    f.delivery_reply(&end, "ok", "output_active");
+    assert_eq!(f.peer.delivery_notice(Instant::now()), None);
+    let now = Instant::now() + Duration::from_secs(5);
+    let delayed = f.peer.delivery_notice(now).unwrap();
+    assert_eq!(delayed, Notice::Delayed);
+    delivery::render(&ctx, delayed, true, 1.0);
+    assert!(ctx
+        .audio_mixer
+        .lock()
+        .mix_for_test(4800)
+        .iter()
+        .any(|v| v.abs() > 0.0001));
+    f.peer
+        .apply_message(
+            &f.handler,
+            &json!({"type":"status","operation_id":OPERATION,
+        "mode":"general","provider":"ready","core":"not_applicable","input_active":false,
+        "output_active":false,"next_utterance_id":2,"reason":"response_completed"}),
+        )
+        .unwrap();
+    f.peer.present_delivery(&ctx);
+    assert_eq!(f.peer.delivery_notice(now + Duration::from_secs(45)), None);
+    for expected in ["Processing…", "Still processing…", ""] {
+        assert!(
+            matches!(handles.overlay_rx.try_recv().unwrap(),OverlayPayload::Subtitle{text,..} if text==expected)
+        );
+    }
+    assert!(handles.overlay_rx.try_recv().is_err());
+    assert!(ctx
+        .audio_mixer
+        .lock()
+        .mix_for_test(4800)
+        .iter()
+        .all(|v| *v == 0.0));
+}
+
+#[tokio::test]
+async fn delivery_tls_would_block_does_not_restart_stall_deadline() {
+    let mut f = WriterFixture::connect().await;
+    let start = f.radio_delivery().await;
+    f.delivery_reply(&start, "ok", "input_admitted");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let state = Arc::new(parking_lot::Mutex::new(IoState::default()));
+    f.peer.socket = PeerSocket::new_protected(Box::new(TlsFixture {
+        state: state.clone(),
+        max_queue: usize::MAX,
+        alpn: ProtectedRioAlpn::VoiceV3,
+    }));
+    state.lock().queue_would_block = true;
+    f.peer.write_one(&f.handler, &f.admission).unwrap();
+    f.peer.write_one(&f.handler, &f.admission).unwrap();
+    assert_eq!(f.peer.delivery_notice(deadline), Some(Notice::Failed));
+    assert!(state.lock().submitted.is_empty());
+    assert_eq!(
+        f.peer.attachment.outgoing_front().unwrap()["type"],
+        "input_abort"
     );
 }

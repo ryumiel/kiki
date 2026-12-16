@@ -395,9 +395,30 @@ and reduces actual plays to zero.
 | `Executed` | Completed | One confirmation |
 | `Blocked` | Rejected with reason when supplied | One rejection |
 
-[#1267](https://github.com/ryumiel/kiki/issues/1267) owns Rio wait termination
-and message selection for each delivery state. Recognition success and
-elapsed time cannot promote admission to completion.
+### Local radio handoff
+
+When a local radio recognition session supplies a matching fallback request,
+[Integration](../../crates/kiki-runtime/src/ptt/event_loop/direct/delivery.rs)
+shows processing and suppresses the local no-match warning. Direct TX4 and
+ordinary recognition failures retain their existing feedback. The observing
+Frontend never plays a second cue or restores sounds from history.
+
+Each attempt uses monotonic time and the existing
+[v3 voice exchange](../ipc/rio-voice-v3.md). The start reply admits input.
+Five seconds without admission or five seconds without send progress after
+admission stops outstanding sends. A queued end frame alone proves nothing
+about delivery. Busy playback, withdrawn radio context, a confirmed rejection
+or a disconnect before the end can reach Rio produces a delivery failure.
+When the end may have reached Rio, loss of contact leaves processing
+unconfirmed. Both messages use the same warning once. Neither retries.
+
+The completed end write starts two clocks. After five seconds without audio
+or a final response, Integration shows that processing continues and plays
+one short wait tone if effects are enabled. Only the first matching
+`output_active` reply restarts the 45-second silence limit. Expiry reports
+uncertainty without cancelling Rio work. First audio or a matching silent
+`response_completed` ends the wait and discards any pending wait tone.
+Delivery feedback never declares a Core action complete.
 
 ### Migration checks
 

@@ -391,6 +391,12 @@ impl ProtectedRioFrame {
         true
     }
 
+    /// Plaintext accepted by TLS, which can still be waiting for a flush.
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn accepted_bytes(&self) -> usize {
+        self.accepted
+    }
+
     pub(crate) fn started(&self) -> bool {
         self.accepted != 0
     }

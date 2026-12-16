@@ -194,9 +194,9 @@ pub(crate) async fn handle_released(
         let ready = state.tagged_release.take();
         #[cfg(not(all(any(windows, target_os = "macos"), feature = "audio-hardware")))]
         let ready = None;
-        let result = match ready {
-            Some(result) => result,
-            None => ctx.speech_handle.release().await,
+        let (result, rio_fallback) = match ready {
+            Some(ready) => ready,
+            None => (ctx.speech_handle.release().await, false),
         };
         release_had_error = matches!(result, RecognitionResult::Error(_));
         let t1 = release_start.elapsed();
@@ -235,31 +235,32 @@ pub(crate) async fn handle_released(
             outcome
         );
 
-        emit_voice_session_channel_events(
-            ctx,
-            &result,
-            &outcome,
-            &radio_ctx,
-            active_session_id.as_deref(),
-        );
-        let session_id_for_overlay = match &result {
-            RecognitionResult::Dispatched { session_id, .. }
-            | RecognitionResult::DispatchedWithParameter { session_id, .. }
-            | RecognitionResult::DispatchedStructured { session_id, .. } => session_id.clone(),
-            RecognitionResult::Fallback | RecognitionResult::Error(_) => None,
-        };
-        let (overlay_text, overlay_severity) = overlay_for_outcome(&outcome);
-        let _ = ctx.overlay_tx.send(OverlayPayload::Subtitle {
-            version: CONTRACT_VERSION.to_string(),
-            text: overlay_text,
-            severity: Some(overlay_severity),
-            trace_id: session_id_for_overlay,
-        });
+        if !rio_fallback {
+            emit_voice_session_channel_events(
+                ctx,
+                &result,
+                &outcome,
+                &radio_ctx,
+                active_session_id.as_deref(),
+            );
+            let session_id_for_overlay = match &result {
+                RecognitionResult::Dispatched { session_id, .. }
+                | RecognitionResult::DispatchedWithParameter { session_id, .. }
+                | RecognitionResult::DispatchedStructured { session_id, .. } => session_id.clone(),
+                RecognitionResult::Fallback | RecognitionResult::Error(_) => None,
+            };
+            let (overlay_text, overlay_severity) = overlay_for_outcome(&outcome);
+            let _ = ctx.overlay_tx.send(OverlayPayload::Subtitle {
+                version: CONTRACT_VERSION.to_string(),
+                text: overlay_text,
+                severity: Some(overlay_severity),
+                trace_id: session_id_for_overlay,
+            });
 
-        let _ = ctx.feedback_tx.send(PttFeedbackEvent::DispatchResult {
-            outcome_kind: DispatchOutcomeKind::from(&outcome),
-        });
-
+            let _ = ctx.feedback_tx.send(PttFeedbackEvent::DispatchResult {
+                outcome_kind: DispatchOutcomeKind::from(&outcome),
+            });
+        }
         let t3 = release_start.elapsed();
         let release_overhead_ms = t0.as_millis();
         let vosk_ms = (t1 - t0).as_millis();
