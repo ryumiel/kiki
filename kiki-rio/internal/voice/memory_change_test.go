@@ -90,7 +90,7 @@ func repositorySnapshot(t *testing.T, source fs.FS) fstest.MapFS {
 
 func freshChangeRepositories(t *testing.T) (*memorySource, string) {
 	t.Helper()
-	p := primaryFixture(t)
+	p := freshPrimaryFixture(t)
 	origin := t.TempDir()
 	memoryGit(t, origin, "init", "--bare", "-b", "main")
 	memoryGit(t, p.Root, "remote", "add", "origin", origin)
@@ -427,8 +427,10 @@ func TestExplicitMemoryFirstCreation(t *testing.T) {
 	requestSync(t, jobs[1].source.registry, "sync", "diverged")
 }
 
+// General realtime tests keep a single five-second connection deadline
+// across lookup, publication and transcript delivery. Run them serially
+// so other Git integrations cannot consume that budget.
 func TestExplicitMemoryRealtime(t *testing.T) {
-	parallelGitTest(t)
 	for _, tc := range []struct{ name, args, want string }{
 		{"add", addNote, changeCommitted}, {"correct", correctNote, changeCommitted}, {"forget", forgetNote, changeCommitted},
 	} {
@@ -437,13 +439,11 @@ func TestExplicitMemoryRealtime(t *testing.T) {
 }
 
 func TestBlockedMemoryEditClock(t *testing.T) {
-	parallelGitTest(t)
 	t.Run("General", func(t *testing.T) { runChangeRealtime(t, "forget", "checkout_blocked", false) })
 	t.Run("DCS", func(t *testing.T) { runChangeRealtime(t, "forget", "checkout_blocked", true) })
 }
 
 func TestMemoryEditAfterLookup(t *testing.T) {
-	parallelGitTest(t)
 	for _, action := range []string{"correct", "forget"} {
 		t.Run(action, func(t *testing.T) { testChangeRealtime(t, action, changeCommitted) })
 	}
@@ -534,7 +534,6 @@ func TestMemoryEditIntentBoundary(t *testing.T) {
 }
 
 func TestExplicitMemorySyncRealtime(t *testing.T) {
-	parallelGitTest(t)
 	testChangeRealtime(t, `{"action":"push"}`, "pushed")
 }
 

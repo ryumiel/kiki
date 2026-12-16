@@ -9,7 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"testing/fstest"
 	"testing/synctest"
 	"time"
 
@@ -17,7 +19,29 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
+// Share the initial commit but give every test a private checkout and
+// object store. Origin and template tests build their own fresh primary.
+var primarySeed struct {
+	once  sync.Once
+	files fstest.MapFS
+}
+
 func primaryFixture(t *testing.T) *memorySource {
+	t.Helper()
+	primarySeed.once.Do(func() {
+		primarySeed.files = repositorySnapshot(t, os.DirFS(freshPrimaryFixture(t).Root))
+	})
+	if primarySeed.files == nil {
+		return freshPrimaryFixture(t)
+	}
+	root := t.TempDir()
+	if err := os.CopyFS(root, primarySeed.files); err != nil {
+		t.Fatal(err)
+	}
+	return &memorySource{SourceRef: &sources.SourceRef{ID: "personal", Root: root, Kind: "primary", Branch: "main"}}
+}
+
+func freshPrimaryFixture(t *testing.T) *memorySource {
 	t.Helper()
 	p := memoryStation(t, "personal", "red bench")
 	p.Kind, p.Branch = "primary", "main"

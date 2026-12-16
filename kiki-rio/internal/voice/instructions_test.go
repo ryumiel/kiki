@@ -731,7 +731,7 @@ func TestInstructionsResultAndSessionRetirement(t *testing.T) {
 	defer cancel()
 	client, remote := instructionSocket(t, ctx)
 	p := &realtimeProvider{conn: client, grok: true}
-	r := memoryFixture(t, memoryStation(t, "station", "guide"))
+	r := decisionRegistry(t, stationFiles(t, "station", "guide"))
 	set := &instructionSet{activity: "dcs", text: map[string]string{"assistant": "outgoing-guide"}}
 	scope := &memoryScope{registry: r, guidance: set}
 	action := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: &providerDispatch{},
@@ -838,7 +838,7 @@ func TestInstructionsGrokContinuation(t *testing.T) {
 	defer cancel()
 	client, remote := instructionSocket(t, ctx)
 	p := &realtimeProvider{grok: true, conn: client}
-	reg := memoryFixture(t, memoryStation(t, "station", "guide"))
+	reg := decisionRegistry(t, stationFiles(t, "station", "guide"))
 	set := &instructionSet{text: map[string]string{"assistant": "only-before-revocation"}}
 	scope := &memoryScope{guidance: set, registry: reg}
 	action := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: &providerDispatch{},

@@ -346,7 +346,6 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 }
 
 func TestSharedMemoryRequests(t *testing.T) {
-	parallelGitTest(t)
 	t.Run("General feedback", func(t *testing.T) { runChangeRealtime(t, recordFeedback, changeCommitted, false) })
 	t.Run("DCS feedback", func(t *testing.T) { runChangeRealtime(t, recordFeedback, changeCommitted, true) })
 	t.Run("DCS memory", func(t *testing.T) { runChangeRealtime(t, addNote, changeCommitted, true) })
@@ -438,7 +437,6 @@ func TestSharedPrimaryScopes(t *testing.T) {
 }
 
 func TestMixedMemoryFailure(t *testing.T) {
-	parallelGitTest(t)
 	t.Run("General", func(t *testing.T) { runChangeRealtime(t, recordFeedback, changeHeld, false) })
 	t.Run("DCS", func(t *testing.T) { runChangeRealtime(t, recordFeedback, changeHeld, true) })
 }
