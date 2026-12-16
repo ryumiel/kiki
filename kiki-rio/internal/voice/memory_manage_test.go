@@ -822,6 +822,36 @@ func TestMemoryLiveRevisionAfterDigest(t *testing.T) {
 	}
 }
 
+func TestMemoryDisabledBranchPolicy(t *testing.T) {
+	healthy := memoryStation(t, "healthy", "available")
+	disabled := stationFiles(t, "disabled", "unused")
+	disabled.Disabled = true
+	disabled.Branch = "bad..branch"
+	name := memoryConfig(t, healthy, disabled)
+	if _, err := loadMemory(t.Context(), name); err == nil {
+		t.Error("startup accepted malformed disabled branch")
+	}
+	if _, err := reloadMemory(t.Context(), name, nil); err == nil {
+		t.Error("reload accepted malformed disabled branch")
+	}
+	if err := sources.Manage(t.Context(), name, []string{"permission", "healthy", "read_write"}, nil, io.Discard, SourceStorage{}); err == nil {
+		t.Error("permission change republished malformed disabled branch")
+	}
+	current := memoryFixture(t, healthy)
+	data, err := json.Marshal(disabled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceCommand(t, current.Path(), false, "", "add", string(data))
+	if !current.current() || !current.Sources[0].Active() {
+		t.Fatal("rejected add retired healthy grants")
+	}
+	sourceCommand(t, current.Path(), true, "", "disable", healthy.ID)
+	if current.Sources[0].Active() || sourceSnapshot(t, current.Path()).Sources[0].Active() {
+		t.Fatal("disable left a live grant")
+	}
+}
+
 func TestMemoryReloadBranchPolicy(t *testing.T) {
 	p := primaryFixture(t)
 	healthy := memoryStation(t, "healthy", "available")

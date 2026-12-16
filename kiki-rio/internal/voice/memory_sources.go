@@ -86,18 +86,6 @@ func memoryBindings(reg *sources.Registry) *memoryRegistry {
 
 func (r *memoryRegistry) bindSources(ctx context.Context, partial bool) error {
 	r.fixtureOrigin, _ = ctx.Value(fixtureOriginKey{}).(string)
-	// Partial reload may tolerate missing checkouts, never invalid policy.
-	// Ask Git about the ref without opening the configured root.
-	if partial {
-		for _, s := range r.Sources {
-			check, cancel := context.WithTimeout(ctx, generationTimeout)
-			_, err := (&memorySource{SourceRef: &sources.SourceRef{Root: "."}}).git(check, 128, "check-ref-format", "refs/heads/"+s.Branch)
-			cancel()
-			if err != nil {
-				return errMemory
-			}
-		}
-	}
 	for _, s := range r.Sources {
 		if s.Disabled {
 			continue

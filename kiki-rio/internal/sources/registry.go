@@ -161,7 +161,7 @@ func parseRegistry(name string, info fs.FileInfo, raw []byte) (*Registry, error)
 		if s == nil || !validID.MatchString(s.ID) || s.Activity != "" && !validID.MatchString(s.Activity) || !filepath.IsAbs(s.Root) {
 			return nil, ErrInvalid
 		}
-		if s.Permission != "" && s.Permission != "read_only" && s.Permission != "read_write" || !ValidPath(s.Branch) || strings.HasPrefix(s.Branch, "-") || strings.HasPrefix(s.Branch, "refs/") {
+		if s.Permission != "" && s.Permission != "read_only" && s.Permission != "read_write" || !validBranch(s.Branch) {
 			return nil, ErrInvalid
 		}
 		switch s.Kind {
@@ -194,6 +194,27 @@ func (r *Registry) Current() bool {
 	if err != nil || !os.SameFile(info, r.file) || info.Size() != r.file.Size() || !info.ModTime().Equal(r.file.ModTime()) {
 		r.retired.Store(true)
 		return false
+	}
+	return true
+}
+
+// Apply the refs/heads/<branch> syntax rules even for disabled and
+// offline registrations. Binding still verifies the actual local ref.
+func validBranch(branch string) bool {
+	if !ValidPath(branch) || strings.HasPrefix(branch, "-") || strings.HasPrefix(branch, "refs/") ||
+		strings.HasSuffix(branch, ".") || strings.Contains(branch, "..") || strings.Contains(branch, "@{") ||
+		strings.ContainsAny(branch, "~^?*[") {
+		return false
+	}
+	for _, c := range branch {
+		if c <= ' ' || c == 0x7f {
+			return false
+		}
+	}
+	for part := range strings.SplitSeq(branch, "/") {
+		if strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
 	}
 	return true
 }

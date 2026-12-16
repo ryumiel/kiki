@@ -82,3 +82,16 @@ func TestOfflineGrantsAndRevocation(t *testing.T) {
 		t.Fatal("disable failed to revoke access")
 	}
 }
+
+func TestBranchSyntax(t *testing.T) {
+	for _, branch := range []string{"main", "release/v2.1", "staff@team", "notes/release"} {
+		if !validBranch(branch) {
+			t.Errorf("rejected %q", branch)
+		}
+	}
+	for _, branch := range []string{"bad..branch", "space here", "a/.hidden", "x.lock/y", "end.", "x@{y", "a~", "b^", "a?", "x*", "a[b", "a\tb", "x\x7f", "-option", "refs/heads/main"} {
+		if validBranch(branch) {
+			t.Errorf("accepted %q", branch)
+		}
+	}
+}
