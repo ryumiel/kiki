@@ -18,7 +18,7 @@ type timerExpired struct {
 	instance    string
 	relayNotice *relayNotice
 	conditionID string
-	mission     bool
+	mission     *missionTimers
 }
 
 func (s *voiceService) onTimerExpired(e timerExpired) {
@@ -96,14 +96,15 @@ func (s *voiceService) advanceTimerSpeech() {
 		if !s.selectRelayNotice(e.relayNotice, p) {
 			return
 		}
-	} else if !e.mission && e.conditionID == "" && op.application != nil {
+	} else if e.mission == nil && e.conditionID == "" && op.application != nil {
 		text = op.application.NoticeSpeech(e.kind, e.timerID, text)
 	}
 
 	s.nextToken++
 	g := s.reserveGeneration(s.nextToken, p)
-	if e.mission {
-		g.coreRelaySpeech = coreRelayReadSpeech{relay: e.operation.missionTimers.relay, publication: e.operation.missionTimers.publication}
+	if e.mission != nil {
+		g.missionSpeech = &e
+		g.coreRelaySpeech = coreRelayReadSpeech{relay: e.mission.relay, publication: e.mission.publication}
 	} else if e.conditionID != "" {
 		// Keep the publication fence after Next consumes the one-shot.
 		g.coreRelaySpeech = coreRelayReadSpeech{relay: g.activityCore, publication: g.activityPublication}
@@ -171,11 +172,8 @@ func (op *voiceOperation) nextTimerSpeech() (timerExpired, bool) {
 	c := op.watches
 	for i, e := range op.pendingTimerSpeech {
 		// A suspended watch cannot hold up unrelated reminders.
-		if e.mission {
-			if op.missionTimers == nil || !op.missionTimers.ready {
-				continue
-			}
-			delete(op.missionTimers.entries, e.timerID)
+		if e.mission != nil && !e.mission.ready {
+			continue
 		}
 		if e.conditionID != "" && (c == nil || !c.ready) {
 			continue

@@ -43,8 +43,15 @@ type missionEntry struct {
 
 type missionWake struct{ timer *time.Timer }
 
+// A replacement Core can accept new timers without proving continuity
+// for a suspended run on the previous instance.
+type missionSource struct {
+	owner    activityCoreBinding
+	instance string
+}
+
 type missionTimers struct {
-	owner                activityCoreBinding
+	missionSource
 	run                  worldmodel.View
 	entries              map[string]*missionEntry
 	relay                *attachedCoreRelay
@@ -54,7 +61,10 @@ type missionTimers struct {
 }
 
 func (op *voiceOperation) acceptMissionWake(w *missionWake) {
-	if m := op.missionTimers; m != nil && m.wake == w {
+	for _, m := range op.missionTimers {
+		if m.wake != w {
+			continue
+		}
 		m.wake = nil
 		m.dirty = true
 	}
@@ -68,12 +78,32 @@ func (m *missionTimers) stop() {
 }
 
 func (op *voiceOperation) clearMissionTimers() {
-	if op.missionTimers == nil {
+	for _, m := range op.missionTimers {
+		op.dropMissionTimers(m)
+	}
+}
+
+func (op *voiceOperation) dropMissionTimers(m *missionTimers) {
+	m.stop()
+	delete(op.missionTimers, m.missionSource)
+	op.pendingTimerSpeech = slices.DeleteFunc(op.pendingTimerSpeech, func(e timerExpired) bool { return e.mission == m })
+}
+
+// A claimed write may have reached the provider. Only restore a
+// reminder when cancellation won the dispatch claim.
+func (op *voiceOperation) settleMissionSpeech(e *timerExpired, unsent bool) {
+	if e == nil || op != e.operation {
 		return
 	}
-	op.missionTimers.stop()
-	op.missionTimers = nil
-	op.pendingTimerSpeech = slices.DeleteFunc(op.pendingTimerSpeech, func(e timerExpired) bool { return e.mission })
+	m := e.mission
+	if op.missionTimers[m.missionSource] != m || m.entries[e.timerID] == nil {
+		return
+	}
+	if unsent {
+		op.pendingTimerSpeech = append(op.pendingTimerSpeech, *e)
+	} else {
+		delete(m.entries, e.timerID)
+	}
 }
 
 // Use the newest qualified elapsed observation. The normal anchor may
@@ -82,14 +112,11 @@ func missionProgress(v worldmodel.View, read missionClockReader, proof string) (
 	key := worldmodel.Key{Field: "mission.elapsed_s"}
 	query := worldmodel.Key{Field: clockPrefix + "elapsed"}
 	anchor := v.Rows[key]
-	if anchor.Changed == 0 || anchor.Value == "null" {
-		return 0, 0, false
-	}
 	if q := v.Rows[query]; q.Changed != 0 && proof != "" {
 		if q.Proof != proof || q.Value == "null" {
 			return 0, 0, false
 		}
-		if q.AtMS > anchor.AtMS {
+		if anchor.Changed == 0 || anchor.Value == "null" || q.AtMS > anchor.AtMS {
 			key = query
 		}
 	}
@@ -148,15 +175,38 @@ func timerResult(status, id, trace string) object {
 	return out
 }
 
+func validMissionTimerArguments(tool any, args object) bool {
+	if tool == cancelMissionTimer {
+		id, _ := args["timer_id"].(string)
+		return len(args) == 1 && id != "" && len(id) <= 128
+	}
+	seconds, _ := args["duration_seconds"].(float64)
+	if tool != startMissionTimer || seconds < 1 || seconds >= math.Exp2(64) || math.Trunc(seconds) != seconds {
+		return false
+	}
+	if len(args) == 1 {
+		return true
+	}
+	text, ok := args["reminder"].(string)
+	return len(args) == 2 && ok && utf8.RuneCountInString(text) <= 256
+}
+
 func (op *voiceOperation) applyMissionTimer(r *attachedCoreRelay, v worldmodel.View, tool any, args object, trace string) object {
-	m := op.missionTimers
+	if !validMissionTimerArguments(tool, args) {
+		return nil
+	}
+	if _, known := v.SameMission(v); !known {
+		return timerResult("unavailable", "", trace)
+	}
+	source := missionSource{r.binding, v.Scope.Instance}
+	m := op.missionTimers[source]
 	if m != nil {
 		same, known := m.run.SameMission(v)
-		if m.owner != r.binding || !known {
+		if !known {
 			return timerResult("unavailable", "", trace)
 		}
 		if !same {
-			op.clearMissionTimers()
+			op.dropMissionTimers(m)
 			m = nil
 		}
 	}
@@ -166,28 +216,31 @@ func (op *voiceOperation) applyMissionTimer(r *attachedCoreRelay, v worldmodel.V
 			return timerResult("not_found", id, trace)
 		}
 		delete(m.entries, id)
-		op.pendingTimerSpeech = slices.DeleteFunc(op.pendingTimerSpeech, func(e timerExpired) bool { return e.mission && e.timerID == id })
+		op.pendingTimerSpeech = slices.DeleteFunc(op.pendingTimerSpeech, func(e timerExpired) bool { return e.mission == m && e.timerID == id })
 		m.dirty = true
 		if len(m.entries) == 0 {
-			op.clearMissionTimers()
+			op.dropMissionTimers(m)
 		}
 		return timerResult("cancelled", id, trace)
 	}
 	elapsed, _, valid := missionProgress(v, r.clockMapping, r.validity["mission_clock"])
 	seconds, _ := args["duration_seconds"].(float64)
 	text, _ := args["reminder"].(string)
-	if !valid || seconds < 1 || seconds >= math.Exp2(64) || math.Trunc(seconds) != seconds || utf8.RuneCountInString(text) > 256 {
+	if !valid {
 		return timerResult("unavailable", "", trace)
 	}
 	if m == nil {
 		m = &missionTimers{
-			owner: r.binding,
+			missionSource: source,
 			run: worldmodel.View{Scope: v.Scope, Definition: worldmodel.Definition{
 				Mission: v.Definition.Mission, Generation: v.Definition.Generation,
 			}},
 			entries: make(map[string]*missionEntry),
 		}
-		op.missionTimers = m
+		if op.missionTimers == nil {
+			op.missionTimers = make(map[missionSource]*missionTimers)
+		}
+		op.missionTimers[source] = m
 	}
 	id := newConversationID()
 	m.entries[id] = &missionEntry{deadline: elapsed + seconds, reminder: strings.TrimSpace(text)}
@@ -202,9 +255,14 @@ func (s *voiceService) syncMissionTimers() {
 	if op == nil || op.missionTimers == nil {
 		return
 	}
-	m := op.missionTimers
+	for _, m := range op.missionTimers {
+		s.syncMissionSource(op, m)
+	}
+}
+
+func (s *voiceService) syncMissionSource(op *voiceOperation, m *missionTimers) {
 	if len(m.entries) == 0 {
-		op.clearMissionTimers()
+		op.dropMissionTimers(m)
 		return
 	}
 	for p := range s.peers {
@@ -239,7 +297,7 @@ func (m *missionTimers) evaluate(op *voiceOperation, v worldmodel.View, read mis
 		return
 	}
 	if !same {
-		op.clearMissionTimers()
+		op.dropMissionTimers(m)
 		return
 	}
 	var proof string
@@ -265,7 +323,7 @@ func (m *missionTimers) evaluate(op *voiceOperation, v worldmodel.View, read mis
 		if e.reminder != "" {
 			text += " " + e.reminder
 		}
-		op.pendingTimerSpeech = append(op.pendingTimerSpeech, timerExpired{operation: op, mission: true, timerID: id, reminder: text})
+		op.pendingTimerSpeech = append(op.pendingTimerSpeech, timerExpired{operation: op, mission: m, timerID: id, reminder: text})
 	}
 	if rate > 0 && !math.IsInf(next, 1) {
 		ns := math.Ceil(next / rate * float64(time.Second))

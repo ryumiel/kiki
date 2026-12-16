@@ -225,19 +225,19 @@ func TestSeatChangePreservesMissionTimer(t *testing.T) {
 	v, _ := f.r.world.Read(0)
 	v.Definition.Player = "second seat"
 	v.Scope.Publication++
-	op.missionTimers.evaluate(op, v, nil, nil)
+	f.timers().evaluate(op, v, nil, nil)
 	if len(op.pendingTimerSpeech) != 1 || op.pendingTimerSpeech[0].timerID != id {
 		t.Fatal(op.pendingTimerSpeech)
 	}
 	v.Scope.Instance = "restarted"
-	op.missionTimers.evaluate(op, v, nil, nil)
+	f.timers().evaluate(op, v, nil, nil)
 	if _, ok := op.nextTimerSpeech(); ok {
 		t.Fatal("unverified Core restart")
 	}
 	v.Scope.Instance = "core"
 	v.Definition.Generation = "2"
-	op.missionTimers.evaluate(op, v, nil, nil)
-	if op.missionTimers != nil || len(op.pendingTimerSpeech) != 0 {
+	f.timers().evaluate(op, v, nil, nil)
+	if len(op.missionTimers) != 0 || len(op.pendingTimerSpeech) != 0 {
 		t.Fatal("old mission survived")
 	}
 }

@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,9 +36,14 @@ func timerSetup(t *testing.T) *timerFixture {
 
 func (f *timerFixture) sample(t *testing.T, elapsed float64, rate any) {
 	t.Helper()
+	f.sampleInstance(t, "core", "1", elapsed, rate)
+}
+
+func (f *timerFixture) sampleInstance(t *testing.T, instance, generation string, elapsed float64, rate any) {
+	t.Helper()
 	f.anchor = f.now
-	d := worldmodel.Definition{Mission: "m", Generation: "1", Player: "pilot", Fields: map[string]worldmodel.Field{"mission.elapsed_s": {Kind: "clock", Unit: "s", Linear: true, Tolerance: 1}}}
-	f.r.world = worldmodel.New(worldmodel.Scope{Instance: "core", Publication: f.r.state.current.id}, &d)
+	d := worldmodel.Definition{Mission: "m", Generation: generation, Player: "pilot", Fields: map[string]worldmodel.Field{"mission.elapsed_s": {Kind: "clock", Unit: "s", Linear: true, Tolerance: 1}}}
+	f.r.world = worldmodel.New(worldmodel.Scope{Instance: instance, Publication: f.r.state.current.id}, &d)
 	var value any
 	if elapsed >= 0 {
 		value = []any{elapsed, rate}
@@ -46,6 +52,10 @@ func (f *timerFixture) sample(t *testing.T, elapsed float64, rate any) {
 		t.Fatal("clock")
 	}
 	f.r.worldUpdates++
+}
+
+func (f *timerFixture) timers() *missionTimers {
+	return f.s.operation.missionTimers[missionSource{f.r.binding, "core"}]
 }
 
 func (f *timerFixture) start() object {
@@ -69,7 +79,7 @@ func registeredTimer(t *testing.T) (*timerFixture, string) {
 func (f *timerFixture) check(t *testing.T, delay time.Duration, notices int) *missionWake {
 	t.Helper()
 	v, _ := f.r.world.Read(0)
-	m := f.s.operation.missionTimers
+	m := f.timers()
 	var scheduled time.Duration
 	m.evaluate(f.s.operation, v, f.r.clockMapping, func(w *missionWake, d time.Duration) {
 		scheduled = d
@@ -94,7 +104,7 @@ func TestMissionTimerVirtualClock(t *testing.T) {
 	current := f.check(t, 20*time.Second, 0)
 	f.now = f.now.Add(10 * time.Second)
 	op.acceptMissionWake(stale)
-	if op.missionTimers.wake != current {
+	if f.timers().wake != current {
 		t.Fatal("stale wake replaced reservation")
 	}
 	f.now = f.now.Add(10 * time.Second)
@@ -139,7 +149,7 @@ func TestMissionTimerUnavailableAndLatePermit(t *testing.T) {
 	f.sample(t, 1500, nil)
 	f.s.syncMissionTimers()
 	f.g.retired = true
-	if f.start() != nil || f.s.operation.missionTimers != nil {
+	if f.start() != nil || len(f.s.operation.missionTimers) != 0 {
 		t.Fatal("late grant or automatic registration")
 	}
 	f.g.retired = false
@@ -169,7 +179,7 @@ func TestMissionTimerCancellationAndRecovery(t *testing.T) {
 		f.r.available = true
 		f.sample(t, -1, nil)
 		f.s.syncMissionTimers()
-		if op.missionTimers.ready || len(op.pendingTimerSpeech) > 0 {
+		if f.timers().ready || len(op.pendingTimerSpeech) > 0 {
 			t.Fatal("invalid clock resumed timer")
 		}
 		f.sample(t, elapsed, nil)
@@ -188,7 +198,7 @@ func TestMissionTimerCancellationAndRecovery(t *testing.T) {
 		}
 		f.sample(t, 1600, nil)
 		f.s.syncMissionTimers()
-		if len(op.pendingTimerSpeech) != 0 || op.missionTimers != nil {
+		if len(op.pendingTimerSpeech) != 0 || len(op.missionTimers) != 0 {
 			t.Fatal("cancelled reminder survived")
 		}
 	}
@@ -212,7 +222,7 @@ func TestMissionTimerActivityGapAndRealTimer(t *testing.T) {
 	f.s.activities.selection = activitySelection{}
 	f.s.syncConditions()
 	f.s.syncMissionTimers()
-	if op.watches != nil || len(op.pendingTimerSpeech) != 0 || op.missionTimers.entries[id] == nil {
+	if op.watches != nil || len(op.pendingTimerSpeech) != 0 || f.timers().entries[id] == nil {
 		t.Fatal("wrong scope retired")
 	}
 	f.sample(t, 1500, nil)
@@ -265,10 +275,10 @@ func TestMissionTimerOperationRetirement(t *testing.T) {
 			f.sample(t, 1400, 1.0)
 		}
 		f.s.syncMissionTimers()
-		wake := op.missionTimers.wake
+		wake := f.timers().wake
 		f.s.generation = nil
 		f.s.end()
-		if op.missionTimers != nil || len(op.pendingTimerSpeech) > 0 {
+		if len(op.missionTimers) != 0 || len(op.pendingTimerSpeech) > 0 {
 			t.Fatal("old operation retained state")
 		}
 		for _, service := range []*voiceService{f.s, {peers: f.s.peers}} {
@@ -278,7 +288,7 @@ func TestMissionTimerOperationRetirement(t *testing.T) {
 			}
 			f.sample(t, 1600, nil)
 			service.syncMissionTimers()
-			if service.operation.missionTimers != nil || len(service.operation.pendingTimerSpeech) > 0 {
+			if len(service.operation.missionTimers) != 0 || len(service.operation.pendingTimerSpeech) > 0 {
 				t.Fatal("restored timers")
 			}
 		}
@@ -313,7 +323,7 @@ func TestMissionTimerQualifiedRenewal(t *testing.T) {
 	f.sample(t, 1499, 1.0)
 	f.r.clockMapping = nil
 	f.r.validity = map[string]string{"mission_clock": "v1"}
-	m := f.s.operation.missionTimers
+	m := f.timers()
 	m.relay = f.r
 	v, _ := f.r.world.Read(0)
 	key := worldmodel.Key{Field: clockPrefix + "elapsed"}
@@ -327,5 +337,149 @@ func TestMissionTimerQualifiedRenewal(t *testing.T) {
 	m.evaluate(f.s.operation, v, nil, nil)
 	if !m.ready || len(f.s.operation.pendingTimerSpeech) != 1 {
 		t.Fatal("missed measured crossing at steady rate")
+	}
+}
+
+func TestMissionTimerMissionOnlyMeasurement(t *testing.T) {
+	f := timerSetup(t)
+	f.sample(t, -1, nil)
+	v, _ := f.r.world.Read(0)
+	v.Definition.Player = ""
+	key := worldmodel.Key{Field: clockPrefix + "elapsed"}
+	v.Definition.Fields[key.Field] = worldmodel.Field{Kind: "clock", Linear: true, Unit: "s"}
+	f.r.validity = map[string]string{"mission_clock": "current"}
+	v.Rows[key] = worldmodel.Sample{Changed: 1, Proof: "current", AtMS: 1, Value: "[1200,null]"}
+	if got := f.s.operation.applyMissionTimer(f.r, v, startMissionTimer, object{"duration_seconds": 300.0}, "trace"); got["status"] != "started" {
+		t.Fatal(got)
+	}
+	v.Rows[key] = worldmodel.Sample{Changed: 2, Proof: "current", AtMS: 2, Value: "[1500,null]"}
+	m := f.timers()
+	m.relay = f.r
+	m.evaluate(f.s.operation, v, nil, nil)
+	if len(f.s.operation.pendingTimerSpeech) != 1 {
+		t.Fatal("missed mission-only measurement")
+	}
+}
+
+func TestMissionTimerRestartIsolation(t *testing.T) {
+	f, old := registeredTimer(t)
+	s, op := f.s, f.s.operation
+	f.sample(t, 1500, nil)
+	s.syncMissionTimers()
+	f.sampleInstance(t, "new", "1", 1200, nil)
+	s.syncMissionTimers()
+	if _, ok := op.nextTimerSpeech(); ok {
+		t.Fatal("unverified continuity")
+	}
+	fresh := f.start()
+	if fresh["status"] != "started" {
+		t.Fatal(fresh)
+	}
+	if f.cancel(old)["status"] == "cancelled" {
+		t.Fatal("cross-instance cancellation")
+	}
+	f.sampleInstance(t, "new", "1", 1500, nil)
+	s.syncMissionTimers()
+	if e, ok := op.nextTimerSpeech(); !ok || e.timerID != fresh["timer_id"] {
+		t.Fatal(e)
+	}
+	f.sample(t, 1530, nil)
+	s.syncMissionTimers()
+	if e, ok := op.nextTimerSpeech(); !ok || e.timerID != old {
+		t.Fatal("original run did not resume", e)
+	}
+	s.syncMissionTimers()
+	if _, ok := op.nextTimerSpeech(); ok {
+		t.Fatal("duplicate")
+	}
+}
+
+func TestMissionTimerMalformedArguments(t *testing.T) {
+	for _, args := range []object{{"duration_seconds": 300.0, "reminder": false}, {"duration_seconds": 300.0, "reminder": nil}, {"duration_seconds": 300.0, "extra": true}, {"duration_seconds": 300.0, "reminder": strings.Repeat("a", 257)}} {
+		f := timerSetup(t)
+		f.sample(t, 1200, nil)
+		if got := f.s.commitMissionTimer(f.s.operation, f.g, startMissionTimer, args, object{"timer_authorized": true}, "trace"); got != nil {
+			t.Errorf("invalid start: %v", got)
+		}
+	}
+	f, id := registeredTimer(t)
+	for _, args := range []object{{"timer_id": ""}, {"timer_id": strings.Repeat("a", 129)}, {"timer_id": false}, {"timer_id": id, "extra": true}} {
+		if got := f.s.commitMissionTimer(f.s.operation, f.g, cancelMissionTimer, args, object{"timer_authorized": true}, "trace"); got != nil {
+			t.Errorf("invalid cancel: %v", got)
+		}
+	}
+	if f.cancel(id)["status"] != "cancelled" {
+		t.Fatal("malformed call changed state")
+	}
+}
+
+func TestMissionTimerDispatchRetirement(t *testing.T) {
+	for _, action := range []string{"recover", "started", "cancel", "replace", "end"} {
+		t.Run(action, func(t *testing.T) {
+			f, id := registeredTimer(t)
+			s, p, op := f.s, f.s.current, f.s.operation
+			s.generation = nil
+			s.fences = make(map[*deliveryEpoch]*voiceAttachment)
+			p.ready = true
+			p.epoch = &deliveryEpoch{}
+			p.out = make(chan deliveryItem, 4)
+			p.statusHeld = func() bool { return true }
+			op.provider = &realtimeProvider{}
+			op.writes = make(chan providerAction, 4)
+			op.ctx, op.cancel = context.WithCancel(t.Context())
+			defer op.cancel()
+			f.sample(t, 1500, nil)
+			s.syncMissionTimers()
+			s.advanceTimerSpeech()
+			if len(op.writes) != 1 {
+				t.Fatal("missing initial selection")
+			}
+			first := <-op.writes
+			if action == "started" && !first.dispatch.start() {
+				t.Fatal("cannot start")
+			}
+			f.r.available = false
+			s.retireCoreRelayReadSpeech(f.r, f.r.state.current.id)
+			if first.dispatch.start() {
+				t.Fatal("old dispatch still eligible")
+			}
+			s.finishGeneration()
+			s.syncMissionTimers()
+			clear(s.fences)
+			if action == "end" {
+				op.provider = nil
+				s.end()
+				if len(op.pendingTimerSpeech) != 0 {
+					t.Fatal("operation retained reminder")
+				}
+				return
+			}
+			f.r.available = true
+			generation := "1"
+			if action == "replace" {
+				generation = "2"
+			}
+			f.sampleInstance(t, "core", generation, 1530, nil)
+			s.syncMissionTimers()
+			if action == "cancel" {
+				v, _ := f.r.world.Read(0)
+				if got := op.applyMissionTimer(f.r, v, cancelMissionTimer, object{"timer_id": id}, "trace"); got["status"] != "cancelled" {
+					t.Fatal(got)
+				}
+			}
+			s.advanceTimerSpeech()
+			if action == "recover" {
+				if len(op.writes) != 1 || !(<-op.writes).dispatch.start() {
+					t.Fatal("lost unsent reminder")
+				}
+				s.finishGeneration()
+			}
+			f.sampleInstance(t, "core", generation, 1530, nil)
+			s.syncMissionTimers()
+			s.advanceTimerSpeech()
+			if len(op.writes) != 0 {
+				t.Fatal("unexpected replay")
+			}
+		})
 	}
 }
