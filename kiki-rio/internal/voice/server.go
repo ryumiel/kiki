@@ -2002,6 +2002,13 @@ func (s *voiceService) setupFinished(e setupResult) {
 	if e.admission != nil && e.admission.Err() != nil {
 		e.err = e.admission.Err()
 	}
+	// Registration replacement can fence the restore before the owner
+	// receives the policy update. An empty provider has no General
+	// history dependencies to carry into an independent Activity.
+	if p, ok := e.provider.(*realtimeProvider); ok && e.err == nil && p.restoredConversation == "" &&
+		s.activities.selection.ID != "" && op.memoryContext == op.generalMemory {
+		op.memoryContext, op.generalMemory = nil, nil
+	}
 	if !op.activityAuthorized() || !op.memoryContext.valid() {
 		e.err = context.Canceled
 	}
@@ -2670,6 +2677,11 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 	id := action.providerActionID
 	if id.kind == providerCommit || id.kind == providerCreate {
 		if !s.guidance.valid() {
+			// The real timer was consumed, but the writer has not received
+			// permission yet. Restore it only to its original operation.
+			if e := action.realReminder; e != nil && e.operation == s.operation && s.generation != nil && s.generation.token == id.turn {
+				s.operation.pendingTimerSpeech = append([]timerExpired{*e}, s.operation.pendingTimerSpeech...)
+			}
 			s.rejectInstructionWrite()
 			return false
 		}

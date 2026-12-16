@@ -81,6 +81,11 @@ func (s *voiceService) advanceTimerSpeech() {
 	if !ok {
 		return
 	}
+	// The writer cannot admit speech while the registry is being
+	// replaced. Keep the one-shot queued until the owner refreshes it.
+	if len(op.pendingTimerSpeech) == 0 || !s.guidance.valid() {
+		return
+	}
 	e, ok := op.nextTimerSpeech()
 	if !ok {
 		return
@@ -111,10 +116,14 @@ func (s *voiceService) advanceTimerSpeech() {
 	if g.createDispatch == nil {
 		g.createDispatch = &providerDispatch{}
 	}
-	op.writes <- providerAction{
+	action := providerAction{
 		providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 		dispatch:         g.createDispatch, announcement: true, instructions: interaction.AnnouncementInstructions(text),
 	}
+	if e.kind == "real" {
+		action.realReminder = &e
+	}
+	op.writes <- action
 }
 
 func (op *voiceOperation) enqueueNotice(group, id, text string) {

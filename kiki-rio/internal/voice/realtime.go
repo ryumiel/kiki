@@ -87,6 +87,7 @@ type realtimeProvider struct {
 	contextRevision     uint64
 
 	expected             atomic.Pointer[realtimeCreate]
+	generalDone          <-chan struct{} // writer-owned, independent of out-of-band announcements
 	dcsHistoryMu         sync.Mutex
 	dcsHistory           []historyEdit
 	memoryHistoryPending atomic.Bool
@@ -754,6 +755,9 @@ func claimRealtimeResponse(a providerAction, followup bool) (bool, error) {
 func (p *realtimeProvider) expectResponse(create *realtimeCreate) {
 	if owner := create.historyOwner; owner != nil && owner.guidance != nil {
 		create.historyDone = make(chan struct{})
+		if owner.activity == "" {
+			p.generalDone = create.historyDone
+		}
 	}
 	p.expected.Store(create)
 }
@@ -761,16 +765,19 @@ func (p *realtimeProvider) expectResponse(create *realtimeCreate) {
 // Only a pending purge of this response's own history needs its final
 // item IDs. Keep the correlation until the service has recorded them.
 func (p *realtimeProvider) awaitHistory(ctx context.Context, general bool) error {
-	prior := p.expected.Load()
-	if prior == nil || prior.historyDone == nil {
-		return nil
+	done := p.generalDone
+	if !general {
+		prior := p.expected.Load()
+		if prior == nil || prior.historyOwner == nil || prior.historyOwner.activity == "" || !prior.historyOwner.expired.Load() {
+			return nil
+		}
+		done = prior.historyDone
 	}
-	owner := prior.historyOwner
-	if general != (owner.activity == "") || (!general && !owner.expired.Load()) {
+	if done == nil {
 		return nil
 	}
 	select {
-	case <-prior.historyDone:
+	case <-done:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
@@ -1323,6 +1330,8 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	var endAssistantItems map[string]struct{}
 	var clockTerminalAccepted bool
 	var settlement realtimeDCSSettlement
+	var generalID string
+	var general *realtimeCreate
 	registry := calls.NewRegistry(p.operationID, maxRealtimeResponses)
 	seenResponses := make(map[string]struct{})
 	dcsItems := make(map[string]realtimeDCSItemOwner)
@@ -1362,7 +1371,8 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			return errRealtime
 		}
 		var create realtimeCreate
-		if pending := p.expected.Load(); pending != nil {
+		pending := p.expected.Load()
+		if pending != nil {
 			create = *pending
 			if create.route != nil && settlement.create != pending {
 				settlement = realtimeDCSSettlement{create: pending}
@@ -1374,6 +1384,23 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 			expected = grokCommittedTurn
 			if create.announcement {
 				expected = create.token
+			}
+		}
+		// An independent announcement can replace the delivery token before
+		// the previous General response finishes. Its terminal still owns
+		// cleanup, never a second delivery or a tool invocation.
+		if generalID != "" && h.Type == "response.done" && h.Response.ID == generalID {
+			id, prior := generalID, general
+			generalID, general = "", nil
+			if pending != prior {
+				ids, err := realtimeDCSResponseItems(raw, *prior, id, dcsItems, inputHistory.items)
+				if err != nil {
+					return err
+				}
+				if !emit(providerFact{kind: factTerminal, token: prior.token, response: id, terminalIDs: ids, historyOwner: prior.historyOwner, historyDone: prior.historyDone}) {
+					return ctx.Err()
+				}
+				continue
 			}
 		}
 		var fact providerFact
@@ -1482,6 +1509,9 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				}
 			}
 			token, response = expected, id
+			if !p.grok && create.historyDone != nil && create.historyOwner.activity == "" {
+				generalID, general = id, pending
+			}
 			clockTerminalAccepted = false
 			if create.endTool || create.clockTool || create.programTool {
 				endAssistantItems = make(map[string]struct{})

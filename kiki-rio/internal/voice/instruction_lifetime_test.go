@@ -473,11 +473,8 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, late := range []bool{false, true} {
-		name := "memory_search"
-		if late {
-			name = "late_answer"
-		}
+	for _, name := range []string{"memory_search", "late_answer", "timer_first"} {
+		late := name != "memory_search"
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			client, remote := instructionSocket(t, ctx)
@@ -546,10 +543,35 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 				if s.generation != nil {
 					t.Fatal("retired generation still active")
 				}
+				if name == "timer_first" {
+					s.nextToken = 1
+					op.pendingTimerSpeech = []timerExpired{{operation: op, kind: "real", timerID: "elapsed"}}
+					s.advanceTimerSpeech()
+					write(awaitTestValue(t, ctx, op.writes))
+					if read("response.create")["response"].(object)["conversation"] != "none" {
+						t.Fatal("timer used conversation")
+					}
+					send(responseCreated("notice", "2"))
+					accept(factCreated)
+				}
 				send(object{"type": "response.output_item.added", "response_id": "response", "item": object{"type": "message", "role": "assistant", "id": "late"}})
-				accept(factAssistantItem)
+				if name != "timer_first" {
+					accept(factAssistantItem)
+				}
 				send(object{"type": "response.done", "response": object{"id": "response", "status": "completed", "output": []object{{"type": "message", "id": "late", "status": "completed", "role": "assistant", "content": []object{{"type": "output_text", "text": "previous"}}}}}})
-				accept(factTerminal)
+				if name == "timer_first" {
+					send(object{"type": "response.done", "response": object{"id": "notice", "status": "completed", "output": []object{}}})
+					accept(factTerminal)
+					if s.generation == nil || s.generation.response != "notice" {
+						t.Fatal("late item affected independent speech")
+					}
+					accept(factTerminal)
+					if s.generation != nil {
+						t.Fatal("timer still active")
+					}
+				} else {
+					accept(factTerminal)
+				}
 				ids = []string{"late"}
 			} else {
 				send(object{"type": "response.done", "response": object{"id": "response", "status": "completed", "output": []object{{"type": "function_call", "status": "completed", "id": "search", "call_id": "call", "name": "memory_search", "arguments": `{"query":"clock"}`}}}})
@@ -580,7 +602,81 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 	}
 }
 
+func TestInstructionsRealTimerDuringReload(t *testing.T) {
+	t.Run("before_queue", func(t *testing.T) { testRealTimerDuringReload(t, false) })
+	t.Run("before_write", func(t *testing.T) { testRealTimerDuringReload(t, true) })
+}
+func testRealTimerDuringReload(t *testing.T, queued bool) {
+	src := memoryStation(t, "station", "DCS")
+	grantInstructions(t, src, "dcs", guideRef)
+	r := memoryFixture(t, src)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	set, err := r.loadInstructions(ctx, "dcs", []instructionRef{guideRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	client, remote := instructionSocket(t, ctx)
+	provider := &realtimeProvider{conn: client}
+	op := &voiceOperation{ctx: ctx, cancel: cancel, provider: provider, writes: make(chan providerAction, 1), realTimers: map[string]*time.Timer{"elapsed": timer}}
+	peer := &voiceAttachment{attachment: &attachment{ready: true}, epoch: &deliveryEpoch{}}
+	s := &voiceService{ctx: ctx, operation: op, current: peer, memory: r, guidance: set}
+	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	raw, err := json.Marshal(object{"sources": []*memorySource{src}, "revision": "updated"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expire := func() {
+		s.onTimerExpired(timerExpired{operation: op, kind: "real", timerID: "elapsed"})
+		s.advanceTimerSpeech()
+	}
+	if queued {
+		expire()
+	}
+	memoryWrite(t, r.Path(), string(raw))
+	if r.current() {
+		t.Fatal("expected changed registration")
+	}
+	if !queued {
+		expire()
+	}
+	if queued && s.beginProviderWrite(awaitTestValue(t, ctx, op.writes)) {
+		t.Fatal("admitted before policy refresh")
+	}
+	if len(op.pendingTimerSpeech) != 1 || len(op.writes) != 0 {
+		t.Fatal("lost timer during policy change")
+	}
+	next, err := reloadMemory(ctx, r.Path(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.installMemoryRegistry(next)
+	s.advanceTimerSpeech()
+	a := awaitTestValue(t, ctx, op.writes)
+	if !a.announcement || !s.beginProviderWrite(a) || s.guidance == nil || !s.guidance.valid() {
+		t.Fatal("missing timer after refresh")
+	}
+	if err := provider.writeAction(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	_, frame, err := remote.Read(ctx)
+	if err != nil || !strings.Contains(string(frame), "Your timer is complete.") || strings.Contains(string(frame), "scope-marker") {
+		t.Fatal(err, string(frame))
+	}
+	s.finishGeneration()
+	s.advanceTimerSpeech()
+	if len(op.writes) != 0 || len(op.pendingTimerSpeech) != 0 {
+		t.Fatal("duplicate announcement")
+	}
+}
+
 func TestInstructionsRenewBeforeRestore(t *testing.T) {
+	t.Run("owner_first", func(t *testing.T) { testRenewBeforeRestore(t, true) })
+	t.Run("registry_first", func(t *testing.T) { testRenewBeforeRestore(t, false) })
+}
+func testRenewBeforeRestore(t *testing.T, ownerFirst bool) {
 	instructionFixture(t, "")
 	r, err := loadMemory(t.Context(), os.Getenv("KIKI_RIO_MEMORY_SOURCES"))
 	if err != nil {
@@ -613,7 +709,14 @@ func TestInstructionsRenewBeforeRestore(t *testing.T) {
 	if op.generalMemory == nil || !op.generalMemory.valid() {
 		t.Fatal("expected restorable General answer")
 	}
-	s.applyInstructionDenials(memoryBindings(&sources.Registry{}))
+	if ownerFirst {
+		s.applyInstructionDenials(memoryBindings(&sources.Registry{}))
+	} else {
+		memoryWrite(t, r.Path(), "{\"sources\":[]}")
+		if r.current() || s.generalVersion.retired.Load() {
+			t.Fatal("expected pending policy event")
+		}
+	}
 	close(connected)
 	result := awaitTestValue(t, ctx, s.events).(setupResult)
 	s.setupFinished(result)

@@ -299,7 +299,7 @@ func (h workingHistory) restore(ctx context.Context, p *realtimeProvider) error 
 	// checks the current operation and Memory scope at adoption.
 	item := object{"type": "message", "id": "rio-general-restore", "role": "user", "content": []object{{"type": "input_text", "text": h.text}}}
 	err := p.writeTurnMessage(ctx, providerAction{dispatch: &providerDispatch{origin: h.version, inherited: h.scope}}, object{"type": "conversation.item.create", "item": item})
-	if err == errTurnRetired && h.version != nil && h.version.retired.Load() {
+	if err == errTurnRetired && h.version != nil && !h.version.valid() {
 		return ctx.Err()
 	}
 	if err != nil {
