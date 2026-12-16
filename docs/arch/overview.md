@@ -36,9 +36,14 @@ The iOS entry in `kiki-desktop` initializes only Rio client commands and shared
 presentation. The Rust worker connects to the Host over TCP. Native Swift owns
 iOS permissions and foreground audio. Rio manages provider sessions, and the
 protected native Training module owns the drill on its authoring attachment.
-Integration connects to Core and publishes scoped capabilities to Rio. When both peers negotiate the
-[World Model exchange](../ipc/rio-voice-v3.md#world-model-exchange), Rio stores
-qualified altitude, mission clock, fuel, destination and warning observations.
+Integration connects to Core and publishes scoped capabilities to Rio.
+When both peers negotiate the [World Model exchange](../ipc/rio-voice-v3.md#world-model-exchange),
+Integration verifies and forwards Core observations to Rio in snapshots and deltas.
+Rio stores qualified altitude, mission clock, fuel, destination and warning observations.
+For [condition alerts](rio-boundary.md#world-model-consumers), Rio evaluates
+registered watches against fuel, Core-computed destination ETA and warning
+updates. Rio schedules speech for the active voice operation. Mission timers
+and flight notes still use the Integration relay.
 See the [Rio boundary](rio-boundary.md)
 and [remote setup and qualification](../ipc/remote-client.md).
 
@@ -158,6 +163,9 @@ flowchart TD
     KDESK -->|Integration role| INT
     INT <-->|Verified attachment and tool outcomes| KR
     INT <-->|Scoped publication and calls| RIO
+    KR -->|Qualified Core observations| INT
+    INT -->|Verified World Model snapshots and deltas| RIO
+    RIO -->|Fuel, destination ETA and warnings| ALERTS["Rio condition watches and speech queue"]
     KDESK <-->|Native voice and playback receipts| RIO
     INT -->|Active v3 TX4 or eligible radio fallback| RIO
     RIO --> XAI
