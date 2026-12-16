@@ -218,7 +218,7 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 		apply(worldSnapshot, "null")
 		name.Target = "route:000" + strings.Repeat("z", 119)
 		recovering, _ := r.world.Read(0)
-		if recovering.Rows[name].Changed != 0 {
+		if recovering.Rows[name].Changed != 0 || recovering.Rows[coverage].Value != "false" {
 			t.Fatal("premature return")
 		}
 		apply(worldDelta, "null")
@@ -231,6 +231,26 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string) 
 		airfield := worldmodel.Key{Field: "destination.name", Target: "airfield:110" + strings.Repeat("z", 116)}
 		if restored.Deleted[airfield] != restored.Version || restored.Rows[airfield].Broken != restored.Version || restored.Rows[coverage].Value != "true" {
 			t.Fatal("lost airfield deletion during coverage loss")
+		}
+
+		apply(worldDelta, "null")
+		watching, ok := readConditionInputs(r.world, conditionCursor{}, nil)
+		if !ok || !watching.Destinations[nameA.Target].Seconds.Valid {
+			t.Fatal("missing A before recovery")
+		}
+		decodeFrame(worldDelta) // The destination deletion never reaches Rio.
+		apply(worldSnapshot, "null")
+		recovery, _ := r.world.Read(0)
+		resumed, ok := readConditionInputs(r.world, watching.Cursor, []string{nameA.Target, nameB.Target})
+		b := resumed.Destinations[nameB.Target]
+		if !ok || !resumed.Baseline || !resumed.Removed[nameA.Target] || resumed.Removed[nameB.Target] ||
+			!b.Seconds.Valid || b.Seconds.Value != 300 || recovery.Rows[coverage].Value != "true" {
+			t.Fatal("radio deletion suppressed navigation recovery", resumed)
+		}
+		apply(worldDelta, "null")
+		settled, _ := r.world.Read(0)
+		if settled.Deleted[one] != settled.Version || settled.Rows[etaB] != recovery.Rows[etaB] {
+			t.Fatal("radio tombstone changed B")
 		}
 		return
 	}

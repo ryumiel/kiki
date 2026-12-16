@@ -204,7 +204,11 @@ impl Publisher {
         }
         // A Snapshot cannot encode tombstones. Withdraw affected families
         // until the following paced Delta can attest deletion and return.
-        let defer = self.snapshot && !self.deleted.is_empty();
+        let defer_destinations = self.snapshot
+            && self
+                .deleted
+                .iter()
+                .any(|key| key.0.starts_with("destination."));
         let mut rows = Vec::new();
         let mut emitted = Vec::new();
         // A query assessment and its five values form one indivisible cut.
@@ -219,10 +223,10 @@ impl Publisher {
                         }))
             });
         for (key, s) in &self.current {
-            if defer && key.0 == dcs::RADIO && self.deleted.contains(key) {
+            if self.snapshot && key.0 == dcs::RADIO && self.deleted.contains(key) {
                 continue;
             }
-            if defer && key.0.starts_with("destination.") {
+            if defer_destinations && key.0.starts_with("destination.") {
                 if key.0 == "destination.complete" {
                     rows.push(json!([key.0, key.1, false, 0, "replacing", true]));
                 }
@@ -277,7 +281,7 @@ impl Publisher {
         self.sent.extend(emitted);
         self.force_anchor = false;
         self.breaks
-            .retain(|key| defer && key.0.starts_with("destination."));
+            .retain(|key| defer_destinations && key.0.starts_with("destination."));
         Ok(Some(frame))
     }
 
@@ -785,6 +789,21 @@ fn replay_limits(
     assert!(p
         .deleted
         .contains(&("destination.name".into(), Some(airfield))));
+    tick(p, "world_delta");
+
+    // Rio misses A's deletion. A radio tombstone must not hide the
+    // complete B-only navigation baseline during recovery.
+    let radio = (dcs::RADIO.into(), Some("1".into()));
+    p.observe(radio.clone(), Some((json!([]), 1, "panel:1".into())));
+    batch.destinations = vec![row("airfield:A".into()), row("airfield:B".into())];
+    p.capture_conditions(&batch, None);
+    tick(p, "world_delta");
+    batch.destinations.remove(0);
+    p.capture_conditions(&batch, None);
+    tick(p, "world_delta");
+    p.observe(radio, None);
+    p.snapshot = true;
+    tick(p, "world_snapshot");
     tick(p, "world_delta");
 }
 
