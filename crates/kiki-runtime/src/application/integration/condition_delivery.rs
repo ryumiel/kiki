@@ -121,45 +121,11 @@ impl RecordDelivery {
         self.records.is_some() && matches!(capability, START_TIMER | CANCEL_TIMER)
     }
 
-    pub(super) fn timer_result(
-        &mut self,
-        name: &str,
-        args: &Value,
-        output: &Value,
-    ) -> Option<String> {
-        if output["outcome"] != "executed"
-            && !(name == CANCEL_TIMER && output["status"] == "not_found")
-        {
-            return None;
-        }
-        let effect = self.records.as_mut()?.timer_result(name, args, output)?;
-        self.apply(vec![effect])
-    }
-
-    pub(super) fn timer_elapsed(&mut self, publication: &PublicationRef, id: &str) -> bool {
-        if self
-            .scope
-            .as_ref()
-            .is_none_or(|scope| &scope.publication != publication)
-            || self.pending.len() + self.in_flight.len() >= MAX_OUTSTANDING_NOTICES
-        {
-            return false;
-        }
-        if let Some(effect) = self
-            .records
-            .as_mut()
-            .and_then(|records| records.timer_elapsed(id))
-        {
-            self.apply(vec![effect]);
-        }
-        true
-    }
-
     fn observe_records(&mut self, sample: &Value) {
         if let (Some((_, _, _, mission)), Some(records)) = (&self.binding, &mut self.records) {
             let room = self.pending.len() + self.in_flight.len() < MAX_OUTSTANDING_NOTICES;
             if let Some(effect) = records.observe(&mission.mission, sample, room) {
-                self.apply(vec![effect]);
+                self.apply(effect);
             }
         }
     }
@@ -189,31 +155,18 @@ impl RecordDelivery {
         Ok(records.invoke(&mission.mission, sample, capability, &message["arguments"]))
     }
 
-    fn apply(&mut self, effects: Vec<Effect>) -> Option<String> {
-        let mut discarded = None;
-        for effect in effects {
-            match effect {
-                Effect::Discard { alert_id } => {
-                    self.in_flight.retain(|_, (id, _)| *id != alert_id);
-                    self.pending.retain(|(id, _)| *id != alert_id);
-                    discarded = Some(alert_id);
-                }
-                Effect::Announce { alert_id, text } => {
-                    if self.pending.len() + self.in_flight.len() < MAX_OUTSTANDING_NOTICES {
-                        self.pending.push_back((alert_id, text));
-                    } else if let Some((_, existing)) = self
-                        .pending
-                        .iter_mut()
-                        .rev()
-                        .find(|(id, _)| *id == alert_id)
-                    {
-                        // Keep only the latest pending recurrence for this alert at capacity.
-                        *existing = text;
-                    }
-                }
-            }
+    fn apply(&mut self, Effect::Announce { alert_id, text }: Effect) {
+        if self.pending.len() + self.in_flight.len() < MAX_OUTSTANDING_NOTICES {
+            self.pending.push_back((alert_id, text));
+        } else if let Some((_, existing)) = self
+            .pending
+            .iter_mut()
+            .rev()
+            .find(|(id, _)| *id == alert_id)
+        {
+            // Keep only the latest pending recurrence for this alert at capacity.
+            *existing = text;
         }
-        discarded
     }
 
     pub(super) fn next_frame(&mut self, publication: &PublicationRef) -> Option<Value> {
@@ -288,20 +241,14 @@ mod tests {
             text: format!("Fixture sample {sample}."),
         };
         for sample in 0..MAX_OUTSTANDING_NOTICES - 1 {
-            let _ = delivery.apply(vec![notice(sample)]);
+            delivery.apply(notice(sample));
             assert!(delivery.next_frame(&publication).is_some());
         }
         for sample in 0..1000 {
-            let _ = delivery.apply(vec![notice(sample)]);
+            delivery.apply(notice(sample));
         }
         assert_eq!(delivery.pending.len(), 1);
         assert_eq!(delivery.in_flight.len(), MAX_OUTSTANDING_NOTICES - 1);
         assert_eq!(delivery.pending[0].1, "Fixture sample 999.");
-        let discarded = delivery.apply(vec![Effect::Discard {
-            alert_id: "fixture-alert".into(),
-        }]);
-        assert_eq!(discarded.as_deref(), Some("fixture-alert"));
-        assert!(delivery.pending.is_empty());
-        assert!(delivery.in_flight.is_empty());
     }
 }

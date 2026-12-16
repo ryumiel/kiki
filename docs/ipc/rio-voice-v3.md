@@ -23,12 +23,17 @@ The tool returns a timer ID. `cancel_real_timer` takes that ID. Real elapsed
 time continues with DCS paused or disconnected. Timers belong to the active
 voice operation and are discarded when that operation ends.
 
-“Give me five minutes of mission time” uses the Core tool
-`start_mission_timer` with `duration_seconds: 300`. Core returns the timer
-ID used by `cancel_mission_timer`. With the negotiated records extension,
-Integration ties each confirmed timer ID to its operation and reminder. It
-queues one scoped notice on completion. Pending speech waits for pilot input
-and ongoing output to finish.
+“Give me five minutes of mission time” uses `start_mission_timer` with
+`duration_seconds: 300` and an optional reminder. Rio returns the ID used
+by `cancel_mission_timer`. Without a qualified elapsed measurement the
+start returns `unavailable`. Recovery never registers a failed request.
+
+Rio applies the [mission timer rules](../specs/interaction-model.md#mission-timers).
+A qualified positive rate permits a single wake-up for the earliest
+deadline. Rio rechecks the shared clock at wake-up. Measurements can
+also cross the deadline. Neither path polls Core. A reminder waits for
+pilot input and ongoing output to finish. Cancellation removes unsaid
+speech. Ending the voice operation drops all its timers.
 
 ## Conditional flight alerts
 
@@ -1137,7 +1142,7 @@ but cannot arm watches until the next verified player publication.
 Publication retirement also cancels selected speech awaiting provider audio.
 
 Rio evaluates up to 64 watches per operation. Condition alerts and scoped
-record notices share 64 pending positions in arrival order. Real timers
+record notices share 64 pending positions in arrival order. Real and mission timers
 do not count toward this limit. A suspended alert waits for verification
 while eligible reminders can proceed. When a position opens, Rio admits
 a retained match. At capacity it coalesces repeated warnings for the same watch and
@@ -1163,11 +1168,21 @@ capability can declare `read_continuation` for bounded read followups or
 `notice_discard_digest_argument` to correlate a result with its queued notice.
 For digest-backed cancellation, Rio derives the notice ID from the first 16
 SHA-256 bytes of the string argument, rendered as lowercase hexadecimal.
-Timer start and cancel carry the current notice scope and use the verified
-Core write gate. A replacement publication can resume pending reminders for
-the same owner, operation, and mission. Retiring that binding clears reminders
-and pending landing capture. Context and validity updates alone do not create a
-response. Update Rio and Integration together for this relay profile.
+Retiring the record binding clears pending landing capture.
+
+The existing optional feature list carries `rio-mission-timers/1` when
+both peers support Rio ownership with records and the World Model.
+Without mutual support Integration omits and rejects both timer tools,
+and Rio ignores legacy timer offers. Flight notes remain available.
+
+Start and cancel carry the current notice scope. Integration checks the
+verified Core write gate and returns `{"timer_authorized":true}` on success.
+This reply permits one change in Rio. Core creates no timer and Integration
+queues no reminder. Rio rechecks the calling turn, operation, publisher,
+publication and mission before committing the change. A new publication
+for the same verified run can resume timers after a fresh Snapshot.
+A seat change ends the old condition watches. A Core instance change
+leaves mission continuity unknown.
 
 Integration assigns a fresh opaque context to each verified binding incarnation.
 Seat or mission changes and returning to a prior binding each advance the
@@ -1376,8 +1391,9 @@ error exceeds that budget. An exactly mapped delay adds no error.
 The bound assumes the stated rate continues. A measured residual needs
 a later measurement in the same continuous scope. The live relay supplies
 no monotonic mapping. It delegates [mission time](#mapped-query-completion)
-when the result contains a measurement. Core-confirmed expiry and
-unavailability need no projection. Timers retain their own path.
+when the result contains a measurement. [Mission timers](#timer-requests)
+use measured elapsed values directly. Without a qualified mapping they
+wait for another observation before advancing.
 
 Retain `core_relay_observation_validity` for existing read proofs and
 `core_relay_withdraw` for publication retirement. See the [shared replay cases](../specs/world-model-observations.md)
@@ -1458,8 +1474,9 @@ lifetime needs fresh observations with their own mappings.
 Freeze turn context at input completion. For example, the first request
 may show the approved aircraft label and offer `query_mission_time` with
 empty object parameters. Compare the complete offered name and argument
-sets before and after migration, including 15 tools for the existing full
-catalog under the limit of 16. No extra local tool appears. Resolve an
+sets across the local and delegated query paths. The recorded clock-only
+publisher lacks the timer feature, so exclude both legacy timer offers.
+Keep the model catalog within the limit of 16. No extra local tool appears. Resolve an
 offered alias such as `clock_2` only through that response's captured
 descriptor. An identically named tool from another publisher cannot use
 this mapping.

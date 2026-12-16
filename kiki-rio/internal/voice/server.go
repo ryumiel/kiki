@@ -400,6 +400,7 @@ type pilotTurn struct {
 
 type voiceOperation struct {
 	watches                      *conditionSession
+	missionTimers                map[missionSource]*missionTimers
 	memoryItems                  []string
 	memoryContext, generalMemory *memoryScope
 	activityOwner                *clientActivity
@@ -449,6 +450,7 @@ type generation struct {
 	activityOutput         *clientActivityOutput
 	activityPreview        *clientActivityPreview
 	coreRelaySpeech        coreRelayReadSpeech
+	missionSpeech          *timerExpired
 	relayProofs            *relayProofNode
 	publishedActionSettled bool
 	deviceReadTimer        *time.Timer
@@ -802,6 +804,10 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				if !cfg.foreground.whileActive(func() { s.setupFinished(e) }) && e.provider != nil {
 					s.launch(e.provider.close)
 				}
+			case *missionWake:
+				if s.operation != nil {
+					s.operation.acceptMissionWake(e)
+				}
 			case timerExpired:
 				s.onTimerExpired(e)
 			case dcsHealthUpdate:
@@ -877,6 +883,7 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 
 		s.syncCoreRelayNoticeScopes()
 		s.syncConditions()
+		s.syncMissionTimers()
 		s.advanceTimerSpeech()
 		s.syncClientActivityMedia()
 		s.publishSharedState()
@@ -2116,6 +2123,7 @@ func (s *voiceService) end() {
 	if op.stopSetup != nil {
 		op.stopSetup()
 	}
+	op.clearMissionTimers()
 	for _, timer := range op.realTimers {
 		timer.Stop()
 	}
@@ -3074,7 +3082,8 @@ func (s *voiceService) finishGeneration() {
 			s.generation.cancelActivitySpeech()
 		}
 		if s.generation.createDispatch != nil {
-			s.generation.createDispatch.cancel()
+			unsent := s.generation.createDispatch.cancel()
+			s.operation.settleMissionSpeech(s.generation.missionSpeech, unsent)
 		}
 		if s.generation.cancelWrite != nil {
 			s.generation.cancelWrite.cancel()

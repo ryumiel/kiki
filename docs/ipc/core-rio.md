@@ -238,9 +238,9 @@ retain the existing cockpit/action path; absence does not reinterpret legacy
 payloads as version 1.
 
 The snapshot's `mission_timer_completions` contains up to 128 recently
-completed timer IDs for the current mission generation. A reconnecting Integration can
-match these IDs against its pending reminders and deduplicate them against live
-completion events. IDs are unique across Core restarts. Mission replacement
+completed timer IDs for the current mission generation. Direct clients can
+deduplicate these IDs against live events. [Rio mission timers](rio-voice-v3.md#timer-requests)
+use independent deadlines. Core IDs are unique across Core restarts. Mission replacement
 withdraws the previous generation's completions.
 
 The mission-bound `pilot_alert_observation` includes fuel in pounds,
