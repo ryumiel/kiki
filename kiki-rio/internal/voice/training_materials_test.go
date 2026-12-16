@@ -26,7 +26,7 @@ func TestTrainingMaterials(t *testing.T) {
 	const rubric = "assessment/rubric.md"
 	memoryWrite(t, filepath.Join(root, material), string(card))
 	memoryGit(t, root, "init", "-qb", "main")
-	memoryGit(t, root, "add", ".")
+	memoryGit(t, root, "-c", "core.autocrlf=false", "add", ".")
 	memoryGit(t, root, "commit", "-qm", "first installation")
 	src := &memorySource{SourceRef: &sources.SourceRef{ID: "fallon", Activity: "training", Kind: "git", Root: root, Branch: "main"}}
 	s := &voiceService{ctx: ctx, memory: memoryFixture(t, src)}
@@ -54,7 +54,19 @@ func TestTrainingMaterials(t *testing.T) {
 			t.Fatal(err)
 		}
 		name := s.memory.Path()
-		memoryWrite(t, name, string(raw))
+		memoryWrite(t, name+".next", string(raw))
+		if err := os.Rename(name+".next", name); err != nil {
+			t.Fatal(err)
+		}
+		if active := s.lessonMaterials; active != nil {
+			// A request races the watcher. Neither old nor new grants may be assumed.
+			if in, err := active.input("evaluator"); err == nil || in != (trainingInput{}) {
+				t.Fatal("role input released before registry installation")
+			}
+			if active.ctx.Err() != nil {
+				t.Error("lesson retired before checking the replacement registry")
+			}
+		}
 		next, err := reloadMemory(ctx, name, s.memory)
 		if err != nil {
 			t.Fatal(err)
@@ -71,10 +83,32 @@ func TestTrainingMaterials(t *testing.T) {
 		}
 	}
 	checkExcluded()
+	// Charge every assigned role, including both copies of common.md.
+	paths := []string{"curriculum.md", material}
+	for _, ref := range fallonInstructions() {
+		paths = append(paths, ref.Path)
+	}
+	total := 0
+	for _, path := range paths {
+		fi, err := os.Stat(filepath.Join(root, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		total += int(fi.Size())
+	}
+	s.memory.Limits.Output = total - 1
+	if l, err := s.startFallon(ctx); l != nil || !errors.Is(err, errInstructionRead) {
+		t.Error("admitted lesson above the combined byte limit")
+	}
+	s.memory.Limits.Output = total
 	a := start()
 	director, err := a.input("director")
 	if err != nil || director.instructions != "" || !strings.Contains(director.curriculum, "Radio practice") || !strings.Contains(director.material, "Fallon departure lesson card") {
 		t.Fatal("missing first lesson", err)
+	}
+	reload()
+	if _, err := a.input("instructor"); err != nil {
+		t.Fatal("unchanged grants lost the lesson", err)
 	}
 	src.Disabled = true
 	reload()

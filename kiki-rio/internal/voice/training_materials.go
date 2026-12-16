@@ -58,7 +58,7 @@ func (s *voiceService) startFallon(parent context.Context) (*trainingMaterials, 
 	for _, p := range set.pins {
 		pin = p
 	}
-	remaining := r.Limits.Output
+	remaining := set.remaining
 	read := func(path string) (string, error) {
 		if pin.source.excluded(path) {
 			return "", errInstructionPermission
@@ -104,6 +104,13 @@ func (l *trainingMaterials) input(role string) (trainingInput, error) {
 	ctx, cancel := context.WithTimeout(l.ctx, generationTimeout)
 	defer cancel()
 	if !l.guidance.verify(ctx) {
+		// A replaced registry fences all reads until the service loop
+		// rebinds the same grants or observes a withdrawal.
+		for source := range l.guidance.pins {
+			if !source.registry.current() && !l.guidance.retired.Load() {
+				return trainingInput{}, errInstructionPermission
+			}
+		}
 		l.end(errInstructionRead)
 		return trainingInput{}, context.Cause(l.ctx)
 	}

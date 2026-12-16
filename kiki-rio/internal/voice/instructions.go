@@ -237,11 +237,12 @@ func (m *memoryScope) documentsVisible() bool {
 }
 
 type instructionSet struct {
-	activity string
-	refs     []instructionRef
-	pins     memorySnapshot
-	text     map[string]string
-	retired  atomic.Bool
+	remaining int // Result bytes left at admission for required ordinary documents.
+	activity  string
+	refs      []instructionRef
+	pins      memorySnapshot
+	text      map[string]string
+	retired   atomic.Bool
 }
 
 var errInstructionPermission = errors.New("required Activity instruction is not authorized")
@@ -302,6 +303,7 @@ func (r *memoryRegistry) loadInstructions(parent context.Context, activity strin
 	if !set.valid() {
 		return nil, errInstructionPermission
 	}
+	set.remaining = remaining
 	return set, nil
 }
 
