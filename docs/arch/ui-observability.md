@@ -290,16 +290,21 @@ stale context and simulation replay,
 conflict or capacity returns bypass the normal dispatch and outcome queues.
 The [DCS request handler](../../crates/kiki-runtime/src/runtime/ws_inbound.rs)
 can also return a scope rejection on an authenticated attachment before
-entering CoreRuntime. That response bypasses both queues and Core cards.
+entering CoreRuntime. That response bypasses both queues and reaches the same live feedback path.
 
-Core still builds cards independently of history. PTT publishes the existing
-recognition subtitle with text and severity selected by
-[Integration](../../crates/kiki-runtime/src/live_feedback.rs).
-The [runtime wiring](../../crates/kiki-runtime/src/wiring.rs) installs a
-response listener alongside input services. It queues a decision before
-the response leaves the host. Neither the VR forwarder nor a PTT dispatch
-echo plays an action sound. Automatic checklist changes notify the listener
-at the display change. Explicit checklist actions use their response alone.
+[Integration feedback](../../crates/kiki-runtime/src/live_feedback.rs)
+publishes each fresh action card independently of history and audio.
+Direct Core timer actions supply their own outcome and status. A relay
+timer permit alone produces no card or cue. Explicit checklist operations
+use a dedicated widget and take their sound from the response. Automatic
+progress triggers a cue when the displayed step changes. A persistent
+evidence mismatch warns once per step until it clears.
+
+[Runtime wiring](../../crates/kiki-runtime/src/wiring.rs) attaches the
+audio listener alongside input services. PTT publishes the selected
+recognition text and severity. Neither the VR forwarder nor a dispatch
+echo plays an action sound. A paired result can appear on the DCS host
+while the input owner plays its cue elsewhere.
 
 [Protected relay receipt](../../crates/kiki-runtime/src/ptt/event_loop/direct/protected.rs)
 binds the local input role for the synchronous call only. Rio checks the

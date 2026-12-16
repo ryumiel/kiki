@@ -24,23 +24,23 @@ use tokio::task::JoinHandle;
 use log::{info, warn};
 
 use crate::application::HeadlessAdmission;
+use crate::live_feedback::LiveFeedback;
 use crate::session_events::SessionEventCoordinator;
 use crate::tool_bridge::ToolBridge;
 use kiki_api::world_model::{ToolValidationContext, WorldModel};
 use kiki_api::{run_http_server, ApiRuntime, StreamBroadcaster};
-use kiki_core::checklists::runner::{
-    ChecklistEngine, ChecklistEvidence, ChecklistOperationReason, ChecklistOperationResult,
-};
+use kiki_core::checklists::runner::{ChecklistEngine, ChecklistEvidence, ChecklistOperationReason};
 use kiki_core::checklists::ChecklistStatus as EngineChecklistStatus;
 use kiki_core::config_registry::NetworkConfig;
 use kiki_core::context::FlightPhase;
 use kiki_core::context_v2::ContextSnapshotV2;
 use kiki_core::context_v2::ControlValue;
-use kiki_core::contracts::{OverlayPayload, OverlaySeverity, ToolRequest, ToolResponse};
+#[cfg(test)]
+use kiki_core::contracts::OverlaySeverity;
+use kiki_core::contracts::{OverlayPayload, ToolRequest, ToolResponse};
 use kiki_core::intents::capabilities::CallabilityEntry;
 use kiki_core::intents::catalog::IntentCatalog;
 use kiki_core::logging::EventLogger;
-use kiki_core::overlay::{Overlay, OverlayCard};
 use kiki_core::routing::RecipientClass;
 use kiki_core::rules::RuleEngine;
 use kiki_dcs::dcs_bios::DcsControlCatalog;
@@ -62,17 +62,6 @@ fn normalize_checklist_intent(intent: &str) -> String {
         .strip_prefix("CHECKLIST.")
         .map(|suffix| format!("CHK.{suffix}"))
         .unwrap_or_else(|| intent.to_string())
-}
-
-fn contract_checklist_status(
-    status: EngineChecklistStatus,
-) -> kiki_core::contracts::ChecklistStatus {
-    match status {
-        EngineChecklistStatus::Active => kiki_core::contracts::ChecklistStatus::Active,
-        EngineChecklistStatus::Completed => kiki_core::contracts::ChecklistStatus::Completed,
-        EngineChecklistStatus::Aborted => kiki_core::contracts::ChecklistStatus::Aborted,
-        EngineChecklistStatus::Inactive => unreachable!("inactive checklist has no overlay card"),
-    }
 }
 
 fn checklist_blocked_reason(reason: ChecklistOperationReason) -> &'static str {
@@ -344,7 +333,7 @@ pub struct RuntimeHandles {
 }
 
 pub struct CoreRuntime {
-    pub(crate) live_feedback: Option<crate::live_feedback::Listener>,
+    pub(crate) live_feedback: LiveFeedback,
     pub(crate) dcs_attachments: Arc<dcs_attachment::DcsAttachmentIssuer>,
     simulation: Option<simulation::SimulatedExecutor>,
     pub(crate) ingest: IngestCoordinator,
@@ -352,7 +341,6 @@ pub struct CoreRuntime {
     tool_bridge: ToolBridge,
     checklist_engine: ChecklistEngine,
     checklist_owner: Option<kiki_core::mission_context::Binding>,
-    overlay: Overlay,
     audio_playback: Option<Arc<dyn AudioPlaybackSink>>,
     logger: EventLogger,
     last_rule_eval: Instant,
@@ -365,8 +353,6 @@ pub struct CoreRuntime {
     revision: u64,
     last_telemetry_at: Option<Instant>,
     checklist_episode: ChecklistEpisode,
-    last_checklist_feedback: Option<(EngineChecklistStatus, String, Option<String>)>,
-    last_checklist_mismatch_warning: Option<(EngineChecklistStatus, String)>,
     session_event_coordinator: Option<Arc<SessionEventCoordinator>>,
 }
 
@@ -415,7 +401,7 @@ impl CoreRuntime {
             IngestCoordinator::new(std::collections::HashMap::new())
         };
 
-        let overlay = Overlay::with_sender(overlay_tx);
+        let live_feedback = LiveFeedback::new(overlay_tx);
 
         let catalog = match IntentCatalog::load_default() {
             Ok(catalog) => Arc::new(catalog),
@@ -429,11 +415,7 @@ impl CoreRuntime {
                 #[cfg(not(debug_assertions))]
                 {
                     log::error!("{message}");
-                    overlay.render_subtitle(
-                        "Intent catalog failed to load; COMMS intents unavailable",
-                        OverlaySeverity::Error,
-                        None,
-                    );
+                    live_feedback.catalog_unavailable();
                     Arc::new(
                         IntentCatalog::load(std::path::Path::new("nonexistent"))
                             .expect("empty fallback catalog must load"),
@@ -448,10 +430,9 @@ impl CoreRuntime {
             rules: RuleEngine::new(),
             tool_bridge: ToolBridge::new(catalog.clone()),
             catalog,
-            live_feedback: None,
+            live_feedback,
             checklist_engine: ChecklistEngine::new(),
             checklist_owner: None,
-            overlay,
             audio_playback: None,
             logger: EventLogger::new(session_dir),
             last_rule_eval: Instant::now(),
@@ -463,8 +444,6 @@ impl CoreRuntime {
             revision: 0,
             last_telemetry_at: None,
             checklist_episode: ChecklistEpisode::default(),
-            last_checklist_feedback: None,
-            last_checklist_mismatch_warning: None,
             session_event_coordinator: None,
             dcs_attachments: Arc::default(),
         }
@@ -559,8 +538,7 @@ impl CoreRuntime {
             if self.checklist_engine.reset().executed {
                 self.note_checklist_change();
             }
-            self.last_checklist_feedback = None;
-            self.last_checklist_mismatch_warning = None;
+            self.live_feedback.reset_checklist();
         }
 
         let outcomes = self.rules.evaluate(snapshot);
@@ -594,7 +572,8 @@ impl CoreRuntime {
 
         if started {
             self.note_checklist_change();
-            self.render_checklist_feedback(None, false);
+            self.live_feedback
+                .automatic_checklist(&self.checklist_engine, ChecklistOperationReason::Started);
             return;
         }
 
@@ -603,14 +582,8 @@ impl CoreRuntime {
             if result.executed {
                 self.note_checklist_change();
             }
-            if result.executed || result.reason == ChecklistOperationReason::EvidenceMismatch {
-                self.render_checklist_feedback(None, false);
-            }
-            if result.reason == ChecklistOperationReason::EvidenceMismatch {
-                self.render_checklist_mismatch_warning(None, false);
-            } else {
-                self.last_checklist_mismatch_warning = None;
-            }
+            self.live_feedback
+                .automatic_checklist(&self.checklist_engine, result.reason);
         }
     }
 
@@ -916,23 +889,6 @@ impl CoreRuntime {
             response.outcome,
             Some(kiki_core::contracts::ToolOutcome::Queued)
         );
-        if is_checklist {
-            // Checklist feedback is emitted by the engine operation so the
-            // existing VR consumer receives its native checklist payload.
-        } else if queued {
-            self.overlay.render_card(
-                OverlayCard::queued("Agent", &intent).with_trace_id(trace_id.as_deref()),
-            );
-        } else if response.executed {
-            self.overlay.render_card(
-                OverlayCard::executed("Agent", &intent).with_trace_id(trace_id.as_deref()),
-            );
-        } else if let Some(reason) = response.blocked_reason.as_deref() {
-            self.overlay.render_card(
-                OverlayCard::blocked("Agent", &intent, reason).with_trace_id(trace_id.as_deref()),
-            );
-        }
-
         if response.executed {
             if let (Some(coordinator), Some(trace_id)) =
                 (session_event_coordinator.as_ref(), trace_id.as_deref())
@@ -965,19 +921,29 @@ impl CoreRuntime {
             trace_id: trace_id.as_deref(),
         });
 
-        self.finish_response(&intent, response)
-    }
-
-    pub(crate) fn publish_result(&self, result: crate::live_feedback::ResultFact<'_>) {
-        if let Some(listener) = &self.live_feedback {
-            listener(result);
+        if is_checklist {
+            self.publish_result(crate::live_feedback::ResultFact::ChecklistResponse(
+                &response,
+            ));
+            response
+        } else {
+            self.finish_response(&intent, response)
         }
     }
 
+    pub(crate) fn publish_result(&self, result: crate::live_feedback::ResultFact<'_>) {
+        self.live_feedback.publish(result);
+    }
+
     pub(crate) fn finish_response(&self, intent: &str, response: ToolResponse) -> ToolResponse {
-        self.publish_result(crate::live_feedback::ResultFact::Response(
-            intent, &response,
-        ));
+        if let Some(outcome) = response.outcome.clone() {
+            self.publish_result(crate::live_feedback::ResultFact::Action {
+                intent,
+                outcome,
+                reason: response.blocked_reason.as_deref(),
+                trace: response.trace_id.as_deref(),
+            });
+        }
         response
     }
 
@@ -1129,7 +1095,6 @@ impl CoreRuntime {
         drop(admission);
         if result.executed {
             self.note_checklist_change();
-            self.last_checklist_mismatch_warning = None;
             self.checklist_episode.reconcile(
                 validation_ctx.current_phase,
                 ChecklistPhaseObservation::AcceptedAction {
@@ -1139,7 +1104,8 @@ impl CoreRuntime {
             );
         }
 
-        self.render_checklist_result(&result, trace_id);
+        self.live_feedback
+            .explicit_checklist(&self.checklist_engine, &result, trace_id);
         self.checklist_response(
             result.executed,
             checklist_blocked_reason(result.reason),
@@ -1210,69 +1176,6 @@ impl CoreRuntime {
             self.checklist_engine.active_checklist_id()?,
             self.checklist_engine.current_step()?
         ))
-    }
-
-    fn render_checklist_result(
-        &mut self,
-        result: &ChecklistOperationResult,
-        trace_id: Option<&str>,
-    ) {
-        self.render_checklist_feedback(trace_id, true);
-        if result.reason == ChecklistOperationReason::EvidenceMismatch {
-            self.render_checklist_mismatch_warning(trace_id, true);
-        }
-    }
-
-    fn render_checklist_mismatch_warning(&mut self, trace_id: Option<&str>, force: bool) {
-        let Some(status) = self.checklist_engine.status() else {
-            return;
-        };
-        let Some(current_step) = self.checklist_engine.current_step() else {
-            return;
-        };
-        let fingerprint = (status, current_step.to_string());
-        if !force && self.last_checklist_mismatch_warning.as_ref() == Some(&fingerprint) {
-            return;
-        }
-        self.overlay.render_subtitle(
-            "Gear indication mismatch — correct it before advancing",
-            OverlaySeverity::Warning,
-            trace_id,
-        );
-        self.last_checklist_mismatch_warning = Some(fingerprint);
-    }
-
-    fn render_checklist_feedback(&mut self, trace_id: Option<&str>, force: bool) {
-        let (Some(status), Some(current_step)) = (
-            self.checklist_engine.status(),
-            self.checklist_engine.current_step().map(str::to_string),
-        ) else {
-            return;
-        };
-        let next_step = self.checklist_engine.next_step().map(str::to_string);
-        let fingerprint = (status, current_step.clone(), next_step.clone());
-        if !force && self.last_checklist_feedback.as_ref() == Some(&fingerprint) {
-            return;
-        }
-        let title = self
-            .checklist_engine
-            .active_checklist_id()
-            .and_then(kiki_core::checklists::find_definition)
-            .map(|definition| definition.title)
-            .unwrap_or_else(|| "Checklist".to_string());
-        self.overlay.render_checklist(
-            &title,
-            contract_checklist_status(status),
-            &current_step,
-            next_step.as_deref(),
-            trace_id,
-        );
-        // Explicit actions report their own response. Only automatic changes
-        // lack a request return boundary.
-        if !force {
-            self.publish_result(crate::live_feedback::ResultFact::ChecklistChanged);
-        }
-        self.last_checklist_feedback = Some(fingerprint);
     }
 
     fn checklist_response(
@@ -1457,8 +1360,7 @@ impl CoreRuntime {
         let mut handles = Vec::new();
 
         // Spawn radio message processing task
-        // Independent Overlay — only needs the broadcast sender, not CoreRuntime state
-        let radio_overlay = Overlay::with_sender(overlay_tx.clone());
+        let radio_output = overlay_tx.clone();
         let mut radio_shutdown = shutdown_rx.resubscribe();
         handles.push(tokio::spawn(async move {
             while let Some(msg) = tokio::select! {
@@ -1466,11 +1368,7 @@ impl CoreRuntime {
                 _ = radio_shutdown.recv() => None,
                 msg = radio_message_rx.recv() => msg,
             } {
-                radio_overlay.render_subtitle(
-                    &format!("[{}] {}", msg.sender, msg.text),
-                    OverlaySeverity::Info,
-                    None,
-                );
+                crate::live_feedback::radio(&radio_output, &msg);
             }
         }));
 
@@ -2233,6 +2131,7 @@ mod tests {
                 ..
             }) if current_step == "Fuel state — CHECK" && trace_id == "checklist-start"
         ));
+        assert!(overlay_rx.try_recv().is_err());
         assert_eq!(*plays.lock(), [crate::audio::SfxId::EarconConfirmed]);
     }
 
@@ -2303,7 +2202,7 @@ mod tests {
     #[test]
     fn qualified_flap_phase_reaches_existing_landing_checklist_trigger() {
         let (command_tx, _command_rx) = mpsc::channel(1);
-        let (overlay_tx, _overlay_rx) = broadcast::channel(4);
+        let (overlay_tx, mut overlay_rx) = broadcast::channel(4);
         let mut runtime = CoreRuntime::new(command_tx, false, overlay_tx, None, None, None);
         let plays = crate::live_feedback::record(&mut runtime, true);
         let mut world = WorldModel::default();
@@ -2344,6 +2243,11 @@ mod tests {
             Some(EngineChecklistStatus::Active)
         );
         assert!(runtime.checklist_episode.admission_consumed);
+        assert!(matches!(
+            overlay_rx.try_recv(),
+            Ok(OverlayPayload::Checklist { trace_id: None, .. })
+        ));
+        assert!(overlay_rx.try_recv().is_err());
         assert_eq!(*plays.lock(), [crate::audio::SfxId::EarconConfirmed]);
     }
 

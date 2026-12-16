@@ -989,6 +989,8 @@ mod tests {
         );
 
         let mut core = runtime.write().await;
+        let (output, mut cards) = broadcast::channel(8);
+        core.live_feedback = crate::live_feedback::LiveFeedback::new(output);
         let plays = crate::live_feedback::record(&mut core, true);
         let lease = core
             .dcs_attachments
@@ -1018,12 +1020,17 @@ mod tests {
             DispatchOutcome::Close
         );
         assert_eq!(*plays.lock(), [crate::audio::SfxId::EarconBlocked]);
+        assert!(matches!(cards.try_recv(), Ok(OverlayPayload::CommsCard {
+            status: kiki_core::contracts::OverlayStatus::Blocked,
+            blocked_reason: Some(reason), trace_id: None, ..
+        }) if reason == "INTENT_UNKNOWN"));
         drop(lease);
         assert_eq!(
             handle_inbound_envelope(&mut ctx, request()).await,
             DispatchOutcome::Close
         );
         assert_eq!(plays.lock().len(), 1);
+        assert!(cards.try_recv().is_err());
         ctx.dcs_attachment = None;
         let mut validation = world_model.write().await;
         validation.snapshot_v2.derived.phase = kiki_core::context::FlightPhase::Approach;
