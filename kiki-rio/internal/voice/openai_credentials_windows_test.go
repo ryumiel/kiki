@@ -14,10 +14,12 @@ import (
 
 func syntheticWindowsSource(t *testing.T) string {
 	t.Helper()
-	// The general-purpose Temp directory may itself grant unrelated accounts
-	// mutation rights. Use a sibling under its existing parent and let the
-	// production trust reader verify every component, including this one.
-	parent := filepath.Dir(filepath.Clean(os.TempDir()))
+	// TEMP can point to a shared drive whose ancestors fail the native
+	// trust checks. Keep the fixture under the user's local app data.
+	parent, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir, err := os.MkdirTemp(parent, "kiki-rio-native-source-")
 	if err != nil {
 		t.Fatal(err)
