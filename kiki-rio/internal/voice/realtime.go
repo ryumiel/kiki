@@ -1398,6 +1398,20 @@ func (g *retiredResponseHistory) settle(raw []byte, h realtimeHeader, media grok
 	return true, nil
 }
 
+// Match receipts only while the submitted request has no response ID.
+// A response already registered by the reader must settle via its terminal.
+func (p *realtimeProvider) unregisteredHistory(general, activity *retiredResponseHistory, expected uint64, matches func(*realtimeCreate) bool) (*retiredResponseHistory, *realtimeCreate) {
+	for _, slot := range []struct {
+		history *retiredResponseHistory
+		request *realtimeCreate
+	}{{general, p.generalHistory.Load()}, {activity, p.activityHistory.Load()}} {
+		if c := slot.request; c != nil && c.token < expected && c != slot.history.create && matches(c) {
+			return slot.history, c
+		}
+	}
+	return nil, nil
+}
+
 func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool) error {
 	var token uint64
 	var response string
@@ -1566,11 +1580,8 @@ readLoop:
 				var retired *retiredResponseHistory
 				var prior *realtimeCreate
 				if !create.matchesMetadata(metadata) {
-					if c := p.activityHistory.Load(); c != nil && c != activity.create && c.token < expected && c.matchesMetadata(metadata) {
-						retired, prior = &activity, c
-					} else if c := p.generalHistory.Load(); c != nil && c != general.create && c.token < expected && c.matchesMetadata(metadata) {
-						retired, prior = &general, c
-					} else {
+					retired, prior = p.unregisteredHistory(&general, &activity, expected, func(c *realtimeCreate) bool { return c.matchesMetadata(metadata) })
+					if retired == nil {
 						continue
 					}
 				}
@@ -1875,6 +1886,15 @@ readLoop:
 			origin := createEventToken(h.Error.EventID)
 			if origin == 0 || origin > expected || p.grok && !dcs && strings.HasPrefix(h.Error.EventID, "rio-tool-") {
 				return errRealtime
+			}
+			if !p.grok && origin < expected {
+				history, prior := p.unregisteredHistory(&general, &activity, expected, func(c *realtimeCreate) bool { return c.eventID() == h.Error.EventID })
+				if prior == nil {
+					continue
+				}
+				*history = retiredResponseHistory{create: prior}
+				fact = providerFact{kind: factInvalid, token: prior.token, historyDone: prior.historyDone}
+				break
 			}
 			if origin != expected || (!p.grok || dcs) && h.Error.EventID != create.eventID() {
 				continue

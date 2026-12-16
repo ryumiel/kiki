@@ -379,7 +379,7 @@ func TestInstructionsTerminalDuringRegistryChange(t *testing.T) {
 }
 
 func TestInstructionsQueuedTerminalBeforeReuse(t *testing.T) {
-	for _, order := range []string{"queued_terminal", "late_created"} {
+	for _, order := range []string{"queued_terminal", "late_created", "late_rejection"} {
 		t.Run(order, func(t *testing.T) { checkQueuedTerminal(t, order) })
 	}
 }
@@ -445,6 +445,23 @@ func checkQueuedTerminal(t *testing.T, order string) {
 	if _, frame, err := remote.Read(ctx); err != nil || !strings.Contains(string(frame), "none") {
 		t.Fatal(err, string(frame))
 	}
+	if order == "late_rejection" {
+		for _, id := range []string{"rio-tool-1", "rio-1"} {
+			if err := writeJSONMessage(ctx, remote, object{"type": "error", "error": object{"event_id": id}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := writeJSONMessage(ctx, remote, responseCreated("notice", "2")); err != nil {
+			t.Fatal(err)
+		}
+		rejected := awaitTestValue(t, ctx, s.events).(providerUpdate).fact
+		s.acceptProviderFact(rejected)
+		verifyInstructionCleanup(t, ctx, p, remote)
+		if rejected.kind != factInvalid || rejected.token != 1 || rejected.historyDone == nil {
+			t.Fatal("missing old rejection", rejected.kind, rejected.token)
+		}
+		return
+	}
 	if order == "late_created" {
 		respond()
 		terminal = awaitTestValue(t, ctx, s.events).(providerUpdate).fact
@@ -500,7 +517,7 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"memory_search", "late_answer", "timer_first", "withdraw_first", "grok_timer", "grok_cancel", "grok_function", "grok_unscoped"} {
+	for _, name := range []string{"memory_search", "late_answer", "timer_first", "withdraw_first", "grok_timer", "grok_delayed_ack", "grok_cancel", "grok_function", "grok_unscoped"} {
 		late := name != "memory_search"
 		withTimer := late && name != "late_answer"
 		t.Run(name, func(t *testing.T) {
@@ -561,6 +578,7 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			var ack providerFact
 			if strings.HasPrefix(name, "grok_") {
 				a := providerAction{providerActionID: providerActionID{kind: providerCommit, turn: 1}, dispatch: &providerDispatch{origin: s.guidance, inherited: turn.scope}, route: genericInteractionRoute{ctx: ctx, revision: "general", tool: object{"name": "general"}}, memory: turn, memoryEnabled: true}
 				if err := p.writeAction(ctx, s.providerInteraction(op, a)); err != nil {
@@ -569,7 +587,13 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 				read("session.update")
 				read("input_audio_buffer.commit")
 				send(object{"type": "input_audio_buffer.committed", "event_id": "server-1", "item_id": "pilot"})
-				if awaitTestValue(t, ctx, s.events).(providerUpdate).fact.kind != factCommitted {
+				ack = awaitTestValue(t, ctx, s.events).(providerUpdate).fact
+				if name == "grok_delayed_ack" {
+					s.config.respondsOnCommit = true
+					s.generation = nil
+					s.input = &inputLease{origin: origin, epoch: origin.epoch, token: 1, transition: providerCommit, transitionDispatch: a.dispatch, commitContext: turn.scope}
+				}
+				if ack.kind != factCommitted {
 					t.Fatal("missing commit")
 				}
 			} else {
@@ -590,6 +614,43 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 			}
 			if late {
 				selectDCS()
+			}
+			if name == "grok_delayed_ack" {
+				origin.out = make(chan deliveryItem, 8)
+				s.onProvider(ack)
+				if s.input != nil {
+					t.Fatal("commit not settled")
+				}
+				s.nextToken = 1
+				op.pendingTimerSpeech = []timerExpired{{operation: op, kind: "real", timerID: "elapsed"}}
+				startNotice := func() bool {
+					s.advanceTimerSpeech()
+					if len(op.writes) == 0 {
+						return false
+					}
+					write(<-op.writes)
+					read("response.create")
+					return true
+				}
+				early := startNotice()
+				audio := func(id, token string, sample int) {
+					send(responseCreated(id, token))
+					accept(factCreated)
+					send(object{"type": "response.audio.delta", "response_id": id, "item_id": "assistant-" + id, "content_index": 0, "delta": testPCM(72, sample)})
+					accept(factPCM)
+				}
+				audio("original", "1", 23)
+				if origin.outputSamples != 0 {
+					t.Fatal("old audio delivered as notice", origin.delivery.response, origin.outputSamples)
+				}
+				if early || !startNotice() {
+					t.Fatal("missing independent notice after identification")
+				}
+				audio("notice", "2", 42)
+				if origin.outputSamples == 0 || origin.delivery.response != "notice" {
+					t.Fatal("missing timer audio")
+				}
+				return
 			}
 			send(responseCreated("response", "1"))
 			accept(factCreated)
@@ -673,21 +734,95 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 	}
 }
 
+func TestInstructionsConditionDuringReload(t *testing.T) {
+	for _, order := range []string{"reload", "started", "retired"} {
+		t.Run(order, func(t *testing.T) {
+			s, p, relay := conditionFixture(t)
+			src := memoryStation(t, "station", "DCS")
+			grantInstructions(t, src, "dcs", guideRef)
+			s.memory = memoryFixture(t, src)
+			var err error
+			s.guidance, err = s.memory.loadInstructions(t.Context(), "dcs", []instructionRef{guideRef})
+			if err != nil {
+				t.Fatal(err)
+			}
+			op := s.operation
+			p.ready = true
+			p.epoch = &deliveryEpoch{}
+			op.provider = &realtimeProvider{}
+			op.writes = make(chan providerAction, 2)
+			relay.world = conditionStore(t, "seat", "1", true)
+			conditionDelta(t, relay.world, 1, nil, conditionRow("fuel", nil, 5.0))
+			s.syncConditions()
+			id := s.callCondition(conditionTurn(t, s, p), setAlert, object{"kind": "fuel", "threshold": 2.0})["alert_id"]
+			if id == nil {
+				t.Fatal("missing watch")
+			}
+			conditionDelta(t, relay.world, 2, nil, conditionRow("fuel", nil, 1.0))
+			relay.conditionDirty = true
+			s.syncConditions()
+			s.advanceTimerSpeech()
+			if len(op.writes) != 1 {
+				t.Fatal("missing notice")
+			}
+			a := <-op.writes
+			if order == "started" && !a.dispatch.start() {
+				t.Fatal("failed claim")
+			}
+			raw, err := json.Marshal(object{"sources": []*memorySource{src}, "revision": "new"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			memoryWrite(t, s.memory.Path(), string(raw))
+			if s.beginProviderWrite(a) {
+				t.Fatal("stale dispatch")
+			}
+			if order == "retired" {
+				op.retireConditions()
+			}
+			next, err := reloadMemory(t.Context(), s.memory.Path(), s.memory)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.installMemoryRegistry(next)
+			s.advanceTimerSpeech()
+			if order == "reload" {
+				if len(op.writes) != 1 {
+					t.Fatal("lost qualified notice")
+				}
+				retry := <-op.writes
+				if retry.instructions != a.instructions || !s.beginProviderWrite(retry) || !retry.dispatch.start() {
+					t.Fatal("different notice")
+				}
+				s.finishGeneration()
+				s.advanceTimerSpeech()
+			}
+			if len(op.writes) != 0 || len(op.pendingTimerSpeech) != 0 {
+				t.Fatal("obsolete or duplicate notice")
+			}
+		})
+	}
+}
+
 func TestInstructionsRealTimerDuringReload(t *testing.T) {
 	t.Run("before_queue", func(t *testing.T) { testRealTimerDuringReload(t, "before_queue") })
 	t.Run("before_write", func(t *testing.T) { testRealTimerDuringReload(t, "before_write") })
-	for _, order := range []string{"after_permit", "install_first", "during_claim"} {
+	for _, order := range []string{"after_permit", "install_first", "during_claim", "general_transcript", "general_claimed"} {
 		t.Run(order, func(t *testing.T) { testRealTimerDuringReload(t, order) })
 	}
 }
 func testRealTimerDuringReload(t *testing.T, order string) {
 	queued := order != "before_queue"
+	activity := "dcs"
+	if strings.HasPrefix(order, "general_") {
+		activity = ""
+	}
 	src := memoryStation(t, "station", "DCS")
-	grantInstructions(t, src, "dcs", guideRef)
+	grantInstructions(t, src, activity, guideRef)
 	r := memoryFixture(t, src)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	set, err := r.loadInstructions(ctx, "dcs", []instructionRef{guideRef})
+	set, err := r.loadInstructions(ctx, activity, []instructionRef{guideRef})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -698,8 +833,14 @@ func testRealTimerDuringReload(t *testing.T, order string) {
 	op := &voiceOperation{ctx: ctx, cancel: cancel, provider: provider, writes: make(chan providerAction, 1), realTimers: map[string]*time.Timer{"elapsed": timer}}
 	peer := &voiceAttachment{attachment: &attachment{ready: true}, epoch: &deliveryEpoch{}}
 	s := &voiceService{ctx: ctx, operation: op, current: peer, memory: r, guidance: set}
-	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
-	raw, err := json.Marshal(object{"sources": []*memorySource{src}, "revision": "updated"})
+	cfg := object{"sources": []*memorySource{src}, "revision": "updated"}
+	if activity != "" {
+		s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	} else {
+		s.generalVersion = set
+		cfg["general_instructions"] = []instructionRef{guideRef}
+	}
+	raw, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -744,6 +885,18 @@ func testRealTimerDuringReload(t *testing.T, order string) {
 				t.Fatal(err)
 			}
 			s.installMemoryRegistry(next)
+		}
+	}
+	if activity == "" {
+		if order == "general_claimed" && !s.generation.createDispatch.start() {
+			t.Fatal("missing claim")
+		}
+		s.acceptProviderFact(providerFact{kind: factPilotFinal})
+		if order == "general_claimed" {
+			if len(op.pendingTimerSpeech) != 0 {
+				t.Fatal("replayed unknown delivery")
+			}
+			return
 		}
 	}
 	if !queued {

@@ -440,7 +440,7 @@ type voiceOperation struct {
 }
 
 type generation struct {
-	realReminder           *timerExpired
+	pendingReminder        *timerExpired
 	maintenanceRef         memoryReference
 	baseCallHandled        bool
 	spatialUtterance       int
@@ -2831,14 +2831,22 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		s.finishDiscard(in)
 		return
 	}
-	// A matching commit receipt also retires the input deadline. Never
-	// start a generation against policy superseded while awaiting the ACK.
+	// A matching commit receipt retires the input deadline. A superseded
+	// commit can still produce a reply, but cannot authorize delivery.
 	if in.commitContext != nil && in.commitContext.guidance != nil && !in.commitContext.guidance.valid() {
+		op := s.operation
 		s.settleInputReply("not_ready", "activity_unavailable")
 		s.rememberRetiredDCSItem(f.item)
 		s.finishDiscard(in)
 		if !s.guidance.valid() {
 			s.rejectInstructionWrite()
+		}
+		// Grok creates a response on commit without turn metadata. Keep
+		// its original slot until response.created identifies the reply.
+		if s.config.respondsOnCommit && op != nil && op == s.operation {
+			g := s.reserveGeneration(in.token, in.origin)
+			g.epoch = in.epoch
+			g.memoryContext = in.commitContext
 		}
 		return
 	}

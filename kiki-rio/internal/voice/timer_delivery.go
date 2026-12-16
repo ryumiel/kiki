@@ -11,14 +11,15 @@ import (
 // timerExpired reaches the service's serialized event loop. The originating
 // operation owns both the timer and any deferred announcement.
 type timerExpired struct {
-	operation   *voiceOperation
-	timerID     string
-	kind        string
-	reminder    string
-	instance    string
-	relayNotice *relayNotice
-	conditionID string
-	mission     *missionTimers
+	operation      *voiceOperation
+	timerID        string
+	kind           string
+	reminder       string
+	instance       string
+	relayNotice    *relayNotice
+	conditionID    string
+	conditionOwner *conditionSession
+	mission        *missionTimers
 }
 
 func (s *voiceService) onTimerExpired(e timerExpired) {
@@ -120,8 +121,8 @@ func (s *voiceService) advanceTimerSpeech() {
 	if g.createDispatch == nil {
 		g.createDispatch = &providerDispatch{}
 	}
-	if e.kind == "real" {
-		g.realReminder = &e
+	if e.kind == "real" || e.conditionID != "" {
+		g.pendingReminder = &e
 	}
 	op.writes <- providerAction{
 		providerActionID: providerActionID{kind: providerCreate, turn: g.token},
@@ -133,11 +134,17 @@ func (s *voiceService) advanceTimerSpeech() {
 // no delivery was started. A claimed write must never be replayed.
 func (s *voiceService) retainUnsentReminder(turn uint64) {
 	g := s.generation
-	if g == nil || g.token != turn || g.realReminder == nil || g.realReminder.operation != s.operation {
+	if g == nil || g.token != turn || g.pendingReminder == nil || g.pendingReminder.operation != s.operation {
 		return
 	}
-	s.operation.pendingTimerSpeech = append([]timerExpired{*g.realReminder}, s.operation.pendingTimerSpeech...)
-	g.realReminder = nil
+	if owner := g.pendingReminder.conditionOwner; owner != nil && owner != s.operation.watches {
+		return
+	}
+	if g.createDispatch == nil || !g.createDispatch.cancel() {
+		return
+	}
+	s.operation.pendingTimerSpeech = append([]timerExpired{*g.pendingReminder}, s.operation.pendingTimerSpeech...)
+	g.pendingReminder = nil
 }
 
 func (op *voiceOperation) enqueueNotice(group, id, text string) {
@@ -199,11 +206,19 @@ func (op *voiceOperation) nextTimerSpeech() (timerExpired, bool) {
 		}
 		op.pendingTimerSpeech = slices.Delete(op.pendingTimerSpeech, i, i+1)
 		if e.conditionID != "" {
+			// Next already consumed this notice before the registry reload.
+			if e.conditionOwner != nil {
+				if e.conditionOwner != c {
+					return timerExpired{}, false
+				}
+				return e, true
+			}
 			notice, ok := c.evaluator.Next(c.scope)
 			if !ok || notice.ID != e.conditionID {
 				return timerExpired{}, false
 			}
 			e.reminder = notice.Text
+			e.conditionOwner = c
 		} else if e.relayNotice != nil && c != nil && c.ready {
 			c.evaluator.Resume(c.scope)
 		}

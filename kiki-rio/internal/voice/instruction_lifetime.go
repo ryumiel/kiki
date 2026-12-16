@@ -141,6 +141,7 @@ func (s *voiceService) rejectInstructionWrite() {
 			s.retireInput(s.input.origin, true)
 		}
 		if s.generation != nil {
+			s.retainUnsentReminder(s.generation.token)
 			s.finishGeneration()
 		}
 		return
