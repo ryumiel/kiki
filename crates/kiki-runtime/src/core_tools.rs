@@ -113,11 +113,9 @@ pub(crate) fn flight_status(world: &kiki_api::world_model::WorldModel) -> Value 
     // A heartbeat without any requested field cannot establish expiry.
     let mut expired = false;
     let mut fresh = |name: &str, observed: bool| {
-        world.sources.get(name).is_some_and(|source| {
-            let stale = source.stale || source.realtime_stale();
-            expired |= observed && source.last_seen_at.is_some() && stale;
-            source.connected && !stale
-        })
+        let (current, source_expired) = world.source_observation_qualification(name, observed);
+        expired |= source_expired;
+        current
     };
     let has_lua = fresh(
         SOURCE_DCS_LUA,
@@ -1067,6 +1065,154 @@ mod tests {
                 on_ground
             );
         }
+    }
+
+    #[test]
+    fn flight_disconnected_expired_source_is_unavailable() {
+        use kiki_core::world_model_types::SOURCE_DCS_LUA;
+        let mut world = kiki_api::world_model::WorldModel::default();
+        world.snapshot_v2.lua.ias_kts = Some(0.0);
+        let source = world.sources.get_mut(SOURCE_DCS_LUA).unwrap();
+        source.connected = false;
+        source.stale = true;
+        source.last_seen_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(60));
+        assert_eq!(
+            flight_status(&world),
+            json!({"status":"unavailable","data":{}})
+        );
+    }
+
+    #[test]
+    fn cockpit_observed_read_retires_only_qualified_proof() {
+        use kiki_core::control_catalog::ControlCatalog;
+        use kiki_core::world_model_types::SOURCE_DCS_BIOS;
+        let root = std::env::current_dir()
+            .unwrap()
+            .join("../../third_party/dcs-bios/Scripts/DCS-BIOS/doc/json");
+        let controls = kiki_dcs::dcs_bios::load_aircraft_controls("F-14B", &root).unwrap();
+        let catalog = kiki_dcs::dcs_bios::DcsControlCatalog::for_aircraft("F-14B", controls);
+        let mut world = kiki_api::world_model::WorldModel::default();
+        world.producer_context_enabled = true;
+        world.context.active("mission", Some("pilot"));
+        world.update_from_associated_vaicom(&kiki_core::comms::VaicomSnapshot {
+            aircraft_id: Some("F-14B".into()),
+            ..Default::default()
+        });
+        world.set_context_catalog(Some(catalog.cockpit_metadata().unwrap()));
+        world.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
+            aircraft_type: Some("F-14B".into()),
+            ..Default::default()
+        });
+        let gauges = serde_json::from_value(json!({
+            "source":{"profile_fingerprint":"test","expected_aircraft":"F-14B","expected_dcs_version":"test","expected_sources":{},"observed_fingerprints":{},"exporter_matches":true,"aircraft_matches":true},"unavailable_reason":null,"outputs":[{
+                "identifier":"PLT_WARN_LGEN","component_id":"test","output_index":0,"output_spec":{},"role":"lamp","role_status":"verified","raw":1,"export_fraction":null,"draw_argument":null,"argument_number":null,"reading":null,"categorical_state":"lamp_lit","units":null,"status":"source-derived-categorical","reason":"test"
+            }]
+        })).unwrap();
+        assert!(world.update_from_bound_reconstructed_telemetry(
+            &world.context.lifecycle.binding(),
+            &Default::default(),
+            gauges
+        ));
+        let (commands, _) = mpsc::channel(4);
+        let (overlay, _) = broadcast::channel(4);
+        let mut runtime =
+            crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        runtime.context_fence = Some(world.context.dispatch_fence.clone());
+        let args = json!({"select":{"controls":[{"id":"PLT_WARN_LGEN","output_index":0}]}});
+        let request = json!({"capability_id":"query_cockpit","read_only":true,"arguments":args});
+        let read = |world: &kiki_api::world_model::WorldModel| {
+            run_observed_read_with_validity(&runtime, world, &request).unwrap()
+        };
+        let fresh = read(&world);
+        assert_eq!(fresh["data"]["status"], "current");
+        assert_eq!(fresh["data"]["data"]["readings"][0]["value"], true);
+        assert_eq!(fresh["observation"]["scopes"].as_object().unwrap().len(), 2);
+        let binding = local_catalog(&runtime, &world)["binding"].clone();
+        assert!(local_read(&runtime, &world, "query_cockpit", &args, &json!({})).is_none());
+        assert!(local_read(&runtime, &world, "query_cockpit", &args, &binding).is_some());
+        world.sources.get_mut(SOURCE_DCS_BIOS).unwrap().last_seen_at =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(60));
+        let expired = read(&world);
+        assert_eq!(expired["data"], json!({"status":"stale","data":{}}));
+        assert_ne!(
+            fresh["observation"]["scopes"][SOURCE_DCS_BIOS],
+            expired["observation"]["scopes"][SOURCE_DCS_BIOS]
+        );
+        world.expire_gauges();
+        let cleared = read(&world);
+        assert_eq!(cleared["data"], json!({"status":"unavailable","data":{}}));
+        assert_ne!(
+            expired["observation"]["scopes"]["profile"],
+            cleared["observation"]["scopes"]["profile"]
+        );
+        assert_eq!(
+            expired["observation"]["scopes"][SOURCE_DCS_BIOS],
+            cleared["observation"]["scopes"][SOURCE_DCS_BIOS]
+        );
+    }
+
+    #[test]
+    fn flight_observed_proof_tracks_expiry_disconnect_and_recovery() {
+        use kiki_core::world_model_types::SOURCE_VAICOM_STATE;
+        let (commands, _) = mpsc::channel(4);
+        let (overlay, _) = broadcast::channel(4);
+        let mut world = kiki_api::world_model::WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        let capture = kiki_core::comms::VaicomSnapshot {
+            radios_observed: true,
+            ..Default::default()
+        };
+        world.update_from_vaicom(&capture);
+        let runtime = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        let request = json!({"capability_id":"query_flight_state","read_only":true,"arguments":{}});
+        let read = |world: &kiki_api::world_model::WorldModel| {
+            run_observed_read_with_validity(&runtime, world, &request).unwrap()
+        };
+        let fresh = read(&world);
+        assert_eq!(fresh["data"]["status"], "partial");
+        assert_eq!(fresh["data"]["data"]["readings"]["radios"], json!([]));
+        let scopes = fresh["observation"]["scopes"].as_object().unwrap();
+        assert_eq!(scopes.len(), 4);
+        for name in ["dcs_bios", "dcs_lua", "vaicom_state", "flight_fields"] {
+            assert!(scopes.contains_key(name));
+        }
+        world
+            .sources
+            .get_mut(SOURCE_VAICOM_STATE)
+            .unwrap()
+            .last_seen_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(60));
+        let stale = read(&world);
+        assert_eq!(stale["data"], json!({"status":"stale","data":{}}));
+        assert_ne!(
+            fresh["observation"]["scopes"][SOURCE_VAICOM_STATE],
+            stale["observation"]["scopes"][SOURCE_VAICOM_STATE]
+        );
+        world
+            .sources
+            .get_mut(SOURCE_VAICOM_STATE)
+            .unwrap()
+            .connected = false;
+        let disconnected = read(&world);
+        assert_eq!(
+            disconnected["data"],
+            json!({"status":"unavailable","data":{}})
+        );
+        assert_ne!(
+            stale["observation"]["scopes"][SOURCE_VAICOM_STATE],
+            disconnected["observation"]["scopes"][SOURCE_VAICOM_STATE]
+        );
+        world.update_from_vaicom(&capture);
+        let recovered = read(&world);
+        assert_eq!(recovered["data"]["status"], "partial");
+        assert_ne!(
+            disconnected["observation"]["scopes"][SOURCE_VAICOM_STATE],
+            recovered["observation"]["scopes"][SOURCE_VAICOM_STATE]
+        );
+        world.update_from_vaicom(&capture);
+        assert_eq!(
+            recovered["observation"]["scopes"],
+            read(&world)["observation"]["scopes"]
+        );
     }
 
     #[test]

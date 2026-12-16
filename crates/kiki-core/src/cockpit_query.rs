@@ -17,10 +17,22 @@ pub fn evaluate(
     gauges: &GaugeSnapshot,
     source_live: bool,
 ) {
+    evaluate_qualified(result, query, catalog, gauges, source_live, false);
+}
+
+/// Returns whether a bounded selected reading was retained solely past expiry.
+pub fn evaluate_qualified(
+    result: &mut QueryResult,
+    query: &Value,
+    catalog: &CockpitCatalog,
+    gauges: &GaugeSnapshot,
+    source_live: bool,
+    probe_expired: bool,
+) -> bool {
     let (aircraft, revision) = catalog.identity();
     if query["aircraft_id"] != aircraft || query["profile_revision"] != revision {
         result.error = Some("profile_changed".into());
-        return;
+        return false;
     }
     result.error = None;
     let selector = &query["select"];
@@ -56,13 +68,13 @@ pub fn evaluate(
     result.limitations.push("Physical values are reconstructed cockpit indications and may include display/carry estimates, not independent measurements.".into());
     if search.is_some() {
         result.limitations.push("Select an exact control/output key before requesting readings; do not choose an ambiguous candidate.".into());
-    } else if !source_live || !qualified(gauges) {
+    } else if (!source_live && !probe_expired) || !qualified(gauges) {
         result.status = "unavailable".into();
         result.data = None;
         result.limitations.push(
             "Current cockpit indications are unavailable; earlier readings are historical.".into(),
         );
-        return;
+        return false;
     }
     let limit = if search.is_some() {
         8
@@ -118,6 +130,23 @@ pub fn evaluate(
     } else {
         result.limitations.pop();
     }
+    let expired = probe_expired
+        && search.is_none()
+        && result.data.as_ref().is_some_and(|data| {
+            data["readings"]
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| !row["value"].is_null()))
+        });
+    if probe_expired && search.is_none() {
+        result.status = "unavailable".into();
+        result.data = None;
+        result.omitted_count = 0;
+        result.limitations.truncate(2);
+        result.limitations.push(
+            "Current cockpit indications are unavailable; earlier readings are historical.".into(),
+        );
+    }
+    expired
 }
 
 fn qualified(gauges: &GaugeSnapshot) -> bool {
@@ -353,6 +382,52 @@ mod tests {
         g.outputs[0].reading = Some(f64::NAN);
         assert!(run(vec![rpm], select, &g, true).data.unwrap()["readings"][0]["value"].is_null());
     }
+    #[test]
+    fn expiry_requires_a_selected_bounded_interpreted_reading() {
+        let probe = |rows: Vec<CockpitControl>, select: Value, gauges: &GaugeSnapshot| {
+            let catalog =
+                CockpitCatalog::new("F-14B".into(), "profile".into(), rows.clone()).unwrap();
+            let mut page = result();
+            let expired = evaluate_qualified(
+                &mut page,
+                &json!({"kind":"cockpit","aircraft_id":"F-14B","profile_revision":"profile","select":select}),
+                &catalog,
+                gauges,
+                false,
+                true,
+            );
+            let mut original = run(rows, select, gauges, false);
+            original.binding = page.binding.clone();
+            assert_eq!(
+                serde_json::to_value(page).unwrap(),
+                serde_json::to_value(original).unwrap()
+            );
+            expired
+        };
+        assert!(probe(
+            vec![control("LAMP", Interpretation::Boolean)],
+            json!({"systems":["electrical"]}),
+            &gauges()
+        ));
+        assert!(!probe(
+            vec![control("OTHER", Interpretation::Boolean)],
+            json!({"systems":["electrical"]}),
+            &gauges()
+        ));
+        let mut raw = gauges();
+        raw.outputs[0].categorical_state = None;
+        assert!(!probe(
+            vec![control("LAMP", Interpretation::Boolean)],
+            json!({"systems":["electrical"]}),
+            &raw
+        ));
+        let mut rows: Vec<_> = (0..12)
+            .map(|i| control(&format!("A_{i:02}"), Interpretation::Boolean))
+            .collect();
+        rows.push(control("LAMP", Interpretation::Boolean));
+        assert!(!probe(rows, json!({"systems":["electrical"]}), &gauges()));
+    }
+
     #[test]
     fn system_and_byte_limits_keep_whole_rows_with_omissions() {
         let rows = (0..20)

@@ -579,6 +579,18 @@ impl WorldModel {
         )
     }
 
+    /// Classify an observed field using the source's existing connection and age rules.
+    pub fn source_observation_qualification(&self, name: &str, observed: bool) -> (bool, bool) {
+        let Some(source) = self.sources.get(name) else {
+            return (false, false);
+        };
+        if !source.connected {
+            return (false, false);
+        }
+        let stale = source.stale || source.realtime_stale();
+        (!stale, stale && observed && source.last_seen_at.is_some())
+    }
+
     fn ownship_source_current(&self) -> bool {
         self.producer_context_enabled
             && self.context.player_available()
@@ -986,11 +998,14 @@ impl WorldModel {
                 source.stale,
                 self.observations.validity_marker(&source.source_id)
             );
-            if source.source_id == SOURCE_DCS_LUA {
+            if matches!(
+                source.source_id.as_str(),
+                SOURCE_DCS_LUA | SOURCE_DCS_BIOS | SOURCE_VAICOM_STATE
+            ) {
                 token.push_str(&format!(
                     ":{}",
                     self.sources
-                        .get(SOURCE_DCS_LUA)
+                        .get(&source.source_id)
                         .is_some_and(|s| s.connected)
                 ));
             } else if matches!(
@@ -1027,6 +1042,17 @@ impl WorldModel {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         self.current_aircraft_id.hash(&mut hash);
         profile.hash(&mut hash);
+        self.snapshot_v2
+            .gauges
+            .unavailable_reason
+            .is_none()
+            .hash(&mut hash);
+        self.snapshot_v2
+            .gauges
+            .source
+            .as_ref()
+            .is_some_and(|s| s.exporter_matches && s.aircraft_matches)
+            .hash(&mut hash);
         tokens.insert(
             "profile".into(),
             self.domain_validity_token("profile", hash.finish()),
@@ -1180,24 +1206,39 @@ impl WorldModel {
         result: &mut kiki_core::mission_context::QueryResult,
         query: &serde_json::Value,
     ) {
+        self.query_cockpit_qualified(result, query);
+    }
+
+    pub fn query_cockpit_qualified(
+        &self,
+        result: &mut kiki_core::mission_context::QueryResult,
+        query: &serde_json::Value,
+    ) -> bool {
         let Some(catalog) = &self.context_catalog else {
-            return;
+            return false;
         };
         if self.current_aircraft_id.as_deref() != Some(catalog.identity().0) {
             result.error = Some("profile_changed".into());
-            return;
+            return false;
         }
-        let live = self
+        let (live, expired) = self
             .sources
             .get(SOURCE_DCS_BIOS)
-            .is_some_and(|s| s.connected && !s.realtime_stale());
-        kiki_core::cockpit_query::evaluate(
+            .map_or((false, false), |s| {
+                let stale = s.realtime_stale();
+                (
+                    s.connected && !stale,
+                    s.connected && stale && s.last_seen_at.is_some(),
+                )
+            });
+        kiki_core::cockpit_query::evaluate_qualified(
             result,
             query,
             catalog,
-            &self.snapshot_for_publication().gauges,
+            &self.snapshot_v2.gauges,
             live,
-        );
+            expired,
+        )
     }
 }
 
