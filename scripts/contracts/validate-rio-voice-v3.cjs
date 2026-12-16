@@ -115,7 +115,19 @@ function validateRioVoiceV3Contract() {
     },
     scopes: { clock: "generation-3" },
   };
-  assert.ok(validateHttp({ data: { status: "unavailable" }, observation }));
+  for (const { result } of require("../../test-data/core-query-clock.json")) {
+    assert.ok(validateHttp(result));
+    assert.ok(validateHttp({ data: result, observation }));
+  }
+  for (const invalid of [
+    { status: "current", display: "17:33:54" },
+    { status: "partial", data: {} },
+    { status: "unavailable", data: { elapsed: 0 } },
+    { status: "stale", data: {}, extra: true },
+  ]) {
+    assert.equal(validateHttp(invalid), false);
+    assert.equal(validateHttp({ data: invalid, observation }), false);
+  }
   assert.equal(validateHttp({ data: {}, observation: { scopes: {} } }), false);
   assert.equal(
     validateHttp({ data: {}, observation: { ...observation, scopes: {} } }),

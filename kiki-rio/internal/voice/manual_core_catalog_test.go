@@ -26,8 +26,8 @@ func TestManualCoreCatalogReadsAndWithdrawal(t *testing.T) {
 	if err := json.Unmarshal([]byte(`[{"source_id":"dcs_lua","connected":true,"stale":false},{"source_id":"vaicom_state","connected":true,"stale":false}]`), &baseline.Sources); err != nil {
 		t.Fatal(err)
 	}
-	flight := object{"status": "current", "readings": object{"altitude_ft": 0.0}, "summary": object{"airborne": false, "power_state": nil, "phase": nil, "phase_confidence": nil}}
-	missionResult := object{"version": float64(1), "call_id": "fixture-call", "binding": object{"core_instance_id": "core-1", "mission_id": mission, "generation": float64(7), "player_revision": float64(3)}, "observation_id": "observation-1", "status": "ok", "error": nil, "data": object{"kind": "mission", "mission_id": mission, "reference_revision": float64(4), "title": "Fixture mission"}, "limitations": []any{}, "omitted_count": float64(0), "next_cursor": nil}
+	flight := object{"status": "partial", "data": object{"readings": object{"altitude_ft": 0.0}, "summary": object{"airborne": false}}}
+	missionResult := object{"status": "partial", "data": object{"kind": "mission", "section": "summary", "mission_id": mission, "reference_revision": float64(4), "title": "Fixture mission", "limitations": []any{}, "omitted_count": float64(0)}}
 	catalog := object{"binding": object{"instance": "core-1", "mission": object{"mission": mission, "generation": float64(7), "player_revision": float64(3)}}, "tools": []object{
 		{"id": "query_flight_state", "readOnly": true, "tool": dcsTool("query_flight_state", "Core flight", object{})},
 		{"id": "query_mission", "readOnly": true, "tool": coremodule.ReadToolDescriptors[len(coremodule.ReadToolDescriptors)-1]},
@@ -114,13 +114,13 @@ func TestManualCoreCatalogReadsAndWithdrawal(t *testing.T) {
 
 	pending := turn.handle(ctx, calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "withdraw-source"})
 	sourceLost.Store(true)
-	if got := turn.currentResult(calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "withdraw-source"}, pending); got["status"] == "current" {
+	if got := turn.currentResult(calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "withdraw-source"}, pending); got["status"] != nil {
 		t.Fatalf("stale observation delivered: %v", got)
 	}
 	sourceLost.Store(false)
 	pending = turn.handle(ctx, calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "withdraw-player"})
 	bindingChanged.Store(true)
-	if got := turn.currentResult(calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "withdraw-player"}, pending); got["status"] == "current" {
+	if got := turn.currentResult(calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "withdraw-player"}, pending); got["status"] != nil {
 		t.Fatalf("old player observation delivered: %v", got)
 	}
 }
@@ -192,9 +192,9 @@ func TestManualNativeCoreReadsMatchActualResults(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// Each structured query has a new request ID.
-			delete(got, "call_id")
-			delete(expected, "call_id")
+			if len(got) != 2 || got["data"] == nil || got["status"] == nil {
+				t.Fatalf("unexpected public result: %v", got)
+			}
 			if !reflect.DeepEqual(got, expected) {
 				t.Fatalf("manual=%v Core=%v", got, expected)
 			}

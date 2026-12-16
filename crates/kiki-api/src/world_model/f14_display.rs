@@ -68,6 +68,20 @@ pub struct DisplayStatus {
     pub tid: TidStatus,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DisplayEvidence {
+    Missing,
+    Disqualified,
+    Current,
+    Expired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DisplayQualification {
+    pub wcs: DisplayEvidence,
+    pub tid: DisplayEvidence,
+}
+
 /// A settled per-capture observation for Core consumers. The bounded history
 /// is scoped to the current player binding and must be consumed by capture ID.
 #[derive(Debug, Clone, Serialize)]
@@ -207,7 +221,23 @@ impl WorldModel {
     pub(super) fn withdraw_f14_bios(&mut self) {
         self.f14_display.bios.clear();
         self.f14_display.last_bios_receipt = None;
+        // Keep the latest Lua capture for display only. A new receiver cannot
+        // settle the old queue or supply evidence for an earlier capture.
+        if let Some(latest) = self.f14_display.pending.pop_back() {
+            self.f14_display.tid = Some(latest);
+        }
         self.f14_display.pending.clear();
+        if let Some(tid) = &mut self.f14_display.tid {
+            tid.bios_observed_at_ms = None;
+            tid.classification = classify_tid(
+                &tid.sample,
+                None,
+                None,
+                &[false; 10],
+                false,
+                tid.at.unix_ms(),
+            );
+        }
         self.interrupt_f14_bios();
     }
 
@@ -327,7 +357,11 @@ impl WorldModel {
                 .bios
                 .get(name)
                 .is_some_and(|field| field.at.instant.elapsed() > MAX_FIELD_AGE)
-        }) {
+        }) || (updated_controls
+            .iter()
+            .any(|name| WCS_LAMPS.contains(&name.as_str()))
+            && self.f14_display_qualified().1.wcs == DisplayEvidence::Expired)
+        {
             // Record expired evidence before the new receipt restores it.
             self.context_snapshot();
         }
@@ -464,11 +498,17 @@ impl WorldModel {
         {
             return;
         }
-        if self.f14_display.tid.as_ref().is_some_and(|tid| {
-            tid.at.instant.elapsed() > MAX_STREAM_GAP
-                || (tid.classification.context == TidContext::NavigationSlot
-                    && tid.sample != *sample)
-        }) {
+        if self
+            .f14_display
+            .pending
+            .back()
+            .is_some_and(|pending| pending.at.instant.elapsed() > MAX_STREAM_GAP)
+            || self.f14_display.tid.as_ref().is_some_and(|tid| {
+                tid.at.instant.elapsed() > MAX_STREAM_GAP
+                    || (tid.classification.context == TidContext::NavigationSlot
+                        && tid.sample != *sample)
+            })
+        {
             self.context_snapshot();
         }
         self.f14_display
@@ -556,7 +596,17 @@ impl WorldModel {
     }
 
     pub fn f14_display_status(&self) -> DisplayStatus {
-        let now = ObservationTime::now();
+        self.f14_display_qualified().0
+    }
+
+    pub fn f14_display_qualified(&self) -> (DisplayStatus, DisplayQualification) {
+        self.f14_display_qualified_at(ObservationTime::now())
+    }
+
+    fn f14_display_qualified_at(
+        &self,
+        now: ObservationTime,
+    ) -> (DisplayStatus, DisplayQualification) {
         let current = self.context.player_available()
             && self.f14_display.binding.as_ref() == Some(&self.context.lifecycle.binding());
         let bios_live = current
@@ -579,25 +629,58 @@ impl WorldModel {
                 })
         });
         let wcs = classify_wcs(&lamps, now.unix_ms(), MAX_FIELD_AGE.as_millis() as u64);
+        let wcs_evidence = if !bios_live {
+            DisplayEvidence::Disqualified
+        } else if !WCS_LAMPS.iter().all(|name| {
+            self.f14_display
+                .bios
+                .get(*name)
+                .is_some_and(|field| field.value <= 1 && field.at.unix_ms() <= now.unix_ms())
+        }) {
+            DisplayEvidence::Missing
+        } else if wcs.availability == Availability::Unavailable {
+            DisplayEvidence::Expired
+        } else {
+            DisplayEvidence::Current
+        };
         let pending = self.f14_display.pending.back().filter(|pending| {
             if self.observations.registration(SOURCE_DCS_LUA) != Some(pending.registration.as_str())
             {
                 return false;
             }
-            self.f14_display
-                .tid
-                .as_ref()
-                .is_none_or(|settled| pending.sample != settled.sample)
+            self.f14_display.tid.as_ref().is_none_or(|settled| {
+                // A Lua-only capture has no settled BIOS interpretation to
+                // preserve. Identical refreshes still advance its timestamp.
+                settled.bios_observed_at_ms.is_none()
+                    || pending.registration != settled.registration
+                    || pending.sample != settled.sample
+            })
         });
-        let sample = pending.or(self.f14_display.tid.as_ref()).filter(|tid| {
-            current
-                && self.observations.registration(SOURCE_DCS_LUA) == Some(tid.registration.as_str())
-                && now.instant.saturating_duration_since(tid.at.instant) <= MAX_STREAM_GAP
-                && self
-                    .sources
-                    .get(SOURCE_DCS_LUA)
-                    .is_some_and(|source| source.connected && !source.realtime_stale())
-        });
+        let selected = pending.or(self.f14_display.tid.as_ref());
+        let lua_live = current
+            && self
+                .sources
+                .get(SOURCE_DCS_LUA)
+                .is_some_and(|source| source.connected && !source.realtime_stale());
+        let tid_evidence = match selected {
+            _ if !lua_live => DisplayEvidence::Disqualified,
+            Some(tid)
+                if self.observations.registration(SOURCE_DCS_LUA)
+                    != Some(tid.registration.as_str()) =>
+            {
+                DisplayEvidence::Disqualified
+            }
+            None => DisplayEvidence::Missing,
+            Some(tid) if now.instant.saturating_duration_since(tid.at.instant) > MAX_STREAM_GAP => {
+                DisplayEvidence::Expired
+            }
+            Some(_) => DisplayEvidence::Current,
+        };
+        let sample = if tid_evidence == DisplayEvidence::Current {
+            selected
+        } else {
+            None
+        };
         let tid = match sample {
             Some(tid) if tid.sample.available => {
                 let controls = std::iter::once("RIO_CAP_CATRGORY".to_string())
@@ -678,7 +761,13 @@ impl WorldModel {
                 extra_right: None,
             },
         };
-        DisplayStatus { wcs, tid }
+        (
+            DisplayStatus { wcs, tid },
+            DisplayQualification {
+                wcs: wcs_evidence,
+                tid: tid_evidence,
+            },
+        )
     }
 }
 
@@ -686,6 +775,394 @@ impl WorldModel {
 mod tests {
     use super::*;
     use kiki_core::f14_display::{TidSample, WcsMode};
+
+    #[test]
+    fn bios_withdrawal_keeps_latest_lua_capture_without_settling_it() {
+        for replace in [false, true] {
+            for previous in [None, Some(false), Some(true)] {
+                let mut world = WorldModel::default();
+                world.context.active("mission", Some("pilot"));
+                let now = ObservationTime::now();
+                let at = |ms| ObservationTime {
+                    instant: now.instant - Duration::from_millis(ms),
+                    wall: now.wall - Duration::from_millis(ms),
+                };
+                world.bios_receiver_ready("first", at(1000));
+                world
+                    .observations
+                    .ready(SOURCE_DCS_LUA, "export", Some("mission"), at(1000));
+                for key in [SOURCE_DCS_BIOS, SOURCE_DCS_LUA] {
+                    let source = world.sources.get_mut(key).unwrap();
+                    source.connected = true;
+                    source.stale = false;
+                    source.last_seen_at = Some(now.instant);
+                }
+                let mut values = HashMap::new();
+                values.insert("RIO_CAP_CATRGORY".into(), ControlValue::Integer(3));
+                values.insert("RIO_TID_SRC_ROLLER".into(), ControlValue::Integer(16383));
+                for i in 1..=10 {
+                    values.insert(format!("RIO_CAP_LIGHT_BTN{i}"), ControlValue::Bool(i == 1));
+                }
+                let names = values.keys().cloned().collect::<Vec<_>>();
+                world.observe_f14_bios(&values, &names, at(1000));
+                let mut sample = TidSample {
+                    available: true,
+                    input: Some(String::new()),
+                    left: Some("LN 41@27.6'".into()),
+                    right: Some("LE 40@30.1'".into()),
+                    extra_left: Some(String::new()),
+                    extra_right: Some(String::new()),
+                    track_br: false,
+                    track_aspect: false,
+                };
+                if let Some(available) = previous {
+                    sample.available = available;
+                    world.observe_f14_tid(&sample, 1, "stream", Some("export"), None, at(400));
+                    world.observe_f14_bios(&values, &[], at(250));
+                    sample.available = true;
+                }
+                world.observe_f14_tid(&sample, 2, "stream", Some("export"), None, at(50));
+                let token = |w: &WorldModel| {
+                    w.context_snapshot().observation_validity["f14_display"].clone()
+                };
+                let before = token(&world);
+                if replace {
+                    world.bios_receiver_ready("second", now);
+                } else {
+                    world.bios_receiver_stopped("first", now);
+                }
+                let (display, evidence) = world.f14_display_qualified_at(now);
+                assert_eq!(evidence.wcs, DisplayEvidence::Disqualified);
+                assert_eq!(evidence.tid, DisplayEvidence::Current);
+                assert_eq!(display.tid.capture_sequence, Some(2));
+                assert_eq!(display.tid.observed_at_ms, Some(at(50).unix_ms()));
+                assert_eq!(display.tid.context, TidContext::Unknown);
+                assert_eq!(display.tid.bios_observed_at_ms, None);
+                assert_eq!(display.tid.category, None);
+                assert_eq!(display.tid.left, None);
+                assert_ne!(before, token(&world));
+                let later = ObservationTime {
+                    instant: at(50).instant + MAX_STREAM_GAP + Duration::from_millis(1),
+                    ..now
+                };
+                assert_eq!(
+                    world.f14_display_qualified_at(later).1.tid,
+                    DisplayEvidence::Expired
+                );
+                // Identical Lua refreshes must still advance while BIOS is absent.
+                let withdrawn = token(&world);
+                world.observe_f14_tid(&sample, 3, "stream", Some("export"), None, now);
+                let (refreshed, evidence) = world.f14_display_qualified_at(later);
+                assert_eq!(evidence.tid, DisplayEvidence::Current);
+                assert_eq!(refreshed.tid.capture_sequence, Some(3));
+                assert_eq!(refreshed.tid.observed_at_ms, Some(now.unix_ms()));
+                assert_eq!(withdrawn, token(&world));
+                world.bios_receiver_ready("third", now);
+                world.observe_bios_records(
+                    "third",
+                    &world.context.lifecycle.binding(),
+                    Default::default(),
+                    1,
+                    now,
+                );
+                assert_eq!(
+                    world.f14_display_qualified().1.wcs,
+                    DisplayEvidence::Missing
+                );
+                world.observe_f14_bios(
+                    &values,
+                    &names,
+                    ObservationTime {
+                        instant: now.instant + SETTLE_AFTER,
+                        ..now
+                    },
+                );
+                assert_eq!(
+                    world.f14_tid_settled_observations().len(),
+                    usize::from(previous.is_some())
+                );
+                let restored = world.f14_display_status().tid;
+                assert_eq!(restored.context, TidContext::Unknown);
+                assert_eq!(restored.capture_sequence, Some(3));
+                assert_eq!(restored.observed_at_ms, Some(now.unix_ms()));
+                let current = token(&world);
+                world.observations.close(SOURCE_DCS_LUA, now);
+                assert_eq!(
+                    world.f14_display_qualified().1.tid,
+                    DisplayEvidence::Disqualified
+                );
+                assert_ne!(current, token(&world));
+            }
+        }
+    }
+
+    #[test]
+    fn negative_capture_expiry_changes_proof_even_when_wire_is_unchanged() {
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        let now = ObservationTime::now();
+        world
+            .observations
+            .ready(SOURCE_DCS_LUA, "export", Some("mission"), now);
+        let source = world.sources.get_mut(SOURCE_DCS_LUA).unwrap();
+        source.connected = true;
+        source.stale = false;
+        source.last_seen_at = Some(now.instant);
+        let missing = serde_json::to_value(world.f14_display_status()).unwrap();
+        let before = world.context_snapshot().observation_validity["f14_display"].clone();
+        let sample = TidSample {
+            available: false,
+            input: None,
+            left: None,
+            right: None,
+            extra_left: None,
+            extra_right: None,
+            track_br: false,
+            track_aspect: false,
+        };
+        let old = ObservationTime {
+            wall: now.wall,
+            instant: now.instant - Duration::from_secs(3),
+        };
+        world.observe_f14_tid(&sample, 1, "stream", Some("export"), None, old);
+        assert_eq!(
+            missing,
+            serde_json::to_value(world.f14_display_status()).unwrap()
+        );
+        assert_ne!(
+            before,
+            world.context_snapshot().observation_validity["f14_display"]
+        );
+        world.observe_f14_tid(&sample, 2, "stream", Some("export"), None, now);
+        let current = world.context_snapshot().observation_validity["f14_display"].clone();
+        world.f14_display.tid.as_mut().unwrap().at.instant -= Duration::from_secs(3);
+        world.observe_f14_tid(&sample, 3, "stream", Some("export"), None, now);
+        assert_ne!(
+            current,
+            world.context_snapshot().observation_validity["f14_display"]
+        );
+    }
+
+    #[test]
+    fn qualification_respects_complete_valid_lamps_and_both_clocks() {
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        let now = ObservationTime::now();
+        world.bios_receiver_ready("receiver", now);
+        world.sources.get_mut(SOURCE_DCS_BIOS).unwrap().last_seen_at = Some(now.instant);
+        let lamps = WCS_LAMPS
+            .iter()
+            .map(|n| (n.to_string(), ControlValue::Bool(false)))
+            .collect::<HashMap<_, _>>();
+        let names = lamps.keys().cloned().collect::<Vec<_>>();
+        world.observe_f14_bios(&lamps, &names, now);
+        let qual = |w: &WorldModel, at| w.f14_display_qualified_at(at).1.wcs;
+        let at = |instant, wall| ObservationTime { instant, wall };
+        assert_eq!(
+            qual(
+                &world,
+                at(now.instant + MAX_FIELD_AGE, now.wall + MAX_FIELD_AGE)
+            ),
+            DisplayEvidence::Current
+        );
+        assert_eq!(
+            qual(
+                &world,
+                at(
+                    now.instant + MAX_FIELD_AGE + Duration::from_millis(1),
+                    now.wall
+                )
+            ),
+            DisplayEvidence::Expired
+        );
+        assert_eq!(
+            qual(
+                &world,
+                at(
+                    now.instant,
+                    now.wall + MAX_FIELD_AGE + Duration::from_millis(1)
+                )
+            ),
+            DisplayEvidence::Expired
+        );
+        for field in world.f14_display.bios.values_mut() {
+            field.at.instant -= Duration::from_secs(16);
+            field.at.wall -= Duration::from_secs(16);
+        }
+        let expired_token = world.context_snapshot().observation_validity["f14_display"].clone();
+        world.f14_display.bios.remove(WCS_LAMPS[0]);
+        assert_ne!(
+            expired_token,
+            world.context_snapshot().observation_validity["f14_display"]
+        );
+        assert_eq!(
+            qual(
+                &world,
+                at(
+                    now.instant + MAX_FIELD_AGE + Duration::from_secs(1),
+                    now.wall
+                )
+            ),
+            DisplayEvidence::Missing
+        );
+        world.observe_f14_bios(&lamps, &names, now);
+        world.f14_display.bios.get_mut(WCS_LAMPS[0]).unwrap().value = 2;
+        assert_eq!(
+            qual(
+                &world,
+                at(
+                    now.instant + MAX_FIELD_AGE + Duration::from_secs(1),
+                    now.wall
+                )
+            ),
+            DisplayEvidence::Missing
+        );
+        world.sources.get_mut(SOURCE_DCS_BIOS).unwrap().connected = false;
+        assert_eq!(
+            qual(
+                &world,
+                at(
+                    now.instant + MAX_FIELD_AGE + Duration::from_secs(1),
+                    now.wall
+                )
+            ),
+            DisplayEvidence::Disqualified
+        );
+    }
+
+    #[test]
+    fn pending_gap_without_snapshot_retires_proof() {
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        let now = ObservationTime::now();
+        world
+            .observations
+            .ready(SOURCE_DCS_LUA, "export", Some("mission"), now);
+        let source = world.sources.get_mut(SOURCE_DCS_LUA).unwrap();
+        source.connected = true;
+        source.stale = false;
+        source.last_seen_at = Some(now.instant);
+        let sample = TidSample {
+            available: true,
+            input: None,
+            left: None,
+            right: None,
+            extra_left: None,
+            extra_right: None,
+            track_br: false,
+            track_aspect: false,
+        };
+        world.observe_f14_tid(&sample, 1, "stream", Some("export"), None, now);
+        let first = world.context_snapshot().observation_validity["f14_display"].clone();
+        world.observe_f14_tid(&sample, 2, "stream", Some("export"), None, now);
+        assert_eq!(
+            first,
+            world.context_snapshot().observation_validity["f14_display"]
+        );
+        for pending in &mut world.f14_display.pending {
+            pending.at.instant -= Duration::from_secs(3);
+        }
+        world.observe_f14_tid(&sample, 3, "stream", Some("export"), None, now);
+        assert_ne!(
+            first,
+            world.context_snapshot().observation_validity["f14_display"]
+        );
+    }
+
+    #[test]
+    fn tid_boundary_registration_and_disconnect() {
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        let now = ObservationTime::now();
+        world
+            .observations
+            .ready(SOURCE_DCS_LUA, "export", Some("mission"), now);
+        let source = world.sources.get_mut(SOURCE_DCS_LUA).unwrap();
+        source.connected = true;
+        source.stale = false;
+        source.last_seen_at = Some(now.instant);
+        let sample = TidSample {
+            available: false,
+            input: None,
+            left: None,
+            right: None,
+            extra_left: None,
+            extra_right: None,
+            track_br: false,
+            track_aspect: false,
+        };
+        world.observe_f14_tid(&sample, 1, "stream", Some("export"), None, now);
+        let at = |age| ObservationTime {
+            instant: now.instant + age,
+            wall: now.wall + age,
+        };
+        assert_eq!(
+            world.f14_display_qualified_at(at(MAX_STREAM_GAP)).1.tid,
+            DisplayEvidence::Current
+        );
+        assert_eq!(
+            world
+                .f14_display_qualified_at(at(MAX_STREAM_GAP + Duration::from_nanos(1)))
+                .1
+                .tid,
+            DisplayEvidence::Expired
+        );
+        world.observations.close(SOURCE_DCS_LUA, now);
+        assert_eq!(
+            world
+                .f14_display_qualified_at(at(MAX_STREAM_GAP + Duration::from_secs(1)))
+                .1
+                .tid,
+            DisplayEvidence::Disqualified
+        );
+        world
+            .observations
+            .ready(SOURCE_DCS_LUA, "replacement", Some("mission"), now);
+        assert_eq!(
+            world
+                .f14_display_qualified_at(at(MAX_STREAM_GAP + Duration::from_secs(1)))
+                .1
+                .tid,
+            DisplayEvidence::Disqualified
+        );
+        world.observe_f14_tid(&sample, 2, "stream", Some("replacement"), None, now);
+        assert_eq!(
+            world.f14_display_qualified_at(now).1.tid,
+            DisplayEvidence::Current
+        );
+        world.sources.get_mut(SOURCE_DCS_LUA).unwrap().connected = false;
+        assert_eq!(
+            world
+                .f14_display_qualified_at(at(MAX_STREAM_GAP + Duration::from_secs(1)))
+                .1
+                .tid,
+            DisplayEvidence::Disqualified
+        );
+    }
+
+    #[test]
+    fn unix_only_lamp_expiry_without_read_retires_proof_on_refresh() {
+        let mut world = WorldModel::default();
+        world.context.active("mission", Some("pilot"));
+        let now = ObservationTime::now();
+        world.bios_receiver_ready("receiver", now);
+        world.sources.get_mut(SOURCE_DCS_BIOS).unwrap().last_seen_at = Some(now.instant);
+        let lamps = WCS_LAMPS
+            .iter()
+            .map(|name| (name.to_string(), ControlValue::Bool(false)))
+            .collect::<HashMap<_, _>>();
+        let names = lamps.keys().cloned().collect::<Vec<_>>();
+        world.observe_f14_bios(&lamps, &names, now);
+        let token = world.context_snapshot().observation_validity["f14_display"].clone();
+        for field in world.f14_display.bios.values_mut() {
+            field.at.wall -= Duration::from_secs(16);
+        }
+        world.observe_f14_bios(&lamps, &names, ObservationTime::now());
+        assert_ne!(
+            token,
+            world.context_snapshot().observation_validity["f14_display"]
+        );
+    }
 
     #[test]
     fn immediate_track_or_failed_read_fences_older_pending_capture_in_order() {

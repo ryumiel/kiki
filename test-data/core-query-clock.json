@@ -1,0 +1,118 @@
+[
+  {
+    "elapsed": 3600.0,
+    "local_start": 84600,
+    "date": "2024-12-31",
+    "offset": 10800,
+    "expired": false,
+    "result": {
+      "status": "current",
+      "data": {
+        "local_date": "2025-01-01",
+        "local": "00:30:00",
+        "zulu_date": "2024-12-31",
+        "zulu": "21:30:00",
+        "elapsed": 3600.0
+      }
+    }
+  },
+  {
+    "elapsed": 0.0,
+    "local_start": 0,
+    "date": "2025-01-01",
+    "offset": 0,
+    "expired": false,
+    "result": {
+      "status": "current",
+      "data": {
+        "local_date": "2025-01-01",
+        "local": "00:00:00",
+        "zulu_date": "2025-01-01",
+        "zulu": "00:00:00",
+        "elapsed": 0.0
+      }
+    }
+  },
+  {
+    "elapsed": 0.25,
+    "local_start": 0,
+    "date": "2025-01-01",
+    "offset": 3600,
+    "expired": false,
+    "result": {
+      "status": "current",
+      "data": {
+        "local_date": "2025-01-01",
+        "local": "00:00:00",
+        "zulu_date": "2024-12-31",
+        "zulu": "23:00:00",
+        "elapsed": 0.25
+      }
+    }
+  },
+  {
+    "elapsed": 3600.0,
+    "local_start": 84600,
+    "date": "2024-12-31",
+    "offset": null,
+    "expired": false,
+    "result": {
+      "status": "partial",
+      "data": {
+        "local_date": "2025-01-01",
+        "local": "00:30:00",
+        "elapsed": 3600.0
+      }
+    }
+  },
+  {
+    "elapsed": 3600.0,
+    "local_start": 84600,
+    "date": null,
+    "offset": 10800,
+    "expired": false,
+    "result": {
+      "status": "partial",
+      "data": {
+        "local": "00:30:00",
+        "zulu": "21:30:00",
+        "elapsed": 3600.0
+      }
+    }
+  },
+  {
+    "elapsed": 2.5,
+    "local_start": null,
+    "date": null,
+    "offset": null,
+    "expired": false,
+    "result": {
+      "status": "partial",
+      "data": {
+        "elapsed": 2.5
+      }
+    }
+  },
+  {
+    "elapsed": null,
+    "local_start": null,
+    "date": null,
+    "offset": null,
+    "expired": true,
+    "result": {
+      "status": "stale",
+      "data": {}
+    }
+  },
+  {
+    "elapsed": null,
+    "local_start": null,
+    "date": null,
+    "offset": null,
+    "expired": false,
+    "result": {
+      "status": "unavailable",
+      "data": {}
+    }
+  }
+]

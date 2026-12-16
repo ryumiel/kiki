@@ -61,7 +61,7 @@ func TestOwnedDCSUsesCoreCatalogAndCallsOnce(t *testing.T) {
 				if !request.IncludeObservation {
 					t.Error("read omitted the Core observation request")
 				}
-				_ = json.NewEncoder(w).Encode(object{"data": object{"status": "current", "readings": object{"altitude_ft": 0}}, "observation": object{"binding": baseline.Binding, "scopes": map[string]string{"flight": "1"}}})
+				_ = json.NewEncoder(w).Encode(object{"data": object{"status": "partial", "data": object{"readings": object{"altitude_ft": 0}}}, "observation": object{"binding": baseline.Binding, "scopes": map[string]string{"flight": "1"}}})
 				return
 			}
 			_ = json.NewEncoder(w).Encode(object{"outcome": "executed", "executed": true, "trace_id": request.TraceID})
@@ -89,10 +89,10 @@ func TestOwnedDCSUsesCoreCatalogAndCallsOnce(t *testing.T) {
 	}
 	read := calls.Call{Name: "query_flight_state", Arguments: "{}", CallID: "read-1"}
 	result := turn.currentResult(read, turn.handle(ctx, read))
-	if result["status"] != "current" || result["readings"].(map[string]any)["altitude_ft"] != float64(0) {
+	if result["status"] != "partial" || result["data"].(object)["readings"].(map[string]any)["altitude_ft"] != float64(0) {
 		t.Fatalf("Core result was reshaped: %v", result)
 	}
-	if cached := turn.handle(ctx, read); cached["status"] != "current" || posts.Load() != 1 {
+	if cached := turn.handle(ctx, read); cached["status"] != "partial" || posts.Load() != 1 {
 		t.Fatalf("cached read was resent: %v", cached)
 	}
 	action := calls.Call{Name: "execute_jester", Arguments: `{"intent":"JESTER.NAV_WPT_NEXT"}`, CallID: "action-1"}
@@ -137,8 +137,8 @@ func TestCoreReadRequiresValidObservationAndKeepsUnavailableData(t *testing.T) {
 		reply object
 		want  string
 	}{
-		{"unavailable", object{"data": object{"status": "unavailable"}, "observation": object{"binding": baseline.Binding, "scopes": object{"source": "v1"}}}, "unavailable"},
-		{"empty_value", object{"data": object{"status": "empty"}, "observation": object{"binding": baseline.Binding, "scopes": object{"source": "v1"}}}, "empty"},
+		{"unavailable", object{"data": object{"status": "unavailable", "data": object{}}, "observation": object{"binding": baseline.Binding, "scopes": object{"source": "v1"}}}, "unavailable"},
+		{"empty_value", object{"data": object{"status": "empty"}, "observation": object{"binding": baseline.Binding, "scopes": object{"source": "v1"}}}, ""},
 		{"missing_proof", object{"data": object{"status": "current"}}, ""},
 		{"wrong_binding", object{"data": object{"status": "current"}, "observation": object{"binding": coreBinding{Instance: "different", Mission: &mission}, "scopes": object{"source": "v1"}}}, ""},
 		{"empty_scopes", object{"data": object{"status": "current"}, "observation": object{"binding": baseline.Binding, "scopes": object{}}}, ""},
@@ -195,7 +195,7 @@ func TestFailedProofDoesNotFenceNextTurn(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(object{"data": object{"status": "current"}})
 			return
 		}
-		_ = json.NewEncoder(w).Encode(object{"data": object{"status": "current"}, "observation": object{
+		_ = json.NewEncoder(w).Encode(object{"data": object{"status": "current", "data": object{"readings": object{"radios": []any{}}}}, "observation": object{
 			"binding": baseline.Binding, "scopes": object{"source": "v1"},
 		}})
 	}))

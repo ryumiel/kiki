@@ -90,10 +90,11 @@ pub fn vaicom_state_to_snapshot(state: &VaicomState) -> VaicomSnapshot {
         airborne: state.chunk2.as_ref().and_then(|c| c.airborne),
     };
 
-    let radios = state
+    let radio_list = state
         .chunk2
         .as_ref()
-        .and_then(|chunk| chunk.radios.as_ref())
+        .and_then(|chunk| chunk.radios.as_ref());
+    let radios = radio_list
         .map(|radios| {
             radios
                 .iter()
@@ -140,6 +141,7 @@ pub fn vaicom_state_to_snapshot(state: &VaicomState) -> VaicomSnapshot {
         mission,
         player,
         radios,
+        radios_observed: radio_list.is_some(),
         recipients,
         roster_observed,
         presets,

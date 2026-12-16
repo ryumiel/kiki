@@ -99,6 +99,9 @@ func (t *Turn) Call(ctx context.Context, read Reader, permit WritePermit, call I
 		if !proof.Binding.Matches(baseline.Binding) {
 			return outcome("unavailable", "context_changed")
 		}
+		if !corewire.ValidQueryResult(definition, data) {
+			return outcome("unavailable", "core_observation_unavailable")
+		}
 		*pending = &Observation{Proof: proof}
 		return object(data)
 	}
