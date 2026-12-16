@@ -1753,6 +1753,41 @@ conveys no Core or DCS action authority.
 
 ## Configured DCS turns
 
+### Input completion and scope
+
+For the [Activity defaults](../specs/interaction-model.md#activity-defaults-and-input-specific-observations)
+required by [#1284](https://github.com/ryumiel/kiki/issues/1284), keep the
+transmit route chosen at press, any explicit addressee evidence and any
+already resolved spatial referent. The current [start context](../../kiki-rio/internal/voice/wire.go)
+can carry a single recipient or a class. It cannot prove explicit selection
+from a filled recipient alone. Input needs a route that matches the observation
+and evidence of user designation when present. Never send the roster with
+the utterance.
+
+When Rio processes a nonempty PTT release or text submission, bind that input
+to its Activity and copy the latest valid observations already applied in
+that scope. Use Rio processing order even for delayed inputs. Do not wait
+for a Delta or reconstruct a past Snapshot. Run both completion events
+through each sequence below, starting with estimated power off and channel
+1 candidates A and B.
+
+| Order at Rio | First model request | Subsequent evidence |
+| --- | --- | --- |
+| Apply power on and B,C just before completion, then queue | Estimated on and B,C | An allowed read after power goes off returns the new estimate |
+| Complete, then apply the same changes before recognition or provider commit | Estimated off and A,B, even if the Delta has an earlier observation time | A new input on channel 1 gets estimated on and B,C |
+| Apply on, complete, apply off while queued | Estimated on and A,B | A fresh permitted read gives estimated off |
+
+Ordinary updates never rebuild that copy or continuously revise a one-shot
+answer. Use valid evidence at call time for a new read. On mission, seat
+or Activity replacement, or explicit withdrawal, invalidate affected evidence
+and pending output under the owning path's rules. An old turn cannot acquire
+new authority or carry its results into the replacement scope. For example,
+switching to an Activity with empty defaults while a turn waits supplies no
+old aircraft or seat to its next input. Preserve the existing
+[client revision checks](#client-provided-activity) and relay checks below.
+
+### Current publication and flight transitions
+
 Rio keeps the admitted routing context with the input and its corresponding
 provider response. Integration publishes context from its verified Core
 binding. Rio captures the selected publication before committing input to the
