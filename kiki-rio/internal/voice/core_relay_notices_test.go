@@ -2,8 +2,10 @@ package voice
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"slices"
@@ -15,6 +17,8 @@ import (
 
 func TestIntegrationConditionNoticeNativeReplay(t *testing.T) {
 	testIntegrationNoticeNativeReplay(t, "condition")
+	t.Run("missing player", func(t *testing.T) { testIntegrationNoticeNativeReplay(t, "missing") })
+	t.Run("seat change before audio", func(t *testing.T) { testIntegrationNoticeNativeReplay(t, "seat") })
 }
 
 func TestIntegrationTimerNoticeNativeReplay(t *testing.T) {
@@ -27,7 +31,11 @@ func TestIntegrationFlightNotePaginationNativeReplay(t *testing.T) {
 
 func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	t.Helper()
-	condition := kind == "condition"
+	seat := kind == "seat"
+	missing := kind == "missing"
+	condition := kind == "condition" || seat || missing
+	terminal := make(chan struct{}, 1)
+	created := make(chan struct{}, 1)
 	timer, notes := kind == "timer", kind == "notes"
 	binary := os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY")
 	if binary == "" {
@@ -37,6 +45,18 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener {
 		return &capabilityFixtureListener{Listener: ln}
 	}, nil, func(c *serviceConfig) {
+		if seat {
+			c.afterProviderFact = func(fact providerFact) {
+				if fact.response == "condition-notice" {
+					switch fact.kind {
+					case factCreated:
+						created <- struct{}{}
+					case factTerminal:
+						terminal <- struct{}{}
+					}
+				}
+			}
+		}
 		c.mode = "general"
 		c.clientPolicy = true
 		c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
@@ -51,7 +71,27 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	p := peer{t, conn, bufio.NewReaderSize(conn, maxLine)}
+	var traffic bytes.Buffer
+	p := peer{t, conn, bufio.NewReaderSize(io.TeeReader(conn, &traffic), maxLine)}
+	if condition {
+		defer func() {
+			invokes := 0
+			scanner := bufio.NewScanner(&traffic)
+			scanner.Buffer(nil, maxLine)
+			for scanner.Scan() {
+				var frame object
+				if err := json.Unmarshal(scanner.Bytes(), &frame); err != nil {
+					t.Fatal(err)
+				}
+				if frame["type"] == "core_relay_invoke" {
+					invokes++
+				}
+			}
+			if scanner.Err() != nil || invokes != 0 {
+				t.Errorf("condition invocations %d, scan %v", invokes, scanner.Err())
+			}
+		}()
+	}
 	features := []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature, clientActivityFeature,
 		coreActivityFeature, coreRelayNoticeFeature}
 	features = append(features, coreRelayRecordsFeature, worldFeature)
@@ -62,8 +102,9 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	}
 	initial := fixtureReadUntil(p, "conversation_snapshot", nil)
 	fixtureReadUntil(p, "conversation_ready", nil)
-	core.send(object{"conversation_id": initial["conversation_id"], "timer": timer, "notes": notes})
-	p.send(core.read(coreRelayPublish))
+	core.send(object{"conversation_id": initial["conversation_id"], "timer": timer, "notes": notes, "missing_player": missing})
+	publish := core.read(coreRelayPublish)
+	p.send(publish)
 	publication := fixtureReadUntil(p, "core_relay_publish_reply", nil)
 	if publication["result"] != "ok" {
 		t.Fatal(publication)
@@ -170,7 +211,11 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 		checkNoteContinuation(t, f, p, core, scope, data)
 		return
 	}
-	if timer && data["outcome"] != "executed" || condition && (result["result"] != "ok" || result["alert_id"] == nil) {
+	if missing {
+		if result["result"] != "unavailable" || result["alert_id"] != nil {
+			t.Fatal("unverified player registered", result)
+		}
+	} else if timer && data["outcome"] != "executed" || condition && (result["result"] != "ok" || result["alert_id"] == nil) {
 		t.Fatal("native tool did not register", result)
 	}
 	followup := f.wsCommand("response.create")["response"].(object)
@@ -188,6 +233,9 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	var delta object
 	if condition {
 		delta = core.read(worldDelta)
+		if drain := core.read("drained"); drain["condition_notices"] != float64(0) {
+			t.Fatal(drain)
+		}
 		p.send(delta)
 		heartbeat(p)
 		f.wsBarrier()
@@ -195,6 +243,12 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 		abortInput(p, op, 9, 2)
 		p.reply(9)
 		p.status(op, false, false)
+		if missing {
+			heartbeat(p)
+			f.wsBarrier()
+			f.noCreate()
+			return
+		}
 	} else {
 		notice := core.read(coreRelayNotice)
 		p.send(notice)
@@ -213,6 +267,52 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 		t.Fatal(response)
 	}
 	f.provider(object{"type": "response.created", "response": object{"id": "condition-notice", "metadata": response["metadata"]}})
+	if seat {
+		select {
+		case <-created:
+		case <-f.ctx.Done():
+			t.Fatal("announcement not admitted")
+		}
+		publish["request_id"] = 10
+		publish["previous_publication_id"] = publication["publication_id"]
+		publish["context_scope_id"] = newConversationID()
+		publish["transition_revision"] = "2"
+		publish["observation_revision"] = "2"
+		publish["world_model"].(object)["player"] = "2"
+		publish["activity_definition"].(object)["definition_revision"] = newConversationID()
+		p.send(publish)
+		if reply := fixtureReadUntil(p, "core_relay_publish_reply", nil); reply["result"] != "ok" {
+			t.Fatal(reply)
+		}
+		if cancel := f.wsCommand("response.cancel"); cancel["response_id"] != "condition-notice" {
+			t.Fatal(cancel)
+		}
+		f.provider(responsePCM("condition-notice", testPCM(48, 3)))
+		f.provider(assistantTerminalText("condition-notice", "Late speech."))
+		select {
+		case <-terminal:
+		case <-f.ctx.Done():
+			t.Fatal("late provider terminal not consumed")
+		}
+		p.send(object{"type": "heartbeat"})
+		for {
+			raw, err := readLine(p.r)
+			var m object
+			if err != nil || json.Unmarshal(raw, &m) != nil {
+				t.Fatal(err)
+			}
+			if m["type"] == "output_audio" || m["type"] == "output_done" {
+				t.Fatal("stale audio", m)
+			}
+			if m["type"] == "heartbeat" {
+				break
+			}
+		}
+		requestTurn(p, op, 11, 3, false)
+		abortInput(p, op, 12, 3)
+		p.reply(12)
+		return
+	}
 	f.provider(responsePCM("condition-notice", []byte{1, 2}))
 	f.provider(responsePartDone("condition-notice"))
 	f.provider(responseTerminal("condition-notice"))

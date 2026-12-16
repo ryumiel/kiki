@@ -82,7 +82,7 @@ func (s *voiceService) advanceTimerSpeech() {
 	if len(op.pendingTimerSpeech) == 0 {
 		if c := op.watches; c != nil && c.ready {
 			if notice, ok := c.evaluator.Next(c.scope); ok {
-				s.announceTimerSpeech(p, op, notice.Text, nil)
+				s.announceTimerSpeech(p, op, notice.Text, true, nil)
 			}
 		}
 		return
@@ -103,12 +103,16 @@ func (s *voiceService) advanceTimerSpeech() {
 		text = op.application.NoticeSpeech(e.kind, e.timerID, text)
 	}
 
-	s.announceTimerSpeech(p, op, text, e.relayNotice)
+	s.announceTimerSpeech(p, op, text, false, e.relayNotice)
 }
-func (s *voiceService) announceTimerSpeech(p *voiceAttachment, op *voiceOperation, text string, notice *relayNotice) {
+
+func (s *voiceService) announceTimerSpeech(p *voiceAttachment, op *voiceOperation, text string, condition bool, notice *relayNotice) {
 	s.nextToken++
 	g := s.reserveGeneration(s.nextToken, p)
-	if notice != nil {
+	if condition {
+		// Keep the publication fence after Next consumes the one-shot.
+		g.coreRelaySpeech = coreRelayReadSpeech{relay: g.activityCore, publication: g.activityPublication}
+	} else if notice != nil {
 		relay := notice.peer.coreRelay
 		g.coreRelaySpeech = coreRelayReadSpeech{relay: relay, publication: relay.noticeScope.publication}
 	}

@@ -68,7 +68,7 @@ func (s *voiceService) syncConditions() {
 			continue
 		}
 		d := r.conditionDefinition
-		if d == nil {
+		if d == nil || d.Player == "unavailable" {
 			op.watches = nil
 			return
 		}
@@ -136,7 +136,10 @@ func (s *voiceService) callCondition(g *generation, name string, args object) ob
 	}
 	s.syncConditions()
 	c := s.operation.watches
-	if c == nil || c.store != t.core.world {
+	if c == nil {
+		return object{"result": "unavailable"}
+	}
+	if c.store != t.core.world {
 		return denied
 	}
 	return c.invoke(name, args)

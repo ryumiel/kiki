@@ -219,3 +219,18 @@ func TestLegacyConditionPublicationRejectedAtomically(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedConditionRequiresPlayer(t *testing.T) {
+	s, p, r := conditionFixture(t)
+	r.conditionDefinition.Player = "unavailable"
+	r.world = conditionStore(t, "unavailable", "1", true)
+	args := object{"kind": "warning"}
+	if result := s.callCondition(conditionTurn(t, s, p), setAlert, args); result["result"] != "unavailable" {
+		t.Fatal(result)
+	}
+	r.conditionDefinition.Player = "2"
+	r.world = conditionStore(t, "2", "1", true)
+	if result := s.callCondition(conditionTurn(t, s, p), setAlert, args); result["result"] != "ok" {
+		t.Fatal(result)
+	}
+}

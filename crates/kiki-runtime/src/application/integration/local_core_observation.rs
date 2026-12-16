@@ -30,6 +30,7 @@ pub(super) struct Observation {
     pub(super) mission: MissionObservation,
     pub(super) validity: Value,
     pub(super) freshly_verified: bool,
+    pub(super) player_available: bool,
     pub(super) lua: Option<LuaSamples>,
     pub(super) conditions: kiki_api::world_model::ConditionSamples,
     pub(super) timer_completions: Vec<(u64, String)>,
@@ -38,7 +39,7 @@ pub(super) struct Observation {
 
 #[derive(Default)]
 struct Cache {
-    last: Option<(MissionObservation, Value)>,
+    last: Option<(MissionObservation, Value, bool)>,
     record_sample: Option<RecordSample>,
 }
 
@@ -92,12 +93,13 @@ impl LocalCoreObserver {
         let mut cache = self.cache.lock();
         let (Ok(world), Ok(runtime)) = (world.try_read(), runtime.try_read()) else {
             // Contention preserves the binding, but cannot replay events or attest freshness.
-            let (mission, validity) = cache.last.clone()?;
+            let (mission, validity, player_available) = cache.last.clone()?;
             return Some(Observation {
                 instance: self.instance.clone(),
                 mission,
                 validity,
                 freshly_verified: false,
+                player_available,
                 lua: None,
                 conditions: Default::default(),
                 timer_completions: Vec::new(),
@@ -126,12 +128,14 @@ impl LocalCoreObserver {
             Instant::now(),
             || json!({"note_observation":world.pilot_alert_observation().note_observation}),
         );
-        cache.last = Some((mission.clone(), validity.clone()));
+        let player_available = world.context.player_available();
+        cache.last = Some((mission.clone(), validity.clone(), player_available));
         Some(Observation {
             instance: self.instance.clone(),
             mission,
             validity,
             freshly_verified: true,
+            player_available,
             lua,
             conditions: world.condition_samples(),
             timer_completions,

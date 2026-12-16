@@ -467,6 +467,10 @@ impl VerifiedCoreRelay {
             .filter(|_| self.world_enabled)
             .map(|binding| world_model::Publisher::register(&mut frame, binding))
             .transpose()?;
+        if self.world.is_some() && !local.observation.player_available {
+            // An active mission can have a revision before the first player epoch.
+            frame["world_model"]["player"] = json!("unavailable");
+        }
         frame["type"] = json!("core_relay_publish_v2");
         frame["request_id"] = json!(request);
 
@@ -882,6 +886,7 @@ fn fixture_runtime(
             conditions: Default::default(),
             timer_completions: Vec::new(),
             record_sample: Value::Null,
+            player_available: true,
             freshly_verified: true,
             validity: json!({}),
             instance: instance.into(),
@@ -937,6 +942,50 @@ mod tests {
                 assert!(tool.is_none());
             }
         }
+    }
+
+    #[test]
+    fn active_mission_requires_player_epoch_for_condition_scope() {
+        use tokio::sync::{broadcast, mpsc, RwLock};
+
+        let (commands, _command_rx) = mpsc::channel(4);
+        let (overlay, _) = broadcast::channel(4);
+        let mut model = kiki_api::world_model::WorldModel::default();
+        model.context.active("mission", None);
+        let mut core = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        core.context_fence = Some(model.context.dispatch_fence.clone());
+        let instance = model.context.lifecycle.core_instance_id.clone();
+        let world = Arc::new(RwLock::new(model));
+        let runtime = Arc::new(RwLock::new(core));
+        let mut relay = VerifiedCoreRelay::from_local_runtime(instance, &world, &runtime);
+        relay.publish_activity_definition = true;
+        relay.world_enabled = true;
+        let first = relay.refresh("conversation", || Some(1)).unwrap().unwrap();
+        assert_eq!(first["world_model"]["player"], "unavailable");
+        relay
+            .receive(
+                "conversation",
+                &json!({"type":"core_relay_publish_reply",
+            "request_id":1,"result":"ok","provider_id":"local","publication_id":"p1"}),
+            )
+            .unwrap();
+        world
+            .try_write()
+            .unwrap()
+            .context
+            .player_changed(Some("seat"));
+        let next = relay.refresh("conversation", || Some(2)).unwrap().unwrap();
+        assert_ne!(next["context_scope_id"], first["context_scope_id"]);
+        assert_eq!(
+            next["world_model"]["player"],
+            world
+                .try_read()
+                .unwrap()
+                .context
+                .lifecycle
+                .player_revision
+                .to_string()
+        );
     }
 
     #[test]
@@ -1841,6 +1890,7 @@ mod tests {
         }
         let condition = !timer && !notes;
         if condition {
+            local.observation.player_available = initial["missing_player"] != true;
             let inputs = &mut local.observation.conditions;
             inputs.selected = Some("route:checkpoint".into());
             inputs
@@ -1899,7 +1949,17 @@ mod tests {
             }
             let delta = relay.refresh(conversation, || Some(3)).unwrap().unwrap();
             assert_eq!(delta["type"], "world_delta");
+            relay.world_submitted(&delta);
             send(delta);
+            // A World Model flush precedes notice selection in refresh. Drain
+            // through the next idle turn so a queued notice cannot escape the test.
+            let mut notices = 0;
+            while let Some(frame) = relay.refresh(conversation, || Some(3)).unwrap() {
+                assert_eq!(frame["type"], "core_relay_notice");
+                notices += 1;
+            }
+            send(json!({"type":"drained","condition_notices":notices}));
+            assert_eq!(notices, 0);
             assert_eq!(writes.load(Ordering::Relaxed), 0);
             return;
         }

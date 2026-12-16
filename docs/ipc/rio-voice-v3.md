@@ -1136,6 +1136,10 @@ publication and caller again on each call. Observation access alone grants
 no action rights. Before the first Snapshot or during resynchronization,
 set and replacement return `unavailable` without changing watches or
 deferring a request. An authorized caller can still cancel an owned watch.
+When the mission is active without a verified player epoch, Integration
+sets the World Model `player` to `unavailable`. Rio keeps the tools visible
+but cannot arm watches until the next verified player publication.
+Publication retirement also cancels selected speech awaiting provider audio.
 
 Rio evaluates up to 64 watches per operation and holds up to 64 pending
 alerts. At capacity it coalesces repeated warnings for the same watch and
