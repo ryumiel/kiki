@@ -564,6 +564,10 @@ func TestGeneralClockRejectsPublicationReplacedWhileHeld(t *testing.T) {
 }
 
 func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string) {
+	guided := primitive == "guided"
+	if guided {
+		primitive = "elapsed_timer_start"
+	}
 	cancel := primitive == "elapsed_timer_cancel"
 	if cancel {
 		primitive = "elapsed_timer_start"
@@ -697,6 +701,13 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 				f.provider(pilotFinal("base-pilot", request))
 			}
 			tools, _ := session["tools"].([]any)
+			if guided {
+				if !strings.Contains(session["instructions"].(string), "profile-A") {
+					t.Fatal("lost General profile")
+				}
+				checkInstructionRequest(t, session, alias)
+				return
+			}
 			if general {
 				checkPinned(t, session, "A", "brief")
 			}

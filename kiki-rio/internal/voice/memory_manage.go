@@ -26,6 +26,15 @@ func (SourceStorage) Check(ctx context.Context, reg *sources.Registry, selected 
 	return r.overlaps, nil
 }
 
+func (SourceStorage) InstructionTarget(ctx context.Context, reg *sources.Registry, selected int, ref sources.InstructionRef) (string, error) {
+	r := memoryBindings(reg)
+	src := r.Sources[selected]
+	if err := r.bindSource(ctx, src); err != nil {
+		return "", err
+	}
+	return src.instructionTarget(ref)
+}
+
 func (SourceStorage) Edit(ctx context.Context, reg *sources.Registry, selected int, op, path, expected string, in io.Reader) error {
 	r := memoryBindings(reg)
 	src := r.Sources[selected]

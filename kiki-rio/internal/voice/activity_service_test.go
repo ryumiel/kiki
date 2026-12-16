@@ -220,6 +220,12 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	if len(readRetirement) != 0 {
 		stage = readRetirement[0]
 	}
+	revokeGuide := stage == "revoke_guide"
+	dispatchedGuide := make(chan bool, 1)
+	guided := stage == "guided" || revokeGuide
+	if guided {
+		stage = ""
+	}
 	retireAttachment := stage == "mapped_local_detach"
 	revoke := stage == "mapped_local_revoke" || retireAttachment
 	supervisedClock := stage == "mapped_local_supervised" || stage == "mapped_gap_supervised"
@@ -268,6 +274,9 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	}
 	configure := func(c *serviceConfig) {
 		c.clientPolicy = live
+		if revokeGuide {
+			instructionWriteFence(t, c, dispatchedGuide)
+		}
 		if local || stage == "mapped_uncertain_midnight" {
 			// Replay the same capture and invocation instant. Only uncertainty changes.
 			var uncertainty time.Duration
@@ -453,6 +462,9 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 			t.Fatal("missing negotiated activity definition accepted", reply)
 		}
 		publish["request_id"] = 30
+		if guided {
+			definition["instruction_refs"] = []instructionRef{guideRef, guideRef}
+		}
 		publish["activity_definition"] = definition
 		publish["context"] = object{"source": "Fixture Integration"}
 	}
@@ -550,6 +562,14 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 		f.commit(pcm)
 	}
 	f.provider(f.committed("checklist-pilot"))
+	if revokeGuide {
+		if awaitTestValue(t, f.ctx, dispatchedGuide) {
+			t.Fatal("sent revoked DCS guide")
+		}
+		f.noCreate()
+		fixtureReadUntil(p, "activity_state", nil)
+		return
+	}
 	if !grok {
 		response = f.wsCommand("response.create")["response"].(object)
 	}
@@ -577,6 +597,10 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	}
 	tools, _ := response["tools"].([]any)
 	tools = withoutRioReminders(tools)
+	if guided {
+		checkInstructionRequest(t, response, "read_simulator_clock")
+		return
+	}
 	if registered && slices.ContainsFunc(tools, func(tool any) bool { return tool.(object)["name"] == "query_flight_state" }) {
 		t.Fatal("no verified ownship source was published", tools)
 	}

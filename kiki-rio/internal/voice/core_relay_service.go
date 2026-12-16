@@ -127,6 +127,15 @@ func (p *voiceAttachment) relayAccess() bool {
 	return p.attachment != nil && p.hello && p.coreRelay != nil && !relayRevoked(p.coreRelay.revoked) && p.capabilityEnrollment.active() && !pairingRevoked(p.conn)
 }
 
+// The verified local Integration has one supervised slot. Its random
+// enrollment remains connection-local and still owns execution authority.
+func (p *voiceAttachment) designationOwner() string {
+	if _, local := p.conn.(*supervisedRelayConn); local {
+		return "supervised"
+	}
+	return "relay:" + p.coreRelay.binding.logicalID
+}
+
 func (p *voiceAttachment) corePublicationReady() bool {
 	return p.relayAccess() && p.coreRelay.state.current.id != 0
 }
@@ -272,6 +281,12 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			hasModuleToolMetadata(moduleTools) && !relay.ownsFlightRecords {
 			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
 		}
+		if selected.HasCore() && selected.Core == relay.binding {
+			proposed, _ := decodeDefinition(definition, 8192)
+			if !s.sameInstructions(proposed.refs) {
+				return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
+			}
+		}
 		previous := relayPublicationID(m["previous_publication_id"])
 		if relay.state.current.id != 0 && relay.state.current.instance == m["source_instance_id"] && !relay.acceptsTransition(m) {
 			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "stale"})
@@ -299,6 +314,9 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 				relay.definition.id = relay.payload.DefaultActivity
 			} else {
 				relay.definition, _ = decodeDefinition(definition, 8192)
+				if err := s.memory.designateFor(p.designationOwner(), relay.definition.id, relay.definition.refs); err != nil {
+					return err
+				}
 			}
 			relay.context, _ = m["context"].(object)
 			relay.capabilities, _ = relay.payload.descriptors(m["capabilities"].([]any), true)

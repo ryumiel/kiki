@@ -1,0 +1,884 @@
+package voice
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
+)
+
+var guideRef = instructionRef{Source: "station", Path: "guide.md", Role: "assistant"}
+
+func copyInstructionSource(src *memorySource) memorySource {
+	clone, ref := *src, *src.SourceRef
+	ref.InstructionTargets = slices.Clone(ref.InstructionTargets)
+	clone.SourceRef = &ref
+	return clone
+}
+
+func grantInstructions(t *testing.T, s *memorySource, activity string, refs ...instructionRef) {
+	s.Activity = activity
+	s.AllowInstructions = true
+	bound := *s
+	bound.configuredRoot = s.Root
+	bound.common = filepath.Join(s.Root, ".git")
+	bound.identity, _ = os.Stat(s.Root)
+	bound.checkoutInfo, bound.commonInfo = checkoutIdentity(s.Root)
+	for _, ref := range refs {
+		target, err := bound.instructionTarget(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.InstructionTargets = append(s.InstructionTargets, target)
+	}
+}
+
+func instructionFixture(t *testing.T, activity string) {
+	s := memoryStation(t, guideRef.Source, "scope-marker")
+	grantInstructions(t, s, activity, guideRef)
+	cfg := object{"sources": []*memorySource{s}}
+	if activity == "" {
+		// Repeat beyond the DCS wire limit. General must load the guide once.
+		cfg["general_instructions"] = slices.Repeat([]instructionRef{guideRef}, 17)
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(t.TempDir(), "registry.json")
+	memoryWrite(t, name, string(data))
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", name)
+}
+
+func checkInstructionRequest(t *testing.T, request object, tool string) {
+	t.Helper()
+	text, _ := request["instructions"].(string)
+	tools, _ := request["tools"].([]any)
+	if strings.Count(text, "scope-marker") != 1 || !slices.ContainsFunc(tools, func(v any) bool { return v.(object)["name"] == tool }) {
+		t.Fatal("guidance or original tool missing", request)
+	}
+	for _, v := range tools {
+		switch v.(object)["name"] {
+		case "memory_sync", "memory_change":
+			t.Fatal("unexpected mutation authority")
+		}
+	}
+}
+
+func TestInstructionsGeneral(t *testing.T) {
+	instructionFixture(t, "")
+	testDefinitionRevisionAcrossRealtimeAdapters(t, "guided")
+}
+
+func TestInstructionsDCSReferenceLimit(t *testing.T) {
+	ref := object{"source": guideRef.Source, "path": guideRef.Path, "role": guideRef.Role}
+	for _, n := range []int{16, 17} {
+		_, ok := decodeInstructionRefs(object{"activity_id": "dcs", "instruction_refs": slices.Repeat([]any{ref}, n)})
+		if ok != (n == 16) {
+			t.Fatalf("DCS accepted %d references: %t", n, ok)
+		}
+	}
+}
+
+func TestInstructionsDCS(t *testing.T) {
+	instructionFixture(t, "dcs")
+	testSelectedActivityTool(t, "registered_mission_clock", "guided")
+}
+
+func revokeInstructionFile() error {
+	name := os.Getenv("KIKI_RIO_MEMORY_SOURCES")
+	raw, err := os.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(name, []byte(strings.Replace(string(raw), `"allow_instructions":true`, `"allow_instructions":false`, 1)), 0600)
+}
+func instructionWriteFence(t *testing.T, cfg *serviceConfig, dispatched chan bool) {
+	observeDispatch(cfg, providerCreate, dispatched)
+	cfg.beforeProviderWrite = func(_ context.Context, id providerActionID) bool {
+		if id.kind == providerCreate {
+			if err := revokeInstructionFile(); err != nil {
+				t.Errorf("withdrawal failed: %v", err)
+			}
+		}
+		return true
+	}
+}
+func TestInstructionsRevokeDCS(t *testing.T) {
+	instructionFixture(t, "dcs")
+	testSelectedActivityTool(t, "registered_mission_clock", "revoke_guide")
+}
+func TestInstructionsRevokeGeneral(t *testing.T) {
+	instructionFixture(t, "")
+	dispatched := make(chan bool, 1)
+	f := newRealtimeFixtureWithConfig(t, func(ln net.Listener) net.Listener { return &capabilityFixtureListener{Listener: ln} }, nil, func(c *serviceConfig) { instructionWriteFence(t, c, dispatched) })
+	p, conversation := basePeer(t, f.ln)
+	baseRequest(p, conversation, 2, "register", "ok", object{"definition": baseDefinitionFixture("", "")})
+	p.send(object{"type": "media_ready", "request_id": 3, "ready": true})
+	readBaseFixture(p, "reply")
+	p.send(object{"type": "start", "request_id": 4})
+	op := readBaseFixture(p, "reply")["operation_id"]
+	f.watch(f.peers)
+	p.send(object{"type": "utterance_start", "request_id": 5, "operation_id": op, "utterance_id": 1, "interruption": object{"kind": "none"}})
+	readBaseFixture(p, "base_definition_admission")
+	readBaseFixture(p, "reply")
+	sendInputFrame(p, op, 1, 0, testPCM(4, 1))
+	endInput(p, op, 6, 1, 4)
+	f.wsCommand("input_audio_buffer.append")
+	if f.wsCommand("session.update")["session"].(object)["instructions"] != "" {
+		t.Fatal("guidance persisted in session")
+	}
+	f.wsCommand("input_audio_buffer.commit")
+	f.provider(f.committed("guide-input"))
+	if awaitTestValue(t, f.ctx, dispatched) {
+		t.Fatal("sent revoked guide")
+	}
+	f.noCreate()
+	fixtureReadUntil(p, "conversation_event", func(o object) bool { return o["conversation_id"] != conversation })
+}
+
+func TestInstructionsLookup(t *testing.T) {
+	ctx := t.Context()
+	src := memoryStation(t, "station", "private-phrase")
+	memoryWrite(t, filepath.Join(src.Root, "lesson.md"), "lesson phrase")
+	memoryGit(t, src.Root, "add", "lesson.md")
+	memoryGit(t, src.Root, "commit", "-qm", "lesson")
+	alias := copyInstructionSource(src)
+	alias.ID = "ordinary"
+	grantInstructions(t, src, "", guideRef)
+	r := memoryFixture(t, src, &alias)
+	r.Limits.Millis = 60000
+	m := r.lookup("")
+	m.scope = &memoryScope{registry: r}
+	result := m.call(ctx, "memory_search", `{"source":"station","query":"phrase"}`)
+	if !m.verifyReply(ctx, result) || len(m.hits) != 2 {
+		t.Fatal(result)
+	}
+	r.designate("", []instructionRef{guideRef})
+	if m.scope.valid() {
+		t.Fatal("restored a now-private hit")
+	}
+	if out := m.call(ctx, "memory_read", `{"match":1}`); out["text"] != nil || out["citation"] != nil {
+		t.Fatal(out)
+	}
+	if m.verifyReply(ctx, object{"citation": m.hits[0]}) {
+		t.Fatal("reused prior citation")
+	}
+	check := func(n int) {
+		t.Helper()
+		out := r.lookup("").call(ctx, "memory_search", `{"query":"phrase"}`)
+		hits, _ := out["matches"].([]memoryHit)
+		if len(hits) != n {
+			t.Fatal(out)
+		}
+		for _, h := range hits {
+			if n == 3 && h.Source == "station" && h.Path == "guide.md" {
+				t.Fatal(h)
+			}
+		}
+	}
+	check(3)
+	r.Sources[0].AllowInstructions = false
+	r.designate("", []instructionRef{guideRef})
+	check(3)
+	r.designate("", nil)
+	check(4)
+	r.designate("", []instructionRef{guideRef})
+	if r.Sources[0].excluded("guide.md") {
+		t.Fatal("denied designation hid ordinary document")
+	}
+	if _, err := r.loadInstructions(ctx, "", []instructionRef{guideRef}); err == nil {
+		t.Fatal("read permission alone granted use")
+	}
+}
+
+func TestInstructionsRestart(t *testing.T) {
+	for _, activity := range []string{"", "dcs"} {
+		t.Run("scope-"+activity, func(t *testing.T) {
+			ctx := t.Context()
+			src := memoryStation(t, "station", "secret-body-marker")
+			src.Activity = activity
+			alias := copyInstructionSource(src)
+			alias.ID = "ordinary"
+			grantInstructions(t, src, activity, guideRef)
+			refs := []instructionRef{guideRef}
+			name := memoryConfig(t, src, &alias)
+			restart := func(allow, selected bool) *memoryRegistry {
+				t.Helper()
+				src.AllowInstructions = allow
+				cfg := object{"sources": []*memorySource{src, &alias}}
+				if activity == "" && selected {
+					cfg["general_instructions"] = refs
+				}
+				raw, err := json.Marshal(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				memoryWrite(t, name, string(raw))
+				r, err := loadMemory(ctx, name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if activity == "dcs" {
+					var declared []instructionRef
+					if selected {
+						declared = refs
+					}
+					if err := r.designateFor("relay:owner", activity, declared); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return r
+			}
+			check := func(r *memoryRegistry, excluded bool) {
+				t.Helper()
+				if r.Sources[0].excluded(guideRef.Path) != excluded || r.Sources[1].excluded(guideRef.Path) {
+					t.Fatal("wrong registration exclusion", excluded)
+				}
+				out := r.lookup(activity).call(ctx, "memory_search", `{"query":"marker"}`)
+				hits, _ := out["matches"].([]memoryHit)
+				if excluded && (len(hits) != 1 || hits[0].source.ID != "ordinary") || !excluded && len(hits) != 2 {
+					t.Fatal(out)
+				}
+			}
+			check(restart(false, true), false)
+			check(restart(true, true), true)
+			src.InstructionTargets = nil
+			noTarget := restart(true, true)
+			check(noTarget, true)
+			if _, err := noTarget.loadInstructions(ctx, activity, refs); err == nil {
+				t.Fatal("removed target granted use")
+			}
+			revoked := restart(false, true)
+			check(revoked, true)
+			if _, err := revoked.loadInstructions(ctx, activity, refs); err == nil {
+				t.Fatal("restored use permission")
+			}
+			check(restart(false, false), false)
+			check(restart(false, true), false)
+		})
+	}
+}
+
+func TestInstructionsDesignationPublication(t *testing.T) {
+	src := memoryStation(t, "station", "never-copy-this-body")
+	grantInstructions(t, src, "dcs", guideRef)
+	r := memoryFixture(t, src)
+	refs := []instructionRef{guideRef}
+	name := r.Path() + designationSuffix
+	for _, owner := range []string{"relay:a", "relay:b"} {
+		if err := r.designateFor(owner, "dcs", refs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(name)
+	if err != nil || strings.Contains(string(data), "never-copy-this-body") || strings.Contains(string(data), "allow_instructions") {
+		t.Fatal("unexpected persisted content", err)
+	}
+	if err := r.designateFor("relay:a", "dcs", nil); err != nil || !r.Sources[0].excluded("guide.md") {
+		t.Fatal("removed shared exclusion", err)
+	}
+	if err := os.Mkdir(r.Path()+".lock", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.designateFor("relay:b", "dcs", nil); err == nil || !r.Sources[0].excluded("guide.md") {
+		t.Fatal("lost exclusion on failed publication")
+	}
+	if err := os.Remove(r.Path() + ".lock"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.designateFor("relay:b", "dcs", nil); err != nil || r.Sources[0].excluded("guide.md") {
+		t.Fatal("last designation retained", err)
+	}
+	if _, err := os.Stat(name); !os.IsNotExist(err) {
+		t.Fatal("retained obsolete file", err)
+	}
+	memoryWrite(t, name, "{")
+	if _, err := loadMemory(t.Context(), r.Path()); err == nil {
+		t.Fatal("ignored malformed designation state")
+	}
+}
+
+func TestInstructionsLesson(t *testing.T) {
+	ctx := t.Context()
+	src := memoryStation(t, "station", "shared-A")
+	instructor, evaluator := guideRef, guideRef
+	instructor.Role = "instructor"
+	evaluator.Role = "evaluator"
+	rubric := instructionRef{Source: "station", Path: "rubric.md", Role: "evaluator"}
+	grantInstructions(t, src, "training", instructor, evaluator, rubric)
+	r := memoryFixture(t, src)
+	s := r.Sources[0]
+	refs := []instructionRef{instructor, evaluator, rubric, instructor}
+	r.designate("training", refs)
+	load := func(ok bool) *instructionSet {
+		t.Helper()
+		set, err := r.loadInstructions(ctx, "training", refs)
+		if (err == nil) != ok || (set != nil) != ok {
+			t.Fatal("partial start or incorrect refusal", err)
+		}
+		return set
+	}
+	advance := func() {
+		memoryGit(t, s.Root, "add", "-A")
+		memoryGit(t, s.Root, "commit", "-qm", "revision")
+		if !s.adopt(memoryGit(t, s.Root, "rev-parse", "HEAD")) {
+			t.Fatal("cannot advance")
+		}
+	}
+	load(false)
+	memoryWrite(t, filepath.Join(s.Root, "rubric.md"), "private rubric")
+	advance()
+	type lessonInput struct {
+		lesson, device string
+		attempt        int
+	}
+	var previous lessonInput
+	var active *instructionSet
+	enter := func(input lessonInput) *instructionSet {
+		t.Helper()
+		if input.lesson != previous.lesson {
+			active.retire()
+			active = load(true)
+		}
+		previous = input
+		if !active.verify(ctx) {
+			t.Fatal("lost lesson", input)
+		}
+		return active
+	}
+	a := enter(lessonInput{"one", "desktop", 1})
+	if strings.Contains(a.compose("instructor", ""), "private") || !strings.Contains(a.text["evaluator"], "private") || strings.Count(a.text["instructor"], "shared-A") != 1 {
+		t.Fatal(a.text)
+	}
+	if err := os.Remove(filepath.Join(s.Root, "rubric.md")); err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, filepath.Join(s.Root, "guide.md"), "shared-B")
+	advance()
+	load(false)
+	for _, input := range []lessonInput{{"one", "desktop", 2}, {"one", "headset", 2}} {
+		set := enter(input)
+		for _, role := range []string{"instructor", "evaluator"} {
+			request := set.compose(role, "base")
+			if set != a || strings.Count(request, "shared-A") != 1 || strings.Contains(request, "shared-B") || strings.Contains(request, "private rubric") != (role == "evaluator") {
+				t.Fatal(input, role, request)
+			}
+		}
+	}
+	memoryWrite(t, filepath.Join(s.Root, "rubric.md"), "restored")
+	memoryWrite(t, filepath.Join(s.Root, "guide.md"), "shared-C")
+	advance()
+	if !strings.Contains(enter(lessonInput{"two", "headset", 1}).text["instructor"], "shared-C") || a.valid() {
+		t.Fatal("did not load C")
+	}
+	r.Limits.Output = 3
+	load(false)
+	r.designate("training", []instructionRef{evaluator})
+	if !s.excluded("guide.md") || s.excluded("rubric.md") {
+		t.Fatal("role exclusion")
+	}
+	r.designate("training", nil)
+	if s.excluded("guide.md") {
+		t.Fatal("last role removed")
+	}
+}
+
+func TestInstructionsRejectPrimaryAlias(t *testing.T) {
+	src := primaryFixture(t)
+	alias := &memorySource{SourceRef: &sources.SourceRef{ID: "station", Root: src.Root, Kind: "git", Branch: src.Branch}}
+	grantInstructions(t, alias, "", guideRef)
+	r := memoryFixture(t, src, alias)
+	r.designate("", []instructionRef{guideRef})
+	if _, err := r.loadInstructions(t.Context(), "", []instructionRef{guideRef}); err == nil || r.Sources[1].excluded(guideRef.Path) {
+		t.Fatal("Primary alias accepted")
+	}
+	r.GeneralInstructions = []instructionRef{guideRef}
+	if r.permitsVersion(&instructionSet{refs: []instructionRef{guideRef}}) {
+		t.Fatal("observed Primary alias allowed")
+	}
+}
+
+func TestInstructionsRegistrationAndRenewal(t *testing.T) {
+	ctx := t.Context()
+	src := memoryStation(t, guideRef.Source, "revision-A")
+	name := memoryConfig(t, src)
+	target := strings.TrimSpace(sourceCommand(t, name, true, "", "instruction-target", src.ID, guideRef.Path, guideRef.Role))
+	src.AllowInstructions = true
+	src.InstructionTargets = []string{target}
+	r := memoryFixture(t, src)
+	s := r.Sources[0]
+	refs := []instructionRef{guideRef}
+	r.GeneralInstructions = refs
+	service := &voiceService{ctx: ctx, memory: r}
+	if !service.ensureGeneralInstructions() {
+		t.Fatal("host registration rejected")
+	}
+	original := service.guidance
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if original.verify(cancelled) || !original.valid() {
+		t.Error("request cancellation retired an authorized conversation")
+	}
+	a := original.pins[s].revision
+	for _, change := range []string{"unrelated", "revision-B"} {
+		path := "guide.md"
+		if change == "unrelated" {
+			path = "lesson.md"
+		}
+		memoryWrite(t, filepath.Join(s.Root, path), change)
+		memoryGit(t, s.Root, "add", path)
+		memoryGit(t, s.Root, "commit", "-qm", change)
+		pending, err := r.loadInstructions(ctx, "", refs)
+		if err != nil || !strings.Contains(pending.text["assistant"], "revision-A") {
+			t.Fatal("external edit became visible", err)
+		}
+		if !s.adopt(memoryGit(t, s.Root, "rev-parse", "HEAD")) {
+			t.Fatal("sync")
+		}
+		if !service.ensureGeneralInstructions() || service.guidance != original || original.pins[s].revision != a {
+			t.Fatal("device handoff replaced scope")
+		}
+	}
+	if !strings.Contains(original.compose("assistant", "policy"), "revision-A") {
+		t.Fatal("lost original guide")
+	}
+	service.transitionConversation(renewConversation)
+	if original.valid() || !service.ensureGeneralInstructions() || !strings.Contains(service.guidance.text["assistant"], "revision-B") {
+		t.Fatal("wrong conversation boundary")
+	}
+	for _, change := range []func(*memorySource){
+		func(s *memorySource) { s.Disabled = true },
+		func(s *memorySource) { s.AllowInstructions = false },
+		func(s *memorySource) { s.Branch = "other" },
+		func(s *memorySource) { s.Activity = "other" },
+		func(s *memorySource) { s.Kind = "primary" },
+	} {
+		changed := copyInstructionSource(s)
+		change(&changed)
+		r.Sources[0] = &changed
+		if _, err := r.loadInstructions(ctx, "", refs); err == nil {
+			t.Fatal("changed target authorized")
+		}
+		r.Sources[0] = s
+	}
+	if set, err := r.loadInstructions(ctx, "", nil); set != nil || err != nil {
+		t.Fatal("unselected guide")
+	}
+	if set, err := r.loadInstructions(ctx, "", append(refs, instructionRef{Source: s.ID, Path: "lesson.md", Role: "assistant"})); set != nil || err == nil {
+		t.Fatal("loaded unapproved sibling")
+	}
+}
+
+func TestInstructionsWithdrawal(t *testing.T) {
+	ctx := t.Context()
+	src := memoryStation(t, guideRef.Source, "guide")
+	grantInstructions(t, src, "dcs", guideRef)
+	r := memoryFixture(t, src)
+	refs := []instructionRef{guideRef}
+	r.designate("dcs", refs)
+	set, err := r.loadInstructions(ctx, "dcs", refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := &voiceService{ctx: ctx, memory: r, guidance: set}
+	service.activities.selection.Start("dcs", activityCoreBinding{logicalID: "test", enrollment: make(chan struct{})})
+	service.shared.Open()
+	service.transitionConversation(renewConversation)
+	if service.guidance != set || service.activities.selection.ID != "dcs" || !set.valid() {
+		t.Fatal("DCS renewed with conversation")
+	}
+	opCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	op := &voiceOperation{ctx: opCtx, cancel: cancel, realTimers: map[string]*time.Timer{"independent": timer}}
+	service.operation = op
+	r.Sources[0].AllowInstructions = false
+	service.refreshInstructions()
+	if service.operation != op || opCtx.Err() != nil || !timer.Stop() {
+		t.Error("guidance withdrawal stopped voice or elapsed timer")
+	}
+	ended := service.activities.selection.Revision
+	service.refreshInstructions()
+	if service.guidance != nil || set.valid() || service.activities.selection.ID != "" || service.activities.selection.Revision != ended || !r.Sources[0].excluded("guide.md") {
+		t.Fatal("withdrawal did not end exactly once")
+	}
+	r.Sources[0].AllowInstructions = true
+	if set.valid() {
+		t.Fatal("restored a retired scope")
+	}
+}
+
+type withdrawnPairing struct {
+	net.Conn
+	protectedAttachment
+	checks int
+}
+
+func (c *withdrawnPairing) PairingRevoked() bool { c.checks++; return c.checks > 1 }
+
+func TestInstructionsLostRelay(t *testing.T) {
+	ch := make(chan struct{})
+	conn := &withdrawnPairing{}
+	state := newCoreRelayState("owner", nil)
+	state.publish("source", 0)
+	relay := &attachedCoreRelay{state: state, binding: activityCoreBinding{ch, "owner"}, definition: activityDefinition{id: "dcs", refs: []instructionRef{guideRef}}}
+	peer := &voiceAttachment{conn: conn, attachment: &attachment{hello: true}, capabilityEnrollment: capabilityEnrollment{revoked: ch}, coreRelay: relay}
+	s := &voiceService{ctx: t.Context(), peers: map[*voiceAttachment]struct{}{peer: {}}}
+	if status := s.applyActivity(peer, object{"op": "start", "activity": "dcs"}); status != "unavailable" || s.activities.selection.ID != "" || s.activities.selection.Revision != 0 || conn.checks < 2 {
+		t.Fatal(status, conn.checks, s.activities.selection)
+	}
+}
+
+func TestInstructionsUnrelatedReload(t *testing.T) {
+	src := memoryStation(t, "station", "old")
+	grantInstructions(t, src, "dcs", guideRef)
+	r := memoryFixture(t, src)
+	old, err := r.loadInstructions(t.Context(), "dcs", []instructionRef{guideRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &voiceService{ctx: t.Context(), memory: r, guidance: old}
+	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	raw, err := json.Marshal(object{"sources": []*memorySource{src}, "revision": "unrelated"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, r.Path(), string(raw))
+	if s.beginProviderWrite(providerAction{providerActionID: providerActionID{kind: providerCreate}}) {
+		t.Fatal("stale write allowed")
+	}
+	next, err := reloadMemory(t.Context(), r.Path(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := &memoryScope{activity: "dcs", guidance: old, registry: r}
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	op := &voiceOperation{ctx: ctx, cancel: cancel, memoryContext: scope, realTimers: map[string]*time.Timer{"elapsed": timer}}
+	s.operation, s.memoryScope = op, scope
+	s.installMemoryRegistry(next)
+	if s.operation != op || !timer.Stop() || !scope.expired.Load() {
+		t.Fatal("reload stopped voice or reused stale delivery")
+	}
+	if s.activities.selection.ID != "dcs" || s.guidance == nil || !s.guidance.valid() || s.guidance.pins[next.Sources[0]].revision != old.pins[r.Sources[0]].revision {
+		t.Fatal("unrelated change ended activity")
+	}
+}
+
+func TestInstructionsWithdrawalDuringPublicationFailure(t *testing.T) {
+	src := memoryStation(t, "station", "guide")
+	grantInstructions(t, src, "dcs", guideRef)
+	other := copyInstructionSource(src)
+	other.ID = "second"
+	otherRef := instructionRef{Source: "second", Path: "guide.md", Role: "assistant"}
+	grantInstructions(t, &other, "dcs", otherRef)
+	r := memoryFixture(t, src, &other)
+	set, err := r.loadInstructions(t.Context(), "dcs", []instructionRef{guideRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := newCoreRelayState("fixture", nil)
+	state.publish("instance", 0)
+	ch := make(chan struct{})
+	relay := &attachedCoreRelay{state: state, binding: activityCoreBinding{ch, "second"}, definition: activityDefinition{id: "dcs", refs: []instructionRef{otherRef}}}
+	peer := &voiceAttachment{attachment: &attachment{hello: true, send: func(object) error { return nil }}, capabilityEnrollment: capabilityEnrollment{revoked: ch}, coreRelay: relay}
+	s := &voiceService{ctx: t.Context(), memory: r, guidance: set, peers: map[*voiceAttachment]struct{}{peer: {}}}
+	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	if err := os.Mkdir(r.Path()+".lock", 0700); err != nil {
+		t.Fatal(err)
+	}
+	r.Sources[0].AllowInstructions = false
+	s.refreshInstructions()
+	if r.current() || s.guidance != nil || s.activities.selection.ID != "" || !set.retired.Load() {
+		t.Fatal("publication failure masked withdrawal")
+	}
+	if err := os.Remove(r.Path() + ".lock"); err != nil {
+		t.Fatal(err)
+	}
+	s.memory, err = reloadMemory(t.Context(), r.Path(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.refreshInstructions()
+	if s.guidance != nil || s.activities.selection.ID != "" {
+		t.Fatal("regrant resumed withdrawn activity")
+	}
+}
+
+func TestInstructionsGeneralRoundTrip(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	src := memoryStation(t, "station", "first-version")
+	grantInstructions(t, src, "", guideRef)
+	r := memoryFixture(t, src)
+	r.GeneralInstructions = []instructionRef{guideRef}
+	timer := time.NewTimer(time.Hour)
+	defer timer.Stop()
+	op := &voiceOperation{ctx: ctx, cancel: cancel, realTimers: map[string]*time.Timer{"elapsed": timer}}
+	s := &voiceService{ctx: ctx, memory: r, operation: op}
+	if !s.ensureGeneralInstructions() {
+		t.Fatal("initial admission")
+	}
+	a := s.guidance
+	memoryWrite(t, filepath.Join(src.Root, "guide.md"), "next-version")
+	memoryGit(t, src.Root, "commit", "-qam", "sync")
+	if !r.Sources[0].adopt(memoryGit(t, src.Root, "rev-parse", "HEAD")) {
+		t.Fatal("sync")
+	}
+	s.shared.Open()
+	s.config.mode = "general"
+	scope := &memoryScope{registry: r, guidance: a}
+	s.recordExchange(object{"type": "transcript", "final": true, "speaker": "pilot", "text": "question"}, nil, 1)
+	s.recordExchange(object{"type": "transcript", "final": true, "speaker": "rio", "text": "answer"}, s.completedMemory(scope), 1)
+	p := &voiceAttachment{attachment: &attachment{shared: true}, epoch: &deliveryEpoch{}}
+	s.current = p
+	s.generation = &generation{origin: p, epoch: p.epoch, token: 1, stop: func() {}}
+	s.replaceInstructions(&instructionSet{activity: "dcs"})
+	s.providerWriteFailed(providerWriteFailure{id: providerActionID{kind: providerCreate, turn: 1}, unsent: true, expiredAdmission: a})
+	if s.generation != nil || !s.guidance.valid() {
+		t.Fatal("stale write settled wrong generation")
+	}
+	if a.valid() || s.operation != op || !timer.Stop() {
+		t.Error("outgoing send or timer")
+	}
+	s.replaceInstructions(nil)
+	if !s.ensureGeneralInstructions() || !strings.Contains(s.guidance.compose("assistant", ""), "first-version") {
+		t.Fatal("reloaded before new conversation")
+	}
+	restored := s.workingHistory(&voiceOperation{origin: p, sharedID: s.shared.ID()})
+	if !strings.Contains(restored.text, "answer") || !strings.Contains(restored.text, "question") || a.valid() {
+		t.Fatal("history or delayed write", restored.text)
+	}
+}
+
+func TestInstructionsSupervisedOwner(t *testing.T) {
+	src := memoryStation(t, "station", "guide")
+	grantInstructions(t, src, "dcs", guideRef)
+	r := memoryFixture(t, src)
+	for _, refs := range [][]instructionRef{{guideRef}, nil} {
+		conn := newSupervisedRelayConn(t.Context(), nil)
+		id, _, revoked, _, _ := conn.ClaimCoreRelay()
+		state := newCoreRelayState("fixture", nil)
+		state.publish("instance", 0)
+		relay := &attachedCoreRelay{state: state, binding: activityCoreBinding{revoked, id}, definition: activityDefinition{id: "dcs", refs: refs}}
+		p := &voiceAttachment{conn: conn, attachment: &attachment{hello: true}, capabilityEnrollment: capabilityEnrollment{revoked: revoked}, coreRelay: relay}
+		s := &voiceService{memory: r, peers: map[*voiceAttachment]struct{}{p: {}}}
+		s.refreshInstructions()
+		var err error
+		r, err = loadMemory(t.Context(), r.Path())
+		if err != nil || r.Sources[0].excluded("guide.md") != (len(refs) > 0) {
+			t.Fatal("wrong exclusion after supervised restart", err)
+		}
+	}
+}
+
+func TestInstructionsEmptyAdmission(t *testing.T) {
+	s := &voiceService{ctx: t.Context()}
+	if pins := s.memory.snapshot(t.Context(), ""); len(pins) != 0 {
+		t.Fatal("unconfigured Memory returned sources")
+	}
+	if !s.ensureGeneralInstructions() {
+		t.Fatal("empty admission rejected")
+	}
+	s.memory = memoryBindings(&sources.Registry{GeneralInstructions: []instructionRef{guideRef}})
+	s.refreshInstructions()
+	if !s.ensureGeneralInstructions() || s.guidance != nil {
+		t.Fatal("reloaded during conversation")
+	}
+	s.transitionConversation(renewConversation)
+	if s.ensureGeneralInstructions() {
+		t.Fatal("new conversation skipped required reference")
+	}
+}
+
+// MarshalJSON runs after admission, inside the intervening tool-result write.
+type revokeDuringReply struct{ set *instructionSet }
+
+func (r revokeDuringReply) MarshalJSON() ([]byte, error) {
+	r.set.retire()
+	return []byte("true"), nil
+}
+
+type guideResultRoute struct{ genericInteractionRoute }
+
+func (guideResultRoute) resultScope(calls.Call) turnResultScope               { return scopedActionResult }
+func (guideResultRoute) canContinue(object, uint8) bool                       { return false }
+func (guideResultRoute) prepareResult(_ calls.Call, o object) (object, error) { return o, nil }
+func (guideResultRoute) claimResult() bool                                    { return true }
+func (guideResultRoute) discardResultHistory(calls.Call) bool                 { return true }
+
+func TestInstructionsResultAndSessionRetirement(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, remote := instructionSocket(t, ctx)
+	p := &realtimeProvider{conn: client, grok: true}
+	r := memoryFixture(t, memoryStation(t, "station", "guide"))
+	set := &instructionSet{activity: "dcs", text: map[string]string{"assistant": "outgoing-guide"}}
+	scope := &memoryScope{registry: r, guidance: set}
+	action := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: &providerDispatch{},
+		route: guideResultRoute{genericInteractionRoute{ctx: ctx, revision: "registered"}}, tool: &calls.Call{}, toolResult: object{"value": revokeDuringReply{set}},
+		memory: &memoryTurn{ctx: ctx, scope: scope, lookup: &memoryLookup{registry: r}}}
+	if err := p.writeAction(ctx, action); err != errTurnRetired {
+		t.Fatal(err)
+	}
+	op := &voiceOperation{provider: p, writes: make(chan providerAction, 1)}
+	s := &voiceService{ctx: ctx, operation: op, guidance: set}
+	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+	s.withdrawInstructions()
+	if s.operation != op || len(op.writes) != 1 {
+		t.Error("missing session reset")
+		client.CloseNow()
+	} else if err := p.writeAction(ctx, <-op.writes); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"outgoing-guide", ""} {
+		_, data, err := remote.Read(ctx)
+		var frame object
+		if err != nil || json.Unmarshal(data, &frame) != nil || frame["type"] != "session.update" {
+			t.Fatal(err, string(data))
+		}
+		text := frame["session"].(object)["instructions"].(string)
+		if want == "" && text != "" || !strings.Contains(text, want) {
+			t.Fatal(text)
+		}
+	}
+}
+
+func TestInstructionsRevisionLostDuringCleanup(t *testing.T) {
+	for _, kind := range []string{"response", "clock", "rio"} {
+		t.Run(kind, func(t *testing.T) { checkRevisionLostDuringCleanup(t, kind) })
+	}
+}
+
+func checkRevisionLostDuringCleanup(t *testing.T, kind string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	src := memoryStation(t, "station", "old-guide")
+	grantInstructions(t, src, "", guideRef)
+	r := memoryFixture(t, src)
+	set, err := r.loadInstructions(ctx, "", []instructionRef{guideRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, remote := instructionSocket(t, ctx)
+	p := &realtimeProvider{conn: client, memoryOutputs: []string{"old-output"}}
+	p.memoryHistoryPending.Store(true)
+	scope := &memoryScope{registry: r, guidance: set}
+	a := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: &providerDispatch{}, memory: &memoryTurn{ctx: ctx, scope: scope, lookup: &memoryLookup{registry: r}}}
+	reply := &realtimeToolReply{callID: "test", output: object{"result": "ok"}}
+	switch kind {
+	case "clock":
+		a.clockResult = reply
+	case "rio":
+		a.rioResult = reply
+		a.memorySequence = 2
+	}
+	done := make(chan error, 1)
+	go func() { done <- p.writeAction(ctx, a) }()
+	_, data, err := remote.Read(ctx)
+	if err != nil || !strings.Contains(string(data), "conversation.item.delete") {
+		t.Fatal(err, string(data))
+	}
+	defer hideCommit(t, src.Root)()
+	p.dcsEditing.Load().ack <- struct{}{}
+	want := error(context.Canceled)
+	if kind != "response" {
+		want = errTurnRetired
+	}
+	if err := awaitTestValue(t, ctx, done); err != want || set.valid() {
+		t.Fatal("sent unavailable guide", err)
+	}
+	client.CloseNow()
+	if _, data, err := remote.Read(ctx); err == nil {
+		t.Fatal("unexpected output", string(data))
+	}
+}
+
+func instructionSocket(t *testing.T, ctx context.Context) (*websocket.Conn, *websocket.Conn) {
+	t.Helper()
+	accepted := make(chan *websocket.Conn, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		accepted <- ws
+	}))
+	defer server.Close()
+	client, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := <-accepted
+	t.Cleanup(func() { client.CloseNow(); remote.CloseNow() })
+	return client, remote
+}
+func TestInstructionsGrokContinuation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	client, remote := instructionSocket(t, ctx)
+	p := &realtimeProvider{grok: true, conn: client}
+	reg := memoryFixture(t, memoryStation(t, "station", "guide"))
+	set := &instructionSet{text: map[string]string{"assistant": "only-before-revocation"}}
+	scope := &memoryScope{guidance: set, registry: reg}
+	action := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: &providerDispatch{},
+		memory:        &memoryTurn{ctx: ctx, scope: scope, lookup: &memoryLookup{registry: reg, timeLeft: time.Second}},
+		memoryEnabled: true, memorySequence: 2, rioResult: &realtimeToolReply{callID: "lookup", output: object{"partial": revokeDuringReply{set}}}}
+	err := p.writeAction(ctx, action)
+	client.CloseNow()
+	var frames []string
+	for {
+		_, data, readErr := remote.Read(ctx)
+		if readErr != nil {
+			break
+		}
+		var frame object
+		if json.Unmarshal(data, &frame) != nil {
+			t.Fatal("invalid frame")
+		}
+		frames = append(frames, frame["type"].(string))
+	}
+	if err != errTurnRetired || !slices.Equal(frames, []string{"session.update"}) {
+		t.Fatal(err, frames)
+	}
+}
+
+func TestInstructionsRoleRequests(t *testing.T) {
+	set := &instructionSet{text: map[string]string{"assistant": "\nshared guide", "evaluator": "\nprivate criterion"}}
+	turn := &dcsTurn{guidance: set, catalog: &publicationTurn{registered: true, definitionRevision: "fixture", instructions: "base", tools: []object{{"name": "existing"}}}}
+	turn.relayTools = turn.catalog.tools
+	for _, follow := range []bool{false, true} {
+		create := realtimeCreate{route: turn, dcsFirst: !follow, followup: follow}
+		a := providerAction{route: turn}
+		for range 2 {
+			d := create.definition(a)
+			if d.Instructions != "base\nshared guide" || !follow && len(d.Tools) != 1 {
+				t.Fatal(d)
+			}
+		}
+	}
+	if set.compose("evaluator", "grade") != "grade\nprivate criterion" {
+		t.Fatal("role leakage")
+	}
+	set.retire()
+	if (providerAction{route: turn}).memoryValid() {
+		t.Fatal("late role result accepted")
+	}
+}

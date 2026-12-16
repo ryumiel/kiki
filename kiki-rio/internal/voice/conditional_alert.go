@@ -37,6 +37,7 @@ func legacyConditionPublication(m object) bool {
 }
 
 type conditionSession struct {
+	selected  *providerDispatch
 	binding   activityCoreBinding
 	revision  uint64
 	scope     conditions.Scope
@@ -53,6 +54,7 @@ func (s *voiceService) syncConditions() {
 	if op == nil {
 		return
 	}
+	s.settleClaimedCondition()
 	selection := s.activities.selection
 	c := op.watches
 	if c != nil && (selection.Core != c.binding || selection.Revision != c.revision || selection.ID != c.scope.Activity) {
