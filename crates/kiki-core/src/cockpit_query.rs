@@ -1,7 +1,7 @@
 //! Bounded interpretation of one qualified cockpit observation. No control writes.
 use crate::{
     cockpit_metadata::{CockpitCatalog, CockpitControl, Interpretation},
-    gauges::GaugeSnapshot,
+    gauges::{GaugeSnapshot, ReconstructedOutput},
     mission_context::QueryResult,
 };
 use serde_json::{json, Value};
@@ -149,12 +149,69 @@ pub fn evaluate_qualified(
     expired
 }
 
+/// Identifies reportable outputs without including their changing values.
+pub fn qualified_output_keys<'a>(
+    catalog: &'a CockpitCatalog,
+    gauges: &GaugeSnapshot,
+) -> Vec<(&'a str, usize)> {
+    if !qualified(gauges) || gauges.outputs.is_empty() {
+        return Vec::new();
+    }
+    let mut outputs = std::collections::HashMap::new();
+    for output in &gauges.outputs {
+        outputs
+            .entry((output.identifier.as_str(), output.output_index))
+            .or_insert(output);
+    }
+    catalog
+        .controls()
+        .filter_map(|control| {
+            let index = control.output_index?;
+            let output = outputs.get(&(control.id.as_str(), index))?;
+            reportable(control, output).then_some((control.id.as_str(), index))
+        })
+        .collect()
+}
+
 fn qualified(gauges: &GaugeSnapshot) -> bool {
     gauges.unavailable_reason.is_none()
         && gauges
             .source
             .as_ref()
             .is_some_and(|s| s.exporter_matches && s.aircraft_matches)
+}
+
+fn registered_estimate(output: &ReconstructedOutput) -> bool {
+    matches!(
+        (output.status.as_str(), output.role_status.as_str()),
+        ("empirical-display-estimate", "empirical-registered")
+            | ("source-model-display-estimate", "source-model-registered")
+    )
+}
+
+// This is shared by projection and proof: raw protocol values never qualify.
+fn reportable(control: &CockpitControl, output: &ReconstructedOutput) -> bool {
+    if !(output.status.starts_with("source-derived-")
+        && output.status != "source-derived-awaiting-live")
+        && !registered_estimate(output)
+    {
+        return false;
+    }
+    match control.interpretation {
+        Interpretation::Number => {
+            output.units == control.unit && output.reading.is_some_and(f64::is_finite)
+        }
+        Interpretation::Boolean => matches!(
+            output.categorical_state.as_deref(),
+            Some("lamp_lit" | "lamp_unlit")
+        ),
+        Interpretation::Enum => output
+            .categorical_state
+            .as_ref()
+            .is_some_and(|s| control.enum_labels.iter().any(|label| &label.label == s)),
+        Interpretation::Text => output.categorical_state.is_some(),
+        Interpretation::None => false,
+    }
 }
 
 fn reading(
@@ -174,49 +231,20 @@ fn reading(
             .find(|o| o.identifier == control.id && Some(o.output_index) == control.output_index)
         {
             quality = "unavailable";
-            // Only the reconstructor's reviewed physical/categorical projection is
-            // eligible. Its diagnostics (raw/fraction/draw argument) are not values.
-            let registered_estimate = matches!(
-                (output.status.as_str(), output.role_status.as_str()),
-                ("empirical-display-estimate", "empirical-registered")
-                    | ("source-model-display-estimate", "source-model-registered")
-            );
-            if (output.status.starts_with("source-derived-")
-                && output.status != "source-derived-awaiting-live")
-                || registered_estimate
-            {
+            if reportable(control, output) {
                 value = match control.interpretation {
-                    Interpretation::Number if output.units == control.unit => output
-                        .reading
-                        .filter(|v| v.is_finite())
-                        .map_or(Value::Null, |v| json!(v)),
-                    Interpretation::Boolean => output
-                        .categorical_state
-                        .as_deref()
-                        .and_then(|s| match s {
-                            "lamp_lit" => Some(true),
-                            "lamp_unlit" => Some(false),
-                            _ => None,
-                        })
-                        .map_or(Value::Null, |v| json!(v)),
-                    Interpretation::Enum => output
-                        .categorical_state
-                        .as_ref()
-                        .filter(|s| control.enum_labels.iter().any(|label| &label.label == *s))
-                        .map_or(Value::Null, |v| json!(v)),
-                    Interpretation::Text => output
-                        .categorical_state
-                        .as_ref()
-                        .map_or(Value::Null, |v| json!(v)),
-                    _ => Value::Null,
+                    Interpretation::Number => json!(output.reading),
+                    Interpretation::Boolean => {
+                        json!(output.categorical_state.as_deref() == Some("lamp_lit"))
+                    }
+                    Interpretation::Enum | Interpretation::Text => json!(output.categorical_state),
+                    Interpretation::None => Value::Null,
                 };
-                if !value.is_null() {
-                    quality = "available";
-                    if registered_estimate {
-                        let qualification = "Registered display estimates use reviewed mappings; current display validity and physical accuracy are not established.";
-                        if !limitations.iter().any(|item| item == qualification) {
-                            limitations.push(qualification.into());
-                        }
+                quality = "available";
+                if registered_estimate(output) {
+                    let qualification = "Registered display estimates use reviewed mappings; current display validity and physical accuracy are not established.";
+                    if !limitations.iter().any(|item| item == qualification) {
+                        limitations.push(qualification.into());
                     }
                 }
             }
@@ -382,6 +410,31 @@ mod tests {
         g.outputs[0].reading = Some(f64::NAN);
         assert!(run(vec![rpm], select, &g, true).data.unwrap()["readings"][0]["value"].is_null());
     }
+    #[test]
+    fn proof_uses_same_first_duplicate_output_as_projection() {
+        let catalog = CockpitCatalog::new(
+            "F-14B".into(),
+            "profile".into(),
+            vec![control("LAMP", Interpretation::Boolean)],
+        )
+        .unwrap();
+        let mut gauges = gauges();
+        let valid = gauges.outputs[0].clone();
+        gauges.outputs[0].categorical_state = None;
+        gauges.outputs.push(valid);
+        assert!(qualified_output_keys(&catalog, &gauges).is_empty());
+        assert!(
+            reading(catalog.controls().next().unwrap(), &gauges, &mut Vec::new())["value"]
+                .is_null()
+        );
+        gauges.outputs.swap(0, 1);
+        assert_eq!(qualified_output_keys(&catalog, &gauges), vec![("LAMP", 0)]);
+        assert_eq!(
+            reading(catalog.controls().next().unwrap(), &gauges, &mut Vec::new())["value"],
+            true
+        );
+    }
+
     #[test]
     fn expiry_requires_a_selected_bounded_interpreted_reading() {
         let probe = |rows: Vec<CockpitControl>, select: Value, gauges: &GaugeSnapshot| {

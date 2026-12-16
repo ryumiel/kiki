@@ -2171,10 +2171,31 @@ mod tests {
         let (page, evidence) = query_context_qualified(&model, mismatch);
         assert_eq!(page.error.as_deref(), Some("profile_changed"));
         assert!(!evidence.expired);
-        let output = &mut model.snapshot_v2.gauges.outputs[0];
-        let value = output.categorical_state.take();
+        let stable = model.context_snapshot().observation_validity;
+        let original_gauges = model.snapshot_v2.gauges.clone();
+        let mut moved = original_gauges.clone();
+        moved.outputs[0].categorical_state = Some("lamp_unlit".into());
+        model.project_bios_memory(&Default::default(), moved);
+        let moved_proof = model.context_snapshot().observation_validity;
+        assert_eq!(stable["profile"], moved_proof["profile"]);
+        model.project_bios_memory(&Default::default(), original_gauges);
+        let before_lost = model.context_snapshot().observation_validity;
+        assert_eq!(stable["profile"], before_lost["profile"]);
+        let mut missing = model.snapshot_v2.gauges.clone();
+        missing.outputs[0].categorical_state = None;
+        let restored = model.snapshot_v2.gauges.clone();
+        model.project_bios_memory(&Default::default(), missing.clone());
         assert!(!query_context_qualified(&model, request.clone()).1.expired);
-        model.snapshot_v2.gauges.outputs[0].categorical_state = value;
+        let lost = model.context_snapshot().observation_validity;
+        assert_ne!(before_lost["profile"], lost["profile"]);
+        assert_eq!(before_lost["dcs_bios"], lost["dcs_bios"]);
+        model.project_bios_memory(&Default::default(), restored.clone());
+        let before_cycle = model.context_snapshot().observation_validity;
+        model.project_bios_memory(&Default::default(), missing);
+        model.project_bios_memory(&Default::default(), restored);
+        let after_cycle = model.context_snapshot().observation_validity;
+        assert_ne!(before_cycle["profile"], after_cycle["profile"]);
+        assert_eq!(before_cycle["dcs_bios"], after_cycle["dcs_bios"]);
         model
             .sources
             .get_mut(crate::world_model::SOURCE_DCS_BIOS)
