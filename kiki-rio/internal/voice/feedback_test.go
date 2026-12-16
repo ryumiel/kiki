@@ -1090,6 +1090,7 @@ func TestFeedbackReplacementClarification(t *testing.T) {
 
 func TestFeedbackClarificationScope(t *testing.T) {
 	const original = "Record a problem and synchronize it."
+	const reference = "Record a problem with the second page locally. I will describe the symptom."
 	const question = "What did you observe for your pending problem report?"
 	for _, tc := range []struct {
 		name, answer    string
@@ -1097,6 +1098,7 @@ func TestFeedbackClarificationScope(t *testing.T) {
 	}{
 		{"cancel", "Cancel the report.", false, false},
 		{"new-observation", "Record what I just described locally.", false, true},
+		{"reference", "It was blank.", false, true},
 		{"withdraw-sync", "Blank page. Save locally only.", false, true},
 		{"replace", "Instead, record a different problem locally. Blank page.", false, true},
 		{"unrelated", "What is the weather?", false, false},
@@ -1116,7 +1118,7 @@ func TestFeedbackClarificationScope(t *testing.T) {
 					switch msg {
 					case "Don't synchronize.":
 						item["arguments"] = `{"continue_report":true}`
-					case original:
+					case original, reference:
 						item["arguments"] = "{}"
 					case tc.answer:
 						if !tc.save {
@@ -1152,6 +1154,14 @@ func TestFeedbackClarificationScope(t *testing.T) {
 			if tc.newIntent {
 				key = newConversationID()
 				prior = nil
+			}
+			if tc.name == "reference" {
+				const latest = "Cancel that report. Separately, I opened the home page and then the settings page."
+				send(latest, "ignored", prior...)
+				key = newConversationID()
+				prior = []textMessage{{"user", latest}}
+				send(reference, "needs_observation", prior...)
+				prior = append(prior, textMessage{"user", reference}, textMessage{"assistant", question})
 			}
 			if tc.name == "new-observation" {
 				const latest = "Cancel that report. Separately, the page is blank."
@@ -1289,6 +1299,8 @@ func TestFeedbackClarificationLimits(t *testing.T) {
 				room := maxLine - sentSize() + 1
 				boundary := strings.Repeat("<", room/6) + strings.Repeat("x", room%6)
 
+				// Calibrate and exercise the boundary with identical fresh histories.
+				p = feedbackClient(t, f.ln)
 				key = newConversationID()
 				send(first, "needs_observation")
 				if mode == "grok" {
@@ -1299,6 +1311,7 @@ func TestFeedbackClarificationLimits(t *testing.T) {
 				} else {
 					send(boundary, "too_large")
 				}
+				p = feedbackClient(t, f.ln)
 				key = newConversationID()
 				send(first, "needs_observation")
 				send(strings.Repeat("<", 6000), "too_large")

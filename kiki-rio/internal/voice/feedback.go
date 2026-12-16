@@ -744,8 +744,9 @@ func (s *voiceService) finishFeedbackText(r feedbackTextResult) {
 		return
 	}
 	if observation == "" {
-		// Desktop can reuse the same key for a replacement report.
-		if !continuing {
+		// Drop the replaced request even on the same Desktop key.
+		// A new request can still refer to the preceding observation.
+		if r.clarifying && !continuing {
 			r.prior = nil
 		}
 		session.pendingText = j.intent.id
