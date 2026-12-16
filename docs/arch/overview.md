@@ -1,7 +1,7 @@
 # System Architecture Overview
 
 > **Status:** Living document reflecting current implementation state.
-> **Last Updated:** November 28, 2026
+> **Last Updated:** December 16, 2026
 
 This document describes the high-level architecture of the Naval Aviation Voice Companion for DCS (VR), codename "Kiki".
 
@@ -129,10 +129,9 @@ flowchart TD
 Key invariant: `kiki-core` never depends on `kiki-runtime`. See [ADR-005](../adr/headless-core-composition.md) for rationale.
 
 ```mermaid
-flowchart LR
+flowchart TD
     DCS[DCS World]
 
-    subgraph Local[Local runtime surfaces]
         KDESK["kiki-desktop (Tauri wrapper)"]
         KHEAD["kiki-headless (headless wrapper)"]
         KR["kiki-runtime (supervisor, PTT, audio, bridge)"]
@@ -140,7 +139,6 @@ flowchart LR
         KA["kiki-api (WorldModel, HTTP, SSE)"]
         KS["kiki-speech (local recognition)"]
         KVR["kiki-vr + kiki-vr-compositor (Windows VR overlay path)"]
-    end
 
     INT["Integration (verified Core client)"]
     RIO["kiki-rio (Go voice service)"]
@@ -161,6 +159,7 @@ flowchart LR
     INT <-->|Verified attachment and tool outcomes| KR
     INT <-->|Scoped publication and calls| RIO
     KDESK <-->|Native voice and playback receipts| RIO
+    INT -->|Active v3 TX4 or eligible radio fallback| RIO
     RIO --> XAI
 
     KR --> KVR
@@ -171,27 +170,70 @@ Layout: Configurable 3x3 zone-based placement on a virtual cylinder. See [VR Wid
 
 *`44100` is an optional DCS Lua export channel. The Core connects as a TCP client to a DCS-hosted server; comm/Jester command control over this channel is legacy and not used in current `vaicom_mode`.
 
+### Optional services and data boundaries
+
+The runtime and voice paths in this overview were checked at [571019bf](https://github.com/ryumiel/kiki/tree/571019bf94c52a2b3823b5b04ce40dc7259bd095).
+The arrows show what crosses each boundary.
+
+```mermaid
+flowchart TD
+    XR[Windows OpenXR layer] -->|Stereo pair in shared memory| I[Integration]
+    I -->|Local frames| W[Python worker]
+    W -->|Current observations| I
+    I -->|Read-only focus result| R[Rio]
+    M[Git Memory] -->|Eligible passages| R
+    R -->|Submitted reports| F[Private Feedback Outbox]
+    D[Frontend voice owner] <-->|Signaling and playback reports| R
+    R <-->|Signaling| C[Character service]
+    R -->|Response audio and optional transcript| C
+    C -->|Direct WebRTC audio and video| D
+```
+
+- **[Spatial capture](../ipc/spatial.md)** requires both Windows participants
+  to select the same private session. Pixels stay on the machine. The
+  [protected Integration client](../../crates/kiki-runtime/src/ptt/event_loop/direct/protected.rs)
+  pins a target for the utterance and answers a matching tool call with a
+  bounded semantic observation. With capture off, the HUD still works.
+- **[Character](../ipc/rio-voice-v3.md#character-audio-and-video)** requires a
+  configured publisher and a ready subscription when eligible General audio
+  begins. [Rio](../../kiki-rio/internal/voice/character.go) relays the offer
+  and answer. The device receives media from the publisher and reports playback
+  to Rio. Without a ready subscription, the response stays Voice Only.
+- **[Memory](rio-boundary.md#rio-memory-boundary)** adds no passages without
+  eligible sources. [Rio lookup](../../kiki-rio/internal/voice/memory_lookup.go)
+  matches the registered Activity exactly. Primary recall is currently limited
+  to General. Secondary follows its registration.
+- **[Feedback](rio-boundary.md#feedback-boundary)** from conversation and
+  connected forms goes to [Rio's shared Outbox](../../kiki-rio/internal/voice/feedback.go)
+  outside Memory and its index. The paired Feedback exchange serves originals.
+
+Update these paths with the product changes for
+[Primary across Activities](https://github.com/ryumiel/kiki/issues/1278)
+and [Feedback storage](https://github.com/ryumiel/kiki/issues/1280).
+Likewise, show shared World Model delivery and each consumer when its
+integration ships.
+
 ---
 
 ## Two-Lane Behavior Model
 
-The system uses a **two-lane architecture** to balance reliability with AI capabilities. The **CoreRuntime** (integrated into the Kiki App) handles the Local Lane, while **Rio** handles the AI Lane.
+Integration selects the input path at runtime. A single utterance can use
+both lanes when local recognition requests radio fallback.
 
-| Lane | Purpose | Characteristics |
-|------|---------|-----------------|
-| **Local Lane** | Safety/latency-critical | Deterministic, works offline, hard-realtime |
-| **AI Lane** | Natural dialogue, coaching | Cloud-dependent, best-effort latency |
+| Lane | Processing owner | When it runs |
+|------|------------------|--------------|
+| Local | Runtime capture, Vosk recognition and Core rules | Local PTT sessions can dispatch without a Rio connection. |
+| Conversation | Rio admission, provider session and tool selection | Native voice, direct TX4 or an admitted buffered utterance |
 
-Recognition responsibility is split: local Vosk sessions remain the default path for all PTT slots, while the AI lane augments or takes over only when the local path cannot confidently resolve the utterance.
+The local lane handles the following tasks.
 
-**Local Lane** (Core Library) handles:
 - Checklist triggers and execution
 - On-speed AOA coaching callouts
 - Rate-limited warnings
 - Blocked reason generation
 - Primary structured speech recognition and grammar-based intent extraction via Vosk
 
-**AI Lane** (Rio) handles conversation turns, provider media and tool admission.
+**Conversation lane** (Rio) handles conversation turns, provider media and tool admission.
 Integration interprets simulator context and forwards eligible calls to Core.
 Core validates and executes them. The native Training owner advances its drill
 from accepted results and playback receipts independently of Core.
@@ -287,34 +329,63 @@ Key design decisions:
 
 ## Speech Recognition Pipeline
 
-The speech recognition pipeline handles PTT-driven intent recognition, transforming pilot voice input into structured intents for execution.
+### Integration PTT routing
+
+The [desktop launcher](../../crates/kiki-desktop/src/wiring.rs) selects the
+[Integration startup](../../crates/kiki-runtime/src/application/integration.rs) route.
+It can select managed Rio with audio hardware on Windows, an owned foreground
+service on macOS, or an explicit protected route on either platform.
+[Runtime wiring](../../crates/kiki-runtime/src/wiring.rs) installs direct PTT
+admission and microphone capture for selected inputs. The injected endpoint
+and synthetic edges in the Windows test harness exercise this path only in tests.
 
 ```mermaid
 flowchart TD
-    PRESS[PTT press on TX1, TX2, TX3, or TX4]
-    SETUP["Drain stale chunks; SpeechHandle.press; feed preroll"]
-    STREAM["BridgeClient.start_capture with 24 kHz audio chunks"]
-    VOSK["Vosk speech actor (primary path)"]
-    WS["Optional Audio WS :8080 (non-blocking forwarding)"]
-    RELEASE[PTT release]
-    FINALIZE[SpeechHandle.release]
-    DECIDE{Local result sufficient?}
-    LOCAL[Dispatch intent locally]
-    FALLBACK[rio fallback / AI lane]
-
-    PRESS --> SETUP --> STREAM
-    STREAM --> VOSK
-    STREAM --> WS
-    STREAM --> RELEASE --> FINALIZE --> DECIDE
-    DECIDE -->|Yes| LOCAL
-    DECIDE -->|No or fallback| FALLBACK
+    P[Integration PTT and microphone] --> T{Input route?}
+    T -->|Active v3 TX4| D[Direct TX4 admission]
+    D -->|Accepted| R[Rio voice turn]
+    D -->|Refused| X[Discard input]
+    T -->|Idle TX4 Start eligible| S[Local Start grammar]
+    T -->|Local session| V[Local speech actor and Vosk]
+    V -->|Recognized on release| L[Local dispatch and feedback]
+    V -->|Eligible v3 radio fallback| B[Match buffered audio to press and route]
+    B -->|Peer accepts fallback| R
+    B -->|Playback active or busy| X
 ```
 
-Key design decisions:
-- **Vosk-first for all channels**: All PTT TX slots (TX1/TX2 Radio, TX3 ICS, TX4 System+Agent) route through local Vosk recognition. ICS resolves with Crew grammar, System+Agent with System grammar. Rio is an optional fallback, not required for intent recognition.
-- **Fallback boundary**: WS forwarding to rio is best-effort and non-blocking. The local path remains authoritative when it produces a confident structured result; rio handles low-confidence or fallback sessions.
-- **Decoupled audio capture**: `BridgeClient.start_capture()` spawns the audio producer independently of the WebSocket connection. Audio always flows to the speech actor; WS streaming is toggled via a shared `Arc<Mutex<Option<Sender>>>` without stopping the producer.
-- **Backend factory in core**: `speech::create_default_backend()` creates the recognizer backend using core configuration. The desktop shell never imports backend types directly — this eliminates the layer violation.
+1. **Local session.** Without direct v3, the [press handler](../../crates/kiki-runtime/src/ptt/event_loop/press.rs)
+   starts local recognition for eligible TX1–TX4 presses. The
+   [speech actor](../../crates/kiki-speech/src/actor.rs) consumes microphone
+   samples and finalizes on release or timeout. TX1–TX3 still use local
+   recognition on the direct path. Without Rio, local results still dispatch.
+   Outside direct mode, wiring sends fallback requests through the separate
+   [compatibility sender](../ipc/desktop-rio-audio.md).
+2. **Direct TX4.** The [direct loop](../../crates/kiki-runtime/src/ptt/event_loop/direct.rs)
+   sends a fresh SystemAgent press to a peer with an active operation
+   and input rights, bypassing Vosk. An idle peer that allows Start can
+   use a separate [local recognizer](../../crates/kiki-runtime/src/ptt/event_loop/local_start.rs)
+   for “start conversation” when available.
+   Rio decides admission. During playback a qualified stop report allows
+   interruption and history correction before the new turn.
+3. **Buffered radio.** After failed local recognition, the
+   [fallback router](../../crates/kiki-speech/src/rio_audio_router.rs) can
+   request forwarding. The direct loop matches the released capture and
+   recipient class to the same press and route. It offers buffered PCM only
+   to an available peer. [Rio admission](../../kiki-rio/internal/voice/interruption.go)
+   rejects competing fallback with `busy` during input or playback.
+   Integration discards it without retry. The [playback guard](../ipc/rio-voice-v3.md)
+   lasts beyond `output_done` until completion or retirement.
+
+### Local timing
+
+The [release handler](../../crates/kiki-runtime/src/ptt/event_loop/release.rs)
+measures `[speech::latency]` from release handling through finalization,
+dispatch and the attempts to send subtitle and feedback events. The timer
+stops before confirming any display or sound. Its warning thresholds provide
+no bound on rendering, device playback or a Rio response.
+
+### Local recognition details
+
 - **SpeechHandle actor** (`speech/actor.rs`): Owns live PTT session lifecycle and exposes async `press/release` plus non-blocking bounded audio enqueue for callback-rate ingestion.
 - **Authoritative timeout terminal signaling** (`crates/kiki-speech/src/actor.rs` → `crates/kiki-runtime/src/ptt/event_loop.rs`): When session timeout auto-finalizes, the actor publishes a terminal timeout event (`session_id`, cause, in-process monotonic timestamp). The PTT loop consumes this as the authoritative boundary for immediate timeout overlay/SFX feedback and exactly-once timeout classification.
 - **Configurable speech session timeout** (`crates/kiki-runtime/src/settings.rs`, `crates/kiki-runtime/src/wiring.rs`): Session timeout is settings-backed (`speech_session_timeout_secs`) with default `20`, min `5`, max `120`, applied during `SpeechHandle` construction.
