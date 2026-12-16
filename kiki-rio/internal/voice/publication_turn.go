@@ -10,24 +10,25 @@ import (
 	"strings"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
+	"github.com/ryumiel/kiki/kiki-rio/internal/conditions"
 )
 
 // The owner builds the catalog before committing input. Provider readers and
 // writers only consult this immutable snapshot, including for Grok's automatic
 // response to a commit.
 type publicationTurn struct {
-	generalActivity      bool
-	contextAvailable     bool
-	moduleOwnsConditions bool
-	moduleOwnsNotes      bool
-	revision             uint64
-	core                 *attachedCoreRelay
-	publication          uint64
-	byName               map[string]*publishedTool
-	tools                []object
-	instructions         string
-	definitionRevision   string
-	registered           bool
+	generalActivity    bool
+	contextAvailable   bool
+	allowConditions    bool
+	moduleOwnsNotes    bool
+	revision           uint64
+	core               *attachedCoreRelay
+	publication        uint64
+	byName             map[string]*publishedTool
+	tools              []object
+	instructions       string
+	definitionRevision string
+	registered         bool
 }
 
 type publishedTool struct {
@@ -82,7 +83,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *re
 	for _, tool := range s.config.integration.Notes {
 		noteNames[tool["name"].(string)] = true
 	}
-	for _, tool := range slices.Concat(realTimerTools, s.config.integration.Conditions, s.config.integration.Notes) {
+	for _, tool := range slices.Concat(realTimerTools, conditions.Tools, s.config.integration.Notes) {
 		used[tool["name"].(string)] = true
 	}
 	for _, name := range s.config.turnPolicy.ReservedToolNames {
@@ -91,7 +92,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *re
 	add := func(d object, device *capabilityPublication, module, readContinuation bool) string {
 		tool := maps.Clone(d["tool"].(object))
 		name := tool["name"].(string)
-		for n := 1; used[name] && !(module && noteNames[name] && name == tool["name"]); n++ {
+		for n := 1; memoryName(name) || used[name] && !(module && noteNames[name] && name == tool["name"]); n++ {
 			name = "provider_tool_" + strconv.Itoa(n)
 		}
 		used[name] = true
@@ -114,7 +115,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *re
 				break
 			}
 			catalog.contextAvailable = core.available
-			catalog.moduleOwnsConditions = slices.Contains(peer.activityFeatures, coreRelayNoticeFeature)
+			catalog.allowConditions = core.conditionDefinition != nil && core.available && p.activityAccess() && p.capabilityEnrollment.active()
 			catalog.moduleOwnsNotes = core.ownsFlightRecords
 			catalog.core, catalog.publication = core, core.state.current.id
 			if !catalog.registered {

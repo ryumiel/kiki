@@ -1,6 +1,6 @@
 # Manage Rio sources
 
-Use the [Rio host command](../../kiki-rio/internal/voice/memory_manage.go)
+Use the [Rio host command](../../kiki-rio/internal/sources/manage.go)
 to maintain your reference collection without starting an Activity.
 
 ## Registration policy and current CLI

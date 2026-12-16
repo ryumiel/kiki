@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -66,7 +67,7 @@ func TestMaintenanceSelection(t *testing.T) {
 	}
 	s, ref, _ := maintenanceFixture(t)
 	s.pilot = &pilotTurn{generalExchange: 1, published: true, text: "Report an error"}
-	g := &generation{generalExchange: 1, maintenanceRef: ref, feedback: &feedbackAdmission{consumed: true}}
+	g := &generation{generalExchange: 1, maintenanceRef: ref, memory: &memoryTurn{calls: 1}}
 	if s.observeGeneral(g, observationArgs("error", s.pilot.text, "durable")) != "skipped" || s.maintenance.running != nil {
 		t.Fatal("feedback became a candidate")
 	}
@@ -166,6 +167,7 @@ func TestMaintenanceActivity(t *testing.T) {
 func TestMaintenanceLateWork(t *testing.T) {
 	for _, kind := range []string{"correct", "forget", "revoke", "end"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
 			s, ref, checkout := maintenanceFixture(t)
 			entered, release := make(chan struct{}), make(chan struct{})
 			ref.source.primary.checkpoint = func(step string) {
@@ -187,7 +189,7 @@ func TestMaintenanceLateWork(t *testing.T) {
 			case "end":
 				cancel()
 			case "revoke":
-				s.memory.retired.Store(true)
+				s.memory.Retire()
 			default:
 				args := correctNote
 				if kind == "forget" {
@@ -210,8 +212,8 @@ func TestMaintenanceLateWork(t *testing.T) {
 func TestMaintenanceOptOut(t *testing.T) {
 	s, ref, _ := maintenanceFixture(t)
 	raw, _ := json.Marshal(object{"sources": s.memory.Sources, "disable_maintenance": true})
-	memoryWrite(t, s.memory.config, string(raw))
-	r, err := loadMemory(t.Context(), s.memory.config)
+	memoryWrite(t, s.memory.Path(), string(raw))
+	r, err := loadMemory(t.Context(), s.memory.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,8 +226,100 @@ func TestMaintenanceOptOut(t *testing.T) {
 	}
 }
 
+// Queue and receipt decisions need a live registration and stable directory
+// identities, but never resolve a branch or read Git objects.
+func maintenancePin(t *testing.T) memoryReference {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, ".git")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	r, err := readRegistrations(memoryConfig(t, &memorySource{SourceRef: &sources.SourceRef{ID: "personal", Root: root, Kind: "primary", Branch: "main", Permission: "read_write"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := r.Sources[0]
+	p.registry, p.common = r, dir
+	p.identity, err = os.Stat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.checkoutInfo, p.commonInfo = checkoutIdentity(root)
+	p.primary = &primaryStore{registry: r, identity: p.commonInfo}
+	ref := memoryReference{source: p, branch: p.Branch, repository: "local", revision: "before"}
+	if !ref.valid() || !p.writeBound() {
+		t.Fatal("missing live registration")
+	}
+	return ref
+}
+
+func TestMaintenanceWriteGrant(t *testing.T) {
+	ref := maintenancePin(t)
+	p := ref.source
+	m := p.registry.lookupAt("", memorySnapshot{p: ref})
+	if m.changeJob("op", "first") == nil {
+		t.Fatal("missing initial grant")
+	}
+	p.Permission = "read_only"
+	s := &voiceService{ctx: t.Context(), memory: p.registry}
+	if !ref.valid() || m.changeJob("op", "second") != nil || s.scheduleObservation(ref, observation{Topic: "home", Quote: "Paris"}, nil) {
+		t.Fatal("read-only pin retained write access")
+	}
+}
+
+func TestMaintenanceSnapshotDecisions(t *testing.T) {
+	for _, tc := range []struct {
+		name, revision string
+		replace        bool
+		want           int
+	}{
+		{"confirmed", "expected", false, 2},
+		{"external", "other", false, 1},
+		{"replacement", "expected", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ref := maintenancePin(t)
+			s := &voiceService{ctx: t.Context(), memory: ref.source.registry}
+			m := &s.maintenance
+			t.Cleanup(m.stop)
+			s.resumeMaintenance(ref)
+			m.conflict, m.conflicts = ref, map[string]string{"home": "Paris or Rome?"}
+			m.awaiting, m.recovery = "expected", "job"
+			m.uncertainUntil = time.Now().Add(30 * time.Second)
+			m.pending = s.newBatch(ref, s.ctx, m.uncertainUntil)
+			m.pending.pins = []memoryReference{ref, ref}
+			m.pending.notes = []observation{{Topic: "home", Status: "confirmed"}, {Topic: "park", Status: "new"}}
+			m.pending.general = 2
+			next := ref
+			next.revision = tc.revision
+			if tc.replace {
+				next.repository = "replacement"
+			}
+			s.reconcileSnapshot(next, false)
+			if m.awaiting != "" || m.seenAt != next {
+				t.Fatal("snapshot not reconciled")
+			}
+			if tc.want == 2 {
+				if m.conflict != next || m.conflicts["home"] == "" || m.recovery != "job" {
+					t.Fatal("lost confirmed recovery")
+				}
+			} else if m.recovery != "" || len(m.conflicts) != 0 {
+				t.Fatal("stale conflict or recovery")
+			}
+			if tc.want == 0 {
+				if m.pending != nil {
+					t.Fatal("pending evidence crossed registrations")
+				}
+			} else if m.pending == nil || m.pending.ref != next || len(m.pending.notes) != tc.want || m.pending.notes[tc.want-1].Topic != "park" {
+				t.Fatal("incorrect evidence retained")
+			}
+		})
+	}
+}
+
 func TestMaintenanceDeadline(t *testing.T) {
-	_, ref, _ := maintenanceFixture(t)
+	ref := maintenancePin(t)
 	synctest.Test(t, func(t *testing.T) {
 		s := &voiceService{ctx: t.Context(), memory: ref.source.registry, events: make(chan any, 1)}
 		s.maintenance.seenAt = ref
@@ -273,7 +367,7 @@ func checkObservationTools(t *testing.T, tools []any, clock string) {
 
 func maintenanceVoice(t *testing.T, late, lookup bool) {
 	r, _ := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
 	steps, release := make(chan string, 2), make(chan struct{})
 	private := newPrivateTaskEvents()
 	f := newRealtimeTransportFixture(t, privateTaskFixtureListener, nil, func(cfg *serviceConfig) {
@@ -439,7 +533,7 @@ func maintenanceAnswer(t *testing.T, f *realtimeFixture, p peer, pcm []byte, ans
 
 func TestMaintenanceRegisteredClock(t *testing.T) {
 	r, _ := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
 	f := newRealtimeTransportFixture(t, settingsFixture, nil, func(c *serviceConfig) { c.textModel = fixtureProposal }, realtimeTestTransport{eventDriven: true})
 	p, conversation := basePeer(t, f.ln, baseGeneralFeature, generalFeature, capabilityFeature)
 	p.send(object{"type": capabilityPublish, "context": object{}, "request_id": 20, "capabilities": []object{{"id": deviceClockCapability, "readOnly": true, "tool": deviceClockTool}}})
@@ -485,7 +579,10 @@ func TestMaintenanceRegisteredClock(t *testing.T) {
 
 func TestMaintenanceRecovery(t *testing.T) {
 	for _, checkpoint := range []string{"journaled", "dispatch"} {
-		t.Run(checkpoint, func(t *testing.T) { testMaintenanceRecovery(t, checkpoint) })
+		t.Run(checkpoint, func(t *testing.T) {
+			t.Parallel()
+			testMaintenanceRecovery(t, checkpoint)
+		})
 	}
 }
 func testMaintenanceRecovery(t *testing.T, checkpoint string) {
@@ -522,7 +619,7 @@ func testMaintenanceRecovery(t *testing.T, checkpoint string) {
 	if err := ref.source.advanceRecoveryGeneration(newConversationID()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadMemory(s.ctx, s.memory.config); err != nil {
+	if _, err := loadMemory(s.ctx, s.memory.Path()); err != nil {
 		t.Fatal(err)
 	}
 	if memoryGit(t, checkout, "rev-parse", "main") != ref.revision || memoryGit(t, ref.source.Root, "for-each-ref", "refs/rio/pending/") != "" {
@@ -924,7 +1021,8 @@ func TestMaintenanceMixedConflict(t *testing.T) {
 }
 
 func TestMaintenanceClarificationSurvivesAdmission(t *testing.T) {
-	s, ref, _ := maintenanceFixture(t)
+	ref := maintenancePin(t)
+	s := &voiceService{ctx: t.Context(), memory: ref.source.registry}
 	s.config.mode = "general"
 	s.operation = &voiceOperation{}
 	s.operation.state.id = "op"
@@ -943,7 +1041,7 @@ func TestMaintenanceClarificationSurvivesAdmission(t *testing.T) {
 	if !g.memoryContext.valid() {
 		t.Fatal("scope missing before withdrawal")
 	}
-	s.memory.retired.Store(true)
+	s.memory.Retire()
 	if g.memoryContext.valid() || strings.Contains(fmt.Sprint(event.wire("conversation_history")), "Paris") {
 		t.Fatal("unscoped clarification")
 	}
@@ -1006,7 +1104,7 @@ func TestMaintenancePendingChoices(t *testing.T) {
 }
 
 func TestMaintenanceReceiptAfterExpiry(t *testing.T) {
-	_, ref, _ := maintenanceFixture(t)
+	ref := maintenancePin(t)
 	synctest.Test(t, func(t *testing.T) {
 		s := &voiceService{ctx: t.Context(), events: make(chan any, 1)}
 		b := s.newBatch(ref, s.ctx, time.Now().Add(30*time.Second))
@@ -1055,6 +1153,7 @@ func TestMaintenanceSemanticOverlap(t *testing.T) {
 func TestMaintenanceEditedComparison(t *testing.T) {
 	for _, mode := range []string{"budget", "activity", "keep"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			s, ref, checkout := maintenanceFixture(t)
 			root := ref.source.Root
 			if err := os.Mkdir(filepath.Join(root, "memories"), 0700); err != nil {
@@ -1208,6 +1307,7 @@ func TestMaintenanceDifferentTopics(t *testing.T) {
 func TestMaintenanceExternalBaseline(t *testing.T) {
 	for _, advance := range []bool{false, true} {
 		t.Run(fmt.Sprint("advance=", advance), func(t *testing.T) {
+			t.Parallel()
 			s, ref, checkout := maintenanceFixture(t)
 			root := ref.source.Root
 			s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}, nil)
@@ -1279,7 +1379,7 @@ func TestMaintenancePartialWithdrawal(t *testing.T) {
 	if got := admittedJob(t, r, "partial").apply(t.Context(), raw); got != changeCommitted {
 		t.Fatal(got)
 	}
-	restarted, err := loadMemory(t.Context(), r.config)
+	restarted, err := loadMemory(t.Context(), r.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1300,7 +1400,7 @@ func TestMaintenanceScopedWithdrawal(t *testing.T) {
 	memoryGit(t, root, "add", "park.md")
 	memoryGit(t, root, "commit", "-m", "Independent memory")
 	memoryGit(t, root, "push", "origin", "main")
-	secondary := &memorySource{ID: "reference", Kind: "git", Branch: "main", Root: root, Permission: "read_write"}
+	secondary := &memorySource{SourceRef: &sources.SourceRef{ID: "reference", Kind: "git", Branch: "main", Root: root, Permission: "read_write"}}
 	r = memoryFixture(t, p, secondary)
 	r.Limits.Millis = 60000
 	prior := primarySearch(t, r, "bench", 2)
@@ -1311,7 +1411,7 @@ func TestMaintenanceScopedWithdrawal(t *testing.T) {
 	if delayed.valid() || prior.scope.valid() {
 		t.Fatal("old context reused")
 	}
-	restarted, err := loadMemory(t.Context(), r.config)
+	restarted, err := loadMemory(t.Context(), r.Path())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1335,7 +1435,7 @@ func TestMaintenanceScopedWithdrawal(t *testing.T) {
 		t.Fatal("resurrected forgotten content")
 	}
 
-	s.memory, err = loadMemory(t.Context(), r.config)
+	s.memory, err = loadMemory(t.Context(), r.Path())
 	if err != nil || !s.memory.Sources[0].unblocked() {
 		t.Fatal("reconciliation", err)
 	}
@@ -1374,7 +1474,7 @@ func TestMaintenanceNestedWithdrawal(t *testing.T) {
 	memoryWrite(t, file, "Old profile\n")
 	memoryGit(t, p.Root, "add", "notes/profile.md")
 	memoryGit(t, p.Root, "commit", "-m", "Profile")
-	r = memoryFixture(t, p, &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Permission: "read_write"})
+	r = memoryFixture(t, p, &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Permission: "read_write"}})
 	prior := primarySearch(t, r, "Old profile", 2)
 	if _, err := r.Sources[0].withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "notes/profile.md", ""); err != nil {
 		t.Fatal(err)
@@ -1415,7 +1515,7 @@ func TestMaintenanceIndependentFilename(t *testing.T) {
 	memoryGit(t, nested, "init", "-q", "-b", "main")
 	memoryGit(t, nested, "add", "guide.md")
 	memoryGit(t, nested, "commit", "-qm", "nested note")
-	r = memoryFixture(t, p, &memorySource{ID: "notes", Kind: "git", Branch: "main", Root: nested, Permission: "read_write"}, &memorySource{ID: "same", Kind: "git", Branch: "main", Root: p.Root, Permission: "read_write"})
+	r = memoryFixture(t, p, &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: nested, Permission: "read_write"}}, &memorySource{SourceRef: &sources.SourceRef{ID: "same", Kind: "git", Branch: "main", Root: p.Root, Permission: "read_write"}})
 	_, targetVersion, err := r.Sources[2].workingDocument(t.Context(), "guide.md", 1024)
 	if err != nil {
 		t.Fatal(err)
@@ -1431,9 +1531,9 @@ func TestMaintenanceIndependentFilename(t *testing.T) {
 	if _, _, err := secondary.workingDocument(t.Context(), "guide.md", 1024); err != nil {
 		t.Error("independent read", err)
 	}
-	sourceCommand(t, r.config, true, "Updated note\n", "edit", "notes", r.Revision, "guide.md", version)
+	sourceCommand(t, r.Path(), true, "Updated note\n", "edit", "notes", r.Revision, "guide.md", version)
 	for _, op := range []string{"edit", "delete"} {
-		sourceCommand(t, r.config, false, "Overwrite", op, "same", r.Revision, "guide.md", targetVersion)
+		sourceCommand(t, r.Path(), false, "Overwrite", op, "same", r.Revision, "guide.md", targetVersion)
 	}
 	primarySearch(t, r, "Updated note", 0)
 	primarySearch(t, r, "Independent note", 1)

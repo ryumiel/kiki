@@ -13,7 +13,9 @@ import (
 var (
 	errTextUnavailable = errors.New("text model unavailable")
 	errTextInvalid     = errors.New("invalid text exchange")
-	errTextRevoked     = errors.New("text authority expired")
+	// A proven request size rejection, before any provider dispatch.
+	errTextTooLarge = errors.New("text request too large")
+	errTextRevoked  = errors.New("text authority expired")
 )
 
 // The caller supplies only eligible messages. Current must be safe on the
@@ -61,14 +63,20 @@ func (s *voiceService) runTextTurn(ctx context.Context, turn textTurn) (textRepl
 	if model == nil {
 		return textReply{}, errTextUnavailable
 	}
-	if turn.Current == nil || !boundedText(turn.Input) || !boundedText(turn.Instructions) || len(turn.Prior) > 16 {
+	if turn.Current == nil || !boundedText(turn.Input) || !boundedText(turn.Instructions) {
 		return textReply{}, errTextInvalid
+	}
+	if len(turn.Prior) > 16 {
+		return textReply{}, errTextTooLarge
 	}
 	req := textRequest{instructions: turn.Instructions, current: func() bool { return ctx.Err() == nil && turn.Current() }, tools: []object{}}
 	size := len(turn.Input)
 	for _, m := range turn.Prior {
 		size += len(m.Text)
-		if size > 32768 || !boundedText(m.Text) || (m.Role != "user" && m.Role != "assistant") {
+		if size > 32768 {
+			return textReply{}, errTextTooLarge
+		}
+		if !boundedText(m.Text) || (m.Role != "user" && m.Role != "assistant") {
 			return textReply{}, errTextInvalid
 		}
 		req.messages = append(req.messages, m)

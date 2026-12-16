@@ -11,13 +11,11 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 )
 
-type instructionRef struct {
-	Source string `json:"source"`
-	Path   string `json:"path"`
-	Role   string `json:"role"`
-}
+type instructionRef = sources.InstructionRef
 
 // The operator binds permission to the target, independently of the
 // Activity's selection. No commit is part of this approval.
@@ -28,12 +26,7 @@ func (s *memorySource) instructionTarget(ref instructionRef) (string, error) {
 		if err != nil {
 			return "", errMemory
 		}
-		info, err := dir.Stat()
-		if err != nil {
-			dir.Close()
-			return "", errMemory
-		}
-		id, err := memoryFileID(dir, info)
+		id, err := sources.FileID(dir)
 		dir.Close()
 		if err != nil {
 			return "", errMemory
@@ -63,18 +56,13 @@ func decodeInstructionRefs(m object) ([]instructionRef, bool) {
 		}
 		source, _ := v["source"].(string)
 		path, _ := v["path"].(string)
-		ref := instructionRef{source, path, "assistant"}
-		if !ref.valid() || len(filepath.Base(ref.Path)) <= len(".md") {
+		ref := instructionRef{Source: source, Path: path, Role: "assistant"}
+		if !ref.Valid() || len(filepath.Base(ref.Path)) <= len(".md") {
 			return nil, false
 		}
 		refs = append(refs, ref)
 	}
 	return refs, true
-}
-
-func (ref instructionRef) valid() bool {
-	return isCapabilityID(ref.Source) && portableMemoryPath(ref.Path) && utf8.RuneCountInString(ref.Path) <= 512 && strings.EqualFold(filepath.Ext(ref.Path), ".md") &&
-		(ref.Role == "assistant" || ref.Role == "instructor" || ref.Role == "evaluator")
 }
 
 func (r *memoryRegistry) instructionSource(activity string, ref instructionRef) (*memorySource, string) {
@@ -87,7 +75,7 @@ func (r *memoryRegistry) instructionSource(activity string, ref instructionRef) 
 
 // A previously admitted designation survives removal of its use grant.
 func (r *memoryRegistry) instructionBinding(activity string, ref instructionRef) (*memorySource, string) {
-	if !ref.valid() || (activity == "" || activity == "dcs") && ref.Role != "assistant" {
+	if !ref.Valid() || (activity == "" || activity == "dcs") && ref.Role != "assistant" {
 		return nil, ""
 	}
 	for _, s := range r.Sources {

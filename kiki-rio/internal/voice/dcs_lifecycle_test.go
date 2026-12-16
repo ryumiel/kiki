@@ -1048,7 +1048,8 @@ func TestDCSMixedToolResponse(t *testing.T) {
 				receipt = p.read("outcome")["record"].(object)
 			}
 			result := settleDCSTool(f, p, op, id, "Core result received.")
-			readings, _ := result["readings"].(object)
+			data, _ := result["data"].(object)
+			readings, _ := data["readings"].(object)
 			radios, _ := readings["radios"].([]any)
 			switch tc.action {
 			case "execute_comm":
@@ -1066,7 +1067,7 @@ func TestDCSMixedToolResponse(t *testing.T) {
 					t.Fatalf("expected a correlated Core rejection for missing mission clock: %v, %v", result, receipt)
 				}
 			default:
-				if result["status"] != "current" || len(radios) != 1 || radios[0].(object)["frequency_mhz"] != float64(265) {
+				if result["status"] != "partial" || len(radios) != 1 || radios[0].(object)["frequency_mhz"] != float64(265) {
 					t.Fatalf("unexpected Core observation: %v", result)
 				}
 			}

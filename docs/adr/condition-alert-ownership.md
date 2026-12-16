@@ -41,8 +41,3 @@ Rio must retain enough state to distinguish an interrupted observation
 stream from the end of a voice operation. The
 [shared replay cases](../specs/interaction-model.md#shared-observation-cases)
 exercise that distinction.
-
-Until [the condition migration](https://github.com/ryumiel/kiki/issues/1273),
-Integration still registers and evaluates DCS conditions and sends
-[scoped notices](../ipc/rio-voice-v3.md#dcs-core-relay) to Rio for speech.
-Remove this paragraph in the PR that switches ownership to Rio.

@@ -42,7 +42,7 @@ At the [conversation switch](../specs/feedback.md#recording-transition),
 an explicit request to record a problem gives Primary ownership of the
 observation. Rio's publisher reconciles retries across device handoffs.
 Ordinary recall, editing and maintenance grants apply to the saved entry.
-Automatic collection cannot originate a report. Dedicated submissions
+Automatic collection cannot originate a report. Dedicated form submissions
 stay with the paired Outbox until that route closes.
 
 ## Rationale
@@ -125,13 +125,12 @@ and provider requirements.
 
 ## Consequences
 
-Conversational Feedback still uses the [Outbox](feedback-outbox-ownership.md).
-Primary takes over those requests when Rio switches the conversation
-route, independently of the later removal of the dedicated form.
+Primary owns conversational Feedback. The dedicated form still uses
+the [Outbox](feedback-outbox-ownership.md).
 
 Rio now requires a whole Git repository for both roles and retains
-revisions across turns. Primary recall across Activities, startup pulls
-and explicit per-source synchronization across Activities still await
+revisions across turns. Startup pulls and explicit per-source synchronization
+across Activities still await
 [implementation](../specs/rio-memory-sources.md#implementation-checklist).
 
 Operators who only want manual writes must opt out of maintenance. A model

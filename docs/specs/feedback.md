@@ -1,6 +1,7 @@
 # Feedback
 
-Frontend and Integration use one persistent Markdown Outbox on the paired Rio.
+Conversational feedback goes to Primary. Frontend and Integration share a
+separate Markdown Outbox for form submissions on the paired Rio.
 
 ## Recording transition
 
@@ -10,8 +11,7 @@ the same words could appear in a form or a conversation.
 
 | Stage | Explicit voice or text request through a model | Dedicated Feedback UI | Submission without a model |
 | --- | --- | --- | --- |
-| Today | `report_problem` saves to the paired Rio's Outbox | Submit to the Outbox and browse its originals | Submit the connected form to the Outbox |
-| [Conversation switch](https://github.com/ryumiel/kiki/issues/1278) | Save once to Primary as `feedback` | Direct form submissions and browsing stay on the Outbox | Only the connected form can submit to the Outbox |
+| Today, after the [conversation switch](https://github.com/ryumiel/kiki/issues/1278) | Save once to Primary as `feedback` | Direct form submissions and browsing stay on the Outbox | Only the connected form can submit to the Outbox |
 | [Dedicated feature removal](https://github.com/ryumiel/kiki/issues/1280) | Same Primary route | No panel, form or dedicated text submission | No submission path |
 
 Model-mediated text follows the conversation column even when entered
@@ -71,7 +71,7 @@ model suggests filing it. “Report that the settings panel went blank” by
 voice or text, or pressing **Submit** on a completed form, requests one save
 without another confirmation. Ask for missing facts if there is no observation.
 The conversational model interprets the user's complete request in context
-and can invoke `report_problem`. A quoted example, a suggestion or a withdrawn request
+and can invoke `memory_change` with the `feedback` category. A quoted example, a suggestion or a withdrawn request
 does not authorize a write. “문제 하나 신고할게” needs an observation.
 The user can supply it naturally on the same connection. A clear reference
 to a previous eligible observation can also supply the facts.
@@ -83,20 +83,26 @@ without starting voice or using a model. Conversational reporting requires
 a usable model. A paired observer can send a text request through
 [OpenAI or Grok](../../kiki-rio/README.md#independent-text-turns) without
 starting voice. If unavailable, show the form option and leave it to the
-user to submit. Never convert chat into a form or save locally on failure.
+user to submit. Never convert chat into a form. For an explicit text request,
+show local success only for `committed_local`. Show any requested sync
+outcome separately. After a failed transfer, ask for sync alone by voice.
+Use **Check submission status** to recover a lost text receipt.
+If that check returns `unavailable`, keep the original key for status
+on this Rio. Allow a separate, explicit form submission while the
+message remains unconfirmed. Keep new conversational submissions
+disabled. If the form also needs recovery, check the form first,
+then return to the earlier message. Never submit either request again
+as part of a status check.
 Preserve form text. Include expectations and steps only when supplied.
 Corrections are new submissions referencing an earlier record ID.
 
-In Integration, the paired PTT stream negotiates `feedback-outbox/1`
-independently of the observer that serves the Feedback panel. Rio can
-process an explicit voice report with the panel closed. Only the requesting
-stream receives the private reply. Desktop retains up to 16 recent turn
-keys in memory for status checks on the same authenticated Rio. Only a
-turn admitted by Rio is eligible. An unresolved status check makes the
-preceding turn available without discarding the unresolved key. Handoff or a
-new conversation does not transfer these keys to another client. All
-authorized clients can still read the saved original by ID.
+Use General or shared DCS voice with the panel closed. An explicit
+recording request saves one [Primary document](rio-memory-sources.md#explicit-changes-across-activities).
+Review its committed Markdown in a separate clone after an explicit push
+or sync. Earlier voice submissions in the Outbox remain accessible to
+paired clients. Handoffs cannot change the owner of a request.
 
+For the dedicated form, follow these rules.
 Never attach audio, transcripts, inferred causes or automatic diagnostics.
 Do not create Memory entries or candidates, publish to Git or GitHub, forward
 to an agent or infer that a problem is fixed. The separate private summary
@@ -130,15 +136,15 @@ check what Rio permits and saves for a given call.
 
 | Exercise | Required observation |
 | --- | --- |
-| Speak the observation, then explicitly report it in Frontend on A. Switch playback to Integration during save. | Zero then one original. Both clients list the same ID and copy identical Markdown. |
-| Submit a form from Integration as observer. Repeat as a distinct text request. | Frontend sees two new IDs. No app writes a local report. |
-| Race equal and changed retries on the original connection. Lose the reply, restart A and reconnect. | Equals converge, changes conflict. Status alone recovers the original ID after reconnect. |
+| Speak the observation, then explicitly report it in Frontend on A. Switch playback to Integration during save. | One Primary document after the explicit request. Neither client lists a new Outbox entry. |
+| Submit a form from Integration as observer. Repeat as a distinct text request. | Frontend sees one new Outbox ID. The text request produces one Primary commit and no Outbox ID. |
+| Race equal and changed retries on the original connection. Lose the reply, restart A and reconnect. | Equals converge, changes conflict. Status recovers the original form ID or the Primary result after reconnect. |
 | Request a report without facts. Answer the clarification and replay it. | One original under the first intent. Unrelated observations create none. |
 | Pair an external module directly, submit, list and read. Revoke it and try again. | Full access while paired, then no operations or stale results. Supervision alone never qualifies. |
 | Copy a report with trailing spaces and alter a newline. | The file hash differs from the original view and publication stops. |
 | Page during insertion, then open a record. Revoke access mid-read. | Stable pages, exact original, no stale reply displayed after revocation. |
 | Switch to B, disconnect and try an older peer. | No data from A, fallback or replay. Other negotiated features still work. |
-| End Activity, restart conversation and forget Memory. Inspect both old app directories. | A retains all originals. Earlier files remain byte-identical. No Memory or external effects. |
+| End Activity, restart conversation and forget Memory. Inspect both old app directories. | A retains all Outbox originals. Earlier files remain byte-identical. Forgetting affects only Memory. |
 
 ## Current desktop behavior
 
@@ -176,12 +182,11 @@ exercise connection changes and request identity. On Windows with Go,
 run the following command from the repository root to exchange originals
 between both native workers and a separate Rio fixture across restart.
 The fixture supplies enrollment, scripted text results and a loopback
-socket. A synthetic PCM turn exercises Rio's report tool with the panel
-closed. The fixture uses the Windows test build's runtime dial, paired TLS adapter
-and PTT writer. It checks both a delivered and a dropped private reply,
-switches voice to Frontend, restarts the conversation and compares the
-original from both workers. After Rio restarts, Integration recovers by
-operation and utterance ID. The test supplies enrollment and bypasses
+socket. With the panel closed, synthetic PCM exercises the Windows test
+build's runtime dial, paired TLS adapter and PTT writer. Check the text
+and voice commits in Primary, switch playback to Frontend and restart
+the conversation. Neither delivery nor loss of the transcript creates a
+new Outbox entry. The test supplies enrollment and bypasses
 physical devices, the desktop credential store and the pairing UI.
 
 ```sh

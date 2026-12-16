@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
+	"github.com/ryumiel/kiki/kiki-rio/internal/corewire"
 	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 )
 
@@ -39,6 +40,8 @@ func (proof *relayProofNode) matches(binding relayAdmission, validity map[string
 
 type attachedCoreRelay struct {
 	world                   *worldmodel.Store
+	conditionDefinition     *worldmodel.Definition
+	conditionDirty          bool
 	payload                 relayPayloadPolicy
 	grant                   coreRelayGrant
 	binding                 activityCoreBinding
@@ -241,6 +244,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 	relay, m := p.coreRelay, c.data
 	switch c.kind {
 	case worldSnapshot, worldDelta:
+		relay.conditionDirty = true
 		return relay.receiveWorld(p, m)
 	case coreRelayNotice:
 		return s.acceptRelayNotice(p, m)
@@ -262,7 +266,10 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			activity, _ = definition["activity_id"].(string)
 		}
 		selected := s.activities.selection
-		if c.world != nil && !slices.Contains(p.activityFeatures, worldFeature) || c.invalidCapabilityBody || activity == "" || selected.HasCore() && selected.Core == relay.binding && selected.ID != activity || hasModuleTools && !slices.Contains(p.activityFeatures, coreRelayNoticeFeature) ||
+		if c.invalidCapabilityBody || activity == "" || legacyConditionPublication(m) ||
+			c.world != nil && !slices.Contains(p.activityFeatures, worldFeature) ||
+			selected.HasCore() && selected.Core == relay.binding && selected.ID != activity ||
+			hasModuleTools && !slices.Contains(p.activityFeatures, coreRelayNoticeFeature) ||
 			hasDefinition != slices.Contains(p.activityFeatures, coreActivityFeature) ||
 			hasModuleToolMetadata(moduleTools) && !relay.ownsFlightRecords {
 			return p.send(object{"type": "core_relay_publish_reply", "request_id": m["request_id"], "result": "invalid"})
@@ -293,6 +300,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 		if status == coreRelayAccepted {
 			relay.world.Retire()
 			relay.world = nil
+			relay.conditionDefinition = nil
 			relay.receipt = nil
 			if !hasDefinition {
 				relay.definition.id = relay.payload.DefaultActivity
@@ -307,6 +315,9 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			relay.moduleTools = mergeRelayModuleCapabilities(&relay.capabilities, moduleTools)
 			relay.scope = m["context_scope_id"].(string)
 			if c.world != nil {
+				if activity == "dcs" && hasDefinition && supportsConditions(c.world) {
+					relay.conditionDefinition = c.world
+				}
 				relay.world = worldmodel.New(worldmodel.Scope{Provider: relay.state.provider, Instance: relay.state.current.instance, Activity: relay.definition.id, Context: relay.scope, Revision: relay.definition.revision, Publication: id}, c.world)
 			}
 			relay.available = m["availability"] == "available"
@@ -338,6 +349,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			result = "settled"
 			relay.world.Retire()
 			relay.world = nil
+			relay.conditionDefinition = nil
 			relay.available, relay.capabilities, relay.context = false, nil, nil
 			relay.definition = activityDefinition{}
 			relay.validity = nil
@@ -546,7 +558,7 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 					binding = g.activityCore.admission()
 				}
 				data, valid := output["data"].(object)
-				if !validProof || binding == nil || !valid ||
+				if !validProof || binding == nil || !valid || !corewire.ValidQueryResult(registered.descriptor, data) ||
 					!proof.matches(*binding, g.activityCore.validity) ||
 					g.relayProofs != nil && !g.relayProofs.matches(*binding, g.activityCore.validity) {
 					result, wire, output = "unavailable", dcsOutcome("unavailable", "context_changed"), nil

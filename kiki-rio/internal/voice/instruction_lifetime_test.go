@@ -10,6 +10,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 )
 
 func TestInstructionsConversationTransitions(t *testing.T) {
@@ -64,11 +65,11 @@ func TestInstructionsReloadOrdering(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		memoryWrite(t, r.config, string(raw))
+		memoryWrite(t, r.Path(), string(raw))
 		if s.admitInput(&voiceAttachment{attachment: &attachment{}}, command{}) {
 			t.Fatal("admitted during reload")
 		}
-		next, err := reloadMemory(ctx, r.config, r)
+		next, err := reloadMemory(ctx, r.Path(), r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -91,7 +92,7 @@ func TestInstructionsDeniedBeforeExclusionSave(t *testing.T) {
 	src := memoryStation(t, "station", "DCS")
 	grantInstructions(t, src, "dcs", guideRef)
 	general := memoryStation(t, "other", "general")
-	ref := instructionRef{"other", "guide.md", "assistant"}
+	ref := instructionRef{Source: "other", Path: "guide.md", Role: "assistant"}
 	grantInstructions(t, general, "", ref)
 	r := memoryFixture(t, src, general)
 	if err := r.designate("", []instructionRef{ref}); err != nil {
@@ -115,10 +116,10 @@ func TestInstructionsDeniedBeforeExclusionSave(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		memoryWrite(t, r.config, string(raw))
+		memoryWrite(t, r.Path(), string(raw))
 		ticks <- time.Time{}
 	}
-	if err := os.Mkdir(r.config+".lock", 0700); err != nil {
+	if err := os.Mkdir(r.Path()+".lock", 0700); err != nil {
 		t.Fatal(err)
 	}
 	change(false)
@@ -126,7 +127,7 @@ func TestInstructionsDeniedBeforeExclusionSave(t *testing.T) {
 	if r.current() {
 		t.Fatal("old registry still current")
 	}
-	if err := os.Remove(r.config + ".lock"); err != nil {
+	if err := os.Remove(r.Path() + ".lock"); err != nil {
 		t.Fatal(err)
 	}
 	change(true)
@@ -183,7 +184,7 @@ func TestInstructionsRejectedInputCleanup(t *testing.T) {
 				if !s.ensureGeneralInstructions() {
 					t.Fatal("initial admission")
 				}
-				s.memory.retired.Store(true)
+				s.memory.Retire()
 			}
 			s.queueTransition(providerCommit)
 			if s.operation != op || len(op.writes) != 1 {
@@ -268,7 +269,7 @@ func TestInstructionsPausedGeneralCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.rememberMemoryItem(&generation{memoryContext: &memoryScope{guidance: s.generalVersion}}, "general-answer")
-	s.applyInstructionDenials(&memoryRegistry{})
+	s.applyInstructionDenials(memoryBindings(&sources.Registry{}))
 	if s.operation != op || op.sharedID != s.shared.ID() || ctx.Err() != nil || !timer.Stop() {
 		t.Fatal("lost DCS or independent timer")
 	}
@@ -307,7 +308,7 @@ func TestInstructionsRenewWhileClientSelected(t *testing.T) {
 	}
 	before := *sel
 	old := op.sharedID
-	s.applyInstructionDenials(&memoryRegistry{})
+	s.applyInstructionDenials(memoryBindings(&sources.Registry{}))
 	if s.activities.client != client || *sel != before || s.operation != op || !op.activityAuthorized() || op.sharedID == old || op.sharedID != s.shared.ID() {
 		t.Fatal("General withdrawal disturbed client ownership")
 	}
@@ -338,7 +339,7 @@ func TestInstructionsRestoreAcrossRenewal(t *testing.T) {
 	if err != nil || !strings.Contains(string(frame), "rio-general-restore") {
 		t.Fatal(err, string(frame))
 	}
-	s.applyInstructionDenials(&memoryRegistry{})
+	s.applyInstructionDenials(memoryBindings(&sources.Registry{}))
 	s.receivePilotFinal(providerFact{kind: factPilotFinal, item: "late", text: "old"})
 	if len(s.shared.Snapshot()) != 0 {
 		t.Fatal("late handoff final crossed conversation boundary")
@@ -366,7 +367,7 @@ func TestInstructionsTerminalDuringRegistryChange(t *testing.T) {
 	op := &voiceOperation{ctx: ctx, cancel: cancel, provider: p, memoryContext: scope}
 	g := &generation{token: 1, response: "old", memoryContext: scope, stop: func() {}}
 	s := &voiceService{ctx: ctx, operation: op, generation: g, memory: r, memoryScope: scope, guidance: set}
-	r.retired.Store(true)
+	r.Retire()
 	if s.acceptProviderFact(providerFact{kind: factTerminal, token: 1, response: "old", terminalIDs: []string{"text-only"}}) || s.generation != nil || !scope.expired.Load() {
 		t.Fatal("stale response accepted")
 	}

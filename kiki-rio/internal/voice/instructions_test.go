@@ -16,9 +16,17 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 )
 
-var guideRef = instructionRef{"station", "guide.md", "assistant"}
+var guideRef = instructionRef{Source: "station", Path: "guide.md", Role: "assistant"}
+
+func copyInstructionSource(src *memorySource) memorySource {
+	clone, ref := *src, *src.SourceRef
+	ref.InstructionTargets = slices.Clone(ref.InstructionTargets)
+	clone.SourceRef = &ref
+	return clone
+}
 
 func grantInstructions(t *testing.T, s *memorySource, activity string, refs ...instructionRef) {
 	s.Activity = activity
@@ -147,7 +155,7 @@ func TestInstructionsLookup(t *testing.T) {
 	memoryWrite(t, filepath.Join(src.Root, "lesson.md"), "lesson phrase")
 	memoryGit(t, src.Root, "add", "lesson.md")
 	memoryGit(t, src.Root, "commit", "-qm", "lesson")
-	alias := *src
+	alias := copyInstructionSource(src)
 	alias.ID = "ordinary"
 	grantInstructions(t, src, "", guideRef)
 	r := memoryFixture(t, src, &alias)
@@ -202,7 +210,7 @@ func TestInstructionsRestart(t *testing.T) {
 			ctx := t.Context()
 			src := memoryStation(t, "station", "secret-body-marker")
 			src.Activity = activity
-			alias := *src
+			alias := copyInstructionSource(src)
 			alias.ID = "ordinary"
 			grantInstructions(t, src, activity, guideRef)
 			refs := []instructionRef{guideRef}
@@ -269,7 +277,7 @@ func TestInstructionsDesignationPublication(t *testing.T) {
 	grantInstructions(t, src, "dcs", guideRef)
 	r := memoryFixture(t, src)
 	refs := []instructionRef{guideRef}
-	name := r.config + designationSuffix
+	name := r.Path() + designationSuffix
 	for _, owner := range []string{"relay:a", "relay:b"} {
 		if err := r.designateFor(owner, "dcs", refs); err != nil {
 			t.Fatal(err)
@@ -282,13 +290,13 @@ func TestInstructionsDesignationPublication(t *testing.T) {
 	if err := r.designateFor("relay:a", "dcs", nil); err != nil || !r.Sources[0].excluded("guide.md") {
 		t.Fatal("removed shared exclusion", err)
 	}
-	if err := os.Mkdir(r.config+".lock", 0700); err != nil {
+	if err := os.Mkdir(r.Path()+".lock", 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.designateFor("relay:b", "dcs", nil); err == nil || !r.Sources[0].excluded("guide.md") {
 		t.Fatal("lost exclusion on failed publication")
 	}
-	if err := os.Remove(r.config + ".lock"); err != nil {
+	if err := os.Remove(r.Path() + ".lock"); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.designateFor("relay:b", "dcs", nil); err != nil || r.Sources[0].excluded("guide.md") {
@@ -298,7 +306,7 @@ func TestInstructionsDesignationPublication(t *testing.T) {
 		t.Fatal("retained obsolete file", err)
 	}
 	memoryWrite(t, name, "{")
-	if _, err := loadMemory(t.Context(), r.config); err == nil {
+	if _, err := loadMemory(t.Context(), r.Path()); err == nil {
 		t.Fatal("ignored malformed designation state")
 	}
 }
@@ -309,7 +317,7 @@ func TestInstructionsLesson(t *testing.T) {
 	instructor, evaluator := guideRef, guideRef
 	instructor.Role = "instructor"
 	evaluator.Role = "evaluator"
-	rubric := instructionRef{"station", "rubric.md", "evaluator"}
+	rubric := instructionRef{Source: "station", Path: "rubric.md", Role: "evaluator"}
 	grantInstructions(t, src, "training", instructor, evaluator, rubric)
 	r := memoryFixture(t, src)
 	s := r.Sources[0]
@@ -390,7 +398,7 @@ func TestInstructionsLesson(t *testing.T) {
 
 func TestInstructionsRejectPrimaryAlias(t *testing.T) {
 	src := primaryFixture(t)
-	alias := &memorySource{ID: "station", Root: src.Root, Kind: "git", Branch: src.Branch}
+	alias := &memorySource{SourceRef: &sources.SourceRef{ID: "station", Root: src.Root, Kind: "git", Branch: src.Branch}}
 	grantInstructions(t, alias, "", guideRef)
 	r := memoryFixture(t, src, alias)
 	r.designate("", []instructionRef{guideRef})
@@ -458,7 +466,7 @@ func TestInstructionsRegistrationAndRenewal(t *testing.T) {
 		func(s *memorySource) { s.Activity = "other" },
 		func(s *memorySource) { s.Kind = "primary" },
 	} {
-		changed := *s
+		changed := copyInstructionSource(s)
 		change(&changed)
 		r.Sources[0] = &changed
 		if _, err := r.loadInstructions(ctx, "", refs); err == nil {
@@ -469,7 +477,7 @@ func TestInstructionsRegistrationAndRenewal(t *testing.T) {
 	if set, err := r.loadInstructions(ctx, "", nil); set != nil || err != nil {
 		t.Fatal("unselected guide")
 	}
-	if set, err := r.loadInstructions(ctx, "", append(refs, instructionRef{s.ID, "lesson.md", "assistant"})); set != nil || err == nil {
+	if set, err := r.loadInstructions(ctx, "", append(refs, instructionRef{Source: s.ID, Path: "lesson.md", Role: "assistant"})); set != nil || err == nil {
 		t.Fatal("loaded unapproved sibling")
 	}
 }
@@ -549,11 +557,11 @@ func TestInstructionsUnrelatedReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	memoryWrite(t, r.config, string(raw))
+	memoryWrite(t, r.Path(), string(raw))
 	if s.beginProviderWrite(providerAction{providerActionID: providerActionID{kind: providerCreate}}) {
 		t.Fatal("stale write allowed")
 	}
-	next, err := reloadMemory(t.Context(), r.config, r)
+	next, err := reloadMemory(t.Context(), r.Path(), r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -576,9 +584,9 @@ func TestInstructionsUnrelatedReload(t *testing.T) {
 func TestInstructionsWithdrawalDuringPublicationFailure(t *testing.T) {
 	src := memoryStation(t, "station", "guide")
 	grantInstructions(t, src, "dcs", guideRef)
-	other := *src
+	other := copyInstructionSource(src)
 	other.ID = "second"
-	otherRef := instructionRef{"second", "guide.md", "assistant"}
+	otherRef := instructionRef{Source: "second", Path: "guide.md", Role: "assistant"}
 	grantInstructions(t, &other, "dcs", otherRef)
 	r := memoryFixture(t, src, &other)
 	set, err := r.loadInstructions(t.Context(), "dcs", []instructionRef{guideRef})
@@ -592,18 +600,18 @@ func TestInstructionsWithdrawalDuringPublicationFailure(t *testing.T) {
 	peer := &voiceAttachment{attachment: &attachment{hello: true, send: func(object) error { return nil }}, capabilityEnrollment: capabilityEnrollment{revoked: ch}, coreRelay: relay}
 	s := &voiceService{ctx: t.Context(), memory: r, guidance: set, peers: map[*voiceAttachment]struct{}{peer: {}}}
 	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
-	if err := os.Mkdir(r.config+".lock", 0700); err != nil {
+	if err := os.Mkdir(r.Path()+".lock", 0700); err != nil {
 		t.Fatal(err)
 	}
 	r.Sources[0].AllowInstructions = false
 	s.refreshInstructions()
-	if !r.retired.Load() || s.guidance != nil || s.activities.selection.ID != "" || !set.retired.Load() {
+	if r.current() || s.guidance != nil || s.activities.selection.ID != "" || !set.retired.Load() {
 		t.Fatal("publication failure masked withdrawal")
 	}
-	if err := os.Remove(r.config + ".lock"); err != nil {
+	if err := os.Remove(r.Path() + ".lock"); err != nil {
 		t.Fatal(err)
 	}
-	s.memory, err = reloadMemory(t.Context(), r.config, r)
+	s.memory, err = reloadMemory(t.Context(), r.Path(), r)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -673,7 +681,7 @@ func TestInstructionsSupervisedOwner(t *testing.T) {
 		s := &voiceService{memory: r, peers: map[*voiceAttachment]struct{}{p: {}}}
 		s.refreshInstructions()
 		var err error
-		r, err = loadMemory(t.Context(), r.config)
+		r, err = loadMemory(t.Context(), r.Path())
 		if err != nil || r.Sources[0].excluded("guide.md") != (len(refs) > 0) {
 			t.Fatal("wrong exclusion after supervised restart", err)
 		}
@@ -685,7 +693,7 @@ func TestInstructionsEmptyAdmission(t *testing.T) {
 	if !s.ensureGeneralInstructions() {
 		t.Fatal("empty admission rejected")
 	}
-	s.memory = &memoryRegistry{GeneralInstructions: []instructionRef{guideRef}}
+	s.memory = memoryBindings(&sources.Registry{GeneralInstructions: []instructionRef{guideRef}})
 	s.refreshInstructions()
 	if !s.ensureGeneralInstructions() || s.guidance != nil {
 		t.Fatal("reloaded during conversation")

@@ -13,7 +13,7 @@ import (
 const designationSuffix = ".instruction-designations.json"
 
 func (r *memoryRegistry) readDesignations() (instructionDesignations, error) {
-	name := r.config + designationSuffix
+	name := r.Path() + designationSuffix
 	info, err := os.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
 		return instructionDesignations{}, nil
@@ -28,7 +28,7 @@ func (r *memoryRegistry) readDesignations() (instructionDesignations, error) {
 	}
 	for _, items := range saved {
 		for _, d := range items {
-			if !d.valid() || len(d.Target) != 64 {
+			if !d.Valid() || len(d.Target) != 64 {
 				return nil, errMemory
 			}
 		}
@@ -39,8 +39,8 @@ func (r *memoryRegistry) readDesignations() (instructionDesignations, error) {
 // Reuse the registration publication lock. A stale registry or a competing
 // owner must not overwrite a newer exclusion set.
 func (r *memoryRegistry) publishDesignations(previous, next instructionDesignations) error {
-	name := r.config + designationSuffix
-	err := r.commit(context.Background(), func() error {
+	name := r.Path() + designationSuffix
+	err := r.Commit(context.Background(), func() error {
 		saved, err := r.readDesignations()
 		if err != nil || !maps.EqualFunc(previous, saved, slices.Equal[[]instructionDesignation]) {
 			return errMemory

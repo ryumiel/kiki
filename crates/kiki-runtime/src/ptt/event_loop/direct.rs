@@ -1837,15 +1837,37 @@ pub async fn protected_feedback_fixture(
     );
     let mut started = false;
     let mut pressed = false;
+    let mut heard_prompt = false;
     loop {
         while peer.attachment.outgoing_front().is_some() {
             peer.socket.writable().await?;
             peer.write_one(&handler, &admission)?;
         }
         let frame = peer.socket.read().await?;
-        let receipt = frame["type"] == "feedback_voice_result";
-        if !receipt || !drop_receipt {
-            peer.apply_message(&handler, &frame)?;
+        let event = &frame["event"];
+        let transcript = frame["type"] == "conversation_event" && event["type"] == "transcript";
+        if transcript && event["speaker"] == "pilot" && event["text"] == "Report the blank panel." {
+            heard_prompt = true;
+        }
+        let receipt = transcript && event["speaker"] == "rio" && event["final"] == true;
+        if receipt {
+            assert!(heard_prompt);
+            assert_eq!(event["text"], "Saved locally in Primary.");
+            if drop_receipt {
+                return Ok((peer, Value::Null));
+            }
+        }
+        peer.apply_message(&handler, &frame)?;
+        if frame["type"] == "output_done" {
+            let (fact, _) = peer
+                .attachment
+                .drain_ticket()
+                .expect("completed fixture audio");
+            assert!(peer.attachment.complete_drain(
+                peer.sink.as_ref(),
+                &fact,
+                frame["final_samples"].as_u64().unwrap(),
+            ));
         }
         if receipt {
             return Ok((peer, frame));

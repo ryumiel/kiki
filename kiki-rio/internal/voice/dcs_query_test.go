@@ -80,11 +80,16 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 		}
 		requests <- request
 		kind := map[string]string{"query_cockpit": "cockpit", "query_navigation": "navigation", "query_radio_history": "radio", "query_mission": "mission"}[request["name"].(string)]
-		data := object{"kind": kind, "mission_id": "fixture-mission", "reference_revision": 9}
+		data := object{"kind": kind}
+		if kind == "mission" {
+			data["mission_id"] = "fixture-mission"
+			data["reference_revision"] = 9
+		}
 		if kind == "cockpit" {
 			data["readings"] = []object{{"id": "fixture"}}
 		}
-		_ = json.NewEncoder(w).Encode(object{"data": object{"binding": snapshot.Binding, "observation_id": "sample", "status": "partial", "data": data, "next_cursor": "fixture-next"}, "observation": object{"binding": snapshot.Binding, "scopes": map[string]string{kind: "1"}}})
+		data["next_cursor"] = "fixture-next"
+		_ = json.NewEncoder(w).Encode(object{"data": object{"status": "partial", "data": data}, "observation": object{"binding": snapshot.Binding, "scopes": map[string]string{kind: "1"}}})
 	}))
 	defer core.Close()
 	route, err := NewDCSRoute("ws"+strings.TrimPrefix(core.URL, "http"), core.URL, fixtureToken)
@@ -110,7 +115,8 @@ func TestOwnedDCSQueriesKeepExistingCoreShapes(t *testing.T) {
 		{"query_mission", `{"section":"briefing","cursor":"fixture-cursor"}`, "mission"},
 	} {
 		result := newTurn().handle(ctx, calls.Call{Name: tt.name, Arguments: tt.args, CallID: tt.kind})
-		cursor, _ := result["next_cursor"].(string)
+		page, _ := result["data"].(object)
+		cursor, _ := page["next_cursor"].(string)
 		if result["status"] != "partial" || cursor != "fixture-next" {
 			t.Fatalf("query %s lost result or cursor: %v", tt.name, result)
 		}

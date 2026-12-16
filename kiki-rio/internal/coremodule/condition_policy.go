@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/conditions"
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
 )
@@ -30,22 +31,9 @@ type ConditionalAlert struct {
 	KnownWarnings         map[string]bool
 }
 
-var ConditionalAlertTools = []object{
-	voiceruntime.FunctionDescriptor("set_condition_alert", "Ask Rio to notify the pilot when the specified destination ETA or fuel threshold is reached, or when a new warning appears. threshold means seconds for ETA and pounds for fuel. For an ETA alert, omit destination_id to use the currently selected destination, or supply an exact Core destination ID. To replace an alert, supply its alert_id.", object{
-		"kind":           enum("eta", "fuel", "warning"),
-		"destination_id": object{"type": "string", "minLength": 1, "maxLength": 128},
-		"threshold":      object{"type": "number", "minimum": 0},
-		"alert_id":       object{"type": "string", "minLength": 1, "maxLength": 128},
-	}, "kind"),
-	voiceruntime.FunctionDescriptor("cancel_condition_alert", "Cancel a Rio alert by its alert ID.", object{
-		"alert_id": object{"type": "string", "minLength": 1, "maxLength": 128},
-	}, "alert_id"),
-}
+var ConditionalAlertTools = conditions.Tools
 
-func IsConditionalTool(name string) bool {
-	return name == "set_condition_alert" || name == "cancel_condition_alert"
-}
-
+func IsConditionalTool(name string) bool { return conditions.IsTool(name) }
 func (p *PilotPolicy) HandleConditionalAlert(name string, args object, newID func() string, notices NoticeSink) object {
 	if name == "cancel_condition_alert" {
 		id, ok := args["alert_id"].(string)

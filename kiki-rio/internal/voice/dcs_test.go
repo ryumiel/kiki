@@ -97,6 +97,11 @@ func dcsTestTurn(f *realtimeFixture, p peer, op any, request, utterance int, rou
 	f.provider(f.committed("pilot-" + string(rune('0'+utterance))))
 	p.reply(request + 1)
 	response := f.wsCommand("response.create")["response"].(object)
+	// General can add a response-only storage notice without installing
+	// a DCS session. Preserve exact equality for every installed definition.
+	if installed == nil && response["instructions"] == memoryUnavailable {
+		return response
+	}
 	if instructions := response["instructions"]; instructions != nil && installed != instructions {
 		f.t.Fatalf("provider commit did not observe the same instructions first: %v / %v", installed, instructions)
 	}
@@ -239,11 +244,11 @@ func TestDCSNativeFixture(t *testing.T) {
 			f.provider(object{"type": "error", "error": object{"event_id": "rio-" + token}})
 			observation := settleDCSTool(f, p, op, "one", speech)
 			if scenario.name == "stale" {
-				if observation["status"] != "unavailable" || len(observation["readings"].(object)) != 0 {
+				if observation["status"] != "stale" || len(observation["data"].(object)) != 0 {
 					t.Fatal(observation)
 				}
 			} else {
-				readings, _ := observation["readings"].(object)
+				readings, _ := observation["data"].(object)["readings"].(object)
 				radios, _ := readings["radios"].([]any)
 				want := float64(265)
 				if scenario.name == "rejected" {
@@ -345,7 +350,7 @@ func TestDCSWithdrawnObservationSuppressesSpeech(t *testing.T) {
 				"tools":   []object{{"id": "query_flight_state", "readOnly": true, "tool": dcsTool("query_flight_state", "Read flight", object{})}},
 			})
 		case "/v1/tools/call":
-			json.NewEncoder(w).Encode(object{"data": object{"status": "current", "readings": object{"radios": []object{{"name": "UHF", "frequency_mhz": 265}}}}, "observation": object{"binding": baseline["binding"], "scopes": object{"radio": "available"}}})
+			json.NewEncoder(w).Encode(object{"data": object{"status": "partial", "data": object{"readings": object{"radios": []object{{"name": "UHF", "frequency_mhz": 265}}}}}, "observation": object{"binding": baseline["binding"], "scopes": object{"radio": "available"}}})
 		case "/v1/context/snapshot":
 			json.NewEncoder(w).Encode(baseline)
 		case "/v1/stream":

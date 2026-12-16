@@ -100,12 +100,13 @@ therefore appear together in the same turn.
 
 ### Query result migration
 
-This is the target for [Core normalization](https://github.com/ryumiel/kiki/issues/1271)
-and then [local mission time](https://github.com/ryumiel/kiki/issues/1272).
-The [HTTP](../../contracts/core-tools-http.schema.json),
-[context](../../contracts/context.schema.json) and
-[relay](../../contracts/rio-shared-conversation-v1.schema.json) contracts
-still govern deployed peers. The [Activity decision](../adr/activity-capability-and-client-boundaries.md#provider-authority)
+Core returns the [same public result](../../contracts/rio-shared-conversation-v1.schema.json#/definitions/core_query_result)
+for all ten reads. The CLI prints it directly. The [observed HTTP response](../../contracts/core-tools-http.schema.json)
+carries it in `data`, and the shared relay in `output.data`. The proof stays
+outside that result. The [context endpoint](../../contracts/context.schema.json)
+retains its own query envelope. Upgrade Core and Rio together. Legacy
+`display` responses fail validation. [Local mission time](https://github.com/ryumiel/kiki/issues/1272)
+remains separate. The [Activity decision](../adr/activity-capability-and-client-boundaries.md#provider-authority)
 assigns authority. The [World Model](../specs/world-model-observations.md)
 owns observation semantics. The [relay procedure](rio-voice-v3.md#mapped-query-completion)
 owns admission and settlement.
@@ -141,11 +142,13 @@ that report**.
 
 Exercise each row against the [Core catalog and producer](../../crates/kiki-runtime/src/core_tools.rs)
 and compare CLI, supervised and shared Rio on the same binding and sample.
-Only the clock gains a local route. For the four structured reads project
+All reads still use Core. For the four structured reads project
 the selected [QueryResult](../../crates/kiki-core/src/mission_context.rs)
 payload directly into R.data. Carry applicable public `limitations`,
 `omitted_count` and `next_cursor` alongside its fields for usable pages.
-Keep the context version, call and binding, observation identity and error
+A verified empty radio page is current. Without coverage, an empty page
+is unavailable. A mission text `no_match` preserves the empty excerpt and
+its limitation. Keep the context version, call and binding, observation identity and error
 in their original protocol roles. Reconcile legacy `ok` and `partial`
 against coverage. A truncated requested collection remains partial.
 Reject an expired cursor as a call error.
@@ -154,7 +157,7 @@ Reject an expired cursor as a call error.
 | --- | --- | --- |
 | `query_mission_time` | `current` with `display`, or bare `stale` / `unavailable` | Rebuild from qualified components below. Both empty cases gain `data: {}`. |
 | `query_flight_state` | `current` with altitude 0, radio list, airborne false and unknown phase | `partial` with `readings.altitude_ft: 0`, `readings.radios[]` and `summary.airborne: false`. Keep phase and phase_confidence together when known. Altitude alone cannot replace this call. |
-| `query_checklist_status` | Domain `status` inactive with null session fields | `current` with `{"status":"inactive"}` inside data. For active sessions keep session_id, checklist_id, current_step object and step_index including 0. |
+| `query_checklist_status` | Domain `status` inactive with null session fields | `current` with `{"status":"inactive"}` inside data. For active sessions keep session_id, checklist_id, the original current_step value and step_index including 0. |
 | `query_f14_display_status` | Composite read object | Preserve the qualified public subobjects under data. One verified subset gives `partial`. |
 | `list_f14_navigation_points` | Availability qualifiers and ordered slots | Preserve availability, cockpit_readout_availability and slots with their nested values. Initial values alone with missing requested readings give `partial`. |
 | `query_f14_navigation_status` | Three nested groups | Keep ins, jester_entry and steering under data. All applicable groups verified give `current`. |
@@ -171,7 +174,9 @@ truncates nonnegative start plus elapsed seconds modulo 86400. The
 `local` only after [source verification](../specs/world-model-observations.md#source-checks)
 establishes a local start. Core supplies both calendar bases and day
 carries using the [calendar cases](../specs/world-model-observations.md#calendar-cases).
-Never recover an offset from display or the host zone.
+Never recover an offset from display or the host zone. The current feed
+qualifies elapsed seconds alone. The [shared clock cases](../../test-data/core-query-clock.json)
+supply synthetic qualified calendar inputs for the Rust and Go tests.
 
 | Public key | Private Activity mapping | JSON type and meaning |
 | --- | --- | --- |
@@ -235,15 +240,18 @@ match these IDs against its pending reminders and deduplicate them against live
 completion events. IDs are unique across Core restarts. Mission replacement
 withdraws the previous generation's completions.
 
-Integration uses the mission-bound `pilot_alert_observation` to evaluate a pilot's
-conditional alerts. Destination entries carry stable IDs, display labels and
-direct-to ETA estimates in minutes. A route point and a cockpit steering slot
-can have different positions and retain distinct IDs. Resolving an alternate
-airfield for an alert leaves steering unchanged. The observation also carries
-fuel in pounds and the currently observed pilot warning lamp states.
-In `warning_states`, a lamp with value `false` was observed unlit. An
-absent lamp supplies no evidence of a change. Integration uses the first observed
-state of each lamp as its baseline, then announces a transition to lit.
+The mission-bound `pilot_alert_observation` includes fuel in pounds,
+pilot warning lamp states and destinations with stable IDs, display labels
+and direct-to ETA estimates in minutes. A route point and a cockpit steering
+slot can have different positions and retain distinct IDs. In `warning_states`,
+`false` means the lamp was observed unlit. An absent lamp supplies no
+evidence of a change.
+
+For shared DCS [condition alerts](../specs/interaction-model.md#condition-alerts),
+Rio evaluates qualified Core observations that Integration forwards through
+the [World Model exchange](rio-voice-v3.md#world-model-exchange). Rio sets
+the warning baseline and announces observed transitions to lit. Resolving
+an alternate airfield for an alert leaves steering unchanged.
 
 The optional `note_observation` associates Core's flight observations with a
 sortie and mission time. Integration uses those facts to mark a comparison point or

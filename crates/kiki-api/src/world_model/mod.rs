@@ -4,12 +4,15 @@ mod committed_radio;
 mod condition_samples;
 pub use condition_samples::{ConditionSamples, DestinationSample, WarningSample};
 mod f14_display;
+pub use f14_display::{DisplayEvidence, DisplayQualification};
 mod f14_ins_entry;
+pub use f14_ins_entry::{NavigationEvidence, NavigationQualification};
 mod f14_navigation;
 mod f14_steering;
 mod mission_reference;
 mod mission_timers;
 mod navigation;
+pub use navigation::QueryNavigationEvidence;
 mod note_observations;
 pub mod observations;
 mod recipients;
@@ -64,6 +67,7 @@ pub struct WorldModel {
     relay_aircraft: Option<String>,
     relay_scope_revision: u64,
     mission_clock: Option<(u32, Instant)>,
+    query_clock: samples::QueryClock,
     notes_state: note_observations::NotesState,
     mission_timers: std::sync::Arc<std::sync::Mutex<mission_timers::MissionTimers>>,
     pub pending_mission_timer_events: Vec<String>,
@@ -86,6 +90,7 @@ pub struct WorldModel {
     pub sources: SourceStatusMap,
     source_continuity: HashMap<String, u64>,
     lua_field_revisions: [u64; 2],
+    radio_list: Observed<()>,
     sampling_started: Option<Instant>,
     lua_capture: Option<samples::LuaCapture>,
     domain_validity: std::sync::Arc<std::sync::Mutex<HashMap<&'static str, (u64, u64)>>>,
@@ -117,7 +122,7 @@ impl Default for WorldModel {
         sources.insert(SOURCE_VAICOM_STATE.to_string(), SourceStatus::default());
         sources.insert(SOURCE_VAICOM_EVENTS.to_string(), SourceStatus::default());
 
-        Self {
+        let world = Self {
             context: Default::default(),
             observations: Default::default(),
             radio_history: Default::default(),
@@ -136,6 +141,7 @@ impl Default for WorldModel {
             relay_aircraft: None,
             relay_scope_revision: 0,
             mission_clock: None,
+            query_clock: samples::QueryClock::default(),
             notes_state: Default::default(),
             mission_timers: Default::default(),
             pending_mission_timer_events: Vec::new(),
@@ -150,13 +156,16 @@ impl Default for WorldModel {
             sources,
             source_continuity: HashMap::new(),
             lua_field_revisions: [0; 2],
+            radio_list: Observed::default(),
             sampling_started: None,
             lua_capture: None,
             domain_validity: Default::default(),
             revision: 0,
             last_updated: Instant::now(),
             aircraft_definition: None,
-        }
+        };
+        world.profile_validity_token();
+        world
     }
 }
 
@@ -286,12 +295,19 @@ impl WorldModel {
     }
 
     pub fn f14_navigation_status(&self) -> serde_json::Value {
-        let status = self.f14_ins_entry_status();
-        serde_json::json!({
-            "ins": status.ins,
-            "jester_entry": status.jester_entry,
-            "steering": self.f14_steering_status(),
-        })
+        self.f14_navigation_qualified().0
+    }
+
+    pub fn f14_navigation_qualified(&self) -> (serde_json::Value, NavigationQualification) {
+        let (status, qualification) = self.f14_ins_entry_evaluation();
+        (
+            serde_json::json!({
+                "ins": status.ins,
+                "jester_entry": status.jester_entry,
+                "steering": self.f14_steering_status(),
+            }),
+            qualification,
+        )
     }
 
     pub fn mark_radio_incomplete(&mut self) -> bool {
@@ -325,11 +341,16 @@ impl WorldModel {
         if self.producer_context_enabled {
             return;
         }
+        let qualified_gauges = self.snapshot_v2.gauges.unavailable_reason.is_none();
         self.snapshot_v2
             .gauges
             .invalidate("Telemetry update did not include reconstructed readings");
         self.update_bios_sections(bios_map);
         self.touch_source(SOURCE_DCS_BIOS);
+        if qualified_gauges {
+            self.profile_validity_token();
+        }
+        self.flight_extra_validity_token();
         self.bump_revision();
     }
 
@@ -379,8 +400,13 @@ impl WorldModel {
         bios_map: &HashMap<String, ControlValue>,
         gauges: kiki_core::gauges::GaugeSnapshot,
     ) {
+        let gauges_changed = self.snapshot_v2.gauges != gauges;
         self.snapshot_v2.gauges = gauges;
         self.update_bios_sections(bios_map);
+        if gauges_changed {
+            self.profile_validity_token();
+        }
+        self.flight_extra_validity_token();
         self.bump_revision();
     }
 
@@ -393,9 +419,13 @@ impl WorldModel {
             && self.snapshot_v2.gauges.unavailable_reason.as_deref()
                 != Some("DCS-BIOS stream is stale")
         {
+            let qualified_gauges = self.snapshot_v2.gauges.unavailable_reason.is_none();
             self.snapshot_v2
                 .gauges
                 .invalidate("DCS-BIOS stream is stale");
+            if qualified_gauges {
+                self.profile_validity_token();
+            }
             if self
                 .snapshot_v2
                 .gauges
@@ -505,16 +535,21 @@ impl WorldModel {
         }
         // Lua may arrive between BIOS timeout ticks; expired flap evidence must
         // be withdrawn before deriving phase from the merged snapshot.
+        let mut gauge_qualification_changed = false;
         if self
             .sources
             .get(SOURCE_DCS_BIOS)
             .is_none_or(|source| source.realtime_stale())
         {
+            gauge_qualification_changed = self.snapshot_v2.gauges.unavailable_reason.is_none();
             self.snapshot_v2
                 .gauges
                 .invalidate("DCS-BIOS stream is stale");
         }
         self.merge_lua(lua);
+        if gauge_qualification_changed {
+            self.profile_validity_token();
+        }
         // A complete capture replaces these independent facts, including an
         // unavailable accessor. Compatibility telemetry cannot authorize them.
         let (position, heading) = if associated {
@@ -565,6 +600,18 @@ impl WorldModel {
         )
     }
 
+    /// Classify an observed field using the source's existing connection and age rules.
+    pub fn source_observation_qualification(&self, name: &str, observed: bool) -> (bool, bool) {
+        let Some(source) = self.sources.get(name) else {
+            return (false, false);
+        };
+        if !source.connected {
+            return (false, false);
+        }
+        let stale = source.stale || source.realtime_stale();
+        (!stale, stale && observed && source.last_seen_at.is_some())
+    }
+
     fn ownship_source_current(&self) -> bool {
         self.producer_context_enabled
             && self.context.player_available()
@@ -574,9 +621,29 @@ impl WorldModel {
                 .is_some_and(|source| source.connected && !source.stale && !source.realtime_stale())
     }
 
+    fn ownship_query_state(&self) -> (bool, bool) {
+        if !self.producer_context_enabled || !self.context.player_available() {
+            return (false, false);
+        }
+        let Some(source) = self.sources.get(SOURCE_DCS_LUA) else {
+            return (false, false);
+        };
+        if !source.connected {
+            return (false, false);
+        }
+        let stale = source.stale || source.realtime_stale();
+        let observed = self.snapshot_v2.lua.ownship_position.is_some()
+            || self.snapshot_v2.lua.magnetic_heading_deg.is_some();
+        (!stale, stale && source.last_seen_at.is_some() && observed)
+    }
+
     /// Caller holds the WorldModel read lock and checks the full player Binding.
     pub fn ownship_context_data(&self) -> serde_json::Value {
-        let (position, heading) = if self.ownship_source_current() {
+        self.ownship_context_data_current(self.ownship_source_current())
+    }
+
+    fn ownship_context_data_current(&self, current: bool) -> serde_json::Value {
+        let (position, heading) = if current {
             (
                 self.snapshot_v2.lua.ownship_position,
                 self.snapshot_v2.lua.magnetic_heading_deg,
@@ -595,6 +662,11 @@ impl WorldModel {
             "references": [],
             "geometry": []
         })
+    }
+
+    pub fn ownship_context_qualified(&self) -> (serde_json::Value, bool) {
+        let (current, expired) = self.ownship_query_state();
+        (self.ownship_context_data_current(current), expired)
     }
 
     pub fn update_from_vaicom(&mut self, snapshot: &VaicomSnapshot) {
@@ -624,6 +696,12 @@ impl WorldModel {
         self.qualify_navigation_slot(&snapshot.player);
         self.qualify_reference_mission_content(&snapshot.mission);
         self.apply_vaicom(snapshot);
+    }
+
+    /// Field presence in the last snapshot. The caller checks VAICOM freshness.
+    pub fn observed_radios(&self) -> Option<&[CommsRadio]> {
+        self.radio_list.value?;
+        Some(&self.comms.as_ref()?.radios)
     }
 
     fn apply_vaicom(&mut self, snapshot: &VaicomSnapshot) {
@@ -663,8 +741,17 @@ impl WorldModel {
         };
 
         self.comms = Some(comms);
+        if !same_aircraft {
+            self.profile_validity_token();
+        }
         self.aircraft_definition = aircraft_definition;
-        self.touch_source(SOURCE_VAICOM_STATE);
+        let at = self.touch_source(SOURCE_VAICOM_STATE);
+        let elapsed = at.duration_since(*self.sampling_started.get_or_insert(at));
+        self.radio_list.record(
+            (snapshot.radios_observed || !snapshot.radios.is_empty()).then_some(()),
+            elapsed,
+        );
+        self.flight_extra_validity_token();
         self.set_stale_threshold(SOURCE_VAICOM_STATE, VAICOM_STALE_AFTER_SECS);
         self.bump_revision();
         self.publish_committed_radio();
@@ -733,13 +820,31 @@ impl WorldModel {
 
     /// Replace the clock from one epoch-admitted simulator observation.
     pub fn observe_mission_clock(&mut self, start: Option<f64>, elapsed: Option<f64>) {
+        self.observe_mission_clock_at(start, elapsed, Instant::now());
+    }
+
+    /// Preserve capture age even when there is no associated player snapshot.
+    pub fn observe_mission_clock_at(
+        &mut self,
+        start: Option<f64>,
+        elapsed: Option<f64>,
+        at: Instant,
+    ) {
         let previous_error = self.mission_clock_seconds().err();
+        let previous_elapsed = self.query_clock_sample().err();
+        self.query_clock = samples::QueryClock::Mission(
+            elapsed
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| (v, at)),
+        );
         self.mission_clock = start.zip(elapsed).and_then(|(start, elapsed)| {
             let seconds = start + elapsed;
             (start >= 0.0 && elapsed >= 0.0 && seconds.is_finite())
                 .then(|| ((seconds % 86_400.0) as u32, Instant::now()))
         });
-        if previous_error != self.mission_clock_seconds().err() {
+        if previous_error != self.mission_clock_seconds().err()
+            || previous_elapsed != self.query_clock_sample().err()
+        {
             *self
                 .source_continuity
                 .entry("mission_clock".into())
@@ -790,13 +895,17 @@ impl WorldModel {
     /// Called in the same write critical section as the reducer transition.
     /// Retain discussion/radio transcripts across player-only invalidation.
     pub fn withdraw_context(&mut self, mission_changed: bool) {
+        let profile_changed =
+            self.current_aircraft_id.is_some() || self.snapshot_v2.gauges != Default::default();
         self.withdraw_f14_navigation(mission_changed);
+        self.radio_list = Observed::default();
         self.f14_display = Default::default();
         self.f14_ins_entry = Default::default();
         self.f14_steering = Default::default();
         self.relay_scope_revision += 1;
         self.relay_aircraft = None;
         self.mission_clock = None;
+        self.query_clock = samples::QueryClock::default();
         self.withdraw_note_sources();
         self.mission_timers
             .lock()
@@ -837,6 +946,10 @@ impl WorldModel {
             source.stale = true;
             source.last_seen_at = None;
         }
+        if profile_changed {
+            self.profile_validity_token();
+        }
+        self.flight_extra_validity_token();
         self.bump_revision();
     }
 
@@ -890,6 +1003,50 @@ impl WorldModel {
         entry.1.to_string()
     }
 
+    fn profile_validity_token(&self) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        self.current_aircraft_id.hash(&mut hash);
+        self.context_catalog
+            .as_ref()
+            .map(|catalog| catalog.identity())
+            .hash(&mut hash);
+        let gauges = &self.snapshot_v2.gauges;
+        gauges.unavailable_reason.is_none().hash(&mut hash);
+        gauges
+            .source
+            .as_ref()
+            .is_some_and(|s| s.exporter_matches && s.aircraft_matches)
+            .hash(&mut hash);
+        if let Some(catalog) = &self.context_catalog {
+            kiki_core::cockpit_query::qualified_output_keys(catalog, gauges).hash(&mut hash);
+        }
+        self.domain_validity_token("profile", hash.finish())
+    }
+
+    fn flight_extra_validity_token(&self) -> String {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        kiki_core::context_v2::wow_from_bios(&self.snapshot_v2.bios)
+            .is_some()
+            .hash(&mut hash);
+        (self.snapshot_v2.derived.power_state != kiki_core::context_v2::PowerState::Unknown)
+            .hash(&mut hash);
+        self.comms
+            .as_ref()
+            .and_then(|c| c.player.airborne)
+            .is_some()
+            .hash(&mut hash);
+        if let Some(radios) = self.observed_radios() {
+            radios.len().min(8).hash(&mut hash);
+            (radios.len() > 8).hash(&mut hash);
+            for radio in radios.iter().take(8) {
+                (radio.frequency_mhz.is_finite() && radio.frequency_mhz > 0.0).hash(&mut hash);
+            }
+        }
+        self.domain_validity_token("flight_fields", hash.finish())
+    }
+
     fn observation_validity(
         &self,
         sources: &[kiki_core::mission_context::ContextSource],
@@ -910,15 +1067,32 @@ impl WorldModel {
             } else {
                 0
             };
-            tokens.insert(
-                source.source_id.clone(),
-                format!(
-                    "{generation}:{}:{}:{reference}:{:x}",
-                    source.connected,
-                    source.stale,
-                    self.observations.validity_marker(&source.source_id)
-                ),
+            let mut token = format!(
+                "{generation}:{}:{}:{reference}:{:x}",
+                source.connected,
+                source.stale,
+                self.observations.validity_marker(&source.source_id)
             );
+            if matches!(
+                source.source_id.as_str(),
+                SOURCE_DCS_LUA | SOURCE_DCS_BIOS | SOURCE_VAICOM_STATE
+            ) {
+                token.push_str(&format!(
+                    ":{}",
+                    self.sources
+                        .get(&source.source_id)
+                        .is_some_and(|s| s.connected)
+                ));
+            } else if matches!(
+                source.source_id.as_str(),
+                "ownship_route" | "own_coalition_bullseye" | "terrain_airfield"
+            ) {
+                token.push_str(&format!(
+                    ":{}",
+                    self.navigation_source_eligible(&source.source_id)
+                ));
+            }
+            tokens.insert(source.source_id.clone(), token);
         }
         let checklist_revision = self
             .context
@@ -931,23 +1105,26 @@ impl WorldModel {
         );
         tokens.insert(
             "flight_fields".into(),
-            self.lua_field_revisions[1].to_string(),
+            format!(
+                "{}:{}:{}",
+                self.lua_field_revisions[1],
+                self.radio_list.continuity,
+                self.flight_extra_validity_token()
+            ),
         );
-        let profile = self
-            .context_catalog
-            .as_ref()
-            .map(|catalog| catalog.identity());
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        self.current_aircraft_id.hash(&mut hash);
-        profile.hash(&mut hash);
         tokens.insert(
             "profile".into(),
-            self.domain_validity_token("profile", hash.finish()),
+            self.domain_validity
+                .lock()
+                .expect("domain validity")
+                .get("profile")
+                .map_or(0, |entry| entry.1)
+                .to_string(),
         );
         // Only include domain state which changes validity or identifies the
         // displayed selection. Sample timestamps and moving aircraft values do
         // not revoke an otherwise usable point-in-time answer.
-        let display = self.f14_display_status();
+        let (display, qualification) = self.f14_display_qualified();
         let tid = &display.tid;
         let display_state = serde_json::json!({
             "wcs_availability": display.wcs.availability,
@@ -961,6 +1138,7 @@ impl WorldModel {
         });
         let mut display_hash = std::collections::hash_map::DefaultHasher::new();
         display_state.to_string().hash(&mut display_hash);
+        qualification.hash(&mut display_hash);
         tokens.insert(
             "f14_display".into(),
             self.domain_validity_token("f14_display", display_hash.finish()),
@@ -989,7 +1167,7 @@ impl WorldModel {
             "f14_points".into(),
             self.domain_validity_token("f14_points", navigation_hash.finish()),
         );
-        let status = self.f14_navigation_status();
+        let (status, qualification) = self.f14_navigation_qualified();
         let status_state = serde_json::json!({
             "alignment": status["ins"]["alignment"],
             "selector": status["ins"]["selector"]["value"],
@@ -1015,6 +1193,7 @@ impl WorldModel {
         });
         let mut status_hash = std::collections::hash_map::DefaultHasher::new();
         status_state.to_string().hash(&mut status_hash);
+        qualification.hash(&mut status_hash);
         tokens.insert(
             "f14_navigation".into(),
             self.domain_validity_token("f14_navigation", status_hash.finish()),
@@ -1026,12 +1205,13 @@ impl WorldModel {
         tokens.insert(
             "mission_clock".into(),
             format!(
-                "{}:{}",
+                "{}:{}:{}",
                 self.source_continuity
                     .get("mission_clock")
                     .copied()
                     .unwrap_or(0),
-                self.mission_clock_seconds().is_ok()
+                self.mission_clock_seconds().is_ok(),
+                self.query_clock_validity()
             ),
         );
         tokens
@@ -1082,7 +1262,15 @@ impl WorldModel {
         &mut self,
         catalog: Option<std::sync::Arc<kiki_core::cockpit_metadata::CockpitCatalog>>,
     ) {
+        let changed = match (&self.context_catalog, &catalog) {
+            (Some(old), Some(new)) => !std::sync::Arc::ptr_eq(old, new),
+            (None, None) => false,
+            _ => true,
+        };
         self.context_catalog = catalog;
+        if changed {
+            self.profile_validity_token();
+        }
     }
 
     pub fn query_cockpit(
@@ -1090,24 +1278,39 @@ impl WorldModel {
         result: &mut kiki_core::mission_context::QueryResult,
         query: &serde_json::Value,
     ) {
+        self.query_cockpit_qualified(result, query);
+    }
+
+    pub fn query_cockpit_qualified(
+        &self,
+        result: &mut kiki_core::mission_context::QueryResult,
+        query: &serde_json::Value,
+    ) -> bool {
         let Some(catalog) = &self.context_catalog else {
-            return;
+            return false;
         };
         if self.current_aircraft_id.as_deref() != Some(catalog.identity().0) {
             result.error = Some("profile_changed".into());
-            return;
+            return false;
         }
-        let live = self
+        let (live, expired) = self
             .sources
             .get(SOURCE_DCS_BIOS)
-            .is_some_and(|s| s.connected && !s.realtime_stale());
-        kiki_core::cockpit_query::evaluate(
+            .map_or((false, false), |s| {
+                let stale = s.realtime_stale();
+                (
+                    s.connected && !stale,
+                    s.connected && stale && s.last_seen_at.is_some(),
+                )
+            });
+        kiki_core::cockpit_query::evaluate_qualified(
             result,
             query,
             catalog,
-            &self.snapshot_for_publication().gauges,
+            &self.snapshot_v2.gauges,
             live,
-        );
+            expired,
+        )
     }
 }
 
@@ -1116,6 +1319,68 @@ mod tests {
     use super::*;
     use kiki_core::context::FlightPhase;
     use tokio::sync::mpsc;
+
+    #[test]
+    fn flight_field_proof_tracks_bios_and_airborne_availability_without_intermediate_reads() {
+        use kiki_core::context_v2::ControlValue;
+        let mut world = WorldModel::default();
+        let mut bios = std::collections::HashMap::new();
+        for name in [
+            "EXT_WOW_NOSE",
+            "EXT_WOW_LEFT",
+            "EXT_WOW_RIGHT",
+            "PLT_GUN_RATE_HIGH",
+            "PLT_GUN_RATE_LOW",
+        ] {
+            bios.insert(name.to_owned(), ControlValue::Bool(false));
+        }
+        world.update_from_telemetry(&bios);
+        let first = world.context_snapshot().observation_validity;
+        bios.insert("EXT_WOW_NOSE".into(), ControlValue::Bool(true));
+        world.update_from_telemetry(&bios);
+        let moved = world.context_snapshot().observation_validity;
+        assert_eq!(first["flight_fields"], moved["flight_fields"]);
+        let mut partial = bios.clone();
+        partial.remove("EXT_WOW_LEFT");
+        world.update_from_telemetry(&partial);
+        let lost = world.context_snapshot().observation_validity;
+        assert_ne!(moved["flight_fields"], lost["flight_fields"]);
+        assert_eq!(moved["profile"], lost["profile"]);
+        world.update_from_telemetry(&bios);
+        let restored = world.context_snapshot().observation_validity;
+        world.update_from_telemetry(&partial);
+        world.update_from_telemetry(&bios);
+        assert_ne!(
+            restored["flight_fields"],
+            world.context_snapshot().observation_validity["flight_fields"]
+        );
+        let mut power_missing = bios.clone();
+        power_missing.remove("PLT_GUN_RATE_HIGH");
+        power_missing.remove("PLT_GUN_RATE_LOW");
+        let before = world.context_snapshot().observation_validity;
+        world.update_from_telemetry(&power_missing);
+        assert_ne!(
+            before["flight_fields"],
+            world.context_snapshot().observation_validity["flight_fields"]
+        );
+        let mut capture = VaicomSnapshot::default();
+        capture.player.airborne = Some(false);
+        world.update_from_vaicom(&capture);
+        let observed = world.context_snapshot().observation_validity;
+        capture.player.airborne = Some(true);
+        world.update_from_vaicom(&capture);
+        assert_eq!(
+            observed["flight_fields"],
+            world.context_snapshot().observation_validity["flight_fields"]
+        );
+        capture.player.airborne = None;
+        world.update_from_vaicom(&capture);
+        capture.player.airborne = Some(false);
+        world.update_from_vaicom(&capture);
+        let after = world.context_snapshot().observation_validity;
+        assert_ne!(observed["flight_fields"], after["flight_fields"]);
+        assert_eq!(observed["profile"], after["profile"]);
+    }
 
     #[test]
     fn observation_tokens_follow_source_recovery_without_changing_on_samples() {
@@ -1163,9 +1428,16 @@ mod tests {
         world.observe_mission_clock(Some(0.0), Some(1.0));
         let current = token(&world);
         world.observe_mission_clock(None, Some(2.0));
+        let partial = token(&world);
+        assert_ne!(current, partial);
+        assert_eq!(
+            world.query_clock_sample().unwrap().elapsed_s.value,
+            Some(2.0)
+        );
+        world.observe_mission_clock(None, None);
         let unavailable = token(&world);
-        assert_ne!(current, unavailable);
-        for (start, elapsed) in [(None, None), (Some(0.0), None), (None, Some(3.0))] {
+        assert_ne!(partial, unavailable);
+        for (start, elapsed) in [(None, None), (Some(0.0), None), (None, Some(-3.0))] {
             world.observe_mission_clock(start, elapsed);
             assert_eq!(token(&world), unavailable);
         }
@@ -1600,10 +1872,54 @@ mod tests {
                 device_id: None,
             }],
             recipients,
+            radios_observed: true,
             roster_observed: true,
             presets: None,
             aircraft_id: None,
         }
+    }
+
+    #[test]
+    fn radio_frequency_proof_tracks_published_leaf_validity_without_value_churn() {
+        let mut world = WorldModel::default();
+        let mut capture = sample_snapshot();
+        world.update_from_vaicom(&capture);
+        let first = world.context_snapshot().observation_validity;
+        capture.radios[0].frequency_mhz = 250.0;
+        world.update_from_vaicom(&capture);
+        let moved = world.context_snapshot().observation_validity;
+        assert_eq!(first["flight_fields"], moved["flight_fields"]);
+        capture.radios[0].frequency_mhz = 0.0;
+        world.update_from_vaicom(&capture);
+        let invalid = world.context_snapshot().observation_validity;
+        assert_ne!(moved["flight_fields"], invalid["flight_fields"]);
+        assert_eq!(moved["profile"], invalid["profile"]);
+        capture.radios[0].frequency_mhz = 250.0;
+        world.update_from_vaicom(&capture);
+        let recovered = world.context_snapshot().observation_validity;
+        capture.radios[0].frequency_mhz = 0.0;
+        world.update_from_vaicom(&capture);
+        capture.radios[0].frequency_mhz = 250.0;
+        world.update_from_vaicom(&capture);
+        assert_ne!(
+            recovered["flight_fields"],
+            world.context_snapshot().observation_validity["flight_fields"]
+        );
+        capture.radios = vec![capture.radios[0].clone(); 9];
+        world.update_from_vaicom(&capture);
+        let overflow = world.context_snapshot().observation_validity;
+        capture.radios[8].frequency_mhz = 0.0;
+        world.update_from_vaicom(&capture);
+        assert_eq!(
+            overflow["flight_fields"],
+            world.context_snapshot().observation_validity["flight_fields"]
+        );
+        capture.radios.pop();
+        world.update_from_vaicom(&capture);
+        assert_ne!(
+            overflow["flight_fields"],
+            world.context_snapshot().observation_validity["flight_fields"]
+        );
     }
 
     fn sample_event() -> TransmissionEvent {

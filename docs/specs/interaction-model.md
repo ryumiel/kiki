@@ -107,7 +107,109 @@ gaps, source loss, omissions and retention. The
 [radio history protocol](../ipc/core-rio.md#captured-radio-history-and-replay)
 defines the Core lookup/replay boundary. Captures do not automatically cause speech.
 
-Each submitted DCS conversation turn receives a deterministic compact baseline
+### What reaches the first model request
+
+The [voice protocol](../ipc/rio-voice-v3.md#configured-dcs-turns) distinguishes
+input completion from microphone admission and provider commit. Today the
+[voice service](../../kiki-rio/internal/voice/server.go) admits a start,
+can stage audio and composes the turn in `queueTransition(providerCommit)`.
+The [session](../../kiki-rio/internal/voice/session.go) checks the utterance
+ID and nonzero final sample count on `utterance_end` before submission.
+For streaming input, that submission queues the commit. Provider delivery
+can follow later. None of these voice paths establishes a general text UI.
+
+| Current entry | Automatic evidence and timing | Further questions and missing evidence |
+| --- | --- | --- |
+| [Registered client Activity](../ipc/rio-voice-v3.md#client-provided-activity), selected and started, then voice | At commit, [clientActivityTurn](../../kiki-rio/internal/voice/client_activity.go) captures the active scope revision and quotes nonempty owner detail alongside the definition's instructions. | Use offered owner reads. Empty detail supplies no facts. A retired scope cannot support an answer. |
+| [Integration Core Activity](../../kiki-rio/README.md#configured-dcs-route), supervised or paired relay | Start records routing and a flight binding, including during [pending interruption](../../kiki-rio/internal/voice/interruption.go). At commit [Rio](../../kiki-rio/internal/voice/publication_turn.go) checks the binding and adds [published display data](../../crates/kiki-runtime/src/application/integration/activity.rs), currently aircraft when known. | Use published reads for flight details. Without a verified source, acknowledge the gap and withhold dependent actions. |
+| Separate DCS [test fixture](../../kiki-rio/internal/voice/dcs_core_tools_test.go), former direct Core route | [Composition](../../kiki-rio/internal/voice/dcs_composition.go) passes the start snapshot and current binding to [Core turn admission](../../kiki-rio/internal/coremodule/turn.go) at commit. Instructions include routing and admitted cockpit identity. | Catalog reads require valid evidence. Without it, do not assert cockpit facts. The retired `--connect-core` option is no product entry point. |
+
+### Activity defaults and input-specific observations
+
+The [shared DCS implementation](https://github.com/ryumiel/kiki/issues/1284)
+must supply the following first-request data without a tool round trip.
+The current display projection and single-recipient input cannot establish
+this guarantee. Use real shared PTT and inject synthetic text submission at
+the same completion point for verification. Dedicated Feedback submission
+does not exercise this path.
+
+The Activity owner defines meanings and units in the
+[World Model definition](world-model-observations.md#register-a-definition).
+Its optional `context` list references leaf IDs for interpreting every input.
+Reject registration with an undefined ID. A defined field without a valid
+observation leaves registration intact. Omit its value for that turn and
+acknowledge uncertainty if asked. Never substitute a neighboring field.
+Rio associates the active Activity, session and history with each input and
+enforces scope and size limits. Owners need not resend summaries. Observations
+are reference data. Neither IDs nor values can select an Instruction document,
+authorize a tool or start monitoring.
+
+Replay the [shared DCS fixture](world-model-observations.md#shared-dcs-baseline)
+without radio input. Keep the definition, observations, permitted reads and
+condition registrations identical. These lists illustrate selection only.
+
+| Default list | First request adds |
+| --- | --- |
+| Shared DCS `[aircraft, seat, power, wow]` | Type1, seat 0, estimated power on, weight on wheels false |
+| Test selection `[flight.altitude, power]` | 1,200 ft and estimated power on. With expired altitude evidence only the estimate remains. |
+| Absent or empty | No common Activity fields. Input-specific rules still apply. |
+
+Repeat with estimated power off and WOW true, then with both sources
+unavailable. Expect the two qualified values, then neither. Adding an
+undefined `flight.speed` instead fails registration before any turn.
+
+Other Activities choose their own list. For shared DCS, request altitude,
+fuel, destination ETA, warnings and mission time only through allowed reads.
+Fuel can support both a query and a registered condition without entering
+the defaults. Flight phase is outside this delivery.
+
+Ask “Which seat am I in and how high are we?” in each independent case.
+Keep aircraft, power and WOW fixed. Use a fresh scope for a seat change.
+
+| Evidence at completion | First request | Authorized altitude read at call time |
+| --- | --- | --- |
+| A, seat 0 and 1,200 ft | Four defaults with seat 0, no altitude | 950 ft if it fell to 950 after completion |
+| B, seat 1 and 1,200 ft | Only the seat changes to 1 | 1,200 ft if unchanged |
+| Seat unknown and altitude source missing | Three defaults, no inferred seat | Report both limitations. Never reuse A's result. |
+
+#### Radio candidates for one input
+
+The owner separately maps the transmit route to a complete channel roster.
+Copy callsign and category pairs from that channel alone at completion.
+For channel 1 the fixture gives A (tower) and B (crew). Addressing B adds
+that designation alongside both candidates. Without explicit user evidence,
+omit the designation even for one candidate or a Core-filled recipient.
+Order, previous contact and channel 2's D never select a recipient.
+Candidates grant no transmission rights and cannot change routing.
+
+| Input evidence | First request |
+| --- | --- |
+| Confirmed empty or one A | Empty list or full singleton respectively |
+| Unknown coverage or unmatched route | Omit the list. Do not claim zero. |
+| Class only or no radio information | Keep only the class or omit radio context respectively |
+| Canceled input | Discard its copy, keep the World Model roster |
+
+Count serialized UTF-8 bytes including units, qualifications and escaping.
+Check each selection against Rio's context budget. Test exactly at the
+configured maximum and one byte over. Reject an oversized projection
+as evidence of a complete answer. Replay a roster longer
+than four both within and beyond the applicable limits. Check the complete
+observation frame including LF against the [65,536-byte line limit](../../kiki-rio/internal/voice/wire.go)
+and the first request separately against its provider limit. The utterance
+frame size must stay independent of roster length. Within bounds require
+every pair. If the whole list cannot fit, report the limitation and never
+present a prefix as complete. The separate summary's four-recipient cap
+does not apply here.
+
+### Separate DCS summary requirement
+
+Preserve the [separate audio path's release guarantee](../ipc/desktop-rio-audio.md#conversation-control-boundary).
+The fixture's identity
+alone does not demonstrate the full summary. Shared DCS follows the Activity
+selection above. Restoring a direct product route is outside
+[#1284](https://github.com/ryumiel/kiki/issues/1284).
+
+Each turn on that path requires a deterministic compact baseline
 from the already synchronized state cache, without a query round trip. Text
 submission and nonempty PTT release capture that turn's baseline. A queued turn
 keeps its captured baseline; later telemetry cannot change an older response or
@@ -140,8 +242,9 @@ checks. General and Training retain their own context and mode boundaries.
 ### Mission briefing references
 
 Mission text describes a plan or reference, never observed tuning, objective
-completion or instructions that can override Kiki's policy. Each eligible DCS
-baseline includes only bounded title/theatre and text availability. Requested
+completion or instructions that can override Kiki's policy. The separate DCS
+summary includes only bounded title/theatre and text availability for mission
+references. Shared DCS omits these from its defaults. Requested
 briefing/details reads return bounded verbatim excerpts with explicit boundaries;
 omission, absent text and unavailable authorization remain distinguishable. A
 partial excerpt must never be presented as a complete instruction.
@@ -223,10 +326,9 @@ DCS query dependencies.
 
 ## Condition alerts
 
-In the target DCS interaction, “how much fuel is left?” is a single read.
-“Tell me at 2,000 pounds” asks Rio to watch the current aircraft. The
-[deployed relay](../ipc/rio-voice-v3.md#dcs-core-relay) still uses Integration
-for this policy. The following rules apply when Rio takes over.
+In the shared DCS interaction, “how much fuel is left?” is a single read.
+“Tell me at 2,000 pounds” asks Rio to watch the current aircraft. See the
+[shared relay](../ipc/rio-voice-v3.md#dcs-core-relay) for delivery.
 
 ### Registration and lifetime
 
@@ -277,7 +379,8 @@ queued work belonging to retired requests or scopes.
 ### Shared observation cases
 
 Use these independent synthetic sequences for Rust observation tests
-and Go evaluation tests. Rust checks what survives merging and which
+and [Go evaluation tests](../../kiki-rio/internal/conditions/conditions_test.go).
+Rust checks what survives merging and which
 items lose continuity. Go applies those results and counts alert
 utterances once output is available. Unless stated otherwise, use the
 same verified scope, a 2,000 lb watch, a 300 second watch on A or a

@@ -5,13 +5,18 @@
   "oneOf": [
     { "$ref": "#/definitions/catalog" },
     { "$ref": "#/definitions/call" },
-    { "$ref": "#/definitions/observed_read" }
+    { "$ref": "#/definitions/observed_read" },
+    {
+      "$ref": "rio-shared-conversation-v1.schema.json#/definitions/core_query_result"
+    }
   ],
   "definitions": {
     "observed_read": {
       "type": "object",
       "properties": {
-        "data": { "type": "object" },
+        "data": {
+          "$ref": "rio-shared-conversation-v1.schema.json#/definitions/core_query_result"
+        },
         "observation": {
           "type": "object",
           "properties": {

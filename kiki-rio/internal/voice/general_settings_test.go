@@ -268,7 +268,7 @@ func TestGeneralPairedReaderWithoutDevice(t *testing.T) {
 				args := "{}"
 				if name == "memory_search" {
 					r := memoryFixture(t, memoryStation(t, "green", "green clock"))
-					t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
+					t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
 					args = `{"query":"clock"}`
 				}
 				wrap := func(ln net.Listener) net.Listener {
@@ -342,35 +342,19 @@ func TestGeneralFeedbackOffer(t *testing.T) {
 	}}
 	route := &dcsTurn{base: base}
 	snapshot := general.Snapshot{Settings: general.Settings{Profile: "profile-A", Persona: "persona-A", Detail: "brief"}}
-	for _, enabled := range []bool{true, false} {
-		action := providerAction{general: &snapshot, route: route}
-		if enabled {
-			action.feedbackTool = feedbackTool(false)
+	r, _ := changeFixture(t)
+	m := r.lookup("")
+	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m, change: m.changeJob("op", "1")}
+	action := s.providerInteraction(&voiceOperation{}, providerAction{general: &snapshot, route: route, memory: turn, memoryEnabled: true})
+	create := realtimeCreate{route: route, dcsFirst: true}
+	d := create.definition(action)
+	checkPinned(t, object{"instructions": d.Instructions}, "A", "brief")
+	for _, name := range []string{"workspace_status", "memory_change", "memory_sync"} {
+		if !slices.ContainsFunc(d.Tools, func(tool object) bool { return tool["name"] == name }) {
+			t.Fatal(name, d.Tools)
 		}
-		action = s.providerInteraction(&voiceOperation{}, action)
-		for _, first := range []bool{true, false} {
-			create := realtimeCreate{route: route, dcsFirst: first, followup: !first}
-			d := create.definition(action)
-			checkPinned(t, object{"instructions": d.Instructions}, "A", "brief")
-			want := enabled && first
-			_, offered := d.LocalProposals[reportProblemName]
-			if offered != want || strings.Contains(d.Instructions, feedbackInstructions) != want {
-				t.Fatal("feedback policy and offer must follow admission", enabled, first)
-			}
-			var names []string
-			for _, tool := range d.Tools {
-				names = append(names, tool["name"].(string))
-			}
-			var expected []string
-			if first {
-				expected = append(expected, "workspace_status")
-			}
-			if want {
-				expected = append(expected, reportProblemName)
-			}
-			if !slices.Equal(names, expected) {
-				t.Fatal("unexpected registered tools", d.Tools)
-			}
-		}
+	}
+	if _, ok := d.LocalProposals[reportProblemName]; ok {
+		t.Fatal("legacy Outbox offer")
 	}
 }

@@ -280,7 +280,7 @@ func (s *voiceService) refreshInstructions() {
 	for peer := range s.peers {
 		if relay := peer.coreRelay; peer.corePublicationReady() {
 			if err := s.memory.designateFor(peer.designationOwner(), relay.definition.id, relay.definition.refs); err != nil {
-				s.memory.retired.Store(true)
+				s.memory.Retire()
 				return
 			}
 		}
