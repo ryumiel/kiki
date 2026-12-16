@@ -414,7 +414,7 @@ func TestMissionTimerMalformedArguments(t *testing.T) {
 }
 
 func TestMissionTimerDispatchRetirement(t *testing.T) {
-	for _, action := range []string{"recover", "started", "cancel", "replace", "end"} {
+	for _, action := range []string{"recover", "started", "cancel", "replace", "end", "resync", "invalid-clock", "gap-after-claim"} {
 		t.Run(action, func(t *testing.T) {
 			f, id := registeredTimer(t)
 			s, p, op := f.s, f.s.current, f.s.operation
@@ -435,11 +435,34 @@ func TestMissionTimerDispatchRetirement(t *testing.T) {
 				t.Fatal("missing initial selection")
 			}
 			first := <-op.writes
-			if action == "started" && !first.dispatch.start() {
+			gap := action == "resync" || action == "invalid-clock" || action == "gap-after-claim"
+			if action == "resync" && !s.beginProviderWrite(first) {
+				t.Fatal("expected writer admission before gap")
+			}
+			if (action == "started" || action == "gap-after-claim") && !first.dispatch.start() {
 				t.Fatal("cannot start")
 			}
-			f.r.available = false
-			s.retireCoreRelayReadSpeech(f.r, f.r.state.current.id)
+			if gap {
+				if action == "resync" {
+					if !f.r.world.Apply(object{"type": worldDelta, "base": 2.0, "version": 3.0, "deleted": []any{}, "rows": []any{}}) {
+						t.Fatal("expected resync")
+					}
+				} else {
+					conditionDelta(t, f.r.world, 1, nil, conditionRow("mission.elapsed_s", nil, nil))
+				}
+				f.r.worldUpdates++
+				s.syncMissionTimers()
+				if action == "invalid-clock" && s.beginProviderWrite(first) {
+					t.Fatal("writer admitted during clock gap")
+				}
+				s.advanceTimerSpeech()
+				if len(op.writes) != 0 {
+					t.Fatal("dispatched during gap")
+				}
+			} else {
+				f.r.available = false
+				s.retireCoreRelayReadSpeech(f.r, f.r.state.current.id)
+			}
 			if first.dispatch.start() {
 				t.Fatal("old dispatch still eligible")
 			}
@@ -459,7 +482,14 @@ func TestMissionTimerDispatchRetirement(t *testing.T) {
 			if action == "replace" {
 				generation = "2"
 			}
-			f.sampleInstance(t, "core", generation, 1530, nil)
+			if gap {
+				if f.r.world.Apply(object{"type": worldSnapshot, "version": 4.0, "complete": true, "rows": []any{conditionRow("mission.elapsed_s", nil, []any{1530.0, nil})}}) {
+					t.Fatal("recovery snapshot")
+				}
+				f.r.worldUpdates++
+			} else {
+				f.sampleInstance(t, "core", generation, 1530, nil)
+			}
 			s.syncMissionTimers()
 			if action == "cancel" {
 				v, _ := f.r.world.Read(0)
@@ -468,7 +498,7 @@ func TestMissionTimerDispatchRetirement(t *testing.T) {
 				}
 			}
 			s.advanceTimerSpeech()
-			if action == "recover" {
+			if action == "recover" || action == "resync" || action == "invalid-clock" {
 				if len(op.writes) != 1 || !(<-op.writes).dispatch.start() {
 					t.Fatal("lost unsent reminder")
 				}

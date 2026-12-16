@@ -258,6 +258,14 @@ func (s *voiceService) syncMissionTimers() {
 	for _, m := range op.missionTimers {
 		s.syncMissionSource(op, m)
 	}
+	// A resync or invalid clock can suspend speech without retiring the
+	// publication. Compete with the writer even after it obtained admission.
+	if g := s.generation; g != nil && g.missionSpeech != nil {
+		m := g.missionSpeech.mission
+		if (!m.ready || op.missionTimers[m.missionSource] != m) && g.createDispatch.cancel() {
+			s.finishGeneration()
+		}
+	}
 }
 
 func (s *voiceService) syncMissionSource(op *voiceOperation, m *missionTimers) {
