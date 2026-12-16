@@ -378,9 +378,13 @@ func TestInstructionsTerminalDuringRegistryChange(t *testing.T) {
 	verifyInstructionCleanup(t, ctx, p, remote, "text-only", "late")
 }
 
-// The provider has finished, but its terminal is still in the owner's queue
-// when a registry change fences delivery of the earlier response.created.
 func TestInstructionsQueuedTerminalBeforeReuse(t *testing.T) {
+	for _, order := range []string{"queued_terminal", "late_created"} {
+		t.Run(order, func(t *testing.T) { checkQueuedTerminal(t, order) })
+	}
+}
+
+func checkQueuedTerminal(t *testing.T, order string) {
 	src := memoryStation(t, "station", "DCS")
 	grantInstructions(t, src, "dcs", guideRef)
 	r := memoryFixture(t, src)
@@ -405,24 +409,32 @@ func TestInstructionsQueuedTerminalBeforeReuse(t *testing.T) {
 	if _, _, err := remote.Read(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeJSONMessage(ctx, remote, responseCreated("old", "1")); err != nil {
-		t.Fatal(err)
+	respond := func() {
+		if err := writeJSONMessage(ctx, remote, responseCreated("old", "1")); err != nil {
+			t.Fatal(err)
+		}
+		item := object{"type": "message", "id": "queued", "role": "assistant", "status": "completed", "content": []object{{"type": "output_text", "text": "previous"}}}
+		if err := writeJSONMessage(ctx, remote, object{"type": "response.done", "response": object{"id": "old", "status": "completed", "output": []object{item}}}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	item := object{"type": "message", "id": "queued", "role": "assistant", "status": "completed", "content": []object{{"type": "output_text", "text": "previous"}}}
-	if err := writeJSONMessage(ctx, remote, object{"type": "response.done", "response": object{"id": "old", "status": "completed", "output": []object{item}}}); err != nil {
-		t.Fatal(err)
-	}
-	created := awaitTestValue(t, ctx, s.events).(providerUpdate).fact
-	terminal := awaitTestValue(t, ctx, s.events).(providerUpdate).fact
-	if created.kind != factCreated || terminal.kind != factTerminal || !slices.Equal(terminal.terminalIDs, []string{"queued"}) {
-		t.Fatal(created.kind, terminal.kind, terminal.terminalIDs)
+	var terminal providerFact
+	// A pilot transcript can expose the changed policy even before response.created.
+	observed := providerFact{kind: factPilotFinal}
+	if order == "queued_terminal" {
+		respond()
+		observed = awaitTestValue(t, ctx, s.events).(providerUpdate).fact
+		terminal = awaitTestValue(t, ctx, s.events).(providerUpdate).fact
+		if observed.kind != factCreated || terminal.kind != factTerminal || !slices.Equal(terminal.terminalIDs, []string{"queued"}) {
+			t.Fatal(observed.kind, terminal.kind, terminal.terminalIDs)
+		}
 	}
 	// An unrelated General purge must not wait for this Activity.
 	if err := p.awaitHistory(ctx, true); err != nil {
 		t.Fatal(err)
 	}
 	r.Retire()
-	if s.acceptProviderFact(created) || s.generation != nil || !scope.expired.Load() {
+	if s.acceptProviderFact(observed) || s.generation != nil || !scope.expired.Load() {
 		t.Fatal("expected retirement")
 	}
 	notice, stopNotice := context.WithTimeout(ctx, time.Second)
@@ -432,6 +444,13 @@ func TestInstructionsQueuedTerminalBeforeReuse(t *testing.T) {
 	}
 	if _, frame, err := remote.Read(ctx); err != nil || !strings.Contains(string(frame), "none") {
 		t.Fatal(err, string(frame))
+	}
+	if order == "late_created" {
+		respond()
+		terminal = awaitTestValue(t, ctx, s.events).(providerUpdate).fact
+		if terminal.kind != factTerminal || terminal.token != 1 || !slices.Equal(terminal.terminalIDs, []string{"queued"}) {
+			t.Fatal(terminal.kind, terminal.token, terminal.terminalIDs)
+		}
 	}
 	next, cancelNext := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer cancelNext()
@@ -481,7 +500,7 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"memory_search", "late_answer", "timer_first", "withdraw_first", "grok_timer", "grok_function", "grok_unscoped"} {
+	for _, name := range []string{"memory_search", "late_answer", "timer_first", "withdraw_first", "grok_timer", "grok_cancel", "grok_function", "grok_unscoped"} {
 		late := name != "memory_search"
 		withTimer := late && name != "late_answer"
 		t.Run(name, func(t *testing.T) {
@@ -605,7 +624,11 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 					if !withTimer {
 						accept(factAssistantItem)
 					}
-					send(object{"type": "response.done", "response": object{"id": "response", "status": "completed", "output": []object{{"type": "message", "id": "late", "status": "completed", "role": "assistant", "content": []object{{"type": "output_text", "text": "previous"}}}}}})
+					if name == "grok_cancel" {
+						send(object{"type": "response.done", "response": object{"id": "response", "status": "cancelled"}})
+					} else {
+						send(object{"type": "response.done", "response": object{"id": "response", "status": "completed", "output": []object{{"type": "message", "id": "late", "status": "completed", "role": "assistant", "content": []object{{"type": "output_text", "text": "previous"}}}}}})
+					}
 				}
 				if withTimer {
 					send(object{"type": "response.done", "response": object{"id": "notice", "status": "completed", "output": []object{}}})

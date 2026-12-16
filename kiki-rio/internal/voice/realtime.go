@@ -87,8 +87,8 @@ type realtimeProvider struct {
 	contextRevision     uint64
 
 	expected             atomic.Pointer[realtimeCreate]
-	generalDone          <-chan struct{} // writer-owned, independent of out-of-band announcements
-	activityHistory      *realtimeCreate
+	generalHistory       atomic.Pointer[realtimeCreate]
+	activityHistory      atomic.Pointer[realtimeCreate]
 	dcsHistoryMu         sync.Mutex
 	dcsHistory           []historyEdit
 	memoryHistoryPending atomic.Bool
@@ -225,6 +225,15 @@ func (c realtimeCreate) eventID() string {
 		prefix = "rio-tool-"
 	}
 	return prefix + dcsTurnSequenceID(c.token, c.sequence)
+}
+
+func (c realtimeCreate) matchesMetadata(m map[string]string) bool {
+	return m["turn"] == strconv.FormatUint(c.token, 10) &&
+		(m["dcs_tool_result"] == "true") == c.followup &&
+		(m["device_clock_result"] == "true") == c.clockResult &&
+		(m["rio_tool_result"] == "true") == c.rioResult &&
+		(!c.memoryFollowup || m["memory_sequence"] == memorySequence(c.sequence)) &&
+		(c.clockResult || c.rioResult || c.matchesReadSequence(m))
 }
 
 func (c realtimeCreate) matchesReadSequence(metadata map[string]string) bool {
@@ -768,9 +777,9 @@ func (p *realtimeProvider) expectResponse(create *realtimeCreate) {
 	if owner := create.historyOwner; owner != nil && owner.guidance != nil {
 		create.historyDone = make(chan struct{})
 		if owner.activity == "" {
-			p.generalDone = create.historyDone
+			p.generalHistory.Store(create)
 		} else {
-			p.activityHistory = create
+			p.activityHistory.Store(create)
 		}
 	}
 	p.expected.Store(create)
@@ -779,17 +788,14 @@ func (p *realtimeProvider) expectResponse(create *realtimeCreate) {
 // Only a pending purge of this response's own history needs its final
 // item IDs. Keep the correlation until the service has recorded them.
 func (p *realtimeProvider) awaitHistory(ctx context.Context, general bool) error {
-	done := p.generalDone
+	prior := p.generalHistory.Load()
 	if !general {
-		prior := p.activityHistory
-		if prior == nil || !prior.historyOwner.expired.Load() {
-			return nil
-		}
-		done = prior.historyDone
+		prior = p.activityHistory.Load()
 	}
-	if done == nil {
+	if prior == nil || !general && !prior.historyOwner.expired.Load() {
 		return nil
 	}
+	done := prior.historyDone
 	select {
 	case <-done:
 		return nil
@@ -1359,7 +1365,7 @@ func (g *retiredResponseHistory) settle(raw []byte, h realtimeHeader, media grok
 	}
 	prior := g.create
 	if h.Type == "response.done" {
-		g.create = nil
+		g.id = "" // Retain the request identity to reject duplicate registrations.
 	}
 	if current == prior {
 		return false, nil
@@ -1401,6 +1407,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	var clockTerminalAccepted bool
 	var settlement realtimeDCSSettlement
 	var general, activity retiredResponseHistory
+	histories := [...]*retiredResponseHistory{&general, &activity}
 	registry := calls.NewRegistry(p.operationID, maxRealtimeResponses)
 	seenResponses := make(map[string]struct{})
 	dcsItems := make(map[string]realtimeDCSItemOwner)
@@ -1456,8 +1463,8 @@ readLoop:
 				expected = create.token
 			}
 		}
-		for _, history := range []*retiredResponseHistory{&general, &activity} {
-			if history.create == nil {
+		for _, history := range histories {
+			if history.id == "" {
 				continue
 			}
 			handled, err := history.settle(raw, h, media, isGrokMedia, pending, grokItems, dcsItems, inputHistory.items, registry, emit)
@@ -1550,16 +1557,25 @@ readLoop:
 					settlement.response = id
 				}
 			} else {
-				wantsFollowup := create.followup || create.clockResult || create.rioResult
-				if dcs && settlement.terminal || expected < token || (expected == token && (!wantsFollowup || isFollowup && create.sequence <= activeSequence)) {
+				var metadata map[string]string
+				if json.Unmarshal(h.Response.Metadata, &metadata) != nil {
 					continue
 				}
-				var metadata map[string]string
-				if json.Unmarshal(h.Response.Metadata, &metadata) != nil || metadata["turn"] != strconv.FormatUint(expected, 10) ||
-					(metadata["dcs_tool_result"] == "true") != create.followup ||
-					(metadata["device_clock_result"] == "true") != create.clockResult ||
-					(metadata["rio_tool_result"] == "true") != create.rioResult || create.memoryFollowup && metadata["memory_sequence"] != memorySequence(create.sequence) ||
-					(!create.clockResult && !create.rioResult && !create.matchesReadSequence(metadata)) {
+				// The independent notice can be submitted before the original
+				// response.created arrives. Register it for cleanup only.
+				var retired *retiredResponseHistory
+				var prior *realtimeCreate
+				if !create.matchesMetadata(metadata) {
+					if c := p.activityHistory.Load(); c != nil && c != activity.create && c.token < expected && c.matchesMetadata(metadata) {
+						retired, prior = &activity, c
+					} else if c := p.generalHistory.Load(); c != nil && c != general.create && c.token < expected && c.matchesMetadata(metadata) {
+						retired, prior = &general, c
+					} else {
+						continue
+					}
+				}
+				wantsFollowup := create.followup || create.clockResult || create.rioResult
+				if retired == nil && (dcs && settlement.terminal || expected < token || (expected == token && (!wantsFollowup || isFollowup && create.sequence <= activeSequence))) {
 					continue
 				}
 				_, reused := seenResponses[id]
@@ -1567,6 +1583,10 @@ readLoop:
 					return errRealtime
 				}
 				seenResponses[id] = struct{}{}
+				if retired != nil {
+					*retired = retiredResponseHistory{id: id, create: prior}
+					continue
+				}
 				isFollowup = wantsFollowup
 				activeSequence = create.sequence
 				if dcs {
@@ -1597,9 +1617,26 @@ readLoop:
 					continue
 				}
 			}
+			reply := grokReply
 			if response == "" || id != response || token != expected || (p.grok && grokReply.terminal) ||
 				dcs && (settlement.response != response || settlement.terminal) {
-				continue
+				// A cancelled Grok terminal may omit the item. Apply the same
+				// ownership checks to the original reply without resuming it.
+				if !p.grok || id == "" {
+					continue
+				}
+				reply = nil
+				for _, history := range histories {
+					if history.id == id && history.create != pending {
+						reply = history.grok
+						create = *history.create
+						dcs = create.route != nil
+						break
+					}
+				}
+				if reply == nil {
+					continue
+				}
 			}
 			var output struct {
 				Item struct {
@@ -1613,18 +1650,18 @@ readLoop:
 			if p.grok {
 				// Grok history becomes eligible only after response.done.
 				if dcs && validItem && output.Item.Type == "function_call" {
-					if !(create.dcsFirst || create.readFollowup) || !rememberRealtimeDCSItem(dcsItems, inputHistory.items, output.Item.ID, response, output.Item.Type) {
+					if !(create.dcsFirst || create.readFollowup) || !rememberRealtimeDCSItem(dcsItems, inputHistory.items, output.Item.ID, id, output.Item.Type) {
 						return errRealtime
 					}
 					continue
 				}
-				if !assistant || !grokReply.observeItem(grokItems, inputHistory.items, response, output.Item.ID) {
+				if !assistant || !reply.observeItem(grokItems, inputHistory.items, id, output.Item.ID) {
 					return errRealtime
 				}
 				continue
 			}
 			if dcs && validItem && (assistant || output.Item.Type == "function_call") &&
-				!rememberRealtimeDCSItem(dcsItems, inputHistory.items, output.Item.ID, response, output.Item.Type) {
+				!rememberRealtimeDCSItem(dcsItems, inputHistory.items, output.Item.ID, id, output.Item.Type) {
 				return errRealtime
 			}
 			if assistant {
@@ -1912,12 +1949,7 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 	if json.Unmarshal(raw, &event) != nil || event.Response.Output == nil || len(event.Response.Output) > 8 {
 		return nil, errRealtime
 	}
-	if m := event.Response.Metadata; m != nil &&
-		(m["turn"] != strconv.FormatUint(create.token, 10) ||
-			(m["dcs_tool_result"] == "true") != create.followup ||
-			(m["device_clock_result"] == "true") != create.clockResult ||
-			(m["rio_tool_result"] == "true") != create.rioResult || create.memoryFollowup && m["memory_sequence"] != memorySequence(create.sequence) ||
-			(!create.clockResult && !create.rioResult && !create.matchesReadSequence(m))) {
+	if m := event.Response.Metadata; m != nil && !create.matchesMetadata(m) {
 		return nil, errRealtime
 	}
 	ids := make([]string, 0, len(event.Response.Output))
