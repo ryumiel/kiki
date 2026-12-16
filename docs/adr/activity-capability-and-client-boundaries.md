@@ -177,10 +177,10 @@ field cannot establish either authority or coverage of a composite read.
 
 ## Consequences
 
-Core still executes all DCS queries, including mission time.
-Rio cannot yet
-[complete mission time locally](https://github.com/ryumiel/kiki/issues/1272).
-Remove each transition statement when its implementing change lands.
+Rio can complete [mission time](../ipc/rio-voice-v3.md#mapped-query-completion)
+from the same authorized publication. Core still executes other DCS
+queries and immediate action verification. Older publications without
+a clock mapping continue to serve the original query through Core.
 
 Integration holds the verified Core connection and interprets simulator
 bindings. Rio owns activity selection and routes calls to the authorized
