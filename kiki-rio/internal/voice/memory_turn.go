@@ -498,8 +498,9 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 	}
 	g.createDispatch = &providerDispatch{}
 	a := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: g.token}, dispatch: g.createDispatch,
-		afterSave: e.call.Name == "memory_change" && t.calls == 1 && t.scope.activity == "dcs",
-		route:     g.dcs.providerRoute(), memory: t, memorySequence: seq, memoryEnabled: e.call.Name != "memory_sync" && e.call.Name != "memory_change" && t.lookup.available(),
+		afterSave: e.call.Name == "memory_change" && t.calls == 1 && (t.scope.activity == "dcs" ||
+			t.scope.activity == "" && g.clock.publication != nil && g.clock.publication == g.origin.publication && g.origin.capabilityAccess()),
+		route: g.dcs.providerRoute(), memory: t, memorySequence: seq, memoryEnabled: e.call.Name != "memory_sync" && e.call.Name != "memory_change" && t.lookup.available(),
 		rioResult: &realtimeToolReply{callID: e.call.Native().Call, output: e.result, memoryID: outputID}}
 	if g.clientTurn != nil {
 		a.route = g.clientTurn

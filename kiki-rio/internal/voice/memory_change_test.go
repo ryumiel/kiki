@@ -368,6 +368,7 @@ func testChangeRealtime(t *testing.T, args, want string) {
 }
 
 func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
+	deviceTime := !dcs && args == recordFeedback
 	r, remote := changeFixture(t)
 	toolName := "memory_change"
 	if want == "pushed" {
@@ -380,7 +381,7 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 	// Git subprocess completion drives the provider reply. The fixture's
 	// manual deadline channel stays under test control throughout the turn.
 	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
-		if dcs {
+		if dcs || deviceTime {
 			return &capabilityFixtureListener{Listener: ln}
 		}
 		return &sharedFixtureListener{Listener: ln}
@@ -395,6 +396,14 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 	var snap object
 	if dcs {
 		p, snap = joinMemoryActivity(t, f.ln)
+	} else if deviceTime {
+		p, snap = capabilityPeer(t, f.ln)
+		expectSharedFrame(p, "conversation_ready", snap, "0")
+		p.read("capability_availability")
+		if got := publishClock(p, 20, true); got["result"] != "ok" {
+			t.Fatal(got)
+		}
+		p.read("capability_availability")
 	} else {
 		p, snap = joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
 		expectSharedFrame(p, "conversation_ready", snap, "0")
@@ -424,8 +433,13 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 			t.Fatalf("initial response offered %s %d times, want exactly once", name, offers[name])
 		}
 	}
-	mixed := dcs && (args == recordFeedback || args == addNote)
-	if mixed {
+	mixed := deviceTime || dcs && (args == recordFeedback || args == addNote)
+	if deviceTime {
+		if offers[deviceClockCapability] != 1 {
+			t.Fatal(offers)
+		}
+		f.provider(pilotFinal("pilot-1", "What is the real-world time? Record that units were missing and sync it."))
+	} else if mixed {
 		request := "What is the mission time? Record that units were missing and sync it."
 		if args == addNote {
 			request = "What is the mission time? Remember Blue boat."
@@ -496,7 +510,29 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 		t.Fatal(item)
 	}
 	next := f.wsCommand("response.create")["response"].(object)
-	if mixed {
+	if deviceTime {
+		tools, _ := next["tools"].([]any)
+		if len(tools) != 1 || tools[0].(object)["name"] != deviceClockCapability || next["tool_choice"] != "auto" {
+			t.Fatal("expected only the device clock", tools)
+		}
+		p.reply(5)
+		expectSharedEvent(p, "conversation_event", snap, "2", "transcript")
+		f.provider(object{"type": "response.created", "response": object{"id": "device-clock", "metadata": next["metadata"]}})
+		f.provider(clockTerminal("device-clock"))
+		call := p.read("capability_invoke")
+		if call["capability_id"] != deviceClockCapability || call["read_only"] != true {
+			t.Fatal(call)
+		}
+		p.send(object{"type": capabilityResult, "provider_id": call["provider_id"], "publication_id": call["publication_id"], "call_id": call["call_id"], "conversation_id": call["conversation_id"], "result": "executed", "output": object{"local_time": "2026-12-12T01:01:01Z"}})
+		if event := expectSharedEvent(p, "conversation_event", snap, "3", "outcome"); event["record"].(object)["result"] != "executed" {
+			t.Fatal(event)
+		}
+		read := f.wsCommand("conversation.item.create")["item"].(object)
+		if !strings.Contains(read["output"].(string), "01:01:01") {
+			t.Fatal(read)
+		}
+		next = f.wsCommand("response.create")["response"].(object)
+	} else if mixed {
 		tools, _ := next["tools"].([]any)
 		if len(tools) != 1 || tools[0].(object)["name"] != "read_simulator_clock" || next["tool_choice"] != "auto" {
 			t.Fatal("expected only the authorized clock read", tools)

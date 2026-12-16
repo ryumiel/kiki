@@ -142,7 +142,8 @@ function Outbox({ state }: { state: FeedbackReply }) {
                 ? "Saved locally in Primary. Sync was skipped."
                 : "Saved locally in Primary. Sync failed. Request sync separately.";
         setNotice(notice);
-        if (action === "Status") setText("");
+        if (action === "Status" && (pending === "text" || state.uncertain))
+          setText("");
       } else if (result.result === "saved" && result.record_id) {
         setNotice(`Saved on Rio · ${result.record_id}`);
         if (action === "Status" && pending === "text") setText("");

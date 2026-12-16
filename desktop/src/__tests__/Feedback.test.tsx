@@ -126,6 +126,21 @@ it("checks an uncertain operation without replaying its contents", async () => {
   await screen.findByText(/Saved on Rio · original/);
   expect(api).toHaveBeenLastCalledWith("Status", "epoch-A");
 });
+it("keeps a new draft while checking an earlier Primary receipt", async () => {
+  api.mockImplementation(async (action) =>
+    action === "Inspect"
+      ? { ...ready, status_check: true }
+      : { ...ready, result: "committed_local" },
+  );
+  open("Frontend");
+  fireEvent.change(await screen.findByLabelText("Message"), {
+    target: { value: "New unsent observation" },
+  });
+  fireEvent.click(screen.getByText("Check submission status"));
+  await screen.findByText("Saved locally in Primary.");
+  expect(screen.getByDisplayValue("New unsent observation")).toBeTruthy();
+});
+
 it("reopens a separate form while preserving the checked text request", async () => {
   const checked = { ...ready, uncertain: true, form_available: true };
   api.mockImplementation(async (action) => {

@@ -783,7 +783,12 @@ fn feedback_handoff(control: &mut BufReader<TcpStream>, drop_receipt: bool) {
         .unwrap()
         .unwrap()
     });
-    assert_eq!(receipt["event"]["text"], "Report the blank panel.");
+    if drop_receipt {
+        assert!(receipt.is_null());
+    } else {
+        assert_eq!(receipt["event"]["speaker"], "rio");
+        assert_eq!(receipt["event"]["text"], "Saved locally in Primary.");
+    }
     let mut observer = Peer::connect_pinned(&target, true, None, pin);
     observer.worker.feedback.inbox = inbox;
     let mut frontend = Peer::connect(&target, false, None);

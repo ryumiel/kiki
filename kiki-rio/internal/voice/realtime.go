@@ -159,6 +159,16 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 		if action.afterSave && c.memoryFollowup && action.memory.scope.valid() {
 			// Restore only an originally offered, still eligible read. Do not
 			// reopen application actions or any Memory tool on this continuation.
+			if original := action.memory.foreground; c.route == nil && original != nil && original.Clock {
+				for _, tool := range original.Tools {
+					if tool["name"] == deviceClockCapability {
+						definition.Clock = true
+						definition.Tools = append(definition.Tools, tool)
+						definition.Instructions += "\nOnly for a separate real-world time question, read the capturing device clock once. Never repeat the save or sync."
+						break
+					}
+				}
+			}
 			if t, ok := c.route.(*dcsTurn); ok && t.catalog != nil && action.memory.foreground != nil {
 				c.saveReads = make(map[string]bool)
 				for _, tool := range action.memory.foreground.Tools {
@@ -277,6 +287,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if a.clockResult != nil {
 		create.clockResult = true
 		create.sequence = 2
+		if a.afterSave {
+			// The save result already consumed sequence two.
+			create.sequence = 3
+		}
 	}
 	if a.rioResult != nil {
 		create.rioResult = true

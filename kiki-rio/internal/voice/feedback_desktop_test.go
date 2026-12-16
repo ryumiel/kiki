@@ -126,8 +126,12 @@ func TestFeedbackDesktopPeers(t *testing.T) {
 				}
 				next := f.wsCommand("response.create")["response"].(object)
 				f.provider(object{"type": "response.created", "response": object{"id": "answer", "metadata": next["metadata"]}})
-				f.provider(object{"type": "response.done", "response": object{"id": "answer", "status": "completed", "output": []object{}}})
 				f.provider(pilotFinal("pilot-1", "Report the blank panel."))
+				f.provider(responsePCM("answer", testPCM(17, 41)))
+				f.provider(responsePartDone("answer"))
+				terminal := responseTerminal("answer")
+				terminal["response"].(object)["output"].([]object)[0]["content"].([]object)[0]["transcript"] = "Saved locally in Primary."
+				f.provider(terminal)
 			}
 			var done [1]byte
 			if _, err := io.ReadFull(conn, done[:]); err != nil {
