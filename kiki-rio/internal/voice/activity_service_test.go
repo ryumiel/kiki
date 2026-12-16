@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
@@ -206,6 +207,10 @@ func (g *relayCreateGate) configure(c *serviceConfig) {
 }
 
 func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...string) {
+	testClockActivity(t, tool, nil, readRetirement...)
+}
+
+func testClockActivity(t *testing.T, tool string, sample object, readRetirement ...string) {
 	registered := tool == "registered_mission_clock"
 	if registered {
 		tool = "current_mission_clock"
@@ -215,9 +220,13 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	if len(readRetirement) != 0 {
 		stage = readRetirement[0]
 	}
+	revoke := stage == "mapped_local_revoke"
+	var grantRetired, armed atomic.Bool
+	writeDone := make(chan struct{}, 1)
 	mapped := strings.HasPrefix(stage, "mapped_")
 	grok := strings.HasSuffix(stage, "_grok")
 	local := strings.HasPrefix(stage, "mapped_local")
+	withSnapshot := local || stage == "mapped_unmapped"
 	observed := stage == "observed_core" || mapped
 	live := !mapped && observed && os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY") != ""
 	supervisedReceipt := stage == "supervised_receipt"
@@ -246,6 +255,9 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			return supervisedRelayFixtureListener{Listener: ln, ctx: t.Context()}
 		}
 		capabilities := &capabilityFixtureListener{Listener: ln}
+		if revoke {
+			return clockGrantListener{capabilities, &grantRetired}
+		}
 		if tool == savedProgramToolName {
 			return savedProgramSettingsListener{capabilities, false}
 		}
@@ -253,6 +265,17 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	}
 	configure := func(c *serviceConfig) {
 		c.clientPolicy = live
+		if local {
+			// This replay supplies an exact producer mapping before delivery.
+			observed := time.Now()
+			var at uint64
+			if sample != nil {
+				at = uint64(sample["rows"].([]any)[0].([]any)[3].(float64))
+			}
+			c.mapMissionClock = func(scope worldmodel.Scope) *worldmodel.ClockMapping {
+				return &worldmodel.ClockMapping{Scope: scope, AtMS: at, Observed: observed}
+			}
+		}
 		if gate != nil {
 			gate.configure(c)
 		} else if stage == "claimed_stop" {
@@ -282,7 +305,22 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 				}
 			}
 		}
-		if !supervisedReceipt {
+		if revoke {
+			c.beforeProviderWrite = func(_ context.Context, id providerActionID) bool {
+				if id.kind == providerCreate && armed.Load() {
+					grantRetired.Store(true)
+				}
+				return true
+			}
+			c.afterProviderWrite = func(id providerActionID, _ bool) {
+				if id.kind == providerCreate && grantRetired.Load() {
+					select {
+					case writeDone <- struct{}{}:
+					default:
+					}
+				}
+			}
+		} else if !supervisedReceipt {
 			c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
 				return coreRelayGrant{coreRef: fixtureCoreRef, name: "Isolated Core"}, e.device == ([16]byte{1})
 			}
@@ -386,6 +424,11 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	if mapped {
 		reg, snap := clockFixture(t)
 		snapshot = snap
+		if sample != nil {
+			replay.Clock = sample["direct"].(object)
+			snapshot["rows"] = sample["rows"]
+			publish["observation_validity"].(object)["mission_clock"] = sample["proof"]
+		}
 		definition["execution_profile"] = coreRelayFeature
 		definition["instructions"] = "DCS profile. Request a fresh mission clock query."
 		publish["activity_definition"] = definition
@@ -410,7 +453,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 	if publication["result"] != "ok" {
 		t.Fatal(publication)
 	}
-	if local {
+	if withSnapshot {
 		snapshot["definition_revision"] = definition["definition_revision"]
 		snapshot["provider_id"], snapshot["publication_id"] = publication["provider_id"], publication["publication_id"]
 		p.send(snapshot)
@@ -574,7 +617,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 		return
 	}
 	if mapped {
-		checkClockTools(t, publish, response, snapshot, local)
+		checkClockTools(t, publish, response, snapshot, withSnapshot, local)
 	}
 	if grok {
 		f.provider(object{"type": "response.created", "response": object{"id": "checklist-response"}})
@@ -640,10 +683,24 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			args = `{"activity":"dcs"}`
 		}
 		started := time.Now()
+		armed.Store(true)
 		f.provider(object{"type": "response.done", "response": object{"id": "checklist-response", "status": "completed", "output": []object{
 			{"type": "function_call", "status": "completed", "id": "builtin-item", "call_id": "builtin-call",
 				"name": name, "arguments": args},
 		}}})
+		if revoke {
+			select {
+			case <-writeDone:
+			case <-time.After(2 * time.Second):
+				t.Fatal("writer did not reach result")
+			}
+			select {
+			case out := <-f.commands:
+				t.Fatalf("retired read reached provider: %v", out)
+			case <-time.After(100 * time.Millisecond):
+			}
+			return
+		}
 		if clockRead && !local {
 			call := fixtureReadUntil(p, "core_relay_invoke", nil)
 			expectedID := "fixture-clock"
@@ -656,6 +713,16 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			output := object{"status": "partial", "data": object{"elapsed": 3661.0}}
 			if observed {
 				output = replay.Clock
+				if sample != nil {
+					source := sample["peer"].(peer)
+					source.t = t
+					source.send(call)
+					answer := source.read("clock_answer")
+					if answer["call_id"] != call["call_id"] {
+						t.Fatal(answer)
+					}
+					output = answer["result"].(object)
+				}
 			}
 			if !live {
 				if observed {
@@ -703,7 +770,11 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 			if observed {
 				elapsed = 2.0
 			}
-			if data, ok := result["data"].(object); !ok || data["status"] != "partial" || data["data"].(object)["elapsed"] != elapsed {
+			if sample == nil {
+				if data, ok := result["data"].(object); !ok || data["status"] != "partial" || data["data"].(object)["elapsed"] != elapsed {
+					t.Fatal(result)
+				}
+			} else if !reflect.DeepEqual(result["data"], sample["direct"]) {
 				t.Fatal(result)
 			}
 			if mapped {
@@ -711,7 +782,7 @@ func testSelectedActivityTool(t *testing.T, tool string, readRetirement ...strin
 				if !reflect.DeepEqual(result["data"], replay.Clock) || result["intent"] != clockQuery {
 					t.Fatal(result)
 				}
-				if grok || !local {
+				if grok || !local || sample != nil {
 					return
 				}
 			}

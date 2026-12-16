@@ -58,8 +58,10 @@ func validClockRegistration(def *worldmodel.Definition, body object) bool {
 	return false
 }
 
-// A missing transport mapping permits only a direct measurement. Never
-// substitute receipt time for the producer's monotonic clock.
+// Core expires measurements after two seconds (SOURCE_STALE_AFTER_SECS).
+// A matching proof cannot extend that interval across a silent connection.
+const clockSourceLifetime = 2 * time.Second
+
 func (r *attachedCoreRelay) localClock(d object, now time.Time, mapping *worldmodel.ClockMapping, budget float64) object {
 	if r.world == nil || d["id"] != clockQuery || d["readOnly"] != true || d["purpose"] != nil && d["purpose"] != "mission_time" {
 		return nil
@@ -120,6 +122,11 @@ func (r *attachedCoreRelay) localClock(d object, now time.Time, mapping *worldmo
 		status = "current"
 	}
 	if coverage[0] == '+' {
+		if mapping == nil || mapping.Scope != v.Scope || mapping.AtMS != anchor.AtMS ||
+			mapping.Observed.IsZero() || now.Before(mapping.Observed) || mapping.Uncertainty < 0 ||
+			now.Sub(mapping.Observed) > clockSourceLifetime-mapping.Uncertainty {
+			return nil
+		}
 		projection := v.ProjectClock(key, now, mapping, budget)
 		if !projection.HasMeasurement {
 			return nil
@@ -129,7 +136,7 @@ func (r *attachedCoreRelay) localClock(d object, now time.Time, mapping *worldmo
 		if json.Unmarshal([]byte(anchor.Value), &pair) != nil || len(pair) != 2 {
 			return nil
 		}
-		if mapping != nil || pair[1] != nil && *pair[1] != 0 {
+		if pair[1] != nil {
 			if !projection.Usable || !advanceCalendar(data, phase, projection.Estimate-projection.Measured, projection.ErrorBound) {
 				return nil
 			}

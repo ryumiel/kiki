@@ -267,7 +267,12 @@ func (s *voiceService) applyDCSToolResult(event dcsToolResult) {
 				provider.relayReadHistoryPending.Store(true)
 			}
 		}
+		var admitClock func(func() bool) bool
+		if published != nil && published.device == nil && published.descriptor["id"] == clockQuery && g.activityCore != nil && event.result["data"] != nil {
+			admitClock = g.activityCore.admit
+		}
 		op.writes <- providerAction{
+			admitClockResult: admitClock,
 			providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 			dispatch:         g.createDispatch, route: g.dcs.providerRoute(), tool: event.call, toolResult: event.result,
 			dcsResultSequence: g.tools.Count(),

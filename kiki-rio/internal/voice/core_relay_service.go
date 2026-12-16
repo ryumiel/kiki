@@ -294,7 +294,11 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			relay.moduleTools = mergeRelayModuleCapabilities(&relay.capabilities, moduleTools)
 			relay.scope = m["context_scope_id"].(string)
 			if c.world != nil {
-				relay.world = worldmodel.New(worldmodel.Scope{Provider: relay.state.provider, Instance: relay.state.current.instance, Activity: relay.definition.id, Context: relay.scope, Revision: relay.definition.revision, Publication: id}, c.world)
+				scope := worldmodel.Scope{Provider: relay.state.provider, Instance: relay.state.current.instance, Activity: relay.definition.id, Context: relay.scope, Revision: relay.definition.revision, Publication: id}
+				relay.world = worldmodel.New(scope, c.world)
+				if s.config.mapMissionClock != nil {
+					relay.clockMapping = s.config.mapMissionClock(scope)
+				}
 			}
 			relay.available = m["availability"] == "available"
 			relay.transition = relayWireID(m["transition_revision"])
@@ -484,7 +488,7 @@ func (s *voiceService) invokeSelectedCore(bound *attachedCoreRelay, publication 
 				if tool["name"] == name && descriptor["readOnly"] == readOnly && valid {
 					if readOnly && descriptor["id"] == clockQuery && len(args) == 0 && (s.generation == nil || !s.generation.publishedActionSettled) {
 						if output := relay.localClock(descriptor, time.Now(), relay.clockMapping, 1); output != nil {
-							if !p.relayAccess() || relay.admit != nil && !relay.admit(func() bool { return true }) {
+							if !p.relayAccess() {
 								return false
 							}
 							finish("executed", output)

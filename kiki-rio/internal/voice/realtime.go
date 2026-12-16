@@ -466,9 +466,21 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				return err
 			}
 			outputID := dcsResultItemPrefix + dcsTurnSequenceID(a.turn, create.sequence)
-			if err := writeJSONMessage(resultCtx, p.conn, object{"type": "conversation.item.create", "item": object{
-				"type": "function_call_output", "id": outputID, "call_id": a.tool.Native().Call, "output": string(result),
-			}}); err != nil {
+			// The selected Core grant may retire independently of the pilot.
+			// Serialize the bounded output write with grant closure, even if
+			// the voice loop has not processed the retirement event yet.
+			writeResult := func() bool {
+				err = writeJSONMessage(resultCtx, p.conn, object{"type": "conversation.item.create", "item": object{
+					"type": "function_call_output", "id": outputID, "call_id": a.tool.Native().Call, "output": string(result),
+				}})
+				return true
+			}
+			if a.admitClockResult == nil {
+				writeResult()
+			} else if !a.admitClockResult(writeResult) {
+				return nil
+			}
+			if err != nil {
 				p.close()
 				return err
 			}

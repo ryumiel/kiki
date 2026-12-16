@@ -3,9 +3,11 @@ package voice
 import (
 	"encoding/json"
 	"math"
+	"net"
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,13 +44,62 @@ func clockFixture(t *testing.T) (object, object) {
 	return reg, snap
 }
 
+type clockGrantListener struct {
+	net.Listener
+	retired *atomic.Bool
+}
+
+func (l clockGrantListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return clockGrantConn{c.(capabilityFixtureConn), l.retired}, nil
+}
+
+type clockGrantConn struct {
+	capabilityFixtureConn
+	retired *atomic.Bool
+}
+
+// The Core grant is separate from pilot enrollment. Hold back its notification
+// so the test cannot pass merely because the voice loop has detached the peer.
+func (c clockGrantConn) ClaimCoreRelay() (string, string, <-chan struct{}, func(func() bool) bool, func()) {
+	return fixtureCoreRef, "Isolated Core", nil, func(begin func() bool) bool {
+		return !c.retired.Load() && begin()
+	}, nil
+}
+
+func TestMappedClockGrantAtWrite(t *testing.T) {
+	testSelectedActivityTool(t, "current_mission_clock", "mapped_local_revoke")
+}
+
+func TestMappedClockNativeCases(t *testing.T) {
+	binary := os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY")
+	if binary == "" {
+		t.Skip("set KIKI_TEST_CORE_REPLAY_BINARY to runtime tests")
+	}
+	core := openRustReplay(t, binary, "protected_rio_transport::verified_core_relay::tests::replay_integration_condition_alert")
+	core.send(object{"world": true, "query_cases": true, "conversation_id": "clock"})
+	for i := 0; i < 8; i++ {
+		sample := core.read("clock_case")
+		sample["peer"] = core
+		if sample["direct"] == nil || sample["proof"] == nil {
+			t.Fatal(sample)
+		}
+		for _, stage := range []string{"mapped_local_native", "mapped_gap_native"} {
+			t.Run(stage, func(t *testing.T) { testClockActivity(t, "current_mission_clock", sample, stage) })
+		}
+	}
+}
+
 func TestMappedClockProviders(t *testing.T) {
-	for _, stage := range []string{"mapped_baseline", "mapped_local", "mapped_gap", "mapped_baseline_grok", "mapped_local_grok", "mapped_gap_grok"} {
+	for _, stage := range []string{"mapped_baseline", "mapped_local", "mapped_gap", "mapped_unmapped", "mapped_baseline_grok", "mapped_local_grok", "mapped_gap_grok"} {
 		t.Run(stage, func(t *testing.T) { testSelectedActivityTool(t, "current_mission_clock", stage) })
 	}
 }
 
-func checkClockTools(t *testing.T, publish, response, snapshot object, local bool) {
+func checkClockTools(t *testing.T, publish, response, snapshot object, withSnapshot, local bool) {
 	t.Helper()
 	tools := response["tools"].([]any)
 	names := map[any]object{}
@@ -72,7 +123,7 @@ func checkClockTools(t *testing.T, publish, response, snapshot object, local boo
 		}
 	}
 	var frame []byte
-	if local {
+	if withSnapshot {
 		frame, _ = json.Marshal(snapshot)
 	}
 	t.Logf("model instructions and tools %d bytes, %d tools, snapshot %d bytes, local %v", len(model), len(tools), len(frame), local)
@@ -89,7 +140,7 @@ func TestMappedClockExamples(t *testing.T) {
 	}
 	for _, example := range examples {
 		d, r, m := queryRelay(t, example.Result, nil)
-		got := r.localClock(d, m.Observed, nil, 1)
+		got := r.localClock(d, m.Observed, m, 1)
 		if !reflect.DeepEqual(got["data"], example.Result) {
 			t.Fatalf("%v want %v", got, example.Result)
 		}
@@ -98,7 +149,7 @@ func TestMappedClockExamples(t *testing.T) {
 			t.Fatal(got)
 		}
 		r.validity["mission_clock"] = "changed"
-		if r.localClock(d, m.Observed, nil, 1) != nil {
+		if r.localClock(d, m.Observed, m, 1) != nil {
 			t.Fatal("superseded proof")
 		}
 	}
@@ -151,12 +202,37 @@ func queryRelay(t *testing.T, result object, rate any) (object, *attachedCoreRel
 	return reg["capabilities"].([]any)[0].(object), r, &worldmodel.ClockMapping{Scope: scope, Observed: time.Unix(100, 0)}
 }
 
+func TestMappedClockFreshness(t *testing.T) {
+	for _, rate := range []any{nil, 0.0, 1.0} {
+		d, r, m := queryRelay(t, object{"data": object{"elapsed": 10.0}}, rate)
+		if r.localClock(d, m.Observed, nil, 1) != nil {
+			t.Errorf("missing mapping trusted for rate %v", rate)
+		}
+		if r.localClock(d, m.Observed, m, 1) == nil {
+			t.Errorf("fresh sample rejected for rate %v", rate)
+		}
+		if r.localClock(d, m.Observed.Add(2*time.Second+time.Nanosecond), m, 1) != nil {
+			t.Errorf("silent connection renewed %v", rate)
+		}
+		m.Uncertainty = 1 * time.Millisecond
+		if r.localClock(d, m.Observed.Add(2*time.Second), m, 1) != nil {
+			t.Errorf("ignored age uncertainty for %v", rate)
+		}
+	}
+}
+
 func TestMappedClockProjection(t *testing.T) {
 	result := object{"data": object{"elapsed": 3600.0, "local": "00:30:00", "local_date": "2025-01-01", "zulu": "21:30:00", "zulu_date": "2024-12-31"}}
 	d, r, m := queryRelay(t, result, 2.0)
+	// At real second two a fresh capture renews the source, not the old token.
+	if r.localClock(d, m.Observed.Add(3*time.Second), m, 1) != nil {
+		t.Fatal("old anchor survived without fresh evidence")
+	}
+	d, r, m = queryRelay(t, object{"data": object{"elapsed": 3604.0, "local": "00:30:04", "local_date": "2025-01-01", "zulu": "21:30:04", "zulu_date": "2024-12-31"}}, 2.0)
+	m.Observed = m.Observed.Add(2 * time.Second)
 	read := func(delay time.Duration, budget float64) object {
 		m.Uncertainty = delay
-		return r.localClock(d, m.Observed.Add(3*time.Second), m, budget)
+		return r.localClock(d, m.Observed.Add(time.Second), m, budget)
 	}
 	if r.localClock(d, time.Now(), nil, 1) != nil {
 		t.Fatal("unmapped projection")
@@ -216,7 +292,7 @@ func TestMappedClockDelayedPause(t *testing.T) {
 }
 
 func TestMappedClockDispatch(t *testing.T) {
-	for _, mode := range []string{"local", "revoked", "replaced", "invalid", "gap", "withdraw-queued", "resync", "uncertain", "changed-proof", "after-action", "expired", "unavailable", "projection"} {
+	for _, mode := range []string{"local", "revoked", "replaced", "invalid", "gap", "withdraw-queued", "resync", "uncertain", "changed-proof", "silent", "unmapped", "after-action", "expired", "unavailable", "projection"} {
 		t.Run(mode, func(t *testing.T) {
 			var rate any
 			result := object{"data": object{"elapsed": 2.0}, "status": "partial"}
@@ -225,6 +301,9 @@ func TestMappedClockDispatch(t *testing.T) {
 				if mode == "expired" {
 					result["status"] = "stale"
 				}
+			}
+			if mode == "silent" {
+				rate = 0.0
 			}
 			if mode == "uncertain" || mode == "projection" {
 				rate = 2.0
@@ -261,6 +340,15 @@ func TestMappedClockDispatch(t *testing.T) {
 			case "changed-proof":
 				r.validity["mission_clock"] = "new"
 				wantCalls, wantLocal = 1, 0
+			case "silent":
+				m.Observed = time.Now().Add(-3 * time.Second)
+				r.clockMapping = m
+				wantCalls, wantLocal = 1, 0
+			case "unmapped":
+				wantCalls, wantLocal = 1, 0
+			case "local":
+				m.Observed = time.Now()
+				r.clockMapping = m
 			case "after-action":
 				s.generation = &generation{publishedActionSettled: true}
 				wantCalls, wantLocal = 1, 0
@@ -340,12 +428,12 @@ func TestMappedClockRejectsIncompatibleDeclarations(t *testing.T) {
 
 func TestMappedClockNeverJoinsDifferentSamples(t *testing.T) {
 	d, r, m := queryRelay(t, object{"data": object{"elapsed": 2.0}}, nil)
-	first := r.localClock(d, m.Observed, nil, 1)
+	first := r.localClock(d, m.Observed, m, 1)
 	proof, _ := decodeRelayProof(first["observation"])
 	if r.world.Apply(object{"type": worldDelta, "base": 10.0, "version": 11.0, "deleted": []any{}, "rows": []any{[]any{clockPrefix + "elapsed", nil, []any{3.0, nil}, 0.0, "clock-v1", false}}}) {
 		t.Fatal("unexpected resync")
 	}
-	if r.localClock(d, m.Observed, nil, 1) != nil {
+	if r.localClock(d, m.Observed, m, 1) != nil {
 		t.Fatal("combined different cuts")
 	}
 	if !proof.matches(*r.admission(), r.validity) || first["data"].(object)["data"].(object)["elapsed"] != 2.0 {

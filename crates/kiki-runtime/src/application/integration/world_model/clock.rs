@@ -155,6 +155,69 @@ impl super::Publisher {
 }
 
 #[cfg(test)]
+pub(super) fn replay_queries(
+    runtime: &crate::runtime::CoreRuntime,
+    send: &mut impl FnMut(Value),
+    read: &mut impl FnMut() -> Value,
+) {
+    use super::{PublicationRef, Publisher};
+    use chrono::Datelike;
+    use kiki_api::world_model::{MissionClockInput, WorldModel};
+    use std::time::{Duration, Instant};
+
+    let cases: Vec<Value> = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../test-data/core-query-clock.json"
+    )))
+    .unwrap();
+    let request = json!({"capability_id":"query_mission_time","read_only":true,"arguments":{}});
+    let reference = PublicationRef {
+        provider: "p".into(),
+        publication: "1".into(),
+    };
+    for row in cases {
+        let mut world = WorldModel::default();
+        world.producer_context_enabled = true;
+        world.context.active("mission", Some("seat"));
+        let mut lua = kiki_core::context_v2::LuaSnapshot::default();
+        if row["expired"] == true {
+            lua.updated_at = Some(Instant::now() - Duration::from_secs(30));
+        }
+        world.update_from_associated_lua_with_clock(
+            &lua,
+            MissionClockInput {
+                elapsed_s: row["elapsed"]
+                    .as_f64()
+                    .or_else(|| (row["expired"] == true).then_some(1.)),
+                local_start_s: row["local_start"].as_f64(),
+                start_date: row["date"].as_str().map(|s| {
+                    let d = s.parse::<chrono::NaiveDate>().unwrap();
+                    (d.year(), d.month(), d.day())
+                }),
+                local_minus_utc_s: row["offset"].as_i64().map(|v| v as i32),
+                ..Default::default()
+            },
+        );
+        let direct = crate::core_tools::run_read(runtime, &world, &request).unwrap();
+        assert_eq!(direct, row["result"]);
+        let validity = serde_json::to_value(world.context_snapshot().observation_validity).unwrap();
+        let mut publisher = Publisher::new("r".into(), Some(10.)).unwrap();
+        publisher.mapped_clock = true;
+        publisher.capture_query(Some(world.query_clock_sample()), &validity);
+        let frame = publisher
+            .flush(&reference, Instant::now())
+            .unwrap()
+            .unwrap();
+        send(json!({"type":"clock_case","direct":direct,
+                    "rows":frame["rows"],"proof":validity["mission_clock"]}));
+        let call = read();
+        assert_eq!(call["type"], "core_relay_invoke");
+        let delegated = crate::core_tools::run_read(runtime, &world, &call).unwrap();
+        send(json!({"type":"clock_answer","call_id":call["call_id"],"result":delegated}));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use kiki_api::world_model::{MissionClockInput, WorldModel};
     #[test]
@@ -198,6 +261,40 @@ mod tests {
             let mut rows = case("clock_query_snapshot")["rows"].clone();
             rows[1][2][0] = json!(2. + f64::from(i));
             assert_eq!(frame["rows"], rows);
+        }
+    }
+
+    #[test]
+    fn query_cut_corrects_identical_moving_values_at_a_new_instant() {
+        use super::super::{PublicationRef, Publisher};
+        use serde_json::json;
+        use std::time::{Duration, Instant};
+        let reference = PublicationRef {
+            provider: "p".into(),
+            publication: "1".into(),
+        };
+        for rate in [0., 2.] {
+            let mut publisher = Publisher::new("r".into(), Some(10.)).unwrap();
+            publisher.mapped_clock = true;
+            let mut sample = super::LuaSamples::default();
+            sample.elapsed_s.value = Some(100.);
+            sample.rate.value = Some(rate);
+            let start = Instant::now();
+            for (step, ms) in [0, 0, 1000].into_iter().enumerate() {
+                sample.elapsed_s.observed_at_ms = ms;
+                publisher.capture_query(Some(Ok(sample)), &json!({"mission_clock":"same"}));
+                let at = start + Duration::from_secs(step as u64);
+                let frame = publisher.flush(&reference, at).unwrap();
+                if step == 0 || rate != 0. && ms != 0 {
+                    let frame = frame.expect("new moving anchor must replace the projected value");
+                    let rows = frame["rows"].as_array().unwrap();
+                    assert_eq!(rows.len(), 7);
+                    assert!(rows.iter().all(|row| row[3] == ms));
+                    publisher.submitted(&frame, at);
+                } else {
+                    assert!(frame.is_none());
+                }
+            }
         }
     }
 

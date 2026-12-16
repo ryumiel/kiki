@@ -202,10 +202,13 @@ impl Publisher {
             && self.current.iter().any(|(key, s)| {
                 key.0.starts_with(clock::QUERY)
                     && (self.breaks.contains(key)
-                        || self
-                            .sent
-                            .get(key)
-                            .is_none_or(|old| old.value != s.value || old.proof != s.proof))
+                        || self.sent.get(key).is_none_or(|old| {
+                            old.value != s.value || old.proof != s.proof
+                                    // Same reading later at nonzero rate corrects the projection.
+                                    || (key.0 == "query_mission_time.elapsed"
+                                        && old.at != s.at
+                                        && s.value[1].as_f64().is_some_and(|rate| rate != 0.))
+                        }))
             });
         for (key, s) in &self.current {
             if defer && key.0.starts_with("destination.") {
@@ -331,6 +334,10 @@ pub(super) fn replay(
         ObservationTime::now(),
     );
     let mut runtime = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+    if initial["query_cases"] == true {
+        clock::replay_queries(&runtime, send, read);
+        return;
+    }
     runtime.context_fence = Some(model.context.dispatch_fence.clone());
     let instance = model.context.lifecycle.core_instance_id.clone();
     let world = Arc::new(RwLock::new(model));
