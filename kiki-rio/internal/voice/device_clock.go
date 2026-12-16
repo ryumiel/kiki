@@ -196,21 +196,18 @@ func (p *realtimeProvider) writeToolReply(ctx context.Context, action providerAc
 	if err != nil {
 		return err
 	}
-	item := object{"type": "function_call_output", "call_id": reply.callID, "output": string(output)}
-	if reply.memoryID != "" {
-		item["id"] = reply.memoryID
-	}
+	id := reply.memoryID
 	if reply.turnLocalID != "" {
-		item["id"] = reply.turnLocalID
+		id = reply.turnLocalID
 	}
 	generalID := ""
 	if set := action.instructionsForTurn(); set != nil && set.activity == "" && reply.turnLocalID == "" {
-		if reply.memoryID == "" {
-			item["id"] = newConversationID()
+		if id == "" {
+			id = newConversationID()
 		}
-		generalID = item["id"].(string)
+		generalID = id
 	}
-	if err := p.writeTurnMessage(ctx, action, object{"type": "conversation.item.create", "item": item}); err != nil {
+	if err := p.writeTurnMessage(ctx, action, realtimeToolOutput(id, reply.callID, string(output))); err != nil {
 		return err
 	}
 	p.rememberGeneralItem(generalID)
