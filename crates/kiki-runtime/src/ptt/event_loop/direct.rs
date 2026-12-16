@@ -2145,6 +2145,7 @@ impl Peer {
                     verified_core_relay::NOTICE_FEATURE,
                     verified_core_relay::RECORDS_FEATURE,
                     verified_core_relay::WORLD_FEATURE,
+                    verified_core_relay::TIMER_FEATURE,
                 ]);
             }
             hello["optional_features"] = json!(features);

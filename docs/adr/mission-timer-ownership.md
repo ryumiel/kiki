@@ -33,8 +33,3 @@ Core’s finite completion history.
 Rio must verify mission continuity before resuming a suspended timer and
 retire pending speech with its operation. The [timer cases](../specs/interaction-model.md#mission-timers)
 cover both boundaries.
-
-Today [Core starts and expires mission timers](../ipc/rio-voice-v3.md#timer-requests)
-and Integration queues notices. Remove this paragraph when the
-[implementation change](https://github.com/ryumiel/kiki/issues/1275)
-switches the Rio tools and delivery path together.

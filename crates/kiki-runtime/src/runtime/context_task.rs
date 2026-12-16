@@ -1035,7 +1035,7 @@ mod tests {
         let first = relay.refresh("replay", || Some(1)).unwrap().unwrap();
         assert_eq!(first["context"], json!({"aircraft":"F-14B"}));
         let capabilities = first["capabilities"].as_array().unwrap();
-        assert_eq!(capabilities.len(), 15);
+        assert_eq!(capabilities.len(), 13);
         assert!(capabilities
             .iter()
             .any(|tool| tool["id"] == "query_checklist_status" && tool["readOnly"] == true));
@@ -1063,7 +1063,7 @@ mod tests {
         assert_eq!(proof["dependencies"], json!({"mission_clock": clock_token}));
         capture(2, Some("Trainer"));
         let other = relay.refresh("replay", || Some(2)).unwrap().unwrap();
-        assert_eq!(other["capabilities"].as_array().unwrap().len(), 9);
+        assert_eq!(other["capabilities"].as_array().unwrap().len(), 7);
         capture(3, Some("F-14B"));
         relay.receive("replay", &ack(2, "p2")).unwrap();
         assert_eq!(
@@ -1102,7 +1102,7 @@ mod tests {
         capture(6, None);
         let anonymous = relay.refresh("replay", || Some(5)).unwrap().unwrap();
         assert_eq!(anonymous["context"], json!({}));
-        assert_eq!(anonymous["capabilities"].as_array().unwrap().len(), 3);
+        assert_eq!(anonymous["capabilities"].as_array().unwrap().len(), 1);
         assert_eq!(anonymous["capabilities"][0]["purpose"], "mission_time");
         relay.receive("replay", &ack(5, "p5")).unwrap();
         end_mission();

@@ -42,8 +42,9 @@ Integration verifies and forwards Core observations to Rio in snapshots and delt
 Rio stores qualified altitude, mission clock, fuel, destination and warning observations.
 For [condition alerts](rio-boundary.md#world-model-consumers), Rio evaluates
 registered watches against fuel, Core-computed destination ETA and warning
-updates. Rio schedules speech for the active voice operation. Mission timers
-and flight notes still use the Integration relay.
+updates. Rio schedules speech for the active voice operation. It evaluates
+[mission timers](../ipc/rio-voice-v3.md#timer-requests) from the shared clock.
+Integration retains flight notes.
 See the [Rio boundary](rio-boundary.md)
 and [remote setup and qualification](../ipc/remote-client.md).
 
