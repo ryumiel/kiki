@@ -440,6 +440,7 @@ type voiceOperation struct {
 }
 
 type generation struct {
+	outsideConversation    bool
 	announcement           bool
 	pendingReminder        *timerExpired
 	maintenanceRef         memoryReference
@@ -2715,6 +2716,9 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 			s.finishGeneration()
 			return false
 		}
+		if provider, ok := s.operation.provider.(*realtimeProvider); ok {
+			g.outsideConversation = provider.outsideConversation(action)
+		}
 		// An independent announcement takes its delivery context at the
 		// same point as the writer, after any completed registry refresh.
 		if action.announcement {
@@ -3289,7 +3293,7 @@ func (s *voiceService) loseReason(reason string) {
 func (s *voiceService) recordProviderHistory(f providerFact) {
 	scope := f.historyOwner
 	if g := s.generation; scope == nil && g != nil && g.token == f.token && g.response != "" && g.response == f.response {
-		scope = g.memoryContext
+		scope = g.historyScope()
 	}
 	if scope != nil && (scope.activity != "" || scope.guidance != nil) && f.kind != factInvalid {
 		for _, id := range f.terminalIDs {

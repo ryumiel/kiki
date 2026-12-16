@@ -587,8 +587,17 @@ func (s *voiceService) expireMemoryActivity() {
 
 func memorySequence(seq uint16) string { return strconv.Itoa(int(seq)) }
 
+// A notice can depend on a grant for playback while its provider items
+// live outside the conversation being edited.
+func (g *generation) historyScope() *memoryScope {
+	if g.outsideConversation {
+		return nil
+	}
+	return g.memoryContext
+}
+
 func (s *voiceService) rememberMemoryItem(g *generation, id string) {
-	s.rememberScopedItem(g.memoryContext, id)
+	s.rememberScopedItem(g.historyScope(), id)
 }
 
 func (s *voiceService) rememberScopedItem(scope *memoryScope, id string) {

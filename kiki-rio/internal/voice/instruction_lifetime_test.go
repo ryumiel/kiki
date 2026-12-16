@@ -1416,6 +1416,205 @@ func testRealTimerDuringReload(t *testing.T, order string) {
 	}
 }
 
+func TestInstructionsPlaybackOwnership(t *testing.T) {
+	for _, order := range []string{
+		"next_pcm", "terminal", "withdraw", "complete",
+		"chat_pcm", "chat_terminal", "chat_complete", "chat_queued", "chat_install",
+		"other_turn", "other_epoch", "other_peer",
+		"openai", "grok", "general",
+	} {
+		t.Run(order, func(t *testing.T) { checkInstructionPlayback(t, order) })
+	}
+}
+
+func checkInstructionPlayback(t *testing.T, order string) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	src := memoryStation(t, "station", "DCS")
+	grantInstructions(t, src, "", guideRef)
+	r := memoryFixture(t, src)
+	r.GeneralInstructions = []instructionRef{guideRef}
+	client, remote := instructionSocket(t, ctx)
+	p := &realtimeProvider{conn: client, grok: order == "grok"}
+	op := &voiceOperation{ctx: ctx, cancel: cancel, provider: p, writes: make(chan providerAction, 6), state: conversation{id: "op"}}
+	peer := &voiceAttachment{attachment: &attachment{shared: true, ready: true, session: &op.state, send: func(object) error { return nil }}, epoch: &deliveryEpoch{}, out: make(chan deliveryItem, 24)}
+	s := &voiceService{ctx: ctx, operation: op, current: peer, memory: r, config: serviceConfig{mode: "general"}, events: make(chan any, 6), fences: make(map[*deliveryEpoch]*voiceAttachment)}
+	defer func() { cancel(); s.workers.Wait() }()
+	s.shared.Open()
+	op.sharedID = s.shared.ID()
+	if !s.ensureGeneralInstructions() {
+		t.Fatal("admit")
+	}
+	scope := &memoryScope{registry: r, guidance: s.guidance}
+	op.memoryContext, op.generalMemory = scope, scope
+	s.memoryScope = scope
+
+	notice := func(id string) {
+		op.pendingTimerSpeech = append(op.pendingTimerSpeech, timerExpired{operation: op, kind: "real", timerID: id})
+		s.advanceTimerSpeech()
+	}
+	chat := strings.HasPrefix(order, "chat_") || order == "general"
+	if chat {
+		s.nextToken = 1
+		g := s.reserveGeneration(1, peer)
+		op.writes <- providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: g.createDispatch}
+	} else {
+		notice("first")
+	}
+	a := awaitTestValue(t, ctx, op.writes)
+	if !s.beginProviderWrite(a) {
+		t.Fatal("permit")
+	}
+	if err := p.writeAction(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	_, raw, err := remote.Read(ctx)
+	var request object
+	if err != nil || json.Unmarshal(raw, &request) != nil || request["type"] != "response.create" {
+		t.Fatal(err, string(raw))
+	}
+	if outside := request["response"].(object)["conversation"] == "none"; outside != (!p.grok && !chat) {
+		t.Fatal(err, string(raw))
+	}
+	deliver := func(f providerFact) {
+		f.token = a.turn
+		f.response = "notice"
+		if s.acceptProviderFact(f) {
+			s.onProvider(f)
+		}
+	}
+	part := assistantPart{item: "notice-item"}
+	pcm := providerFact{kind: factPCM, part: part, pcm: testPCM(8, 1)}
+	end := providerFact{kind: factTerminal, part: part, terminalIDs: []string{"notice-item"}}
+	deliver(providerFact{kind: factCreated})
+	// An explicit owner on a prior response takes precedence over the
+	// current response's conversation mode.
+	s.recordProviderHistory(providerFact{kind: factTerminal, token: a.turn, response: "prior", historyOwner: scope, terminalIDs: []string{"real-general"}})
+	deliver(providerFact{kind: factAssistantItem, item: part.item})
+	deliver(pcm)
+	if peer.output == 0 || peer.outputSamples != 8 {
+		t.Fatal("missing first output")
+	}
+	d := peer.delivery
+	d.published.Store(true)
+	d.sent = 8
+	completed := order == "complete" || order == "chat_complete"
+	if order == "chat_queued" {
+		s.generation.tools.memoryAfterAudio = &calls.Call{ItemID: "pending"}
+		deliver(providerFact{kind: factPartDone, part: part})
+		deliver(end)
+		if s.generation == nil || !s.generation.progress.completionSent {
+			t.Fatal("missing queued completion")
+		}
+	}
+	history := order == "general" || order == "openai" || order == "grok"
+	if history || completed {
+		deliver(providerFact{kind: factPartDone, part: part})
+		deliver(end)
+		if s.generation != nil {
+			t.Fatal("incomplete")
+		}
+		peer.retirePlayback()
+	}
+	if history {
+		s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
+		s.replaceInstructions(nil)
+		if p.grok {
+			if err := p.writeAction(ctx, awaitTestValue(t, ctx, op.writes)); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := remote.Read(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.activitySelectionChanged()
+		s.applyInstructionDenials(memoryBindings(&sources.Registry{}))
+		if s.operation != op || s.activities.selection.ID != "dcs" {
+			t.Fatal("lost DCS")
+		}
+		s.launch(func() { _ = p.run(ctx, s.forwarder(op)) })
+		ids := []string{"real-general"}
+		if p.grok || chat {
+			ids = append(ids, part.item)
+		}
+		verifyInstructionCleanup(t, ctx, p, remote, ids...)
+		return
+	}
+	if order == "withdraw" {
+		src.AllowInstructions = false
+	}
+	data, err := json.Marshal(object{"sources": []*memorySource{src}, "revision": "changed", "general_instructions": []instructionRef{guideRef}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, r.Path(), string(data))
+	if strings.HasPrefix(order, "other_") {
+		switch order {
+		case "other_turn":
+			d.token++
+		case "other_epoch":
+			peer.epoch = &deliveryEpoch{}
+			d.mediaEpoch = peer.epoch
+		case "other_peer":
+			s.generation.origin = &voiceAttachment{epoch: peer.epoch}
+		}
+		deliver(end)
+		if peer.output == 0 || peer.delivery != d || peer.outputSamples != 8 || peer.epoch.revoked.Load() {
+			t.Fatal("unrelated output retired")
+		}
+		return
+	}
+	if order == "next_pcm" || order == "chat_pcm" {
+		deliver(pcm)
+	} else if !completed && order != "chat_install" {
+		deliver(end)
+	}
+	if order == "chat_queued" {
+		if peer.output == 0 || peer.delivery != d || peer.epoch.revoked.Load() {
+			t.Fatal("generation stole writer completion")
+		}
+		s.retireMemoryOutput(memoryOutputExpired{peer, d})
+	}
+	next, err := reloadMemory(ctx, r.Path(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.installMemoryRegistry(next)
+	if order == "withdraw" {
+		if peer.output != 0 || s.operation == op {
+			t.Fatal("still running")
+		}
+		return
+	}
+	deliver(end)
+	deliver(pcm)
+	aborts := 0
+	for len(peer.out) > 0 {
+		item := <-peer.out
+		if item.abort == d {
+			aborts++
+		}
+		if item.fence != nil {
+			delete(s.fences, item.fence)
+		}
+	}
+	if peer.output != 0 {
+		t.Fatal("open playback")
+	}
+	s.retireMemoryOutput(memoryOutputExpired{peer, d})
+	notice("second")
+	wantAborts := 1
+	if completed {
+		wantAborts = 0
+	}
+	if peer.output != 0 || len(op.pendingTimerSpeech) != 0 || len(op.writes) != 1 || aborts != wantAborts {
+		t.Fatal("output", peer.output, "samples", peer.outputSamples, "aborts", aborts, "queued", len(op.pendingTimerSpeech), "writes", len(op.writes))
+	}
+	if next := <-op.writes; !next.announcement || next.turn == a.turn {
+		t.Fatal("unexpected next write", next.kind, next.turn)
+	}
+}
+
 func TestInstructionsRenewBeforeRestore(t *testing.T) {
 	t.Run("owner_first", func(t *testing.T) { testRenewBeforeRestore(t, "owner_first") })
 	t.Run("registry_first", func(t *testing.T) { testRenewBeforeRestore(t, "registry_first") })

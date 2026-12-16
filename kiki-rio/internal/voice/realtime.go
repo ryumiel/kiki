@@ -344,6 +344,10 @@ func (p *realtimeProvider) writeTurnMessage(ctx context.Context, a providerActio
 	return p.conn.Write(ctx, websocket.MessageText, raw)
 }
 
+func (p *realtimeProvider) outsideConversation(a providerAction) bool {
+	return !p.grok && a.kind == providerCreate && (a.announcement || a.programClarify)
+}
+
 func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) error {
 	if a.kind == providerClearInstructions {
 		ctx, cancel := context.WithTimeout(ctx, providerIOTimeout)
@@ -436,14 +440,14 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		id := strconv.FormatUint(a.turn, 10)
 		metadata := object{"turn": id}
 		response := object{"metadata": metadata}
-		if a.announcement {
+		if p.outsideConversation(a) {
 			response["conversation"] = "none"
 			response["input"] = []object{}
+		}
+		if a.announcement {
 			response["instructions"] = a.instructions
 			response["tool_choice"] = "none"
 		} else if a.programClarify {
-			response["conversation"] = "none"
-			response["input"] = []object{}
 			response["tools"], response["tool_choice"] = []object{a.programTool}, "auto"
 			create.programTool = true
 		}
@@ -469,7 +473,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 				}
 			}
 		}
-		if route != nil || (!a.announcement && !a.programClarify) {
+		if route != nil || !p.outsideConversation(a) {
 			definition := create.definition(a)
 			if definition.Instructions != "" || route != nil {
 				response["instructions"] = definition.Instructions
@@ -518,7 +522,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		return context.Canceled
 	}
 	// OpenAI out-of-band responses have no input or conversation.
-	usesHistory := a.kind == providerCommit || a.kind == providerCreate && (p.grok || !a.announcement && !a.programClarify)
+	usesHistory := a.kind == providerCommit || a.kind == providerCreate && !p.outsideConversation(a)
 	// Grok supplies no turn metadata. A later request on this connection
 	// cannot take the prior slot until the reader has its ID or exact rejection.
 	// Delivery may already be retired. Never wait for audio or completion here.

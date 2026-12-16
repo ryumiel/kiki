@@ -98,7 +98,7 @@ func (s *voiceService) settleInstructionTurn(set *instructionSet, turn uint64) b
 		return true
 	}
 	if g := s.generation; g != nil && g.token == turn {
-		s.finishGeneration()
+		s.discardInstructionGeneration(g)
 	}
 	if in := s.input; in != nil && in.token == turn {
 		if in.transition == providerCommit {
@@ -159,11 +159,24 @@ func (s *voiceService) rejectInstructionWrite(turn uint64) {
 			if g.token != turn && s.submittedGeneralNotice() {
 				return
 			}
-			s.finishGeneration()
+			s.discardInstructionGeneration(g)
 		}
 		return
 	}
 	s.withdrawInstructions()
+}
+
+// Once completion is queued the writer owns its expiry. Until then,
+// discarding the generation also removes the only producer of output_done.
+func (s *voiceService) discardInstructionGeneration(g *generation) {
+	s.finishGeneration()
+	p := s.current
+	if p == nil || p != g.origin || p.epoch != g.epoch || g.progress.completionSent {
+		return
+	}
+	if d := p.playingDelivery(); d != nil && d.token == g.token && !d.complete.Load() {
+		s.retireMemoryOutput(memoryOutputExpired{p, d})
+	}
 }
 
 func (s *voiceService) withdrawInstructions() {
