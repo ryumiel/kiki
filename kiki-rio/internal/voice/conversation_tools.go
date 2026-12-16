@@ -29,15 +29,11 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *calls.Ca
 		g.epoch.revoked.Load() || op.ctx.Err() != nil || pairingRevoked(p.conn) {
 		return
 	}
-	if call.Name == reportProblemName && g.feedback != nil {
-		s.dispatchReportProblem(g, call)
-		return
-	}
 	arguments := []byte(call.Arguments)
 	applicationTool := op.application != nil && op.application.OwnsLocalTool(call.Name)
 	if g.base != nil {
-		// The registered definition offers its primitives only on the initial
-		// response. Consume the offer before any effect or asynchronous read.
+		// The registered clock can follow a save. Consume the original
+		// primitive offer before any effect or asynchronous read.
 		if g.baseCallHandled {
 			return
 		}
@@ -111,6 +107,7 @@ func (s *voiceService) replyRioConversationTool(g *generation, call *calls.Call,
 		dispatch:         g.createDispatch,
 		rioResult:        &realtimeToolReply{callID: call.Native().Call, output: result},
 	}
+	reply.saveSequence = g.memory.completedChange()
 	// After End DCS the follow-up uses the normal General instructions.
 	if g.base != nil || s.activities.selection.HasCore() {
 		reply.route = g.dcs.providerRoute()

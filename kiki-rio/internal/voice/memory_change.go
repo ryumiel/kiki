@@ -18,6 +18,8 @@ import (
 // The event is chosen by Rio before the conversational model sees its tools.
 // A provider call ID may change on replay and is never an idempotency key.
 type memoryJob struct {
+	noCandidate                      bool
+	textDigest, syncReceipt          string
 	dispatched                       string
 	source                           *memorySource
 	id, base, generation, repository string
@@ -49,16 +51,30 @@ func (m *memoryLookup) changeJob(operation, utterance string) *memoryJob {
 }
 
 type memoryEdit struct {
-	Action   string `json:"action"`
-	Target   string `json:"target"`
-	Heading  string `json:"heading"`
-	Original string `json:"original"`
-	Text     string `json:"text"`
+	Category      string `json:"category,omitempty"`
+	SyncAfterSave bool   `json:"sync_after_save,omitempty"`
+	Action        string `json:"action"`
+	Target        string `json:"target"`
+	Heading       string `json:"heading"`
+	Original      string `json:"original"`
+	Text          string `json:"text"`
 }
 
 func parseMemoryEdit(raw string) (memoryEdit, bool) {
 	var e memoryEdit
 	if len(raw) > 16384 || !utf8.ValidString(raw) || !decodeMemory([]byte(raw), &e) || e.Target != "" && e.Heading != "" || strings.ContainsAny(e.Original+e.Text+e.Target+e.Heading, "\x00�") {
+		return e, false
+	}
+	// A JSON null silently becomes the Go zero value. It is neither an
+	// omitted option nor an explicit boolean or category.
+	var options map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &options) != nil || string(options["sync_after_save"]) == "null" {
+		return e, false
+	}
+	if _, present := options["category"]; present && e.Category != "feedback" {
+		return e, false
+	}
+	if e.Action != "add" && (e.Category != "" || e.SyncAfterSave) {
 		return e, false
 	}
 	old, newText := strings.TrimSpace(e.Original), strings.TrimSpace(e.Text)
@@ -72,6 +88,8 @@ func parseMemoryEdit(raw string) (memoryEdit, bool) {
 	}
 	return e, false
 }
+
+const feedbackHeader = "---\ncategory: feedback\n---\n\n"
 
 type memoryPatch struct {
 	path, mode string
@@ -142,6 +160,9 @@ func (j *memoryJob) patch(ctx context.Context, e memoryEdit) (memoryPatch, error
 	s := j.source
 	var p memoryPatch
 	if e.Action == "add" {
+		if e.Category == "feedback" {
+			e.Text = feedbackHeader + e.Text
+		}
 		p = memoryPatch{"memories/" + j.id + ".md", "100644", []byte(e.Text + "\n")}
 		if j.base != "" {
 			entry, err := s.git(ctx, 32768, "ls-tree", "-z", j.base, "--", p.path)
@@ -178,7 +199,8 @@ func (j *memoryJob) patch(ctx context.Context, e memoryEdit) (memoryPatch, error
 	}
 	lines[h.First-1] = bytes.Replace(passage, old, []byte(e.Text), 1)
 	data = bytes.Join(append(lines[:h.First], lines[h.Last:]...), []byte("\n"))
-	if e.Action == "forget" && len(bytes.TrimSpace(data)) == 0 {
+	// An empty classified record has no body left to keep.
+	if e.Action == "forget" && len(bytes.TrimSpace(bytes.TrimPrefix(data, []byte(feedbackHeader)))) == 0 {
 		data = nil
 	}
 	return memoryPatch{h.Path, string(entry[:6]), data}, nil

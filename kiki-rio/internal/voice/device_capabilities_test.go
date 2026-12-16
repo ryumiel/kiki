@@ -297,7 +297,7 @@ func TestDeviceClockUsesOnlyOriginalAttachmentAndRetainsOneOutcome(t *testing.T)
 				f.provider(f.committed("new-pilot"))
 				response := f.wsCommand("response.create")["response"].(object)
 				tools, _ := response["tools"].([]any)
-				if len(withoutRealTimerTools(tools)) != 0 || response["instructions"] != nil {
+				if len(withoutRealTimerTools(tools)) != 0 || response["instructions"] != memoryUnavailable {
 					t.Fatalf("unpublished clock changed tools or session instructions: %v", response)
 				}
 				token := response["metadata"].(object)["turn"].(string)

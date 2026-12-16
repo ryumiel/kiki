@@ -92,7 +92,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *re
 	add := func(d object, device *capabilityPublication, module, readContinuation bool) string {
 		tool := maps.Clone(d["tool"].(object))
 		name := tool["name"].(string)
-		for n := 1; used[name] && !(module && noteNames[name] && name == tool["name"]); n++ {
+		for n := 1; memoryName(name) || used[name] && !(module && noteNames[name] && name == tool["name"]); n++ {
 			name = "provider_tool_" + strconv.Itoa(n)
 		}
 		used[name] = true

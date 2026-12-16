@@ -25,7 +25,9 @@ const ready: FeedbackReply = {
   sha256: null,
   items: [],
   next_cursor: null,
+  sync_status: null,
   uncertain: false,
+  form_available: true,
   status_check: false,
   voice: null,
   voice_record: null,
@@ -117,13 +119,50 @@ it.each([
 });
 it("checks an uncertain operation without replaying its contents", async () => {
   api
-    .mockResolvedValueOnce({ ...ready, uncertain: true })
+    .mockResolvedValueOnce({ ...ready, uncertain: true, form_available: false })
     .mockResolvedValue({ ...ready, result: "saved", record_id: "original" });
   open("Frontend");
   fireEvent.click(await screen.findByText("Check submission status"));
   await screen.findByText(/Saved on Rio · original/);
   expect(api).toHaveBeenLastCalledWith("Status", "epoch-A");
 });
+it("keeps a new draft while checking an earlier Primary receipt", async () => {
+  api.mockImplementation(async (action) =>
+    action === "Inspect"
+      ? { ...ready, status_check: true }
+      : { ...ready, result: "committed_local" },
+  );
+  open("Frontend");
+  fireEvent.change(await screen.findByLabelText("Message"), {
+    target: { value: "New unsent observation" },
+  });
+  fireEvent.click(screen.getByText("Check submission status"));
+  await screen.findByText("Saved locally in Primary.");
+  expect(screen.getByDisplayValue("New unsent observation")).toBeTruthy();
+});
+
+it("reopens a separate form while preserving the checked text request", async () => {
+  const checked = { ...ready, uncertain: true, form_available: true };
+  api.mockImplementation(async (action) => {
+    if (action === "Inspect") return checked;
+    if (action === "Status") return { ...ready, result: "committed_local" };
+    return { ...checked, result: "saved", record_id: "separate" };
+  });
+  open("Frontend");
+  const title = await screen.findByLabelText("Title");
+  expect(title.matches(":disabled")).toBe(false);
+  expect(screen.getByLabelText("Message").matches(":disabled")).toBe(true);
+  fireEvent.change(title, { target: { value: "Other" } });
+  fireEvent.change(screen.getByLabelText("What happened?"), {
+    target: { value: "A different issue" },
+  });
+  fireEvent.click(screen.getByText("Submit to Rio"));
+  await screen.findByText(/Saved on Rio · separate/);
+  fireEvent.click(screen.getByText("Check submission status"));
+  await screen.findByText("Saved locally in Primary.");
+  expect(api.mock.calls.filter(([a]) => typeof a === "object")).toHaveLength(1);
+});
+
 it("keeps an ambiguous form locked until status confirms its original", async () => {
   api.mockImplementation(async (action) => {
     if (action === "Inspect") return ready;
@@ -134,6 +173,7 @@ it("keeps an ambiguous form locked until status confirms its original", async ()
       result: "error",
       reason: "unavailable",
       uncertain: true,
+      form_available: false,
     };
   });
   open("Integration");
@@ -152,6 +192,30 @@ it("keeps an ambiguous form locked until status confirms its original", async ()
   expect(
     api.mock.calls.filter(([a]) => typeof a === "object" && "Submit" in a),
   ).toHaveLength(1);
+});
+
+it.each<[string | null, string]>([
+  [null, "Saved locally in Primary."],
+  ["pushed", "Saved locally in Primary and synchronized."],
+  [
+    "sync_failed",
+    "Saved locally in Primary. Sync failed. Request sync separately.",
+  ],
+  ["unknown", "Saved locally in Primary. Sync could not be confirmed."],
+  ["skipped", "Saved locally in Primary. Sync was skipped."],
+])("shows the Primary receipt with sync status %s", async (sync_status, message) => {
+  api.mockImplementation(async (action) =>
+    action === "Inspect"
+      ? ready
+      : { ...ready, result: "committed_local", sync_status },
+  );
+  open("Frontend");
+  fireEvent.change(await screen.findByLabelText("Message"), {
+    target: { value: "Record the blank page" },
+  });
+  fireEvent.click(screen.getByText("Send message"));
+  await screen.findByText(message);
+  expect(screen.queryByDisplayValue("Record the blank page")).toBeNull();
 });
 
 it("retires a clarification when another client restarts conversation", async () => {

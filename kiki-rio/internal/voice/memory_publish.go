@@ -3,8 +3,10 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	bolt "go.etcd.io/bbolt"
@@ -20,7 +22,9 @@ const (
 // Journal the proposal and receipt metadata. Git holds the actual bytes. The same
 // common-directory lock serializes publication, withdrawal and reconciliation.
 type memoryCandidate struct {
-	Extra []struct{ Path, Blob string } `json:",omitempty"`
+	TextDigest string                        `json:",omitempty"`
+	SyncStatus string                        `json:",omitempty"`
+	Extra      []struct{ Path, Blob string } `json:",omitempty"`
 	// Parent is read only to verify receipts written by older versions.
 	Parent string `json:",omitempty"`
 	// Only the originating live worker may apply automatic changes.
@@ -159,14 +163,42 @@ func (c *memoryCandidate) build(ctx context.Context, s *memorySource, p memoryPa
 	return err
 }
 
-func (j *memoryJob) apply(ctx context.Context, raw string) string {
+// executeChange keeps the local receipt even if the requested transfer fails.
+// Only the worker that actually committed may initiate that transfer. A replay
+// can reconcile the receipt, but needs a fresh explicit request to retry sync.
+func (j memoryJob) executeChange(ctx context.Context, raw string) object {
+	return j.executeAttempt(ctx, raw)
+}
+
+func (j *memoryJob) executeAttempt(ctx context.Context, raw string) object {
 	e, ok := parseMemoryEdit(raw)
 	if !ok {
-		return changeClarify
+		return object{"status": changeClarify}
 	}
+	j.dispatched = ""
+	if j.textDigest != "" && e.SyncAfterSave {
+		j.syncReceipt = "unknown"
+	}
+	status := j.applyEdit(ctx, e)
+	result := object{"status": status}
+	if e.SyncAfterSave {
+		result["sync_status"] = "skipped"
+		if status == changeCommitted && j.dispatched != "" {
+			result["sync_status"] = j.syncDirection(ctx, "sync", j.dispatched)
+		}
+	}
+	return result
+}
+
+func (j *memoryJob) applyEdit(ctx context.Context, e memoryEdit) string {
 	s := j.source
 	db, err := s.lockRecovery()
 	if err != nil {
+		// Contention is a known pre-staging exit for a fresh worker.
+		// Other open failures can conceal an unreadable journal.
+		if err != bolt.ErrTimeout {
+			j.noCandidate = false
+		}
 		return changeHeld
 	}
 	defer db.Close()
@@ -177,7 +209,15 @@ func (j *memoryJob) apply(ctx context.Context, raw string) string {
 		return changeHeld
 	}
 	evidence := memoryDigest(j.id, e.Action, e.Original, e.Text, e.Target, e.Heading)
+	if e.Category != "" || e.SyncAfterSave {
+		evidence = memoryDigest(evidence, e.Category, strconv.FormatBool(e.SyncAfterSave))
+	}
 	c, err := readCandidate(db, j.id)
+	if err != nil || c.Job != "" {
+		// Existing or unreadable evidence takes precedence over a fresh
+		// host reservation. Never infer rejection from an uncertain retry.
+		j.noCandidate = false
+	}
 	if err != nil {
 		return changeHeld
 	}
@@ -203,7 +243,7 @@ func (j *memoryJob) stage(ctx context.Context, db *bolt.DB, evidence string, p m
 	if !s.changePath(p.path) || !j.live(ctx) {
 		return changeHeld
 	}
-	c := memoryCandidate{Maintenance: maintenance, active: maintenance, Job: j.id, Grant: s.writeGrant(), Evidence: evidence, Repository: j.repository, Branch: s.Branch, Base: base, Generation: j.generation}
+	c := memoryCandidate{TextDigest: j.textDigest, SyncStatus: j.syncReceipt, Maintenance: maintenance, active: maintenance, Job: j.id, Grant: s.writeGrant(), Evidence: evidence, Repository: j.repository, Branch: s.Branch, Base: base, Generation: j.generation}
 	if c.Grant == "" {
 		return changeHeld
 	}
@@ -240,12 +280,13 @@ func (j *memoryJob) stage(ctx context.Context, db *bolt.DB, evidence string, p m
 	}
 	// Stage the complete proposal before the withdrawal marker. Recovery
 	// finishes the same transition if interrupted on either side of it.
+	j.noCandidate = false
 	if !maintenance && !c.pin(ctx, s) || c.save(db) != nil || syncPrimaryDirectory(s.common) != nil {
 		return changeHeld
 	}
 	s.primary.observe("journaled")
 	status := c.commitLocal(ctx, s, db)
-	if c.Maintenance && c.started {
+	if c.started {
 		j.dispatched = c.Commit
 	}
 	if c.Maintenance && !c.started {
@@ -485,7 +526,7 @@ func (c *memoryCandidate) commitLocalRetry(ctx context.Context, s *memorySource,
 	return changeCommitted
 }
 
-// Only an initial General tool call can reach the remote. The model picks
+// Only an explicit current request may reach the remote. The model picks
 // a direction, never a URL, ref, path or command line.
 func (j *memoryJob) synchronize(ctx context.Context, raw string) string {
 	var req struct {
@@ -494,16 +535,49 @@ func (j *memoryJob) synchronize(ctx context.Context, raw string) string {
 	if len(raw) > 256 || !decodeMemory([]byte(raw), &req) || (req.Action != "sync" && req.Action != "push" && req.Action != "pull") {
 		return changeClarify
 	}
-	s := j.source
-	db, err := s.lockRecovery()
+	return j.syncDirection(ctx, req.Action, "")
+}
+
+func (j *memoryJob) syncDirection(ctx context.Context, action, saved string) string {
+	typed := j.textDigest != "" && saved != ""
+	db, err := j.source.lockRecovery()
 	if err != nil {
+		if typed {
+			return "unknown"
+		}
 		return changeHeld
 	}
 	defer db.Close()
+	status := j.syncLocked(ctx, action, saved)
+	if !typed || status == "unknown" {
+		return status
+	}
+	return j.recordFeedbackSync(db, saved, status)
+}
+
+// Publish only a durable result. Keep the pre-dispatch unknown receipt
+// if the outcome cannot be recorded under the same checkout lock.
+func (j *memoryJob) recordFeedbackSync(db *bolt.DB, saved, status string) string {
+	c, err := readCandidate(db, j.id)
+	if err != nil || !c.Published || c.Commit != saved || c.TextDigest != j.textDigest || c.SyncStatus != "unknown" {
+		return "unknown"
+	}
+	c.SyncStatus = status
+	if c.save(db) != nil {
+		return "unknown"
+	}
+	return status
+}
+
+func (j *memoryJob) syncLocked(ctx context.Context, action, saved string) string {
+	s := j.source
 	if !j.live(ctx) || j.repository != s.repositoryKey("") || !s.unblocked() {
 		return changeHeld
 	}
 	base, err := s.localTip(ctx)
+	if saved != "" && base != saved {
+		return changeHeld
+	}
 	if err != nil || !s.cleanCheckout(ctx, base) {
 		return "checkout_blocked"
 	}
@@ -511,7 +585,7 @@ func (j *memoryJob) synchronize(ctx context.Context, raw string) string {
 	if err != nil {
 		return "origin_unavailable"
 	}
-	c := memoryCandidate{Commit: base, Base: base, Branch: s.Branch, Repository: s.repositoryKey(dest), Generation: j.generation, Grant: s.writeGrant()}
+	c := memoryCandidate{Commit: base, Base: base, Branch: s.Branch, Repository: s.repositoryKey(dest), Generation: j.generation, Grant: s.writeGrant(), TextDigest: j.textDigest}
 	if c.Commit == "" {
 		format, err := s.git(ctx, 64, "rev-parse", "--show-object-format")
 		if err != nil {
@@ -556,7 +630,7 @@ func (j *memoryJob) synchronize(ctx context.Context, raw string) string {
 		return err == nil
 	}
 	if ancestor(base, head) {
-		if req.Action == "push" {
+		if action == "push" {
 			return "pull_required"
 		}
 		if !s.advance(ctx, base, head, func() bool { return c.writable(ctx, s, dest) }) {
@@ -567,10 +641,13 @@ func (j *memoryJob) synchronize(ctx context.Context, raw string) string {
 	if !ancestor(head, base) {
 		return "diverged"
 	}
-	if req.Action == "pull" {
+	if action == "pull" {
 		return "local_ahead"
 	}
 	if _, err := c.transport(ctx, s, dest, 2048, "push", "--no-follow-tags", "--recurse-submodules=no", "--", dest, base+":"+ref); err != nil {
+		if err == errPushUnknown {
+			return "unknown"
+		}
 		return "sync_failed"
 	}
 	return finish(base, "pushed")
@@ -639,6 +716,33 @@ func (c *memoryCandidate) pin(ctx context.Context, s *memorySource) bool {
 	return err == nil && strings.TrimSpace(string(actual)) == c.Commit
 }
 
+var errPushUnknown = errors.New("unconfirmed feedback push")
+
+type memoryPush struct {
+	start           func(func() error) error
+	feedbackRefspec string
+}
+
+// Only a started typed Feedback push needs a durable transfer receipt.
+// A failed process can follow a successful ref update. Trust an explicit
+// rejection for the requested ref, never the remote's free-form reason.
+func (p *memoryPush) failure(output []byte, fallback error) error {
+	if p == nil || p.feedbackRefspec == "" {
+		return fallback
+	}
+	for line := range strings.SplitSeq(string(output), "\n") {
+		fields := strings.SplitN(line, "\t", 3)
+		if len(fields) != 3 || fields[0] != "!" || fields[1] != p.feedbackRefspec {
+			continue
+		}
+		summary, _, _ := strings.Cut(strings.TrimSuffix(fields[2], "\r"), " (")
+		if summary == "[rejected]" || summary == "[remote rejected]" {
+			return errMemory
+		}
+	}
+	return errPushUnknown
+}
+
 // Transport gets the exact expanded origin, with no mutable remote names
 // or URL rewrite rules. Only the object directory is shared with the user.
 func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest string, limit int, args ...string) ([]byte, error) {
@@ -663,7 +767,7 @@ func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest s
 		return nil, err
 	}
 	env = append(env, "GIT_DIR="+dir, "GIT_OBJECT_DIRECTORY="+filepath.Join(s.common, "objects"))
-	var dispatch func(func() error) error
+	var dispatch *memoryPush
 	if args[0] == "push" {
 		if !s.cleanCheckout(ctx, c.Base) || !c.writable(ctx, s, dest) {
 			return nil, errMemory
@@ -678,7 +782,13 @@ func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest s
 		if !s.writeBound() || !memoryObjectStore(ctx, filepath.Join(s.common, "objects")) {
 			return nil, errMemory
 		}
-		dispatch = func(start func() error) error {
+		dispatch = &memoryPush{}
+		if c.TextDigest != "" {
+			dispatch.feedbackRefspec = args[len(args)-1]
+			args = append([]string{"push", "--porcelain"}, args[1:]...)
+			env = append(env, "LC_ALL=C")
+		}
+		dispatch.start = func(start func() error) error {
 			return s.registry.commit(ctx, func() error {
 				if !s.cleanCheckout(ctx, c.Base) || !c.writable(ctx, s, dest) {
 					return errMemory

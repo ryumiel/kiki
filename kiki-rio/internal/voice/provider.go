@@ -93,6 +93,7 @@ type providerAction struct {
 	general        *general.Snapshot
 	memory         *memoryTurn
 	memoryEnabled  bool
+	saveSequence   uint8
 	memorySequence uint8
 	providerActionID
 	pcm               []byte
@@ -113,7 +114,6 @@ type providerAction struct {
 	dcsResultSequence uint8
 	clockTool         object
 	clockResult       *realtimeToolReply
-	feedbackTool      object
 	rioTools          []object
 	timerTools        bool
 	rioResult         *realtimeToolReply

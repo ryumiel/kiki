@@ -66,7 +66,7 @@ func TestMaintenanceSelection(t *testing.T) {
 	}
 	s, ref, _ := maintenanceFixture(t)
 	s.pilot = &pilotTurn{generalExchange: 1, published: true, text: "Report an error"}
-	g := &generation{generalExchange: 1, maintenanceRef: ref, feedback: &feedbackAdmission{consumed: true}}
+	g := &generation{generalExchange: 1, maintenanceRef: ref, memory: &memoryTurn{calls: 1}}
 	if s.observeGeneral(g, observationArgs("error", s.pilot.text, "durable")) != "skipped" || s.maintenance.running != nil {
 		t.Fatal("feedback became a candidate")
 	}
