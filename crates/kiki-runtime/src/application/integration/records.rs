@@ -1,14 +1,13 @@
 use kiki_core::mission_context::NoteObservation;
 use serde_json::{json, Value};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 
 use crate::application::integration::flight_note_store::{FlightNoteStore, NoteRecord};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Effect {
     Announce { alert_id: String, text: String },
-    Discard { alert_id: String },
 }
 
 pub(super) const START_TIMER: &str = "start_mission_timer";
@@ -25,7 +24,6 @@ pub(super) struct Records {
     remembered: Option<NoteRecord>,
     landing: Option<PendingLanding>,
     landing_notice: Option<Effect>,
-    reminders: HashMap<String, String>,
 }
 
 struct PendingLanding {
@@ -43,7 +41,6 @@ impl Records {
             remembered: None,
             landing: None,
             landing_notice: None,
-            reminders: HashMap::new(),
         }
     }
 
@@ -52,7 +49,6 @@ impl Records {
         self.remembered = None;
         self.landing = None;
         self.landing_notice = None;
-        self.reminders.clear();
     }
 
     pub(super) fn accepts(capability: &str) -> bool {
@@ -280,42 +276,6 @@ impl Records {
         self.store.as_ref()?.save(note.clone()).ok()?;
         Some(note)
     }
-
-    pub(super) fn timer_result(
-        &mut self,
-        name: &str,
-        args: &Value,
-        output: &Value,
-    ) -> Option<Effect> {
-        let id = output["timer_id"].as_str()?;
-        match name {
-            START_TIMER => {
-                let reminder = args["reminder"].as_str().unwrap_or_default().trim();
-                self.reminders.insert(id.to_owned(), reminder.to_owned());
-                None
-            }
-            CANCEL_TIMER if args["timer_id"] == id => {
-                self.reminders.remove(id);
-                Some(Effect::Discard {
-                    alert_id: timer_notice_id(id),
-                })
-            }
-            _ => None,
-        }
-    }
-
-    pub(super) fn timer_elapsed(&mut self, id: &str) -> Option<Effect> {
-        let reminder = self.reminders.remove(id)?;
-        let text = if reminder.is_empty() {
-            "Your mission timer is complete.".into()
-        } else {
-            format!("Your mission timer is complete. {reminder}")
-        };
-        Some(Effect::Announce {
-            alert_id: timer_notice_id(id),
-            text,
-        })
-    }
 }
 
 fn note_page(sortie: &str, notes: Vec<NoteRecord>, offset: Option<&Value>) -> Value {
@@ -355,11 +315,6 @@ fn note_page(sortie: &str, notes: Vec<NoteRecord>, offset: Option<&Value>) -> Va
         page.push(note);
     }
     json!({"result":"ok","sortie":sortie,"notes":page})
-}
-
-pub(super) fn timer_notice_id(id: &str) -> String {
-    let digest = format!("{:x}", Sha256::digest(id.as_bytes()));
-    digest[..32].to_owned()
 }
 
 pub(super) fn capabilities() -> Vec<Value> {

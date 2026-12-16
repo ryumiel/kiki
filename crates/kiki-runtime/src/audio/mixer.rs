@@ -928,7 +928,53 @@ impl RioWriteState {
 
 // ── AudioMixer ──────────────────────────────────────────────────────
 
+// One pending cue for the active radio attempt. Keep it out of the shared
+// SFX FIFO so cancellation cannot discard a simultaneous action or PTT sound.
+struct WaitTone {
+    samples: Box<[f32]>,
+    // High word is gain, low word is the next one-based sample. Zero is idle.
+    cursor: AtomicU64,
+}
+
+impl WaitTone {
+    fn new(rate: u32) -> Self {
+        let count = (rate as usize * 80 / 1000).max(1);
+        let samples = (0..count)
+            .map(|i| {
+                let phase = std::f32::consts::PI * i as f32 / count as f32;
+                0.18 * phase.sin().powi(2) * (phase * 88.0).sin()
+            })
+            .collect();
+        Self {
+            samples,
+            cursor: AtomicU64::new(0),
+        }
+    }
+
+    fn next(&self) -> f32 {
+        let state = self.cursor.load(Ordering::Relaxed);
+        if state == 0 {
+            return 0.0;
+        }
+        let position = state as u32 as usize;
+        let next = if position == self.samples.len() {
+            0
+        } else {
+            state + 1
+        };
+        if self
+            .cursor
+            .compare_exchange(state, next, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            return 0.0;
+        }
+        self.samples[position - 1] * f32::from_bits((state >> 32) as u32)
+    }
+}
+
 pub struct AudioMixer {
+    wait_tone: Arc<WaitTone>,
     #[cfg(any(windows, target_os = "macos"))]
     route: Arc<OwnerTable>,
     #[cfg(windows)]
@@ -1297,6 +1343,7 @@ impl AudioMixer {
 
         let (mut fault_writer, faults) = fault_mailbox(FAULT_CAPACITY);
         let mut mixer = Self {
+            wait_tone: Arc::new(WaitTone::new(device_sample_rate)),
             #[cfg(any(windows, target_os = "macos"))]
             route: parts.owners.clone(),
             #[cfg(windows)]
@@ -1358,6 +1405,7 @@ impl AudioMixer {
             };
 
             // ── CPAL output callback — ZERO mutex acquisitions ──
+            let wait_tone = mixer.wait_tone.clone();
             let mut consumers = parts.consumers;
             #[cfg(windows)]
             let mut sample_callback = parts.sample_callback;
@@ -1456,6 +1504,8 @@ impl AudioMixer {
                         };
                         mixed +=
                             rio_sample * f32::from_bits(lane_volumes[0].load(Ordering::Relaxed));
+                        mixed += wait_tone.next()
+                            * f32::from_bits(lane_volumes[1].load(Ordering::Relaxed));
                         for lane_idx in 1..3 {
                             let consumer = &mut consumers[lane_idx - 1];
                             if cb_flush_flags[lane_idx].load(Ordering::Acquire) {
@@ -1614,6 +1664,7 @@ impl AudioMixer {
 
         (
             Self {
+                wait_tone: Arc::new(WaitTone::new(device_rate)),
                 #[cfg(any(windows, target_os = "macos"))]
                 route: parts.owners.clone(),
                 #[cfg(windows)]
@@ -1705,6 +1756,14 @@ impl AudioMixer {
         if matches!(lane, AudioLane::Rio) && clamped > 0.0 {
             self.route.set_playback_muted(false);
         }
+    }
+
+    #[cfg(any(test, windows, target_os = "macos"))]
+    pub(crate) fn set_wait_tone(&self, volume: Option<f32>) {
+        let state = volume.map_or(0, |gain| {
+            (u64::from(gain.clamp(0., 1.).to_bits()) << 32) | 1
+        });
+        self.wait_tone.cursor.store(state, Ordering::Relaxed);
     }
 
     pub fn device_sample_rate(&self) -> u32 {
@@ -1859,6 +1918,8 @@ impl AudioMixer {
             ) {
                 mixed += sample * f32::from_bits(self.lanes[0].volume.load(Ordering::Relaxed));
             }
+            mixed += self.wait_tone.next()
+                * f32::from_bits(self.lanes[1].volume.load(Ordering::Relaxed));
             for lane_idx in 1..3 {
                 let mut cons = consumers[lane_idx - 1].lock();
                 if self.flush_flags[lane_idx].swap(false, Ordering::Acquire) {
@@ -2989,6 +3050,18 @@ mod tests {
         mixer.write_f32_samples(AudioLane::Sfx, &[0.8, -0.8]);
         let out = mixer.mix_for_test(2);
         assert_eq!(out, vec![0.0, 0.0]);
+    }
+
+    #[test]
+    fn cancelled_wait_tone_leaves_other_sfx_intact() {
+        let (mixer, _writer) = AudioMixer::new_test(24_000);
+        mixer.play_oneshot(AudioLane::Sfx, &[0.25; 64]);
+        mixer.set_wait_tone(Some(1.0));
+        mixer.set_wait_tone(None);
+        assert_eq!(mixer.mix_for_test(64), vec![0.25; 64]);
+        mixer.set_wait_tone(Some(1.0));
+        assert!(mixer.mix_for_test(1920).iter().any(|v| v.abs() > 0.1));
+        assert_eq!(mixer.mix_for_test(64), vec![0.; 64]);
     }
 
     #[test]

@@ -70,6 +70,9 @@ func (s *voiceService) observeRelay(relay *attachedCoreRelay, m object) bool {
 	if revision == relay.observation {
 		return maps.Equal(next, relay.validity)
 	}
+	if next["mission_clock"] != relay.validity["mission_clock"] {
+		relay.worldUpdates++
+	}
 	relay.observation, relay.validity = revision, next
 	s.retireInvalidCoreRelayReadSpeech(relay)
 	return true

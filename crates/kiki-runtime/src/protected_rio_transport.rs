@@ -76,6 +76,12 @@ pub trait ProtectedRioIo: Send {
     /// Stages application bytes for the current frame without touching the socket.
     fn try_queue_plain(&mut self, bytes: &[u8]) -> io::Result<usize>;
 
+    /// Cumulative socket bytes submitted during flush, including partial
+    /// writes that leave more data pending. Legacy writers may report zero.
+    fn submitted_bytes(&self) -> u64 {
+        0
+    }
+
     /// Attempts bounded socket submission. Success means all staged output is submitted.
     fn try_flush_tls(&mut self) -> io::Result<()>;
 
@@ -370,6 +376,7 @@ pub(crate) enum FrameStep {
 pub(crate) struct ProtectedRioFrame {
     bytes: Vec<u8>,
     accepted: usize,
+    submitted: u64,
     needs_flush: bool,
 }
 
@@ -378,6 +385,7 @@ impl ProtectedRioFrame {
         Self {
             bytes,
             accepted: 0,
+            submitted: 0,
             needs_flush: false,
         }
     }
@@ -391,6 +399,12 @@ impl ProtectedRioFrame {
         true
     }
 
+    /// Positive socket progress only. TLS plaintext can still be pending.
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn submitted_bytes(&self) -> u64 {
+        self.submitted
+    }
+
     pub(crate) fn started(&self) -> bool {
         self.accepted != 0
     }
@@ -398,7 +412,12 @@ impl ProtectedRioFrame {
     /// The caller must obtain a fresh write permit for each step, including flush.
     pub(crate) fn try_step(&mut self, stream: &mut dyn ProtectedRioIo) -> io::Result<FrameStep> {
         if self.needs_flush {
-            match stream.try_flush_tls() {
+            let before = stream.submitted_bytes();
+            let result = stream.try_flush_tls();
+            self.submitted = self
+                .submitted
+                .saturating_add(stream.submitted_bytes().saturating_sub(before));
+            match result {
                 Ok(()) => self.needs_flush = false,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     return Ok(FrameStep::WaitForSocket);

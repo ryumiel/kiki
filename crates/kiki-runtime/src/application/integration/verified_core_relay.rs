@@ -18,6 +18,7 @@ use record_delivery::RecordDelivery;
 mod local_core_observation;
 #[path = "world_model.rs"]
 mod world_model;
+pub(crate) const TIMER_FEATURE: &str = "rio-mission-timers/1";
 pub(crate) const WORLD_FEATURE: &str = "world-model/2";
 use local_core_observation::{LocalCoreObserver, Observation};
 #[path = "records.rs"]
@@ -81,6 +82,7 @@ pub struct VerifiedCoreRelay {
     gate: CoreRelayWriteGate<PinnedWriter>,
     publish_activity_definition: bool,
     world_enabled: bool,
+    rio_timers: bool,
     world: Option<world_model::Publisher>,
     record_delivery: Option<RecordDelivery>,
     phase: Phase,
@@ -191,6 +193,10 @@ impl VerifiedCoreRelay {
             && hello["optional_features"]
                 .as_array()
                 .is_some_and(|features| features.iter().any(|v| v == WORLD_FEATURE));
+        self.rio_timers = self.world_enabled
+            && hello["optional_features"]
+                .as_array()
+                .is_some_and(|features| features.iter().any(|v| v == TIMER_FEATURE));
         self.world = None;
         if self.publish_activity_definition
             && hello["optional_features"]
@@ -262,6 +268,14 @@ impl VerifiedCoreRelay {
             {
                 return Ok(Value::Null);
             }
+            // The verified write is a permit only. Direct Core callers still
+            // use run_mutation and own their independent timer IDs.
+            if matches!(
+                request["capability_id"].as_str(),
+                Some(records::START_TIMER | records::CANCEL_TIMER)
+            ) {
+                return Ok(json!({"timer_authorized":true}));
+            }
             crate::core_tools::run_mutation(&world, &mut runtime, &request)
         })));
         Self::from_source(move || {
@@ -281,6 +295,7 @@ impl VerifiedCoreRelay {
             gate: CoreRelayWriteGate::default(),
             publish_activity_definition: false,
             world_enabled: false,
+            rio_timers: false,
             world: None,
             record_delivery: None,
             phase: Phase::Idle { previous: None },
@@ -344,20 +359,6 @@ impl VerifiedCoreRelay {
                     if let Some(delivery) = &mut self.record_delivery {
                         if current.freshly_verified {
                             delivery.observe(reference, &current.record_sample);
-                            if owns_records {
-                                for (sequence, id) in &current.timer_completions {
-                                    if *sequence <= *timer_cursor {
-                                        continue;
-                                    }
-                                    // A receipt is applied as part of Core dispatch, before we
-                                    // can observe the completion. Leave it pending if the matching
-                                    // publication's scope has not opened or its queue is full.
-                                    if !delivery.timer_elapsed(reference, id) {
-                                        break;
-                                    }
-                                    *timer_cursor = *sequence;
-                                }
-                            }
                         }
                     }
                     if let Some(model) = self.world.as_mut().filter(|_| current.freshly_verified) {
@@ -475,6 +476,22 @@ impl VerifiedCoreRelay {
         }
         frame["type"] = json!("core_relay_publish_v2");
         frame["request_id"] = json!(request);
+        if !self.rio_timers
+            || !self
+                .record_delivery
+                .as_ref()
+                .is_some_and(RecordDelivery::owns_records)
+        {
+            frame["capabilities"]
+                .as_array_mut()
+                .expect("Core capabilities")
+                .retain(|d| {
+                    !matches!(
+                        d["id"].as_str(),
+                        Some(records::START_TIMER | records::CANCEL_TIMER)
+                    )
+                });
+        }
 
         if self
             .record_delivery
@@ -492,17 +509,11 @@ impl VerifiedCoreRelay {
             }
             base.retain(|descriptor| {
                 let id = &descriptor["id"];
-                if id == records::START_TIMER {
+                if id == records::START_TIMER || id == records::CANCEL_TIMER {
                     module.push(json!({"capability":descriptor}));
-                } else if id == records::CANCEL_TIMER {
-                    module.push(json!({
-                        "capability":descriptor,
-                        "notice_discard_digest_argument":"timer_id"
-                    }));
-                } else {
-                    return true;
+                    return false;
                 }
-                false
+                true
             });
             module.extend(records::capabilities());
             frame["module_capabilities"] = Value::Array(module);
@@ -571,8 +582,7 @@ impl VerifiedCoreRelay {
                 self.phase = Phase::Active {
                     reference,
                     local: local.clone(),
-                    // Rio correlates completions with timers owned by its current
-                    // voice operation, including timers that expired while detached.
+                    // Only non-record clients receive the legacy completion stream.
                     timer_cursor: 0,
                     validity_last: Some(local.observation.validity.clone()),
                 };
@@ -693,6 +703,11 @@ impl VerifiedCoreRelay {
             .record_delivery
             .as_ref()
             .is_some_and(|delivery| delivery.observes_timer(capability));
+        if matches!(capability, records::START_TIMER | records::CANCEL_TIMER)
+            && !(self.rio_timers && scoped_timer)
+        {
+            return Ok(reply);
+        }
         if message.get("scope_id").is_some() || scoped_timer {
             let Some(delivery) = &mut self.record_delivery else {
                 return Ok(reply);
@@ -767,13 +782,6 @@ impl VerifiedCoreRelay {
                         .as_object_mut()
                         .unwrap()
                         .extend(stamp.as_object().unwrap().clone());
-                }
-            }
-            if scoped_timer {
-                if let Some(id) = self.record_delivery.as_mut().and_then(|delivery| {
-                    delivery.timer_result(capability, &message["arguments"], &output)
-                }) {
-                    reply["notice_discard_id"] = json!(id);
                 }
             }
             reply["output"] = output;
@@ -1534,7 +1542,78 @@ mod tests {
     }
 
     #[test]
-    fn records_scope_owns_timer_receipts_and_one_completion() {
+    fn timer_gate_never_starts_or_cancels_a_direct_core_timer() {
+        use tokio::sync::{broadcast, mpsc, RwLock};
+
+        for supported in [false, true] {
+            let (commands, _rx) = mpsc::channel(4);
+            let (overlay, _) = broadcast::channel(4);
+            let mut world = kiki_api::world_model::WorldModel::default();
+            let mut runtime =
+                crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+            runtime.context_fence = Some(world.context.dispatch_fence.clone());
+            let instance = world.context.lifecycle.core_instance_id.clone();
+            world.context.active("mission", Some("player"));
+            world.producer_context_enabled = true;
+            world.update_from_associated_lua(&kiki_core::context_v2::LuaSnapshot {
+                aircraft_type: Some("F-14B".into()),
+                ..Default::default()
+            });
+            world.observe_mission_clock(Some(0.), Some(1200.));
+            let direct = world.start_mission_timer(5).unwrap();
+            let world = Arc::new(RwLock::new(world));
+            let runtime = Arc::new(RwLock::new(runtime));
+            let mut relay = VerifiedCoreRelay::from_local_runtime(instance, &world, &runtime);
+            let mut features = vec![
+                FEATURE,
+                ACTIVITY_FEATURE,
+                NOTICE_FEATURE,
+                RECORDS_FEATURE,
+                WORLD_FEATURE,
+                kiki_desktop_contracts::activity::MODULE_FEATURE,
+            ];
+            if supported {
+                features.push(TIMER_FEATURE);
+            }
+            relay.negotiate_with_store(&json!({"optional_features":features}), || None);
+            let frame = relay.refresh("conversation", || Some(1)).unwrap().unwrap();
+            for id in [records::START_TIMER, records::CANCEL_TIMER] {
+                assert!(!frame["capabilities"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|d| d["id"] == id));
+                assert_eq!(
+                    frame["module_capabilities"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|d| d["capability"]["id"] == id),
+                    supported
+                );
+            }
+            relay.receive("conversation",&json!({"type":"core_relay_publish_reply","request_id":1,"result":"ok","provider_id":"provider","publication_id":"p1"})).unwrap();
+            relay.receive("conversation",&json!({"type":"core_relay_notice_scope","conversation_id":"conversation","provider_id":"provider","publication_id":"p1","scope_id":"scope","operation_id":"op","activity_revision":"1"})).unwrap();
+            for (call, id, args) in [
+                ("1", records::START_TIMER, json!({"duration_seconds":5})),
+                ("2", records::CANCEL_TIMER, json!({"timer_id":direct})),
+            ] {
+                let request = json!({"type":"core_relay_invoke","conversation_id":"conversation","provider_id":"provider","publication_id":"p1","scope_id":"scope","call_id":call,"capability_id":id,"arguments":args,"read_only":false});
+                let reply = relay.receive("conversation", &request).unwrap().unwrap();
+                if supported {
+                    assert_eq!(reply["output"], json!({"timer_authorized":true}));
+                } else {
+                    assert_eq!(reply["result"], "rejected");
+                }
+            }
+            let mut model = world.try_write().unwrap();
+            model.observe_mission_clock(Some(0.), Some(1205.));
+            assert_eq!(model.pending_mission_timer_events, vec![direct]);
+        }
+    }
+
+    #[test]
+    fn only_negotiated_scoped_timer_permits_can_reach_the_writer() {
         let calls = Arc::new(AtomicUsize::new(0));
         let mut local = fixture_runtime("core", calls.clone());
         local.capabilities = relay_capabilities(local.observation.mission.binding());
@@ -1543,15 +1622,11 @@ mod tests {
             move |_, _, raw| {
                 let request: Value = serde_json::from_slice(raw)?;
                 calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                match request["capability_id"].as_str() {
-                    Some(records::START_TIMER) => {
-                        Ok(json!({"outcome":"executed","timer_id":"fixture-timer"}))
-                    }
-                    Some(records::CANCEL_TIMER) => Ok(
-                        json!({"outcome":"blocked","status":"not_found","timer_id":"fixture-timer"}),
-                    ),
-                    _ => panic!("unexpected Core write"),
-                }
+                assert!(matches!(
+                    request["capability_id"].as_str(),
+                    Some(records::START_TIMER | records::CANCEL_TIMER)
+                ));
+                Ok(json!({"timer_authorized":true}))
             }
         })));
         let source = Arc::new(std::sync::Mutex::new(local));
@@ -1565,6 +1640,7 @@ mod tests {
             .as_mut()
             .unwrap()
             .enable_records(records::Records::new(None));
+        relay.rio_timers = true;
         let publication = relay.refresh("conversation", || Some(1)).unwrap().unwrap();
         assert!(publication["module_capabilities"]
             .as_array()
@@ -1638,18 +1714,7 @@ mod tests {
             ]);
         assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());
         relay.receive("conversation", &scope("scope2")).unwrap();
-        let notice = relay.refresh("conversation", || Some(2)).unwrap().unwrap();
-        assert_eq!(notice["type"], "core_relay_notice");
-        assert_eq!(
-            notice["notice_id"],
-            records::timer_notice_id("fixture-timer")
-        );
-        assert_eq!(
-            notice["text"],
-            "Your mission timer is complete. Synthetic reminder"
-        );
         assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());
-
         let cancelled = relay
             .receive(
                 "conversation",
@@ -1662,11 +1727,17 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        assert_eq!(cancelled["output"]["outcome"], "blocked");
+        assert_eq!(cancelled["output"]["timer_authorized"], true);
+        assert!(cancelled.get("notice_discard_id").is_none());
+        relay.rio_timers = false;
         assert_eq!(
-            cancelled["notice_discard_id"],
-            records::timer_notice_id("fixture-timer")
+            relay
+                .receive("conversation", &start("4", "scope2"))
+                .unwrap()
+                .unwrap()["result"],
+            "rejected"
         );
+        relay.rio_timers = true;
         relay.receive("conversation", &retire("scope2")).unwrap();
         let mut replacement = scope("scope3");
         replacement["operation_id"] = json!("new-op");
@@ -1889,8 +1960,13 @@ mod tests {
             let writes = writes.clone();
             local.writer = Arc::new(PinnedWriter(Box::new(move |_, _, _| {
                 writes.fetch_add(1, Ordering::Relaxed);
-                Ok(json!({"outcome":"executed","timer_id":"synthetic-timer"}))
+                Ok(json!({"timer_authorized":true}))
             })));
+        }
+        if timer {
+            let mut samples = kiki_api::world_model::LuaSamples::default();
+            samples.elapsed_s.value = Some(1200.);
+            local.observation.lua = Some(samples);
         }
         let condition = !timer && !notes;
         if condition {
@@ -1923,7 +1999,8 @@ mod tests {
             VerifiedCoreRelay::from_source(move || Some(observed.lock().unwrap().clone()));
         relay.publish_activity_definition = true;
         relay.record_delivery = Some(RecordDelivery::default());
-        relay.world_enabled = condition;
+        relay.world_enabled = condition || timer;
+        relay.rio_timers = timer;
         let note_dir = tempfile::tempdir().unwrap();
         {
             relay
@@ -1967,7 +2044,13 @@ mod tests {
             assert_eq!(writes.load(Ordering::Relaxed), 0);
             return;
         }
-        assert!(projection.is_none());
+        if timer {
+            let snapshot = projection.unwrap();
+            relay.world_submitted(&snapshot);
+            send(snapshot);
+        } else {
+            assert!(projection.is_none());
+        }
         let invocation = read();
         let result = relay.receive(conversation, &invocation).unwrap().unwrap();
         if notes {
@@ -1984,30 +2067,26 @@ mod tests {
             return;
         }
         assert_eq!(invocation["capability_id"], records::START_TIMER);
-        assert_eq!(result["output"]["outcome"], "executed");
-        assert!(relay.refresh(conversation, || Some(3)).unwrap().is_none());
+        assert_eq!(result["output"]["timer_authorized"], true);
         send(result);
-        let step = read();
-        assert_eq!(step["step"], "cross_threshold");
-        source
-            .lock()
-            .unwrap()
-            .observation
-            .timer_completions
-            .push((1, "synthetic-timer".into()));
-        let notice = relay.refresh(conversation, || Some(3)).unwrap().unwrap();
-        assert_eq!(
-            notice["text"],
-            "Your mission timer is complete. fixture reminder"
-        );
-        send(notice.clone());
-        let status = read();
-        relay.receive(conversation, &status).unwrap();
-        relay.receive(conversation, &read()).unwrap();
-        let discarded = relay.receive(conversation, &invocation).unwrap().unwrap();
-        assert_eq!(discarded["result"], "rejected");
-        assert_eq!(writes.load(Ordering::Relaxed), usize::from(timer));
-        send(notice);
+        assert_eq!(read()["step"], "cross_threshold");
+        {
+            let mut local = source.lock().unwrap();
+            let sample = &mut local.observation.lua.as_mut().unwrap().elapsed_s;
+            sample.value = Some(1201.);
+            sample.observed_at_ms = 1000;
+            local
+                .observation
+                .timer_completions
+                .push((1, "legacy".into()));
+        }
+        let delta = relay.refresh(conversation, || Some(3)).unwrap().unwrap();
+        assert_eq!(delta["type"], "world_delta");
+        relay.world_submitted(&delta);
+        send(delta);
+        assert!(relay.refresh(conversation, || Some(3)).unwrap().is_none());
+        assert_eq!(writes.load(Ordering::Relaxed), 1);
+        send(json!({"type":"drained","condition_notices":0}));
     }
 
     fn replay_note_store(dir: &std::path::Path) -> FlightNoteStore {

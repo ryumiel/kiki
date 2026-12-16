@@ -22,7 +22,7 @@ pub(crate) struct PttMutableState {
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(super) tagged_radio: Option<super::context::PttPressContext>,
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-    pub(super) tagged_release: Option<kiki_speech::RecognitionResult>,
+    pub(super) tagged_release: Option<(kiki_speech::RecognitionResult, bool)>,
     #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(super) before_partial: Option<super::tasks::PartialBarrier>,
     #[cfg(test)]

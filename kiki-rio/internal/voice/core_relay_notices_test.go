@@ -73,7 +73,7 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	}
 	var traffic bytes.Buffer
 	p := peer{t, conn, bufio.NewReaderSize(io.TeeReader(conn, &traffic), maxLine)}
-	if condition {
+	if condition || timer {
 		defer func() {
 			invokes := 0
 			scanner := bufio.NewScanner(&traffic)
@@ -87,17 +87,21 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 					invokes++
 				}
 			}
-			if scanner.Err() != nil || invokes != 0 {
-				t.Errorf("condition invocations %d, scan %v", invokes, scanner.Err())
+			want := 0
+			if timer {
+				want = 1
+			}
+			if scanner.Err() != nil || invokes != want {
+				t.Errorf("relay invocations %d, scan %v", invokes, scanner.Err())
 			}
 		}()
 	}
 	features := []string{activityFeature, coreRelayFeature, capabilityFeature, voiceHandoffFeature, clientActivityFeature,
 		coreActivityFeature, coreRelayNoticeFeature}
-	features = append(features, coreRelayRecordsFeature, worldFeature)
+	features = append(features, coreRelayRecordsFeature, worldFeature, missionTimerFeature)
 	p.send(object{"type": "hello", "request_id": 1, "version": 3, "optional_features": features})
 	hello := p.read("hello_reply")
-	if features := hello["optional_features"].([]any); !slices.Contains(features, coreRelayNoticeFeature) || !slices.Contains(features, coreRelayRecordsFeature) {
+	if features := hello["optional_features"].([]any); !slices.Contains(features, coreRelayNoticeFeature) || !slices.Contains(features, coreRelayRecordsFeature) || !slices.Contains(features, missionTimerFeature) {
 		t.Fatal(hello)
 	}
 	initial := fixtureReadUntil(p, "conversation_snapshot", nil)
@@ -145,7 +149,7 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 		t.Fatal(scope)
 	}
 	core.send(scope)
-	if condition {
+	if condition || timer {
 		p.send(core.read(worldSnapshot))
 	}
 
@@ -215,14 +219,17 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 		if result["result"] != "unavailable" || result["alert_id"] != nil {
 			t.Fatal("unverified player registered", result)
 		}
-	} else if timer && data["outcome"] != "executed" || condition && (result["result"] != "ok" || result["alert_id"] == nil) {
+	} else if timer && (data["outcome"] != "executed" || data["status"] != "started" || !operation(data["timer_id"])) || condition && (result["result"] != "ok" || result["alert_id"] == nil) {
 		t.Fatal("native tool did not register", result)
 	}
 	followup := f.wsCommand("response.create")["response"].(object)
 	f.provider(object{"type": "response.created", "response": object{"id": "condition-result", "metadata": followup["metadata"]}})
 	f.provider(object{"type": "response.done", "response": object{"id": "condition-result", "status": "completed", "output": []object{}}})
 
-	if condition {
+	if timer {
+		expectSharedEvent(p, "conversation_event", initial, "2", "outcome")
+	}
+	if condition || timer {
 		p.status(op, false, false)
 		heartbeat(p)
 		f.wsBarrier()
@@ -231,7 +238,7 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	}
 	core.send(object{"step": "cross_threshold"})
 	var delta object
-	if condition {
+	if condition || timer {
 		delta = core.read(worldDelta)
 		if drain := core.read("drained"); drain["condition_notices"] != float64(0) {
 			t.Fatal(drain)
@@ -249,14 +256,6 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 			f.noCreate()
 			return
 		}
-	} else {
-		notice := core.read(coreRelayNotice)
-		p.send(notice)
-		status := fixtureReadUntil(p, "core_relay_notice_status", nil)
-		if status["status"] != "selected" || status["scope_id"] != scope["scope_id"] {
-			t.Fatal(status)
-		}
-		core.send(status)
 	}
 	response = f.wsCommand("response.create")["response"].(object)
 	expected := "Estimated time to Checkpoint was 240 seconds."
@@ -317,7 +316,7 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	f.provider(responsePartDone("condition-notice"))
 	f.provider(responseTerminal("condition-notice"))
 	fixturePlayback(p, op)
-	if condition {
+	if condition || timer {
 		p.send(delta)
 		heartbeat(p)
 		f.wsBarrier()
@@ -329,16 +328,11 @@ func testIntegrationNoticeNativeReplay(t *testing.T, kind string) {
 	if retired["retired_scope_id"] != scope["scope_id"] {
 		t.Fatal(retired)
 	}
-	if condition {
-		p.send(delta)
-		p.send(object{"type": "heartbeat"})
-		fixtureReadUntil(p, "heartbeat", nil)
-		f.wsBarrier()
-		f.noCreate()
-		return
-	}
-	core.send(retired)
-	p.send(core.read(coreRelayNotice))
+	p.send(delta)
+	p.send(object{"type": "heartbeat"})
+	fixtureReadUntil(p, "heartbeat", nil)
+	f.wsBarrier()
+	f.noCreate()
 }
 
 func checkNoteContinuation(t *testing.T, f *realtimeFixture, p, core peer, scope, first object) {

@@ -120,6 +120,10 @@ error payloads and health reporting.
 - Integration preloads the SFX bank at startup. Native Frontend opens its
   effects output on demand outside the managed launch guard. A stream fault
   discards pending cues when the next fresh cue opens a replacement.
+- The local radio wait tone uses an 80 ms buffer synthesized at the device
+  rate when the mixer opens. A separate atomic cursor lets Integration cancel
+  the tone without flushing other effects. The output callback applies SFX
+  volume and never synthesizes samples or takes a lock.
 - Audio builds embed the seven Git LFS Ogg Opus assets. The default bank uses
   those bytes for missing files when the build checkout is absent. Custom
   paths still report missing files. An unhydrated pointer fails compilation.

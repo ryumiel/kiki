@@ -414,8 +414,8 @@ gives zero. No replay of unseen transitions or altitude tool is required.
 
 “Remind me in five real minutes” keeps the [current real timer rules](../ipc/rio-voice-v3.md#timer-requests).
 “Give me five minutes of mission time” follows the
-[mission timer decision](../adr/mission-timer-ownership.md) after migration.
-The following tables are synthetic replays for that target.
+[mission timer decision](../adr/mission-timer-ownership.md) on the protected relay.
+The following tables specify synthetic replays.
 
 ### Registration and expiry
 
@@ -515,12 +515,12 @@ Core completions.
 | Mission timer | At 1499 | Due at 1500 | Snapshot at 1530 |
 | Fuel alert at 2000 lb | At 2100 lb | Matched at 1900 lb | Snapshot at 1800 lb |
 
-### Migration checks
+### Timer ownership checks
 
-| Existing evidence | Check at [cutover](https://github.com/ryumiel/kiki/issues/1275) |
+| Existing evidence | Regression check |
 | --- | --- |
 | [Core tests](../../crates/kiki-api/src/world_model/mission_timers.rs) advance 1200 → 1499 → 1503 and recover current-generation completions from a history capped at 128. | Replay the crossing in Rio with no Core completion history. Expect one expiry even if a legacy completion arrives later. |
-| [Integration](../../crates/kiki-runtime/src/application/integration/records.rs) binds confirmed IDs to reminders. The [native replay](../../kiki-rio/internal/voice/core_relay_notices_test.go) starts a Core timer and checks its spoken reminder. | Switch registration and cancellation together. Expect one Rio ID, zero parallel Core starts and one spoken reminder, with no competing Integration notice. |
+| [Integration](../../crates/kiki-runtime/src/application/integration/records.rs) retains flight notes. The [native replay](../../kiki-rio/internal/voice/core_relay_notices_test.go) uses a scoped permit and a World Model Delta. | Expect one Rio ID, zero parallel Core starts and one spoken reminder, with no competing Integration notice. |
 | [Core tool callers](../../crates/kiki-runtime/src/core_tools.rs), [stream consumers](../../crates/kiki-runtime/src/runtime/lua_task.rs) and [local observations](../../crates/kiki-runtime/src/application/integration/local_core_observation.rs) use Core IDs, elapsed events or completion snapshots. | Check that legacy IDs cannot also register in Rio. Check direct start and cancellation, event delivery and snapshot recovery independently before retiring any shared path. |
 
 ## Two-Lane Interaction Model

@@ -70,6 +70,7 @@ enum AnimState {
 /// A widget slot holding a widget and its animation state.
 #[derive(Debug)]
 struct WidgetSlot {
+    radio_wait: Option<String>,
     widget: Box<dyn WidgetRenderer>,
     /// Time the widget was inserted (used for auto-dismiss TTL).
     inserted_at: Instant,
@@ -79,6 +80,7 @@ struct WidgetSlot {
 impl WidgetSlot {
     fn new(widget: Box<dyn WidgetRenderer>, now: Instant) -> Self {
         Self {
+            radio_wait: None,
             widget,
             inserted_at: now,
             state: AnimState::FadingIn { start: now },
@@ -423,6 +425,31 @@ impl VrBridge {
     /// zone (with FIFO eviction), then performs a full re-render.
     pub fn update(&mut self, payload: OverlayPayload) {
         self.last_payload_time = Some(Instant::now());
+        // Only the local radio wait uses this trace namespace. A clear is
+        // never a widget and cannot evict a newer subtitle at capacity.
+        let mut radio_wait = None;
+        if let OverlayPayload::Subtitle {
+            trace_id: Some(key),
+            text,
+            severity,
+            ..
+        } = &payload
+        {
+            if key.starts_with("rio-wait:") {
+                let slots = &mut self.subtitle_zone.widgets;
+                let before = slots.len();
+                slots.retain(|slot| slot.radio_wait.as_ref() != Some(key));
+                if text.is_empty() {
+                    if slots.len() != before {
+                        self.full_render();
+                    }
+                    return;
+                }
+                if matches!(severity, Some(OverlaySeverity::Info)) {
+                    radio_wait = Some(key.clone());
+                }
+            }
+        }
         let widget = payload_to_widget(payload);
         let now = Instant::now();
 
@@ -435,6 +462,9 @@ impl VrBridge {
                 }
                 self.enforce_global_cap();
                 self.subtitle_zone.push(widget, now);
+                if let Some(slot) = self.subtitle_zone.widgets.back_mut() {
+                    slot.radio_wait = radio_wait;
+                }
             }
             "comms_card" => {
                 if !self.comms_zone.is_enabled() {
@@ -1474,6 +1504,54 @@ mod tests {
             text: text.to_string(),
             sev: Severity::Info,
         })
+    }
+
+    #[test]
+    fn radio_delivery_clears_only_its_wait_even_with_sticky_subtitles() {
+        let radio = |id: &str, text: &str, severity| OverlayPayload::Subtitle {
+            version: "1".into(),
+            text: text.into(),
+            severity: Some(severity),
+            trace_id: Some(format!("rio-wait:{id}")),
+        };
+        for depth in [1, 3] {
+            let mut settings = VrSettings::default();
+            settings.subtitle.max_stack = depth;
+            settings.subtitle.dismiss_ms = 0;
+            let mut bridge = test_bridge(&settings);
+            bridge.update(radio("old", "Processing", OverlaySeverity::Info));
+            bridge.update(make_subtitle_payload("Unrelated"));
+            bridge.update(radio("old", "", OverlaySeverity::Info));
+            assert_eq!(bridge.subtitle_zone.len(), 1);
+            let only = &bridge.subtitle_zone.widgets[0];
+            assert_eq!(
+                only.widget
+                    .as_any()
+                    .downcast_ref::<SubtitleWidget>()
+                    .unwrap()
+                    .text,
+                "Unrelated"
+            );
+            bridge.update(radio("new", "Processing", OverlaySeverity::Info));
+            bridge.update(radio("old", "", OverlaySeverity::Info));
+            assert_eq!(
+                bridge
+                    .subtitle_zone
+                    .widgets
+                    .back()
+                    .unwrap()
+                    .radio_wait
+                    .as_deref(),
+                Some("rio-wait:new")
+            );
+            bridge.update(radio("new", "Delivery failed", OverlaySeverity::Warning));
+            assert!(bridge
+                .subtitle_zone
+                .widgets
+                .iter()
+                .all(|slot| slot.radio_wait.is_none()));
+            assert_eq!(bridge.subtitle_zone.len(), if depth == 1 { 1 } else { 2 });
+        }
     }
 
     fn make_subtitle_payload(text: &str) -> OverlayPayload {

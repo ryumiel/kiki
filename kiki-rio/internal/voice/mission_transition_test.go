@@ -45,7 +45,7 @@ func TestMissionTransitionPreservesConversationAndRetiresMissionTimers(t *testin
 	}
 }
 
-func TestSeatChangePreservesMissionTimer(t *testing.T) {
+func TestSeatChangePreservesDirectCoreTimer(t *testing.T) {
 	mission := "Elvis54"
 	old := &coreContext{Observation: "old", Binding: coreBinding{Instance: "core", Mission: &mission, Sequence: 1, Revision: 1}}
 	old.Lifecycle.Status = "active"
@@ -215,5 +215,29 @@ func TestWaitingPTTKeepsContextFromRequestUntilAdmission(t *testing.T) {
 	s.advanceInterruption()
 	if op.interrupt.waiting != nil || s.input == nil || s.input.sharedFlightStart == nil || *s.input.sharedFlightStart != oldFlight {
 		t.Fatal("delayed shared PTT lost its captured flight")
+	}
+}
+
+func TestSeatChangePreservesMissionTimer(t *testing.T) {
+	f, id := registeredTimer(t)
+	op := f.s.operation
+	f.sample(t, 1500, nil)
+	v, _ := f.r.world.Read(0)
+	v.Definition.Player = "second seat"
+	v.Scope.Publication++
+	f.timers().evaluate(op, v, nil, nil)
+	if len(op.pendingTimerSpeech) != 1 || op.pendingTimerSpeech[0].timerID != id {
+		t.Fatal(op.pendingTimerSpeech)
+	}
+	v.Scope.Instance = "restarted"
+	f.timers().evaluate(op, v, nil, nil)
+	if _, ok := op.nextTimerSpeech(); ok {
+		t.Fatal("unverified Core restart")
+	}
+	v.Scope.Instance = "core"
+	v.Definition.Generation = "2"
+	f.timers().evaluate(op, v, nil, nil)
+	if len(op.missionTimers) != 0 || len(op.pendingTimerSpeech) != 0 {
+		t.Fatal("old mission survived")
 	}
 }

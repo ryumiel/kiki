@@ -137,7 +137,8 @@ offers authorized at that stage.
 | --- | --- |
 | Registered instructions and capabilities | The [client activity owner](../../kiki-rio/internal/voice/client_activity.go) or the [Integration publication](../../crates/kiki-runtime/src/application/integration/activity.rs) supplies the definition and catalog. |
 | General conversation and application tools | The [native Frontend](../../crates/kiki-desktop/src/client_base_definition.rs) publishes tool bindings and the output profile with empty instructions. Rio validates primitive bindings and captures the admitted revision. |
-| Flight notes and mission reminders | The [Integration module](../../crates/kiki-runtime/src/application/integration/verified_core_relay.rs) owns operation-scoped policy and retained notes. Core supplies mission time and executes verified timer calls. Rio carries scoped results and schedules notices. |
+| Flight notes | The [Integration module](../../crates/kiki-runtime/src/application/integration/verified_core_relay.rs) owns operation-scoped policy and retained notes. Rio schedules scoped notices. |
+| Mission reminders | [Rio](../../kiki-rio/internal/voice/mission_timers.go) owns the deadline, cancellation and pending speech. Integration authorizes start and cancel through the verified Core write gate. |
 | Training composition | The [native Training owner](../../crates/kiki-desktop/src/client_training.rs) owns role inputs, scene and progression. Rio runs model tasks, speech synthesis and playback receipt validation. |
 | Provider encoding and settlement | The OpenAI and Grok codecs own event shape, correlation and history edits. The client activity model task forwards correlated argument deltas only for opted-in public output. Rio owns cancellation and settles already dispatched effects under their original authority. |
 | Response and playback | Rio queues output completion when the provider terminal and audio part completion agree. The attachment retains delivery state through playback so an interruption can correct history at the confirmed offset. The [response and delivery transitions](../../kiki-rio/internal/voice/response_progress.go) run in the existing service loop. |
@@ -149,7 +150,7 @@ its catalog. [Rio](../../kiki-rio/internal/voice/conditional_alert.go)
 binds condition tools to the active voice operation and selected DCS
 Activity. It checks action authority at invocation and passes each applied
 World Model update to the [evaluator](../../kiki-rio/internal/conditions/conditions.go).
-Integration retains delivery of timer and flight note notices.
+Integration retains delivery of flight note notices.
 See the [protected relay contract](../ipc/rio-voice-v3.md#dcs-core-relay).
 
 The [provider input type](../../kiki-rio/internal/interaction/definition.go)
@@ -699,12 +700,15 @@ Registration alone exposes no field name, description or value to the model.
   Integration verifies origin and coverage on the existing connection
   and forwards changes. Rio owns registration, replacement, cancellation,
   comparison, first matches, wording and speech timing. A data gap suspends evaluation in Rio.
-  There is no legacy fallback or new direct Core connection. Mission
-  timers retain their own path.
+  There is no legacy fallback or new direct Core connection.
+- [Mission timers](../specs/interaction-model.md#mission-timers) follow
+  a verified run across seat and Activity changes. A gap suspends the next
+  check and pending speech. Only the same owner and voice operation can
+  resume them from a fresh observation.
 
 Only a registered watch can turn an observation into a condition alert.
 The [observation examples](../specs/world-model-observations.md) leave
-flight phase, altitude conditions and timer migration outside this change.
+flight phase and altitude conditions outside this change.
 
 ## Strict Boundaries
 To maintain system modularity and prevent tight coupling with simulation-specific protocols, the following boundary rules are enforced:
