@@ -342,8 +342,9 @@ func TestGeneralFeedbackOffer(t *testing.T) {
 	}}
 	route := &dcsTurn{base: base}
 	snapshot := general.Snapshot{Settings: general.Settings{Profile: "profile-A", Persona: "persona-A", Detail: "brief"}}
-	r, _ := changeFixture(t)
-	m := r.lookup("")
+	ref := maintenancePin(t)
+	r := ref.source.registry
+	m := r.lookupAt("", memorySnapshot{ref.source: ref})
 	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m, change: m.changeJob("op", "1")}
 	action := s.providerInteraction(&voiceOperation{}, providerAction{general: &snapshot, route: route, memory: turn, memoryEnabled: true})
 	create := realtimeCreate{route: route, dcsFirst: true}

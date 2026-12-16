@@ -44,6 +44,34 @@ func memoryFixture(t *testing.T, sources ...*memorySource) *memoryRegistry {
 	return r
 }
 
+// Bind only registration and directory identities for decisions that
+// need no Git contents. Each caller supplies fresh, private roots.
+func decisionRegistry(t *testing.T, entries ...*memorySource) *memoryRegistry {
+	t.Helper()
+	r, err := readRegistrations(memoryConfig(t, entries...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range r.Sources {
+		s.registry = r
+		s.common = filepath.Join(s.Root, ".git")
+		if err := os.Mkdir(s.common, 0700); err != nil {
+			t.Fatal(err)
+		}
+		s.identity, err = os.Stat(s.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.checkoutInfo, s.commonInfo = checkoutIdentity(s.Root)
+		s.baseline = &memoryBinding{root: s.identity, checkout: s.checkoutInfo, common: s.commonInfo}
+		if s.Kind == "primary" {
+			s.primary = &primaryStore{registry: r, identity: s.commonInfo}
+			s.baseline.Store(&memoryBaseline{})
+		}
+	}
+	return r
+}
+
 func memoryGit(t *testing.T, root string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
@@ -68,6 +96,7 @@ func stationFiles(t *testing.T, id, text string) *memorySource {
 }
 
 func TestMemorySnapshots(t *testing.T) {
+	parallelGitTest(t)
 	blue := memoryStation(t, "blue", "blue bench")
 	green := memoryStation(t, "green", "green clock")
 	r := memoryFixture(t, blue, green)
@@ -107,6 +136,7 @@ func TestMemorySnapshots(t *testing.T) {
 }
 
 func TestMemoryBoundsAndRetirement(t *testing.T) {
+	parallelGitTest(t)
 	s := memoryStation(t, "blue", "blue bench")
 	r := memoryFixture(t, s)
 	ctx := t.Context()
@@ -169,6 +199,7 @@ func TestMemoryBoundsAndRetirement(t *testing.T) {
 }
 
 func TestMemoryPrimary(t *testing.T) {
+	parallelGitTest(t)
 	p := memoryStation(t, "primary", "reserved")
 	p.Kind = "primary"
 	p.Branch = "main"
@@ -210,9 +241,9 @@ func TestMemoryPrimary(t *testing.T) {
 }
 
 func TestMemoryActivityExpiry(t *testing.T) {
-	activity := memoryStation(t, "blue", "bench")
+	activity := stationFiles(t, "blue", "bench")
 	activity.Activity = "tour"
-	r := memoryFixture(t, activity, memoryStation(t, "green", "clock"))
+	r := decisionRegistry(t, activity, stationFiles(t, "green", "clock"))
 	if r.lookup("").sources[0].ID != "green" || r.lookup("tour").sources[0].ID != "blue" || r.lookup("other") != nil {
 		t.Fatal("wrong grant")
 	}
@@ -437,9 +468,12 @@ func TestMemoryPrimaryObjectStore(t *testing.T) {
 }
 
 func TestMemoryVerificationBudget(t *testing.T) {
-	s := memoryStation(t, "blue", "blue bench")
-	m := memoryFixture(t, s).lookup("")
-	out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	ref := maintenancePin(t)
+	s := ref.source
+	m := s.registry.lookupAt("", memorySnapshot{s: ref})
+	hit := memoryHit{Match: 1, source: s, Generation: s.generation, Version: ref.revision, Path: "guide.md"}
+	m.hits = []memoryHit{hit}
+	out := object{"matches": []memoryHit{hit}}
 	m.timeLeft = 0
 	if !m.verifyReply(t.Context(), out) || out["partial"] != true || out["matches"] != nil {
 		t.Fatal("verification spent beyond scan budget")
@@ -562,6 +596,7 @@ func TestMemoryCommitBeforeExpiry(t *testing.T) {
 }
 
 func TestMemoryQueuedPartial(t *testing.T) {
+	parallelGitTest(t)
 	blue := memoryStation(t, "blue", "blue bench")
 	green := memoryStation(t, "green", "green bench")
 	m := memoryFixture(t, blue, green).lookup("")
@@ -721,6 +756,7 @@ func TestMemoryReplacementContext(t *testing.T) {
 }
 
 func TestMemoryVerifiedPrefix(t *testing.T) {
+	parallelGitTest(t)
 	first := memoryStation(t, "blue", "blue bench")
 	lookup := memoryFixture(t, first, memoryStation(t, "green", "green bench")).lookup("")
 	out := lookup.call(t.Context(), "memory_search", `{"query":"bench"}`)
@@ -753,9 +789,9 @@ func TestMemoryGrokTextOnlyExpiry(t *testing.T) {
 }
 
 func TestMemoryWorkerLifetime(t *testing.T) {
-	source := memoryStation(t, "blue", "blue bench")
+	source := stationFiles(t, "blue", "blue bench")
 	source.Activity = "tour"
-	r := memoryFixture(t, source)
+	r := decisionRegistry(t, source)
 	m := &memoryScope{registry: r, activity: "tour"}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -774,10 +810,10 @@ func TestMemoryWorkerLifetime(t *testing.T) {
 }
 
 func TestMemoryAmbiguousGrant(t *testing.T) {
-	source := memoryStation(t, "blue", "blue bench")
+	source := stationFiles(t, "blue", "blue bench")
 	name := memoryConfig(t, source)
 	memoryWrite(t, name, fmt.Sprintf(`{"sources":[{"id":"blue","root":%q,"kind":"git","branch":"main","activity":"tour","Activity":""}]}`, source.Root))
-	if _, err := loadMemory(t.Context(), name); err == nil {
+	if _, err := readRegistrations(name); err == nil {
 		t.Fatal("ambiguous Activity became General")
 	}
 }
@@ -927,6 +963,7 @@ func TestMemoryWithdrawalBeforeProviderDispatch(t *testing.T) {
 }
 
 func TestMemoryProposalScope(t *testing.T) {
+	parallelGitTest(t)
 	blue := memoryStation(t, "blue", "blue bench")
 	green := memoryStation(t, "green", "green clock")
 	r := memoryFixture(t, blue, green)
@@ -1009,6 +1046,7 @@ func TestMemoryDuplicateCall(t *testing.T) {
 }
 
 func TestMemoryStaleMatchRequiresNewSearch(t *testing.T) {
+	parallelGitTest(t)
 	for _, stage := range []string{"worker", "writer"} {
 		t.Run(stage, func(t *testing.T) {
 			source := memoryStation(t, "green", "green clock")
@@ -1063,6 +1101,7 @@ func hideCommit(t *testing.T, root string) func() {
 }
 
 func TestMemoryExactSecondaryBranch(t *testing.T) {
+	parallelGitTest(t)
 	src := memoryStation(t, "notes", "red bench")
 	src.Branch = "Notes"
 	memoryGit(t, src.Root, "branch", src.Branch)
@@ -1088,6 +1127,7 @@ func TestMemoryExactSecondaryBranch(t *testing.T) {
 }
 
 func TestMemoryRegistrationRoots(t *testing.T) {
+	parallelGitTest(t)
 	for _, kind := range []string{"primary", "git"} {
 		t.Run(kind, func(t *testing.T) {
 			src := memoryStation(t, "notes", "base")

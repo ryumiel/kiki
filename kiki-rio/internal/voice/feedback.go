@@ -243,6 +243,10 @@ func (s *voiceService) runFeedback() {
 	if dir != "" {
 		dir = filepath.Join(dir, hex.EncodeToString(s.feedbackHost[:]))
 	}
+	commit := s.config.feedbackCommit
+	if commit == nil {
+		commit = feedbackJob.commitText
+	}
 	store := feedbackStore{dir: dir, fault: s.config.feedbackFault}
 	defer store.close()
 	host := hex.EncodeToString(s.feedbackHost[:])
@@ -279,7 +283,7 @@ func (s *voiceService) runFeedback() {
 				// attest that this request exited before staging anything.
 				j.change.noCandidate = true
 				s.launch(func() {
-					reply := j.commitText(s.ctx)
+					reply := commit(j, s.ctx)
 					if j.change.noCandidate {
 						select {
 						case rejected <- j:

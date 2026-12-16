@@ -56,7 +56,9 @@ func TestAgentGitIsolation(t *testing.T) {
 
 func TestAgentLifecycle(t *testing.T) {
 	t.Setenv("RIO_AGENT_LIVE", "")
-	h := newAgent(t)
+	// The offline harness reports these paths without accessing either repository.
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", "")
+	h := agentWithPaths(t, t.TempDir(), t.TempDir(), t.TempDir())
 	input := strings.NewReader(`{"command":"start"}
 {"command":"say","pcm":"AAAAAA=="}
 {"command":"wait-idle"}

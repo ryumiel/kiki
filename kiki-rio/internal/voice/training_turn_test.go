@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,12 +17,32 @@ type trainingFixture struct {
 	registry *calls.Registry
 	assessed []training.Attempt
 	remote   string
+	pins     memorySnapshot
 	receipts []string
 }
 
 func newTrainingFixture(t *testing.T) *trainingFixture {
 	t.Helper()
 	r, remote := changeFixture(t)
+	return trainingWithMemory(t, r, remote)
+}
+
+func trainingWithPin(t *testing.T) *trainingFixture {
+	t.Helper()
+	ref := maintenancePin(t)
+	f := trainingWithMemory(t, ref.source.registry, "")
+	f.pins = memorySnapshot{ref.source: ref}
+	t.Cleanup(func() {
+		f.workers.Wait()
+		if len(f.events) != 0 || f.operation == nil || len(f.receipts) != 0 {
+			t.Error("unexpected training dispatch")
+		}
+	})
+	return f
+}
+
+func trainingWithMemory(t *testing.T, r *memoryRegistry, remote string) *trainingFixture {
+	t.Helper()
 	r.Limits.Millis = 60000
 	op := &voiceOperation{state: conversation{id: "job"}, ctx: t.Context(), cancel: func() {}, writes: make(chan providerAction, 2)}
 	p := &voiceAttachment{attachment: &attachment{session: &op.state}, epoch: &deliveryEpoch{}}
@@ -51,7 +72,7 @@ func (f *trainingFixture) begin(t *testing.T, final string) *trainingTurn {
 	n := f.router.last + 1
 	g := &generation{token: n, origin: f.current, epoch: f.current.epoch, response: "model", stop: func() {}}
 	f.generation = g
-	g.memory = f.admitMemory(&inputLease{utterance: int(n)})
+	g.memory = f.admitMemory(&inputLease{utterance: int(n), memoryPins: f.pins})
 	if g.memory == nil || !g.memory.bindSources() {
 		t.Fatal("memory admission")
 	}
@@ -127,6 +148,7 @@ func (f *trainingFixture) checkLesson(t *testing.T, want int) {
 }
 
 func TestTrainingMemory(t *testing.T) {
+	parallelGitTest(t)
 	const request = "단위가 빠졌어. 피드백으로 기록하고 동기화해 줘."
 	for _, tc := range []struct {
 		name, final, answer, request string
@@ -139,7 +161,12 @@ func TestTrainingMemory(t *testing.T) {
 		{"ambiguous", "Record that answer", "", "", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newTrainingFixture(t)
+			var f *trainingFixture
+			if tc.request == "" {
+				f = trainingWithPin(t)
+			} else {
+				f = newTrainingFixture(t)
+			}
 			root := f.memory.Sources[0].Root
 			turn := f.begin(t, tc.final)
 			split := trainingSplit{answer: tc.answer, request: tc.request, clarify: tc.ask}
@@ -158,7 +185,7 @@ func TestTrainingMemory(t *testing.T) {
 				t.Fatal("clarification")
 			}
 			f.checkLesson(t, want)
-			count := "1"
+
 			if tc.request != "" {
 				result := f.result(t)
 				if tc.fail {
@@ -175,7 +202,7 @@ func TestTrainingMemory(t *testing.T) {
 				if result["status"] != changeCommitted || result["sync_status"] != "pushed" {
 					t.Fatal(result)
 				}
-				count = "2"
+
 				path := "memories/" + f.generation.memory.change.id + ".md"
 				if got := memoryGit(t, f.remote, "show", "main:"+path); got != strings.TrimSpace(feedbackHeader+"단위가 빠졌어") {
 					t.Fatal(got)
@@ -183,7 +210,7 @@ func TestTrainingMemory(t *testing.T) {
 			} else if f.generation.memory.calls != 0 {
 				t.Fatal("unexpected Memory call")
 			}
-			if memoryGit(t, root, "rev-list", "--count", "main") != count || memoryGit(t, f.remote, "rev-list", "--count", "main") != count {
+			if tc.request != "" && (memoryGit(t, root, "rev-list", "--count", "main") != "2" || memoryGit(t, f.remote, "rev-list", "--count", "main") != "2") {
 				t.Fatal("save or sync count")
 			}
 			f.checkLesson(t, want)
@@ -211,6 +238,7 @@ func TestTrainingMemory(t *testing.T) {
 }
 
 func TestTrainingMemoryName(t *testing.T) {
+	parallelGitTest(t)
 	f := newTrainingFixture(t)
 	general := f.admitMemory(&inputLease{utterance: 1})
 	if out := general.change.executeChange(t.Context(), `{"action":"add","original":"","text":"호칭은 민수"}`); out["status"] != changeCommitted {
@@ -247,7 +275,7 @@ func TestTrainingMemoryName(t *testing.T) {
 }
 
 func TestTrainingMemoryBoundaries(t *testing.T) {
-	f := newTrainingFixture(t)
+	f := trainingWithPin(t)
 	for _, tc := range []struct {
 		name, final, quote string
 		cancel, exhaust    bool
@@ -275,10 +303,9 @@ func TestTrainingMemoryBoundaries(t *testing.T) {
 }
 
 func TestTrainingMemoryReadOnly(t *testing.T) {
-	f := newTrainingFixture(t)
-	primary := primaryFixture(t)
-	f.memory = memoryFixture(t, primary)
-	before := memoryGit(t, primary.Root, "rev-parse", "HEAD")
+	f := trainingWithPin(t)
+	primary := f.memory.Sources[0]
+	primary.Permission = "read_only"
 	const request = "Record the missing units."
 	for _, answer := range []string{"", "X"} {
 		turn := f.begin(t, answer+" "+request)
@@ -294,12 +321,13 @@ func TestTrainingMemoryReadOnly(t *testing.T) {
 			f.checkLesson(t, 1)
 		}
 	}
-	if memoryGit(t, primary.Root, "rev-parse", "HEAD") != before || memoryGit(t, primary.Root, "status", "--porcelain") != "" {
+	if entries, err := os.ReadDir(primary.Root); err != nil || len(entries) != 1 || entries[0].Name() != ".git" {
 		t.Fatal("read-only repository changed")
 	}
 }
 
 func TestTrainingMemoryTransferFailure(t *testing.T) {
+	parallelGitTest(t)
 	f := newTrainingFixture(t)
 	root := f.memory.Sources[0].Root
 	memoryGit(t, root, "remote", "remove", "origin")

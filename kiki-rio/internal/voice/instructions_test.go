@@ -150,6 +150,7 @@ func TestInstructionsRevokeGeneral(t *testing.T) {
 }
 
 func TestInstructionsLookup(t *testing.T) {
+	parallelGitTest(t)
 	ctx := t.Context()
 	src := memoryStation(t, "station", "private-phrase")
 	memoryWrite(t, filepath.Join(src.Root, "lesson.md"), "lesson phrase")
@@ -205,6 +206,7 @@ func TestInstructionsLookup(t *testing.T) {
 }
 
 func TestInstructionsRestart(t *testing.T) {
+	parallelGitTest(t)
 	for _, activity := range []string{"", "dcs"} {
 		t.Run("scope-"+activity, func(t *testing.T) {
 			ctx := t.Context()
@@ -412,6 +414,7 @@ func TestInstructionsRejectPrimaryAlias(t *testing.T) {
 }
 
 func TestInstructionsRegistrationAndRenewal(t *testing.T) {
+	parallelGitTest(t)
 	ctx := t.Context()
 	src := memoryStation(t, guideRef.Source, "revision-A")
 	name := memoryConfig(t, src)

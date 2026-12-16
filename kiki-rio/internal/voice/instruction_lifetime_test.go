@@ -16,7 +16,7 @@ import (
 )
 
 func TestInstructionsConversationTransitions(t *testing.T) {
-	r := memoryFixture(t, memoryStation(t, "station", "guide"))
+	r := memoryFixture(t)
 	s := &voiceService{ctx: t.Context(), memory: r}
 	s.shared.Open()
 	before := s.shared.ID()
@@ -211,7 +211,7 @@ func TestInstructionsRejectedInputCleanup(t *testing.T) {
 func TestInstructionsFollowupAdmission(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	r := memoryFixture(t, memoryStation(t, "station", "guide"))
+	r := memoryFixture(t)
 	set := &instructionSet{text: map[string]string{"assistant": "general-marker"}}
 	scope := &memoryScope{registry: r, guidance: set}
 	p := &voiceAttachment{attachment: &attachment{ready: true}}
@@ -1119,6 +1119,7 @@ func TestInstructionsConditionDuringReload(t *testing.T) {
 }
 
 func TestInstructionsRealTimerDuringReload(t *testing.T) {
+	parallelGitTest(t)
 	t.Run("before_queue", func(t *testing.T) { testRealTimerDuringReload(t, "before_queue") })
 	t.Run("before_write", func(t *testing.T) { testRealTimerDuringReload(t, "before_write") })
 	for _, order := range []string{"after_permit", "install_first", "during_claim", "general_transcript", "general_claimed", "general_install", "general_sent", "general_late", "general_early", "general_closed", "general_tool", "general_terminal", "general_revoked", "general_early_revoked"} {
@@ -1417,6 +1418,7 @@ func testRealTimerDuringReload(t *testing.T, order string) {
 }
 
 func TestInstructionsPlaybackOwnership(t *testing.T) {
+	parallelGitTest(t)
 	for _, order := range []string{
 		"next_pcm", "terminal", "withdraw", "complete",
 		"chat_pcm", "chat_terminal", "chat_complete", "chat_queued", "chat_install",
@@ -1625,6 +1627,7 @@ func checkInstructionPlayback(t *testing.T, order string) {
 }
 
 func TestInstructionsLateNoticeHistory(t *testing.T) {
+	parallelGitTest(t)
 	for _, order := range []string{"switch", "withdraw", "openai", "reject", "overlap", "reverse", "close"} {
 		t.Run(order, func(t *testing.T) { checkLateNoticeHistory(t, order) })
 	}

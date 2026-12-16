@@ -948,12 +948,38 @@ func TestFeedbackConversationalText(t *testing.T) {
 	}
 }
 
+// Exercise the real reservation and model path. At publication, require
+// exactly the requested local saves and reject any inherited sync request.
+// TestFeedbackConversationalText covers actual commits, retries and transfer.
+func clarificationPrimary(t *testing.T, want int32) func(*serviceConfig) {
+	t.Helper()
+	ref := maintenancePin(t)
+	var saves atomic.Int32
+	t.Cleanup(func() {
+		if got := saves.Load(); got != want {
+			t.Errorf("Primary saves = %d, want %d", got, want)
+		}
+	})
+	return func(c *serviceConfig) {
+		c.fixtureMemory = ref.source.registry
+		c.feedbackCommit = func(j feedbackJob, ctx context.Context) object {
+			saves.Add(1)
+			edit, ok := parseMemoryEdit(j.arguments)
+			if !ok || edit.Action != "add" || edit.Category != "feedback" || edit.Text != "Blank page." || edit.SyncAfterSave || j.change.source != ref.source || !j.eligible() || ctx.Err() != nil {
+				t.Error("unexpected feedback publication")
+			}
+			j.change.noCandidate = false
+			return object{"result": changeCommitted}
+		}
+	}
+}
+
 func TestFeedbackRetiredBeforeOpenAIWrite(t *testing.T) {
-	reg, remote := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+	primary := clarificationPrimary(t, 0)
 	provider := newSetupFixture(t, setupFixtureOptions{})
 	dir := t.TempDir()
 	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+		primary(c)
 		c.feedbackDir = dir
 		c.textModel = func(ctx context.Context, r textRequest) (object, error) {
 			if len(r.messages) == 1 {
@@ -989,9 +1015,6 @@ func TestFeedbackRetiredBeforeOpenAIWrite(t *testing.T) {
 	if r := readBaseFixture(p, "feedback_submit_reply"); r["reason"] != "unavailable" {
 		t.Fatal(r)
 	}
-	if memoryGit(t, reg.Sources[0].Root, "rev-list", "--count", "main") != "1" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
-		t.Fatal("retired save or sync")
-	}
 }
 
 func TestFeedbackContinueReportScope(t *testing.T) {
@@ -1013,8 +1036,7 @@ func TestFeedbackReplacementClarification(t *testing.T) {
 	const answer = "Blank page."
 	for _, name := range []string{"grok", "openai"} {
 		t.Run(name, func(t *testing.T) {
-			reg, remote := changeFixture(t)
-			t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+			primary := clarificationPrimary(t, 1)
 			provider := newSetupFixture(t, setupFixtureOptions{})
 			want := []textMessage{{"user", replacement}, {"assistant", question}, {"user", amendment}, {"assistant", question}, {"user", answer}}
 			grok := grokTextFixture(func(r *http.Request) (*http.Response, error) {
@@ -1035,6 +1057,7 @@ func TestFeedbackReplacementClarification(t *testing.T) {
 			}).config.textModel
 			dir := t.TempDir()
 			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+				primary(c)
 				c.feedbackDir = dir
 				c.textModel = func(ctx context.Context, r textRequest) (object, error) {
 					if msg := r.messages[len(r.messages)-1].Text; msg != answer {
@@ -1084,9 +1107,6 @@ func TestFeedbackReplacementClarification(t *testing.T) {
 			if r := readBaseFixture(p, "feedback_submit_reply"); r["result"] != changeCommitted || r["sync_status"] != nil {
 				t.Fatal(r)
 			}
-			if memoryGit(t, reg.Sources[0].Root, "rev-list", "--count", "main") != "2" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
-				t.Fatal("unexpected commit or sync")
-			}
 		})
 	}
 }
@@ -1108,11 +1128,15 @@ func TestFeedbackClarificationScope(t *testing.T) {
 		{"new-intent", "Record the blank page.", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reg, remote := changeFixture(t)
-			t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+			var wantSaves int32
+			if tc.save {
+				wantSaves = 1
+			}
+			primary := clarificationPrimary(t, wantSaves)
 			requests := make(chan []textMessage, 4)
 			dir := t.TempDir()
 			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+				primary(c)
 				c.feedbackDir = dir
 				c.textModel = func(_ context.Context, r textRequest) (object, error) {
 					requests <- r.messages
@@ -1176,9 +1200,9 @@ func TestFeedbackClarificationScope(t *testing.T) {
 				send("Don't synchronize.", "needs_observation", prior...)
 				prior = append(prior, textMessage{"user", "Don't synchronize."}, textMessage{"assistant", question})
 			}
-			result, commits := "ignored", "1"
+			result := "ignored"
 			if tc.save {
-				result, commits = changeCommitted, "2"
+				result = changeCommitted
 			}
 			send(tc.answer, result, prior...)
 			key = newConversationID()
@@ -1186,9 +1210,6 @@ func TestFeedbackClarificationScope(t *testing.T) {
 				send("Next turn.", "ignored")
 			} else {
 				send("Next turn.", "ignored", textMessage{"user", tc.answer})
-			}
-			if memoryGit(t, reg.Sources[0].Root, "rev-list", "--count", "main") != commits || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
-				t.Fatal("inherited report or transfer")
 			}
 		})
 	}
@@ -1199,8 +1220,7 @@ func TestFeedbackClarificationLimits(t *testing.T) {
 	// its request exactly, exceeding the larger OpenAI envelope.
 	for _, mode := range []string{"raw", "count", "grok", "openai", "ambiguous"} {
 		t.Run(mode, func(t *testing.T) {
-			reg, remote := changeFixture(t)
-			t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+			primary := clarificationPrimary(t, 0)
 			provider := newSetupFixture(t, setupFixtureOptions{})
 			sizes := make(chan int, 4)
 			sentSize := func() int {
@@ -1230,6 +1250,7 @@ func TestFeedbackClarificationLimits(t *testing.T) {
 
 			dir := t.TempDir()
 			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+				primary(c)
 				c.feedbackDir = dir
 				c.textModel = func(ctx context.Context, r textRequest) (object, error) {
 					calls.Add(1)
@@ -1328,18 +1349,14 @@ func TestFeedbackClarificationLimits(t *testing.T) {
 			if r := readBaseFixture(p, "feedback_submit_reply"); r["result"] != "saved" {
 				t.Fatal(r)
 			}
-			if memoryGit(t, reg.Sources[0].Root, "rev-list", "--count", "main") != "1" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
-				t.Fatal("unexpected save or sync")
-			}
 		})
 	}
 }
 
 func TestFeedbackFormDuringPrimarySync(t *testing.T) {
-	reg, _ := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+	reg := maintenancePin(t).source.registry
 	dir := t.TempDir()
-	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.feedbackDir = dir })
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.fixtureMemory = reg; c.feedbackDir = dir })
 	p := feedbackClient(t, f.ln)
 	db, err := reg.Sources[0].lockRecovery()
 	if err != nil {
@@ -1435,6 +1452,7 @@ func TestFeedbackPushFailure(t *testing.T) {
 }
 
 func TestFeedbackUnwritableSyncReceipt(t *testing.T) {
+	parallelGitTest(t)
 	reg, remote := changeFixture(t)
 	p := &voiceAttachment{attachment: &attachment{}, feedback: &feedbackSession{revoked: make(chan struct{})}}
 	j := feedbackJob{registry: reg, peer: p, intent: feedbackIntent{id: newConversationID()}}
@@ -1466,6 +1484,7 @@ func TestFeedbackUnwritableSyncReceipt(t *testing.T) {
 }
 
 func TestFeedbackPushReceipt(t *testing.T) {
+	parallelGitTest(t)
 	for _, mode := range []string{"before-start", "rejected", "lost", "contended"} {
 		t.Run(mode, func(t *testing.T) {
 			reg, remote := changeFixture(t)
@@ -1590,6 +1609,7 @@ exit 1
 }
 
 func TestFeedbackDisconnectedReceipt(t *testing.T) {
+	parallelGitTest(t)
 	reg, _ := changeFixture(t)
 	done := make(chan struct{})
 	p := &voiceAttachment{attachment: &attachment{}, connectionDone: done, feedback: &feedbackSession{revoked: make(chan struct{})}}

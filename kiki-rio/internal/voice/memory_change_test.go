@@ -29,6 +29,18 @@ func (j *memoryJob) apply(ctx context.Context, raw string) string {
 	return j.executeChange(ctx, raw)["status"].(string)
 }
 
+// These integration tests own independent checkouts and origins. Cap
+// concurrent Git workloads even on high-core hosts to avoid starving
+// timeout-sensitive workers. Tests changing process state stay serial.
+var gitTestSlots = make(chan struct{}, 5)
+
+func parallelGitTest(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	gitTestSlots <- struct{}{}
+	t.Cleanup(func() { <-gitTestSlots })
+}
+
 func changeFixture(t *testing.T) (*memoryRegistry, string) {
 	t.Helper()
 	p, origin := changeRepositories(t)
@@ -201,6 +213,7 @@ func requestSync(t *testing.T, r *memoryRegistry, action, want string) {
 }
 
 func TestExplicitMemoryLocalTurn(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	s := r.Sources[0]
 	memoryGit(t, s.Root, "remote", "remove", "origin")
@@ -225,6 +238,7 @@ func TestExplicitMemoryLocalTurn(t *testing.T) {
 }
 
 func TestExplicitMemorySync(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	root := r.Sources[0].Root
 	requestSync(t, r, "sync", "up_to_date")
@@ -294,13 +308,14 @@ func TestExplicitMemoryDirtyCheckout(t *testing.T) {
 }
 
 func TestExplicitMemoryEdit(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, args, want string }{
 		{"add", addNote, "Blue boat"},
 		{"correct", correctNote, "## Lobby\nblue bench"},
 		{"forget", forgetNote, "## Lobby"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+			parallelGitTest(t)
 			r, remote := changeFixture(t)
 			j := admittedJob(t, r, "1")
 			got := j.apply(t.Context(), tc.args)
@@ -327,6 +342,7 @@ func TestExplicitMemoryEdit(t *testing.T) {
 }
 
 func TestExplicitMemoryGuards(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	j := admittedJob(t, r, "1")
 	s := j.source
@@ -362,6 +378,7 @@ func TestExplicitMemoryGuards(t *testing.T) {
 }
 
 func TestExplicitMemoryLostReply(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	j := admittedJob(t, r, "lost")
 	j.source.primary.checkpoint = func(step string) {
@@ -386,6 +403,7 @@ func TestExplicitMemoryLostReply(t *testing.T) {
 }
 
 func TestExplicitMemoryFirstCreation(t *testing.T) {
+	parallelGitTest(t)
 	remote := t.TempDir()
 	memoryGit(t, remote, "init", "--bare", "-b", "main")
 	var jobs []*memoryJob
@@ -410,6 +428,7 @@ func TestExplicitMemoryFirstCreation(t *testing.T) {
 }
 
 func TestExplicitMemoryRealtime(t *testing.T) {
+	parallelGitTest(t)
 	for _, tc := range []struct{ name, args, want string }{
 		{"add", addNote, changeCommitted}, {"correct", correctNote, changeCommitted}, {"forget", forgetNote, changeCommitted},
 	} {
@@ -418,17 +437,20 @@ func TestExplicitMemoryRealtime(t *testing.T) {
 }
 
 func TestBlockedMemoryEditClock(t *testing.T) {
+	parallelGitTest(t)
 	t.Run("General", func(t *testing.T) { runChangeRealtime(t, "forget", "checkout_blocked", false) })
 	t.Run("DCS", func(t *testing.T) { runChangeRealtime(t, "forget", "checkout_blocked", true) })
 }
 
 func TestMemoryEditAfterLookup(t *testing.T) {
+	parallelGitTest(t)
 	for _, action := range []string{"correct", "forget"} {
 		t.Run(action, func(t *testing.T) { testChangeRealtime(t, action, changeCommitted) })
 	}
 }
 
 func TestMemoryEditPartialAtDelivery(t *testing.T) {
+	parallelGitTest(t)
 	r, _ := changeFixture(t)
 	other := memoryStation(t, "other", "garden")
 	r = memoryFixture(t, r.Sources[0], other)
@@ -460,14 +482,18 @@ func TestMemoryEditRetiredPreamble(t *testing.T) {
 	p := &voiceAttachment{attachment: &attachment{session: &conversation{}, send: func(object) error { return nil }}, epoch: &deliveryEpoch{}}
 	g := &generation{origin: p, epoch: p.epoch, base: &baseDefinition{general: true, author: author}, stop: func() {}}
 	s := &voiceService{current: p, generation: g, operation: &voiceOperation{ctx: t.Context()}, events: make(chan any, 1)}
-	r, remote := changeFixture(t)
-	m := r.lookup("")
+	ref := maintenancePin(t)
+	r := ref.source.registry
+	m := r.lookupAt("", memorySnapshot{ref.source: ref})
 	g.memory = &memoryTurn{scope: &memoryScope{registry: r}, lookup: m, change: m.changeJob("op", "1")}
+	if g.memory.change == nil {
+		t.Fatal("missing write grant before retirement")
+	}
 	g.tools.memoryAfterAudio = &calls.Call{Name: "memory_change", Arguments: addNote}
 	retire()
 	s.resumeToolAfterAudio(p)
 	s.workers.Wait()
-	if s.generation != nil || g.memory.pending != nil || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
+	if s.generation != nil || g.memory.pending != nil || len(s.events) != 0 {
 		t.Fatal("retired proposal dispatched")
 	}
 }
@@ -508,6 +534,7 @@ func TestMemoryEditIntentBoundary(t *testing.T) {
 }
 
 func TestExplicitMemorySyncRealtime(t *testing.T) {
+	parallelGitTest(t)
 	testChangeRealtime(t, `{"action":"push"}`, "pushed")
 }
 
@@ -527,7 +554,6 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 			t.Fatal(got)
 		}
 	}
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
 	// Git subprocess completion drives the provider reply. The fixture's
 	// manual deadline channel stays under test control throughout the turn.
 	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
@@ -536,6 +562,7 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 		}
 		return &sharedFixtureListener{Listener: ln}
 	}, nil, func(c *serviceConfig) {
+		c.fixtureMemory = r
 		if dcs {
 			c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
 				return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture"}, e.device == ([16]byte{1})
@@ -776,6 +803,7 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 }
 
 func TestExplicitMemoryOfflineGrant(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	j := admittedJob(t, r, "offline")
 	if err := os.Rename(remote, filepath.Join(t.TempDir(), "away")); err != nil {
@@ -792,6 +820,7 @@ func TestExplicitMemoryOfflineGrant(t *testing.T) {
 }
 
 func TestExplicitMemoryMovedDuringFetch(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	s := r.Sources[0]
 	other := t.TempDir()
@@ -824,6 +853,7 @@ func TestExplicitMemoryMovedDuringFetch(t *testing.T) {
 }
 
 func TestExplicitMemoryRemoteConflict(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	j := admittedJob(t, r, "1")
 	other := t.TempDir()
@@ -853,13 +883,14 @@ func TestExplicitMemoryRemoteConflict(t *testing.T) {
 }
 
 func TestExplicitMemoryRetarget(t *testing.T) {
+	t.Parallel()
 	for _, linked := range []bool{false, true} {
 		name := "direct"
 		if linked {
 			name = "configured link"
 		}
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
+			parallelGitTest(t)
 			r, remote := changeFixture(t)
 			source := r.Sources[0]
 			root := source.Root
@@ -898,6 +929,7 @@ func TestExplicitMemoryRetarget(t *testing.T) {
 }
 
 func TestExplicitMemoryOriginOnce(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	s := r.Sources[0]
 	other := t.TempDir()
@@ -918,6 +950,7 @@ func TestExplicitMemoryOriginOnce(t *testing.T) {
 }
 
 func TestExplicitMemoryInterruptedWithdrawal(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	j := admittedJob(t, r, "interrupt")
 	stopped := make(chan struct{})
@@ -951,6 +984,7 @@ func TestExplicitMemoryInterruptedWithdrawal(t *testing.T) {
 }
 
 func TestExplicitMemoryPrune(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	s := r.Sources[0]
 	offline := filepath.Join(t.TempDir(), "offline")
@@ -977,6 +1011,7 @@ func TestExplicitMemoryPrune(t *testing.T) {
 }
 
 func TestExplicitMemoryDispatchDestination(t *testing.T) {
+	parallelGitTest(t)
 	r, origin := changeFixture(t)
 	j := admittedJob(t, r, "retarget")
 	other := t.TempDir()
@@ -998,9 +1033,10 @@ func TestExplicitMemoryDispatchDestination(t *testing.T) {
 }
 
 func TestExplicitMemoryInterruptedStage(t *testing.T) {
+	t.Parallel()
 	for _, step := range []string{"marker-created", "journaled"} {
 		t.Run(step, func(t *testing.T) {
-			t.Parallel()
+			parallelGitTest(t)
 			r, remote := changeFixture(t)
 			j := admittedJob(t, r, "stage")
 			reached := false
@@ -1101,6 +1137,7 @@ func TestExplicitMemoryDispatchTip(t *testing.T) {
 }
 
 func TestExplicitMemoryCommittedMatches(t *testing.T) {
+	parallelGitTest(t)
 	r, origin := changeFixture(t)
 	root := r.Sources[0].Root
 	duplicate := filepath.Join(root, "duplicate.md")
@@ -1161,6 +1198,7 @@ func TestExplicitMemoryCancelSync(t *testing.T) {
 	}
 }
 func TestExplicitMemoryConversationTarget(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, args, want string }{
 		{"correct", correctNote, "blue bench"},
 		{"forget", forgetNote, ""},
@@ -1168,7 +1206,7 @@ func TestExplicitMemoryConversationTarget(t *testing.T) {
 		{"revoked", forgetNote, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+			parallelGitTest(t)
 			s, origin := changeRepositories(t)
 			const original = "# Park\n## East\nred bench\n## West\nnear red bench today\n"
 			memoryWrite(t, filepath.Join(s.Root, "park.md"), original)
@@ -1230,6 +1268,7 @@ func TestExplicitMemoryConversationTarget(t *testing.T) {
 }
 
 func TestExplicitMemoryHeading(t *testing.T) {
+	parallelGitTest(t)
 	s, _ := changeRepositories(t)
 	root := s.Root
 	memoryWrite(t, filepath.Join(root, "park.md"), "# Park\nred bench\n")
@@ -1248,6 +1287,7 @@ func TestExplicitMemoryHeading(t *testing.T) {
 }
 
 func TestExplicitMemoryRestoredRead(t *testing.T) {
+	parallelGitTest(t)
 	s, _ := changeRepositories(t)
 	root := s.Root
 	memoryWrite(t, filepath.Join(root, "guide.md"), "# Station\n## Lobby\nred bench\nred bench\n")
@@ -1287,6 +1327,7 @@ func TestExplicitMemoryRestoredRead(t *testing.T) {
 }
 
 func TestExplicitMemoryMultiline(t *testing.T) {
+	parallelGitTest(t)
 	s, _ := changeRepositories(t)
 	root := s.Root
 	const note = "# Trip\nEast gate\nGreen pass\nEast gate\nBlue pass\nKeep this\n"
@@ -1302,6 +1343,7 @@ func TestExplicitMemoryMultiline(t *testing.T) {
 }
 
 func TestExplicitMemorySingleLineSpace(t *testing.T) {
+	parallelGitTest(t)
 	s, _ := changeRepositories(t)
 	root := s.Root
 	memoryWrite(t, filepath.Join(root, "guide.md"), "# Trip\nEast gate opens\nEast gateway stays closed\n")
@@ -1316,6 +1358,7 @@ func TestExplicitMemorySingleLineSpace(t *testing.T) {
 }
 
 func TestExplicitMemoryIndentedMultiline(t *testing.T) {
+	t.Parallel()
 	const original = "  East gate\n  Blue pass"
 	const args = `{"action":"correct","original":"  East gate\n  Blue pass","text":"  West gate\n  Green pass"}`
 	for _, tc := range []struct{ name, other string }{
@@ -1325,7 +1368,7 @@ func TestExplicitMemoryIndentedMultiline(t *testing.T) {
 		{"cited", "  East gate\n  Red pass"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+			parallelGitTest(t)
 			s, _ := changeRepositories(t)
 			root := s.Root
 			note := "# Trip\n- Checklist\n" + original + "\n- Other\n" + tc.other + "\nKeep this\n"
@@ -1383,6 +1426,7 @@ func TestExplicitMemoryPendingBaseSkipsLock(t *testing.T) {
 }
 
 func TestExplicitMemoryLostLegacyReceipt(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	j := admittedJob(t, r, "legacy-lost")
 	ctx, s := t.Context(), j.source
@@ -1421,9 +1465,10 @@ func TestExplicitMemoryLostLegacyReceipt(t *testing.T) {
 }
 
 func TestMemoryWithdrawalStartupBindings(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"disabled", "journal", "history", "deleted", "descendant"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
+			parallelGitTest(t)
 			p := primaryFixture(t)
 			p.Permission = "read_write"
 			git := func(args ...string) string { return memoryGit(t, p.Root, args...) }
@@ -1506,9 +1551,10 @@ func TestMemoryWithdrawalStartupBindings(t *testing.T) {
 }
 
 func TestMemoryWithdrawalAcrossBranches(t *testing.T) {
+	t.Parallel()
 	for _, variant := range []string{"clean", "alias"} {
 		t.Run(variant, func(t *testing.T) {
-			t.Parallel()
+			parallelGitTest(t)
 			p := primaryFixture(t)
 			p.Permission = "read_write"
 			git := func(args ...string) string { return memoryGit(t, p.Root, args...) }
@@ -1576,6 +1622,7 @@ func TestMemoryWithdrawalAcrossBranches(t *testing.T) {
 }
 
 func TestExplicitMemoryIndependentAfterCorrection(t *testing.T) {
+	parallelGitTest(t)
 	r, _ := changeFixture(t)
 	root := r.Sources[0].Root
 	// An identical blob keeps the suppression marker active after correction.
@@ -1634,6 +1681,7 @@ func TestExplicitMemorySyncArguments(t *testing.T) {
 }
 
 func TestExplicitMemoryAdoptExternalTip(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	s := r.Sources[0]
 	before := primarySearch(t, r, "bench", 1)
@@ -1661,6 +1709,7 @@ func TestExplicitMemoryAdoptExternalTip(t *testing.T) {
 }
 
 func TestExplicitMemoryRecoveredAddRetry(t *testing.T) {
+	parallelGitTest(t)
 	r, _ := changeFixture(t)
 	j := admittedJob(t, r, "recovered-add")
 	s := j.source

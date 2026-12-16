@@ -37,6 +37,7 @@ func primarySearch(t *testing.T, r *memoryRegistry, query string, want int) *mem
 }
 
 func TestMemoryIndependentRegistrations(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	p.Permission = "read_write"
 	other := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Activity: "tour", Permission: "read_write"}}
@@ -77,6 +78,7 @@ func TestMemoryIndependentRegistrations(t *testing.T) {
 }
 
 func TestMemoryIndependentWorktree(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	p.Disabled = true
 	path := filepath.Join(t.TempDir(), "linked")
@@ -97,6 +99,7 @@ func TestMemoryIndependentWorktree(t *testing.T) {
 }
 
 func TestMemoryIndependentReconnect(t *testing.T) {
+	parallelGitTest(t)
 	s := primaryFixture(t)
 	s.Kind, s.Branch = "git", "main"
 	path := filepath.Join(t.TempDir(), "offline")
@@ -130,6 +133,7 @@ func TestMemoryIndependentReconnect(t *testing.T) {
 }
 
 func TestMemorySharedPending(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	p.Permission = "read_write"
 	ref := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root}}
@@ -154,6 +158,7 @@ func TestMemorySharedPending(t *testing.T) {
 }
 
 func TestMemoryInterruptedGeneration(t *testing.T) {
+	parallelGitTest(t)
 	t.Run("cancel", func(t *testing.T) { checkInterruptedGeneration(t, "cancel") })
 	t.Run("disable", func(t *testing.T) { checkInterruptedGeneration(t, "disable") })
 	t.Run("write-failure", func(t *testing.T) { checkInterruptedGeneration(t, "write-failure") })
@@ -288,6 +293,7 @@ func checkInterruptedGeneration(t *testing.T, mode string) {
 }
 
 func TestMemoryReconciledSecondary(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	p.Permission = "read_write"
 	ref := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Activity: "tour"}}
@@ -339,6 +345,7 @@ func TestMemoryReconciledSecondary(t *testing.T) {
 }
 
 func TestMemoryWorktreeLocalHead(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	root := filepath.Join(t.TempDir(), "linked")
 	memorySeparateClone(t, p.Root, root)
@@ -378,6 +385,7 @@ func TestMemoryRecoveryStoreIdentity(t *testing.T) {
 }
 
 func TestMemoryIncompleteSearch(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	memoryWrite(t, filepath.Join(p.Root, "guide.md"), "\xff")
 	memoryGit(t, p.Root, "commit", "-qam", "invalid Markdown")
@@ -396,9 +404,10 @@ func TestMemoryIncompleteSearch(t *testing.T) {
 }
 
 func TestMemoryIndependentPartialTurn(t *testing.T) {
+	t.Parallel()
 	for _, scenario := range []string{"offline", "store changed"} {
 		t.Run(scenario, func(t *testing.T) {
-			t.Parallel()
+			parallelGitTest(t)
 			p := primaryFixture(t)
 			r := memoryFixture(t, p, memoryStation(t, "green", "green bench"))
 			r.Limits.Millis = 60000
@@ -432,6 +441,7 @@ func TestMemoryIndependentPartialTurn(t *testing.T) {
 }
 
 func TestMemoryPinnedTurn(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	notes := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root}}
 	r := memoryFixture(t, p, notes)
@@ -471,6 +481,7 @@ func TestMemoryPinnedTurn(t *testing.T) {
 }
 
 func TestMemorySecondaryRefStorage(t *testing.T) {
+	parallelGitTest(t)
 	for _, format := range []string{"reftable", "packed"} {
 		t.Run(format, func(t *testing.T) {
 			s := stationFiles(t, "notes", "red bench")
@@ -506,6 +517,7 @@ func TestMemorySecondaryRefStorage(t *testing.T) {
 }
 
 func TestMemoryObservedRevision(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	notes := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root}}
 	other := primaryFixture(t)
@@ -535,6 +547,7 @@ func TestMemoryObservedRevision(t *testing.T) {
 }
 
 func TestMemoryReconciledRewind(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	p.Permission = "read_write"
 	r := memoryFixture(t, p)
@@ -559,6 +572,7 @@ func TestMemoryReconciledRewind(t *testing.T) {
 }
 
 func TestMemoryDetachedSecondary(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	p.Permission = "read_write"
 	linked := filepath.Join(t.TempDir(), "linked")
@@ -737,6 +751,7 @@ func TestMemoryScopeWithdrawal(t *testing.T) {
 }
 
 func TestMemoryLinkedDelivery(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	main := p.Root
 	linked, other := filepath.Join(t.TempDir(), "linked"), filepath.Join(t.TempDir(), "other")
@@ -789,6 +804,7 @@ func TestMemoryLinkedDelivery(t *testing.T) {
 }
 
 func TestMemoryHeldCoverage(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	p.Permission = "read_write"
 	r := memoryFixture(t, p, memoryStation(t, "other", "green bench"))
@@ -816,6 +832,7 @@ func TestMemoryHeldCoverage(t *testing.T) {
 }
 
 func TestMemoryGrantDuringResolution(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	p.Permission = "read_write"
 	r := memoryFixture(t, p)
@@ -917,6 +934,7 @@ func TestMemoryEndBeforeCompletion(t *testing.T) {
 }
 
 func TestMemorySuppressedCompletion(t *testing.T) {
+	parallelGitTest(t)
 	t.Run("queued", func(t *testing.T) { checkMemoryCompletion(t, false, false) })
 	t.Run("during transcript", func(t *testing.T) { checkMemoryCompletion(t, true, false) })
 	t.Run("ordinary update", func(t *testing.T) { checkMemoryCompletion(t, true, true) })
@@ -1086,6 +1104,7 @@ func TestMemoryPrimaryGuard(t *testing.T) {
 }
 
 func TestMemoryPrimarySync(t *testing.T) {
+	parallelGitTest(t)
 	p, _ := changeRepositories(t)
 	root := p.Root
 	for _, dir := range []string{"inbox", ".rio", "drafts", "pending"} {
@@ -1180,9 +1199,10 @@ func TestMemoryPrimarySync(t *testing.T) {
 }
 
 func TestMemoryPrimaryRecovery(t *testing.T) {
+	t.Parallel()
 	for _, forget := range []bool{false, true} {
 		t.Run(map[bool]string{true: "forget", false: "correct"}[forget], func(t *testing.T) {
-			t.Parallel()
+			parallelGitTest(t)
 			p := primaryFixture(t)
 			p.Permission = "read_write"
 			secondary := memoryStation(t, "other", "safe")

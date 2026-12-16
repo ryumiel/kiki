@@ -38,6 +38,7 @@ func sourceSnapshot(t *testing.T, name string) *memoryRegistry {
 }
 
 func TestMemorySourceManagement(t *testing.T) {
+	parallelGitTest(t)
 	a, b := memoryStation(t, "a", "first"), memoryStation(t, "b", "second")
 	b.Kind = "git"
 	head := memoryGit(t, b.Root, "rev-parse", "HEAD")
@@ -97,6 +98,7 @@ func TestMemorySourceManagement(t *testing.T) {
 }
 
 func TestMemoryExplicitChanges(t *testing.T) {
+	parallelGitTest(t)
 	a, b := memoryStation(t, "a", "first"), memoryStation(t, "b", "second")
 	a.Permission = "read_write"
 	name := memoryConfig(t, a, b)
@@ -138,10 +140,11 @@ type beforeRead func()
 func (f beforeRead) Read([]byte) (int, error) { f(); return 0, io.EOF }
 
 func TestMemoryPendingIndependentEdit(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"symlink", "worktree"} {
 		for _, first := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/primaryFirst=%t", kind, first), func(t *testing.T) {
-				t.Parallel()
+				parallelGitTest(t)
 				a := memoryStation(t, "notes", "original")
 				a.Kind, a.Permission = "git", "read_write"
 				head := memoryGit(t, a.Root, "rev-parse", "HEAD")
@@ -185,6 +188,7 @@ func TestMemoryPendingIndependentEdit(t *testing.T) {
 }
 
 func TestMemoryPendingPolicy(t *testing.T) {
+	parallelGitTest(t)
 	for _, args := range [][]string{{"disable", "a"}, {"permission", "a", "read_only"}, {"remove", "a"}} {
 		a := memoryStation(t, "a", "first")
 		a.Permission = "read_write"
@@ -205,6 +209,7 @@ func TestMemoryPendingPolicy(t *testing.T) {
 }
 
 func TestMemoryMovedWorktreeEdit(t *testing.T) {
+	parallelGitTest(t)
 	repo := memoryStation(t, "repo", "original")
 	root := t.TempDir()
 	linked, moved := filepath.Join(root, "linked"), filepath.Join(root, "moved")
@@ -380,8 +385,18 @@ func TestMemoryOfflineRecovery(t *testing.T) {
 	sourceCommand(t, name, false, "", "add", string(data))
 }
 
+type unexpectedEdit struct {
+	sources.Storage
+	t *testing.T
+}
+
+func (s unexpectedEdit) Edit(context.Context, *sources.Registry, int, string, string, string, io.Reader) error {
+	s.t.Fatal("stale revision reached storage")
+	return nil
+}
+
 func TestMemoryExactWriteToken(t *testing.T) {
-	a, b := memoryStation(t, "notes", "first"), memoryStation(t, "notes", "second")
+	a, b := stationFiles(t, "notes", "first"), stationFiles(t, "notes", "second")
 	a.Permission = "read_write"
 	b.Permission = "read_write"
 	for _, rev := range []string{"", "copied"} {
@@ -396,7 +411,10 @@ func TestMemoryExactWriteToken(t *testing.T) {
 			t.Fatal(err)
 		}
 		install(b)
-		sourceCommand(t, name, false, "text", "create", "notes", listing.Revision, "new.md", "new")
+		args := []string{"create", "notes", listing.Revision, "new.md", "new"}
+		if err := sources.Manage(t.Context(), name, args, strings.NewReader("text"), io.Discard, unexpectedEdit{t: t}); err == nil {
+			t.Fatal("accepted stale revision")
+		}
 		if _, err := os.Stat(filepath.Join(b.Root, "new.md")); !os.IsNotExist(err) {
 			t.Fatal("stale create")
 		}
@@ -404,10 +422,13 @@ func TestMemoryExactWriteToken(t *testing.T) {
 }
 
 func TestMemoryLockedPolicyBytes(t *testing.T) {
-	a := memoryStation(t, "notes", "first")
+	a := stationFiles(t, "notes", "first")
 	a.Permission = "read_write"
 	name := memoryConfig(t, a)
-	old := sourceSnapshot(t, name)
+	old, err := readRegistrations(name)
+	if err != nil {
+		t.Fatal(err)
+	}
 	raw, err := os.ReadFile(name)
 	if err != nil {
 		t.Fatal(err)
@@ -452,6 +473,7 @@ func checkSourceWarning(t *testing.T, warning, a, b string) {
 }
 
 func TestMemoryIndependentSourceCommands(t *testing.T) {
+	parallelGitTest(t)
 	for _, first := range []bool{false, true} {
 		a := memoryStation(t, "first", "original")
 		b := &memorySource{SourceRef: &sources.SourceRef{ID: "second", Root: a.Root, Kind: "git", Branch: "main", Permission: "read_write"}}
@@ -519,6 +541,7 @@ func memorySeparateClone(t *testing.T, root, clone string) {
 }
 
 func TestMemoryLinkedRegistration(t *testing.T) {
+	parallelGitTest(t)
 	p := primaryFixture(t)
 	linked := filepath.Join(t.TempDir(), "linked")
 	memoryGit(t, p.Root, "worktree", "add", "--detach", linked)
@@ -616,9 +639,10 @@ func TestMemoryAliasWarning(t *testing.T) {
 }
 
 func TestMemoryPendingCheckoutChange(t *testing.T) {
+	t.Parallel()
 	for _, change := range []string{"head", "switch", "pointer", "withdrawal", "reconciled"} {
 		t.Run(change, func(t *testing.T) {
-			t.Parallel()
+			parallelGitTest(t)
 			p := primaryFixture(t)
 			p.Permission = "read_write"
 			root := t.TempDir()
@@ -710,9 +734,10 @@ func TestMemorySharedCommitLock(t *testing.T) {
 }
 
 func TestMemoryPinnedRootIdentity(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"direct", "alias", "symlink-back"} {
 		t.Run(kind, func(t *testing.T) {
-			t.Parallel()
+			parallelGitTest(t)
 			a, b := primaryFixture(t), primaryFixture(t)
 			root := a.Root
 			if kind == "alias" {
@@ -761,6 +786,7 @@ func TestMemoryPinnedRootIdentity(t *testing.T) {
 }
 
 func TestMemoryIndependentOfflineReload(t *testing.T) {
+	parallelGitTest(t)
 	a, b, c := memoryStation(t, "a", "withdraw"), memoryStation(t, "b", "offline"), memoryStation(t, "c", "healthy")
 	c.Permission = "read_write"
 	name := memoryConfig(t, a, b, c)
@@ -873,6 +899,7 @@ func TestMemoryReloadBranchPolicy(t *testing.T) {
 }
 
 func TestMemoryRestoreRegistration(t *testing.T) {
+	parallelGitTest(t)
 	src := memoryStation(t, "notes", "original")
 	r := memoryFixture(t, src)
 	memoryWrite(t, filepath.Join(src.Root, "guide.md"), "external")
@@ -909,6 +936,7 @@ func TestMemoryRestoreRegistration(t *testing.T) {
 }
 
 func TestMemoryRestoreUnbornPrimary(t *testing.T) {
+	parallelGitTest(t)
 	root := t.TempDir()
 	memoryGit(t, root, "init", "-q", "-b", "main")
 	r := memoryFixture(t, &memorySource{SourceRef: &sources.SourceRef{Root: root, Kind: "primary", ID: "personal", Branch: "main", Permission: "read_only"}})
@@ -927,6 +955,7 @@ func TestMemoryRestoreUnbornPrimary(t *testing.T) {
 }
 
 func TestMemoryConcurrentStartupForget(t *testing.T) {
+	parallelGitTest(t)
 	r, _ := changeFixture(t)
 	next, err := readRegistrations(r.Path())
 	if err != nil || next.bindSources(t.Context(), false) != nil {

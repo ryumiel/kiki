@@ -36,6 +36,7 @@ func TestMemorySaveOptions(t *testing.T) {
 }
 
 func TestRecordAndSyncPrimary(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	ctx := t.Context()
 	first := admittedJob(t, r, "first")
@@ -72,6 +73,7 @@ func TestRecordAndSyncPrimary(t *testing.T) {
 }
 
 func TestRecordAndSyncRevoked(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	j := admittedJob(t, r, "revoked")
 	j.source.primary.checkpoint = func(step string) {
@@ -98,6 +100,7 @@ func TestRecordAndSyncRevoked(t *testing.T) {
 }
 
 func TestRecordAndSyncPartial(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	root := r.Sources[0].Root
 	memoryGit(t, root, "remote", "remove", "origin")
@@ -128,9 +131,13 @@ func memoryClockBinding() object {
 }
 
 func TestMemoryUnavailableInstructions(t *testing.T) {
-	other := memoryStation(t, "private", "restricted")
+	other := stationFiles(t, "private", "restricted")
 	other.Activity = "training"
-	for _, registry := range []*memoryRegistry{nil, memoryFixture(t, other)} {
+	registered := decisionRegistry(t, other)
+	if registered.lookup("training") == nil {
+		t.Fatal("missing activity grant")
+	}
+	for _, registry := range []*memoryRegistry{nil, registered} {
 		for _, activity := range []string{"", "dcs"} {
 			s := voiceService{memory: registry, config: serviceConfig{mode: "general"}}
 			s.activities.selection.ID = activity
@@ -339,6 +346,7 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 }
 
 func TestSharedMemoryRequests(t *testing.T) {
+	parallelGitTest(t)
 	t.Run("General feedback", func(t *testing.T) { runChangeRealtime(t, recordFeedback, changeCommitted, false) })
 	t.Run("DCS feedback", func(t *testing.T) { runChangeRealtime(t, recordFeedback, changeCommitted, true) })
 	t.Run("DCS memory", func(t *testing.T) { runChangeRealtime(t, addNote, changeCommitted, true) })
@@ -348,6 +356,7 @@ func TestSharedMemoryRequests(t *testing.T) {
 }
 
 func TestSharedPrimaryScopes(t *testing.T) {
+	parallelGitTest(t)
 	primary, _ := changeRepositories(t)
 	secondary := memoryStation(t, "private", "restricted symptom")
 	secondary.Activity = "training"
@@ -429,11 +438,13 @@ func TestSharedPrimaryScopes(t *testing.T) {
 }
 
 func TestMixedMemoryFailure(t *testing.T) {
+	parallelGitTest(t)
 	t.Run("General", func(t *testing.T) { runChangeRealtime(t, recordFeedback, changeHeld, false) })
 	t.Run("DCS", func(t *testing.T) { runChangeRealtime(t, recordFeedback, changeHeld, true) })
 }
 
 func TestFeedbackMaintenance(t *testing.T) {
+	parallelGitTest(t)
 	r, _ := changeFixture(t)
 	ctx := t.Context()
 	const original = "Dec 1 blank after login, cause unknown. User edit: intermittent."
@@ -482,6 +493,7 @@ func TestFeedbackMaintenance(t *testing.T) {
 // A scripted conversational model separates the answer from the request.
 // This exercises common admission without replacing the driven lesson owner.
 func TestTrainingMemoryText(t *testing.T) {
+	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	s := voiceService{memory: r, operation: &voiceOperation{state: conversation{id: "course"}}}
 	s.config.mode = "general"

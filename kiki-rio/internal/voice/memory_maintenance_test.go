@@ -65,7 +65,9 @@ func TestMaintenanceSelection(t *testing.T) {
 	if _, ok := generalObservation("Hello", observationArgs("home", "My home is Bonn", "durable")); ok {
 		t.Fatal("accepted invented detail")
 	}
-	s, ref, _ := maintenanceFixture(t)
+	ref := maintenancePin(t)
+	s := &voiceService{ctx: t.Context(), memory: ref.source.registry}
+	t.Cleanup(func() { s.maintenance.stop(); s.workers.Wait() })
 	s.pilot = &pilotTurn{generalExchange: 1, published: true, text: "Report an error"}
 	g := &generation{generalExchange: 1, maintenanceRef: ref, memory: &memoryTurn{calls: 1}}
 	if s.observeGeneral(g, observationArgs("error", s.pilot.text, "durable")) != "skipped" || s.maintenance.running != nil {
@@ -74,6 +76,7 @@ func TestMaintenanceSelection(t *testing.T) {
 }
 
 func TestMaintenanceCoalesceAndSync(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	entered, release := make(chan struct{}), make(chan struct{})
 	ref.source.primary.checkpoint = func(step string) {
@@ -145,6 +148,7 @@ func TestMaintenanceCoalesceAndSync(t *testing.T) {
 }
 
 func TestMaintenanceActivity(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -165,9 +169,10 @@ func TestMaintenanceActivity(t *testing.T) {
 }
 
 func TestMaintenanceLateWork(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"correct", "forget", "revoke", "end"} {
 		t.Run(kind, func(t *testing.T) {
-			t.Parallel()
+			parallelGitTest(t)
 			s, ref, checkout := maintenanceFixture(t)
 			entered, release := make(chan struct{}), make(chan struct{})
 			ref.source.primary.checkpoint = func(step string) {
@@ -210,6 +215,7 @@ func TestMaintenanceLateWork(t *testing.T) {
 }
 
 func TestMaintenanceOptOut(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, _ := maintenanceFixture(t)
 	raw, _ := json.Marshal(object{"sources": s.memory.Sources, "disable_maintenance": true})
 	memoryWrite(t, s.memory.Path(), string(raw))
@@ -226,27 +232,12 @@ func TestMaintenanceOptOut(t *testing.T) {
 	}
 }
 
-// Queue and receipt decisions need a live registration and stable directory
-// identities, but never resolve a branch or read Git objects.
+// Decision tests use a live registration with stable directory identities.
+// An unborn Primary also supports snapshot admission without a Git object.
 func maintenancePin(t *testing.T) memoryReference {
 	t.Helper()
-	root := t.TempDir()
-	dir := filepath.Join(root, ".git")
-	if err := os.Mkdir(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
-	r, err := readRegistrations(memoryConfig(t, &memorySource{SourceRef: &sources.SourceRef{ID: "personal", Root: root, Kind: "primary", Branch: "main", Permission: "read_write"}}))
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := decisionRegistry(t, &memorySource{SourceRef: &sources.SourceRef{ID: "personal", Root: t.TempDir(), Kind: "primary", Branch: "main", Permission: "read_write"}})
 	p := r.Sources[0]
-	p.registry, p.common = r, dir
-	p.identity, err = os.Stat(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.checkoutInfo, p.commonInfo = checkoutIdentity(root)
-	p.primary = &primaryStore{registry: r, identity: p.commonInfo}
 	ref := memoryReference{source: p, branch: p.Branch, repository: "local", revision: "before"}
 	if !ref.valid() || !p.writeBound() {
 		t.Fatal("missing live registration")
@@ -532,9 +523,8 @@ func maintenanceAnswer(t *testing.T, f *realtimeFixture, p peer, pcm []byte, ans
 }
 
 func TestMaintenanceRegisteredClock(t *testing.T) {
-	r, _ := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
-	f := newRealtimeTransportFixture(t, settingsFixture, nil, func(c *serviceConfig) { c.textModel = fixtureProposal }, realtimeTestTransport{eventDriven: true})
+	r := maintenancePin(t).source.registry
+	f := newRealtimeTransportFixture(t, settingsFixture, nil, func(c *serviceConfig) { c.fixtureMemory = r; c.textModel = fixtureProposal }, realtimeTestTransport{eventDriven: true})
 	p, conversation := basePeer(t, f.ln, baseGeneralFeature, generalFeature, capabilityFeature)
 	p.send(object{"type": capabilityPublish, "context": object{}, "request_id": 20, "capabilities": []object{{"id": deviceClockCapability, "readOnly": true, "tool": deviceClockTool}}})
 	if published := readBaseFixture(p, "capability_publish_reply"); published["result"] != "ok" {
@@ -578,9 +568,10 @@ func TestMaintenanceRegisteredClock(t *testing.T) {
 }
 
 func TestMaintenanceRecovery(t *testing.T) {
+	t.Parallel()
 	for _, checkpoint := range []string{"journaled", "dispatch"} {
 		t.Run(checkpoint, func(t *testing.T) {
-			t.Parallel()
+			parallelGitTest(t)
 			testMaintenanceRecovery(t, checkpoint)
 		})
 	}
@@ -632,6 +623,7 @@ func testMaintenanceRecovery(t *testing.T, checkpoint string) {
 }
 
 func TestMaintenanceUnconfirmedActivity(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
@@ -659,6 +651,7 @@ func TestMaintenanceUnconfirmedActivity(t *testing.T) {
 }
 
 func TestMaintenanceShortAnswer(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, _ := maintenanceFixture(t)
 	s.resumeMaintenance(ref)
 	s.maintenance.conflict = ref
@@ -681,6 +674,7 @@ func TestMaintenanceShortAnswer(t *testing.T) {
 }
 
 func TestMaintenanceExternalEdit(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	root := ref.source.Root
 	if err := os.Mkdir(filepath.Join(root, "memories"), 0700); err != nil {
@@ -707,6 +701,7 @@ func TestMaintenanceExternalEdit(t *testing.T) {
 }
 
 func TestMaintenanceDedupCapacity(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, _ := maintenanceFixture(t)
 	s.resumeMaintenance(ref)
 	prior := observation{Topic: "work", Quote: "We designed a garden", Status: "new"}
@@ -722,6 +717,7 @@ func TestMaintenanceDedupCapacity(t *testing.T) {
 }
 
 func TestMaintenanceStoredChoice(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}, nil)
 	maintenanceDone(t, s, changeCommitted)
@@ -738,6 +734,7 @@ func TestMaintenanceStoredChoice(t *testing.T) {
 	}
 }
 func TestMaintenanceExternalSync(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}, nil)
 	s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
@@ -856,19 +853,22 @@ func retentionAnswer(answer string) object {
 }
 
 func TestMaintenanceRefusedTurn(t *testing.T) {
-	s, ref, checkout := maintenanceFixture(t)
+	ref := maintenancePin(t)
+	s := &voiceService{ctx: t.Context(), memory: ref.source.registry, events: make(chan any, 4)}
+	t.Cleanup(func() { s.maintenance.stop(); s.workers.Wait() })
 	for _, reason := range []string{"declined", "feedback", "transient", "private"} {
 		s.pilot = &pilotTurn{generalExchange: 1, published: true, text: "I work on Apollo. Do not retain that."}
 		if s.observeGeneral(&generation{generalExchange: 1, maintenanceRef: ref}, observationArgs("job", "I work on Apollo", reason)) != "skipped" || s.maintenance.running != nil || s.maintenance.pending != nil {
 			t.Fatal(reason)
 		}
 	}
-	if memoryGit(t, checkout, "rev-parse", "main") != ref.revision {
+	if len(s.events) != 0 {
 		t.Fatal("retained refusal")
 	}
 }
 
 func TestMaintenanceMixedSpeech(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	entered, release := make(chan struct{}), make(chan struct{})
 	s.config.textModel = func(ctx context.Context, r textRequest) (object, error) {
@@ -905,6 +905,7 @@ func TestMaintenanceMixedSpeech(t *testing.T) {
 }
 
 func TestMaintenanceEarlySync(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, _ := maintenanceFixture(t)
 	s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Rome", Status: "new"}, nil)
 	s.scheduleObservation(ref, observation{Topic: "project", Quote: "Our project won", Status: "new"}, nil)
@@ -929,16 +930,26 @@ func TestMaintenanceEarlySync(t *testing.T) {
 }
 
 func TestMaintenanceGeneralSurvivesActivity(t *testing.T) {
-	s, ref, _ := maintenanceFixture(t)
+	ref := maintenancePin(t)
+	s := &voiceService{ctx: t.Context(), memory: ref.source.registry, events: make(chan any, 1)}
+	// Hold the worker before publication so both admissions remain observable.
+	release := make(chan struct{})
+	s.config.maintenanceCheckpoint = func(step string) {
+		if step == "running" {
+			<-release
+		}
+	}
+	t.Cleanup(func() { s.maintenance.stop(); close(release); s.workers.Wait() })
 	s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Rome", Status: "new"}, nil)
 	s.scheduleObservation(ref, observation{Topic: "project", Quote: "Our project won", Status: "new"}, nil)
 	s.activitySelectionChanged()
-	if s.maintenance.pending == nil || s.maintenance.running.ctx.Err() != nil {
+	if s.maintenance.pending == nil || s.maintenance.running == nil || s.maintenance.running.ctx.Err() != nil {
 		t.Fatal("lost independent General evidence")
 	}
 }
 
 func TestMaintenanceActivitySync(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	s.config.mode = "general"
 	s.memory.RetainActivityOutcomes = []string{"practice"}
@@ -958,6 +969,7 @@ func TestMaintenanceActivitySync(t *testing.T) {
 }
 
 func TestMaintenanceConsolidateAndClarify(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}, nil)
 	maintenanceDone(t, s, changeCommitted)
@@ -982,6 +994,7 @@ func TestMaintenanceConsolidateAndClarify(t *testing.T) {
 }
 
 func TestMaintenanceOverlappingEdits(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	root := ref.source.Root
 	doc := "- I work remotely\n- I work from home\n\nI enjoy books.\nUnrelated note.\n"
@@ -1006,6 +1019,7 @@ func TestMaintenanceOverlappingEdits(t *testing.T) {
 }
 
 func TestMaintenanceMixedConflict(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}, nil)
 	s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Rome", Status: "new"}, nil)
@@ -1048,14 +1062,15 @@ func TestMaintenanceClarificationSurvivesAdmission(t *testing.T) {
 }
 
 func TestMaintenanceInputBudget(t *testing.T) {
-	s, ref, checkout := maintenanceFixture(t)
-	b := maintenanceBatch{ctx: s.ctx, ref: ref, notes: []observation{{Topic: "large", Quote: strings.Repeat("x", maintenanceLimit), Status: "new"}}}
-	if status, _ := b.run(); status != changeHeld || memoryGit(t, checkout, "rev-parse", "main") != ref.revision {
-		t.Fatal(status)
+	ref := maintenancePin(t)
+	b := maintenanceBatch{ctx: t.Context(), ref: ref, remaining: maintenanceLimit, notes: []observation{{Topic: "large", Quote: strings.Repeat("x", maintenanceLimit), Status: "new"}}}
+	if status, commit := b.evaluate(); status != changeHeld || b.job != "" || commit != "" {
+		t.Fatal(status, b.job, commit)
 	}
 }
 
 func TestMaintenanceFactIdentity(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	s.scheduleObservation(ref, observation{Topic: "Apollo", Quote: "Apollo runs in London", Status: "new"}, nil)
 	maintenanceDone(t, s, changeCommitted)
@@ -1075,6 +1090,7 @@ func TestMaintenanceFactIdentity(t *testing.T) {
 }
 
 func TestMaintenanceCompetingNewFacts(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	b := maintenanceBatch{ctx: s.ctx, ref: ref, model: s.config.textModel, notes: []observation{{Topic: "home", Quote: "home A", Status: "new"}, {Topic: "home", Quote: "home B", Status: "new"}, {Topic: "work", Quote: "work C", Status: "new"}, {Topic: "work", Quote: "work D", Status: "new"}, {Topic: "game", Quote: "game E", Status: "new"}}}
 	if status, _ := b.run(); status != changeCommitted {
@@ -1086,6 +1102,7 @@ func TestMaintenanceCompetingNewFacts(t *testing.T) {
 }
 
 func TestMaintenancePendingChoices(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	s.maintenance.seenAt = ref
 	s.maintenance.seen = make(map[string]bool)
@@ -1119,6 +1136,7 @@ func TestMaintenanceReceiptAfterExpiry(t *testing.T) {
 }
 
 func TestMaintenanceDocumentTargets(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	for _, reply := range []string{
 		"Here is the plan.",
@@ -1135,6 +1153,7 @@ func TestMaintenanceDocumentTargets(t *testing.T) {
 	}
 }
 func TestMaintenanceSemanticOverlap(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}, nil)
 	maintenanceDone(t, s, changeCommitted)
@@ -1151,9 +1170,10 @@ func TestMaintenanceSemanticOverlap(t *testing.T) {
 }
 
 func TestMaintenanceEditedComparison(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"budget", "activity", "keep"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Parallel()
+			parallelGitTest(t)
 			s, ref, checkout := maintenanceFixture(t)
 			root := ref.source.Root
 			if err := os.Mkdir(filepath.Join(root, "memories"), 0700); err != nil {
@@ -1216,6 +1236,7 @@ func TestMaintenanceEditedComparison(t *testing.T) {
 	}
 }
 func TestMaintenanceOutboxContext(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	root := ref.source.Root
 	host := filepath.Join(root, "reports", strings.Repeat("a", 64))
@@ -1244,6 +1265,7 @@ func TestMaintenanceOutboxContext(t *testing.T) {
 }
 
 func TestMaintenanceExplicitConflict(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	if status := admittedJob(t, s.memory, "explicit").apply(t.Context(), strings.Replace(addNote, "Blue boat", "My home is Seoul", 1)); status != changeCommitted {
 		t.Fatal(status)
@@ -1278,6 +1300,7 @@ func TestMaintenanceExplicitConflict(t *testing.T) {
 }
 
 func TestMaintenanceDifferentTopics(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
 		text := r.messages[0].Text
@@ -1305,9 +1328,10 @@ func TestMaintenanceDifferentTopics(t *testing.T) {
 	}
 }
 func TestMaintenanceExternalBaseline(t *testing.T) {
+	t.Parallel()
 	for _, advance := range []bool{false, true} {
 		t.Run(fmt.Sprint("advance=", advance), func(t *testing.T) {
-			t.Parallel()
+			parallelGitTest(t)
 			s, ref, checkout := maintenanceFixture(t)
 			root := ref.source.Root
 			s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}, nil)
@@ -1369,6 +1393,7 @@ func TestMaintenanceExternalBaseline(t *testing.T) {
 	}
 }
 func TestMaintenancePartialWithdrawal(t *testing.T) {
+	parallelGitTest(t)
 	r, _ := changeFixture(t)
 	root := r.Sources[0].Root
 	memoryWrite(t, filepath.Join(root, "guide.md"), "My home is Seoul. My favorite book is Dune.\n")
@@ -1393,6 +1418,7 @@ func TestMaintenancePartialWithdrawal(t *testing.T) {
 }
 
 func TestMaintenanceScopedWithdrawal(t *testing.T) {
+	parallelGitTest(t)
 	r, _ := changeFixture(t)
 	p := r.Sources[0]
 	root := p.Root
@@ -1450,6 +1476,7 @@ func TestMaintenanceScopedWithdrawal(t *testing.T) {
 	}
 }
 func TestMaintenancePendingQuestions(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, _ := maintenanceFixture(t)
 	s.resumeMaintenance(ref)
 	s.maintenance.conflict = ref
@@ -1464,6 +1491,7 @@ func TestMaintenancePendingQuestions(t *testing.T) {
 }
 
 func TestMaintenanceNestedWithdrawal(t *testing.T) {
+	parallelGitTest(t)
 	r, _ := changeFixture(t)
 	p := r.Sources[0]
 	nested := filepath.Join(p.Root, "notes")
@@ -1488,6 +1516,7 @@ func TestMaintenanceNestedWithdrawal(t *testing.T) {
 }
 
 func TestMaintenanceOfflineOrder(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, _ := maintenanceFixture(t)
 	root := ref.source.Root
 	memoryGit(t, root, "remote", "remove", "origin")
@@ -1504,6 +1533,7 @@ func TestMaintenanceOfflineOrder(t *testing.T) {
 }
 
 func TestMaintenanceIndependentFilename(t *testing.T) {
+	parallelGitTest(t)
 	r, _ := changeFixture(t)
 	p := r.Sources[0]
 	nested := filepath.Join(p.Root, "notes")
@@ -1540,6 +1570,7 @@ func TestMaintenanceIndependentFilename(t *testing.T) {
 }
 
 func TestMaintenanceMixedAnswerAdvance(t *testing.T) {
+	parallelGitTest(t)
 	s, ref, checkout := maintenanceFixture(t)
 	s.resumeMaintenance(ref)
 	m := &s.maintenance
