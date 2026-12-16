@@ -992,15 +992,61 @@ func TestFeedbackBoundReceiptDuringSync(t *testing.T) {
 	}
 }
 
+func TestFeedbackDisconnectedReceipt(t *testing.T) {
+	reg, _ := changeFixture(t)
+	done := make(chan struct{})
+	p := &voiceAttachment{attachment: &attachment{}, connectionDone: done, feedback: &feedbackSession{revoked: make(chan struct{})}}
+	j := feedbackJob{registry: reg, peer: p, intent: feedbackIntent{id: newConversationID()}}
+	m := reg.lookup("").changeJob("feedback-text", memoryDigest("host", j.intent.id))
+	m.textDigest = memoryDigest("observation")
+	if got := m.executeChange(t.Context(), addNote); got["status"] != changeCommitted {
+		t.Fatal(got)
+	}
+	binding := m.textDigest + memoryDigest(m.repository, m.source.Branch)
+	if got := j.primaryReceipt(t.Context(), "host", binding); got["result"] != changeCommitted {
+		t.Fatal(got)
+	}
+	ctx, cancel := j.primaryContext(t.Context())
+	defer cancel()
+	if _, ok := ctx.Deadline(); !ok {
+		t.Fatal("receipt has no deadline")
+	}
+	close(done)
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("receipt survived its connection")
+	}
+	if got := j.primaryReceipt(t.Context(), "host", binding); got["reason"] != "unavailable" {
+		t.Fatal("disconnected receipt continued", got)
+	}
+}
+
 func TestFeedbackPrimaryRejected(t *testing.T) {
+	for _, mode := range []string{"dirty", "busy"} {
+		t.Run(mode, func(t *testing.T) { checkRejectedPrimary(t, mode) })
+	}
+}
+
+func checkRejectedPrimary(t *testing.T, mode string) {
 	reg, _ := changeFixture(t)
 	p, key := primaryTextPeer(t, reg), newConversationID()
 	root := reg.Sources[0].Root
-	memoryWrite(t, filepath.Join(root, "guide.md"), "operator edit")
-	if got := primaryTextSubmit(p, key, 2); got["reason"] != "not_found" {
-		t.Error(got)
-	}
-	memoryGit(t, root, "restore", "guide.md")
+	func() {
+		if mode == "dirty" {
+			memoryWrite(t, filepath.Join(root, "guide.md"), "operator edit")
+			defer memoryGit(t, root, "restore", "guide.md")
+		} else {
+			db, err := reg.Sources[0].lockRecovery()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+		}
+		if got := primaryTextSubmit(p, key, 2); got["reason"] != "not_found" {
+			t.Error(got)
+		}
+	}()
 	p.send(object{"type": "feedback_status", "request_id": 3, "intent_id": key})
 	if got := readBaseFixture(p, "feedback_status_reply"); got["reason"] != "not_found" {
 		t.Error(got)

@@ -175,7 +175,6 @@ func (j *memoryJob) executeAttempt(ctx context.Context, raw string) object {
 		return object{"status": changeClarify}
 	}
 	j.dispatched = ""
-	j.noCandidate = false
 	if j.textDigest != "" && e.SyncAfterSave {
 		j.syncReceipt = "unknown"
 	}
@@ -208,6 +207,11 @@ func (j *memoryJob) applyEdit(ctx context.Context, e memoryEdit) string {
 		evidence = memoryDigest(evidence, e.Category, strconv.FormatBool(e.SyncAfterSave))
 	}
 	c, err := readCandidate(db, j.id)
+	if err != nil || c.Job != "" {
+		// Existing or unreadable evidence takes precedence over a fresh
+		// host reservation. Never infer rejection from an uncertain retry.
+		j.noCandidate = false
+	}
 	if err != nil {
 		return changeHeld
 	}
@@ -217,9 +221,6 @@ func (j *memoryJob) applyEdit(ctx context.Context, e memoryEdit) string {
 		}
 		return c.commitLocalRetry(ctx, s, db, e.Action == "add")
 	}
-	// Only an empty journal followed by rejection before staging proves
-	// this intent did not commit. A lost response never supplies that proof.
-	j.noCandidate = true
 	base, err := s.localTip(ctx)
 	if err != nil || base != j.base || e.Action != "add" && !s.unblocked() {
 		return changeHeld

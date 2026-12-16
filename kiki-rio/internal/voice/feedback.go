@@ -274,6 +274,9 @@ func (s *voiceService) runFeedback() {
 					s.post(s.ctx, j.reply(feedbackError("unavailable")))
 					continue
 				}
+				// Only the worker that just claimed an unused host key can
+				// attest that this request exited before staging anything.
+				j.change.noCandidate = true
 				s.launch(func() {
 					reply := j.commitText(s.ctx)
 					if j.change.noCandidate {
@@ -434,8 +437,14 @@ const reportProblemName = "report_problem"
 
 // Resolve retries against the same host and intent before admitting inference.
 // Pin the destination here so a changed registration cannot redirect a save.
-func (j *feedbackJob) primaryReceipt(ctx context.Context, host, binding string) object {
-	j.change = j.registry.lookup("").changeJob("feedback-text", memoryDigest(host, j.intent.id))
+func (j *feedbackJob) primaryReceipt(parent context.Context, host, binding string) object {
+	ctx, cancel := j.primaryContext(parent)
+	defer cancel()
+	pins := j.registry.snapshot(ctx, "")
+	if ctx.Err() != nil {
+		return feedbackError("unavailable")
+	}
+	j.change = j.registry.lookupAt("", pins).changeJob("feedback-text", memoryDigest(host, j.intent.id))
 	m := j.change
 	if binding == "" {
 		if m != nil {
@@ -475,12 +484,8 @@ func (j *feedbackJob) primaryReceipt(ctx context.Context, host, binding string) 
 	return result
 }
 
-func (j feedbackJob) commitText(parent context.Context) object {
-	if j.change == nil || !j.eligible() {
-		return feedbackError("unavailable")
-	}
+func (j feedbackJob) primaryContext(parent context.Context) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithTimeout(parent, generationTimeout)
-	defer cancel()
 	go func() {
 		select {
 		case <-j.retired:
@@ -491,6 +496,15 @@ func (j feedbackJob) commitText(parent context.Context) object {
 		}
 		cancel()
 	}()
+	return ctx, cancel
+}
+
+func (j feedbackJob) commitText(parent context.Context) object {
+	if j.change == nil || !j.eligible() {
+		return feedbackError("unavailable")
+	}
+	ctx, cancel := j.primaryContext(parent)
+	defer cancel()
 	outcome := j.change.executeAttempt(ctx, j.arguments)
 	if outcome["status"] != changeCommitted {
 		return feedbackError("unavailable")
