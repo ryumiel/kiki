@@ -219,6 +219,13 @@ func (s *voiceService) installMemoryRegistry(next *memoryRegistry) {
 		} else {
 			op.memoryContext = s.rebindGeneralMemory(op.memoryContext)
 		}
+		// Until adoption, only setupFinished knows whether the provider
+		// received a restoration. Let it retire stale General items without
+		// cancelling an independent Activity for a removed citation.
+		if op.setupCtx != nil && s.activities.selection.ID != "" && op.generalMemory != nil &&
+			op.generalMemory.guidance != nil && op.memoryContext == op.generalMemory {
+			return
+		}
 		if !op.memoryContext.valid() || !op.generalMemory.valid() {
 			s.lose()
 		}

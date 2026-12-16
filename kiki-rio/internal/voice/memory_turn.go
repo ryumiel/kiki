@@ -560,6 +560,9 @@ func (s *voiceService) expireMemoryActivity() {
 	g := s.generation
 	active := g != nil && (g.memoryContext == scope || g.memory != nil && g.memory.scope == scope && g.memory.calls > 0)
 	if active {
+		if g.realReminder != nil && g.createDispatch != nil && g.createDispatch.cancel() {
+			s.retainUnsentReminder(g.token)
+		}
 		g.memory.stopLookup()
 	}
 	if active && g.memory != nil && g.memory.pending != nil {

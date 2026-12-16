@@ -173,6 +173,9 @@ func (d *providerDispatch) startBefore(cutoff inputCutoff) bool {
 }
 
 func (d *providerDispatch) claimBefore(cutoff inputCutoff) (bool, error) {
+	return d.claimChecked(cutoff, nil)
+}
+func (d *providerDispatch) claimChecked(cutoff inputCutoff, valid func() bool) (bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.state != 0 {
@@ -181,7 +184,7 @@ func (d *providerDispatch) claimBefore(cutoff inputCutoff) (bool, error) {
 	if cutoff.expired() {
 		return false, context.DeadlineExceeded
 	}
-	if d.authorize != nil && !d.authorize() {
+	if d.authorize != nil && !d.authorize() || valid != nil && !valid() {
 		d.state = dispatchCanceled
 		return false, context.Canceled
 	}
