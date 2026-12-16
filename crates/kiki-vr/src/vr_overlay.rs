@@ -146,7 +146,26 @@ impl VrOverlay {
     pub fn update(&mut self, payload: OverlayPayload) {
         let in_dnd = self.settings.is_dnd_phase(self.current_phase_str());
 
-        if in_dnd && !is_warning_payload(&payload) {
+        // A terminal warning can bypass DND before its wait reaches the
+        // bridge. Retire queued copies too, even if settings changed mid-phase.
+        let mut clear_wait = false;
+        if let OverlayPayload::Subtitle {
+            trace_id: Some(key),
+            text,
+            ..
+        } = &payload
+        {
+            if key.starts_with("rio-wait:") {
+                clear_wait = text.is_empty();
+                if clear_wait || is_warning_payload(&payload) {
+                    self.dnd_queue.retain(|queued| {
+                        !matches!(queued,
+                        OverlayPayload::Subtitle { trace_id: Some(id), .. } if id == key)
+                    });
+                }
+            }
+        }
+        if in_dnd && !clear_wait && !is_warning_payload(&payload) {
             // Queue with overflow: drop oldest when at capacity
             if self.dnd_queue.len() >= DND_QUEUE_CAP {
                 self.dnd_queue.pop_front();
@@ -250,6 +269,77 @@ mod dnd_tests {
             settings,
             current_phase: FlightPhase::Startup,
             dnd_queue: VecDeque::new(),
+        }
+    }
+
+    #[test]
+    fn radio_delivery_dnd_clears_visible_wait_and_never_replays_after_warning() {
+        use kiki_vr_compositor::atlas::{Atlas, HeadlessAtlasRenderer};
+        use kiki_vr_compositor::publisher::NullPublisher;
+        let mut overlay = make_overlay_with_dnd(vec!["Approach".into()]);
+        overlay.settings.subtitle.max_stack = 3;
+        overlay.settings.subtitle.dismiss_ms = 0;
+        let atlas = Atlas::with_renderer(Box::new(HeadlessAtlasRenderer)).unwrap();
+        overlay.bridge = Some(
+            VrBridge::with_components(Box::new(NullPublisher), atlas, &overlay.settings).unwrap(),
+        );
+        let radio = |text: &str, severity| OverlayPayload::Subtitle {
+            version: "1".into(),
+            text: text.into(),
+            severity: Some(severity),
+            trace_id: Some("rio-wait:old".into()),
+        };
+        overlay.update(radio("Processing", OverlaySeverity::Info));
+        assert_eq!(overlay.bridge.as_ref().unwrap().total_widgets(), 1);
+        overlay.update_phase(FlightPhase::Approach);
+        overlay.update(radio("", OverlaySeverity::Info));
+        assert_eq!(overlay.bridge.as_ref().unwrap().total_widgets(), 0);
+        overlay.update(radio("Processing", OverlaySeverity::Info));
+        overlay.update(radio("Failed", OverlaySeverity::Warning));
+        assert_eq!(overlay.bridge.as_ref().unwrap().total_widgets(), 1);
+        overlay.update_phase(FlightPhase::Enroute);
+        assert_eq!(overlay.bridge.as_ref().unwrap().total_widgets(), 1);
+    }
+
+    #[test]
+    fn radio_delivery_dnd_discards_only_terminated_waits_without_replaying_clears() {
+        let radio = |id: &str, text: &str, severity| OverlayPayload::Subtitle {
+            version: "1".into(),
+            text: text.into(),
+            severity: Some(severity),
+            trace_id: Some(format!("rio-wait:{id}")),
+        };
+        for terminal in [
+            radio("old", "Failed", OverlaySeverity::Warning),
+            radio("old", "", OverlaySeverity::Info),
+        ] {
+            let mut overlay = make_overlay_with_dnd(vec!["Approach".into()]);
+            overlay.update_phase(FlightPhase::Approach);
+            overlay.update(make_info_payload("First"));
+            overlay.update(radio("old", "Processing", OverlaySeverity::Info));
+            overlay.update(radio("old", "Delayed", OverlaySeverity::Info));
+            overlay.update(radio("new", "New", OverlaySeverity::Info));
+            overlay.update(terminal);
+            assert_eq!(overlay.dnd_queue.len(), 2);
+            for i in 2..DND_QUEUE_CAP {
+                overlay.update(make_info_payload(&i.to_string()));
+            }
+            overlay.update(radio("old", "", OverlaySeverity::Info));
+            let texts: Vec<_> = overlay
+                .dnd_queue
+                .iter()
+                .map(|payload| {
+                    let OverlayPayload::Subtitle { text, .. } = payload else {
+                        panic!("subtitle")
+                    };
+                    text.as_str()
+                })
+                .collect();
+            assert_eq!(texts.len(), DND_QUEUE_CAP);
+            assert_eq!(&texts[..2], &["First", "New"]);
+            assert!(!texts.contains(&"Processing") && !texts.contains(&"Delayed"));
+            overlay.update_phase(FlightPhase::Enroute);
+            assert!(overlay.dnd_queue.is_empty());
         }
     }
 

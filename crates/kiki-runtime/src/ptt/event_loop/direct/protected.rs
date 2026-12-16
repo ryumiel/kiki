@@ -78,6 +78,7 @@ impl PeerSocket {
         let mut framed = ProtectedFramed::new(Box::new(SupervisedSharedStream {
             socket: Some(stream),
             launch: launch.clone(),
+            submitted: 0,
             pending: Vec::new(),
             contract: supervised_shared_contract()?,
         }));
@@ -205,6 +206,7 @@ impl ProtectedFramed {
 struct SupervisedSharedStream {
     socket: Option<TcpStream>,
     launch: RioLaunchRetirement,
+    submitted: u64,
     pending: Vec<u8>,
     contract: &'static jsonschema::JSONSchema,
 }
@@ -264,6 +266,10 @@ impl ProtectedRioIo for SupervisedSharedStream {
         Ok(count)
     }
 
+    fn submitted_bytes(&self) -> u64 {
+        self.submitted
+    }
+
     fn try_flush_tls(&mut self) -> io::Result<()> {
         let socket = self.socket.as_ref().ok_or(io::ErrorKind::NotConnected)?;
         if self.pending.is_empty() {
@@ -275,6 +281,7 @@ impl ProtectedRioIo for SupervisedSharedStream {
         if count == 0 {
             return Err(io::ErrorKind::WriteZero.into());
         }
+        self.submitted = self.submitted.saturating_add(count as u64);
         self.pending.drain(..count);
         if self.pending.is_empty() {
             Ok(())
@@ -1803,6 +1810,8 @@ mod tests {
             instance: None,
             attachment: Attachment::after_handshake(1),
             mode: "general".into(),
+            delivery: None,
+            last_output_id: 0,
             lease: None,
             capture: None,
             voice_media: None,

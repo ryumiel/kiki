@@ -20,6 +20,8 @@ use crate::protected_rio_transport::{
     ProtectedRioConnector, ProtectedRioFrame, VerifiedCoreRelay,
 };
 
+mod delivery;
+use delivery::{Attempt, Notice};
 mod protected;
 #[cfg(windows)]
 mod voice_trace;
@@ -264,6 +266,10 @@ pub(crate) async fn run_selected_desktop_ptt_event_loop(
         result = retiring.wait_for(|closed| *closed) => result.is_ok(),
         () = run => false,
     };
+    if let Some(connection) = &mut peer {
+        connection.supersede_delivery(&ctx);
+        connection.delivery = None;
+    }
     if let Some((owner, peer)) = owner.zip(peer).filter(|_| retired) {
         owner.return_attachment(peer).await;
     }
@@ -317,7 +323,6 @@ async fn run_selected(
     let mut radio = None::<RadioCapture>;
     let mut held_radio = None::<HeldRadio>;
     let mut radio_release = None::<PendingRadioRelease>;
-    let mut ready_fallback = None::<(Press, Vec<i16>, CommittedRadioContext)>;
     let mut start_recognition = None::<PendingStartRecognition>;
     let mut discard_start_result = false;
     let mut format = None;
@@ -351,11 +356,8 @@ async fn run_selected(
                 );
             }
         }
-        if input.edges.is_empty() {
-            if let (Some((press, pcm, committed)), Some(peer)) = (ready_fallback.take(), &mut peer)
-            {
-                peer.offer_fallback(&input.epochs, press, &pcm, committed);
-            }
+        if let Some(connection) = peer.as_mut() {
+            connection.present_delivery(ctx);
         }
         if held_radio
             .as_ref()
@@ -520,6 +522,7 @@ async fn run_selected(
                     .is_some_and(|pending| peer.matches_repress(pending))
             {
                 if let Some(grant) = peer.held_grant.take() {
+                    peer.present_delivery(ctx);
                     if peer
                         .apply_with_retry(
                             &ctx.ptt_handler,
@@ -536,10 +539,10 @@ async fn run_selected(
         }
         if peer.as_ref().is_some_and(|peer| peer.closed) {
             let mut old = peer.take().expect("closed peer");
+            old.present_delivery(ctx);
             if input.protected.is_some() {
                 early_packets.clear();
                 idle_capture = None;
-                ready_fallback = None;
             } else if let Some(operation) = old.unsettled_end.take() {
                 unsettled_end = Some((old.instance.take(), operation));
             }
@@ -658,7 +661,6 @@ async fn run_selected(
                             peer.end();
                         }
                         deferred = None;
-                        ready_fallback = None;
                         idle_capture = None;
                         discard_start_result |= start_recognition.is_some();
                     }
@@ -671,7 +673,6 @@ async fn run_selected(
                         opening = None;
                         reconnect = Some(endpoint);
                         deferred = None;
-                        ready_fallback = None;
                         idle_capture = None;
                     }
                     Some(DirectLifecycleCommand::Reconnect(_)) => {}
@@ -738,6 +739,9 @@ async fn run_selected(
                 let Some(edge) = edge else { break; };
                 if !edge.release && !edge.forced {
                     last_input_edge = edge.id;
+                    if let Some(peer) = peer.as_mut() {
+                        peer.supersede_delivery(ctx);
+                    }
                 }
                 #[cfg(test)]
                 let edge_observed = json!({"test_edge_epoch":edge.id,"test_edge_released":edge.release || edge.forced});
@@ -950,25 +954,27 @@ async fn run_selected(
                         associate_fallback(Some(&mut released), request, #[cfg(test)] input.controls.as_deref());
                     }
                 }
-                if !timed_out
-                    && ready_fallback.is_none()
-                    && matches!(result, RecognitionResult::Fallback)
-                    && peer.as_ref().is_some_and(Peer::can_offer_fallback)
-                {
-                    if let (Some(route), Some(class)) = (released.route, released.fallback_class) {
-                        let (generation, operation) = route;
-                        let press = Press {
-                            control: released.control,
-                            edge: released.capture.tagged.epoch,
-                            generation,
-                            operation,
-                            context: json!({"recipient_class":class.to_string()}),
-                        };
-                        ready_fallback = Some((press, released.capture.pcm, released.committed));
-                    }
-                }
-                state.tagged_release = Some(result);
+                let fallback = !timed_out && matches!(result, RecognitionResult::Fallback)
+                    && released.fallback_class.is_some();
+                state.tagged_release = Some((result, fallback));
                 dispatch_event(ctx, dispatcher, PttEvent::Released(released.slot), state, None).await;
+                if fallback && ctx.ptt_handler.latest_direct_epoch() == released.capture.tagged.epoch {
+                    let offered = match (released.route, released.fallback_class, peer.as_mut()) {
+                        (Some((generation, operation)), Some(class), Some(peer)) => {
+                            let press = Press {
+                                control: released.control,
+                                edge: released.capture.tagged.epoch,
+                                generation,
+                                operation,
+                                context: json!({"recipient_class":class.to_string()}),
+                            };
+                            peer.offer_fallback(&input.epochs, press, &released.capture.pcm, released.committed)
+                        }
+                        _ => false,
+                    };
+                    let key = peer.as_ref().and_then(|peer| peer.delivery.as_ref()).filter(|_| offered).map(|a| a.key);
+                    delivery::present(ctx, if offered { Notice::Processing } else { Notice::Failed }, key);
+                }
             }
             (epoch, generation, assessment) = async {
                 start_recognition.as_mut().expect("pending local recognition").await
@@ -1069,6 +1075,8 @@ async fn run_selected(
                         SocketStep::Read(Ok(message)) => Some(message.clone()),
                         _ => None,
                     };
+                    peer.before_socket_step(ctx, &step);
+                    if peer.closed { continue; }
                     match step {
                         SocketStep::Read(Ok(message))
                             if (!input.edges.is_empty() || deferred.as_ref().is_some_and(|pending| peer.matches_repress(pending)))
@@ -1459,6 +1467,8 @@ struct Peer {
     instance: Option<String>,
     attachment: Attachment,
     mode: String,
+    delivery: Option<Attempt>,
+    last_output_id: u64,
     lease: Option<Lease>,
     capture: Option<Capture>,
     voice_media: Option<VoiceMediaPreparation>,
@@ -1946,6 +1956,7 @@ impl Peer {
     fn can_offer_fallback(&self) -> bool {
         !self.closed
             && !self.socket.observes_only()
+            && self.delivery.is_none()
             && self.lease.is_none()
             && self.capture.is_none()
             && !self.attachment.has_output()
@@ -1957,23 +1968,30 @@ impl Peer {
         press: Press,
         pcm: &[i16],
         committed: CommittedRadioContext,
-    ) {
-        if !self.can_offer_fallback()
+    ) -> bool {
+        if pcm.is_empty()
+            || pcm.len() > MAX_UTTERANCE_SAMPLES
+            || !self.can_offer_fallback()
             || epochs.faulted(press.edge)
             || committed.access() == RadioAccess::Withdrawn
             || !self.attachment.press(press.clone())
         {
-            return;
+            return false;
         }
         if !self.attachment.pending_admission() {
             self.attachment.cancel(&press);
-            return;
+            return false;
         }
         let Some((operation, utterance)) = self.attachment.pending_identity() else {
-            return;
+            return false;
         };
         self.attachment.capture(&press, pcm);
         self.attachment.release(&press);
+        self.delivery = Some(Attempt::new(
+            operation.clone(),
+            utterance,
+            tokio::time::Instant::now(),
+        ));
         self.lease = Some(Lease {
             operation,
             utterance,
@@ -1981,6 +1999,7 @@ impl Peer {
             last_press: press,
             radio: Some(committed),
         });
+        true
     }
 
     fn can_begin(&self) -> bool {
@@ -2182,6 +2201,8 @@ impl Peer {
             instance,
             attachment: Attachment::after_handshake(generation),
             mode,
+            delivery: None,
+            last_output_id: 0,
             lease: None,
             capture: None,
             voice_media: None,
@@ -2606,6 +2627,13 @@ impl Peer {
         }
     }
 
+    fn before_socket_step(&mut self, ctx: &PttEventLoopContext, step: &SocketStep) {
+        // An already observed socket failure precedes any newly due wait cue.
+        if matches!(step, SocketStep::Read(Ok(_)) | SocketStep::Write(Ok(()))) {
+            self.present_delivery(ctx);
+        }
+    }
+
     async fn apply_with_retry(
         &mut self,
         handler: &PttHandler,
@@ -2984,16 +3012,34 @@ impl Peer {
         if self.socket.observes_only() {
             return validate_server(message).map_err(io::Error::other);
         }
+        // A held grant may have crossed the deadline while waiting for
+        // another input edge or the launch guard. Discard before reply()
+        // can turn the buffered speech into outgoing frames.
+        if self.attachment.is_pending_grant(message)
+            && self
+                .delivery
+                .as_mut()
+                .is_some_and(|a| a.expire_grant(tokio::time::Instant::now()))
+        {
+            if let Some(lease) = &self.lease {
+                self.attachment.cancel(&lease.last_press);
+            }
+        }
+        self.observe_first_audio(message);
         let previous = self.attachment.operation().map(str::to_owned);
         let pending_at_output_abort =
             message["type"] == "output_abort" && self.attachment.pending_identity().is_some();
         self.attachment
             .receive(self.sink.as_ref(), self.attachment.generation(), message)
             .map_err(io::Error::other)?;
+        if let Some(attempt) = &mut self.delivery {
+            attempt.received(message, false, tokio::time::Instant::now());
+        }
         self.remember_first_status(message);
         #[cfg(windows)]
         self.trace_received(message);
         if previous.as_deref() != self.attachment.operation() {
+            self.last_output_id = 0;
             // Presses already accepted by the physical handler remain
             // attached to the previous gate, even if still queued.
             self.operation_floor = handler.latest_direct_epoch();
@@ -3063,7 +3109,12 @@ impl Peer {
             Some(limit) => &remaining[..limit.min(remaining.len())],
             None => remaining,
         };
-        let write = || self.socket.try_write_tcp(remaining);
+        let write = || {
+            if let Some(attempt) = self.delivery.as_ref().filter(|_| lease.is_some()) {
+                attempt.check_send_deadline()?;
+            }
+            self.socket.try_write_tcp(remaining)
+        };
         let result = publish_voice_write(handler, admission, lease, write)?;
         let offset = match result {
             Some(Ok(0)) => return Err(io::ErrorKind::WriteZero.into()),
@@ -3076,6 +3127,9 @@ impl Peer {
                 return Ok(());
             }
         };
+        if let Some(attempt) = &mut self.delivery {
+            attempt.written(frame, offset == bytes.len(), tokio::time::Instant::now());
+        }
         if offset == bytes.len() {
             self.attachment.acknowledge_write();
             self.partial = None;
@@ -3134,6 +3188,7 @@ impl Peer {
             ));
         }
         let (_, write) = self.protected_write.as_mut().expect("protected Rio write");
+        let before = write.submitted_bytes();
         let guarded_voice = selection.is_some() || readiness.is_some();
         let step = if guarded_voice {
             // The route, desktop admission and producer guards are acquired
@@ -3146,8 +3201,19 @@ impl Peer {
                 })
             })
         } else {
-            publish_voice_write(handler, admission, lease, || socket.try_step(write))?
+            publish_voice_write(handler, admission, lease, || {
+                if let Some(attempt) = self.delivery.as_ref().filter(|_| lease.is_some()) {
+                    attempt.check_send_deadline()?;
+                }
+                socket.try_step(write)
+            })?
         };
+        let complete = matches!(step, Some(Ok(FrameStep::Submitted)));
+        if complete || write.submitted_bytes() > before {
+            if let Some(attempt) = &mut self.delivery {
+                attempt.written(frame, complete, tokio::time::Instant::now());
+            }
+        }
         if guarded_voice && step.is_none() {
             let reason = "Local voice devices or selection changed before admission";
             if let Some(id) = selection {
@@ -3256,6 +3322,9 @@ impl Peer {
 
     fn close(&mut self) {
         if !self.closed {
+            if let Some(attempt) = &mut self.delivery {
+                attempt.cancel_tone();
+            }
             self.closed = true;
             if let Some(socket) = self.socket.protected() {
                 socket.abort();
