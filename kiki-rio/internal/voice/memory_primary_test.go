@@ -397,6 +397,7 @@ func TestMemoryIncompleteSearch(t *testing.T) {
 func TestMemoryIndependentPartialTurn(t *testing.T) {
 	for _, scenario := range []string{"offline", "store changed"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
 			p := primaryFixture(t)
 			r := memoryFixture(t, p, memoryStation(t, "green", "green bench"))
 			r.Limits.Millis = 60000
@@ -1178,6 +1179,7 @@ func TestMemoryPrimarySync(t *testing.T) {
 func TestMemoryPrimaryRecovery(t *testing.T) {
 	for _, forget := range []bool{false, true} {
 		t.Run(map[bool]string{true: "forget", false: "correct"}[forget], func(t *testing.T) {
+			t.Parallel()
 			p := primaryFixture(t)
 			p.Permission = "read_write"
 			secondary := memoryStation(t, "other", "safe")

@@ -110,7 +110,8 @@ func newAgent(t *testing.T) *agentHarness {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
-	p, remote := changeRepositories(t)
+	// Initialize after clearing host settings. The shared Memory seed can include user templates.
+	p, remote := freshChangeRepositories(t)
 	t.Setenv("KIKI_RIO_MEMORY_SOURCES", memoryConfig(t, p))
 	h := &agentHarness{t: t, primary: p.Root, remote: remote, profile: profile}
 	h.budget.Store(48)
