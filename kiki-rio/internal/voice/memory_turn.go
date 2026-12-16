@@ -509,7 +509,7 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 	if e.call.Name == "memory_change" {
 		t.saveSequence = seq
 	}
-	outputID := "rio-memory-" + dcsTurnSequenceID(g.token, seq)
+	outputID := "rio-memory-" + dcsTurnSequenceID(g.token, uint16(seq))
 
 	g.memoryContext = t.scope
 	s.operation.memoryContext = t.scope
@@ -576,7 +576,7 @@ func (s *voiceService) expireMemoryActivity() {
 	}
 }
 
-func memorySequence(seq uint8) string { return strconv.Itoa(int(seq)) }
+func memorySequence(seq uint16) string { return strconv.Itoa(int(seq)) }
 
 func (s *voiceService) rememberMemoryItem(g *generation, id string) {
 	scope := g.memoryContext

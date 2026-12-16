@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -190,6 +191,17 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 			grok, held := strings.HasPrefix(mode, "Grok"), mode == "held"
 			blockedEdit := strings.HasSuffix(mode, "blocked-edit")
 			r, remote := changeFixture(t)
+			if blockedEdit {
+				// Fill the supported lookup budget before the verified edit. The change
+				// result uses sequence 255, so the separate answer must reach 256.
+				limits := r.Limits
+				limits.Calls, limits.Output, limits.Millis = 254, maxLine/2, 30000
+				raw, err := json.Marshal(object{"sources": r.Sources, "limits": limits})
+				if err != nil {
+					t.Fatal(err)
+				}
+				memoryWrite(t, r.config, string(raw))
+			}
 			t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.config)
 			var f *realtimeFixture
 			if grok {
@@ -269,6 +281,12 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 			if blockedEdit {
 				propose("search", "memory_search", `{"query":"bench","intent":"correct"}`)
 				_, offer := continuation()
+				for i := 0; i < 251; i++ {
+					id := "list-" + strconv.Itoa(i)
+					start(id, offer)
+					propose(id, "memory_list", "{}")
+					_, offer = continuation()
+				}
 				start("read", offer)
 				propose("read", "memory_read", `{"match":1}`)
 				citation, offer := continuation()

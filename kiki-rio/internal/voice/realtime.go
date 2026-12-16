@@ -109,7 +109,7 @@ type realtimeCreate struct {
 	dcsFirst                      bool
 	followup                      bool
 	readFollowup                  bool
-	sequence                      uint8
+	sequence                      uint16 // 254 Memory calls plus the initial response and one authorized read
 	endTool                       bool
 	clockTool                     bool
 	clockResult                   bool
@@ -226,7 +226,7 @@ func (c realtimeCreate) matchesReadSequence(metadata map[string]string) bool {
 	return metadata["dcs_read_sequence"] == strconv.Itoa(int(c.sequence))
 }
 
-func dcsTurnSequenceID(token uint64, sequence uint8) string {
+func dcsTurnSequenceID(token uint64, sequence uint16) string {
 	id := strconv.FormatUint(token, 10)
 	if sequence > 1 {
 		id += "-" + strconv.Itoa(int(sequence))
@@ -302,21 +302,21 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		create.clockResult = true
 		create.sequence = 2
 		if a.saveSequence != 0 {
-			create.sequence = a.saveSequence + 1
+			create.sequence = uint16(a.saveSequence) + 1
 		}
 	}
 	if a.rioResult != nil {
 		create.rioResult = true
 		create.sequence = 2
 		if a.saveSequence != 0 && a.memory == nil {
-			create.sequence = a.saveSequence + 1
+			create.sequence = uint16(a.saveSequence) + 1
 		}
 		if a.memory != nil {
 			// Resume the original General turn at sequence 1. The foreground
 			// tool result still owns sequence 2.
 			create.memoryFollowup = a.memorySequence != 1
 			create.dcsFirst = route != nil && !create.memoryFollowup
-			create.sequence = a.memorySequence
+			create.sequence = uint16(a.memorySequence)
 			create.readFollowup = create.memoryFollowup && a.memoryEnabled
 		}
 	}
@@ -324,12 +324,12 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if create.followup && route != nil {
 		resultScope = route.resultScope(*a.tool)
 		if resultScope != unscopedResult {
-			create.sequence = a.dcsResultSequence
+			create.sequence = uint16(a.dcsResultSequence)
 			if a.saveSequence != 0 {
 				// Lookup-backed edits can consume several responses before the read.
-				create.sequence = a.saveSequence + 1
+				create.sequence = uint16(a.saveSequence) + 1
 			}
-			create.readFollowup = a.saveSequence == 0 && route.canContinue(a.toolResult, create.sequence)
+			create.readFollowup = a.saveSequence == 0 && route.canContinue(a.toolResult, a.dcsResultSequence)
 		}
 	}
 	switch a.kind {
@@ -1160,7 +1160,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 	var token uint64
 	var response string
 	var isFollowup bool
-	var activeSequence uint8
+	var activeSequence uint16
 	var endAssistantItems map[string]struct{}
 	var clockTerminalAccepted bool
 	var settlement realtimeDCSSettlement
