@@ -126,12 +126,10 @@ can follow later. None of these voice paths establishes a general text UI.
 
 ### Activity defaults and input-specific observations
 
-The [shared DCS implementation](https://github.com/ryumiel/kiki/issues/1284)
-must supply the following first-request data without a tool round trip.
-The current display projection and single-recipient input cannot establish
-this guarantee. Use real shared PTT and inject synthetic text submission at
-the same completion point for verification. Dedicated Feedback submission
-does not exercise this path.
+The [shared DCS input path](../../kiki-rio/internal/voice/dcs_composition.go)
+copies observations at input completion without a tool round trip. Verify
+real shared PTT and inject synthetic text submission at the same completion
+point. Dedicated Feedback submission does not exercise this path.
 
 The Activity owner defines meanings and units in the
 [World Model definition](world-model-observations.md#register-a-definition).
@@ -176,11 +174,12 @@ Keep aircraft, power and WOW fixed. Use a fresh scope for a seat change.
 
 The owner separately maps the transmit route to a complete channel roster.
 Copy callsign and category pairs from that channel alone at completion.
-For channel 1 the fixture gives A (tower) and B (crew). Addressing B adds
-that designation alongside both candidates. Without explicit user evidence,
-omit the designation even for one candidate or a Core-filled recipient.
-Order, previous contact and channel 2's D never select a recipient.
-Candidates grant no transmission rights and cannot change routing.
+For channel 1 the fixture gives A (tower) and B (crew). Addressing B
+leaves both candidates in the request. The model uses the utterance and
+conversation to identify the addressee and asks the user when uncertain.
+A Core-filled recipient, a single candidate or list order cannot establish
+user selection. Channel 2's D stays out. Neither candidate evidence nor
+model inference grants transmission rights or changes routing.
 
 | Input evidence | First request |
 | --- | --- |
@@ -190,8 +189,8 @@ Candidates grant no transmission rights and cannot change routing.
 | Canceled input | Discard its copy, keep the World Model roster |
 
 Count serialized UTF-8 bytes including units, qualifications and escaping.
-Check each selection against Rio's context budget. Test exactly at the
-configured maximum and one byte over. Reject an oversized projection
+Check each selection against Rio's 8,192-byte budget for escaped input
+data and guidance. Test exactly at the configured maximum and one byte over. Reject an oversized projection
 as evidence of a complete answer. Replay a roster longer
 than four both within and beyond the applicable limits. Check the complete
 observation frame including LF against the [65,536-byte line limit](../../kiki-rio/internal/voice/wire.go)

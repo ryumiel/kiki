@@ -125,7 +125,16 @@ func route(v any) bool {
 		s, ok := m["recipient_class"].(string)
 		return ok && s != ""
 	}
-	if !fields(m, "ptt_channel", "") {
+	if index, indexed := m["radio_index"]; indexed {
+		if !fields(m, "ptt_channel radio_index", "recipient_class") || !integer(index, 0, 9007199254740990) {
+			return false
+		}
+		if class, exists := m["recipient_class"]; exists {
+			if name, ok := class.(string); !ok || name == "" {
+				return false
+			}
+		}
+	} else if !fields(m, "ptt_channel", "") {
 		return false
 	}
 	ch, ok := m["ptt_channel"].(map[string]any)

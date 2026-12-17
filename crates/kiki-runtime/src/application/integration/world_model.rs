@@ -45,6 +45,7 @@ impl Publisher {
     pub(super) fn register(frame: &mut Value, mission: &MissionRef) -> io::Result<Self> {
         frame["world_model"] = json!({
           "mission":mission.mission,"generation":mission.generation.to_string(),"player":mission.player_revision.to_string(),
+          "context":["aircraft","seat","power","wow"],"channel_roster":dcs::RADIO,
           "max_delta_hz":DCS_HZ,"fields":[{"name":"flight","children":[
             {"name":"altitude","kind":"number","unit":"ft","description":"Current altitude","targeted":false}
           ]},clock::definition(),

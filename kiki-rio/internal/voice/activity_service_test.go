@@ -231,10 +231,11 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	supervisedClock := stage == "mapped_local_supervised" || stage == "mapped_gap_supervised"
 	var grantRetired, armed atomic.Bool
 	writeDone := make(chan struct{}, 1)
+	observations := strings.HasPrefix(stage, "mapped_context")
 	mapped := strings.HasPrefix(stage, "mapped_")
 	grok := strings.HasSuffix(stage, "_grok")
 	local := strings.HasPrefix(stage, "mapped_local")
-	withSnapshot := local || stage == "mapped_unmapped" || stage == "mapped_uncertain_midnight"
+	withSnapshot := observations || local || stage == "mapped_unmapped" || stage == "mapped_uncertain_midnight"
 	observed := stage == "observed_core" || mapped
 	live := !mapped && observed && os.Getenv("KIKI_TEST_CORE_REPLAY_BINARY") != ""
 	supervisedReceipt := stage == "supervised_receipt"
@@ -441,6 +442,10 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	if mapped {
 		reg, snap := clockFixture(t)
 		snapshot = snap
+		if observations {
+			fixtures := sharedWireCases(t)
+			reg, snapshot = fixtures["world_definition"], fixtures["world_snapshot"]
+		}
 		if sample != nil {
 			replay.Clock = sample["direct"].(object)
 			snapshot["rows"] = sample["rows"]
@@ -542,7 +547,11 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 		p.read("activity_state")
 	}
 	pcm := testPCM(12, 9)
-	sendTurn(p, op, 6, 1, pcm)
+	if observations {
+		sendRadioTurn(t, p, op, publication, definition, pcm, strings.Contains(stage, "before"))
+	} else {
+		sendTurn(p, op, 6, 1, pcm)
+	}
 	var response object
 	if grok {
 		f.wsCommand("input_audio_buffer.append")
@@ -572,6 +581,10 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	}
 	if !grok {
 		response = f.wsCommand("response.create")["response"].(object)
+	}
+	if observations {
+		checkRadioRequest(t, response, strings.Contains(stage, "before"))
+		return
 	}
 	if stage == "registered_withdrawal" || stage == "registered_no_mission" {
 		instructions := response["instructions"].(string)

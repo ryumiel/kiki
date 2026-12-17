@@ -1508,7 +1508,13 @@ async fn guarded_integration_preserves_interruption_until_direct_admission() {
     pcm(&[]);
     let fallback = next(&mut peer).await;
     assert_ne!(fallback["request_id"], skipped_request);
-    assert_eq!(fallback["context"], json!({"recipient_class":"Jester"}));
+    let context = &fallback["context"];
+    assert_eq!(context["recipient_class"], "Jester");
+    assert_eq!(context["ptt_channel"]["channel"], "TX1");
+    assert_eq!(context["radio_index"], 0);
+    assert_eq!(context["ptt_channel"]["recipient"], "Jester");
+    assert_eq!(context["ptt_channel"]["radio_name"], "UHF");
+    assert_eq!(context.as_object().unwrap().len(), 3);
     assert_eq!(fallback["interruption"], json!({"kind":"none"}));
     send(
         &mut peer,
@@ -2193,7 +2199,13 @@ async fn guarded_integration_discards_playback_busy_fallback_even_if_authority_w
         if !playback_busy {
             let start = next(&mut peer).await;
             assert_eq!(start["type"], "utterance_start");
-            assert_eq!(start["context"], json!({"recipient_class":"Jester"}));
+            let context = &start["context"];
+            assert_eq!(context["recipient_class"], "Jester");
+            assert_eq!(context["ptt_channel"]["channel"], "TX1");
+            assert_eq!(context["radio_index"], 0);
+            assert_eq!(context["ptt_channel"]["recipient"], "Jester");
+            assert_eq!(context["ptt_channel"]["radio_name"], "UHF");
+            assert_eq!(context.as_object().unwrap().len(), 3);
             grant(&mut peer, A, &start).await;
             let mut samples = Vec::new();
             loop {

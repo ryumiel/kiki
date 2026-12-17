@@ -213,6 +213,32 @@
       "valid": false
     },
     {
+      "id": "radio_fallback",
+      "direction": "client",
+      "message": {
+        "type": "utterance_start",
+        "request_id": 4,
+        "operation_id": "0123456789abcdef0123456789abcdef",
+        "utterance_id": 1,
+        "interruption": {
+          "kind": "none"
+        },
+        "context": {
+          "ptt_channel": {
+            "channel": "TX1",
+            "radio_name": null,
+            "frequency_mhz": 251.125,
+            "recipient": null,
+            "recipient_type": "Radio",
+            "recipient_category": null
+          },
+          "recipient_class": "Tower",
+          "radio_index": 1
+        }
+      },
+      "valid": true
+    },
+    {
       "id": "idle_with_cursor",
       "direction": "server",
       "message": {

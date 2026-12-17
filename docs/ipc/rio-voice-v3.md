@@ -1405,8 +1405,16 @@ is unavailable, a matching alternate confirms membership on that channel.
 Membership on other channels remains unknown. Unknown coverage, a truncated source,
 an invalid label or a list beyond the 256-pair or frame budget invalidates
 the row. Only an observed radio list can prove channel removal. Reconnect
-replaces the baseline. These observations grant no tool access and do not
-change model requests.
+replaces the baseline. These observations grant no tool access.
+
+The optional `world_model.context` array selects unique normalized single
+string, number or boolean leaf IDs. The optional `channel_roster` names a
+targeted roster leaf. Reject unknown or unsuitable references at registration.
+The shared DCS publisher selects `aircraft`, `seat`, `power` and `wow`, with
+`radio.recipients` for radio input. When the tree defines aircraft, Rio
+omits its old display copy even if the observation is missing. An absent
+or empty selection adds no common data. Rio quotes descriptions, units
+and values, keeping field IDs and source proofs private.
 
 In the [shared replay](../../contracts/fixtures/rio-shared-conversation-v1.json),
 `world_delta` replaces channel 1's A and B with B and C while channel 2
@@ -1822,9 +1830,12 @@ late approval immediately.
 
 Either client may include optional channel or recipient context in
 `utterance_start`. Context applies to that utterance alone. Discard it when
-the input is aborted. Integration labels buffered fallback with its recipient
-class. When direct input or a provider reply is active, Rio rejects the
-fallback without interrupting either one.
+the input is aborted. Integration sends buffered fallback with
+`recipient_class`, the press-time `ptt_channel` and the resolved zero-based
+`radio_index`. The TX slot can differ from the physical array position.
+For Radio input only, add one to that index to select the roster target.
+A class alone cannot identify the channel. When direct input or a provider
+reply is active, Rio rejects the fallback without interrupting either one.
 
 When an open General conversation can admit a new utterance with interruption
 kind `none`, it accepts direct TX4/`SystemAgent` input and buffered radio
@@ -1839,13 +1850,12 @@ conveys no Core or DCS action authority.
 ### Input completion and scope
 
 For the [Activity defaults](../specs/interaction-model.md#activity-defaults-and-input-specific-observations)
-required by [#1284](https://github.com/ryumiel/kiki/issues/1284), keep the
-transmit route chosen at press, any explicit addressee evidence and any
-already resolved spatial referent. The current [start context](../../kiki-rio/internal/voice/wire.go)
-can carry a single recipient or a class. It cannot prove explicit selection
-from a filled recipient alone. Input needs a route that matches the observation
-and evidence of user designation when present. Never send the roster with
-the utterance.
+keep the transmit route chosen at press and any already resolved spatial
+referent. The [start context](../../kiki-rio/internal/voice/wire.go) carries
+no roster or separate designation. The model interprets the utterance
+and conversation and asks the user if the addressee remains unclear.
+A filled recipient can be automatic. Never use the inference to route
+or authorize a transmission.
 
 When Rio processes a nonempty PTT release or text submission, bind that input
 to its Activity and copy the latest valid observations already applied in

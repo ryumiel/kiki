@@ -1,0 +1,241 @@
+package voice
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
+)
+
+func TestActivityObservationProviders(t *testing.T) {
+	for _, stage := range []string{"mapped_context_before", "mapped_context_after", "mapped_context_before_grok", "mapped_context_after_grok"} {
+		t.Run(stage, func(t *testing.T) { testSelectedActivityTool(t, "current_mission_clock", stage) })
+	}
+}
+
+func radioInput() object {
+	return object{"recipient_class": "Tower", "radio_index": float64(0), "ptt_channel": object{
+		"channel": "TX2", "frequency_mhz": 251.0, "radio_name": "UHF",
+		"recipient": "Automatic", "recipient_type": "Radio", "recipient_category": "Tower",
+	}}
+}
+
+func observationDelta(t *testing.T) object {
+	delta := sharedWireCases(t)["world_delta"]
+	delta["rows"] = append(delta["rows"].([]any),
+		[]any{"power", nil, false, 30., "panel1", false},
+		[]any{"wow", nil, true, 30., "panel1", false})
+	return delta
+}
+
+func sendRadioTurn(t *testing.T, p peer, op any, publication, definition object, pcm []byte, before bool) {
+	t.Helper()
+	p.send(object{"type": "utterance_start", "request_id": 6, "operation_id": op, "utterance_id": 1,
+		"interruption": object{"kind": "none"}, "context": radioInput()})
+	p.reply(6)
+	p.status(op, true, false)
+	sendInputFrame(p, op, 1, 0, pcm)
+	delta := observationDelta(t)
+	delta["definition_revision"] = definition["definition_revision"]
+	delta["provider_id"], delta["publication_id"] = publication["provider_id"], publication["publication_id"]
+	if before {
+		p.send(delta)
+	}
+	endInput(p, op, 7, 1, len(pcm)/2)
+	if !before {
+		p.send(delta)
+	}
+}
+
+func checkRadioRequest(t *testing.T, response object, before bool) {
+	t.Helper()
+	text := response["instructions"].(string)
+	checkObservation(t, text, before)
+	raw, _ := json.Marshal(response)
+	if len(raw) > maxLine || strings.Contains(text, "F-14B") || strings.Count(text, "Type1") != 1 {
+		t.Fatal(len(raw), text)
+	}
+}
+
+func checkObservation(t *testing.T, text string, updated bool) {
+	t.Helper()
+	want := []string{"Type1", "Observed seat index", "Automatic", "ask the user", "cannot authorize transmission",
+		`"candidates":[["A","tower"],["B","crew"]]`, `"Estimated power","unit":"unitless","value":true`, `"Weight on wheels","unit":"unitless","value":false`}
+	if updated {
+		want[5] = `"candidates":[["B","crew"],["C","tower"]]`
+		want[6] = `"Estimated power","unit":"unitless","value":false`
+		want[7] = `"Weight on wheels","unit":"unitless","value":true`
+	}
+	for _, value := range want {
+		if !strings.Contains(text, value) {
+			t.Fatalf("missing %q in %s", value, text)
+		}
+	}
+	for _, leak := range []string{"flight.altitude", "radio.recipients", "radio_index", "1200", "panel1", "destination.eta", "mission.elapsed_s", `["D",`} {
+		if strings.Contains(text, leak) {
+			t.Fatalf("leaked %q in %s", leak, text)
+		}
+	}
+}
+
+func TestSyntheticTextCompletion(t *testing.T) {
+	s, peer, relay := conditionFixture(t)
+	f := sharedWireCases(t)
+	d := worldmodel.Normalize(f["world_definition"]["world_model"])
+	relay.world = worldmodel.New(worldmodel.Scope{}, d)
+	complete := func(routing object) string {
+		// Inject a text submission at the same completion boundary as the PTT commit.
+		in := &inputLease{origin: peer, routing: routing, sharedFlightStart: s.selectedFlightBinding(), activityRevision: s.activities.selection.Revision}
+		turn := s.composeVoiceTurn(in)
+		defer turn.retire()
+		return turn.catalog.instructions
+	}
+	if text := complete(nil); strings.Contains(text, "observations") {
+		t.Fatal(text)
+	}
+	if relay.world.Apply(f["world_snapshot"]) {
+		t.Fatal("snapshot rejected")
+	}
+	first := complete(radioInput())
+	if relay.world.Apply(observationDelta(t)) {
+		t.Fatal("delta rejected")
+	}
+	checkObservation(t, first, false)
+	checkObservation(t, complete(radioInput()), true)
+	if text := complete(nil); strings.Contains(text, "Automatic") || strings.Contains(text, "candidates") || len(relay.state.pending) != 0 {
+		t.Fatal(text)
+	}
+	in := &inputLease{origin: peer, routing: radioInput(), sharedFlightStart: s.selectedFlightBinding()}
+	relay.scope = "replacement seat"
+	changed := s.composeVoiceTurn(in)
+	defer changed.retire()
+	if changed.catalog.observations || strings.Contains(changed.catalog.instructions, "Automatic") {
+		t.Fatal("old input crossed the seat change")
+	}
+	relay.world.Retire()
+	relay.world = worldmodel.New(worldmodel.Scope{}, d)
+	if text := complete(nil); strings.Contains(text, "Type1") {
+		t.Fatal(text)
+	}
+	relay.definition.id = "other"
+	relay.world.Apply(f["world_snapshot"])
+	if text := complete(radioInput()); strings.Contains(text, "Type1") || strings.Contains(text, "Automatic") {
+		t.Fatal("reused DCS input in another activity", text)
+	}
+}
+
+func TestActivitySelectionAndCoverage(t *testing.T) {
+	f := sharedWireCases(t)
+	raw := f["world_definition"]["world_model"].(object)
+	for _, bad := range []any{nil, []any{"flight.speed"}, []any{"aircraft", "aircraft"}, []any{"radio.recipients"}, []any{"mission.elapsed_s"}} {
+		raw["context"] = bad
+		if worldmodel.Normalize(raw) != nil {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+	delete(raw, "context")
+	for _, id := range []any{"flight.speed", "flight.altitude", nil} {
+		raw["channel_roster"] = id
+		if worldmodel.Normalize(raw) != nil {
+			t.Fatalf("bad roster %v", id)
+		}
+	}
+	delete(raw, "channel_roster")
+	replay := func() worldmodel.View {
+		t.Helper()
+		d := worldmodel.Normalize(raw)
+		if d == nil {
+			t.Fatal("invalid definition")
+		}
+		store := worldmodel.New(worldmodel.Scope{}, d)
+		if store.Apply(f["world_snapshot"]) {
+			t.Fatal("snapshot")
+		}
+		view, ok := store.Read(0)
+		if !ok {
+			t.Fatal("no cut")
+		}
+		return view
+	}
+	for _, selection := range []any{nil, []any{}} {
+		if selection != nil {
+			raw["context"] = selection
+		}
+		view := replay()
+		if observationText(view, nil) != "" || strings.Contains(observationText(view, radioInput()), `"candidates":`) {
+			t.Fatal("undeclared data")
+		}
+	}
+	raw["context"] = []any{"flight.altitude", "power"}
+	raw["channel_roster"] = "radio.recipients"
+	view := replay()
+	text := observationText(view, nil)
+	if !strings.Contains(text, `"unit":"ft","value":1200`) || strings.Contains(text, "Type1") || !strings.Contains(text, "Estimated power") {
+		t.Fatal(text)
+	}
+	view.Rows[worldmodel.Key{Field: "flight.altitude"}] = worldmodel.Sample{Value: "null"}
+	if text := observationText(view, nil); strings.Contains(text, "altitude") || !strings.Contains(text, "Estimated power") {
+		t.Fatal(text)
+	}
+	key := worldmodel.Key{Field: "radio.recipients", Target: "1"}
+	view.Rows[key] = worldmodel.Sample{Value: `[["Automatic","Tower"]]`}
+	routing := radioInput()
+	before, _ := json.Marshal(routing)
+	text = observationText(view, routing)
+	after, _ := json.Marshal(routing)
+	if string(before) != string(after) || !strings.Contains(text, "Neither it nor a single candidate proves user selection") ||
+		!strings.Contains(text, `"candidates":[["Automatic","Tower"]]`) || !strings.Contains(text, "ask the user") {
+		t.Fatal(text)
+	}
+	for _, roster := range []string{"null", "[]", `[["A","crew"]]`, `[["B","crew"],["A","crew"]]`, `[["A","crew"],["B","crew"],["C","crew"],["E","crew"],["F","crew"]]`} {
+		view.Rows[key] = worldmodel.Sample{Value: roster}
+		routing := radioInput()
+		routing["ptt_channel"].(object)["recipient"] = nil
+		text := observationText(view, routing)
+		if (roster == "null") == strings.Contains(text, `"candidates":`) || roster != "null" && !strings.Contains(text, roster) || !strings.Contains(text, "ask the user") {
+			t.Fatal(text)
+		}
+	}
+	for _, routing := range []object{nil, {"recipient_class": "crew"}, {"ptt_channel": radioInput()["ptt_channel"]}} {
+		if strings.Contains(observationText(view, routing), `"candidates":`) {
+			t.Fatal("guessed an unconfirmed channel")
+		}
+	}
+}
+
+func TestObservationBudget(t *testing.T) {
+	data := object{"value": "좌석\n\""}
+	base, _ := boundedObservation("", data)
+	escaped, _ := json.Marshal(base)
+	padding := strings.Repeat("x", observationBudget-len(escaped)+2)
+	if _, ok := boundedObservation(padding, data); !ok {
+		t.Fatal("rejected maximum")
+	}
+	if _, ok := boundedObservation(padding+"x", data); ok {
+		t.Fatal("accepted excess byte")
+	}
+	f := sharedWireCases(t)
+	d := worldmodel.Normalize(f["world_definition"]["world_model"])
+	store := worldmodel.New(worldmodel.Scope{}, d)
+	snap := f["world_snapshot"]
+	for _, row := range snap["rows"].([]any) {
+		r := row.([]any)
+		if r[0] == d.ChannelRoster && r[1] == "1" {
+			pairs := make([]any, 100)
+			for i := range pairs {
+				pairs[i] = []any{strings.Repeat("가", 40), "crew"}
+			}
+			r[2] = pairs
+		}
+	}
+	wire, _ := json.Marshal(snap)
+	if len(wire)+1 > maxLine || store.Apply(snap) {
+		t.Fatal("invalid frame")
+	}
+	view, _ := store.Read(0)
+	text := observationText(view, radioInput())
+	if !strings.Contains(text, "size limit") || strings.Contains(text, "가") || !strings.Contains(text, "Type1") {
+		t.Fatal(text)
+	}
+}

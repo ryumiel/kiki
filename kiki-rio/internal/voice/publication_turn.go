@@ -19,6 +19,7 @@ import (
 type publicationTurn struct {
 	generalActivity    bool
 	contextAvailable   bool
+	observations       bool
 	allowConditions    bool
 	moduleOwnsNotes    bool
 	revision           uint64

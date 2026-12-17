@@ -2904,6 +2904,9 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	if dcs != nil && dcs.catalog != nil {
 		g.activityBound = true
 		g.activityRevision, g.activityCore, g.activityPublication = dcs.catalog.revision, dcs.catalog.core, dcs.catalog.publication
+		if dcs.catalog.observations {
+			g.coreRelaySpeech = coreRelayReadSpeech{relay: g.activityCore, publication: g.activityPublication}
+		}
 	}
 	g.dcs = dcs
 	g.memory = in.memory

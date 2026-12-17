@@ -326,6 +326,11 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			if c.world != nil {
 				scope := worldmodel.Scope{Provider: relay.state.provider, Instance: relay.state.current.instance, Activity: relay.definition.id, Context: relay.scope, Revision: relay.definition.revision, Publication: id}
 				relay.world = worldmodel.New(scope, c.world)
+				// A missing default or sample must not fall back to the display label.
+				if _, defined := c.world.Fields["aircraft"]; activity == "dcs" && defined {
+					relay.context = maps.Clone(relay.context)
+					delete(relay.context, "aircraft")
+				}
 				if s.config.mapMissionClock != nil {
 					relay.clockMapping = s.config.mapMissionClock(scope)
 				}
@@ -416,6 +421,12 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 
 func (s *voiceService) retireCoreRelayReadSpeech(relay *attachedCoreRelay, publication uint64) {
 	if publication != 0 {
+		if in := s.input; in != nil && in.dcs != nil && in.dcs.catalog != nil {
+			c := in.dcs.catalog
+			if c.observations && c.core == relay && c.publication == publication {
+				s.retireInput(in.origin, true)
+			}
+		}
 		s.retirePublishedReadSpeech(coreRelayReadSpeech{relay: relay, publication: publication})
 	}
 }

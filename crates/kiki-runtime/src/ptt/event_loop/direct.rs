@@ -966,7 +966,11 @@ async fn run_selected(
                                 edge: released.capture.tagged.epoch,
                                 generation,
                                 operation,
-                                context: json!({"recipient_class":class.to_string()}),
+                                context: json!({
+                                    "recipient_class":class.to_string(),
+                                    "ptt_channel":released.channel,
+                                    "radio_index":released.committed.radio().radio_index,
+                                }),
                             };
                             peer.offer_fallback(&input.epochs, press, &released.capture.pcm, released.committed)
                         }
@@ -1325,6 +1329,7 @@ struct RadioCapture {
     route: Option<(u64, String)>,
     slot: PttTxSlot,
     control: String,
+    channel: crate::ptt::channel::PttChannelContext,
     fallback_class: Option<RecipientClass>,
     release_requested: bool,
     committed: CommittedRadioContext,
@@ -1400,6 +1405,7 @@ async fn begin_tagged_radio(
     }
     let radio = edge.radio.take()?;
     let committed = radio.committed.clone()?;
+    let channel = radio.bridge_context.clone();
     state.tagged_radio = Some(radio);
     state.partial_epoch = Some((epochs.clone(), edge.id));
     dispatch_event(ctx, dispatcher, PttEvent::Pressed(edge.slot), state, None).await;
@@ -1428,6 +1434,7 @@ async fn begin_tagged_radio(
         route,
         slot: edge.slot,
         control: edge.control(),
+        channel,
         fallback_class: None,
         release_requested: false,
         committed,

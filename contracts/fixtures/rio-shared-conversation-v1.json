@@ -630,6 +630,8 @@
           "generation": "7",
           "player": "1",
           "max_delta_hz": 10,
+          "context": ["aircraft", "seat", "power", "wow"],
+          "channel_roster": "radio.recipients",
           "fields": [
             {
               "name": "aircraft",

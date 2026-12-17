@@ -2777,6 +2777,13 @@
     "world_model": {
       "type": "object",
       "properties": {
+        "context": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/world_label" },
+          "uniqueItems": true,
+          "maxItems": 128
+        },
+        "channel_roster": { "$ref": "#/definitions/world_label" },
         "mission": {
           "$ref": "#/definitions/world_label"
         },
