@@ -163,6 +163,8 @@ pub(crate) struct Attachment {
     assigned_start_operation: Option<String>,
     ending: bool,
     outgoing: Vec<Value>,
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    prepared_end: Option<u64>,
     output: Option<Output>,
     interruption: Option<Interruption>,
     retired: std::collections::HashSet<(String, u32)>,
@@ -253,6 +255,8 @@ impl Attachment {
             assigned_start_operation: None,
             ending: false,
             outgoing: Vec::new(),
+            #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+            prepared_end: None,
             output: None,
             interruption: None,
             retired: std::collections::HashSet::new(),
@@ -813,13 +817,36 @@ impl Attachment {
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn can_queue_core_relay(&self) -> bool {
-        self.queued_core_relay_frames() < 16
+        // Keep room for a validity stamp and a Delta in front of an end.
+        let count = self.queued_core_relay_frames();
+        count < 16 && (count < 14 || !self.awaiting_completion())
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    fn awaiting_completion(&self) -> bool {
+        self.outgoing.iter().any(|f| self.needs_completion(f))
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn needs_completion(&self, frame: &Value) -> bool {
+        frame["type"] == "utterance_end"
+            && frame["final_samples"].as_u64().is_some_and(|n| n > 0)
+            && frame["request_id"].as_u64() != self.prepared_end
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn prepare_completion(&mut self, frames: Vec<Value>) {
+        let end = &self.outgoing[0];
+        debug_assert!(self.needs_completion(end));
+        debug_assert!(frames.len() <= 2);
+        self.prepared_end = end["request_id"].as_u64();
+        self.outgoing.splice(..0, frames);
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn can_queue_core_observation(&self) -> bool {
         // Reserve space for results and publication control during a data burst.
-        self.queued_core_relay_frames() < 8
+        self.queued_core_relay_frames() < 8 && !self.awaiting_completion()
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
@@ -1015,6 +1042,45 @@ mod admission_tests {
                 .collect::<Vec<_>>(),
             ["input_audio", "utterance_end"]
         );
+    }
+
+    #[test]
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    fn world_model_completion_reserves_space_and_retries_once() {
+        let mut a = open();
+        for (edge, count) in [(1, 1), (2, 1), (3, 0)] {
+            let mut p = press("one");
+            p.edge = edge;
+            assert!(a.press(p.clone()));
+            let start = a.pop_outgoing().unwrap();
+            a.reply(start["request_id"].as_u64().unwrap() as u32, true);
+            a.capture(&p, &vec![1; count]);
+            a.release(&p);
+            if count == 0 {
+                assert!(!a.needs_completion(a.outgoing_front().unwrap()));
+                break;
+            }
+            assert_eq!(a.pop_outgoing().unwrap()["type"], "input_audio");
+            assert!(a.needs_completion(a.outgoing_front().unwrap()));
+            assert!(!a.can_queue_core_observation());
+            for id in 0..14 {
+                assert!(a.queue_core_relay(json!({"type":"core_relay_result","id":id})));
+            }
+            assert!(!a.can_queue_core_relay());
+            a.prepare_completion(vec![
+                json!({"type":"core_relay_observation_validity"}),
+                json!({"type":"world_delta"}),
+            ]);
+            assert_eq!(a.queued_core_relay_frames(), 16);
+            assert_eq!(
+                a.pop_outgoing().unwrap()["type"],
+                "core_relay_observation_validity"
+            );
+            assert_eq!(a.pop_outgoing().unwrap()["type"], "world_delta");
+            assert!(!a.needs_completion(a.outgoing_front().unwrap()));
+            assert_eq!(a.pop_outgoing().unwrap()["type"], "utterance_end");
+            assert_eq!(a.take_outgoing().len(), 14);
+        }
     }
 
     #[test]

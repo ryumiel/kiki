@@ -1364,8 +1364,10 @@ The tree covers all declared singles and the full target set per targeted
 leaf. Each segment excludes dots. Flatten up to eight levels into at most
 128 fields. Require a finite positive `max_delta_hz`. DCS uses 10 Hz.
 Integration samples on the existing relay tick and flushes coalesced changes
-using monotonic time. The first Delta can follow a Snapshot immediately. Later Deltas wait
-for the preceding socket submission and its full interval. Runtime
+using monotonic time. The first Delta can follow a Snapshot immediately.
+Ordinary Deltas wait one full interval after the preceding successful Delta
+submission. The [input completion exception](#input-completion-and-scope)
+can shorten this interval. Runtime
 retirement drops unsent observations before flushing completed results.
 Rechecking an unchanged value and proof leaves its original time intact.
 
@@ -1618,8 +1620,9 @@ At a pause at elapsed 3600.8, an unseen 100 ms delay at rate 4 gives
 3601.2 versus 3600.8, a different displayed second within target.
 At rate 8 and 200 ms it gives 3602.4, a 1.6 s breach. Record zero calls
 if the earlier evidence qualified, one if the risk was already known.
-The 10 Hz Delta limit imposes a minimum 100 ms interval without bounding
-delivery delay. Timers evaluate their own evidence without calling this tool.
+The ordinary 10 Hz limit spaces Deltas by at least 100 ms. An input can
+bring a correction forward. Neither rule bounds delivery delay. Timers
+evaluate their own evidence without calling this tool.
 
 For each replay compare Core-only and mapped runs with the same provider,
 inputs and call times. Record first-request and tool-result bytes and
@@ -1847,6 +1850,19 @@ from a filled recipient alone. Input needs a route that matches the observation
 and evidence of user designation when present. Never send the roster with
 the utterance.
 
+On a connection that publishes the selected Core's observations, send pending
+changes before a valid nonempty PTT completion or text submission. Finish
+earlier writes first. Before starting the completion frame, sample the verified
+local model and send any changed validity stamp followed by the accumulated
+Delta, even within 100 ms of the last Delta. An unchanged model adds zero
+frames. A retry resumes the same frames. Start the next ordinary interval at
+successful Delta submission. Keep recovery Snapshots on the resync path.
+Never request a Snapshot or a Core read for each input.
+
+This order covers changes already observed by Core. It cannot establish
+the state of an unobserved simulator change or order independent device
+connections. Text submission uses a synthetic completion in the replay.
+
 When Rio processes a nonempty PTT release or text submission, bind that input
 to its Activity and copy the latest valid observations already applied in
 that scope. Use Rio processing order even for delayed inputs. Do not wait
@@ -1857,7 +1873,7 @@ through each sequence below, starting with estimated power off and channel
 | Order at Rio | First model request | Subsequent evidence |
 | --- | --- | --- |
 | Apply power on and B,C just before completion, then queue | Estimated on and B,C | An allowed read after power goes off returns the new estimate |
-| Complete, then apply the same changes before recognition or provider commit | Estimated off and A,B, even if the Delta has an earlier observation time | A new input on channel 1 gets estimated on and B,C |
+| Complete on another device, then apply the same changes before recognition or provider commit | Estimated off and A,B, even if the Delta has an earlier observation time | A new input on channel 1 gets estimated on and B,C |
 | Apply on, complete, apply off while queued | Estimated on and A,B | A fresh permitted read gives estimated off |
 
 Ordinary updates never rebuild that copy or continuously revise a one-shot

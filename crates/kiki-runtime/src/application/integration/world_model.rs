@@ -119,6 +119,12 @@ impl Publisher {
             self.snapshot = true;
         }
     }
+    pub(super) fn capture_observation(&mut self, current: &super::Observation) {
+        // Account for mapped clock rows before budgeting whole channel rosters.
+        self.capture_query(current.query_clock, &current.validity);
+        self.capture(current.lua, &current.conditions, &current.dcs);
+    }
+
     pub(super) fn capture(
         &mut self,
         lua: Option<kiki_api::world_model::LuaSamples>,
@@ -181,13 +187,32 @@ impl Publisher {
         }
     }
     pub(super) fn flush(&mut self, r: &PublicationRef, now: Instant) -> io::Result<Option<Value>> {
+        self.flush_changes(r, Some(now))
+    }
+
+    // Completion skips only the ordinary timer. Recovery still owns Snapshots
+    // and a queued Delta must have reached the socket before its successor.
+    #[cfg(any(
+        test,
+        all(any(windows, target_os = "macos"), feature = "audio-hardware")
+    ))]
+    pub(super) fn complete_input(&mut self, r: &PublicationRef) -> io::Result<Option<Value>> {
+        self.flush_changes(r, None)
+    }
+
+    fn flush_changes(
+        &mut self,
+        r: &PublicationRef,
+        tick: Option<Instant>,
+    ) -> io::Result<Option<Value>> {
         if self.pending_delta.is_some() {
             return Ok(None);
         }
         if !self.snapshot
             && self
                 .last_delta
-                .is_some_and(|last| now.duration_since(last) < self.interval)
+                .zip(tick)
+                .is_some_and(|(last, now)| now.duration_since(last) < self.interval)
         {
             return Ok(None);
         }
@@ -201,6 +226,9 @@ impl Publisher {
                 > 1024
         {
             self.snapshot = true;
+        }
+        if self.snapshot && tick.is_none() {
+            return Ok(None);
         }
         // A Snapshot cannot encode tombstones. Withdraw affected families
         // until the following paced Delta can attest deletion and return.
@@ -518,7 +546,9 @@ pub(super) fn replay(
             ..full
         },
     );
-    let delta = next(&mut relay);
+    // Synthetic text completion uses the same verified capture as PTT.
+    let delta = relay.complete_input().unwrap().pop().unwrap();
+    assert_eq!(delta["type"], "world_delta");
     send(delta.clone());
     relay.world_submitted(&delta);
 
@@ -527,13 +557,17 @@ pub(super) fn replay(
     radio("B", "C", "0");
     radio("B", "C", "252000000");
     let p = relay.world.as_mut().unwrap();
-    let tick = p.last_delta.unwrap() + p.interval;
+    let tick = p.last_delta.unwrap() + Duration::from_millis(50);
     {
         let m = world.try_read().unwrap();
         p.capture_dcs(&m.dcs_samples(), m.lua_samples().copied());
     }
-    let restored = p
+    assert!(p
         .flush(&super::reference(&delta).unwrap(), tick)
+        .unwrap()
+        .is_none());
+    let restored = p
+        .complete_input(&super::reference(&delta).unwrap())
         .unwrap()
         .unwrap();
     p.submitted(&restored, tick);
@@ -905,6 +939,46 @@ mod tests {
             assert_eq!(capture(4100, paused + 0.025, 0.5, 8.).unwrap()[0][3], 4100);
         }
     }
+    #[test]
+    fn world_model_input_completion_bypasses_only_the_interval() {
+        let mut p = Publisher::new("r".into(), Some(DCS_HZ)).unwrap();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let r = reference();
+        p.altitude(Some(1.), 0, "lua".into());
+        assert!(p.complete_input(&r).unwrap().is_none());
+        assert_eq!(
+            p.flush(&r, start).unwrap().unwrap()["type"],
+            "world_snapshot"
+        );
+        p.altitude(Some(2.), 1, "lua".into());
+        let first = p.flush(&r, at(1)).unwrap().unwrap();
+        p.altitude(Some(3.), 10, "lua".into());
+        assert!(p.complete_input(&r).unwrap().is_none());
+        p.submitted(&first, at(20));
+        for ms in [30, 50] {
+            p.altitude(Some(ms as f32), ms, "lua".into());
+            assert!(p.flush(&r, at(ms)).unwrap().is_none());
+            let delta = p.complete_input(&r).unwrap().unwrap();
+            assert_eq!(delta["type"], "world_delta");
+            assert_eq!(delta["rows"][0][3], ms);
+            assert_eq!(delta["base"].as_u64().unwrap() + 1, delta["version"]);
+            assert!(p.complete_input(&r).unwrap().is_none());
+            p.submitted(&delta, at(ms + 5));
+            assert!(p.complete_input(&r).unwrap().is_none());
+        }
+        p.altitude(Some(4.), 60, "lua".into());
+        assert!(p.flush(&r, at(154)).unwrap().is_none());
+        let next = p.flush(&r, at(155)).unwrap().unwrap();
+        p.submitted(&next, at(155));
+        p.resync(&r, &next);
+        assert!(p.complete_input(&r).unwrap().is_none());
+        assert_eq!(
+            p.flush(&r, at(156)).unwrap().unwrap()["type"],
+            "world_snapshot"
+        );
+    }
+
     #[test]
     fn world_model_waits_for_socket_submission() {
         for hz in [10., 5.] {

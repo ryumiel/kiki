@@ -962,6 +962,16 @@ impl ProtectedFramed {
         }
     }
 
+    pub(super) fn complete_input(&mut self) -> io::Result<Vec<Value>> {
+        if self.shared_cursor().is_none() {
+            return Ok(Vec::new());
+        }
+        match &mut self.core_relay {
+            Some(relay) => relay.complete_input(),
+            None => Ok(Vec::new()),
+        }
+    }
+
     pub(super) fn feedback_started(&mut self, frame: &Value) {
         if self.feedback.is_some() && frame["type"] == "utterance_start" {
             if let (Some(request), Some(op), Some(id)) = (
@@ -1427,7 +1437,6 @@ impl ProtectedFramed {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn shared_cursor(&self) -> Option<(&str, u64)> {
         self.shared.as_ref()?.cursor.ready()
     }

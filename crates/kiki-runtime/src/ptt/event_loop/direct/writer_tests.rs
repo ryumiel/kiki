@@ -760,6 +760,165 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
 }
 
 #[tokio::test]
+async fn world_model_completion_precedes_end_even_with_a_pending_delta() {
+    for old in [251., 252.] {
+        for tick in [false, true] {
+            replay_radio_completion(old, tick).await;
+        }
+    }
+}
+
+async fn replay_radio_completion(old: f64, tick: bool) {
+    use crate::protected_rio_transport::verified_core_relay::{
+        input_relay_fixture, ACTIVITY_FEATURE, FEATURE, NOTICE_FEATURE, RECORDS_FEATURE,
+        WORLD_FEATURE,
+    };
+    use kiki_api::world_model::{DcsSamples, RadioTxSlot, WorldModel};
+    let mut fixture = WriterFixture::connect().await;
+    let state = Arc::new(parking_lot::Mutex::new(IoState::default()));
+    let samples = Arc::new(parking_lot::Mutex::new(DcsSamples::default()));
+    let mut world = WorldModel::default();
+    world.context.active("run", Some("player"));
+    world.producer_context_enabled = true;
+    let mut panel = crate::ptt::event_loop::test_support::jester_radio_snapshot(1);
+    panel.radios_observed = true;
+    panel.roster_observed = true;
+    let mut observe = |name: &str, frequency, on| {
+        panel.radios[0].frequency_mhz = frequency;
+        let recipient = panel
+            .recipients
+            .get_mut("Jester")
+            .unwrap()
+            .get_mut(&1)
+            .unwrap();
+        recipient.callsign = name.into();
+        recipient.freq = Some(frequency);
+        world.update_from_panel(&panel, Some(1), std::time::Instant::now());
+        let mut dcs = world.dcs_samples();
+        dcs.power.value = Some(on);
+        dcs.wow.value = Some(on);
+        *samples.lock() = dcs;
+        world
+            .committed_radio_reader()
+            .get(RadioTxSlot::Tx1)
+            .unwrap()
+    };
+    observe("Initial", old, false);
+    fixture.peer.socket = PeerSocket::new_protected(Box::new(TlsFixture {
+        state: state.clone(),
+        max_queue: 127,
+        alpn: ProtectedRioAlpn::SharedConversation,
+    }));
+    let socket = fixture.peer.socket.protected().unwrap();
+    let source = samples.clone();
+    socket.bind_local_core(Arc::new(move || input_relay_fixture(source.clone())));
+    socket.confirm_core_relay(&json!({"optional_features":[FEATURE, ACTIVITY_FEATURE,
+        kiki_desktop_contracts::activity::MODULE_FEATURE, NOTICE_FEATURE, RECORDS_FEATURE, WORLD_FEATURE]})).unwrap();
+    socket.accept_shared(&json!({"type":"status"})).unwrap();
+    for kind in ["conversation_snapshot", "conversation_ready"] {
+        socket
+            .accept_shared(&json!({"type":kind,"conversation_id":OPERATION,"seq":"0"}))
+            .unwrap();
+    }
+    let drain = |fixture: &mut WriterFixture| {
+        for _ in 0..2048 {
+            if fixture.peer.attachment.outgoing_front().is_none() {
+                let bytes = std::mem::take(&mut state.lock().submitted);
+                return serde_json::Deserializer::from_slice(&bytes)
+                    .into_iter::<Value>()
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap();
+            }
+            fixture
+                .peer
+                .write_one(&fixture.handler, &fixture.admission)
+                .unwrap();
+        }
+        panic!("writer failed to drain");
+    };
+    fixture.peer.refresh_core_relay(&fixture.admission).unwrap();
+    let publication = drain(&mut fixture).pop().unwrap();
+    fixture
+        .peer
+        .socket
+        .protected()
+        .unwrap()
+        .receive_core_relay(
+            &json!({"type":"core_relay_publish_reply","request_id":publication["request_id"],
+            "result":"ok","provider_id":"core","publication_id":"1"}),
+        )
+        .unwrap();
+    fixture.peer.refresh_core_relay(&fixture.admission).unwrap();
+    assert_eq!(drain(&mut fixture)[0]["type"], "world_snapshot");
+
+    let stale = observe("Old", old, false);
+    fixture.peer.refresh_core_relay(&fixture.admission).unwrap();
+    // Start the earlier Delta. The deferred admission must
+    // preserve that prefix and place the new cut after its successful write.
+    state.lock().next_queue_limit = Some(7);
+    fixture
+        .peer
+        .write_one(&fixture.handler, &fixture.admission)
+        .unwrap();
+    let current = observe("Jester", 252., true);
+    assert_eq!(stale.access(), RadioAccess::Withdrawn);
+    assert_eq!(current.radio().frequency_mhz, Some(252.));
+    fixture
+        .handler
+        .on_joystick_button_down(&fixture.button)
+        .unwrap();
+    let edge = fixture.edges.recv().await.unwrap();
+    let press = Press {
+        control: edge.control(),
+        edge: edge.id,
+        generation: 1,
+        operation: OPERATION.into(),
+        context: json!({"recipient_class":"Jester"}),
+    };
+    assert!(fixture
+        .peer
+        .offer_fallback(&fixture.epochs, press, &[42; 480], current));
+    let prefix = drain(&mut fixture);
+    assert_eq!(prefix[0]["type"], "world_delta");
+    assert_eq!(prefix[1]["type"], "utterance_start");
+    fixture.delivery_reply(&prefix[1], "ok", "input_admitted");
+    if tick {
+        fixture.peer.refresh_core_relay(&fixture.admission).unwrap();
+    }
+    for _ in 0..32 {
+        if fixture.peer.attachment.outgoing_front().unwrap()["type"] != "input_audio" {
+            break;
+        }
+        fixture
+            .peer
+            .write_one(&fixture.handler, &fixture.admission)
+            .unwrap();
+    }
+    assert_eq!(
+        fixture.peer.attachment.outgoing_front().unwrap()["type"],
+        "utterance_end"
+    );
+    // The first attempt to queue the completion Delta makes no progress.
+    state.lock().queue_would_block = true;
+    let frames = drain(&mut fixture);
+    assert_eq!(
+        frames
+            .iter()
+            .map(|f| f["type"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["input_audio", "world_delta", "utterance_end"]
+    );
+    assert_eq!(frames[1]["base"], prefix[0]["version"]);
+    let rows = frames[1]["rows"].as_array().unwrap();
+    for field in ["power", "wow"] {
+        assert!(rows.iter().any(|row| row[0] == field && row[2] == true));
+    }
+    assert!(rows.iter().any(|row| row[0] == "radio.recipients"
+        && row[1] == "1"
+        && row[2] == json!([["Jester", "Jester"]])));
+}
+
+#[tokio::test]
 async fn device_clock_and_verified_core_replace_independently_on_one_peer() {
     use crate::protected_rio_transport::verified_core_relay::{relay_fixture, FEATURE};
     let fixture = WriterFixture::connect().await;

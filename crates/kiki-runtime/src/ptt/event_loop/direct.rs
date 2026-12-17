@@ -3153,6 +3153,35 @@ impl Peer {
     ) -> io::Result<()> {
         self.retire_replaced_protected_write()?;
         let socket = self.socket.protected().expect("protected Rio socket");
+        // All earlier writes, including any pending Delta, are submitted.
+        // Do this once, before the first byte of a valid end. This also covers
+        // a release whose final samples waited for the admission reply.
+        if let Some(end) = self
+            .attachment
+            .outgoing_front()
+            .filter(|f| self.attachment.needs_completion(f))
+        {
+            let lease = self
+                .lease
+                .as_ref()
+                .filter(|lease| lease.owns_frame(end))
+                .ok_or_else(|| io::Error::other("v3 completion lost its input lease"))?;
+            let result = publish_voice_write(handler, admission, Some(lease), || {
+                if let Some(attempt) = &self.delivery {
+                    attempt.check_send_deadline()?;
+                }
+                socket.complete_input()
+            })?;
+            match result {
+                Some(Ok(frames)) => self.attachment.prepare_completion(frames),
+                Some(Err(error)) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Some(Err(error)) => return Err(error),
+                None => {
+                    self.retire();
+                    return Ok(());
+                }
+            }
+        }
         let front = self.attachment.outgoing_front();
         let Some(frame) = front else { return Ok(()) };
         if frame["type"] == "activity_request" && !socket.activity_write_is_current(frame) {
