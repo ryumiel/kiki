@@ -298,17 +298,24 @@ func TestObservationFinalDelivery(t *testing.T) {
 		t.Run(model, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			src := memoryStation(t, guideRef.Source, "guide")
+			g := newGitRequests(t)
+			src := stationFiles(t, guideRef.Source, "guide")
+			gitDirectory(t, src)
 			grantInstructions(t, src, "dcs", guideRef)
-			r := memoryFixture(t, src)
+			r := g.openSources(memoryConfig(t, src), map[string]string{src.ID: noticePin})
+			g.instructionGuide(src.Root, noticePin, "guide")
 			refs := []instructionRef{guideRef}
-			if err := r.designate("dcs", refs); err != nil {
+			if err := r.DesignateFor("dcs", "dcs", refs); err != nil {
 				t.Fatal(err)
 			}
-			set, err := r.loadInstructions(ctx, "dcs", refs)
+			set, err := loadInstructions(r, ctx, "dcs", refs)
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Admission and final delivery each verify the pinned guide.
+			// Grok also verifies the session update when preparing a commit.
+			verifications := map[string]int{"openai": 4, "grok_setup": 5, "grok_commit": 6}
+			g.Expect(src.Root, verifications[model], "commit\n", "cat-file", "-t", noticePin)
 			client, remote := instructionSocket(t, ctx)
 			p := &realtimeProvider{conn: client, grok: model != "openai"}
 			action := func(id uint64, text string) providerAction {
