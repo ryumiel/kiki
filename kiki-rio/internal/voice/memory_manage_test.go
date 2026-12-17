@@ -157,11 +157,12 @@ func (f beforeRead) Read([]byte) (int, error) { f(); return 0, io.EOF }
 
 func TestMemoryPendingIndependentEdit(t *testing.T) {
 	t.Parallel()
+	station := stationCopies("notes", "original")
 	for _, kind := range []string{"symlink", "worktree"} {
 		for _, first := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/primaryFirst=%t", kind, first), func(t *testing.T) {
 				parallelGitTest(t)
-				a := memoryStation(t, "notes", "original")
+				a := station(t)
 				a.Kind, a.Permission = "git", "read_write"
 				head := memoryGit(t, a.Root, "rev-parse", "HEAD")
 				p := &memorySource{SourceRef: &sources.SourceRef{ID: "away", Kind: "primary", Branch: "main", Root: filepath.Join(t.TempDir(), "away"), Disabled: true}}
@@ -205,8 +206,9 @@ func TestMemoryPendingIndependentEdit(t *testing.T) {
 
 func TestMemoryPendingPolicy(t *testing.T) {
 	parallelGitTest(t)
+	station := stationCopies("a", "first")
 	for _, args := range [][]string{{"disable", "a"}, {"permission", "a", "read_only"}, {"remove", "a"}} {
-		a := memoryStation(t, "a", "first")
+		a := station(t)
 		a.Permission = "read_write"
 		name := memoryConfig(t, a)
 		pending := commandRegistration(t, name)

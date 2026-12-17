@@ -9,9 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-	"testing/fstest"
 	"testing/synctest"
 	"time"
 
@@ -19,26 +17,13 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// Share the initial commit but give every test a private checkout and
-// object store. Origin and template tests build their own fresh primary.
-var primarySeed struct {
-	once  sync.Once
-	files fstest.MapFS
-}
+var primaryStation = stationCopies("personal", "red bench")
 
 func primaryFixture(t *testing.T) *memorySource {
 	t.Helper()
-	primarySeed.once.Do(func() {
-		primarySeed.files = repositorySnapshot(t, os.DirFS(freshPrimaryFixture(t).Root))
-	})
-	if primarySeed.files == nil {
-		return freshPrimaryFixture(t)
-	}
-	root := t.TempDir()
-	if err := os.CopyFS(root, primarySeed.files); err != nil {
-		t.Fatal(err)
-	}
-	return &memorySource{SourceRef: &sources.SourceRef{ID: "personal", Root: root, Kind: "primary", Branch: "main"}}
+	p := primaryStation(t)
+	p.Kind = "primary"
+	return p
 }
 
 func freshPrimaryFixture(t *testing.T) *memorySource {
@@ -1089,7 +1074,7 @@ func TestMemoryPrimaryGuard(t *testing.T) {
 		linked := filepath.Join(t.TempDir(), "linked")
 		memorySeparateClone(t, p.Root, linked)
 		p.Root = linked
-		turn := primarySearch(t, memoryFixture(t, p), "bench", 1)
+		turn := initialGuideScope(t, memoryFixture(t, p))
 		other := primaryFixture(t)
 		memoryWrite(t, filepath.Join(linked, ".git"), "gitdir: "+filepath.ToSlash(filepath.Join(other.Root, ".git"))+"\n")
 		if turn.scope.reusable(turn.scope.registry.snapshot(t.Context(), "")) {
@@ -1300,12 +1285,13 @@ func initialGuideScope(t *testing.T, r *memoryRegistry) *memoryTurn {
 
 func TestMemoryPrimaryRecovery(t *testing.T) {
 	t.Parallel()
+	station := stationCopies("other", "safe bench")
 	for _, forget := range []bool{false, true} {
 		t.Run(map[bool]string{true: "forget", false: "correct"}[forget], func(t *testing.T) {
 			parallelGitTest(t)
 			p := primaryFixture(t)
 			p.Permission = "read_write"
-			secondary := memoryStation(t, "other", "safe bench")
+			secondary := station(t)
 			secondary.Permission = "read_write"
 			r := memoryFixture(t, p, secondary)
 			src := r.Sources[0]

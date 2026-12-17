@@ -776,15 +776,16 @@ func TestInstructionsResultAndSessionRetirement(t *testing.T) {
 }
 
 func TestInstructionsRevisionLostDuringCleanup(t *testing.T) {
+	station := stationCopies("station", "old-guide")
 	for _, kind := range []string{"response", "clock", "rio"} {
-		t.Run(kind, func(t *testing.T) { checkRevisionLostDuringCleanup(t, kind) })
+		t.Run(kind, func(t *testing.T) { checkRevisionLostDuringCleanup(t, kind, station) })
 	}
 }
 
-func checkRevisionLostDuringCleanup(t *testing.T, kind string) {
+func checkRevisionLostDuringCleanup(t *testing.T, kind string, station func(*testing.T) *memorySource) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	src := memoryStation(t, "station", "old-guide")
+	src := station(t)
 	grantInstructions(t, src, "", guideRef)
 	r := memoryFixture(t, src)
 	set, err := r.loadInstructions(ctx, "", []instructionRef{guideRef})

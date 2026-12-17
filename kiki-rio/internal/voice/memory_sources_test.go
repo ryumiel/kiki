@@ -10,8 +10,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
@@ -166,6 +168,28 @@ func memoryStation(t *testing.T, id, text string) *memorySource {
 	memoryGit(t, s.Root, "commit", "-qm", "station")
 	return s
 }
+
+// Copy only the initial Git files. Every caller gets a private checkout,
+// object store and registration, even when subtests run concurrently.
+func stationCopies(id, text string) func(*testing.T) *memorySource {
+	var once sync.Once
+	var files fstest.MapFS
+	return func(t *testing.T) *memorySource {
+		t.Helper()
+		once.Do(func() {
+			files = repositorySnapshot(t, os.DirFS(memoryStation(t, id, text).Root))
+		})
+		if files == nil {
+			return memoryStation(t, id, text)
+		}
+		root := t.TempDir()
+		if err := os.CopyFS(root, files); err != nil {
+			t.Fatal(err)
+		}
+		return &memorySource{SourceRef: &sources.SourceRef{ID: id, Root: root, Kind: "git", Branch: "main"}}
+	}
+}
+
 func stationFiles(t *testing.T, id, text string) *memorySource {
 	root := t.TempDir()
 	memoryWrite(t, filepath.Join(root, "guide.md"), "# Station\n\n## Lobby\n"+text+"\n")
@@ -1162,7 +1186,9 @@ func checkMemoryInstructions(t *testing.T, body object) {
 }
 
 func TestMemoryDuplicateCall(t *testing.T) {
-	r := memoryFixture(t, memoryStation(t, "green", "clock"))
+	green := primaryStation(t)
+	green.ID = "green"
+	r := memoryFixture(t, green)
 	f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) { c.fixtureMemory = r })
 	p := realPeer(t, f.ln)
 	op := beginOperation(p)
@@ -1196,9 +1222,10 @@ func TestMemoryDuplicateCall(t *testing.T) {
 
 func TestMemoryStaleMatchRequiresNewSearch(t *testing.T) {
 	parallelGitTest(t)
+	station := stationCopies("green", "green clock")
 	for _, stage := range []string{"worker", "writer"} {
 		t.Run(stage, func(t *testing.T) {
-			source := memoryStation(t, "green", "green clock")
+			source := station(t)
 			m := memoryFixture(t, source).lookup("")
 			ctx := t.Context()
 			var restore func()

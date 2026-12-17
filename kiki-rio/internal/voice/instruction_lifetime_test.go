@@ -1869,13 +1869,13 @@ func checkLateNoticeHistory(t *testing.T, order string) {
 }
 
 func TestInstructionsRenewBeforeRestore(t *testing.T) {
-	t.Run("owner_first", func(t *testing.T) { testRenewBeforeRestore(t, "owner_first") })
-	t.Run("registry_first", func(t *testing.T) { testRenewBeforeRestore(t, "registry_first") })
-	t.Run("after_restore", func(t *testing.T) { testRenewBeforeRestore(t, "after_restore") })
-	t.Run("citation_removed", func(t *testing.T) { testRenewBeforeRestore(t, "citation_removed") })
+	station := stationCopies("station", "guide")
+	for _, order := range []string{"owner_first", "registry_first", "after_restore", "citation_removed"} {
+		t.Run(order, func(t *testing.T) { testRenewBeforeRestore(t, order, station(t)) })
+	}
 }
-func testRenewBeforeRestore(t *testing.T, order string) {
-	src := memoryStation(t, "station", "guide")
+
+func testRenewBeforeRestore(t *testing.T, order string, src *memorySource) {
 	grantInstructions(t, src, "", guideRef)
 	refs := []instructionRef{guideRef}
 	regs := []*memorySource{src}

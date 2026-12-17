@@ -1380,9 +1380,9 @@ func TestFeedbackFormDuringPrimarySync(t *testing.T) {
 	}
 }
 
-func primaryTextPeer(t *testing.T, reg *memoryRegistry) peer {
+func primaryTextPeer(t *testing.T, path string) peer {
 	t.Helper()
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", path)
 	dir := t.TempDir()
 	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
 		c.feedbackDir = dir
@@ -1398,7 +1398,7 @@ func primaryTextSubmit(p peer, key string, id int) object {
 
 func TestFeedbackBoundReceiptDuringSync(t *testing.T) {
 	reg, _ := changeFixture(t)
-	p, key := primaryTextPeer(t, reg), newConversationID()
+	p, key := primaryTextPeer(t, reg.Path()), newConversationID()
 	if got := primaryTextSubmit(p, key, 2); got["result"] != changeCommitted {
 		t.Fatal(got)
 	}
@@ -1433,7 +1433,7 @@ func TestFeedbackBoundReceiptDuringSync(t *testing.T) {
 
 func TestFeedbackUnreadableJournal(t *testing.T) {
 	reg, _ := changeFixture(t)
-	p, key := primaryTextPeer(t, reg), newConversationID()
+	p, key := primaryTextPeer(t, reg.Path()), newConversationID()
 	src := reg.Sources[0]
 	path := filepath.Join(src.common, pendingName+".lock")
 	db, err := src.lockRecovery()
@@ -1671,15 +1671,23 @@ func TestFeedbackPrimaryRejected(t *testing.T) {
 }
 
 func checkRejectedPrimary(t *testing.T, mode string) {
-	reg, _ := changeFixture(t)
-	p, key := primaryTextPeer(t, reg), newConversationID()
-	root := reg.Sources[0].Root
+	var primary *memorySource
+	var path string
+	if mode == "dirty" {
+		primary, _ = changeRepositories(t)
+		path = memoryConfig(t, primary)
+	} else {
+		reg, _ := changeFixture(t)
+		primary, path = reg.Sources[0], reg.Path()
+	}
+	p, key := primaryTextPeer(t, path), newConversationID()
+	root := primary.Root
 	func() {
 		if mode == "dirty" {
 			memoryWrite(t, filepath.Join(root, "guide.md"), "operator edit")
 			defer memoryGit(t, root, "restore", "guide.md")
 		} else {
-			db, err := reg.Sources[0].lockRecovery()
+			db, err := primary.lockRecovery()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1702,9 +1710,9 @@ func checkRejectedPrimary(t *testing.T, mode string) {
 }
 
 func TestFeedbackPrimaryHistory(t *testing.T) {
-	reg, remote := changeFixture(t)
-	p, key := primaryTextPeer(t, reg), newConversationID()
-	root := reg.Sources[0].Root
+	primary, remote := changeRepositories(t)
+	p, key := primaryTextPeer(t, memoryConfig(t, primary)), newConversationID()
+	root := primary.Root
 	base := memoryGit(t, root, "rev-parse", "main")
 	if got := primaryTextSubmit(p, key, 2); got["result"] != changeCommitted {
 		t.Fatal(got)
