@@ -72,7 +72,7 @@ func publicationNamesDevice(pub *capabilityPublication, name string) bool {
 }
 
 func (s *voiceService) requestSavedRefresh(r *savedProgramRequest, baseline map[*voiceAttachment]*capabilityPublication) bool {
-	if !s.ownsAdmission(s.activeRequest, r.origin) || r.refreshUsed || !r.originCurrent(s) || s.refreshID >= maxID {
+	if r.refreshUsed || !r.originCurrent(s) || s.refreshID >= maxID {
 		return false
 	}
 	target := s.refreshDestination(r)
@@ -93,7 +93,7 @@ func (s *voiceService) requestSavedRefresh(r *savedProgramRequest, baseline map[
 	}
 	s.dropSavedRefresh()
 	s.refreshID++
-	f := &savedCatalogRefresh{owner: s.activeRequest, id: s.refreshID, provider: target, request: r, turn: s.nextToken}
+	f := &savedCatalogRefresh{owner: r.owner, id: s.refreshID, provider: target, request: r, turn: s.nextToken}
 	f.dispatch.delivery.Bind(f.owner.Request)
 	if target.enqueue(deliveryItem{refresh: f, message: object{"type": "saved_catalog_refresh", "request_id": f.id, "conversation_id": r.conversation}}) != nil {
 		return false

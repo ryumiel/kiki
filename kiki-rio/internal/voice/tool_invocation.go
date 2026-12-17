@@ -48,6 +48,9 @@ func (s *voiceService) admitRequest(token uint64, p *voiceAttachment) *voiceRequ
 func (s *voiceService) cancelRequest() {
 	if old := s.activeRequest; old != nil {
 		s.activeRequest = nil
+		if r := s.programRequest; r != nil && r.owner == old {
+			s.programRequest = nil
+		}
 		old.Cancel()
 	}
 }

@@ -997,6 +997,7 @@ func selectSavedProgram(choices []capabilitySelection, origin *voiceAttachment, 
 }
 
 type savedProgramRequest struct {
+	owner           *voiceRequest
 	baseAuthor      *baseAuthor
 	refreshUsed     bool
 	operation       *voiceOperation
@@ -1037,7 +1038,7 @@ type savedProgramClarification struct {
 }
 
 func (r *savedProgramRequest) originCurrent(s *voiceService) bool {
-	return (r.baseAuthor == nil || r.baseAuthor.active()) && s.operation == r.operation && s.current == r.origin && r.origin.epoch == r.epoch &&
+	return s.ownsAdmission(r.owner, r.origin) && (r.baseAuthor == nil || r.baseAuthor.active()) && s.operation == r.operation && s.current == r.origin && r.origin.epoch == r.epoch &&
 		s.shared.ID() == r.conversation && s.voiceRevision == r.revision &&
 		r.origin.programAccess() && !r.epoch.revoked.Load() &&
 		r.operation.programASR && time.Now().Before(r.expires)
@@ -1253,6 +1254,7 @@ func (s *voiceService) newSavedProgramRequest(p *voiceAttachment, text string, p
 	frozen := *proposal
 	frozen.inputs = maps.Clone(proposal.inputs)
 	return &savedProgramRequest{
+		owner:     s.activeRequest,
 		operation: s.operation, origin: p, epoch: p.epoch, conversation: s.shared.ID(), revision: s.voiceRevision,
 		proposal: frozen, requestText: text, inputs: frozen.inputs, expires: time.Now().Add(90 * time.Second),
 	}

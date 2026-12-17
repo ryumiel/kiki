@@ -176,7 +176,7 @@ type deliveryItem struct {
 	pcm              *deliveryPCM
 	completed        *deliveryState
 	abort            *deliveryState
-	abortAfterDone   bool // output_done can precede playback of a retired Core reading
+	abortAfterDone   bool // output_done can precede playback drain
 	fence            *deliveryEpoch
 	retireAfterBusy  *voiceOperation
 }
@@ -2385,6 +2385,13 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	s.retirePilot()
 	s.nextToken++
 	routing, _ := c.data["context"].(map[string]any)
+	// Only an admitted pilot reply can carry an armed prompt across
+	// admissions. A timer or other independent request retires it.
+	var reply *savedProgramRequest
+	if r := s.programRequest; (base == nil || base.general) && r != nil && r.armed && r.origin == p && r.originCurrent(s) && (r.clarification == nil || s.savedProgramClarificationCurrent(r)) {
+		next := *r
+		reply = &next
+	}
 	s.input = &inputLease{request: s.admitRequest(s.nextToken, p), token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch,
 		memoryPins: c.memoryPins, general: captured, routing: routing, base: base, activityRevision: s.activities.selection.Revision}
 	if base != nil && base.general && p.capabilityAccess() {
@@ -2412,12 +2419,10 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 			s.operation.observeSharedFlight(current)
 		}
 	}
-	if r := s.programRequest; (s.input.base == nil || s.input.base.general) && r != nil && r.armed && p == r.origin && p.epoch == r.epoch {
-		if r.clarification != nil && !s.savedProgramClarificationCurrent(r) {
-			s.programRequest = nil
-			return true
-		}
-		s.input.programReply = r
+	if reply != nil {
+		reply.owner = s.input.request
+		s.programRequest = reply
+		s.input.programReply = reply
 	}
 	return true
 }
@@ -2981,6 +2986,11 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	} else if obsolete {
 		s.settleInputReply("not_ready", "media_not_ready")
 	}
+	// Sending the rejection can detach the peer and end its operation.
+	// Only a surviving provider can generate an automatic response.
+	if s.input != in {
+		return
+	}
 	dcs, clientTurn := in.dcs, in.clientTurn
 	in.dcs, in.clientTurn = nil, nil
 	if obsolete {
@@ -2988,6 +2998,15 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		s.finishDiscard(in)
 	} else {
 		s.finishInput()
+	}
+	if s.operation == nil || s.operation != in.request.operation {
+		if clientTurn != nil {
+			clientTurn.cancel()
+		}
+		if dcs != nil {
+			dcs.retire()
+		}
+		return
 	}
 	p := in.origin
 	var g *generation
@@ -3936,7 +3955,11 @@ func (s *voiceService) withdrawDCSOutput(p *voiceAttachment) {
 	p.epoch.revoked.Store(true)
 	if p.output != 0 && p.delivery != nil {
 		abort := object{"type": "output_abort", "operation_id": p.id(), "output_id": p.output, "reason": "context_changed"}
-		if p.enqueue(deliveryItem{message: abort, abort: p.delivery, abortAfterDone: p.delivery.memory != nil || p.delivery.coreRelaySpeech != (coreRelayReadSpeech{}) || p.delivery.dcsHistory != nil}) != nil {
+		// The peer still owns the playback slot after output_done until
+		// it reports completion or receives the original output abort.
+		d := p.delivery
+		retired := d.owner != nil && !d.owner.Live()
+		if p.enqueue(deliveryItem{message: abort, abort: d, abortAfterDone: retired || d.memory != nil || d.coreRelaySpeech != (coreRelayReadSpeech{}) || d.dcsHistory != nil}) != nil {
 			s.detach(p)
 			return
 		}

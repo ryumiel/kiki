@@ -1449,3 +1449,195 @@ func TestRequestActivityInterruptedPosition(t *testing.T) {
 		})
 	}
 }
+
+func TestRequestTimerPlaybackFence(t *testing.T) {
+	for _, drained := range []bool{false, true} {
+		s, p := requestFixture(t)
+		s.events = make(chan any, 8)
+		s.fences = make(map[*deliveryEpoch]*voiceAttachment)
+		op := s.operation
+		op.provider = &realtimeProvider{}
+		left, right := net.Pipe()
+		t.Cleanup(func() { left.Close(); right.Close() })
+		var frames []object
+		p.conn = &savedProgramWriterConn{Conn: left, write: func(b []byte) (int, error) {
+			var m object
+			if err := json.Unmarshal(b, &m); err != nil {
+				return 0, err
+			}
+			frames = append(frames, m)
+			return len(b), nil
+		}}
+		flush := func() {
+			close(p.out)
+			if err := s.writeDelivery(p); err != nil {
+				t.Fatal(err)
+			}
+			p.out = make(chan deliveryItem, 8)
+		}
+		speak := func(id string) int {
+			op.enqueueNotice("real", id, "")
+			s.advanceTimerSpeech()
+			if len(op.writes) != 1 || s.generation == nil {
+				t.Fatal("missing timer", id)
+			}
+			if a := <-op.writes; !a.announcement || !s.beginProviderWrite(a) {
+				t.Fatal("timer claim")
+			}
+			if err := s.outputPCM(p, s.generation, []byte{1, 2}); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.enqueue(deliveryItem{epoch: p.epoch, completed: p.delivery, message: object{"type": "output_done", "operation_id": p.id(), "output_id": p.output, "final_samples": 1}}); err != nil {
+				t.Fatal(err)
+			}
+			s.finishGeneration()
+			flush()
+			if len(s.events) != 1 {
+				t.Fatal("expected one completion")
+			}
+			if event, ok := (<-s.events).(writerFinal); !ok || event.state != p.delivery {
+				t.Fatal("writer completion")
+			}
+			return p.output
+		}
+		first := speak("first")
+		if drained {
+			if err := p.handle(command{kind: "playback", data: object{"operation_id": p.id(), "output_id": float64(first), "state": "complete", "played_samples": float64(1)}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.activities.selection.Revision++
+		s.requestScopeChanged()
+		flush()
+		if !drained {
+			if len(s.events) != 1 {
+				t.Fatal("missing writer fence")
+			}
+			fence := (<-s.events).(writerFence)
+			delete(s.fences, fence.epoch)
+		}
+		second := speak("second")
+		if !drained {
+			if len(frames) != 5 || frames[2]["type"] != "output_abort" || frames[2]["output_id"] != float64(first) || frames[2]["operation_id"] != p.id() {
+				t.Fatal("original output still occupies receiver", frames)
+			}
+		} else if len(frames) != 4 {
+			t.Fatal("drained output aborted", frames)
+		}
+		if frames[0]["type"] != "output_audio" || frames[1]["type"] != "output_done" || frames[len(frames)-2]["type"] != "output_audio" || frames[len(frames)-2]["output_id"] != float64(second) || second == first {
+			t.Fatal(frames)
+		}
+	}
+}
+
+func TestRequestArmedProgramOwner(t *testing.T) {
+	for _, stage := range []string{"timer", "reply", "unarmed", "other_device", "refresh"} {
+		t.Run(stage, func(t *testing.T) {
+			s, p := requestFixture(t)
+			p.capabilityNegotiated = true
+			p.programAuthority.Store(true)
+			p.capabilityProvider = newConversationID()
+			s.operation.programASR = true
+			s.operation.provider = &realtimeProvider{}
+			def := object{"id": "flight_log", "readOnly": false, "tool": dcsTool("flight_log", "Log a fixture.", object{}), "saved_program": object{"device": "Desk", "confirmation": "always", "success": "completed", "feedback": "quiet"}}
+			def["tool"].(object)["parameters"].(object)["required"] = []any{}
+			publish := func() {
+				p.publication = &capabilityPublication{peer: p, revision: newConversationID(), descriptors: []object{def}}
+			}
+			publish()
+			original := s.admitRequest(1, p)
+			r := s.newSavedProgramRequest(p, "Run flight log.", &savedProgramProposal{command: "flight_log", inputs: object{}, request: "Run flight log."})
+			r.selection = s.savedProgramChoices()[0]
+			r.policy = def["saved_program"].(object)
+			r.armed = stage != "unarmed"
+			s.programRequest = r
+			if stage == "other_device" {
+				_, next := requestFixture(t)
+				s.current, p = next, next
+			}
+			if stage == "reply" || stage == "unarmed" || stage == "other_device" {
+				if !s.admitInput(p, command{data: object{"utterance_id": float64(1)}}) {
+					t.Fatal("pilot admission")
+				}
+				defer s.finishInput()
+				if (s.input.programReply != nil) != (stage == "reply") {
+					t.Fatal("wrong reply eligibility")
+				}
+				if next := s.input.programReply; next != nil && (next != s.programRequest || !next.originCurrent(s) || s.input.request == original || original.Live()) {
+					t.Fatal("invalid handoff")
+				}
+				return
+			}
+			if stage == "timer" {
+				s.operation.enqueueNotice("real", "timer", "")
+				s.advanceTimerSpeech()
+				if len(s.operation.writes) != 1 || !s.beginProviderWrite(<-s.operation.writes) {
+					t.Fatal("timer admission")
+				}
+				s.finishGeneration()
+			}
+			publish()
+			s.refreshSavedProgramIfChanged()
+			if stage == "timer" {
+				if s.programRequest != nil || s.generation != nil || len(s.operation.writes) != 0 || len(s.capabilityCalls) != 0 {
+					t.Fatal("timer adopted the old proposal")
+				}
+			} else if s.generation == nil || s.generation.tools.Owner != original.Request || len(s.operation.writes) != 1 || len(s.capabilityCalls) != 0 {
+				t.Fatal("original prompt lost")
+			}
+		})
+	}
+}
+
+func TestRequestRejectedCommitDetach(t *testing.T) {
+	for _, ended := range []bool{true, false} {
+		s, p := requestFixture(t)
+		s.config.respondsOnCommit = true
+		if ended {
+			s.config.foreground = &frontendLifetime{}
+		}
+		op := s.operation
+		op.cancel = func() {}
+		closed := make(chan struct{})
+		op.provider = &realtimeProvider{grok: true}
+		if ended {
+			op.provider = &retiredSetupProvider{closed: closed}
+		}
+		s.retiring = make(map[*voiceAttachment]struct{})
+		left, right := net.Pipe()
+		p.conn = left
+		t.Cleanup(func() { left.Close(); right.Close() })
+		p.send = func(m object) error { return p.enqueue(deliveryItem{message: m}) }
+		for len(p.out) < cap(p.out) {
+			p.out <- deliveryItem{}
+		}
+		expired := &instructionSet{}
+		expired.retired.Store(true)
+		d := &providerDispatch{}
+		r := s.admitRequest(7, p)
+		s.input = &inputLease{request: r, token: 7, transition: providerCommit, transitionDispatch: d, origin: p, epoch: p.epoch, reply: &command{data: object{"request_id": float64(73)}}, commitContext: &memoryScope{guidance: expired}}
+		if !d.start() {
+			t.Fatal("commit")
+		}
+		ack := providerFact{kind: factCommitted, item: "discard-old", action: providerActionID{kind: providerCommit, turn: 7}}
+		s.acknowledgeInput(ack)
+		s.acknowledgeInput(ack)
+		s.workers.Wait()
+		delete(s.retiring, p)
+		if s.input != nil || s.current != nil || r.Live() {
+			t.Fatal("rejected input remained active")
+		}
+		if ended {
+			select {
+			case <-closed:
+			default:
+				t.Fatal("provider still running")
+			}
+			if s.operation != nil || s.generation != nil || s.admissionBlocked() {
+				t.Fatal("ended provider acquired a drain")
+			}
+		} else if s.operation != op || s.generation == nil || !s.generation.rejectedCommit || !s.generation.retired || s.generation.tools.Owner != r.Request {
+			t.Fatal("surviving provider lost its drain")
+		}
+	}
+}
