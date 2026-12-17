@@ -1,20 +1,11 @@
 package voice
 
 import (
-	"context"
 	"encoding/json"
 	"slices"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
-	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
-
-func (p *realtimeProvider) configureGrokTurn(ctx context.Context, eventID string, action providerAction, definition interaction.Definition) error {
-	return p.writeTurnMessage(ctx, action, object{
-		"type": "session.update", "event_id": eventID,
-		"session": object{"instructions": definition.Instructions, "tools": definition.Tools},
-	})
-}
 
 // Grok sends complete arguments on a separate event. Keep them provisional
 // until the corresponding response has completed.
@@ -37,12 +28,20 @@ type grokToolEvents struct {
 	scoped      *grokFunctionArguments
 }
 
-func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, registry *calls.Registry, items map[string]realtimeDCSItemOwner, response string) error {
+func decodeGrokArguments(raw []byte) (grokFunctionArguments, error) {
 	var event grokFunctionArguments
 	if json.Unmarshal(raw, &event) != nil || !validRealtimeID(event.CallID) ||
 		!validRealtimeID(event.Name) || len(event.Arguments) > 2048 ||
 		(event.ItemID != "" && !validRealtimeID(event.ItemID)) {
-		return errRealtime
+		return event, errRealtime
+	}
+	return event, nil
+}
+
+func (g *grokToolEvents) observeArguments(raw []byte, scoped bool, registry *calls.Registry, items map[string]realtimeDCSItemOwner, response string) error {
+	event, err := decodeGrokArguments(raw)
+	if err != nil {
+		return err
 	}
 	if scoped {
 		if g.scoped != nil && *g.scoped != event {
@@ -109,15 +108,7 @@ func (g *grokToolEvents) confirmedArguments(call *calls.Call) *grokFunctionArgum
 // provider item ID so cancellation and history cleanup can target it.
 func (g *grokToolEvents) terminalCall(raw []byte, media *realtimeEnvelope) (*calls.Call, error) {
 	defer func() { *g = grokToolEvents{} }()
-	var event struct {
-		Response struct {
-			Output []struct {
-				Type   string `json:"type"`
-				Status string `json:"status"`
-				calls.Call
-			} `json:"output"`
-		} `json:"response"`
-	}
+	var event realtimeCallEvent
 	if json.Unmarshal(raw, &event) != nil {
 		return nil, errRealtime
 	}

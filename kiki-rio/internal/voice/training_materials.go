@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
 
 // The first lesson uses one registered Secondary. These declarations select
@@ -35,18 +37,18 @@ type trainingInput struct {
 
 func (s *voiceService) startFallon(parent context.Context) (*trainingMaterials, error) {
 	r := s.memory
-	if !r.current() {
+	if !r.IsCurrent() {
 		return nil, errInstructionPermission
 	}
 	ctx, cancel := context.WithTimeout(parent, time.Duration(r.Limits.Millis)*time.Millisecond)
 	defer cancel()
 	refs := fallonInstructions()
 	for _, ref := range refs {
-		if !r.excluded(instructionKey{ref.Source, ref.Path}) {
+		if !r.Excluded(ref.Source, ref.Path) {
 			return nil, errInstructionPermission
 		}
 	}
-	set, err := r.loadInstructions(ctx, "training", refs)
+	set, err := loadInstructions(r, ctx, "training", refs)
 	if err != nil {
 		return nil, err
 	}
@@ -54,16 +56,16 @@ func (s *voiceService) startFallon(parent context.Context) (*trainingMaterials, 
 	if len(set.pins) != 1 {
 		return nil, errInstructionRead
 	}
-	var pin memoryReference
+	var pin memory.Reference
 	for _, p := range set.pins {
 		pin = p
 	}
 	remaining := set.remaining
 	read := func(path string) (string, error) {
-		if pin.source.excluded(path) {
+		if r.Excluded(pin.Source().ID, path) {
 			return "", errInstructionPermission
 		}
-		b, _, err := pin.source.document(ctx, path, pin.revision, remaining)
+		b, _, err := pin.Document(ctx, path, remaining)
 		if err != nil || !utf8.Valid(b) || strings.TrimSpace(string(b)) == "" {
 			return "", errInstructionRead
 		}
@@ -106,8 +108,8 @@ func (l *trainingMaterials) input(role string) (trainingInput, error) {
 	if !l.guidance.verify(ctx) {
 		// A replaced registry fences all reads until the service loop
 		// rebinds the same grants or observes a withdrawal.
-		for source := range l.guidance.pins {
-			if !source.registry.current() && !l.guidance.retired.Load() {
+		for _, pin := range l.guidance.pins {
+			if !pin.Current() && !l.guidance.retired.Load() {
 				return trainingInput{}, errInstructionPermission
 			}
 		}

@@ -39,7 +39,8 @@ protected native Training module owns the drill on its authoring attachment.
 Integration connects to Core and publishes scoped capabilities to Rio.
 When both peers negotiate the [World Model exchange](../ipc/rio-voice-v3.md#world-model-exchange),
 Integration verifies and forwards Core observations to Rio in snapshots and deltas.
-Rio stores qualified altitude, mission clock, fuel, destination and warning observations.
+Rio stores qualified aircraft, seat, estimated power, weight on wheels, radio
+candidates by channel, altitude, mission clock, fuel, destination and warning observations.
 For [condition alerts](rio-boundary.md#world-model-consumers), Rio evaluates
 registered watches against fuel, Core-computed destination ETA and warning
 updates. Rio schedules speech for the active voice operation. It evaluates
@@ -211,7 +212,7 @@ flowchart TD
   and answer. The device receives media from the publisher and reports playback
   to Rio. Without a ready subscription, the response stays Voice Only.
 - **[Memory](rio-boundary.md#rio-memory-boundary)** supplies passages only
-  from eligible sources. In General and shared DCS, [Rio lookup](../../kiki-rio/internal/voice/memory_lookup.go)
+  from eligible sources. In General and shared DCS, [Rio lookup](../../kiki-rio/internal/memory/lookup.go)
   can search the same registered [Primary Memory](../specs/rio-memory-sources.md#primary-recall).
   Secondary sources remain scoped to their registered Activity. Prior answers
   retain their original access limits.

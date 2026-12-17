@@ -9,28 +9,51 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 )
 
 func TestTrainingMaterials(t *testing.T) {
-	ctx := t.Context()
-	root := t.TempDir()
-	if err := os.CopyFS(root, os.DirFS("../../training/fallon")); err != nil {
-		t.Fatal(err)
-	}
-	card, err := os.ReadFile("../../../docs/specs/radio-training-fallon-departure.md")
-	if err != nil {
-		t.Fatal(err)
-	}
+	g := newGitRequests(t)
+	ctx := g.context()
+	src := &memory.Source{SourceRef: &sources.SourceRef{ID: "fallon", Activity: "training", Kind: "git", Root: t.TempDir(), Branch: "main"}}
+	gitDirectory(t, src)
+	root := src.Root
+	pin := strings.Repeat("a", 40)
+	name := memoryConfig(t, src)
+	open := func() *memory.Registry { return g.openSources(name, map[string]string{src.ID: pin}) }
+	s := &voiceService{ctx: ctx, memory: open()}
+	s.shared.Open()
+
+	// Use the shipped files as the Git responses. Keep the expected paths
+	// independent of the declaration and require only one read of common.md.
 	const material = "lessons/intro/material.md"
 	const rubric = "assessment/rubric.md"
-	memoryWrite(t, filepath.Join(root, material), string(card))
-	memoryGit(t, root, "init", "-qb", "main")
-	memoryGit(t, root, "-c", "core.autocrlf=false", "add", ".")
-	memoryGit(t, root, "commit", "-qm", "first installation")
-	src := &memorySource{SourceRef: &sources.SourceRef{ID: "fallon", Activity: "training", Kind: "git", Root: root, Branch: "main"}}
-	s := &voiceService{ctx: ctx, memory: memoryFixture(t, src)}
-	s.shared.Open()
+	paths := []string{"common.md", "instructor.md", "lessons/intro/guidance.md", rubric, "curriculum.md", material}
+	docs := map[string]gitDocument{}
+	for i, path := range paths {
+		file := filepath.Join("../../training/fallon", path)
+		if path == material {
+			file = "../../../docs/specs/radio-training-fallon-departure.md"
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		docs[path] = gitDocument{path, strings.Repeat(string(rune('1'+i)), 40), string(data)}
+	}
+	expectLoad := func() {
+		t.Helper()
+		g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
+		for _, path := range paths {
+			doc, ok := docs[path]
+			if !ok {
+				g.Expect(root, 1, "", "ls-tree", "-z", pin, "--", path)
+				return
+			}
+			g.document(root, pin, doc)
+		}
+	}
 	refuse := func(reason error) {
 		t.Helper()
 		if l, err := s.startFallon(ctx); l != nil || !errors.Is(err, reason) {
@@ -39,6 +62,7 @@ func TestTrainingMaterials(t *testing.T) {
 	}
 	start := func() *trainingMaterials {
 		t.Helper()
+		expectLoad()
 		l, err := s.startFallon(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -49,11 +73,11 @@ func TestTrainingMaterials(t *testing.T) {
 	grantInstructions(t, src, "training", fallonInstructions()...)
 	reload := func() {
 		t.Helper()
-		raw, err := json.Marshal(object{"sources": []*memorySource{src}})
+		raw, err := json.Marshal(object{"sources": []*memory.Source{src}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		name := s.memory.Path()
+		g.Check()
 		memoryWrite(t, name+".next", string(raw))
 		if err := os.Rename(name+".next", name); err != nil {
 			t.Fatal(err)
@@ -67,46 +91,45 @@ func TestTrainingMaterials(t *testing.T) {
 				t.Error("lesson retired before checking the replacement registry")
 			}
 		}
+		if !src.Disabled {
+			g.Bind(root, src.Branch)
+		}
 		next, err := reloadMemory(ctx, name, s.memory)
 		if err != nil {
 			t.Fatal(err)
 		}
 		s.installMemoryRegistry(next)
+		g.Check()
 	}
 	reload()
 	checkExcluded := func() {
 		t.Helper()
 		for _, ref := range fallonInstructions() {
-			if !s.memory.Sources[0].excluded(ref.Path) {
+			if !s.memory.Excluded(ref.Source, ref.Path) {
 				t.Fatal("visible instruction", ref.Path)
 			}
 		}
 	}
 	checkExcluded()
 	// Charge every assigned role, including both copies of common.md.
-	paths := []string{"curriculum.md", material}
-	for _, ref := range fallonInstructions() {
-		paths = append(paths, ref.Path)
-	}
-	total := 0
-	for _, path := range paths {
-		fi, err := os.Stat(filepath.Join(root, path))
-		if err != nil {
-			t.Fatal(err)
-		}
-		total += int(fi.Size())
+	total := len(docs["common.md"].text)
+	for _, doc := range docs {
+		total += len(doc.text)
 	}
 	s.memory.Limits.Output = total - 1
+	expectLoad()
 	if l, err := s.startFallon(ctx); l != nil || !errors.Is(err, errInstructionRead) {
 		t.Error("admitted lesson above the combined byte limit")
 	}
 	s.memory.Limits.Output = total
 	a := start()
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
 	director, err := a.input("director")
 	if err != nil || director.instructions != "" || !strings.Contains(director.curriculum, "Radio practice") || !strings.Contains(director.material, "Fallon departure lesson card") {
 		t.Fatal("missing first lesson", err)
 	}
 	reload()
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
 	if _, err := a.input("instructor"); err != nil {
 		t.Fatal("unchanged grants lost the lesson", err)
 	}
@@ -122,54 +145,57 @@ func TestTrainingMaterials(t *testing.T) {
 		t.Fatal("restoring access revived the old lesson")
 	}
 	// A process restart must restore the same private designations.
-	s.memory, err = loadMemory(ctx, s.memory.Path())
-	if err != nil {
-		t.Fatal(err)
-	}
+	s.memory = open()
 	checkExcluded()
 	a = start()
-	// Exercise the same baseline publication boundary as TestInstructionsLesson.
-	publish := func() {
+	publish := func(next string) {
 		t.Helper()
-		memoryGit(t, root, "commit", "-qam", "lesson update")
-		if !s.memory.Sources[0].adopt(memoryGit(t, root, "rev-parse", "HEAD")) {
+		g.Check()
+		pin = next
+		if !s.memory.Sources[0].FixtureAdopt(pin) {
 			t.Fatal("cannot publish revision")
 		}
 	}
-	for _, path := range []string{material, "common.md", "lessons/intro/guidance.md", rubric} {
-		memoryWrite(t, filepath.Join(root, path), "# RevisionBravo "+path+"\n")
+	first := pin
+	for i, path := range []string{material, "common.md", "instructor.md", "lessons/intro/guidance.md", rubric} {
+		docs[path] = gitDocument{path, strings.Repeat(string(rune('a'+i)), 40), "# RevisionBravo " + path + "\n"}
 	}
-	publish()
+	publish(strings.Repeat("b", 40))
+	second := pin
 	reload()
 	checkExcluded()
-	out := s.memory.lookup("training").call(ctx, "memory_search", `{"query":"RevisionBravo"}`)
-	hits, _ := out["matches"].([]memoryHit)
-	if len(hits) != 1 || hits[0].Path != material {
+	// Enumerate every private path, but permit blob reads only for ordinary material.
+	g.search(root, pin, true, gitDocument{path: rubric}, gitDocument{path: "common.md"}, docs["curriculum.md"], gitDocument{path: "instructor.md"}, gitDocument{path: "lessons/intro/guidance.md"}, docs[material])
+	lookup := s.memory.Lookup("training")
+	out := lookup.Read(ctx, memoryQuery("memory_search", "{\"query\":\"RevisionBravo\"}"))
+	hits, _ := out["matches"].([]memory.Hit)
+	if !lookup.VerifyReply(ctx, out, nil) || out["partial"] == true || len(hits) != 1 || hits[0].Path != material || hits[0].Version != pin {
 		t.Fatal("ordinary lookup", out)
 	}
-	check := func(l *trainingMaterials, common, guide, private, facts string) {
+	g.Check()
+	check := func(l *trainingMaterials, rev, common, guide, brief, private, facts string) {
 		t.Helper()
+		g.Expect(root, 2, "commit\n", "cat-file", "-t", rev)
 		instructor, err := l.input("instructor")
-		if err != nil || strings.Count(instructor.instructions, common) != 1 || !strings.Contains(instructor.instructions, guide) || strings.Contains(instructor.instructions, private) || !strings.Contains(instructor.material, facts) {
+		if err != nil || strings.Count(instructor.instructions, common) != 1 || !strings.Contains(instructor.instructions, guide) || !strings.Contains(instructor.instructions, brief) || strings.Contains(instructor.instructions, private) || !strings.Contains(instructor.material, facts) {
 			t.Fatal("retry", err)
 		}
 		evaluator, err := l.input("evaluator")
-		if err != nil || strings.Count(evaluator.instructions, common) != 1 || !strings.Contains(evaluator.instructions, private) || strings.Contains(evaluator.instructions, guide) || evaluator.material != instructor.material {
+		if err != nil || strings.Count(evaluator.instructions, common) != 1 || !strings.Contains(evaluator.instructions, private) || strings.Contains(evaluator.instructions, guide) || strings.Contains(evaluator.instructions, brief) || evaluator.material != instructor.material {
 			t.Fatal("delayed evaluation", err)
 		}
 	}
-	check(a, "Radio practice roles", "Fallon coaching", "Private attempt assessment", "Fallon departure lesson card")
+	check(a, first, "Radio practice roles", "Fallon coaching", "Flight Instructor", "Private attempt assessment", "Fallon departure lesson card")
 	b := start()
 	if a.ctx.Err() == nil {
 		t.Fatal("old lesson active")
 	}
-	check(b, "common.md", "guidance.md", "rubric.md", "RevisionBravo")
-	if err := os.Remove(filepath.Join(root, rubric)); err != nil {
-		t.Fatal(err)
-	}
-	publish()
+	check(b, second, "common.md", "guidance.md", "instructor.md", "rubric.md", "RevisionBravo")
+	delete(docs, rubric)
+	publish(strings.Repeat("c", 40))
+	expectLoad()
 	refuse(errInstructionRead)
-	check(b, "common.md", "guidance.md", "rubric.md", "RevisionBravo")
+	check(b, second, "common.md", "guidance.md", "instructor.md", "rubric.md", "RevisionBravo")
 	src.InstructionTargets = src.InstructionTargets[:len(src.InstructionTargets)-1]
 	reload()
 	checkExcluded()

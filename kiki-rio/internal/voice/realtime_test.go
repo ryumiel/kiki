@@ -17,9 +17,9 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
 
 type realtimeFixture struct {
@@ -76,7 +76,7 @@ func newRealtimeTransportFixture(t *testing.T, wrap func(net.Listener) net.Liste
 	}
 	t.Cleanup(cancel)
 	if transport.fixtureOrigin != "" {
-		ctx = context.WithValue(ctx, fixtureOriginKey{}, transport.fixtureOrigin)
+		ctx = context.WithValue(ctx, memory.FixtureOriginKey{}, transport.fixtureOrigin)
 	}
 	peers := make(chan *websocket.Conn, 1)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -135,6 +135,10 @@ func newRealtimeTransportFixture(t *testing.T, wrap func(net.Listener) net.Liste
 		cfg.turnPolicy = kikiapp.GeneralPolicy()
 		if configure != nil {
 			configure(&cfg)
+		}
+		if r := cfg.fixtureMemory; r != nil && r.StartGit != nil {
+			// A watcher binds replacement registrations from the service context.
+			ctx = context.WithValue(ctx, memory.GitStartKey{}, r.StartGit)
 		}
 		ctx = interaction.WithPolicy(ctx, cfg.turnPolicy)
 		cfg.turnPolicy = interaction.Policy{}

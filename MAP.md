@@ -124,7 +124,7 @@
 - Where is the VR compositor documented? → [crates/kiki-vr-compositor/README.md](crates/kiki-vr-compositor/README.md)
 - Where is the Runtime-backed CLI documented? → [crates/kiki-cli/README.md](crates/kiki-cli/README.md)
 - Where are Rust ops tools documented? → [crates/kiki-tools/README.md](crates/kiki-tools/README.md)
-- Where is Rio documented? → [kiki-rio/README.md](kiki-rio/README.md)
+- Where is Rio documented? → [kiki-rio/README.md](kiki-rio/README.md) and [Memory lookup, storage and recovery](docs/arch/rio-boundary.md#rio-memory-boundary)
 - Where are General preferences stored? → [Rio configuration](docs/arch/rio-boundary.md#general-configuration) and [retired preference storage](docs/tools/kiki-cli-memory.md)
 - Where is captured radio traffic specified? → [radio behavior](docs/specs/interaction-model.md#relevant-captured-traffic)
 - Where is intended Kiki desktop client-mode voice behavior documented? → [docs/specs/native-client-voice-session.md](docs/specs/native-client-voice-session.md)

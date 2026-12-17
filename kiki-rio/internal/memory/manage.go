@@ -1,4 +1,4 @@
-package voice
+package memory
 
 import (
 	"context"
@@ -7,11 +7,10 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 )
 
-// SourceStorage connects host commands to the existing checkout and document
-// implementation until the Memory storage package takes over.
-type SourceStorage struct{}
+// Storage implements sources.Storage for host commands.
+type Storage struct{}
 
-func (SourceStorage) Check(ctx context.Context, reg *sources.Registry, selected int, overlaps bool) ([][2]string, error) {
+func (Storage) Check(ctx context.Context, reg *sources.Registry, selected int, overlaps bool) ([][2]string, error) {
 	r := memoryBindings(reg)
 	src := r.Sources[selected]
 	if err := r.bindSource(ctx, src); err != nil {
@@ -23,10 +22,10 @@ func (SourceStorage) Check(ctx context.Context, reg *sources.Registry, selected 
 	if overlaps {
 		r.detectOverlaps()
 	}
-	return r.overlaps, nil
+	return r.Overlaps, nil
 }
 
-func (SourceStorage) InstructionTarget(ctx context.Context, reg *sources.Registry, selected int, ref sources.InstructionRef) (string, error) {
+func (Storage) InstructionTarget(ctx context.Context, reg *sources.Registry, selected int, ref sources.InstructionRef) (string, error) {
 	r := memoryBindings(reg)
 	src := r.Sources[selected]
 	if err := r.bindSource(ctx, src); err != nil {
@@ -35,7 +34,7 @@ func (SourceStorage) InstructionTarget(ctx context.Context, reg *sources.Registr
 	return src.instructionTarget(ref)
 }
 
-func (SourceStorage) Edit(ctx context.Context, reg *sources.Registry, selected int, op, path, expected string, in io.Reader) error {
+func (Storage) Edit(ctx context.Context, reg *sources.Registry, selected int, op, path, expected string, in io.Reader) error {
 	r := memoryBindings(reg)
 	src := r.Sources[selected]
 	if err := r.bindSource(ctx, src); err != nil {
@@ -44,6 +43,6 @@ func (SourceStorage) Edit(ctx context.Context, reg *sources.Registry, selected i
 	return r.changeDocument(ctx, src, op, path, expected, in)
 }
 
-func (s *memorySource) writable(autonomous bool) bool {
+func (s *Source) writable(autonomous bool) bool {
 	return !s.unavailable && s.registry != nil && s.Writable(autonomous) && (s.Kind != "primary" || s.primary != nil)
 }

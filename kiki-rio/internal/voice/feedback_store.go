@@ -153,7 +153,8 @@ func (s *feedbackStore) close() {
 
 // Use a separate key namespace in the existing host ledger. A binding
 // contains two hashes and an optional terminal failure marker. It is never an Outbox record.
-func (s *feedbackStore) primaryBinding(intent string, reserve *memoryJob) (string, error) {
+// An empty reservation only reads the current binding.
+func (s *feedbackStore) primaryBinding(intent, reserve string) (string, error) {
 	key := []byte("primary/" + intent)
 	var binding string
 	access := func(tx *bolt.Tx) error {
@@ -163,21 +164,21 @@ func (s *feedbackStore) primaryBinding(intent string, reserve *memoryJob) (strin
 				return os.ErrInvalid
 			}
 			binding = string(raw)
-			if reserve != nil {
+			if reserve != "" {
 				return os.ErrExist
 			}
 			return nil
 		}
-		if reserve == nil {
+		if reserve == "" {
 			return nil
 		}
 		if b.Get([]byte(intent)) != nil {
 			return os.ErrExist
 		}
-		binding = reserve.textDigest + memoryDigest(reserve.repository, reserve.source.Branch)
+		binding = reserve
 		return b.Put(key, []byte(binding))
 	}
-	if reserve != nil {
+	if reserve != "" {
 		return "", s.db.Update(access)
 	}
 	err := s.db.View(access)
@@ -185,9 +186,8 @@ func (s *feedbackStore) primaryBinding(intent string, reserve *memoryJob) (strin
 }
 
 // Keep a rejected intent sealed even when the user fixes the checkout.
-func (s *feedbackStore) rejectPrimary(intent string, job *memoryJob) error {
+func (s *feedbackStore) rejectPrimary(intent, want string) error {
 	key := []byte("primary/" + intent)
-	want := job.textDigest + memoryDigest(job.repository, job.source.Branch)
 	return s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bindings)
 		if string(b.Get(key)) != want {

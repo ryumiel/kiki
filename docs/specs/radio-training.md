@@ -38,7 +38,8 @@ The staged Rio lesson reads all six files at the same authorized commit.
 Only the evaluator receives the private rubric. The native drill remains
 the product path pending [#1287](https://github.com/ryumiel/kiki/issues/1287).
 
-`TestTrainingMaterials` uses temporary Git commits and synthetic requests.
+`TestTrainingMaterials` uses the shipped lesson files, simulated Git responses,
+and synthetic requests.
 After the common store adopts a revision, compare the next ordinary search
 with retries and delayed evaluation in the previous lesson. Check a fresh
 start against the new revision, then remove a requirement and confirm that

@@ -40,6 +40,7 @@ pub struct MissionClockInput {
 pub struct LuaSamples {
     pub source_generation: u64,
     pub altitude_ft: Observed<f32>,
+    pub seat: Observed<u64>,
     pub fuel_lb: Observed<f64>,
     pub elapsed_s: Observed<f64>,
     pub rate: Observed<f64>,
@@ -165,6 +166,7 @@ impl WorldModel {
     pub(super) fn capture_lua_samples(
         &mut self,
         clock: MissionClockInput,
+        seat: Option<u64>,
         altitude: Option<f32>,
         at: Instant,
     ) {
@@ -200,6 +202,9 @@ impl WorldModel {
                     .expect("Lua generation exhausted");
             }
         }
+        samples
+            .seat
+            .record(seat.filter(|s| *s < (1 << 53)), elapsed);
         samples
             .altitude_ft
             .record(altitude.filter(|v| v.is_finite()), elapsed);
@@ -399,6 +404,7 @@ mod tests {
         let at = model.sources[SOURCE_DCS_LUA].last_seen_at.unwrap();
         model.capture_lua_samples(
             MissionClockInput::default(),
+            None,
             Some(1200.),
             at + Duration::from_millis(50),
         );

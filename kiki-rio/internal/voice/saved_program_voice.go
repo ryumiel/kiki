@@ -797,7 +797,7 @@ func decodeSavedProgramTerminal(raw []byte, f *providerFact) bool {
 	if !endConversationIdentityIsUnambiguous(raw, f.response) {
 		return false
 	}
-	call, err := decodeRealtimeCall(raw, f, nil)
+	call, err := decodeRealtimeCall(raw, f)
 	if err != nil || call == nil || call.Name != savedProgramToolName || !uniqueCapabilityFields([]byte(call.Arguments)) {
 		return false
 	}

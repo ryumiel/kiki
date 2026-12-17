@@ -3,6 +3,8 @@ package voice
 import (
 	"log"
 	"slices"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
 
 func (s *voiceService) ensureGeneralInstructions() bool {
@@ -18,7 +20,7 @@ func (s *voiceService) ensureGeneralInstructions() bool {
 		s.guidance = s.generalVersion.delivery()
 		return true
 	}
-	set, err := s.memory.loadInstructions(s.ctx, "", s.memory.GeneralInstructions)
+	set, err := loadInstructions(s.memory, s.ctx, "", s.memory.GeneralInstructions)
 	if err != nil {
 		log.Printf("cannot start General: %v", err)
 		return false
@@ -111,7 +113,7 @@ func (s *voiceService) settleInstructionTurn(set *instructionSet, turn uint64) b
 }
 
 func (s *voiceService) rejectGeneralVersion() {
-	if s.memory == nil || s.memory.current() {
+	if s.memory == nil || s.memory.IsCurrent() {
 		s.transitionConversation(renewConversation)
 	}
 }
@@ -137,7 +139,7 @@ func (g *generation) followsGeneralGrant(before *memoryScope) bool {
 }
 
 func (s *voiceService) awaitingInstructionRefresh() bool {
-	return s.memory != nil && !s.memory.current() && !s.guidance.retired.Load()
+	return s.memory != nil && !s.memory.IsCurrent() && !s.guidance.retired.Load()
 }
 
 func (s *voiceService) submittedGeneralNotice() bool {
@@ -195,9 +197,9 @@ func (s *voiceService) withdrawInstructions() {
 
 // Observed denials are final even if exclusion publication failed or
 // another registry replaced this one before the owner processed it.
-type instructionPolicyObserved struct{ registry *memoryRegistry }
+type instructionPolicyObserved struct{ registry *memory.Registry }
 
-func (r *memoryRegistry) permitsVersion(set *instructionSet) bool {
+func permitsVersion(r *memory.Registry, set *instructionSet) bool {
 	if set == nil {
 		return true
 	}
@@ -208,28 +210,27 @@ func (r *memoryRegistry) permitsVersion(set *instructionSet) bool {
 		// Bind identity and reject Primary aliases exactly as at admission.
 		// The observed registry may already have been superseded, so its live
 		// read handles cannot be used to infer a withdrawal.
-		src, target := r.instructionBinding(set.activity, ref)
-		if src == nil || src.Disabled || src.unavailable || !src.AllowInstructions || !slices.Contains(src.InstructionTargets, target) {
+		if !r.PermitsInstruction(set.activity, ref) {
 			return false
 		}
 	}
 	return true
 }
 
-func (s *voiceService) applyInstructionDenials(r *memoryRegistry) {
-	if lesson := s.lessonMaterials; lesson != nil && !r.permitsVersion(lesson.guidance) {
+func (s *voiceService) applyInstructionDenials(r *memory.Registry) {
+	if lesson := s.lessonMaterials; lesson != nil && !permitsVersion(r, lesson.guidance) {
 		lesson.end(errInstructionPermission)
 		s.lessonMaterials = nil
 	}
-	if !r.permitsVersion(s.guidance) {
+	if !permitsVersion(r, s.guidance) {
 		s.withdrawInstructions()
 	}
-	if !r.permitsVersion(s.generalVersion) {
+	if !permitsVersion(r, s.generalVersion) {
 		s.transitionConversation(renewConversation)
 	}
 }
 
-func (s *voiceService) installMemoryRegistry(next *memoryRegistry) {
+func (s *voiceService) installMemoryRegistry(next *memory.Registry) {
 	previous := s.memory
 	s.memory = next
 	if lesson := s.lessonMaterials; lesson != nil {
@@ -245,7 +246,7 @@ func (s *voiceService) installMemoryRegistry(next *memoryRegistry) {
 	}
 	s.refreshInstructions()
 	s.memoryScope = nil
-	if !next.current() {
+	if !next.IsCurrent() {
 		return
 	}
 	s.shared.Redact(func(event sharedEvent) sharedEvent {
@@ -299,18 +300,11 @@ func (s *voiceService) rebindGeneralMemory(m *memoryScope) *memoryScope {
 	if refs := m.references.Load(); refs != nil {
 		next.references.Store(nil)
 		for _, ref := range *refs {
-			var matched bool
-			for _, src := range s.memory.Sources {
-				if src.ID == ref.source.ID && src.baseline != nil && src.baseline == ref.source.baseline && src.Activity == ref.source.Activity && src.Permission == ref.source.Permission {
-					ref.source = src
-					next.retainReference(ref)
-					matched = true
-					break
-				}
-			}
-			if !matched {
+			rebound, ok := s.memory.RebindRead(ref)
+			if !ok {
 				return m
 			}
+			next.retainReference(rebound)
 		}
 	}
 	if !next.valid() {
@@ -336,7 +330,7 @@ func (s *voiceService) refreshInstructions() {
 	}
 	for peer := range s.peers {
 		if relay := peer.coreRelay; peer.corePublicationReady() {
-			if err := s.memory.designateFor(peer.designationOwner(), relay.definition.id, relay.definition.refs); err != nil {
+			if err := s.memory.DesignateFor(peer.designationOwner(), relay.definition.id, relay.definition.refs); err != nil {
 				s.memory.Retire()
 				return
 			}
@@ -349,16 +343,15 @@ func (s *voiceService) rebindInstructions(old *instructionSet) *instructionSet {
 	if old.retired.Load() || old.activity == "" && !sameInstructionRefs(old, s.memory.GeneralInstructions) {
 		return nil
 	}
-	next := &instructionSet{activity: old.activity, refs: old.refs, text: old.text, pins: memorySnapshot{}}
+	next := &instructionSet{activity: old.activity, refs: old.refs, text: old.text, pins: memory.Snapshot{}}
 	for _, ref := range old.refs {
-		src, _ := s.memory.instructionSource(old.activity, ref)
+		src, _ := s.memory.InstructionSource(old.activity, ref)
 		if src == nil || !src.AllowInstructions {
 			return nil
 		}
-		for prev, pin := range old.pins {
-			if prev.ID == src.ID && prev.baseline == src.baseline {
-				pin.source = src
-				next.pins[src] = pin
+		for _, pin := range old.pins {
+			if rebound, ok := pin.Rebind(src); ok {
+				next.pins[src] = rebound
 			}
 		}
 	}

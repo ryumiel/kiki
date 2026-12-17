@@ -1,9 +1,10 @@
-package voice
+package memory
 
 import (
-	"golang.org/x/sys/unix"
 	"os"
 	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 // Read the extended security attribute from the open file, including

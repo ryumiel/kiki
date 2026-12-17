@@ -19,6 +19,7 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/general"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 )
 
@@ -34,7 +35,13 @@ const (
 )
 
 type serviceConfig struct {
-	memoryLoaded              func(*memoryRegistry)
+	// In-process fixtures can supply a bound registry and observe the save
+	// request independently of repository setup and publication.
+	fixtureMemory             *memory.Registry
+	feedbackCommit            func(feedbackJob, context.Context) object
+	memoryRequest             func(*memory.Job, context.Context, string, string) object
+	maintenanceRun            func(*maintenanceBatch) (string, string)
+	memoryLoaded              func(*memory.Registry)
 	observeSelectedRelay      func(*attachedCoreRelay)
 	observeMemoryResult       func(name, status string)
 	observePreamble           func(bool)
@@ -276,7 +283,7 @@ type listenerEnd struct{ error }
 type memoryPreparation struct {
 	ctx   context.Context
 	peer  *voiceAttachment
-	ready chan memorySnapshot
+	ready chan memory.Snapshot
 }
 type readCommand struct {
 	peer *voiceAttachment
@@ -348,7 +355,7 @@ type providerWriteFailure struct {
 }
 
 type inputLease struct {
-	memoryPins       memorySnapshot
+	memoryPins       memory.Snapshot
 	general          *general.Snapshot
 	generalExchange  uint64
 	commitContext    *memoryScope
@@ -443,7 +450,7 @@ type generation struct {
 	outsideConversation    bool
 	announcement           bool
 	pendingReminder        *timerExpired
-	maintenanceRef         memoryReference
+	maintenanceRef         memory.Reference
 	baseCallHandled        bool
 	spatialUtterance       int
 	spatialOperation       string
@@ -499,7 +506,7 @@ type voiceService struct {
 	generalVersion     *instructionSet
 	maintenance        memoryMaintenance
 	memoryConfigured   bool
-	memory             *memoryRegistry
+	memory             *memory.Registry
 	memoryScope        *memoryScope
 	workers            sync.WaitGroup
 	ctx                context.Context
@@ -556,15 +563,18 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 	if (supervisedFrontend || supervisedRelay) && cfg.foreground == nil {
 		return errors.New("supervised Rio requires a verified launcher")
 	}
-	var registry *memoryRegistry
+	var registry *memory.Registry
 	if cfg.mode == "general" && cfg.setup != nil {
 		var err error
-		registry, err = loadMemory(ctx, os.Getenv("KIKI_RIO_MEMORY_SOURCES"))
+		registry = cfg.fixtureMemory
+		if registry == nil {
+			registry, err = memory.Open(ctx, os.Getenv("KIKI_RIO_MEMORY_SOURCES"), instructionPolicy)
+		}
 		if err != nil {
 			return err
 		}
-		if registry != nil && len(registry.overlaps) > 0 {
-			log.Printf("warning: memory sources share material %v", registry.overlaps)
+		if registry != nil && len(registry.Overlaps) > 0 {
+			log.Printf("warning: memory sources share material %v", registry.Overlaps)
 		}
 	}
 	ctx, cancel := context.WithCancel(ctx)
@@ -712,11 +722,11 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				// outside the voice owner and provider delivery loops.
 				registry, activity := s.memory, s.activities.selection.ID
 				if registry == nil || e.peer != s.current || !e.peer.hello || s.config.mode != "general" {
-					e.ready <- memorySnapshot{}
+					e.ready <- memory.Snapshot{}
 					continue
 				}
 				if e.ctx.Err() == nil {
-					s.launch(func() { e.ready <- registry.snapshot(e.ctx, activity) })
+					s.launch(func() { e.ready <- registry.Snapshot(e.ctx, activity) })
 				}
 			case readCommand:
 				s.handleReadCommand(e)
@@ -848,8 +858,8 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				completedMaintenance = e.status
 			case instructionPolicyObserved:
 				s.applyInstructionDenials(e.registry)
-			case *memoryRegistry:
-				if !e.current() {
+			case *memory.Registry:
+				if !e.IsCurrent() {
 					s.applyInstructionDenials(e)
 					continue
 				}
@@ -1240,10 +1250,10 @@ func (s *voiceService) attach(conn net.Conn) bool {
 
 // Preserve wire order without spending the lookup budget in the decoder.
 // The native peer can send End during a press and waits seven seconds.
-func (s *voiceService) prepareMemory(p *voiceAttachment) memorySnapshot {
+func (s *voiceService) prepareMemory(p *voiceAttachment) memory.Snapshot {
 	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
 	defer cancel()
-	ready := make(chan memorySnapshot, 1)
+	ready := make(chan memory.Snapshot, 1)
 	if s.post(ctx, memoryPreparation{ctx: ctx, peer: p, ready: ready}) {
 		select {
 		case pins := <-ready:
@@ -1254,7 +1264,7 @@ func (s *voiceService) prepareMemory(p *voiceAttachment) memorySnapshot {
 		}
 	}
 	// Nil would trigger a second snapshot during admission or history replay.
-	return memorySnapshot{}
+	return memory.Snapshot{}
 }
 
 func (s *voiceService) readAttachment(p *voiceAttachment, shared bool) {
@@ -2252,7 +2262,7 @@ func (s *voiceService) reserveGeneration(token uint64, p *voiceAttachment) *gene
 func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	// A busy or stale request cannot retire the preceding turn's playback.
 	// grantInput runs only after media and utterance checks have succeeded.
-	if s.memory != nil && (s.generalVersion != nil || s.guidance != nil) && !s.memory.current() {
+	if s.memory != nil && (s.generalVersion != nil || s.guidance != nil) && !s.memory.IsCurrent() {
 		p.admissionFailure = "activity_unavailable"
 		return false
 	}
@@ -2648,7 +2658,7 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				observe(id, action.dispatch.started())
 			}
 			if err != nil && (id.kind == providerCommit || id.kind == providerCreate) {
-				if scope := action.dispatch.inherited; scope != nil && scope.guidance == nil && !scope.registry.current() {
+				if scope := action.dispatch.inherited; scope != nil && scope.guidance == nil && !scope.registry.IsCurrent() {
 					s.post(op.ctx, providerFailure{operation: op})
 					return
 				}
@@ -2911,7 +2921,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	if in.generalExchange != 0 {
 		s.rememberMemoryItem(g, f.item)
 	}
-	g.maintenanceRef = primaryReference(in.memoryPins)
+	g.maintenanceRef = memory.PrimaryReference(in.memoryPins)
 	g.generalExchange = in.generalExchange
 	// A commit-driven response already has its provider context. Never
 	// relabel it with the restored General scope on a delayed acknowledgement.
