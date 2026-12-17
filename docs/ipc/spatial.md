@@ -50,9 +50,13 @@ Keep pixels local. Rio supplies the capturing `operation_id` and numeric
 The model supplies neither field. Ignore calls without a matching local turn.
 
 For a [one-shot question](../specs/interaction-model.md#one-shot-spatial-questions),
-the user selects cup A and turns toward cup B. The [marker](../../openxr-layer/src/spatial_marker.inl)
-can follow the current center candidate B. Resolve the pinned A at lookup
-without substituting B, even if both cups have the same label.
+the user selects cup A and turns toward cup B on a different track.
+The [marker](../../openxr-layer/src/spatial_marker.inl)
+can follow the current center candidate B. Look up A’s pinned ID and class
+without substituting B’s ID, even if both cups have the same label.
+The [worker](../../kiki-vision-service/spatial.py) estimates identity from
+class, position and appearance. Similar nearby cups can be mistaken for the
+same object across frames.
 
 | State at lookup | Answer |
 | --- | --- |

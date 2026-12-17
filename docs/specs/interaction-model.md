@@ -327,11 +327,13 @@ DCS query dependencies.
 ## One-shot spatial questions
 
 When the user looks at cup A and asks “Where is that cup?”, the first press
-selects **which cup** and the lookup determines **where it is**.
+selects **which track to follow** and the lookup determines **where the cup
+was observed**. This example assumes the tracker distinguishes cups A and B.
 
 1. On the first input of an utterance, the [protected PTT path](../../crates/kiki-runtime/src/ptt/event_loop/direct.rs)
    calls `pin_spatial_focus`. Turning toward cup B can move the marker to B
-   without changing the question. This guarantee requires a successful pin.
+   without changing the pinned track ID. Inputs without a successful pin
+   have no such guarantee.
 2. For General, [Rio](../../kiki-rio/internal/voice/dcs_composition.go) uses
    [generalSpatialCatalog](../../kiki-rio/internal/voice/publication_turn.go)
    to offer `read_selected_object` when available. Answer from the
