@@ -1887,7 +1887,8 @@ through each sequence below, starting with estimated power off and channel
 | Order at Rio | First model request | Subsequent evidence |
 | --- | --- | --- |
 | Apply power on and B,C just before completion, then queue | Estimated on and B,C | An allowed read after power goes off returns the new estimate |
-| Complete on another device, then apply the same changes before recognition or provider commit | Estimated off and A,B, even if the Delta has an earlier observation time | A new input on channel 1 gets estimated on and B,C |
+| Replay completion on the publishing connection, then apply the same changes before recognition or provider commit | Estimated off and A,B, even if the Delta has an earlier observation time | A new input on channel 1 gets estimated on and B,C |
+| Complete on another device before the changes arrive | Estimated off and the device’s own radio hints, without a roster | A later input on that device gets estimated on, still without the publisher’s roster |
 | Apply on, complete, apply off while queued | Estimated on and A,B | A fresh permitted read gives estimated off |
 
 Ordinary updates never rebuild that copy or continuously revise a one-shot

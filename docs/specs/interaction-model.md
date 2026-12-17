@@ -128,9 +128,11 @@ On the publishing connection, [send accumulated changes before completion](../ip
 even within the ordinary Delta interval. Keep the route selected at press.
 If a retune withdraws that route, discard the affected input. On a fresh
 press at the same radio index, use the newly observed channel candidates.
-For a separate input device or a change Core has yet to observe, use the
-latest valid observations applied in Rio at completion. A later update
-can inform the next input or a permitted read.
+Use the latest valid observations applied in Rio at completion. A separate
+input device keeps its own PTT and recipient hints and the selected Core's
+common observations. Omit the roster because radio indexes are local to the
+publisher. A change Core has yet to observe can inform the next input or a
+permitted read once it arrives.
 
 ### Activity defaults and input-specific observations
 

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 )
 
@@ -373,5 +374,60 @@ func TestObservationFinalDelivery(t *testing.T) {
 				t.Fatal("canceled an already dispatched write")
 			}
 		})
+	}
+}
+
+func TestObservationMemoryContinuation(t *testing.T) {
+	for _, model := range []string{"openai", "grok"} {
+		for _, state := range []string{"live", "withdrawn"} {
+			t.Run(model+"/"+state, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				client, remote := instructionSocket(t, ctx)
+				p := &realtimeProvider{conn: client, grok: model == "grok"}
+				reg := decisionRegistry(t, stationFiles(t, "station", "guide"))
+				turnCtx, stop := context.WithCancel(ctx)
+				defer stop()
+				d := &dcsTurn{ctx: turnCtx, cancelCtx: stop, catalog: &publicationTurn{registered: true, observations: true, instructions: "captured"}, relayTools: []object{}}
+				a := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: &providerDispatch{}, route: d,
+					memory: &memoryTurn{ctx: ctx, scope: &memoryScope{registry: reg, activity: "dcs"}, lookup: memory.FixtureLookup(reg, time.Second)}, memorySequence: 2,
+					rioResult: &realtimeToolReply{callID: "lookup", output: object{"partial": true}, memoryID: "result"}}
+				want := []string{"conversation.item.create"}
+				if p.grok {
+					want = []string{"session.update", "conversation.item.create"}
+				}
+				// Withdraw after the tool reply but before the final response claim.
+				checks := 0
+				p.afterDeliveryCheck = func() {
+					checks++
+					if state == "withdrawn" && checks == len(want)+1 {
+						d.retire()
+						a.dispatch.cancel()
+					}
+				}
+				if err := p.writeAction(ctx, a); err != nil {
+					t.Fatal(err)
+				}
+				if checks != len(want)+1 {
+					t.Fatal("missing final validation", checks)
+				}
+				if state == "live" {
+					want = append(want, "response.create")
+				}
+				if err := writeJSONMessage(ctx, client, object{"type": "marker"}); err != nil {
+					t.Fatal(err)
+				}
+				for _, typ := range append(want, "marker") {
+					_, data, err := remote.Read(ctx)
+					var frame object
+					if err != nil || json.Unmarshal(data, &frame) != nil || frame["type"] != typ {
+						t.Fatal(typ, err, string(data))
+					}
+				}
+				if a.dispatch.started() != (state == "live") {
+					t.Fatal("wrong response claim")
+				}
+			})
+		}
 	}
 }
