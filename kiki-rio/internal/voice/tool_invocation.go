@@ -29,6 +29,8 @@ func (s *voiceService) currentRequest(g *generation) bool {
 
 func (s *voiceService) requestScopeChanged() {
 	if g := s.generation; g != nil && g.tools.ScopeChanged(s.requestScope(g)) {
-		s.settleRetiredBaseResponse(g, true)
+		// The transition publishes the original outcome and the new state.
+		// An unsolicited completion here would overtake those events.
+		s.retireResponse(g, true)
 	}
 }

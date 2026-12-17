@@ -3193,12 +3193,19 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 
 // Retiring the author can discard a response while another peer still owns voice.
 func (s *voiceService) settleRetiredBaseResponse(g *generation, abandonedProposal bool) {
+	if s.retireResponse(g, abandonedProposal) && g.origin.status("response_completed") != nil {
+		s.detach(g.origin)
+	}
+}
+
+// retireResponse reports whether the current peer can receive completion.
+func (s *voiceService) retireResponse(g *generation, abandonedProposal bool) bool {
 	p := g.origin
 	current := s.current == p && p.epoch == g.epoch && !g.retired
 	if current && p.output != 0 && p.delivery != nil && p.delivery.token == g.token {
 		g.progress.terminal = true
 		s.withdrawDCSOutput(p)
-		return
+		return false
 	}
 	if abandonedProposal {
 		s.rememberRetiredDCSItem(g.dcsInputItem)
@@ -3207,9 +3214,7 @@ func (s *voiceService) settleRetiredBaseResponse(g *generation, abandonedProposa
 		}
 	}
 	s.finishGeneration()
-	if current && p.status("response_completed") != nil {
-		s.detach(p)
-	}
+	return current
 }
 
 func (s *voiceService) finishGeneration() {
