@@ -124,8 +124,17 @@ can follow later. None of these voice paths establishes a general text UI.
 | [Integration Core Activity](../../kiki-rio/README.md#configured-dcs-route), supervised or paired relay | Start records routing and a flight binding, including during [pending interruption](../../kiki-rio/internal/voice/interruption.go). At commit [Rio](../../kiki-rio/internal/voice/publication_turn.go) checks the binding and adds [Activity defaults](#activity-defaults-and-input-specific-observations). Only a tree without an aircraft field or a path without a World Model can supply aircraft through [display data](../../crates/kiki-runtime/src/application/integration/activity.rs). | Use published reads for flight details. Without a verified source, acknowledge the gap and withhold dependent actions. |
 | Separate DCS [test fixture](../../kiki-rio/internal/voice/dcs_core_tools_test.go), former direct Core route | [Composition](../../kiki-rio/internal/voice/dcs_composition.go) passes the start snapshot and current binding to [Core turn admission](../../kiki-rio/internal/coremodule/turn.go) at commit. Instructions include routing and admitted cockpit identity. | Catalog reads require valid evidence. Without it, do not assert cockpit facts. The retired `--connect-core` option is no product entry point. |
 
-The World Model supplies observations. PTT selects the transmit route at
-press and signals input completion at release. If a retune withdraws the
+Core collects observations, verifies their sources and validity and computes
+domain values. As [ADR-018](../adr/bios-telemetry-state-ownership.md) and the
+[runtime overview](../arch/overview.md#persistent-runtime-orchestration)
+specify, `kiki-api::WorldModel` owns the single authoritative `snapshot_v2`.
+`CoreRuntime` keeps no copy. [Integration](../arch/rio-boundary.md#world-model-consumers)
+forwards the allowed subset without reconstructing observations or maintaining
+its own World Model. The Activity declares its defaults and channel mapping.
+
+PTT supplies input and the transmit route chosen at press. Local speech
+recognition stays in place. Release signals input completion.
+If a retune withdraws the
 route, discard the affected input. On the publishing connection, Integration
 [sends changes it has acquired before completion](../ipc/rio-voice-v3.md#input-completion-and-scope)
 even within the ordinary Delta interval. Core may have updated the World
