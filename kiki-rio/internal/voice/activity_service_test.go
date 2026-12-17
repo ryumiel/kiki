@@ -17,12 +17,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
-	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
+	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 )
 
 func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testing.T) {
@@ -223,7 +223,13 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	revokeGuide := stage == "revoke_guide"
 	dispatchedGuide := make(chan bool, 1)
 	guided := stage == "guided" || revokeGuide
+	var guideRegistry *memory.Registry
 	if guided {
+		deliveries := 4
+		if revokeGuide {
+			deliveries = 2
+		}
+		guideRegistry = instructionRegistry(t, "dcs", 2, deliveries, revokeGuide)
 		stage = ""
 	}
 	retireAttachment := stage == "mapped_local_detach"
@@ -275,6 +281,9 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	}
 	configure := func(c *serviceConfig) {
 		c.clientPolicy = live
+		if guided {
+			c.fixtureMemory = guideRegistry
+		}
 		if revokeGuide {
 			instructionWriteFence(t, c, dispatchedGuide)
 		}

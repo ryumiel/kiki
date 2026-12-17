@@ -2579,13 +2579,26 @@ impl Peer {
     }
 
     fn retire(&mut self) {
-        let closed = self.protected_write.take().is_some_and(|(_, write)| {
+        // The input lease does not own the observation ahead of its end.
+        // Resume the same TLS frame only while it is still the queue front.
+        let front = self.attachment.outgoing_front();
+        let retired = self.protected_write.take_if(|(frame, _)| {
+            Some(&*frame) != front
+                || !matches!(
+                    frame["type"].as_str(),
+                    Some("world_delta" | "core_relay_observation_validity")
+                )
+        });
+        let closed = retired.is_some_and(|(_, write)| {
             self.socket
                 .protected()
                 .expect("protected Rio socket")
                 .retire(write)
         });
         if let Some(lease) = self.lease.take() {
+            if let Some(socket) = self.socket.protected() {
+                socket.retire_input();
+            }
             self.capture = None;
             self.attachment.cancel(&lease.last_press);
             self.attachment
@@ -2923,6 +2936,19 @@ impl Peer {
     }
 
     fn apply_message(&mut self, handler: &PttHandler, message: &Value) -> io::Result<()> {
+        self.receive_message(handler, message)?;
+        // Remote abort, demotion or restart can remove the end independently
+        // of the local lease. Leave queued world frames intact, but let the
+        // next input capture its own cut even if no relay tick intervenes.
+        if let Some(socket) = self.socket.protected() {
+            if socket.completion_tail() && !self.attachment.awaiting_completion() {
+                socket.retire_input();
+            }
+        }
+        Ok(())
+    }
+
+    fn receive_message(&mut self, handler: &PttHandler, message: &Value) -> io::Result<()> {
         if self.accept_device_capability(message)? {
             return Ok(());
         }
@@ -3160,6 +3186,39 @@ impl Peer {
     ) -> io::Result<()> {
         self.retire_replaced_protected_write()?;
         let socket = self.socket.protected().expect("protected Rio socket");
+        // All earlier writes, including any pending Delta, are submitted.
+        // Do this once, before the first byte of a valid end. This also covers
+        // a release whose final samples waited for the admission reply.
+        if let Some(end) = self
+            .attachment
+            .outgoing_front()
+            .filter(|f| self.attachment.needs_completion(f))
+        {
+            let lease = self
+                .lease
+                .as_ref()
+                .filter(|lease| lease.owns_frame(end))
+                .ok_or_else(|| io::Error::other("v3 completion lost its input lease"))?;
+            let commit = socket.prepare_input();
+            let result = publish_voice_write(handler, admission, Some(lease), || {
+                if let Some(attempt) = &self.delivery {
+                    attempt.check_send_deadline()?;
+                }
+                commit()
+            })?;
+            match result {
+                Some(Ok(frames)) => {
+                    let more = !frames.is_empty() && socket.completion_tail();
+                    self.attachment.prepare_completion(frames, more);
+                }
+                Some(Err(error)) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Some(Err(error)) => return Err(error),
+                None => {
+                    self.retire();
+                    return Ok(());
+                }
+            }
+        }
         let front = self.attachment.outgoing_front();
         let Some(frame) = front else { return Ok(()) };
         if frame["type"] == "activity_request" && !socket.activity_write_is_current(frame) {

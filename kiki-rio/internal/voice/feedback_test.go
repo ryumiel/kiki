@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 	bolt "go.etcd.io/bbolt"
 )
@@ -327,10 +328,13 @@ func TestFeedbackStorageFailure(t *testing.T) {
 }
 
 func TestFeedbackGrokCommitOffer(t *testing.T) {
-	r, remote := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
+	g := newGitRequests(t)
+	base, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	r := g.primary(base)
+	root := r.Sources[0].Root
+	g.Expect(root, 3, "commit\n", "cat-file", "-t", base)
 	dir := t.TempDir()
-	f := newGrokFixtureWithListener(t, func(c *serviceConfig) { c.feedbackDir = dir }, nil, privateTaskFixtureListener, nil)
+	f := newGrokFixtureWithListener(t, func(c *serviceConfig) { c.fixtureMemory = r; c.feedbackDir = dir }, nil, privateTaskFixtureListener, nil)
 	p := feedbackClient(t, f.ln)
 	p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
 	p.reply(2)
@@ -358,21 +362,24 @@ func TestFeedbackGrokCommitOffer(t *testing.T) {
 	f.provider(f.committed("grok-pilot"))
 	p.reply(6)
 	f.provider(object{"type": "response.created", "response": object{"id": "grok-feedback"}})
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
+	job := r.Lookup("").ChangeJob(op.(string), "1")
+	g.unitReport(job, next, false)
 	args := strings.Replace(recordFeedback, "true", "false", 1)
 	f.provider(object{"type": "response.function_call_arguments.done", "response_id": "grok-feedback", "call_id": "report-call", "name": "memory_change", "arguments": args})
 	f.provider(object{"type": "response.done", "response_id": "grok-feedback", "response": object{"status": "completed", "output": []object{{"type": "function_call", "id": "report-item", "call_id": "report-call"}}}})
 	if tools := f.wsCommand("session.update")["session"].(object)["tools"].([]any); len(tools) != 0 {
 		t.Fatal(tools)
 	}
-	if item := f.wsCommand("conversation.item.create")["item"].(object); item["call_id"] != "report-call" || !strings.Contains(item["output"].(string), changeCommitted) {
+	if item := f.wsCommand("conversation.item.create")["item"].(object); item["call_id"] != "report-call" || !strings.Contains(item["output"].(string), memory.Committed) {
 		t.Fatal(item)
 	}
 	f.wsCommand("response.create")
 	p.send(object{"type": "feedback_list", "request_id": 7, "limit": 50})
-	if len(readBaseFixture(p, "feedback_list_reply")["items"].([]any)) != 0 || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
+	if len(readBaseFixture(p, "feedback_list_reply")["items"].([]any)) != 0 {
 		t.Fatal("Outbox or remote write")
 	}
-	if !strings.Contains(memoryGit(t, r.Sources[0].Root, "show", "HEAD"), "category: feedback") {
+	if r.Sources[0].Baseline() != next {
 		t.Fatal("missing local feedback")
 	}
 }
@@ -549,8 +556,20 @@ func TestFeedbackLedgerSyncBeforeAdmission(t *testing.T) {
 	}
 }
 
+// Keep the working files and host ledger on disk. The committed tree contains
+// only the public guide, and the lookup must never ask Git for a private file.
+func feedbackGuide(t *testing.T, guide *memory.Source, text string) *memory.Registry {
+	t.Helper()
+	g := newGitRequests(t)
+	gitDirectory(t, guide)
+	pin := strings.Repeat("a", 40)
+	r := g.openSources(memoryConfig(t, guide), map[string]string{guide.ID: pin})
+	g.search(guide.Root, pin, false, gitDocument{"guide.md", strings.Repeat("1", 40), text})
+	return r
+}
+
 func TestFeedbackHostDirectoryCannotRedirectIntoMemory(t *testing.T) {
-	guide := memoryStation(t, "ordinary", "visible reference")
+	guide := stationFiles(t, "ordinary", "visible reference")
 	dir := filepath.Join(t.TempDir(), "host")
 	if err := os.Symlink(guide.Root, dir); err != nil {
 		t.Skipf("directory links unavailable: %v", err)
@@ -563,14 +582,17 @@ func TestFeedbackHostDirectoryCannotRedirectIntoMemory(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(guide.Root, "outbox.db")); !os.IsNotExist(err) {
 		t.Fatal("opened ledger in a Memory source")
 	}
-	if out := memoryFixture(t, guide).lookup("").call(t.Context(), "memory_search", `{"query":"visible"}`); len(out["matches"].([]memoryHit)) != 1 {
+	if out := feedbackGuide(t, guide, "# Station\n\n## Lobby\nvisible reference\n").Lookup("").Read(t.Context(), memoryQuery("memory_search", `{"query":"visible"}`)); len(out["matches"].([]memory.Hit)) != 1 {
 		t.Fatal(out)
 	}
 }
 
 func TestFeedbackMissingConfigPreservesMemory(t *testing.T) {
-	guide := memoryStation(t, "ordinary", "visible reference")
-	r := memoryFixture(t, guide)
+	guide := stationFiles(t, "ordinary", "visible reference")
+	g := newGitRequests(t)
+	gitDirectory(t, guide)
+	pin := strings.Repeat("a", 40)
+	r := g.openSources(memoryConfig(t, guide), map[string]string{guide.ID: pin})
 	dir := filepath.Join(guide.Root, "Kiki", "Rio", "Feedback", strings.Repeat("a", 64))
 	store := openFeedbackTest(t, dir)
 	saved := store.save(newConversationID(), feedbackFields{Title: "Private", Observation: "visible only in Feedback"})
@@ -582,16 +604,17 @@ func TestFeedbackMissingConfigPreservesMemory(t *testing.T) {
 	for _, name := range []string{"APPDATA", "XDG_CONFIG_HOME", "HOME"} {
 		t.Setenv(name, "")
 	}
-	if root := feedbackRoot(); root != "" {
+	if root := memory.FeedbackRoot(); root != "" {
 		t.Skip("host supplies config independently of environment")
 	}
-	if out := r.lookup("").call(t.Context(), "memory_search", `{"query":"visible"}`); len(out["matches"].([]memoryHit)) != 1 {
+	g.search(guide.Root, pin, false, gitDocument{"guide.md", strings.Repeat("1", 40), "# Station\n\n## Lobby\nvisible reference\n"})
+	if out := r.Lookup("").Read(t.Context(), memoryQuery("memory_search", `{"query":"visible"}`)); len(out["matches"].([]memory.Hit)) != 1 {
 		t.Fatal(out)
 	}
-	if _, _, err := r.Sources[0].workingDocument(t.Context(), filepath.ToSlash(path), feedbackLimit); err == nil {
+	if _, _, err := r.Sources[0].WorkingDocument(t.Context(), filepath.ToSlash(path), feedbackLimit); err == nil {
 		t.Fatal("previous Outbox read without current config")
 	}
-	if _, _, err := r.Sources[0].workingDocument(t.Context(), "guide.md", feedbackLimit); err != nil {
+	if _, _, err := r.Sources[0].WorkingDocument(t.Context(), "guide.md", feedbackLimit); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -601,16 +624,13 @@ func TestFeedbackExcludedFromWorkingFiles(t *testing.T) {
 	for _, name := range []string{"APPDATA", "XDG_CONFIG_HOME", "HOME"} {
 		t.Setenv(name, parent)
 	}
-	root := feedbackRoot()
+	root := memory.FeedbackRoot()
 	if rel, err := filepath.Rel(parent, root); err != nil || !filepath.IsLocal(rel) {
 		t.Fatal("expected private test root")
 	}
-	guide := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Root: parent, Kind: "git", Branch: "main"}}
+	guide := &memory.Source{SourceRef: &sources.SourceRef{ID: "notes", Root: parent, Kind: "git", Branch: "main"}}
 	memoryWrite(t, filepath.Join(parent, "guide.md"), "visible reference")
-	memoryGit(t, parent, "init", "-q", "-b", "main")
-	memoryGit(t, parent, "add", "guide.md")
-	memoryGit(t, parent, "commit", "-qm", "guide")
-	r := memoryFixture(t, guide)
+	r := feedbackGuide(t, guide, "visible reference")
 	dir := filepath.Join(root, "host")
 	store := openFeedbackTest(t, dir)
 	saved := store.save(newConversationID(), feedbackFields{Title: "Private", Observation: "private reference"})
@@ -620,11 +640,11 @@ func TestFeedbackExcludedFromWorkingFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.workingDocument(t.Context(), filepath.ToSlash(path), feedbackLimit); err == nil {
+	if _, _, err := s.WorkingDocument(t.Context(), filepath.ToSlash(path), feedbackLimit); err == nil {
 		t.Fatal("Memory read a private original")
 	}
-	out := r.lookup("").call(t.Context(), "memory_search", `{"query":"reference"}`)
-	hits := out["matches"].([]memoryHit)
+	out := r.Lookup("").Read(t.Context(), memoryQuery("memory_search", `{"query":"reference"}`))
+	hits := out["matches"].([]memory.Hit)
 	if len(hits) != 1 || hits[0].Path != "guide.md" {
 		t.Fatal(out)
 	}
@@ -684,7 +704,19 @@ func TestFeedbackPrivateResponseOutsideMemory(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("text did not settle")
 			}
+			// The Activity change also starts an enrollment watcher. Once
+			// the text result has settled, stop only that independent worker.
+			if scenario == "activity" {
+				if s.activities.stopWatching == nil {
+					t.Fatal("missing enrollment watcher")
+				}
+				close(s.activities.stopWatching)
+				s.activities.stopWatching = nil
+			}
 			s.workers.Wait()
+			if scenario == "activity" && ctx.Err() != nil {
+				t.Fatal("watcher cleanup exceeded the test deadline")
+			}
 			if scenario == "answer" && result["result"] != "ignored" || scenario != "answer" && result != nil && result["reason"] != "unavailable" {
 				t.Fatal(result)
 			}
@@ -789,14 +821,40 @@ func feedbackChangeCall() object {
 	return item
 }
 
+// The paired fixture identifies this host by its fixed enrollment pin.
+// Verify the exact intent path, both local parents and the payload before
+// allowing a receipt or a transport request.
+func (g *gitRequests) expectFeedback(r *memory.Registry, key, base, next, text string, sync bool) {
+	pin := [32]byte{1}
+	g.Expect(r.Sources[0].Root, 1, "commit\n", "cat-file", "-t", base)
+	j := r.Lookup("").ChangeJob("feedback-text", memory.Digest(hex.EncodeToString(pin[:]), key))
+	if j == nil || j.Base() != base {
+		g.t.Fatal("unexpected feedback pin")
+	}
+	note := gitDocument{"memories/" + j.ID() + ".md", "1" + next[1:], feedbackHeader + text + "\n"}
+	g.publication(j, memory.Edit{Action: "add", Category: "feedback", Text: text, SyncAfterSave: sync}, gitDocument{}, note, next, "")
+}
+
+func (g *gitRequests) receipt(root, oid string) {
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", oid)
+	g.Tip(root, "main", oid, 2)
+	g.Expect(root, 1, "", "merge-base", "--is-ancestor", oid, oid)
+}
+
 func TestFeedbackConversationalText(t *testing.T) {
-	reg, remote := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+	g := newGitRequests(t)
+	base, first, next := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	reg := g.primary(base)
+	root := reg.Sources[0].Root
+	const dest = "https://example.invalid/feedback"
+	t.Cleanup(g.transfers(reg.Sources[0], listOrigin(dest, base), fetchOrigin(dest, base), gitTransfer{Args: []string{"push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", "--", dest, next + ":refs/heads/main"}}))
+	g.Expect(root, 2, "commit\n", "cat-file", "-t", base)
 	dir := t.TempDir()
 	requests := make(chan textRequest, 1)
 	replies := make(chan object, 1)
 	var calls atomic.Int32
 	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+		c.fixtureMemory = reg
 		c.feedbackDir = dir
 		c.textModel = func(ctx context.Context, r textRequest) (object, error) {
 			calls.Add(1)
@@ -877,7 +935,11 @@ func TestFeedbackConversationalText(t *testing.T) {
 	turn("설정 화면이 안 보여.", "", "ignored")
 	key = newConversationID()
 	args := "{\"action\":\"add\",\"category\":\"feedback\",\"text\":\"설정 화면이 안 보여.\"}"
-	turn("방금 말한 문제를 신고해 줘.", args, changeCommitted)
+	g.expectFeedback(reg, key, base, first, "설정 화면이 안 보여.", false)
+	turn("방금 말한 문제를 신고해 줘.", args, memory.Committed)
+	g.Check()
+	g.receipt(root, first)
+	g.Expect(root, 5, "commit\n", "cat-file", "-t", first)
 	retry := func(text string) object {
 		n++
 		observer.send(object{"type": "feedback_submit", "request_id": n, "intent_id": key, "text": text})
@@ -885,7 +947,7 @@ func TestFeedbackConversationalText(t *testing.T) {
 		f.noCreate()
 		return result
 	}
-	if retry("방금 말한 문제를 신고해 줘.")["result"] != changeCommitted {
+	if retry("방금 말한 문제를 신고해 줘.")["result"] != memory.Committed {
 		t.Fatal("retry")
 	}
 	if retry("Report another problem.")["reason"] != "conflict" {
@@ -906,14 +968,22 @@ func TestFeedbackConversationalText(t *testing.T) {
 	}
 	key = newConversationID()
 	turn("Report a problem and sync it.", "{}", "needs_observation")
-	if memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
-		t.Fatal("transfer before clarification")
-	}
-	saved := turn("The window is blank.", `{"action":"add","category":"feedback","text":"The window is blank.","sync_after_save":true}`, changeCommitted)
+	g.Check()
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", first)
+	g.expectFeedback(reg, key, first, next, "The window is blank.", true)
+	g.Tip(root, "main", next, 9)
+	g.Clean(root, 4)
+	g.Origin(root, dest, 6)
+	g.Expect(root, 1, "", "merge-base", "--is-ancestor", next, base).Result.ExitCode = 1
+	g.Expect(root, 1, "", "merge-base", "--is-ancestor", base, next)
+	g.receipt(root, next)
+	saved := turn("The window is blank.", `{"action":"add","category":"feedback","text":"The window is blank.","sync_after_save":true}`, memory.Committed)
 	if saved["sync_status"] != "pushed" || retry("The window is blank.")["sync_status"] != "pushed" ||
-		memoryGit(t, remote, "rev-list", "--count", "main") != "3" || memoryGit(t, reg.Sources[0].Root, "rev-list", "--count", "main") != "3" {
+		reg.Sources[0].Baseline() != next {
 		t.Fatal("clarified transfer or replay", saved)
 	}
+	g.Check()
+	g.Expect(root, 3, "commit\n", "cat-file", "-t", next)
 	observer.send(object{"type": "feedback_list", "request_id": 30, "limit": 50})
 	if len(readBaseFixture(observer, "feedback_list_reply")["items"].([]any)) != 0 {
 		t.Fatal("wrong count")
@@ -948,12 +1018,38 @@ func TestFeedbackConversationalText(t *testing.T) {
 	}
 }
 
+// Exercise the real reservation and model path. At publication, require
+// exactly the requested local saves and reject any inherited sync request.
+// TestFeedbackConversationalText checks commit requests, retries and transfer.
+func clarificationPrimary(t *testing.T, want int32) func(*serviceConfig) {
+	t.Helper()
+	ref := maintenancePin(t)
+	var saves atomic.Int32
+	t.Cleanup(func() {
+		if got := saves.Load(); got != want {
+			t.Errorf("Primary saves = %d, want %d", got, want)
+		}
+	})
+	return func(c *serviceConfig) {
+		c.fixtureMemory = ref.Source().Registry()
+		c.feedbackCommit = func(j feedbackJob, ctx context.Context) object {
+			saves.Add(1)
+			edit, ok := parseMemoryEdit(j.arguments)
+			if !ok || edit.Action != "add" || edit.Category != "feedback" || edit.Text != "Blank page." || edit.SyncAfterSave || j.change.Source() != ref.Source() || !j.eligible() || ctx.Err() != nil {
+				t.Error("unexpected feedback publication")
+			}
+			j.change.FixturePublished()
+			return object{"result": memory.Committed}
+		}
+	}
+}
+
 func TestFeedbackRetiredBeforeOpenAIWrite(t *testing.T) {
-	reg, remote := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+	primary := clarificationPrimary(t, 0)
 	provider := newSetupFixture(t, setupFixtureOptions{})
 	dir := t.TempDir()
 	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+		primary(c)
 		c.feedbackDir = dir
 		c.textModel = func(ctx context.Context, r textRequest) (object, error) {
 			if len(r.messages) == 1 {
@@ -989,9 +1085,6 @@ func TestFeedbackRetiredBeforeOpenAIWrite(t *testing.T) {
 	if r := readBaseFixture(p, "feedback_submit_reply"); r["reason"] != "unavailable" {
 		t.Fatal(r)
 	}
-	if memoryGit(t, reg.Sources[0].Root, "rev-list", "--count", "main") != "1" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
-		t.Fatal("retired save or sync")
-	}
 }
 
 func TestFeedbackContinueReportScope(t *testing.T) {
@@ -1013,8 +1106,7 @@ func TestFeedbackReplacementClarification(t *testing.T) {
 	const answer = "Blank page."
 	for _, name := range []string{"grok", "openai"} {
 		t.Run(name, func(t *testing.T) {
-			reg, remote := changeFixture(t)
-			t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+			primary := clarificationPrimary(t, 1)
 			provider := newSetupFixture(t, setupFixtureOptions{})
 			want := []textMessage{{"user", replacement}, {"assistant", question}, {"user", amendment}, {"assistant", question}, {"user", answer}}
 			grok := grokTextFixture(func(r *http.Request) (*http.Response, error) {
@@ -1035,6 +1127,7 @@ func TestFeedbackReplacementClarification(t *testing.T) {
 			}).config.textModel
 			dir := t.TempDir()
 			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+				primary(c)
 				c.feedbackDir = dir
 				c.textModel = func(ctx context.Context, r textRequest) (object, error) {
 					if msg := r.messages[len(r.messages)-1].Text; msg != answer {
@@ -1081,11 +1174,8 @@ func TestFeedbackReplacementClarification(t *testing.T) {
 				response["metadata"] = req["metadata"]
 				provider.provider(object{"type": "response.done", "response": response})
 			}
-			if r := readBaseFixture(p, "feedback_submit_reply"); r["result"] != changeCommitted || r["sync_status"] != nil {
+			if r := readBaseFixture(p, "feedback_submit_reply"); r["result"] != memory.Committed || r["sync_status"] != nil {
 				t.Fatal(r)
-			}
-			if memoryGit(t, reg.Sources[0].Root, "rev-list", "--count", "main") != "2" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
-				t.Fatal("unexpected commit or sync")
 			}
 		})
 	}
@@ -1108,11 +1198,15 @@ func TestFeedbackClarificationScope(t *testing.T) {
 		{"new-intent", "Record the blank page.", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			reg, remote := changeFixture(t)
-			t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+			var wantSaves int32
+			if tc.save {
+				wantSaves = 1
+			}
+			primary := clarificationPrimary(t, wantSaves)
 			requests := make(chan []textMessage, 4)
 			dir := t.TempDir()
 			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+				primary(c)
 				c.feedbackDir = dir
 				c.textModel = func(_ context.Context, r textRequest) (object, error) {
 					requests <- r.messages
@@ -1176,9 +1270,9 @@ func TestFeedbackClarificationScope(t *testing.T) {
 				send("Don't synchronize.", "needs_observation", prior...)
 				prior = append(prior, textMessage{"user", "Don't synchronize."}, textMessage{"assistant", question})
 			}
-			result, commits := "ignored", "1"
+			result := "ignored"
 			if tc.save {
-				result, commits = changeCommitted, "2"
+				result = memory.Committed
 			}
 			send(tc.answer, result, prior...)
 			key = newConversationID()
@@ -1186,9 +1280,6 @@ func TestFeedbackClarificationScope(t *testing.T) {
 				send("Next turn.", "ignored")
 			} else {
 				send("Next turn.", "ignored", textMessage{"user", tc.answer})
-			}
-			if memoryGit(t, reg.Sources[0].Root, "rev-list", "--count", "main") != commits || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
-				t.Fatal("inherited report or transfer")
 			}
 		})
 	}
@@ -1199,8 +1290,7 @@ func TestFeedbackClarificationLimits(t *testing.T) {
 	// its request exactly, exceeding the larger OpenAI envelope.
 	for _, mode := range []string{"raw", "count", "grok", "openai", "ambiguous"} {
 		t.Run(mode, func(t *testing.T) {
-			reg, remote := changeFixture(t)
-			t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+			primary := clarificationPrimary(t, 0)
 			provider := newSetupFixture(t, setupFixtureOptions{})
 			sizes := make(chan int, 4)
 			sentSize := func() int {
@@ -1230,6 +1320,7 @@ func TestFeedbackClarificationLimits(t *testing.T) {
 
 			dir := t.TempDir()
 			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+				primary(c)
 				c.feedbackDir = dir
 				c.textModel = func(ctx context.Context, r textRequest) (object, error) {
 					calls.Add(1)
@@ -1328,20 +1419,16 @@ func TestFeedbackClarificationLimits(t *testing.T) {
 			if r := readBaseFixture(p, "feedback_submit_reply"); r["result"] != "saved" {
 				t.Fatal(r)
 			}
-			if memoryGit(t, reg.Sources[0].Root, "rev-list", "--count", "main") != "1" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
-				t.Fatal("unexpected save or sync")
-			}
 		})
 	}
 }
 
 func TestFeedbackFormDuringPrimarySync(t *testing.T) {
-	reg, _ := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+	reg := maintenancePin(t).Source().Registry()
 	dir := t.TempDir()
-	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.feedbackDir = dir })
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) { c.fixtureMemory = reg; c.feedbackDir = dir })
 	p := feedbackClient(t, f.ln)
-	db, err := reg.Sources[0].lockRecovery()
+	db, err := reg.Sources[0].FixtureJournal()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1352,33 +1439,38 @@ func TestFeedbackFormDuringPrimarySync(t *testing.T) {
 	}
 }
 
-func primaryTextPeer(t *testing.T, reg *memoryRegistry) peer {
-	t.Helper()
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
-	dir := t.TempDir()
-	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
-		c.feedbackDir = dir
-		c.textModel = func(context.Context, textRequest) (object, error) { return textTerminal(feedbackChangeCall()), nil }
-	})
-	return feedbackClient(t, f.ln)
-}
-
 func primaryTextSubmit(p peer, key string, id int) object {
 	p.send(object{"type": "feedback_submit", "request_id": id, "intent_id": key, "text": "Record the blank page."})
 	return readBaseFixture(p, "feedback_submit_reply")
 }
 
 func TestFeedbackBoundReceiptDuringSync(t *testing.T) {
-	reg, _ := changeFixture(t)
-	p, key := primaryTextPeer(t, reg), newConversationID()
-	if got := primaryTextSubmit(p, key, 2); got["result"] != changeCommitted {
+	g := newGitRequests(t)
+	base, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	reg := g.primary(base)
+	// Load the service separately so its receipt reader competes for the
+	// same checkout journal through an independent registration.
+	service := g.openSources(reg.Path(), map[string]string{reg.Sources[0].ID: base})
+	p, key := feedbackPeerForRegistry(t, service), newConversationID()
+	root := reg.Sources[0].Root
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
+	g.expectFeedback(service, key, base, next, "Blank page.", false)
+	if got := primaryTextSubmit(p, key, 2); got["result"] != memory.Committed {
 		t.Fatal(got)
 	}
-	db, err := reg.Sources[0].lockRecovery()
+	g.Check()
+	db, err := reg.Sources[0].FixtureJournal()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	host := [32]byte{1}
+	id := memory.Digest("explicit-memory", "feedback-text", memory.Digest(hex.EncodeToString(host[:]), key))
+	receipt, err := memory.FixtureReceipt(db, id)
+	if err != nil || !receipt.Published || receipt.Commit != next || receipt.TextDigest == "" || receipt.Repository != reg.Sources[0].RepositoryKey("") || receipt.Branch != "main" {
+		t.Fatal("missing bound receipt", err)
+	}
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", next)
 	p.send(object{"type": "feedback_status", "request_id": 3, "intent_id": key})
 	form := newConversationID()
 	p.send(object{"type": "feedback_submit", "request_id": 4, "intent_id": form, "title": "Problem", "observation": "Blank."})
@@ -1404,11 +1496,14 @@ func TestFeedbackBoundReceiptDuringSync(t *testing.T) {
 }
 
 func TestFeedbackUnreadableJournal(t *testing.T) {
-	reg, _ := changeFixture(t)
-	p, key := primaryTextPeer(t, reg), newConversationID()
+	g := newGitRequests(t)
+	base := strings.Repeat("a", 40)
+	reg := g.primary(base)
+	g.Expect(reg.Sources[0].Root, 3, "commit\n", "cat-file", "-t", base)
+	p, key := feedbackPeerForRegistry(t, reg), newConversationID()
 	src := reg.Sources[0]
-	path := filepath.Join(src.common, pendingName+".lock")
-	db, err := src.lockRecovery()
+	path := filepath.Join(src.Common(), pendingName+".lock")
+	db, err := src.FixtureJournal()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1430,68 +1525,115 @@ func TestFeedbackUnreadableJournal(t *testing.T) {
 	if got := readBaseFixture(p, "feedback_status_reply"); got["reason"] != "unavailable" {
 		t.Error(got)
 	}
-	if got := primaryTextSubmit(p, key, 4); got["reason"] != "unavailable" || memoryGit(t, src.Root, "rev-list", "--count", "main") != "1" {
+	if got := primaryTextSubmit(p, key, 4); got["reason"] != "unavailable" || src.Baseline() != base {
 		t.Fatal(got)
 	}
 }
 
-func TestFeedbackPushFailure(t *testing.T) {
-	const refspec = "abc:refs/heads/main"
-	push := &memoryPush{feedbackRefspec: refspec}
-	for _, output := range []string{"", "!\tabc:refs/heads/other\t[rejected] (stale info)\n", "!\t" + refspec + "\t[remote failure] (remote failed to report status)\n"} {
-		if push.failure([]byte(output), errMemory) != errPushUnknown {
-			t.Fatal("unconfirmed rejection", output)
-		}
-	}
-	if push.failure([]byte("!\t"+refspec+"\t[rejected] (fetch first)\n"), errMemory) != errMemory {
-		t.Fatal("confirmed rejection")
-	}
-}
-
 func TestFeedbackUnwritableSyncReceipt(t *testing.T) {
-	reg, remote := changeFixture(t)
+	g := newGitRequests(t)
+	base, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	reg := g.primary(base)
+	root := reg.Sources[0].Root
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
 	p := &voiceAttachment{attachment: &attachment{}, feedback: &feedbackSession{revoked: make(chan struct{})}}
 	j := feedbackJob{registry: reg, peer: p, intent: feedbackIntent{id: newConversationID()}}
-	m := reg.lookup("").changeJob("feedback-text", memoryDigest("host", j.intent.id))
-	m.textDigest = memoryDigest("Report the blank page and sync it.")
-	m.syncReceipt = "unknown"
+	m := reg.Lookup("").ChangeJob("feedback-text", memory.Digest("host", j.intent.id))
+	m.BindFeedback(memory.Digest("Report the blank page and sync it."))
 	e, ok := parseMemoryEdit(`{"action":"add","category":"feedback","text":"Blank page.","sync_after_save":true}`)
-	if !ok || m.applyEdit(t.Context(), e) != changeCommitted || m.dispatched == "" {
+	g.publication(m, memory.Edit{Action: "add", Text: "Blank page.", Category: "feedback", SyncAfterSave: true}, gitDocument{}, gitDocument{"memories/" + m.ID() + ".md", strings.Repeat("1", 40), feedbackHeader + "Blank page.\n"}, next, "")
+	g.receipt(root, next)
+	if !ok || !m.FixtureLocalFeedback(t.Context(), e) {
 		t.Fatal("missing local commit")
 	}
-	path := filepath.Join(m.source.common, pendingName+".lock")
+	path := filepath.Join(m.Source().Common(), pendingName+".lock")
 	db, err := bolt.Open(path, 0600, &bolt.Options{ReadOnly: true, Timeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
-	blocked := m.syncDirection(t.Context(), "sync", m.dispatched)
-	status := m.recordFeedbackSync(db, m.dispatched, "sync_failed")
+	blocked, status := m.FixtureBlockedReceipt(t.Context(), db)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	binding := m.textDigest + memoryDigest(m.repository, m.source.Branch)
+	binding := m.FeedbackBinding()
 	got := j.primaryReceipt(t.Context(), "host", binding)
-	if blocked != "unknown" || status != "unknown" || got["result"] != changeCommitted || got["sync_status"] != status {
+	if blocked != "unknown" || status != "unknown" || got["result"] != memory.Committed || got["sync_status"] != status {
 		t.Fatal(blocked, status, got)
 	}
-	if memoryGit(t, m.source.Root, "rev-list", "--count", "main") != "2" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
-		t.Fatal("unexpected publication or transfer")
+	if m.Source().Baseline() != next {
+		t.Fatal("unexpected publication")
 	}
 }
 
+func feedbackReceiver(t *testing.T, remote, mode string) {
+	t.Helper()
+	hooks := t.TempDir()
+	memoryGit(t, remote, "config", "core.hooksPath", filepath.ToSlash(hooks))
+	hook, script := "pre-receive", "#!/bin/sh\necho received >> attempts\nexit 1\n"
+	if mode == "lost" {
+		// The ref has moved but receive-pack has not acknowledged the push.
+		hook, script = "post-receive", `#!/bin/sh
+echo received >> attempts
+for i in 1 2 3 4 5 6 7 8 9 10; do
+    if test -f release; then touch done; exit 0; fi
+    sleep 1
+done
+exit 1
+`
+	}
+	if err := os.WriteFile(filepath.Join(hooks, hook), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (g *gitRequests) feedbackPush(j *memory.Job, local string, canceled bool) func() {
+	const dest = "https://example.invalid/feedback"
+	root, base := j.Source().Root, j.Base()
+	e := memory.Edit{Action: "add", Category: "feedback", Text: "Blank page.", SyncAfterSave: true}
+	note := gitDocument{"memories/" + j.ID() + ".md", strings.Repeat("1", 40), feedbackHeader + e.Text + "\n"}
+	g.publication(j, e, gitDocument{}, note, local, "")
+	g.Tip(root, "main", local, 5)
+	g.Clean(root, 2)
+	g.Origin(root, dest, 4)
+	g.Expect(root, 1, "", "merge-base", "--is-ancestor", local, base).Result.ExitCode = 1
+	g.Expect(root, 1, "", "merge-base", "--is-ancestor", base, local)
+	var push gitTransfer
+	if !canceled {
+		g.Tip(root, "main", local, 3)
+		g.Clean(root, 1)
+		g.Origin(root, dest, 1)
+		spec := local + ":refs/heads/main"
+		push = gitTransfer{Args: []string{"push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no", "--", dest, spec}, Output: "!\t" + spec + "\t[remote rejected] (pre-receive hook declined)\n", ExitCode: 1}
+	}
+	return g.transfers(j.Source(), listOrigin(dest, base), fetchOrigin(dest, base), push)
+}
+
 func TestFeedbackPushReceipt(t *testing.T) {
+	parallelGitTest(t)
 	for _, mode := range []string{"before-start", "rejected", "lost", "contended"} {
 		t.Run(mode, func(t *testing.T) {
-			reg, remote := changeFixture(t)
+			var reg *memory.Registry
+			var remote string
+			var g *gitRequests
+			local := strings.Repeat("b", 40)
+			if mode == "lost" || mode == "rejected" {
+				reg, remote = changeFixture(t)
+				feedbackReceiver(t, remote, mode)
+			} else {
+				g = newGitRequests(t)
+				base := strings.Repeat("a", 40)
+				reg = g.primary(base)
+				g.Expect(reg.Sources[0].Root, 1, "commit\n", "cat-file", "-t", base)
+			}
 			src := reg.Sources[0]
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			dispatches := 0
 			committed := false
 			var unlock func() error
-			src.primary.checkpoint = func(step string) {
+			src.FixtureCheckpoint(func(step string) {
 				if step == "sync-returned" && mode == "contended" {
-					db, err := src.lockRecovery()
+					db, err := src.FixtureJournal()
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -1506,27 +1648,10 @@ func TestFeedbackPushReceipt(t *testing.T) {
 						cancel()
 					}
 				}
-			}
-			hooks := t.TempDir()
-			memoryGit(t, remote, "config", "core.hooksPath", filepath.ToSlash(hooks))
-			hook, script := "pre-receive", "#!/bin/sh\necho received >> attempts\nexit 1\n"
-			if mode == "lost" {
-				// The ref has moved but receive-pack has not acknowledged the push.
-				hook, script = "post-receive", `#!/bin/sh
-echo received >> attempts
-for i in 1 2 3 4 5 6 7 8 9 10; do
-    if test -f release; then touch done; exit 0; fi
-    sleep 1
-done
-exit 1
-`
-			}
-			if err := os.WriteFile(filepath.Join(hooks, hook), []byte(script), 0700); err != nil {
-				t.Fatal(err)
-			}
+			})
 			p := &voiceAttachment{attachment: &attachment{}, feedback: &feedbackSession{revoked: make(chan struct{})}}
 			j := feedbackJob{registry: reg, peer: p, intent: feedbackIntent{id: newConversationID()}, candidate: &feedbackCandidate{}, request: object{"type": "feedback_submit"}}
-			j.fields.TextDigest = memoryDigest("Report the blank page and sync it.")
+			j.fields.TextDigest = memory.Digest("Report the blank page and sync it.")
 			j.arguments = `{"action":"add","category":"feedback","text":"Blank page.","sync_after_save":true}`
 			store := feedbackStore{dir: t.TempDir()}
 			if err := store.open(); err != nil {
@@ -1536,7 +1661,7 @@ exit 1
 			if r := j.primaryReceipt(ctx, "host", ""); r != nil || j.change == nil {
 				t.Fatal(r)
 			}
-			if _, err := store.primaryBinding(j.intent.id, j.change); err != nil {
+			if _, err := store.primaryBinding(j.intent.id, j.change.FeedbackBinding()); err != nil {
 				t.Fatal(err)
 			}
 			want, remoteCount := "sync_failed", "1"
@@ -1564,11 +1689,21 @@ exit 1
 				memoryWrite(t, filepath.Join(remote, "release"), "")
 				waitFile("done")
 			} else {
+				var done func()
+				if g != nil {
+					done = g.feedbackPush(j.change, local, mode == "before-start")
+				}
 				result = j.commitText(ctx)
+				if g != nil {
+					done()
+					if src.Baseline() != local {
+						t.Fatal("missing local feedback")
+					}
+				}
 			}
 			check := func(r object) {
 				t.Helper()
-				if r["result"] != changeCommitted || r["sync_status"] != want {
+				if r["result"] != memory.Committed || r["sync_status"] != want {
 					t.Error(mode, r)
 				}
 			}
@@ -1586,17 +1721,24 @@ exit 1
 				if r := j.resolve(&store); r != nil || j.binding == "" {
 					t.Fatal(r)
 				}
+				if g != nil {
+					g.Expect(src.Root, 1, "commit\n", "cat-file", "-t", local)
+					g.Tip(src.Root, "main", local, 2)
+					g.Expect(src.Root, 1, "", "merge-base", "--is-ancestor", local, local)
+				}
 				check(j.primaryReceipt(t.Context(), "host", j.binding))
 			}
-			if dispatches != 1 || memoryGit(t, src.Root, "rev-list", "--count", "main") != "2" || memoryGit(t, remote, "rev-list", "--count", "main") != remoteCount {
+			if dispatches != 1 {
+				t.Fatal("unexpected dispatch count", dispatches)
+			}
+			if g != nil {
+				return
+			}
+			if memoryGit(t, src.Root, "rev-list", "--count", "main") != "2" || memoryGit(t, remote, "rev-list", "--count", "main") != remoteCount {
 				t.Fatal("unexpected publication or transfer", dispatches)
 			}
 			b, err := os.ReadFile(filepath.Join(remote, "attempts"))
-			if mode == "before-start" {
-				if !os.IsNotExist(err) {
-					t.Fatal("unexpected receiver")
-				}
-			} else if err != nil || strings.TrimSpace(string(b)) != "received" {
+			if err != nil || strings.TrimSpace(string(b)) != "received" {
 				t.Fatal("unexpected receiver count", err)
 			}
 		})
@@ -1604,17 +1746,23 @@ exit 1
 }
 
 func TestFeedbackDisconnectedReceipt(t *testing.T) {
-	reg, _ := changeFixture(t)
+	g := newGitRequests(t)
+	base, local := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	reg := g.primary(base)
+	root := reg.Sources[0].Root
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
 	done := make(chan struct{})
 	p := &voiceAttachment{attachment: &attachment{}, connectionDone: done, feedback: &feedbackSession{revoked: make(chan struct{})}}
 	j := feedbackJob{registry: reg, peer: p, intent: feedbackIntent{id: newConversationID()}}
-	m := reg.lookup("").changeJob("feedback-text", memoryDigest("host", j.intent.id))
-	m.textDigest = memoryDigest("observation")
-	if got := m.executeChange(t.Context(), addNote); got["status"] != changeCommitted {
+	m := reg.Lookup("").ChangeJob("feedback-text", memory.Digest("host", j.intent.id))
+	m.BindFeedback(memory.Digest("observation"))
+	g.publication(m, memory.Edit{Action: "add", Text: "Blue boat"}, gitDocument{}, gitDocument{"memories/" + m.ID() + ".md", strings.Repeat("1", 40), "Blue boat\n"}, local, "")
+	g.receipt(root, local)
+	if got := saveMemory(t.Context(), m, addNote); got["status"] != memory.Committed {
 		t.Fatal(got)
 	}
-	binding := m.textDigest + memoryDigest(m.repository, m.source.Branch)
-	if got := j.primaryReceipt(t.Context(), "host", binding); got["result"] != changeCommitted {
+	binding := m.FeedbackBinding()
+	if got := j.primaryReceipt(t.Context(), "host", binding); got["result"] != memory.Committed {
 		t.Fatal(got)
 	}
 	ctx, cancel := j.primaryContext(t.Context())
@@ -1639,16 +1787,36 @@ func TestFeedbackPrimaryRejected(t *testing.T) {
 	}
 }
 
+func feedbackPeerForRegistry(t *testing.T, r *memory.Registry) peer {
+	t.Helper()
+	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+		c.fixtureMemory = r
+		c.feedbackDir = t.TempDir()
+		c.textModel = func(context.Context, textRequest) (object, error) { return textTerminal(feedbackChangeCall()), nil }
+	})
+	return feedbackClient(t, f.ln)
+}
+
 func checkRejectedPrimary(t *testing.T, mode string) {
-	reg, _ := changeFixture(t)
-	p, key := primaryTextPeer(t, reg), newConversationID()
-	root := reg.Sources[0].Root
+	g := newGitRequests(t)
+	base, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	reg := g.primary(base)
+	primary := reg.Sources[0]
+	p, key := feedbackPeerForRegistry(t, reg), newConversationID()
+	root := primary.Root
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
 	func() {
 		if mode == "dirty" {
 			memoryWrite(t, filepath.Join(root, "guide.md"), "operator edit")
-			defer memoryGit(t, root, "restore", "guide.md")
+			defer memoryWrite(t, filepath.Join(root, "guide.md"), initialGuide)
+			host := [32]byte{1}
+			id := memory.Digest("explicit-memory", "feedback-text", memory.Digest(hex.EncodeToString(host[:]), key))
+			g.Tip(root, "main", base, 1)
+			g.Expect(root, 1, "", "ls-tree", "-z", base, "--", "memories/"+id+".md")
+			g.Expect(root, 1, "refs/heads/main\n", "symbolic-ref", "--quiet", "HEAD")
+			g.Expect(root, 1, " M guide.md\n", "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
 		} else {
-			db, err := reg.Sources[0].lockRecovery()
+			db, err := primary.FixtureJournal()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1665,54 +1833,84 @@ func checkRejectedPrimary(t *testing.T, mode string) {
 	if got := primaryTextSubmit(p, key, 4); got["reason"] != "not_found" {
 		t.Error(got)
 	}
-	if got := primaryTextSubmit(p, newConversationID(), 5); got["result"] != changeCommitted || memoryGit(t, root, "rev-list", "--count", "main") != "2" {
+	g.Check()
+	fresh := newConversationID()
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
+	g.expectFeedback(reg, fresh, base, next, "Blank page.", false)
+	if got := primaryTextSubmit(p, fresh, 5); got["result"] != memory.Committed || primary.Baseline() != next {
 		t.Fatal(got)
 	}
 }
 
 func TestFeedbackPrimaryHistory(t *testing.T) {
-	reg, remote := changeFixture(t)
-	p, key := primaryTextPeer(t, reg), newConversationID()
-	root := reg.Sources[0].Root
-	base := memoryGit(t, root, "rev-parse", "main")
-	if got := primaryTextSubmit(p, key, 2); got["result"] != changeCommitted {
+	g := newGitRequests(t)
+	base, local, tip := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	r := g.primary(base)
+	root := r.Sources[0].Root
+	p, key := feedbackPeerForRegistry(t, r), newConversationID()
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
+	g.expectFeedback(r, key, base, local, "Blank page.", false)
+	if got := primaryTextSubmit(p, key, 2); got["result"] != memory.Committed {
 		t.Fatal(got)
 	}
-	memoryGit(t, root, "commit", "--allow-empty", "-m", "advance")
-	tip := memoryGit(t, root, "rev-parse", "main")
 	check := func(id int, confirmed bool) {
 		t.Helper()
+		g.Check()
+		g.Expect(root, 2, "commit\n", "cat-file", "-t", local)
+		if confirmed {
+			g.Tip(root, "main", tip, 4)
+			g.Expect(root, 2, "", "merge-base", "--is-ancestor", local, tip)
+		} else {
+			g.Tip(root, "main", base, 2)
+			g.Expect(root, 2, "", "merge-base", "--is-ancestor", local, base).Result.ExitCode = 1
+		}
 		p.send(object{"type": "feedback_status", "request_id": id, "intent_id": key})
 		for _, got := range []object{readBaseFixture(p, "feedback_status_reply"), primaryTextSubmit(p, key, id+1)} {
-			if confirmed && got["result"] != changeCommitted || !confirmed && got["reason"] != "unavailable" {
+			if confirmed && got["result"] != memory.Committed || !confirmed && got["reason"] != "unavailable" {
 				t.Error(got)
 			}
 		}
 	}
 	check(3, true)
-	memoryGit(t, root, "update-ref", "refs/heads/main", base, tip)
 	check(5, false)
-	if memoryGit(t, root, "rev-parse", "main") != base || memoryGit(t, remote, "rev-parse", "main") != base {
+	check(7, true)
+	if r.Sources[0].Baseline() != local {
 		t.Fatal("replayed save or sync")
 	}
-	memoryGit(t, root, "update-ref", "refs/heads/main", tip, base)
-	check(7, true)
 }
 
 func TestFeedbackPrimaryPartialReplay(t *testing.T) {
-	reg, remote := changeFixture(t)
-	root := reg.Sources[0].Root
-	memoryGit(t, root, "remote", "remove", "origin")
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+	base, local := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	primary := stationFiles(t, "personal", "red bench")
+	primary.Kind, primary.Permission = "primary", "read_write"
+	gitDirectory(t, primary)
+	path := memoryConfig(t, primary)
+	root := primary.Root
 	dir, key := t.TempDir(), newConversationID()
-	replacement, otherRemote := changeFixture(t)
 	for _, phase := range []string{"save", "restart", "replacement"} {
 		t.Run(phase, func(t *testing.T) {
-			if phase == "replacement" {
-				t.Setenv("KIKI_RIO_MEMORY_SOURCES", replacement.Path())
+			g := newGitRequests(t)
+			var reg *memory.Registry
+			switch phase {
+			case "save":
+				reg = g.openSources(path, map[string]string{primary.ID: base})
+				g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
+				g.expectFeedback(reg, key, base, local, "Blank page.", true)
+				g.Tip(root, "main", local, 2)
+				g.Clean(root, 1)
+				g.Expect(root, 1, "", "remote", "get-url", "--all", "origin").Result.ExitCode = 2
+				g.receipt(root, local)
+			case "restart":
+				reg = g.openSources(path, map[string]string{primary.ID: local})
+				g.receipt(root, local)
+				g.receipt(root, local)
+			case "replacement":
+				reg = g.primary(base)
+				g.Expect(reg.Sources[0].Root, 2, "commit\n", "cat-file", "-t", base)
 			}
 			var calls atomic.Int32
 			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+				c.fixtureMemory = reg
 				c.feedbackDir = dir
 				if phase != "restart" {
 					c.textModel = func(context.Context, textRequest) (object, error) {
@@ -1734,7 +1932,7 @@ func TestFeedbackPrimaryPartialReplay(t *testing.T) {
 					}
 					return
 				}
-				if r["result"] != changeCommitted || r["sync_status"] != "origin_unavailable" || r["record_id"] != nil {
+				if r["result"] != memory.Committed || r["sync_status"] != "origin_unavailable" || r["record_id"] != nil {
 					t.Fatal(r)
 				}
 			}
@@ -1750,27 +1948,19 @@ func TestFeedbackPrimaryPartialReplay(t *testing.T) {
 				t.Fatal("Outbox write")
 			}
 		})
-		if phase == "save" {
-			memoryGit(t, root, "remote", "add", "origin", remote)
-		}
-	}
-	if memoryGit(t, root, "rev-list", "--count", "main") != "2" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
-		t.Fatal("replayed a save or transfer")
-	}
-	for _, path := range []string{replacement.Sources[0].Root, otherRemote} {
-		if memoryGit(t, path, "rev-list", "--count", "main") != "1" {
-			t.Fatal("redirected request")
-		}
 	}
 }
 
 func TestFeedbackOpenAITextWithoutVoice(t *testing.T) {
-	reg, _ := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+	g := newGitRequests(t)
+	base, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	reg := g.primary(base)
+	root := reg.Sources[0].Root
 	provider := newSetupFixture(t, setupFixtureOptions{})
 	dir := t.TempDir()
 	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
 		c.feedbackDir = dir
+		c.fixtureMemory = reg
 		c.clientPolicy = true
 		c.textModel = func(ctx context.Context, r textRequest) (object, error) {
 			if len(r.messages) == 1 && r.messages[0].Text == "Report a problem." {
@@ -1783,6 +1973,9 @@ func TestFeedbackOpenAITextWithoutVoice(t *testing.T) {
 	})
 	observer := feedbackClient(t, f.ln)
 	key := newConversationID()
+	g.Expect(root, 2, "commit\n", "cat-file", "-t", base)
+	g.expectFeedback(reg, key, base, next, "Blank page.", false)
+	g.receipt(root, next)
 	observer.send(object{"type": "feedback_submit", "request_id": 2, "intent_id": key, "text": "Report a problem."})
 	if reply := readBaseFixture(observer, "feedback_submit_reply"); reply["result"] != "needs_observation" {
 		t.Fatal(reply)
@@ -1813,19 +2006,21 @@ func TestFeedbackOpenAITextWithoutVoice(t *testing.T) {
 	response["metadata"] = req["metadata"]
 	provider.provider(object{"type": "response.done", "response": response})
 	r := readBaseFixture(observer, "feedback_submit_reply")
-	if r["result"] != changeCommitted {
+	if r["result"] != memory.Committed {
 		t.Fatal(r)
 	}
 	observer.send(object{"type": "feedback_submit", "request_id": 4, "intent_id": key, "text": "Blank page."})
-	if retry := readBaseFixture(observer, "feedback_submit_reply"); retry["result"] != changeCommitted {
+	if retry := readBaseFixture(observer, "feedback_submit_reply"); retry["result"] != memory.Committed {
 		t.Fatal(retry)
 	}
 	provider.expectCounts(1, 1, 1)
 }
 
 func TestFeedbackGrokTextWithoutVoice(t *testing.T) {
-	reg, _ := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+	g := newGitRequests(t)
+	base, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	reg := g.primary(base)
+	root := reg.Sources[0].Root
 	dir := t.TempDir()
 	var calls atomic.Int32
 	model := grokTextFixture(func(r *http.Request) (*http.Response, error) {
@@ -1841,15 +2036,19 @@ func TestFeedbackGrokTextWithoutVoice(t *testing.T) {
 	}).config.textModel
 	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
 		c.feedbackDir = dir
+		c.fixtureMemory = reg
 		c.clientPolicy = true
 		c.textModel = model
 		c.respondsOnCommit = true
 	})
 	observer := feedbackClient(t, f.ln)
 	key := newConversationID()
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
+	g.expectFeedback(reg, key, base, next, "Blank page.", false)
+	g.receipt(root, next)
 	for n := 2; n <= 3; n++ {
 		observer.send(object{"type": "feedback_submit", "request_id": n, "intent_id": key, "text": "Report the blank page."})
-		if r := readBaseFixture(observer, "feedback_submit_reply"); r["result"] != changeCommitted {
+		if r := readBaseFixture(observer, "feedback_submit_reply"); r["result"] != memory.Committed {
 			t.Fatal(r)
 		}
 	}

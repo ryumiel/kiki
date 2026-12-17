@@ -1,4 +1,4 @@
-package voice
+package memory
 
 import (
 	"crypto/sha256"
@@ -39,7 +39,7 @@ func TestMemoryPrimaryCaseMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := job.synchronize(t.Context(), `{"action":"pull"}`); got != "checkout_blocked" {
+	if got := job.Sync(t.Context(), "pull"); got != "checkout_blocked" {
 		t.Errorf("pull returned %s", got)
 	}
 	if after, err := os.ReadFile(path); err != nil || string(after) != string(text) {
@@ -54,7 +54,10 @@ func TestMemoryPrimaryCaseMismatch(t *testing.T) {
 }
 
 func TestMemoryProtectedEdit(t *testing.T) {
-	a := memoryStation(t, "notes", "restricted")
+	g := newGitRequests(t)
+	a := stationFiles(t, "notes", "restricted")
+	gitDirectory(t, a)
+	pin := strings.Repeat("a", 40)
 	a.Permission = "read_write"
 	name := memoryConfig(t, a)
 	path := filepath.Join(a.Root, "guide.md")
@@ -77,8 +80,9 @@ func TestMemoryProtectedEdit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"edit", a.ID, sourceSnapshot(t, name).Revision, "guide.md", fmt.Sprintf("%x", sha256.Sum256(before))}
-	if err := sources.Manage(t.Context(), name, args, strings.NewReader("replacement"), io.Discard, SourceStorage{}); !errors.Is(err, errDocumentProtection) {
+	g.editChecks(a.Root, pin, 3)
+	args := []string{"edit", a.ID, commandRegistration(t, name).Revision, "guide.md", fmt.Sprintf("%x", sha256.Sum256(before))}
+	if err := sources.Manage(g.context(), name, args, strings.NewReader("replacement"), io.Discard, Storage{}); !errors.Is(err, errDocumentProtection) {
 		t.Fatalf("expected safe refusal explaining file protection, got %v", err)
 	}
 	after, err := os.ReadFile(path)

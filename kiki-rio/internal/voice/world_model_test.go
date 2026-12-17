@@ -333,7 +333,35 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string, 
 	if before.Rows[local].Value != `"2025-01-01"` || before.Rows[utc].Value != `"2024-12-31"` {
 		t.Fatal(before)
 	}
+	// A second device can complete before the publishing connection's Delta.
+	// Observe the same submission boundary as a synthetic text input, without
+	// relying on provider execution time or requesting another Core sample.
+	capture := func() worldmodel.View {
+		t.Helper()
+		v, ready := r.world.Read(0)
+		if !ready || v.Scope != scope {
+			t.Fatal("missing selected publication at completion")
+		}
+		return v
+	}
+	var inputs []worldmodel.View
+	input := &attachment{submit: func(command, []byte) error {
+		inputs = append(inputs, capture())
+		return nil
+	}}
+	complete := func(id int) {
+		t.Helper()
+		input.input, input.samples = id, []byte{1, 0}
+		if err := input.finish(command{kind: "utterance_end", data: object{
+			"utterance_id": float64(id), "final_samples": float64(1),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	complete(1)
 	lost := apply(worldDelta, "null")
+	complete(2)
+	text := capture()
 	after, _ := r.world.Read(0)
 	watched := []string{nameA.Target, nameB.Target}
 	if after.Rows[one].Value != `[["B","crew"],["C","crew"]]` || after.Rows[two] != before.Rows[two] ||
@@ -367,6 +395,20 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string, 
 	}
 	apply(worldDelta, "null")
 	rechecked, _ := r.world.Read(0)
+	if len(inputs) != 2 {
+		t.Fatalf("expected two submissions, got %d", len(inputs))
+	}
+	for i, cut := range []worldmodel.View{inputs[0], inputs[1], text} {
+		want := after
+		if i == 0 {
+			want = before
+		}
+		for _, key := range []worldmodel.Key{one, two, power, wow, seat} {
+			if cut.Version != want.Version || cut.Rows[key] != want.Rows[key] {
+				t.Fatalf("completion %d changed at %v: got %+v, want %+v", i, key, cut.Rows[key], want.Rows[key])
+			}
+		}
+	}
 	if rechecked.Rows[one].Value != after.Rows[one].Value || rechecked.Rows[one].Proof == after.Rows[one].Proof ||
 		rechecked.Rows[one].Broken != rechecked.Version || rechecked.Rows[two] != after.Rows[two] {
 		t.Fatal("frequency recovery lost its break or changed the alternate channel")
@@ -409,6 +451,9 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string, 
 		t.Fatal(partial)
 	}
 	r.world.Retire()
+	if _, ok := r.world.Read(0); ok {
+		t.Fatal("retired publication remained available for input")
+	}
 	conn.Close()
 	playWorldConnection(t, core, offer, before.Definition.Player, nil)
 }

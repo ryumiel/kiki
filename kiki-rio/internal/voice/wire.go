@@ -15,6 +15,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voiceruntime"
 	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 )
@@ -162,7 +163,7 @@ func route(v any) bool {
 
 type command struct {
 	world                    *worldmodel.Definition
-	memoryPins               memorySnapshot // Local admission only, never decoded from the wire.
+	memoryPins               memory.Snapshot // Local admission only, never decoded from the wire.
 	feedbackFailure          string
 	kind                     string
 	data                     object

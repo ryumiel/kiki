@@ -366,6 +366,9 @@ pub(super) struct ProtectedFramed {
 
 struct ActivityList {
     id: u32,
+    // A user-requested List blocks mutations but does not itself invalidate
+    // the last selected Core. Recovery can still revoke this while pending.
+    read_only_refresh: bool,
     deadline: tokio::time::Instant,
     request: Option<ActivityRequest>,
 }
@@ -599,6 +602,9 @@ impl ProtectedFramed {
     }
 
     fn recover_activity(&mut self) {
+        if let Some(list) = &mut self.activity_list {
+            list.read_only_refresh = false;
+        }
         self.activities.require_list();
         self.publish_activity();
     }
@@ -608,6 +614,7 @@ impl ProtectedFramed {
         attachment: &mut Attachment,
         request: Option<ActivityRequest>,
     ) {
+        let read_only_refresh = request.is_some() && !self.activities.awaiting_list();
         self.recover_activity();
         let entry = attachment
             .reserve_capability_request()
@@ -616,6 +623,7 @@ impl ProtectedFramed {
             attachment.queue_activity(frame);
             self.activity_list = Some(ActivityList {
                 id,
+                read_only_refresh,
                 request,
                 deadline: tokio::time::Instant::now() + std::time::Duration::from_secs(5),
             });
@@ -959,6 +967,36 @@ impl ProtectedFramed {
     pub(super) fn world_submitted(&mut self, frame: &Value) {
         if let Some(relay) = &mut self.core_relay {
             relay.world_submitted(frame);
+        }
+    }
+
+    pub(super) fn prepare_input(&mut self) -> impl FnOnce() -> io::Result<Vec<Value>> + '_ {
+        let selection_known = !self.activities.awaiting_list()
+            || self
+                .activity_list
+                .as_ref()
+                .is_some_and(|list| list.read_only_refresh);
+        let ready = self.shared_cursor().is_some() && selection_known;
+        let commit = self.core_relay.as_mut().and_then(|relay| {
+            if ready && relay.publishes_selected_core(&self.activities) {
+                Some(relay.prepare_input())
+            } else {
+                relay.retire_input();
+                None
+            }
+        });
+        move || commit.map_or_else(|| Ok(Vec::new()), |commit| commit())
+    }
+
+    pub(super) fn completion_tail(&self) -> bool {
+        self.core_relay
+            .as_ref()
+            .is_some_and(|relay| relay.completion_tail())
+    }
+
+    pub(super) fn retire_input(&mut self) {
+        if let Some(relay) = &mut self.core_relay {
+            relay.retire_input();
         }
     }
 
@@ -1427,7 +1465,6 @@ impl ProtectedFramed {
         }
     }
 
-    #[cfg(test)]
     pub(super) fn shared_cursor(&self) -> Option<(&str, u64)> {
         self.shared.as_ref()?.cursor.ready()
     }

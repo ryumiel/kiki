@@ -124,6 +124,14 @@ can follow later. None of these voice paths establishes a general text UI.
 | [Integration Core Activity](../../kiki-rio/README.md#configured-dcs-route), supervised or paired relay | Start records routing and a flight binding, including during [pending interruption](../../kiki-rio/internal/voice/interruption.go). At commit [Rio](../../kiki-rio/internal/voice/publication_turn.go) checks the binding and adds [Activity defaults](#activity-defaults-and-input-specific-observations). Only a tree without an aircraft field or a path without a World Model can supply aircraft through [display data](../../crates/kiki-runtime/src/application/integration/activity.rs). | Use published reads for flight details. Without a verified source, acknowledge the gap and withhold dependent actions. |
 | Separate DCS [test fixture](../../kiki-rio/internal/voice/dcs_core_tools_test.go), former direct Core route | [Composition](../../kiki-rio/internal/voice/dcs_composition.go) passes the start snapshot and current binding to [Core turn admission](../../kiki-rio/internal/coremodule/turn.go) at commit. Instructions include routing and admitted cockpit identity. | Catalog reads require valid evidence. Without it, do not assert cockpit facts. The retired `--connect-core` option is no product entry point. |
 
+On the publishing connection, [send accumulated changes before completion](../ipc/rio-voice-v3.md#input-completion-and-scope)
+even within the ordinary Delta interval. Keep the route selected at press.
+If a retune withdraws that route, discard the affected input. On a fresh
+press at the same radio index, use the newly observed channel candidates.
+For a separate input device or a change Core has yet to observe, use the
+latest valid observations applied in Rio at completion. A later update
+can inform the next input or a permitted read.
+
 ### Activity defaults and input-specific observations
 
 The [shared DCS input path](../../kiki-rio/internal/voice/dcs_composition.go)
@@ -323,6 +331,32 @@ The [context protocol](../ipc/core-rio.md#detailed-cockpit-reads) owns exact
 selectors, quality fields and result bounds. General and Training remain free of
 DCS query dependencies.
 
+## One-shot spatial questions
+
+When the user looks at cup A and asks “Where is that cup?”, the first press
+selects **which track to follow** and the lookup determines **where the cup
+was observed**. This example assumes the tracker distinguishes cups A and B.
+
+1. On the first input of an utterance, the [protected PTT path](../../crates/kiki-runtime/src/ptt/event_loop/direct.rs)
+   calls `pin_spatial_focus`. Turning toward cup B can move the marker to B
+   without changing the pinned track ID. Inputs without a successful pin
+   have no such guarantee.
+2. For General, [Rio](../../kiki-rio/internal/voice/dcs_composition.go) uses
+   [generalSpatialCatalog](../../kiki-rio/internal/voice/publication_turn.go)
+   to offer `read_selected_object` when available. Answer from the
+   [observation of A at lookup](../ipc/spatial.md#conversation).
+3. If A moves again after the result arrives, even before the first word,
+   use the returned position. If the marker moves during playback, finish
+   the answer. Neither update triggers a retry, interruption or automatic
+   correction. A new question uses fresh evidence.
+
+The same timing applies to a valid DCS snapshot or tool result of 5,000 ft.
+If altitude reaches 5,100 ft before speech starts or during playback, finish
+the 5,000 ft answer. Ordinary samples leave the answer intact. Existing rules
+for invalid evidence, revoked access, user interruption and session end still
+apply. Continuous monitoring requires a separate request, such as a
+[condition alert](#condition-alerts).
+
 ## Condition alerts
 
 In the shared DCS interaction, “how much fuel is left?” is a single read.
@@ -460,7 +494,7 @@ and zero Core requests to confirm expiry.
 | 1499 with unknown rate → wait → valid 1500 with unknown rate | No extrapolation. Queue once on the measurement. |
 | 1499 at rate 2 with 100 ms mapping uncertainty and 1 s source tolerance → 1 real second passes → measure 1501 | Combined bound 1.2 s excludes the estimate. Queue only on the valid measurement. |
 
-At the shared 10 Hz ceiling, let each change below occur just after a
+With ordinary 10 Hz sends and no input completion, let each change below occur just after a
 send and arrive 100 ms later. Each row starts at the change instant.
 Use the producer instant for the new anchor. The last column compares
 the old projection with actual elapsed time just before application.
