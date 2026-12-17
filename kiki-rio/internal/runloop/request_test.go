@@ -131,3 +131,42 @@ func TestScopeChangeFencesPendingDelivery(t *testing.T) {
 		t.Fatal("changed scope retained delivery or lost prior claim")
 	}
 }
+
+func TestCancellationDuringSourceValidation(t *testing.T) {
+	var d Delivery
+	send := d.Prepare(func() bool {
+		if !d.mu.TryLock() {
+			t.Error("source verification holds cancellation lock")
+			return false
+		}
+		d.mu.Unlock()
+		return d.Cancel()
+	}, func() error { t.Fatal("sent after cancellation"); return nil })
+	if !errors.Is(send(), ErrRevoked) {
+		t.Fatal("validation ignored cancellation")
+	}
+}
+
+func TestClaimChecksAfterSourceValidation(t *testing.T) {
+	for _, event := range []string{"cancel", "authority", "deadline"} {
+		t.Run(event, func(t *testing.T) {
+			var d Delivery
+			authorized, expired := true, false
+			d.Require(func() bool { return authorized })
+			ok, err := d.Claim(func() bool { return expired }, func() bool {
+				switch event {
+				case "cancel":
+					return d.Cancel()
+				case "authority":
+					authorized = false
+				case "deadline":
+					expired = true
+				}
+				return true
+			})
+			if ok || d.Started() || event == "authority" && !errors.Is(err, context.Canceled) || event == "deadline" && !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("invalid claim: %v %v", ok, err)
+			}
+		})
+	}
+}

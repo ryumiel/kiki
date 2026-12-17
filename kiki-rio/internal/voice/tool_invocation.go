@@ -26,3 +26,9 @@ func (s *voiceService) currentRequest(g *generation) bool {
 		s.current == g.origin && (g.origin == nil || g.origin.epoch == g.epoch) &&
 		(g.epoch == nil || !g.epoch.revoked.Load())
 }
+
+func (s *voiceService) requestScopeChanged() {
+	if g := s.generation; g != nil && g.tools.ScopeChanged(s.requestScope(g)) {
+		s.settleRetiredBaseResponse(g, true)
+	}
+}

@@ -2717,11 +2717,12 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 			s.finishGeneration()
 			return false
 		}
-		// Synchronous General primitives can themselves select an Activity.
-		// Bind asynchronous results to the original request before any I/O.
-		if action.tool != nil || action.clockResult != nil || action.rioResult != nil && (action.memory != nil || g.tools.ClockUsed()) {
+		if action.tool != nil || action.clockResult != nil || action.rioResult != nil {
 			if !g.tools.BindResult(s.requestScope(g), &action.dispatch.delivery) {
 				action.dispatch.cancel()
+				if !s.currentRequest(g) {
+					s.settleRetiredBaseResponse(g, true)
+				}
 				return false
 			}
 		}
@@ -3525,7 +3526,12 @@ func (s *voiceService) onProvider(f providerFact) {
 			return
 		}
 	case factRioConversationTool, factDeviceClock, factScopedTool:
-		if !s.currentRequest(g) || !g.tools.Accepts(f.tool, g.response) {
+		if !g.tools.Accepts(f.tool, g.response) {
+			return
+		}
+		if !s.currentRequest(g) {
+			g.dcsTerminalItems = f.terminalIDs
+			s.settleRetiredBaseResponse(g, true)
 			return
 		}
 		if f.kind == factScopedTool && g.clientTurn != nil {

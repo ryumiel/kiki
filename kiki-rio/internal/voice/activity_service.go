@@ -239,9 +239,7 @@ func activityStartStatus(r activityStartResult) string {
 }
 
 func (s *voiceService) activitySelectionChanged() {
-	if g := s.generation; g != nil {
-		g.tools.ScopeChanged(s.requestScope(g))
-	}
+	s.requestScopeChanged()
 	if s.guidance != nil && s.guidance.activity != s.activities.selection.ID {
 		s.replaceInstructions(nil)
 	}

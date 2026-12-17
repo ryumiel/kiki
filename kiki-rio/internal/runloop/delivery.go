@@ -20,7 +20,19 @@ func (d *Delivery) Require(authorize func() bool) {
 	d.authorize = authorize
 }
 
+// Claim is the single-use permit for the primary write. Only the final
+// decision shares the cancellation lock. Source checks may block on storage.
 func (d *Delivery) Claim(expired, valid func() bool) (bool, error) {
+	d.mu.Lock()
+	if d.started || d.canceled {
+		d.mu.Unlock()
+		return false, nil
+	}
+	authorize := d.authorize
+	d.mu.Unlock()
+	// Announcement authorization can itself invalidate the source. Check
+	// that source outside the lock, then recheck the live grant at claim.
+	allowed := valid == nil || (authorize == nil || authorize()) && valid()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.started || d.canceled {
@@ -29,16 +41,12 @@ func (d *Delivery) Claim(expired, valid func() bool) (bool, error) {
 	if expired() {
 		return false, context.DeadlineExceeded
 	}
-	if !d.allowed(valid) {
+	if !allowed || d.authorize != nil && !d.authorize() {
 		d.canceled = true
 		return false, context.Canceled
 	}
 	d.started = true
 	return true, nil
-}
-
-func (d *Delivery) allowed(valid func() bool) bool {
-	return !d.canceled && (d.authorize == nil || d.authorize()) && (valid == nil || valid())
 }
 
 func (d *Delivery) Cancel() bool {
@@ -71,7 +79,7 @@ func (d *Delivery) Begin() bool {
 var ErrRevoked = fmt.Errorf("delivery revoked: %w", context.Canceled)
 
 // Permit binds a destination and an immutable prepared payload in send.
-// Copies share one claim. Only bounded authority checks run under the lock.
+// Copies share one claim. Check the live grant after source validation.
 // Never hold the session's cancellation path behind transport I/O.
 type Permit func() error
 
@@ -79,8 +87,17 @@ func (d *Delivery) Prepare(valid func() bool, send func() error) Permit {
 	used := false
 	return func() error {
 		d.mu.Lock()
-		allowed := !used && d.allowed(valid)
+		if used || d.canceled {
+			d.mu.Unlock()
+			return ErrRevoked
+		}
 		used = true
+		d.mu.Unlock()
+		if valid != nil && !valid() {
+			return ErrRevoked
+		}
+		d.mu.Lock()
+		allowed := !d.canceled && (d.authorize == nil || d.authorize())
 		d.mu.Unlock()
 		if !allowed {
 			return ErrRevoked

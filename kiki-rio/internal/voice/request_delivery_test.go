@@ -14,7 +14,7 @@ import (
 // A subsequent marker on the same connection proves the absence of an
 // intervening tool result without waiting for a quiet interval.
 func TestRequestDeliveryDuringConfiguration(t *testing.T) {
-	for _, event := range []string{"cancel", "grant", "instructions", "replay"} {
+	for _, event := range []string{"cancel", "grant", "enrollment", "instructions", "replay"} {
 		t.Run(event, func(t *testing.T) {
 			var armed atomic.Bool
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -42,6 +42,11 @@ func TestRequestDeliveryDuringConfiguration(t *testing.T) {
 			dispatch.requireAuthorization(func() bool { return granted })
 			a := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: dispatch,
 				route: guideResultRoute{genericInteractionRoute{ctx: f.ctx, revision: "test"}}, tool: &calls.Call{CallID: "original"}, toolResult: object{"value": "private"}, dcsResultSequence: 1}
+			revoked := make(chan struct{})
+			if event == "enrollment" {
+				owner := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{revoked: revoked}}
+				a.route = &clientActivityTurn{ctx: f.ctx, activity: &clientActivity{ctx: f.ctx, definition: &clientActivityDefinition{revision: "fixture", publication: &capabilityPublication{peer: owner}}}}
+			}
 			armed.Store(true)
 			done := make(chan error, 1)
 			go func() { done <- p.writeAction(f.ctx, a) }()
@@ -54,6 +59,8 @@ func TestRequestDeliveryDuringConfiguration(t *testing.T) {
 			switch event {
 			case "cancel":
 				dispatch.cancel()
+			case "enrollment":
+				close(revoked)
 			case "grant":
 				granted = false
 			case "instructions":
@@ -111,6 +118,79 @@ func TestRequestReplacementBeforeResult(t *testing.T) {
 			s.onDCSToolResult(result)
 			if s.pendingOutcomes != 0 || len(op.writes) != 0 || g.tools.Active() != nil {
 				t.Fatal("lost or replayed original outcome")
+			}
+		})
+	}
+}
+
+func TestRequestCommitClaimsAtSocket(t *testing.T) {
+	client, remote := instructionSocket(t, t.Context())
+	provider := &realtimeProvider{conn: client}
+	d := &providerDispatch{}
+	// The original connection is valid for one claim only. Once that claim
+	// wins, retirement must wait for the receipt, never suppress the write.
+	checks := 0
+	d.requireAuthorization(func() bool { checks++; return checks == 1 })
+	a := providerAction{providerActionID: providerActionID{kind: providerCommit, turn: 1}, dispatch: d}
+	if err := provider.writeAction(t.Context(), a); err != nil || !d.started() || d.cancel() {
+		t.Fatalf("claimed commit failed: %v, checks %d", err, checks)
+	}
+	if _, _, err := remote.Read(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRequestScopeRetiresPendingWork(t *testing.T) {
+	for _, event := range []string{"renew", "queued", "terminal", "writing"} {
+		t.Run(event, func(t *testing.T) {
+			p := &voiceAttachment{attachment: &attachment{shared: true, ready: true, send: func(object) error { return nil }}, epoch: &deliveryEpoch{}}
+			op := &voiceOperation{state: conversation{id: "original"}, ctx: t.Context(), writes: make(chan providerAction, 2)}
+			p.session = &op.state
+			s := &voiceService{ctx: t.Context(), operation: op, current: p, shared: openedSharedConversation()}
+			s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "core"})
+			g := &generation{token: 7, origin: p, epoch: p.epoch, response: "reply", createDispatch: &providerDispatch{}, stop: func() {}}
+			s.generation = g
+			s.startRequest(g)
+			call := &calls.Call{CallID: "one", Name: "get_kiki_status", Arguments: "{}"}
+			if !calls.NewRegistry(op.state.id, 2).Register(g.token, g.response, call, false) {
+				t.Fatal("call registration")
+			}
+			if event == "renew" {
+				g.dcs = &dcsTurn{ctx: t.Context(), cancelCtx: func() {}}
+				g.tools.Admit(call, nil, false)
+				g.response = ""
+				s.pendingOutcomes = 1
+				s.transitionConversation(renewConversation)
+				s.onDCSToolResult(dcsToolResult{operation: op, generation: g, call: call, reserved: true})
+				if s.pendingOutcomes != 0 || g.tools.Active() != nil {
+					t.Fatal("original outcome lost")
+				}
+			} else {
+				var a providerAction
+				if event != "terminal" {
+					s.replyRioConversationTool(g, call, object{"result": "ok"})
+					a = <-op.writes
+					if event == "writing" && !s.beginProviderWrite(a) {
+						t.Fatal("expected admission")
+					}
+				}
+				s.activities.selection.End("dcs")
+				s.activitySelectionChanged()
+				switch event {
+				case "terminal":
+					s.onProvider(providerFact{kind: factRioConversationTool, token: g.token, response: g.response, tool: call})
+				case "queued":
+					if s.beginProviderWrite(a) {
+						t.Fatal("stale reply admitted")
+					}
+				case "writing":
+					if a.dispatch.start() {
+						t.Fatal("admitted reply still eligible")
+					}
+				}
+			}
+			if s.generation != nil || s.operation != op || len(op.writes) != 0 {
+				t.Fatal("request stranded the retained operation")
 			}
 		})
 	}

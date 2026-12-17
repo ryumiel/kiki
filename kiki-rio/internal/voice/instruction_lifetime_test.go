@@ -218,6 +218,7 @@ func TestInstructionsFollowupAdmission(t *testing.T) {
 	op := &voiceOperation{writes: make(chan providerAction, 2), memoryContext: scope}
 	g := &generation{token: 4, origin: p, memory: &memoryTurn{scope: scope}, memoryContext: scope, stop: func() {}}
 	s := &voiceService{ctx: ctx, operation: op, current: p, generation: g, guidance: set}
+	s.startRequest(g)
 	s.replyRioConversationTool(g, &calls.Call{}, object{"result": "ok"})
 	a := <-op.writes
 	if !s.beginProviderWrite(a) {

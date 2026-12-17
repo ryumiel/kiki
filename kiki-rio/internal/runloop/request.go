@@ -75,10 +75,24 @@ func (t *Request) BindResult(scope Scope, d *Delivery) bool {
 	return true
 }
 
-func (t *Request) ScopeChanged(scope Scope) {
-	if scope != t.scope {
-		t.cancelDelivery()
+// ScopeChanged reports pending work whose response can no longer arrive.
+// A primary write already claimed still owns its response and receipt.
+func (t *Request) ScopeChanged(scope Scope) bool {
+	if t.retired || t.scope == scope {
+		return false
 	}
+	pending := !t.Available()
+	if t.delivery != nil {
+		pending = t.delivery.Cancel() || pending
+		t.delivery = nil
+	}
+	return pending
+}
+
+// SelectedActivity allows a successful synchronous selection to report
+// its own change. No other part of the request identity can change.
+func (t *Request) SelectedActivity(revision uint64) {
+	t.scope.Activity = revision
 }
 
 func (t *Request) cancelDelivery() {

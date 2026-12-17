@@ -338,51 +338,32 @@ func (p *realtimeProvider) writeTurnMessage(ctx context.Context, a providerActio
 	if err != nil {
 		return err
 	}
-	return p.sendPrepared(ctx, a, raw, nil)
-}
-
-// Capture the exact connection and encoded message before the last source
-// verification. Configuration, result and continuation each need a new permit.
-func (p *realtimeProvider) sendPrepared(ctx context.Context, a providerAction, raw []byte, before func() error) error {
+	// An auxiliary message has its own permit. Configuration does not
+	// consume the primary response claim or authorize a later tool output.
 	dispatch := a.dispatch
 	if dispatch == nil {
 		dispatch = &providerDispatch{}
 	}
 	conn := p.conn
-	valid := func() bool {
-		if ctx.Err() != nil || !a.memoryValid() || !a.baseResultAuthorized() {
+	send := dispatch.delivery.Prepare(func() bool {
+		if !a.deliveryValid(ctx) || ctx.Err() != nil || !a.baseResultAuthorized() {
 			return false
 		}
 		if a.route != nil && a.route.turnContext().Err() != nil {
 			return false
 		}
+		if turn, ok := a.route.(*clientActivityTurn); ok {
+			return turn.observationCurrent()
+		}
 		if dcs, ok := a.route.(*dcsTurn); ok && a.tool != nil && dcs.actionAuthorityRevoked() {
 			return false
 		}
 		return true
+	}, func() error { return conn.Write(ctx, websocket.MessageText, raw) })
+	if err := send(); err != runloop.ErrRevoked {
+		return err
 	}
-	send := dispatch.delivery.Prepare(valid, func() error {
-		if before != nil {
-			if err := before(); err != nil {
-				return err
-			}
-		}
-		return conn.Write(ctx, websocket.MessageText, raw)
-	})
-	if !a.deliveryValid(ctx) {
-		if before != nil {
-			return context.Canceled
-		}
-		return errTurnRetired
-	}
-	err := send()
-	if err == runloop.ErrRevoked {
-		if before != nil {
-			return context.Canceled
-		}
-		return errTurnRetired
-	}
-	return err
+	return errTurnRetired
 }
 
 func (p *realtimeProvider) outsideConversation(a providerAction) bool {
@@ -709,11 +690,6 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			}
 		}
 	}
-	if !a.announcement {
-		if started, err := claimRealtimeResponse(a, create.followup || create.memoryFollowup); !started {
-			return err
-		}
-	}
 	if a.clockResult != nil {
 		if err := p.writeToolReply(ctx, a, a.clockResult); err != nil {
 			return err
@@ -738,38 +714,33 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			return errBaseContinuationRetired
 		}
 	}
-	return p.sendPrepared(ctx, a, raw, func() error {
-		switch a.kind {
-		case providerCreate:
-			if !a.memoryValid() {
-				return context.Canceled
-			}
-			// Announcements have no preceding tool write. Claim them only
-			// at socket entry so a rejected policy check is provably unsent.
-			if a.announcement {
-				if started, err := a.dispatch.claimChecked(a.cutoff, a.memoryValid); !started {
-					if err == nil {
-						return errTurnRetired
-					}
-					return err
-				}
-			}
-			if err := p.expectResponse(&create); err != nil {
-				return err
-			}
-		case providerCommit, providerClear:
-			if !a.memoryValid() {
-				return context.Canceled
-			}
-			if p.grok && a.kind == providerCommit {
-				if err := p.expectResponse(&create); err != nil {
-					return err
-				}
-			}
-			p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID, dcs: route != nil})
-		}
+	// Verify after all blocking work, then claim exactly once. Retirement
+	// after this point must wait for the receipt, even during a handoff.
+	if !a.deliveryValid(ctx) || ctx.Err() != nil {
+		return context.Canceled
+	}
+	if route != nil && route.turnContext().Err() != nil {
 		return nil
-	})
+	}
+	if dcs != nil && a.tool != nil && dcs.actionAuthorityRevoked() {
+		return errTurnRetired
+	}
+	if a.announcement {
+		if started, err := a.dispatch.claimChecked(a.cutoff, a.memoryValid); !started {
+			return err
+		}
+	} else if started, err := claimRealtimeResponse(a, create.followup || create.memoryFollowup); !started {
+		return err
+	}
+	if a.kind == providerCreate || p.grok && a.kind == providerCommit {
+		if err := p.expectResponse(&create); err != nil {
+			return err
+		}
+	}
+	if a.kind == providerCommit || a.kind == providerClear {
+		p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID, dcs: route != nil})
+	}
+	return p.conn.Write(ctx, websocket.MessageText, raw)
 }
 
 // The author and the device that supplied a result can be different peers.
