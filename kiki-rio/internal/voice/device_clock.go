@@ -125,7 +125,7 @@ func (s *voiceService) dispatchDeviceClock(g *generation, call *calls.Call) {
 	// This provider response is already complete. If the capture retires
 	// while waiting for its clock, the next response is still cancellable.
 	g.response = ""
-	g.createDispatch = &providerDispatch{}
+	g.createDispatch = g.newDispatch()
 	answer := func(result string, output object) {
 		p := g.origin
 		_, attached := s.peers[p]

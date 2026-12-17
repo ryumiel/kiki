@@ -880,6 +880,7 @@ func TestMemoryInterruptedGeneralBeforeActivity(t *testing.T) {
 		g := &generation{memory: turn, epoch: &deliveryEpoch{}, stop: func() {}}
 		s.generation = g
 		call := &calls.Call{CallID: text}
+		s.startRequest(g)
 		g.tools.StartMemory(call)
 		completion := memoryCompletion{turn, g, call, object{"text": text}}
 		s.finishMemory(completion)
@@ -948,6 +949,7 @@ func TestMemoryWithdrawalBeforeProviderDispatch(t *testing.T) {
 				s.input = in
 			} else {
 				s.generation = &generation{origin: peer, epoch: peer.epoch, token: 1, memoryContext: scope}
+				s.startRequest(s.generation)
 			}
 			if !s.beginProviderWrite(a) {
 				t.Fatal("expected writer handoff")

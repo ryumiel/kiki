@@ -625,7 +625,7 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 				if name == "grok_delayed_ack" || name == "grok_ack_reload" {
 					s.config.respondsOnCommit = true
 					s.generation = nil
-					s.input = &inputLease{origin: origin, epoch: origin.epoch, token: 1, transition: providerCommit, transitionDispatch: a.dispatch, commitContext: turn.scope}
+					s.input = &inputLease{request: s.activeRequest, origin: origin, epoch: origin.epoch, token: 1, transition: providerCommit, transitionDispatch: a.dispatch, commitContext: turn.scope}
 				}
 				if ack.kind != factCommitted {
 					t.Fatal("missing commit")
@@ -886,7 +886,7 @@ func TestInstructionsInputErrorDuringRefresh(t *testing.T) {
 			scope := &memoryScope{registry: r, guidance: s.guidance}
 			op.memoryContext, op.generalMemory = scope, scope
 			d.inherited = scope
-			s.input = &inputLease{origin: peer, token: 1, transition: providerCommit, transitionDispatch: d, commitContext: scope, utterance: 1}
+			s.input = &inputLease{request: s.admitRequest(1, peer), origin: peer, token: 1, transition: providerCommit, transitionDispatch: d, commitContext: scope, utterance: 1}
 			defer func() { cancel(); s.workers.Wait() }()
 			s.launch(func() { _ = p.run(ctx, s.forwarder(op)) })
 			a := providerAction{providerActionID: providerActionID{kind: providerCommit, turn: 1}, dispatch: d}

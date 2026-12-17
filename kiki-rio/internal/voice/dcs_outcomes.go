@@ -70,7 +70,7 @@ func (s *voiceService) settleDCSOutcome(event dcsToolResult) {
 	message := object{"type": "outcome", "record": record}
 	conversation := event.operation.sharedID
 	if event.generation != nil {
-		conversation = event.generation.tools.Conversation()
+		conversation = event.generation.tools.Owner.Conversation()
 	}
 	if conversation != "" && conversation == s.shared.ID() {
 		s.publishSharedRecord(message)

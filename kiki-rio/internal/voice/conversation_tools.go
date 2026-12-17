@@ -85,6 +85,7 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *calls.Ca
 // finishGeneration removes the owner's turn.
 func (g *generation) receiptDispatch() *providerDispatch {
 	d := &providerDispatch{inherited: g.memoryContext}
+	d.delivery.Bind(g.tools.Owner)
 	if g.memory != nil && g.memory.scope != nil {
 		d.origin = g.memory.scope.guidance
 	}
@@ -114,7 +115,7 @@ func (s *voiceService) finishQuietConversationTool(g *generation, call *calls.Ca
 func (s *voiceService) replyRioConversationTool(g *generation, call *calls.Call, result object) {
 	op := s.operation
 	g.response = ""
-	g.createDispatch = &providerDispatch{}
+	g.createDispatch = g.newDispatch()
 	reply := providerAction{
 		providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 		dispatch:         g.createDispatch,

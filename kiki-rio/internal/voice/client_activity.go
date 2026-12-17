@@ -459,7 +459,7 @@ func (s *voiceService) admitClientActivityTool(g *generation, tool *calls.Call) 
 		return
 	}
 	g.response = ""
-	g.createDispatch = &providerDispatch{}
+	g.createDispatch = g.newDispatch()
 	op, turn := s.operation, g.clientTurn
 	selected := turn.activity.definition.tools[tool.Name]
 	var args object

@@ -92,6 +92,7 @@ func TestRecordAndSyncRevoked(t *testing.T) {
 		op := &voiceOperation{cancel: func() {}, writes: make(chan providerAction, 1)}
 		s := &voiceService{current: p, generation: g, operation: op}
 		call := &calls.Call{Name: "memory_change"}
+		s.startRequest(g)
 		g.tools.StartMemory(call)
 		s.finishMemory(memoryCompletion{turn, g, call, got})
 		if receipt["text"] != "Memory change: committed_local, sync: held" || len(op.writes) != 0 || s.operation != nil {

@@ -447,6 +447,9 @@ func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 	}
 	ctx := t.ctx
 	s.launch(func() {
+		if !g.tools.Owner.Live() {
+			return
+		}
 		var result object
 		if call.Name == "memory_change" || call.Name == "memory_sync" {
 			work, cancel := context.WithTimeout(ctx, generationTimeout)
@@ -524,7 +527,7 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 	if t.scope.activity == "" {
 		s.operation.generalMemory = t.scope
 	}
-	g.createDispatch = &providerDispatch{}
+	g.createDispatch = g.newDispatch()
 	a := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: g.token}, dispatch: g.createDispatch,
 		route: g.dcs.providerRoute(), memory: t, memorySequence: seq, memoryEnabled: e.call.Name != "memory_sync" && e.call.Name != "memory_change" && t.lookup.available(),
 		rioResult: &realtimeToolReply{callID: e.call.Native().Call, output: e.result, memoryID: outputID}}

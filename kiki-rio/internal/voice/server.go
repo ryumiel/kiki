@@ -348,6 +348,7 @@ type providerWriteFailure struct {
 }
 
 type inputLease struct {
+	request          *voiceRequest
 	memoryPins       memorySnapshot
 	general          *general.Snapshot
 	generalExchange  uint64
@@ -493,47 +494,48 @@ type generation struct {
 }
 
 type voiceService struct {
-	guidance           *instructionSet
-	generalAdmitted    bool
-	generalVersion     *instructionSet
-	maintenance        memoryMaintenance
-	memoryConfigured   bool
-	memory             *memoryRegistry
-	memoryScope        *memoryScope
-	workers            sync.WaitGroup
-	ctx                context.Context
-	config             serviceConfig
-	events             chan any
-	state              conversation
-	current            *voiceAttachment
-	peers              map[*voiceAttachment]struct{}
-	shared             sharedConversation
-	voiceRevision      uint64
-	voicePaused        bool
-	deviceLabels       map[[16]byte]string
-	capabilityCalls    map[string]*capabilityCall
-	nextCapabilityCall uint64
-	refreshID          int
-	refresh            *savedCatalogRefresh
-	activities         sharedActivities
-	baseDefinition     *baseDefinition
-	feedbackHost       [32]byte
-	feedbackJobs       chan feedbackJob
-	feedbackTurnActive bool
-	feedbackCandidates map[string]*feedbackCandidate
-	privateTask        *privateTaskJob
-	privateTaskHistory []privateTaskRecord
-	baseRequired       bool
-	operation          *voiceOperation
-	generation         *generation
-	input              *inputLease
-	pilot              *pilotTurn
-	programRequest     *savedProgramRequest
-	nextToken          uint64
-	outcomes           []dcsOutcomeRecord
-	pendingOutcomes    int
-	closeMu            sync.Mutex
-	connectionCloseErr error
+	activeRequest, selectingRequest *voiceRequest
+	guidance                        *instructionSet
+	generalAdmitted                 bool
+	generalVersion                  *instructionSet
+	maintenance                     memoryMaintenance
+	memoryConfigured                bool
+	memory                          *memoryRegistry
+	memoryScope                     *memoryScope
+	workers                         sync.WaitGroup
+	ctx                             context.Context
+	config                          serviceConfig
+	events                          chan any
+	state                           conversation
+	current                         *voiceAttachment
+	peers                           map[*voiceAttachment]struct{}
+	shared                          sharedConversation
+	voiceRevision                   uint64
+	voicePaused                     bool
+	deviceLabels                    map[[16]byte]string
+	capabilityCalls                 map[string]*capabilityCall
+	nextCapabilityCall              uint64
+	refreshID                       int
+	refresh                         *savedCatalogRefresh
+	activities                      sharedActivities
+	baseDefinition                  *baseDefinition
+	feedbackHost                    [32]byte
+	feedbackJobs                    chan feedbackJob
+	feedbackTurnActive              bool
+	feedbackCandidates              map[string]*feedbackCandidate
+	privateTask                     *privateTaskJob
+	privateTaskHistory              []privateTaskRecord
+	baseRequired                    bool
+	operation                       *voiceOperation
+	generation                      *generation
+	input                           *inputLease
+	pilot                           *pilotTurn
+	programRequest                  *savedProgramRequest
+	nextToken                       uint64
+	outcomes                        []dcsOutcomeRecord
+	pendingOutcomes                 int
+	closeMu                         sync.Mutex
+	connectionCloseErr              error
 	// Only actual writer completion removes a retired peer or epoch.
 	retiring map[*voiceAttachment]struct{}
 	fences   map[*deliveryEpoch]*voiceAttachment
@@ -1386,6 +1388,8 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 				if err := s.writeDeliveryMessage(p, relay.frame); err != nil {
 					return err
 				}
+			} else if relay.relay != nil && relay.call.state.Load() == coreRelayQueued {
+				s.post(s.ctx, coreRelayExpired{relay.relay, relay.call.ref})
 			}
 			continue
 		}
@@ -1394,7 +1398,7 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 				if err := s.writeDeliveryMessage(p, call.frame); err != nil {
 					return err
 				}
-			} else if (call.authorization != nil || call.activity != nil) && call.state.Load() == capabilityQueued {
+			} else if (call.owner != nil || call.authorization != nil || call.activity != nil) && call.state.Load() == capabilityQueued {
 				s.post(s.ctx, capabilityExpired{call.id})
 			}
 			continue
@@ -1670,12 +1674,16 @@ func (g *generation) retireTools() {
 }
 
 func (g *generation) retire() {
+	g.tools.Owner.Cancel()
 	g.memory.stopLookup()
 	g.retireTools()
 	g.retired = true
 }
 
 func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
+	if r := s.activeRequest; r != nil && r.epoch == epoch {
+		s.cancelRequest()
+	}
 	if epoch.character != nil {
 		epoch.character.cancel()
 		epoch.character = nil
@@ -2112,6 +2120,7 @@ func (s *voiceService) forwarder(op *voiceOperation) func(providerFact) bool {
 }
 
 func (s *voiceService) end() {
+	s.cancelRequest()
 	op := s.operation
 	if op != nil {
 		if p := s.current; p != nil {
@@ -2192,17 +2201,18 @@ func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
 		return nil
 	}
 	var base *baseDefinition
-	turn := s.nextToken + 1
+	r := s.activeRequest
 	if in := s.input; in != nil && in.origin == p {
-		base, turn = in.base, in.token
+		base, r = in.base, in.request
 		s.finishInput()
-	} else {
-		s.nextToken = turn
+	}
+	if r == nil || r.origin != p || r.epoch != p.epoch || r.operation != op || !r.Live() {
+		return p.reply(c, "not_ready", "media_not_ready")
 	}
 	if base != nil && !base.author.active() {
 		return p.reply(c, "not_ready", "definition_required")
 	}
-	g := s.reserveGeneration(turn, p)
+	g := s.generationFor(r)
 	g.reply = &c
 	g.base = base
 	if base == nil {
@@ -2218,6 +2228,9 @@ func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
 
 func (s *voiceService) submitDeterministicReply(op *voiceOperation, g *generation, pcm []byte) {
 	s.launch(func() {
+		if !g.tools.Owner.Live() {
+			return
+		}
 		if err := s.config.immediate.create(op.ctx, g.token, pcm, s.forwarder(op)); err != nil && op.ctx.Err() == nil {
 			s.post(op.ctx, providerFailure{op, g.token})
 		}
@@ -2233,15 +2246,34 @@ func (s *voiceService) deadline(duration time.Duration) (<-chan time.Time, func(
 }
 
 func (s *voiceService) reserveGeneration(token uint64, p *voiceAttachment) *generation {
+	return s.generationFor(s.admitRequest(token, p))
+}
+
+func (s *voiceService) generationFor(r *voiceRequest) *generation {
+	return s.newGeneration(r, r.token)
+}
+
+// A saved-program prompt, execution wait and outcome belong to the
+// initiating request even though each uses a fresh provider turn.
+func (s *voiceService) programGeneration(token uint64, p *voiceAttachment) *generation {
+	if r := s.activeRequest; r != nil && r.origin == p && r.epoch == p.epoch && r.operation == s.operation && r.Current(r.Request, s.scopeFor(r.token, p)) {
+		return s.newGeneration(r, token)
+	}
+	return s.reserveGeneration(token, p)
+}
+
+func (s *voiceService) newGeneration(r *voiceRequest, token uint64) *generation {
+	p := r.origin
 	done, stop := s.deadline(generationTimeout)
-	g := &generation{token: token, origin: p, epoch: p.epoch, deadline: done, stop: stop}
+	g := &generation{token: token, origin: p, epoch: r.epoch, deadline: done, stop: stop}
 	if s.operation != nil {
 		g.memoryContext = s.operation.memoryContext
 	}
 	s.bindActivityGeneration(g, p)
-	s.startRequest(g)
+	g.tools.Owner = r.Request
+	g.tools.Generation = token
 	if s.config.immediate == nil && !s.config.respondsOnCommit {
-		g.createDispatch = &providerDispatch{}
+		g.createDispatch = g.newDispatch()
 	}
 	s.generation = g
 	return g
@@ -2280,6 +2312,8 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	}
 	s.fenceClientActivityCapture(p)
 	if s.config.immediate != nil && base == nil {
+		s.nextToken++
+		s.admitRequest(s.nextToken, p)
 		return true
 	}
 	p.rejectedHealthRequests = nil
@@ -2287,7 +2321,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 	s.retirePilot()
 	s.nextToken++
 	routing, _ := c.data["context"].(map[string]any)
-	s.input = &inputLease{token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch,
+	s.input = &inputLease{request: s.admitRequest(s.nextToken, p), token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch,
 		memoryPins: c.memoryPins, general: captured, routing: routing, base: base, activityRevision: s.activities.selection.Revision}
 	if base != nil && base.general && p.capabilityAccess() {
 		s.input.clock = p.deviceClock()
@@ -2351,6 +2385,9 @@ func (s *voiceService) stageInput(pcm []byte) {
 	in.queuedAppends++
 	id := providerActionID{kind: providerAppend, turn: in.token, appendIndex: in.queuedAppends}
 	action := providerAction{providerActionID: id, pcm: pcm, dispatch: &providerDispatch{}}
+	if in.request != nil {
+		action.dispatch.delivery.Bind(in.request.Request)
+	}
 	if in.base != nil {
 		action.baseAuthor = in.base.author
 	}
@@ -2364,6 +2401,9 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 	}
 	in.transition = kind
 	in.transitionDispatch = &providerDispatch{}
+	if kind == providerCommit && in.request != nil {
+		in.transitionDispatch.delivery.Bind(in.request.Request)
+	}
 	now := s.config.inputNow
 	if now == nil {
 		now = time.Now
@@ -2399,6 +2439,9 @@ func (s *voiceService) queueTransition(kind providerActionKind) {
 			return
 		}
 		dcs = s.composeVoiceTurn(in)
+		if dcs != nil && in.request != nil {
+			dcs.dispatch.delivery.Bind(in.request.Request)
+		}
 		if s.guidance != nil && s.guidance.activity == "dcs" && (dcs == nil || dcs.catalog == nil || !dcs.catalog.registered || dcs.catalog.definitionRevision == "") {
 			if dcs != nil {
 				dcs.retire()
@@ -2479,6 +2522,9 @@ func (s *voiceService) finishInput() {
 func (s *voiceService) discardStaging(in *inputLease) {
 	if s.input != in || in.transition == providerClear {
 		return
+	}
+	if in.request != nil {
+		in.request.Cancel()
 	}
 	in.origin.retiredInput = in.utterance
 	if in.appendDispatch != nil && in.appendDispatch.cancel() {
@@ -2701,6 +2747,9 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 		return s.beginInterruptionWrite(action)
 	}
 	if id.kind == providerProgramReceipt {
+		if !action.dispatch.delivery.Eligible() {
+			return false
+		}
 		if action.rioResult != nil {
 			return validRealtimeID(action.rioResult.callID)
 		}
@@ -2715,14 +2764,12 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 			s.finishGeneration()
 			return false
 		}
-		if action.tool != nil || action.clockResult != nil || action.rioResult != nil {
-			if !g.tools.BindResult(s.requestScope(g), &action.dispatch.delivery) {
-				action.dispatch.cancel()
-				if !s.currentRequest(g) {
-					s.settleRetiredBaseResponse(g, true)
-				}
-				return false
+		if !g.tools.BindDelivery(s.requestScope(g), &action.dispatch.delivery) {
+			action.dispatch.cancel()
+			if !g.retired && !s.currentRequest(g) {
+				s.settleRetiredBaseResponse(g, true)
 			}
+			return false
 		}
 		if provider, ok := s.operation.provider.(*realtimeProvider); ok {
 			g.outsideConversation = provider.outsideConversation(action)
@@ -2861,6 +2908,14 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		}
 		return
 	}
+	if in.request == nil {
+		s.settleInputReply("not_ready", "media_not_ready")
+		s.finishDiscard(in)
+		return
+	}
+	if in.request != s.activeRequest || !in.request.Live() || in.request.operation != s.operation || in.request.Conversation() != s.scopeFor(in.token, in.origin).Conversation {
+		s.settleInputReply("not_ready", "media_not_ready")
+	}
 	dcs, clientTurn := in.dcs, in.clientTurn
 	in.dcs, in.clientTurn = nil, nil
 	s.finishInput()
@@ -2869,7 +2924,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	if s.config.respondsOnCommit {
 		// This commit can generate a reply even if the client has detached.
 		// Retain the original delivery epoch so the reply can be cancelled.
-		g = s.reserveGeneration(in.token, p)
+		g = s.generationFor(in.request)
 		g.epoch = in.epoch
 		g.memoryContext = in.commitContext
 		g.clientTurn = clientTurn
@@ -2906,7 +2961,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		return
 	}
 	if g == nil {
-		g = s.reserveGeneration(in.token, p)
+		g = s.generationFor(in.request)
 	}
 	g.spatialUtterance, g.spatialOperation = in.utterance, s.state.id
 	if dcs != nil && dcs.catalog != nil {
@@ -3674,7 +3729,7 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *calls.Call) {
 		g.dcsActionItem = call.ItemID
 	}
 	g.response = ""
-	g.createDispatch = &providerDispatch{}
+	g.createDispatch = g.newDispatch()
 	op := s.operation
 	reserved := g.dcs.reservesOutcome(call)
 	s.expireOutcomes(time.Now())

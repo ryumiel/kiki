@@ -9,27 +9,27 @@ import (
 )
 
 func TestOriginalRequestOnly(t *testing.T) {
-	scope := Scope{Operation: "op", Generation: 1, Conversation: "chat", Activity: 4}
+	scope := Scope{Operation: "op", Admission: 1, Conversation: "chat", Activity: 4}
 	registry := calls.NewRegistry(scope.Operation, 2)
 	first, second := &calls.Call{CallID: "same"}, &calls.Call{CallID: "same"}
 	if !registry.Register(1, "a", first, false) || !registry.Register(2, "b", second, false) {
 		t.Fatal("register")
 	}
-	r := Start(scope)
+	r := Tools{Owner: Start(scope), Generation: scope.Admission}
 	replacement := Start(scope)
 	if !r.Accepts(first, "a") || r.Accepts(second, "b") || !r.Admit(first, nil, false) {
 		t.Fatal("wrong model correlation")
 	}
-	if !r.Current(&r, scope) || r.Current(&replacement, scope) {
+	if !r.Owner.Current(r.Owner, scope) || r.Owner.Current(replacement, scope) {
 		t.Fatal("replacement inherited request")
 	}
 	scope.Activity++
-	if r.Current(&r, scope) {
+	if r.Owner.Current(r.Owner, scope) {
 		t.Fatal("continued in next Activity")
 	}
 	scope.Activity--
 	scope.Conversation = "new"
-	if r.Current(&r, scope) {
+	if r.Owner.Current(r.Owner, scope) {
 		t.Fatal("continued in next conversation")
 	}
 	r.Retire()
@@ -41,7 +41,7 @@ func TestOriginalRequestOnly(t *testing.T) {
 func TestRetireBeforeAudio(t *testing.T) {
 	for _, kind := range []string{"clock", "memory", "scoped"} {
 		t.Run(kind, func(t *testing.T) {
-			var r Request
+			var r Tools
 			call := &calls.Call{CallID: "a"}
 			switch kind {
 			case "clock":
@@ -116,9 +116,9 @@ func TestCancellationDuringConfiguration(t *testing.T) {
 
 func TestScopeChangeFencesPendingDelivery(t *testing.T) {
 	scope := Scope{Operation: "op", Conversation: "original", Activity: 1}
-	r := Start(scope)
+	r := Tools{Owner: Start(scope), Generation: scope.Admission}
 	var d Delivery
-	if !r.BindResult(scope, &d) || !d.Begin() {
+	if !r.BindDelivery(scope, &d) || !d.Begin() {
 		t.Fatal("missing writer")
 	}
 	if ok, _ := d.Claim(func() bool { return false }, nil); !ok {
@@ -127,7 +127,7 @@ func TestScopeChangeFencesPendingDelivery(t *testing.T) {
 	result := d.Prepare(nil, func() error { t.Fatal("sent to replacement"); return nil })
 	scope.Activity++
 	r.ScopeChanged(scope)
-	if !errors.Is(result(), ErrRevoked) || r.BindResult(scope, &Delivery{}) || !d.Started() {
+	if !errors.Is(result(), ErrRevoked) || r.BindDelivery(scope, &Delivery{}) || !d.Started() {
 		t.Fatal("changed scope retained delivery or lost prior claim")
 	}
 }
@@ -168,5 +168,71 @@ func TestClaimChecksAfterSourceValidation(t *testing.T) {
 				t.Fatalf("invalid claim: %v %v", ok, err)
 			}
 		})
+	}
+}
+
+func TestRequestOutlivesGeneration(t *testing.T) {
+	scope := Scope{Operation: "op", Conversation: "chat", Activity: 2, Admission: 7}
+	for _, when := range []string{"before", "after", "normal"} {
+		t.Run(when, func(t *testing.T) {
+			owner := Start(scope)
+			var input, create, receipt Delivery
+			input.Bind(owner)
+			if !input.Begin() {
+				t.Fatal("input reservation")
+			}
+			if ok, _ := input.Claim(func() bool { return false }, nil); !ok {
+				t.Fatal("commit")
+			}
+			g := Tools{Owner: owner}
+			if !g.BindDelivery(scope, &create) {
+				t.Fatal("create")
+			}
+			receipt.Bind(owner)
+			g.Retire()
+			sent := 0
+			send := receipt.Prepare(nil, func() error { sent++; return nil })
+			if when == "before" {
+				owner.Cancel()
+			}
+			err := send()
+			if when == "after" {
+				owner.Cancel()
+			}
+			if when == "before" && (!errors.Is(err, ErrRevoked) || sent != 0) || when != "before" && (err != nil || sent != 1) {
+				t.Fatal(when, err, sent)
+			}
+			if !errors.Is(send(), ErrRevoked) || owner.Current(Start(scope), scope) || !input.Started() {
+				t.Fatal("identity or replay")
+			}
+		})
+	}
+}
+
+func TestRequestCancelDuringVerification(t *testing.T) {
+	scope := Scope{Operation: "op", Conversation: "chat", Activity: 2, Admission: 7}
+	old, next := Start(scope), Start(scope)
+	var d Delivery
+	if !d.Bind(old) || d.Bind(next) {
+		t.Fatal("request was rebound")
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	result := make(chan error, 1)
+	permit := d.Prepare(func() bool { close(entered); <-release; return true }, func() error { return errors.New("old payload escaped") })
+	go func() { result <- permit() }()
+	<-entered
+	old.Cancel()
+	close(release)
+	if !errors.Is(<-result, ErrRevoked) || old.Claim(func() bool { t.Fatal("called stale adapter"); return true }) || !next.Live() {
+		t.Fatal("wrong request canceled")
+	}
+	var replacement Delivery
+	replacement.Bind(next)
+	if ok, err := replacement.Claim(func() bool { return false }, nil); !ok || err != nil {
+		t.Fatal("replacement rejected", err)
+	}
+	next.Cancel()
+	if !replacement.Started() || replacement.Cancel() {
+		t.Fatal("lost prior claim")
 	}
 }

@@ -119,6 +119,7 @@ func (s *voiceService) advanceTimerSpeech() {
 		relay := e.relayNotice.peer.coreRelay
 		g.coreRelaySpeech = coreRelayReadSpeech{relay: relay, publication: relay.noticeScope.publication}
 	}
+	dispatch.delivery.Bind(g.tools.Owner)
 	g.createDispatch = dispatch
 	if e.kind == "real" || e.conditionID != "" {
 		g.pendingReminder = &e

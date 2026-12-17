@@ -85,8 +85,10 @@ func TestReplacementSettlesOnlyItsOwnTool(t *testing.T) {
 		t.Fatal("reused native ID did not get distinct Rio calls")
 	}
 	s.startRequest(old)
+	if !old.tools.Admit(oldCall, nil, false) {
+		t.Fatal("old admission")
+	}
 	s.startRequest(current)
-	old.tools.Admit(oldCall, nil, false)
 	old.retire()
 	current.tools.Admit(currentCall, nil, false)
 	result := func(g *generation, call *calls.Call) {
@@ -406,4 +408,10 @@ func TestGrokSingleBareCandidate(t *testing.T) {
 	if err != nil || call == nil || call.ItemID != "B" || call.Name != "clock_alias" || call.Arguments != "{}" || !registry.Register(2, "current", call, false) || registry.Register(2, "current", call, false) {
 		t.Fatalf("unexpected single call: %v %v", call, err)
 	}
+}
+
+func (s *voiceService) startRequest(g *generation) {
+	g.tools.Owner = s.admitRequest(g.token, g.origin).Request
+	g.tools.Generation = g.token
+	s.activeRequest.epoch = g.epoch
 }

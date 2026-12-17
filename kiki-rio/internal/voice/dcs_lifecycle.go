@@ -230,7 +230,7 @@ func (s *voiceService) applyDCSToolResult(event dcsToolResult) {
 	g, op := event.generation, event.operation
 	defer op.finishApplicationTool(g.applicationCall)
 	published := g.dcs.published(event.call.Name)
-	if s.operation != op || g.dcs.actionAuthorityRevoked() {
+	if s.operation != op || g.dcs.actionAuthorityRevoked() || g.tools.Owner != nil && g.tools.Owner.Conversation() != "" && g.tools.Owner.Conversation() != s.shared.ID() {
 		return
 	}
 	nativeRecords := g.dcs.catalog != nil && g.dcs.catalog.moduleOwnsNotes && published != nil

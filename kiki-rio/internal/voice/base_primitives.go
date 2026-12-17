@@ -84,7 +84,9 @@ func (s *voiceService) runConversationActivity(g *generation, args object, start
 	if start {
 		args["op"] = "start"
 	}
+	s.selectingRequest = s.activeRequest
 	result := s.applyActivity(g.origin, args)
+	s.selectingRequest = nil
 	if result == "ok" && g == s.generation {
 		g.tools.SelectedActivity(s.requestScope(g).Activity)
 	}

@@ -239,7 +239,7 @@ func TestRequestPendingCommand(t *testing.T) {
 			} else {
 				s.config.respondsOnCommit = event == "commit"
 				d := &providerDispatch{}
-				s.input = &inputLease{token: 7, transition: providerCommit, transitionDispatch: d, origin: p, epoch: p.epoch, reply: c, activityRevision: s.activities.selection.Revision, dcs: &dcsTurn{ctx: t.Context(), cancelCtx: func() {}}}
+				s.input = &inputLease{request: s.admitRequest(7, p), token: 7, transition: providerCommit, transitionDispatch: d, origin: p, epoch: p.epoch, reply: c, activityRevision: s.activities.selection.Revision, dcs: &dcsTurn{ctx: t.Context(), cancelCtx: func() {}}}
 				if event != "unsent" && !d.start() {
 					t.Fatal("claim")
 				}
@@ -259,6 +259,230 @@ func TestRequestPendingCommand(t *testing.T) {
 			}
 			if len(replies) != 1 || replies[0]["request_id"] != 73 || replies[0]["result"] != "not_ready" || s.input != nil || len(op.writes) != 0 || s.pilot != nil {
 				t.Fatal("unexpected settlement", replies)
+			}
+		})
+	}
+}
+
+func requestFixture(t *testing.T) (*voiceService, *voiceAttachment) {
+	op := &voiceOperation{ctx: t.Context(), state: conversation{id: newConversationID()}, writes: make(chan providerAction, 8)}
+	p := &voiceAttachment{attachment: &attachment{session: &op.state, ready: true, shared: true, hello: true, send: func(object) error { return nil }}, epoch: &deliveryEpoch{}, out: make(chan deliveryItem, 8), capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})}}
+	s := &voiceService{ctx: t.Context(), operation: op, current: p, shared: openedSharedConversation(), peers: map[*voiceAttachment]struct{}{p: {}}}
+	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "core"})
+	op.sharedID = s.shared.ID()
+	t.Cleanup(func() { s.finishGeneration() })
+	return s, p
+}
+
+func TestRequestRenewalAtWriter(t *testing.T) {
+	for _, kind := range []string{"create", "receipt"} {
+		for _, stage := range []string{"queued", "permitted", "claimed", "normal", "same_ids"} {
+			t.Run(kind+"_"+stage, func(t *testing.T) {
+				s, p := requestFixture(t)
+				g := s.reserveGeneration(7, p)
+				a := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: g.token}, dispatch: g.createDispatch}
+				if kind == "receipt" {
+					a.kind = providerProgramReceipt
+					a.dispatch = g.receiptDispatch()
+					a.rioResult = &realtimeToolReply{callID: "original", output: object{"quiet": true}}
+					s.finishGeneration()
+				}
+				if stage != "queued" && !s.beginProviderWrite(a) {
+					t.Fatal("admission")
+				}
+				if stage == "claimed" && !a.dispatch.start() {
+					t.Fatal("claim")
+				}
+				switch stage {
+				case "normal":
+					if !a.dispatch.start() || a.dispatch.start() {
+						t.Fatal("normal send count")
+					}
+					return
+				case "same_ids":
+					if s.generation != nil {
+						s.finishGeneration()
+					}
+					s.reserveGeneration(7, p)
+				default:
+					s.transitionConversation(renewConversation)
+				}
+				if stage == "claimed" {
+					if !a.dispatch.started() || a.dispatch.start() {
+						t.Fatal("lost or replayed prior claim")
+					}
+					if kind == "create" && (s.generation != g || !g.retired) {
+						t.Fatal("stale response still deliverable")
+					}
+				} else if (stage != "queued" || s.beginProviderWrite(a)) && a.dispatch.start() {
+					t.Fatal("old effect claimed")
+				}
+			})
+		}
+	}
+}
+
+func TestRequestRelayLifetime(t *testing.T) {
+	for _, stage := range []string{"queued", "claimed", "normal", "withdraw", "restart", "renew_restart", "disconnect"} {
+		t.Run(stage, func(t *testing.T) {
+			s, p := requestFixture(t)
+			g := s.reserveGeneration(3, p)
+			relay := &attachedCoreRelay{binding: s.activities.selection.Core, calls: make(map[coreRelayCallRef]relayCompletion)}
+			p.coreRelay = relay
+			relay.state = newCoreRelayState(newConversationID(), func(e coreRelaySettlement) {
+				result := "rejected"
+				if e.unknown {
+					result = "unknown"
+				}
+				relay.finish(e.ref, result, nil)
+			})
+			pub := publishTestCore(t, relay.state, "core", 0)
+			call := &calls.Call{CallID: "same", Name: "execute_checklist"}
+			if !g.tools.Admit(call, nil, false) {
+				t.Fatal("admission")
+			}
+			var results []string
+			if !s.queueCoreRelay(p, relay, "execute_checklist", object{}, false, func(result string, output object) {
+				if !g.tools.Settle(call) {
+					t.Error("duplicate completion")
+				}
+				results = append(results, result)
+				s.settleDCSOutcome(dcsToolResult{operation: s.operation, generation: g, call: call, result: object{"trace_id": "trace-original", "outcome": result}})
+			}) {
+				t.Fatal("queue")
+			}
+			d := (<-p.out).coreRelay
+			t.Cleanup(func() { relay.state.close() })
+			if stage != "queued" && !d.beginWrite() {
+				t.Fatal("claim")
+			}
+			want := "executed"
+			switch stage {
+			case "restart", "renew_restart":
+				if stage == "renew_restart" {
+					s.transitionConversation(renewConversation)
+				}
+				s.resetActivities()
+				s.shared.restart()
+				want = "unknown"
+			case "withdraw":
+				relay.state.withdraw(relay.state.provider, pub)
+				want = "unknown"
+			case "disconnect":
+				relay.state.close()
+				want = "unknown"
+			case "normal":
+			default:
+				s.transitionConversation(renewConversation)
+			}
+			if stage == "queued" {
+				want = "rejected"
+				if d.beginWrite() {
+					t.Fatal("stale frame left Rio")
+				}
+			}
+			before := s.shared.Sequence()
+			m := object{"type": coreRelayResult, "provider_id": d.frame["provider_id"], "call_id": d.frame["call_id"], "publication_id": d.frame["publication_id"], "conversation_id": d.frame["conversation_id"], "result": "executed", "output": object{}}
+			for range 2 {
+				if err := s.handleActivityCommand(p, command{kind: coreRelayResult, data: m}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(results) != 1 || results[0] != want || len(s.outcomes) != 1 || len(relay.state.pending) != 0 {
+				t.Fatal("wrong original terminal result", results)
+			}
+			if stage == "normal" {
+				before++
+			}
+			if s.shared.Sequence() != before {
+				t.Fatal("wrong history owner")
+			}
+		})
+	}
+}
+
+func TestRequestAdmissionIdentity(t *testing.T) {
+	for _, mode := range []string{"create", "commit"} {
+		t.Run(mode, func(t *testing.T) {
+			s, p := requestFixture(t)
+			s.config.respondsOnCommit = mode == "commit"
+			if !s.admitInput(p, command{data: object{"utterance_id": float64(1)}}) {
+				t.Fatal("input rejected")
+			}
+			in := s.input
+			r := in.request
+			if r == nil || r.operation != s.operation || r.origin != p || r.epoch != p.epoch || r.Conversation() != s.shared.ID() {
+				t.Fatal("missing input authority")
+			}
+			in.reply = &command{data: object{"request_id": 73}}
+			in.transition = providerCommit
+			in.transitionDispatch = &providerDispatch{}
+			in.transitionDispatch.delivery.Bind(r.Request)
+			if !in.transitionDispatch.start() {
+				t.Fatal("commit claim")
+			}
+			s.acknowledgeInput(providerFact{kind: factCommitted, item: "input", action: providerActionID{kind: providerCommit, turn: in.token}})
+			if s.generation == nil || s.generation.tools.Owner != r.Request || !s.currentRequest(s.generation) {
+				t.Fatal("new owner at acknowledgement")
+			}
+			old := s.generation
+			s.finishGeneration()
+			next := s.reserveGeneration(in.token, p)
+			if next.tools.Owner == old.tools.Owner || r.Live() || s.currentRequest(old) || !s.currentRequest(next) {
+				t.Fatal("reused request")
+			}
+			if mode == "create" {
+				a := <-s.operation.writes
+				if s.beginProviderWrite(a) || s.generation != next {
+					t.Fatal("queued create rebound to reused token")
+				}
+			}
+		})
+	}
+}
+
+func TestRequestDeviceClaim(t *testing.T) {
+	for _, stage := range []string{"queued", "claimed", "normal"} {
+		t.Run(stage, func(t *testing.T) {
+			s, p := requestFixture(t)
+			p.capabilityNegotiated = true
+			p.capabilityProvider = newConversationID()
+			p.publication = &capabilityPublication{peer: p, revision: newConversationID()}
+			tool := clientActivityFixtureTool()
+			selected := capabilitySelection{publication: p.publication, definition: object{"id": "workspace-status", "readOnly": true, "tool": tool}}
+			g := s.reserveGeneration(7, p)
+			count := 0
+			if !s.invokeCapability(selected, s.shared.ID(), s.operation.state.id, object{}, func(result string, _ object) {
+				if result != "executed" {
+					t.Fatal(result)
+				}
+				count++
+			}) {
+				t.Fatal("device queue")
+			}
+			call := (<-p.out).capability
+			if call.owner != g.tools.Owner || call.owner == nil {
+				t.Fatal("missing request")
+			}
+			if stage != "queued" && !call.claimWriting(p) {
+				t.Fatal("claim")
+			}
+			if stage != "normal" {
+				s.finishGeneration()
+				s.reserveGeneration(7, p)
+			}
+			if stage == "queued" {
+				if call.claimWriting(p) {
+					t.Fatal("reused device authority")
+				}
+				s.retireQueuedCapability(call, false)
+				return
+			}
+			c := command{data: object{"call_id": call.id, "conversation_id": call.conversation, "provider_id": p.capabilityProvider, "publication_id": p.publication.revision, "result": "executed", "output": object{}}}
+			s.receiveCapabilityResult(p, c)
+			s.receiveCapabilityResult(p, c)
+			if count != 1 {
+				t.Fatal("device settlement count", count)
 			}
 		})
 	}

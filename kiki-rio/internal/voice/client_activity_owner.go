@@ -327,7 +327,7 @@ func (s *voiceService) reserveClientActivitySpeech(job *clientActivityJob, reque
 	g := s.reserveGeneration(s.nextToken, p)
 	job.audioGen = g
 	g.clientTurn = s.clientActivityTurn(p)
-	g.createDispatch = &providerDispatch{}
+	g.createDispatch = g.newDispatch()
 	g.stop()
 	g.deadline, g.stop = s.deadline(32 * time.Second)
 	g.activityOutput = &clientActivityOutput{activity: a, media: media, turn: turn, request: request, role: job.role, modelAudio: job.modelAudio}
@@ -365,7 +365,7 @@ func (s *voiceService) claimClientActivityJob(ctx context.Context, job clientAct
 	e.claimMu.Lock()
 	defer e.claimMu.Unlock()
 	owner := a.definition.publication.peer
-	return ctx.Err() == nil && !e.Load() && owner.capabilityEnrollment.active() && !pairingRevoked(owner.conn)
+	return ctx.Err() == nil && !e.Load() && owner.capabilityEnrollment.active() && !pairingRevoked(owner.conn) && (job.audioGen == nil || job.audioGen.tools.Owner.Live())
 }
 
 func (s *voiceService) currentClientActivityJob(a *clientActivity, m clientActivityMedia, turn uint64, exactTurn bool) bool {

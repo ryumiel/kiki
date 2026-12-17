@@ -2718,7 +2718,7 @@ func (s *voiceService) savedProgramSpeech(p *voiceAttachment, text string, readB
 		return
 	}
 	s.nextToken++
-	g := s.reserveGeneration(s.nextToken, p)
+	g := s.programGeneration(s.nextToken, p)
 	g.program.beginReadBack(readBack)
 	s.operation.writes <- providerAction{
 		providerActionID: providerActionID{kind: providerCreate, turn: g.token},
@@ -2896,7 +2896,7 @@ func (s *voiceService) invokeSavedProgram(r *savedProgramRequest) {
 		return
 	}
 	s.nextToken++
-	waiting := s.reserveGeneration(s.nextToken, r.origin)
+	waiting := s.programGeneration(s.nextToken, r.origin)
 	settle := func(result, reason string, output object) {
 		if s.generation != waiting || s.operation != r.operation || s.current != r.origin || r.origin.epoch != r.epoch {
 			return
@@ -3013,7 +3013,7 @@ func (s *voiceService) savedProgramChime(p *voiceAttachment) {
 		return
 	}
 	s.nextToken++
-	g := s.reserveGeneration(s.nextToken, p)
+	g := s.programGeneration(s.nextToken, p)
 	part := assistantPart{item: "saved-program-chime"}
 	const samples = 2400
 	pcm := make([]byte, samples*2)
