@@ -38,6 +38,8 @@ impl IngestCoordinator {
             "PLT_TACAN_DIAL_ONES",
             "PLT_TACAN_CHANNEL",
             "PLT_TACAN_GO",
+            "PLT_GUN_RATE_HIGH",
+            "PLT_GUN_RATE_LOW",
             "EXT_WOW_NOSE",
             "EXT_WOW_LEFT",
             "EXT_WOW_RIGHT",

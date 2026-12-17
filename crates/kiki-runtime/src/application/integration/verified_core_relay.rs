@@ -440,8 +440,9 @@ impl VerifiedCoreRelay {
                         }
                     }
                     if let Some(model) = self.world.as_mut().filter(|_| current.freshly_verified) {
-                        model.capture(current.lua, &current.conditions);
+                        // Account for mapped clock rows before budgeting whole channel rosters.
                         model.capture_query(current.query_clock, &current.validity);
+                        model.capture(current.lua, &current.conditions, &current.dcs);
                     }
                     if !observation_capacity {
                         return Ok(None);
@@ -974,6 +975,7 @@ fn fixture_runtime(
         observation: Observation {
             query_clock: None,
             lua: None,
+            dcs: Default::default(),
             conditions: Default::default(),
             timer_completions: Vec::new(),
             record_sample: Value::Null,

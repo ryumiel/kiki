@@ -11,6 +11,8 @@ use std::{
 mod clock;
 #[path = "world_model/conditions.rs"]
 mod conditions;
+#[path = "world_model/dcs.rs"]
+mod dcs;
 const DCS_HZ: f64 = 10.0;
 const MAX_VERSION: u64 = (1 << 53) - 1;
 type Key = (String, Option<String>);
@@ -36,6 +38,7 @@ pub(super) struct Publisher {
     deleted: BTreeSet<Key>,
     baseline_deleted: BTreeSet<Key>,
     incarnations: BTreeMap<String, u64>,
+    radio_incarnations: BTreeMap<usize, u64>,
 }
 
 impl Publisher {
@@ -54,6 +57,10 @@ impl Publisher {
             ]},
             {"name":"warning","kind":"boolean","unit":"unitless","description":"Warning active","targeted":true,"source":"DCS-BIOS"}]
         });
+        frame["world_model"]["fields"]
+            .as_array_mut()
+            .unwrap()
+            .extend(dcs::definitions());
         let mapped = frame["capabilities"].as_array().is_some_and(|tools| {
             tools.iter().any(|d| {
                 d["id"] == "query_mission_time"
@@ -101,6 +108,7 @@ impl Publisher {
             deleted: BTreeSet::new(),
             baseline_deleted: BTreeSet::new(),
             incarnations: BTreeMap::new(),
+            radio_incarnations: BTreeMap::new(),
         })
     }
     pub(super) fn resync(&mut self, r: &PublicationRef, m: &Value) {
@@ -115,6 +123,7 @@ impl Publisher {
         &mut self,
         lua: Option<kiki_api::world_model::LuaSamples>,
         conditions: &kiki_api::world_model::ConditionSamples,
+        dcs: &kiki_api::world_model::DcsSamples,
     ) {
         let (value, at, proof) = match lua {
             Some(samples) => {
@@ -130,6 +139,7 @@ impl Publisher {
         self.altitude(value, at, proof);
         self.capture_clock(lua);
         self.capture_conditions(conditions, lua);
+        self.capture_dcs(dcs, lua);
     }
 
     fn altitude(&mut self, value: Option<f32>, at: u64, proof: String) {
@@ -194,7 +204,11 @@ impl Publisher {
         }
         // A Snapshot cannot encode tombstones. Withdraw affected families
         // until the following paced Delta can attest deletion and return.
-        let defer = self.snapshot && !self.deleted.is_empty();
+        let defer_destinations = self.snapshot
+            && self
+                .deleted
+                .iter()
+                .any(|key| key.0.starts_with("destination."));
         let mut rows = Vec::new();
         let mut emitted = Vec::new();
         // A query assessment and its five values form one indivisible cut.
@@ -209,7 +223,10 @@ impl Publisher {
                         }))
             });
         for (key, s) in &self.current {
-            if defer && key.0.starts_with("destination.") {
+            if self.snapshot && key.0 == dcs::RADIO && self.deleted.contains(key) {
+                continue;
+            }
+            if defer_destinations && key.0.starts_with("destination.") {
                 if key.0 == "destination.complete" {
                     rows.push(json!([key.0, key.1, false, 0, "replacing", true]));
                 }
@@ -264,13 +281,18 @@ impl Publisher {
         self.sent.extend(emitted);
         self.force_anchor = false;
         self.breaks
-            .retain(|key| defer && key.0.starts_with("destination."));
+            .retain(|key| defer_destinations && key.0.starts_with("destination."));
         Ok(Some(frame))
     }
 
     fn flush_deletions(&mut self, mut frame: Value) -> Value {
         // Never split the two leaves of one destination across frames.
-        let ids: BTreeSet<_> = self.deleted.iter().filter_map(|k| k.1.clone()).collect();
+        let ids: BTreeSet<_> = self
+            .deleted
+            .iter()
+            .filter(|k| k.0.starts_with("destination."))
+            .filter_map(|k| k.1.clone())
+            .collect();
         let mut deleted = Vec::new();
         let mut bytes = 0;
         let mut families = BTreeSet::new();
@@ -296,6 +318,24 @@ impl Publisher {
             } else {
                 "terrain_airfield"
             });
+        }
+        for key in self
+            .deleted
+            .clone()
+            .into_iter()
+            .filter(|key| key.0 == dcs::RADIO)
+        {
+            if deleted.len() >= 1024 || bytes + 64 > 60 * 1024 {
+                break;
+            }
+            bytes += 64;
+            self.deleted.remove(&key);
+            self.baseline_deleted.insert(key.clone());
+            self.sent.remove(&key);
+            if self.current.contains_key(&key) {
+                self.breaks.insert(key.clone());
+            }
+            deleted.push(key);
         }
         let mut rows = Vec::new();
         for family in families {
@@ -361,7 +401,7 @@ pub(super) fn replay(
         world
             .try_write()
             .unwrap()
-            .update_from_associated_lua_with_clock(&lua, clock);
+            .update_from_export(&lua, clock, Some(0));
     };
     let full = MissionClockInput {
         elapsed_s: Some(3600.),
@@ -382,6 +422,11 @@ pub(super) fn replay(
     let panel = |warning, destination| {
         use kiki_core::context_v2::ControlValue::Integer;
         let values = std::collections::HashMap::from([
+            ("PLT_GUN_RATE_HIGH".to_owned(), Integer(warning)),
+            ("PLT_GUN_RATE_LOW".to_owned(), Integer(0)),
+            ("EXT_WOW_NOSE".to_owned(), Integer(warning)),
+            ("EXT_WOW_LEFT".to_owned(), Integer(0)),
+            ("EXT_WOW_RIGHT".to_owned(), Integer(0)),
             ("PLT_WARN_A".to_owned(), Integer(warning)),
             ("PLT_WARN_B".to_owned(), Integer(0)),
             ("PLT_STEER_MODE".to_owned(), Integer(2)),
@@ -417,6 +462,24 @@ pub(super) fn replay(
         .try_write()
         .unwrap()
         .issue_navigation_registration("nav".into());
+    let radio = |first: &str, second: &str, primary: &str| {
+        let state: kiki_dcs::vaicom::state::VaicomState = serde_json::from_value(json!({
+            "chunk2":{"id":"F-14B","radios":[{"name":"one","freq":251.0},{"name":"two","freq":252.0}]},
+            "chunk4":{"availablerecipients":{"crew":[
+                {"id_":1,"callsign":first,"freq":251.0},
+                {"id_":2,"callsign":second,"freq":251.0},
+                {"id_":3,"callsign":"D","freq":primary,"altfreq":[252000000]}]}},
+            "chunk5":{"availablerecipients":{}}, "chunk6":{"availablerecipients":{}},
+            "chunk7":{"availablerecipients":{}}, "chunk8":{"availablerecipients":{},"roster_count":3}
+        })).unwrap();
+        let snapshot = kiki_dcs::vaicom::vaicom_state_to_snapshot(&state);
+        world.try_write().unwrap().update_from_panel(
+            &snapshot,
+            state.roster_count(),
+            Instant::now(),
+        );
+    };
+    radio("A", "B", "252000000");
     airfields(&["A", "B"], 0);
     panel(0, 0);
     let mut relay =
@@ -440,6 +503,7 @@ pub(super) fn replay(
         panic!("missing world frame")
     };
     send(next(&mut relay));
+    radio("B", "C", "252000000");
     panel(2, 0);
     panel(1, 1);
     airfields(&["B"], 0);
@@ -457,6 +521,23 @@ pub(super) fn replay(
     let delta = next(&mut relay);
     send(delta.clone());
     relay.world_submitted(&delta);
+
+    // The alternate keeps D on channel 2. A gap in D's primary makes
+    // channel 1 uncertain even though B and C never change.
+    radio("B", "C", "0");
+    radio("B", "C", "252000000");
+    let p = relay.world.as_mut().unwrap();
+    let tick = p.last_delta.unwrap() + p.interval;
+    {
+        let m = world.try_read().unwrap();
+        p.capture_dcs(&m.dcs_samples(), m.lua_samples().copied());
+    }
+    let restored = p
+        .flush(&super::reference(&delta).unwrap(), tick)
+        .unwrap()
+        .unwrap();
+    p.submitted(&restored, tick);
+    send(restored);
     relay.receive(conversation, &read()).unwrap();
     update(
         Some(0.),
@@ -557,7 +638,11 @@ fn replay_eta_inputs(
     };
     let mut emit = |m: &kiki_api::world_model::WorldModel, ms| {
         let tick = now.instant + Duration::from_millis(ms);
-        p.capture(m.lua_samples().copied(), &m.condition_samples());
+        p.capture(
+            m.lua_samples().copied(),
+            &m.condition_samples(),
+            &m.dcs_samples(),
+        );
         let frame = p
             .flush(r, tick)
             .unwrap()
@@ -722,6 +807,21 @@ fn replay_limits(
         .deleted
         .contains(&("destination.name".into(), Some(airfield))));
     tick(p, "world_delta");
+
+    // Rio misses A's deletion. A radio tombstone must not hide the
+    // complete B-only navigation baseline during recovery.
+    let radio = (dcs::RADIO.into(), Some("1".into()));
+    p.observe(radio.clone(), Some((json!([]), 1, "panel:1".into())));
+    batch.destinations = vec![row("airfield:A".into()), row("airfield:B".into())];
+    p.capture_conditions(&batch, None);
+    tick(p, "world_delta");
+    batch.destinations.remove(0);
+    p.capture_conditions(&batch, None);
+    tick(p, "world_delta");
+    p.observe(radio, None);
+    p.snapshot = true;
+    tick(p, "world_snapshot");
+    tick(p, "world_delta");
 }
 
 #[cfg(test)]
@@ -852,7 +952,7 @@ mod tests {
     #[test]
     fn large_replacement_keeps_deletions() {
         let mut p = Publisher::new("r".into(), Some(10.)).unwrap();
-        p.capture(None, &Default::default());
+        p.capture(None, &Default::default(), &Default::default());
         p.flush(&reference(), Instant::now()).unwrap();
         replay_large_replacement(&mut p, &reference(), &mut |_| {});
     }
@@ -878,7 +978,7 @@ mod tests {
             ..Default::default()
         };
         let now = Instant::now();
-        p.capture(None, &samples);
+        p.capture(None, &samples, &Default::default());
         let snapshot = p.flush(&reference(), now).unwrap().unwrap();
         assert!(serde_json::to_vec(&snapshot).unwrap().len() < 65_536);
         let rows = snapshot["rows"].as_array().unwrap();
@@ -886,7 +986,7 @@ mod tests {
             .iter()
             .any(|row| row[1] == "ownship_route" && row[2] == false));
         assert!(!rows.iter().any(|row| row[0] == "destination.name"));
-        p.capture(None, &samples);
+        p.capture(None, &samples, &Default::default());
         assert!(p.flush(&reference(), now).unwrap().is_none());
     }
 

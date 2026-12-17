@@ -60,6 +60,51 @@ func TestNormalize(t *testing.T) {
 		}
 	}
 }
+func TestChannelRosterReplacement(t *testing.T) {
+	f := fixtures(t)
+	d := Normalize(f["world_definition"]["world_model"])
+	a, b := New(Scope{Provider: "a"}, d), New(Scope{Provider: "b"}, d)
+	initial, delta := f["world_snapshot"], f["world_delta"]
+	if a.Apply(initial) || b.Apply(initial) || a.Apply(delta) {
+		t.Fatal("invalid fixture")
+	}
+	one, two := Key{"radio.recipients", "1"}, Key{"radio.recipients", "2"}
+	before, _ := b.Read(0)
+	changed, _ := a.Read(0)
+	if before.Rows[one].Value != `[["A","tower"],["B","crew"]]` || changed.Rows[one].Value != `[["B","crew"],["C","tower"]]` || changed.Rows[two] != before.Rows[two] {
+		t.Fatal("channel or publication leaked")
+	}
+	for i, value := range []any{[]any{}, nil} {
+		delta["base"], delta["version"] = float64(12+i), float64(13+i)
+		delta["rows"] = []any{[]any{one.Field, one.Target, value, 50., "panel", true}}
+		if a.Apply(delta) {
+			t.Fatal("rejected observation")
+		}
+		v, _ := a.Read(0)
+		if v.Rows[one].Value != []string{"[]", "null"}[i] || v.Rows[two] != before.Rows[two] {
+			t.Fatal(v)
+		}
+	}
+	delta["base"], delta["version"] = 14., 15.
+	delta["rows"] = []any{}
+	delta["deleted"] = []any{[]any{one.Field, one.Target}}
+	if a.Apply(delta) {
+		t.Fatal("deletion")
+	}
+	v, _ := a.Read(0)
+	if _, ok := v.Rows[one]; ok || v.Deleted[one] != 15 || v.Rows[two] != before.Rows[two] {
+		t.Fatal(v)
+	}
+	initial["version"] = 16.
+	if a.Apply(initial) {
+		t.Fatal("recovery")
+	}
+	v, _ = a.Read(0)
+	if v.Rows[one].Value != before.Rows[one].Value || len(v.Deleted) != 0 {
+		t.Fatal(v)
+	}
+}
+
 func TestScopedReplay(t *testing.T) {
 	f := fixtures(t)
 	d := Normalize(f["world_definition"]["world_model"])

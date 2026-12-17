@@ -149,10 +149,15 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string, 
 	etaB := worldmodel.Key{Field: "destination.eta", Target: "airfield:B"}
 	warningA := worldmodel.Key{Field: "warning", Target: "PLT_WARN_A"}
 	warningB := worldmodel.Key{Field: "warning", Target: "PLT_WARN_B"}
+	one := worldmodel.Key{Field: "radio.recipients", Target: "1"}
+	two := worldmodel.Key{Field: "radio.recipients", Target: "2"}
+	seat := worldmodel.Key{Field: "seat"}
+	power := worldmodel.Key{Field: "power"}
+	wow := worldmodel.Key{Field: "wow"}
 	if previousPlayer != "" {
 		apply(worldSnapshot, "null")
 		v, ok := r.world.Read(0)
-		if !ok || v.Version != 1 || v.Definition.Player == previousPlayer || v.Rows[fuel].Value != "null" ||
+		if !ok || v.Rows[one].Changed != 0 || v.Rows[two].Changed != 0 || v.Rows[seat].Value != "null" || v.Version != 1 || v.Definition.Player == previousPlayer || v.Rows[fuel].Value != "null" ||
 			v.Rows[selected].Value != "null" || v.Rows[nameA].Changed != 0 || v.Rows[warningA].Changed != 0 {
 			t.Fatalf("seat recovery leaked evidence: %+v", v)
 		}
@@ -220,7 +225,7 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string, 
 		apply(worldSnapshot, "null")
 		name.Target = "route:000" + strings.Repeat("z", 119)
 		recovering, _ := r.world.Read(0)
-		if recovering.Rows[name].Changed != 0 {
+		if recovering.Rows[name].Changed != 0 || recovering.Rows[coverage].Value != "false" {
 			t.Fatal("premature return")
 		}
 		apply(worldDelta, "null")
@@ -234,11 +239,36 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string, 
 		if restored.Deleted[airfield] != restored.Version || restored.Rows[airfield].Broken != restored.Version || restored.Rows[coverage].Value != "true" {
 			t.Fatal("lost airfield deletion during coverage loss")
 		}
+
+		apply(worldDelta, "null")
+		watching, ok := readConditionInputs(r.world, conditionCursor{}, nil)
+		if !ok || !watching.Destinations[nameA.Target].Seconds.Valid {
+			t.Fatal("missing A before recovery")
+		}
+		decodeFrame(worldDelta) // The destination deletion never reaches Rio.
+		apply(worldSnapshot, "null")
+		recovery, _ := r.world.Read(0)
+		resumed, ok := readConditionInputs(r.world, watching.Cursor, []string{nameA.Target, nameB.Target})
+		b := resumed.Destinations[nameB.Target]
+		if !ok || !resumed.Baseline || !resumed.Removed[nameA.Target] || resumed.Removed[nameB.Target] ||
+			!b.Seconds.Valid || b.Seconds.Value != 300 || recovery.Rows[coverage].Value != "true" {
+			t.Fatal("radio deletion suppressed navigation recovery", resumed)
+		}
+		apply(worldDelta, "null")
+		settled, _ := r.world.Read(0)
+		if settled.Deleted[one] != settled.Version || settled.Rows[etaB] != recovery.Rows[etaB] {
+			t.Fatal("radio tombstone changed B")
+		}
 		return
 	}
 	first := apply(worldSnapshot, "1200")
 	elapsed := worldmodel.Key{Field: "mission.elapsed_s"}
 	before, _ := r.world.Read(0)
+	if before.Rows[one].Value != `[["A","crew"],["B","crew"]]` || before.Rows[two].Value != `[["D","crew"]]` ||
+		before.Rows[seat].Value != "0" || before.Rows[worldmodel.Key{Field: "aircraft"}].Value != `"F-14B"` ||
+		before.Rows[power].Value != "false" || before.Rows[wow].Value != "false" || before.Definition.Fields["power"].Source != "DCS-BIOS estimate" {
+		t.Fatal("missing DCS observations", before.Rows)
+	}
 	initialInputs, ok := readConditionInputs(r.world, conditionCursor{}, nil)
 	if !ok || !initialInputs.FuelLB.Valid || initialInputs.FuelLB.Value != 0 || initialInputs.FuelSource != "DCS Lua" ||
 		initialInputs.FuelLB.Sample != before.Rows[fuel] || initialInputs.Destinations[nameA.Target].Name.Value != "Port" ||
@@ -305,6 +335,10 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string, 
 	lost := apply(worldDelta, "null")
 	after, _ := r.world.Read(0)
 	watched := []string{nameA.Target, nameB.Target}
+	if after.Rows[one].Value != `[["B","crew"],["C","crew"]]` || after.Rows[two] != before.Rows[two] ||
+		after.Rows[power].Value != "true" || after.Rows[wow].Value != "true" {
+		t.Fatal("unexpected channel or panel delta", after.Rows)
+	}
 	changed, ok := readConditionInputs(r.world, initialInputs.Cursor, watched)
 	w := changed.Warnings[warningA.Target]
 	eta := changed.Destinations[etaB.Target].Seconds
@@ -330,7 +364,13 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string, 
 	if lost.Broken == 0 || lost.Proof == first.Proof {
 		t.Fatal(lost)
 	}
-	client.send(object{"type": worldDelta, "base": 3, "version": 4, "provider_id": provider, "publication_id": publication, "definition_revision": def.revision, "rows": []any{}, "deleted": []any{}})
+	apply(worldDelta, "null")
+	rechecked, _ := r.world.Read(0)
+	if rechecked.Rows[one].Value != after.Rows[one].Value || rechecked.Rows[one].Proof == after.Rows[one].Proof ||
+		rechecked.Rows[one].Broken != rechecked.Version || rechecked.Rows[two] != after.Rows[two] {
+		t.Fatal("frequency recovery lost its break or changed the alternate channel")
+	}
+	client.send(object{"type": worldDelta, "base": rechecked.Version + 1, "version": rechecked.Version + 2, "provider_id": provider, "publication_id": publication, "definition_revision": def.revision, "rows": []any{}, "deleted": []any{}})
 	request := fixtureReadUntil(client, "world_resync", nil)
 	if request["definition_revision"] != def.revision || request["publication_id"] != publication {
 		t.Fatal(request)
