@@ -463,11 +463,11 @@ func TestMemoryEditRetiredPreamble(t *testing.T) {
 	r, remote := changeFixture(t)
 	m := r.lookup("")
 	g.memory = &memoryTurn{scope: &memoryScope{registry: r}, lookup: m, change: m.changeJob("op", "1")}
-	g.tools.memoryAfterAudio = &calls.Call{Name: "memory_change", Arguments: addNote}
+	g.tools.QueueMemory(&calls.Call{Name: "memory_change", Arguments: addNote})
 	retire()
 	s.resumeToolAfterAudio(p)
 	s.workers.Wait()
-	if s.generation != nil || g.memory.pending != nil || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
+	if s.generation != nil || g.tools.MemoryPending() || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
 		t.Fatal("retired proposal dispatched")
 	}
 }

@@ -569,6 +569,7 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 			op.memoryContext = turn.scope
 			g := &generation{origin: origin, epoch: origin.epoch, token: 1, memory: turn, memoryContext: turn.scope, stop: func() {}}
 			s.generation = g
+			s.startRequest(g)
 			s.launch(func() {
 				if err := p.run(ctx, s.forwarder(op)); err != nil && ctx.Err() == nil {
 					s.post(ctx, err)
@@ -1509,7 +1510,7 @@ func checkInstructionPlayback(t *testing.T, order string) {
 	d.sent = 8
 	completed := order == "complete" || order == "chat_complete"
 	if order == "chat_queued" {
-		s.generation.tools.memoryAfterAudio = &calls.Call{ItemID: "pending"}
+		s.generation.tools.QueueMemory(&calls.Call{ItemID: "pending"})
 		deliver(providerFact{kind: factPartDone, part: part})
 		deliver(end)
 		if s.generation == nil || !s.generation.progress.completionSent {

@@ -465,7 +465,8 @@ func TestMemoryPendingActivityEnd(t *testing.T) {
 	m := &memoryScope{activity: "tour", registry: r}
 	ordinary := &memoryScope{registry: r}
 	op := &voiceOperation{memoryContext: ordinary, generalMemory: ordinary, cancel: func() {}}
-	g := &generation{memory: &memoryTurn{pending: &calls.Call{}, calls: 1, scope: m}, stop: func() {}}
+	g := &generation{memory: &memoryTurn{calls: 1, scope: m}, stop: func() {}}
+	g.tools.StartMemory(&calls.Call{})
 	s := &voiceService{operation: op, memoryScope: m, generation: g}
 	s.expireMemoryActivity()
 	if s.operation != op || op.memoryContext != ordinary || s.generation != nil {
@@ -878,8 +879,9 @@ func TestMemoryInterruptedGeneralBeforeActivity(t *testing.T) {
 		turn := &memoryTurn{lookup: r.lookup(activity), scope: s.memoryScope, calls: 1}
 		g := &generation{memory: turn, epoch: &deliveryEpoch{}, stop: func() {}}
 		s.generation = g
-		turn.pending = &calls.Call{CallID: text}
-		completion := memoryCompletion{turn, g, turn.pending, object{"text": text}}
+		call := &calls.Call{CallID: text}
+		g.tools.StartMemory(call)
+		completion := memoryCompletion{turn, g, call, object{"text": text}}
 		s.finishMemory(completion)
 		if a := <-op.writes; a.rioResult == nil || !a.dispatch.start() {
 			t.Fatal("result did not reach provider dispatch")

@@ -1195,7 +1195,7 @@ func (s *voiceService) attach(conn net.Conn) bool {
 		busy:               s.admissionBlocked,
 		completing: func() bool {
 			g := s.generation
-			return g != nil && (!g.tools.waitingForAudio() || !g.progress.complete())
+			return g != nil && (!g.tools.WaitingForAudio() || !g.progress.complete())
 		},
 		onDrain: func() {
 			if p.delivery != nil && p.delivery.character != nil {
@@ -1665,7 +1665,7 @@ func writeAudio(conn net.Conn, epoch *deliveryEpoch, audio *deliveryPCM) error {
 }
 
 func (g *generation) retireTools() {
-	g.tools.retire()
+	g.tools.Retire()
 	g.program.retire()
 }
 
@@ -1706,7 +1706,7 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 		}
 	}
 	unsent := g.createDispatch != nil && g.createDispatch.cancel()
-	if g.progress.terminal || unsent || g.memory != nil && g.memory.pending != nil {
+	if g.progress.terminal || unsent || g.tools.MemoryPending() {
 		s.finishDCSRetirement(g, g.dcsTerminalItems)
 		// A completed response or one fenced before dispatch has no further
 		// provider evidence to await. The writer retires independently.
@@ -2241,6 +2241,7 @@ func (s *voiceService) reserveGeneration(token uint64, p *voiceAttachment) *gene
 		g.memoryContext = s.operation.memoryContext
 	}
 	s.bindActivityGeneration(g, p)
+	s.startRequest(g)
 	if s.config.immediate == nil && !s.config.respondsOnCommit {
 		g.createDispatch = &providerDispatch{}
 	}
@@ -2715,6 +2716,14 @@ func (s *voiceService) beginProviderWrite(action providerAction) bool {
 		if s.current != g.origin || g.origin.epoch != g.epoch || !g.origin.ready {
 			s.finishGeneration()
 			return false
+		}
+		// Synchronous General primitives can themselves select an Activity.
+		// Bind asynchronous results to the original request before any I/O.
+		if action.tool != nil || action.clockResult != nil || action.rioResult != nil && (action.memory != nil || g.tools.ClockUsed()) {
+			if !g.tools.BindResult(s.requestScope(g), &action.dispatch.delivery) {
+				action.dispatch.cancel()
+				return false
+			}
 		}
 		if provider, ok := s.operation.provider.(*realtimeProvider); ok {
 			g.outsideConversation = provider.outsideConversation(action)
@@ -3516,7 +3525,7 @@ func (s *voiceService) onProvider(f providerFact) {
 			return
 		}
 	case factRioConversationTool, factDeviceClock, factScopedTool:
-		if s.operation == nil || f.tool == nil || !f.tool.Matches(s.operation.state.id, g.token, g.response) {
+		if !s.currentRequest(g) || !g.tools.Accepts(f.tool, g.response) {
 			return
 		}
 		if f.kind == factScopedTool && g.clientTurn != nil {
@@ -3541,11 +3550,10 @@ func (s *voiceService) onProvider(f providerFact) {
 				s.startMemory(g, f.tool)
 				return
 			}
-			if !g.tools.available() {
+			if !g.tools.QueueMemory(f.tool) {
 				s.lose()
 				return
 			}
-			g.tools.memoryAfterAudio = f.tool
 		} else if f.kind == factDeviceClock {
 			if g.progress.terminal {
 				return
@@ -3554,7 +3562,7 @@ func (s *voiceService) onProvider(f providerFact) {
 				s.dispatchDeviceClock(g, f.tool)
 				return
 			}
-			if !g.tools.queueClock(f.tool) {
+			if !g.tools.QueueClock(f.tool) {
 				return
 			}
 		} else {
@@ -3562,7 +3570,7 @@ func (s *voiceService) onProvider(f providerFact) {
 				return
 			}
 			if g.dcs == nil || (g.progress.part.item != "" && g.progress.part != f.part) ||
-				!g.tools.admit(f.tool, g.dcs.allowsFollowupRead, g.progress.part.item != "") {
+				!g.tools.Admit(f.tool, g.dcs.allowsFollowupRead, g.progress.part.item != "") {
 				s.lose()
 				return
 			}
@@ -3631,7 +3639,7 @@ func (s *voiceService) onProvider(f providerFact) {
 		// Shared peers display the ordered record, while the existing media
 		// queue still delivers completion independently.
 		if observe := s.config.observePreamble; observe != nil {
-			observe(g.tools.waitingForAudio())
+			observe(g.tools.WaitingForAudio())
 		}
 		transcript := completion.transcript
 		if p.shared {
@@ -3646,7 +3654,7 @@ func (s *voiceService) onProvider(f providerFact) {
 			s.recordExchange(transcript, s.completedMemory(g.memoryContext), g.generalExchange)
 			// A transcript does not establish that a memory conflict was resolved.
 		}
-		if !g.tools.waitingForAudio() {
+		if !g.tools.WaitingForAudio() {
 			s.finishGeneration()
 		}
 	}
@@ -3688,19 +3696,21 @@ func (s *voiceService) dispatchDCSTool(g *generation, call *calls.Call) {
 
 func (s *voiceService) resumeToolAfterAudio(p *voiceAttachment) {
 	g := s.generation
-	if g == nil || g.origin != p || g.epoch != p.epoch || !g.tools.waitingForAudio() {
+	if g == nil || g.origin != p || g.epoch != p.epoch || !g.tools.WaitingForAudio() {
+		return
+	}
+	if !s.currentRequest(g) || !s.operation.activityAuthorized() || g.dcs != nil && g.dcs.actionAuthorityRevoked() {
+		s.finishGeneration()
 		return
 	}
 	// The registered author can leave while a different peer plays the preamble.
-	if g.tools.memoryAfterAudio != nil && g.base != nil && !g.base.author.active() {
+	if g.tools.MemoryWaiting() && g.base != nil && !g.base.author.active() {
 		s.settleRetiredBaseResponse(g, true)
 		return
 	}
 	// The continuation owns a new output. Wait for the previous output to drain
 	// so its response and part remain available for interruption and retirement.
-	memory := g.tools.memoryAfterAudio
-	g.tools.memoryAfterAudio = nil
-	call, clockCall := g.tools.drainAudio()
+	call, clockCall, memory := g.tools.DrainAudio()
 	// The pilot item belongs to the discussion already heard in the first output.
 	g.dcsInputItem = ""
 	g.progress = responseProgress{}

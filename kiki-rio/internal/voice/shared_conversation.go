@@ -334,6 +334,9 @@ func (s *voiceService) transitionConversation(reason conversationTransition) {
 		// The General owner has ended. Drop its model context before another
 		// inference without closing the selected Activity or its voice job.
 		event := s.shared.restart()
+		if g := s.generation; g != nil {
+			g.tools.ScopeChanged(s.requestScope(g))
+		}
 		if s.pilot != nil && s.pilot.generalExchange != 0 {
 			s.retirePilot()
 		}

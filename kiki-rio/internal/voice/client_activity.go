@@ -454,7 +454,7 @@ func (s *voiceService) runClientActivityTask(p *voiceAttachment, a *clientActivi
 }
 
 func (s *voiceService) admitClientActivityTool(g *generation, tool *calls.Call) {
-	if g.progress.part.item != "" || g.progress.terminal || !g.tools.admit(tool, nil, false) {
+	if g.progress.part.item != "" || g.progress.terminal || !g.tools.Admit(tool, nil, false) {
 		s.lose()
 		return
 	}
@@ -467,7 +467,7 @@ func (s *voiceService) admitClientActivityTool(g *generation, tool *calls.Call) 
 		args = nil
 	}
 	finish := func(result, reason string, output object) {
-		if !g.tools.Settle(tool) || s.operation != op || s.generation != g || g.retired || g.epoch.revoked.Load() || turn.ctx.Err() != nil {
+		if !g.tools.Settle(tool) || s.operation != op || !s.currentRequest(g) || turn.ctx.Err() != nil {
 			return
 		}
 		body := object{"result": result, "reason": reason}
@@ -502,12 +502,12 @@ func (s *voiceService) submitDeterministicActivity(op *voiceOperation, g *genera
 		return
 	}
 	call := &calls.Call{Name: turn.tools[0]["name"].(string)}
-	if !g.tools.admit(call, nil, false) {
+	if !g.tools.Admit(call, nil, false) {
 		return
 	}
 	selected := turn.activity.definition.tools[call.Name]
 	finish := func(_, _ string, _ object) {
-		if g.tools.Settle(call) && s.operation == op && s.generation == g && !g.retired && !g.epoch.revoked.Load() {
+		if g.tools.Settle(call) && s.operation == op && s.currentRequest(g) {
 			s.submitDeterministicReply(op, g, pcm)
 		}
 	}

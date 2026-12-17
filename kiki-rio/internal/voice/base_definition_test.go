@@ -313,7 +313,14 @@ func TestBaseDefinitionRetirementFencesGrokCommitAfterSetup(t *testing.T) {
 	provider := newRealtimeProvider(ws)
 	provider.grok = true
 	dispatch := &providerDispatch{}
+	// The first grant covers session.update. Hold the subsequent commit
+	// claim until the server has retired the author.
+	configuration := true
 	dispatch.requireAuthorization(func() bool {
+		if configuration {
+			configuration = false
+			return base.author.active()
+		}
 		select {
 		case <-configured:
 			return base.author.active()

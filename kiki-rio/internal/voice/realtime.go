@@ -19,6 +19,7 @@ import (
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/runloop"
 )
 
 const maxRealtimeID = 128
@@ -337,10 +338,51 @@ func (p *realtimeProvider) writeTurnMessage(ctx context.Context, a providerActio
 	if err != nil {
 		return err
 	}
+	return p.sendPrepared(ctx, a, raw, nil)
+}
+
+// Capture the exact connection and encoded message before the last source
+// verification. Configuration, result and continuation each need a new permit.
+func (p *realtimeProvider) sendPrepared(ctx context.Context, a providerAction, raw []byte, before func() error) error {
+	dispatch := a.dispatch
+	if dispatch == nil {
+		dispatch = &providerDispatch{}
+	}
+	conn := p.conn
+	valid := func() bool {
+		if ctx.Err() != nil || !a.memoryValid() || !a.baseResultAuthorized() {
+			return false
+		}
+		if a.route != nil && a.route.turnContext().Err() != nil {
+			return false
+		}
+		if dcs, ok := a.route.(*dcsTurn); ok && a.tool != nil && dcs.actionAuthorityRevoked() {
+			return false
+		}
+		return true
+	}
+	send := dispatch.delivery.Prepare(valid, func() error {
+		if before != nil {
+			if err := before(); err != nil {
+				return err
+			}
+		}
+		return conn.Write(ctx, websocket.MessageText, raw)
+	})
 	if !a.deliveryValid(ctx) {
+		if before != nil {
+			return context.Canceled
+		}
 		return errTurnRetired
 	}
-	return p.conn.Write(ctx, websocket.MessageText, raw)
+	err := send()
+	if err == runloop.ErrRevoked {
+		if before != nil {
+			return context.Canceled
+		}
+		return errTurnRetired
+	}
+	return err
 }
 
 func (p *realtimeProvider) outsideConversation(a providerAction) bool {
@@ -366,6 +408,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			return p.writeToolReply(ctx, a, a.rioResult)
 		}
 		return p.writeToolReply(ctx, a, &realtimeToolReply{callID: a.programReceipt, output: object{"result": "proposal_only"}})
+	}
+	if a.kind == providerCreate && a.dispatch != nil && !a.dispatch.delivery.Begin() {
+		return nil
 	}
 	route := a.route
 	if !a.memoryValid() {
@@ -693,36 +738,38 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			return errBaseContinuationRetired
 		}
 	}
-	if !a.deliveryValid(ctx) {
-		return context.Canceled
-	}
-	switch a.kind {
-	case providerCreate:
-		if !a.memoryValid() {
-			return context.Canceled
-		}
-		// Announcements have no preceding tool write. Claim them only
-		// at socket entry so a rejected policy check is provably unsent.
-		if a.announcement {
-			if started, err := a.dispatch.claimChecked(a.cutoff, a.memoryValid); !started {
-				return err
+	return p.sendPrepared(ctx, a, raw, func() error {
+		switch a.kind {
+		case providerCreate:
+			if !a.memoryValid() {
+				return context.Canceled
 			}
-		}
-		if err := p.expectResponse(&create); err != nil {
-			return err
-		}
-	case providerCommit, providerClear:
-		if !a.memoryValid() {
-			return context.Canceled
-		}
-		if p.grok && a.kind == providerCommit {
+			// Announcements have no preceding tool write. Claim them only
+			// at socket entry so a rejected policy check is provably unsent.
+			if a.announcement {
+				if started, err := a.dispatch.claimChecked(a.cutoff, a.memoryValid); !started {
+					if err == nil {
+						return errTurnRetired
+					}
+					return err
+				}
+			}
 			if err := p.expectResponse(&create); err != nil {
 				return err
 			}
+		case providerCommit, providerClear:
+			if !a.memoryValid() {
+				return context.Canceled
+			}
+			if p.grok && a.kind == providerCommit {
+				if err := p.expectResponse(&create); err != nil {
+					return err
+				}
+			}
+			p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID, dcs: route != nil})
 		}
-		p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID, dcs: route != nil})
-	}
-	return p.conn.Write(ctx, websocket.MessageText, raw)
+		return nil
+	})
 }
 
 // The author and the device that supplied a result can be different peers.

@@ -110,8 +110,8 @@ type memoryTurn struct {
 	cancel     context.CancelFunc
 	scope      *memoryScope
 	lookup     *memoryLookup
-	pending    *calls.Call
-	calls      int
+
+	calls int
 	// Only a completed change with a live context can precede a foreground read.
 	saveSequence uint8
 }
@@ -394,7 +394,7 @@ func (t *memoryTurn) bindEdit(raw string) bool {
 
 func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 	t := g.memory
-	if t == nil || t.pending != nil || !t.scope.valid() || !t.lookup.available() || s.operation == nil || g.tools.Count() != 0 {
+	if t == nil || !t.scope.valid() || !t.lookup.available() || s.operation == nil || !g.tools.StartMemory(call) {
 		s.lose()
 		return
 	}
@@ -415,7 +415,6 @@ func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 	if call.Name == "memory_search" {
 		args = t.searchArgs(args)
 	}
-	t.pending = call
 	// A status-only observation consumes no lookup or foreground tool slot.
 	if call.Name != "memory_observe" {
 		t.calls++
@@ -479,13 +478,13 @@ func (t *memoryTurn) bindSources() bool {
 
 func (s *voiceService) finishMemory(e memoryCompletion) {
 	g, t := e.generation, e.turn
-	if s.generation != g || g.retired || s.operation == nil || s.current != g.origin || g.epoch.revoked.Load() {
+	if !s.currentRequest(g) {
 		return
 	}
-	if t != g.memory || e.call == nil || t.pending != e.call {
+	if t != g.memory || !g.tools.SettleMemory(e.call) {
 		return
 	}
-	t.pending = nil
+
 	t.trackEdit(e.call.Name, e.result)
 	if observe := s.config.observeMemoryResult; observe != nil {
 		status, _ := e.result["status"].(string)
@@ -563,7 +562,7 @@ func (s *voiceService) expireMemoryActivity() {
 		s.retainUnsentReminder(g.token)
 		g.memory.stopLookup()
 	}
-	if active && g.memory != nil && g.memory.pending != nil {
+	if active && g.tools.MemoryPending() {
 		// The proposal is terminal, and no continuation was submitted.
 		s.finishGeneration()
 		active = false
