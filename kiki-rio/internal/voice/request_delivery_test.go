@@ -1128,9 +1128,10 @@ func TestRequestActivityModelsRenewal(t *testing.T) {
 
 func TestRequestActivityPlaybackRenewal(t *testing.T) {
 	for _, tc := range []struct {
-		name         string
-		played, want int
-	}{{"zero", 0, 0}, {"partial", 432, 432}, {"complete", 480, -1}} {
+		name           string
+		played, want   int
+		inFlight, fail bool
+	}{{"zero", 0, 0, false, false}, {"partial", 432, 432, false, false}, {"complete", 480, -1, false, false}, {"write success", 432, 432, true, false}, {"write failure", 432, 240, true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, p := requestFixture(t)
 			s.fences = make(map[*deliveryEpoch]*voiceAttachment)
@@ -1167,13 +1168,59 @@ func TestRequestActivityPlaybackRenewal(t *testing.T) {
 				}
 			}
 			d := p.delivery
-			d.sent, d.itemVerified, p.played = 480, true, tc.played
-			d.complete.Store(true)
+			d.itemVerified = true
 			d.published.Store(true)
+			var release chan struct{}
+			var written chan error
+			if tc.inFlight {
+				item := <-p.out
+				// The first 240 samples were recorded. Hold the next frame in
+				// Write while the session loop accepts progress for that frame.
+				d.sent = 240
+				item.pcm.offset = 240
+				item.pcm.pcm = item.pcm.pcm[480:]
+				left, right := net.Pipe()
+				defer left.Close()
+				defer right.Close()
+				entered := make(chan struct{}, 1)
+				release = make(chan struct{})
+				written = make(chan error, 1)
+				conn := &savedProgramWriterConn{Conn: left, write: func(b []byte) (int, error) {
+					entered <- struct{}{}
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return 0, ctx.Err()
+					}
+					if tc.fail {
+						return 0, io.ErrClosedPipe
+					}
+					return len(b), nil
+				}}
+				go func() { written <- writeAudio(conn, item.epoch, item.pcm) }()
+				awaitTestValue(t, ctx, entered)
+				if err := p.handle(command{kind: "playback", data: object{"operation_id": p.id(), "output_id": float64(p.output), "played_samples": float64(tc.played), "state": "playing"}}); err != nil || p.played != tc.played {
+					t.Fatal("progress", err, p.played)
+				}
+			} else {
+				d.sent, p.played = 480, tc.played
+				d.complete.Store(true)
+			}
 			output := p.output
 			s.finishGeneration()
 			s.clientActivityDrained(p)
 			s.transitionConversation(renewConversation)
+			if tc.inFlight {
+				select {
+				case <-audio.settled:
+					t.Errorf("premature settlement at %d", audio.samples)
+				default:
+				}
+				close(release)
+				if err := awaitTestValue(t, ctx, written); (err != nil) != tc.fail {
+					t.Fatal(err)
+				}
+			}
 			select {
 			case <-audio.settled:
 				if audio.samples != tc.want {

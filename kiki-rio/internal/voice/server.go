@@ -174,26 +174,27 @@ type deliveryItem struct {
 }
 
 type deliveryState struct {
-	owner               *runloop.Request
-	character           *characterSession
-	memory              *memoryScope
-	clientActivity      *clientActivity
-	activityOutput      *clientActivityOutput
-	activityPlayed      bool
-	activityInterrupted bool
-	programReadBack     *savedProgramRequest
-	mediaEpoch          *deliveryEpoch
-	published, complete atomic.Bool
-	drainPending        bool // serialized service owner only
-	token               uint64
-	response            string
-	part                assistantPart
-	itemVerified        bool
-	frames              sync.Mutex
-	sent, inFlightEnd   int
-	dcsHistory          *dcsOutputHistory // service owner only
-	coreRelaySpeech     coreRelayReadSpeech
-	relayProofs         *relayProofNode
+	owner                   *runloop.Request
+	character               *characterSession
+	memory                  *memoryScope
+	clientActivity          *clientActivity
+	activityOutput          *clientActivityOutput
+	activityPlayed          bool
+	activityInterrupted     bool
+	programReadBack         *savedProgramRequest
+	mediaEpoch              *deliveryEpoch
+	published, complete     atomic.Bool
+	drainPending            bool // serialized service owner only
+	token                   uint64
+	response                string
+	part                    assistantPart
+	itemVerified            bool
+	frames                  sync.Mutex
+	sent, inFlightEnd       int
+	pendingActivityPlayback int               // guarded by frames, consumed by the in-flight writer
+	dcsHistory              *dcsOutputHistory // service owner only
+	coreRelaySpeech         coreRelayReadSpeech
+	relayProofs             *relayProofNode
 }
 type playbackReceipt struct {
 	operation       string
@@ -1672,6 +1673,10 @@ func writeAudio(conn net.Conn, epoch *deliveryEpoch, audio *deliveryPCM) error {
 			audio.state.sent = audio.state.inFlightEnd
 		}
 		audio.state.inFlightEnd = 0
+		if played := audio.state.pendingActivityPlayback; played > 0 {
+			audio.state.pendingActivityPlayback = 0
+			audio.state.activityOutput.modelAudio.finish(min(played, audio.state.sent))
+		}
 		audio.state.frames.Unlock()
 		if err != nil {
 			return err
@@ -1786,7 +1791,18 @@ func (s *voiceService) retireActivityDelivery(p *voiceAttachment) {
 		// The delivery can outlive its generation while awaiting playback.
 		s.stopActivityPlaybackTimer(op)
 		if output := delivery.activityOutput.modelAudio; output != nil {
-			output.finish(delivery.confirmedPlayback(p.played))
+			// The peer can report playback after reading a frame but before
+			// Write returns. Retain that cursor on the original delivery until
+			// the writer records success or failure. Never wait on socket I/O here.
+			delivery.frames.Lock()
+			defer delivery.frames.Unlock()
+			if p.played > delivery.sent && delivery.inFlightEnd > delivery.sent {
+				output.awaitsFence = true
+				output.stop()
+				delivery.pendingActivityPlayback = p.played
+				return
+			}
+			output.finish(min(p.played, delivery.sent))
 		}
 	}
 }
