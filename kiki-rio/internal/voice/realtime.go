@@ -2,7 +2,6 @@ package voice
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -372,7 +371,8 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if !a.memoryValid() {
 		return context.Canceled
 	}
-	m := object{"event_id": inputEventID(a.providerActionID)}
+	var m object
+	var request openAIRequest
 	create := realtimeCreate{route: route, token: a.turn,
 		dcsFirst: route != nil && a.tool == nil && a.clockResult == nil && a.rioResult == nil, followup: a.tool != nil}
 	if a.dispatch != nil && !p.outsideConversation(a) {
@@ -417,78 +417,40 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		}
 	}
 	switch a.kind {
-	case providerAppend:
-		m["type"] = "input_audio_buffer.append"
-		m["audio"] = base64.StdEncoding.EncodeToString(a.pcm)
-	case providerCommit:
-		m["type"] = "input_audio_buffer.commit"
-	case providerClear:
-		m["type"] = "input_audio_buffer.clear"
+	case providerAppend, providerCommit, providerClear:
+		m = realtimeInput(inputEventID(a.providerActionID), a.kind, a.pcm)
 	case providerCreate:
 		if p.grok {
-			if a.announcement {
-				create.announcement = true
-				m = object{"type": "response.create", "event_id": create.eventID(),
-					"response": object{"instructions": a.instructions, "tools": []object{}, "tool_choice": "none"}}
-			} else if a.rioResult != nil || (route != nil && a.tool != nil) {
-				m = object{"type": "response.create", "event_id": create.eventID()}
-			} else {
+			if !a.announcement && a.rioResult == nil && (route == nil || a.tool == nil) {
 				return errRealtime
 			}
+			create.announcement = a.announcement
+			m = grokCreate(create.eventID(), a.announcement, a.instructions)
 			break
-		}
-		id := strconv.FormatUint(a.turn, 10)
-		metadata := object{"turn": id}
-		response := object{"metadata": metadata}
-		if p.outsideConversation(a) {
-			response["conversation"] = "none"
-			response["input"] = []object{}
-		}
-		if a.announcement {
-			response["instructions"] = a.instructions
-			response["tool_choice"] = "none"
-		} else if a.programClarify {
-			response["tools"], response["tool_choice"] = []object{a.programTool}, "auto"
-			create.programTool = true
-		}
-		if create.clockResult {
-			metadata["device_clock_result"] = "true"
-			response["tool_choice"] = "none"
-		}
-		if create.rioResult {
-			metadata["rio_tool_result"] = "true"
-			if create.memoryFollowup {
-				metadata["memory_sequence"] = memorySequence(create.sequence)
-			}
-			response["tool_choice"] = "none"
 		}
 		if route != nil {
 			if err := route.prepareWrite(); err != nil {
 				return err
 			}
-			if create.followup {
-				metadata["dcs_tool_result"] = "true"
-				if create.sequence > 1 {
-					metadata["dcs_read_sequence"] = strconv.Itoa(int(create.sequence))
-				}
+		}
+		request = openAIRequest{
+			eventID: create.eventID(), turn: a.turn, sequence: create.sequence,
+			outside: p.outsideConversation(a), registeredRoute: route != nil,
+			clockResult: create.clockResult, rioResult: create.rioResult, memoryFollowup: create.memoryFollowup,
+			toolResult: route != nil && create.followup,
+		}
+		if route != nil || !request.outside {
+			request.definition = create.definition(a)
+		} else {
+			request.definition.Instructions = a.instructions
+			if a.programClarify && !a.announcement {
+				create.programTool = true
+				request.definition.Tools = []object{a.programTool}
+			} else {
+				request.disableTools = true
 			}
 		}
-		if route != nil || !p.outsideConversation(a) {
-			definition := create.definition(a)
-			if definition.Instructions != "" || route != nil {
-				response["instructions"] = definition.Instructions
-			}
-			if route != nil || len(definition.Tools) != 0 {
-				response["tools"] = definition.Tools
-				response["tool_choice"] = "none"
-				if len(definition.Tools) != 0 {
-					response["tool_choice"] = "auto"
-				}
-			}
-		} else if !a.announcement && a.instructions != "" {
-			response["instructions"] = a.instructions
-		}
-		m = object{"type": "response.create", "event_id": create.eventID(), "response": response}
+		m = request.message()
 	default:
 		return errRealtime
 	}
@@ -594,7 +556,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			var updateErr error
 			if p.grok {
 				definition := create.definition(a)
-				updateErr = p.configureGrokTurn(ctx, eventID, a, definition)
+				updateErr = p.writeTurnMessage(ctx, a, grokConfiguration(eventID, definition))
 			} else {
 				if instructions, ok := route.sessionInstructions(); ok {
 					updateErr = p.writeTurnMessage(ctx, a, object{"type": "session.update", "event_id": eventID,
@@ -630,7 +592,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			}
 			if p.grok {
 				eventID := "rio-dcs-continuation-" + dcsTurnSequenceID(a.turn, create.sequence)
-				if err := p.configureGrokTurn(resultCtx, eventID, a, create.definition(a)); err != nil {
+				if err := p.writeTurnMessage(resultCtx, a, grokConfiguration(eventID, create.definition(a))); err != nil {
 					if err != errTurnRetired {
 						p.close()
 					}
@@ -646,9 +608,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			// Serialize the bounded output write with grant closure, even if
 			// the voice loop has not processed the retirement event yet.
 			writeResult := func() bool {
-				err = p.writeTurnMessage(resultCtx, a, object{"type": "conversation.item.create", "item": object{
-					"type": "function_call_output", "id": outputID, "call_id": a.tool.Native().Call, "output": string(result),
-				}})
+				err = p.writeTurnMessage(resultCtx, a, realtimeToolOutput(outputID, a.tool.Native().Call, string(result)))
 				return true
 			}
 			if a.admitClockResult == nil {
@@ -675,7 +635,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		}
 	}
 	if p.grok && a.rioResult != nil && (a.memory != nil || dcs != nil && dcs.base != nil) {
-		if err := p.configureGrokTurn(ctx, create.eventID()+"-config", a, create.definition(a)); err != nil {
+		if err := p.writeTurnMessage(ctx, a, grokConfiguration(create.eventID()+"-config", create.definition(a))); err != nil {
 			return err
 		}
 	}
@@ -694,8 +654,9 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			a.memoryEnabled = false
 			create.readFollowup = false
 			if !p.grok {
-				response := m["response"].(object)
-				response["tools"], response["tool_choice"] = create.definition(a).Tools, "none"
+				request.definition.Tools = create.definition(a).Tools
+				request.disableTools = true
+				m = request.message()
 				raw, err = json.Marshal(m)
 				if err != nil {
 					return err
@@ -724,7 +685,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			p.memoryOutputs = append(p.memoryOutputs, a.rioResult.memoryID)
 		}
 		if exhausted && p.grok {
-			if err := p.configureGrokTurn(ctx, create.eventID()+"-exhausted", a, create.definition(a)); err != nil {
+			if err := p.writeTurnMessage(ctx, a, grokConfiguration(create.eventID()+"-exhausted", create.definition(a))); err != nil {
 				return err
 			}
 		}
@@ -1477,22 +1438,12 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 		if snapshot := p.edits.Load(); snapshot != nil {
 			receipts = *snapshot
 		}
-		var h realtimeHeader
 		if kind != websocket.MessageText {
 			return errRealtime
 		}
-		var media grokMediaAddress
-		var isGrokMedia bool
-		if p.grok {
-			media, isGrokMedia = readGrokMediaAddress(raw, response)
-		}
-		if isGrokMedia && media.ambiguous {
-			if !json.Valid(raw) {
-				return errRealtime
-			}
-			h.Type = media.kind
-		} else if json.Unmarshal(raw, &h) != nil {
-			return errRealtime
+		h, media, err := decodeRealtimeHeader(raw, p.grok, response)
+		if err != nil {
+			return err
 		}
 		var create realtimeCreate
 		pending := p.expected.Load()
@@ -1525,7 +1476,7 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				}
 			}
 		}
-		if history := histories[historyID]; history != nil && !media.ambiguous && (isGrokMedia || h.Type == "response.done") {
+		if history := histories[historyID]; history != nil && !media.ambiguous && (media.kind != "" || h.Type == "response.done") {
 			if h.Type == "response.done" {
 				delete(histories, historyID)
 			}
@@ -1871,8 +1822,8 @@ func (p *realtimeProvider) run(ctx context.Context, emit func(providerFact) bool
 				break
 			}
 			if dcsTerminal && (!create.memoryFollowup || len(create.saveReads) > 0) && (create.dcsFirst || create.readFollowup) && terminalStatus != "cancelled" {
-				call, err := decodeRealtimeCall(raw, &fact, create.route.bindCall)
-				if err != nil {
+				call, err := decodeRealtimeCall(raw, &fact)
+				if err != nil || (call != nil && !create.route.bindCall(call)) {
 					fact.kind = factInvalid
 					break
 				}
@@ -2052,55 +2003,6 @@ func realtimeDCSResponseItems(raw []byte, create realtimeCreate, response string
 	return ids, nil
 }
 
-// A completed tool can stand alone or accompany one assistant audio item.
-func decodeRealtimeCall(raw []byte, fact *providerFact, admit func(*calls.Call) bool) (*calls.Call, error) {
-	var event struct {
-		Response struct {
-			Status string `json:"status"`
-			Output []struct {
-				Type   string `json:"type"`
-				Status string `json:"status"`
-				calls.Call
-			} `json:"output"`
-		} `json:"response"`
-	}
-	if json.Unmarshal(raw, &event) != nil {
-		return nil, errRealtime
-	}
-	for index, item := range event.Response.Output {
-		if item.Type != "function_call" {
-			continue
-		}
-		if event.Response.Status != "completed" || item.Status != "completed" ||
-			!validRealtimeID(item.ItemID) || !validRealtimeID(item.CallID) || !validRealtimeID(item.Name) || len(item.Arguments) > 2048 {
-			return nil, errRealtime
-		}
-		if admit != nil && !admit(&item.Call) {
-			return nil, errRealtime
-		}
-		switch len(event.Response.Output) {
-		case 1:
-			return &item.Call, nil
-		case 2:
-			var media realtimeEnvelope
-			if json.Unmarshal(raw, &media) != nil {
-				return nil, errRealtime
-			}
-			other := 1 - index
-			media.Response.Output = media.Response.Output[other : other+1]
-			part, text, err := media.terminalAudio()
-			if err != nil || part.item == "" {
-				return nil, errRealtime
-			}
-			fact.part, fact.text = part, text
-			return &item.Call, nil
-		default:
-			return nil, errRealtime
-		}
-	}
-	return nil, nil
-}
-
 // Unscoped calls cannot reuse an earlier result. Scoped reads have their
 // own cache and replay rules in acceptDCSTool.
 func decodeLocalProposal(raw []byte, fact *providerFact, proposals map[string]interaction.ProposalCategory) bool {
@@ -2108,7 +2010,7 @@ func decodeLocalProposal(raw []byte, fact *providerFact, proposals map[string]in
 		return false
 	}
 	candidate := *fact
-	call, err := decodeRealtimeCall(raw, &candidate, nil)
+	call, err := decodeRealtimeCall(raw, &candidate)
 	if err != nil || call == nil || (candidate.part.item != "" && !memoryName(call.Name)) || proposals[call.Name] == 0 {
 		return false
 	}
@@ -2116,32 +2018,4 @@ func decodeLocalProposal(raw []byte, fact *providerFact, proposals map[string]in
 	candidate.kind = factRioConversationTool
 	*fact = candidate
 	return true
-}
-
-func decodeRealtimeMedia(raw []byte, f *providerFact) error {
-	var m realtimeEnvelope
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return err
-	}
-	if m.Type == "response.done" {
-		f.kind = factTerminal
-		f.cancelled = m.Response.Status == "cancelled"
-		part, text, err := m.terminalAudio()
-		f.part, f.text = part, text
-		return err
-	}
-	if !validRealtimeID(m.ItemID) || m.ContentIndex == nil || *m.ContentIndex < 0 {
-		return errRealtime
-	}
-	f.part = assistantPart{m.ItemID, *m.ContentIndex}
-	f.kind = factPartDone
-	if m.Type == "response.output_audio.delta" || m.Type == "response.audio.delta" {
-		f.kind = factPCM
-		pcm, err := base64.StdEncoding.Strict().DecodeString(m.Delta)
-		if err != nil || len(pcm) == 0 || len(pcm)%2 != 0 {
-			return errRealtime
-		}
-		f.pcm = pcm
-	}
-	return nil
 }

@@ -1380,12 +1380,26 @@ func TestFeedbackBoundReceiptDuringSync(t *testing.T) {
 	}
 	defer db.Close()
 	p.send(object{"type": "feedback_status", "request_id": 3, "intent_id": key})
-	p.send(object{"type": "feedback_submit", "request_id": 4, "intent_id": newConversationID(), "title": "Problem", "observation": "Blank."})
-	if got := p.read("feedback_submit_reply"); got["result"] != "saved" {
-		t.Fatal(got)
+	form := newConversationID()
+	p.send(object{"type": "feedback_submit", "request_id": 4, "intent_id": form, "title": "Problem", "observation": "Blank."})
+	replies := make([]object, 2)
+	for i := range replies {
+		line, err := readLine(p.r)
+		if err != nil {
+			t.Fatalf("read reply %d after %v: %v", i+1, replies[:i], err)
+		}
+		if err := json.Unmarshal(line, &replies[i]); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if got := p.read("feedback_status_reply"); got["reason"] != "unavailable" {
-		t.Fatal(got)
+	if !boundReceiptReplies(replies) {
+		t.Fatalf("want status 3 unavailable and submit 4 saved, got %v", replies)
+	}
+	// The next reply on this connection must confirm the saved form.
+	// A queued duplicate of either reply above cannot be skipped.
+	p.send(object{"type": "feedback_status", "request_id": 5, "intent_id": form})
+	if got := p.read("feedback_status_reply"); got["request_id"] != float64(5) || got["result"] != "saved" {
+		t.Fatalf("want form status 5 saved, got %v", got)
 	}
 }
 

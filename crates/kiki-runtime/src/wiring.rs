@@ -3775,14 +3775,57 @@ mod tests {
         })
         .await
         .unwrap();
-        service.abort();
-        assert!(service.await.unwrap_err().is_cancelled());
-        let mut byte = [0];
-        let eof = tokio::time::timeout(Duration::from_millis(250), socket.read(&mut byte)).await;
+        let before = socket.try_read(&mut [0]);
         assert!(
-            matches!(eof, Ok(Ok(0))),
-            "socket outlived its tracked service: {eof:?}"
+            matches!(&before, Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+            "expected a pending upgrade before cancellation: {before:?}"
         );
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+        service.abort();
+        let cancelled = tokio::time::timeout_at(deadline, service)
+            .await
+            .expect("fallback service did not stop")
+            .unwrap_err();
+        assert!(cancelled.is_cancelled());
+        observe_socket_retirement(&mut socket, deadline)
+            .await
+            .expect("socket outlived its tracked service");
+    }
+
+    async fn observe_socket_retirement(
+        socket: &mut tokio::net::TcpStream,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), tokio::time::error::Elapsed> {
+        use tokio::io::AsyncReadExt;
+
+        let mut byte = [0];
+        let read = tokio::time::timeout_at(deadline, socket.read(&mut byte)).await?;
+        eprintln!("socket retirement peer read: {read:?}");
+        match read {
+            Ok(0) => Ok(()),
+            // Dropping the client during the upgrade can reset the Windows peer.
+            #[cfg(windows)]
+            Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => Ok(()),
+            result => panic!("unexpected read while waiting for socket retirement: {result:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn socket_retirement_times_out_while_client_is_held() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (client, mut socket) = tokio::time::timeout(Duration::from_secs(2), async {
+            let client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            (client, listener.accept().await.unwrap().0)
+        })
+        .await
+        .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+        assert!(observe_socket_retirement(&mut socket, deadline)
+            .await
+            .is_err());
+        drop(client);
     }
 
     #[tokio::test]
