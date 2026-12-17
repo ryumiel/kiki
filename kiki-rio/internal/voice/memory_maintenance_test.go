@@ -113,8 +113,11 @@ func TestMaintenanceSelection(t *testing.T) {
 }
 
 func TestMaintenanceCoalesceAndSync(t *testing.T) {
-	parallelGitTest(t)
-	s, ref, checkout := maintenanceFixture(t)
+	g := newGitRequests(t)
+	base, seoul, projects, rome := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
+	s, ref := g.maintenanceService(base)
+	root := ref.source.Root
+	guide := gitDocument{"guide.md", strings.Repeat("1", 40), initialGuide}
 	entered, release := make(chan struct{}), make(chan struct{})
 	ref.source.primary.checkpoint = func(step string) {
 		if step == "maintenance" {
@@ -131,6 +134,8 @@ func TestMaintenanceCoalesceAndSync(t *testing.T) {
 		}
 	}
 	first := observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}
+	home := gitDocument{observationPath, strings.Repeat("2", 40), "- My home is Seoul\n"}
+	g.observationCommit(ref, first, home, seoul, guide)
 	if !s.scheduleObservation(ref, first, nil) {
 		t.Fatal("not admitted")
 	}
@@ -138,9 +143,16 @@ func TestMaintenanceCoalesceAndSync(t *testing.T) {
 	if s.scheduleObservation(ref, observation{Topic: "home", Quote: first.Quote, Status: "confirmed"}, nil) || s.scheduleObservation(ref, first, nil) || s.scheduleObservation(ref, observation{Topic: "Seoul", Quote: first.Quote, Status: "new"}, nil) {
 		t.Fatal("duplicate")
 	}
+	var batch []observation
+	all := gitDocument{observationPath, strings.Repeat("3", 40), home.text}
 	for i := 0; i < maintenanceNotes+1; i++ {
 		topic := fmt.Sprintf("project %d", i)
-		if s.scheduleObservation(ref, observation{Topic: topic, Quote: "We completed " + topic, Status: "new"}, nil) != (i < maintenanceNotes) {
+		note := observation{Topic: topic, Quote: "We completed " + topic, Status: "new"}
+		if i < maintenanceNotes {
+			batch = append(batch, note)
+			all.text += "- " + note.Quote + "\n"
+		}
+		if s.scheduleObservation(ref, note, nil) != (i < maintenanceNotes) {
 			t.Fatal(i)
 		}
 	}
@@ -150,22 +162,27 @@ func TestMaintenanceCoalesceAndSync(t *testing.T) {
 		t.Fatal("lost snapshot or batch")
 	}
 
+	g.check()
+	g.expect(root, 1, "commit\n", "cat-file", "-t", seoul)
 	next := primaryReference(s.memory.snapshot(t.Context(), ""))
 	if next.revision != result.commit {
 		t.Fatal("unexpected sync")
 	}
+	g.batchCommit(next, batch, all, projects, home, guide)
 	s.resumeMaintenance(next)
 	maintenanceDone(t, s, changeCommitted)
-	doc := memoryGit(t, checkout, "show", "main:"+observationPath)
-	if strings.Count(doc, "We completed") != 8 || strings.Count(doc, "My home") != 1 {
-		t.Fatal(doc)
-	}
-
+	g.check()
+	g.expect(root, 1, "commit\n", "cat-file", "-t", projects)
 	next = primaryReference(s.memory.snapshot(t.Context(), ""))
 	s.resumeMaintenance(next)
 	if s.maintenance.running != nil {
 		t.Fatal("self-trigger")
 	}
+	if next.revision != projects {
+		t.Fatal("lost coalesced save")
+	}
+	g.tip(root, "main", projects, 2)
+	g.recentDocuments(next, all, guide)
 	if !s.scheduleObservation(next, observation{Topic: "home", Quote: "My home is Rome", Status: "new"}, nil) {
 		t.Fatal("new evidence blocked")
 	}
@@ -173,14 +190,17 @@ func TestMaintenanceCoalesceAndSync(t *testing.T) {
 	if s.maintenance.conflict != next {
 		t.Fatal("missing clarification")
 	}
+	g.check()
 	s.config.textModel = matchFact()
-	if !s.scheduleObservation(next, observation{Topic: "home", Quote: "My home is Rome", Status: "confirmed"}, nil) {
+	update := observation{Topic: "home", Quote: "My home is Rome", Status: "confirmed"}
+	revised := gitDocument{observationPath, strings.Repeat("4", 40), strings.Replace(all.text, "Seoul", "Rome", 1)}
+	g.observationCommit(next, update, revised, rome, all, guide)
+	if !s.scheduleObservation(next, update, nil) {
 		t.Fatal("update blocked")
 	}
 	maintenanceDone(t, s, changeCommitted)
-	doc = memoryGit(t, checkout, "show", "main:"+observationPath)
-	if len(s.maintenance.conflicts) != 0 || strings.Contains(doc, "Seoul") || !strings.Contains(doc, "is Rome") {
-		t.Fatal(doc)
+	if len(s.maintenance.conflicts) != 0 || ref.source.baseline.Load().commit != rome {
+		t.Fatal("update not published")
 	}
 }
 
@@ -205,12 +225,27 @@ func TestMaintenanceActivity(t *testing.T) {
 	}
 }
 
+func (g *gitRequests) maintenanceService(base string) (*voiceService, memoryReference) {
+	t := g.t
+	t.Helper()
+	s := &voiceService{ctx: t.Context(), memory: g.primary(base), events: make(chan any, 4)}
+	s.config.textModel = fixtureProposal
+	t.Cleanup(func() { s.maintenance.stop(); s.workers.Wait() })
+	g.expect(s.memory.Sources[0].Root, 1, "commit\n", "cat-file", "-t", base)
+	ref := primaryReference(s.memory.snapshot(s.ctx, ""))
+	if ref.revision != base {
+		t.Fatal("missing maintenance pin")
+	}
+	return s, ref
+}
+
 func TestMaintenanceLateWork(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"correct", "forget", "revoke", "end"} {
 		t.Run(kind, func(t *testing.T) {
-			parallelGitTest(t)
-			s, ref, checkout := maintenanceFixture(t)
+			g := newGitRequests(t)
+			base, head := strings.Repeat("a", 40), strings.Repeat("a", 40)
+			s, ref := g.maintenanceService(base)
 			entered, release := make(chan struct{}), make(chan struct{})
 			ref.source.primary.checkpoint = func(step string) {
 				if step == "maintenance" {
@@ -233,18 +268,13 @@ func TestMaintenanceLateWork(t *testing.T) {
 			case "revoke":
 				s.memory.Retire()
 			default:
-				args := correctNote
-				if kind == "forget" {
-					args = forgetNote
-				}
-				if got := initialGuideJob(t, s.memory, "priority").apply(t.Context(), args); got != changeCommitted {
-					t.Fatal(got)
-				}
+				head = strings.Repeat("b", 40)
+				g.changeGuide(s.memory, "priority", kind, base, head)
 			}
-			head := memoryGit(t, checkout, "rev-parse", "main")
+			g.tip(ref.source.Root, "main", head, 1)
 			close(release)
 			maintenanceDone(t, s, changeHeld)
-			if memoryGit(t, checkout, "rev-parse", "main") != head {
+			if ref.source.baseline.Load().commit != head {
 				t.Fatal("late publication")
 			}
 		})
@@ -252,19 +282,22 @@ func TestMaintenanceLateWork(t *testing.T) {
 }
 
 func TestMaintenanceOptOut(t *testing.T) {
-	parallelGitTest(t)
-	s, ref, _ := maintenanceFixture(t)
+	g := newGitRequests(t)
+	base, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	s, ref := g.maintenanceService(base)
+	root := ref.source.Root
 	raw, _ := json.Marshal(object{"sources": s.memory.Sources, "disable_maintenance": true})
 	memoryWrite(t, s.memory.Path(), string(raw))
-	r, err := loadMemory(t.Context(), s.memory.Path())
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := g.openSources(s.memory.Path(), map[string]string{ref.source.ID: base})
+	g.expect(root, 2, "commit\n", "cat-file", "-t", base)
 	s.memory = r
 	if primaryReference(r.snapshot(t.Context(), "")).source != nil || s.scheduleObservation(ref, observation{}, nil) {
 		t.Fatal("opt-out ignored")
 	}
-	if got := admittedJob(t, r, "explicit").apply(t.Context(), addNote); got != changeCommitted {
+	j := admittedJob(t, r, "explicit")
+	note := gitDocument{"memories/" + j.id + ".md", strings.Repeat("2", 40), "Blue boat\n"}
+	g.publication(j, memoryEdit{Action: "add", Text: "Blue boat"}, gitDocument{}, note, next, "")
+	if got := j.apply(t.Context(), addNote); got != changeCommitted {
 		t.Fatal(got)
 	}
 }
@@ -394,12 +427,22 @@ func checkObservationTools(t *testing.T, tools []any, clock string) {
 }
 
 func maintenanceVoice(t *testing.T, late, lookup bool) {
-	// The lookup case publishes the same observation to a real checkout.
-	// The clock cases check both transcript orders at the proposal boundary.
+	// Hold the worker before it can issue any publication request.
+	// The independent conversation must finish on the admitted pin.
 	var r *memoryRegistry
 	var capture *proposalCapture
+	var g *gitRequests
+	var ref memoryReference
+	base, next := strings.Repeat("a", 40), strings.Repeat("c", 40)
+	guide := gitDocument{"guide.md", strings.Repeat("1", 40), initialGuide}
 	if lookup {
-		r, _ = changeFixture(t)
+		g = newGitRequests(t)
+		r = g.primary(base)
+		root := r.Sources[0].Root
+		g.expect(root, 3, "commit\n", "cat-file", "-t", base)
+		ref = primaryReference(r.snapshot(t.Context(), ""))
+		g.enumerate(root, base, true, guide)
+		g.read(root, base, guide)
 	} else {
 		r = maintenancePin(t).source.registry
 		capture = &proposalCapture{docs: []retainedPassage{{Path: "guide.md", Markdown: initialGuide, mode: "100644"}}}
@@ -496,7 +539,7 @@ func maintenanceVoice(t *testing.T, late, lookup bool) {
 	// Both the conversational reply and a separate session-private exchange
 	// must finish their dispatch while the publication worker is suspended.
 	if lookup {
-		pin := memoryGit(t, r.Sources[0].Root, "rev-parse", "HEAD")
+		pin := base
 		for i, name := range []string{"memory_search", "memory_read"} {
 			next := f.wsCommand("response.create")["response"].(object)
 			tools, _ := next["tools"].([]any)
@@ -548,6 +591,11 @@ func maintenanceVoice(t *testing.T, late, lookup bool) {
 		t.Fatalf("worker advanced before release: %s", step)
 	default:
 	}
+	if lookup {
+		g.check()
+		note := observation{Topic: "home", Quote: quote, Status: "new"}
+		g.observationCommit(ref, note, gitDocument{observationPath, strings.Repeat("2", 40), "- My home is Seoul\n"}, next, guide)
+	}
 	close(release)
 	if status := <-steps; status != changeCommitted {
 		t.Fatal(status)
@@ -558,8 +606,9 @@ func maintenanceVoice(t *testing.T, late, lookup bool) {
 		}
 		return
 	}
-	if doc := memoryGit(t, r.Sources[0].Root, "show", "main:"+observationPath); doc != "- My home is Seoul" {
-		t.Fatal(doc)
+	g.check()
+	if got := r.Sources[0].baseline.Load().commit; got != next {
+		t.Fatal("observation not adopted", got)
 	}
 }
 
@@ -637,21 +686,41 @@ func TestMaintenanceRecovery(t *testing.T) {
 	}
 }
 func testMaintenanceRecovery(t *testing.T, checkpoint string) {
-	s, ref, checkout := maintenanceFixture(t)
+	g := newGitRequests(t)
+	base, next := strings.Repeat("a", 40), strings.Repeat("c", 40)
+	s, ref := g.maintenanceService(base)
+	root := ref.source.Root
+	reached := false
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	ref.source.primary.checkpoint = func(step string) {
 		if step == checkpoint {
+			reached = true
+			g.check()
 			cancel()
+			// run rechecks the tip after evaluate. CommandContext rejects
+			// this start before a process exists on the canceled context.
+			g.expect(root, 1, "", "for-each-ref", "--count=1", "--sort=refname", "--format=%(refname) %(objectname)", "refs/heads/main").startErr = ctx.Err()
 		}
 	}
 	b := maintenanceBatch{ctx: ctx, ref: ref, model: s.config.textModel, notes: []observation{{Topic: "home", Quote: "My home is Seoul", Status: "new"}}}
+	after := gitDocument{observationPath, strings.Repeat("2", 40), "- My home is Seoul\n"}
+	c := g.batchCandidate(ref, b.notes, after, gitDocument{"guide.md", strings.Repeat("1", 40), initialGuide})
+	// No automatic pin, merge or transfer may occur after cancellation.
+	g.tip(root, "main", base, 3)
+	g.clean(root, 1)
+	g.stagedIndex(root, c, after, next)
+	if checkpoint == "dispatch" {
+		g.tip(root, "main", base, 2)
+		g.clean(root, 1)
+	}
 	if status, _ := b.run(); status != changeHeld {
 		t.Fatal(status)
 	}
-	if memoryGit(t, ref.source.Root, "for-each-ref", "refs/rio/pending/") != "" {
-		t.Fatal("unsent automatic pin")
+	if !reached {
+		t.Fatal("missed cancellation checkpoint")
 	}
+	g.check()
 	db, err := ref.source.lockRecovery()
 	if err != nil {
 		t.Fatal(err)
@@ -670,10 +739,8 @@ func testMaintenanceRecovery(t *testing.T, checkpoint string) {
 	if err := ref.source.advanceRecoveryGeneration(newConversationID()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := loadMemory(s.ctx, s.memory.Path()); err != nil {
-		t.Fatal(err)
-	}
-	if memoryGit(t, checkout, "rev-parse", "main") != ref.revision || memoryGit(t, ref.source.Root, "for-each-ref", "refs/rio/pending/") != "" {
+	restarted := g.openSources(s.memory.Path(), map[string]string{ref.source.ID: base})
+	if restarted.Sources[0].baseline.Load().commit != ref.revision {
 		t.Fatal("recovered expired work")
 	}
 	b.ctx = s.ctx
@@ -683,8 +750,10 @@ func testMaintenanceRecovery(t *testing.T, checkpoint string) {
 }
 
 func TestMaintenanceUnconfirmedActivity(t *testing.T) {
-	parallelGitTest(t)
-	s, ref, checkout := maintenanceFixture(t)
+	g := newGitRequests(t)
+	base, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	s, ref := g.maintenanceService(base)
+	root := ref.source.Root
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	ref.source.primary.checkpoint = func(step string) {
@@ -692,21 +761,29 @@ func TestMaintenanceUnconfirmedActivity(t *testing.T) {
 			cancel()
 		}
 	}
-	s.scheduleObservation(ref, observation{Topic: "garden", Quote: "garden completed", Status: "new"}, ctx)
-	s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}, nil)
+	first := observation{Topic: "garden", Quote: "garden completed", Status: "new"}
+	second := observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}
+	guide := gitDocument{"guide.md", strings.Repeat("1", 40), initialGuide}
+	garden := gitDocument{observationPath, strings.Repeat("2", 40), "- Completed a garden inspection during practice\n"}
+	g.observationCommit(ref, first, garden, next, guide)
+	s.scheduleObservation(ref, first, ctx)
+	s.scheduleObservation(ref, second, nil)
 	r := maintenanceDone(t, s, changeCommitted)
 	if r.commit == "" || s.maintenance.pending == nil || s.maintenance.running != nil {
 		t.Fatal("lost independent evidence before sync")
 	}
 
-	next := primaryReference(s.memory.snapshot(s.ctx, ""))
-	s.resumeMaintenance(next)
+	g.expect(root, 1, "commit\n", "cat-file", "-t", next)
+	current := primaryReference(s.memory.snapshot(s.ctx, ""))
+	saved := strings.Repeat("c", 40)
+	g.observationCommit(current, second, gitDocument{observationPath, strings.Repeat("3", 40), garden.text + "- My home is Seoul\n"}, saved, garden, guide)
+	s.resumeMaintenance(current)
 	if s.maintenance.running == nil {
 		t.Fatal("no receipt reconciliation")
 	}
 	maintenanceDone(t, s, changeCommitted)
-	if doc := memoryGit(t, checkout, "show", "main:"+observationPath); !strings.Contains(doc, "Seoul") {
-		t.Fatal(doc)
+	if ref.source.baseline.Load().commit != saved {
+		t.Fatal("missing independent observation")
 	}
 }
 
@@ -734,28 +811,31 @@ func TestMaintenanceShortAnswer(t *testing.T) {
 }
 
 func TestMaintenanceExternalEdit(t *testing.T) {
-	parallelGitTest(t)
-	s, ref, checkout := maintenanceFixture(t)
+	g := newGitRequests(t)
+	base, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	s, ref := g.maintenanceService(base)
 	root := ref.source.Root
 	if err := os.Mkdir(filepath.Join(root, "memories"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	memoryWrite(t, filepath.Join(root, observationPath), "- I moved to Paris.\n")
-	memoryGit(t, root, "add", observationPath)
-	memoryGit(t, root, "commit", "-m", "User edit")
-	memoryGit(t, root, "push", "origin", "main")
+	g.expect(root, 1, "commit\n", "cat-file", "-t", base)
+	g.tip(root, "main", next, 1)
 	if got := primaryReference(s.memory.snapshot(s.ctx, "")); got.revision != ref.revision {
 		t.Fatal("external advance adopted")
 	}
 	if status, _ := (&maintenanceBatch{ctx: s.ctx, ref: ref}).run(); status != changeHeld {
 		t.Fatal("stale work", status)
 	}
-	requestSync(t, s.memory, "sync", "up_to_date")
-	next := primaryReference(s.memory.snapshot(s.ctx, ""))
-	b := maintenanceBatch{ctx: s.ctx, ref: next, notes: []observation{{Topic: "home", Quote: "My home is Seoul", Status: "new"}}, model: func(_ context.Context, r textRequest) (object, error) {
+	g.acceptExternal(s.memory, base, next)
+	g.expect(root, 1, "commit\n", "cat-file", "-t", next)
+	current := primaryReference(s.memory.snapshot(s.ctx, ""))
+	b := maintenanceBatch{ctx: s.ctx, ref: current, notes: []observation{{Topic: "home", Quote: "My home is Seoul", Status: "new"}}, model: func(_ context.Context, r textRequest) (object, error) {
 		return retentionAnswer(`{"questions":[{"item":1,"question":"Which city is home?"}]}`), nil
 	}}
-	if status, _ := b.run(); status != changeClarify || memoryGit(t, checkout, "rev-parse", "main") != next.revision {
+	g.tip(root, "main", next, 2)
+	g.recentDocuments(current, gitDocument{observationPath, strings.Repeat("1", 40), "- I moved to Paris.\n"}, gitDocument{"guide.md", strings.Repeat("2", 40), initialGuide})
+	if status, _ := b.run(); status != changeClarify || ref.source.baseline.Load().commit != next {
 		t.Fatal(status)
 	}
 }
@@ -800,30 +880,43 @@ func TestMaintenanceStoredChoice(t *testing.T) {
 	}
 }
 func TestMaintenanceExternalSync(t *testing.T) {
-	parallelGitTest(t)
-	s, ref, checkout := maintenanceFixture(t)
-	s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}, nil)
+	g := newGitRequests(t)
+	base, stored, external, final := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
+	s, ref := g.maintenanceService(base)
+	guide := gitDocument{"guide.md", strings.Repeat("1", 40), initialGuide}
+	first := observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}
+	g.observationCommit(ref, first, gitDocument{observationPath, strings.Repeat("2", 40), "- My home is Seoul\n"}, stored, guide)
+	if !s.scheduleObservation(ref, first, nil) {
+		t.Fatal("home not admitted")
+	}
 	s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
 		if len(r.messages) != 1 || !strings.Contains(r.messages[0].Text, "Paris") || !strings.Contains(r.messages[0].Text, "park") {
 			return nil, errTextInvalid
 		}
 		return fixtureProposal(context.Background(), r)
 	}
-	s.scheduleObservation(ref, observation{Topic: "garden", Quote: "I designed the garden", Status: "new"}, nil)
+	garden := observation{Topic: "garden", Quote: "I designed the garden", Status: "new"}
+	if !s.scheduleObservation(ref, garden, nil) {
+		t.Fatal("garden not admitted")
+	}
 	result := (<-s.events).(maintenanceResult)
 	if result.status != changeCommitted {
 		t.Fatal(result.status)
 	}
 	root := ref.source.Root
 
+	g.check()
+	g.expect(root, 1, "commit\n", "cat-file", "-t", stored)
 	s.resumeMaintenance(primaryReference(s.memory.snapshot(s.ctx, "")))
-	memoryWrite(t, filepath.Join(root, observationPath), "- My **home** is Paris\n")
-	memoryGit(t, root, "commit", "-am", "User correction")
-	memoryGit(t, root, "push", "origin", "main")
-	requestSync(t, s.memory, "sync", "up_to_date")
+	g.acceptExternal(s.memory, stored, external)
+	g.expect(root, 1, "commit\n", "cat-file", "-t", external)
 	next := primaryReference(s.memory.snapshot(s.ctx, ""))
 	s.resumeMaintenance(next)
-	if !s.scheduleObservation(next, observation{Topic: "park", Quote: "I designed the park", Status: "new"}, nil) {
+	park := observation{Topic: "park", Quote: "I designed the park", Status: "new"}
+	paris := gitDocument{observationPath, strings.Repeat("3", 40), "- My **home** is Paris\n"}
+	updated := gitDocument{observationPath, strings.Repeat("4", 40), paris.text + "- I designed the garden\n- I designed the park\n"}
+	g.batchCommit(next, []observation{garden, park}, updated, final, paris, guide)
+	if !s.scheduleObservation(next, park, nil) {
 		t.Fatal("rejected current evidence")
 	}
 	s.finishMaintenance(result)
@@ -831,8 +924,8 @@ func TestMaintenanceExternalSync(t *testing.T) {
 		t.Fatal("lost current evidence")
 	}
 	maintenanceDone(t, s, changeCommitted)
-	if doc := memoryGit(t, checkout, "show", "main:"+observationPath); doc != "- My **home** is Paris\n- I designed the garden\n- I designed the park" {
-		t.Fatal(doc)
+	if ref.source.baseline.Load().commit != final {
+		t.Fatal("lost current evidence")
 	}
 }
 
@@ -1022,8 +1115,12 @@ func TestMaintenanceGeneralSurvivesActivity(t *testing.T) {
 }
 
 func TestMaintenanceActivitySync(t *testing.T) {
-	parallelGitTest(t)
-	s, ref, checkout := maintenanceFixture(t)
+	g := newGitRequests(t)
+	base, first, next := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	s, ref := g.maintenanceService(base)
+	guide := gitDocument{"guide.md", strings.Repeat("1", 40), initialGuide}
+	garden := gitDocument{observationPath, strings.Repeat("2", 40), "- Completed a garden inspection during practice\n"}
+	g.observationCommit(ref, observation{Quote: "Activity practice / garden_check: completed — Inspect the garden", Status: "new"}, garden, first, guide)
 	s.config.mode = "general"
 	s.memory.RetainActivityOutcomes = []string{"practice"}
 	a := &clientActivity{definition: &clientActivityDefinition{activityDefinition: activityDefinition{id: "practice"}}, ctx: t.Context()}
@@ -1031,13 +1128,18 @@ func TestMaintenanceActivitySync(t *testing.T) {
 	s.observeOutcome(ref, a, "flower_check")
 	maintenanceDone(t, s, changeCommitted)
 
+	g.check()
+	g.expect(ref.source.Root, 1, "commit\n", "cat-file", "-t", first)
+	current := ref
+	current.revision = first
+	g.observationCommit(current, observation{Quote: "Activity practice / flower_check: completed", Status: "new"}, gitDocument{"", strings.Repeat("3", 40), "Completed the flower check during practice.\n"}, next, garden, guide)
 	s.admitMemory(&inputLease{clientTurn: &clientActivityTurn{activity: a}, memoryPins: s.memory.snapshot(s.ctx, "practice")})
 	if s.maintenance.running == nil {
 		t.Fatal("missing activity resume")
 	}
 	maintenanceDone(t, s, changeCommitted)
-	if memoryGit(t, checkout, "show", "main:"+observationPath) != "- Completed a garden inspection during practice" {
-		t.Fatal("replaced prior document")
+	if ref.source.baseline.Load().commit != next {
+		t.Fatal("lost activity outcome")
 	}
 }
 
@@ -1267,21 +1369,12 @@ func TestMaintenanceEditedComparison(t *testing.T) {
 			var s *voiceService
 			var next memoryReference
 			var capture *proposalCapture
+			var g *gitRequests
 			if mode == "budget" {
 				// Preserve the actual document loader and its scan charges.
-				parallelGitTest(t)
+				g = newGitRequests(t)
 				doc += strings.Repeat("a", 12000) + "\n"
-				p := primaryFixture(t)
-				p.Permission = "read_write"
-				if err := os.Mkdir(filepath.Join(p.Root, "memories"), 0700); err != nil {
-					t.Fatal(err)
-				}
-				memoryWrite(t, filepath.Join(p.Root, observationPath), doc)
-				memoryGit(t, p.Root, "add", observationPath)
-				memoryGit(t, p.Root, "commit", "-m", "Personal note")
-				r := memoryFixture(t, p)
-				s = &voiceService{ctx: t.Context(), memory: r}
-				next = primaryReference(r.snapshot(t.Context(), ""))
+				s, next = g.maintenanceService(strings.Repeat("a", 40))
 			} else {
 				t.Parallel()
 				s, next, capture = maintenanceDecisionFixture(t)
@@ -1301,6 +1394,7 @@ func TestMaintenanceEditedComparison(t *testing.T) {
 			switch mode {
 			case "budget":
 				b := maintenanceBatch{ctx: s.ctx, ref: next, model: s.config.textModel, notes: []observation{{Topic: "home", Quote: "home A", Status: "new"}, {Topic: "work", Quote: "work B", Status: "new"}, {Topic: "park", Quote: "park C", Status: "new"}}}
+				g.batchCommit(next, b.notes, gitDocument{observationPath, strings.Repeat("3", 40), doc + "- home A\n- work B\n- park C\n"}, strings.Repeat("b", 40), gitDocument{observationPath, strings.Repeat("1", 40), doc}, gitDocument{"guide.md", strings.Repeat("2", 40), initialGuide})
 				b.run()
 				if used > maintenanceLimit || used == len(doc) {
 					t.Fatal("provider input", used)
@@ -1334,22 +1428,17 @@ func TestMaintenanceEditedComparison(t *testing.T) {
 	}
 }
 func TestMaintenanceOutboxContext(t *testing.T) {
-	parallelGitTest(t)
-	p := primaryFixture(t)
-	p.Permission = "read_write"
-	root := p.Root
+	g := newGitRequests(t)
+	base, stored := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	_, next := g.maintenanceService(base)
+	root := next.source.Root
 	host := filepath.Join(root, "reports", strings.Repeat("a", 64))
 	if err := os.MkdirAll(host, 0700); err != nil {
 		t.Fatal(err)
 	}
 	memoryWrite(t, filepath.Join(host, "outbox.db"), "")
-	memoryWrite(t, filepath.Join(root, ".git", "info", "exclude"), "outbox.db\n")
 	path := filepath.ToSlash(filepath.Join("reports", filepath.Base(host), "private-report.md"))
 	memoryWrite(t, filepath.Join(root, path), "Restricted content")
-	memoryGit(t, root, "add", path)
-	memoryGit(t, root, "commit", "-m", "Tracked report")
-	r := memoryFixture(t, p)
-	next := primaryReference(r.snapshot(t.Context(), ""))
 	b := maintenanceBatch{ctx: t.Context(), ref: next, targets: []memoryHit{{source: next.source, Version: next.revision, Generation: next.source.generation, Target: "citation", Path: path}}, notes: []observation{{Topic: "garden", Quote: "I designed the garden", Status: "new"}}, model: func(ctx context.Context, r textRequest) (object, error) {
 		input := r.messages[0].Text
 		if strings.Contains(input, "private-report") || strings.Contains(input, "Restricted content") {
@@ -1357,24 +1446,19 @@ func TestMaintenanceOutboxContext(t *testing.T) {
 		}
 		return fixtureProposal(ctx, r)
 	}}
-	if status, _ := b.run(); status != changeCommitted || memoryGit(t, root, "show", "main:"+path) != "Restricted content" {
+	g.batchCommit(next, b.notes, gitDocument{observationPath, strings.Repeat("3", 40), "- I designed the garden\n"}, stored, gitDocument{path: path}, gitDocument{"guide.md", strings.Repeat("1", 40), initialGuide})
+	if status, _ := b.run(); status != changeCommitted {
 		t.Fatal(status)
+	}
+	if body, err := os.ReadFile(filepath.Join(root, path)); err != nil || string(body) != "Restricted content" {
+		t.Fatal("outbox modified", err)
 	}
 }
 
 func TestMaintenanceExplicitConflict(t *testing.T) {
-	parallelGitTest(t)
-	primary, _ := changeRepositories(t)
-	root := primary.Root
-	commitOrdinaryNote(t, root, "My home is Seoul")
-	memoryWrite(t, filepath.Join(root, "large.md"), strings.Repeat("x", maintenanceLimit+1))
-	memoryWrite(t, filepath.Join(root, "bad.md"), "\xff")
-	memoryGit(t, root, "add", "large.md", "bad.md")
-	memoryGit(t, root, "commit", "-m", "Unrelated notes")
-	// Start with the explicit note and the unrelated files already present.
-	// TestMaintenanceExternalSync exercises adoption during publication.
-	s := &voiceService{ctx: t.Context(), memory: memoryFixture(t, primary)}
-	next := primaryReference(s.memory.snapshot(s.ctx, ""))
+	g := newGitRequests(t)
+	base, stored := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	s, next := g.maintenanceService(base)
 	calls := 0
 	s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
 		calls++
@@ -1387,14 +1471,16 @@ func TestMaintenanceExplicitConflict(t *testing.T) {
 		return fixtureProposal(context.Background(), r)
 	}
 	b := maintenanceBatch{ctx: s.ctx, ref: next, model: s.config.textModel, notes: []observation{{Topic: "residence", Quote: "My residence is Paris", Status: "new"}, {Topic: "garden", Quote: "I designed the garden", Status: "new"}}}
+	g.batchCommit(next, b.notes, gitDocument{observationPath, strings.Repeat("5", 40), "- I designed the garden\n"}, stored,
+		gitDocument{"bad.md", strings.Repeat("1", 40), "\xff"},
+		gitDocument{"large.md", strings.Repeat("2", 40), strings.Repeat("x", maintenanceLimit+1)},
+		gitDocument{"memories/ordinary.md", strings.Repeat("3", 40), "My home is Seoul\n"},
+		gitDocument{"guide.md", strings.Repeat("4", 40), initialGuide})
 	if status, _ := b.run(); status != changeCommitted || calls != 1 || len(b.conflicts) != 1 {
 		t.Fatal(status, calls, b.conflicts)
 	}
-	if doc := memoryGit(t, root, "show", "main:"+observationPath); doc != "- I designed the garden" {
-		t.Fatal(doc)
-	}
-	if doc := memoryGit(t, root, "show", "main:memories/ordinary.md"); doc != "My home is Seoul" {
-		t.Fatal("conflicting note changed", doc)
+	if next.source.baseline.Load().commit != stored {
+		t.Fatal("missing independent garden save")
 	}
 }
 
@@ -1426,23 +1512,52 @@ func TestMaintenanceDifferentTopics(t *testing.T) {
 		t.Fatal(doc)
 	}
 }
+func (g *gitRequests) acceptExternal(r *memoryRegistry, previous, external string) {
+	g.t.Helper()
+	root := r.Sources[0].Root
+	const dest = "https://example.invalid/profile"
+	g.expect(root, 1, "commit\n", "cat-file", "-t", previous)
+	g.tip(root, "main", external, 3)
+	g.clean(root, 2)
+	g.origin(root, dest, 3)
+	done := g.transfers(r.Sources[0], listOrigin(dest, external))
+	requestSync(g.t, r, "sync", "up_to_date")
+	done()
+	if r.Sources[0].baseline.Load().commit != external {
+		g.t.Fatal("external edit not adopted")
+	}
+}
+
 func TestMaintenanceExternalBaseline(t *testing.T) {
 	t.Parallel()
 	for _, advance := range []bool{false, true} {
 		t.Run(fmt.Sprint("advance=", advance), func(t *testing.T) {
-			parallelGitTest(t)
-			s, ref, checkout := maintenanceFixture(t)
+			g := newGitRequests(t)
+			base, seoul, external, rome := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
+			s, ref := g.maintenanceService(base)
 			root := ref.source.Root
-			s.scheduleObservation(ref, observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}, nil)
+			guide := gitDocument{"guide.md", strings.Repeat("1", 40), initialGuide}
+			first := observation{Topic: "home", Quote: "My home is Seoul", Status: "new"}
+			g.observationCommit(ref, first, gitDocument{observationPath, strings.Repeat("2", 40), "- My home is Seoul\n"}, seoul, guide)
+			if !s.scheduleObservation(ref, first, nil) {
+				t.Fatal("not admitted")
+			}
 			maintenanceDone(t, s, changeCommitted)
+			g.check()
 
+			g.expect(root, 1, "commit\n", "cat-file", "-t", seoul)
 			next := primaryReference(s.memory.snapshot(s.ctx, ""))
+			if next.revision != seoul {
+				t.Fatal("stale pin")
+			}
+			second := observation{Topic: "home", Quote: "My home is Rome", Status: "revised"}
 			edit := func() {
-				memoryGit(t, root, "mv", observationPath, "profile.md")
-				memoryWrite(t, filepath.Join(root, "profile.md"), "# Personal\n\n* My home is Seoul. My favorite book is Dune.\n\nUnrelated paragraph.\n")
-				memoryGit(t, root, "commit", "-am", "Formatting and punctuation")
-				memoryGit(t, root, "push", "origin", "main")
-				requestSync(t, s.memory, "sync", "up_to_date")
+				g.acceptExternal(s.memory, seoul, external)
+				profile := gitDocument{"profile.md", strings.Repeat("3", 40), "# Personal\n\n* My home is Seoul. My favorite book is Dune.\n\nUnrelated paragraph.\n"}
+				updated := gitDocument{profile.path, strings.Repeat("4", 40), strings.Replace(profile.text, "Seoul.", "Rome.", 1)}
+				current := next
+				current.revision = external
+				g.observationCommit(current, second, updated, rome, profile, guide)
 			}
 			entered, release := make(chan struct{}), make(chan struct{})
 			if advance {
@@ -1462,7 +1577,11 @@ func TestMaintenanceExternalBaseline(t *testing.T) {
 				}
 			} else {
 				edit()
+				g.expect(root, 1, "commit\n", "cat-file", "-t", external)
 				next = primaryReference(s.memory.snapshot(s.ctx, ""))
+				if next.revision != external {
+					t.Fatal("stale pin")
+				}
 			}
 			s.config.textModel = func(_ context.Context, r textRequest) (object, error) {
 				if len(r.tools) == 1 && r.tools[0]["name"] == "propose_changes" {
@@ -1473,7 +1592,7 @@ func TestMaintenanceExternalBaseline(t *testing.T) {
 				}
 				return fixtureProposal(context.Background(), r)
 			}
-			if !s.scheduleObservation(next, observation{Topic: "home", Quote: "My home is Rome", Status: "revised"}, nil) {
+			if !s.scheduleObservation(next, second, nil) {
 				t.Fatal("not admitted")
 			}
 			if advance {
@@ -1482,101 +1601,189 @@ func TestMaintenanceExternalBaseline(t *testing.T) {
 				close(release)
 			}
 			maintenanceDone(t, s, changeCommitted)
-			if doc := memoryGit(t, checkout, "show", "main:profile.md"); doc != "# Personal\n\n* My home is Rome. My favorite book is Dune.\n\nUnrelated paragraph." {
-				t.Fatal(doc)
-			}
-			if parent := memoryGit(t, checkout, "show", "main^:profile.md"); !strings.Contains(parent, "Seoul.") {
-				t.Fatal("stale publication", parent)
+			if ref.source.baseline.Load().commit != rome {
+				t.Fatal("stale publication")
 			}
 		})
 	}
 }
 func TestMaintenancePartialWithdrawal(t *testing.T) {
-	parallelGitTest(t)
-	p, _ := changeRepositories(t)
-	root := p.Root
-	const original = "My home is Seoul. My favorite book is Dune.\n"
-	memoryWrite(t, filepath.Join(root, "guide.md"), original)
-	memoryGit(t, root, "commit", "-am", "Separate facts")
-	memoryGit(t, root, "push", "origin", "main")
-	r := memoryFixture(t, p)
+	g := newGitRequests(t)
+	base, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	r := g.primary(base)
+	root := r.Sources[0].Root
+	original := gitDocument{"guide.md", strings.Repeat("1", 40), "My home is Seoul. My favorite book is Dune.\n"}
+	updated := gitDocument{"guide.md", strings.Repeat("2", 40), "My home is Paris. My favorite book is Dune.\n"}
+	g.expect(root, 1, "commit\n", "cat-file", "-t", base)
 	raw := `{"action":"correct","original":"My home is Seoul","text":"My home is Paris"}`
 	job := admittedJob(t, r, "partial")
-	job.lookup.reader = guideInputs{job.source: {revision: job.base, body: original}}
+	g.enumerate(root, base, true, original)
+	g.publication(job, memoryEdit{Action: "correct", Original: "My home is Seoul", Text: "My home is Paris"}, original, updated, next, updated.entry())
 	if got := job.apply(t.Context(), raw); got != changeCommitted {
 		t.Fatal(got)
 	}
-	restarted, err := loadMemory(t.Context(), r.Path())
-	if err != nil {
-		t.Fatal(err)
-	}
+	restarted := g.openSources(r.Path(), map[string]string{job.source.ID: next})
+	g.search(root, next, false, updated)
 	primarySearch(t, restarted, "Seoul", 0)
-	primarySearch(t, restarted, "Paris", 1)
-
-	primarySearch(t, restarted, "Dune", 1)
-	if !strings.Contains(memoryGit(t, r.Sources[0].Root, "show", "main:guide.md"), "Paris. My favorite book is Dune.") {
-		t.Fatal("changed adjacent fact")
+	for _, query := range []string{"Paris", "Dune"} {
+		g.search(root, next, true, updated)
+		primarySearch(t, restarted, query, 1)
 	}
 }
 
+// A maintenance decision reads the pinned documents and the Git log. The
+// expected bytes come from the scenario, independently of the model reply.
+func (g *gitRequests) observationCommit(ref memoryReference, o observation, after gitDocument, next string, docs ...gitDocument) {
+	g.batchCommit(ref, []observation{o}, after, next, docs...)
+}
+
+func (g *gitRequests) recentDocuments(ref memoryReference, docs ...gitDocument) bool {
+	root, base := ref.source.Root, ref.revision
+	var log string
+	found := false
+	for _, doc := range docs {
+		log += doc.path + "\x00"
+		if doc.blob == "" {
+			continue
+		} // Excluded paths must not be opened.
+		found = found || doc.path == observationPath
+		meta := fmt.Sprintf("100644 blob %s %d\t%s\x00", doc.blob, len(doc.text), doc.path)
+		g.expect(root, 1, meta, "ls-tree", "-l", "-z", base, "--", doc.path)
+		if len(doc.text) <= maintenanceLimit {
+			g.document(root, base, doc)
+		}
+	}
+	if !found {
+		g.expect(root, 1, "", "ls-tree", "-l", "-z", base, "--", observationPath)
+	}
+	g.expect(root, 1, log, "log", "-8", "--no-renames", "--format=", "--name-only", "-z", base)
+	return found
+}
+
+func (g *gitRequests) batchCommit(ref memoryReference, notes []observation, after gitDocument, next string, docs ...gitDocument) {
+	root, base := ref.source.Root, ref.revision
+	c := g.batchCandidate(ref, notes, after, docs...)
+	after.path = c.Path
+	g.tip(root, "main", base, 8)
+	g.clean(root, 3)
+	g.indexCommit(root, c, after, next)
+	g.tip(root, "main", next, 1)
+}
+
+func (g *gitRequests) batchCandidate(ref memoryReference, notes []observation, after gitDocument, docs ...gitDocument) memoryCandidate {
+	root, base := ref.source.Root, ref.revision
+	found := g.recentDocuments(ref, docs...)
+	var values []string
+	for _, note := range notes {
+		values = append(values, note.Quote, note.Status)
+	}
+	evidence := memoryDigest(values...)
+	id := memoryDigest("maintenance", ref.repository, "main", base, ref.generation, evidence)
+	if after.path == "" {
+		after.path = "memories/" + id + ".md"
+		g.expect(root, 1, "", "ls-tree", "-z", base, "--", after.path)
+	} else if after.path == observationPath && !found {
+		g.expect(root, 1, "", "ls-tree", "-z", base, "--", observationPath)
+	}
+	return memoryCandidate{Job: id, Grant: ref.source.writeGrant(), Evidence: evidence, Repository: ref.repository, Branch: "main", Base: base, Generation: ref.generation, Path: after.path, Blob: after.blob, Maintenance: true}
+}
+
 func TestMaintenanceScopedWithdrawal(t *testing.T) {
-	parallelGitTest(t)
-	p, _ := changeRepositories(t)
+	g := newGitRequests(t)
+	p := stationFiles(t, "personal", "red bench")
+	p.Kind, p.Permission = "primary", "read_write"
+	gitDirectory(t, p)
 	root := p.Root
-	memoryWrite(t, filepath.Join(root, "park.md"), "Green park\n")
-	memoryGit(t, root, "add", "park.md")
-	memoryGit(t, root, "commit", "-m", "Independent memory")
-	memoryGit(t, root, "push", "origin", "main")
+	base, clean, added := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	garden, fresh := strings.Repeat("d", 40), strings.Repeat("e", 40)
+	guide, edited := gitDocument{"guide.md", strings.Repeat("1", 40), initialGuide}, editedGuide()
+	park := gitDocument{"park.md", strings.Repeat("3", 40), "Green park\n"}
 	secondary := &memorySource{SourceRef: &sources.SourceRef{ID: "reference", Kind: "git", Branch: "main", Root: root, Permission: "read_write"}}
-	r := memoryFixture(t, p, secondary)
-	r.Limits.Millis = 60000
-	docs := guideInput{body: initialGuide, extra: map[string]string{"park.md": "Green park\n"}}
-	prior := priorSearch(t, r, "bench", "guide.md", 2, docs, docs)
+	path := memoryConfig(t, p, secondary)
+	load := func(oid string) *memoryRegistry {
+		t.Helper()
+		g.bind(root, "main")
+		g.bind(root, "main")
+		g.tip(root, "main", oid, 2)
+		r, err := loadMemory(g.context(), path)
+		if err != nil || len(r.Sources) != 2 || !r.Sources[0].unblocked() {
+			t.Fatal("reconciliation", err)
+		}
+		r.Limits.Millis = 60000
+		g.check()
+		return r
+	}
+	pins := func(oid string) { g.expect(root, 2, "commit\n", "cat-file", "-t", oid) }
+	search := func(r *memoryRegistry, oid, query string, want int, d gitDocument) *memoryTurn {
+		t.Helper()
+		g.search(root, oid, want > 0, d, park)
+		g.search(root, oid, want > 0, d, park)
+		turn := primarySearch(t, r, query, want)
+		if want == 2 && (turn.lookup.hits[0].source == turn.lookup.hits[1].source || turn.lookup.hits[0].Version != oid || turn.lookup.hits[1].Version != oid) {
+			t.Fatal("wrong source or pin")
+		}
+		return turn
+	}
+	r := load(base)
+	prior := search(r, base, "bench", 2, guide)
+	pins(base)
 	delayed := primaryReference(r.snapshot(t.Context(), ""))
-	if got := priorGuideJob(t, r, "withdraw", prior, docs).apply(t.Context(), forgetNote); got != changeCommitted {
+	pins(base)
+	job := priorGuideJob(t, r, "withdraw", prior, guideInput{body: initialGuide, extra: map[string]string{park.path: park.text}})
+	g.publication(job, memoryEdit{Action: "forget", Original: "red bench"}, guide, edited, clean, edited.entry()+park.entry())
+	if got := job.apply(t.Context(), forgetNote); got != changeCommitted {
 		t.Fatal(got)
 	}
 	if delayed.valid() || prior.scope.valid() {
 		t.Fatal("old context reused")
 	}
-	restarted, err := loadMemory(t.Context(), r.Path())
-	if err != nil {
-		t.Fatal(err)
-	}
-	restarted.Limits.Millis = 60000
+	g.check()
+	restarted := load(clean)
+	pins(clean)
 	if restarted.lookup("") == nil {
 		t.Fatal("entire registration held")
 	}
-	primarySearch(t, restarted, "bench", 0)
-	primarySearch(t, restarted, "Green park", 2)
-	if got := admittedJob(t, restarted, "add").apply(t.Context(), addNote); got != changeCommitted {
+	search(restarted, clean, "bench", 0, edited)
+	search(restarted, clean, "Green park", 2, edited)
+	pins(clean)
+	j := admittedJob(t, restarted, "add")
+	boat := gitDocument{"memories/" + j.id + ".md", strings.Repeat("4", 40), "Blue boat\n"}
+	g.publication(j, memoryEdit{Action: "add", Text: "Blue boat"}, gitDocument{}, boat, added, "")
+	if got := j.apply(t.Context(), addNote); got != changeCommitted {
 		t.Fatal("independent addition", got)
 	}
+	g.check()
 	s := &voiceService{ctx: t.Context(), memory: restarted, events: make(chan any, 4)}
 	s.config.textModel = fixtureProposal
-	fresh := primaryReference(restarted.snapshot(t.Context(), ""))
-	if !s.scheduleObservation(fresh, observation{Topic: "garden", Quote: "I designed the garden", Status: "new"}, nil) {
-		t.Fatal("independent observation")
+	t.Cleanup(func() { s.maintenance.stop(); s.workers.Wait() })
+	record := func(oid, secondaryPin, next string, o observation, after gitDocument, docs ...gitDocument) {
+		t.Helper()
+		// A local save advances only Primary. The other registration
+		// retains the checkout pin observed at its last load.
+		g.expect(root, 1, "commit\n", "cat-file", "-t", oid)
+		g.expect(root, 1, "commit\n", "cat-file", "-t", secondaryPin)
+		snapshot := s.memory.snapshot(t.Context(), "")
+		ref := primaryReference(snapshot)
+		if ref.revision != oid || snapshot[s.memory.Sources[1]].revision != secondaryPin {
+			t.Fatal("stale observation")
+		}
+		g.observationCommit(ref, o, after, next, docs...)
+		if !s.scheduleObservation(ref, o, nil) {
+			t.Fatal("blacklisted fresh evidence")
+		}
+		maintenanceDone(t, s, changeCommitted)
+		if ref.source.baseline.Load().commit != next {
+			t.Fatal("observation not adopted")
+		}
+		g.check()
 	}
-	maintenanceDone(t, s, changeCommitted)
-	if doc := memoryGit(t, r.Sources[0].Root, "show", "main:guide.md"); strings.Contains(doc, "bench") {
-		t.Fatal("resurrected forgotten content")
-	}
-
-	s.memory, err = loadMemory(t.Context(), r.Path())
-	if err != nil || !s.memory.Sources[0].unblocked() {
-		t.Fatal("reconciliation", err)
-	}
-	s.memory.Limits.Millis = 60000
-	current := primaryReference(s.memory.snapshot(t.Context(), ""))
-	if !s.scheduleObservation(current, observation{Topic: "bench", Quote: "I designed the red bench", Status: "new"}, nil) {
-		t.Fatal("blacklisted fresh evidence")
-	}
-	maintenanceDone(t, s, changeCommitted)
-	if !strings.Contains(memoryGit(t, r.Sources[0].Root, "show", "main:"+observationPath), "red bench") {
-		t.Fatal("missing fresh evidence")
-	}
+	first := gitDocument{observationPath, strings.Repeat("5", 40), "- I designed the garden\n"}
+	record(added, clean, garden, observation{Topic: "garden", Quote: "I designed the garden", Status: "new"}, first, boat, edited, park)
+	s.memory = load(garden)
+	second := gitDocument{observationPath, strings.Repeat("6", 40), first.text + "- I designed the red bench\n"}
+	record(garden, garden, fresh, observation{Topic: "bench", Quote: "I designed the red bench", Status: "new"}, second, first, boat, edited, park)
 }
+
 func TestMaintenancePendingQuestions(t *testing.T) {
 	t.Parallel()
 	s, ref, _ := maintenanceDecisionFixture(t)
@@ -1593,61 +1800,85 @@ func TestMaintenancePendingQuestions(t *testing.T) {
 }
 
 func TestMaintenanceNestedWithdrawal(t *testing.T) {
-	parallelGitTest(t)
-	p, _ := changeRepositories(t)
+	g := newGitRequests(t)
+	p := stationFiles(t, "personal", "red bench")
+	p.Kind, p.Permission = "primary", "read_write"
+	gitDirectory(t, p)
+	base := strings.Repeat("a", 40)
 	nested := filepath.Join(p.Root, "notes")
 	if err := os.Mkdir(nested, 0700); err != nil {
 		t.Fatal(err)
 	}
 	file := filepath.Join(nested, "profile.md")
 	memoryWrite(t, file, "Old profile\n")
-	memoryGit(t, p.Root, "add", "notes/profile.md")
-	memoryGit(t, p.Root, "commit", "-m", "Profile")
-	r := memoryFixture(t, p, &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Permission: "read_write"}})
+	other := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Permission: "read_write"}}
+	r := g.openSources(memoryConfig(t, p, other), map[string]string{p.ID: base, other.ID: base})
+	guide := gitDocument{"guide.md", strings.Repeat("1", 40), initialGuide}
+	profile := gitDocument{"notes/profile.md", strings.Repeat("2", 40), "Old profile\n"}
+	g.expect(p.Root, 2, "commit\n", "cat-file", "-t", base)
+	g.repository(p.Root, 2)
+	g.expect(p.Root, 2, "commit\n", "cat-file", "-t", base)
 	docs := guideInput{body: initialGuide, extra: map[string]string{"notes/profile.md": "Old profile\n"}}
 	r.Limits.Millis = 60000
 	prior := priorSearch(t, r, "Old profile", "notes/profile.md", 2, docs, docs)
-	if _, err := r.Sources[0].withdraw(t.Context(), memoryGit(t, p.Root, "rev-parse", "HEAD"), "notes/profile.md", ""); err != nil {
+	g.withdrawalInput(p.Root, base, profile)
+	if _, err := r.Sources[0].withdraw(t.Context(), base, "notes/profile.md", ""); err != nil {
 		t.Fatal(err)
 	}
 	memoryWrite(t, file, "Old profile\nFormatting edit\n")
 	if prior.scope.valid() {
 		t.Fatal("old Rio result survived withdrawal")
 	}
-	primarySearch(t, r, "Formatting edit", 0)
-	primarySearch(t, r, "Old profile", 0)
+	for _, query := range []string{"Formatting edit", "Old profile"} {
+		for range r.Sources {
+			g.search(p.Root, base, false, guide, profile)
+			for _, d := range []gitDocument{guide, profile} {
+				g.expect(p.Root, 1, d.blob+"\n", "hash-object", "--stdin").input = d.text
+			}
+		}
+		primarySearch(t, r, query, 0)
+	}
 }
 
 func TestMaintenanceOfflineOrder(t *testing.T) {
-	parallelGitTest(t)
-	s, ref, _ := maintenanceFixture(t)
+	g := newGitRequests(t)
+	base, clean, saved := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	s, ref := g.maintenanceService(base)
 	root := ref.source.Root
-	memoryGit(t, root, "remote", "remove", "origin")
-	if got := initialGuideJob(t, s.memory, "offline").apply(t.Context(), forgetNote); got != changeCommitted {
-		t.Fatal(got)
-	}
+	g.changeGuide(s.memory, "offline", "forget", base, clean)
+	g.expect(root, 1, "commit\n", "cat-file", "-t", clean)
 	fresh := primaryReference(s.memory.snapshot(t.Context(), ""))
-	if !s.scheduleObservation(fresh, observation{Topic: "garden", Quote: "I designed the garden", Status: "new"}, nil) {
+	if fresh.revision != clean || ref.valid() {
+		t.Fatal("stale observation context")
+	}
+	o := observation{Topic: "garden", Quote: "I designed the garden", Status: "new"}
+	note := gitDocument{observationPath, strings.Repeat("3", 40), "- I designed the garden\n"}
+	g.observationCommit(fresh, o, note, saved, editedGuide())
+	if !s.scheduleObservation(fresh, o, nil) {
 		t.Fatal("not queued")
 	}
 	maintenanceDone(t, s, changeCommitted)
+	g.search(root, saved, true, editedGuide(), note)
 	primarySearch(t, s.memory, "garden", 1)
+	g.search(root, saved, false, editedGuide(), note)
 	primarySearch(t, s.memory, "bench", 0)
 }
 
 func TestMaintenanceIndependentFilename(t *testing.T) {
-	parallelGitTest(t)
-	p, _ := changeRepositories(t)
+	g := newGitRequests(t)
+	p := stationFiles(t, "personal", "red bench")
+	p.Kind, p.Permission = "primary", "read_write"
+	gitDirectory(t, p)
+	base, corrected, pin := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	nested := filepath.Join(p.Root, "notes")
 	if err := os.Mkdir(nested, 0700); err != nil {
 		t.Fatal(err)
 	}
 	memoryWrite(t, filepath.Join(nested, "guide.md"), "Independent note\n")
-	memoryWrite(t, filepath.Join(p.Root, ".git", "info", "exclude"), "notes/\n")
-	memoryGit(t, nested, "init", "-q", "-b", "main")
-	memoryGit(t, nested, "add", "guide.md")
-	memoryGit(t, nested, "commit", "-qm", "nested note")
-	r := memoryFixture(t, p, &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: nested, Permission: "read_write"}}, &memorySource{SourceRef: &sources.SourceRef{ID: "same", Kind: "git", Branch: "main", Root: p.Root, Permission: "read_write"}})
+	notes := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: nested, Permission: "read_write"}}
+	gitDirectory(t, notes)
+	same := &memorySource{SourceRef: &sources.SourceRef{ID: "same", Kind: "git", Branch: "main", Root: p.Root, Permission: "read_write"}}
+	r := g.openSources(memoryConfig(t, p, notes, same), map[string]string{p.ID: base, notes.ID: pin, same.ID: base})
 	_, targetVersion, err := r.Sources[2].workingDocument(t.Context(), "guide.md", 1024)
 	if err != nil {
 		t.Fatal(err)
@@ -1657,18 +1888,36 @@ func TestMaintenanceIndependentFilename(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := initialGuideJob(t, r, "correction").apply(t.Context(), correctNote); got != changeCommitted {
-		t.Fatal(got)
-	}
+	g.expect(nested, 1, "commit\n", "cat-file", "-t", pin)
+	g.expect(p.Root, 1, "commit\n", "cat-file", "-t", base)
+	g.changeGuide(r, "correction", "correct", base, corrected)
+	blue := gitDocument{"guide.md", strings.Repeat("2", 40), "# Station\n\n## Lobby\nblue bench\n"}
+	memoryWrite(t, filepath.Join(p.Root, "guide.md"), blue.text)
 	if _, _, err := secondary.workingDocument(t.Context(), "guide.md", 1024); err != nil {
 		t.Error("independent read", err)
 	}
-	sourceCommand(t, r.Path(), true, "Updated note\n", "edit", "notes", r.Revision, "guide.md", version)
+	g.editChecks(nested, pin, 4)
+	sourceCommandContext(t, g.context(), r.Path(), true, "Updated note\n", "edit", "notes", r.Revision, "guide.md", version)
 	for _, op := range []string{"edit", "delete"} {
-		sourceCommand(t, r.Path(), false, "Overwrite", op, "same", r.Revision, "guide.md", targetVersion)
+		g.editChecks(p.Root, corrected, 1)
+		sourceCommandContext(t, g.context(), r.Path(), false, "Overwrite", op, "same", r.Revision, "guide.md", targetVersion)
 	}
 	// Both texts contain "note". A working-tree result would either
 	// add a hit or fail the exact committed-text check.
+	g.check()
+	if data, err := os.ReadFile(filepath.Join(nested, "guide.md")); err != nil || string(data) != "Updated note\n" {
+		t.Fatal("independent edit failed", err)
+	}
+	note := gitDocument{"guide.md", strings.Repeat("3", 40), "Independent note\n"}
+	// Reconciliation advances both registrations on the same branch.
+	for _, src := range []*memorySource{r.Sources[0], r.Sources[2]} {
+		if src.baseline.Load().commit != corrected {
+			t.Fatal("wrong reconciled pin", src.ID)
+		}
+		g.search(p.Root, corrected, false, blue)
+	}
+	g.search(nested, pin, true, note)
+	g.read(nested, pin, note)
 	m := primarySearch(t, r, "note", 1).lookup
 	read := m.call(t.Context(), "memory_read", `{"match":1}`)
 	if m.hits[0].source != secondary || m.hits[0].Path != "guide.md" || !m.verifyReply(t.Context(), read) || read["text"] != "Independent note" || read["citation"] == nil {
@@ -1677,8 +1926,10 @@ func TestMaintenanceIndependentFilename(t *testing.T) {
 }
 
 func TestMaintenanceMixedAnswerAdvance(t *testing.T) {
-	parallelGitTest(t)
-	s, ref, checkout := maintenanceFixture(t)
+	g := newGitRequests(t)
+	base, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	s, ref := g.maintenanceService(base)
+	root := ref.source.Root
 	s.resumeMaintenance(ref)
 	m := &s.maintenance
 	m.conflict = ref
@@ -1699,14 +1950,15 @@ func TestMaintenanceMixedAnswerAdvance(t *testing.T) {
 	}
 	s.startMaintenance()
 	<-entered
-	root := ref.source.Root
 	memoryWrite(t, filepath.Join(root, "guide.md"), "User edit")
-	memoryGit(t, root, "commit", "-am", "User edit")
-	memoryGit(t, root, "push", "origin", "main")
-	requestSync(t, s.memory, "sync", "up_to_date")
+	g.acceptExternal(s.memory, base, next)
+	advanced := ref
+	advanced.revision = next
+	saved := strings.Repeat("c", 40)
+	g.observationCommit(advanced, observation{Topic: "garden", Quote: "I designed the garden", Status: "new"}, gitDocument{observationPath, strings.Repeat("2", 40), "- I designed the garden\n"}, saved, gitDocument{"guide.md", strings.Repeat("1", 40), "User edit"})
 	close(release)
 	maintenanceDone(t, s, changeCommitted)
-	if got := memoryGit(t, checkout, "show", "main:"+observationPath); got != "- I designed the garden" {
-		t.Fatal(got)
+	if ref.source.baseline.Load().commit != saved {
+		t.Fatal("unrelated evidence lost")
 	}
 }

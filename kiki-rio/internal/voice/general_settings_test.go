@@ -265,9 +265,17 @@ func TestGeneralPairedReaderWithoutDevice(t *testing.T) {
 		for _, name := range []string{"workspace_status", "memory_search"} {
 			t.Run(adapter+"/"+name, func(t *testing.T) {
 				grok := adapter == "Grok"
+				var configure func(*serviceConfig)
 				args := "{}"
 				if name == "memory_search" {
-					t.Setenv("KIKI_RIO_MEMORY_SOURCES", memoryConfig(t, memoryStation(t, "green", "green clock")))
+					g := newGitRequests(t)
+					src := stationFiles(t, "green", "green clock")
+					gitDirectory(t, src)
+					pin := strings.Repeat("a", 40)
+					r := g.openSources(memoryConfig(t, src), map[string]string{src.ID: pin})
+					g.expect(src.Root, 2, "commit\n", "cat-file", "-t", pin)
+					g.enumerate(src.Root, pin, true, gitDocument{"guide.md", strings.Repeat("1", 40), "# Station\n\n## Lobby\ngreen clock\n"})
+					configure = func(c *serviceConfig) { c.fixtureMemory = r }
 					args = `{"query":"clock"}`
 				}
 				wrap := func(ln net.Listener) net.Listener {
@@ -275,9 +283,9 @@ func TestGeneralPairedReaderWithoutDevice(t *testing.T) {
 				}
 				var f *realtimeFixture
 				if grok {
-					f = newGrokFixtureWithListener(t, nil, nil, wrap, nil)
+					f = newGrokFixtureWithListener(t, configure, nil, wrap, nil)
 				} else {
-					f = newRealtimeFixture(t, wrap)
+					f = newRealtimeFixtureWithConfig(t, wrap, nil, configure)
 				}
 				p, snap := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
 				expectSharedFrame(p, "conversation_ready", snap, "0")

@@ -45,6 +45,7 @@ type memoryRegistry struct {
 	*sources.Registry
 	designations  atomic.Pointer[instructionDesignations]
 	fixtureOrigin string
+	startGit      gitStart
 	Sources       []*memorySource
 	overlaps      [][2]string
 }
@@ -117,6 +118,7 @@ func (r *memoryRegistry) bindSource(ctx context.Context, s *memorySource) error 
 	defer cancel()
 	var err error
 	s.registry = r
+	r.startGit, _ = ctx.Value(gitStartKey{}).(gitStart)
 	s.configuredRoot = filepath.Clean(s.Root)
 	s.Root, err = filepath.EvalSymlinks(s.configuredRoot)
 	if err != nil {
@@ -233,10 +235,22 @@ func (s *memorySource) gitInput(ctx context.Context, limit int, index string, in
 	if s.registry != nil && s.registry.fixtureOrigin != "" {
 		env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ALLOW_PROTOCOL=file"}
 	}
-	return runMemoryGit(ctx, limit, s.Root, index, input, env, nil, args...)
+	return s.runMemoryGit(ctx, limit, s.Root, index, input, env, nil, args...)
 }
 
-func runMemoryGit(ctx context.Context, limit int, root, index string, input []byte, env []string, dispatch *memoryPush, args ...string) ([]byte, error) {
+// A registration may observe the fully prepared command in process. Keep
+// start separate from completion: only start belongs under the push lock.
+type gitStartKey struct{}
+type gitStart func(*exec.Cmd) (func() gitResult, error)
+
+type gitResult struct {
+	output   []byte
+	readErr  error
+	waitErr  error
+	exitCode int
+}
+
+func (s *memorySource) runMemoryGit(ctx context.Context, limit int, root, index string, input []byte, env []string, dispatch *memoryPush, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-lazy-fetch", "--no-replace-objects", "--literal-pathspecs", "-C", root}, args...)...)
 	cmd.Env = []string{}
 	for _, v := range os.Environ() {
@@ -252,41 +266,63 @@ func runMemoryGit(ctx context.Context, limit int, root, index string, input []by
 	if input != nil {
 		cmd.Stdin = bytes.NewReader(input)
 	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		return nil, errMemory
+	var finish func() gitResult
+	start := func() error {
+		var err error
+		finish, err = s.registry.startGit(cmd)
+		return err
+	}
+	var out io.ReadCloser
+	var err error
+	if s.registry == nil || s.registry.startGit == nil {
+		out, err = cmd.StdoutPipe()
+		if err != nil {
+			return nil, errMemory
+		}
+		start = cmd.Start
 	}
 	if dispatch != nil {
 		// The caller holds the checkout lock. Serialize only process start
 		// with policy replacement, never the network round trip.
-		err = dispatch.start(cmd.Start)
+		err = dispatch.start(start)
 	} else {
-		err = cmd.Start()
+		err = start()
 	}
 	if err != nil {
-		out.Close()
+		if out != nil {
+			out.Close()
+		}
 		return nil, errMemory
 	}
-	// A transport child can retain the pipe after Git exits on cancellation.
-	stop := context.AfterFunc(ctx, func() { out.Close() })
-	b, err := io.ReadAll(io.LimitReader(out, int64(limit)+1))
-	stop()
-	out.Close()
-	if len(b) > limit {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+	var result gitResult
+	if out != nil {
+		// A transport child can retain the pipe after Git exits on cancellation.
+		stop := context.AfterFunc(ctx, func() { out.Close() })
+		result.output, result.readErr = io.ReadAll(io.LimitReader(out, int64(limit)+1))
+		stop()
+		out.Close()
+		if len(result.output) > limit {
+			_ = cmd.Process.Kill()
+		}
+		result.waitErr = cmd.Wait()
+		if exit, ok := result.waitErr.(*exec.ExitError); ok {
+			result.exitCode = exit.ExitCode()
+		}
+	} else {
+		result = finish()
+	}
+	if len(result.output) > limit {
 		return nil, dispatch.failure(nil, errScanLimit)
 	}
-	waitErr := cmd.Wait()
 	// Only show-ref --exists distinguishes a missing ref (2) from a lookup error (1).
-	if exit, ok := waitErr.(*exec.ExitError); ok && exit.ExitCode() == 2 && err == nil && ctx.Err() == nil &&
+	if result.exitCode == 2 && result.readErr == nil && ctx.Err() == nil &&
 		len(args) == 3 && args[0] == "show-ref" && args[1] == "--exists" {
 		return nil, errMissingRef
 	}
-	if waitErr != nil || err != nil {
-		return nil, dispatch.failure(b, errMemory)
+	if result.waitErr != nil || result.exitCode != 0 || result.readErr != nil {
+		return nil, dispatch.failure(result.output, errMemory)
 	}
-	return b, nil
+	return result.output, nil
 }
 
 func (s *memorySource) repository(ctx context.Context) (string, error) {

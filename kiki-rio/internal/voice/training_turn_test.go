@@ -247,40 +247,80 @@ func TestTrainingMemory(t *testing.T) {
 }
 
 func TestTrainingMemoryName(t *testing.T) {
-	parallelGitTest(t)
-	f := newTrainingFixture(t)
+	p := stationFiles(t, "personal", "red bench")
+	p.Kind, p.Permission = "primary", "read_write"
+	gitDirectory(t, p)
+	root := p.Root
+	g := newGitRequests(t)
+	base, added, corrected, removed := strings.Repeat("8", 40), strings.Repeat("1", 40), strings.Repeat("2", 40), strings.Repeat("3", 40)
+	g.bind(root, "main")
+	g.tip(root, "main", base, 1)
+	r, err := loadMemory(g.context(), memoryConfig(t, p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := trainingWithMemory(t, r, "")
+	g.expect(root, 1, "commit\n", "cat-file", "-t", base)
 	general := f.admitMemory(&inputLease{utterance: 1})
+	path := "memories/" + memoryDigest("explicit-memory", "job", "1") + ".md"
+	guide := gitDocument{"guide.md", strings.Repeat("a", 40), initialGuide}
+	name := gitDocument{path, strings.Repeat("b", 40), "호칭은 민수\n"}
+	updated := gitDocument{path, strings.Repeat("c", 40), "호칭은 민재\n"}
+	g.publication(general.change, memoryEdit{Action: "add", Text: "호칭은 민수"}, gitDocument{}, name, added, "")
 	if out := general.change.executeChange(t.Context(), `{"action":"add","original":"","text":"호칭은 민수"}`); out["status"] != changeCommitted {
 		t.Fatal(out)
 	}
-	run := func(request, name, args string) object {
+	g.check()
+	oid := added
+	run := func(request, tool, args string) object {
 		t.Helper()
+		g.expect(root, 1, "commit\n", "cat-file", "-t", oid)
 		turn := f.begin(t, request)
-		if f.resolve(t, turn, trainingSplit{request: request, call: &calls.Call{Name: name, Arguments: args}}) {
+		j := f.generation.memory.change
+		if j == nil || j.base != oid {
+			t.Fatal("wrong admitted pin")
+		}
+		if tool == "memory_change" {
+			e, ok := parseMemoryEdit(args)
+			if !ok {
+				t.Fatal(args)
+			}
+			if e.Action == "correct" {
+				g.enumerate(root, added, true, guide, name)
+				g.publication(j, e, name, updated, corrected, guide.entry()+updated.entry())
+			} else {
+				g.enumerate(root, corrected, true, guide, updated)
+				g.publication(j, e, updated, gitDocument{path: path}, removed, guide.entry())
+			}
+		}
+		if f.resolve(t, turn, trainingSplit{request: request, call: &calls.Call{Name: tool, Arguments: args}}) {
 			t.Fatal(request)
 		}
-		return f.result(t)
+		out := f.result(t)
+		g.check() // Any implicit sync would issue an unlisted request.
+		return out
 	}
-	lookup := func(word string, want int) {
+	lookup := func(word string, want int, docs ...gitDocument) {
+		// The training fixture consumes the continuation before the provider writer.
+		g.enumerate(root, oid, false, docs...)
 		t.Helper()
 		out := run("호칭 찾아 줘 "+word, "memory_search", `{"query":"`+word+`","intent":"lookup"}`)
 		if len(f.generation.memory.lookup.hits) != want {
 			t.Fatal(out)
 		}
 	}
-	lookup("민수", 1)
+	lookup("민수", 1, guide, name)
 	if out := run("호칭은 민수 대신 민재로 수정해", "memory_change", `{"action":"correct","original":"민수","text":"민재"}`); out["status"] != changeCommitted {
 		t.Fatal(out)
 	}
-	lookup("민재", 1)
+	oid = corrected
+	lookup("민재", 1, guide, updated)
 	if out := run("호칭은 민재라는 기록을 잊어 줘", "memory_change", `{"action":"forget","original":"호칭은 민재","text":""}`); out["status"] != changeCommitted {
 		t.Fatal(out)
 	}
-	lookup("민재", 0)
+	oid = removed
+	lookup("민재", 0, guide)
 	f.checkLesson(t, 0)
-	if memoryGit(t, f.remote, "rev-list", "--count", "main") != "1" {
-		t.Fatal("implicit sync")
-	}
 }
 
 func TestTrainingMemoryBoundaries(t *testing.T) {
@@ -336,17 +376,22 @@ func TestTrainingMemoryReadOnly(t *testing.T) {
 }
 
 func TestTrainingMemoryTransferFailure(t *testing.T) {
-	parallelGitTest(t)
-	f := newTrainingFixture(t)
+	g := newGitRequests(t)
+	base, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	f := trainingWithMemory(t, g.primary(base), "")
 	root := f.memory.Sources[0].Root
-	memoryGit(t, root, "remote", "remove", "origin")
+	g.expect(root, 1, "commit\n", "cat-file", "-t", base)
 	const request = "단위가 빠졌어. 기록하고 동기화해 줘."
 	turn := f.begin(t, request+" X")
+	g.unitReport(f.generation.memory.change, next, true)
+	g.tip(root, "main", next, 2)
+	g.clean(root, 1)
+	g.expect(root, 1, "", "remote", "get-url", "--all", "origin").result.exitCode = 2
 	if f.resolve(t, turn, trainingSplit{answer: "X", request: request, call: &calls.Call{Name: "memory_change", Arguments: recordFeedback}}) {
 		t.Fatal("unexpected question")
 	}
 	out := f.result(t)
-	if out["status"] != changeCommitted || out["sync_status"] != "origin_unavailable" || memoryGit(t, f.remote, "rev-list", "--count", "main") != "1" {
+	if out["status"] != changeCommitted || out["sync_status"] != "origin_unavailable" || f.memory.Sources[0].baseline.Load().commit != next {
 		t.Fatal(out)
 	}
 	f.checkLesson(t, 1)

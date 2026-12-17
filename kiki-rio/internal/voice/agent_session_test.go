@@ -120,8 +120,13 @@ func TestAgentIdleAndBudget(t *testing.T) {
 }
 
 func TestAgentGeneralMemory(t *testing.T) {
-	h := newAgent(t)
-	conflictingAgentConfig(t, h)
+	g := newGitRequests(t)
+	base, nextPin := strings.Repeat("a", 40), strings.Repeat("c", 40)
+	r := g.primary(base)
+	root := r.Sources[0].Root
+	h := agentWithPaths(t, root, t.TempDir(), t.TempDir())
+	g.expect(root, 3, "commit\n", "cat-file", "-t", base)
+	ref := primaryReference(r.snapshot(t.Context(), ""))
 	s := &agentSession{frames: make(chan object, 64), changed: make(chan struct{}, 1)}
 	s.state.Store(&agentState{Busy: true})
 	release := make(chan struct{})
@@ -133,6 +138,7 @@ func TestAgentGeneralMemory(t *testing.T) {
 			return retentionAnswer("retain"), nil
 		}
 		*cfg = h.configure(s, *cfg)
+		cfg.fixtureMemory = r
 		cfg.maintenanceCheckpoint = func(step string) {
 			if step == "running" {
 				select {
@@ -141,7 +147,7 @@ func TestAgentGeneralMemory(t *testing.T) {
 				}
 			}
 		}
-	}, realtimeTestTransport{eventDriven: true, fixtureOrigin: h.remote})
+	}, realtimeTestTransport{eventDriven: true})
 	conn, err := net.Dial("tcp", f.ln.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -181,12 +187,15 @@ func TestAgentGeneralMemory(t *testing.T) {
 	if !s.snapshot().Busy {
 		t.Fatal("premature idle")
 	}
+	g.check()
+	g.observationCommit(ref, observation{Topic: "home", Quote: quote, Status: "new"}, gitDocument{observationPath, strings.Repeat("2", 40), "- My home is Seoul\n"}, nextPin, gitDocument{"guide.md", strings.Repeat("1", 40), initialGuide})
 	close(release)
 	if err := s.idle(t.Context()); err != nil || s.snapshot().Maintenance != changeCommitted {
 		t.Fatal(err, s.snapshot())
 	}
-	if doc := memoryGit(t, h.primary, "show", "main:"+observationPath); doc != "- My home is Seoul" {
-		t.Fatal(doc)
+	g.check()
+	if ref.source.baseline.Load().commit != nextPin {
+		t.Fatal("maintenance result did not advance the agent's primary")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

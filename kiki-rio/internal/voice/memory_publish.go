@@ -764,7 +764,7 @@ func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest s
 	if len(c.Commit) == 64 {
 		format = "sha256"
 	}
-	if _, err := runMemoryGit(ctx, 128, dir, "", nil, env, nil, "init", "--quiet", "--bare", "--template=", "--object-format="+format); err != nil {
+	if _, err := s.runMemoryGit(ctx, 128, dir, "", nil, env, nil, "init", "--quiet", "--bare", "--template=", "--object-format="+format); err != nil {
 		return nil, err
 	}
 	env = append(env, "GIT_DIR="+dir, "GIT_OBJECT_DIRECTORY="+filepath.Join(s.common, "objects"))
@@ -800,10 +800,10 @@ func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest s
 	} else if !c.authorized(ctx, s, dest) {
 		return nil, errMemory
 	}
-	out, err := runMemoryGit(ctx, limit, s.Root, "", nil, env, dispatch, args...)
+	out, err := s.runMemoryGit(ctx, limit, s.Root, "", nil, env, dispatch, args...)
 	if err == nil && args[0] == "fetch" {
 		// Read the fetched ref before disposing of the isolated transport.
-		return runMemoryGit(ctx, 128, dir, "", nil, env, nil, "show-ref", "--verify", "--hash", "refs/rio/incoming")
+		return s.runMemoryGit(ctx, 128, dir, "", nil, env, nil, "show-ref", "--verify", "--hash", "refs/rio/incoming")
 	}
 	return out, err
 }
