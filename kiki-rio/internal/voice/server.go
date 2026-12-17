@@ -3890,6 +3890,9 @@ func (s *voiceService) withdrawDCSOutput(p *voiceAttachment) {
 		// The allocated output is retired even if its first write has not yet
 		// recorded publication. An in-flight frame can still reach playback.
 		s.operation.interrupt.rememberRetiredPlayback(p.output)
+		// Preserve the original lane and confirmed position until settlement,
+		// including when output_done has already retired the generation.
+		s.retireActivityDelivery(p)
 		p.retirePlayback()
 	}
 	if s.revokeDelivery(p) != nil || p.status("context_changed") != nil {

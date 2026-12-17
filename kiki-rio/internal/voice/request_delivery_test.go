@@ -1017,3 +1017,196 @@ func TestRequestAutomaticCommitAcrossActivity(t *testing.T) {
 		t.Fatal("wrong history", adapter.dcsHistory)
 	}
 }
+
+func TestRequestActivityModelsRenewal(t *testing.T) {
+	for _, stage := range []string{"waiting", "claimed", "normal"} {
+		t.Run(stage, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			s, p := requestFixture(t)
+			s.events = make(chan any, 16)
+			p.activityFeatures = []string{clientActivityFeature, clientActivityOutputFeature}
+			p.capabilityNegotiated, p.capabilityProvider = true, "owner"
+			p.publication = &capabilityPublication{peer: p}
+			a := &clientActivity{ctx: ctx, definition: &clientActivityDefinition{driven: true, publication: p.publication}, ownerTurn: 1, media: clientActivityMedia{op: s.operation, peer: p, epoch: p.epoch, id: 1, ctx: ctx}}
+			s.activities.client = a
+			s.activities.view = object{}
+			var facts []object
+			p.send = func(m object) error {
+				if m["event"] == "model_delta" || m["type"] == "client_activity_reply" {
+					facts = append(facts, m)
+				}
+				return nil
+			}
+			arrived, release := make(chan struct{}, 2), make(chan struct{})
+			hold := func() {
+				arrived <- struct{}{}
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+			if stage == "waiting" {
+				s.config.beforeActivityDispatch = hold
+			}
+			var calls atomic.Int32
+			s.config.activityModel = func(_ context.Context, lane int, _, input string, _ object, emit func(string) bool) (object, error) {
+				calls.Add(1)
+				if emit != nil {
+					emit(input)
+				}
+				if stage == "claimed" && input == "old" {
+					hold()
+				}
+				return object{"lane": lane}, nil
+			}
+			start := func(id int, input string) {
+				for i, lane := range []string{"primary", "advisory"} {
+					m := object{"op": "model", "operation_id": s.operation.state.id, "turn": "1", "media_epoch": "1", "request_id": float64(id + i), "instructions": "brief", "input": input, "schema": object{}, "lane": lane, "public_output": i == 0}
+					reply := object{"type": "client_activity_reply", "conversation_id": s.shared.ID(), "request_id": m["request_id"]}
+					if result := s.beginClientActivityJob(a, m, reply); result != "pending" {
+						t.Fatal(result)
+					}
+				}
+			}
+			start(1, "old")
+			old := a.modelJobs[0]
+			if stage != "normal" {
+				for range 2 {
+					awaitTestValue(t, ctx, arrived)
+				}
+				s.transitionConversation(renewConversation)
+				close(release)
+				s.workers.Wait()
+				if stage == "waiting" && calls.Load() != 0 {
+					t.Fatal("old worker started", calls.Load())
+				}
+				if len(s.events) > 0 {
+					// An already queued delta still belongs to the first request.
+					e := <-s.events
+					if d, ok := e.(clientActivityModelDelta); ok {
+						s.publishClientActivityModelDelta(d)
+					} else {
+						s.events <- e
+					}
+				}
+				if len(facts) != 0 {
+					t.Fatal("relabeled old output", facts)
+				}
+				if a.modelJobs[0] != nil || a.modelJobs[1] != nil || a.publicModel != 0 || s.activities.client != a || a.ctx.Err() != nil {
+					t.Fatal("wrong scope retired")
+				}
+				s.config.beforeActivityDispatch = nil
+				start(3, "new")
+				// Even a reused identifier cannot substitute for the current lease.
+				s.publishClientActivityModelDelta(clientActivityModelDelta{job: clientActivityJob{activity: a, media: a.media, turn: 1, publicModel: 3, modelLease: old}, text: "old"})
+			}
+			s.workers.Wait()
+			for len(s.events) > 0 {
+				switch e := (<-s.events).(type) {
+				case clientActivityModelDelta:
+					s.publishClientActivityModelDelta(e)
+				case clientActivityJob:
+					s.finishClientActivityJob(e)
+				}
+			}
+			expected := "new"
+			if stage == "normal" {
+				expected = "old"
+			}
+			if len(facts) != 3 || !a.publicModelComplete {
+				t.Fatal(facts)
+			}
+			for _, m := range facts {
+				if m["conversation_id"] != s.shared.ID() || m["event"] == "model_delta" && m["delta"] != expected || m["type"] == "client_activity_reply" && m["result"] != "executed" {
+					t.Fatal(m)
+				}
+			}
+		})
+	}
+}
+
+func TestRequestActivityPlaybackRenewal(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		played, want int
+	}{{"zero", 0, 0}, {"partial", 432, 432}, {"complete", 480, -1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, p := requestFixture(t)
+			s.fences = make(map[*deliveryEpoch]*voiceAttachment)
+			a := &clientActivity{ctx: t.Context(), definition: &clientActivityDefinition{publication: &capabilityPublication{peer: p}}, ownerTurn: 1, media: clientActivityMedia{op: s.operation, peer: p, epoch: p.epoch, id: 1, ctx: t.Context()}}
+			s.activities.client = a
+			s.activities.view = object{}
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			a.ctx = ctx
+			s.events = make(chan any, 12)
+			backend := &fixtureActivityAudio{dispatch: make(chan string, 2), terminal: make(chan struct{}, 2), edit: make(chan int, 2), editAck: make(chan struct{}, 2), samples: 480}
+			lane := &clientActivityAudioLane{gate: make(chan struct{}, 1), session: backend}
+			launch := func(g *generation, control *clientActivityModelAudio, input string) {
+				g.createDispatch = g.newDispatch()
+				job := clientActivityJob{activity: a, media: a.media, turn: g.token, audioGen: g, modelAudio: control}
+				backend.terminal <- struct{}{}
+				s.launch(func() { s.runClientActivityAudio(lane, job, "brief", input) })
+			}
+			g := s.reserveGeneration(1, p)
+			audio := &clientActivityModelAudio{stopped: make(chan struct{}), settled: make(chan struct{})}
+			g.clientTurn = &clientActivityTurn{activity: a, cancel: func() {}}
+			g.activityOutput = &clientActivityOutput{activity: a, media: a.media, turn: 1, request: 1, modelAudio: audio}
+			s.startActivityPlaybackDeadline(s.operation)
+			launch(g, audio, "first")
+			if awaitTestValue(t, ctx, backend.dispatch) != "first" {
+				t.Fatal("first dispatch")
+			}
+			for range 4 {
+				e := awaitTestValue(t, ctx, s.events).(clientActivityAudioEvent)
+				if e.fact.kind == factPCM {
+					if err := s.outputPCM(p, g, e.fact.pcm); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			d := p.delivery
+			d.sent, d.itemVerified, p.played = 480, true, tc.played
+			d.complete.Store(true)
+			d.published.Store(true)
+			output := p.output
+			s.finishGeneration()
+			s.clientActivityDrained(p)
+			s.transitionConversation(renewConversation)
+			select {
+			case <-audio.settled:
+				if audio.samples != tc.want {
+					t.Fatal(audio.samples)
+				}
+			default:
+				t.Fatal("activity lane retained")
+			}
+			if s.operation.activityPlaybackDeadline != nil || s.activities.client != a {
+				t.Fatal("playback deadline or activity")
+			}
+			if ok, err := s.handleInterruption(p, command{kind: "playback", data: object{"output_id": float64(output)}}); err != nil || !ok || audio.samples != tc.want {
+				t.Fatal("late playback changed settlement", err)
+			}
+			if pos := awaitTestValue(t, ctx, backend.edit); pos != tc.want {
+				t.Fatal(pos)
+			}
+			a.media.epoch = p.epoch
+			next := &clientActivityModelAudio{stopped: make(chan struct{}), settled: make(chan struct{})}
+			launch(s.reserveGeneration(2, p), next, "second")
+			if len(backend.dispatch) != 0 || len(lane.gate) != 1 {
+				t.Fatal("lane released before settlement")
+			}
+			backend.editAck <- struct{}{}
+			if awaitTestValue(t, ctx, backend.dispatch) != "second" {
+				t.Fatal("next dispatch")
+			}
+			next.finish(-1)
+			backend.editAck <- struct{}{}
+			s.workers.Wait()
+			if len(backend.edit) != 1 || <-backend.edit != -1 || lane.failed {
+				t.Fatal("duplicate history edit")
+			}
+		})
+	}
+}

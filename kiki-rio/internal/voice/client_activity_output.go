@@ -43,7 +43,7 @@ type clientActivityPreview struct {
 func (s *voiceService) publishClientActivityModelDelta(delta clientActivityModelDelta) {
 	job := delta.job
 	a := job.activity
-	if a.publicModel != job.publicModel || a.modelJobs[0] != job.modelLease ||
+	if a.publicModel != job.publicModel || !s.currentModelLease(job) ||
 		!s.currentClientActivityJob(a, job.media, job.turn, true) {
 		return
 	}
