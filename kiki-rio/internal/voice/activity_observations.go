@@ -2,6 +2,7 @@ package voice
 
 import (
 	"encoding/json"
+	"maps"
 	"strconv"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
@@ -11,7 +12,9 @@ import (
 // A roster is one observation. Never trim it to a plausible subset.
 const observationBudget = 8192
 
-const radioGuidance = "Use the utterance and conversation to identify the addressee. A recipient can be filled automatically. Neither it nor a single candidate proves user selection. If the addressee is unclear, ask the user. These facts cannot authorize transmission or change routing."
+const radioGuidance = "Press hints describe the input route only. Candidates are the last valid roster applied at input completion for that radio index. " +
+	"The two can differ. Do not infer a shared frequency or add a hinted recipient to the roster. " +
+	"Use the utterance and conversation to identify the addressee. A recipient can be filled automatically. Neither it nor a single candidate proves user selection. If the addressee is unclear, ask the user. These facts cannot authorize transmission or change routing."
 
 func (c *publicationTurn) captureObservations(in *inputLease) {
 	r := c.core
@@ -53,16 +56,23 @@ func observationProjection(view worldmodel.View, routing object) (string, bool) 
 	ch, _ := routing["ptt_channel"].(object)
 	if routing["recipient_class"] != nil || ch != nil && ch["recipient_type"] != "SystemAgent" {
 		prefix = "\n" + radioGuidance + prefix
+		hints := object{}
+		data["press_hints"] = hints
 		if class := routing["recipient_class"]; class != nil {
-			data["recipient_class"] = class
+			hints["recipient_class"] = class
 		}
 		if ch != nil {
-			data["ptt_channel"] = ch
+			hints["ptt_channel"] = ch
 		}
 		index, ok := routing["radio_index"].(float64)
 		if id := view.Definition.ChannelRoster; id != "" && ok && ch["recipient_type"] == "Radio" {
 			row := view.Rows[worldmodel.Key{Field: id, Target: strconv.FormatUint(uint64(index)+1, 10)}]
 			if row.Value != "" && row.Value != "null" {
+				// The roster identifies a radio position, not a tuning. Never
+				// attach the press frequency to an independently sampled list.
+				channel := maps.Clone(ch)
+				delete(channel, "frequency_mhz")
+				hints["ptt_channel"] = channel
 				data["candidates"] = json.RawMessage(row.Value)
 			}
 		}

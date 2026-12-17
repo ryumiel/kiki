@@ -79,7 +79,12 @@ func checkObservation(t *testing.T, text string, updated bool) {
 			t.Fatalf("missing %q in %s", value, text)
 		}
 	}
-	for _, leak := range []string{"flight.altitude", "radio.recipients", "radio_index", "1200", "panel1", "destination.eta", "mission.elapsed_s", `["D",`} {
+	for _, hint := range []string{`"press_hints":{"ptt_channel":{`, `"channel":"TX2"`, `"recipient":"Automatic"`, "Do not infer a shared frequency"} {
+		if !strings.Contains(text, hint) {
+			t.Fatalf("missing %q in %s", hint, text)
+		}
+	}
+	for _, leak := range []string{"frequency_mhz", "flight.altitude", "radio.recipients", "radio_index", "1200", "panel1", "destination.eta", "mission.elapsed_s", `["D",`} {
 		if strings.Contains(text, leak) {
 			t.Fatalf("leaked %q in %s", leak, text)
 		}
@@ -205,6 +210,9 @@ func TestActivitySelectionAndCoverage(t *testing.T) {
 		routing := radioInput()
 		routing["ptt_channel"].(object)["recipient"] = nil
 		text := projectedText(view, routing)
+		if (roster == "null") != strings.Contains(text, `"frequency_mhz":251`) {
+			t.Fatal("press frequency must stay separate from roster evidence", text)
+		}
 		if (roster == "null") == strings.Contains(text, `"candidates":`) || roster != "null" && !strings.Contains(text, roster) || !strings.Contains(text, "ask the user") {
 			t.Fatal(text)
 		}

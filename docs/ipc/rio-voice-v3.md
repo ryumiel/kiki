@@ -1862,20 +1862,23 @@ and conversation and asks the user if the addressee remains unclear.
 A filled recipient can be automatic. Never use the inference to route
 or authorize a transmission.
 
-On a connection that publishes the selected Core's observations, send pending
-changes before a valid nonempty PTT completion or text submission. Finish
-earlier writes first. Before starting the completion frame, sample the verified
-local model and send any changed validity stamp followed by the accumulated
-Delta, even within 100 ms of the last Delta. When the line limit splits a
-replacement, submit each fragment in order before the input. Each fragment
-uses the preceding submitted version as its base. An unchanged model adds zero
-frames. A retry resumes the same frames. Start the next ordinary interval at
-successful Delta submission. Keep recovery Snapshots on the resync path.
-Never request a Snapshot or a Core read for each input.
+On the connection publishing the selected Core's observations, Integration
+finishes earlier writes and attempts a nonblocking sample before sending a
+valid nonempty PTT release or text submission. Send all valid changes already
+acquired by Integration for that completion before the completion frame,
+even within the ordinary 100 ms interval. Send any changed validity stamp
+first, then the accumulated Delta. Submit every fragment of a split replacement
+in order, based on the preceding submitted version. Preserve pending changes
+through lock contention and resume partial writes on retry. Recheck authority
+before submission. Unchanged values and proofs need no extra frames. Start
+the next ordinary interval at successful Delta submission. Keep recovery
+Snapshots on the resync path.
 
-This order covers changes already observed by Core. It cannot establish
-the state of an unobserved simulator change or order independent device
-connections. Text submission uses a synthetic completion in the replay.
+A change in Core's World Model can still be unavailable to Integration.
+For example, a busy lock on the first sample can leave no new Delta to send.
+Do not wait for freshness, issue another query, share an extra capture or
+reconstruct earlier state. Independent device connections have no common
+ordering guarantee. Replay text submission with a synthetic completion.
 
 When Rio processes a nonempty PTT release or text submission, bind that input
 to its Activity and copy the latest valid observations already applied in
@@ -1892,7 +1895,8 @@ through each sequence below, starting with estimated power off and channel
 | Apply on, complete, apply off while queued | Estimated on and A,B | A fresh permitted read gives estimated off |
 
 Ordinary updates never rebuild that copy or continuously revise a one-shot
-answer. Use valid evidence at call time for a new read. On mission, seat
+answer. A later input uses the updated view. Preserve source expiry rules.
+Use valid evidence at call time for a new read. On mission, seat
 or Activity replacement, or explicit withdrawal, invalidate affected evidence
 and pending output under the owning path's rules. An old turn cannot acquire
 new authority or carry its results into the replacement scope. For example,
