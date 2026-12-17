@@ -239,3 +239,41 @@ func TestObservationBudget(t *testing.T) {
 		t.Fatal(text)
 	}
 }
+
+func TestObservationPublisherBinding(t *testing.T) {
+	s, owner, relay := conditionFixture(t)
+	f := sharedWireCases(t)
+	relay.world = worldmodel.New(worldmodel.Scope{}, worldmodel.Normalize(f["world_definition"]["world_model"]))
+	relay.world.Apply(f["world_snapshot"])
+	complete := func(origin *voiceAttachment) *dcsTurn {
+		turn := s.composeVoiceTurn(&inputLease{origin: origin, routing: radioInput(), sharedFlightStart: s.selectedFlightBinding(), activityRevision: s.activities.selection.Revision})
+		t.Cleanup(turn.retire)
+		return turn
+	}
+	other := &voiceAttachment{attachment: &attachment{shared: true}, coreRelay: &attachedCoreRelay{}}
+	text := complete(other).catalog.instructions
+	if !strings.Contains(text, "Type1") || !strings.Contains(text, "Automatic") || strings.Contains(text, `"candidates":`) {
+		t.Error("applied a foreign radio index", text)
+	}
+	turn := complete(owner)
+	checkObservation(t, turn.catalog.instructions, false)
+	// A device read on this same turn has its own independent lifetime.
+	device := coreRelayReadSpeech{device: &capabilityPublication{}}
+	g := &generation{origin: owner, epoch: owner.epoch, dcs: turn, coreRelaySpeech: device}
+	key := coreRelayReadSpeech{relay: relay, publication: turn.catalog.publication}
+	if !g.readSpeechMatches(owner, key) || !g.readSpeechMatches(owner, device) {
+		t.Error("device read displaced the captured publication")
+	}
+	delivery := &deliveryState{coreRelaySpeech: g.coreRelaySpeech, observationSpeech: g.observationSpeech()}
+	if !delivery.readSpeechMatches(key) || !delivery.readSpeechMatches(device) {
+		t.Error("playback lost a publishing dependency")
+	}
+	key.publication++
+	if g.readSpeechMatches(owner, key) || delivery.readSpeechMatches(key) {
+		t.Error("unrelated publication retired the turn")
+	}
+}
+
+func TestObservationWithdrawalBeforeGrokConfiguration(t *testing.T) {
+	testSelectedActivityTool(t, "current_mission_clock", "mapped_context_retire_grok")
+}

@@ -296,6 +296,19 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 		}
 		if gate != nil {
 			gate.configure(c)
+		} else if stage == "mapped_context_retire_grok" {
+			c.beforeProviderWrite = func(ctx context.Context, id providerActionID) bool {
+				if id.kind != providerCommit {
+					return true
+				}
+				close(writerEntered)
+				select {
+				case <-ctx.Done():
+					return false
+				case <-writerRelease:
+					return true
+				}
+			}
 		} else if stage == "claimed_stop" {
 			newInterruptionClock().configure(c)
 		}
@@ -551,6 +564,19 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 		sendRadioTurn(t, p, op, publication, definition, pcm, strings.Contains(stage, "before"))
 	} else {
 		sendTurn(p, op, 6, 1, pcm)
+	}
+	if stage == "mapped_context_retire_grok" {
+		f.wsCommand("input_audio_buffer.append")
+		select {
+		case <-writerEntered:
+		case <-f.ctx.Done():
+			t.Fatal("commit did not reach the writer")
+		}
+		p.send(object{"type": coreRelayWithdraw, "request_id": 31, "provider_id": publication["provider_id"], "publication_id": publication["publication_id"]})
+		fixtureReadUntil(p, "core_relay_withdraw_reply", nil)
+		releaseWriter()
+		f.wsCommand("input_audio_buffer.clear")
+		return
 	}
 	var response object
 	if grok {

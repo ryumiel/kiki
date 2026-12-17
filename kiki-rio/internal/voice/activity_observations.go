@@ -13,7 +13,7 @@ const observationBudget = 8192
 
 const radioGuidance = "Use the utterance and conversation to identify the addressee. A recipient can be filled automatically. Neither it nor a single candidate proves user selection. If the addressee is unclear, ask the user. These facts cannot authorize transmission or change routing."
 
-func (c *publicationTurn) captureObservations(routing object) {
+func (c *publicationTurn) captureObservations(in *inputLease) {
 	r := c.core
 	if !c.registered || !c.contextAvailable || r == nil || r.definition.id != "dcs" || r.world == nil {
 		return
@@ -21,7 +21,12 @@ func (c *publicationTurn) captureObservations(routing object) {
 	// The service owner serializes this read with publication changes and
 	// Deltas. Only a string escapes into the queued provider turn.
 	view, _ := r.world.Read(0) // An unavailable cut has no observations.
-	if data := observationText(view, routing); data != "" {
+	// A TX index belongs to the capturing Integration's radio array.
+	// The selected simulator may stay on another peer after voice handoff.
+	if in.origin.coreRelay != r {
+		view.Definition.ChannelRoster = ""
+	}
+	if data := observationText(view, in.routing); data != "" {
 		c.instructions += data
 		c.observations = true
 	}

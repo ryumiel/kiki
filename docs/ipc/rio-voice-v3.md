@@ -1833,7 +1833,9 @@ Either client may include optional channel or recipient context in
 the input is aborted. Integration sends buffered fallback with
 `recipient_class`, the press-time `ptt_channel` and the resolved zero-based
 `radio_index`. The TX slot can differ from the physical array position.
-For Radio input only, add one to that index to select the roster target.
+For Radio input from the selected Core's own attachment, add one to that
+index to select the roster target. After a handoff to a different peer,
+keep the PTT hint and omit the roster. The index is local to its publisher.
 A class alone cannot identify the channel. When direct input or a provider
 reply is active, Rio rejects the fallback without interrupting either one.
 

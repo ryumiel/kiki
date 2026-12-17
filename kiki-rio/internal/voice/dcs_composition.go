@@ -27,7 +27,7 @@ func (s *voiceService) composeVoiceTurn(in *inputLease) *dcsTurn {
 	if in.origin.shared && in.clientTurn == nil {
 		if turn := s.publicationTurnForFlight(in.origin, in.sharedFlightStart); turn != nil {
 			if in.activityRevision == turn.catalog.revision {
-				turn.catalog.captureObservations(in.routing)
+				turn.catalog.captureObservations(in)
 			}
 			turn.missionVersion = op.dcsMissionVersion
 			turn.missionEpoch = op.dcsMissionEpoch

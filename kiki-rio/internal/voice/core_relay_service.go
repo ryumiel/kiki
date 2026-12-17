@@ -436,7 +436,7 @@ func (s *voiceService) retirePublishedReadSpeech(key coreRelayReadSpeech) {
 	if _, attached := s.peers[p]; !attached || s.operation == nil || key == (coreRelayReadSpeech{}) {
 		return
 	}
-	if d := p.playingDelivery(); s.generation.readSpeechMatches(p, key) || d != nil && d.coreRelaySpeech == key {
+	if d := p.playingDelivery(); s.generation.readSpeechMatches(p, key) || d.readSpeechMatches(key) {
 		s.withdrawDCSOutput(p)
 	}
 }
