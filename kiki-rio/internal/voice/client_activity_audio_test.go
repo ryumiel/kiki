@@ -222,13 +222,9 @@ func TestActivityModelAudioHistoryUsesConfirmedPlaybackOnMediaLoss(t *testing.T)
 			if test.interrupting {
 				s.operation.interrupt.current = &outputCorrection{origin: p, epoch: epoch, delivery: delivery,
 					report: test.report, previousPlayed: 432}
-				audio.awaitsFence = true
-				audio.stop()
-				select {
-				case <-audio.settled:
-					t.Fatal("generation stop settled tentative samples")
-				default:
-				}
+				// The failed write has returned before the stop is processed.
+				delivery.inFlightEnd = 0
+				delivery.settleActivityPlayback(test.report.samples, p.played)
 				s.dropInterruption(p, "")
 			} else {
 				s.retireActivityDelivery(p)

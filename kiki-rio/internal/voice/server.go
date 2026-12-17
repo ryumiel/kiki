@@ -192,8 +192,8 @@ type deliveryState struct {
 	itemVerified            bool
 	frames                  sync.Mutex
 	sent, inFlightEnd       int
-	pendingActivityPlayback int               // guarded by frames, consumed by the in-flight writer
-	dcsHistory              *dcsOutputHistory // service owner only
+	pendingActivityPlayback *activityPlaybackPosition // guarded by frames, consumed by the in-flight writer
+	dcsHistory              *dcsOutputHistory         // service owner only
 	coreRelaySpeech         coreRelayReadSpeech
 	relayProofs             *relayProofNode
 }
@@ -1687,9 +1687,9 @@ func writeAudio(conn net.Conn, epoch *deliveryEpoch, audio *deliveryPCM) error {
 			audio.state.sent = audio.state.inFlightEnd
 		}
 		audio.state.inFlightEnd = 0
-		if played := audio.state.pendingActivityPlayback; played > 0 {
-			audio.state.pendingActivityPlayback = 0
-			audio.state.activityOutput.modelAudio.finish(min(played, audio.state.sent))
+		if position := audio.state.pendingActivityPlayback; position != nil {
+			audio.state.pendingActivityPlayback = nil
+			audio.state.activityOutput.modelAudio.finish(position.confirmed(audio.state.sent))
 		}
 		audio.state.frames.Unlock()
 		if err != nil {
@@ -1804,21 +1804,39 @@ func (s *voiceService) retireActivityDelivery(p *voiceAttachment) {
 	if delivery.activityOutput != nil && delivery.activityOutput.media.epoch == p.epoch {
 		// The delivery can outlive its generation while awaiting playback.
 		s.stopActivityPlaybackTimer(op)
-		if output := delivery.activityOutput.modelAudio; output != nil {
-			// The peer can report playback after reading a frame but before
-			// Write returns. Retain that cursor on the original delivery until
-			// the writer records success or failure. Never wait on socket I/O here.
-			delivery.frames.Lock()
-			defer delivery.frames.Unlock()
-			if p.played > delivery.sent && delivery.inFlightEnd > delivery.sent {
-				output.awaitsFence = true
-				output.stop()
-				delivery.pendingActivityPlayback = p.played
-				return
-			}
-			output.finish(min(p.played, delivery.sent))
-		}
+		delivery.settleActivityPlayback(p.played, p.played)
 	}
+}
+
+type activityPlaybackPosition struct {
+	played, previous int
+}
+
+func (p activityPlaybackPosition) confirmed(sent int) int {
+	if p.played <= sent {
+		return p.played
+	}
+	return min(p.previous, sent)
+}
+
+// A stop can name a frame the receiver read before Write returned. Only
+// that writer can confirm the tentative position, even after the service
+// drops the correction or retires the operation.
+func (d *deliveryState) settleActivityPlayback(played, previous int) {
+	audio := d.activityOutput.modelAudio
+	if audio == nil {
+		return
+	}
+	position := activityPlaybackPosition{played, previous}
+	d.frames.Lock()
+	defer d.frames.Unlock()
+	audio.awaitsFence = true
+	if played > d.sent && d.inFlightEnd > d.sent {
+		audio.stop()
+		d.pendingActivityPlayback = &position
+		return
+	}
+	audio.finish(position.confirmed(d.sent))
 }
 
 func (d *deliveryState) confirmedPlayback(samples int) int {
@@ -2167,11 +2185,6 @@ func (s *voiceService) end() {
 	if op != nil {
 		if p := s.current; p != nil {
 			s.retireActivityDelivery(p)
-		}
-		if c := op.interrupt.current; c != nil {
-			if output := c.delivery.activityOutput; output != nil && output.modelAudio != nil {
-				output.modelAudio.finish(c.confirmedActivityHistoryPosition())
-			}
 		}
 		if p := s.current; p != nil && p.epoch != nil {
 			// Other attachments and earlier epochs have already been retired.

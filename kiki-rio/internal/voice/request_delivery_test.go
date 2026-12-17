@@ -1260,10 +1260,27 @@ func TestRequestActivityPlaybackRenewal(t *testing.T) {
 
 func TestRequestActivityInterruptedPosition(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		separate, fail bool
-		want           int
-	}{{"same writer", false, false, 432}, {"separate writer", true, false, 432}, {"failed media write", true, true, 240}} {
+		name                                string
+		separate, fail, explicit, drop, ptt bool
+		want                                int
+	}{
+		{name: "same writer", drop: true, want: 432},
+		{name: "separate writer", separate: true, drop: true, want: 432},
+		{name: "failed media write", separate: true, fail: true, drop: true, want: 240},
+		{name: "stop same writer", explicit: true, want: 432},
+		{name: "stop separate writer", separate: true, explicit: true, want: 432},
+		{name: "stop then readiness loss", separate: true, explicit: true, drop: true, want: 432},
+		{name: "stop then write failure", separate: true, fail: true, explicit: true, drop: true, want: 240},
+		{name: "stop unavailable", explicit: true},
+		{name: "stop unavailable separate", explicit: true, separate: true, drop: true},
+		{name: "PTT", explicit: true, ptt: true, want: 432},
+		{name: "stop same writer fails", explicit: true, fail: true, drop: true, want: 240},
+		{name: "PTT same writer fails", explicit: true, ptt: true, fail: true, drop: true, want: 240},
+		{name: "PTT separate", explicit: true, ptt: true, separate: true, want: 432},
+		{name: "PTT unavailable", explicit: true, ptt: true},
+		{name: "PTT unavailable separate", explicit: true, ptt: true, separate: true},
+		{name: "PTT failure", explicit: true, ptt: true, separate: true, fail: true, drop: true, want: 240},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 			defer cancel()
@@ -1335,18 +1352,56 @@ func TestRequestActivityInterruptedPosition(t *testing.T) {
 			}
 			awaitTestValue(t, ctx, entered)
 			p.revoke = func(ending bool) error { return s.revoke(p, ending) }
-			if err := p.handle(command{kind: "playback", data: object{"operation_id": p.id(), "output_id": float64(output), "played_samples": float64(432), "state": "playing"}}); err != nil {
+			if tc.explicit {
+				p.interrupt = func(c command) (bool, error) { return s.handleInterruption(p, c) }
+				p.mediaOwner = true
+				s.operation.provider = &realtimeProvider{}
+				p.played = 240
+				stop := object{"kind": "position_estimated", "output_id": float64(output), "played_samples": float64(432)}
+				if tc.want == 0 {
+					stop = object{"kind": "position_unavailable", "output_id": float64(output)}
+				}
+				c := command{kind: "playback", data: object{"operation_id": p.id(), "state": "aborted", "interruption": stop}}
+				if tc.ptt {
+					c = command{kind: "utterance_start", data: object{"operation_id": p.id(), "request_id": float64(13), "utterance_id": float64(1), "interruption": stop}}
+				}
+				if err := p.handle(c); err != nil {
+					t.Fatal(err)
+				}
+				if s.operation.interrupt.current == nil {
+					t.Fatal("stop not accepted")
+				}
+				s.syncClientActivityMedia()
+			} else if err := p.handle(command{kind: "playback", data: object{"operation_id": p.id(), "output_id": float64(output), "played_samples": float64(432), "state": "playing"}}); err != nil {
 				t.Fatal(err)
 			}
-			if err := p.handle(command{kind: "media_ready", data: object{"ready": false, "request_id": float64(12)}}); err != nil {
-				t.Fatal(err)
+			if tc.drop {
+				if err := p.handle(command{kind: "media_ready", data: object{"ready": false, "request_id": float64(12)}}); err != nil {
+					t.Fatal(err)
+				}
+				s.syncClientActivityMedia()
 			}
-			s.syncClientActivityMedia()
+			if tc.want > 0 {
+				select {
+				case <-audio.settled:
+					t.Fatal("settled before frame completion")
+				default:
+				}
+			}
+			close(release)
+			if tc.explicit && !tc.drop {
+				fence := awaitTestValue(t, ctx, s.events).(writerFence)
+				delete(s.fences, fence.epoch)
+				s.interruptionFenced(fence.epoch)
+				if !s.operation.interrupt.current.confirmed {
+					t.Fatal("unconfirmed correction")
+				}
+			}
 			close(p.out)
 			if tc.separate {
 				close(owner.out)
 			}
-			close(release)
+
 			if err := awaitTestValue(t, ctx, mediaDone); (err != nil) != tc.fail {
 				t.Fatal(err)
 			}
@@ -1355,12 +1410,33 @@ func TestRequestActivityInterruptedPosition(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if len(facts) != 2 {
+			if tc.fail && !tc.separate {
+				// A failed shared connection can settle history but cannot send facts.
+				select {
+				case <-audio.settled:
+				default:
+					t.Fatal("failed frame not settled")
+				}
+				if audio.samples != tc.want || len(facts) != 0 {
+					t.Fatal(audio.samples, len(facts))
+				}
+				return
+			}
+			wantFacts := 2
+			if tc.explicit && tc.drop {
+				wantFacts++
+			}
+			if len(facts) != wantFacts {
 				t.Fatal("interruption and media required", len(facts))
 			}
 			first, next := <-facts, <-facts
 			if first["event"] != "interrupted" || first["media_epoch"] != "7" || first["request_id"] != float64(11) || first["output_id"] != float64(output) || first["turn"] != "3" || first["operation_id"] != s.operation.state.id || first["conversation_id"] != s.shared.ID() || first["incarnation"] != "original" || next["event"] != "media" || next["media_epoch"] != "8" {
 				t.Fatal(first, next)
+			}
+			if wantFacts == 3 {
+				if last := <-facts; last["event"] != "media" || last["media_epoch"] != "9" || last["operation_id"] != nil {
+					t.Fatal(last)
+				}
 			}
 			select {
 			case <-audio.settled:
