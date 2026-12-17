@@ -38,6 +38,8 @@ type serviceConfig struct {
 	// request independently of repository setup and publication.
 	fixtureMemory             *memoryRegistry
 	feedbackCommit            func(feedbackJob, context.Context) object
+	memoryRequest             func(*memoryJob, context.Context, string, string) object
+	maintenanceRun            func(*maintenanceBatch) (string, string)
 	memoryLoaded              func(*memoryRegistry)
 	observeSelectedRelay      func(*attachedCoreRelay)
 	observeMemoryResult       func(name, status string)

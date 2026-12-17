@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"net"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"testing/synctest"
@@ -205,6 +207,38 @@ func admittedJob(t *testing.T, r *memoryRegistry, id string) *memoryJob {
 	return j
 }
 
+// Recovery and transfer tests start from the single red-bench guide in
+// freshPrimaryFixture. Only the initial search input is supplied. The patch
+// reads the actual base blob and mode and publishes to the real checkout.
+func initialGuideJob(t *testing.T, r *memoryRegistry, id string) *memoryJob {
+	t.Helper()
+	j := admittedJob(t, r, id)
+	if j.base == "" {
+		t.Fatal("missing initial commit")
+	}
+	j.lookup.reader = guideInputs{j.source: {revision: j.base, body: initialGuide}}
+	return j
+}
+
+// Only reuse the input before any transition, for the same registered
+// Primary and the revision witnessed by the earlier search.
+func priorGuideJob(t *testing.T, r *memoryRegistry, id string, prior *memoryTurn, doc guideInput) *memoryJob {
+	t.Helper()
+	j := admittedJob(t, r, id)
+	hit := prior.lookup.hits[0]
+	if hit.source != j.source || hit.Source != j.source.ID || hit.Path != "guide.md" || hit.Generation != j.source.generation || hit.Version != j.base {
+		t.Fatal("initial citation belongs to another registration or commit")
+	}
+	ref, ok := prior.lookup.refs[j.source]
+	if !ok || ref.source != j.source || !ref.valid() || ref.revision != j.base ||
+		ref.generation != j.generation || ref.repository != j.repository || !prior.scope.valid() {
+		t.Fatal("initial recovery generation or repository changed")
+	}
+	doc.revision = j.base
+	j.lookup.reader = guideInputs{j.source: doc}
+	return j
+}
+
 func requestSync(t *testing.T, r *memoryRegistry, action, want string) {
 	t.Helper()
 	if got := admittedJob(t, r, action).synchronize(t.Context(), `{"action":"`+action+`"}`); got != want {
@@ -217,8 +251,8 @@ func TestExplicitMemoryLocalTurn(t *testing.T) {
 	r, remote := changeFixture(t)
 	s := r.Sources[0]
 	memoryGit(t, s.Root, "remote", "remove", "origin")
-	prior := primarySearch(t, r, "red bench", 1)
-	if got := admittedJob(t, r, "correct").apply(t.Context(), correctNote); got != changeCommitted || prior.scope.valid() {
+	prior := priorSearch(t, r, "red bench", "guide.md", 1, guideInput{body: initialGuide})
+	if got := initialGuideJob(t, r, "correct").apply(t.Context(), correctNote); got != changeCommitted || prior.scope.valid() {
 		t.Fatal(got)
 	}
 	fresh := primarySearch(t, r, "blue bench", 1)
@@ -344,11 +378,12 @@ func TestExplicitMemoryEdit(t *testing.T) {
 func TestExplicitMemoryGuards(t *testing.T) {
 	parallelGitTest(t)
 	r, remote := changeFixture(t)
-	j := admittedJob(t, r, "1")
+	j := initialGuideJob(t, r, "1")
 	s := j.source
 	if got := j.apply(t.Context(), strings.Replace(correctNote, "red bench", "zebra", 1)); got != changeClarify {
 		t.Fatal(got)
 	}
+	j.lookup.reader = nil
 	memoryGit(t, s.Root, "commit", "--allow-empty", "-m", "external")
 	if got := j.apply(t.Context(), correctNote); got != changeHeld {
 		t.Fatal(got)
@@ -380,7 +415,7 @@ func TestExplicitMemoryGuards(t *testing.T) {
 func TestExplicitMemoryLostReply(t *testing.T) {
 	parallelGitTest(t)
 	r, remote := changeFixture(t)
-	j := admittedJob(t, r, "lost")
+	j := initialGuideJob(t, r, "lost")
 	j.source.primary.checkpoint = func(step string) {
 		if step == "committed" {
 			runtime.Goexit()
@@ -450,11 +485,11 @@ func TestMemoryEditAfterLookup(t *testing.T) {
 }
 
 func TestMemoryEditPartialAtDelivery(t *testing.T) {
-	parallelGitTest(t)
-	r, _ := changeFixture(t)
-	other := memoryStation(t, "other", "garden")
-	r = memoryFixture(t, r.Sources[0], other)
-	m := r.lookup("")
+	t.Parallel()
+	primary := stationFiles(t, "personal", "red bench")
+	primary.Kind, primary.Permission = "primary", "read_write"
+	r := decisionRegistry(t, primary, stationFiles(t, "other", "garden"))
+	m, _ := guideLookup(t, r, "", "red bench", "garden")
 	turn := memoryTurn{lookup: m, scope: &memoryScope{registry: r}, change: m.changeJob("op", "1"), intent: "forget"}
 	m.scope = turn.scope
 	result := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
@@ -542,19 +577,77 @@ func testChangeRealtime(t *testing.T, args, want string) {
 	runChangeRealtime(t, args, want, false)
 }
 
+func expectMemoryRequest(t *testing.T, c *serviceConfig, r *memoryRegistry, requests *atomic.Int32, toolName, expected, want string) {
+	t.Helper()
+	c.memoryRequest = func(job *memoryJob, ctx context.Context, name, raw string) object {
+		pin, ok := job.lookup.refs[job.source]
+		if requests.Add(1) != 1 || ctx.Err() != nil ||
+			!ok || !pin.valid() || job.source != r.Sources[0] || job.id == "" ||
+			job.base != pin.revision || job.repository != pin.repository || job.generation != pin.generation ||
+			name != toolName || raw != expected {
+			t.Errorf("unexpected memory request %q %q", name, raw)
+			return object{"status": changeHeld}
+		}
+		reply := object{"status": want}
+		if expected == recordFeedback {
+			reply["sync_status"] = "pushed"
+			if want == changeHeld {
+				reply["sync_status"] = "skipped"
+			}
+		}
+		return reply
+	}
+}
+
+// ExplicitMemoryEdit covers adding an ordinary note. For tests which
+// start from a local commit, prepare that history before opening the turn.
+func commitOrdinaryNote(t *testing.T, root, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(root, "memories"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	memoryWrite(t, filepath.Join(root, "memories", "ordinary.md"), text+"\n")
+	memoryGit(t, root, "add", "memories/ordinary.md")
+	memoryGit(t, root, "commit", "-qm", "Ordinary note")
+}
+
+// Use a real local commit ahead of a private origin when only the push
+// is under test. ExplicitMemorySync exercises publication before sync.
+func aheadFixture(t *testing.T) (*memoryRegistry, string, string) {
+	t.Helper()
+	primary, origin := changeRepositories(t)
+	base := memoryGit(t, origin, "rev-parse", "main")
+	commitOrdinaryNote(t, primary.Root, "Blue boat")
+	if memoryGit(t, primary.Root, "rev-parse", "HEAD") == base {
+		t.Fatal("missing local commit ahead of origin")
+	}
+	return memoryFixture(t, primary), origin, base
+}
+
 func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 	blockedEdit := want == "checkout_blocked"
 	deviceTime := !dcs && (args == recordFeedback || blockedEdit)
-	r, remote := changeFixture(t)
+	// ExplicitMemoryEdit covers stored text and history. Use real publication
+	// here for explicit sync and edits that revoke a live citation.
+	controlled := args == recordFeedback || args == addNote || args == correctNote || args == forgetNote || dcs && want == "pushed"
+	var r *memoryRegistry
+	var remote, syncOID string
+	if controlled {
+		r = maintenancePin(t).source.registry
+	} else if want == "pushed" {
+		primary, origin := changeRepositories(t)
+		commitOrdinaryNote(t, primary.Root, "Blue boat")
+		syncOID = memoryGit(t, primary.Root, "rev-parse", "HEAD")
+		r, remote = memoryFixture(t, primary), origin
+	} else {
+		r, remote = changeFixture(t)
+	}
 	toolName := "memory_change"
 	if want == "pushed" {
 		toolName = "memory_sync"
-		if got := admittedJob(t, r, "seed").apply(t.Context(), addNote); got != changeCommitted {
-			t.Fatal(got)
-		}
 	}
-	// Git subprocess completion drives the provider reply. The fixture's
-	// manual deadline channel stays under test control throughout the turn.
+	var requests atomic.Int32
+	expected := args
 	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
 		if dcs || deviceTime {
 			return &capabilityFixtureListener{Listener: ln}
@@ -562,6 +655,9 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 		return &sharedFixtureListener{Listener: ln}
 	}, nil, func(c *serviceConfig) {
 		c.fixtureMemory = r
+		if controlled {
+			expectMemoryRequest(t, c, r, &requests, toolName, expected, want)
+		}
 		if dcs {
 			c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
 				return coreRelayGrant{coreRef: fixtureCoreRef, name: "Fixture"}, e.device == ([16]byte{1})
@@ -629,9 +725,6 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 		f.provider(pilotFinal("pilot-1", request))
 	} else if want == changeHeld {
 		f.provider(pilotFinal("pilot-1", "What is two plus two? Record that units were missing and sync it."))
-	}
-	if want == changeHeld {
-		memoryGit(t, r.Sources[0].Root, "commit", "--allow-empty", "-m", "external")
 	}
 	lookup := args == "correct" || args == "forget"
 	if lookup {
@@ -789,7 +882,16 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 		}
 		remoteCount = "2"
 	}
+	if controlled {
+		if requests.Load() != 1 {
+			t.Fatal("expected exactly one memory request")
+		}
+		return
+	}
 	if want == "pushed" {
+		if memoryGit(t, remote, "rev-parse", "main") != syncOID || memoryGit(t, remote, "show", "main:memories/ordinary.md") != "Blue boat" {
+			t.Fatal("missing pushed note")
+		}
 		remoteCount = "2"
 	}
 	localCount := "2"
@@ -804,7 +906,7 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 func TestExplicitMemoryOfflineGrant(t *testing.T) {
 	parallelGitTest(t)
 	r, remote := changeFixture(t)
-	j := admittedJob(t, r, "offline")
+	j := initialGuideJob(t, r, "offline")
 	if err := os.Rename(remote, filepath.Join(t.TempDir(), "away")); err != nil {
 		t.Fatal(err)
 	}
@@ -854,7 +956,7 @@ func TestExplicitMemoryMovedDuringFetch(t *testing.T) {
 func TestExplicitMemoryRemoteConflict(t *testing.T) {
 	parallelGitTest(t)
 	r, remote := changeFixture(t)
-	j := admittedJob(t, r, "1")
+	j := initialGuideJob(t, r, "1")
 	other := t.TempDir()
 	memoryGit(t, other, "clone", remote, ".")
 	memoryWrite(t, filepath.Join(other, "guide.md"), "external")
@@ -929,21 +1031,21 @@ func TestExplicitMemoryRetarget(t *testing.T) {
 
 func TestExplicitMemoryOriginOnce(t *testing.T) {
 	parallelGitTest(t)
-	r, remote := changeFixture(t)
+	r, remote, before := aheadFixture(t)
 	s := r.Sources[0]
 	other := t.TempDir()
 	memoryGit(t, other, "clone", "--bare", remote, ".")
-	before := memoryGit(t, other, "rev-parse", "main")
+	if memoryGit(t, other, "rev-parse", "main") != before {
+		t.Fatal("unexpected initial destination")
+	}
 	// A named origin expands once. Reusing the result as an argument would
 	// send the update to a different repository with the same branch tip.
 	memoryGit(t, s.Root, "remote", "set-url", "origin", "fixture:memory")
 	memoryGit(t, s.Root, "config", "url."+remote+".insteadOf", "fixture:memory")
 	memoryGit(t, s.Root, "config", "url."+other+".insteadOf", remote)
-	if got := admittedJob(t, r, "origin").apply(t.Context(), addNote); got != changeCommitted {
-		t.Fatal(got)
-	}
+	tip := memoryGit(t, s.Root, "rev-parse", "HEAD")
 	requestSync(t, r, "push", "pushed")
-	if memoryGit(t, other, "rev-parse", "main") != before || memoryGit(t, remote, "rev-parse", "main") == before {
+	if memoryGit(t, other, "rev-parse", "main") != before || tip == before || memoryGit(t, remote, "rev-parse", "main") != tip {
 		t.Fatal("publication did not use configured origin")
 	}
 }
@@ -951,7 +1053,7 @@ func TestExplicitMemoryOriginOnce(t *testing.T) {
 func TestExplicitMemoryInterruptedWithdrawal(t *testing.T) {
 	parallelGitTest(t)
 	r, remote := changeFixture(t)
-	j := admittedJob(t, r, "interrupt")
+	j := initialGuideJob(t, r, "interrupt")
 	stopped := make(chan struct{})
 	j.source.primary.checkpoint = func(step string) {
 		if step == "marker-synced" {
@@ -1011,22 +1113,19 @@ func TestExplicitMemoryPrune(t *testing.T) {
 
 func TestExplicitMemoryDispatchDestination(t *testing.T) {
 	parallelGitTest(t)
-	r, origin := changeFixture(t)
-	j := admittedJob(t, r, "retarget")
+	r, origin, base := aheadFixture(t)
+	src := r.Sources[0]
 	other := t.TempDir()
 	memoryGit(t, other, "clone", "--bare", origin, ".")
-	if j.apply(t.Context(), addNote) != changeCommitted {
-		t.Fatal("local")
-	}
 	dispatched := false
-	j.source.primary.checkpoint = func(step string) {
+	src.primary.checkpoint = func(step string) {
 		if step == "dispatch" {
-			memoryGit(t, j.source.Root, "remote", "set-url", "origin", other)
+			memoryGit(t, src.Root, "remote", "set-url", "origin", other)
 			dispatched = true
 		}
 	}
 	requestSync(t, r, "push", "sync_failed")
-	if !dispatched || memoryGit(t, other, "rev-parse", "main") != j.base {
+	if !dispatched || memoryGit(t, other, "rev-parse", "main") != base || memoryGit(t, origin, "rev-parse", "main") != base {
 		t.Fatal("candidate reached retargeted destination")
 	}
 }
@@ -1037,7 +1136,7 @@ func TestExplicitMemoryInterruptedStage(t *testing.T) {
 		t.Run(step, func(t *testing.T) {
 			parallelGitTest(t)
 			r, remote := changeFixture(t)
-			j := admittedJob(t, r, "stage")
+			j := initialGuideJob(t, r, "stage")
 			reached := false
 			j.source.primary.checkpoint = func(at string) {
 				if at == step {
@@ -1064,7 +1163,7 @@ func TestExplicitMemoryInterruptedStage(t *testing.T) {
 }
 
 func TestExplicitMemoryReceiverPolicy(t *testing.T) {
-	r, remote := changeFixture(t)
+	r, remote, base := aheadFixture(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
@@ -1072,15 +1171,11 @@ func TestExplicitMemoryReceiverPolicy(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "pre-receive"), []byte("#!/bin/sh\ntouch receiver-checked\nexit 1\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	j := admittedJob(t, r, "receiver")
-	if j.apply(t.Context(), addNote) != changeCommitted {
-		t.Fatal("local")
-	}
 	requestSync(t, r, "push", "sync_failed")
 	if _, err := os.Stat(filepath.Join(remote, "receiver-checked")); err != nil {
 		t.Fatal(err)
 	}
-	if memoryGit(t, remote, "rev-parse", "main") != j.base {
+	if memoryGit(t, remote, "rev-parse", "main") != base {
 		t.Fatal("receiver rejected the change but main advanced")
 	}
 }
@@ -1140,14 +1235,14 @@ func TestExplicitMemoryDispatchTip(t *testing.T) {
 
 func TestExplicitMemoryCommittedMatches(t *testing.T) {
 	parallelGitTest(t)
-	r, origin := changeFixture(t)
-	root := r.Sources[0].Root
+	p, origin := changeRepositories(t)
+	root := p.Root
 	duplicate := filepath.Join(root, "duplicate.md")
 	memoryWrite(t, duplicate, "red bench")
 	memoryGit(t, root, "add", "duplicate.md")
 	memoryGit(t, root, "commit", "-m", "second match")
 	memoryGit(t, root, "push", "origin", "main")
-	requestSync(t, r, "sync", "up_to_date")
+	r := memoryFixture(t, p)
 	j := admittedJob(t, r, "duplicate")
 	if err := os.Remove(duplicate); err != nil {
 		t.Fatal(err)
@@ -1221,7 +1316,17 @@ func TestExplicitMemoryConversationTarget(t *testing.T) {
 			service := &voiceService{memory: r, operation: &voiceOperation{state: conversation{id: "operation"}}}
 			service.config.mode = "general"
 			prior := service.admitMemory(&inputLease{utterance: 1})
+			// Correct and forget exercise the actual partial search. For the
+			// stale and revoked cases only the pre-transition input is fixed.
+			var input guideInputs
+			if tc.name == "stale" || tc.name == "revoked" {
+				src := r.Sources[0]
+				input = guideInputs{src: {revision: base, body: "# Station\n\n## Lobby\nred bench\n",
+					extra: map[string]string{"broken.md": "\xff", "park.md": original}}}
+				prior.lookup.reader = input
+			}
 			result := prior.lookup.call(t.Context(), "memory_search", `{"query":"red bench"}`)
+			prior.lookup.reader = nil
 			if !prior.bindSources() || !prior.lookup.verifyReply(t.Context(), result) || result["partial"] != true {
 				t.Fatal(result)
 			}
@@ -1236,9 +1341,16 @@ func TestExplicitMemoryConversationTarget(t *testing.T) {
 			}
 			service.operation.generalMemory = prior.scope
 			job := service.admitMemory(&inputLease{utterance: 2}).change
-			if job == nil || job.apply(t.Context(), tc.args) != changeClarify {
+			if job == nil || job.base != base {
+				t.Fatal("missing original revision")
+			}
+			if input != nil {
+				job.lookup.reader = input
+			}
+			if job.apply(t.Context(), tc.args) != changeClarify {
 				t.Fatal("guessed from partial results")
 			}
+			job.lookup.reader = nil
 			withTarget := func(id string) string {
 				return strings.TrimSuffix(tc.args, "}") + `,"target":"` + id + `"}`
 			}
@@ -1269,22 +1381,73 @@ func TestExplicitMemoryConversationTarget(t *testing.T) {
 	}
 }
 
-func TestExplicitMemoryHeading(t *testing.T) {
-	parallelGitTest(t)
-	s, _ := changeRepositories(t)
-	root := s.Root
-	memoryWrite(t, filepath.Join(root, "park.md"), "# Park\nred bench\n")
-	memoryGit(t, root, "add", "park.md")
-	memoryGit(t, root, "commit", "-m", "duplicate")
-	memoryGit(t, root, "push", "origin", "main")
-	r := memoryFixture(t, s)
-	j := admittedJob(t, r, "heading")
-	if got := j.apply(t.Context(), correctNote); got != changeClarify {
-		t.Fatal(got)
+// Use the ordinary proposal decoder, line matcher and edit planner against
+// fixed text. ConversationTarget covers verified replies and publication.
+type editDocument struct{ path, body string }
+
+func planExcerpt(t *testing.T, raw string, limit int, cite bool, docs ...editDocument) (memoryPatch, error) {
+	t.Helper()
+	ref := maintenancePin(t)
+	s := ref.source
+	m := &memoryLookup{left: s.registry.Limits, sources: []*memorySource{s}}
+	if limit > 0 {
+		m.left.Hits = limit
 	}
-	got := j.apply(t.Context(), `{"action":"correct","original":"red bench","text":"green bench","heading":"Park"}`)
-	if got != changeCommitted || memoryGit(t, r.Sources[0].Root, "show", "main:park.md") != "# Park\ngreen bench" || memoryGit(t, r.Sources[0].Root, "diff", "--name-only", j.base, "main") != "park.md" {
-		t.Fatal(got)
+	j := memoryJob{source: s, base: ref.revision}
+	search := func(args string) object {
+		proposal, ok := m.proposal("memory_search", []byte(args))
+		if !ok || proposal.target != s.ID {
+			t.Fatalf("invalid search: %s", args)
+		}
+		remaining := m.left.Output - 48
+		for _, d := range docs {
+			if err := m.matchDocument(t.Context(), s, d.path, ref.revision, proposal.query, []byte(d.body), &remaining); err != nil {
+				if limit != 1 || len(m.hits) != 1 {
+					t.Fatal(err)
+				}
+				return object{"matches": m.hits, "partial": true}
+			}
+		}
+		if limit == 1 {
+			t.Fatal("expected a partial search")
+		}
+		return object{"matches": m.hits}
+	}
+	read := func(path string) ([]byte, string, error) {
+		for _, d := range docs {
+			if d.path == path {
+				return []byte(d.body), ref.revision, nil
+			}
+		}
+		t.Fatalf("unexpected document %s", path)
+		return nil, "", errMemory
+	}
+	if cite {
+		args, _ := json.Marshal(object{"source": s.ID, "query": "East gate"})
+		search(string(args))
+		if len(m.hits) != 2 || m.hits[0].Target == "" || m.hits[0].First != m.hits[0].Last {
+			t.Fatal(m.hits)
+		}
+		j.targets = &m.hits
+		raw = strings.TrimSuffix(raw, "}") + `,"target":"` + m.hits[0].Target + `"}`
+		search = func(string) object { t.Fatal("searched again after citation"); return nil }
+	}
+	e, ok := parseMemoryEdit(raw)
+	if !ok {
+		t.Fatal(raw)
+	}
+	return j.editPassage(e, search, read, func(string) (string, error) { return "100644", nil })
+}
+
+func TestExplicitMemoryHeading(t *testing.T) {
+	t.Parallel()
+	docs := []editDocument{{"guide.md", "# Station\nred bench\n"}, {"park.md", "# Park\nred bench\n"}}
+	if p, err := planExcerpt(t, correctNote, 0, false, docs...); err != errMemory || p.path != "" {
+		t.Fatal(p, err)
+	}
+	p, err := planExcerpt(t, `{"action":"correct","original":"red bench","text":"green bench","heading":"Park"}`, 0, false, docs...)
+	if err != nil || p.path != "park.md" || string(p.data) != "# Park\ngreen bench\n" {
+		t.Fatal(p, err)
 	}
 }
 
@@ -1292,7 +1455,8 @@ func TestExplicitMemoryRestoredRead(t *testing.T) {
 	parallelGitTest(t)
 	s, _ := changeRepositories(t)
 	root := s.Root
-	memoryWrite(t, filepath.Join(root, "guide.md"), "# Station\n## Lobby\nred bench\nred bench\n")
+	const guide = "# Station\n## Lobby\nred bench\nred bench\n"
+	memoryWrite(t, filepath.Join(root, "guide.md"), guide)
 	memoryGit(t, root, "commit", "-am", "two identical lines")
 	memoryGit(t, root, "push", "origin", "main")
 	r := memoryFixture(t, s)
@@ -1308,7 +1472,7 @@ func TestExplicitMemoryRestoredRead(t *testing.T) {
 	}
 	service := &voiceService{memory: r, config: serviceConfig{mode: "general"}}
 	service.shared.Open()
-	for i, scope := range []*memoryScope{primarySearch(t, r, "Station", 1).scope, turn.scope} {
+	for i, scope := range []*memoryScope{priorSearch(t, r, "Station", "guide.md", 1, guideInput{body: guide}).scope, turn.scope} {
 		service.recordExchange(object{"type": "transcript", "speaker": "rio", "text": "Lobby seating", "final": true}, scope, uint64(i+1))
 	}
 	op := &voiceOperation{sharedID: service.shared.ID(), origin: &voiceAttachment{attachment: &attachment{shared: true}}, state: conversation{id: "replacement"}}
@@ -1329,33 +1493,22 @@ func TestExplicitMemoryRestoredRead(t *testing.T) {
 }
 
 func TestExplicitMemoryMultiline(t *testing.T) {
-	parallelGitTest(t)
-	s, _ := changeRepositories(t)
-	root := s.Root
+	t.Parallel()
 	const note = "# Trip\nEast gate\nGreen pass\nEast gate\nBlue pass\nKeep this\n"
-	memoryWrite(t, filepath.Join(root, "guide.md"), note)
-	memoryGit(t, root, "commit", "-am", "passages with shared first line")
-	memoryGit(t, root, "push", "origin", "main")
-	r := memoryFixture(t, s)
-	j := admittedJob(t, r, "multiline")
 	const args = `{"action":"forget","original":"East gate\nBlue pass","text":"","heading":"Trip"}`
-	if got := j.apply(t.Context(), args); got != changeCommitted || memoryGit(t, r.Sources[0].Root, "show", "main:guide.md") != "# Trip\nEast gate\nGreen pass\n\nKeep this" {
-		t.Fatal(got)
+	p, err := planExcerpt(t, args, 0, false, editDocument{"guide.md", note})
+	if err != nil || p.path != "guide.md" || string(p.data) != "# Trip\nEast gate\nGreen pass\n\nKeep this\n" {
+		t.Fatal(p, err)
 	}
 }
 
 func TestExplicitMemorySingleLineSpace(t *testing.T) {
-	parallelGitTest(t)
-	s, _ := changeRepositories(t)
-	root := s.Root
-	memoryWrite(t, filepath.Join(root, "guide.md"), "# Trip\nEast gate opens\nEast gateway stays closed\n")
-	memoryGit(t, root, "commit", "-am", "similar single lines")
-	memoryGit(t, root, "push", "origin", "main")
-	r := memoryFixture(t, s)
-	j := admittedJob(t, r, "single-line")
+	t.Parallel()
+	const note = "# Trip\nEast gate opens\nEast gateway stays closed\n"
 	const args = `{"action":"correct","original":"East gate ","text":"West gate "}`
-	if got := j.apply(t.Context(), args); got != changeCommitted || memoryGit(t, root, "show", "main:guide.md") != "# Trip\nWest gate opens\nEast gateway stays closed" {
-		t.Fatal(got)
+	p, err := planExcerpt(t, args, 0, false, editDocument{"guide.md", note})
+	if err != nil || p.path != "guide.md" || string(p.data) != "# Trip\nWest gate opens\nEast gateway stays closed\n" {
+		t.Fatal(p, err)
 	}
 }
 
@@ -1370,35 +1523,22 @@ func TestExplicitMemoryIndentedMultiline(t *testing.T) {
 		{"cited", "  East gate\n  Red pass"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			parallelGitTest(t)
-			s, _ := changeRepositories(t)
-			root := s.Root
+			t.Parallel()
 			note := "# Trip\n- Checklist\n" + original + "\n- Other\n" + tc.other + "\nKeep this\n"
-			memoryWrite(t, filepath.Join(root, "guide.md"), note)
-			memoryGit(t, root, "commit", "-am", "indented checklist")
-			memoryGit(t, root, "push", "origin", "main")
-			r := memoryFixture(t, s)
-			j := admittedJob(t, r, tc.name)
-			request := args
-			switch tc.name {
-			case "partial":
-				j.lookup.left.Hits = 1
-			case "cited":
-				// A citation for just the first line cannot authorize the next.
-				hits := primarySearch(t, r, "East gate", 2).lookup.hits
-				j.targets = &hits
-				request = strings.TrimSuffix(args, "}") + `,"target":"` + hits[0].Target + `"}`
+			limit := 0
+			if tc.name == "partial" {
+				limit = 1
 			}
-			got := j.apply(t.Context(), request)
+			p, err := planExcerpt(t, args, limit, tc.name == "cited", editDocument{"guide.md", note})
 			if tc.name != "unique" {
-				if got != changeClarify || memoryGit(t, root, "rev-parse", "main") != j.base {
-					t.Fatalf("expected clarification without a commit, got %s", got)
+				if err != errMemory || p.path != "" {
+					t.Fatalf("expected no patch: %+v %v", p, err)
 				}
 				return
 			}
 			want := strings.Replace(note, original, "  West gate\n  Green pass", 1)
-			if got != changeCommitted || memoryGit(t, root, "show", "main:guide.md") != strings.TrimSpace(want) {
-				t.Fatalf("expected only the indented passage to change, got %s", got)
+			if err != nil || p.path != "guide.md" || string(p.data) != want {
+				t.Fatalf("unexpected patch %q: %v", p.data, err)
 			}
 		})
 	}
@@ -1492,7 +1632,7 @@ func TestMemoryWithdrawalStartupBindings(t *testing.T) {
 			}
 			name := memoryConfig(t, p, ref)
 			r := sourceSnapshot(t, name)
-			if got := admittedJob(t, r, "forget").apply(t.Context(), forgetNote); got != "committed_reconciliation_pending" {
+			if got := initialGuideJob(t, r, "forget").apply(t.Context(), forgetNote); got != "committed_reconciliation_pending" {
 				t.Fatal(got)
 			}
 			if mode == "disabled" {
@@ -1564,7 +1704,7 @@ func TestMemoryWithdrawalAcrossBranches(t *testing.T) {
 			if variant == "clean" {
 				git("rm", "guide.md")
 			}
-			memoryWrite(t, filepath.Join(p.Root, "park.md"), "park")
+			memoryWrite(t, filepath.Join(p.Root, "park.md"), "park bench")
 			git("add", "park.md")
 			git("commit", "-qm", "park")
 			pinned := git("rev-parse", "HEAD")
@@ -1587,15 +1727,17 @@ func TestMemoryWithdrawalAcrossBranches(t *testing.T) {
 			if variant == "alias" {
 				want = "committed_reconciliation_pending"
 			}
-			if got := admittedJob(t, r, "forget").apply(t.Context(), forgetNote); got != want {
+			if got := initialGuideJob(t, r, "forget").apply(t.Context(), forgetNote); got != want {
 				t.Fatalf("got %s want %s", got, want)
 			}
 			check := func() {
 				t.Helper()
-				if lookup("park", 1).hits[0].Version != pinned || r.Sources[1].Permission != "read_only" {
+				// The common token must match exactly the independent path.
+				// A visible original or alias would add a second result.
+				hit := lookup("bench", 1).hits[0]
+				if hit.source != r.Sources[1] || hit.Path != "park.md" || hit.Version != pinned || r.Sources[1].Permission != "read_only" {
 					t.Fatal("registration changed")
 				}
-				lookup("bench", 0)
 				if old.call(t.Context(), "memory_read", `{"match":1}`)["text"] != nil {
 					t.Fatal("prior handle revived")
 				}
@@ -1607,32 +1749,47 @@ func TestMemoryWithdrawalAcrossBranches(t *testing.T) {
 				t.Fatal("unexpected recovery state")
 			}
 			git("switch", "-q", "reference")
-			memoryWrite(t, filepath.Join(p.Root, "guide.md"), "fresh")
+			memoryWrite(t, filepath.Join(p.Root, "guide.md"), "fresh bench")
 			git("add", "guide.md")
 			git("commit", "-qm", "independent evidence")
+			advanced := git("rev-parse", "HEAD")
 			git("switch", "-q", "main")
 			check()
 			r = sourceSnapshot(t, name)
 			if !r.Sources[0].unblocked() {
 				t.Fatal("recovery did not finish")
 			}
-			lookup("park", 1)
-			lookup("bench", 0)
-			lookup("fresh", 1)
+			// Both paths must now be visible at the new tip. Read the new
+			// guide through its own match so an old alias cannot stand in for it.
+			m := lookup("bench", 2)
+			park, fresh := m.hits[0], m.hits[1]
+			if park.Path != "park.md" {
+				park, fresh = fresh, park
+			}
+			read := m.call(t.Context(), "memory_read", fmt.Sprintf(`{"match":%d}`, fresh.Match))
+			if !m.verifyReply(t.Context(), read) || read["text"] != "fresh bench" || read["citation"] == nil {
+				t.Fatal(read)
+			}
+			if park.Path != "park.md" || fresh.Path != "guide.md" || park.source != r.Sources[1] || fresh.source != r.Sources[1] || park.Version != advanced || fresh.Version != advanced || r.Sources[1].Permission != "read_only" {
+				t.Fatal(park, fresh)
+			}
+			lookup("red bench", 0)
 		})
 	}
 }
 
 func TestExplicitMemoryIndependentAfterCorrection(t *testing.T) {
 	parallelGitTest(t)
-	r, _ := changeFixture(t)
-	root := r.Sources[0].Root
+	p, _ := changeRepositories(t)
+	root := p.Root
 	// An identical blob keeps the suppression marker active after correction.
 	memoryWrite(t, filepath.Join(root, "copy.txt"), memoryGit(t, root, "show", "main:guide.md")+"\n")
 	memoryGit(t, root, "add", "copy.txt")
 	memoryGit(t, root, "commit", "-m", "same blob")
-	requestSync(t, r, "sync", "pushed")
+	memoryGit(t, root, "push", "origin", "main")
+	r := memoryFixture(t, p)
 	j := admittedJob(t, r, "correct")
+	j.lookup.reader = guideInputs{j.source: {revision: j.base, body: initialGuide, extra: map[string]string{"copy.txt": initialGuide}}}
 	if got := j.apply(t.Context(), correctNote); got != "committed_reconciliation_pending" {
 		t.Fatal(got)
 	}
@@ -1687,7 +1844,7 @@ func TestExplicitMemoryAdoptExternalTip(t *testing.T) {
 	parallelGitTest(t)
 	r, remote := changeFixture(t)
 	s := r.Sources[0]
-	before := primarySearch(t, r, "bench", 1)
+	before := initialGuideScope(t, r)
 	memoryWrite(t, filepath.Join(s.Root, "guide.md"), "external change")
 	memoryGit(t, s.Root, "commit", "-qam", "external")
 	memoryGit(t, s.Root, "push", "origin", "main")

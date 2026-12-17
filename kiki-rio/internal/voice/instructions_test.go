@@ -150,18 +150,22 @@ func TestInstructionsRevokeGeneral(t *testing.T) {
 }
 
 func TestInstructionsLookup(t *testing.T) {
-	parallelGitTest(t)
+	t.Parallel()
 	ctx := t.Context()
-	src := memoryStation(t, "station", "private-phrase")
-	memoryWrite(t, filepath.Join(src.Root, "lesson.md"), "lesson phrase")
-	memoryGit(t, src.Root, "add", "lesson.md")
-	memoryGit(t, src.Root, "commit", "-qm", "lesson")
+	src := stationFiles(t, "station", "private-phrase")
 	alias := copyInstructionSource(src)
 	alias.ID = "ordinary"
-	grantInstructions(t, src, "", guideRef)
-	r := memoryFixture(t, src, &alias)
-	r.Limits.Millis = 60000
-	m := r.lookup("")
+	r := decisionRegistry(t, src, &alias)
+	grantInstructions(t, r.Sources[0], "", guideRef)
+	lookup := func() *memoryLookup {
+		m, inputs := guideLookup(t, r, "", "private-phrase", "private-phrase")
+		for source, g := range inputs {
+			g.extra = map[string]string{"lesson.md": "lesson phrase"}
+			inputs[source] = g
+		}
+		return m
+	}
+	m := lookup()
 	m.scope = &memoryScope{registry: r}
 	result := m.call(ctx, "memory_search", `{"source":"station","query":"phrase"}`)
 	if !m.verifyReply(ctx, result) || len(m.hits) != 2 {
@@ -179,9 +183,10 @@ func TestInstructionsLookup(t *testing.T) {
 	}
 	check := func(n int) {
 		t.Helper()
-		out := r.lookup("").call(ctx, "memory_search", `{"query":"phrase"}`)
+		q := lookup()
+		out := q.call(ctx, "memory_search", `{"query":"phrase"}`)
 		hits, _ := out["matches"].([]memoryHit)
-		if len(hits) != n {
+		if !q.verifyReply(ctx, out) || out["partial"] == true || len(hits) != n {
 			t.Fatal(out)
 		}
 		for _, h := range hits {
@@ -249,7 +254,11 @@ func TestInstructionsRestart(t *testing.T) {
 				if r.Sources[0].excluded(guideRef.Path) != excluded || r.Sources[1].excluded(guideRef.Path) {
 					t.Fatal("wrong registration exclusion", excluded)
 				}
-				out := r.lookup(activity).call(ctx, "memory_search", `{"query":"marker"}`)
+				// Restart and authorization are real. Both registrations expose
+				// the same input to the ordinary search exclusion policy.
+				const body = "secret-body-marker"
+				lookup, _ := guideLookup(t, r, activity, body, body)
+				out := lookup.call(ctx, "memory_search", `{"query":"marker"}`)
 				hits, _ := out["matches"].([]memoryHit)
 				if excluded && (len(hits) != 1 || hits[0].source.ID != "ordinary") || !excluded && len(hits) != 2 {
 					t.Fatal(out)

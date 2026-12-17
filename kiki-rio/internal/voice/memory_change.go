@@ -100,7 +100,7 @@ type memoryPatch struct {
 
 // A citation is a selector, never authority. Unknown or stale IDs must not
 // fall back to a different match for the same words.
-func (j *memoryJob) passage(ctx context.Context, e memoryEdit) (memoryHit, error) {
+func (j *memoryJob) passage(e memoryEdit, search func(string) object, read func(string) ([]byte, string, error)) (memoryHit, error) {
 	if e.Target != "" {
 		if j.targets != nil {
 			for _, h := range *j.targets {
@@ -119,8 +119,8 @@ func (j *memoryJob) passage(ctx context.Context, e memoryEdit) (memoryHit, error
 		query = strings.TrimSpace(query)
 	}
 	args, _ := json.Marshal(object{"source": j.source.ID, "query": query})
-	result := j.lookup.call(ctx, "memory_search", string(args))
-	if !j.lookup.verifyReply(ctx, result) || result["partial"] == true {
+	result := search(string(args))
+	if result["partial"] == true {
 		return memoryHit{}, errMemory
 	}
 	hits, _ := result["matches"].([]memoryHit)
@@ -136,7 +136,7 @@ func (j *memoryJob) passage(ctx context.Context, e memoryEdit) (memoryHit, error
 		// starting lines. Compare the entire literal before counting a hit.
 		if span > 0 {
 			if h.Path != path {
-				data, version, err := j.source.document(ctx, h.Path, j.base, j.source.registry.Limits.Scan)
+				data, version, err := read(h.Path)
 				if err != nil || version != h.Version {
 					return memoryHit{}, errMemory
 				}
@@ -177,11 +177,33 @@ func (j *memoryJob) patch(ctx context.Context, e memoryEdit) (memoryPatch, error
 	if j.base == "" {
 		return p, errMemory
 	}
-	h, err := j.passage(ctx, e)
+	search := func(args string) object {
+		result := j.lookup.call(ctx, "memory_search", args)
+		if !j.lookup.verifyReply(ctx, result) {
+			return object{"partial": true}
+		}
+		return result
+	}
+	read := func(path string) ([]byte, string, error) {
+		return s.document(ctx, path, j.base, s.registry.Limits.Scan)
+	}
+	mode := func(path string) (string, error) {
+		entry, err := s.git(ctx, 32768, "ls-tree", "-z", j.base, "--", path)
+		if err != nil || len(entry) < 7 {
+			return "", errMemory
+		}
+		return string(entry[:6]), nil
+	}
+	return j.editPassage(e, search, read, mode)
+}
+
+func (j *memoryJob) editPassage(e memoryEdit, search func(string) object, read func(string) ([]byte, string, error), mode func(string) (string, error)) (memoryPatch, error) {
+	var p memoryPatch
+	h, err := j.passage(e, search, read)
 	if err != nil {
 		return p, err
 	}
-	data, version, err := s.document(ctx, h.Path, j.base, s.registry.Limits.Scan)
+	data, version, err := read(h.Path)
 	if err != nil || version != h.Version || !utf8.Valid(data) {
 		return p, errMemory
 	}
@@ -195,8 +217,8 @@ func (j *memoryJob) patch(ctx context.Context, e memoryEdit) (memoryPatch, error
 	if at < 0 || bytes.Contains(passage[at+1:], old) {
 		return p, errMemory
 	}
-	entry, err := s.git(ctx, 32768, "ls-tree", "-z", j.base, "--", h.Path)
-	if err != nil || len(entry) < 7 {
+	fileMode, err := mode(h.Path)
+	if err != nil {
 		return p, errMemory
 	}
 	lines[h.First-1] = bytes.Replace(passage, old, []byte(e.Text), 1)
@@ -205,7 +227,7 @@ func (j *memoryJob) patch(ctx context.Context, e memoryEdit) (memoryPatch, error
 	if e.Action == "forget" && len(bytes.TrimSpace(bytes.TrimPrefix(data, []byte(feedbackHeader)))) == 0 {
 		data = nil
 	}
-	return memoryPatch{h.Path, string(entry[:6]), data}, nil
+	return memoryPatch{h.Path, fileMode, data}, nil
 }
 
 func (j *memoryJob) live(ctx context.Context) bool {

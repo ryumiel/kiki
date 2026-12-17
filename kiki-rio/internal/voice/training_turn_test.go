@@ -1,9 +1,11 @@
 package voice
 
 import (
+	"context"
 	"os"
-	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,7 +150,7 @@ func (f *trainingFixture) checkLesson(t *testing.T, want int) {
 }
 
 func TestTrainingMemory(t *testing.T) {
-	parallelGitTest(t)
+	t.Parallel()
 	const request = "단위가 빠졌어. 피드백으로 기록하고 동기화해 줘."
 	for _, tc := range []struct {
 		name, final, answer, request string
@@ -161,13 +163,24 @@ func TestTrainingMemory(t *testing.T) {
 		{"ambiguous", "Record that answer", "", "", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var f *trainingFixture
-			if tc.request == "" {
-				f = trainingWithPin(t)
-			} else {
-				f = newTrainingFixture(t)
+			f := trainingWithPin(t)
+			ref := primaryReference(f.pins)
+			var requests atomic.Int32
+			// Exercise dispatch, retry and lesson progression. RecordAndSyncPrimary
+			// checks the actual stored feedback and remote history.
+			f.config.memoryRequest = func(job *memoryJob, ctx context.Context, name, raw string) object {
+				n := requests.Add(1)
+				if ctx.Err() != nil || tc.request == "" || name != "memory_change" || raw != recordFeedback ||
+					job.lookup.scope == nil || job.lookup.scope.activity != LegacyTrainingActivity ||
+					job.source != ref.source || job.base != ref.revision || job.repository != ref.repository ||
+					job.generation != ref.generation || job.id != memoryDigest("explicit-memory", "job", strconv.Itoa(1+int(n))) {
+					t.Errorf("unexpected training dispatch %d %s %s", n, name, raw)
+				}
+				if tc.fail && n == 1 {
+					return object{"status": "checkout_blocked", "sync_status": "skipped"}
+				}
+				return object{"status": changeCommitted, "sync_status": "pushed"}
 			}
-			root := f.memory.Sources[0].Root
 			turn := f.begin(t, tc.final)
 			split := trainingSplit{answer: tc.answer, request: tc.request, clarify: tc.ask}
 			want := 0
@@ -177,10 +190,6 @@ func TestTrainingMemory(t *testing.T) {
 			if tc.request != "" {
 				split.call = &calls.Call{Name: "memory_change", Arguments: recordFeedback}
 			}
-			guide := filepath.Join(root, "guide.md")
-			if tc.fail {
-				memoryWrite(t, guide, "operator edit")
-			}
 			if f.resolve(t, turn, split) != tc.ask {
 				t.Fatal("clarification")
 			}
@@ -189,10 +198,10 @@ func TestTrainingMemory(t *testing.T) {
 			if tc.request != "" {
 				result := f.result(t)
 				if tc.fail {
-					if result["status"] != "checkout_blocked" || result["sync_status"] != "skipped" || memoryGit(t, root, "rev-list", "--count", "main") != "1" {
+					if result["status"] != "checkout_blocked" || result["sync_status"] != "skipped" || requests.Load() != 1 {
 						t.Fatal(result)
 					}
-					memoryGit(t, root, "restore", "guide.md")
+
 					retry := f.begin(t, request)
 					if f.resolve(t, retry, trainingSplit{request: request, call: &calls.Call{Name: "memory_change", Arguments: recordFeedback}}) {
 						t.Fatal("retry")
@@ -203,15 +212,15 @@ func TestTrainingMemory(t *testing.T) {
 					t.Fatal(result)
 				}
 
-				path := "memories/" + f.generation.memory.change.id + ".md"
-				if got := memoryGit(t, f.remote, "show", "main:"+path); got != strings.TrimSpace(feedbackHeader+"단위가 빠졌어") {
-					t.Fatal(got)
+				expected := int32(1)
+				if tc.fail {
+					expected++
 				}
-			} else if f.generation.memory.calls != 0 {
+				if requests.Load() != expected {
+					t.Fatal("unexpected save count", requests.Load())
+				}
+			} else if f.generation.memory.calls != 0 || requests.Load() != 0 {
 				t.Fatal("unexpected Memory call")
-			}
-			if tc.request != "" && (memoryGit(t, root, "rev-list", "--count", "main") != "2" || memoryGit(t, f.remote, "rev-list", "--count", "main") != "2") {
-				t.Fatal("save or sync count")
 			}
 			f.checkLesson(t, want)
 			j := f.router.job

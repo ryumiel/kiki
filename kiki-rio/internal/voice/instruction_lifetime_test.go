@@ -163,6 +163,25 @@ func TestInstructionsQuietWithdrawal(t *testing.T) {
 	}
 }
 
+// The following retirement tests never transmit the guide. Keep a live
+// grant and pin so Retire invalidates the admitted version before cleanup.
+func retirementGuide(t *testing.T, activity string) (*memoryRegistry, *instructionSet) {
+	t.Helper()
+	src := stationFiles(t, guideRef.Source, "DCS")
+	src.Activity = activity
+	r := decisionRegistry(t, src)
+	grantInstructions(t, r.Sources[0], activity, guideRef)
+	if activity == "" {
+		r.GeneralInstructions = []instructionRef{guideRef}
+	}
+	m, _ := guideLookup(t, r, activity, "DCS")
+	set := &instructionSet{activity: activity, refs: []instructionRef{guideRef}, pins: m.refs, text: map[string]string{guideRef.Role: "DCS"}}
+	if !set.valid() || !r.permitsVersion(set) {
+		t.Fatal("missing instruction grant")
+	}
+	return r, set
+}
+
 func TestInstructionsRejectedInputCleanup(t *testing.T) {
 	for _, activity := range []string{"", "dcs"} {
 		t.Run("activity-"+activity, func(t *testing.T) {
@@ -179,10 +198,8 @@ func TestInstructionsRejectedInputCleanup(t *testing.T) {
 				in.activityRevision = s.activities.selection.Revision
 				s.guidance = &instructionSet{activity: "dcs"}
 			} else {
-				src := memoryStation(t, "station", "guide")
-				grantInstructions(t, src, "", guideRef)
-				s.memory = memoryFixture(t, src)
-				s.memory.GeneralInstructions = []instructionRef{guideRef}
+				s.memory, s.generalVersion = retirementGuide(t, "")
+				s.generalAdmitted = true
 				if !s.ensureGeneralInstructions() {
 					t.Fatal("initial admission")
 				}
@@ -354,13 +371,7 @@ func TestInstructionsRestoreAcrossRenewal(t *testing.T) {
 }
 
 func TestInstructionsTerminalDuringRegistryChange(t *testing.T) {
-	src := memoryStation(t, "station", "DCS")
-	grantInstructions(t, src, "dcs", guideRef)
-	r := memoryFixture(t, src)
-	set, err := r.loadInstructions(t.Context(), "dcs", []instructionRef{guideRef})
-	if err != nil {
-		t.Fatal(err)
-	}
+	r, set := retirementGuide(t, "dcs")
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	client, remote := instructionSocket(t, ctx)
@@ -380,21 +391,16 @@ func TestInstructionsTerminalDuringRegistryChange(t *testing.T) {
 }
 
 func TestInstructionsQueuedTerminalBeforeReuse(t *testing.T) {
+	guide := admitNoticeGuide(t, "dcs")
 	for _, order := range []string{"queued_terminal", "late_created", "late_rejection"} {
-		t.Run(order, func(t *testing.T) { checkQueuedTerminal(t, order) })
+		t.Run(order, func(t *testing.T) { checkQueuedTerminal(t, guide, order) })
 	}
 }
 
-func checkQueuedTerminal(t *testing.T, order string) {
-	src := memoryStation(t, "station", "DCS")
-	grantInstructions(t, src, "dcs", guideRef)
-	r := memoryFixture(t, src)
+func checkQueuedTerminal(t *testing.T, guide noticeGuide, order string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	set, err := r.loadInstructions(ctx, "dcs", []instructionRef{guideRef})
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, r, set := guide.registration(t, ctx)
 	client, remote := instructionSocket(t, ctx)
 	p := &realtimeProvider{conn: client}
 	scope := &memoryScope{registry: r, guidance: set, activity: "dcs"}
@@ -518,6 +524,12 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Reuse the immutable admission only while the registration is unchanged.
+	// Each provider owns its own retirement flag and verifies the pin on write.
+	admitted, err := r.loadInstructions(t.Context(), "", r.GeneralInstructions)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"memory_search", "late_answer", "timer_first", "withdraw_first", "grok_timer", "grok_delayed_ack", "grok_ack_reload", "grok_cancel", "grok_function", "grok_unscoped"} {
 		late := name != "memory_search"
 		withTimer := late && name != "late_answer"
@@ -562,6 +574,12 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 			defer func() { cancel(); s.workers.Wait() }()
 			s.shared.Open()
 			op.sharedID = s.shared.ID()
+			if name != "grok_ack_reload" {
+				s.generalVersion, s.generalAdmitted = admitted.delivery(), true
+				if !r.permitsVersion(s.generalVersion) {
+					t.Fatal("lost General admission")
+				}
+			}
 			if !s.ensureGeneralInstructions() {
 				t.Fatal("admission")
 			}
@@ -864,20 +882,19 @@ func TestInstructionsGrokFollowupDuringReload(t *testing.T) {
 }
 
 func TestInstructionsInputErrorDuringRefresh(t *testing.T) {
+	guide := admitNoticeGuide(t, "")
 	for _, order := range []string{"stable", "replacing", "installed", "ack"} {
 		t.Run(order, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			src := memoryStation(t, "station", "guide")
-			grantInstructions(t, src, "", guideRef)
-			r := memoryFixture(t, src)
-			r.GeneralInstructions = []instructionRef{guideRef}
+			src, r, set := guide.registration(t, ctx)
 			client, remote := instructionSocket(t, ctx)
 			p := &realtimeProvider{conn: client, grok: true}
 			op := &voiceOperation{ctx: ctx, cancel: cancel, provider: p, writes: make(chan providerAction, 2)}
 			peer := &voiceAttachment{attachment: &attachment{shared: true, ready: true}}
 			d := &providerDispatch{}
 			s := &voiceService{ctx: ctx, events: make(chan any, 4), operation: op, config: serviceConfig{mode: "general"}, memory: r}
+			s.generalVersion, s.generalAdmitted = set, true
 			if !s.ensureGeneralInstructions() {
 				t.Fatal("admission")
 			}
@@ -1006,17 +1023,12 @@ func TestInstructionsGrokRequestRejection(t *testing.T) {
 }
 
 func TestInstructionsConditionDuringReload(t *testing.T) {
+	guide := admitNoticeGuide(t, "dcs")
 	for _, order := range []string{"reload", "started", "retired", "full"} {
 		t.Run(order, func(t *testing.T) {
 			s, p, relay := conditionFixture(t)
-			src := memoryStation(t, "station", "DCS")
-			grantInstructions(t, src, "dcs", guideRef)
-			s.memory = memoryFixture(t, src)
-			var err error
-			s.guidance, err = s.memory.loadInstructions(t.Context(), "dcs", []instructionRef{guideRef})
-			if err != nil {
-				t.Fatal(err)
-			}
+			src, r, set := guide.registration(t, t.Context())
+			s.memory, s.guidance = r, set
 			op := s.operation
 			p.ready = true
 			p.epoch = &deliveryEpoch{}
@@ -1118,15 +1130,76 @@ func TestInstructionsConditionDuringReload(t *testing.T) {
 	}
 }
 
+// Only the checkout and the original admission are shared. Every ordering
+// case rewrites a private registration and retires its own delivery.
+type noticeGuide struct {
+	registry *memoryRegistry
+	admitted *instructionSet
+}
+
+func admitNoticeGuide(t *testing.T, activity string) noticeGuide {
+	t.Helper()
+	src := memoryStation(t, guideRef.Source, "DCS")
+	grantInstructions(t, src, activity, guideRef)
+	r := memoryFixture(t, src)
+	set, err := r.loadInstructions(t.Context(), activity, []instructionRef{guideRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return noticeGuide{r, set}
+}
+
+func (g noticeGuide) registration(t *testing.T, ctx context.Context) (*memorySource, *memoryRegistry, *instructionSet) {
+	t.Helper()
+	// Only the read-only checkout belongs to the parent. Read the child's
+	// registration back so Active observes that file, not the parent's.
+	original := g.registry.Sources[0]
+	src := copyInstructionSource(original)
+	r, err := readRegistrations(memoryConfig(t, &src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := r.Sources[0]
+	if ctx.Err() != nil || child.Kind != "git" || child.Writable(false) || child.Permission != original.Permission ||
+		!child.Active() || !original.Active() || child.Root != original.Root || child.Activity != original.Activity ||
+		!child.AllowInstructions || !slices.Equal(child.InstructionTargets, original.InstructionTargets) {
+		t.Fatal("unexpected guide registration")
+	}
+	bound := *original
+	bound.SourceRef, bound.registry, bound.generation = child.SourceRef, r, newConversationID()
+	if !bound.rootBound() || !bound.checkoutBound() || bound.previousBinding(g.registry) != original.baseline {
+		t.Fatal("changed guide checkout")
+	}
+	r.Sources[0] = &bound
+	if err := r.restoreDesignations(); err != nil {
+		t.Fatal(err)
+	}
+	if src.Activity == "" {
+		r.GeneralInstructions = []instructionRef{guideRef}
+	}
+	set := (&voiceService{memory: r}).rebindInstructions(g.admitted)
+	if set == nil || len(set.pins) != 1 || !r.permitsVersion(set) {
+		t.Fatal("lost registered guide")
+	}
+	return &src, r, set
+}
+
 func TestInstructionsRealTimerDuringReload(t *testing.T) {
 	parallelGitTest(t)
-	t.Run("before_queue", func(t *testing.T) { testRealTimerDuringReload(t, "before_queue") })
-	t.Run("before_write", func(t *testing.T) { testRealTimerDuringReload(t, "before_write") })
+	dcs, general := admitNoticeGuide(t, "dcs"), admitNoticeGuide(t, "")
+	t.Run("before_queue", func(t *testing.T) { testRealTimerDuringReload(t, dcs, "before_queue") })
+	t.Run("before_write", func(t *testing.T) { testRealTimerDuringReload(t, dcs, "before_write") })
 	for _, order := range []string{"after_permit", "install_first", "during_claim", "general_transcript", "general_claimed", "general_install", "general_sent", "general_late", "general_early", "general_closed", "general_tool", "general_terminal", "general_revoked", "general_early_revoked"} {
-		t.Run(order, func(t *testing.T) { testRealTimerDuringReload(t, order) })
+		t.Run(order, func(t *testing.T) {
+			guide := dcs
+			if strings.HasPrefix(order, "general_") {
+				guide = general
+			}
+			testRealTimerDuringReload(t, guide, order)
+		})
 	}
 }
-func testRealTimerDuringReload(t *testing.T, order string) {
+func testRealTimerDuringReload(t *testing.T, guide noticeGuide, order string) {
 	queued := order != "before_queue"
 	closed := order == "general_closed" || order == "general_tool" || order == "general_terminal"
 	early := order == "general_early" || closed || order == "general_early_revoked"
@@ -1136,15 +1209,9 @@ func testRealTimerDuringReload(t *testing.T, order string) {
 	if strings.HasPrefix(order, "general_") {
 		activity = ""
 	}
-	src := memoryStation(t, "station", "DCS")
-	grantInstructions(t, src, activity, guideRef)
-	r := memoryFixture(t, src)
+	src, r, set := guide.registration(t, t.Context())
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	set, err := r.loadInstructions(ctx, activity, []instructionRef{guideRef})
-	if err != nil {
-		t.Fatal(err)
-	}
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	client, remote := instructionSocket(t, ctx)
@@ -1419,24 +1486,37 @@ func testRealTimerDuringReload(t *testing.T, order string) {
 
 func TestInstructionsPlaybackOwnership(t *testing.T) {
 	parallelGitTest(t)
+	guide := admitNoticeGuide(t, "")
 	for _, order := range []string{
 		"next_pcm", "terminal", "withdraw", "complete",
 		"chat_pcm", "chat_terminal", "chat_complete", "chat_queued", "chat_install",
 		"other_turn", "other_epoch", "other_peer",
 		"openai", "grok", "general",
 	} {
-		t.Run(order, func(t *testing.T) { checkInstructionPlayback(t, order) })
+		t.Run(order, func(t *testing.T) { checkInstructionPlayback(t, guide, order) })
 	}
 }
 
-func instructionPlaybackFixture(t *testing.T, grok bool) (*voiceService, *realtimeProvider, *websocket.Conn, *memorySource) {
+func instructionPlaybackFixture(t *testing.T, grok bool, guide *noticeGuide) (*voiceService, *realtimeProvider, *websocket.Conn, *memorySource) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	t.Cleanup(cancel)
-	src := memoryStation(t, "station", "DCS")
-	grantInstructions(t, src, "", guideRef)
-	r := memoryFixture(t, src)
-	r.GeneralInstructions = []instructionRef{guideRef}
+	var src *memorySource
+	var r *memoryRegistry
+	var set *instructionSet
+	if guide != nil {
+		src, r, set = guide.registration(t, ctx)
+	} else {
+		// Late history receives an explicit permission denial, without a reload.
+		src = stationFiles(t, guideRef.Source, "DCS")
+		r = decisionRegistry(t, src)
+		grantInstructions(t, r.Sources[0], "", guideRef)
+		r.GeneralInstructions = []instructionRef{guideRef}
+		set = &instructionSet{refs: r.GeneralInstructions, text: map[string]string{guideRef.Role: "DCS"}}
+		if !r.permitsVersion(set) {
+			t.Fatal("missing General grant")
+		}
+	}
 	client, remote := instructionSocket(t, ctx)
 	p := &realtimeProvider{conn: client, grok: grok}
 	op := &voiceOperation{ctx: ctx, cancel: cancel, provider: p, writes: make(chan providerAction, 6), state: conversation{id: "op"}}
@@ -1445,6 +1525,7 @@ func instructionPlaybackFixture(t *testing.T, grok bool) (*voiceService, *realti
 	t.Cleanup(func() { cancel(); s.workers.Wait() })
 	s.shared.Open()
 	op.sharedID = s.shared.ID()
+	s.generalVersion, s.generalAdmitted = set, true
 	if !s.ensureGeneralInstructions() {
 		t.Fatal("admit")
 	}
@@ -1454,8 +1535,8 @@ func instructionPlaybackFixture(t *testing.T, grok bool) (*voiceService, *realti
 	return s, p, remote, src
 }
 
-func checkInstructionPlayback(t *testing.T, order string) {
-	s, p, remote, src := instructionPlaybackFixture(t, order == "grok")
+func checkInstructionPlayback(t *testing.T, guide noticeGuide, order string) {
+	s, p, remote, src := instructionPlaybackFixture(t, order == "grok", &guide)
 	ctx, op, peer, r, scope := s.ctx, s.operation, s.current, s.memory, s.memoryScope
 	notice := func(id string) {
 		op.pendingTimerSpeech = append(op.pendingTimerSpeech, timerExpired{operation: op, kind: "real", timerID: id})
@@ -1634,7 +1715,7 @@ func TestInstructionsLateNoticeHistory(t *testing.T) {
 }
 
 func checkLateNoticeHistory(t *testing.T, order string) {
-	s, p, remote, _ := instructionPlaybackFixture(t, order != "openai")
+	s, p, remote, _ := instructionPlaybackFixture(t, order != "openai", nil)
 	ctx, op, peer := s.ctx, s.operation, s.current
 	p.rememberGeneralItem("real-general")
 	stopped := make(chan error, 1)

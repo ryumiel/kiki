@@ -328,9 +328,8 @@ func TestFeedbackStorageFailure(t *testing.T) {
 
 func TestFeedbackGrokCommitOffer(t *testing.T) {
 	r, remote := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
 	dir := t.TempDir()
-	f := newGrokFixtureWithListener(t, func(c *serviceConfig) { c.feedbackDir = dir }, nil, privateTaskFixtureListener, nil)
+	f := newGrokFixtureWithListener(t, func(c *serviceConfig) { c.fixtureMemory = r; c.feedbackDir = dir }, nil, privateTaskFixtureListener, nil)
 	p := feedbackClient(t, f.ln)
 	p.send(object{"type": "media_ready", "request_id": 2, "ready": true})
 	p.reply(2)
@@ -684,7 +683,19 @@ func TestFeedbackPrivateResponseOutsideMemory(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("text did not settle")
 			}
+			// The Activity change also starts an enrollment watcher. Once
+			// the text result has settled, stop only that independent worker.
+			if scenario == "activity" {
+				if s.activities.stopWatching == nil {
+					t.Fatal("missing enrollment watcher")
+				}
+				close(s.activities.stopWatching)
+				s.activities.stopWatching = nil
+			}
 			s.workers.Wait()
+			if scenario == "activity" && ctx.Err() != nil {
+				t.Fatal("watcher cleanup exceeded the test deadline")
+			}
 			if scenario == "answer" && result["result"] != "ignored" || scenario != "answer" && result != nil && result["reason"] != "unavailable" {
 				t.Fatal(result)
 			}
@@ -791,12 +802,12 @@ func feedbackChangeCall() object {
 
 func TestFeedbackConversationalText(t *testing.T) {
 	reg, remote := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
 	dir := t.TempDir()
 	requests := make(chan textRequest, 1)
 	replies := make(chan object, 1)
 	var calls atomic.Int32
 	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
+		c.fixtureMemory = reg
 		c.feedbackDir = dir
 		c.textModel = func(ctx context.Context, r textRequest) (object, error) {
 			calls.Add(1)
@@ -1706,16 +1717,16 @@ func TestFeedbackPrimaryHistory(t *testing.T) {
 }
 
 func TestFeedbackPrimaryPartialReplay(t *testing.T) {
-	reg, remote := changeFixture(t)
-	root := reg.Sources[0].Root
+	primary, remote := changeRepositories(t)
+	root := primary.Root
 	memoryGit(t, root, "remote", "remove", "origin")
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", memoryConfig(t, primary))
 	dir, key := t.TempDir(), newConversationID()
-	replacement, otherRemote := changeFixture(t)
+	replacement, otherRemote := changeRepositories(t)
 	for _, phase := range []string{"save", "restart", "replacement"} {
 		t.Run(phase, func(t *testing.T) {
 			if phase == "replacement" {
-				t.Setenv("KIKI_RIO_MEMORY_SOURCES", replacement.Path())
+				t.Setenv("KIKI_RIO_MEMORY_SOURCES", memoryConfig(t, replacement))
 			}
 			var calls atomic.Int32
 			f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
@@ -1763,7 +1774,7 @@ func TestFeedbackPrimaryPartialReplay(t *testing.T) {
 	if memoryGit(t, root, "rev-list", "--count", "main") != "2" || memoryGit(t, remote, "rev-list", "--count", "main") != "1" {
 		t.Fatal("replayed a save or transfer")
 	}
-	for _, path := range []string{replacement.Sources[0].Root, otherRemote} {
+	for _, path := range []string{replacement.Root, otherRemote} {
 		if memoryGit(t, path, "rev-list", "--count", "main") != "1" {
 			t.Fatal("redirected request")
 		}
@@ -1771,8 +1782,8 @@ func TestFeedbackPrimaryPartialReplay(t *testing.T) {
 }
 
 func TestFeedbackOpenAITextWithoutVoice(t *testing.T) {
-	reg, _ := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+	primary, _ := changeRepositories(t)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", memoryConfig(t, primary))
 	provider := newSetupFixture(t, setupFixtureOptions{})
 	dir := t.TempDir()
 	f := newRealtimeFixtureWithConfig(t, privateTaskFixtureListener, nil, func(c *serviceConfig) {
@@ -1830,8 +1841,8 @@ func TestFeedbackOpenAITextWithoutVoice(t *testing.T) {
 }
 
 func TestFeedbackGrokTextWithoutVoice(t *testing.T) {
-	reg, _ := changeFixture(t)
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", reg.Path())
+	primary, _ := changeRepositories(t)
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", memoryConfig(t, primary))
 	dir := t.TempDir()
 	var calls atomic.Int32
 	model := grokTextFixture(func(r *http.Request) (*http.Response, error) {

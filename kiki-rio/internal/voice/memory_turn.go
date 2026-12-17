@@ -452,7 +452,9 @@ func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 		if call.Name == "memory_change" || call.Name == "memory_sync" {
 			work, cancel := context.WithTimeout(ctx, generationTimeout)
 			defer cancel()
-			if call.Name == "memory_sync" {
+			if request := s.config.memoryRequest; request != nil {
+				result = request(t.change, work, call.Name, call.Arguments)
+			} else if call.Name == "memory_sync" {
 				result = object{"status": t.change.synchronize(work, call.Arguments)}
 			} else {
 				result = t.change.executeChange(work, call.Arguments)

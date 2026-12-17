@@ -51,7 +51,12 @@ func freshPrimaryFixture(t *testing.T) *memorySource {
 func primarySearch(t *testing.T, r *memoryRegistry, query string, want int) *memoryTurn {
 	t.Helper()
 	r.Limits.Millis = 60000
-	m := r.lookup("")
+	return checkedSearch(t, r.lookup(""), query, want)
+}
+
+func checkedSearch(t *testing.T, m *memoryLookup, query string, want int) *memoryTurn {
+	t.Helper()
+	r := m.registry
 	out := m.call(t.Context(), "memory_search", `{"query":"`+query+`"}`)
 	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
 	if !turn.bindSources() || !m.verifyReply(t.Context(), out) || len(m.hits) != want || want > 0 && m.hits[0].source == nil {
@@ -66,7 +71,7 @@ func TestMemoryIndependentRegistrations(t *testing.T) {
 	p.Permission = "read_write"
 	other := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Activity: "tour", Permission: "read_write"}}
 	r := memoryFixture(t, p, other)
-	old := primarySearch(t, r, "bench", 1)
+	old := initialGuideScope(t, r)
 	delayed := old.lookup.call(t.Context(), "memory_read", `{"match":1}`)
 	if delayed["text"] == nil {
 		t.Fatal("initial read")
@@ -132,7 +137,7 @@ func TestMemoryIndependentReconnect(t *testing.T) {
 	if len(r.overlaps) != 0 {
 		t.Fatal("unrelated offline warning")
 	}
-	turn := primarySearch(t, r, "bench", 1)
+	turn := initialGuideScope(t, r)
 	delayed := turn.lookup.call(t.Context(), "memory_read", `{"match":1}`)
 	memoryGit(t, s.Root, "worktree", "add", "--detach", path)
 	if !turn.scope.valid() || !turn.lookup.verifyReply(t.Context(), delayed) || delayed["text"] != "red bench" {
@@ -164,12 +169,18 @@ func TestMemorySharedPending(t *testing.T) {
 	r := memoryFixture(t, p, ref)
 	r.Limits.Millis = 60000
 	m := r.lookup("")
+	notes := r.Sources[1]
+	m.reader = guideInputs{notes: {revision: m.refs[notes].revision, body: initialGuide}}
 	out := m.call(t.Context(), "memory_search", `{"query":"bench","source":"notes"}`)
+	m.reader = nil
 	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
 	if !turn.bindSources() || !m.verifyReply(t.Context(), out) || len(m.hits) != 1 || m.hits[0].Source != "notes" {
 		t.Fatal(out)
 	}
 	delayed := m.call(t.Context(), "memory_read", `{"match":1}`)
+	if delayed["text"] != "red bench" || delayed["citation"] == nil {
+		t.Fatal("missing original reply", delayed)
+	}
 	base := memoryGit(t, p.Root, "rev-parse", "HEAD")
 	if _, err := r.Sources[0].withdraw(t.Context(), base, "guide.md", ""); err != nil {
 		t.Fatal(err)
@@ -193,15 +204,17 @@ func checkInterruptedGeneration(t *testing.T, mode string) {
 	fail := mode == "write-failure"
 	p := primaryFixture(t)
 	p.Permission = "read_write"
-	memoryWrite(t, filepath.Join(p.Root, "park.md"), "park")
+	memoryWrite(t, filepath.Join(p.Root, "park.md"), "park bench")
 	memoryGit(t, p.Root, "add", "park.md")
 	memoryGit(t, p.Root, "commit", "-qm", "park")
 	ref := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: p.Root, Activity: "tour"}}
 	r := memoryFixture(t, p, ref)
 	s := r.Sources[0]
-	before := primarySearch(t, r, "bench", 1)
+	r.Limits.Millis = 60000
+	docs := guideInput{body: initialGuide, extra: map[string]string{"park.md": "park bench"}}
+	before := priorSearch(t, r, "red bench", "guide.md", 1, docs)
 	old := r.lookup("tour")
-	old.call(t.Context(), "memory_search", `{"source":"notes","query":"bench"}`)
+	old.call(t.Context(), "memory_search", `{"source":"notes","query":"red bench"}`)
 	if len(old.hits) != 1 {
 		t.Fatal("missing initial Secondary result")
 	}
@@ -215,17 +228,18 @@ func checkInterruptedGeneration(t *testing.T, mode string) {
 				t.Fatal("disabled Primary readable")
 			}
 		} else {
-			primarySearch(t, reg, "park", 1)
-			primarySearch(t, reg, "bench", 0)
+			// Both documents contain "bench". Only the unrelated path may survive.
+			hit := primarySearch(t, reg, "bench", 1).lookup.hits[0]
+			if hit.source != reg.Sources[0] || hit.Path != "park.md" {
+				t.Fatal(hit)
+			}
 		}
 		m := reg.lookup("tour")
-		m.call(t.Context(), "memory_search", `{"source":"notes","query":"park"}`)
-		if len(m.hits) != 1 {
-			t.Fatal("unrelated Secondary note lost")
+		out := m.call(t.Context(), "memory_search", `{"source":"notes","query":"bench"}`)
+		if len(m.hits) != 1 || !m.verifyReply(t.Context(), out) || m.hits[0].source != reg.Sources[1] || m.hits[0].Path != "park.md" {
+			t.Fatal("expected only the independent Secondary path", out)
 		}
-		m = reg.lookup("tour")
-		m.call(t.Context(), "memory_search", `{"source":"notes","query":"bench"}`)
-		if len(m.hits) != 0 || before.scope.valid() || old.call(t.Context(), "memory_read", `{"match":1}`)["text"] != nil {
+		if before.scope.valid() || old.call(t.Context(), "memory_read", `{"match":1}`)["text"] != nil {
 			t.Fatal("withdrawn note or old handle revived")
 		}
 	}
@@ -254,7 +268,7 @@ func checkInterruptedGeneration(t *testing.T, mode string) {
 			cancel()
 		}
 	}
-	if got := admittedJob(t, r, "interrupted").apply(ctx, forgetNote); got != "committed_reconciliation_pending" || !fail && ctx.Err() == nil {
+	if got := priorGuideJob(t, r, "interrupted", before, docs).apply(ctx, forgetNote); got != "committed_reconciliation_pending" || !fail && ctx.Err() == nil {
 		t.Fatalf("missed interruption: %s", got)
 	}
 	if fail {
@@ -331,8 +345,11 @@ func TestMemoryReconciledSecondary(t *testing.T) {
 	service.activities.selection.ID = "tour"
 	turn := service.admitMemory(&inputLease{})
 	m := turn.lookup
+	notes := r.Sources[1]
+	m.reader = guideInputs{notes: {revision: m.refs[notes].revision, body: initialGuide, extra: map[string]string{"park.md": "park"}}}
 	out := m.call(t.Context(), "memory_search", `{"source":"notes","query":"bench"}`)
-	if !turn.bindSources() || !m.verifyReply(t.Context(), out) || len(m.hits) != 1 {
+	m.reader = nil
+	if !turn.bindSources() || !m.verifyReply(t.Context(), out) || out["partial"] == true || len(m.hits) != 1 || m.hits[0].source != notes || m.hits[0].Path != "guide.md" {
 		t.Fatal(out)
 	}
 	delayed := m.call(t.Context(), "memory_read", `{"match":1}`)
@@ -393,7 +410,7 @@ func TestMemoryRecoveryStoreIdentity(t *testing.T) {
 	p := primaryFixture(t)
 	r := memoryFixture(t, p)
 	turn := primarySearch(t, r, "bench", 1)
-	other := primarySearch(t, r, "bench", 1)
+	other := initialGuideScope(t, r)
 	dir := filepath.Join(p.Root, ".git")
 	if err := os.Rename(dir, filepath.Join(p.Root, "detached-store")); err != nil {
 		t.Fatal(err)
@@ -410,13 +427,11 @@ func TestMemoryRecoveryStoreIdentity(t *testing.T) {
 }
 
 func TestMemoryIncompleteSearch(t *testing.T) {
-	parallelGitTest(t)
-	p := primaryFixture(t)
-	memoryWrite(t, filepath.Join(p.Root, "guide.md"), "\xff")
-	memoryGit(t, p.Root, "commit", "-qam", "invalid Markdown")
-	r := memoryFixture(t, p, memoryStation(t, "green", "green bench"))
-	r.Limits.Millis = 60000
-	m := r.lookup("")
+	t.Parallel()
+	p := stationFiles(t, "personal", "invalid")
+	p.Kind = "primary"
+	r := decisionRegistry(t, p, stationFiles(t, "green", "green bench"))
+	m, _ := guideLookup(t, r, "", "\xff", "green bench")
 	out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
 	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m}
 	if !turn.bindSources() || !m.verifyReply(t.Context(), out) || out["partial"] != true || len(m.hits) != 1 || m.hits[0].Source != "green" {
@@ -437,8 +452,14 @@ func TestMemoryIndependentPartialTurn(t *testing.T) {
 			r := memoryFixture(t, p, memoryStation(t, "green", "green bench"))
 			r.Limits.Millis = 60000
 			m := r.lookup("")
+			a, b := r.Sources[0], r.Sources[1]
+			m.reader = guideInputs{
+				a: {revision: m.refs[a].revision, body: initialGuide},
+				b: {revision: m.refs[b].revision, body: "# Station\n\n## Lobby\ngreen bench\n"},
+			}
 			out := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
-			if len(m.hits) != 2 {
+			m.reader = nil
+			if len(m.hits) != 2 || m.hits[0].source != a || m.hits[1].source != b || out["partial"] == true {
 				t.Fatal(out)
 			}
 			if scenario == "offline" {
@@ -577,7 +598,7 @@ func TestMemoryReconciledRewind(t *testing.T) {
 	p.Permission = "read_write"
 	r := memoryFixture(t, p)
 	src := r.Sources[0]
-	turn := primarySearch(t, r, "bench", 1)
+	turn := initialGuideScope(t, r)
 	base := turn.lookup.hits[0].Version
 	delayed := turn.lookup.call(t.Context(), "memory_read", `{"match":1}`)
 	w, err := src.withdraw(t.Context(), base, "guide.md", "")
@@ -745,7 +766,7 @@ func TestMemoryScopeWithdrawal(t *testing.T) {
 	parallelGitTest(t)
 	p := primaryFixture(t)
 	r := memoryFixture(t, p)
-	turn := primarySearch(t, r, "bench", 1)
+	turn := initialGuideScope(t, r)
 	memoryGit(t, p.Root, "commit", "--allow-empty", "-qm", "ordinary advance")
 	if !turn.scope.valid() {
 		t.Fatal("lost pinned delivery")
@@ -788,7 +809,7 @@ func TestMemoryLinkedDelivery(t *testing.T) {
 	p.Root = linked
 	notes := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: main, Activity: "tour"}}
 	r := memoryFixture(t, p, notes)
-	turn := primarySearch(t, r, "bench", 1)
+	turn := initialGuideScope(t, r)
 	continuation := providerAction{dispatch: &providerDispatch{inherited: turn.scope}}
 	audio := &deliveryPCM{pcm: testPCM(4, 1), state: &deliveryState{memory: turn.scope}}
 	epoch := &deliveryEpoch{}
@@ -935,7 +956,9 @@ func (c *memoryTranscriptConn) Write(b []byte) (int, error) {
 }
 
 func TestMemoryEndBeforeCompletion(t *testing.T) {
-	turn := primarySearch(t, memoryFixture(t, primaryFixture(t)), "bench", 1)
+	ref := maintenancePin(t)
+	m, _ := guideLookup(t, ref.source.registry, "", "red bench")
+	turn := checkedSearch(t, m, "bench", 1)
 	epoch := &deliveryEpoch{}
 	state := &deliveryState{mediaEpoch: epoch, memory: turn.scope}
 	conn, other := net.Pipe()
@@ -970,9 +993,15 @@ func TestMemorySuppressedCompletion(t *testing.T) {
 }
 
 func checkMemoryCompletion(t *testing.T, duringTranscript, advance bool) {
-	p := primaryFixture(t)
-	r := memoryFixture(t, p)
-	turn := primarySearch(t, r, "bench", 1)
+	var turn *memoryTurn
+	if advance {
+		turn = primarySearch(t, memoryFixture(t, primaryFixture(t)), "bench", 1)
+	} else {
+		ref := maintenancePin(t)
+		m, _ := guideLookup(t, ref.source.registry, "", "red bench")
+		turn = checkedSearch(t, m, "bench", 1)
+	}
+	p := turn.lookup.sources[0]
 	epoch := &deliveryEpoch{}
 	state := &deliveryState{mediaEpoch: epoch, memory: turn.scope}
 	state.published.Store(true)
@@ -1228,6 +1257,47 @@ func TestMemoryPrimarySync(t *testing.T) {
 	primarySearch(t, fresh, "silver lamp", 0)
 }
 
+const initialGuide = "# Station\n\n## Lobby\nred bench\n"
+
+// Only the initial search uses fixed documents. Each active source gets
+// its actual pin. Delivery and all subsequent reads use the live checkout.
+func priorSearch(t *testing.T, r *memoryRegistry, query, path string, want int, docs ...guideInput) *memoryTurn {
+	t.Helper()
+	prior := r.lookup("")
+	if prior == nil || len(prior.sources) != len(docs) {
+		t.Fatal("expected one input per active source")
+	}
+	inputs := guideInputs{}
+	for i, src := range prior.sources {
+		doc := docs[i]
+		doc.revision = prior.refs[src].revision
+		inputs[src] = doc
+	}
+	prior.reader = inputs
+	raw, err := json.Marshal(object{"query": query})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := prior.call(t.Context(), "memory_search", string(raw))
+	prior.reader = nil
+	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: prior}
+	if !turn.bindSources() || !prior.verifyReply(t.Context(), reply) || reply["partial"] == true || len(prior.hits) != want || !turn.scope.valid() {
+		t.Fatal(reply)
+	}
+	for i, hit := range prior.hits {
+		if hit.source != prior.sources[i] || hit.Path != path || hit.Version != inputs[hit.source].revision {
+			t.Fatal(hit)
+		}
+	}
+	return turn
+}
+
+func initialGuideScope(t *testing.T, r *memoryRegistry) *memoryTurn {
+	t.Helper()
+	r.Limits.Millis = 60000
+	return priorSearch(t, r, "bench", "guide.md", 1, guideInput{body: initialGuide})
+}
+
 func TestMemoryPrimaryRecovery(t *testing.T) {
 	t.Parallel()
 	for _, forget := range []bool{false, true} {
@@ -1235,12 +1305,12 @@ func TestMemoryPrimaryRecovery(t *testing.T) {
 			parallelGitTest(t)
 			p := primaryFixture(t)
 			p.Permission = "read_write"
-			secondary := memoryStation(t, "other", "safe")
+			secondary := memoryStation(t, "other", "safe bench")
 			secondary.Permission = "read_write"
 			r := memoryFixture(t, p, secondary)
 			src := r.Sources[0]
 			base := memoryGit(t, p.Root, "rev-parse", "HEAD")
-			turn := primarySearch(t, r, "red bench", 1)
+			turn := priorSearch(t, r, "red bench", "guide.md", 1, guideInput{body: initialGuide}, guideInput{body: "# Station\n\n## Lobby\nsafe bench\n"})
 			replacement := ""
 			if !forget {
 				memoryWrite(t, filepath.Join(p.Root, "guide.md"), "new lamp")
@@ -1258,8 +1328,10 @@ func TestMemoryPrimaryRecovery(t *testing.T) {
 			if recovered, err := src.pending(); err != nil || recovered != w {
 				t.Fatal(recovered, err)
 			}
-			primarySearch(t, restarted, "bench", 0)
-			primarySearch(t, restarted, "safe", 1)
+			hit := primarySearch(t, restarted, "bench", 1).lookup.hits[0]
+			if hit.source != restarted.Sources[1] || hit.Path != "guide.md" {
+				t.Fatal("withdrawn Primary leaked or independent Secondary lost", hit)
+			}
 			if restarted.Sources[1].maintainable() || src.canPublish(primaryWithdrawal{}) {
 				t.Fatal("incorrect target")
 			}
@@ -1280,21 +1352,21 @@ func TestMemoryPrimaryRecovery(t *testing.T) {
 			if src.reconcile(t.Context(), w, alias) == nil {
 				t.Fatal("wrong receipt")
 			}
-			primarySearch(t, restarted, "bench", 0)
+			primarySearch(t, restarted, "red bench", 0)
 			if err := src.reconcile(t.Context(), w, head); err != nil {
 				t.Fatal(err)
 			}
 			if src.canPublish(w) || !src.primaryCurrent(head) || turn.scope.valid() {
 				t.Fatal("stale retry")
 			}
-			primarySearch(t, restarted, "bench", 0)
+			primarySearch(t, restarted, "red bench", 0)
 			if !forget {
 				primarySearch(t, restarted, "new lamp", 1)
 			}
 			if memoryGit(t, p.Root, "show", base+":guide.md") != original {
 				t.Fatal("history changed")
 			}
-			if data, err := os.ReadFile(filepath.Join(secondary.Root, "guide.md")); err != nil || string(data) != "# Station\n\n## Lobby\nsafe\n" {
+			if data, err := os.ReadFile(filepath.Join(secondary.Root, "guide.md")); err != nil || string(data) != "# Station\n\n## Lobby\nsafe bench\n" {
 				t.Fatal("secondary changed")
 			}
 		})
@@ -1305,9 +1377,14 @@ func TestMemoryPrimaryAccess(t *testing.T) {
 	parallelGitTest(t)
 	p := primaryFixture(t)
 	for _, permission := range []string{"", "read_only"} {
-		p.Permission = permission
-		r := memoryFixture(t, p)
-		turn := primarySearch(t, r, "bench", 1)
+		src := stationFiles(t, "personal", "red bench")
+		src.Kind, src.Permission = "primary", permission
+		r := decisionRegistry(t, src)
+		m, _ := guideLookup(t, r, "", "red bench")
+		turn := checkedSearch(t, m, "bench", 1)
+		if r.Sources[0].maintainable() || r.Sources[0].writeBound() {
+			t.Fatal("read-only grant enabled publication")
+		}
 		if _, err := r.Sources[0].withdraw(t.Context(), turn.lookup.hits[0].Version, "guide.md", ""); err == nil {
 			t.Fatal("read-only mutation")
 		}

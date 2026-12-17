@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -197,8 +198,14 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			grok, held := strings.HasPrefix(mode, "Grok"), mode == "held"
 			blockedEdit := strings.HasSuffix(mode, "blocked-edit")
-			r, remote := changeFixture(t)
+			var r *memoryRegistry
+			var remote string
+			var configure func(*serviceConfig)
+			var requests atomic.Int32
 			if blockedEdit {
+				primary, origin := changeRepositories(t)
+				remote = origin
+				r = memoryBindings(commandRegistration(t, memoryConfig(t, primary)))
 				// Fill the supported lookup budget before the verified edit. The change
 				// result uses sequence 255, so the separate answer must reach 256.
 				limits := r.Limits
@@ -208,13 +215,23 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 					t.Fatal(err)
 				}
 				memoryWrite(t, r.Path(), string(raw))
+				t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
+			} else {
+				r = maintenancePin(t).source.registry
+				configure = func(c *serviceConfig) {
+					c.fixtureMemory = r
+					status := changeCommitted
+					if held {
+						status = changeHeld
+					}
+					expectMemoryRequest(t, c, r, &requests, "memory_change", recordFeedback, status)
+				}
 			}
-			t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
 			var f *realtimeFixture
 			if grok {
-				f = newGrokFixtureWithListener(t, nil, nil, settingsFixture, nil)
+				f = newGrokFixtureWithListener(t, configure, nil, settingsFixture, nil)
 			} else {
-				f = newRealtimeTransportFixture(t, settingsFixture, nil, nil, realtimeTestTransport{eventDriven: true})
+				f = newRealtimeTransportFixture(t, settingsFixture, nil, configure, realtimeTestTransport{eventDriven: true})
 			}
 			p, conversation := basePeer(t, f.ln, baseGeneralFeature, generalFeature, capabilityFeature)
 			p.c.SetDeadline(time.Now().Add(15 * time.Second))
@@ -255,11 +272,10 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 				start("save", first)
 			}
 			f.provider(pilotFinal("pilot", request))
-			want, count := changeCommitted, "2"
+			want := changeCommitted
 			var syncStatus any = "pushed"
 			if held {
-				memoryGit(t, r.Sources[0].Root, "commit", "--allow-empty", "-m", "external")
-				want, syncStatus, count = changeHeld, "skipped", "1"
+				want, syncStatus = changeHeld, "skipped"
 			}
 			propose := func(id, name, args string) {
 				t.Helper()
@@ -283,7 +299,7 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 				}
 				return item, next
 			}
-			args, localCount := recordFeedback, "2"
+			args := recordFeedback
 
 			if blockedEdit {
 				propose("search", "memory_search", `{"query":"bench","intent":"correct"}`)
@@ -307,7 +323,7 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 				raw, _ := json.Marshal(memoryEdit{Action: "correct", Target: read.Citation.Target, Original: read.Text, Text: "blue bench"})
 				args = string(raw)
 				memoryWrite(t, filepath.Join(r.Sources[0].Root, "guide.md"), "operator edit")
-				want, syncStatus, count, localCount = "checkout_blocked", nil, "1", "1"
+				want, syncStatus = "checkout_blocked", nil
 				start("save", offer)
 			}
 			propose("save", "memory_change", args)
@@ -338,7 +354,13 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 			f.provider(object{"type": "response.done", "response": object{"id": "answer", "status": "completed", "output": []object{}}})
 			for readBaseFixture(p, "status")["reason"] != "response_completed" {
 			}
-			if memoryGit(t, remote, "rev-list", "--count", "main") != count || memoryGit(t, r.Sources[0].Root, "rev-list", "--count", "main") != localCount {
+			if !blockedEdit {
+				if requests.Load() != 1 {
+					t.Fatal("expected one save and sync request")
+				}
+				return
+			}
+			if memoryGit(t, remote, "rev-list", "--count", "main") != "1" || memoryGit(t, r.Sources[0].Root, "rev-list", "--count", "main") != "1" {
 				t.Fatal("duplicate save or transfer")
 			}
 		})
@@ -389,7 +411,7 @@ func TestSharedPrimaryScopes(t *testing.T) {
 	search := func(m *memoryTurn, word string, want int) {
 		t.Helper()
 		out := m.lookup.call(ctx, "memory_search", `{"query":"`+word+`"}`)
-		if !m.lookup.verifyReply(ctx, out) || len(m.lookup.hits) != want {
+		if !m.lookup.verifyReply(ctx, out) || out["partial"] == true || len(m.lookup.hits) != want {
 			t.Fatal(word, out)
 		}
 		if want > 0 {
@@ -421,7 +443,26 @@ func TestSharedPrimaryScopes(t *testing.T) {
 		t.Fatal("late listener received prior citation")
 	}
 	search(turn("dcs", 4), "단위", 1)
-	search(turn("dcs", 5), "restricted", 0)
+	// Only Training may see the private guide. Supply the same private
+	// text to both turns so an activity filter regression is observable.
+	private := func(activity string, n, want int) {
+		t.Helper()
+		m := turn(activity, n)
+		if got := m.lookup.sources; len(got) != 1+want || got[0] != r.Sources[0] || want == 1 && got[1] != r.Sources[1] {
+			t.Fatal("unexpected Activity sources", got)
+		}
+		inputs := guideInputs{}
+		for _, src := range r.Sources {
+			body := "red bench"
+			if src.ID == "private" {
+				body = "restricted symptom"
+			}
+			inputs[src] = guideInput{revision: m.lookup.refs[src].revision, body: body}
+		}
+		m.lookup.reader = inputs
+		search(m, "restricted", want)
+	}
+	private("dcs", 5, 0)
 	write(turn("dcs", 6), `{"action":"correct","original":"민수","text":"민재"}`)
 	if dcs.scope.valid() {
 		t.Fatal("old citation survived correction")
@@ -429,7 +470,7 @@ func TestSharedPrimaryScopes(t *testing.T) {
 	search(turn("", 7), "민재", 1)
 	training := turn("training", 8)
 	search(training, "단위", 1)
-	search(turn("training", 9), "restricted", 1)
+	private("training", 9, 1)
 	write(turn("training", 10), `{"action":"add","original":"","text":"수업 메모"}`)
 	search(turn("dcs", 11), "수업 메모", 1)
 	write(turn("", 12), `{"action":"forget","original":"호칭은 민재","text":""}`)
@@ -458,9 +499,11 @@ func TestFeedbackMaintenance(t *testing.T) {
 	const merged = feedbackHeader + original + "\nDec 3 blank after reconnect, cause unknown.\n"
 	j := admittedJob(t, r, "feedback")
 	raw, _ := json.Marshal(memoryEdit{Action: "add", Category: "feedback", Text: original})
-	if j.apply(ctx, string(raw)) != changeCommitted || admittedJob(t, r, "ordinary").apply(ctx, addNote) != changeCommitted {
+	if j.apply(ctx, string(raw)) != changeCommitted {
 		t.Fatal("seed")
 	}
+	commitOrdinaryNote(t, j.source.Root, "Blue boat")
+	r = sourceSnapshot(t, r.Path())
 	path := "memories/" + j.id + ".md"
 	batch := maintenanceBatch{ctx: ctx, ref: primaryReference(r.snapshot(ctx, "")), notes: []observation{{Topic: "display", Quote: "Dec 3 blank after reconnect, cause unknown.", Status: "new"}}}
 	batch.model = func(_ context.Context, req textRequest) (object, error) {

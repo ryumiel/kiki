@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -52,11 +53,15 @@ func decisionRegistry(t *testing.T, entries ...*memorySource) *memoryRegistry {
 	if err != nil {
 		t.Fatal(err)
 	}
+	bound := map[string]bool{}
 	for _, s := range r.Sources {
 		s.registry = r
 		s.common = filepath.Join(s.Root, ".git")
-		if err := os.Mkdir(s.common, 0700); err != nil {
-			t.Fatal(err)
+		if !bound[s.common] {
+			if err := os.Mkdir(s.common, 0700); err != nil {
+				t.Fatal(err)
+			}
+			bound[s.common] = true
 		}
 		s.identity, err = os.Stat(s.Root)
 		if err != nil {
@@ -70,6 +75,78 @@ func decisionRegistry(t *testing.T, entries ...*memorySource) *memoryRegistry {
 		}
 	}
 	return r
+}
+
+// Each entry describes one pinned guide. Absence means that the version
+// cannot be verified, including after a worker returns but before delivery.
+type guideInput struct {
+	revision, body string
+	extra          map[string]string
+}
+type guideInputs map[*memorySource]guideInput
+
+func (in guideInputs) version(ctx context.Context, s *memorySource, rev string) (string, error) {
+	g, ok := in[s]
+	if !ok || ctx.Err() != nil || rev == "" || g.revision != rev {
+		return "", errMemory
+	}
+	return g.revision, nil
+}
+func (in guideInputs) paths(ctx context.Context, s *memorySource, rev string, limit int) ([]byte, error) {
+	if _, err := in.version(ctx, s, rev); err != nil {
+		return nil, err
+	}
+	names := []string{"guide.md"}
+	for path := range in[s].extra {
+		names = append(names, path)
+	}
+	slices.Sort(names)
+	paths := strings.Join(names, "\x00") + "\x00"
+	if limit < len(paths) {
+		return nil, errScanLimit
+	}
+	return []byte(paths), nil
+}
+func (in guideInputs) document(ctx context.Context, s *memorySource, path, rev string, limit int) ([]byte, string, error) {
+	if _, err := in.version(ctx, s, rev); err != nil || !s.permits(path) {
+		return nil, "", errMemory
+	}
+	g := in[s]
+	body := g.body
+	if path != "guide.md" {
+		var ok bool
+		if body, ok = g.extra[path]; !ok {
+			return nil, "", errMemory
+		}
+	}
+	if len(body) > limit {
+		return nil, "", errScanLimit
+	}
+	return []byte(body), g.revision, nil
+}
+
+func guideLookup(t *testing.T, r *memoryRegistry, activity string, bodies ...string) (*memoryLookup, guideInputs) {
+	t.Helper()
+	if len(bodies) != len(r.Sources) {
+		t.Fatal("one document per registration required")
+	}
+	pins := memorySnapshot{}
+	inputs := guideInputs{}
+	for i, s := range r.Sources {
+		gen, ok := s.recoveryGeneration()
+		if !ok {
+			t.Fatal("missing generation", s.ID)
+		}
+		pin := memoryReference{source: s, branch: s.Branch, revision: "guide-" + s.ID, generation: gen}
+		if s.maintainable() {
+			pin.repository = s.repositoryKey("")
+		}
+		pins[s] = pin
+		inputs[s] = guideInput{revision: pin.revision, body: bodies[i]}
+	}
+	m := r.lookupAt(activity, pins)
+	m.reader = inputs
+	return m, inputs
 }
 
 func memoryGit(t *testing.T, root string, args ...string) string {
@@ -141,7 +218,7 @@ func TestMemoryBoundsAndRetirement(t *testing.T) {
 	r := memoryFixture(t, s)
 	ctx := t.Context()
 	for _, limit := range []int{6, 3} {
-		m := r.lookup("")
+		m, _ := guideLookup(t, r, "", "# Station\n\n## Lobby\nblue bench\n")
 		if limit == 3 {
 			m.left.Calls = 3
 		}
@@ -159,7 +236,7 @@ func TestMemoryBoundsAndRetirement(t *testing.T) {
 			t.Fatal("excess call")
 		}
 	}
-	m := r.lookup("")
+	m, _ := guideLookup(t, r, "", "# Station\n\n## Lobby\nblue bench\n")
 	m.left.Hits = 1
 	if out := m.call(ctx, "memory_search", `{"query":"o"}`); out["partial"] != true || len(m.hits) != 1 {
 		t.Fatal(out)
@@ -186,7 +263,7 @@ func TestMemoryBoundsAndRetirement(t *testing.T) {
 			t.Fatal("link")
 		}
 	}
-	outside := memoryStation(t, "outside", "hidden")
+	outside := stationFiles(t, "outside", "hidden")
 	if err := os.Link(filepath.Join(outside.Root, "guide.md"), filepath.Join(s.Root, "hard.md")); err == nil {
 		if _, _, err := r.Sources[0].workingDocument(ctx, "hard.md", 128); err == nil {
 			t.Fatal("hard link")
@@ -225,7 +302,17 @@ func TestMemoryPrimary(t *testing.T) {
 		for _, disabled := range []bool{false, true} {
 			p.Disabled = disabled
 			for _, sources := range [][]*memorySource{{p, other}, {other, p}} {
-				r := memoryFixture(t, sources...)
+				var r *memoryRegistry
+				if sources[0] == p || disabled && other.ID == "nested" {
+					r = memoryFixture(t, sources...)
+				} else {
+					// The reverse-order warning depends on binding, not on
+					// loading a commit for each branch.
+					r = memoryBindings(commandRegistration(t, memoryConfig(t, sources...)))
+					if err := r.bindSources(t.Context(), false); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if len(r.overlaps) != 1 || r.overlaps[0] != [2]string{sources[0].ID, sources[1].ID} {
 					t.Fatalf("unexpected warning pairs %v", r.overlaps)
 				}
@@ -417,9 +504,9 @@ func TestMemoryGrokConfiguredOverride(t *testing.T) {
 }
 
 func TestMemoryQueuedResultAndJoin(t *testing.T) {
-	source := memoryStation(t, "blue", "blue bench")
+	source := stationFiles(t, "blue", "blue bench")
 	source.Activity = "tour"
-	r := memoryFixture(t, source)
+	r := decisionRegistry(t, source)
 	s := &voiceService{memory: r, peers: make(map[*voiceAttachment]struct{})}
 	s.activities.selection.ID = "tour"
 	s.config.mode = "general"
@@ -432,7 +519,9 @@ func TestMemoryQueuedResultAndJoin(t *testing.T) {
 		return p
 	}
 	original := peer()
-	turn := s.admitMemory(&inputLease{})
+	input, docs := guideLookup(t, r, "tour", "blue bench")
+	turn := s.admitMemory(&inputLease{memoryPins: input.refs})
+	turn.lookup.reader = docs
 	lookup := turn.lookup
 	ctx := t.Context()
 	lookup.call(ctx, "memory_search", `{"query":"bench"}`)
@@ -446,7 +535,7 @@ func TestMemoryQueuedResultAndJoin(t *testing.T) {
 		t.Fatal("audience changed")
 	}
 	snapshot := s.shared.snapshot()
-	hideCommit(t, source.Root)
+	delete(docs, r.Sources[0])
 	if !lookup.verifyReply(ctx, reply) || reply["error"] != "stale" || len(reply) != 1 {
 		t.Fatal("stale result entered provider")
 	}
@@ -596,12 +685,13 @@ func TestMemoryCommitBeforeExpiry(t *testing.T) {
 }
 
 func TestMemoryQueuedPartial(t *testing.T) {
-	parallelGitTest(t)
-	blue := memoryStation(t, "blue", "blue bench")
-	green := memoryStation(t, "green", "green bench")
-	m := memoryFixture(t, blue, green).lookup("")
+	t.Parallel()
+	blue := stationFiles(t, "blue", "blue bench")
+	green := stationFiles(t, "green", "green bench")
+	r := decisionRegistry(t, blue, green)
+	m, inputs := guideLookup(t, r, "", "blue bench", "green bench")
 	result := m.call(t.Context(), "memory_search", `{"query":"bench"}`)
-	hideCommit(t, blue.Root)
+	delete(inputs, m.sources[0])
 	if !m.verifyReply(t.Context(), result) || result["partial"] != true {
 		t.Fatal(result)
 	}
@@ -631,13 +721,30 @@ func TestMemoryLinkedObject(t *testing.T) {
 }
 
 func TestMemoryReplacementContext(t *testing.T) {
-	primary, _ := changeRepositories(t)
-	registry := memoryFixture(t, primary)
-	stale := primarySearch(t, registry, "bench", 1)
+	// Adoption after sync is covered by TestExplicitMemoryAdoptExternalTip.
+	// Here both revisions must remain valid, but only the current one can
+	// be restored. Keep actual commit verification on the replacement socket.
+	primary := primaryFixture(t)
+	primary.Permission = "read_write"
+	old := memoryGit(t, primary.Root, "rev-parse", "HEAD")
 	memoryWrite(t, filepath.Join(primary.Root, "guide.md"), "green clock")
 	memoryGit(t, primary.Root, "commit", "-qam", "sync")
-	requestSync(t, registry, "sync", "pushed")
-	current := primarySearch(t, registry, "clock", 1)
+	registry := memoryFixture(t, primary)
+	src := registry.Sources[0]
+	pins := registry.snapshot(t.Context(), "")
+	searchRevision := func(pin memoryReference, body string) *memoryTurn {
+		t.Helper()
+		m := registry.lookupAt("", memorySnapshot{src: pin})
+		m.reader = guideInputs{src: {revision: pin.revision, body: body}}
+		return checkedSearch(t, m, body, 1)
+	}
+	prior := pins[src]
+	prior.revision = old
+	stale := searchRevision(prior, "red bench")
+	current := searchRevision(pins[src], "green clock")
+	if !stale.scope.valid() || stale.scope.reusable(pins) || !current.scope.reusable(pins) {
+		t.Fatal("expected only the current revision to be reusable")
+	}
 	configs := make(chan serviceConfig, 1)
 	f := newRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) { configs <- *cfg })
 	s := &voiceService{ctx: f.ctx, config: <-configs, events: make(chan any, 4)}
@@ -756,11 +863,12 @@ func TestMemoryReplacementContext(t *testing.T) {
 }
 
 func TestMemoryVerifiedPrefix(t *testing.T) {
-	parallelGitTest(t)
-	first := memoryStation(t, "blue", "blue bench")
-	lookup := memoryFixture(t, first, memoryStation(t, "green", "green bench")).lookup("")
+	t.Parallel()
+	first := stationFiles(t, "blue", "blue bench")
+	r := decisionRegistry(t, first, stationFiles(t, "green", "green bench"))
+	lookup, inputs := guideLookup(t, r, "", "blue bench", "green bench")
 	out := lookup.call(t.Context(), "memory_search", `{"query":"bench"}`)
-	hideCommit(t, lookup.sources[1].Root)
+	delete(inputs, lookup.sources[1])
 	ok := lookup.verifyReply(t.Context(), out)
 	hits, _ := out["matches"].([]memoryHit)
 	if !ok || out["partial"] != true || len(hits) != 1 || hits[0].Source != "blue" {
@@ -846,9 +954,12 @@ func testMemoryGrokConfiguration(t *testing.T, withdraw bool) {
 	source := memoryStation(t, "blue", "blue bench")
 	r := memoryFixture(t, source)
 	m := r.lookup("")
+	src := r.Sources[0]
+	m.reader = guideInputs{src: {revision: m.refs[src].revision, body: "# Station\n\n## Lobby\nblue bench\n"}}
 	m.call(t.Context(), "memory_search", `{"query":"bench"}`)
+	m.reader = nil
 	reply := m.call(t.Context(), "memory_read", `{"match":1}`)
-	if reply["citation"] == nil {
+	if reply["citation"] == nil || reply["text"] != "blue bench" {
 		t.Fatal(reply)
 	}
 	connected := make(chan *realtimeProvider, 1)
@@ -903,15 +1014,19 @@ func testMemoryGrokConfiguration(t *testing.T, withdraw bool) {
 }
 
 func TestMemoryInterruptedGeneralBeforeActivity(t *testing.T) {
-	source := memoryStation(t, "blue", "bench")
+	source := stationFiles(t, "blue", "bench")
 	source.Activity = "tour"
-	r := memoryFixture(t, source, memoryStation(t, "green", "clock"))
+	r := decisionRegistry(t, source, stationFiles(t, "green", "clock"))
 	op := &voiceOperation{provider: &realtimeProvider{}, writes: make(chan providerAction, 1)}
 	s := &voiceService{operation: op, memory: r}
 	submit := func(activity, text string) {
 		t.Helper()
 		s.memoryScope = &memoryScope{registry: r, activity: activity}
-		turn := &memoryTurn{lookup: r.lookup(activity), scope: s.memoryScope, calls: 1}
+		m, _ := guideLookup(t, r, activity, "bench", "clock")
+		if len(m.sources) != 1 || m.sources[0].Activity != activity {
+			t.Fatal("wrong Activity registration")
+		}
+		turn := &memoryTurn{lookup: m, scope: s.memoryScope, calls: 1}
 		g := &generation{memory: turn, epoch: &deliveryEpoch{}, stop: func() {}}
 		s.generation = g
 		turn.pending = &calls.Call{CallID: text}
@@ -963,7 +1078,7 @@ func TestMemoryWithdrawalBeforeProviderDispatch(t *testing.T) {
 			beginOperation(realPeer(t, f.ln))
 			f.watch(f.peers)
 			provider := <-connected
-			r := memoryFixture(t, memoryStation(t, "green", "clock"))
+			r := decisionRegistry(t, stationFiles(t, "green", "clock"))
 			scope := &memoryScope{registry: r}
 			peer := &voiceAttachment{attachment: &attachment{}, epoch: &deliveryEpoch{}}
 			peer.ready = true
@@ -994,11 +1109,11 @@ func TestMemoryWithdrawalBeforeProviderDispatch(t *testing.T) {
 }
 
 func TestMemoryProposalScope(t *testing.T) {
-	parallelGitTest(t)
-	blue := memoryStation(t, "blue", "blue bench")
-	green := memoryStation(t, "green", "green clock")
-	r := memoryFixture(t, blue, green)
-	m := r.lookup("")
+	t.Parallel()
+	blue := stationFiles(t, "blue", "blue bench")
+	green := stationFiles(t, "green", "green clock")
+	r := decisionRegistry(t, blue, green)
+	m, _ := guideLookup(t, r, "", "blue bench", "green clock")
 	ctx := t.Context()
 	p, ok := m.proposal("memory_search", []byte(`{"source":"green","query":"LoBBy"}`))
 	if !ok || p.target != "green" || p.query != "lobby" || len(m.visited) != 0 {
@@ -1009,9 +1124,10 @@ func TestMemoryProposalScope(t *testing.T) {
 			t.Errorf("ambiguous source widened lookup: %v", out)
 		}
 	}
-	m = r.lookup("")
+	m, inputs := guideLookup(t, r, "", "# Station\n\n## Lobby\nblue bench\n", "# Station\n\n## Lobby\ngreen clock\n")
 	result := m.call(ctx, "memory_search", `{"query":"Lobby"}`)
-	restore := hideCommit(t, blue.Root)
+	original := inputs[m.sources[0]]
+	delete(inputs, m.sources[0])
 	if !m.verifyReply(ctx, result) {
 		t.Fatal("unexpected withdrawal")
 	}
@@ -1024,7 +1140,7 @@ func TestMemoryProposalScope(t *testing.T) {
 		t.Fatal("read lost the verified target or range")
 	}
 	// An omitted match stays unavailable even if the file reverts.
-	restore()
+	inputs[m.sources[0]] = original
 	for _, args := range []string{`{"match":1}`, `{"match":2,"first":null}`, `{"match":2,"last":0}`} {
 		if out := m.call(ctx, "memory_read", args); out["error"] != "invalid" {
 			t.Errorf("unavailable match or ambiguous range accepted: %v", out)
@@ -1047,8 +1163,7 @@ func checkMemoryInstructions(t *testing.T, body object) {
 
 func TestMemoryDuplicateCall(t *testing.T) {
 	r := memoryFixture(t, memoryStation(t, "green", "clock"))
-	t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
-	f := newRealtimeFixture(t, nil)
+	f := newRealtimeFixtureWithConfig(t, nil, nil, func(c *serviceConfig) { c.fixtureMemory = r })
 	p := realPeer(t, f.ln)
 	op := beginOperation(p)
 	f.watch(f.peers)
@@ -1063,7 +1178,10 @@ func TestMemoryDuplicateCall(t *testing.T) {
 		call := object{"id": "item-" + id, "type": "function_call", "status": "completed", "call_id": "same", "name": "memory_list", "arguments": "{}"}
 		f.provider(object{"type": "response.done", "response": object{"id": id, "status": "completed", "output": []object{call}}})
 		if i == 0 {
-			f.wsCommand("conversation.item.create")
+			item := f.wsCommand("conversation.item.create")["item"].(object)
+			if item["call_id"] != "same" || !strings.Contains(item["output"].(string), "green") {
+				t.Fatal(item)
+			}
 		}
 	}
 	select {
@@ -1279,7 +1397,7 @@ func TestMemoryRegistrationLifetime(t *testing.T) {
 }
 
 func TestMemoryWithdrawalDuringRecoveryAndHandoff(t *testing.T) {
-	r := memoryFixture(t, memoryStation(t, "blue", "blue bench"))
+	r := decisionRegistry(t, stationFiles(t, "blue", "blue bench"))
 	s := &voiceService{memory: r, config: serviceConfig{mode: "general"}}
 	s.shared.Open()
 	id := s.shared.ID()
