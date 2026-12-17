@@ -374,7 +374,9 @@ binds both roles to whole repositories and explicit local branches.
 The [registration package](../../kiki-rio/internal/sources/registry.go)
 checks configuration for startup, reload and host commands without opening
 the repositories. Reads and writes share a `SourceRef` whose grant expires
-when the registry is replaced. Voice binds checkouts and pins local commits.
+when the registry is replaced. The [Memory package](../../kiki-rio/internal/memory/sources.go)
+binds checkouts, recovers local changes and pins local commits. On reload,
+it retains baselines only for matching registrations and checkouts.
 The [host command](../../kiki-rio/internal/sources/manage.go)
 serializes configuration replacement with explicit Secondary file changes.
 The service reloads registry replacements outside the voice event loop.
@@ -383,7 +385,7 @@ Rio reports overlapping material at registration. Each lookup uses the
 selected source's own grant. A disabled registration has no authority over
 another source. Retained answers keep their original source dependencies.
 
-[Primary recovery](../../kiki-rio/internal/voice/memory_primary.go) keeps
+[Primary recovery](../../kiki-rio/internal/memory/primary.go) keeps
 pending withdrawals in the host checkout's Git metadata, outside the
 searchable tree. Pending markers invalidate old results and mask superseded
 passages from local recall. Reconciliation advances the local
@@ -398,27 +400,40 @@ The [turn adapter](../../kiki-rio/internal/voice/memory_turn.go) adds eligible
 Memory proposals to a General or selected Activity definition. The
 [realtime adapter](../../kiki-rio/internal/voice/realtime.go) gives each local
 result a continuation sequence. Only Memory proposals remain during lookup.
-For explicit General and shared DCS requests the [change resolver](../../kiki-rio/internal/voice/memory_change.go)
+Voice [decodes tool arguments](../../kiki-rio/internal/voice/memory_args.go)
+into typed queries and edits. Voice rejects explicit nulls for optional
+source and line selectors before Memory can apply defaults. Memory resolves
+match numbers against the current lookup and only allows reads within the
+original citation. Voice owns cancellation and delivery. Memory checks
+the source, revision and current grant. The writer retains verified references and citation targets
+only after Memory rechecks the reply for delivery.
+For explicit General and shared DCS requests the [change resolver](../../kiki-rio/internal/memory/change.go)
 binds an admitted utterance before inference and resolves a single edit.
 Each scope retains its own verified Primary citation metadata so a
 later request can identify a document, commit and passage. The publisher
 checks current write authority independently of that lookup evidence.
 The [Supporting Task worker](../../kiki-rio/internal/voice/memory_maintenance.go)
-combines selected observations outside the voice loop. It shares the
-[publication rules](../specs/rio-memory-sources.md#supporting-tasks)
-and has no access to the session-private queue.
-The [publisher](../../kiki-rio/internal/voice/memory_publish.go) serializes
-local commits and restart recovery with Primary withdrawal. Current
-transport requires an explicit user request for a writable Primary.
-The [startup policy](../specs/rio-memory-sources.md#process-startup)
-adds a bounded inbound check after recovery and per-source results for
-the UI. During operation Rio handles direct user requests across Activities
-for either role. Rio enforces live transfer grants and leaves merges to
+selects evidence, schedules inference and evaluates proposals outside the
+voice loop. [Maintenance storage](../../kiki-rio/internal/memory/maintenance.go)
+checks the pinned tip and stages approved edits through the same local
+publisher as explicit changes. See the [Supporting Task rules](../specs/rio-memory-sources.md#supporting-tasks).
+The [publisher](../../kiki-rio/internal/memory/publish.go) serializes
+local commits and restart recovery with Primary withdrawal. Neither operation
+contacts a remote. An explicit transfer uses the same writable Primary checks
+whether requested independently or with a save. Only the worker that created
+the commit can initiate the requested follow-up sync. A retry can recover
+a [Feedback receipt](../../kiki-rio/internal/memory/receipt.go) without
+repeating the transfer.
+Startup recovery and registry reload currently use local state.
+[Issue #1264](https://github.com/ryumiel/kiki/issues/1264) tracks the
+[bounded inbound startup check](../specs/rio-memory-sources.md#process-startup)
+and per-source results for the UI. During operation Rio handles direct user
+requests across Activities for either role. Rio enforces live transfer grants and leaves merges to
 the operator. A change ends the tool sequence. An expired provider cannot
 receive a continuation.
 The relay's ordinary read rules and the client's own tools stay separate.
 
-The voice owner dispatches [lookup](../../kiki-rio/internal/voice/memory_lookup.go)
+The voice owner dispatches [lookup](../../kiki-rio/internal/memory/lookup.go)
 off the delivery loop. A late result must still belong to the active generation.
 Ordinary answers use normal provider context and transcript retention.
 Activity retirement stops affected delivery and cancels outstanding lookup.
@@ -434,8 +449,16 @@ The replacement receives a bounded, quoted transcript before accepting
 input. Source-dependent answers keep their registration lifetime. A new
 Conversation clears this context with the shared history.
 
-Run `go test ./internal/voice -run '^Test(ExplicitMemory|Memory)' -count=1` in `kiki-rio/`
-to exercise synthetic repositories and realtime continuation.
+From `kiki-rio/`, check the direct imports and full dependency tree against
+the [package boundaries](#product-migration-and-verification). Exercise
+temporary repositories separately from the provider and turn integrations.
+
+```sh
+go list -f '{{.Imports}}' ./internal/memory
+go list -deps ./internal/memory
+go test -count=1 ./internal/memory
+go test -count=1 ./internal/voice -run '^Test(ExplicitMemory|Memory|Maintenance|SharedMemoryRequests|TrainingMemory|RecordAndSync|Feedback|Instructions)'
+```
 
 ## Rio execution and module boundaries
 
@@ -456,8 +479,8 @@ when it builds context.
 
 | Entry | Processing order today |
 | --- | --- |
-| Voice Memory edit | [admitMemory](../../kiki-rio/internal/voice/memory_turn.go) binds the utterance and change job → the model proposes an edit → `startMemory` checks the call and target → the worker runs [apply](../../kiki-rio/internal/voice/memory_publish.go), stages the change and commits locally on success → `memoryCompletion` returns to `finishMemory` for settlement. |
-| CLI source management | [run](../../kiki-rio/cmd/kiki-rio/main.go) selects `sources` before provider startup → [sources.Manage](../../kiki-rio/internal/sources/manage.go) reads and checks registrations → list returns them, registration mutations commit configuration, and [the storage adapter](../../kiki-rio/internal/voice/memory_manage.go) checks roots and applies permitted document edits → the CLI returns output or an error. |
+| Voice Memory edit | [admitMemory](../../kiki-rio/internal/voice/memory_turn.go) binds the utterance and change job → the model proposes an edit → `startMemory` checks the call and target → the worker runs [`Job.Save`](../../kiki-rio/internal/memory/publish.go), stages the change and commits locally on success → `memoryCompletion` returns to `finishMemory` for settlement. |
+| CLI source management | [run](../../kiki-rio/cmd/kiki-rio/main.go) selects `sources` before provider startup → [sources.Manage](../../kiki-rio/internal/sources/manage.go) reads and checks registrations → list returns them, registration mutations commit configuration, and [`memory.Storage`](../../kiki-rio/internal/memory/manage.go) checks roots and applies permitted document edits → the CLI returns output or an error. |
 | Synthetic observation | [TestConditionalETAAlertUsesUpdatesAndRespectsCancellation](../../kiki-rio/internal/voice/conditional_alert_test.go) feeds a baseline to `Pilot.ObserveCondition` → the fixture's `handleConditionalAlert` registers a threshold → later samples drive the notice sink → cancellation suppresses further notices. The fixture uses Go `coremodule`. In production, [Rio](../../kiki-rio/internal/voice/conditional_alert.go) evaluates the verified World Model projection. |
 | Independent inference | [Feedback](../../kiki-rio/internal/voice/feedback.go) or [Memory maintenance](../../kiki-rio/internal/voice/memory_maintenance.go) supplies a bounded turn → [runTextTurn](../../kiki-rio/internal/voice/text_turn.go) validates input → `exchange` checks the binding, calls the model, decodes and rechecks → only the caller receives the reply. |
 
@@ -559,13 +582,12 @@ and A6 can run against the existing codecs. A6 transfers the decision
 handlers together, retaining one event loop. Preserve the checks at
 `providerWriteBegin` and after blocking writes in
 [realtime.go](../../kiki-rio/internal/voice/realtime.go). Compare traces
-in tests only. A7 joins both paths using whichever Memory implementation
-is present. The later of A2 and A7 removes the temporary Memory binding.
+in tests only. A7 moves the remaining Memory startup binding from Voice into Rio composition.
 
 | Unit | Product connection and temporary code to remove | Regression proof |
 | --- | --- | --- |
-| [A1](https://github.com/ryumiel/kiki/issues/1295) | Move CLI and startup registration together. Inject the existing document editor until A2. Remove Voice management and duplicate source references. | Compare startup and CLI acceptance, permission changes, revoked references and allowed edits. |
-| [A2](https://github.com/ryumiel/kiki/issues/1296) | Replace Voice lookup, change jobs and maintenance storage together with recovery and sync. Remove A1's editor bridge and Voice storage state. | Restart after withdrawal, read before retry, verify one local change and invoke sync independently. |
+| [A1](https://github.com/ryumiel/kiki/issues/1295) | CLI and startup share registration policy and source references in `sources`. | Compare startup and CLI acceptance, permission changes, revoked references and allowed edits. |
+| [A2](https://github.com/ryumiel/kiki/issues/1296) | Memory owns lookup, local publication, maintenance storage, recovery and sync. The CLI uses Memory directly for document edits. | Restart after withdrawal, read before retry, verify one local change and invoke sync independently. |
 | [A3](https://github.com/ryumiel/kiki/issues/1292) | Route existing tool handlers through Calls. Keep DCS binding in its handler and remove provider-local maps and DCS wrappers from common calls. | Reuse a native ID across requests. Match both results and exercise real device and Memory handlers without DCS fields. |
 | [A4](https://github.com/ryumiel/kiki/issues/1291) | Delegate shared records and Activity selection from attachment handlers, then remove their state copies. | Restart, reconnect, change audience and hand off playback. Inspect conversation and Activity without audio. |
 | [A5](https://github.com/ryumiel/kiki/issues/1293) | Plug both codecs into the existing realtime writer with A3 correlation. Remove inline conversion when fixtures agree. | Replay equivalent and malformed responses. Compare tool sets, native IDs, instruction timing, result and audio order. |
@@ -573,12 +595,12 @@ is present. The later of A2 and A7 removes the temporary Memory binding.
 | [A7](https://github.com/ryumiel/kiki/issues/1297) | Switch managed and CLI startup to Rio composition. Attach media and isolated text, then remove Voice-owned session startup and forwarding shims. | Test both launch paths, interruption, Training handoff under the integrated policy and text with no media or implicit tools. |
 
 As each feature lands, run its part of the following checks from
-`kiki-rio`. These are target packages. The current synthetic fixture
-still constructs a Voice operation.
+`kiki-rio` alongside the [Memory checks](#rio-memory-boundary). The Observer,
+loop and composition commands apply when their packages land.
 
 ```sh
-go list -deps ./internal/memory ./internal/observer
-go test ./internal/memory ./internal/observer
+go list -deps ./internal/observer
+go test ./internal/observer
 go list -deps ./internal/runloop
 go list -deps ./cmd/kiki-rio
 ```

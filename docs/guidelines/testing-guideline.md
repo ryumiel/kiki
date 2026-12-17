@@ -58,6 +58,27 @@ Fewer builds, processes, or slow cases can explain an improvement. Verify its
 effect on elapsed time separately, since work can overlap or shift to another
 stage. See [CI and local timing collection](../ci/pipeline-architecture.md#ordinary-validation-timings).
 
+## Testing how Rio uses Git
+
+State the Rio regression the test must catch first. If controlled Git output,
+exit status, and errors can expose it, run **zero Git processes** across setup,
+helpers, and the Rio code under test. Exercise Rio's command construction and
+decision logic. Check the actual command, arguments, relevant environment and
+standard input, then supply the response for that request. Fail on unexpected
+or missing requests. Assert the result and any effects that must not occur.
+Do not return unconditional success or reimplement Git.
+
+For example, check how Rio handles a conflict, discards a citation after a
+revision changes, or blocks a write after permission is revoked. Keep the
+actual permission and state transitions even when Git responses are controlled.
+
+Separate these cases from the smallest set of real Git checks needed to expose
+a specific command compatibility or repository interaction defect. Calling a
+save, lookup, or recovery path alone does not justify running Git. For each
+retained check, record the call counts by command, the Rio regression it
+detects, why controlled responses would miss it, and whether another check
+already covers that interaction.
+
 ## Examples
 
 - **Git and Git LFS.** The CI selector test supplies Git's NUL-delimited path

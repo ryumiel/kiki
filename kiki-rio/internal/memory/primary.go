@@ -1,4 +1,4 @@
-package voice
+package memory
 
 import (
 	"bytes"
@@ -25,7 +25,7 @@ const recoveryGenerationName = "rio-memory-generation"
 
 // Advance an opaque generation before clearing the hold. Even an answer
 // that never saw the pending file must not revive after reconciliation.
-func (s *memorySource) advanceRecoveryGeneration(next string) error {
+func (s *Source) advanceRecoveryGeneration(next string) error {
 	f, err := os.CreateTemp(s.common, "rio-generation-*")
 	if err != nil {
 		return errMemory
@@ -46,7 +46,7 @@ func (s *memorySource) advanceRecoveryGeneration(next string) error {
 
 // A new lookup may use unaffected documents while earlier scopes fail
 // immediately. Reconciliation advances the durable generation again.
-func (s *memorySource) recoveryGeneration() (string, bool) {
+func (s *Source) recoveryGeneration() (string, bool) {
 	gen, ok := s.storeGeneration()
 	if !ok {
 		return "", false
@@ -56,12 +56,12 @@ func (s *memorySource) recoveryGeneration() (string, bool) {
 		return "", false
 	}
 	if w.Original != "" {
-		gen = memoryDigest(gen, w.Base, w.Path, w.Original, w.Replacement)
+		gen = Digest(gen, w.Base, w.Path, w.Original, w.Replacement)
 	}
 	return gen, true
 }
 
-func (s *memorySource) storeGeneration() (string, bool) {
+func (s *Source) storeGeneration() (string, bool) {
 	data, err := s.metadata(recoveryGenerationName, 64)
 	if os.IsNotExist(err) {
 		return "", true
@@ -71,7 +71,7 @@ func (s *memorySource) storeGeneration() (string, bool) {
 
 type primaryStore struct {
 	identity fs.FileInfo
-	registry *memoryRegistry
+	registry *Registry
 
 	failed     atomic.Bool
 	checkpoint func(string) // Controlled process boundaries for recovery tests.
@@ -85,7 +85,7 @@ func (p *primaryStore) observe(step string) {
 
 // Resolve the small Git pointer files again at use, including for a
 // linked worktree. Checking the two directories separately misses retargeting.
-func (s *memorySource) checkoutBound() bool {
+func (s *Source) checkoutBound() bool {
 	admin, info := checkoutIdentity(s.Root)
 	return admin != nil && s.checkoutInfo != nil && os.SameFile(admin, s.checkoutInfo) && info != nil && s.commonInfo != nil && os.SameFile(info, s.commonInfo)
 }
@@ -136,14 +136,14 @@ func resolveGitPath(dir, name string) string {
 
 // All Rio processes using this common Git directory must serialize
 // creation and compare-and-remove, even across registry replacement.
-func (s *memorySource) lockRecovery() (*bolt.DB, error) {
-	if !s.maintainable() {
+func (s *Source) lockRecovery() (*bolt.DB, error) {
+	if !s.Maintainable() {
 		return nil, errMemory
 	}
 	return s.lockCheckout()
 }
 
-func (s *memorySource) lockCheckout() (*bolt.DB, error) {
+func (s *Source) lockCheckout() (*bolt.DB, error) {
 	if !s.rootBound() || !s.checkoutBound() {
 		return nil, errMemory
 	}
@@ -168,21 +168,21 @@ func primaryPath(path string) bool {
 }
 
 // Writes compare the live branch even when the conversation pinned an older commit.
-func (s *memorySource) primaryCurrent(rev string) bool {
+func (s *Source) primaryCurrent(rev string) bool {
 	return s.primary != nil && !s.primary.failed.Load() && s.primaryHead(rev) && s.unblocked()
 }
 
-func (s *memorySource) unblocked() bool {
+func (s *Source) unblocked() bool {
 	_, err := os.Lstat(filepath.Join(s.common, pendingName))
 	return os.IsNotExist(err)
 }
 
-func (s *memorySource) primaryHead(rev string) bool {
+func (s *Source) primaryHead(rev string) bool {
 	return s.checkPrimaryHead(rev, s.resolveCommit)
 }
 
-func (s *memorySource) writeBound() bool {
-	if !s.maintainable() || !s.readable() {
+func (s *Source) writeBound() bool {
+	if !s.Maintainable() || !s.readable() {
 		return false
 	}
 	if !s.rootBound() {
@@ -190,21 +190,21 @@ func (s *memorySource) writeBound() bool {
 	}
 	info, err := os.Stat(s.common)
 	// Check the registry last because a linked checkout reads pointer files.
-	return err == nil && os.SameFile(info, s.primary.identity) && s.checkoutBound() && s.maintainable()
+	return err == nil && os.SameFile(info, s.primary.identity) && s.checkoutBound() && s.Maintainable()
 }
 
-func (s *memorySource) checkPrimaryHead(rev string, resolve func(context.Context) (string, error)) bool {
+func (s *Source) checkPrimaryHead(rev string, resolve func(context.Context) (string, error)) bool {
 	if (len(rev) != 40 && len(rev) != 64) || !s.writeBound() {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), generationTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), operationTimeout)
 	defer cancel()
 	current, err := resolve(ctx)
 	// Registry and checkout can change while the Git commands run.
 	return err == nil && current == rev && s.writeBound()
 }
 
-func (s *memorySource) metadata(name string, limit int64) ([]byte, error) {
+func (s *Source) metadata(name string, limit int64) ([]byte, error) {
 	return readMetadata(filepath.Join(s.common, name), limit)
 }
 
@@ -262,13 +262,13 @@ func syncPrimaryDirectory(path string) error {
 	return dir.Sync()
 }
 
-func (s *memorySource) maintainable() bool {
+func (s *Source) Maintainable() bool {
 	return s.primary != nil && s.Writable(true)
 }
 
-func (s *memorySource) withdraw(ctx context.Context, base, path, replacement string) (primaryWithdrawal, error) {
+func (s *Source) withdraw(ctx context.Context, base, path, replacement string) (primaryWithdrawal, error) {
 	var empty primaryWithdrawal
-	if !s.maintainable() || !s.permits(path) {
+	if !s.Maintainable() || !s.permits(path) {
 		return empty, errMemory
 	}
 	lock, err := s.lockRecovery()
@@ -279,7 +279,7 @@ func (s *memorySource) withdraw(ctx context.Context, base, path, replacement str
 	return s.withdrawLocked(ctx, base, path, replacement)
 }
 
-func (s *memorySource) withdrawLocked(ctx context.Context, base, path, replacement string) (primaryWithdrawal, error) {
+func (s *Source) withdrawLocked(ctx context.Context, base, path, replacement string) (primaryWithdrawal, error) {
 	var empty primaryWithdrawal
 	rev, err := s.revision(ctx)
 	if err != nil || rev != base {
@@ -294,7 +294,7 @@ func (s *memorySource) withdrawLocked(ctx context.Context, base, path, replaceme
 		return empty, errMemory
 	}
 	w := primaryWithdrawal{s.Branch, base, path, original, replacement}
-	if !s.maintainable() || !s.primaryCurrent(base) || ctx.Err() != nil {
+	if !s.Maintainable() || !s.primaryCurrent(base) || ctx.Err() != nil {
 		return empty, errMemory
 	}
 	// Never expose a partially encoded hold to another process. The
@@ -324,9 +324,9 @@ func (s *memorySource) withdrawLocked(ctx context.Context, base, path, replaceme
 	return w, nil
 }
 
-func (s *memorySource) pending() (primaryWithdrawal, error) {
+func (s *Source) pending() (primaryWithdrawal, error) {
 	var w primaryWithdrawal
-	if !s.maintainable() {
+	if !s.Maintainable() {
 		return w, errMemory
 	}
 	w, err := s.withdrawalState()
@@ -337,7 +337,7 @@ func (s *memorySource) pending() (primaryWithdrawal, error) {
 }
 
 // A Secondary must honor withdrawal even if Primary has been disabled.
-func (s *memorySource) withdrawalState() (primaryWithdrawal, error) {
+func (s *Source) withdrawalState() (primaryWithdrawal, error) {
 	var w primaryWithdrawal
 	if s.common == "" {
 		return w, nil
@@ -358,14 +358,14 @@ func (s *memorySource) withdrawalState() (primaryWithdrawal, error) {
 }
 
 // Reject work from before a withdrawal or a change of registration.
-func (s *memorySource) canPublish(w primaryWithdrawal) bool {
+func (s *Source) canPublish(w primaryWithdrawal) bool {
 	pending, err := s.pending()
 	return err == nil && pending == w && s.primaryHead(w.Base)
 }
 
 // Require the current local branch tip and the exact intended effect.
-func (s *memorySource) reconcile(ctx context.Context, w primaryWithdrawal, confirmed string) error {
-	if !s.maintainable() {
+func (s *Source) reconcile(ctx context.Context, w primaryWithdrawal, confirmed string) error {
+	if !s.Maintainable() {
 		return errMemory
 	}
 	lock, err := s.lockRecovery()
@@ -376,7 +376,7 @@ func (s *memorySource) reconcile(ctx context.Context, w primaryWithdrawal, confi
 	return s.reconcileLocked(ctx, w, confirmed)
 }
 
-func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal, confirmed string) error {
+func (s *Source) reconcileLocked(ctx context.Context, w primaryWithdrawal, confirmed string) error {
 	current, err := s.pending()
 	if err != nil || current != w || confirmed == w.Base || !s.primaryHead(confirmed) {
 		return errMemory
@@ -413,7 +413,7 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 				continue
 			}
 		}
-		branch := memorySource{registry: s.registry, SourceRef: &sources.SourceRef{Root: s.Root, Branch: other.Branch}}
+		branch := Source{registry: s.registry, SourceRef: &sources.SourceRef{Root: s.Root, Branch: other.Branch}}
 		tip, err := branch.localTip(ctx)
 		if err != nil || tip != "" && !s.withdrawalTree(ctx, tip, w, "") {
 			return errMemory
@@ -431,7 +431,7 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 	}
 	// A branch can move while a different tree is being checked.
 	for name, tip := range tips {
-		branch := memorySource{registry: s.registry, SourceRef: &sources.SourceRef{Root: s.Root, Branch: name}}
+		branch := Source{registry: s.registry, SourceRef: &sources.SourceRef{Root: s.Root, Branch: name}}
 		if now, err := branch.localTip(ctx); err != nil || now != tip {
 			return errMemory
 		}
@@ -443,7 +443,7 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 	if !ok {
 		return errMemory
 	}
-	next := newConversationID()
+	next := newID()
 	// Prepare the exact successor before publishing it. Until the rename
 	// succeeds readers still see the old generation and its existing pins.
 	s.preparePending(w, previous, next, retained)
@@ -473,7 +473,7 @@ func (s *memorySource) reconcileLocked(ctx context.Context, w primaryWithdrawal,
 // Reconciliation has checked the marker and checkout under the recovery
 // lock. Keep the old commit eligible for the next generation only while
 // that exact marker still filters it. No journal rights change.
-func (s *memorySource) preparePending(w primaryWithdrawal, previous, next string, retained map[*memoryBinding]string) {
+func (s *Source) preparePending(w primaryWithdrawal, previous, next string, retained map[*memoryBinding]string) {
 	prepare := func(b *memoryBinding) {
 		if pin := b.Load(); pin != nil && pin.store == previous {
 			b.CompareAndSwap(pin, &memoryBaseline{commit: pin.commit, store: previous, next: next, pending: &w})
@@ -487,7 +487,7 @@ func (s *memorySource) preparePending(w primaryWithdrawal, previous, next string
 
 // Every tree must exclude the original blob. Only the Primary tree
 // must also prove the requested replacement at the target path.
-func (s *memorySource) withdrawalTree(ctx context.Context, commit string, w primaryWithdrawal, target string) bool {
+func (s *Source) withdrawalTree(ctx context.Context, commit string, w primaryWithdrawal, target string) bool {
 	tree, err := s.git(ctx, s.primary.registry.Limits.Scan, "ls-tree", "-rz", commit)
 	if err != nil {
 		return false
@@ -515,7 +515,7 @@ func (s *memorySource) withdrawalTree(ctx context.Context, commit string, w prim
 // Discard the superseded version and byte-identical aliases. For a
 // partial correction expose only unchanged lines, never the unsynced
 // replacement or a stale excerpt. Preserve original line numbers.
-func (s *memorySource) visibleDocument(ctx context.Context, path string, data []byte, limit int) ([]byte, error) {
+func (s *Source) visibleDocument(ctx context.Context, path string, data []byte, limit int) ([]byte, error) {
 	w, err := s.withdrawalState()
 	if err != nil {
 		return nil, errMemory
