@@ -3,12 +3,14 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -842,6 +844,17 @@ func TestMemoryDetachedSecondary(t *testing.T) {
 	common := filepath.Join(p.Root, ".git")
 	linkedPointer(t, s.Root, common)
 	g.expect(s.Root, 1, filepath.Join(common, "worktrees", "other")+"\n"+common+"\n", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+	// The old metadata parent is now a file. Windows treats ENOTDIR as
+	// missing metadata. Where it makes the registration unreadable,
+	// revision stops before Git, so check linked discovery separately.
+	if _, err := os.Lstat(filepath.Join(s.Root, ".git", pendingName)); !os.IsNotExist(err) {
+		if !errors.Is(err, syscall.ENOTDIR) {
+			t.Fatal("unexpected pending metadata result", err)
+		}
+		if _, err := r.Sources[1].repository(t.Context()); err != errLinkedMemory {
+			t.Fatal("linked repository accepted", err)
+		}
+	}
 	g.expect(p.Root, 1, "commit\n", "cat-file", "-t", clean)
 	if _, err := r.Sources[1].revision(t.Context()); err == nil || turn.scope.reusable(r.snapshot(t.Context(), "")) {
 		t.Fatal("retargeted clone to linked worktree")

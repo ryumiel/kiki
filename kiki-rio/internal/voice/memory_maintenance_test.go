@@ -265,6 +265,13 @@ func TestMaintenanceLateWork(t *testing.T) {
 			switch kind {
 			case "end":
 				cancel()
+				// The activity forwards cancellation through context.AfterFunc.
+				// Keep the worker at its checkpoint until the batch observes it.
+				batch := s.maintenance.running.ctx
+				<-batch.Done()
+				if batch.Err() != context.Canceled {
+					t.Errorf("activity did not cancel maintenance: %v", batch.Err())
+				}
 			case "revoke":
 				s.memory.Retire()
 			default:
