@@ -621,13 +621,13 @@ keeps durability and recovery local. The [Rio boundary](../arch/rio-boundary.md#
 assigns registration, recall and transport to Rio. Neither inbound updates
 nor cross-Activity lookup expands document authorship or maintenance.
 
-| Follow-up | Existing behavior and tests to revise in [voice](../../kiki-rio/internal/voice/) |
+| Follow-up | Existing behavior and tests in [Memory](../../kiki-rio/internal/memory/) and [Voice](../../kiki-rio/internal/voice/) |
 | --- | --- |
 | [#1251](https://github.com/ryumiel/kiki/issues/1251) | Both roles register a whole checkout and a local branch. TestMemoryPinnedTurn, TestMaintenanceExternalEdit and TestExplicitMemoryFirstCreation cover revision lifetime, explicit sync and the first local save. |
 | [#1278](https://github.com/ryumiel/kiki/issues/1278) | `TestSharedMemoryRequests` exercises General and shared DCS. `TestSharedPrimaryScopes` uses a simulated Training selection. |
-| [#1279](https://github.com/ryumiel/kiki/issues/1279) | `TestTrainingMemory` checks lesson attempts and Feedback on temporary repositories. `TestTrainingMemoryName` verifies lookup, correction and forgetting of a General preference in the same job. Driven lessons remain on the client until [integration](https://github.com/ryumiel/kiki/issues/1288). |
-| [#1263](https://github.com/ryumiel/kiki/issues/1263) | Replace writable Primary-only sync in `memory_publish.go`. Extend TestExplicitMemorySync and TestMemoryPrimarySync for targeting, directions and failure isolation. Check combined requests with the [common request path](https://github.com/ryumiel/kiki/issues/1278). |
-| [#1264](https://github.com/ryumiel/kiki/issues/1264) | Separate process startup from reload in `memory_sources.go` and `memory_turn.go`. Extend TestMemoryReloadBranchPolicy with recovery, parallel deadline, late results and UI cases. |
+| [#1279](https://github.com/ryumiel/kiki/issues/1279) | `TestTrainingMemory` checks lesson attempts and Feedback. `TestTrainingMemoryName` verifies lookup, correction and forgetting of a General preference in the same job. Driven lessons remain on the client until [integration](https://github.com/ryumiel/kiki/issues/1288). |
+| [#1263](https://github.com/ryumiel/kiki/issues/1263) | Replace writable Primary-only sync in [the publisher](../../kiki-rio/internal/memory/publish.go). Extend TestExplicitMemorySync and TestMemoryPrimarySync for targeting, directions and failure isolation. Check combined requests with the [common request path](https://github.com/ryumiel/kiki/issues/1278). |
+| [#1264](https://github.com/ryumiel/kiki/issues/1264) | Apply startup checks in [`Open`](../../kiki-rio/internal/memory/sources.go) and keep [`Reload`](../../kiki-rio/internal/memory/sources.go) local when [Voice reloads registrations](../../kiki-rio/internal/voice/memory_turn.go). Extend TestMemoryReloadBranchPolicy with recovery, parallel deadline, late results and UI cases. |
 
 ### Supporting Task exercises
 

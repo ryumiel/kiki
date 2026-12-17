@@ -17,12 +17,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-
-	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
-	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/coremodule"
+	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
+	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 )
 
 func TestSelectedActivityOffersAndRoutesChecklistWithoutLegacyCoreRoute(t *testing.T) {
@@ -223,7 +223,7 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	revokeGuide := stage == "revoke_guide"
 	dispatchedGuide := make(chan bool, 1)
 	guided := stage == "guided" || revokeGuide
-	var guideRegistry *memoryRegistry
+	var guideRegistry *memory.Registry
 	if guided {
 		deliveries := 4
 		if revokeGuide {

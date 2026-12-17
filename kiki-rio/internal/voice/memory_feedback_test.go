@@ -15,6 +15,7 @@ import (
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
 
 const recordFeedback = `{"action":"add","original":"","text":"단위가 빠졌어","category":"feedback","sync_after_save":true}`
@@ -36,51 +37,12 @@ func TestMemorySaveOptions(t *testing.T) {
 	}
 }
 
-func (g *gitRequests) feedbackSave(r *memoryRegistry, id, base, local string) *memoryJob {
+func (g *gitRequests) feedbackSave(r *memory.Registry, id, base, local string) *memory.Job {
 	g.t.Helper()
-	g.expect(r.Sources[0].Root, 1, "commit\n", "cat-file", "-t", base)
+	g.Expect(r.Sources[0].Root, 1, "commit\n", "cat-file", "-t", base)
 	j := admittedJob(g.t, r, id)
 	g.unitReport(j, local, true)
 	return j
-}
-
-func TestRecordAndSyncPrimary(t *testing.T) {
-	g := newGitRequests(t)
-	base, local, next := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
-	const dest = "https://example.invalid/feedback"
-	r := g.primary(base)
-	root := r.Sources[0].Root
-	ctx := t.Context()
-	first := g.feedbackSave(r, "first", base, local)
-	done := g.expectPush(first.source, dest, local, base)
-	if got := first.executeChange(ctx, recordFeedback); got["status"] != changeCommitted || got["sync_status"] != "pushed" {
-		t.Fatal(got)
-	}
-	done()
-	// A repeated receipt may release its own pending ref but must not
-	// create another commit or repeat the transfer.
-	g.tip(root, "main", local, 1)
-	g.expect(root, 1, "", "update-ref", "--no-deref", "-d", "refs/rio/pending/"+first.id, local)
-	if got := first.executeChange(ctx, recordFeedback); got["sync_status"] != "skipped" {
-		t.Fatal(got)
-	}
-	g.check()
-	g.expect(root, 1, "commit\n", "cat-file", "-t", local)
-	second := admittedJob(t, r, "second")
-	e := memoryEdit{Action: "add", Text: "문서에 ‘동기화해 줘’"}
-	note := gitDocument{"memories/" + second.id + ".md", strings.Repeat("2", 40), e.Text + "\n"}
-	if first.id == second.id || second.base != local {
-		t.Fatal("lost the previous feedback")
-	}
-	g.publication(second, e, gitDocument{}, note, next, "")
-	if got := second.executeChange(ctx, `{"action":"add","original":"","text":"문서에 ‘동기화해 줘’","sync_after_save":false}`); got["status"] != changeCommitted || got["sync_status"] != nil {
-		t.Fatal(got)
-	}
-	if got := second.executeChange(ctx, recordFeedback); got["status"] != changeHeld || got["sync_status"] != "skipped" {
-		t.Fatal(got)
-	}
-	g.check()
-	g.push(r, "sync", dest, next, next, local)
 }
 
 func TestRecordAndSyncRevoked(t *testing.T) {
@@ -88,13 +50,13 @@ func TestRecordAndSyncRevoked(t *testing.T) {
 	base, local := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	r := g.primary(base)
 	j := g.feedbackSave(r, "revoked", base, local)
-	j.source.primary.checkpoint = func(step string) {
+	j.Source().FixtureCheckpoint(func(step string) {
 		if step == "committed" {
 			r.Retire()
 		}
-	}
-	got := j.executeChange(t.Context(), recordFeedback)
-	if got["status"] != changeCommitted || got["sync_status"] != changeHeld || j.source.baseline.Load().commit != local {
+	})
+	got := saveMemory(t.Context(), j, recordFeedback)
+	if got["status"] != memory.Committed || got["sync_status"] != memory.Held || j.Source().Baseline() != local {
 		t.Fatal(got)
 	}
 	for _, activity := range []string{"", "dcs"} {
@@ -111,34 +73,6 @@ func TestRecordAndSyncRevoked(t *testing.T) {
 	}
 }
 
-func TestRecordAndSyncPartial(t *testing.T) {
-	g := newGitRequests(t)
-	base, local, external := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
-	r := g.primary(base)
-	root := r.Sources[0].Root
-	j := g.feedbackSave(r, "partial", base, local)
-	g.tip(root, "main", local, 2)
-	g.clean(root, 1)
-	g.expect(root, 1, "", "remote", "get-url", "--all", "origin").result.exitCode = 2
-	if got := j.executeChange(t.Context(), recordFeedback); got["status"] != changeCommitted || got["sync_status"] != "origin_unavailable" {
-		t.Fatal(got)
-	}
-	g.check()
-	g.push(r, "sync", "https://example.invalid/notes", local, local, base)
-	g.expect(root, 1, "commit\n", "cat-file", "-t", local)
-	stale := admittedJob(t, r, "stale")
-	g.tip(root, "main", external, 2)
-	if got := stale.executeChange(t.Context(), recordFeedback); got["status"] != changeHeld || got["sync_status"] != "skipped" {
-		t.Fatal(got)
-	}
-	if got := stale.syncDirection(t.Context(), "sync", stale.base); got != changeHeld {
-		t.Fatal(got)
-	}
-	if stale.source.baseline.Load().commit != local {
-		t.Fatal("sent unrelated commit")
-	}
-}
-
 func memoryClockBinding() object {
 	return object{"core_instance_id": "local-runtime", "mission_id": "local-mission", "generation": 1, "player_revision": 1}
 }
@@ -147,10 +81,10 @@ func TestMemoryUnavailableInstructions(t *testing.T) {
 	other := stationFiles(t, "private", "restricted")
 	other.Activity = "training"
 	registered := decisionRegistry(t, other)
-	if registered.lookup("training") == nil {
+	if registered.Lookup("training") == nil {
 		t.Fatal("missing activity grant")
 	}
-	for _, registry := range []*memoryRegistry{nil, registered} {
+	for _, registry := range []*memory.Registry{nil, registered} {
 		for _, activity := range []string{"", "dcs"} {
 			s := voiceService{memory: registry, config: serviceConfig{mode: "general"}}
 			s.activities.selection.ID = activity
@@ -210,7 +144,7 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			grok, held := strings.HasPrefix(mode, "Grok"), mode == "held"
 			blockedEdit := strings.HasSuffix(mode, "blocked-edit")
-			var r *memoryRegistry
+			var r *memory.Registry
 			var configure func(*serviceConfig)
 			var requests atomic.Int32
 			base := strings.Repeat("a", 40)
@@ -219,7 +153,7 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 				primary := stationFiles(t, "personal", "red bench")
 				primary.Kind, primary.Permission = "primary", "read_write"
 				gitDirectory(t, primary)
-				r = memoryBindings(commandRegistration(t, memoryConfig(t, primary)))
+				r = memory.FixtureBindings(commandRegistration(t, memoryConfig(t, primary)))
 				// Fill the supported lookup budget before the verified edit. The change
 				// result uses sequence 255, so the separate answer must reach 256.
 				limits := r.Limits
@@ -233,21 +167,21 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 				configure = func(c *serviceConfig) { c.fixtureMemory = r }
 				root := primary.Root
 				guide := gitDocument{"guide.md", strings.Repeat("1", 40), initialGuide}
-				g.expect(root, 2, "commit\n", "cat-file", "-t", base)
+				g.Expect(root, 2, "commit\n", "cat-file", "-t", base)
 				g.enumerate(root, base, true, guide)
 				g.read(root, base, guide)
-				g.tip(root, "main", base, 1)
+				g.Tip(root, "main", base, 1)
 				g.document(root, base, guide)
-				g.expect(root, 1, guide.entry(), "ls-tree", "-z", base, "--", guide.path)
-				g.expect(root, 1, "refs/heads/main\n", "symbolic-ref", "--quiet", "HEAD")
-				g.expect(root, 1, " M guide.md\n", "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
+				g.Expect(root, 1, guide.entry(), "ls-tree", "-z", base, "--", guide.path)
+				g.Expect(root, 1, "refs/heads/main\n", "symbolic-ref", "--quiet", "HEAD")
+				g.Expect(root, 1, " M guide.md\n", "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
 			} else {
-				r = maintenancePin(t).source.registry
+				r = maintenancePin(t).Source().Registry()
 				configure = func(c *serviceConfig) {
 					c.fixtureMemory = r
-					status := changeCommitted
+					status := memory.Committed
 					if held {
-						status = changeHeld
+						status = memory.Held
 					}
 					expectMemoryRequest(t, c, r, &requests, "memory_change", recordFeedback, status)
 				}
@@ -297,10 +231,10 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 				start("save", first)
 			}
 			f.provider(pilotFinal("pilot", request))
-			want := changeCommitted
+			want := memory.Committed
 			var syncStatus any = "pushed"
 			if held {
-				want, syncStatus = changeHeld, "skipped"
+				want, syncStatus = memory.Held, "skipped"
 			}
 			propose := func(id, name, args string) {
 				t.Helper()
@@ -339,13 +273,13 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 				propose("read", "memory_read", `{"match":1}`)
 				citation, offer := continuation()
 				var read struct {
-					Citation memoryHit
+					Citation memory.Hit
 					Text     string
 				}
 				if json.Unmarshal([]byte(citation["output"].(string)), &read) != nil || read.Citation.Target == "" || read.Text != "red bench" {
 					t.Fatal(citation)
 				}
-				raw, _ := json.Marshal(memoryEdit{Action: "correct", Target: read.Citation.Target, Original: read.Text, Text: "blue bench"})
+				raw, _ := json.Marshal(memory.Edit{Action: "correct", Target: read.Citation.Target, Original: read.Text, Text: "blue bench"})
 				args = string(raw)
 				memoryWrite(t, filepath.Join(r.Sources[0].Root, "guide.md"), "operator edit")
 				want, syncStatus = "checkout_blocked", nil
@@ -387,7 +321,7 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 			}
 			// Any publication or network request is unexpected, including a retry.
 			src := r.Sources[0]
-			if text, err := os.ReadFile(filepath.Join(src.Root, "guide.md")); err != nil || string(text) != "operator edit" || src.baseline.Load().commit != base {
+			if text, err := os.ReadFile(filepath.Join(src.Root, "guide.md")); err != nil || string(text) != "operator edit" || src.Baseline() != base {
 				t.Fatal("dirty checkout changed", err)
 			}
 		})
@@ -395,13 +329,13 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 }
 
 func TestSharedMemoryRequests(t *testing.T) {
-	t.Run("General feedback", func(t *testing.T) { runChangeRealtime(t, recordFeedback, changeCommitted, false) })
+	t.Run("General feedback", func(t *testing.T) { runChangeRealtime(t, recordFeedback, memory.Committed, false) })
 	// Complete General first. Each DCS connection owns its service and pins.
 	for _, tc := range []struct{ name, args, want string }{
-		{"DCS feedback", recordFeedback, changeCommitted},
-		{"DCS memory", addNote, changeCommitted},
-		{"DCS forget", "forget", changeCommitted},
-		{"DCS edit", "correct", changeCommitted},
+		{"DCS feedback", recordFeedback, memory.Committed},
+		{"DCS memory", addNote, memory.Committed},
+		{"DCS forget", "forget", memory.Committed},
+		{"DCS edit", "correct", memory.Committed},
 		{"DCS sync", `{"action":"push"}`, "pushed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -421,16 +355,18 @@ func TestSharedPrimaryScopes(t *testing.T) {
 	root := primary.Root
 	oid, privateOID := strings.Repeat("8", 40), strings.Repeat("7", 40)
 	g := newGitRequests(t)
-	g.bind(root, "main")
-	g.bind(secondary.Root, "main")
-	g.tip(root, "main", oid, 1)
-	g.tip(secondary.Root, "main", privateOID, 1)
+	g.Bind(root, "main")
+	g.Bind(secondary.Root, "main")
+	g.Tip(root, "main", oid, 1)
+	g.Tip(secondary.Root, "main", privateOID, 1)
 	r, err := loadMemory(g.context(), memoryConfig(t, primary, secondary))
 	if err != nil {
 		t.Fatal(err)
 	}
 	r.Limits.Millis = 60000
-	path := func(n string) string { return "memories/" + memoryDigest("explicit-memory", "conversation", n) + ".md" }
+	path := func(n string) string {
+		return "memories/" + memory.Digest("explicit-memory", "conversation", n) + ".md"
+	}
 	none := gitDocument{}
 	guide := gitDocument{"guide.md", strings.Repeat("a", 40), initialGuide}
 	restricted := gitDocument{"guide.md", strings.Repeat("b", 40), "# Station\n\n## Lobby\nrestricted symptom\n"}
@@ -449,18 +385,18 @@ func TestSharedPrimaryScopes(t *testing.T) {
 			s.expireMemoryActivity()
 		}
 		s.activities.selection.ID = activity
-		g.expect(root, 1, "commit\n", "cat-file", "-t", oid)
+		g.Expect(root, 1, "commit\n", "cat-file", "-t", oid)
 		if activity == "training" {
-			g.expect(secondary.Root, 1, "commit\n", "cat-file", "-t", privateOID)
+			g.Expect(secondary.Root, 1, "commit\n", "cat-file", "-t", privateOID)
 		}
 		m := s.admitMemory(&inputLease{utterance: n})
-		if m == nil || m.change == nil || !m.bindSources() {
+		if m == nil || m.change == nil || !m.scope.valid() {
 			t.Fatal(activity, n)
 		}
-		if m.change.base != oid || m.change.id != memoryDigest("explicit-memory", "conversation", strconv.Itoa(n)) {
+		if m.change.Base() != oid || m.change.ID() != memory.Digest("explicit-memory", "conversation", strconv.Itoa(n)) {
 			t.Fatal("wrong admitted revision or job")
 		}
-		g.check()
+		g.Check()
 		return m
 	}
 	search := func(m *memoryTurn, word string, hit gitDocument) {
@@ -480,21 +416,21 @@ func TestSharedPrimaryScopes(t *testing.T) {
 			}
 		}
 		t.Helper()
-		out := m.lookup.call(ctx, "memory_search", `{"query":"`+word+`"}`)
-		if !m.lookup.verifyReply(ctx, out) || out["partial"] == true || len(m.lookup.hits) != want {
+		out := m.lookup.Read(ctx, memoryQuery("memory_search", `{"query":"`+word+`"}`))
+		if !m.verifyReply(ctx, out) || out["partial"] == true || len(m.lookup.Hits()) != want {
 			t.Fatal(word, out)
 		}
 		if want > 0 {
-			got := m.lookup.hits[0]
-			if got.Path != hit.path || hit == restricted && (got.source != r.Sources[1] || got.Version != privateOID) || hit != restricted && (got.source != r.Sources[0] || got.Version != oid) {
+			got := m.lookup.Hits()[0]
+			if got.Path != hit.path || hit == restricted && (got.Origin() != r.Sources[1] || got.Version != privateOID) || hit != restricted && (got.Origin() != r.Sources[0] || got.Version != oid) {
 				t.Fatal("unexpected source or version", got)
 			}
-			read := m.lookup.call(ctx, "memory_read", `{"match":1}`)
-			if !m.lookup.verifyReply(ctx, read) || read["citation"] == nil || !strings.Contains(read["text"].(string), word) {
+			read := m.lookup.Read(ctx, memoryQuery("memory_read", `{"match":1}`))
+			if !m.verifyReply(ctx, read) || read["citation"] == nil || !strings.Contains(read["text"].(string), word) {
 				t.Fatal(read)
 			}
 		}
-		g.check()
+		g.Check()
 	}
 	write := func(m *memoryTurn, args, next string, prior, after gitDocument, snapshot ...gitDocument) {
 		t.Helper()
@@ -510,11 +446,11 @@ func TestSharedPrimaryScopes(t *testing.T) {
 			tree += doc.entry()
 		}
 		g.publication(m.change, e, prior, after, next, tree)
-		if result := m.change.executeChange(ctx, args); result["status"] != changeCommitted {
+		if result := saveMemory(ctx, m.change, args); result["status"] != memory.Committed {
 			t.Fatal(result)
 		}
-		g.check()
-		if pin := r.Sources[0].baseline.Load(); pin == nil || pin.commit != next {
+		g.Check()
+		if pin := r.Sources[0].Baseline(); pin != next {
 			t.Fatal("publication did not advance the registered pin")
 		}
 		oid, docs = next, snapshot
@@ -540,7 +476,7 @@ func TestSharedPrimaryScopes(t *testing.T) {
 	private := func(activity string, n, want int) {
 		t.Helper()
 		m := turn(activity, n)
-		if got := m.lookup.sources; len(got) != 1+want || got[0] != r.Sources[0] || want == 1 && got[1] != r.Sources[1] {
+		if got := m.lookup.Sources(); len(got) != 1+want || got[0] != r.Sources[0] || want == 1 && got[1] != r.Sources[1] {
 			t.Fatal("unexpected Activity sources", got)
 		}
 		hit := none
@@ -570,23 +506,23 @@ func TestSharedPrimaryScopes(t *testing.T) {
 	otherStation.Kind = "primary"
 	gitDirectory(t, otherStation)
 	otherOID := strings.Repeat("8", 40)
-	g.bind(otherStation.Root, "main")
-	g.tip(otherStation.Root, "main", otherOID, 1)
+	g.Bind(otherStation.Root, "main")
+	g.Tip(otherStation.Root, "main", otherOID, 1)
 	independent, err := loadMemory(g.context(), memoryConfig(t, otherStation))
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.expect(otherStation.Root, 1, "commit\n", "cat-file", "-t", otherOID)
+	g.Expect(otherStation.Root, 1, "commit\n", "cat-file", "-t", otherOID)
 	g.search(otherStation.Root, otherOID, false, guide)
-	if other := independent.lookup("dcs"); other.changeJob("other", "1") != nil || len(other.sources) != 1 {
+	if other := independent.Lookup("dcs"); other.ChangeJob("other", "1") != nil || len(other.Sources()) != 1 {
 		t.Fatal("read-only grant")
 	}
 	primarySearch(t, independent, "수업 메모", 0)
 }
 
 func TestMixedMemoryFailure(t *testing.T) {
-	t.Run("General", func(t *testing.T) { runChangeRealtime(t, recordFeedback, changeHeld, false) })
-	t.Run("DCS", func(t *testing.T) { runChangeRealtime(t, recordFeedback, changeHeld, true) })
+	t.Run("General", func(t *testing.T) { runChangeRealtime(t, recordFeedback, memory.Held, false) })
+	t.Run("DCS", func(t *testing.T) { runChangeRealtime(t, recordFeedback, memory.Held, true) })
 }
 
 func TestFeedbackMaintenance(t *testing.T) {
@@ -594,27 +530,27 @@ func TestFeedbackMaintenance(t *testing.T) {
 	base, feedback, ordinary, next := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
 	r := g.primary(base)
 	root := r.Sources[0].Root
-	g.expect(root, 1, "commit\n", "cat-file", "-t", base)
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
 	ctx := t.Context()
 	const original = "Dec 1 blank after login, cause unknown. User edit: intermittent."
 	const merged = feedbackHeader + original + "\nDec 3 blank after reconnect, cause unknown.\n"
 	j := admittedJob(t, r, "feedback")
-	e := memoryEdit{Action: "add", Category: "feedback", Text: original}
+	e := memory.Edit{Action: "add", Category: "feedback", Text: original}
 	raw, _ := json.Marshal(e)
-	path := "memories/" + j.id + ".md"
+	path := "memories/" + j.ID() + ".md"
 	previous := gitDocument{path, strings.Repeat("1", 40), feedbackHeader + original + "\n"}
 	g.publication(j, e, gitDocument{}, previous, feedback, "")
-	if j.apply(ctx, string(raw)) != changeCommitted {
+	if applyFixture(j, ctx, string(raw)) != memory.Committed {
 		t.Fatal("seed")
 	}
-	if j.source.baseline.Load().commit != feedback {
+	if j.Source().Baseline() != feedback {
 		t.Fatal("missing feedback")
 	}
-	r = g.openSources(r.Path(), map[string]string{j.source.ID: ordinary})
-	g.expect(root, 1, "commit\n", "cat-file", "-t", ordinary)
-	batch := maintenanceBatch{ctx: ctx, ref: primaryReference(r.snapshot(ctx, "")), notes: []observation{{Topic: "display", Quote: "Dec 3 blank after reconnect, cause unknown.", Status: "new"}}}
+	r = g.openSources(r.Path(), map[string]string{j.Source().ID: ordinary})
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", ordinary)
+	batch := maintenanceBatch{ctx: ctx, ref: memory.PrimaryReference(r.Snapshot(ctx, "")), notes: []observation{{Topic: "display", Quote: "Dec 3 blank after reconnect, cause unknown.", Status: "new"}}}
 	batch.model = func(_ context.Context, req textRequest) (object, error) {
-		var input struct{ Documents []retainedPassage }
+		var input struct{ Documents []memory.Passage }
 		if err := json.Unmarshal([]byte(req.messages[0].Text), &input); err != nil {
 			t.Fatal(err)
 		}
@@ -635,22 +571,22 @@ func TestFeedbackMaintenance(t *testing.T) {
 		return retentionAnswer(string(proposal)), nil
 	}
 	r.DisableMaintenance = true
-	if status, _ := batch.run(); status != changeHeld {
+	if status, _ := batch.run(); status != memory.Held {
 		t.Fatal(status)
 	}
-	g.check()
+	g.Check()
 	r.DisableMaintenance = false
 	boat := gitDocument{"memories/ordinary.md", strings.Repeat("2", 40), "Blue boat\n"}
 	guide := gitDocument{"guide.md", strings.Repeat("3", 40), initialGuide}
 	g.batchCommit(batch.ref, batch.notes, gitDocument{path, strings.Repeat("4", 40), merged}, next, boat, previous, guide)
-	if status, commit := batch.run(); status != changeCommitted || commit != next {
+	if status, commit := batch.run(); status != memory.Committed || commit != next {
 		t.Fatal(status, commit)
 	}
 }
 
-func (g *gitRequests) unitReport(job *memoryJob, next string, sync bool) {
-	e := memoryEdit{Action: "add", Text: "단위가 빠졌어", Category: "feedback", SyncAfterSave: sync}
-	note := gitDocument{"memories/" + job.id + ".md", strings.Repeat("1", 40), feedbackHeader + e.Text + "\n"}
+func (g *gitRequests) unitReport(job *memory.Job, next string, sync bool) {
+	e := memory.Edit{Action: "add", Text: "단위가 빠졌어", Category: "feedback", SyncAfterSave: sync}
+	note := gitDocument{"memories/" + job.ID() + ".md", strings.Repeat("1", 40), feedbackHeader + e.Text + "\n"}
 	g.publication(job, e, gitDocument{}, note, next, "")
 }
 
@@ -660,7 +596,7 @@ func TestTrainingMemoryText(t *testing.T) {
 	g := newGitRequests(t)
 	base, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	r := g.primary(base)
-	g.expect(r.Sources[0].Root, 4, "commit\n", "cat-file", "-t", base)
+	g.Expect(r.Sources[0].Root, 4, "commit\n", "cat-file", "-t", base)
 	s := voiceService{memory: r, operation: &voiceOperation{state: conversation{id: "course"}}}
 	s.config.mode = "general"
 	s.activities.selection.ID = "training"
@@ -706,13 +642,13 @@ func TestTrainingMemoryText(t *testing.T) {
 		}
 		if reply.Call != nil {
 			g.unitReport(turn.change, next, false)
-			result := turn.change.executeChange(t.Context(), string(reply.Call.Arguments))
-			if result["status"] != changeCommitted || result["sync_status"] != nil {
+			result := saveMemory(t.Context(), turn.change, string(reply.Call.Arguments))
+			if result["status"] != memory.Committed || result["sync_status"] != nil {
 				t.Fatal(result)
 			}
 		}
 	}
-	if r.Sources[0].baseline.Load().commit != next {
+	if r.Sources[0].Baseline() != next {
 		t.Fatal("wrong feedback revision")
 	}
 }

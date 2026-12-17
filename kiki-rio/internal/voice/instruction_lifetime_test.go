@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 )
 
@@ -60,14 +61,14 @@ func TestInstructionsReloadOrdering(t *testing.T) {
 		old := &memoryScope{registry: r, guidance: s.guidance}
 		op.memoryContext = old
 		if paused {
-			g.expect(src.Root, 2, "commit\n", "cat-file", "-t", noticePin)
-			old.retainReference(r.snapshot(ctx, "")[r.Sources[0]])
+			g.Expect(src.Root, 2, "commit\n", "cat-file", "-t", noticePin)
+			old.retainReference(r.Snapshot(ctx, "")[r.Sources[0]])
 			op.generalMemory = old
 			s.replaceInstructions(&instructionSet{activity: "dcs"})
 			s.memoryScope = &memoryScope{registry: r, guidance: s.guidance, activity: "dcs"}
 			op.memoryContext = s.memoryScope
 		}
-		raw, err := json.Marshal(object{"sources": []*memorySource{src}, "general_instructions": refs, "revision": "unrelated"})
+		raw, err := json.Marshal(object{"sources": []*memory.Source{src}, "general_instructions": refs, "revision": "unrelated"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -75,7 +76,7 @@ func TestInstructionsReloadOrdering(t *testing.T) {
 		if s.admitInput(&voiceAttachment{attachment: &attachment{}}, command{}) {
 			t.Fatal("admitted during reload")
 		}
-		g.bind(src.Root, "main")
+		g.Bind(src.Root, "main")
 		next, err := reloadMemory(ctx, r.Path(), r)
 		if err != nil {
 			t.Fatal(err)
@@ -89,7 +90,7 @@ func TestInstructionsReloadOrdering(t *testing.T) {
 		if s.operation != op || !timer.Stop() || ctx.Err() != nil || old.valid() || !op.memoryContext.valid() || !s.guidance.valid() {
 			t.Fatal("wrong lifetime after reload", paused)
 		}
-		if paused && (op.generalMemory == nil || op.generalMemory.references.Load() == nil || !op.generalMemory.reusable(next.snapshot(ctx, ""))) {
+		if paused && (op.generalMemory == nil || op.generalMemory.references.Load() == nil || !op.generalMemory.reusable(next.Snapshot(ctx, ""))) {
 			t.Fatal("lost General dependencies")
 		}
 	}
@@ -106,11 +107,11 @@ func TestInstructionsDeniedBeforeExclusionSave(t *testing.T) {
 	grantInstructions(t, general, "", ref)
 	r := g.openSources(memoryConfig(t, src, general), map[string]string{src.ID: noticePin, general.ID: strings.Repeat("c", 40)})
 	g.instructionGuide(src.Root, noticePin, "DCS")
-	if err := r.designate("", []instructionRef{ref}); err != nil {
+	if err := r.DesignateFor("", "", []instructionRef{ref}); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(g.context(), 10*time.Second)
-	set, err := r.loadInstructions(ctx, "dcs", []instructionRef{guideRef})
+	set, err := loadInstructions(r, ctx, "dcs", []instructionRef{guideRef})
 	if err != nil {
 		cancel()
 		t.Fatal(err)
@@ -122,11 +123,11 @@ func TestInstructionsDeniedBeforeExclusionSave(t *testing.T) {
 	go func() { defer close(done); s.watchMemoryTicks(r, ticks) }()
 	defer func() { cancel(); <-done }()
 	change := func(allow bool) {
-		g.check()
-		g.bind(src.Root, "main")
-		g.bind(general.Root, "main")
+		g.Check()
+		g.Bind(src.Root, "main")
+		g.Bind(general.Root, "main")
 		src.AllowInstructions = allow
-		raw, err := json.Marshal(object{"sources": []*memorySource{src, general}, "revision": "changed"})
+		raw, err := json.Marshal(object{"sources": []*memory.Source{src, general}, "revision": "changed"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -138,14 +139,14 @@ func TestInstructionsDeniedBeforeExclusionSave(t *testing.T) {
 	}
 	change(false)
 	denial := awaitTestValue(t, ctx, s.events).(instructionPolicyObserved)
-	if r.current() {
+	if r.IsCurrent() {
 		t.Fatal("old registry still current")
 	}
 	if err := os.Remove(r.Path() + ".lock"); err != nil {
 		t.Fatal(err)
 	}
 	change(true)
-	current := awaitTestValue(t, ctx, s.events).(*memoryRegistry)
+	current := awaitTestValue(t, ctx, s.events).(*memory.Registry)
 	s.applyInstructionDenials(denial.registry)
 	s.installMemoryRegistry(current)
 	if s.guidance != nil || s.activities.selection.ID != "" || !set.retired.Load() {
@@ -177,7 +178,7 @@ func TestInstructionsQuietWithdrawal(t *testing.T) {
 
 // The following retirement tests never transmit the guide. Keep a live
 // grant and pin so Retire invalidates the admitted version before cleanup.
-func retirementGuide(t *testing.T, activity string) (*memoryRegistry, *instructionSet) {
+func retirementGuide(t *testing.T, activity string) (*memory.Registry, *instructionSet) {
 	t.Helper()
 	src := stationFiles(t, guideRef.Source, "DCS")
 	src.Activity = activity
@@ -187,8 +188,8 @@ func retirementGuide(t *testing.T, activity string) (*memoryRegistry, *instructi
 		r.GeneralInstructions = []instructionRef{guideRef}
 	}
 	m, _ := guideLookup(t, r, activity, "DCS")
-	set := &instructionSet{activity: activity, refs: []instructionRef{guideRef}, pins: m.refs, text: map[string]string{guideRef.Role: "DCS"}}
-	if !set.valid() || !r.permitsVersion(set) {
+	set := &instructionSet{activity: activity, refs: []instructionRef{guideRef}, pins: m.Pins(), text: map[string]string{guideRef.Role: "DCS"}}
+	if !set.valid() || !permitsVersion(r, set) {
 		t.Fatal("missing instruction grant")
 	}
 	return r, set
@@ -300,7 +301,7 @@ func TestInstructionsPausedGeneralCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.rememberMemoryItem(&generation{memoryContext: &memoryScope{guidance: s.generalVersion}}, "general-answer")
-	s.applyInstructionDenials(memoryBindings(&sources.Registry{}))
+	s.applyInstructionDenials(&memory.Registry{Registry: &sources.Registry{}})
 	if s.operation != op || op.sharedID != s.shared.ID() || ctx.Err() != nil || !timer.Stop() {
 		t.Fatal("lost DCS or independent timer")
 	}
@@ -339,7 +340,7 @@ func TestInstructionsRenewWhileClientSelected(t *testing.T) {
 	}
 	before := *sel
 	old := op.sharedID
-	s.applyInstructionDenials(memoryBindings(&sources.Registry{}))
+	s.applyInstructionDenials(&memory.Registry{Registry: &sources.Registry{}})
 	if s.activities.client != client || *sel != before || s.operation != op || !op.activityAuthorized() || op.sharedID == old || op.sharedID != s.shared.ID() {
 		t.Fatal("General withdrawal disturbed client ownership")
 	}
@@ -370,7 +371,7 @@ func TestInstructionsRestoreAcrossRenewal(t *testing.T) {
 	if err != nil || !strings.Contains(string(frame), "rio-general-restore") {
 		t.Fatal(err, string(frame))
 	}
-	s.applyInstructionDenials(memoryBindings(&sources.Registry{}))
+	s.applyInstructionDenials(&memory.Registry{Registry: &sources.Registry{}})
 	s.receivePilotFinal(providerFact{kind: factPilotFinal, item: "late", text: "old"})
 	if len(s.shared.Snapshot()) != 0 {
 		t.Fatal("late handoff final crossed conversation boundary")
@@ -536,7 +537,7 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 	gitDirectory(t, station)
 	grantInstructions(t, station, "", guideRef)
 	path := memoryConfig(t, station)
-	raw, err := json.Marshal(object{"sources": []*memorySource{station}, "general_instructions": slices.Repeat([]instructionRef{guideRef}, 17)})
+	raw, err := json.Marshal(object{"sources": []*memory.Source{station}, "general_instructions": slices.Repeat([]instructionRef{guideRef}, 17)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,7 +546,7 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 	requests.instructionGuide(station.Root, noticePin, "scope-marker")
 	// Reuse the immutable admission only while the registration is unchanged.
 	// Each provider owns its own retirement flag and verifies the pin on write.
-	admitted, err := r.loadInstructions(t.Context(), "", r.GeneralInstructions)
+	admitted, err := loadInstructions(r, t.Context(), "", r.GeneralInstructions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -567,7 +568,7 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 				ref := guideRef
 				ref.Source = "flight"
 				grantInstructions(t, other, "dcs", ref)
-				cfg := object{"sources": []*memorySource{general, other}, "general_instructions": []instructionRef{guideRef}}
+				cfg := object{"sources": []*memory.Source{general, other}, "general_instructions": []instructionRef{guideRef}}
 				raw, e := json.Marshal(cfg)
 				if e != nil {
 					t.Fatal(e)
@@ -578,9 +579,9 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 				r = requests.openSources(path, map[string]string{general.ID: noticePin, other.ID: flightPin})
 				requests.instructionGuide(other.Root, flightPin, "guide")
 				requests.instructionGuide(general.Root, noticePin, "scope-marker")
-				requests.bind(general.Root, "main")
-				requests.bind(other.Root, "main")
-				dcs, e = r.loadInstructions(ctx, "dcs", []instructionRef{ref})
+				requests.Bind(general.Root, "main")
+				requests.Bind(other.Root, "main")
+				dcs, e = loadInstructions(r, ctx, "dcs", []instructionRef{ref})
 				if e != nil {
 					t.Fatal(e)
 				}
@@ -590,7 +591,7 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
-			defer requests.check()
+			defer requests.Check()
 			// Admission plus the provider's write-time commit checks.
 			checks := 3
 			if strings.HasPrefix(name, "grok_") {
@@ -600,7 +601,7 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 				requests.enumerate(station.Root, noticePin, false, gitDocument{path: guideRef.Path})
 				checks = 6
 			}
-			requests.expect(r.Sources[0].Root, checks, "commit\n", "cat-file", "-t", noticePin)
+			requests.Expect(r.Sources[0].Root, checks, "commit\n", "cat-file", "-t", noticePin)
 			p := &realtimeProvider{conn: client, operationID: "op", grok: strings.HasPrefix(name, "grok_")}
 			op := &voiceOperation{ctx: ctx, cancel: cancel, state: conversation{id: "op"}, provider: p, writes: make(chan providerAction, 1)}
 			origin := &voiceAttachment{attachment: &attachment{shared: true, ready: true, session: &op.state, send: func(object) error { return nil }}, epoch: &deliveryEpoch{}}
@@ -610,7 +611,7 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 			op.sharedID = s.shared.ID()
 			if name != "grok_ack_reload" {
 				s.generalVersion, s.generalAdmitted = admitted.delivery(), true
-				if !r.permitsVersion(s.generalVersion) {
+				if !permitsVersion(r, s.generalVersion) {
 					t.Fatal("lost General admission")
 				}
 			}
@@ -710,7 +711,7 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 					if s.acceptProviderFact(providerFact{kind: factPilotFinal, item: "pilot", text: "late"}) {
 						t.Fatal("stale transcript")
 					}
-					next, err := reloadMemory(context.WithValue(ctx, gitStartKey{}, gitStart(requests.start)), r.Path(), r)
+					next, err := reloadMemory(context.WithValue(ctx, memory.GitStartKey{}, memory.GitStart(requests.start)), r.Path(), r)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -765,7 +766,7 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 				}
 				if withTimer {
 					if name == "withdraw_first" {
-						s.applyInstructionDenials(memoryBindings(&sources.Registry{}))
+						s.applyInstructionDenials(&memory.Registry{Registry: &sources.Registry{}})
 					}
 					s.nextToken = 1
 					op.pendingTimerSpeech = []timerExpired{{operation: op, kind: "real", timerID: "elapsed"}}
@@ -829,7 +830,7 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 				ids = []string{"search", result["id"].(string)}
 				selectDCS()
 			}
-			s.applyInstructionDenials(memoryBindings(&sources.Registry{}))
+			s.applyInstructionDenials(&memory.Registry{Registry: &sources.Registry{}})
 			if s.operation != op || s.activities.selection.ID != "dcs" {
 				t.Fatal("lost DCS")
 			}
@@ -845,10 +846,10 @@ func TestInstructionsGrokFollowupDuringReload(t *testing.T) {
 	grantInstructions(t, src, "dcs", guideRef)
 	r := g.openSources(memoryConfig(t, src), map[string]string{src.ID: noticePin})
 	g.instructionGuide(src.Root, noticePin, "DCS")
-	g.expect(src.Root, 4, "commit\n", "cat-file", "-t", noticePin)
+	g.Expect(src.Root, 4, "commit\n", "cat-file", "-t", noticePin)
 	ctx, cancel := context.WithTimeout(g.context(), 5*time.Second)
 	defer cancel()
-	set, err := r.loadInstructions(ctx, "dcs", []instructionRef{guideRef})
+	set, err := loadInstructions(r, ctx, "dcs", []instructionRef{guideRef})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -883,7 +884,7 @@ func TestInstructionsGrokFollowupDuringReload(t *testing.T) {
 			t.Fatal(e, string(data))
 		}
 	}
-	raw, err := json.Marshal(object{"sources": []*memorySource{src}, "revision": "updated"})
+	raw, err := json.Marshal(object{"sources": []*memory.Source{src}, "revision": "updated"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -904,8 +905,8 @@ func TestInstructionsGrokFollowupDuringReload(t *testing.T) {
 	if fact.kind != factInvalid || fact.historyDone == nil || s.acceptProviderFact(fact) {
 		t.Fatal("expected retired rejection", fact.kind)
 	}
-	g.check()
-	g.bind(src.Root, "main")
+	g.Check()
+	g.Bind(src.Root, "main")
 	next, err := reloadMemory(ctx, r.Path(), r)
 	if err != nil {
 		t.Fatal(err)
@@ -954,7 +955,7 @@ func TestInstructionsInputErrorDuringRefresh(t *testing.T) {
 				t.Fatal(err, string(data))
 			}
 			if order != "stable" {
-				raw, e := json.Marshal(object{"sources": []*memorySource{src}, "revision": "changed", "general_instructions": []instructionRef{guideRef}})
+				raw, e := json.Marshal(object{"sources": []*memory.Source{src}, "revision": "changed", "general_instructions": []instructionRef{guideRef}})
 				if e != nil {
 					t.Fatal(e)
 				}
@@ -1111,7 +1112,7 @@ func TestInstructionsConditionDuringReload(t *testing.T) {
 			if order == "started" && !a.dispatch.start() {
 				t.Fatal("failed claim")
 			}
-			raw, err := json.Marshal(object{"sources": []*memorySource{src}, "revision": "new"})
+			raw, err := json.Marshal(object{"sources": []*memory.Source{src}, "revision": "new"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1173,12 +1174,12 @@ func TestInstructionsConditionDuringReload(t *testing.T) {
 // Only the checkout and the original admission are shared. Every ordering
 // case rewrites a private registration and retires its own delivery.
 type noticeGuide struct {
-	registry *memoryRegistry
+	registry *memory.Registry
 	admitted *instructionSet
 }
 
 func (g *gitRequests) instructionGuide(root, pin, text string) {
-	g.expect(root, 1, "commit\n", "cat-file", "-t", pin)
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
 	g.document(root, pin, gitDocument{guideRef.Path, strings.Repeat("b", 40), "# Station\n\n## Lobby\n" + text + "\n"})
 }
 
@@ -1190,7 +1191,7 @@ func admitNoticeGuide(t *testing.T, activity string) noticeGuide {
 	g := newGitRequests(t)
 	r := g.openSources(memoryConfig(t, src), map[string]string{src.ID: noticePin})
 	g.instructionGuide(src.Root, noticePin, "DCS")
-	set, err := r.loadInstructions(t.Context(), activity, []instructionRef{guideRef})
+	set, err := loadInstructions(r, t.Context(), activity, []instructionRef{guideRef})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1201,30 +1202,30 @@ const noticePin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 // Keep the reload on its caller's deadline. The unchanged checkout must
 // rebind the admitted revision without resolving a new tip.
-func reloadNotice(t *testing.T, ctx context.Context, old *memoryRegistry, verifyWrite bool) (*memoryRegistry, error) {
+func reloadNotice(t *testing.T, ctx context.Context, old *memory.Registry, verifyWrite bool) (*memory.Registry, error) {
 	t.Helper()
 	g := newGitRequests(t)
-	g.bind(old.Sources[0].Root, "main")
+	g.Bind(old.Sources[0].Root, "main")
 	if verifyWrite {
-		g.expect(old.Sources[0].Root, 2, "commit\n", "cat-file", "-t", noticePin)
+		g.Expect(old.Sources[0].Root, 2, "commit\n", "cat-file", "-t", noticePin)
 	}
-	return reloadMemory(context.WithValue(ctx, gitStartKey{}, gitStart(g.start)), old.Path(), old)
+	return reloadMemory(context.WithValue(ctx, memory.GitStartKey{}, memory.GitStart(g.start)), old.Path(), old)
 }
 
-func (g noticeGuide) registration(t *testing.T, ctx context.Context, verifyWrite bool) (*memorySource, *memoryRegistry, *instructionSet) {
+func (g noticeGuide) registration(t *testing.T, ctx context.Context, verifyWrite bool) (*memory.Source, *memory.Registry, *instructionSet) {
 	t.Helper()
 	// Only the read-only checkout belongs to the parent. Read the child's
 	// registration back so Active observes that file, not the parent's.
 	original := g.registry.Sources[0]
 	src := copyInstructionSource(original)
-	r, err := readRegistrations(memoryConfig(t, &src))
+	r, err := memory.FixtureRegistrations(memoryConfig(t, &src))
 	if err != nil {
 		t.Fatal(err)
 	}
 	requests := newGitRequests(t)
-	r.startGit = requests.start
+	r.StartGit = requests.start
 	if verifyWrite {
-		requests.expect(src.Root, 2, "commit\n", "cat-file", "-t", noticePin)
+		requests.Expect(src.Root, 2, "commit\n", "cat-file", "-t", noticePin)
 	}
 	child := r.Sources[0]
 	if ctx.Err() != nil || child.Kind != "git" || child.Writable(false) || child.Permission != original.Permission ||
@@ -1232,20 +1233,14 @@ func (g noticeGuide) registration(t *testing.T, ctx context.Context, verifyWrite
 		!child.AllowInstructions || !slices.Equal(child.InstructionTargets, original.InstructionTargets) {
 		t.Fatal("unexpected guide registration")
 	}
-	bound := *original
-	bound.SourceRef, bound.registry, bound.generation = child.SourceRef, r, newConversationID()
-	if !bound.rootBound() || !bound.checkoutBound() || bound.previousBinding(g.registry) != original.baseline {
-		t.Fatal("changed guide checkout")
-	}
-	r.Sources[0] = &bound
-	if err := r.restoreDesignations(); err != nil {
+	if err := r.FixtureRebind(original, instructionPolicy); err != nil {
 		t.Fatal(err)
 	}
 	if src.Activity == "" {
 		r.GeneralInstructions = []instructionRef{guideRef}
 	}
 	set := (&voiceService{memory: r}).rebindInstructions(g.admitted)
-	if set == nil || len(set.pins) != 1 || !r.permitsVersion(set) {
+	if set == nil || len(set.pins) != 1 || !permitsVersion(r, set) {
 		t.Fatal("lost registered guide")
 	}
 	return &src, r, set
@@ -1286,7 +1281,7 @@ func testRealTimerDuringReload(t *testing.T, guide noticeGuide, order string) {
 	op := &voiceOperation{ctx: ctx, cancel: cancel, provider: provider, writes: make(chan providerAction, 1), realTimers: map[string]*time.Timer{"elapsed": timer}}
 	peer := &voiceAttachment{attachment: &attachment{ready: true}, epoch: &deliveryEpoch{}}
 	s := &voiceService{ctx: ctx, operation: op, current: peer, memory: r, guidance: set, nextToken: 1}
-	cfg := object{"sources": []*memorySource{src}, "revision": "updated"}
+	cfg := object{"sources": []*memory.Source{src}, "revision": "updated"}
 	if activity != "" {
 		s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
 	} else {
@@ -1448,13 +1443,13 @@ func testRealTimerDuringReload(t *testing.T, guide noticeGuide, order string) {
 			t.Fatal("no permit")
 		}
 	}
-	var next *memoryRegistry
+	var next *memory.Registry
 	if order == "during_claim" {
 		path := r.Path()
 		permit.action.dispatch.requireAuthorization(func() bool { return os.WriteFile(path, raw, 0600) == nil })
 	} else {
 		memoryWrite(t, r.Path(), string(raw))
-		if r.current() {
+		if r.IsCurrent() {
 			t.Fatal("expected changed registration")
 		}
 		if order == "install_first" || order == "general_install" {
@@ -1564,12 +1559,12 @@ func TestInstructionsPlaybackOwnership(t *testing.T) {
 	}
 }
 
-func instructionPlaybackFixture(t *testing.T, grok bool, guide *noticeGuide) (*voiceService, *realtimeProvider, *websocket.Conn, *memorySource) {
+func instructionPlaybackFixture(t *testing.T, grok bool, guide *noticeGuide) (*voiceService, *realtimeProvider, *websocket.Conn, *memory.Source) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	t.Cleanup(cancel)
-	var src *memorySource
-	var r *memoryRegistry
+	var src *memory.Source
+	var r *memory.Registry
 	var set *instructionSet
 	if guide != nil {
 		src, r, set = guide.registration(t, ctx, true)
@@ -1580,7 +1575,7 @@ func instructionPlaybackFixture(t *testing.T, grok bool, guide *noticeGuide) (*v
 		grantInstructions(t, r.Sources[0], "", guideRef)
 		r.GeneralInstructions = []instructionRef{guideRef}
 		set = &instructionSet{refs: r.GeneralInstructions, text: map[string]string{guideRef.Role: "DCS"}}
-		if !r.permitsVersion(set) {
+		if !permitsVersion(r, set) {
 			t.Fatal("missing General grant")
 		}
 	}
@@ -1687,7 +1682,7 @@ func checkInstructionPlayback(t *testing.T, guide noticeGuide, order string) {
 			}
 		}
 		s.activitySelectionChanged()
-		s.applyInstructionDenials(memoryBindings(&sources.Registry{}))
+		s.applyInstructionDenials(&memory.Registry{Registry: &sources.Registry{}})
 		if s.operation != op || s.activities.selection.ID != "dcs" {
 			t.Fatal("lost DCS")
 		}
@@ -1702,7 +1697,7 @@ func checkInstructionPlayback(t *testing.T, guide noticeGuide, order string) {
 	if order == "withdraw" {
 		src.AllowInstructions = false
 	}
-	data, err := json.Marshal(object{"sources": []*memorySource{src}, "revision": "changed", "general_instructions": []instructionRef{guideRef}})
+	data, err := json.Marshal(object{"sources": []*memory.Source{src}, "revision": "changed", "general_instructions": []instructionRef{guideRef}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1843,7 +1838,7 @@ func checkLateNoticeHistory(t *testing.T, order string) {
 		}
 		return
 	}
-	revoke := func() { s.applyInstructionDenials(memoryBindings(&sources.Registry{})) }
+	revoke := func() { s.applyInstructionDenials(&memory.Registry{Registry: &sources.Registry{}}) }
 	if order == "withdraw" {
 		revoke()
 	}
@@ -1941,12 +1936,12 @@ func TestInstructionsRenewBeforeRestore(t *testing.T) {
 	}
 }
 
-func testRenewBeforeRestore(t *testing.T, order string, src *memorySource) {
+func testRenewBeforeRestore(t *testing.T, order string, src *memory.Source) {
 	g := newGitRequests(t)
 	gitDirectory(t, src)
 	grantInstructions(t, src, "", guideRef)
 	refs := []instructionRef{guideRef}
-	regs := []*memorySource{src}
+	regs := []*memory.Source{src}
 	pins := map[string]string{src.ID: noticePin}
 	if order == "citation_removed" {
 		other := stationFiles(t, "other", "citation")
@@ -1958,13 +1953,13 @@ func testRenewBeforeRestore(t *testing.T, order string, src *memorySource) {
 	g.instructionGuide(src.Root, noticePin, "guide")
 	// Check the provider history snapshot, the retained citation when
 	// present and the final guide verification only on an actual restore.
-	g.expect(src.Root, 1, "commit\n", "cat-file", "-t", noticePin)
+	g.Expect(src.Root, 1, "commit\n", "cat-file", "-t", noticePin)
 	if order == "citation_removed" {
-		g.expect(src.Root, 1, "commit\n", "cat-file", "-t", noticePin)
-		g.expect(regs[1].Root, 2, "commit\n", "cat-file", "-t", pins["other"])
+		g.Expect(src.Root, 1, "commit\n", "cat-file", "-t", noticePin)
+		g.Expect(regs[1].Root, 2, "commit\n", "cat-file", "-t", pins["other"])
 	}
 	if order == "after_restore" || order == "citation_removed" {
-		g.expect(src.Root, 1, "commit\n", "cat-file", "-t", noticePin)
+		g.Expect(src.Root, 1, "commit\n", "cat-file", "-t", noticePin)
 	}
 	r.GeneralInstructions = refs
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -1989,7 +1984,7 @@ func testRenewBeforeRestore(t *testing.T, order string, src *memorySource) {
 	}
 	answer := s.completedMemory(&memoryScope{registry: r, guidance: s.guidance})
 	if order == "citation_removed" {
-		answer.retainReference(r.snapshot(ctx, "")[r.Sources[1]])
+		answer.retainReference(r.Snapshot(ctx, "")[r.Sources[1]])
 	}
 	s.recordExchange(object{"type": "transcript", "speaker": "rio", "text": "previous", "final": true}, answer, 1)
 	s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "owner"})
@@ -1999,10 +1994,10 @@ func testRenewBeforeRestore(t *testing.T, order string, src *memorySource) {
 		t.Fatal("expected restorable General answer")
 	}
 	if order == "owner_first" {
-		s.applyInstructionDenials(memoryBindings(&sources.Registry{}))
+		s.applyInstructionDenials(&memory.Registry{Registry: &sources.Registry{}})
 	} else if order == "registry_first" {
 		memoryWrite(t, r.Path(), "{\"sources\":[]}")
-		if r.current() || s.generalVersion.retired.Load() {
+		if r.IsCurrent() || s.generalVersion.retired.Load() {
 			t.Fatal("expected pending policy event")
 		}
 	}
@@ -2014,7 +2009,7 @@ func testRenewBeforeRestore(t *testing.T, order string, src *memorySource) {
 			t.Fatal(err, string(frame))
 		}
 		if order == "citation_removed" {
-			raw, err := json.Marshal(object{"sources": []*memorySource{src}, "general_instructions": refs})
+			raw, err := json.Marshal(object{"sources": []*memory.Source{src}, "general_instructions": refs})
 			if err != nil {
 				t.Fatal(err)
 			}

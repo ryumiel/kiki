@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/kikiapp"
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
 
 // Build with go test -c. Only the explicitly selected test reads stdin.
@@ -240,7 +241,7 @@ func (h *agentHarness) execute(c agentCommand, out object) error {
 		// of sending the old passage back to the model for a spoken answer.
 		if c.Command == "say" && errors.Is(err, errAgentOperationEnded) && len(s.results) > 0 {
 			last := s.results[len(s.results)-1]
-			if last["name"] == "memory_change" && last["status"] == changeCommitted {
+			if last["name"] == "memory_change" && last["status"] == memory.Committed {
 				out["operation_ended"] = true
 				s.op = nil
 				err = nil
@@ -319,7 +320,7 @@ func (h *agentHarness) start(provider string) error {
 		return err
 	}
 	h.starts++
-	ctx, cancel := context.WithCancel(context.WithValue(h.t.Context(), fixtureOriginKey{}, h.remote))
+	ctx, cancel := context.WithCancel(context.WithValue(h.t.Context(), memory.FixtureOriginKey{}, h.remote))
 	client, server := net.Pipe()
 	ln := &pipeListener{conn: make(chan net.Conn, 1), closed: make(chan struct{})}
 	ln.conn <- sharedFixtureConn{Conn: server}

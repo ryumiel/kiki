@@ -1,4 +1,4 @@
-package voice
+package memory
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 
 const designationSuffix = ".instruction-designations.json"
 
-func (r *memoryRegistry) readDesignations() (instructionDesignations, error) {
+func (r *Registry) readDesignations() (instructionDesignations, error) {
 	name := r.Path() + designationSuffix
 	info, err := os.Lstat(name)
 	if errors.Is(err, os.ErrNotExist) {
@@ -38,7 +38,7 @@ func (r *memoryRegistry) readDesignations() (instructionDesignations, error) {
 
 // Reuse the registration publication lock. A stale registry or a competing
 // owner must not overwrite a newer exclusion set.
-func (r *memoryRegistry) publishDesignations(previous, next instructionDesignations) error {
+func (r *Registry) publishDesignations(previous, next instructionDesignations) error {
 	name := r.Path() + designationSuffix
 	err := r.Commit(context.Background(), func() error {
 		saved, err := r.readDesignations()
@@ -60,7 +60,7 @@ func (r *memoryRegistry) publishDesignations(previous, next instructionDesignati
 		if _, err = f.Write(data); err == nil {
 			err = f.Sync()
 		}
-		if closeErr := f.Close(); err != nil || closeErr != nil || !r.current() {
+		if closeErr := f.Close(); err != nil || closeErr != nil || !r.IsCurrent() {
 			return errMemory
 		}
 		return os.Rename(f.Name(), name)
