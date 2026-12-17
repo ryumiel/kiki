@@ -63,6 +63,7 @@ type Tools struct {
 	retired          bool
 	delivery         *Delivery
 	memory           *calls.Call
+	memoryWork       *Delivery
 	memoryAfterAudio *calls.Call
 	clockAfterAudio  *calls.Call
 	clockUsed        bool
@@ -162,7 +163,7 @@ func (t *Tools) Retire() {
 	t.cancelDelivery()
 	t.Progress.Retire()
 	t.retired = true
-	t.memory = nil
+	t.finishMemoryWork()
 	t.memoryAfterAudio, t.clockAfterAudio, t.activeClock = nil, nil, nil
 }
 
@@ -191,13 +192,24 @@ func (t *Tools) StartMemory(call *calls.Call) bool {
 		return false
 	}
 	t.memory = call
+	t.memoryWork = &Delivery{owner: t.Owner}
 	return true
+}
+
+// MemoryWork is captured on the loop. Only the per-call permit crosses
+// into the worker. Once claimed, storage owns completion of the operation.
+func (t *Tools) MemoryWork() *Delivery { return t.memoryWork }
+func (t *Tools) finishMemoryWork() {
+	if t.memoryWork != nil {
+		t.memoryWork.Cancel()
+	}
+	t.memory, t.memoryWork = nil, nil
 }
 func (t *Tools) MemoryPending() bool { return t.memory != nil }
 func (t *Tools) SettleMemory(call *calls.Call) bool {
 	if call == nil || t.memory != call {
 		return false
 	}
-	t.memory = nil
+	t.finishMemoryWork()
 	return true
 }

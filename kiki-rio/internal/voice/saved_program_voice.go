@@ -1150,7 +1150,7 @@ func (s *voiceService) settleSavedProgramProposal(g *generation) {
 	}
 	s.operation.writes <- providerAction{
 		providerActionID: providerActionID{kind: providerProgramReceipt, turn: g.token},
-		dispatch:         g.receiptDispatch(), programReceipt: proposal.callID,
+		dispatch:         s.operation.receiptFor(g), programReceipt: proposal.callID,
 	}
 	if pilot == nil || pilot.origin != p || pilot.epoch != g.epoch || !pilot.published || !pilot.reliableASR {
 		s.finishGeneration()

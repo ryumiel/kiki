@@ -394,7 +394,7 @@ func (t *memoryTurn) bindEdit(raw string) bool {
 
 func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 	t := g.memory
-	if t == nil || !t.scope.valid() || !t.lookup.available() || s.operation == nil || !g.tools.StartMemory(call) {
+	if t == nil || !t.scope.valid() || !t.lookup.available() || !g.tools.StartMemory(call) {
 		s.lose()
 		return
 	}
@@ -423,7 +423,11 @@ func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 	if t.ctx == nil {
 		t.ctx, t.cancel = context.WithCancel(s.operation.ctx)
 	}
+	permit := g.tools.MemoryWork()
 	if call.Name == "memory_observe" {
+		if !permit.Start() {
+			return
+		}
 		t.observed = true
 		status := s.observeGeneral(g, call.Arguments)
 		s.finishMemory(memoryCompletion{t, g, call, object{"status": status}})
@@ -447,7 +451,7 @@ func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 	}
 	ctx := t.ctx
 	s.launch(func() {
-		if !g.tools.Owner.Live() {
+		if !permit.Start() {
 			return
 		}
 		var result object

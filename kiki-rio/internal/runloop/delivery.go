@@ -32,6 +32,12 @@ func (d *Delivery) Require(authorize func() bool) {
 	d.authorize = authorize
 }
 
+// Start is the single-use claim for a local worker without a transport deadline.
+func (d *Delivery) Start() bool {
+	ok, _ := d.Claim(func() bool { return false }, nil)
+	return ok
+}
+
 // Claim is the single-use permit for the primary write. Only the final
 // decision shares the cancellation lock. Source checks may block on storage.
 func (d *Delivery) Claim(expired, valid func() bool) (bool, error) {

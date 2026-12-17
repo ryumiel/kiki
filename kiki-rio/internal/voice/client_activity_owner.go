@@ -318,7 +318,7 @@ func (s *voiceService) beginClientActivityJob(a *clientActivity, m, reply object
 func (s *voiceService) reserveClientActivitySpeech(job *clientActivityJob, request int) bool {
 	a, media, turn := job.activity, job.media, job.turn
 	p := media.peer
-	if a.spokenTurn == turn && a.spokenMedia == media.id ||
+	if s.operation != nil && s.operation.awaitingReceipt() || a.spokenTurn == turn && a.spokenMedia == media.id ||
 		s.generation != nil || p.output != 0 || p.input != 0 || s.input != nil || s.admissionBlocked() {
 		return false
 	}

@@ -54,9 +54,16 @@ func (s *voiceService) cancelRequest() {
 
 // Detached work must retain its own admission, even after the provider turn ends.
 func (s *voiceService) ownsAdmission(r *voiceRequest, p *voiceAttachment) bool {
+	return s.ownsInput(r, p) && r.Current(r.Request, s.scopeFor(r.token, p))
+}
+
+// A claimed commit is acknowledged against its admission. An Activity
+// transition retires the lease on the loop. Only a new effect needs to
+// match the current Activity revision as well.
+func (s *voiceService) ownsInput(r *voiceRequest, p *voiceAttachment) bool {
 	return r != nil && r == s.activeRequest && r.operation == s.operation && r.origin == p &&
 		p == s.current && (p == nil || r.epoch == p.epoch) && (r.epoch == nil || !r.epoch.revoked.Load()) &&
-		r.Current(r.Request, s.scopeFor(r.token, p))
+		r.Live() && r.Conversation() == s.scopeFor(r.token, p).Conversation
 }
 
 func (s *voiceService) currentRequest(g *generation) bool {

@@ -152,6 +152,7 @@ func (r *epochRevocation) Store(value bool) {
 }
 
 type deliveryItem struct {
+	refresh         *savedCatalogRefresh
 	characterDone   object
 	sharedMemory    *memoryScope
 	memory          *memoryScope
@@ -393,6 +394,7 @@ type handoffFinal struct {
 }
 
 type pilotTurn struct {
+	owner           *runloop.Request
 	selection       *pilotSelection
 	generalExchange uint64
 	origin          *voiceAttachment
@@ -405,6 +407,7 @@ type pilotTurn struct {
 }
 
 type voiceOperation struct {
+	pendingReceipt               *providerDispatch
 	watches                      *conditionSession
 	missionTimers                map[missionSource]*missionTimers
 	memoryItems                  []string
@@ -871,6 +874,10 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 					if observe := s.config.afterProviderFact; observe != nil {
 						observe(e.fact)
 					}
+				}
+			case receiptWritten:
+				if s.operation == e.op && e.op.pendingReceipt == e.dispatch {
+					e.op.pendingReceipt = nil
 				}
 			case providerWriteBegin:
 				e.permit <- s.operation == e.op && s.beginProviderWrite(e.action)
@@ -1482,6 +1489,9 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 				before()
 			}
 			if item.epoch != nil && item.epoch.revoked.Load() || item.completed != nil && !item.completed.owner.Live() {
+				continue
+			}
+			if f := item.refresh; f != nil && (!p.programAccess() || !f.dispatch.start()) {
 				continue
 			}
 			if err := s.writeDeliveryMessage(p, item.message); err != nil {
@@ -2229,11 +2239,9 @@ func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
 }
 
 func (s *voiceService) submitDeterministicReply(op *voiceOperation, g *generation, pcm []byte) {
+	dispatch := g.newDispatch()
 	s.launch(func() {
-		if !g.tools.Owner.Live() {
-			return
-		}
-		if err := s.config.immediate.create(op.ctx, g.token, pcm, s.forwarder(op)); err != nil && op.ctx.Err() == nil {
+		if err := s.config.immediate.create(op.ctx, g.token, pcm, dispatch, s.forwarder(op)); err != nil && op.ctx.Err() == nil {
 			s.post(op.ctx, providerFailure{op, g.token})
 		}
 	})
@@ -2648,6 +2656,9 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				}
 			}
 			if before := s.config.beforeProviderWrite; before != nil && !before(op.ctx, id) {
+				if id.kind == providerProgramReceipt {
+					s.post(op.ctx, receiptWritten{op, action.dispatch})
+				}
 				action.dispatch.cancel()
 				if observe := s.config.afterProviderWrite; observe != nil {
 					observe(id, action.dispatch.started())
@@ -2690,6 +2701,9 @@ func (s *voiceService) writeProvider(op *voiceOperation, stream streamingProvide
 				action = s.providerInteraction(op, action)
 			}
 			err := stream.writeAction(op.ctx, action)
+			if id.kind == providerProgramReceipt {
+				s.post(op.ctx, receiptWritten{op, action.dispatch})
+			}
 			if observe := s.config.afterProviderWrite; observe != nil {
 				observe(id, action.dispatch.started())
 			}
@@ -2915,7 +2929,8 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		s.finishDiscard(in)
 		return
 	}
-	if in.request != s.activeRequest || !in.request.Live() || in.request.operation != s.operation || in.request.Conversation() != s.scopeFor(in.token, in.origin).Conversation {
+	obsolete := !s.ownsInput(in.request, in.origin)
+	if obsolete {
 		s.settleInputReply("not_ready", "media_not_ready")
 	}
 	dcs, clientTurn := in.dcs, in.clientTurn
@@ -2939,7 +2954,14 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		if dcs != nil {
 			dcs.retire()
 		}
-		if keepInputID {
+		if obsolete && !s.config.respondsOnCommit && f.item != "" && s.operation != nil {
+			// A rejected commit still created a user item on this connection.
+			// Purge it before the next use, including a plain General turn.
+			s.rememberRetiredDCSItem(f.item)
+			if provider, ok := s.operation.provider.(*realtimeProvider); ok {
+				provider.retiredInputPending.Store(true)
+			}
+		} else if keepInputID {
 			s.rememberRetiredDCSItem(f.item)
 		}
 	}
@@ -2999,7 +3021,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		g.dcsInputItem = f.item
 	}
 	op := s.operation
-	pilot := &pilotTurn{generalExchange: in.generalExchange, origin: p, epoch: in.epoch, delivery: &deliveryEpoch{}, item: f.item}
+	pilot := &pilotTurn{owner: in.request.Request, generalExchange: in.generalExchange, origin: p, epoch: in.epoch, delivery: &deliveryEpoch{}, item: f.item}
 	s.pilot = pilot
 	if text, ok := in.provisional[f.item]; ok {
 		s.receivePilotFinal(providerFact{item: f.item, text: text, reliableASR: in.provisionalASR[f.item]})

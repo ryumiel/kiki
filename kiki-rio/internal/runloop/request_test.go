@@ -236,3 +236,35 @@ func TestRequestCancelDuringVerification(t *testing.T) {
 		t.Fatal("lost prior claim")
 	}
 }
+
+func TestRequestMemoryWork(t *testing.T) {
+	for _, event := range []string{"cancel", "retire", "claimed", "normal"} {
+		t.Run(event, func(t *testing.T) {
+			tools := Tools{Owner: Start(Scope{Admission: 1})}
+			call := &calls.Call{CallID: "same"}
+			if !tools.StartMemory(call) {
+				t.Fatal("admission")
+			}
+			permit := tools.MemoryWork()
+			switch event {
+			case "cancel":
+				tools.Owner.Cancel()
+			case "retire":
+				tools.Retire()
+			default:
+				if !permit.Start() {
+					t.Fatal("first claim")
+				}
+				if event == "claimed" {
+					tools.Owner.Cancel()
+				}
+				if tools.SettleMemory(&calls.Call{CallID: "same"}) || !tools.SettleMemory(call) || tools.SettleMemory(call) {
+					t.Fatal("wrong settlement")
+				}
+			}
+			if permit.Start() {
+				t.Fatal("stale or repeated claim")
+			}
+		})
+	}
+}

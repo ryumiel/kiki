@@ -79,6 +79,7 @@ func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, 
 // The caller supplies the connected transport. Authentication and endpoint
 // selection are intentionally outside this internal serving boundary.
 type realtimeProvider struct {
+	retiredInputPending atomic.Bool
 	operationID         string
 	conn                *websocket.Conn
 	grok                bool
@@ -345,7 +346,7 @@ func (p *realtimeProvider) writeTurnMessage(ctx context.Context, a providerActio
 		dispatch = &providerDispatch{}
 	}
 	conn := p.conn
-	send := dispatch.delivery.Prepare(func() bool {
+	valid := func() bool {
 		if !a.deliveryValid(ctx) || ctx.Err() != nil || !a.baseResultAuthorized() {
 			return false
 		}
@@ -359,7 +360,19 @@ func (p *realtimeProvider) writeTurnMessage(ctx context.Context, a providerActio
 			return false
 		}
 		return true
-	}, func() error { return conn.Write(ctx, websocket.MessageText, raw) })
+	}
+	write := func() error { return conn.Write(ctx, websocket.MessageText, raw) }
+	if a.kind == providerProgramReceipt {
+		ok, err := dispatch.claimChecked(a.cutoff, valid)
+		if errors.Is(err, context.Canceled) {
+			return errTurnRetired
+		}
+		if !ok {
+			return err
+		}
+		return write()
+	}
+	send := dispatch.delivery.Prepare(valid, write)
 	if err := send(); err != runloop.ErrRevoked {
 		return err
 	}
@@ -382,7 +395,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if a.kind == providerProgramReceipt {
 		ctx, cancel := context.WithTimeout(ctx, providerIOTimeout)
 		defer cancel()
-		if !a.dispatch.start() {
+		if !a.dispatch.delivery.Begin() {
 			return nil
 		}
 		if a.rioResult != nil {
@@ -519,6 +532,12 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		case <-prior.identified:
 		case <-ctx.Done():
 			return ctx.Err()
+		}
+	}
+	if usesHistory && p.retiredInputPending.Swap(false) {
+		if err := p.clearDCSHistory(ctx); err != nil {
+			p.close()
+			return err
 		}
 	}
 	if usesHistory && p.clearGeneral.Swap(false) {

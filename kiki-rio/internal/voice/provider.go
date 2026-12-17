@@ -224,13 +224,13 @@ func (*responderProvider) run(ctx context.Context, _ func(providerFact) bool) er
 	return ctx.Err()
 }
 
-func (p *responderProvider) create(ctx context.Context, token uint64, input []byte, emit func(providerFact) bool) error {
+func (p *responderProvider) create(ctx context.Context, token uint64, input []byte, dispatch *providerDispatch, emit func(providerFact) bool) error {
 	select {
 	case p.slot <- struct{}{}:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || !dispatch.start() {
 		<-p.slot
 		return ctx.Err()
 	}

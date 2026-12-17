@@ -2,7 +2,9 @@ package voice
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"sync/atomic"
 	"testing"
@@ -505,6 +507,9 @@ func TestRequestRefreshAfterTurn(t *testing.T) {
 				t.Fatal("no refresh")
 			}
 			pending := s.refresh
+			if !(<-p.out).refresh.dispatch.start() {
+				t.Fatal("refresh not sent")
+			}
 			t.Cleanup(s.dropSavedRefresh)
 			switch stage {
 			case "activity":
@@ -603,5 +608,201 @@ func TestRequestLateTimerPermit(t *testing.T) {
 				t.Fatal("uncommitted timer outcome", s.outcomes)
 			}
 		})
+	}
+}
+
+// Done is evaluated by the responder's select before it can acquire the slot.
+type waitingResponseContext struct {
+	context.Context
+	waiting chan struct{}
+}
+
+func (c waitingResponseContext) Done() <-chan struct{} {
+	select {
+	case c.waiting <- struct{}{}:
+	default:
+	}
+	return c.Context.Done()
+}
+
+func TestRequestResponderSlot(t *testing.T) {
+	s, p := requestFixture(t)
+	s.events = make(chan any, 8)
+	ctx := waitingResponseContext{t.Context(), make(chan struct{}, 1)}
+	s.operation.ctx = ctx
+	var calls []byte
+	slot := make(chan struct{}, 1)
+	s.config.immediate = &responderProvider{slot: slot, respond: func(_ context.Context, pcm []byte) ([]byte, error) { calls = append(calls, pcm[0]); return pcm, nil }}
+	slot <- struct{}{}
+	g := s.reserveGeneration(7, p)
+	s.submitDeterministicReply(s.operation, g, []byte{1, 0})
+	<-ctx.waiting
+	s.finishGeneration()
+	next := s.reserveGeneration(7, p)
+	<-slot
+	s.workers.Wait()
+	s.submitDeterministicReply(s.operation, next, []byte{2, 0})
+	s.workers.Wait()
+	if len(calls) != 1 || calls[0] != 2 || len(s.events) != 4 {
+		t.Fatal("wrong responder calls", calls, len(s.events))
+	}
+}
+
+func TestRequestRefreshAtWriter(t *testing.T) {
+	s, p := requestFixture(t)
+	p.capabilityNegotiated = true
+	p.programAuthority.Store(true)
+	p.savedCatalogRefresh = true
+	s.operation.programASR = true
+	p.send = func(m object) error { return p.enqueue(deliveryItem{message: m}) }
+	t.Cleanup(s.dropSavedRefresh)
+	for range 2 {
+		s.admitRequest(7, p)
+		r := s.newSavedProgramRequest(p, "Run flight log.", &savedProgramProposal{command: "flight_log"})
+		if !s.requestSavedRefresh(r, s.refreshProviders()) {
+			t.Fatal("refresh")
+		}
+	}
+	close(p.out)
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	p.conn = a
+	done := make(chan error, 1)
+	go func() { done <- s.writeDelivery(p); a.Close() }()
+	decoder := json.NewDecoder(b)
+	var got object
+	if err := decoder.Decode(&got); err != nil || got["request_id"] != float64(s.refresh.id) {
+		t.Fatal("wrong refresh", got, err)
+	}
+	if err := decoder.Decode(&got); err != io.EOF {
+		t.Fatal("extra refresh", got, err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requestAdapter(t *testing.T) (*realtimeFixture, *realtimeProvider) {
+	connected := make(chan *realtimeProvider, 1)
+	f := newRealtimeFixtureWithConfig(t, nil, nil, func(cfg *serviceConfig) {
+		setup := cfg.setup
+		cfg.setup = func(ctx context.Context, o object) (streamingProvider, error) {
+			provider, err := setup(ctx, o)
+			if err == nil {
+				connected <- provider.(*realtimeProvider)
+			}
+			return provider, err
+		}
+	})
+	beginOperation(realPeer(t, f.ln))
+	f.watch(f.peers)
+	return f, awaitTestValue(t, f.ctx, connected)
+}
+
+func TestRequestObsoleteInput(t *testing.T) {
+	f, adapter := requestAdapter(t)
+	s, p := requestFixture(t)
+	s.operation.provider = adapter
+	d := &providerDispatch{}
+	s.input = &inputLease{request: s.admitRequest(7, p), token: 7, transition: providerCommit, transitionDispatch: d, origin: p, epoch: p.epoch, reply: &command{data: object{"request_id": 73}}}
+	if !d.start() {
+		t.Fatal("commit")
+	}
+	s.activities.selection.Revision++
+	s.requestScopeChanged()
+	ack := providerFact{kind: factCommitted, item: "discard-old", action: providerActionID{kind: providerCommit, turn: 7}}
+	s.acknowledgeInput(ack)
+	s.acknowledgeInput(ack)
+	if s.input != nil || s.generation != nil || len(adapter.dcsHistory) != 1 {
+		t.Fatal("missing stale item", adapter.dcsHistory)
+	}
+	next := s.reserveGeneration(8, p)
+	done := make(chan error, 1)
+	go func() {
+		done <- adapter.writeAction(f.ctx, providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 8}, dispatch: next.createDispatch})
+	}()
+	if m := f.wsCommand("conversation.item.delete"); m["item_id"] != "discard-old" {
+		t.Fatal(m)
+	}
+	f.provider(object{"type": "conversation.item.deleted", "item_id": "discard-old"})
+	f.wsCommand("response.create")
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRequestReceiptBeforeTimer(t *testing.T) {
+	f, adapter := requestAdapter(t)
+	s, p := requestFixture(t)
+	op := s.operation
+	op.provider = adapter
+	s.events = make(chan any, 8)
+	g := s.reserveGeneration(7, p)
+	op.enqueueNotice("real", "first", "")
+	if !s.finishQuietConversationTool(g, &calls.Call{CallID: "original"}, object{"quiet": true, "result": "ok"}) {
+		t.Fatal("quiet receipt")
+	}
+	s.advanceTimerSpeech()
+	a := <-op.writes
+	if a.kind != providerProgramReceipt || !s.beginProviderWrite(a) {
+		t.Fatal("receipt displaced by reminder")
+	}
+	if err := adapter.writeAction(f.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if m := f.wsCommand("conversation.item.create"); m["item"].(object)["call_id"] != "original" {
+		t.Fatal(m)
+	}
+	if err := adapter.writeAction(f.ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	s.advanceTimerSpeech()
+	if len(op.writes) != 1 {
+		t.Fatal("missing reminder")
+	}
+	b := <-op.writes
+	if !b.announcement || !s.beginProviderWrite(b) {
+		t.Fatal("reminder")
+	}
+	if err := adapter.writeAction(f.ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	f.wsCommand("response.create")
+}
+
+func TestRequestMemoryObservationOwner(t *testing.T) {
+	s, p := requestFixture(t)
+	g := s.reserveGeneration(7, p)
+	g.generalExchange = 7
+	old := &pilotTurn{owner: g.tools.Owner, origin: p, epoch: p.epoch, generalExchange: 7}
+	s.pilot = old
+	if s.observeGeneral(g, "{}") != "unverified" || old.selection == nil {
+		t.Fatal("lost original observation")
+	}
+	old.selection = nil
+	s.finishGeneration()
+	next := s.reserveGeneration(7, p)
+	next.generalExchange = 7
+	if status := s.observeGeneral(next, "{}"); status != "skipped" || old.selection != nil {
+		t.Fatal("attached observation to earlier pilot", status)
+	}
+}
+
+func TestRequestReceiptOnlyClaimsAtWrite(t *testing.T) {
+	client, _ := instructionSocket(t, t.Context())
+	adapter := &realtimeProvider{conn: client}
+	s, p := requestFixture(t)
+	g := s.reserveGeneration(7, p)
+	d := g.receiptDispatch()
+	d.origin = &instructionSet{activity: "dcs"}
+	d.origin.retire()
+	a := providerAction{providerActionID: providerActionID{kind: providerProgramReceipt, turn: g.token}, dispatch: d, programReceipt: "discard"}
+	s.finishGeneration()
+	if err := adapter.writeAction(t.Context(), a); !errors.Is(err, context.Canceled) || d.started() {
+		t.Fatal("classified rejected receipt as sent", err)
+	}
+	if err := adapter.writeAction(t.Context(), a); err != nil || d.started() {
+		t.Fatal("replayed receipt", err)
 	}
 }
