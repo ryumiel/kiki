@@ -820,19 +820,29 @@ func TestMemoryAmbiguousGrant(t *testing.T) {
 
 type memoryEditSocket struct {
 	net.Conn
-	armed *atomic.Bool
-	path  string
+	armed             *atomic.Bool
+	path, replacement string
 }
 
 func (c memoryEditSocket) Write(b []byte) (int, error) {
 	if c.armed.Swap(false) {
-		if err := os.WriteFile(c.path, []byte("changed"), 0600); err != nil {
+		if err := os.WriteFile(c.path, []byte(c.replacement), 0600); err != nil {
 			return 0, err
 		}
 	}
 	return c.Conn.Write(b)
 }
+
 func TestMemoryGrokEditDuringConfiguration(t *testing.T) {
+	testMemoryGrokConfiguration(t, false)
+}
+
+func TestMemoryGrokWithdrawalDuringConfiguration(t *testing.T) {
+	testMemoryGrokConfiguration(t, true)
+}
+
+func testMemoryGrokConfiguration(t *testing.T, withdraw bool) {
+	t.Helper()
 	source := memoryStation(t, "blue", "blue bench")
 	r := memoryFixture(t, source)
 	m := r.lookup("")
@@ -842,6 +852,12 @@ func TestMemoryGrokEditDuringConfiguration(t *testing.T) {
 		t.Fatal(reply)
 	}
 	connected := make(chan *realtimeProvider, 1)
+	// Change the source or registration inside the first armed Write,
+	// before the configuration write can complete.
+	path, replacement := filepath.Join(source.Root, "guide.md"), "changed"
+	if withdraw {
+		path, replacement = r.Path(), "{}"
+	}
 	var armed atomic.Bool
 	f := newRealtimeTransportFixture(t, nil, nil, func(cfg *serviceConfig) {
 		setup := cfg.setup
@@ -854,13 +870,28 @@ func TestMemoryGrokEditDuringConfiguration(t *testing.T) {
 			}
 			return provider, err
 		}
-	}, realtimeTestTransport{wrapSocket: func(c net.Conn) net.Conn { return memoryEditSocket{c, &armed, filepath.Join(source.Root, "guide.md")} }})
+	}, realtimeTestTransport{wrapSocket: func(c net.Conn) net.Conn {
+		return memoryEditSocket{Conn: c, armed: &armed, path: path, replacement: replacement}
+	}})
 	beginOperation(realPeer(t, f.ln))
 	f.watch(f.peers)
 	p := <-connected
 	armed.Store(true)
 	turn := &memoryTurn{ctx: f.ctx, lookup: m, scope: &memoryScope{registry: r}}
 	err := p.writeAction(f.ctx, providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, memory: turn, memoryEnabled: true, memorySequence: 2, dispatch: &providerDispatch{}, rioResult: &realtimeToolReply{callID: "lookup", output: reply}})
+	if withdraw {
+		if err != context.Canceled || turn.scope.valid() {
+			t.Fatalf("withdrawn scope: %v", err)
+		}
+		f.wsCommand("session.update")
+		// A later frame on the same connection proves no result or response
+		// was queued behind configuration, without relying on a quiet interval.
+		if err := writeJSONMessage(f.ctx, p.conn, object{"type": "input_audio_buffer.clear"}); err != nil {
+			t.Fatal(err)
+		}
+		f.wsCommand("input_audio_buffer.clear")
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
