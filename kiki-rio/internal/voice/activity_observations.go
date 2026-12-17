@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"strconv"
+	"sync"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 )
@@ -22,7 +23,7 @@ func (c *publicationTurn) captureObservations(in *inputLease) {
 		return
 	}
 	// The service owner serializes this read with publication changes and
-	// Deltas. Only a string escapes into the queued provider turn.
+	// Deltas. Keep only the keys and values actually selected for this turn.
 	var view worldmodel.View
 	if c.contextAvailable && r.world != nil {
 		view, _ = r.world.Read(0)
@@ -33,12 +34,30 @@ func (c *publicationTurn) captureObservations(in *inputLease) {
 		view.Definition.ChannelRoster = ""
 	}
 	// A local input hint alone does not depend on the Core publication.
-	text, observed := observationProjection(view, in.routing)
-	c.instructions += text
-	c.observations = observed
+	cut := observationProjection(view, in.routing)
+	if len(cut.keys) == 0 {
+		c.instructions += cut.text
+		return
+	}
+	c.captured = cut
+	c.observations = true
 }
 
-func observationProjection(view worldmodel.View, routing object) (string, bool) {
+// The service owner only removes keys. The writer locks the resulting text
+// through its individual delivery claim, never through socket I/O.
+type turnObservations struct {
+	mu      sync.Mutex
+	version uint64
+	keys    map[worldmodel.Key]worldmodel.Sample
+	prefix  string
+	data    object
+	fields  []worldmodel.Key
+	text    string
+}
+
+func observationProjection(view worldmodel.View, routing object) *turnObservations {
+	cut := &turnObservations{keys: make(map[worldmodel.Key]worldmodel.Sample), version: view.Version}
+	var roster worldmodel.Key
 	data := object{}
 	var values []object
 	for _, id := range view.Definition.Context {
@@ -46,6 +65,9 @@ func observationProjection(view worldmodel.View, routing object) (string, bool) 
 		if sample.Value == "" || sample.Value == "null" {
 			continue
 		}
+		key := worldmodel.Key{Field: id}
+		cut.keys[key] = sample
+		cut.fields = append(cut.fields, key)
 		field := view.Definition.Fields[id]
 		values = append(values, object{"description": field.Description, "unit": field.Unit, "value": json.RawMessage(sample.Value)})
 	}
@@ -66,7 +88,8 @@ func observationProjection(view worldmodel.View, routing object) (string, bool) 
 		}
 		index, ok := routing["radio_index"].(float64)
 		if id := view.Definition.ChannelRoster; id != "" && ok && ch["recipient_type"] == "Radio" {
-			row := view.Rows[worldmodel.Key{Field: id, Target: strconv.FormatUint(uint64(index)+1, 10)}]
+			roster = worldmodel.Key{Field: id, Target: strconv.FormatUint(uint64(index)+1, 10)}
+			row := view.Rows[roster]
 			if row.Value != "" && row.Value != "null" {
 				// The roster identifies a radio position, not a tuning. Never
 				// attach the press frequency to an independently sampled list.
@@ -74,23 +97,28 @@ func observationProjection(view worldmodel.View, routing object) (string, bool) 
 				delete(channel, "frequency_mhz")
 				hints["ptt_channel"] = channel
 				data["candidates"] = json.RawMessage(row.Value)
+				cut.keys[roster] = row
 			}
 		}
 	}
 	if len(data) == 0 {
-		return "", false
+		return cut
 	}
+	cut.prefix, cut.data = prefix, data
 	if text, ok := boundedObservation(prefix, data); ok {
-		return text, len(values) != 0 || data["candidates"] != nil
+		cut.text = text
+		return cut
 	}
 	if _, present := data["candidates"]; present {
 		delete(data, "candidates")
+		delete(cut.keys, roster)
 		data["limitation"] = "Input context exceeds the size limit. Candidate list unavailable."
 		if text, ok := boundedObservation(prefix, data); ok {
-			return text, len(values) != 0
+			cut.text = text
+			return cut
 		}
 	}
-	return "\nActivity observations unavailable due to size limit.", false
+	return &turnObservations{text: "\nActivity observations unavailable due to size limit."}
 }
 
 func boundedObservation(prefix string, data object) (string, bool) {
@@ -101,4 +129,80 @@ func boundedObservation(prefix string, data object) (string, bool) {
 	text := prefix + string(raw)
 	escaped, _ := json.Marshal(text)
 	return text, len(escaped)-2 <= observationBudget
+}
+
+// A replacement value alone does not revise a turn. Missing rows, a
+// deletion followed by reinsertion, and discontinuous proofs lose only
+// the affected evidence. A later recovery cannot refill the old turn.
+func (c *turnObservations) prune(v worldmodel.View) {
+	before := len(c.keys)
+	for k, original := range c.keys {
+		current := v.Rows[k]
+		if current.Value == "" || current.Value == "null" || current.Proof != original.Proof || current.Broken > c.version || v.Deleted[k] > c.version {
+			delete(c.keys, k)
+			if k.Target != "" {
+				delete(c.data, "candidates")
+			}
+		}
+	}
+	if before == len(c.keys) {
+		return
+	}
+	values, _ := c.data["observations"].([]object)
+	retained := values[:0]
+	fields := c.fields[:0]
+	for i, k := range c.fields {
+		if _, ok := c.keys[k]; ok {
+			retained = append(retained, values[i])
+			fields = append(fields, k)
+		}
+	}
+	c.fields = fields
+	if len(retained) == 0 {
+		delete(c.data, "observations")
+	} else {
+		c.data["observations"] = retained
+	}
+	c.text = ""
+	if len(c.data) != 0 {
+		c.text, _ = boundedObservation(c.prefix, c.data)
+	}
+}
+
+func (t *dcsTurn) selectedObservations(r *attachedCoreRelay) *turnObservations {
+	if t == nil || t.catalog == nil || t.catalog.core != r || t.catalog.publication != r.state.current.id {
+		return nil
+	}
+	return t.catalog.captured
+}
+
+// Serialize application and exclusion with the last check before each
+// provider write. A staged input and the previous response can overlap.
+func (s *voiceService) applyTurnObservations(r *attachedCoreRelay, p *voiceAttachment, m object) error {
+	var input, answer *turnObservations
+	if s.input != nil {
+		input = s.input.dcs.selectedObservations(r)
+	}
+	if s.generation != nil {
+		answer = s.generation.dcs.selectedObservations(r)
+	}
+	if input != nil {
+		input.mu.Lock()
+		defer input.mu.Unlock()
+	}
+	if answer != nil && answer != input {
+		answer.mu.Lock()
+		defer answer.mu.Unlock()
+	}
+	err := r.receiveWorld(p, m)
+	if r.world != nil && (input != nil || answer != nil) {
+		view, _ := r.world.Read(0)
+		if input != nil {
+			input.prune(view)
+		}
+		if answer != nil && answer != input {
+			answer.prune(view)
+		}
+	}
+	return err
 }

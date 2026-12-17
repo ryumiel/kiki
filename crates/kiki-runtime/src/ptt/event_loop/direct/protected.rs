@@ -970,7 +970,10 @@ impl ProtectedFramed {
         }
     }
 
-    pub(super) fn prepare_input(&mut self) -> impl FnOnce() -> io::Result<Vec<Value>> + '_ {
+    pub(super) fn prepare_input(
+        &mut self,
+        prepared: bool,
+    ) -> impl FnOnce() -> io::Result<Vec<Value>> + '_ {
         let selection_known = !self.activities.awaiting_list()
             || self
                 .activity_list
@@ -979,7 +982,7 @@ impl ProtectedFramed {
         let ready = self.shared_cursor().is_some() && selection_known;
         let commit = self.core_relay.as_mut().and_then(|relay| {
             if ready && relay.publishes_selected_core(&self.activities) {
-                Some(relay.prepare_input())
+                Some(relay.prepare_input(prepared))
             } else {
                 relay.retire_input();
                 None

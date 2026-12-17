@@ -14,12 +14,13 @@ import (
 )
 
 // The owner builds the catalog before committing input. Provider readers and
-// writers only consult this immutable snapshot, including for Grok's automatic
-// response to a commit.
+// writers consult this immutable catalog. The separate observation set can
+// only lose evidence before an instruction write.
 type publicationTurn struct {
 	generalActivity    bool
 	contextAvailable   bool
 	observations       bool
+	captured           *turnObservations
 	allowConditions    bool
 	moduleOwnsNotes    bool
 	revision           uint64

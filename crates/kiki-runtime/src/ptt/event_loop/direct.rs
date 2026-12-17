@@ -2941,7 +2941,7 @@ impl Peer {
         // of the local lease. Leave queued world frames intact, but let the
         // next input capture its own cut even if no relay tick intervenes.
         if let Some(socket) = self.socket.protected() {
-            if socket.completion_tail() && !self.attachment.awaiting_completion() {
+            if !self.attachment.awaiting_completion() {
                 socket.retire_input();
             }
         }
@@ -3186,20 +3186,22 @@ impl Peer {
     ) -> io::Result<()> {
         self.retire_replaced_protected_write()?;
         let socket = self.socket.protected().expect("protected Rio socket");
-        // All earlier writes, including any pending Delta, are submitted.
-        // Do this once, before the first byte of a valid end. This also covers
-        // a release whose final samples waited for the admission reply.
-        if let Some(end) = self
-            .attachment
-            .outgoing_front()
-            .filter(|f| self.attachment.needs_completion(f))
-        {
+        // Only an end with no plaintext accepted by TLS can move behind
+        // a refresh acquired while the preceding Delta was being sent.
+        if let Some(end) = self.attachment.outgoing_front().filter(|f| {
+            Attachment::is_completion(f)
+                && self
+                    .protected_write
+                    .as_ref()
+                    .is_none_or(|(_, write)| !write.started())
+        }) {
             let lease = self
                 .lease
                 .as_ref()
                 .filter(|lease| lease.owns_frame(end))
                 .ok_or_else(|| io::Error::other("v3 completion lost its input lease"))?;
-            let commit = socket.prepare_input();
+            let prepared = !self.attachment.needs_completion(end);
+            let commit = socket.prepare_input(prepared);
             let result = publish_voice_write(handler, admission, Some(lease), || {
                 if let Some(attempt) = &self.delivery {
                     attempt.check_send_deadline()?;
@@ -3209,6 +3211,11 @@ impl Peer {
             match result {
                 Some(Ok(frames)) => {
                     let more = !frames.is_empty() && socket.completion_tail();
+                    if !frames.is_empty() {
+                        // A WouldBlock before accepting plaintext left an
+                        // unused encoder for the end, not for the new front.
+                        self.protected_write = None;
+                    }
                     self.attachment.prepare_completion(frames, more);
                 }
                 Some(Err(error)) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
@@ -3300,6 +3307,9 @@ impl Peer {
                     trace.submitted(frame);
                 }
                 socket.world_submitted(frame);
+                if Attachment::is_completion(frame) {
+                    socket.retire_input();
+                }
                 socket.feedback_started(frame);
                 self.protected_write = None;
                 self.attachment.acknowledge_write();

@@ -1874,6 +1874,14 @@ before submission. Unchanged values and proofs need no extra frames. Start
 the next ordinary interval at successful Delta submission. Keep recovery
 Snapshots on the resync path.
 
+While the last Delta is waiting for the socket, a relay tick may acquire
+further changes. Keep them ahead of the end. Immediately before the first
+end byte is accepted by TLS, drain those coalesced changes without another
+sample. Finish this final batch without collecting more rows into it.
+Keep checking publication and input authority. A blocked write that accepted
+zero bytes still permits insertion. Once TLS accepts any end bytes, never
+reorder the frame. A Delta or a retry does not extend the input deadline.
+
 A change in Core's World Model can still be unavailable to Integration.
 For example, a busy lock on the first sample can leave no new Delta to send.
 Do not wait for freshness, issue another query, share an extra capture or
@@ -1895,7 +1903,15 @@ through each sequence below, starting with estimated power off and channel
 | Apply on, complete, apply off while queued | Estimated on and A,B | A fresh permitted read gives estimated off |
 
 Ordinary updates never rebuild that copy or continuously revise a one-shot
-answer. A later input uses the updated view. Preserve source expiry rules.
+answer. A later input uses the updated view. Before authorizing each
+instruction write, including a tool continuation, omit any selected evidence
+that has since expired, become null, disappeared or lost source continuity.
+Deletion followed by reinsertion also breaks continuity. Do not refill that
+turn from recovery data. A change to an unselected row has no effect.
+Keep unrelated values and press hints. During resync, suspend unavailable
+evidence. A row break alone does not cancel the utterance, retract audio
+or rewrite a submitted request, including a Grok session update.
+
 Use valid evidence at call time for a new read. On mission, seat
 or Activity replacement, or explicit withdrawal, invalidate affected evidence
 and pending output under the owning path's rules. An old turn cannot acquire

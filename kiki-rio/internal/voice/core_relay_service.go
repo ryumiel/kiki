@@ -253,7 +253,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 	case worldSnapshot, worldDelta:
 		relay.conditionDirty = true
 		relay.worldUpdates++
-		return relay.receiveWorld(p, m)
+		return s.applyTurnObservations(relay, p, m)
 	case coreRelayNotice:
 		return s.acceptRelayNotice(p, m)
 	case coreRelayObservationValidity:

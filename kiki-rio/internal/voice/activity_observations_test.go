@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -101,7 +102,7 @@ func TestSyntheticTextCompletion(t *testing.T) {
 		in := &inputLease{origin: peer, routing: routing, sharedFlightStart: s.selectedFlightBinding(), activityRevision: s.activities.selection.Revision}
 		turn := s.composeVoiceTurn(in)
 		defer turn.retire()
-		return turn.catalog.instructions
+		return capturedInstructions(turn.catalog)
 	}
 	if text := complete(nil); strings.Contains(text, "observations") {
 		t.Fatal(text)
@@ -137,9 +138,15 @@ func TestSyntheticTextCompletion(t *testing.T) {
 	}
 }
 
+func capturedInstructions(c *publicationTurn) string {
+	if c.captured == nil {
+		return c.instructions
+	}
+	return c.instructions + c.captured.text
+}
+
 func projectedText(view worldmodel.View, routing object) string {
-	text, _ := observationProjection(view, routing)
-	return text
+	return observationProjection(view, routing).text
 }
 
 func TestActivitySelectionAndCoverage(t *testing.T) {
@@ -275,12 +282,12 @@ func TestObservationPublisherBinding(t *testing.T) {
 	}
 	relay.world.Apply(f["world_snapshot"])
 	other := &voiceAttachment{attachment: &attachment{shared: true}, coreRelay: &attachedCoreRelay{}}
-	text := complete(other).catalog.instructions
+	text := capturedInstructions(complete(other).catalog)
 	if !strings.Contains(text, "Type1") || !strings.Contains(text, "Automatic") || strings.Contains(text, `"candidates":`) {
 		t.Error("applied a foreign radio index", text)
 	}
 	turn := complete(owner)
-	checkObservation(t, turn.catalog.instructions, false)
+	checkObservation(t, capturedInstructions(turn.catalog), false)
 	// A device read on this same turn has its own independent lifetime.
 	device := coreRelayReadSpeech{device: &capabilityPublication{}}
 	g := &generation{origin: owner, epoch: owner.epoch, dcs: turn, coreRelaySpeech: device}
@@ -437,5 +444,139 @@ func TestObservationMemoryContinuation(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Exercise the last permit after the request was built. A later ordinary
+// sample is for the next turn. Only interrupted evidence leaves this one.
+func TestObservationInstructionPermit(t *testing.T) {
+	for _, model := range []string{"openai", "grok"} {
+		for _, phase := range []string{"first", "continuation", "after_config"} {
+			if phase == "after_config" && model != "grok" {
+				continue
+			}
+			t.Run(model+"/"+phase, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				client, remote := instructionSocket(t, ctx)
+				writer := &realtimeProvider{conn: client, grok: model == "grok"}
+				s, peer, r := conditionFixture(t)
+				f := sharedWireCases(t)
+				r.world = worldmodel.New(worldmodel.Scope{}, worldmodel.Normalize(f["world_definition"]["world_model"]))
+				if r.world.Apply(f["world_snapshot"]) {
+					t.Fatal("snapshot rejected")
+				}
+				in := &inputLease{origin: peer, routing: radioInput(), sharedFlightStart: s.selectedFlightBinding(), activityRevision: s.activities.selection.Revision}
+				turn := s.composeVoiceTurn(in)
+				defer turn.retire()
+				a := providerAction{providerActionID: providerActionID{turn: 1, kind: providerCreate}, dispatch: &providerDispatch{}, route: turn}
+				if phase == "continuation" {
+					reg := decisionRegistry(t, stationFiles(t, "station", "guide"))
+					a.memory = &memoryTurn{ctx: ctx, scope: &memoryScope{registry: reg, activity: "dcs"}, lookup: memory.FixtureLookup(reg, time.Second)}
+					a.memorySequence = 2
+					a.rioResult = &realtimeToolReply{callID: "lookup", output: object{"partial": true}, memoryID: "result"}
+				}
+				if writer.grok && phase != "continuation" {
+					a.kind = providerCommit
+					in.dcs = turn
+					s.input = in
+				} else {
+					s.generation = &generation{dcs: turn}
+				}
+				apply := func(base float64, rows, deleted []any) {
+					delta := object{"type": worldDelta, "provider_id": r.state.provider, "publication_id": fmt.Sprintf("%032x", r.state.current.id), "definition_revision": r.definition.revision, "base": base, "version": base + 1, "rows": rows, "deleted": deleted}
+					if err := s.handleCoreRelay(peer, command{kind: worldDelta, data: delta}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				checks := 0
+				target := 1
+				if phase == "after_config" || !writer.grok && phase == "continuation" {
+					target = 2
+				}
+				writer.afterDeliveryCheck = func() {
+					checks++
+					if checks != target {
+						return
+					}
+					apply(10, []any{
+						[]any{"power", nil, nil, 30., "panel1", false},
+						[]any{"wow", nil, true, 30., "panel1", false},
+						[]any{"flight.altitude", nil, nil, 30., "lua1", false},
+					}, []any{[]any{"radio.recipients", "1"}})
+					apply(11, []any{
+						[]any{"power", nil, false, 40., "panel1", false},
+						[]any{"radio.recipients", "1", []any{[]any{"Recovered", "crew"}}, 40., "com1", false},
+					}, []any{})
+				}
+				if err := writer.writeAction(ctx, a); err != nil {
+					t.Fatal(err)
+				}
+				if checks < target || !a.dispatch.started() || turn.ctx.Err() != nil {
+					t.Fatal("row loss canceled a turn or skipped verification")
+				}
+				read := func(kind string) object {
+					_, data, err := remote.Read(ctx)
+					var frame object
+					if err != nil || json.Unmarshal(data, &frame) != nil || frame["type"] != kind {
+						t.Fatal(kind, err, string(data))
+					}
+					return frame
+				}
+				var text string
+				if writer.grok {
+					text = read("session.update")["session"].(object)["instructions"].(string)
+				}
+				if phase == "continuation" {
+					read("conversation.item.create")
+				}
+				if !writer.grok {
+					text = read("response.create")["response"].(object)["instructions"].(string)
+				} else if phase == "continuation" {
+					read("response.create")
+				} else {
+					read("input_audio_buffer.commit")
+				}
+				if phase == "after_config" {
+					checkObservation(t, text, false)
+				} else if strings.Contains(text, "Estimated power") || strings.Contains(text, `"candidates":`) || strings.Contains(text, "Recovered") || !strings.Contains(text, `"Weight on wheels","unit":"unitless","value":false`) || !strings.Contains(text, "Automatic") || !strings.Contains(text, "Type1") {
+					t.Fatal(text)
+				}
+				next := s.composeVoiceTurn(in)
+				defer next.retire()
+				fresh := capturedInstructions(next.catalog)
+				if !strings.Contains(fresh, "Recovered") || !strings.Contains(fresh, `"Estimated power","unit":"unitless","value":false`) {
+					t.Fatal(fresh)
+				}
+			})
+		}
+	}
+}
+
+func TestObservationContinuityOnlyRemovesAffectedRows(t *testing.T) {
+	f := sharedWireCases(t)
+	store := worldmodel.New(worldmodel.Scope{}, worldmodel.Normalize(f["world_definition"]["world_model"]))
+	if store.Apply(f["world_snapshot"]) {
+		t.Fatal("snapshot rejected")
+	}
+	view, _ := store.Read(0)
+	c := observationProjection(view, radioInput())
+	delta := observationDelta(t)
+	delta["rows"] = []any{
+		[]any{"power", nil, true, 30., "panel2", false},
+		[]any{"radio.recipients", "1", []any{}, 30., "com1", true},
+		[]any{"wow", nil, true, 30., "panel1", false},
+	}
+	if store.Apply(delta) {
+		t.Fatal("delta rejected")
+	}
+	v, _ := store.Read(0)
+	c.prune(v)
+	if strings.Contains(c.text, "Estimated power") || strings.Contains(c.text, `"candidates":`) || !strings.Contains(c.text, `"Weight on wheels","unit":"unitless","value":false`) || !strings.Contains(c.text, "Automatic") {
+		t.Fatal(c.text)
+	}
+	c.prune(worldmodel.View{})
+	if strings.Contains(c.text, `"observations":`) || !strings.Contains(c.text, "Automatic") {
+		t.Fatal(c.text)
 	}
 }

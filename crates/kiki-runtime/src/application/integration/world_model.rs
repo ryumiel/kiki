@@ -23,7 +23,16 @@ struct Sample {
     proof: String,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum CompletionRefresh {
+    #[default]
+    Idle,
+    Staged,
+    Draining,
+}
+
 pub(super) struct Publisher {
+    pub(super) completion_refresh: CompletionRefresh,
     revision: String,
     interval: Duration,
     last_delta: Option<Instant>,
@@ -103,6 +112,7 @@ impl Publisher {
             last_delta: None,
             pending_delta: None,
             completion_tail: false,
+            completion_refresh: CompletionRefresh::Idle,
             version: 0,
             snapshot: true,
             current: BTreeMap::new(),

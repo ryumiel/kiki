@@ -413,11 +413,20 @@ impl VerifiedCoreRelay {
         test,
         all(any(windows, target_os = "macos"), feature = "audio-hardware")
     ))]
-    pub(crate) fn prepare_input(&mut self) -> impl FnOnce() -> io::Result<Vec<Value>> + '_ {
+    pub(crate) fn prepare_input(
+        &mut self,
+        prepared: bool,
+    ) -> impl FnOnce() -> io::Result<Vec<Value>> + '_ {
         // mission_ref reads the same dispatch fence as a committed radio.
         // Stage the verified rows before trying that fence. Busy can drop
         // the commit closure, but a cache-only retry must retain this cut.
+        use world_model::CompletionRefresh;
         let ready = match (&mut self.phase, &mut self.world) {
+            // An earlier completion batch may have waited on TLS. Consume
+            // only the coalesced refresh acquired in that window.
+            (Phase::Active { .. }, Some(model)) if prepared => {
+                model.completion_refresh == CompletionRefresh::Staged || model.completion_tail
+            }
             (Phase::Active { local, .. }, Some(model)) => (self.local)()
                 .filter(|current| current.unchanged(local))
                 .is_some_and(|current| {
@@ -434,17 +443,24 @@ impl VerifiedCoreRelay {
             _ => false,
         };
         move || {
-            if ready {
-                self.commit_input()
-            } else {
-                Ok(Vec::new())
+            if !ready {
+                return Ok(Vec::new());
             }
+            let frames = self.commit_input()?;
+            if let Some(model) = &mut self.world {
+                model.completion_refresh = if prepared && !frames.is_empty() {
+                    CompletionRefresh::Draining
+                } else {
+                    CompletionRefresh::Idle
+                };
+            }
+            Ok(frames)
         }
     }
 
     #[cfg(test)]
     pub(crate) fn complete_input(&mut self) -> io::Result<Vec<Value>> {
-        self.prepare_input()()
+        self.prepare_input(false)()
     }
 
     #[cfg(any(
@@ -494,6 +510,7 @@ impl VerifiedCoreRelay {
         // subsequent input capture its own observations after cancellation.
         if let Some(model) = &mut self.world {
             model.completion_tail = false;
+            model.completion_refresh = world_model::CompletionRefresh::Idle;
         }
     }
 
@@ -564,9 +581,21 @@ impl VerifiedCoreRelay {
                         }
                     }
                     if let Some(model) = self.world.as_mut().filter(|_| current.freshly_verified) {
-                        if model.completion_tail && !observation_capacity {
+                        use world_model::CompletionRefresh;
+                        // Keep checking binding and withdrawal above. Freeze only
+                        // observation acquisition while the final batch drains,
+                        // so even continuous updates cannot starve the end.
+                        if !observation_capacity
+                            && (model.completion_tail
+                                || model.completion_refresh == CompletionRefresh::Draining)
+                        {
                             return Ok(None);
                         }
+                        model.completion_refresh = if observation_capacity {
+                            CompletionRefresh::Idle
+                        } else {
+                            CompletionRefresh::Staged
+                        };
                         model.capture_observation(&current);
                         local.observation.validity.clone_from(&current.validity);
                     }

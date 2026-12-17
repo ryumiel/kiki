@@ -176,6 +176,13 @@ Repeat with estimated power off and WOW true, then with both sources
 unavailable. Expect the two qualified values, then neither. Adding an
 undefined `flight.speed` instead fails registration before any turn.
 
+Hold a provider instruction write after completion with estimated power on
+and WOW false. Invalidate power, restore it to off and update WOW to true
+without a break. The held write keeps WOW false and omits power. The next
+input gets off and true. Repeat before a tool continuation. Follow the
+[submission rules](../ipc/rio-voice-v3.md#input-completion-and-scope) for
+instructions already sent and for withdrawal of the publication itself.
+
 Other Activities choose their own list. For shared DCS, request altitude,
 fuel, destination ETA, warnings and mission time only through allowed reads.
 Fuel can support both a query and a registered condition without entering
