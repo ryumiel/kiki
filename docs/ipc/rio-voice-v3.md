@@ -1854,7 +1854,9 @@ On a connection that publishes the selected Core's observations, send pending
 changes before a valid nonempty PTT completion or text submission. Finish
 earlier writes first. Before starting the completion frame, sample the verified
 local model and send any changed validity stamp followed by the accumulated
-Delta, even within 100 ms of the last Delta. An unchanged model adds zero
+Delta, even within 100 ms of the last Delta. When the line limit splits a
+replacement, submit each fragment in order before the input. Each fragment
+uses the preceding submitted version as its base. An unchanged model adds zero
 frames. A retry resumes the same frames. Start the next ordinary interval at
 successful Delta submission. Keep recovery Snapshots on the resync path.
 Never request a Snapshot or a Core read for each input.

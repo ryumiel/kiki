@@ -962,13 +962,25 @@ impl ProtectedFramed {
         }
     }
 
-    pub(super) fn complete_input(&mut self) -> io::Result<Vec<Value>> {
-        if self.shared_cursor().is_none() {
-            return Ok(Vec::new());
-        }
-        match &mut self.core_relay {
-            Some(relay) => relay.complete_input(),
-            None => Ok(Vec::new()),
+    pub(super) fn prepare_input(&mut self) -> impl FnOnce() -> io::Result<Vec<Value>> + '_ {
+        let ready = self.shared_cursor().is_some();
+        let commit = self
+            .core_relay
+            .as_mut()
+            .filter(|_| ready)
+            .map(|relay| relay.prepare_input());
+        move || commit.map_or_else(|| Ok(Vec::new()), |commit| commit())
+    }
+
+    pub(super) fn completion_tail(&self) -> bool {
+        self.core_relay
+            .as_ref()
+            .is_some_and(|relay| relay.completion_tail())
+    }
+
+    pub(super) fn retire_input(&mut self) {
+        if let Some(relay) = &mut self.core_relay {
+            relay.retire_input();
         }
     }
 

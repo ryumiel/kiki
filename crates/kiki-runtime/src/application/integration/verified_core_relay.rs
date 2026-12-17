@@ -392,7 +392,29 @@ impl VerifiedCoreRelay {
         test,
         all(any(windows, target_os = "macos"), feature = "audio-hardware")
     ))]
+    pub(crate) fn prepare_input(&mut self) -> impl FnOnce() -> io::Result<Vec<Value>> + '_ {
+        // mission_ref reads the same dispatch fence as a committed radio.
+        // Observe before entering that fence. Only commit the verified cut
+        // after the writer has rechecked admission and radio authority.
+        let observed = match &self.phase {
+            Phase::Active { local, .. } if self.world.is_some() => (self.local)()
+                .filter(|current| current.unchanged(local))
+                .map(|current| current.observation),
+            _ => None,
+        };
+        move || self.commit_input(observed)
+    }
+
+    #[cfg(test)]
     pub(crate) fn complete_input(&mut self) -> io::Result<Vec<Value>> {
+        self.prepare_input()()
+    }
+
+    #[cfg(any(
+        test,
+        all(any(windows, target_os = "macos"), feature = "audio-hardware")
+    ))]
+    fn commit_input(&mut self, observed: Option<Observation>) -> io::Result<Vec<Value>> {
         let mut frames = Vec::new();
         let Phase::Active {
             reference,
@@ -406,28 +428,46 @@ impl VerifiedCoreRelay {
         let Some(model) = self.world.as_mut() else {
             return Ok(frames);
         };
-        let Some(current) = (self.local)().filter(|c| c.unchanged(local)) else {
+        let Some(current) = observed else {
             return Ok(frames);
         };
-        let current = current.observation;
         if current.mission.binding().is_none() {
             return Ok(frames);
         }
-        if current.freshly_verified {
+        if current.freshly_verified && !model.completion_tail {
             model.capture_observation(&current);
-            if validity_last.as_ref() != Some(&current.validity) {
-                frames.push(Self::validity_frame(
-                    &mut self.projector,
-                    reference,
-                    &current,
-                )?);
-                *validity_last = Some(current.validity);
-            }
+            local.observation.validity = current.validity;
+        }
+        // A blocked refresh can already have staged a verified cut. A cache
+        // hit preserves that cut without attesting any new observations.
+        if validity_last.as_ref() != Some(&local.observation.validity) {
+            frames.push(Self::validity_frame(
+                &mut self.projector,
+                reference,
+                &local.observation,
+            )?);
+            *validity_last = Some(local.observation.validity.clone());
         }
         if let Some(delta) = model.complete_input(reference)? {
             frames.push(delta);
         }
         Ok(frames)
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn completion_tail(&self) -> bool {
+        self.world
+            .as_ref()
+            .is_some_and(|model| model.completion_tail)
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn retire_input(&mut self) {
+        // Keep the pending socket submission and remaining rows, but let a
+        // subsequent input capture its own observations after cancellation.
+        if let Some(model) = &mut self.world {
+            model.completion_tail = false;
+        }
     }
 
     fn validity_frame(
@@ -496,7 +536,11 @@ impl VerifiedCoreRelay {
                         }
                     }
                     if let Some(model) = self.world.as_mut().filter(|_| current.freshly_verified) {
+                        if model.completion_tail && !observation_capacity {
+                            return Ok(None);
+                        }
                         model.capture_observation(&current);
+                        local.observation.validity.clone_from(&current.validity);
                     }
                     if !observation_capacity {
                         return Ok(None);
@@ -1016,11 +1060,31 @@ pub(crate) fn relay_fixture(
 #[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
 pub(crate) fn input_relay_fixture(
     samples: Arc<parking_lot::Mutex<kiki_api::world_model::DcsSamples>>,
+    large: bool,
+    world: &Arc<tokio::sync::RwLock<kiki_api::world_model::WorldModel>>,
+    runtime: &Arc<tokio::sync::RwLock<crate::runtime::CoreRuntime>>,
 ) -> VerifiedCoreRelay {
-    let local = fixture_runtime("core", Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+    let model = world.try_read().unwrap();
+    let instance = model.context.lifecycle.core_instance_id.clone();
+    let fence = model.context.dispatch_fence.clone();
+    let observed = world.clone();
+    let relay = VerifiedCoreRelay::from_local_runtime(instance, world, runtime);
     VerifiedCoreRelay::from_source(move || {
-        let mut next = local.clone();
-        next.observation.dcs = samples.lock().clone();
+        // Fail immediately instead of hanging in mission_ref on a recursive lock.
+        assert!(
+            observed.try_read().is_err() || fence.try_lock().is_ok(),
+            "observer under radio dispatch fence"
+        );
+        let mut next = (relay.local)()?;
+        if next.observation.freshly_verified {
+            next.observation.dcs = samples.lock().clone();
+            if large {
+                let changed = next.observation.dcs.power.value == Some(true);
+                next.observation.conditions =
+                    world_model::large_replacement(if changed { 2 } else { 1 });
+                next.observation.validity["bios"] = json!(if changed { "new" } else { "old" });
+            }
+        }
         Some(next)
     })
 }
@@ -2025,7 +2089,24 @@ mod tests {
         assert!(relay.complete_input().unwrap().is_empty());
         {
             let mut local = source.lock().unwrap();
+            local.observation.validity = json!({"bios":"blocked"});
             local.observation.dcs.power.value = Some(false);
+        }
+        assert!(relay
+            .refresh_with_observation_capacity("c", false, || None)
+            .unwrap()
+            .is_none());
+        source.lock().unwrap().observation.freshly_verified = false;
+        let resumed = relay.complete_input().unwrap();
+        assert_eq!(resumed.len(), 2);
+        assert_eq!(resumed[0]["type"], "core_relay_observation_validity");
+        assert_eq!(resumed[1]["type"], "world_delta");
+        relay.world_submitted(&resumed[1]);
+        assert!(relay.complete_input().unwrap().is_empty());
+        {
+            let mut local = source.lock().unwrap();
+            local.observation.freshly_verified = true;
+            local.observation.dcs.power.value = Some(true);
             let MissionObservation::Current(binding) = &mut local.observation.mission else {
                 unreachable!()
             };

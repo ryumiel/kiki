@@ -762,13 +762,24 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
 #[tokio::test]
 async fn world_model_completion_precedes_end_even_with_a_pending_delta() {
     for old in [251., 252.] {
-        for tick in [false, true] {
-            replay_radio_completion(old, tick).await;
-        }
+        replay_radio_completion(old, false, false).await;
     }
 }
 
-async fn replay_radio_completion(old: f64, tick: bool) {
+#[tokio::test]
+async fn world_model_completion_drains_blocked_replacement() {
+    for old in [251., 252.] {
+        replay_radio_completion(old, true, false).await;
+    }
+}
+
+#[tokio::test]
+async fn world_model_completion_rechecks_withdrawn_radio_after_backpressure() {
+    replay_radio_completion(251., true, true).await;
+    replay_radio_completion(252., true, true).await;
+}
+
+async fn replay_radio_completion(old: f64, tick: bool, withdraw: bool) {
     use crate::protected_rio_transport::verified_core_relay::{
         input_relay_fixture, ACTIVITY_FEATURE, FEATURE, NOTICE_FEATURE, RECORDS_FEATURE,
         WORLD_FEATURE,
@@ -780,10 +791,17 @@ async fn replay_radio_completion(old: f64, tick: bool) {
     let mut world = WorldModel::default();
     world.context.active("run", Some("player"));
     world.producer_context_enabled = true;
+    let (commands, _rx) = tokio::sync::mpsc::channel(4);
+    let (overlay, _) = tokio::sync::broadcast::channel(4);
+    let mut runtime = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+    runtime.context_fence = Some(world.context.dispatch_fence.clone());
+    let runtime = Arc::new(tokio::sync::RwLock::new(runtime));
+    let world = Arc::new(tokio::sync::RwLock::new(world));
     let mut panel = crate::ptt::event_loop::test_support::jester_radio_snapshot(1);
     panel.radios_observed = true;
     panel.roster_observed = true;
     let mut observe = |name: &str, frequency, on| {
+        let mut world = world.try_write().unwrap();
         panel.radios[0].frequency_mhz = frequency;
         let recipient = panel
             .recipients
@@ -811,7 +829,11 @@ async fn replay_radio_completion(old: f64, tick: bool) {
     }));
     let socket = fixture.peer.socket.protected().unwrap();
     let source = samples.clone();
-    socket.bind_local_core(Arc::new(move || input_relay_fixture(source.clone())));
+    let observed = world.clone();
+    let active = runtime.clone();
+    socket.bind_local_core(Arc::new(move || {
+        input_relay_fixture(source.clone(), tick, &observed, &active)
+    }));
     socket.confirm_core_relay(&json!({"optional_features":[FEATURE, ACTIVITY_FEATURE,
         kiki_desktop_contracts::activity::MODULE_FEATURE, NOTICE_FEATURE, RECORDS_FEATURE, WORLD_FEATURE]})).unwrap();
     socket.accept_shared(&json!({"type":"status"})).unwrap();
@@ -900,16 +922,50 @@ async fn replay_radio_completion(old: f64, tick: bool) {
     );
     // The first attempt to queue the completion Delta makes no progress.
     state.lock().queue_would_block = true;
+    if withdraw {
+        fixture
+            .peer
+            .write_one(&fixture.handler, &fixture.admission)
+            .unwrap();
+        world.try_write().unwrap().withdraw_context(false);
+        if old == 252. {
+            // Retirement may also arrive in the event loop before the writer
+            // resumes. A subsequent input must not inherit the frozen batch.
+            assert!(fixture.peer.socket.protected().unwrap().completion_tail());
+            fixture.peer.reap(&fixture.epochs).unwrap();
+            assert!(!fixture.peer.socket.protected().unwrap().completion_tail());
+        }
+        let frames = drain(&mut fixture);
+        assert!(frames.iter().all(|frame| frame["type"] != "utterance_end"));
+        assert!(fixture.peer.lease.is_none());
+        return;
+    }
+    // A contended completion must drain the verified cut already captured
+    // by the blocked refresh, including both halves of a large replacement.
+    let _busy = tick.then(|| world.try_write().unwrap());
     let frames = drain(&mut fixture);
-    assert_eq!(
-        frames
-            .iter()
-            .map(|f| f["type"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        ["input_audio", "world_delta", "utterance_end"]
-    );
-    assert_eq!(frames[1]["base"], prefix[0]["version"]);
-    let rows = frames[1]["rows"].as_array().unwrap();
+    let types: Vec<_> = frames.iter().map(|f| f["type"].as_str().unwrap()).collect();
+    let delta = if tick {
+        assert_eq!(
+            types,
+            [
+                "input_audio",
+                "core_relay_observation_validity",
+                "world_delta",
+                "world_delta",
+                "utterance_end"
+            ]
+        );
+        assert_eq!(frames[2]["base"], prefix[0]["version"]);
+        assert_eq!(frames[2]["deleted"].as_array().unwrap().len(), 256);
+        assert_eq!(frames[3]["base"], frames[2]["version"]);
+        &frames[3]
+    } else {
+        assert_eq!(types, ["input_audio", "world_delta", "utterance_end"]);
+        assert_eq!(frames[1]["base"], prefix[0]["version"]);
+        &frames[1]
+    };
+    let rows = delta["rows"].as_array().unwrap();
     for field in ["power", "wow"] {
         assert!(rows.iter().any(|row| row[0] == field && row[2] == true));
     }

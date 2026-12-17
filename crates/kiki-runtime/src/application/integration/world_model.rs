@@ -28,6 +28,9 @@ pub(super) struct Publisher {
     interval: Duration,
     last_delta: Option<Instant>,
     pending_delta: Option<u64>,
+    // A completion spanning several lines owns its captured rows until the
+    // last fragment is submitted. Each line still needs its predecessor.
+    pub(super) completion_tail: bool,
     version: u64,
     snapshot: bool,
     current: BTreeMap<Key, Sample>,
@@ -98,6 +101,7 @@ impl Publisher {
             interval,
             last_delta: None,
             pending_delta: None,
+            completion_tail: false,
             version: 0,
             snapshot: true,
             current: BTreeMap::new(),
@@ -208,6 +212,7 @@ impl Publisher {
         if self.pending_delta.is_some() {
             return Ok(None);
         }
+        self.completion_tail = false;
         if !self.snapshot
             && self
                 .last_delta
@@ -298,7 +303,16 @@ impl Publisher {
             // Keep deletion evidence even when tombstones and replacements
             // cannot share a line. The normal submission gate paces both.
             if self.deleted.len() > 1024 || serde_json::to_vec(&frame)?.len() >= 65_536 {
-                return Ok(Some(self.flush_deletions(frame)));
+                let before = self.deleted.len();
+                let fragment = self.flush_deletions(frame);
+                if tick.is_none() && before == self.deleted.len() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "world Delta cannot fit a line",
+                    ));
+                }
+                self.completion_tail = tick.is_none();
+                return Ok(Some(fragment));
             }
             self.pending_delta = Some(self.version + 1);
             self.baseline_deleted.append(&mut self.deleted);
@@ -859,10 +873,9 @@ fn replay_limits(
 }
 
 #[cfg(test)]
-fn replay_large_replacement(p: &mut Publisher, r: &PublicationRef, send: &mut impl FnMut(Value)) {
+pub(super) fn large_replacement(incarnation: u64) -> kiki_api::world_model::ConditionSamples {
     use kiki_api::world_model::{ConditionSamples, DestinationSample};
-    let start = p.last_delta.unwrap_or_else(Instant::now) + Duration::from_millis(110);
-    let batch = |incarnation| ConditionSamples {
+    ConditionSamples {
         complete_families: vec![(kiki_core::navigation::ReferenceSource::OwnshipRoute, 1, 1)],
         destinations: (0..128)
             .map(|i| DestinationSample {
@@ -877,10 +890,15 @@ fn replay_large_replacement(p: &mut Publisher, r: &PublicationRef, send: &mut im
             })
             .collect(),
         ..Default::default()
-    };
+    }
+}
+
+#[cfg(test)]
+fn replay_large_replacement(p: &mut Publisher, r: &PublicationRef, send: &mut impl FnMut(Value)) {
+    let start = p.last_delta.unwrap_or_else(Instant::now) + Duration::from_millis(110);
     for (ms, generation) in [(0, 1), (110, 2), (220, 2)] {
         let now = start + Duration::from_millis(ms);
-        p.capture_conditions(&batch(generation), None);
+        p.capture_conditions(&large_replacement(generation), None);
         let frame = p.flush(r, now).unwrap().unwrap();
         assert_eq!(frame["type"], "world_delta");
         assert!(serde_json::to_vec(&frame).unwrap().len() < 65_536);

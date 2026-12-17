@@ -2579,6 +2579,9 @@ impl Peer {
                 .retire(write)
         });
         if let Some(lease) = self.lease.take() {
+            if let Some(socket) = self.socket.protected() {
+                socket.retire_input();
+            }
             self.capture = None;
             self.attachment.cancel(&lease.last_press);
             self.attachment
@@ -3166,14 +3169,18 @@ impl Peer {
                 .as_ref()
                 .filter(|lease| lease.owns_frame(end))
                 .ok_or_else(|| io::Error::other("v3 completion lost its input lease"))?;
+            let commit = socket.prepare_input();
             let result = publish_voice_write(handler, admission, Some(lease), || {
                 if let Some(attempt) = &self.delivery {
                     attempt.check_send_deadline()?;
                 }
-                socket.complete_input()
+                commit()
             })?;
             match result {
-                Some(Ok(frames)) => self.attachment.prepare_completion(frames),
+                Some(Ok(frames)) => {
+                    let more = !frames.is_empty() && socket.completion_tail();
+                    self.attachment.prepare_completion(frames, more);
+                }
                 Some(Err(error)) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
                 Some(Err(error)) => return Err(error),
                 None => {

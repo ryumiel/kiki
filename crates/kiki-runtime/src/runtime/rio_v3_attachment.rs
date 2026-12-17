@@ -835,11 +835,13 @@ impl Attachment {
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-    pub(crate) fn prepare_completion(&mut self, frames: Vec<Value>) {
+    pub(crate) fn prepare_completion(&mut self, frames: Vec<Value>, more: bool) {
         let end = &self.outgoing[0];
         debug_assert!(self.needs_completion(end));
         debug_assert!(frames.len() <= 2);
-        self.prepared_end = end["request_id"].as_u64();
+        if !more {
+            self.prepared_end = end["request_id"].as_u64();
+        }
         self.outgoing.splice(..0, frames);
     }
 
@@ -1067,10 +1069,13 @@ mod admission_tests {
                 assert!(a.queue_core_relay(json!({"type":"core_relay_result","id":id})));
             }
             assert!(!a.can_queue_core_relay());
-            a.prepare_completion(vec![
-                json!({"type":"core_relay_observation_validity"}),
-                json!({"type":"world_delta"}),
-            ]);
+            a.prepare_completion(
+                vec![
+                    json!({"type":"core_relay_observation_validity"}),
+                    json!({"type":"world_delta"}),
+                ],
+                false,
+            );
             assert_eq!(a.queued_core_relay_frames(), 16);
             assert_eq!(
                 a.pop_outgoing().unwrap()["type"],

@@ -76,6 +76,11 @@ context and dependency tokens independently of call settlement. Peers must
 agree on the [scoped profile](../ipc/rio-voice-v3.md) before registration
 because a typed legacy binding cannot prove this ordering.
 
+When Integration carries both observations and input, it orders their
+delivery on the shared connection. Rio uses the valid evidence available
+at [input completion](../ipc/rio-voice-v3.md#input-completion-and-scope).
+This responsibility leaves the transmit route and its authority with Core.
+
 Rio binds a hosted Core registration to the paired Integration enrollment and
 its current authenticated connection. Calls for that registration go back over
 that connection. The grant covers the verified local Core that Integration runs.
@@ -135,6 +140,10 @@ and fresh-drill recovery behavior.
 
 ## Rationale
 
+Integration can see changes still waiting for the next publication interval.
+Rio cannot distinguish a quiet publisher from a pending change. Using the
+existing ordered writer lets Rio process the input without a round trip.
+
 Separating Activity permission from capability availability prevents a connected
 DCS backend from gaining unintended authority in another Activity. Keeping
 scenario truth with the training domain prevents generated dialogue or client
@@ -166,6 +175,11 @@ field cannot establish either authority or coverage of a composite read.
 
 ## Rejected alternatives
 
+- Keep strict periodic pacing at input completion. A recent retune could
+  leave Rio using the previous channel roster for the new input.
+- Wait or query from Rio on each input. Waiting adds latency without proving
+  freshness across connections, and a query can sample a later state.
+
 - Negotiate instructions separately or retry without them. A separate
   capability cannot make a required guide optional. Retrying a reduced
   definition would silently change what the user selected.
@@ -189,6 +203,10 @@ field cannot establish either authority or coverage of a composite read.
   coaching and acceptance of equivalent wording to the checker's patterns.
 
 ## Consequences
+
+Rapid inputs with distinct changes can increase publication traffic.
+Independent connections have no common ordering guarantee, and a simulator
+change that Core has yet to observe cannot inform the current input.
 
 Definitions without a guide remain compatible. Deployments that designate
 a guide need peers that can publish and consume the complete definition.
