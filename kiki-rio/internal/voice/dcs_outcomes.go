@@ -68,10 +68,14 @@ func (s *voiceService) settleDCSOutcome(event dcsToolResult) {
 		}
 	}
 	message := object{"type": "outcome", "record": record}
-	if event.operation.sharedID != "" && event.operation.sharedID == s.shared.ID() {
+	conversation := event.operation.sharedID
+	if event.generation != nil {
+		conversation = event.generation.tools.Owner.Conversation()
+	}
+	if conversation != "" && conversation == s.shared.ID() {
 		s.publishSharedRecord(message)
 	}
-	if p := s.current; p != nil && p == event.generation.origin && p.hello && !p.shared {
+	if p := s.current; p != nil && event.generation != nil && p == event.generation.origin && p.hello && !p.shared {
 		if err := p.send(message); err != nil {
 			s.detach(p)
 		}

@@ -466,8 +466,16 @@ go test -count=1 ./internal/voice -run '^Test(ExplicitMemory|Memory|Maintenance|
 
 Today `runVoice` in [server.go](../../kiki-rio/internal/voice/server.go)
 creates a `voiceService`. Its event loop orders session changes, including
-completions posted by workers. Several paths share the package even when
-they need no audio.
+completions posted by workers. At admission the loop binds a distinct
+[request](../../kiki-rio/internal/runloop/request.go) to the operation,
+conversation, Activity and input attachment. A response generation borrows
+that identity. A queued receipt can outlive the generation, and a late
+result settles only its original call. The
+[delivery gate](../../kiki-rio/internal/runloop/delivery.go) orders cancellation
+and each prepared model write. The [realtime adapter](../../kiki-rio/internal/voice/realtime.go)
+consumes its permit at the socket. Device and Core relay writers check
+the request when claiming a queued call. Core and devices retain execution
+authority.
 
 The loop serializes changes to the shared [conversation log](../../kiki-rio/internal/conversation/log.go)
 and [Activity selection](../../kiki-rio/internal/conversation/selection.go).

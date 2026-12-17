@@ -51,7 +51,7 @@ func generalObservation(text, raw string) (observation, bool) {
 
 func (s *voiceService) observeGeneral(g *generation, raw string) string {
 	p := s.pilot
-	if g.generalExchange == 0 || g.clientTurn != nil || p == nil || p.generalExchange != g.generalExchange || p.epoch != g.epoch || p.origin != g.origin ||
+	if g.generalExchange == 0 || g.clientTurn != nil || p == nil || p.generalExchange != g.generalExchange || p.owner != g.tools.Owner || !p.owner.Live() ||
 		g.memory != nil && g.memory.calls != 0 {
 		return "skipped"
 	}
@@ -73,7 +73,7 @@ type pilotSelection struct {
 
 func (s *voiceService) checkSelection(p *pilotTurn, selection pilotSelection) string {
 	ref := selection.ref
-	if selection.version != s.maintenance.version || p.epoch != nil && p.epoch.revoked.Load() {
+	if selection.version != s.maintenance.version || !p.owner.Live() {
 		return "skipped"
 	}
 	o, ok := generalObservation(p.text, selection.raw)

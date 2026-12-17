@@ -724,7 +724,7 @@ func TestDCSLateRejectionFencesLastBindingAcrossGap(t *testing.T) {
 	fixtureCoreTurn(turn).Baseline.Store(&old)
 	call := &calls.Call{CallID: "late-rejection"}
 	g := &generation{dcs: turn, origin: &voiceAttachment{}}
-	g.tools.admit(call, nil, false)
+	g.tools.Admit(call, nil, false)
 	g.retire()
 	result := object{"outcome": "blocked", "reason": "context_changed", "trace_id": "one", "intent": "COMMS.TANKER_REQUEST_REFUEL"}
 	service.onDCSToolResult(dcsToolResult{operation: op, generation: g, call: call, result: result})
@@ -740,7 +740,7 @@ func TestDCSLateRejectionFencesLastBindingAcrossGap(t *testing.T) {
 	service.updateDCSContext(op, &replacement)
 	other := &generation{dcs: turn, origin: g.origin}
 	otherCall := &calls.Call{CallID: "other-old-rejection"}
-	other.tools.admit(otherCall, nil, false)
+	other.tools.Admit(otherCall, nil, false)
 	other.retire()
 	service.onDCSToolResult(dcsToolResult{operation: op, generation: other, call: otherCall, result: object{"reason": "context_changed"}})
 	if service.operation != op || op.dcsCurrent != &replacement || op.dcsFenced != nil {

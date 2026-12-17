@@ -238,8 +238,7 @@ func (s *voiceService) retireBaseDefinition(author *baseAuthor) {
 		if g.program.pending() {
 			s.settleRetiredBaseResponse(g, true)
 		} else if g.createDispatch != nil && g.createDispatch.cancel() {
-			s.rememberRetiredDCSItem(g.dcsInputItem)
-			s.finishGeneration()
+			s.rejectRetiredResponse(g, "definition_required")
 		}
 	}
 }

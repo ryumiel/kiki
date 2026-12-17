@@ -180,6 +180,7 @@ func TestSavedProgramTurnLateReply(t *testing.T) {
 			}
 			s.programRequest = r
 			g := s.reserveGeneration(1, p)
+			r.owner = s.activeRequest
 			g.program.beginReply(r)
 			s.pilot = &pilotTurn{origin: p, epoch: p.epoch, item: "old", delivery: &deliveryEpoch{}}
 			late := providerFact{item: "old", text: "Confirm command", reliableASR: true}

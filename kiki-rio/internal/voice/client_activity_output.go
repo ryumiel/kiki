@@ -13,11 +13,22 @@ func (s *voiceService) reportClientActivityInterruption(delivery *deliveryState,
 		return
 	}
 	delivery.activityInterrupted = true
+	// Preserve the fact's position before the next media event. Its sample
+	// count must come from the same settlement as the provider history.
+	var pending *clientActivityModelAudio
+	if audio := output.modelAudio; audio != nil && audio.awaitsFence {
+		select {
+		case <-audio.settled:
+			samples = audio.samples
+		default:
+			pending = audio
+		}
+	}
 	peer, err := s.enqueueOwnerFact(output.activity, object{
 		"event": "interrupted", "media_epoch": strconv.FormatUint(output.media.id, 10),
 		"operation_id": output.media.op.state.id, "turn": strconv.FormatUint(output.turn, 10),
 		"request_id": output.request, "output_id": outputID, "samples": samples,
-	})
+	}, pending)
 	if err != nil {
 		// Retirement can call this while the event loop is replacing an
 		// epoch. Let the connection's read/write completion own detachment.
@@ -43,7 +54,7 @@ type clientActivityPreview struct {
 func (s *voiceService) publishClientActivityModelDelta(delta clientActivityModelDelta) {
 	job := delta.job
 	a := job.activity
-	if a.publicModel != job.publicModel || a.modelJobs[0] != job.modelLease ||
+	if a.publicModel != job.publicModel || !s.currentModelLease(job) ||
 		!s.currentClientActivityJob(a, job.media, job.turn, true) {
 		return
 	}

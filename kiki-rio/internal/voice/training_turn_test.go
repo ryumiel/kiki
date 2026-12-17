@@ -75,6 +75,7 @@ func (f *trainingFixture) begin(t *testing.T, final string) *trainingTurn {
 	n := f.router.last + 1
 	g := &generation{token: n, origin: f.current, epoch: f.current.epoch, response: "model", stop: func() {}}
 	f.generation = g
+	f.startRequest(g)
 	g.memory = f.admitMemory(&inputLease{utterance: int(n), memoryPins: f.pins})
 	if g.memory == nil || !g.memory.scope.valid() {
 		t.Fatal("memory admission")

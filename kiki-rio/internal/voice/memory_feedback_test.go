@@ -62,11 +62,15 @@ func TestRecordAndSyncRevoked(t *testing.T) {
 	for _, activity := range []string{"", "dcs"} {
 		var receipt object
 		p := &voiceAttachment{attachment: &attachment{session: &conversation{id: "test"}, send: func(m object) error { receipt = m; return nil }}}
-		turn := &memoryTurn{scope: &memoryScope{registry: r, activity: activity}, pending: &calls.Call{Name: "memory_change"}}
-		g := &generation{memory: turn, origin: p, epoch: &deliveryEpoch{}, stop: func() {}}
+		turn := &memoryTurn{scope: &memoryScope{registry: r, activity: activity}}
+		p.epoch = &deliveryEpoch{}
+		g := &generation{memory: turn, origin: p, epoch: p.epoch, stop: func() {}}
 		op := &voiceOperation{cancel: func() {}, writes: make(chan providerAction, 1)}
 		s := &voiceService{current: p, generation: g, operation: op}
-		s.finishMemory(memoryCompletion{turn, g, turn.pending, got})
+		call := &calls.Call{Name: "memory_change"}
+		s.startRequest(g)
+		g.tools.StartMemory(call)
+		s.finishMemory(memoryCompletion{turn, g, call, got})
 		if receipt["text"] != "Memory change: committed_local, sync: held" || len(op.writes) != 0 || s.operation != nil {
 			t.Fatal(activity, receipt)
 		}

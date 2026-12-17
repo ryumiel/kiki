@@ -19,6 +19,7 @@ import (
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/runloop"
 )
 
 const maxRealtimeID = 128
@@ -78,6 +79,7 @@ func realtimeConfig(connect realtimeConnect, deadline func() (<-chan time.Time, 
 // The caller supplies the connected transport. Authentication and endpoint
 // selection are intentionally outside this internal serving boundary.
 type realtimeProvider struct {
+	retiredInputPending atomic.Bool
 	operationID         string
 	conn                *websocket.Conn
 	grok                bool
@@ -337,10 +339,44 @@ func (p *realtimeProvider) writeTurnMessage(ctx context.Context, a providerActio
 	if err != nil {
 		return err
 	}
-	if !a.deliveryValid(ctx) {
-		return errTurnRetired
+	// An auxiliary message has its own permit. Configuration does not
+	// consume the primary response claim or authorize a later tool output.
+	dispatch := a.dispatch
+	if dispatch == nil {
+		dispatch = &providerDispatch{}
 	}
-	return p.conn.Write(ctx, websocket.MessageText, raw)
+	conn := p.conn
+	valid := func() bool {
+		if !a.deliveryValid(ctx) || ctx.Err() != nil || !a.baseResultAuthorized() {
+			return false
+		}
+		if a.route != nil && a.route.turnContext().Err() != nil {
+			return false
+		}
+		if turn, ok := a.route.(*clientActivityTurn); ok {
+			return turn.observationCurrent()
+		}
+		if dcs, ok := a.route.(*dcsTurn); ok && a.tool != nil && dcs.actionAuthorityRevoked() {
+			return false
+		}
+		return true
+	}
+	write := func() error { return conn.Write(ctx, websocket.MessageText, raw) }
+	if a.kind == providerProgramReceipt {
+		ok, err := dispatch.claimChecked(a.cutoff, valid)
+		if errors.Is(err, context.Canceled) {
+			return errTurnRetired
+		}
+		if !ok {
+			return err
+		}
+		return write()
+	}
+	send := dispatch.delivery.Prepare(valid, write)
+	if err := send(); err != runloop.ErrRevoked {
+		return err
+	}
+	return errTurnRetired
 }
 
 func (p *realtimeProvider) outsideConversation(a providerAction) bool {
@@ -359,13 +395,16 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if a.kind == providerProgramReceipt {
 		ctx, cancel := context.WithTimeout(ctx, providerIOTimeout)
 		defer cancel()
-		if !a.dispatch.start() {
+		if !a.dispatch.delivery.Begin() {
 			return nil
 		}
 		if a.rioResult != nil {
 			return p.writeToolReply(ctx, a, a.rioResult)
 		}
 		return p.writeToolReply(ctx, a, &realtimeToolReply{callID: a.programReceipt, output: object{"result": "proposal_only"}})
+	}
+	if (a.kind == providerCreate || a.kind == providerCommit) && a.dispatch != nil && !a.dispatch.delivery.Begin() {
+		return nil
 	}
 	route := a.route
 	if !a.memoryValid() {
@@ -493,6 +532,12 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		case <-prior.identified:
 		case <-ctx.Done():
 			return ctx.Err()
+		}
+	}
+	if usesHistory && p.retiredInputPending.Swap(false) {
+		if err := p.clearDCSHistory(ctx); err != nil {
+			p.close()
+			return err
 		}
 	}
 	if usesHistory && p.clearGeneral.Swap(false) {
@@ -664,11 +709,6 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			}
 		}
 	}
-	if !a.announcement {
-		if started, err := claimRealtimeResponse(a, create.followup || create.memoryFollowup); !started {
-			return err
-		}
-	}
 	if a.clockResult != nil {
 		if err := p.writeToolReply(ctx, a, a.clockResult); err != nil {
 			return err
@@ -693,33 +733,30 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			return errBaseContinuationRetired
 		}
 	}
-	if !a.deliveryValid(ctx) {
+	// Verify after all blocking work, then claim exactly once. Retirement
+	// after this point must wait for the receipt, even during a handoff.
+	if !a.deliveryValid(ctx) || ctx.Err() != nil {
 		return context.Canceled
 	}
-	switch a.kind {
-	case providerCreate:
-		if !a.memoryValid() {
-			return context.Canceled
+	if route != nil && route.turnContext().Err() != nil {
+		return nil
+	}
+	if dcs != nil && a.tool != nil && dcs.actionAuthorityRevoked() {
+		return errTurnRetired
+	}
+	if a.announcement {
+		if started, err := a.dispatch.claimChecked(a.cutoff, a.memoryValid); !started {
+			return err
 		}
-		// Announcements have no preceding tool write. Claim them only
-		// at socket entry so a rejected policy check is provably unsent.
-		if a.announcement {
-			if started, err := a.dispatch.claimChecked(a.cutoff, a.memoryValid); !started {
-				return err
-			}
-		}
+	} else if started, err := claimRealtimeResponse(a, create.followup || create.memoryFollowup); !started {
+		return err
+	}
+	if a.kind == providerCreate || p.grok && a.kind == providerCommit {
 		if err := p.expectResponse(&create); err != nil {
 			return err
 		}
-	case providerCommit, providerClear:
-		if !a.memoryValid() {
-			return context.Canceled
-		}
-		if p.grok && a.kind == providerCommit {
-			if err := p.expectResponse(&create); err != nil {
-				return err
-			}
-		}
+	}
+	if a.kind == providerCommit || a.kind == providerClear {
 		p.inputDispatch.Store(&realtimeInputWrite{providerActionID: a.providerActionID, dcs: route != nil})
 	}
 	return p.conn.Write(ctx, websocket.MessageText, raw)
@@ -741,7 +778,7 @@ func claimRealtimeResponse(a providerAction, followup bool) (bool, error) {
 		return false, context.Canceled
 	}
 	turn, activity := a.route.(*clientActivityTurn)
-	if !activity || !followup {
+	if !activity {
 		return a.dispatch.claimBefore(a.cutoff)
 	}
 	var err error
@@ -750,6 +787,11 @@ func claimRealtimeResponse(a providerAction, followup bool) (bool, error) {
 		started, err = a.dispatch.claimBefore(a.cutoff)
 		return started
 	})
+	// A rejected initial commit needs an unsent receipt so the actor can
+	// discard buffered input. A retired continuation already has an owner.
+	if !claimed && !followup && err == nil {
+		return false, errTurnRetired
+	}
 	return claimed, err
 }
 

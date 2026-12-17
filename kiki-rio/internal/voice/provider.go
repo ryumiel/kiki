@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"sync"
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/general"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/runloop"
 )
 
 const providerIOTimeout = 5 * time.Second
@@ -151,15 +151,8 @@ type providerDispatch struct {
 	// may inherit provider history without offering any Memory tools.
 	origin    *instructionSet
 	inherited *memoryScope
-	mu        sync.Mutex
-	state     uint8
-	authorize func() bool
+	delivery  runloop.Delivery
 }
-
-const (
-	dispatchStarted  = 1
-	dispatchCanceled = 2
-)
 
 // Starting a write and retiring its eligibility have one arbitration point.
 // Beyond that point the command may have reached the provider.
@@ -176,46 +169,11 @@ func (d *providerDispatch) claimBefore(cutoff inputCutoff) (bool, error) {
 	return d.claimChecked(cutoff, nil)
 }
 func (d *providerDispatch) claimChecked(cutoff inputCutoff, valid func() bool) (bool, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.state != 0 {
-		return false, nil
-	}
-	if cutoff.expired() {
-		return false, context.DeadlineExceeded
-	}
-	if d.authorize != nil && !d.authorize() || valid != nil && !valid() {
-		d.state = dispatchCanceled
-		return false, context.Canceled
-	}
-	d.state = dispatchStarted
-	return true, nil
+	return d.delivery.Claim(cutoff.expired, valid)
 }
-
-func (d *providerDispatch) requireAuthorization(authorize func() bool) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.authorize = authorize
-}
-
-func (d *providerDispatch) cancel() bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.state == dispatchStarted {
-		return false
-	}
-	d.state = dispatchCanceled
-	return true
-}
-
-func (d *providerDispatch) started() bool {
-	if d == nil {
-		return false
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.state == dispatchStarted
-}
+func (d *providerDispatch) requireAuthorization(authorize func() bool) { d.delivery.Require(authorize) }
+func (d *providerDispatch) cancel() bool                               { return d.delivery.Cancel() }
+func (d *providerDispatch) started() bool                              { return d != nil && d.delivery.Started() }
 
 // realtimeTurnRoute supplies application decisions to the adapter at the
 // original verification, continuation and settlement boundaries.
@@ -266,13 +224,15 @@ func (*responderProvider) run(ctx context.Context, _ func(providerFact) bool) er
 	return ctx.Err()
 }
 
-func (p *responderProvider) create(ctx context.Context, token uint64, input []byte, emit func(providerFact) bool) error {
+func (p *responderProvider) create(ctx context.Context, token uint64, input []byte, dispatch *providerDispatch, emit func(providerFact) bool) error {
 	select {
 	case p.slot <- struct{}{}:
+	case <-dispatch.delivery.RequestDone():
+		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || !dispatch.start() {
 		<-p.slot
 		return ctx.Err()
 	}
