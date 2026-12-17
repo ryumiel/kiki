@@ -136,6 +136,10 @@ func newRealtimeTransportFixture(t *testing.T, wrap func(net.Listener) net.Liste
 		if configure != nil {
 			configure(&cfg)
 		}
+		if r := cfg.fixtureMemory; r != nil && r.startGit != nil {
+			// A watcher binds replacement registrations from the service context.
+			ctx = context.WithValue(ctx, gitStartKey{}, r.startGit)
+		}
 		ctx = interaction.WithPolicy(ctx, cfg.turnPolicy)
 		cfg.turnPolicy = interaction.Policy{}
 		if cfg.clientPolicy {

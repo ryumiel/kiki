@@ -243,6 +243,10 @@ func (s *voiceService) runFeedback() {
 	if dir != "" {
 		dir = filepath.Join(dir, hex.EncodeToString(s.feedbackHost[:]))
 	}
+	commit := s.config.feedbackCommit
+	if commit == nil {
+		commit = feedbackJob.commitText
+	}
 	store := feedbackStore{dir: dir, fault: s.config.feedbackFault}
 	defer store.close()
 	host := hex.EncodeToString(s.feedbackHost[:])
@@ -279,7 +283,7 @@ func (s *voiceService) runFeedback() {
 				// attest that this request exited before staging anything.
 				j.change.noCandidate = true
 				s.launch(func() {
-					reply := j.commitText(s.ctx)
+					reply := commit(j, s.ctx)
 					if j.change.noCandidate {
 						select {
 						case rejected <- j:
@@ -439,6 +443,13 @@ const reportProblemName = "report_problem"
 // Resolve retries against the same host and intent before admitting inference.
 // Pin the destination here so a changed registration cannot redirect a save.
 func (j *feedbackJob) primaryReceipt(parent context.Context, host, binding string) object {
+	// A new receipt can finish before its cancellation watcher runs.
+	// Reject a connection that was already closed at admission.
+	select {
+	case <-j.peer.connectionDone:
+		return feedbackError("unavailable")
+	default:
+	}
 	ctx, cancel := j.primaryContext(parent)
 	defer cancel()
 	pins := j.registry.snapshot(ctx, "")

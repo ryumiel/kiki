@@ -34,6 +34,12 @@ const (
 )
 
 type serviceConfig struct {
+	// In-process fixtures can supply a bound registry and observe the save
+	// request independently of repository setup and publication.
+	fixtureMemory             *memoryRegistry
+	feedbackCommit            func(feedbackJob, context.Context) object
+	memoryRequest             func(*memoryJob, context.Context, string, string) object
+	maintenanceRun            func(*maintenanceBatch) (string, string)
 	memoryLoaded              func(*memoryRegistry)
 	observeSelectedRelay      func(*attachedCoreRelay)
 	observeMemoryResult       func(name, status string)
@@ -558,7 +564,10 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 	var registry *memoryRegistry
 	if cfg.mode == "general" && cfg.setup != nil {
 		var err error
-		registry, err = loadMemory(ctx, os.Getenv("KIKI_RIO_MEMORY_SOURCES"))
+		registry = cfg.fixtureMemory
+		if registry == nil {
+			registry, err = loadMemory(ctx, os.Getenv("KIKI_RIO_MEMORY_SOURCES"))
+		}
 		if err != nil {
 			return err
 		}

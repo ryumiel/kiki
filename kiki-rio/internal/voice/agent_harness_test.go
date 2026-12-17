@@ -113,7 +113,12 @@ func newAgent(t *testing.T) *agentHarness {
 	// Initialize after clearing host settings. The shared Memory seed can include user templates.
 	p, remote := freshChangeRepositories(t)
 	t.Setenv("KIKI_RIO_MEMORY_SOURCES", memoryConfig(t, p))
-	h := &agentHarness{t: t, primary: p.Root, remote: remote, profile: profile}
+	return agentWithPaths(t, p.Root, remote, profile)
+}
+
+func agentWithPaths(t *testing.T, primary, remote, profile string) *agentHarness {
+	t.Helper()
+	h := &agentHarness{t: t, primary: primary, remote: remote, profile: profile}
 	h.budget.Store(48)
 	t.Cleanup(func() {
 		if err := h.shutdown(); err != nil {

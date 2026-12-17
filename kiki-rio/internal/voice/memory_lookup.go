@@ -54,7 +54,16 @@ func (ref memoryReference) valid() bool {
 	return ok && gen == ref.generation
 }
 
+// Repository observations are separate from admission, search budgets and
+// the independent delivery check. A nil reader uses the registered checkout.
+type lookupReader interface {
+	version(context.Context, *memorySource, string) (string, error)
+	paths(context.Context, *memorySource, string, int) ([]byte, error)
+	document(context.Context, *memorySource, string, string, int) ([]byte, string, error)
+}
+
 type memoryLookup struct {
+	reader      lookupReader
 	scope       *memoryScope
 	incomplete  bool
 	editBlocked bool
@@ -161,6 +170,9 @@ func (m *memoryLookup) eligible(s *memorySource) bool {
 func (m *memoryLookup) version(ctx context.Context, s *memorySource) (string, error) {
 	if !m.eligible(s) {
 		return "", errMemory
+	}
+	if m.reader != nil {
+		return m.reader.version(ctx, s, m.refs[s].revision)
 	}
 	// Validate the registered store without resolving the moving ref.
 	if common, err := s.repository(ctx); err != nil || common != s.common || !s.checkoutBound() {
@@ -315,7 +327,7 @@ func (m *memoryLookup) run(ctx context.Context, name string, args []byte) object
 			m.hits[h.Match-1] = memoryHit{}
 			return stale
 		}
-		b, version, err := src.document(ctx, h.Path, rev, m.left.Scan)
+		b, version, err := m.document(ctx, src, h.Path, rev)
 		m.left.Scan -= len(b)
 		if err == errScanLimit {
 			m.left.Scan = 0
@@ -368,7 +380,7 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 			if !s.permits(path) || s.excluded(path) {
 				return nil
 			}
-			b, version, err := s.document(ctx, path, rev, m.left.Scan)
+			b, version, err := m.document(ctx, s, path, rev)
 			m.left.Scan -= len(b)
 			if err == errScanLimit {
 				m.left.Scan = 0
@@ -379,40 +391,7 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 				partial = true
 				return nil
 			}
-			title, section := filepath.Base(path), ""
-			lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
-			for idx, raw := range lines {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				line := idx + 1
-				text := strings.TrimSpace(raw)
-				if strings.HasPrefix(text, "# ") {
-					title = strings.TrimSpace(text[2:])
-					section = ""
-				} else if strings.HasPrefix(text, "##") {
-					section = strings.TrimSpace(strings.TrimLeft(text, "#"))
-				}
-				if !strings.Contains(strings.ToLower(text), query) {
-					continue
-				}
-				hit := memoryHit{Match: len(m.hits) + 1, Source: s.ID, Generation: s.generation, Path: path, Version: version, Title: title, Section: section, First: line, Last: line, source: s}
-				if s.maintainable() {
-					hit.Target = newConversationID()
-				}
-				if strings.HasPrefix(text, "#") {
-					for hit.Last < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[hit.Last]), "#") {
-						hit.Last++
-					}
-				}
-				remaining -= memorySize(hit) + 1
-				if remaining < 0 || m.left.Hits == 0 {
-					return errMemory
-				}
-				m.left.Hits--
-				m.hits = append(m.hits, hit)
-			}
-			return nil
+			return m.matchDocument(ctx, s, path, version, query, b, &remaining)
 		})
 		if err != nil {
 			partial = true
@@ -431,6 +410,50 @@ func (m *memoryLookup) search(ctx context.Context, id, query string) object {
 	return out
 }
 
+func (m *memoryLookup) matchDocument(ctx context.Context, s *memorySource, path, version, query string, b []byte, remaining *int) error {
+	title, section := filepath.Base(path), ""
+	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	for idx, raw := range lines {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		line := idx + 1
+		text := strings.TrimSpace(raw)
+		if strings.HasPrefix(text, "# ") {
+			title = strings.TrimSpace(text[2:])
+			section = ""
+		} else if strings.HasPrefix(text, "##") {
+			section = strings.TrimSpace(strings.TrimLeft(text, "#"))
+		}
+		if !strings.Contains(strings.ToLower(text), query) {
+			continue
+		}
+		hit := memoryHit{Match: len(m.hits) + 1, Source: s.ID, Generation: s.generation, Path: path, Version: version, Title: title, Section: section, First: line, Last: line, source: s}
+		if s.maintainable() {
+			hit.Target = newConversationID()
+		}
+		if strings.HasPrefix(text, "#") {
+			for hit.Last < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[hit.Last]), "#") {
+				hit.Last++
+			}
+		}
+		*remaining -= memorySize(hit) + 1
+		if *remaining < 0 || m.left.Hits == 0 {
+			return errMemory
+		}
+		m.left.Hits--
+		m.hits = append(m.hits, hit)
+	}
+	return nil
+}
+
+func (m *memoryLookup) document(ctx context.Context, s *memorySource, path, rev string) ([]byte, string, error) {
+	if m.reader != nil {
+		return m.reader.document(ctx, s, path, rev, m.left.Scan)
+	}
+	return s.document(ctx, path, rev, m.left.Scan)
+}
+
 func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev string, visit func(string) error) error {
 	if !m.registry.current() || m.left.Entries <= 0 || m.left.Scan <= 0 {
 		return errMemory
@@ -438,8 +461,13 @@ func (m *memoryLookup) enumerate(ctx context.Context, s *memorySource, rev strin
 	if rev == "" {
 		return errMemory
 	}
-	args := []string{"ls-tree", "-r", "-z", "--name-only", rev, "--"}
-	paths, err := s.git(ctx, m.left.Scan, args...)
+	var paths []byte
+	var err error
+	if m.reader != nil {
+		paths, err = m.reader.paths(ctx, s, rev, m.left.Scan)
+	} else {
+		paths, err = s.git(ctx, m.left.Scan, "ls-tree", "-r", "-z", "--name-only", rev, "--")
+	}
 	if err == errScanLimit {
 		m.left.Scan = 0
 	}
