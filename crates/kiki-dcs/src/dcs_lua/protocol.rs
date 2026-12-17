@@ -207,6 +207,8 @@ pub struct TelemetryPayload {
     #[serde(default)]
     pub aircraft_type: Option<String>,
     #[serde(default)]
+    pub seat_index: Option<u64>,
+    #[serde(default)]
     pub true_airspeed_ms: Option<f64>,
     #[serde(default)]
     pub slip_ball: Option<f64>,

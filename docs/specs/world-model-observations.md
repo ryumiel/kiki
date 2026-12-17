@@ -2,9 +2,9 @@
 
 These Rust producer and Go consumer cases cover the
 [verified exchange](../ipc/rio-voice-v3.md#world-model-exchange).
-Altitude, elapsed seconds, fuel, destinations and warnings have live sources.
-Verified rates and calendar evidence are replay inputs. Other fields remain
-contract examples.
+Live sources cover aircraft, seat, estimated power, weight on wheels,
+channel rosters, altitude, elapsed seconds, fuel, destinations and warnings.
+Verified rates and calendar evidence are replay inputs.
 Compare the state after each input. Names and arrays below are logical
 examples. The [consumer rules](../arch/rio-boundary.md#world-model-consumers)
 apply separately.

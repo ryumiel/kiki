@@ -33,6 +33,7 @@ pub(super) struct Observation {
     pub(super) query_clock: Option<Result<LuaSamples, &'static str>>,
     pub(super) player_available: bool,
     pub(super) lua: Option<LuaSamples>,
+    pub(super) dcs: kiki_api::world_model::DcsSamples,
     pub(super) conditions: kiki_api::world_model::ConditionSamples,
     pub(super) timer_completions: Vec<(u64, String)>,
     pub(super) record_sample: Value,
@@ -103,6 +104,7 @@ impl LocalCoreObserver {
                 query_clock: None,
                 player_available,
                 lua: None,
+                dcs: Default::default(),
                 conditions: Default::default(),
                 timer_completions: Vec::new(),
                 record_sample: Value::Null,
@@ -142,6 +144,7 @@ impl LocalCoreObserver {
             query_clock: (clock.is_ok() == world.query_clock_sample().is_ok()).then_some(clock),
             player_available,
             lua,
+            dcs: world.dcs_samples(),
             conditions: world.condition_samples(),
             timer_completions,
             record_sample,
@@ -239,7 +242,7 @@ mod tests {
         let (observer, world, _runtime) = altitude_fixture();
         let sample = |p: &mut Publisher| {
             let obs = observer.observe().unwrap();
-            p.capture(obs.lua, &obs.conditions);
+            p.capture(obs.lua, &obs.conditions, &obs.dcs);
             p.flush(
                 &PublicationRef {
                     provider: "p".into(),

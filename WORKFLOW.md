@@ -100,6 +100,14 @@ the current milestone if the issue belongs to active delivery.
 
 ## Opening a PR
 
+Before pushing a PR update, fetch `origin/main` and compare its SHA and the
+published PR head with the revisions you used locally. If the head moved
+unexpectedly, reconcile the branch first. If `main` advanced, preview the
+merge with `git merge-tree --write-tree origin/main HEAD` and inspect the
+intervening changes. Resolve conflicts before publishing. A clean preview
+cannot predict which revisions GitHub will pair in the next event. Check
+the [test merge](#checking-the-pr-test-merge) after the push.
+
 1. **Title and description** must follow the
    [PR Guideline](docs/guidelines/pr-guideline.md).
 2. **Reference the issue:** include `Closes #N` or `Resolves #N`.
@@ -125,6 +133,38 @@ implemented gates and current applicable checks explicitly; gate names alone do
 not prove remaining native obligations or enforcement. The
 [CI architecture](docs/ci/pipeline-architecture.md#current-enforcement-and-resource-observations)
 provides the protection-inspection procedure and current limitations.
+
+### Checking the PR Test Merge
+
+For a `pull_request` run, record the run ID and attempt. Save the run's
+`head_sha` and matching PR's base and head SHAs from
+`gh api repos/ryumiel/kiki/actions/runs/<run-id>` while they are current.
+Later `pull_requests` entries can reflect newer revisions. In **Select
+Correctness Jobs**, find the full checkout SHA in the checkout log. The
+[workflow](.github/workflows/ci.yml) checks out the event's `GITHUB_SHA`,
+which identifies the test merge. Inspect that exact commit with
+`gh api repos/ryumiel/kiki/git/commits/<checkout-sha> --jq '.parents[].sha'`.
+The [selector](scripts/ci-policy.mjs) checks the checkout against that SHA
+and requires exactly two parents. Compare the first with the event's
+`pull_request.base.sha` and the second with `pull_request.head.sha` (the
+run's `head_sha`). Read current `main` and the PR head separately to identify
+subsequent movement. If historical inputs are missing, obtain fresh evidence
+before relying on the result.
+
+If the pair matches and only `main` has since advanced, use the
+[per-check assessment](#assessing-evidence-after-a-base-advance) below.
+An advance alone does not require merging `main` into the branch.
+
+If selection stops with `Test merge parents differ`, preserve the log and
+the expected and actual SHAs. Skipped lanes provide no passing evidence.
+Rerunning the same event retains its SHA and may repeat the mismatch.
+For a stale base, fetch and merge the latest `origin/main` into the PR
+branch, resolve conflicts, validate the changed head and push it normally.
+If integration produces no new head or the mismatch persists, investigate
+the event and checkout before proceeding. On the new PR event, verify the
+parents again, refresh independent review for the changed head and check
+lane selection, fixture provenance, required results and Code Gate before
+merging.
 
 ### Assessing Evidence After a Base Advance
 

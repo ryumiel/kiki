@@ -1100,6 +1100,86 @@ local function registeredPanel(trace)
     return h, assert(h.bridgeSockets.kiki_panel_state)
 end
 
+test('missing player enumeration cannot certify an empty roster', function()
+    for _,mode in ipairs({'empty', 'missing', 'nil'}) do
+        local h = panelBridgeHarness(true); loadPanel(h)
+        local allies = h.env.vaicom.get.missiondata.listby.Allies
+        prepareState(h); startPanel(h)
+        h.env.vaicom.get.missiondata.listby.Allies = allies
+        h.env.data.pUnit.getCoalition = function() return 1 end
+        if mode == 'empty' then h.env.coalition.getPlayers = function() return {} end end
+        if mode == 'nil' then h.env.coalition.getPlayers = function() return nil end end
+        h.wall = h.wall + 2; h:tick(); h:tick()
+        local state = assert(h.bridgeSockets.kiki_panel_state)
+        h.env.vaicom.state.update.all(); h.env.vaicom.state.sendupdateall(); h:tick()
+        local chunk
+        for line in table.concat(state.writes):gmatch('[^\n]+') do
+            local frame = DcsJSON:decode(line)
+            if frame.kind == 'state' and frame.payload.cid == 8 then chunk = frame.payload end
+        end
+        eq(assert(chunk).roster_count, mode == 'empty' and 0 or nil, mode)
+        h.env.vaicom.init.stop(); h:closed()
+    end
+end)
+
+test('an unreadable ATC frequency still contributes to the associated count', function()
+    local h = panelBridgeHarness(true); loadPanel(h)
+    local e = h.env
+    local list = e.vaicom.get.missiondata.listby.ATC
+    prepareState(h); startPanel(h)
+    h.wall = h.wall + 2; h:tick(); h:tick()
+    local state = assert(h.bridgeSockets.kiki_panel_state)
+    local props = e.vaicom.properties
+    local primary, alternates = props.frequency, props.altfreq
+    collectState(h, 'Fixture')
+    props.frequency, props.altfreq = primary, alternates
+    local frequency
+    local radio = {hasTransiver = function() return true end, countTransivers = function() return 2 end,
+        getFrequency = function(_, index)
+            if index == 1 then return 252000000 end
+            return frequency
+        end}
+    local unit = {getCommunicator = function() return radio end}
+    e.data.pUnit.getCoalition = function() return 1 end
+    e.coalition.side = {NEUTRAL = 0}
+    e.coalition.service = {ATC = 1}
+    e.coalition.getServiceProviders = function(side) return side == 1 and {unit} or {} end
+    e.vaicom.get.missiondata.listby.ATC = list
+    for _,hz in ipairs({251000000, 0, 251000000}) do
+        frequency = hz ~= 0 and hz or nil
+        state.writes = {}
+        e.vaicom.state.update.all(); e.vaicom.state.sendupdateall(); h:tick()
+        local chunks = {}
+        for line in table.concat(state.writes):gmatch('[^\n]+') do
+            local frame = DcsJSON:decode(line)
+            if frame.kind == 'state' then chunks[frame.payload.cid] = frame.payload end
+        end
+        eq(#chunks, 11)
+        local row = chunks[5].availablerecipients.ATC[1]
+        eq(tonumber(row.freq), hz)
+        eq(row.altfreq[1], 252000000)
+        eq(chunks[8].roster_count, 1)
+    end
+    e.vaicom.init.stop(); h:closed()
+end)
+
+test('associated roster count includes omitted entries and stays off legacy UDP', function()
+    local h, state = registeredPanel(true)
+    collectState(h, 'Fixture')
+    h.env.vaicom.state.availablerecipients.ATC[50] = {}
+    local legacy = {}
+    function h.env.vaicom.sender:send(bytes) legacy[#legacy + 1] = bytes; return #bytes end
+    h.env.vaicom.state.sendupdateall(); h:tick()
+    local total
+    for line in table.concat(state.writes):gmatch('[^\n]+') do
+        local frame = DcsJSON:decode(line)
+        if frame.kind == 'state' and frame.payload.cid == 8 then total = frame.payload.roster_count end
+    end
+    eq(total, 2)
+    eq(DcsJSON:decode(legacy[8]).roster_count, nil)
+    h.env.vaicom.init.stop(); h:closed()
+end)
+
 test('panel diagnostics identify frame and queue bounds without payload text', function()
     local h, state = registeredPanel(true)
     collectState(h, 'PRIVATE_BRIEFING' .. string.rep('x', 65536))
@@ -1277,6 +1357,9 @@ test('associated state repairs malformed native UTF8 without changing legacy byt
                     eq(frame.payload.availablerecipients.ATC[1].id_, 42)
                     eq(original.availablerecipients.ATC[1].fullname, input)
                     if replaced == 0 then eq(rawPayload, legacy[5], 'valid JSON bytes changed') end
+                elseif frame.payload.cid == 8 then
+                    eq(frame.payload.roster_count, 1)
+                    eq(original.roster_count, nil)
                 else eq(rawPayload, legacy[frame.payload.cid], 'unaffected chunk bytes changed') end
             end
         end
@@ -1413,6 +1496,7 @@ test('export clock failures preserve telemetry and references use their own obse
         if frame.kind == 'state' and not sample then sample = frame end
         if frame.kind == 'references' then reference = frame end
     end
+    eq(sample.payload.seat_index, 0)
     eq(sample.game_time.elapsed_s, sample.payload.model_time_s)
     eq(sample.game_time.mission_start_s, 86399)
     assert(reference.game_time.elapsed_s > sample.game_time.elapsed_s)

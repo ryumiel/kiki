@@ -1006,6 +1006,9 @@ function kiki.sendTelemetry()
     end
 
     if registration then
+        if registration.player_epoch and lastSeatStatus == 'available' then
+            payload.seat_index = lastSeat
+        end
         local aircraft = type(payload.aircraft_type) == 'string' and payload.aircraft_type:lower()
         if aircraft == 'f-14b' or aircraft == 'f-14a-135-gr' or aircraft == 'f-14a-135-gr-early' then
             local okTid, tidRaw = pcall(list_indication, 4)
