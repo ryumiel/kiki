@@ -780,6 +780,26 @@ async fn world_model_completion_rechecks_withdrawn_radio_after_backpressure() {
 }
 
 #[tokio::test]
+async fn world_model_retire_before_acceptance() {
+    replay_radio_completion(251., CompletionCase::Unstarted).await;
+}
+
+#[tokio::test]
+async fn world_model_retire_after_acceptance() {
+    replay_radio_completion(251., CompletionCase::Accepted).await;
+}
+
+#[tokio::test]
+async fn world_model_retire_after_socket_progress() {
+    replay_radio_completion(251., CompletionCase::SubmittedPrefix).await;
+}
+
+#[tokio::test]
+async fn world_model_retire_replaced_publication() {
+    replay_radio_completion(251., CompletionCase::Replaced).await;
+}
+
+#[tokio::test]
 async fn world_model_completion_preserves_cut_across_busy_radio() {
     replay_radio_completion(251., CompletionCase::Busy).await;
 }
@@ -815,6 +835,10 @@ enum CompletionCase {
     Blocked,
     Withdraw,
     Retire,
+    Unstarted,
+    Accepted,
+    SubmittedPrefix,
+    Replaced,
     Busy,
     RemoteAbort,
     Foreign,
@@ -1049,6 +1073,65 @@ async fn replay_radio_completion(old: f64, case: CompletionCase) {
         fixture.peer.attachment.outgoing_front().unwrap()["type"],
         "utterance_end"
     );
+    if matches!(case, Unstarted | Accepted | SubmittedPrefix | Replaced) {
+        let sent = state.lock().submitted.len();
+        state.lock().queue_would_block = case == Unstarted;
+        state.lock().next_queue_limit = Some(7);
+        fixture
+            .peer
+            .write_one(&fixture.handler, &fixture.admission)
+            .unwrap();
+        assert_eq!(
+            fixture.peer.attachment.outgoing_front().unwrap()["type"],
+            "world_delta"
+        );
+        assert_eq!(
+            state.lock().pending.len(),
+            if case == Unstarted { 0 } else { 7 }
+        );
+        if case == SubmittedPrefix {
+            state.lock().flush_limit = Some(3);
+            fixture
+                .peer
+                .write_one(&fixture.handler, &fixture.admission)
+                .unwrap();
+            state.lock().flush_limit = None;
+        }
+        assert_eq!(
+            state.lock().submitted.len() - sent,
+            if case == SubmittedPrefix { 3 } else { 0 }
+        );
+        observe("Next", 253., true);
+        if case == Replaced {
+            assert!(fixture
+                .peer
+                .attachment
+                .queue_core_relay(json!({"type":"core_relay_withdraw"})));
+            assert!(fixture.peer.reap(&fixture.epochs).is_err());
+            assert!(state.lock().closed);
+            return;
+        }
+        fixture.peer.reap(&fixture.epochs).unwrap();
+        assert!(!state.lock().closed);
+        assert!(fixture.peer.lease.is_none());
+        let frames = drain(&mut fixture);
+        assert_eq!(
+            frames
+                .iter()
+                .map(|f| f["type"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["input_audio", "world_delta", "input_abort"]
+        );
+        assert_eq!(frames[1]["base"], prefix[0]["version"]);
+        assert_eq!(frames[2]["utterance_id"], prefix[1]["utterance_id"]);
+        tokio::time::sleep(Duration::from_millis(101)).await;
+        fixture.peer.refresh_core_relay(&fixture.admission).unwrap();
+        let next = drain(&mut fixture);
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0]["type"], "world_delta");
+        assert_eq!(next[0]["base"], frames[1]["version"]);
+        return;
+    }
     // The first attempt to queue the completion Delta makes no progress.
     state.lock().queue_would_block = true;
     if case == Foreign {

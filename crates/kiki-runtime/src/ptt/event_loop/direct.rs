@@ -2572,7 +2572,17 @@ impl Peer {
     }
 
     fn retire(&mut self) {
-        let closed = self.protected_write.take().is_some_and(|(_, write)| {
+        // The input lease does not own the observation ahead of its end.
+        // Resume the same TLS frame only while it is still the queue front.
+        let front = self.attachment.outgoing_front();
+        let retired = self.protected_write.take_if(|(frame, _)| {
+            Some(&*frame) != front
+                || !matches!(
+                    frame["type"].as_str(),
+                    Some("world_delta" | "core_relay_observation_validity")
+                )
+        });
+        let closed = retired.is_some_and(|(_, write)| {
             self.socket
                 .protected()
                 .expect("protected Rio socket")
