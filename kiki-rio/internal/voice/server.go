@@ -152,25 +152,26 @@ func (r *epochRevocation) Store(value bool) {
 }
 
 type deliveryItem struct {
-	refresh         *savedCatalogRefresh
-	characterDone   object
-	sharedMemory    *memoryScope
-	memory          *memoryScope
-	message         object
-	privateTask     *privateTaskScope
-	recovery        *sharedRecovery
-	capability      *capabilityCall
-	coreRelay       *coreRelayDelivery
-	coreReceipt     *coreRelayReceipt
-	transcript      object
-	epoch           *deliveryEpoch
-	turn            *deliveryEpoch
-	pcm             *deliveryPCM
-	completed       *deliveryState
-	abort           *deliveryState
-	abortAfterDone  bool // output_done can precede playback of a retired Core reading
-	fence           *deliveryEpoch
-	retireAfterBusy *voiceOperation
+	activityPosition *clientActivityModelAudio
+	refresh          *savedCatalogRefresh
+	characterDone    object
+	sharedMemory     *memoryScope
+	memory           *memoryScope
+	message          object
+	privateTask      *privateTaskScope
+	recovery         *sharedRecovery
+	capability       *capabilityCall
+	coreRelay        *coreRelayDelivery
+	coreReceipt      *coreRelayReceipt
+	transcript       object
+	epoch            *deliveryEpoch
+	turn             *deliveryEpoch
+	pcm              *deliveryPCM
+	completed        *deliveryState
+	abort            *deliveryState
+	abortAfterDone   bool // output_done can precede playback of a retired Core reading
+	fence            *deliveryEpoch
+	retireAfterBusy  *voiceOperation
 }
 
 type deliveryState struct {
@@ -1495,6 +1496,19 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			}
 			if f := item.refresh; f != nil && (!p.programAccess() || !f.dispatch.start()) {
 				continue
+			}
+			// Only a frame already in Write can own this position. On the
+			// same connection writeAudio always resolves it before dequeuing
+			// this fact. A separate owner waits only for that bounded write.
+			if position := item.activityPosition; position != nil {
+				select {
+				case <-position.settled:
+					item.message["samples"] = position.samples
+				case <-p.connectionDone:
+					return net.ErrClosed
+				case <-s.ctx.Done():
+					return s.ctx.Err()
+				}
 			}
 			if err := s.writeDeliveryMessage(p, item.message); err != nil {
 				return err

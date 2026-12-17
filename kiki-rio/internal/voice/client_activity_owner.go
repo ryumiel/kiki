@@ -106,12 +106,12 @@ func (s *voiceService) supportsClientActivityOwner() bool {
 }
 
 func (s *voiceService) ownerFact(a *clientActivity, fact object) {
-	if p, err := s.enqueueOwnerFact(a, fact); err != nil {
+	if p, err := s.enqueueOwnerFact(a, fact, nil); err != nil {
 		s.detach(p)
 	}
 }
 
-func (s *voiceService) enqueueOwnerFact(a *clientActivity, fact object) (*voiceAttachment, error) {
+func (s *voiceService) enqueueOwnerFact(a *clientActivity, fact object, position *clientActivityModelAudio) (*voiceAttachment, error) {
 	p := a.definition.publication.peer
 	if _, attached := s.peers[p]; !attached || p.publication != a.definition.publication || !p.clientActivityAccess() {
 		return p, nil
@@ -119,6 +119,9 @@ func (s *voiceService) enqueueOwnerFact(a *clientActivity, fact object) (*voiceA
 	fact["type"] = "client_activity_fact"
 	fact["conversation_id"] = s.shared.ID()
 	fact["incarnation"] = a.incarnation
+	if position != nil {
+		return p, p.enqueue(deliveryItem{message: fact, activityPosition: position})
+	}
 	return p, p.send(fact)
 }
 

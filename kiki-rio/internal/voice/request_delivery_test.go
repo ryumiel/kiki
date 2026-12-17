@@ -1257,3 +1257,119 @@ func TestRequestActivityPlaybackRenewal(t *testing.T) {
 		})
 	}
 }
+
+func TestRequestActivityInterruptedPosition(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		separate, fail bool
+		want           int
+	}{{"same writer", false, false, 432}, {"separate writer", true, false, 432}, {"failed media write", true, true, 240}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			s, p := requestFixture(t)
+			s.ctx = ctx
+			s.events = make(chan any, 8)
+			s.fences = make(map[*deliveryEpoch]*voiceAttachment)
+			owner := p
+			if tc.separate {
+				_, owner = requestFixture(t)
+				s.peers[owner] = struct{}{}
+			}
+			owner.activityFeatures = []string{clientActivityFeature, clientActivityOutputFeature}
+			owner.capabilityNegotiated, owner.capabilityProvider = true, "activity"
+			owner.publication = &capabilityPublication{peer: owner}
+			a := &clientActivity{incarnation: "original", ctx: ctx, definition: &clientActivityDefinition{driven: true, publication: owner.publication}, ownerTurn: 3, media: clientActivityMedia{op: s.operation, peer: p, epoch: p.epoch, id: 7, ctx: ctx}}
+			s.activities.client = a
+			s.operation.activityOwner = a
+			audio := &clientActivityModelAudio{stopped: make(chan struct{}), settled: make(chan struct{})}
+			g := s.reserveGeneration(3, p)
+			g.clientTurn = &clientActivityTurn{activity: a, cancel: func() {}}
+			g.activityOutput = &clientActivityOutput{activity: a, media: a.media, turn: 3, request: 11, modelAudio: audio}
+			if err := s.outputPCM(p, g, testPCM(480, 7)); err != nil {
+				t.Fatal(err)
+			}
+			d := p.delivery
+			output := p.output
+			s.finishGeneration()
+			item := <-p.out
+			d.sent = 240
+			item.pcm.offset = 240
+			item.pcm.pcm = item.pcm.pcm[480:]
+			p.out <- item
+			entered, release := make(chan struct{}, 1), make(chan struct{})
+			facts := make(chan object, 8)
+			start := func(peer *voiceAttachment) <-chan error {
+				left, right := net.Pipe()
+				t.Cleanup(func() { left.Close(); right.Close() })
+				peer.send = func(m object) error { return peer.enqueue(deliveryItem{message: m}) }
+				peer.conn = &savedProgramWriterConn{Conn: left, write: func(b []byte) (int, error) {
+					var m object
+					if err := json.Unmarshal(b, &m); err != nil {
+						return 0, err
+					}
+					switch m["type"] {
+					case "output_audio":
+						entered <- struct{}{}
+						select {
+						case <-release:
+						case <-ctx.Done():
+							return 0, ctx.Err()
+						}
+						if tc.fail {
+							return 0, io.ErrClosedPipe
+						}
+					case "client_activity_fact":
+						facts <- m
+					}
+					return len(b), nil
+				}}
+				done := make(chan error, 1)
+				go func() { done <- s.writeDelivery(peer) }()
+				return done
+			}
+			mediaDone := start(p)
+			var ownerDone <-chan error
+			if tc.separate {
+				ownerDone = start(owner)
+			}
+			awaitTestValue(t, ctx, entered)
+			p.revoke = func(ending bool) error { return s.revoke(p, ending) }
+			if err := p.handle(command{kind: "playback", data: object{"operation_id": p.id(), "output_id": float64(output), "played_samples": float64(432), "state": "playing"}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := p.handle(command{kind: "media_ready", data: object{"ready": false, "request_id": float64(12)}}); err != nil {
+				t.Fatal(err)
+			}
+			s.syncClientActivityMedia()
+			close(p.out)
+			if tc.separate {
+				close(owner.out)
+			}
+			close(release)
+			if err := awaitTestValue(t, ctx, mediaDone); (err != nil) != tc.fail {
+				t.Fatal(err)
+			}
+			if ownerDone != nil {
+				if err := awaitTestValue(t, ctx, ownerDone); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(facts) != 2 {
+				t.Fatal("interruption and media required", len(facts))
+			}
+			first, next := <-facts, <-facts
+			if first["event"] != "interrupted" || first["media_epoch"] != "7" || first["request_id"] != float64(11) || first["output_id"] != float64(output) || first["turn"] != "3" || first["operation_id"] != s.operation.state.id || first["conversation_id"] != s.shared.ID() || first["incarnation"] != "original" || next["event"] != "media" || next["media_epoch"] != "8" {
+				t.Fatal(first, next)
+			}
+			select {
+			case <-audio.settled:
+				if audio.samples != tc.want || first["samples"] != float64(audio.samples) {
+					t.Fatalf("owner %v, provider %d, want %d", first["samples"], audio.samples, tc.want)
+				}
+			default:
+				t.Fatal("unsettled")
+			}
+		})
+	}
+}
