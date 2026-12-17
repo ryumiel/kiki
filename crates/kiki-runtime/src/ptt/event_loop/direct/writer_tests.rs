@@ -888,8 +888,8 @@ async fn replay_radio_completion(old: f64, case: CompletionCase) {
         Blocked | Withdraw | Retire | RemoteAbort | SplitRefresh
     );
     use crate::protected_rio_transport::verified_core_relay::{
-        input_relay_fixture, ACTIVITY_FEATURE, FEATURE, NOTICE_FEATURE, RECORDS_FEATURE,
-        WORLD_FEATURE,
+        full_observation_reads, input_relay_fixture, ACTIVITY_FEATURE, FEATURE, NOTICE_FEATURE,
+        RECORDS_FEATURE, WORLD_FEATURE,
     };
     use kiki_api::world_model::{DcsSamples, RadioTxSlot, WorldModel};
     let mut fixture = WriterFixture::connect().await;
@@ -1108,6 +1108,8 @@ async fn replay_radio_completion(old: f64, case: CompletionCase) {
             fixture.peer.delivery = None;
         }
         let wait_end = matches!(case, BlockedEnd | AcceptedEnd | Expired);
+        let mut split_tick = false;
+        let mut split_resume = false;
         for _ in 0..2048 {
             let front = fixture.peer.attachment.outgoing_front().unwrap();
             if wait_end
@@ -1122,7 +1124,27 @@ async fn replay_radio_completion(old: f64, case: CompletionCase) {
             {
                 break;
             }
+            let delta = front["type"] == "world_delta";
+            let end = front["type"] == "utterance_end";
+            let tail =
+                case == SplitRefresh && fixture.peer.socket.protected().unwrap().completion_tail();
+            if tail && delta && !split_tick {
+                samples.lock().wow.value = Some(false);
+                let before = full_observation_reads();
+                fixture.peer.refresh_core_relay(&fixture.admission).unwrap();
+                assert_eq!(before, full_observation_reads());
+                samples.lock().wow.value = Some(true);
+                split_tick = true;
+            }
+            let before = full_observation_reads();
             step(&mut fixture);
+            if tail && end {
+                assert_eq!(before, full_observation_reads());
+                split_resume = true;
+            }
+        }
+        if case == SplitRefresh {
+            assert!(split_tick && split_resume);
         }
         if wait_end {
             state.lock().queue_would_block = case != AcceptedEnd;
@@ -1137,7 +1159,9 @@ async fn replay_radio_completion(old: f64, case: CompletionCase) {
         }
         assert!(!fixture.peer.attachment.can_queue_core_observation());
         samples.lock().wow.value = Some(false);
+        let before = full_observation_reads();
         fixture.peer.refresh_core_relay(&fixture.admission).unwrap();
+        assert_eq!(before + 1, full_observation_reads());
         if case == Expired {
             assert_eq!(
                 fixture
@@ -1168,7 +1192,16 @@ async fn replay_radio_completion(old: f64, case: CompletionCase) {
                     .iter()
                     .any(|r| r[0] == "wow" && r[2] == false)
             {
+                if case == SplitRefresh && !ticked {
+                    samples.lock().power.value = Some(false);
+                    let mut model = world.try_write().unwrap();
+                    model.observe_mission_clock(Some(0.0), Some(100.0));
+                    model.start_mission_timer(1).unwrap();
+                    model.observe_mission_clock(Some(0.0), Some(101.0));
+                }
+                let before = full_observation_reads();
                 fixture.peer.refresh_core_relay(&fixture.admission).unwrap();
+                assert_eq!(before, full_observation_reads());
                 ticked = true;
             }
             step(&mut fixture);
@@ -1198,6 +1231,25 @@ async fn replay_radio_completion(old: f64, case: CompletionCase) {
         } else {
             assert!(ticked, "{case:?}");
             assert_eq!(wow, [true, false], "{case:?}");
+        }
+        if case == SplitRefresh {
+            let mut resumed = Vec::new();
+            for _ in 0..5 {
+                tokio::time::sleep(Duration::from_millis(101)).await;
+                fixture.peer.refresh_core_relay(&fixture.admission).unwrap();
+                resumed.extend(drain(&mut fixture));
+            }
+            assert_eq!(resumed[0]["type"], "core_relay_observation_validity");
+            assert!(resumed.iter().any(|f| f["type"] == "world_delta"
+                && f["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r[0] == "wow" && r[2] == true)));
+            // Client-owned records must not duplicate a direct Core timer.
+            assert!(resumed
+                .iter()
+                .all(|f| f["type"] != "core_relay_timer_elapsed"));
         }
         return;
     }

@@ -75,6 +75,11 @@ impl Cache {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static FULL_READS: std::cell::Cell<u64> = const {std::cell::Cell::new(0)};
+}
+
 impl LocalCoreObserver {
     pub(super) fn new(
         instance: String,
@@ -89,7 +94,15 @@ impl LocalCoreObserver {
         }
     }
 
-    pub(super) fn observe(&self) -> Option<Observation> {
+    #[cfg(test)]
+    fn observe(&self) -> Option<Observation> {
+        self.observe_unless_frozen(None)
+    }
+
+    pub(super) fn observe_unless_frozen(
+        &self,
+        frozen: Option<&MissionObservation>,
+    ) -> Option<Observation> {
         let world = self.world.upgrade()?;
         let runtime = self.runtime.upgrade()?;
         let mut cache = self.cache.lock();
@@ -116,11 +129,6 @@ impl LocalCoreObserver {
             cache.last = None;
             return None;
         }
-        let timer_completions = world.mission_timer_completions();
-        let lua = world.lua_samples().copied();
-        let clock = world.query_clock_sample();
-        let validity = serde_json::to_value(world.context_snapshot().observation_validity)
-            .unwrap_or_else(|_| json!({}));
         let mission = match world.context.lifecycle.status {
             LifecycleStatus::Ended if world.context.observation_is_current() => {
                 MissionObservation::NoMission
@@ -134,6 +142,31 @@ impl LocalCoreObserver {
             || json!({"note_observation":world.pilot_alert_observation().note_observation}),
         );
         let player_available = world.context.player_available();
+        // A split or final batch already owns its observations. Still
+        // verify the binding and collect independent records, but do not
+        // read or advance source evidence for that same binding.
+        if frozen == Some(&mission) {
+            return Some(Observation {
+                instance: self.instance.clone(),
+                mission,
+                validity: Value::Null,
+                freshly_verified: false,
+                query_clock: None,
+                player_available,
+                lua: None,
+                dcs: Default::default(),
+                conditions: Default::default(),
+                timer_completions: Vec::new(),
+                record_sample,
+            });
+        }
+        #[cfg(test)]
+        FULL_READS.with(|reads| reads.set(reads.get() + 1));
+        let timer_completions = world.mission_timer_completions();
+        let lua = world.lua_samples().copied();
+        let clock = world.query_clock_sample();
+        let validity = serde_json::to_value(world.context_snapshot().observation_validity)
+            .unwrap_or_else(|_| json!({}));
         cache.last = Some((mission.clone(), validity.clone(), player_available));
         Some(Observation {
             instance: self.instance.clone(),
@@ -294,6 +327,31 @@ mod tests {
         assert_eq!(recovered["rows"][0][0], "flight.altitude");
         assert_eq!(recovered["rows"][0][2], 1200.);
         assert_eq!(recovered["rows"][0][5], true);
+    }
+
+    #[test]
+    fn frozen_binding_still_samples_records_and_detects_replacement() {
+        let (observer, world, _runtime) = fixture();
+        world
+            .try_write()
+            .unwrap()
+            .context
+            .active("mission", Some("one"));
+        let binding = observer.observe().unwrap().mission;
+        observer.cache.lock().record_sample = None;
+        let before = FULL_READS.with(std::cell::Cell::get);
+        let frozen = observer.observe_unless_frozen(Some(&binding)).unwrap();
+        assert_eq!(before, FULL_READS.with(std::cell::Cell::get));
+        assert!(frozen.record_sample.is_object());
+        assert!(!frozen.freshly_verified && frozen.validity.is_null());
+        world
+            .try_write()
+            .unwrap()
+            .context
+            .active("replacement", Some("two"));
+        let replacement = observer.observe_unless_frozen(Some(&binding)).unwrap();
+        assert!(replacement.freshly_verified);
+        assert!(replacement.mission != binding);
     }
 
     #[test]

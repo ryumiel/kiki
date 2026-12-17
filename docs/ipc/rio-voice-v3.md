@@ -1878,9 +1878,12 @@ While the last Delta is waiting for the socket, a relay tick may acquire
 further changes. Keep them ahead of the end. Immediately before the first
 end byte is accepted by TLS, drain those coalesced changes without another
 sample. Finish this final batch without collecting more rows into it.
-Keep checking publication and input authority. A blocked write that accepted
-zero bytes still permits insertion. Once TLS accepts any end bytes, never
-reorder the frame. A Delta or a retry does not extend the input deadline.
+While a split has a pending tail or the final batch drains, skip new row
+and validity acquisition for the same binding. Continue checking ownership,
+mission and input authority and sampling independent records. Ordinary ticks
+resume observation and timer delivery once capacity returns.
+A blocked write that accepted zero bytes still permits insertion. Once TLS
+accepts any end bytes, never reorder the frame. A Delta or a retry does not extend the input deadline.
 
 A change in Core's World Model can still be unavailable to Integration.
 For example, a busy lock on the first sample can leave no new Delta to send.
