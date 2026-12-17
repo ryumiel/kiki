@@ -1316,7 +1316,7 @@ func TestRequestActivityInterruptedPosition(t *testing.T) {
 			p.out <- item
 			entered, release := make(chan struct{}, 1), make(chan struct{})
 			facts := make(chan object, 8)
-			start := func(peer *voiceAttachment) <-chan error {
+			prepare := func(peer *voiceAttachment) {
 				left, right := net.Pipe()
 				t.Cleanup(func() { left.Close(); right.Close() })
 				peer.send = func(m object) error { return peer.enqueue(deliveryItem{message: m}) }
@@ -1341,6 +1341,13 @@ func TestRequestActivityInterruptedPosition(t *testing.T) {
 					}
 					return len(b), nil
 				}}
+			}
+			// The media writer checks the owner's connection before sending PCM.
+			prepare(p)
+			if tc.separate {
+				prepare(owner)
+			}
+			start := func(peer *voiceAttachment) <-chan error {
 				done := make(chan error, 1)
 				go func() { done <- s.writeDelivery(peer) }()
 				return done
