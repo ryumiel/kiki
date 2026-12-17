@@ -73,7 +73,7 @@ func (op *voiceOperation) finishApplicationTool(call *ApplicationCall) {
 // The service loop calls this after handling every event.
 func (s *voiceService) advanceTimerSpeech() {
 	op, p := s.operation, s.current
-	if op == nil || p == nil ||
+	if op == nil || p == nil || op.awaitingReceipt() || s.refresh != nil ||
 		!p.ready || p.output != 0 || p.input != 0 || s.input != nil || s.admissionBlocked() ||
 		op.interrupt.waiting != nil || len(op.interrupt.writes) != 0 ||
 		(op.interrupt.current != nil && !op.interrupt.current.resolved) {
@@ -119,6 +119,7 @@ func (s *voiceService) advanceTimerSpeech() {
 		relay := e.relayNotice.peer.coreRelay
 		g.coreRelaySpeech = coreRelayReadSpeech{relay: relay, publication: relay.noticeScope.publication}
 	}
+	dispatch.delivery.Bind(g.tools.Owner)
 	g.createDispatch = dispatch
 	if e.kind == "real" || e.conditionID != "" {
 		g.pendingReminder = &e

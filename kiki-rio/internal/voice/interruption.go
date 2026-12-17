@@ -300,10 +300,10 @@ func (s *voiceService) handleInterruption(p *voiceAttachment, c command) (bool, 
 	if delivery.itemVerified && delivery.activityOutput == nil {
 		correction.part = delivery.part
 	}
-	if output := delivery.activityOutput; output != nil && output.modelAudio != nil {
-		output.modelAudio.awaitsFence = true
-		output.modelAudio.stop()
-	} else {
+	if delivery.activityOutput != nil {
+		// Reserve the original fact before the new epoch is visible. The
+		// input barrier still waits for the old writer fence.
+		delivery.settleActivityPlayback(report.samples, p.played)
 		s.reportClientActivityInterruption(delivery, report.output, report.samples)
 	}
 	state.current = correction
@@ -385,25 +385,10 @@ func (s *voiceService) dropInterruption(p *voiceAttachment, reason string) {
 		c.consumed = true
 		s.expireCorrection(c)
 		state.current = nil
-		if output := c.delivery.activityOutput; output != nil && output.modelAudio != nil {
-			samples := c.confirmedActivityHistoryPosition()
-			output.modelAudio.finish(samples)
-			s.reportClientActivityInterruption(c.delivery, c.output, samples)
-		}
 		if retirement != nil {
 			s.correctRetiredDCSHistory(retirement)
 		}
 	}
-}
-
-func (c *outputCorrection) confirmedActivityHistoryPosition() int {
-	if c.report.delete {
-		return 0
-	}
-	if samples := c.delivery.confirmedPlayback(c.report.samples); samples == c.report.samples {
-		return samples
-	}
-	return c.delivery.confirmedPlayback(c.previousPlayed)
 }
 
 func (s *voiceService) interruptionFenced(epoch *deliveryEpoch) {
@@ -429,10 +414,6 @@ func (s *voiceService) interruptionFenced(epoch *deliveryEpoch) {
 	}
 	c.fenced = true
 	if c.delivery.activityOutput != nil {
-		if audio := c.delivery.activityOutput.modelAudio; audio != nil {
-			audio.finish(c.report.samples)
-			s.reportClientActivityInterruption(c.delivery, c.output, c.report.samples)
-		}
 		s.resolveCorrection(c, true)
 		if c.origin.status("playback_progress") != nil {
 			s.detach(c.origin)

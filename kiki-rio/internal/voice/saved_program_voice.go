@@ -997,6 +997,7 @@ func selectSavedProgram(choices []capabilitySelection, origin *voiceAttachment, 
 }
 
 type savedProgramRequest struct {
+	owner           *voiceRequest
 	baseAuthor      *baseAuthor
 	refreshUsed     bool
 	operation       *voiceOperation
@@ -1037,7 +1038,7 @@ type savedProgramClarification struct {
 }
 
 func (r *savedProgramRequest) originCurrent(s *voiceService) bool {
-	return (r.baseAuthor == nil || r.baseAuthor.active()) && s.operation == r.operation && s.current == r.origin && r.origin.epoch == r.epoch &&
+	return s.ownsAdmission(r.owner, r.origin) && (r.baseAuthor == nil || r.baseAuthor.active()) && s.operation == r.operation && s.current == r.origin && r.origin.epoch == r.epoch &&
 		s.shared.ID() == r.conversation && s.voiceRevision == r.revision &&
 		r.origin.programAccess() && !r.epoch.revoked.Load() &&
 		r.operation.programASR && time.Now().Before(r.expires)
@@ -1150,7 +1151,7 @@ func (s *voiceService) settleSavedProgramProposal(g *generation) {
 	}
 	s.operation.writes <- providerAction{
 		providerActionID: providerActionID{kind: providerProgramReceipt, turn: g.token},
-		dispatch:         g.receiptDispatch(), programReceipt: proposal.callID,
+		dispatch:         s.operation.receiptFor(g), programReceipt: proposal.callID,
 	}
 	if pilot == nil || pilot.origin != p || pilot.epoch != g.epoch || !pilot.published || !pilot.reliableASR {
 		s.finishGeneration()
@@ -1253,6 +1254,7 @@ func (s *voiceService) newSavedProgramRequest(p *voiceAttachment, text string, p
 	frozen := *proposal
 	frozen.inputs = maps.Clone(proposal.inputs)
 	return &savedProgramRequest{
+		owner:     s.activeRequest,
 		operation: s.operation, origin: p, epoch: p.epoch, conversation: s.shared.ID(), revision: s.voiceRevision,
 		proposal: frozen, requestText: text, inputs: frozen.inputs, expires: time.Now().Add(90 * time.Second),
 	}
@@ -2718,7 +2720,10 @@ func (s *voiceService) savedProgramSpeech(p *voiceAttachment, text string, readB
 		return
 	}
 	s.nextToken++
-	g := s.reserveGeneration(s.nextToken, p)
+	g := s.programGeneration(s.nextToken, p)
+	if g == nil {
+		return
+	}
 	g.program.beginReadBack(readBack)
 	s.operation.writes <- providerAction{
 		providerActionID: providerActionID{kind: providerCreate, turn: g.token},
@@ -2896,12 +2901,19 @@ func (s *voiceService) invokeSavedProgram(r *savedProgramRequest) {
 		return
 	}
 	s.nextToken++
-	waiting := s.reserveGeneration(s.nextToken, r.origin)
+	waiting := s.programGeneration(s.nextToken, r.origin)
+	if waiting == nil {
+		return
+	}
 	settle := func(result, reason string, output object) {
-		if s.generation != waiting || s.operation != r.operation || s.current != r.origin || r.origin.epoch != r.epoch {
+		if s.generation != waiting {
 			return
 		}
+		current := s.currentRequest(waiting)
 		s.finishGeneration()
+		if !current {
+			return
+		}
 		if r.baseAuthor != nil && !r.baseAuthor.active() {
 			return
 		}
@@ -3013,7 +3025,10 @@ func (s *voiceService) savedProgramChime(p *voiceAttachment) {
 		return
 	}
 	s.nextToken++
-	g := s.reserveGeneration(s.nextToken, p)
+	g := s.programGeneration(s.nextToken, p)
+	if g == nil {
+		return
+	}
 	part := assistantPart{item: "saved-program-chime"}
 	const samples = 2400
 	pcm := make([]byte, samples*2)

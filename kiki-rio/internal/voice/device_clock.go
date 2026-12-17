@@ -119,17 +119,17 @@ func (s *voiceService) dispatchDeviceClock(g *generation, call *calls.Call) {
 		s.lose()
 		return
 	}
-	if g.progress.terminal || g.base == nil && g.clock.publication == nil || !g.tools.startClock(call) {
+	if g.progress.terminal || g.base == nil && g.clock.publication == nil || !g.tools.StartClock(call) {
 		return
 	}
 	// This provider response is already complete. If the capture retires
 	// while waiting for its clock, the next response is still cancellable.
 	g.response = ""
-	g.createDispatch = &providerDispatch{}
+	g.createDispatch = g.newDispatch()
 	answer := func(result string, output object) {
 		p := g.origin
 		_, attached := s.peers[p]
-		if !g.tools.settleClock(call) || !attached || s.operation == nil || s.generation != g || g.retired || s.current != p || p.epoch != g.epoch {
+		if !g.tools.SettleClock(call) || !attached || !s.currentRequest(g) {
 			return
 		}
 		response := object{"result": result}
@@ -172,7 +172,7 @@ func (s *voiceService) dispatchDeviceClock(g *generation, call *calls.Call) {
 }
 
 func (s *voiceService) retireQueuedClockReads(g *generation) {
-	if !g.tools.clockUsed || g.base == nil {
+	if !g.tools.ClockUsed() || g.base == nil {
 		return
 	}
 	for _, call := range s.capabilityCalls {

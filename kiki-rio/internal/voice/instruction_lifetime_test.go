@@ -248,6 +248,7 @@ func TestInstructionsFollowupAdmission(t *testing.T) {
 	op := &voiceOperation{writes: make(chan providerAction, 2), memoryContext: scope}
 	g := &generation{token: 4, origin: p, memory: &memoryTurn{scope: scope}, memoryContext: scope, stop: func() {}}
 	s := &voiceService{ctx: ctx, operation: op, current: p, generation: g, guidance: set}
+	s.startRequest(g)
 	s.replyRioConversationTool(g, &calls.Call{}, object{"result": "ok"})
 	a := <-op.writes
 	if !s.beginProviderWrite(a) {
@@ -622,6 +623,7 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 			op.memoryContext = turn.scope
 			g := &generation{origin: origin, epoch: origin.epoch, token: 1, memory: turn, memoryContext: turn.scope, stop: func() {}}
 			s.generation = g
+			s.startRequest(g)
 			s.launch(func() {
 				if err := p.run(ctx, s.forwarder(op)); err != nil && ctx.Err() == nil {
 					s.post(ctx, err)
@@ -676,7 +678,7 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 				if name == "grok_delayed_ack" || name == "grok_ack_reload" {
 					s.config.respondsOnCommit = true
 					s.generation = nil
-					s.input = &inputLease{origin: origin, epoch: origin.epoch, token: 1, transition: providerCommit, transitionDispatch: a.dispatch, commitContext: turn.scope}
+					s.input = &inputLease{request: s.activeRequest, origin: origin, epoch: origin.epoch, token: 1, transition: providerCommit, transitionDispatch: a.dispatch, commitContext: turn.scope}
 				}
 				if ack.kind != factCommitted {
 					t.Fatal("missing commit")
@@ -723,27 +725,47 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 				s.nextToken = 1
 				op.pendingTimerSpeech = []timerExpired{{operation: op, kind: "real", timerID: "elapsed"}}
 				s.advanceTimerSpeech()
+				if len(op.writes) != 0 || s.generation == nil || !s.generation.rejectedCommit {
+					t.Fatal("unidentified reply replaced")
+				}
+				send(responseCreated("original", "1"))
+				accept(factCreated)
+				stop := awaitTestValue(t, ctx, op.writes)
+				if stop.kind != providerCancel || !s.beginProviderWrite(stop) {
+					t.Fatal("missing cancellation")
+				}
+				if err := p.writeAction(ctx, stop); err != nil {
+					t.Fatal(err)
+				}
+				if read("response.cancel")["response_id"] != "original" {
+					t.Fatal("wrong response")
+				}
+				s.interruptionWritten(interruptionWriteResult{op: op, action: stop})
+				audio := func(id string, sample int) {
+					send(object{"type": "response.audio.delta", "response_id": id, "item_id": "assistant-" + id, "content_index": 0, "delta": testPCM(72, sample)})
+				}
+				audio("original", 23)
+				accept(factPCM)
+				send(object{"type": "response.done", "response_id": "original", "response": object{"status": "cancelled"}})
+				accept(factTerminal)
+				s.advanceTimerSpeech()
 				notice := awaitTestValue(t, ctx, op.writes)
-				if !s.beginProviderWrite(notice) {
+				if !notice.announcement || !s.beginProviderWrite(notice) {
 					t.Fatal("timer not admitted")
 				}
 				notice = s.providerInteraction(op, notice)
 				done := make(chan error, 1)
 				s.launch(func() { done <- p.writeAction(ctx, notice) })
-				select {
-				case err := <-done:
-					t.Fatal("unidentified reply replaced", err)
-				case <-time.After(100 * time.Millisecond):
+				for _, id := range []string{"pilot", "assistant-original"} {
+					if m := read("conversation.item.delete"); m["item_id"] != id {
+						t.Fatal(m)
+					}
+					send(object{"type": "conversation.item.deleted", "item_id": id})
 				}
-				send(responseCreated("original", "1"))
-				accept(factCreated)
 				if err := awaitTestValue(t, ctx, done); err != nil {
 					t.Fatal(err)
 				}
 				read("response.create")
-				audio := func(id string, sample int) {
-					send(object{"type": "response.audio.delta", "response_id": id, "item_id": "assistant-" + id, "content_index": 0, "delta": testPCM(72, sample)})
-				}
 				audio("original", 23)
 				send(responseCreated("notice", "2"))
 				accept(factCreated)
@@ -942,7 +964,7 @@ func TestInstructionsInputErrorDuringRefresh(t *testing.T) {
 			scope := &memoryScope{registry: r, guidance: s.guidance}
 			op.memoryContext, op.generalMemory = scope, scope
 			d.inherited = scope
-			s.input = &inputLease{origin: peer, token: 1, transition: providerCommit, transitionDispatch: d, commitContext: scope, utterance: 1}
+			s.input = &inputLease{request: s.admitRequest(1, peer), origin: peer, token: 1, transition: providerCommit, transitionDispatch: d, commitContext: scope, utterance: 1}
 			defer func() { cancel(); s.workers.Wait() }()
 			s.launch(func() { _ = p.run(ctx, s.forwarder(op)) })
 			a := providerAction{providerActionID: providerActionID{kind: providerCommit, turn: 1}, dispatch: d}
@@ -1654,7 +1676,7 @@ func checkInstructionPlayback(t *testing.T, guide noticeGuide, order string) {
 	d.sent = 8
 	completed := order == "complete" || order == "chat_complete"
 	if order == "chat_queued" {
-		s.generation.tools.memoryAfterAudio = &calls.Call{ItemID: "pending"}
+		s.generation.tools.QueueMemory(&calls.Call{ItemID: "pending"})
 		deliver(providerFact{kind: factPartDone, part: part})
 		deliver(end)
 		if s.generation == nil || !s.generation.progress.completionSent {

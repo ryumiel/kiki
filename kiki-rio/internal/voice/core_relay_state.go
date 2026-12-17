@@ -1,6 +1,10 @@
 package voice
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/runloop"
+)
 
 const maxCoreRelayID = 9_999_999_999_999_999_999
 
@@ -27,6 +31,7 @@ type coreRelayCallRef struct {
 }
 
 type coreRelayCall struct {
+	owner           *runloop.Request
 	readOnly        bool
 	ref             coreRelayCallRef
 	instance        string
@@ -44,7 +49,7 @@ const (
 // The writer claims a call before attempting its first write. After this
 // point, retirement cannot infer that the operation did not reach Integration.
 func (c *coreRelayCall) beginWrite() bool {
-	return c.state.CompareAndSwap(coreRelayQueued, coreRelayWriting)
+	return c.owner.Claim(func() bool { return c.state.CompareAndSwap(coreRelayQueued, coreRelayWriting) })
 }
 
 type coreRelaySettlement struct {

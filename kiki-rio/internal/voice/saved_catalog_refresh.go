@@ -8,6 +8,8 @@ import (
 const savedCatalogRefreshFeature = "saved-catalog-refresh/1"
 
 type savedCatalogRefresh struct {
+	dispatch providerDispatch
+	owner    *voiceRequest
 	id       int
 	provider *voiceAttachment
 	request  *savedProgramRequest
@@ -91,8 +93,9 @@ func (s *voiceService) requestSavedRefresh(r *savedProgramRequest, baseline map[
 	}
 	s.dropSavedRefresh()
 	s.refreshID++
-	f := &savedCatalogRefresh{id: s.refreshID, provider: target, request: r, turn: s.nextToken}
-	if target.send(object{"type": "saved_catalog_refresh", "request_id": f.id, "conversation_id": r.conversation}) != nil {
+	f := &savedCatalogRefresh{owner: r.owner, id: s.refreshID, provider: target, request: r, turn: s.nextToken}
+	f.dispatch.delivery.Bind(f.owner.Request)
+	if target.enqueue(deliveryItem{refresh: f, message: object{"type": "saved_catalog_refresh", "request_id": f.id, "conversation_id": r.conversation}}) != nil {
 		return false
 	}
 	s.refresh = f
@@ -102,6 +105,7 @@ func (s *voiceService) requestSavedRefresh(r *savedProgramRequest, baseline map[
 
 func (s *voiceService) dropSavedRefresh() {
 	if s.refresh != nil {
+		s.refresh.dispatch.cancel()
 		s.refresh.timer.Stop()
 		s.refresh = nil
 	}
@@ -113,7 +117,7 @@ func (s *voiceService) finishSavedRefresh(f *savedCatalogRefresh, current bool) 
 	}
 	s.dropSavedRefresh()
 	r := f.request
-	if !r.originCurrent(s) || s.nextToken != f.turn || s.generation != nil || s.input != nil {
+	if !s.ownsAdmission(f.owner, r.origin) || !r.originCurrent(s) || s.nextToken != f.turn || s.generation != nil || s.input != nil {
 		return
 	}
 	if !current || !f.provider.programAccess() {

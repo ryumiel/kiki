@@ -335,8 +335,25 @@ func (s *voiceService) transitionConversation(reason conversationTransition) {
 	if reason == renewConversation && s.activities.selection.ID != "" {
 		// The General owner has ended. Drop its model context before another
 		// inference without closing the selected Activity or its voice job.
+		old := s.shared.ID()
+		// The Activity survives, but its outstanding requests and preview
+		// state were admitted in the old conversation.
+		if a := s.activities.client; a != nil {
+			a.retireModels()
+		}
 		event := s.shared.restart()
-		if s.pilot != nil && s.pilot.generalExchange != 0 {
+		s.requestScopeChanged()
+		for peer := range s.peers {
+			if relay := peer.coreRelay; relay != nil {
+				relay.retireQueuedConversation(old)
+			}
+		}
+		for _, call := range s.capabilityCalls {
+			if call.conversation == old {
+				s.retireQueuedCapability(call, true)
+			}
+		}
+		if s.pilot != nil {
 			s.retirePilot()
 		}
 		if op := s.operation; op != nil {

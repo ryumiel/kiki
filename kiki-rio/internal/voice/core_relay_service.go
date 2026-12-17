@@ -76,6 +76,7 @@ type relayCompletion struct {
 }
 
 type coreRelayDelivery struct {
+	relay *attachedCoreRelay
 	call  *coreRelayCall
 	frame object
 	admit func(func() bool) bool
@@ -390,7 +391,15 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 			publication: relayPublicationID(m["publication_id"]), call: relayWireID(m["call_id"])}
 		call := relay.state.pending[ref.call]
 		discard, discardsNotice := m["notice_discard_id"].(string)
-		if ref.conversation == s.shared.ID() && relay.state.acceptResult(ref) {
+		original := call != nil && call.owner != nil && call.owner.Conversation() == ref.conversation
+		if (ref.conversation == s.shared.ID() || original) && relay.state.acceptResult(ref) {
+			if ref.conversation != s.shared.ID() {
+				// Exact original connection and writing call only. No observation,
+				// notice or timer from the old conversation may update the new one.
+				output, _ := m["output"].(object)
+				relay.finish(ref, m["result"].(string), output)
+				return nil
+			}
 			scope := relay.noticeScope
 			if discardsNotice && call.noticeDiscardID == discard && scope.id == call.moduleScope && s.currentRelayNoticeScope(p) &&
 				scope.operation == s.operation && scope.publication == ref.publication &&
@@ -495,11 +504,19 @@ func (relay *attachedCoreRelay) expire(ref coreRelayCallRef) {
 	}
 }
 
-func (relay *attachedCoreRelay) retireConversation(id string) {
+func (relay *attachedCoreRelay) retireQueuedConversation(id string) {
 	for _, call := range relay.state.pending {
-		if call.ref.conversation == id {
-			relay.state.retire(call)
+		if call.ref.conversation == id && call.state.CompareAndSwap(coreRelayQueued, coreRelayRetired) {
+			relay.state.finishRetirement(call, false)
 		}
+	}
+}
+
+// An Activity end or explicit restart also retires writing calls that
+// survived an earlier General renewal on this same relay.
+func (relay *attachedCoreRelay) retireCalls() {
+	for _, call := range relay.state.pending {
+		relay.state.retire(call)
 	}
 }
 
@@ -568,6 +585,23 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 	var args object
 	finish := func(result string, output object) {
 		if !g.tools.Settle(call) {
+			return
+		}
+		// A relay permit alone is not a timer mutation. Only the originating
+		// request can commit one locally, even if its call was already sent.
+		if registered != nil && registered.device == nil && isMissionTimer(registered.descriptor["id"]) && result == "executed" && !s.currentRequest(g) {
+			result, output = "rejected", nil
+		}
+		if owner := g.tools.Owner; owner != nil && owner.Conversation() != "" && owner.Conversation() != s.shared.ID() {
+			defer op.finishApplicationTool(g.applicationCall)
+			wire := dcsOutcome(result, "core_relay_"+result)
+			if registered != nil && registered.device == nil {
+				wire["trace_id"], wire["intent"] = trace, registered.descriptor["id"]
+				if !g.dcs.readOnly(call.Name) {
+					projectRelayEffect(wire, output)
+				}
+			}
+			s.settleDCSOutcome(dcsToolResult{operation: op, generation: g, call: call, result: wire, reserved: reserved})
 			return
 		}
 		if registered != nil && registered.device == nil && isMissionTimer(registered.descriptor["id"]) && result == "executed" {
@@ -687,6 +721,9 @@ func (s *voiceService) queueCoreRelay(p *voiceAttachment, relay *attachedCoreRel
 	if call == nil {
 		return false
 	}
+	if g := s.generation; g != nil {
+		call.owner = g.tools.Owner
+	}
 	call.readOnly = readOnly
 	ref := call.ref
 	frame := object{"type": "core_relay_invoke", "conversation_id": ref.conversation, "provider_id": ref.provider,
@@ -709,7 +746,7 @@ func (s *voiceService) queueCoreRelay(p *voiceAttachment, relay *attachedCoreRel
 		frame["scope_id"] = call.moduleScope
 	}
 	encoded, err := json.Marshal(frame)
-	if err != nil || len(encoded)+1 > maxLine || p.enqueue(deliveryItem{coreRelay: &coreRelayDelivery{call: call, frame: frame, admit: relay.admit}}) != nil {
+	if err != nil || len(encoded)+1 > maxLine || p.enqueue(deliveryItem{coreRelay: &coreRelayDelivery{relay: relay, call: call, frame: frame, admit: relay.admit}}) != nil {
 		relay.state.retire(call)
 		return false
 	}

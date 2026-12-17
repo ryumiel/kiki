@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/runloop"
 )
 
 const (
@@ -136,6 +138,7 @@ type capabilitySelection struct {
 }
 
 type capabilityCall struct {
+	owner         *runloop.Request
 	selection     capabilitySelection
 	conversation  string
 	operation     string
@@ -161,7 +164,7 @@ type capabilityAuthorization struct {
 func (call *capabilityCall) claimWriting(provider *voiceAttachment) bool {
 	claim := func() bool {
 		return provider.capabilityEnrollment.active() && !pairingRevoked(provider.conn) &&
-			call.state.CompareAndSwap(capabilityQueued, capabilityWriting)
+			call.owner.Claim(func() bool { return call.state.CompareAndSwap(capabilityQueued, capabilityWriting) })
 	}
 	if call.activity != nil {
 		return call.activity.turn.claim(claim)
@@ -641,6 +644,12 @@ func (s *voiceService) invokeCapabilityCall(selected capabilitySelection, conver
 	s.nextCapabilityCall++
 	id := strconv.FormatUint(s.nextCapabilityCall, 10)
 	call := &capabilityCall{selection: selected, conversation: conversation, operation: operationID, id: id, settle: settle, authorization: authorization, activity: activity}
+	// A voice call keeps its admitting request alongside the existing
+	// device-specific authorization. Private Activity jobs own their own turn.
+	if g := s.generation; g != nil && s.operation != nil && operationID == s.operation.state.id &&
+		(activity == nil || activity.turn == g.clientTurn) && (authorization == nil || authorization.operation == s.operation && authorization.epoch == g.epoch) {
+		call.owner = g.tools.Owner
+	}
 	call.frame = object{
 		"type": "capability_invoke", "conversation_id": conversation, "call_id": id, "provider_id": p.capabilityProvider,
 		"publication_id": publication.revision, "capability_id": selected.definition["id"], "arguments": args, "read_only": readOnly,
@@ -668,7 +677,7 @@ func (s *voiceService) receiveCapabilityResult(p *voiceAttachment, cmd command) 
 	m := cmd.data
 	call := s.capabilityCalls[m["call_id"].(string)]
 	if call == nil || call.selection.publication.peer != p || call.state.Load() != capabilityWriting ||
-		call.conversation != s.shared.ID() || m["conversation_id"] != call.conversation ||
+		call.conversation != s.shared.ID() && call.owner == nil || m["conversation_id"] != call.conversation ||
 		m["provider_id"] != p.capabilityProvider || m["publication_id"] != call.selection.publication.revision {
 		return
 	}

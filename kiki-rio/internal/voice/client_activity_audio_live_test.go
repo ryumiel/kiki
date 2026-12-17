@@ -42,7 +42,7 @@ func TestLiveClientActivityModelAudio(t *testing.T) {
 			defer stop()
 			interrupt := make(chan struct{})
 			samples := 0
-			fact, err := session.generate(deadline, interrupt, instructions, tc.context, func(f providerFact) bool {
+			fact, err := session.generate(deadline, interrupt, func() bool { return true }, instructions, tc.context, func(f providerFact) bool {
 				samples += len(f.pcm) / 2
 				return true
 			})
