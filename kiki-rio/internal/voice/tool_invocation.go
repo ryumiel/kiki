@@ -84,6 +84,13 @@ func (g *generation) rejectPendingReply(p *voiceAttachment) error {
 	return p.reply(reply, "not_ready", "media_not_ready")
 }
 
+// A canceled, unclaimed dispatch cannot produce a terminal. A completed
+// response may still be waiting for transcription or playback on the loop.
+func (g *generation) noTerminalOutstanding() bool {
+	unsent := g.createDispatch != nil && g.createDispatch.cancel()
+	return unsent || g.progress.terminal
+}
+
 func (s *voiceService) requestScopeChanged() {
 	r := s.activeRequest
 	if r != nil && r.Current(r.Request, s.scopeFor(r.token, r.origin)) {
@@ -118,7 +125,7 @@ func (s *voiceService) requestScopeChanged() {
 		return
 	}
 	pending := g.tools.ScopeChanged(s.requestScope(g))
-	if pending || g.reply != nil || g.createDispatch != nil && g.createDispatch.cancel() {
+	if g.noTerminalOutstanding() || pending || g.reply != nil {
 		if s.retireResponse(g, true) && g.reply != nil {
 			if err := g.rejectPendingReply(g.origin); err != nil {
 				s.detach(g.origin)

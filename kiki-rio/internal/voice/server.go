@@ -477,6 +477,7 @@ type generation struct {
 	dcsActionItem          string
 	dcsInputItem           string
 	dcsUnanswered          bool
+	rejectedCommit         bool
 	dcsRetirement          *dcsOutputRetirement
 	dcsTerminalItems       []string
 	program                savedProgramTurn
@@ -1725,8 +1726,7 @@ func (s *voiceService) retireEpoch(epoch *deliveryEpoch) {
 			g.dcsUnanswered = true
 		}
 	}
-	unsent := g.createDispatch != nil && g.createDispatch.cancel()
-	if g.progress.terminal || unsent || g.tools.MemoryPending() {
+	if g.noTerminalOutstanding() || g.tools.MemoryPending() {
 		s.finishDCSRetirement(g, g.dcsTerminalItems)
 		// A completed response or one fenced before dispatch has no further
 		// provider evidence to await. The writer retires independently.
@@ -2240,6 +2240,7 @@ func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
 
 func (s *voiceService) submitDeterministicReply(op *voiceOperation, g *generation, pcm []byte) {
 	dispatch := g.newDispatch()
+	g.createDispatch = dispatch
 	s.launch(func() {
 		if err := s.config.immediate.create(op.ctx, g.token, pcm, dispatch, s.forwarder(op)); err != nil && op.ctx.Err() == nil {
 			s.post(op.ctx, providerFailure{op, g.token})
@@ -2954,12 +2955,12 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		if dcs != nil {
 			dcs.retire()
 		}
-		if obsolete && !s.config.respondsOnCommit && f.item != "" && s.operation != nil {
-			// A rejected commit still created a user item on this connection.
-			// Purge it before the next use, including a plain General turn.
-			s.rememberRetiredDCSItem(f.item)
-			if provider, ok := s.operation.provider.(*realtimeProvider); ok {
-				provider.retiredInputPending.Store(true)
+		if obsolete {
+			// A rejected commit is not an accepted part of the conversation.
+			// An automatic reply may still arrive on the original connection.
+			s.discardRejectedItem(f.item)
+			if g != nil {
+				g.rejectedCommit = true
 			}
 		} else if keepInputID {
 			s.rememberRetiredDCSItem(f.item)
@@ -3072,6 +3073,16 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		in.preference.Observe()
 	}
 	op.writes <- action
+}
+
+func (s *voiceService) discardRejectedItem(id string) {
+	if s.operation == nil || id == "" {
+		return
+	}
+	if provider, ok := s.operation.provider.(*realtimeProvider); ok {
+		provider.rememberDCSHistory(id)
+		provider.retiredInputPending.Store(true)
+	}
 }
 
 func (s *voiceService) rememberRetiredDCSItem(item string) {
@@ -3536,6 +3547,12 @@ func (s *voiceService) onProvider(f providerFact) {
 		return
 	}
 	if g.retired || p != g.origin || p.epoch != g.epoch {
+		if g.rejectedCommit {
+			for _, id := range f.terminalIDs {
+				s.discardRejectedItem(id)
+			}
+			s.discardRejectedItem(f.part.item)
+		}
 		if f.kind == factEndConversation {
 			s.completeRetiredHistory(g, f.part)
 			s.finishGeneration()

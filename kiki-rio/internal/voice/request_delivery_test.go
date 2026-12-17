@@ -637,7 +637,14 @@ func TestRequestResponderSlot(t *testing.T) {
 	g := s.reserveGeneration(7, p)
 	s.submitDeterministicReply(s.operation, g, []byte{1, 0})
 	<-ctx.waiting
-	s.finishGeneration()
+	op := s.operation
+	s.retireEpoch(p.epoch)
+	p.epoch = &deliveryEpoch{}
+	if s.admissionBlocked() || s.operation != op {
+		<-slot
+		s.workers.Wait()
+		t.Fatal("unsent local request retained the generation")
+	}
 	next := s.reserveGeneration(7, p)
 	<-slot
 	s.workers.Wait()
@@ -804,5 +811,61 @@ func TestRequestReceiptOnlyClaimsAtWrite(t *testing.T) {
 	}
 	if err := adapter.writeAction(t.Context(), a); err != nil || d.started() {
 		t.Fatal("replayed receipt", err)
+	}
+}
+
+func TestRequestProposalTerminalBeforeTranscript(t *testing.T) {
+	s, p := requestFixture(t)
+	g := s.reserveGeneration(7, p)
+	if !g.createDispatch.start() {
+		t.Fatal("first response")
+	}
+	g.response = "proposal"
+	g.program.offerPrograms([]capabilitySelection{{}}, nil)
+	s.pilot = &pilotTurn{owner: g.tools.Owner, origin: p, epoch: p.epoch, item: "pilot", delivery: &deliveryEpoch{}}
+	s.onProvider(providerFact{kind: factSavedProgram, token: g.token, response: g.response, program: &savedProgramProposal{command: "flight_log"}, terminalIDs: []string{"call"}})
+	if !g.progress.terminal || !g.program.pending() {
+		t.Fatal("missing terminal proposal")
+	}
+	op := s.operation
+	s.activities.selection.Revision++
+	s.requestScopeChanged()
+	s.receivePilotFinal(providerFact{kind: factPilotFinal, item: "pilot", text: "Run flight log.", reliableASR: true})
+	if s.admissionBlocked() || s.operation != op || len(op.writes) != 0 || len(s.capabilityCalls) != 0 {
+		t.Fatal("terminal request blocked its successor")
+	}
+	if !s.admitInput(p, command{data: object{"utterance_id": float64(2)}}) {
+		t.Fatal("replacement input")
+	}
+	s.finishInput()
+}
+
+func TestRequestAutomaticCommitAcrossActivity(t *testing.T) {
+	s, p := requestFixture(t)
+	op := s.operation
+	adapter := &realtimeProvider{grok: true}
+	op.provider = adapter
+	s.config.respondsOnCommit = true
+	base := &baseDefinition{general: true}
+	d := &providerDispatch{}
+	r := s.admitRequest(7, p)
+	d.delivery.Bind(r.Request)
+	s.input = &inputLease{request: r, token: 7, transition: providerCommit, transitionDispatch: d, origin: p, epoch: p.epoch, reply: &command{data: object{"request_id": 73}}, base: base, dcs: &dcsTurn{commonOnly: true, base: base, ctx: t.Context(), cancelCtx: func() {}}}
+	if !d.start() {
+		t.Fatal("automatic commit")
+	}
+	s.activities.selection.Revision++
+	s.requestScopeChanged()
+	s.acknowledgeInput(providerFact{kind: factCommitted, item: "old-user", action: providerActionID{kind: providerCommit, turn: 7}})
+	if s.generation == nil || !s.generation.retired || s.generation.tools.Owner != r.Request {
+		t.Fatal("lost original drain")
+	}
+	s.onProvider(providerFact{kind: factCreated, token: 7, response: "old-reply"})
+	if len(op.writes) != 1 || (<-op.writes).kind != providerCancel {
+		t.Fatal("automatic reply not canceled")
+	}
+	s.onProvider(providerFact{kind: factTerminal, token: 7, response: "old-reply", terminalIDs: []string{"old-assistant"}, cancelled: true})
+	if s.generation != nil || s.operation != op || !adapter.retiredInputPending.Load() || len(adapter.dcsHistory) != 2 || adapter.dcsHistory[0].part.item != "old-user" || adapter.dcsHistory[1].part.item != "old-assistant" {
+		t.Fatal("wrong history", adapter.dcsHistory)
 	}
 }

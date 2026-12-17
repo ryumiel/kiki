@@ -290,6 +290,11 @@ func (f *realtimeFixture) wsCommand(kind string) object {
 
 func (f *realtimeFixture) commit(want []byte) object {
 	f.t.Helper()
+	return f.commitAfterDeletes(want)
+}
+
+func (f *realtimeFixture) commitAfterDeletes(want []byte, retired ...string) object {
+	f.t.Helper()
 	for remaining := len(want); remaining > 0; {
 		m := f.wsCommand("input_audio_buffer.append")
 		pcm, err := base64.StdEncoding.DecodeString(m["audio"].(string))
@@ -297,6 +302,12 @@ func (f *realtimeFixture) commit(want []byte) object {
 			f.t.Fatalf("invalid staged frame: %v", m)
 		}
 		remaining -= len(pcm)
+	}
+	for _, id := range retired {
+		if m := f.wsCommand("conversation.item.delete"); m["item_id"] != id {
+			f.t.Fatal("wrong retired item", m)
+		}
+		f.provider(object{"type": "conversation.item.deleted", "item_id": id})
 	}
 	m := f.wsCommand("input_audio_buffer.commit")
 	if !bytes.Equal(want, m["captured_pcm"].([]byte)) {
@@ -1283,7 +1294,9 @@ func TestRealtimeInputRetiredCommit(t *testing.T) {
 			heartbeat(b)
 			f.noCreate()
 			sendTurn(b, op, 9, 2, pcm)
-			token := f.create(pcm)
+			f.commitAfterDeletes(pcm, "retired-item")
+			f.provider(f.committed("accepted-item"))
+			token := f.responseCreate()
 			b.reply(10)
 			finishEmptyResponse(f, b, op, "new-response", token)
 			f.noCreate()
