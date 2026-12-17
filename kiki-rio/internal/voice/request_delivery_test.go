@@ -14,7 +14,7 @@ import (
 // A subsequent marker on the same connection proves the absence of an
 // intervening tool result without waiting for a quiet interval.
 func TestRequestDeliveryDuringConfiguration(t *testing.T) {
-	for _, event := range []string{"cancel", "grant", "enrollment", "instructions", "replay"} {
+	for _, event := range []string{"cancel", "grant", "enrollment", "initial", "instructions", "replay"} {
 		t.Run(event, func(t *testing.T) {
 			var armed atomic.Bool
 			entered, release := make(chan struct{}), make(chan struct{})
@@ -43,9 +43,16 @@ func TestRequestDeliveryDuringConfiguration(t *testing.T) {
 			a := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: 1}, dispatch: dispatch,
 				route: guideResultRoute{genericInteractionRoute{ctx: f.ctx, revision: "test"}}, tool: &calls.Call{CallID: "original"}, toolResult: object{"value": "private"}, dcsResultSequence: 1}
 			revoked := make(chan struct{})
-			if event == "enrollment" {
+			if event == "initial" {
+				a.kind = providerCommit
+				a.tool = nil
+				a.toolResult = nil
+			}
+			if event == "initial" || event == "enrollment" {
 				owner := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{revoked: revoked}}
-				a.route = &clientActivityTurn{ctx: f.ctx, activity: &clientActivity{ctx: f.ctx, definition: &clientActivityDefinition{revision: "fixture", publication: &capabilityPublication{peer: owner}}}}
+				turnCtx, cancel := context.WithCancel(f.ctx)
+				t.Cleanup(cancel)
+				a.route = &clientActivityTurn{ctx: turnCtx, cancel: cancel, activity: &clientActivity{ctx: f.ctx, definition: &clientActivityDefinition{revision: "fixture", publication: &capabilityPublication{peer: owner}}}}
 			}
 			armed.Store(true)
 			done := make(chan error, 1)
@@ -59,7 +66,7 @@ func TestRequestDeliveryDuringConfiguration(t *testing.T) {
 			switch event {
 			case "cancel":
 				dispatch.cancel()
-			case "enrollment":
+			case "enrollment", "initial":
 				close(revoked)
 			case "grant":
 				granted = false
@@ -161,7 +168,13 @@ func TestRequestScopeRetiresPendingWork(t *testing.T) {
 				g.response = ""
 				s.pendingOutcomes = 1
 				s.transitionConversation(renewConversation)
-				s.onDCSToolResult(dcsToolResult{operation: op, generation: g, call: call, reserved: true})
+				seq := s.shared.Sequence()
+				result := dcsToolResult{operation: op, generation: g, call: call, reserved: true, result: object{"trace_id": "trace-original", "intent": "CHK.LANDING", "outcome": "executed"}}
+				s.onDCSToolResult(result)
+				s.onDCSToolResult(result)
+				if s.shared.Sequence() != seq || len(s.outcomes) != 1 || s.outcomes[0].wire["trace_id"] != "trace-original" {
+					t.Fatal("outcome misattributed", s.shared.Snapshot(), s.outcomes)
+				}
 				if s.pendingOutcomes != 0 || g.tools.Active() != nil {
 					t.Fatal("original outcome lost")
 				}
@@ -191,6 +204,61 @@ func TestRequestScopeRetiresPendingWork(t *testing.T) {
 			}
 			if s.generation != nil || s.operation != op || len(op.writes) != 0 {
 				t.Fatal("request stranded the retained operation")
+			}
+		})
+	}
+}
+
+func TestRequestPendingCommand(t *testing.T) {
+	for _, event := range []string{"end", "create", "commit", "unsent"} {
+		t.Run(event, func(t *testing.T) {
+			var replies []object
+			op := &voiceOperation{state: conversation{id: "original"}, ctx: t.Context(), writes: make(chan providerAction, 4)}
+			p := &voiceAttachment{attachment: &attachment{shared: true, ready: true, session: &op.state, send: func(m object) error {
+				if m["type"] == "reply" {
+					replies = append(replies, m)
+				}
+				return nil
+			}}, epoch: &deliveryEpoch{}}
+			s := &voiceService{ctx: t.Context(), current: p, operation: op, shared: openedSharedConversation()}
+			s.activities.selection.Start("dcs", activityCoreBinding{make(chan struct{}), "core"})
+			op.sharedID = s.shared.ID()
+			c := &command{data: object{"request_id": 73, "type": "utterance_end"}}
+			if event == "end" {
+				g := s.reserveGeneration(7, p)
+				g.reply = c
+				call := &calls.Call{Name: "workspace_status"}
+				if !g.tools.Admit(call, nil, false) {
+					t.Fatal("missing admission")
+				}
+				s.activities.selection.End("dcs")
+				s.activitySelectionChanged()
+				if !g.tools.Settle(call) || s.currentRequest(g) || g.tools.Settle(call) {
+					t.Fatal("late device completion")
+				}
+			} else {
+				s.config.respondsOnCommit = event == "commit"
+				d := &providerDispatch{}
+				s.input = &inputLease{token: 7, transition: providerCommit, transitionDispatch: d, origin: p, epoch: p.epoch, reply: c, activityRevision: s.activities.selection.Revision, dcs: &dcsTurn{ctx: t.Context(), cancelCtx: func() {}}}
+				if event != "unsent" && !d.start() {
+					t.Fatal("claim")
+				}
+				s.transitionConversation(renewConversation)
+				if event == "unsent" && d.start() {
+					t.Fatal("stale commit escaped")
+				}
+				ack := providerFact{kind: factCommitted, item: "old-input", action: providerActionID{kind: providerCommit, turn: 7}}
+				s.acknowledgeInput(ack)
+				s.acknowledgeInput(ack)
+				if g := s.generation; g != nil {
+					defer s.finishGeneration()
+					if !g.retired || s.currentRequest(g) {
+						t.Fatal("old capture acquired replacement authority")
+					}
+				}
+			}
+			if len(replies) != 1 || replies[0]["request_id"] != 73 || replies[0]["result"] != "not_ready" || s.input != nil || len(op.writes) != 0 || s.pilot != nil {
+				t.Fatal("unexpected settlement", replies)
 			}
 		})
 	}

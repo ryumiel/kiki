@@ -390,7 +390,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 		}
 		return p.writeToolReply(ctx, a, &realtimeToolReply{callID: a.programReceipt, output: object{"result": "proposal_only"}})
 	}
-	if a.kind == providerCreate && a.dispatch != nil && !a.dispatch.delivery.Begin() {
+	if (a.kind == providerCreate || a.kind == providerCommit) && a.dispatch != nil && !a.dispatch.delivery.Begin() {
 		return nil
 	}
 	route := a.route
@@ -759,7 +759,7 @@ func claimRealtimeResponse(a providerAction, followup bool) (bool, error) {
 		return false, context.Canceled
 	}
 	turn, activity := a.route.(*clientActivityTurn)
-	if !activity || !followup {
+	if !activity {
 		return a.dispatch.claimBefore(a.cutoff)
 	}
 	var err error
@@ -768,6 +768,11 @@ func claimRealtimeResponse(a providerAction, followup bool) (bool, error) {
 		started, err = a.dispatch.claimBefore(a.cutoff)
 		return started
 	})
+	// A rejected initial commit needs an unsent receipt so the actor can
+	// discard buffered input. A retired continuation already has an owner.
+	if !claimed && !followup && err == nil {
+		return false, errTurnRetired
+	}
 	return claimed, err
 }
 

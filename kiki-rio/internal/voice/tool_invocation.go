@@ -27,10 +27,26 @@ func (s *voiceService) currentRequest(g *generation) bool {
 		(g.epoch == nil || !g.epoch.revoked.Load())
 }
 
+func (g *generation) rejectPendingReply(p *voiceAttachment) error {
+	reply := *g.reply
+	g.reply = nil
+	return p.reply(reply, "not_ready", "media_not_ready")
+}
+
 func (s *voiceService) requestScopeChanged() {
+	// A commit awaiting acknowledgement has no generation yet. Cancel
+	// unclaimed input and consume a claimed receipt through the existing
+	// superseded-input path, without admitting a new proposal.
+	if in := s.input; in != nil && in.transition == providerCommit && in.origin.shared {
+		s.retireInput(in.origin, true)
+	}
 	if g := s.generation; g != nil && g.tools.ScopeChanged(s.requestScope(g)) {
 		// The transition publishes the original outcome and the new state.
 		// An unsolicited completion here would overtake those events.
-		s.retireResponse(g, true)
+		if s.retireResponse(g, true) && g.reply != nil {
+			if err := g.rejectPendingReply(g.origin); err != nil {
+				s.detach(g.origin)
+			}
+		}
 	}
 }

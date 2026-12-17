@@ -119,6 +119,9 @@ type Scope struct {
 
 func Start(scope Scope) Request { return Request{scope: scope} }
 
+// Conversation remains the original publication target after retirement.
+func (t *Request) Conversation() string { return t.scope.Conversation }
+
 func (t *Request) Current(current *Request, scope Scope) bool {
 	return t == current && !t.retired && t.scope == scope
 }
