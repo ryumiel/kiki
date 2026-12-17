@@ -124,6 +124,14 @@ can follow later. None of these voice paths establishes a general text UI.
 | [Integration Core Activity](../../kiki-rio/README.md#configured-dcs-route), supervised or paired relay | Start records routing and a flight binding, including during [pending interruption](../../kiki-rio/internal/voice/interruption.go). At commit [Rio](../../kiki-rio/internal/voice/publication_turn.go) checks the binding and adds [published display data](../../crates/kiki-runtime/src/application/integration/activity.rs), currently aircraft when known. | Use published reads for flight details. Without a verified source, acknowledge the gap and withhold dependent actions. |
 | Separate DCS [test fixture](../../kiki-rio/internal/voice/dcs_core_tools_test.go), former direct Core route | [Composition](../../kiki-rio/internal/voice/dcs_composition.go) passes the start snapshot and current binding to [Core turn admission](../../kiki-rio/internal/coremodule/turn.go) at commit. Instructions include routing and admitted cockpit identity. | Catalog reads require valid evidence. Without it, do not assert cockpit facts. The retired `--connect-core` option is no product entry point. |
 
+On the publishing connection, [send accumulated changes before completion](../ipc/rio-voice-v3.md#input-completion-and-scope)
+even within the ordinary Delta interval. Keep the route selected at press.
+If a retune withdraws that route, discard the affected input. On a fresh
+press at the same radio index, use the newly observed channel candidates.
+For a separate input device or a change Core has yet to observe, use the
+latest valid observations applied in Rio at completion. A later update
+can inform the next input or a permitted read.
+
 ### Activity defaults and input-specific observations
 
 The [shared DCS implementation](https://github.com/ryumiel/kiki/issues/1284)
@@ -487,7 +495,7 @@ and zero Core requests to confirm expiry.
 | 1499 with unknown rate → wait → valid 1500 with unknown rate | No extrapolation. Queue once on the measurement. |
 | 1499 at rate 2 with 100 ms mapping uncertainty and 1 s source tolerance → 1 real second passes → measure 1501 | Combined bound 1.2 s excludes the estimate. Queue only on the valid measurement. |
 
-At the shared 10 Hz ceiling, let each change below occur just after a
+With ordinary 10 Hz sends and no input completion, let each change below occur just after a
 send and arrive 100 ms later. Each row starts at the change instant.
 Use the producer instant for the new anchor. The last column compares
 the old projection with actual elapsed time just before application.

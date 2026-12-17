@@ -179,6 +179,8 @@ enum Phase {
     },
     Active {
         reference: PublicationRef,
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+        core_ref: Option<String>,
         local: VerifiedLocalCore,
         timer_cursor: u64,
         validity_last: Option<Value>,
@@ -190,6 +192,25 @@ enum Phase {
 }
 
 impl VerifiedCoreRelay {
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn publishes_selected_core(
+        &self,
+        activities: &kiki_desktop_contracts::activity::ActivityClient,
+    ) -> bool {
+        use kiki_desktop_contracts::activity::Selection;
+        let Phase::Active {
+            core_ref: Some(published),
+            ..
+        } = &self.phase
+        else {
+            return false;
+        };
+        matches!(
+            activities.snapshot().and_then(|s| s.selection.as_ref()),
+            Some(Selection::Module { core_ref, .. }) if core_ref == published
+        )
+    }
+
     pub(crate) fn select_supervised_activity(
         &self,
         activities: &kiki_desktop_contracts::activity::ActivityClient,
@@ -386,6 +407,108 @@ impl VerifiedCoreRelay {
         }
     }
 
+    /// The caller owns the next completion on this connection. Never start
+    /// another publication or pull unrelated timers and results into it.
+    #[cfg(any(
+        test,
+        all(any(windows, target_os = "macos"), feature = "audio-hardware")
+    ))]
+    pub(crate) fn prepare_input(&mut self) -> impl FnOnce() -> io::Result<Vec<Value>> + '_ {
+        // mission_ref reads the same dispatch fence as a committed radio.
+        // Stage the verified rows before trying that fence. Busy can drop
+        // the commit closure, but a cache-only retry must retain this cut.
+        let ready = match (&mut self.phase, &mut self.world) {
+            (Phase::Active { local, .. }, Some(model)) => (self.local)()
+                .filter(|current| current.unchanged(local))
+                .is_some_and(|current| {
+                    let current = current.observation;
+                    if current.mission.binding().is_none() {
+                        return false;
+                    }
+                    if current.freshly_verified && !model.completion_tail {
+                        model.capture_observation(&current);
+                        local.observation.validity = current.validity;
+                    }
+                    true
+                }),
+            _ => false,
+        };
+        move || {
+            if ready {
+                self.commit_input()
+            } else {
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn complete_input(&mut self) -> io::Result<Vec<Value>> {
+        self.prepare_input()()
+    }
+
+    #[cfg(any(
+        test,
+        all(any(windows, target_os = "macos"), feature = "audio-hardware")
+    ))]
+    fn commit_input(&mut self) -> io::Result<Vec<Value>> {
+        let mut frames = Vec::new();
+        let Phase::Active {
+            reference,
+            local,
+            validity_last,
+            ..
+        } = &mut self.phase
+        else {
+            return Ok(frames);
+        };
+        let Some(model) = self.world.as_mut() else {
+            return Ok(frames);
+        };
+        // A blocked refresh can already have staged a verified cut. A cache
+        // hit preserves that cut without attesting any new observations.
+        if validity_last.as_ref() != Some(&local.observation.validity) {
+            frames.push(Self::validity_frame(
+                &mut self.projector,
+                reference,
+                &local.observation,
+            )?);
+            *validity_last = Some(local.observation.validity.clone());
+        }
+        if let Some(delta) = model.complete_input(reference)? {
+            frames.push(delta);
+        }
+        Ok(frames)
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn completion_tail(&self) -> bool {
+        self.world
+            .as_ref()
+            .is_some_and(|model| model.completion_tail)
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn retire_input(&mut self) {
+        // Keep the pending socket submission and remaining rows, but let a
+        // subsequent input capture its own observations after cancellation.
+        if let Some(model) = &mut self.world {
+            model.completion_tail = false;
+        }
+    }
+
+    fn validity_frame(
+        projector: &mut activity::Projector,
+        reference: &PublicationRef,
+        current: &Observation,
+    ) -> io::Result<Value> {
+        let mut stamp = projector.accept(&current.instance, &current.mission, &current.validity)?;
+        stamp["type"] = json!("core_relay_observation_validity");
+        stamp["provider_id"] = json!(reference.provider);
+        stamp["publication_id"] = json!(reference.publication);
+        Ok(stamp)
+    }
+
     pub(crate) fn is_server_frame(message: &Value) -> bool {
         matches!(
             message["type"].as_str(),
@@ -424,6 +547,7 @@ impl VerifiedCoreRelay {
                 local,
                 timer_cursor,
                 validity_last,
+                ..
             } => match (self.local)() {
                 Some(current) if current.unchanged(local) => {
                     let current = current.observation;
@@ -440,9 +564,11 @@ impl VerifiedCoreRelay {
                         }
                     }
                     if let Some(model) = self.world.as_mut().filter(|_| current.freshly_verified) {
-                        // Account for mapped clock rows before budgeting whole channel rosters.
-                        model.capture_query(current.query_clock, &current.validity);
-                        model.capture(current.lua, &current.conditions, &current.dcs);
+                        if model.completion_tail && !observation_capacity {
+                            return Ok(None);
+                        }
+                        model.capture_observation(&current);
+                        local.observation.validity.clone_from(&current.validity);
                     }
                     if !observation_capacity {
                         return Ok(None);
@@ -450,15 +576,8 @@ impl VerifiedCoreRelay {
                     if current.freshly_verified && validity_last.as_ref() != Some(&current.validity)
                     {
                         *validity_last = Some(current.validity.clone());
-                        let mut stamp = self.projector.accept(
-                            &current.instance,
-                            &current.mission,
-                            &current.validity,
-                        )?;
-                        stamp["type"] = json!("core_relay_observation_validity");
-                        stamp["provider_id"] = json!(reference.provider);
-                        stamp["publication_id"] = json!(reference.publication);
-                        return Ok(Some(stamp));
+                        return Self::validity_frame(&mut self.projector, reference, &current)
+                            .map(Some);
                     }
                     if let Some(model) = self.world.as_mut().filter(|_| current.freshly_verified) {
                         if let Some(frame) = model.flush(reference, Instant::now())? {
@@ -662,6 +781,8 @@ impl VerifiedCoreRelay {
                 }
                 self.phase = Phase::Active {
                     reference,
+                    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+                    core_ref: message["core_ref"].as_str().map(str::to_owned),
                     local: local.clone(),
                     // Only non-record clients receive the legacy completion stream.
                     timer_cursor: 0,
@@ -964,6 +1085,38 @@ pub(crate) fn relay_fixture(
 ) -> VerifiedCoreRelay {
     let local = fixture_runtime(instance, writes);
     VerifiedCoreRelay::from_source(move || Some(local.clone()))
+}
+
+#[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
+pub(crate) fn input_relay_fixture(
+    samples: Arc<parking_lot::Mutex<kiki_api::world_model::DcsSamples>>,
+    large: bool,
+    world: &Arc<tokio::sync::RwLock<kiki_api::world_model::WorldModel>>,
+    runtime: &Arc<tokio::sync::RwLock<crate::runtime::CoreRuntime>>,
+) -> VerifiedCoreRelay {
+    let model = world.try_read().unwrap();
+    let instance = model.context.lifecycle.core_instance_id.clone();
+    let fence = model.context.dispatch_fence.clone();
+    let observed = world.clone();
+    let relay = VerifiedCoreRelay::from_local_runtime(instance, world, runtime);
+    VerifiedCoreRelay::from_source(move || {
+        // Fail immediately instead of hanging in mission_ref on a recursive lock.
+        assert!(
+            observed.try_read().is_err() || fence.try_lock().is_ok(),
+            "observer under radio dispatch fence"
+        );
+        let mut next = (relay.local)()?;
+        if next.observation.freshly_verified {
+            next.observation.dcs = samples.lock().clone();
+            if large {
+                let changed = next.observation.dcs.power.value == Some(true);
+                next.observation.conditions =
+                    world_model::large_replacement(if changed { 2 } else { 1 });
+                next.observation.validity["bios"] = json!(if changed { "new" } else { "old" });
+            }
+        }
+        Some(next)
+    })
 }
 
 #[cfg(test)]
@@ -1929,6 +2082,72 @@ mod tests {
             }))
         );
         assert!(relay.refresh("conversation", || Some(2)).unwrap().is_none());
+    }
+
+    #[test]
+    fn world_model_completion_orders_validity_and_rejects_changed_bindings() {
+        let source = Arc::new(Mutex::new(fixture_runtime(
+            "core",
+            Arc::new(AtomicUsize::new(0)),
+        )));
+        let reader = source.clone();
+        let mut relay =
+            VerifiedCoreRelay::from_source(move || Some(reader.lock().unwrap().clone()));
+        let hello = json!({"optional_features":[FEATURE,ACTIVITY_FEATURE,kiki_desktop_contracts::activity::MODULE_FEATURE,WORLD_FEATURE]});
+        relay.negotiate_with_store(&hello, || None);
+        relay.refresh("c", || Some(1)).unwrap();
+        relay
+            .receive(
+                "c",
+                &json!({"type":"core_relay_publish_reply","request_id":1,
+            "result":"ok","provider_id":"provider","publication_id":"1"}),
+            )
+            .unwrap();
+        assert!(relay.complete_input().unwrap().is_empty());
+        let snapshot = relay.refresh("c", || None).unwrap().unwrap();
+        assert_eq!(snapshot["type"], "world_snapshot");
+        {
+            let mut local = source.lock().unwrap();
+            local.observation.validity = json!({"bios":"next"});
+            local.observation.dcs.power.value = Some(true);
+        }
+        let frames = relay.complete_input().unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0]["type"], "core_relay_observation_validity");
+        assert_eq!(frames[1]["type"], "world_delta");
+        relay.world_submitted(&frames[1]);
+        assert!(relay.complete_input().unwrap().is_empty());
+        {
+            let mut local = source.lock().unwrap();
+            local.observation.validity = json!({"bios":"blocked"});
+            local.observation.dcs.power.value = Some(false);
+        }
+        assert!(relay
+            .refresh_with_observation_capacity("c", false, || None)
+            .unwrap()
+            .is_none());
+        source.lock().unwrap().observation.freshly_verified = false;
+        let resumed = relay.complete_input().unwrap();
+        assert_eq!(resumed.len(), 2);
+        assert_eq!(resumed[0]["type"], "core_relay_observation_validity");
+        assert_eq!(resumed[1]["type"], "world_delta");
+        relay.world_submitted(&resumed[1]);
+        assert!(relay.complete_input().unwrap().is_empty());
+        {
+            let mut local = source.lock().unwrap();
+            local.observation.freshly_verified = true;
+            local.observation.dcs.power.value = Some(true);
+            let MissionObservation::Current(binding) = &mut local.observation.mission else {
+                unreachable!()
+            };
+            binding.player_revision += 1;
+        }
+        assert!(relay.complete_input().unwrap().is_empty());
+        assert_eq!(
+            relay.refresh("c", || Some(2)).unwrap().unwrap()["type"],
+            "core_relay_publish_v2"
+        );
+        assert!(relay.complete_input().unwrap().is_empty());
     }
 
     #[test]
