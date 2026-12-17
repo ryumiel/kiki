@@ -123,7 +123,7 @@ func TestMemoryIndependentWorktree(t *testing.T) {
 	}
 	other.Root = moved
 	next := g.openSources(memoryConfig(t, p, other), pins)
-	g.search(moved, pin, true, guide)
+	g.search(gitCheckoutPath(t, moved), pin, true, guide)
 	primarySearch(t, next, "bench", 1)
 }
 
@@ -1026,17 +1026,18 @@ func TestMemoryLinkedDelivery(t *testing.T) {
 	notes.Activity = "tour"
 	gitDirectory(t, notes)
 	base := strings.Repeat("a", 40)
-	g.expect(linked, 2, admin+"\n"+admin+"\n", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
-	g.expect(linked, 2, linked+"\n", "rev-parse", "--show-toplevel")
-	g.expect(linked, 1, "", "check-ref-format", "refs/heads/main")
-	g.tip(linked, "main", base, 1)
+	checkout := gitCheckoutPath(t, linked)
+	g.expect(checkout, 2, admin+"\n"+admin+"\n", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+	g.expect(checkout, 2, checkout+"\n", "rev-parse", "--show-toplevel")
+	g.expect(checkout, 1, "", "check-ref-format", "refs/heads/main")
+	g.tip(checkout, "main", base, 1)
 	g.bind(notes.Root, "main")
 	g.tip(notes.Root, "main", base, 1)
 	r, err := loadMemory(g.context(), memoryConfig(t, p, notes))
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.expect(linked, 3, "commit\n", "cat-file", "-t", base)
+	g.expect(checkout, 3, "commit\n", "cat-file", "-t", base)
 	g.search(notes.Root, base, true, gitDocument{"guide.md", strings.Repeat("1", 40), initialGuide})
 	turn := initialGuideScope(t, r)
 	continuation := providerAction{dispatch: &providerDispatch{inherited: turn.scope}}
@@ -1349,15 +1350,16 @@ func TestMemoryPrimaryGuard(t *testing.T) {
 			t.Fatal(err)
 		}
 		memoryWrite(t, filepath.Join(linked, ".git"), "gitdir: "+filepath.ToSlash(admin)+"\n")
-		g.expect(linked, 2, admin+"\n"+admin+"\n", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
-		g.expect(linked, 2, linked+"\n", "rev-parse", "--show-toplevel")
-		g.expect(linked, 1, "", "check-ref-format", "refs/heads/main")
-		g.tip(linked, "main", base, 1)
+		checkout := gitCheckoutPath(t, linked)
+		g.expect(checkout, 2, admin+"\n"+admin+"\n", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+		g.expect(checkout, 2, checkout+"\n", "rev-parse", "--show-toplevel")
+		g.expect(checkout, 1, "", "check-ref-format", "refs/heads/main")
+		g.tip(checkout, "main", base, 1)
 		r, err := loadMemory(g.context(), memoryConfig(t, p))
 		if err != nil {
 			t.Fatal(err)
 		}
-		g.expect(linked, 2, "commit\n", "cat-file", "-t", base)
+		g.expect(checkout, 2, "commit\n", "cat-file", "-t", base)
 		turn := initialGuideScope(t, r)
 		other := stationFiles(t, "other", "red bench")
 		gitDirectory(t, other)

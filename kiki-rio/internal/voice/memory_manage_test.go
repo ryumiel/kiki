@@ -147,8 +147,9 @@ func (g *gitRequests) openSources(name string, pins map[string]string) *memoryRe
 			if !ok {
 				g.t.Fatal("unexpected active registration", src.ID)
 			}
-			g.bind(src.Root, src.Branch)
-			g.tip(src.Root, src.Branch, oid, 1)
+			root := gitCheckoutPath(g.t, src.Root)
+			g.bind(root, src.Branch)
+			g.tip(root, src.Branch, oid, 1)
 		}
 	}
 	r, err := loadMemory(g.context(), name)
@@ -348,11 +349,12 @@ func TestMemoryMovedWorktreeEdit(t *testing.T) {
 	sourceCommandContext(t, g.context(), name, true, "", "remove", a.ID)
 	g.check()
 	a.Root = moved
-	g.bind(moved, "main")
-	g.tip(moved, "main", pin, 1)
+	checkout := gitCheckoutPath(t, moved)
+	g.bind(checkout, "main")
+	g.tip(checkout, "main", pin, 1)
 	data, _ := json.Marshal(a)
 	sourceCommandContext(t, g.context(), name, true, "", "add", string(data))
-	g.editChecks(moved, pin, 4)
+	g.editChecks(checkout, pin, 4)
 	sourceCommandContext(t, g.context(), name, true, "fresh", "create", a.ID, commandRegistration(t, name).Revision, "new.md", "new")
 	if data, err := os.ReadFile(filepath.Join(moved, "new.md")); err != nil || string(data) != "fresh" {
 		t.Fatal("lost fresh write", err)
@@ -889,7 +891,7 @@ func TestMemoryCaseSensitiveRoots(t *testing.T) {
 		pins := map[string]string{"a": strings.Repeat("a", 40), "b": strings.Repeat("b", 40)}
 		r := g.openSources(name, pins)
 		for i, root := range pair {
-			g.expect(root, 1, "commit\n", "cat-file", "-t", pins[r.Sources[i].ID])
+			g.expect(gitCheckoutPath(t, root), 1, "commit\n", "cat-file", "-t", pins[r.Sources[i].ID])
 		}
 		if len(r.lookup("").sources) != 2 {
 			t.Fatal("lost distinct roots")
@@ -932,11 +934,12 @@ func TestMemoryPendingCheckoutChange(t *testing.T) {
 					t.Fatal(err)
 				}
 				memoryWrite(t, filepath.Join(linked, ".git"), "gitdir: "+filepath.ToSlash(admin)+"\n")
-				g.expect(linked, 3, admin+"\n"+admin+"\n", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
-				g.expect(linked, 3, linked+"\n", "rev-parse", "--show-toplevel")
-				g.expect(linked, 1, "", "check-ref-format", "refs/heads/main")
-				g.tip(linked, "main", rev, 2)
-				g.expect(linked, 2, "refs/heads/main\n", "symbolic-ref", "--quiet", "--no-recurse", "HEAD")
+				checkout := gitCheckoutPath(t, linked)
+				g.expect(checkout, 3, admin+"\n"+admin+"\n", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+				g.expect(checkout, 3, checkout+"\n", "rev-parse", "--show-toplevel")
+				g.expect(checkout, 1, "", "check-ref-format", "refs/heads/main")
+				g.tip(checkout, "main", rev, 2)
+				g.expect(checkout, 2, "refs/heads/main\n", "symbolic-ref", "--quiet", "--no-recurse", "HEAD")
 			}
 			a := &memorySource{SourceRef: &sources.SourceRef{ID: "notes", Kind: "git", Branch: "main", Root: linked, Permission: "read_write"}}
 			name := memoryConfig(t, p, a)
@@ -1000,7 +1003,7 @@ func TestMemoryNoFeedbackCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	gitDirectory(t, &memorySource{SourceRef: &sources.SourceRef{Root: root}})
-	g.editChecks(root, strings.Repeat("a", 40), 1)
+	g.editChecks(gitCheckoutPath(t, root), strings.Repeat("a", 40), 1)
 	memoryWrite(t, filepath.Join(root, "outbox.db"), "ledger")
 	name := memoryConfig(t, &memorySource{SourceRef: &sources.SourceRef{ID: "private", Root: root, Kind: "git", Branch: "main", Permission: "read_write"}})
 	sourceCommandContext(t, g.context(), name, false, "private", "create", "private", commandRegistration(t, name).Revision, "new.md", "new")

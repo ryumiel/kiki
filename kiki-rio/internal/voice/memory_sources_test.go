@@ -1447,7 +1447,7 @@ func TestMemoryRegistrationRoots(t *testing.T) {
 			// whose discovered top-level differs from the registration.
 			g.expect(nested, 2, common+"\n"+common+"\n", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
 			g.expect(nested, 2, src.Root+"\n", "rev-parse", "--show-toplevel")
-			g.expect(empty, 2, "", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").result.exitCode = 128
+			g.expect(gitCheckoutPath(t, empty), 2, "", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").result.exitCode = 128
 			for _, bad := range []object{
 				{"root": nested}, {"root": empty}, {"root": filepath.Join(src.Root, "guide.md")}, {"kind": "directory"}, {"prefix": ""}, {"prefix": "content"}, {"branch": ""}, {"branch": "bad..ref"},
 			} {

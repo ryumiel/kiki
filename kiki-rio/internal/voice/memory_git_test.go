@@ -142,11 +142,18 @@ func gitDirectory(t *testing.T, src *memorySource) {
 	if err := os.MkdirAll(filepath.Join(src.Root, ".git", "objects"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	root, err := filepath.EvalSymlinks(src.Root)
+	src.Root = gitCheckoutPath(t, src.Root)
+}
+
+// Registration preserves the configured path. Git receives the resolved
+// checkout, including when a temporary directory has a symlinked ancestor.
+func gitCheckoutPath(t *testing.T, path string) string {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	src.Root = root
+	return root
 }
 
 func TestMemoryGitExitStatus(t *testing.T) {
