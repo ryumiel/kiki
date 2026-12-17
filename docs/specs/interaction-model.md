@@ -324,6 +324,30 @@ The [context protocol](../ipc/core-rio.md#detailed-cockpit-reads) owns exact
 selectors, quality fields and result bounds. General and Training remain free of
 DCS query dependencies.
 
+## One-shot spatial questions
+
+When the user looks at cup A and asks “Where is that cup?”, the first press
+selects **which cup** and the lookup determines **where it is**.
+
+1. On the first input of an utterance, the [protected PTT path](../../crates/kiki-runtime/src/ptt/event_loop/direct.rs)
+   calls `pin_spatial_focus`. Turning toward cup B can move the marker to B
+   without changing the question. This guarantee requires a successful pin.
+2. For General, [Rio](../../kiki-rio/internal/voice/dcs_composition.go) uses
+   [generalSpatialCatalog](../../kiki-rio/internal/voice/publication_turn.go)
+   to offer `read_selected_object` when available. Answer from the
+   [observation of A at lookup](../ipc/spatial.md#conversation).
+3. If A moves again after the result arrives, even before the first word,
+   use the returned position. If the marker moves during playback, finish
+   the answer. Neither update triggers a retry, interruption or automatic
+   correction. A new question uses fresh evidence.
+
+The same timing applies to a valid DCS snapshot or tool result of 5,000 ft.
+If altitude reaches 5,100 ft before speech starts or during playback, finish
+the 5,000 ft answer. Ordinary samples leave the answer intact. Existing rules
+for invalid evidence, revoked access, user interruption and session end still
+apply. Continuous monitoring requires a separate request, such as a
+[condition alert](#condition-alerts).
+
 ## Condition alerts
 
 In the shared DCS interaction, “how much fuel is left?” is a single read.

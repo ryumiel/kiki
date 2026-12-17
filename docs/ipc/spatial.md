@@ -45,7 +45,24 @@ observations. New workers start a new object identity namespace.
 
 Only a device offering the read-only focus tool may return a bounded semantic
 observation through [Rio device capabilities](rio-voice-v3.md#device-capabilities).
-Keep pixels local. A voice question pins the target identity. Rio supplies the capturing
-operation_id and numeric utterance_id in the read-only invocation arguments.
+Keep pixels local. Rio supplies the capturing `operation_id` and numeric
+`utterance_id` in the read-only invocation arguments.
 The model supplies neither field. Ignore calls without a matching local turn.
-A missing target may be described as last seen. Never project historical data.
+
+For a [one-shot question](../specs/interaction-model.md#one-shot-spatial-questions),
+the user selects cup A and turns toward cup B. The [marker](../../openxr-layer/src/spatial_marker.inl)
+can follow the current center candidate B. Resolve the pinned A at lookup
+without substituting B, even if both cups have the same label.
+
+| State at lookup | Answer |
+| --- | --- |
+| `current` | Use A’s latest valid position, including any movement observed since selection. |
+| `last_seen` | A lacks a fresh match. Describe its last known position as historical. Never project a marker there from history. |
+| `unavailable` | The pin is missing, expired or invalid. Say the position cannot be confirmed. A new worker generation or space epoch invalidates the old identity even if a numeric ID recurs. |
+
+In the [Rust scene policy](../../crates/kiki-spatial/src/lib.rs),
+`pin_survives_turn_but_not_reset` checks target identity, the last observed
+position and rejection after reset. `Scene::answer` checks both generation and
+epoch. The [Go round trip](../../kiki-rio/internal/voice/spatial_test.go)
+checks delivery of the tool result to the model. It does not exercise headset
+tracking or speech playback.
