@@ -24,6 +24,15 @@ func (d *Delivery) Bind(owner *Request) bool {
 	return true
 }
 
+// RequestDone wakes workers waiting for a resource before their claim.
+// After the claim the adapter keeps its original execution context.
+func (d *Delivery) RequestDone() <-chan struct{} {
+	if d.owner == nil {
+		return nil
+	}
+	return d.owner.done
+}
+
 func (d *Delivery) Eligible() bool { return d.owner.Live() }
 
 func (d *Delivery) Require(authorize func() bool) {

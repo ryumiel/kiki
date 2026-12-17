@@ -672,27 +672,47 @@ func TestInstructionsGeneralProviderHistory(t *testing.T) {
 				s.nextToken = 1
 				op.pendingTimerSpeech = []timerExpired{{operation: op, kind: "real", timerID: "elapsed"}}
 				s.advanceTimerSpeech()
+				if len(op.writes) != 0 || s.generation == nil || !s.generation.rejectedCommit {
+					t.Fatal("unidentified reply replaced")
+				}
+				send(responseCreated("original", "1"))
+				accept(factCreated)
+				stop := awaitTestValue(t, ctx, op.writes)
+				if stop.kind != providerCancel || !s.beginProviderWrite(stop) {
+					t.Fatal("missing cancellation")
+				}
+				if err := p.writeAction(ctx, stop); err != nil {
+					t.Fatal(err)
+				}
+				if read("response.cancel")["response_id"] != "original" {
+					t.Fatal("wrong response")
+				}
+				s.interruptionWritten(interruptionWriteResult{op: op, action: stop})
+				audio := func(id string, sample int) {
+					send(object{"type": "response.audio.delta", "response_id": id, "item_id": "assistant-" + id, "content_index": 0, "delta": testPCM(72, sample)})
+				}
+				audio("original", 23)
+				accept(factPCM)
+				send(object{"type": "response.done", "response_id": "original", "response": object{"status": "cancelled"}})
+				accept(factTerminal)
+				s.advanceTimerSpeech()
 				notice := awaitTestValue(t, ctx, op.writes)
-				if !s.beginProviderWrite(notice) {
+				if !notice.announcement || !s.beginProviderWrite(notice) {
 					t.Fatal("timer not admitted")
 				}
 				notice = s.providerInteraction(op, notice)
 				done := make(chan error, 1)
 				s.launch(func() { done <- p.writeAction(ctx, notice) })
-				select {
-				case err := <-done:
-					t.Fatal("unidentified reply replaced", err)
-				case <-time.After(100 * time.Millisecond):
+				for _, id := range []string{"pilot", "assistant-original"} {
+					if m := read("conversation.item.delete"); m["item_id"] != id {
+						t.Fatal(m)
+					}
+					send(object{"type": "conversation.item.deleted", "item_id": id})
 				}
-				send(responseCreated("original", "1"))
-				accept(factCreated)
 				if err := awaitTestValue(t, ctx, done); err != nil {
 					t.Fatal(err)
 				}
 				read("response.create")
-				audio := func(id string, sample int) {
-					send(object{"type": "response.audio.delta", "response_id": id, "item_id": "assistant-" + id, "content_index": 0, "delta": testPCM(72, sample)})
-				}
 				audio("original", 23)
 				send(responseCreated("notice", "2"))
 				accept(factCreated)

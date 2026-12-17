@@ -2916,27 +2916,26 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 	}
 	// A matching commit receipt retires the input deadline. A superseded
 	// commit can still produce a reply, but cannot authorize delivery.
-	if in.commitContext != nil && in.commitContext.guidance != nil && !in.commitContext.guidance.valid() {
-		s.settleInputReply("not_ready", "activity_unavailable")
-		s.rememberRetiredDCSItem(f.item)
-		s.finishDiscard(in)
-		if !s.guidance.valid() {
-			s.rejectInstructionWrite(in.token)
-		}
-		return
-	}
 	if in.request == nil {
 		s.settleInputReply("not_ready", "media_not_ready")
 		s.finishDiscard(in)
 		return
 	}
-	obsolete := !s.ownsInput(in.request, in.origin)
-	if obsolete {
+	expiredGuidance := in.commitContext != nil && !in.commitContext.guidance.valid()
+	obsolete := expiredGuidance || !s.ownsInput(in.request, in.origin)
+	if expiredGuidance {
+		s.settleInputReply("not_ready", "activity_unavailable")
+	} else if obsolete {
 		s.settleInputReply("not_ready", "media_not_ready")
 	}
 	dcs, clientTurn := in.dcs, in.clientTurn
 	in.dcs, in.clientTurn = nil, nil
-	s.finishInput()
+	if obsolete {
+		in.request.Cancel()
+		s.finishDiscard(in)
+	} else {
+		s.finishInput()
+	}
 	p := in.origin
 	var g *generation
 	if s.config.respondsOnCommit {
@@ -2971,6 +2970,9 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 			g.retire()
 		}
 		retireTurn()
+		if expiredGuidance && !s.guidance.valid() {
+			s.rejectInstructionWrite(in.token)
+		}
 		return
 	}
 	if in.base != nil && !in.base.author.active() && !s.config.respondsOnCommit {
@@ -3430,6 +3432,16 @@ func (s *voiceService) acceptProviderFact(f providerFact) bool {
 	}
 	if !s.recordPendingNoticeIdentity(f) {
 		s.rejectInstructionWrite(f.token)
+	}
+	// After applying the withdrawal, keep only receipts needed to drain
+	// the rejected automatic response on the surviving operation.
+	if g := s.generation; g != nil && g.rejectedCommit && g.retired && f.token == g.token {
+		switch f.kind {
+		case factCreated:
+			return g.response == ""
+		case factAssistantItem, factPCM, factPartDone, factTerminal, factEndConversation, factScopedTool, factDeviceClock, factSavedProgram, factRioConversationTool:
+			return g.response != "" && g.response == f.response
+		}
 	}
 	return false
 }

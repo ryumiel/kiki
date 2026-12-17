@@ -16,15 +16,19 @@ type Request struct {
 	scope    Scope
 	mu       sync.Mutex
 	canceled bool
+	done     chan struct{}
 }
 
-func Start(scope Scope) *Request { return &Request{scope: scope} }
+func Start(scope Scope) *Request { return &Request{scope: scope, done: make(chan struct{})} }
 
 func (r *Request) Cancel() {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
+	if !r.canceled && r.done != nil {
+		close(r.done)
+	}
 	r.canceled = true
 	r.mu.Unlock()
 }

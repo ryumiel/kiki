@@ -634,20 +634,32 @@ func TestRequestResponderSlot(t *testing.T) {
 	slot := make(chan struct{}, 1)
 	s.config.immediate = &responderProvider{slot: slot, respond: func(_ context.Context, pcm []byte) ([]byte, error) { calls = append(calls, pcm[0]); return pcm, nil }}
 	slot <- struct{}{}
-	g := s.reserveGeneration(7, p)
-	s.submitDeterministicReply(s.operation, g, []byte{1, 0})
-	<-ctx.waiting
-	op := s.operation
-	s.retireEpoch(p.epoch)
-	p.epoch = &deliveryEpoch{}
-	if s.admissionBlocked() || s.operation != op {
-		<-slot
-		s.workers.Wait()
-		t.Fatal("unsent local request retained the generation")
+	for range 3 {
+		g := s.reserveGeneration(7, p)
+		s.submitDeterministicReply(s.operation, g, []byte{1, 0})
+		<-ctx.waiting
+		op := s.operation
+		s.retireEpoch(p.epoch)
+		p.epoch = &deliveryEpoch{}
+		if s.admissionBlocked() || s.operation != op {
+			<-slot
+			s.workers.Wait()
+			t.Fatal("unsent local request retained the generation")
+		}
+		// A cancelled request must release its worker and PCM even if the
+		// prior invocation is still using the shared slot.
+		exited := make(chan struct{})
+		go func() { s.workers.Wait(); close(exited) }()
+		select {
+		case <-exited:
+		case <-time.After(2 * time.Second):
+			<-slot
+			<-exited
+			t.Fatal("canceled worker retained PCM until slot release")
+		}
 	}
 	next := s.reserveGeneration(7, p)
 	<-slot
-	s.workers.Wait()
 	s.submitDeterministicReply(s.operation, next, []byte{2, 0})
 	s.workers.Wait()
 	if len(calls) != 1 || calls[0] != 2 || len(s.events) != 4 {
@@ -838,6 +850,44 @@ func TestRequestProposalTerminalBeforeTranscript(t *testing.T) {
 		t.Fatal("replacement input")
 	}
 	s.finishInput()
+}
+
+func TestRequestExpiredInstructionsAtCommit(t *testing.T) {
+	for _, automatic := range []bool{false, true} {
+		s, p := requestFixture(t)
+		provider := &realtimeProvider{grok: automatic}
+		s.operation.provider = provider
+		s.config.respondsOnCommit = automatic
+		old := &instructionSet{}
+		s.guidance = &instructionSet{activity: "dcs"}
+		r := s.admitRequest(7, p)
+		d := &providerDispatch{}
+		d.delivery.Bind(r.Request)
+		var replies []object
+		p.send = func(m object) error {
+			if m["type"] == "reply" {
+				replies = append(replies, m)
+			}
+			return nil
+		}
+		s.input = &inputLease{request: r, token: 7, origin: p, epoch: p.epoch, transition: providerCommit, transitionDispatch: d, commitContext: &memoryScope{guidance: old}, reply: &command{data: object{"request_id": 73}}}
+		if !d.start() {
+			t.Fatal("commit")
+		}
+		old.retire()
+		ack := providerFact{kind: factCommitted, item: "rejected", action: providerActionID{kind: providerCommit, turn: 7}}
+		s.acknowledgeInput(ack)
+		s.acknowledgeInput(ack)
+		if len(replies) != 1 || replies[0]["request_id"] != 73 || replies[0]["result"] != "not_ready" || replies[0]["reason"] != "activity_unavailable" {
+			t.Fatal(replies)
+		}
+		if r.Live() || s.input != nil || !provider.retiredInputPending.Load() || len(provider.dcsHistory) != 1 || provider.dcsHistory[0].part.item != "rejected" {
+			t.Fatal("rejected input not settled", automatic)
+		}
+		if g := s.generation; (g != nil) != automatic || g != nil && (!g.rejectedCommit || !g.retired || g.tools.Owner != r.Request) {
+			t.Fatal("wrong automatic response owner", automatic)
+		}
+	}
 }
 
 func TestRequestAutomaticCommitAcrossActivity(t *testing.T) {

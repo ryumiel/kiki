@@ -169,6 +169,11 @@ func (s *voiceService) rejectInstructionWrite(turn uint64) {
 // Once completion is queued the writer owns its expiry. Until then,
 // discarding the generation also removes the only producer of output_done.
 func (s *voiceService) discardInstructionGeneration(g *generation) {
+	// A rejected automatic response has no output to expire. Its terminal
+	// still owns the history cleanup that must precede the next request.
+	if g.rejectedCommit && g.retired {
+		return
+	}
 	s.finishGeneration()
 	p := s.current
 	if p == nil || p != g.origin || p.epoch != g.epoch || g.progress.completionSent {

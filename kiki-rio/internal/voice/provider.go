@@ -227,6 +227,8 @@ func (*responderProvider) run(ctx context.Context, _ func(providerFact) bool) er
 func (p *responderProvider) create(ctx context.Context, token uint64, input []byte, dispatch *providerDispatch, emit func(providerFact) bool) error {
 	select {
 	case p.slot <- struct{}{}:
+	case <-dispatch.delivery.RequestDone():
+		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
