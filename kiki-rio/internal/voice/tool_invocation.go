@@ -78,10 +78,10 @@ func (g *generation) newDispatch() *providerDispatch {
 	return d
 }
 
-func (g *generation) rejectPendingReply(p *voiceAttachment) error {
+func (g *generation) rejectPendingReply(p *voiceAttachment, reason string) error {
 	reply := *g.reply
 	g.reply = nil
-	return p.reply(reply, "not_ready", "media_not_ready")
+	return p.reply(reply, "not_ready", reason)
 }
 
 // A canceled, unclaimed dispatch cannot produce a terminal. A completed
@@ -89,6 +89,19 @@ func (g *generation) rejectPendingReply(p *voiceAttachment) error {
 func (g *generation) noTerminalOutstanding() bool {
 	unsent := g.createDispatch != nil && g.createDispatch.cancel()
 	return unsent || g.progress.terminal
+}
+
+// The original command remains pending until the first local PCM.
+func (s *voiceService) rejectRetiredResponse(g *generation, reason string) {
+	g.tools.Owner.Cancel()
+	if g.activityOutput != nil && s.operation != nil {
+		s.stopActivityPlaybackTimer(s.operation)
+	}
+	if s.retireResponse(g, true) && g.reply != nil {
+		if err := g.rejectPendingReply(g.origin, reason); err != nil {
+			s.detach(g.origin)
+		}
+	}
 }
 
 func (s *voiceService) requestScopeChanged() {
@@ -125,12 +138,9 @@ func (s *voiceService) requestScopeChanged() {
 		return
 	}
 	pending := g.tools.ScopeChanged(s.requestScope(g))
-	if g.noTerminalOutstanding() || pending || g.reply != nil {
-		if s.retireResponse(g, true) && g.reply != nil {
-			if err := g.rejectPendingReply(g.origin); err != nil {
-				s.detach(g.origin)
-			}
-		}
+	// Activity audio settles on its own lane even after a claimed write.
+	if g.activityOutput != nil || g.noTerminalOutstanding() || pending || g.reply != nil {
+		s.rejectRetiredResponse(g, "media_not_ready")
 		return
 	}
 	// A claimed response can still arrive. Drain its provider identity while

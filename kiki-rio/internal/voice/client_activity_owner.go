@@ -342,6 +342,10 @@ func (s *voiceService) admitClientActivitySpeech(job clientActivityJob) {
 
 func (s *voiceService) launchClientActivitySpeech(job clientActivityJob, text string, slow bool) {
 	ctx, cancel := context.WithTimeout(job.media.ctx, 30*time.Second)
+	// A preview and its tail are distinct synthesis calls.
+	if job.audioGen.createDispatch.started() {
+		job.audioGen.createDispatch = job.audioGen.newDispatch()
+	}
 	job.audioGen.cancelActivitySpeech = cancel
 	s.launch(func() {
 		defer cancel()
@@ -365,7 +369,7 @@ func (s *voiceService) claimClientActivityJob(ctx context.Context, job clientAct
 	e.claimMu.Lock()
 	defer e.claimMu.Unlock()
 	owner := a.definition.publication.peer
-	return ctx.Err() == nil && !e.Load() && owner.capabilityEnrollment.active() && !pairingRevoked(owner.conn) && (job.audioGen == nil || job.audioGen.tools.Owner.Live())
+	return ctx.Err() == nil && !e.Load() && owner.capabilityEnrollment.active() && !pairingRevoked(owner.conn) && (job.audioGen == nil || job.audioGen.createDispatch.start())
 }
 
 func (s *voiceService) currentClientActivityJob(a *clientActivity, m clientActivityMedia, turn uint64, exactTurn bool) bool {

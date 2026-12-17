@@ -1766,7 +1766,7 @@ func (s *voiceService) revokeDeliveryForTransition(p *voiceAttachment, ending bo
 	s.retireActivityDelivery(p)
 	s.reportRetiredActivityDelivery(p)
 	if g := s.generation; g != nil && g.epoch == old && g.reply != nil {
-		if err := g.rejectPendingReply(p); err != nil {
+		if err := g.rejectPendingReply(p, "media_not_ready"); err != nil {
 			return err
 		}
 	}

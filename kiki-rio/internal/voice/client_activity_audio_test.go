@@ -27,7 +27,10 @@ type fixtureActivityAudio struct {
 	samples  int
 }
 
-func (s *fixtureActivityAudio) generate(ctx context.Context, stop <-chan struct{}, _, input string, emit func(providerFact) bool) (providerFact, error) {
+func (s *fixtureActivityAudio) generate(ctx context.Context, stop <-chan struct{}, claim func() bool, _, input string, emit func(providerFact) bool) (providerFact, error) {
+	if !claim() {
+		return providerFact{}, errActivityAudioRetired
+	}
 	part := assistantPart{item: "provider-item"}
 	s.dispatch <- input
 	emit(providerFact{kind: factCreated, response: "provider-response"})
@@ -188,7 +191,7 @@ func TestActivityModelAudioRejectsCompletelySilentProviderOutput(t *testing.T) {
 			session := &openAIActivityAudio{conn: conn, events: make(chan []byte, 8), cancel: cancel}
 			defer session.close()
 			go session.read(ctx)
-			_, err = session.generate(ctx, nil, "Fictional garden radio exercise", "Please brief me.", func(providerFact) bool { return true })
+			_, err = session.generate(ctx, nil, func() bool { return true }, "Fictional garden radio exercise", "Please brief me.", func(providerFact) bool { return true })
 			if (err == nil) != audible {
 				t.Fatalf("audible=%t: unexpected validation result %v", audible, err)
 			}
@@ -465,5 +468,111 @@ func TestActivityModelAudioEndBeforeAndAfterDispatchStartsFreshSession(t *testin
 				}
 			}
 		})
+	}
+}
+
+// Pause after the worker has entered the adapter, before it starts the
+// first write. The Activity session survives a General renewal.
+type pausedActivityAudio struct {
+	activityAudioSession
+	entered, release chan struct{}
+}
+
+func (a *pausedActivityAudio) generate(ctx context.Context, stop <-chan struct{}, claim func() bool, instructions, input string, emit func(providerFact) bool) (providerFact, error) {
+	a.entered <- struct{}{}
+	select {
+	case <-ctx.Done():
+		return providerFact{}, ctx.Err()
+	case <-a.release:
+	}
+	return a.activityAudioSession.generate(ctx, stop, claim, instructions, input, emit)
+}
+
+func TestRequestActivityAudioSocket(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s, p := requestFixture(t)
+	s.events = make(chan any, 12)
+	client, remote := instructionSocket(t, ctx)
+	audio := &openAIActivityAudio{conn: client, events: make(chan []byte, 8), cancel: cancel}
+	go audio.read(ctx)
+	a := &clientActivity{ctx: ctx, definition: &clientActivityDefinition{publication: &capabilityPublication{peer: p}}}
+	media := clientActivityMedia{op: s.operation, peer: p, epoch: p.epoch, id: 1, ctx: ctx}
+	paused := &pausedActivityAudio{activityAudioSession: audio, entered: make(chan struct{}), release: make(chan struct{})}
+	lane := &clientActivityAudioLane{gate: make(chan struct{}, 1), session: paused}
+	launch := func(turn uint64, input string) *generation {
+		control := &clientActivityModelAudio{stopped: make(chan struct{}), settled: make(chan struct{})}
+		job := clientActivityJob{activity: a, media: media, turn: turn, modelAudio: control, reply: object{"conversation_id": s.shared.ID()}}
+		if !s.reserveClientActivitySpeech(&job, int(turn)) {
+			t.Fatal("speech blocked")
+		}
+		job.audioGen.cancelActivitySpeech = func() { control.finish(0) }
+		s.launch(func() { s.runClientActivityAudio(lane, job, "brief", input) })
+		return job.audioGen
+	}
+	renew := func() {
+		s.shared.restart()
+		s.requestScopeChanged()
+		s.operation.sharedID = s.shared.ID()
+		if s.generation != nil || s.operation.activityPlaybackDeadline != nil {
+			t.Error("retired speech still pending")
+		}
+	}
+	read := func(kind string) object {
+		t.Helper()
+		_, raw, err := remote.Read(ctx)
+		var m object
+		if err != nil || json.Unmarshal(raw, &m) != nil || m["type"] != kind {
+			t.Fatal(err, string(raw))
+		}
+		return m
+	}
+	send := func(m object) {
+		t.Helper()
+		if err := writeJSONMessage(ctx, remote, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := launch(1, "old")
+	awaitTestValue(t, ctx, paused.entered)
+	renew()
+	close(paused.release)
+	// A marker on the same socket proves there was no intervening create.
+	select {
+	case e := <-s.events:
+		if !e.(clientActivityAudioEvent).terminal {
+			t.Fatal("unexpected output")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("sent retired request", read("response.create"))
+	}
+	s.workers.Wait()
+	if lane.failed || old.createDispatch.started() {
+		t.Fatal("stale dispatch or lane failure")
+	}
+	lane.session = audio
+	next := launch(2, "current")
+	create := read("response.create")
+	response := create["response"].(object)
+	if !strings.HasSuffix(response["instructions"].(string), "current") || !next.createDispatch.started() {
+		t.Fatal(create)
+	}
+	metadata := response["metadata"]
+	renew()
+	send(object{"type": "response.created", "response": object{"id": "original", "metadata": metadata}})
+	if read("response.cancel")["response_id"] != "original" {
+		t.Fatal("wrong cancellation")
+	}
+	send(object{"type": "response.done", "response": object{"id": "original", "metadata": metadata, "status": "cancelled", "output": []object{{"id": "original-item", "role": "assistant", "type": "message"}}}})
+	if read("conversation.item.delete")["item_id"] != "original-item" {
+		t.Fatal("wrong item")
+	}
+	send(object{"type": "conversation.item.deleted", "item_id": "original-item"})
+	s.workers.Wait()
+	for len(s.events) > 0 {
+		s.receiveClientActivityAudio((<-s.events).(clientActivityAudioEvent))
+	}
+	if lane.failed || p.output != 0 || s.generation != nil {
+		t.Fatal("stale outcome")
 	}
 }

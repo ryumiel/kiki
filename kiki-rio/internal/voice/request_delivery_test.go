@@ -852,6 +852,104 @@ func TestRequestProposalTerminalBeforeTranscript(t *testing.T) {
 	s.finishInput()
 }
 
+func TestRequestResponderBaseRetirement(t *testing.T) {
+	for _, claimed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "waiting", true: "claimed"}[claimed], func(t *testing.T) {
+			s, p := requestFixture(t)
+			s.activities.selection.End("dcs")
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			defer cancel()
+			wait := waitingResponseContext{ctx, make(chan struct{}, 1)}
+			s.events = make(chan any, 8)
+			slot := make(chan struct{}, 1)
+			called := make(chan byte, 2)
+			proceed := make(chan struct{})
+			backend := &responderProvider{slot: slot, respond: func(ctx context.Context, pcm []byte) ([]byte, error) {
+				called <- pcm[0]
+				select {
+				case <-proceed:
+				case <-ctx.Done():
+				}
+				return pcm, nil
+			}}
+			s.config.mode, s.config.immediate = "general", backend
+			s.operation.ctx, s.operation.provider, s.operation.writes = wait, backend, nil
+			var replies []object
+			p.send = func(m object) error {
+				if m["type"] == "reply" {
+					replies = append(replies, m)
+				}
+				return nil
+			}
+			_, authorPeer := requestFixture(t)
+			s.peers[authorPeer] = struct{}{}
+			submit := func(id int) *baseAuthor {
+				aCtx, retire := context.WithCancel(ctx)
+				a := &baseAuthor{peer: authorPeer, ctx: aCtx, retire: retire}
+				s.baseDefinition = &baseDefinition{author: a}
+				c := command{data: object{"request_id": float64(id), "utterance_id": float64(id)}}
+				if !s.admitInput(p, c) || s.input == nil || s.input.base != s.baseDefinition {
+					t.Fatal("admission")
+				}
+				if err := s.submit(p, c, []byte{byte(id), 0}); err != nil {
+					t.Fatal(err)
+				}
+				return a
+			}
+			if !claimed {
+				slot <- struct{}{}
+			}
+			a := submit(1)
+			g := s.generation
+			if claimed {
+				if awaitTestValue(t, ctx, called) != 1 {
+					t.Fatal("wrong invocation")
+				}
+			} else {
+				awaitTestValue(t, ctx, wait.waiting)
+			}
+			s.retireBaseDefinition(a)
+			s.retireBaseDefinition(a)
+			if claimed {
+				if len(replies) != 0 || s.generation != g || !g.createDispatch.started() {
+					t.Fatal("claimed response dropped")
+				}
+				close(proceed)
+			} else {
+				exited := make(chan struct{})
+				go func() { s.workers.Wait(); close(exited) }()
+				select {
+				case <-exited:
+				case <-time.After(time.Second):
+					<-slot
+					<-exited
+					t.Fatalf("worker retained after retirement, replies %v", replies)
+				}
+				if len(replies) != 1 || replies[0]["request_id"] != float64(1) || replies[0]["reason"] != "definition_required" || replies[0]["result"] != "not_ready" || s.admissionBlocked() || g.tools.Owner.Live() {
+					t.Fatal("missing rejection", replies)
+				}
+				<-slot
+				close(proceed)
+				submit(2)
+				if awaitTestValue(t, ctx, called) != 2 {
+					t.Fatal("retired request invoked")
+				}
+			}
+			s.workers.Wait()
+			for range 2 {
+				s.onProvider(awaitTestValue(t, ctx, s.events).(providerUpdate).fact)
+			}
+			n := 1
+			if !claimed {
+				n = 2
+			}
+			if len(replies) != n || replies[n-1]["request_id"] != float64(n) || replies[n-1]["result"] != "ok" || replies[n-1]["reason"] != "output_active" {
+				t.Fatal(replies)
+			}
+		})
+	}
+}
+
 func TestRequestExpiredInstructionsAtCommit(t *testing.T) {
 	for _, automatic := range []bool{false, true} {
 		s, p := requestFixture(t)
