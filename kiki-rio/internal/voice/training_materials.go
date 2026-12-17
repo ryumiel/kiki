@@ -92,6 +92,24 @@ func (s *voiceService) startFallon(parent context.Context) (*trainingMaterials, 
 	return lesson, nil
 }
 
+// A second registry write can invalidate the accepted registry during
+// installation. Keep the old pin fenced until a live rebind, but honor
+// any observed withdrawal or change of checkout immediately.
+func (l *trainingMaterials) awaitReplacement(r *memory.Registry) bool {
+	if r.IsCurrent() || !permitsVersion(r, l.guidance) {
+		return false
+	}
+	// Fallon admits exactly one source.
+	for _, pin := range l.guidance.pins {
+		for _, src := range r.Sources {
+			if _, ok := pin.Rebind(src); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (l *trainingMaterials) end(reason error) {
 	l.guidance.retire()
 	l.cancel(reason)

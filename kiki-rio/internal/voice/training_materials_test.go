@@ -71,7 +71,7 @@ func TestTrainingMaterials(t *testing.T) {
 	}
 	refuse(errInstructionPermission)
 	grantInstructions(t, src, "training", fallonInstructions()...)
-	reload := func() {
+	replace := func() {
 		t.Helper()
 		raw, err := json.Marshal(object{"sources": []*memory.Source{src}})
 		if err != nil {
@@ -82,6 +82,10 @@ func TestTrainingMaterials(t *testing.T) {
 		if err := os.Rename(name+".next", name); err != nil {
 			t.Fatal(err)
 		}
+	}
+	install := func(afterAcceptance func()) {
+		t.Helper()
+		replace()
 		if active := s.lessonMaterials; active != nil {
 			// A request races the watcher. Neither old nor new grants may be assumed.
 			if in, err := active.input("evaluator"); err == nil || in != (trainingInput{}) {
@@ -93,14 +97,27 @@ func TestTrainingMaterials(t *testing.T) {
 		}
 		if !src.Disabled {
 			g.Bind(root, src.Branch)
+			if src.Branch != s.memory.Sources[0].Branch {
+				g.Tip(root, src.Branch, pin, 1)
+			}
 		}
 		next, err := reloadMemory(ctx, name, s.memory)
 		if err != nil {
 			t.Fatal(err)
 		}
+		if !next.IsCurrent() {
+			t.Fatal("registry stale before service-loop acceptance")
+		}
+		if afterAcceptance != nil {
+			afterAcceptance()
+			if next.IsCurrent() {
+				t.Fatal("replacement did not supersede accepted registry")
+			}
+		}
 		s.installMemoryRegistry(next)
 		g.Check()
 	}
+	reload := func() { install(nil) }
 	reload()
 	checkExcluded := func() {
 		t.Helper()
@@ -144,6 +161,27 @@ func TestTrainingMaterials(t *testing.T) {
 	if _, err := a.input("instructor"); err == nil {
 		t.Fatal("restoring access revived the old lesson")
 	}
+	// Even explicit grants for a different branch cannot transfer the old
+	// lesson, whether that replacement remains current or is superseded.
+	for _, branch := range []string{"second", "third"} {
+		lesson := start()
+		src.Branch = branch
+		src.InstructionTargets = nil
+		grantInstructions(t, src, "training", fallonInstructions()...)
+		if branch == "second" {
+			reload()
+		} else {
+			install(replace)
+		}
+		for _, ref := range fallonInstructions() {
+			if !s.memory.PermitsInstruction("training", ref) {
+				t.Fatal("replacement target lacks its own grant", ref)
+			}
+		}
+		if !errors.Is(context.Cause(lesson.ctx), errInstructionPermission) || s.lessonMaterials != nil {
+			t.Fatal("lesson survived a branch change", branch)
+		}
+	}
 	// A process restart must restore the same private designations.
 	s.memory = open()
 	checkExcluded()
@@ -162,6 +200,15 @@ func TestTrainingMaterials(t *testing.T) {
 	}
 	publish(strings.Repeat("b", 40))
 	second := pin
+	// Supersede a granting registry between acceptance and rebinding.
+	// Access stays fenced until the next installation, but A must survive.
+	install(replace)
+	if in, err := a.input("evaluator"); !errors.Is(err, errInstructionPermission) || in != (trainingInput{}) {
+		t.Fatal("superseded installation released evaluator input", err)
+	}
+	if a.ctx.Err() != nil || s.lessonMaterials != a {
+		t.Fatal("superseded installation retired lesson A", context.Cause(a.ctx))
+	}
 	reload()
 	checkExcluded()
 	// Enumerate every private path, but permit blob reads only for ordinary material.
@@ -196,11 +243,20 @@ func TestTrainingMaterials(t *testing.T) {
 	expectLoad()
 	refuse(errInstructionRead)
 	check(b, second, "common.md", "guidance.md", "instructor.md", "rubric.md", "RevisionBravo")
-	src.InstructionTargets = src.InstructionTargets[:len(src.InstructionTargets)-1]
-	reload()
+	targets := src.InstructionTargets
+	src.InstructionTargets = targets[:len(targets)-1]
+	// A later grant cannot erase an already witnessed revocation.
+	install(func() {
+		src.InstructionTargets = targets
+		replace()
+	})
 	checkExcluded()
 	if !errors.Is(context.Cause(b.ctx), errInstructionPermission) {
 		t.Fatal("rubric revocation did not cancel late assessment")
+	}
+	reload()
+	if _, err := b.input("evaluator"); !errors.Is(err, errInstructionPermission) {
+		t.Fatal("restoring the rubric revived the canceled lesson")
 	}
 	src.AllowInstructions = false
 	reload()
