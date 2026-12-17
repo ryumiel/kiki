@@ -162,7 +162,7 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 		initialWrite := action.memory.change != nil && !c.followup && !c.rioResult && !c.clockResult
 		resumeEdit := c.memoryFollowup && action.memory.editTarget != ""
 		c.memoryOffered = memoryOffers(&definition, c.memoryFollowup, action.memoryEnabled && action.memory.scope.valid(),
-			initialWrite || resumeEdit, action.memory.scope.activity == "" && !action.memory.lookup.registry.DisableMaintenance, action.memory.intent)
+			initialWrite || resumeEdit, action.memory.scope.activity == "" && action.memory.lookup.MaintenanceEnabled(), action.memory.intent)
 		if action.saveSequence != 0 && c.memoryFollowup && action.memory.scope.valid() {
 			// Restore only an originally offered, still eligible read. Do not
 			// reopen application actions or any Memory tool on this continuation.
@@ -646,10 +646,10 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	// versions after those writes and before dispatching the tool result.
 	exhausted := false
 	if a.memory != nil && a.rioResult != nil {
-		if !a.memory.lookup.verifyReply(a.memory.ctx, a.rioResult.output) || !a.memory.scope.valid() {
+		if !a.memory.verifyReply(a.memory.ctx, a.rioResult.output) || !a.memory.scope.valid() {
 			return context.Canceled
 		}
-		if a.memoryEnabled && (!a.memory.lookup.available() || a.memory.editTarget != "" && a.memory.lookup.editBlocked) {
+		if a.memoryEnabled && (!a.memory.lookup.Available() || a.memory.editTarget != "" && a.memory.lookup.EditBlocked()) {
 			exhausted = true
 			a.memoryEnabled = false
 			create.readFollowup = false

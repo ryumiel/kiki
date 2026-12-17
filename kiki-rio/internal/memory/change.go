@@ -1,4 +1,4 @@
-package voice
+package memory
 
 import (
 	"bytes"
@@ -13,46 +13,56 @@ import (
 	"runtime"
 	"strings"
 	"unicode/utf8"
-
-	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 )
 
 // The event is chosen by Rio before the conversational model sees its tools.
 // A provider call ID may change on replay and is never an idempotency key.
-type memoryJob struct {
+type Job struct {
 	noCandidate                      bool
 	textDigest, syncReceipt          string
 	dispatched                       string
-	source                           *memorySource
+	source                           *Source
 	id, base, generation, repository string
-	lookup                           *memoryLookup
-	targets                          *[]memoryHit
+	lookup                           *Lookup
+	targets                          []Hit
 }
 
-func memoryDigest(parts ...string) string {
+// ID is the stable event identifier used by the caller to correlate a receipt.
+func (j *Job) ID() string { return j.id }
+
+func Digest(parts ...string) string {
 	raw, _ := json.Marshal(parts)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
 
-func (m *memoryLookup) changeJob(operation, utterance string) *memoryJob {
+func (m *Lookup) ChangeJob(operation, utterance string) *Job {
 	if m == nil || operation == "" || utterance == "" {
 		return nil
 	}
 	for _, s := range m.sources {
-		if !s.maintainable() || !s.writeBound() || insideFeedback(s.Root) {
+		if !s.Maintainable() || !s.writeBound() || insideFeedback(s.Root) {
 			continue
 		}
 		ref, ok := m.refs[s]
-		if !ok || ref.repository == "" || !ref.valid() {
+		if !ok || ref.repository == "" || !ref.Valid() {
 			continue
 		}
-		return &memoryJob{source: s, id: memoryDigest("explicit-memory", operation, utterance), base: ref.revision, generation: ref.generation, repository: ref.repository, lookup: m}
+		return &Job{source: s, id: Digest("explicit-memory", operation, utterance), base: ref.revision, generation: ref.generation, repository: ref.repository, lookup: m}
 	}
 	return nil
 }
 
-type memoryEdit struct {
+// SetTargets binds the immutable citations retained by the caller. The
+// selected passage still has to match this job's generation and base.
+func (j *Job) SetTargets(hits []Hit) { j.targets = hits }
+
+// OwnsTarget identifies citations from the Primary admitted for this job.
+func (j *Job) OwnsTarget(h Hit) bool {
+	return j != nil && h.source == j.source && h.Target != ""
+}
+
+type Edit struct {
 	Category      string `json:"category,omitempty"`
 	SyncAfterSave bool   `json:"sync_after_save,omitempty"`
 	Action        string `json:"action"`
@@ -62,54 +72,45 @@ type memoryEdit struct {
 	Text          string `json:"text"`
 }
 
-func parseMemoryEdit(raw string) (memoryEdit, bool) {
-	var e memoryEdit
-	if len(raw) > 16384 || !utf8.ValidString(raw) || !sources.Decode([]byte(raw), &e) || e.Target != "" && e.Heading != "" || strings.ContainsAny(e.Original+e.Text+e.Target+e.Heading, "\x00�") {
-		return e, false
+// Valid checks the semantics shared by all callers after decoding.
+func (e Edit) Valid() bool {
+	if e.Target != "" && e.Heading != "" || strings.ContainsAny(e.Original+e.Text+e.Target+e.Heading, "\x00�") {
+		return false
 	}
-	// A JSON null silently becomes the Go zero value. It is neither an
-	// omitted option nor an explicit boolean or category.
-	var options map[string]json.RawMessage
-	if json.Unmarshal([]byte(raw), &options) != nil || string(options["sync_after_save"]) == "null" {
-		return e, false
-	}
-	if _, present := options["category"]; present && e.Category != "feedback" {
-		return e, false
-	}
-	if e.Action != "add" && (e.Category != "" || e.SyncAfterSave) {
-		return e, false
+	if e.Category != "" && e.Category != "feedback" || e.Action != "add" && (e.Category != "" || e.SyncAfterSave) {
+		return false
 	}
 	old, newText := strings.TrimSpace(e.Original), strings.TrimSpace(e.Text)
 	switch e.Action {
 	case "add":
-		return e, e.Original == "" && newText != "" && e.Target == "" && e.Heading == ""
+		return e.Original == "" && newText != "" && e.Target == "" && e.Heading == ""
 	case "correct":
-		return e, old != "" && newText != "" && e.Original != e.Text
+		return old != "" && newText != "" && e.Original != e.Text
 	case "forget":
-		return e, old != "" && e.Text == ""
+		return old != "" && e.Text == ""
 	}
-	return e, false
+	return false
 }
 
 const feedbackHeader = "---\ncategory: feedback\n---\n\n"
 
-type memoryPatch struct {
+type Patch struct {
 	path, mode string
 	data       []byte
 }
 
 // A citation is a selector, never authority. Unknown or stale IDs must not
 // fall back to a different match for the same words.
-func (j *memoryJob) passage(e memoryEdit, search func(string) object, read func(string) ([]byte, string, error)) (memoryHit, error) {
+func (j *Job) passage(e Edit, search func(Query) object, read func(string) ([]byte, string, error)) (Hit, error) {
 	if e.Target != "" {
 		if j.targets != nil {
-			for _, h := range *j.targets {
+			for _, h := range j.targets {
 				if h.Target == e.Target && h.source == j.source && h.Generation == j.source.generation && h.Version == j.base {
 					return h, nil
 				}
 			}
 		}
-		return memoryHit{}, errMemory
+		return Hit{}, errMemory
 	}
 	// Without a citation, use the ordinary bounded Primary lookup. A
 	// partial list alone cannot establish that only one passage fits.
@@ -118,13 +119,12 @@ func (j *memoryJob) passage(e memoryEdit, search func(string) object, read func(
 		// Search compares trimmed lines. Verify the full literal below.
 		query = strings.TrimSpace(query)
 	}
-	args, _ := json.Marshal(object{"source": j.source.ID, "query": query})
-	result := search(string(args))
+	result := search(Query{Operation: SearchDocuments, Source: j.source.ID, Text: query})
 	if result["partial"] == true {
-		return memoryHit{}, errMemory
+		return Hit{}, errMemory
 	}
-	hits, _ := result["matches"].([]memoryHit)
-	var selected memoryHit
+	hits, _ := result["matches"].([]Hit)
+	var selected Hit
 	span := strings.Count(e.Original, "\n")
 	var path string
 	var lines [][]byte
@@ -138,7 +138,7 @@ func (j *memoryJob) passage(e memoryEdit, search func(string) object, read func(
 			if h.Path != path {
 				data, version, err := read(h.Path)
 				if err != nil || version != h.Version {
-					return memoryHit{}, errMemory
+					return Hit{}, errMemory
 				}
 				path, lines = h.Path, bytes.Split(data, []byte("\n"))
 			}
@@ -148,28 +148,28 @@ func (j *memoryJob) passage(e memoryEdit, search func(string) object, read func(
 			}
 		}
 		if selected.source != nil {
-			return memoryHit{}, errMemory
+			return Hit{}, errMemory
 		}
 		selected = h
 	}
 	if selected.source != j.source || selected.Version != j.base {
-		return memoryHit{}, errMemory
+		return Hit{}, errMemory
 	}
 	return selected, nil
 }
 
-func (j *memoryJob) patch(ctx context.Context, e memoryEdit) (memoryPatch, error) {
+func (j *Job) patch(ctx context.Context, e Edit) (Patch, error) {
 	s := j.source
-	var p memoryPatch
+	var p Patch
 	if e.Action == "add" {
 		if e.Category == "feedback" {
 			e.Text = feedbackHeader + e.Text
 		}
-		p = memoryPatch{"memories/" + j.id + ".md", "100644", []byte(e.Text + "\n")}
+		p = Patch{"memories/" + j.id + ".md", "100644", []byte(e.Text + "\n")}
 		if j.base != "" {
 			entry, err := s.git(ctx, 32768, "ls-tree", "-z", j.base, "--", p.path)
 			if err != nil || len(entry) != 0 {
-				return memoryPatch{}, errMemory
+				return Patch{}, errMemory
 			}
 		}
 		return p, nil
@@ -177,9 +177,9 @@ func (j *memoryJob) patch(ctx context.Context, e memoryEdit) (memoryPatch, error
 	if j.base == "" {
 		return p, errMemory
 	}
-	search := func(args string) object {
-		result := j.lookup.call(ctx, "memory_search", args)
-		if !j.lookup.verifyReply(ctx, result) {
+	search := func(q Query) object {
+		result := j.lookup.Read(ctx, q)
+		if !j.lookup.VerifyReply(ctx, result, nil) {
 			return object{"partial": true}
 		}
 		return result
@@ -197,8 +197,8 @@ func (j *memoryJob) patch(ctx context.Context, e memoryEdit) (memoryPatch, error
 	return j.editPassage(e, search, read, mode)
 }
 
-func (j *memoryJob) editPassage(e memoryEdit, search func(string) object, read func(string) ([]byte, string, error), mode func(string) (string, error)) (memoryPatch, error) {
-	var p memoryPatch
+func (j *Job) editPassage(e Edit, search func(Query) object, read func(string) ([]byte, string, error), mode func(string) (string, error)) (Patch, error) {
+	var p Patch
 	h, err := j.passage(e, search, read)
 	if err != nil {
 		return p, err
@@ -227,10 +227,10 @@ func (j *memoryJob) editPassage(e memoryEdit, search func(string) object, read f
 	if e.Action == "forget" && len(bytes.TrimSpace(bytes.TrimPrefix(data, []byte(feedbackHeader)))) == 0 {
 		data = nil
 	}
-	return memoryPatch{h.Path, fileMode, data}, nil
+	return Patch{h.Path, fileMode, data}, nil
 }
 
-func (j *memoryJob) live(ctx context.Context) bool {
+func (j *Job) live(ctx context.Context) bool {
 	s := j.source
 	gen, ok := s.recoveryGeneration()
 	return ok && gen == j.generation && s.writeBound() && !insideFeedback(s.Root) &&
@@ -238,7 +238,7 @@ func (j *memoryJob) live(ctx context.Context) bool {
 }
 
 // An empty tip means Git also confirmed the branch is absent by direct lookup.
-func (s *memorySource) localTip(ctx context.Context) (string, error) {
+func (s *Source) localTip(ctx context.Context) (string, error) {
 	// for-each-ref also matches descendants. The exact ref sorts first
 	// when present, and a descendant alone does not establish this branch.
 	ref := "refs/heads/" + s.Branch
@@ -265,7 +265,7 @@ func (s *memorySource) localTip(ctx context.Context) (string, error) {
 
 // A Git path need not exist in the working tree. Check its nearest existing
 // ancestor, without following a working-tree link into a private store.
-func (s *memorySource) changePath(path string) bool {
+func (s *Source) changePath(path string) bool {
 	if !s.permits(path) || insideFeedback(s.Root) {
 		return false
 	}
@@ -287,8 +287,8 @@ var errDocumentProtection = errors.New("Rio cannot safely preserve file permissi
 
 // Secondary changes target working files. A Git reference continues to
 // serve its committed tree until the operator commits the working change.
-func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op, path, expected string, in io.Reader) error {
-	if op != "create" && op != "edit" && op != "delete" || !s.writable(false) || s.Kind == "primary" || s.Activity != "" || !s.permits(path) || !r.current() {
+func (r *Registry) changeDocument(ctx context.Context, s *Source, op, path, expected string, in io.Reader) error {
+	if op != "create" && op != "edit" && op != "delete" || !s.writable(false) || s.Kind == "primary" || s.Activity != "" || !s.permits(path) || !r.IsCurrent() {
 		return errMemory
 	}
 	// A withdrawal can start and finish in a shared checkout while stdin
@@ -297,8 +297,8 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	if !ok {
 		return errMemory
 	}
-	ref := memoryReference{source: s, generation: gen}
-	initial, cancel := context.WithTimeout(ctx, generationTimeout)
+	ref := Reference{source: s, generation: gen}
+	initial, cancel := context.WithTimeout(ctx, operationTimeout)
 	baseRevision, err := s.workingRevision(initial)
 	expired := initial.Err() != nil
 	cancel()
@@ -324,14 +324,14 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	var protection string
 	checkErr := errMemory
 	stillAllowed := func(ctx context.Context) bool {
-		return ctx.Err() == nil && s.rootBound() && ref.valid() && !insideFeedback(parent) && r.current()
+		return ctx.Err() == nil && s.rootBound() && ref.Valid() && !insideFeedback(parent) && r.IsCurrent()
 	}
 	check := func() bool {
 		w, err := s.withdrawalState()
 		if err != nil || !s.writable(false) || !stillAllowed(ctx) {
 			return false
 		}
-		access, cancel := context.WithTimeout(ctx, generationTimeout)
+		access, cancel := context.WithTimeout(ctx, operationTimeout)
 		defer cancel()
 		if w.Original != "" {
 			if path == w.Path || runtime.GOOS == "windows" && strings.EqualFold(path, w.Path) {
@@ -398,7 +398,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	if err != nil || len(data) > r.Limits.Scan || !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 || !check() {
 		return checkErr
 	}
-	temp := ".rio-" + newConversationID()
+	temp := ".rio-" + newID()
 	f, err := root.OpenFile(temp, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
 	if err != nil {
 		return err
@@ -446,7 +446,7 @@ func (r *memoryRegistry) changeDocument(ctx context.Context, s *memorySource, op
 	})
 }
 
-func (s *memorySource) commitDocument(ctx context.Context, publish func() error) error {
+func (s *Source) commitDocument(ctx context.Context, publish func() error) error {
 	if s.Kind == "primary" || s.Activity != "" || !s.writable(false) || !s.rootBound() {
 		return errMemory
 	}
@@ -462,7 +462,7 @@ func (s *memorySource) commitDocument(ctx context.Context, publish func() error)
 
 // File changes land in the checkout, so HEAD must still name the ref
 // whose tip was verified. A detached HEAD at the same commit is insufficient.
-func (s *memorySource) workingRevision(ctx context.Context) (string, error) {
+func (s *Source) workingRevision(ctx context.Context) (string, error) {
 	rev, err := s.revision(ctx)
 	if err != nil {
 		return "", err
@@ -474,7 +474,7 @@ func (s *memorySource) workingRevision(ctx context.Context) (string, error) {
 	return rev, nil
 }
 
-func (s *memorySource) checkChange(ctx context.Context, base string, fileOK func() bool) bool {
+func (s *Source) checkChange(ctx context.Context, base string, fileOK func() bool) bool {
 	if !fileOK() {
 		return false
 	}

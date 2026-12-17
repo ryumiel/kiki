@@ -1,6 +1,6 @@
 //go:build unix && !darwin && !linux
 
-package voice
+package memory
 
 import "os"
 

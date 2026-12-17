@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
 
 func boundReceiptReplies(replies []object) bool {
@@ -81,8 +81,8 @@ func TestFeedbackFormDuringBoundReceipt(t *testing.T) {
 	// returns unavailable without invoking Git.
 	key := newConversationID()
 	store := openFeedbackTest(t, filepath.Join(s.config.feedbackDir, hex.EncodeToString(s.feedbackHost[:])))
-	job := &memoryJob{textDigest: memoryDigest("report"), source: &memorySource{SourceRef: &sources.SourceRef{Branch: "main"}}}
-	if _, err := store.primaryBinding(key, job); err != nil {
+	binding := memory.Digest("report") + memory.Digest("", "main")
+	if _, err := store.primaryBinding(key, binding); err != nil {
 		t.Fatal(err)
 	}
 	store.close()

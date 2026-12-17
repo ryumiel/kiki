@@ -8,11 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 )
 
 type instructionReplay struct {
-	source      chan *memorySource
+	source      chan *memory.Source
 	observation chan worldmodel.Projection
 }
 
@@ -30,9 +31,9 @@ func TestInstructionsWorldRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("KIKI_DCS_INSTRUCTION_REFS", string(raw))
-	replayWorld(t, worldFeature, &instructionReplay{source: make(chan *memorySource, 1), observation: make(chan worldmodel.Projection, 1)})
+	replayWorld(t, worldFeature, &instructionReplay{source: make(chan *memory.Source, 1), observation: make(chan worldmodel.Projection, 1)})
 }
-func (r *instructionReplay) loaded(registry *memoryRegistry) { r.source <- registry.Sources[0] }
+func (r *instructionReplay) loaded(registry *memory.Registry) { r.source <- registry.Sources[0] }
 func (r *instructionReplay) start(t *testing.T, p peer, initial, pub object) {
 	if pub["activity_definition"].(object)["instruction_refs"] == nil {
 		t.Fatal("Integration omitted required reference")
@@ -44,7 +45,7 @@ func (r *instructionReplay) start(t *testing.T, p peer, initial, pub object) {
 	s := <-r.source
 	memoryWrite(t, filepath.Join(s.Root, "guide.md"), "successor-marker")
 	memoryGit(t, s.Root, "commit", "-qam", "successor")
-	if !s.adopt(memoryGit(t, s.Root, "rev-parse", "HEAD")) {
+	if !s.FixtureAdopt(memoryGit(t, s.Root, "rev-parse", "HEAD")) {
 		t.Fatal("baseline advance failed")
 	}
 }

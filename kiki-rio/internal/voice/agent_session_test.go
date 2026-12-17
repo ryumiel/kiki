@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
 
 func conflictingAgentConfig(t *testing.T, h *agentHarness) string {
@@ -31,17 +33,17 @@ func conflictingAgentConfig(t *testing.T, h *agentHarness) string {
 func TestAgentGitIsolation(t *testing.T) {
 	h := newAgent(t)
 	other := conflictingAgentConfig(t, h)
-	ctx := context.WithValue(t.Context(), fixtureOriginKey{}, h.remote)
+	ctx := context.WithValue(t.Context(), memory.FixtureOriginKey{}, h.remote)
 	r, err := loadMemory(ctx, os.Getenv("KIKI_RIO_MEMORY_SOURCES"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := r.Sources[0]
-	if dest, err := s.destination(ctx); err != nil || dest != h.remote {
+	if dest, err := s.FixtureDestination(ctx); err != nil || dest != h.remote {
 		t.Fatalf("fixture destination changed: %q %v", dest, err)
 	}
 	j := admittedJob(t, r, "isolated")
-	if got := j.apply(ctx, addNote); got != changeCommitted || memoryGit(t, h.remote, "rev-list", "--count", "main") != "1" {
+	if got := applyFixture(j, ctx, addNote); got != memory.Committed || memoryGit(t, h.remote, "rev-list", "--count", "main") != "1" {
 		t.Fatal(got)
 	}
 	requestSync(t, r, "push", "pushed")
@@ -49,7 +51,7 @@ func TestAgentGitIsolation(t *testing.T) {
 		t.Fatal(got)
 	}
 	memoryGit(t, s.Root, "remote", "set-url", "origin", other)
-	if _, err := s.destination(ctx); err == nil {
+	if _, err := s.FixtureDestination(ctx); err == nil {
 		t.Fatal("accepted a different origin")
 	}
 }
@@ -112,7 +114,7 @@ func TestAgentIdleAndBudget(t *testing.T) {
 			t.Fatal("early idle")
 		default:
 		}
-		cfg.observeVoiceStep(false, true, changeCommitted)
+		cfg.observeVoiceStep(false, true, memory.Committed)
 		if err := <-done; err != nil || !s.snapshot().SyncPending {
 			t.Fatal(err)
 		}
@@ -125,8 +127,8 @@ func TestAgentGeneralMemory(t *testing.T) {
 	r := g.primary(base)
 	root := r.Sources[0].Root
 	h := agentWithPaths(t, root, t.TempDir(), t.TempDir())
-	g.expect(root, 3, "commit\n", "cat-file", "-t", base)
-	ref := primaryReference(r.snapshot(t.Context(), ""))
+	g.Expect(root, 3, "commit\n", "cat-file", "-t", base)
+	ref := memory.PrimaryReference(r.Snapshot(t.Context(), ""))
 	s := &agentSession{frames: make(chan object, 64), changed: make(chan struct{}, 1)}
 	s.state.Store(&agentState{Busy: true})
 	release := make(chan struct{})
@@ -187,14 +189,14 @@ func TestAgentGeneralMemory(t *testing.T) {
 	if !s.snapshot().Busy {
 		t.Fatal("premature idle")
 	}
-	g.check()
+	g.Check()
 	g.observationCommit(ref, observation{Topic: "home", Quote: quote, Status: "new"}, gitDocument{observationPath, strings.Repeat("2", 40), "- My home is Seoul\n"}, nextPin, gitDocument{"guide.md", strings.Repeat("1", 40), initialGuide})
 	close(release)
-	if err := s.idle(t.Context()); err != nil || s.snapshot().Maintenance != changeCommitted {
+	if err := s.idle(t.Context()); err != nil || s.snapshot().Maintenance != memory.Committed {
 		t.Fatal(err, s.snapshot())
 	}
-	g.check()
-	if ref.source.baseline.Load().commit != nextPin {
+	g.Check()
+	if ref.Source().Baseline() != nextPin {
 		t.Fatal("maintenance result did not advance the agent's primary")
 	}
 	s.mu.Lock()

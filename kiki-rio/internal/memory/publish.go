@@ -1,4 +1,4 @@
-package voice
+package memory
 
 import (
 	"context"
@@ -9,15 +9,14 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 	bolt "go.etcd.io/bbolt"
 )
 
 const (
-	changeHeld      = "held"
-	changePending   = "pending"
-	changeCommitted = "committed_local"
-	changeClarify   = "clarify"
+	Held      = "held"
+	Pending   = "pending"
+	Committed = "committed_local"
+	Clarify   = "clarify"
 )
 
 // Journal the proposal and receipt metadata. Git holds the actual bytes. The same
@@ -50,7 +49,7 @@ func (c memoryCandidate) save(db *bolt.DB) error {
 			return err
 		}
 		// Protect the receipt and dispatch state as well as the proposal.
-		record := append([]byte(memoryDigest(string(raw))), raw...)
+		record := append([]byte(Digest(string(raw))), raw...)
 		if err = b.Put([]byte(c.Job), record); err != nil {
 			return err
 		}
@@ -72,7 +71,7 @@ func readCandidate(db *bolt.DB, id string) (c memoryCandidate, err error) {
 			return nil
 		}
 		record := b.Get([]byte(id))
-		if len(record) <= 64 || string(record[:64]) != memoryDigest(string(record[64:])) || json.Unmarshal(record[64:], &c) != nil || c.Job != id || c.Commit == "" || c.Proposal != c.identity() {
+		if len(record) <= 64 || string(record[:64]) != Digest(string(record[64:])) || json.Unmarshal(record[64:], &c) != nil || c.Job != id || c.Commit == "" || c.Proposal != c.identity() {
 			return errMemory
 		}
 		return nil
@@ -81,20 +80,20 @@ func readCandidate(db *bolt.DB, id string) (c memoryCandidate, err error) {
 }
 
 func (c memoryCandidate) identity() string {
-	id := memoryDigest(c.Job, c.Repository, c.Grant, c.Branch, c.Base, c.Generation, c.Evidence, c.Path, c.Blob)
+	id := Digest(c.Job, c.Repository, c.Grant, c.Branch, c.Base, c.Generation, c.Evidence, c.Path, c.Blob)
 	for _, file := range c.Extra {
-		id = memoryDigest(id, file.Path, file.Blob)
+		id = Digest(id, file.Path, file.Blob)
 	}
 	if c.Parent != "" {
-		id = memoryDigest(id, c.Parent)
+		id = Digest(id, c.Parent)
 	}
 	if c.Maintenance {
-		return memoryDigest("maintenance", id)
+		return Digest("maintenance", id)
 	}
 	return id
 }
 
-func (s *memorySource) destination(ctx context.Context) (string, error) {
+func (s *Source) destination(ctx context.Context) (string, error) {
 	var dest string
 	for _, args := range [][]string{{"remote", "get-url", "--all", "origin"}, {"remote", "get-url", "--push", "--all", "origin"}} {
 		b, err := s.git(ctx, 8192, args...)
@@ -110,11 +109,11 @@ func (s *memorySource) destination(ctx context.Context) (string, error) {
 	return dest, nil
 }
 
-func (s *memorySource) repositoryKey(dest string) string {
-	return memoryDigest(s.configuredRoot, s.Root, s.common, s.ID, dest)
+func (s *Source) repositoryKey(dest string) string {
+	return Digest(s.configuredRoot, s.Root, s.common, s.ID, dest)
 }
 
-func (c *memoryCandidate) build(ctx context.Context, s *memorySource, p memoryPatch, extra ...memoryPatch) error {
+func (c *memoryCandidate) build(ctx context.Context, s *Source, p Patch, extra ...Patch) error {
 	dir, err := os.MkdirTemp(s.common, "rio-index-")
 	if err != nil {
 		return errMemory
@@ -164,34 +163,36 @@ func (c *memoryCandidate) build(ctx context.Context, s *memorySource, p memoryPa
 	return err
 }
 
-// executeChange keeps the local receipt even if the requested transfer fails.
-// Only the worker that actually committed may initiate that transfer. A replay
-// can reconcile the receipt, but needs a fresh explicit request to retry sync.
-func (j memoryJob) executeChange(ctx context.Context, raw string) object {
-	return j.executeAttempt(ctx, raw)
+type ChangeResult struct {
+	Status     string
+	SyncStatus string
 }
 
-func (j *memoryJob) executeAttempt(ctx context.Context, raw string) object {
-	e, ok := parseMemoryEdit(raw)
-	if !ok {
-		return object{"status": changeClarify}
+// Save keeps the local receipt even if the requested transfer fails.
+// Only the worker that actually committed may initiate that transfer.
+func (j *Job) Save(ctx context.Context, e Edit) ChangeResult {
+	if !e.Valid() {
+		return ChangeResult{Status: Clarify}
 	}
 	j.dispatched = ""
 	if j.textDigest != "" && e.SyncAfterSave {
 		j.syncReceipt = "unknown"
 	}
 	status := j.applyEdit(ctx, e)
-	result := object{"status": status}
+	result := ChangeResult{Status: status}
 	if e.SyncAfterSave {
-		result["sync_status"] = "skipped"
-		if status == changeCommitted && j.dispatched != "" {
-			result["sync_status"] = j.syncDirection(ctx, "sync", j.dispatched)
+		result.SyncStatus = "skipped"
+		if status == Committed && j.dispatched != "" {
+			result.SyncStatus = j.syncDirection(ctx, "sync", j.dispatched)
+		}
+		if j.textDigest != "" && status == Committed {
+			j.source.primary.observe("sync-returned")
 		}
 	}
 	return result
 }
 
-func (j *memoryJob) applyEdit(ctx context.Context, e memoryEdit) string {
+func (j *Job) applyEdit(ctx context.Context, e Edit) string {
 	s := j.source
 	db, err := s.lockRecovery()
 	if err != nil {
@@ -200,18 +201,18 @@ func (j *memoryJob) applyEdit(ctx context.Context, e memoryEdit) string {
 		if err != bolt.ErrTimeout {
 			j.noCandidate = false
 		}
-		return changeHeld
+		return Held
 	}
 	defer db.Close()
 	if !j.live(ctx) {
-		return changeHeld
+		return Held
 	}
 	if s.repositoryKey("") != j.repository {
-		return changeHeld
+		return Held
 	}
-	evidence := memoryDigest(j.id, e.Action, e.Original, e.Text, e.Target, e.Heading)
+	evidence := Digest(j.id, e.Action, e.Original, e.Text, e.Target, e.Heading)
 	if e.Category != "" || e.SyncAfterSave {
-		evidence = memoryDigest(evidence, e.Category, strconv.FormatBool(e.SyncAfterSave))
+		evidence = Digest(evidence, e.Category, strconv.FormatBool(e.SyncAfterSave))
 	}
 	c, err := readCandidate(db, j.id)
 	if err != nil || c.Job != "" {
@@ -220,44 +221,44 @@ func (j *memoryJob) applyEdit(ctx context.Context, e memoryEdit) string {
 		j.noCandidate = false
 	}
 	if err != nil {
-		return changeHeld
+		return Held
 	}
 	if c.Job != "" {
 		if c.Evidence != evidence || c.Repository != j.repository || c.Base != j.base || c.Generation != j.generation || c.Branch != s.Branch {
-			return changeHeld
+			return Held
 		}
 		return c.commitLocalRetry(ctx, s, db, e.Action == "add")
 	}
 	base, err := s.localTip(ctx)
 	if err != nil || base != j.base || e.Action != "add" && !s.unblocked() {
-		return changeHeld
+		return Held
 	}
 	p, err := j.patch(ctx, e)
 	if err != nil {
-		return changeClarify
+		return Clarify
 	}
 	return j.stage(ctx, db, evidence, p, e.Action != "add", false)
 }
 
-func (j *memoryJob) stage(ctx context.Context, db *bolt.DB, evidence string, p memoryPatch, withdraw, maintenance bool, extra ...memoryPatch) string {
+func (j *Job) stage(ctx context.Context, db *bolt.DB, evidence string, p Patch, withdraw, maintenance bool, extra ...Patch) string {
 	s, base := j.source, j.base
 	if !s.changePath(p.path) || !j.live(ctx) {
-		return changeHeld
+		return Held
 	}
 	c := memoryCandidate{TextDigest: j.textDigest, SyncStatus: j.syncReceipt, Maintenance: maintenance, active: maintenance, Job: j.id, Grant: s.writeGrant(), Evidence: evidence, Repository: j.repository, Branch: s.Branch, Base: base, Generation: j.generation}
 	if c.Grant == "" {
-		return changeHeld
+		return Held
 	}
 	if !s.unblocked() {
 		// A committed correction can still be suppressing an old alias.
 		// Only independent notes may advance past that commit.
 		w, err := s.pending()
 		if err != nil || withdraw || w.Path == p.path || s.withdrawalCommit(ctx, db, w, base) == nil {
-			return changeHeld
+			return Held
 		}
 		for _, file := range extra {
 			if file.path == w.Path {
-				return changeHeld
+				return Held
 			}
 		}
 	}
@@ -266,16 +267,16 @@ func (j *memoryJob) stage(ctx context.Context, db *bolt.DB, evidence string, p m
 	}
 	for _, file := range extra {
 		if !maintenance || !s.changePath(file.path) {
-			return changeHeld
+			return Held
 		}
 	}
 	if c.build(ctx, s, p, extra...) != nil || !j.live(ctx) {
-		return changeHeld
+		return Held
 	}
 	if withdraw {
 		original, err := s.git(ctx, 128, "rev-parse", "--verify", base+":"+p.path)
 		if err != nil {
-			return changeHeld
+			return Held
 		}
 		c.Withdrawal = &primaryWithdrawal{s.Branch, base, p.path, strings.TrimSpace(string(original)), c.Blob}
 	}
@@ -283,7 +284,7 @@ func (j *memoryJob) stage(ctx context.Context, db *bolt.DB, evidence string, p m
 	// finishes the same transition if interrupted on either side of it.
 	j.noCandidate = false
 	if !maintenance && !c.pin(ctx, s) || c.save(db) != nil || syncPrimaryDirectory(s.common) != nil {
-		return changeHeld
+		return Held
 	}
 	s.primary.observe("journaled")
 	status := c.commitLocal(ctx, s, db)
@@ -306,7 +307,7 @@ func (c *memoryCandidate) expire(db *bolt.DB) {
 	_ = c.save(db)
 }
 
-func (c *memoryCandidate) authorized(ctx context.Context, s *memorySource, dest string) bool {
+func (c *memoryCandidate) authorized(ctx context.Context, s *Source, dest string) bool {
 	if c.Repository != s.repositoryKey(dest) {
 		return false
 	}
@@ -320,7 +321,7 @@ func (c *memoryCandidate) authorized(ctx context.Context, s *memorySource, dest 
 
 // Reconciliation consumes local evidence only. An old origin can change
 // after the exact attempted commit has reached this registered checkout.
-func (c *memoryCandidate) authorizedCheckout(ctx context.Context, s *memorySource) bool {
+func (c *memoryCandidate) authorizedCheckout(ctx context.Context, s *Source) bool {
 	for _, file := range c.Extra {
 		if !s.changePath(file.Path) {
 			return false
@@ -329,7 +330,7 @@ func (c *memoryCandidate) authorizedCheckout(ctx context.Context, s *memorySourc
 	if c.Branch != s.Branch || c.Path != "" && !s.changePath(c.Path) || !s.rootBound() || ctx.Err() != nil {
 		return false
 	}
-	j := memoryJob{source: s, generation: c.Generation}
+	j := Job{source: s, generation: c.Generation}
 	if c.Withdrawal != nil && !s.unblocked() {
 		w, e := s.pending()
 		gen, ok := s.storeGeneration()
@@ -338,7 +339,7 @@ func (c *memoryCandidate) authorizedCheckout(ctx context.Context, s *memorySourc
 	return j.live(ctx)
 }
 
-func (c *memoryCandidate) writable(ctx context.Context, s *memorySource, dest string) bool {
+func (c *memoryCandidate) writable(ctx context.Context, s *Source, dest string) bool {
 	if c.Maintenance && (!c.active || s.registry.DisableMaintenance) {
 		return false
 	}
@@ -364,7 +365,7 @@ func (c *memoryCandidate) writable(ctx context.Context, s *memorySource, dest st
 
 // Observe the exact live ref. Fetch history only to prove ancestry, without
 // updating the checkout, tracking branches or FETCH_HEAD.
-func (c *memoryCandidate) remote(ctx context.Context, s *memorySource, dest string) (string, error) {
+func (c *memoryCandidate) remote(ctx context.Context, s *Source, dest string) (string, error) {
 	ref := "refs/heads/" + c.Branch
 	out, err := c.transport(ctx, s, dest, 1024, "ls-remote", "--refs", "--", dest, ref)
 	if err != nil || len(out) == 0 {
@@ -377,17 +378,17 @@ func (c *memoryCandidate) remote(ctx context.Context, s *memorySource, dest stri
 	return oid, nil
 }
 
-func (c memoryCandidate) finishWithdrawal(ctx context.Context, s *memorySource, db *bolt.DB, head string) string {
+func (c memoryCandidate) finishWithdrawal(ctx context.Context, s *Source, db *bolt.DB, head string) string {
 	if s.reconcileLocked(ctx, *c.Withdrawal, head) != nil {
 		return "committed_reconciliation_pending"
 	}
 	_ = db.Update(func(tx *bolt.Tx) error { return tx.Bucket([]byte("pending-publications")).Delete([]byte(c.Job)) })
-	return changeCommitted
+	return Committed
 }
 
 // A lost receipt can be recovered from the exact attempted commit in
 // local history. A matching edit or a remote tip alone is insufficient.
-func (s *memorySource) withdrawalCommit(ctx context.Context, db *bolt.DB, w primaryWithdrawal, rev string) *memoryCandidate {
+func (s *Source) withdrawalCommit(ctx context.Context, db *bolt.DB, w primaryWithdrawal, rev string) *memoryCandidate {
 	if rev == "" || rev == w.Base {
 		return nil
 	}
@@ -410,7 +411,7 @@ func (s *memorySource) withdrawalCommit(ctx context.Context, db *bolt.DB, w prim
 	return nil
 }
 
-func (ref *memoryReference) reconcileSynced(ctx context.Context) {
+func (ref *Reference) reconcileSynced(ctx context.Context) {
 	s := ref.source
 	pending, err := s.pending()
 	if err != nil || ref.revision == "" || ref.revision == pending.Base || ctx.Err() != nil {
@@ -426,7 +427,7 @@ func (ref *memoryReference) reconcileSynced(ctx context.Context) {
 		return
 	}
 	c := s.withdrawalCommit(ctx, db, w, ref.revision)
-	if c != nil && c.finishWithdrawal(ctx, s, db, ref.revision) == changeCommitted {
+	if c != nil && c.finishWithdrawal(ctx, s, db, ref.revision) == Committed {
 		if gen, ok := s.recoveryGeneration(); ok {
 			ref.generation = gen
 		}
@@ -435,7 +436,7 @@ func (ref *memoryReference) reconcileSynced(ctx context.Context) {
 
 // A dedicated checkout has exactly one writer. Preserve any unexpected
 // local edit and leave unfinished operations for the operator.
-func (s *memorySource) cleanCheckout(ctx context.Context, base string) bool {
+func (s *Source) cleanCheckout(ctx context.Context, base string) bool {
 	for _, name := range []string{"MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START", "rebase-apply", "rebase-merge", "sequencer", "index.lock"} {
 		if _, err := os.Lstat(filepath.Join(s.common, name)); !os.IsNotExist(err) {
 			return false
@@ -455,7 +456,7 @@ func (s *memorySource) cleanCheckout(ctx context.Context, base string) bool {
 
 // Both a prepared single-parent commit and a fetched descendant use Git's
 // fast-forward checkout. Never reset the index or resolve a conflict.
-func (s *memorySource) advance(ctx context.Context, base, oid string, check func() bool) bool {
+func (s *Source) advance(ctx context.Context, base, oid string, check func() bool) bool {
 	s.primary.observe("dispatch")
 	if s.registry.Commit(ctx, func() error {
 		if !s.cleanCheckout(ctx, base) || !check() {
@@ -472,43 +473,43 @@ func (s *memorySource) advance(ctx context.Context, base, oid string, check func
 
 // Only new local jobs can advance the branch. Old remote journal entries
 // remain evidence and can never cause network activity during recovery.
-func (c *memoryCandidate) commitLocal(ctx context.Context, s *memorySource, db *bolt.DB) string {
+func (c *memoryCandidate) commitLocal(ctx context.Context, s *Source, db *bolt.DB) string {
 	return c.commitLocalRetry(ctx, s, db, false)
 }
 
-func (c *memoryCandidate) commitLocalRetry(ctx context.Context, s *memorySource, db *bolt.DB, retryAdd bool) string {
+func (c *memoryCandidate) commitLocalRetry(ctx context.Context, s *Source, db *bolt.DB, retryAdd bool) string {
 	if c.Repository != s.repositoryKey("") || !c.authorized(ctx, s, "") {
-		return changeHeld
+		return Held
 	}
 	tip, err := s.localTip(ctx)
 	if err != nil {
-		return changeHeld
+		return Held
 	}
 	if tip == c.Commit && retryAdd && c.Attempted && !c.Published && !c.Maintenance && c.Withdrawal == nil {
 		base := s.baseline.Load()
 		if c.Grant == "" || c.Grant != s.writeGrant() || base == nil || base.commit != c.Base && base.commit != c.Commit {
-			return changeHeld
+			return Held
 		}
 		if base.commit == c.Base && base.commit != c.Commit && !s.adopt(c.Commit) {
-			return changeHeld
+			return Held
 		}
 	}
 	if tip != c.Commit {
 		if c.Published || c.Maintenance && !c.active || tip != c.Base || c.Grant != s.writeGrant() || !s.cleanCheckout(ctx, c.Base) {
-			return changeHeld
+			return Held
 		}
 		if c.Withdrawal != nil && s.unblocked() {
 			w, err := s.withdrawLocked(ctx, c.Base, c.Path, c.Blob)
 			if err != nil || w != *c.Withdrawal {
-				return changeHeld
+				return Held
 			}
 		}
 		c.Attempted = true
 		if c.save(db) != nil {
-			return changeHeld
+			return Held
 		}
 		if !s.advance(ctx, c.Base, c.Commit, func() bool { return c.writable(ctx, s, "") }) {
-			return changeHeld
+			return Held
 		}
 		s.adopt(c.Commit)
 		c.started = true
@@ -516,7 +517,7 @@ func (c *memoryCandidate) commitLocalRetry(ctx context.Context, s *memorySource,
 	}
 	c.Published = true
 	if c.save(db) != nil {
-		return changePending
+		return Pending
 	}
 	if !c.Maintenance {
 		_, _ = s.git(ctx, 128, "update-ref", "--no-deref", "-d", "refs/rio/pending/"+c.Job, c.Commit)
@@ -524,29 +525,26 @@ func (c *memoryCandidate) commitLocalRetry(ctx context.Context, s *memorySource,
 	if c.Withdrawal != nil && !s.unblocked() {
 		return c.finishWithdrawal(ctx, s, db, c.Commit)
 	}
-	return changeCommitted
+	return Committed
 }
 
 // Only an explicit current request may reach the remote. The model picks
 // a direction, never a URL, ref, path or command line.
-func (j *memoryJob) synchronize(ctx context.Context, raw string) string {
-	var req struct {
-		Action string `json:"action"`
+func (j *Job) Sync(ctx context.Context, action string) string {
+	if action != "sync" && action != "push" && action != "pull" {
+		return Clarify
 	}
-	if len(raw) > 256 || !sources.Decode([]byte(raw), &req) || (req.Action != "sync" && req.Action != "push" && req.Action != "pull") {
-		return changeClarify
-	}
-	return j.syncDirection(ctx, req.Action, "")
+	return j.syncDirection(ctx, action, "")
 }
 
-func (j *memoryJob) syncDirection(ctx context.Context, action, saved string) string {
+func (j *Job) syncDirection(ctx context.Context, action, saved string) string {
 	typed := j.textDigest != "" && saved != ""
 	db, err := j.source.lockRecovery()
 	if err != nil {
 		if typed {
 			return "unknown"
 		}
-		return changeHeld
+		return Held
 	}
 	defer db.Close()
 	status := j.syncLocked(ctx, action, saved)
@@ -558,7 +556,7 @@ func (j *memoryJob) syncDirection(ctx context.Context, action, saved string) str
 
 // Publish only a durable result. Keep the pre-dispatch unknown receipt
 // if the outcome cannot be recorded under the same checkout lock.
-func (j *memoryJob) recordFeedbackSync(db *bolt.DB, saved, status string) string {
+func (j *Job) recordFeedbackSync(db *bolt.DB, saved, status string) string {
 	c, err := readCandidate(db, j.id)
 	if err != nil || !c.Published || c.Commit != saved || c.TextDigest != j.textDigest || c.SyncStatus != "unknown" {
 		return "unknown"
@@ -570,14 +568,14 @@ func (j *memoryJob) recordFeedbackSync(db *bolt.DB, saved, status string) string
 	return status
 }
 
-func (j *memoryJob) syncLocked(ctx context.Context, action, saved string) string {
+func (j *Job) syncLocked(ctx context.Context, action, saved string) string {
 	s := j.source
 	if !j.live(ctx) || j.repository != s.repositoryKey("") || !s.unblocked() {
-		return changeHeld
+		return Held
 	}
 	base, err := s.localTip(ctx)
 	if saved != "" && base != saved {
-		return changeHeld
+		return Held
 	}
 	if err != nil || !s.cleanCheckout(ctx, base) {
 		return "checkout_blocked"
@@ -590,7 +588,7 @@ func (j *memoryJob) syncLocked(ctx context.Context, action, saved string) string
 	if c.Commit == "" {
 		format, err := s.git(ctx, 64, "rev-parse", "--show-object-format")
 		if err != nil {
-			return changeHeld
+			return Held
 		}
 		c.Commit = strings.Repeat("0", 40)
 		if strings.TrimSpace(string(format)) == "sha256" {
@@ -603,10 +601,10 @@ func (j *memoryJob) syncLocked(ctx context.Context, action, saved string) string
 	}
 	finish := func(commit, result string) string {
 		if !j.live(ctx) || !s.cleanCheckout(ctx, commit) || !c.authorized(ctx, s, dest) {
-			return changeHeld
+			return Held
 		}
 		if !s.adopt(commit) {
-			return changeHeld
+			return Held
 		}
 		return result
 	}
@@ -656,12 +654,12 @@ func (j *memoryJob) syncLocked(ctx context.Context, action, saved string) string
 
 // A replaced registry can reconcile existing receipts but cannot send
 // changes on behalf of the previous registration.
-func (s *memorySource) writeGrant() string {
+func (s *Source) writeGrant() string {
 	r := s.primary.registry
-	if !r.current() || r.Revision == "" {
+	if !r.IsCurrent() || r.Revision == "" {
 		return ""
 	}
-	return memoryDigest(r.Path(), r.Revision, s.ID, s.Permission)
+	return Digest(r.Path(), r.Revision, s.ID, s.Permission)
 }
 
 func pendingJobs(ctx context.Context, db *bolt.DB) ([]string, error) {
@@ -677,8 +675,8 @@ func pendingJobs(ctx context.Context, db *bolt.DB) ([]string, error) {
 
 // Recovery is event-driven at registry load. Never replay inference or
 // manufacture a second commit after an uncertain dispatch.
-func (s *memorySource) recoverChanges(parent context.Context) {
-	ctx, cancel := context.WithTimeout(parent, generationTimeout)
+func (s *Source) recoverChanges(parent context.Context) {
+	ctx, cancel := context.WithTimeout(parent, operationTimeout)
 	defer cancel()
 	if _, err := os.Lstat(filepath.Join(s.common, pendingName+".lock")); err != nil || insideFeedback(s.Root) {
 		return
@@ -708,7 +706,7 @@ func (s *memorySource) recoverChanges(parent context.Context) {
 
 // Git cannot see Bolt entries during pruning. Protect the object before
 // committing the journal entry, and never replace an existing different ref.
-func (c *memoryCandidate) pin(ctx context.Context, s *memorySource) bool {
+func (c *memoryCandidate) pin(ctx context.Context, s *Source) bool {
 	ref := "refs/rio/pending/" + c.Job
 	if _, err := s.git(ctx, 128, "update-ref", "--no-deref", ref, c.Commit, ""); err == nil {
 		return true
@@ -746,7 +744,7 @@ func (p *memoryPush) failure(output []byte, fallback error) error {
 
 // Transport gets the exact expanded origin, with no mutable remote names
 // or URL rewrite rules. Only the object directory is shared with the user.
-func (c *memoryCandidate) transport(ctx context.Context, s *memorySource, dest string, limit int, args ...string) ([]byte, error) {
+func (c *memoryCandidate) transport(ctx context.Context, s *Source, dest string, limit int, args ...string) ([]byte, error) {
 	dir, err := os.MkdirTemp(s.common, "rio-transport-")
 	if err != nil {
 		return nil, errMemory

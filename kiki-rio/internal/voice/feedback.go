@@ -8,11 +8,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
 
 const feedbackFeature = "feedback-outbox/1"
@@ -169,8 +170,8 @@ type feedbackCandidate struct {
 
 type feedbackJob struct {
 	binding     string
-	registry    *memoryRegistry
-	change      *memoryJob
+	registry    *memory.Registry
+	change      *memory.Job
 	arguments   string
 	candidate   *feedbackCandidate
 	retired     <-chan struct{}
@@ -182,7 +183,7 @@ type feedbackJob struct {
 	intent      feedbackIntent
 }
 type feedbackResult struct {
-	change    *memoryJob
+	change    *memory.Job
 	candidate *feedbackCandidate
 	peer      *voiceAttachment
 	message   object
@@ -227,18 +228,10 @@ func (p *voiceAttachment) feedbackActive() bool {
 	}
 }
 
-func feedbackRoot() string {
-	root, err := os.UserConfigDir()
-	if err != nil {
-		return ""
-	}
-	return filepath.Join(root, "Kiki", "Rio", "Feedback")
-}
-
 func (s *voiceService) runFeedback() {
 	dir := s.config.feedbackDir
 	if dir == "" {
-		dir = feedbackRoot()
+		dir = memory.FeedbackRoot()
 	}
 	if dir != "" {
 		dir = filepath.Join(dir, hex.EncodeToString(s.feedbackHost[:]))
@@ -259,7 +252,7 @@ func (s *voiceService) runFeedback() {
 			return
 		case j := <-rejected:
 			result := feedbackError("unavailable")
-			if store.open() == nil && store.rejectPrimary(j.intent.id, j.change) == nil {
+			if store.open() == nil && store.rejectPrimary(j.intent.id, j.change.FeedbackBinding()) == nil {
 				result = feedbackError("not_found")
 			}
 			s.post(s.ctx, j.reply(result))
@@ -275,16 +268,16 @@ func (s *voiceService) runFeedback() {
 					s.post(s.ctx, j.reply(feedbackError("unavailable")))
 					continue
 				}
-				if _, err := store.primaryBinding(j.intent.id, j.change); err != nil {
+				if _, err := store.primaryBinding(j.intent.id, j.change.FeedbackBinding()); err != nil {
 					s.post(s.ctx, j.reply(feedbackError("unavailable")))
 					continue
 				}
 				// Only the worker that just claimed an unused host key can
 				// attest that this request exited before staging anything.
-				j.change.noCandidate = true
+				j.change.BeginFeedback()
 				s.launch(func() {
 					reply := commit(j, s.ctx)
-					if j.change.noCandidate {
+					if j.change.NoCandidate() {
 						select {
 						case rejected <- j:
 						case <-s.ctx.Done():
@@ -317,7 +310,7 @@ func (s *voiceService) runFeedback() {
 
 func (j *feedbackJob) resolve(store *feedbackStore) object {
 	if j.intent.id != "" {
-		binding, err := store.primaryBinding(j.intent.id, nil)
+		binding, err := store.primaryBinding(j.intent.id, "")
 		if err != nil {
 			return feedbackError("unavailable")
 		}
@@ -452,46 +445,25 @@ func (j *feedbackJob) primaryReceipt(parent context.Context, host, binding strin
 	}
 	ctx, cancel := j.primaryContext(parent)
 	defer cancel()
-	pins := j.registry.snapshot(ctx, "")
+	pins := j.registry.Snapshot(ctx, "")
 	if ctx.Err() != nil {
 		return feedbackError("unavailable")
 	}
-	j.change = j.registry.lookupAt("", pins).changeJob("feedback-text", memoryDigest(host, j.intent.id))
+	j.change = j.registry.LookupAt("", pins).ChangeJob("feedback-text", memory.Digest(host, j.intent.id))
 	m := j.change
 	if binding == "" {
 		if m != nil {
-			m.textDigest = j.fields.TextDigest
+			m.BindFeedback(j.fields.TextDigest)
 		}
 		return nil
 	}
-	if m == nil || binding[64:] != memoryDigest(m.repository, m.source.Branch) {
+	status, ok := m.FeedbackReceipt(ctx, binding)
+	if !ok {
 		return feedbackError("unavailable")
 	}
-	db, err := m.source.lockRecovery()
-	if err != nil {
-		return feedbackError("unavailable")
-	}
-	defer db.Close()
-	c, err := readCandidate(db, m.id)
-	if err != nil {
-		return feedbackError("unavailable")
-	}
-	if c.Job == "" || c.TextDigest != binding[:64] || c.Repository != m.repository || c.Branch != m.source.Branch || !c.Published || !m.live(ctx) {
-		return feedbackError("unavailable")
-	}
-	tip, err := m.source.localTip(ctx)
-	if err != nil || tip == "" {
-		return feedbackError("unavailable")
-	}
-	if _, err = m.source.git(ctx, 128, "merge-base", "--is-ancestor", c.Commit, tip); err != nil {
-		return feedbackError("unavailable")
-	}
-	if now, err := m.source.localTip(ctx); err != nil || now != tip || !m.live(ctx) {
-		return feedbackError("unavailable")
-	}
-	result := object{"result": changeCommitted}
-	if c.SyncStatus != "" {
-		result["sync_status"] = c.SyncStatus
+	result := object{"result": memory.Committed}
+	if status != "" {
+		result["sync_status"] = status
 	}
 	return result
 }
@@ -517,13 +489,12 @@ func (j feedbackJob) commitText(parent context.Context) object {
 	}
 	ctx, cancel := j.primaryContext(parent)
 	defer cancel()
-	outcome := j.change.executeAttempt(ctx, j.arguments)
-	if outcome["status"] != changeCommitted {
+	outcome := saveMemory(ctx, j.change, j.arguments)
+	if outcome["status"] != memory.Committed {
 		return feedbackError("unavailable")
 	}
-	result := object{"result": changeCommitted}
+	result := object{"result": memory.Committed}
 	if status, ok := outcome["sync_status"].(string); ok {
-		j.change.source.primary.observe("sync-returned")
 		result["sync_status"] = status
 	}
 	return result

@@ -1,4 +1,4 @@
-package voice
+package memory
 
 import (
 	"crypto/sha256"
@@ -39,7 +39,7 @@ func TestMemoryPrimaryCaseMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := job.synchronize(t.Context(), `{"action":"pull"}`); got != "checkout_blocked" {
+	if got := job.Sync(t.Context(), "pull"); got != "checkout_blocked" {
 		t.Errorf("pull returned %s", got)
 	}
 	if after, err := os.ReadFile(path); err != nil || string(after) != string(text) {
@@ -82,7 +82,7 @@ func TestMemoryProtectedEdit(t *testing.T) {
 	}
 	g.editChecks(a.Root, pin, 3)
 	args := []string{"edit", a.ID, commandRegistration(t, name).Revision, "guide.md", fmt.Sprintf("%x", sha256.Sum256(before))}
-	if err := sources.Manage(g.context(), name, args, strings.NewReader("replacement"), io.Discard, SourceStorage{}); !errors.Is(err, errDocumentProtection) {
+	if err := sources.Manage(g.context(), name, args, strings.NewReader("replacement"), io.Discard, Storage{}); !errors.Is(err, errDocumentProtection) {
 		t.Fatalf("expected safe refusal explaining file protection, got %v", err)
 	}
 	after, err := os.ReadFile(path)

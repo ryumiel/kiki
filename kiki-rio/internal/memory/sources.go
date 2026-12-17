@@ -1,8 +1,11 @@
-package voice
+// Package memory owns source snapshots, document access, local publication,
+// recovery and explicitly requested transfers for Rio.
+package memory
 
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -14,20 +17,30 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 )
 
+const operationTimeout = 30 * time.Second
+
+func newID() string {
+	var id [16]byte
+	rand.Read(id[:])
+	return hex.EncodeToString(id[:])
+}
+
 var errLinkedMemory = errors.New("Rio Memory does not support linked Git worktrees. Use the main working directory or an independent clone")
 var errScanLimit = errors.New("memory scan limit reached")
 var errMissingRef = errors.New("Git reference does not exist")
+var ErrScanLimit = errScanLimit
 var errMemory = sources.ErrInvalid
 
-type memorySource struct {
+type Source struct {
 	*sources.SourceRef
 	configuredRoot string
 	unavailable    bool
-	registry       *memoryRegistry
+	registry       *Registry
 	baseline       *memoryBinding
 	primary        *primaryStore
 	generation     string
@@ -39,18 +52,20 @@ type memorySource struct {
 
 // Only the in-process agent harness binds an isolated local Git origin.
 // It cannot be enabled by registry JSON or provider input.
-type fixtureOriginKey struct{}
+type FixtureOriginKey struct{}
 
-type memoryRegistry struct {
+type Registry struct {
 	*sources.Registry
 	designations  atomic.Pointer[instructionDesignations]
+	allowsRole    func(string, string) bool
 	fixtureOrigin string
-	startGit      gitStart
-	Sources       []*memorySource
-	overlaps      [][2]string
+	StartGit      GitStart
+	Sources       []*Source
+	Overlaps      [][2]string
 }
 
-func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
+// Open performs local recovery before publishing the initial baselines.
+func Open(ctx context.Context, name string, policy InstructionPolicy) (*Registry, error) {
 	if name == "" {
 		return nil, nil
 	}
@@ -67,13 +82,13 @@ func loadMemory(ctx context.Context, name string) (*memoryRegistry, error) {
 		}
 	}
 	r.initializeBaselines(ctx, nil)
-	if err := r.restoreDesignations(); err != nil {
+	if err := r.restoreDesignations(policy); err != nil {
 		return nil, err
 	}
 	return r, nil
 }
 
-func readRegistrations(name string) (*memoryRegistry, error) {
+func readRegistrations(name string) (*Registry, error) {
 	reg, err := sources.Read(name)
 	if err != nil {
 		return nil, err
@@ -81,16 +96,16 @@ func readRegistrations(name string) (*memoryRegistry, error) {
 	return memoryBindings(reg), nil
 }
 
-func memoryBindings(reg *sources.Registry) *memoryRegistry {
-	r := &memoryRegistry{Registry: reg}
+func memoryBindings(reg *sources.Registry) *Registry {
+	r := &Registry{Registry: reg}
 	for _, ref := range reg.Sources {
-		r.Sources = append(r.Sources, &memorySource{SourceRef: ref, configuredRoot: filepath.Clean(ref.Root)})
+		r.Sources = append(r.Sources, &Source{SourceRef: ref, configuredRoot: filepath.Clean(ref.Root)})
 	}
 	return r
 }
 
-func (r *memoryRegistry) bindSources(ctx context.Context, partial bool) error {
-	r.fixtureOrigin, _ = ctx.Value(fixtureOriginKey{}).(string)
+func (r *Registry) bindSources(ctx context.Context, partial bool) error {
+	r.fixtureOrigin, _ = ctx.Value(FixtureOriginKey{}).(string)
 	for _, s := range r.Sources {
 		if s.Disabled {
 			continue
@@ -110,15 +125,15 @@ func (r *memoryRegistry) bindSources(ctx context.Context, partial bool) error {
 	return nil
 }
 
-func (r *memoryRegistry) bindSource(ctx context.Context, s *memorySource) error {
+func (r *Registry) bindSource(ctx context.Context, s *Source) error {
 	if s.Disabled {
 		return errMemory
 	}
-	ctx, cancel := context.WithTimeout(ctx, generationTimeout)
+	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	var err error
 	s.registry = r
-	r.startGit, _ = ctx.Value(gitStartKey{}).(gitStart)
+	r.StartGit, _ = ctx.Value(GitStartKey{}).(GitStart)
 	s.configuredRoot = filepath.Clean(s.Root)
 	s.Root, err = filepath.EvalSymlinks(s.configuredRoot)
 	if err != nil {
@@ -128,7 +143,7 @@ func (r *memoryRegistry) bindSource(ctx context.Context, s *memorySource) error 
 	if err != nil || !s.identity.IsDir() {
 		return errMemory
 	}
-	s.generation = newConversationID()
+	s.generation = newID()
 	s.common, err = s.repository(ctx)
 	if err != nil {
 		return err
@@ -153,7 +168,7 @@ func (r *memoryRegistry) bindSource(ctx context.Context, s *memorySource) error 
 
 // Duplicate material is advisory. Lookup and recovery use the selected
 // registration's own identity and grants, never this list.
-func (r *memoryRegistry) detectOverlaps() {
+func (r *Registry) detectOverlaps() {
 	roots := make([]string, len(r.Sources))
 	common := make([]fs.FileInfo, len(r.Sources))
 	for i, s := range r.Sources {
@@ -170,13 +185,13 @@ func (r *memoryRegistry) detectOverlaps() {
 		for j, other := range r.Sources[:i] {
 			shared := common[i] != nil && common[j] != nil && os.SameFile(common[i], common[j])
 			if shared || memoryOverlap(roots[i], roots[j]) {
-				r.overlaps = append(r.overlaps, [2]string{other.ID, s.ID})
+				r.Overlaps = append(r.Overlaps, [2]string{other.ID, s.ID})
 			}
 		}
 	}
 }
 
-func (r *memoryRegistry) current() bool {
+func (r *Registry) IsCurrent() bool {
 	return r != nil && r.Registry.Current()
 }
 
@@ -211,7 +226,7 @@ func memoryOverlap(a, b string) bool {
 	return false
 }
 
-func (s *memorySource) readable() bool {
+func (s *Source) readable() bool {
 	if s.unavailable || !s.Active() {
 		return false
 	}
@@ -222,15 +237,15 @@ func (s *memorySource) readable() bool {
 	return err == nil
 }
 
-func (s *memorySource) permits(p string) bool {
+func (s *Source) permits(p string) bool {
 	return s.readable() && (s.Kind != "primary" || primaryPath(p)) && sources.ValidPath(p) && strings.EqualFold(filepath.Ext(p), ".md")
 }
 
-func (s *memorySource) git(ctx context.Context, limit int, args ...string) ([]byte, error) {
+func (s *Source) git(ctx context.Context, limit int, args ...string) ([]byte, error) {
 	return s.gitInput(ctx, limit, "", nil, args...)
 }
 
-func (s *memorySource) gitInput(ctx context.Context, limit int, index string, input []byte, args ...string) ([]byte, error) {
+func (s *Source) gitInput(ctx context.Context, limit int, index string, input []byte, args ...string) ([]byte, error) {
 	var env []string
 	if s.registry != nil && s.registry.fixtureOrigin != "" {
 		env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_ALLOW_PROTOCOL=file"}
@@ -240,17 +255,17 @@ func (s *memorySource) gitInput(ctx context.Context, limit int, index string, in
 
 // A registration may observe the fully prepared command in process. Keep
 // start separate from completion: only start belongs under the push lock.
-type gitStartKey struct{}
-type gitStart func(*exec.Cmd) (func() gitResult, error)
+type GitStartKey struct{}
+type GitStart func(*exec.Cmd) (func() GitResult, error)
 
-type gitResult struct {
-	output   []byte
-	readErr  error
-	waitErr  error
-	exitCode int
+type GitResult struct {
+	Output   []byte
+	ReadErr  error
+	WaitErr  error
+	ExitCode int
 }
 
-func (s *memorySource) runMemoryGit(ctx context.Context, limit int, root, index string, input []byte, env []string, dispatch *memoryPush, args ...string) ([]byte, error) {
+func (s *Source) runMemoryGit(ctx context.Context, limit int, root, index string, input []byte, env []string, dispatch *memoryPush, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"--no-lazy-fetch", "--no-replace-objects", "--literal-pathspecs", "-C", root}, args...)...)
 	cmd.Env = []string{}
 	for _, v := range os.Environ() {
@@ -266,15 +281,15 @@ func (s *memorySource) runMemoryGit(ctx context.Context, limit int, root, index 
 	if input != nil {
 		cmd.Stdin = bytes.NewReader(input)
 	}
-	var finish func() gitResult
+	var finish func() GitResult
 	start := func() error {
 		var err error
-		finish, err = s.registry.startGit(cmd)
+		finish, err = s.registry.StartGit(cmd)
 		return err
 	}
 	var out io.ReadCloser
 	var err error
-	if s.registry == nil || s.registry.startGit == nil {
+	if s.registry == nil || s.registry.StartGit == nil {
 		out, err = cmd.StdoutPipe()
 		if err != nil {
 			return nil, errMemory
@@ -294,38 +309,38 @@ func (s *memorySource) runMemoryGit(ctx context.Context, limit int, root, index 
 		}
 		return nil, errMemory
 	}
-	var result gitResult
+	var result GitResult
 	if out != nil {
 		// A transport child can retain the pipe after Git exits on cancellation.
 		stop := context.AfterFunc(ctx, func() { out.Close() })
-		result.output, result.readErr = io.ReadAll(io.LimitReader(out, int64(limit)+1))
+		result.Output, result.ReadErr = io.ReadAll(io.LimitReader(out, int64(limit)+1))
 		stop()
 		out.Close()
-		if len(result.output) > limit {
+		if len(result.Output) > limit {
 			_ = cmd.Process.Kill()
 		}
-		result.waitErr = cmd.Wait()
-		if exit, ok := result.waitErr.(*exec.ExitError); ok {
-			result.exitCode = exit.ExitCode()
+		result.WaitErr = cmd.Wait()
+		if exit, ok := result.WaitErr.(*exec.ExitError); ok {
+			result.ExitCode = exit.ExitCode()
 		}
 	} else {
 		result = finish()
 	}
-	if len(result.output) > limit {
+	if len(result.Output) > limit {
 		return nil, dispatch.failure(nil, errScanLimit)
 	}
 	// Only show-ref --exists distinguishes a missing ref (2) from a lookup error (1).
-	if result.exitCode == 2 && result.readErr == nil && ctx.Err() == nil &&
+	if result.ExitCode == 2 && result.ReadErr == nil && ctx.Err() == nil &&
 		len(args) == 3 && args[0] == "show-ref" && args[1] == "--exists" {
 		return nil, errMissingRef
 	}
-	if result.waitErr != nil || result.exitCode != 0 || result.readErr != nil {
-		return nil, dispatch.failure(result.output, errMemory)
+	if result.WaitErr != nil || result.ExitCode != 0 || result.ReadErr != nil {
+		return nil, dispatch.failure(result.Output, errMemory)
 	}
-	return result.output, nil
+	return result.Output, nil
 }
 
-func (s *memorySource) repository(ctx context.Context) (string, error) {
+func (s *Source) repository(ctx context.Context) (string, error) {
 	raw, err := s.git(ctx, 32768, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
 	admin, shared, ok := strings.Cut(strings.TrimSuffix(string(raw), "\n"), "\n")
 	if err != nil || !ok || shared == "" || strings.Contains(shared, "\n") {
@@ -358,7 +373,7 @@ func (s *memorySource) repository(ctx context.Context) (string, error) {
 
 // Keep the selected registration bound to the same directory even if
 // its configured alias moves while the original checkout remains intact.
-func (s *memorySource) rootBound() bool {
+func (s *Source) rootBound() bool {
 	if s.configuredRoot != "" && s.configuredRoot != s.Root {
 		info, err := os.Stat(s.configuredRoot)
 		if err != nil || !os.SameFile(info, s.identity) {
@@ -371,7 +386,7 @@ func (s *memorySource) rootBound() bool {
 	return err == nil && info.IsDir() && os.SameFile(info, s.identity)
 }
 
-func (s *memorySource) revision(ctx context.Context) (string, error) {
+func (s *Source) revision(ctx context.Context) (string, error) {
 	if !s.readable() {
 		return "", errMemory
 	}
@@ -391,7 +406,7 @@ func (s *memorySource) revision(ctx context.Context) (string, error) {
 	return rev, nil
 }
 
-func (s *memorySource) resolveCommit(ctx context.Context) (string, error) {
+func (s *Source) resolveCommit(ctx context.Context) (string, error) {
 	rev, err := s.localTip(ctx)
 	if err != nil || rev == "" {
 		return "", errMemory
@@ -399,7 +414,7 @@ func (s *memorySource) resolveCommit(ctx context.Context) (string, error) {
 	return rev, nil
 }
 
-func (s *memorySource) verifyCommit(ctx context.Context, rev string) error {
+func (s *Source) verifyCommit(ctx context.Context, rev string) error {
 	kind, err := s.git(ctx, 128, "cat-file", "-t", rev)
 	if err != nil || strings.TrimSpace(string(kind)) != "commit" {
 		return errMemory
@@ -407,11 +422,19 @@ func (s *memorySource) verifyCommit(ctx context.Context, rev string) error {
 	return nil
 }
 
+func FeedbackRoot() string {
+	root, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(root, "Kiki", "Rio", "Feedback")
+}
+
 func insideFeedback(dir string) bool {
 	// The configuration root can move or be unavailable after a restart.
 	// A host ledger still identifies a private store under its original path.
 	var private os.FileInfo
-	if root := feedbackRoot(); root != "" {
+	if root := FeedbackRoot(); root != "" {
 		private, _ = os.Stat(root)
 	}
 	for p := dir; ; p = filepath.Dir(p) {
@@ -434,7 +457,7 @@ func insideFeedback(dir string) bool {
 	}
 }
 
-func (s *memorySource) document(ctx context.Context, path, rev string, limit int) ([]byte, string, error) {
+func (s *Source) document(ctx context.Context, path, rev string, limit int) ([]byte, string, error) {
 	if !s.permits(path) || limit < 1 || ctx.Err() != nil {
 		return nil, "", errMemory
 	}
@@ -453,7 +476,7 @@ func (s *memorySource) document(ctx context.Context, path, rev string, limit int
 	return b, rev, err
 }
 
-func (s *memorySource) workingDocument(ctx context.Context, path string, limit int) ([]byte, string, error) {
+func (s *Source) workingDocument(ctx context.Context, path string, limit int) ([]byte, string, error) {
 	if !s.permits(path) || limit < 1 || ctx.Err() != nil {
 		return nil, "", errMemory
 	}
@@ -559,14 +582,14 @@ type memoryBaseline struct {
 	pending             *primaryWithdrawal
 }
 
-func (s *memorySource) registrationTip(ctx context.Context) (string, error) {
+func (s *Source) registrationTip(ctx context.Context) (string, error) {
 	if s.Kind == "primary" {
 		return s.localTip(ctx)
 	}
 	return s.resolveCommit(ctx)
 }
 
-func (s *memorySource) adopt(commit string) bool {
+func (s *Source) adopt(commit string) bool {
 	if store, ok := s.storeGeneration(); ok && s.rootBound() && s.checkoutBound() {
 		s.baseline.Store(&memoryBaseline{commit: commit, store: store})
 		return true
@@ -574,7 +597,7 @@ func (s *memorySource) adopt(commit string) bool {
 	return false
 }
 
-func (s *memorySource) previousBinding(old *memoryRegistry) *memoryBinding {
+func (s *Source) previousBinding(old *Registry) *memoryBinding {
 	if old == nil {
 		return nil
 	}
@@ -591,10 +614,10 @@ func (s *memorySource) previousBinding(old *memoryRegistry) *memoryBinding {
 	return nil
 }
 
-func (r *memoryRegistry) initializeBaselines(parent context.Context, old *memoryRegistry) {
+func (r *Registry) initializeBaselines(parent context.Context, old *Registry) {
 	// Recovery on a new Primary must see all retained bindings regardless
 	// of registration order.
-	var fresh []*memorySource
+	var fresh []*Source
 	for _, s := range r.Sources {
 		if prev := s.previousBinding(old); prev != nil {
 			s.baseline = prev
@@ -610,13 +633,13 @@ func (r *memoryRegistry) initializeBaselines(parent context.Context, old *memory
 		if s.Kind == "git" && s.baseline.Load() != nil {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(parent, generationTimeout)
+		ctx, cancel := context.WithTimeout(parent, operationTimeout)
 		s.initializeBaseline(ctx)
 		cancel()
 	}
 }
 
-func (s *memorySource) initializeBaseline(ctx context.Context) {
+func (s *Source) initializeBaseline(ctx context.Context) {
 	// Read the withdrawal generation first. A concurrent forget must never
 	// pair a pre-withdrawal commit with the new generation.
 	store, ok := s.storeGeneration()
@@ -631,8 +654,46 @@ func (s *memorySource) initializeBaseline(ctx context.Context) {
 		s.primary.observe("baseline-resolved")
 	}
 	s.baseline.Store(&memoryBaseline{commit: tip, store: store})
-	if s.maintainable() && !s.unblocked() {
-		ref := memoryReference{source: s, revision: tip}
+	if s.Maintainable() && !s.unblocked() {
+		ref := Reference{source: s, revision: tip}
 		ref.reconcileSynced(ctx)
 	}
+}
+
+// Reload preserves pins for matching registrations. On a designation
+// failure the caller may observe denials but must not install the result.
+func Reload(ctx context.Context, name string, old *Registry, policy InstructionPolicy) (*Registry, error) {
+	r, err := readRegistrations(name)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.bindSources(ctx, true); err != nil {
+		return nil, err
+	}
+	r.initializeBaselines(ctx, old)
+	if err := r.restoreDesignations(policy); err != nil {
+		return r, err
+	}
+	return r, nil
+}
+
+// Rebind keeps the original pin across a registry replacement. The
+// replacement must still describe the same checkout and registration.
+func (ref Reference) Rebind(s *Source) (Reference, bool) {
+	if ref.source == nil || s.ID != ref.source.ID || s.baseline == nil || s.baseline != ref.source.baseline {
+		return Reference{}, false
+	}
+	ref.source = s
+	return ref, true
+}
+
+// RebindRead also requires the original Activity and ordinary read grant.
+// Instruction callers separately check their role and target grant.
+func (r *Registry) RebindRead(ref Reference) (Reference, bool) {
+	for _, s := range r.Sources {
+		if next, ok := ref.Rebind(s); ok && s.Activity == ref.source.Activity && s.Permission == ref.source.Permission {
+			return next, true
+		}
+	}
+	return Reference{}, false
 }

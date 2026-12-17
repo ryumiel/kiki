@@ -10,6 +10,7 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/general"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
 
 type settingsListener struct {
@@ -273,7 +274,7 @@ func TestGeneralPairedReaderWithoutDevice(t *testing.T) {
 					gitDirectory(t, src)
 					pin := strings.Repeat("a", 40)
 					r := g.openSources(memoryConfig(t, src), map[string]string{src.ID: pin})
-					g.expect(src.Root, 2, "commit\n", "cat-file", "-t", pin)
+					g.Expect(src.Root, 2, "commit\n", "cat-file", "-t", pin)
 					g.enumerate(src.Root, pin, true, gitDocument{"guide.md", strings.Repeat("1", 40), "# Station\n\n## Lobby\ngreen clock\n"})
 					configure = func(c *serviceConfig) { c.fixtureMemory = r }
 					args = `{"query":"clock"}`
@@ -350,9 +351,9 @@ func TestGeneralFeedbackOffer(t *testing.T) {
 	route := &dcsTurn{base: base}
 	snapshot := general.Snapshot{Settings: general.Settings{Profile: "profile-A", Persona: "persona-A", Detail: "brief"}}
 	ref := maintenancePin(t)
-	r := ref.source.registry
-	m := r.lookupAt("", memorySnapshot{ref.source: ref})
-	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m, change: m.changeJob("op", "1")}
+	r := ref.Source().Registry()
+	m := r.LookupAt("", memory.Snapshot{ref.Source(): ref})
+	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m, change: m.ChangeJob("op", "1")}
 	action := s.providerInteraction(&voiceOperation{}, providerAction{general: &snapshot, route: route, memory: turn, memoryEnabled: true})
 	create := realtimeCreate{route: route, dcsFirst: true}
 	d := create.definition(action)
