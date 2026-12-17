@@ -19,6 +19,7 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/general"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/runloop"
 	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 )
 
@@ -172,6 +173,7 @@ type deliveryItem struct {
 }
 
 type deliveryState struct {
+	owner               *runloop.Request
 	character           *characterSession
 	memory              *memoryScope
 	clientActivity      *clientActivity
@@ -1437,7 +1439,7 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 		}
 		if item.transcript != nil {
 			// End can revoke playback during filesystem-backed memory checks.
-			if item.epoch.revoked.Load() {
+			if item.epoch.revoked.Load() || item.completed != nil && !item.completed.owner.Live() {
 				continue
 			}
 			if err := writeMessage(p.conn, item.transcript, voiceWriteTimeout); err != nil {
@@ -1479,7 +1481,7 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			if before := s.config.beforeWriterFinal; item.completed != nil && before != nil {
 				before()
 			}
-			if item.epoch != nil && item.epoch.revoked.Load() {
+			if item.epoch != nil && item.epoch.revoked.Load() || item.completed != nil && !item.completed.owner.Live() {
 				continue
 			}
 			if err := s.writeDeliveryMessage(p, item.message); err != nil {
@@ -1633,7 +1635,7 @@ func (s *voiceService) detachMedia(p *voiceAttachment) {
 func writeAudio(conn net.Conn, epoch *deliveryEpoch, audio *deliveryPCM) error {
 	for offset := 0; offset < len(audio.pcm); offset += maxFrame * 2 {
 		audio.state.frames.Lock()
-		if !audio.state.memory.valid() || epoch.revoked.Load() || audio.state.activityOutput != nil && !audio.state.activityOutput.authorized() {
+		if !audio.state.memory.valid() || epoch.revoked.Load() || audio.state.activityOutput != nil && !audio.state.activityOutput.authorized() || !audio.state.owner.Live() {
 			audio.state.frames.Unlock()
 			return nil
 		}
@@ -2256,10 +2258,10 @@ func (s *voiceService) generationFor(r *voiceRequest) *generation {
 // A saved-program prompt, execution wait and outcome belong to the
 // initiating request even though each uses a fresh provider turn.
 func (s *voiceService) programGeneration(token uint64, p *voiceAttachment) *generation {
-	if r := s.activeRequest; r != nil && r.origin == p && r.epoch == p.epoch && r.operation == s.operation && r.Current(r.Request, s.scopeFor(r.token, p)) {
+	if r := s.activeRequest; s.ownsAdmission(r, p) {
 		return s.newGeneration(r, token)
 	}
-	return s.reserveGeneration(token, p)
+	return nil
 }
 
 func (s *voiceService) newGeneration(r *voiceRequest, token uint64) *generation {
@@ -3861,7 +3863,7 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 		s.state.lastOutput++
 		p.output = s.state.lastOutput
 		_, verified := g.assistantItems[g.progress.part.item]
-		p.delivery = &deliveryState{memory: g.memoryContext, mediaEpoch: g.epoch, token: g.token,
+		p.delivery = &deliveryState{owner: g.tools.Owner, memory: g.memoryContext, mediaEpoch: g.epoch, token: g.token,
 			response: g.response, part: g.progress.part, itemVerified: verified, coreRelaySpeech: g.coreRelaySpeech, relayProofs: g.relayProofs}
 		if g.clientTurn != nil {
 			p.delivery.clientActivity = g.clientTurn.activity

@@ -6,6 +6,7 @@ import (
 	"net"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 )
@@ -483,6 +484,123 @@ func TestRequestDeviceClaim(t *testing.T) {
 			s.receiveCapabilityResult(p, c)
 			if count != 1 {
 				t.Fatal("device settlement count", count)
+			}
+		})
+	}
+}
+
+func TestRequestRefreshAfterTurn(t *testing.T) {
+	for _, stage := range []string{"normal", "activity", "same_ids"} {
+		t.Run(stage, func(t *testing.T) {
+			s, p := requestFixture(t)
+			p.capabilityNegotiated = true
+			p.programAuthority.Store(true)
+			p.savedCatalogRefresh = true
+			s.operation.programASR = true
+			s.nextToken = 3
+			g := s.reserveGeneration(3, p)
+			r := s.newSavedProgramRequest(p, "Run flight log.", &savedProgramProposal{command: "flight_log", inputs: object{}, request: "Run flight log."})
+			s.finishGeneration()
+			if !s.requestSavedRefresh(r, s.refreshProviders()) {
+				t.Fatal("no refresh")
+			}
+			pending := s.refresh
+			t.Cleanup(s.dropSavedRefresh)
+			switch stage {
+			case "activity":
+				s.activities.selection.Revision++
+				s.requestScopeChanged()
+			case "same_ids":
+				s.admitRequest(3, p)
+			}
+			before := s.shared.Sequence()
+			p.capabilityProvider = newConversationID()
+			def := object{"id": "flight_log", "readOnly": false, "tool": dcsTool("flight_log", "Log a fixture.", object{}), "saved_program": object{"device": "Desk", "confirmation": "never", "success": "completed", "feedback": "quiet"}}
+			def["tool"].(object)["parameters"].(object)["required"] = []any{}
+			p.publication = &capabilityPublication{peer: p, revision: newConversationID(), descriptors: []object{def}}
+			s.finishSavedRefresh(pending, true)
+			for _, call := range s.capabilityCalls {
+				defer call.timer.Stop()
+			}
+			if stage == "normal" {
+				if s.generation == nil || s.generation.tools.Owner != g.tools.Owner || len(s.capabilityCalls) != 1 {
+					t.Fatal("missing original invocation")
+				}
+			} else if s.generation != nil || len(s.capabilityCalls) != 0 || s.shared.Sequence() != before || len(s.operation.writes) != 0 {
+				t.Fatal("old refresh produced new work")
+			}
+		})
+	}
+}
+
+func TestRequestPlaybackAfterTurn(t *testing.T) {
+	for _, renew := range []bool{false, true} {
+		s, p := requestFixture(t)
+		s.fences = make(map[*deliveryEpoch]*voiceAttachment)
+		g := s.reserveGeneration(3, p)
+		if err := s.outputPCM(p, g, []byte{1, 2}); err != nil {
+			t.Fatal(err)
+		}
+		item := <-p.out
+		s.finishGeneration()
+		if renew {
+			s.transitionConversation(renewConversation)
+		}
+		if item.epoch.revoked.Load() != renew || (p.output == 0) != renew || (p.delivery == nil) != renew {
+			t.Fatal("queued audio did not follow original request", renew)
+		}
+		if renew {
+			if err := writeAudio(nil, item.epoch, item.pcm); err != nil {
+				t.Fatal(err)
+			}
+			if item.pcm.state.published.Load() || s.fences[item.epoch] != p {
+				t.Fatal("retirement accounting")
+			}
+		}
+	}
+}
+
+func TestRequestLateTimerPermit(t *testing.T) {
+	for _, id := range []string{startMissionTimer, cancelMissionTimer} {
+		t.Run(id, func(t *testing.T) {
+			s, p := requestFixture(t)
+			p.activityFeatures = []string{activityFeature}
+			desc := object{"id": id, "readOnly": false, "tool": dcsTool(id, "Timer.", object{})}
+			desc["tool"].(object)["parameters"].(object)["required"] = []any{}
+			relay := &attachedCoreRelay{binding: s.activities.selection.Core, calls: make(map[coreRelayCallRef]relayCompletion), available: true, rioTimers: true, capabilities: []object{desc}, moduleTools: map[string]relayModuleTool{id: {}}}
+			p.coreRelay = relay
+			relay.state = newCoreRelayState(newConversationID(), nil)
+			pub := publishTestCore(t, relay.state, "core", 0)
+			relay.noticeScope = relayNoticeScope{id: "n", operation: s.operation, publication: pub, activity: s.activities.selection.Revision}
+			g := s.reserveGeneration(3, p)
+			g.activityCore, g.activityPublication = relay, pub
+			ctx, cancel := context.WithCancel(t.Context())
+			g.dcs = &dcsTurn{ctx: ctx, cancelCtx: cancel, catalog: &publicationTurn{byName: map[string]*publishedTool{id: {descriptor: desc}}}}
+			call := &calls.Call{CallID: "timer", Name: id, Arguments: "{}"}
+			if !g.tools.Admit(call, nil, false) {
+				t.Fatal("admission")
+			}
+			s.dispatchPublishedTool(g, s.operation, call, false)
+			var d *coreRelayDelivery
+			select {
+			case item := <-p.out:
+				d = item.coreRelay
+			case <-time.After(time.Second):
+				t.Fatal("timer not queued")
+			}
+			if !d.beginWrite() {
+				t.Fatal("claim")
+			}
+			s.transitionConversation(renewConversation)
+			before := s.shared.Sequence()
+			m := object{"type": coreRelayResult, "provider_id": d.frame["provider_id"], "call_id": d.frame["call_id"], "publication_id": d.frame["publication_id"], "conversation_id": d.frame["conversation_id"], "result": "executed", "output": object{"timer_authorized": true}}
+			for range 2 {
+				if err := s.handleActivityCommand(p, command{kind: coreRelayResult, data: m}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if len(s.outcomes) != 1 || s.outcomes[0].wire["result"] != "rejected" || s.outcomes[0].wire["intent_id"] != id || s.shared.Sequence() != before || len(relay.calls) != 0 {
+				t.Fatal("uncommitted timer outcome", s.outcomes)
 			}
 		})
 	}

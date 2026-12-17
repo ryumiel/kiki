@@ -52,12 +52,17 @@ func (s *voiceService) cancelRequest() {
 	}
 }
 
+// Detached work must retain its own admission, even after the provider turn ends.
+func (s *voiceService) ownsAdmission(r *voiceRequest, p *voiceAttachment) bool {
+	return r != nil && r == s.activeRequest && r.operation == s.operation && r.origin == p &&
+		p == s.current && (p == nil || r.epoch == p.epoch) && (r.epoch == nil || !r.epoch.revoked.Load()) &&
+		r.Current(r.Request, s.scopeFor(r.token, p))
+}
+
 func (s *voiceService) currentRequest(g *generation) bool {
 	r := s.activeRequest
-	return g != nil && r != nil && r.operation == s.operation && s.generation == g && s.operation != nil && !g.retired &&
-		g.tools.Owner.Current(r.Request, s.requestScope(g)) &&
-		s.current == g.origin && r.origin == g.origin && r.epoch == g.epoch && (g.origin == nil || g.origin.epoch == g.epoch) &&
-		(g.epoch == nil || !g.epoch.revoked.Load())
+	return g != nil && s.generation == g && s.operation != nil && !g.retired &&
+		s.ownsAdmission(r, g.origin) && g.tools.Owner == r.Request && r.epoch == g.epoch
 }
 
 func (g *generation) newDispatch() *providerDispatch {
@@ -82,6 +87,15 @@ func (s *voiceService) requestScopeChanged() {
 		return
 	}
 	s.cancelRequest()
+	if r != nil {
+		s.programRequest = nil
+		if f := s.refresh; f != nil && f.owner == r {
+			s.dropSavedRefresh()
+		}
+		if p := r.origin; p != nil && p == s.current && p.output != 0 && p.delivery != nil && p.delivery.owner == r.Request && p.epoch == r.epoch && s.generation == nil {
+			s.withdrawDCSOutput(p)
+		}
+	}
 	if in := s.input; in != nil && in.origin != nil && in.origin.attachment != nil && in.origin.shared && in.transition != providerClear {
 		if in.transition == 0 {
 			s.abortCapture(in)

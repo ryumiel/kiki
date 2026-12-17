@@ -587,6 +587,11 @@ func (s *voiceService) dispatchPublishedTool(g *generation, op *voiceOperation, 
 		if !g.tools.Settle(call) {
 			return
 		}
+		// A relay permit alone is not a timer mutation. Only the originating
+		// request can commit one locally, even if its call was already sent.
+		if registered != nil && registered.device == nil && isMissionTimer(registered.descriptor["id"]) && result == "executed" && !s.currentRequest(g) {
+			result, output = "rejected", nil
+		}
 		if owner := g.tools.Owner; owner != nil && owner.Conversation() != "" && owner.Conversation() != s.shared.ID() {
 			defer op.finishApplicationTool(g.applicationCall)
 			wire := dcsOutcome(result, "core_relay_"+result)

@@ -546,8 +546,12 @@ func TestMemoryCommitBeforeExpiry(t *testing.T) {
 	p := &voiceAttachment{attachment: &attachment{session: &conversation{}, send: func(object) error { return nil }}, epoch: &deliveryEpoch{}}
 	p.ready = true
 	op := &voiceOperation{ctx: t.Context(), provider: &realtimeProvider{grok: true}, memoryContext: m, generalMemory: ordinary, writes: make(chan providerAction, 2)}
-	in := &inputLease{origin: p, epoch: p.epoch, token: 1, reply: &command{data: object{"request_id": float64(1)}}}
-	s := &voiceService{ctx: t.Context(), operation: op, current: p, input: in, memoryScope: m, config: serviceConfig{respondsOnCommit: true}}
+	s := &voiceService{ctx: t.Context(), operation: op, current: p, memoryScope: m, config: serviceConfig{respondsOnCommit: true}}
+	if !s.admitInput(p, command{data: object{"utterance_id": float64(1)}}) {
+		t.Fatal("input rejected")
+	}
+	in := s.input
+	in.reply = &command{data: object{"request_id": float64(1)}}
 	s.queueTransition(providerCommit)
 	a := <-op.writes
 	if !a.dispatch.start() {
@@ -557,7 +561,10 @@ func TestMemoryCommitBeforeExpiry(t *testing.T) {
 	s.acknowledgeInput(providerFact{kind: factCommitted, action: a.providerActionID, item: "input"})
 	g := s.generation
 	if g == nil || !g.retired || g.memoryContext != m || op.memoryContext != ordinary {
-		t.Fatal("automatic reply reused expired input")
+		t.Fatalf("automatic reply reused expired input: missing=%t retired=%t captured=%t ordinary=%t", g == nil, g != nil && g.retired, g != nil && g.memoryContext == m, op.memoryContext == ordinary)
+	}
+	if g.tools.Owner != in.request.Request || in.request.Live() || len(op.writes) != 0 {
+		t.Fatal("expired automatic reply escaped its original request")
 	}
 	g.stop()
 }
