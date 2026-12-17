@@ -15,24 +15,27 @@ const radioGuidance = "Use the utterance and conversation to identify the addres
 
 func (c *publicationTurn) captureObservations(in *inputLease) {
 	r := c.core
-	if !c.registered || !c.contextAvailable || r == nil || r.definition.id != "dcs" || r.world == nil {
+	if !c.registered || r == nil || r.definition.id != "dcs" {
 		return
 	}
 	// The service owner serializes this read with publication changes and
 	// Deltas. Only a string escapes into the queued provider turn.
-	view, _ := r.world.Read(0) // An unavailable cut has no observations.
+	var view worldmodel.View
+	if c.contextAvailable && r.world != nil {
+		view, _ = r.world.Read(0)
+	}
 	// A TX index belongs to the capturing Integration's radio array.
 	// The selected simulator may stay on another peer after voice handoff.
 	if in.origin.coreRelay != r {
 		view.Definition.ChannelRoster = ""
 	}
-	if data := observationText(view, in.routing); data != "" {
-		c.instructions += data
-		c.observations = true
-	}
+	// A local input hint alone does not depend on the Core publication.
+	text, observed := observationProjection(view, in.routing)
+	c.instructions += text
+	c.observations = observed
 }
 
-func observationText(view worldmodel.View, routing object) string {
+func observationProjection(view worldmodel.View, routing object) (string, bool) {
 	data := object{}
 	var values []object
 	for _, id := range view.Definition.Context {
@@ -65,19 +68,19 @@ func observationText(view worldmodel.View, routing object) string {
 		}
 	}
 	if len(data) == 0 {
-		return ""
+		return "", false
 	}
 	if text, ok := boundedObservation(prefix, data); ok {
-		return text
+		return text, len(values) != 0 || data["candidates"] != nil
 	}
 	if _, present := data["candidates"]; present {
 		delete(data, "candidates")
 		data["limitation"] = "Input context exceeds the size limit. Candidate list unavailable."
 		if text, ok := boundedObservation(prefix, data); ok {
-			return text
+			return text, len(values) != 0
 		}
 	}
-	return "\nActivity observations unavailable due to size limit."
+	return "\nActivity observations unavailable due to size limit.", false
 }
 
 func boundedObservation(prefix string, data object) (string, bool) {

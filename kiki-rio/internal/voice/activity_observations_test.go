@@ -1,9 +1,11 @@
 package voice
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/worldmodel"
 )
@@ -29,13 +31,17 @@ func observationDelta(t *testing.T) object {
 	return delta
 }
 
-func sendRadioTurn(t *testing.T, p peer, op any, publication, definition object, pcm []byte, before bool) {
-	t.Helper()
+func beginRadioTurn(p peer, op any, pcm []byte) {
 	p.send(object{"type": "utterance_start", "request_id": 6, "operation_id": op, "utterance_id": 1,
 		"interruption": object{"kind": "none"}, "context": radioInput()})
 	p.reply(6)
 	p.status(op, true, false)
 	sendInputFrame(p, op, 1, 0, pcm)
+}
+
+func sendRadioTurn(t *testing.T, p peer, op any, publication, definition object, pcm []byte, before bool) {
+	t.Helper()
+	beginRadioTurn(p, op, pcm)
 	delta := observationDelta(t)
 	delta["definition_revision"] = definition["definition_revision"]
 	delta["provider_id"], delta["publication_id"] = publication["provider_id"], publication["publication_id"]
@@ -125,6 +131,11 @@ func TestSyntheticTextCompletion(t *testing.T) {
 	}
 }
 
+func projectedText(view worldmodel.View, routing object) string {
+	text, _ := observationProjection(view, routing)
+	return text
+}
+
 func TestActivitySelectionAndCoverage(t *testing.T) {
 	f := sharedWireCases(t)
 	raw := f["world_definition"]["world_model"].(object)
@@ -163,26 +174,26 @@ func TestActivitySelectionAndCoverage(t *testing.T) {
 			raw["context"] = selection
 		}
 		view := replay()
-		if observationText(view, nil) != "" || strings.Contains(observationText(view, radioInput()), `"candidates":`) {
+		if projectedText(view, nil) != "" || strings.Contains(projectedText(view, radioInput()), `"candidates":`) {
 			t.Fatal("undeclared data")
 		}
 	}
 	raw["context"] = []any{"flight.altitude", "power"}
 	raw["channel_roster"] = "radio.recipients"
 	view := replay()
-	text := observationText(view, nil)
+	text := projectedText(view, nil)
 	if !strings.Contains(text, `"unit":"ft","value":1200`) || strings.Contains(text, "Type1") || !strings.Contains(text, "Estimated power") {
 		t.Fatal(text)
 	}
 	view.Rows[worldmodel.Key{Field: "flight.altitude"}] = worldmodel.Sample{Value: "null"}
-	if text := observationText(view, nil); strings.Contains(text, "altitude") || !strings.Contains(text, "Estimated power") {
+	if text := projectedText(view, nil); strings.Contains(text, "altitude") || !strings.Contains(text, "Estimated power") {
 		t.Fatal(text)
 	}
 	key := worldmodel.Key{Field: "radio.recipients", Target: "1"}
 	view.Rows[key] = worldmodel.Sample{Value: `[["Automatic","Tower"]]`}
 	routing := radioInput()
 	before, _ := json.Marshal(routing)
-	text = observationText(view, routing)
+	text = projectedText(view, routing)
 	after, _ := json.Marshal(routing)
 	if string(before) != string(after) || !strings.Contains(text, "Neither it nor a single candidate proves user selection") ||
 		!strings.Contains(text, `"candidates":[["Automatic","Tower"]]`) || !strings.Contains(text, "ask the user") {
@@ -192,13 +203,13 @@ func TestActivitySelectionAndCoverage(t *testing.T) {
 		view.Rows[key] = worldmodel.Sample{Value: roster}
 		routing := radioInput()
 		routing["ptt_channel"].(object)["recipient"] = nil
-		text := observationText(view, routing)
+		text := projectedText(view, routing)
 		if (roster == "null") == strings.Contains(text, `"candidates":`) || roster != "null" && !strings.Contains(text, roster) || !strings.Contains(text, "ask the user") {
 			t.Fatal(text)
 		}
 	}
 	for _, routing := range []object{nil, {"recipient_class": "crew"}, {"ptt_channel": radioInput()["ptt_channel"]}} {
-		if strings.Contains(observationText(view, routing), `"candidates":`) {
+		if strings.Contains(projectedText(view, routing), `"candidates":`) {
 			t.Fatal("guessed an unconfirmed channel")
 		}
 	}
@@ -234,7 +245,7 @@ func TestObservationBudget(t *testing.T) {
 		t.Fatal("invalid frame")
 	}
 	view, _ := store.Read(0)
-	text := observationText(view, radioInput())
+	text := projectedText(view, radioInput())
 	if !strings.Contains(text, "size limit") || strings.Contains(text, "가") || !strings.Contains(text, "Type1") {
 		t.Fatal(text)
 	}
@@ -244,12 +255,16 @@ func TestObservationPublisherBinding(t *testing.T) {
 	s, owner, relay := conditionFixture(t)
 	f := sharedWireCases(t)
 	relay.world = worldmodel.New(worldmodel.Scope{}, worldmodel.Normalize(f["world_definition"]["world_model"]))
-	relay.world.Apply(f["world_snapshot"])
 	complete := func(origin *voiceAttachment) *dcsTurn {
 		turn := s.composeVoiceTurn(&inputLease{origin: origin, routing: radioInput(), sharedFlightStart: s.selectedFlightBinding(), activityRevision: s.activities.selection.Revision})
 		t.Cleanup(turn.retire)
 		return turn
 	}
+	hints := complete(owner).catalog
+	if hints.observations || !strings.Contains(hints.instructions, "Automatic") {
+		t.Fatal("input-only hint depends on an unavailable publication")
+	}
+	relay.world.Apply(f["world_snapshot"])
 	other := &voiceAttachment{attachment: &attachment{shared: true}, coreRelay: &attachedCoreRelay{}}
 	text := complete(other).catalog.instructions
 	if !strings.Contains(text, "Type1") || !strings.Contains(text, "Automatic") || strings.Contains(text, `"candidates":`) {
@@ -276,4 +291,80 @@ func TestObservationPublisherBinding(t *testing.T) {
 
 func TestObservationWithdrawalBeforeGrokConfiguration(t *testing.T) {
 	testSelectedActivityTool(t, "current_mission_clock", "mapped_context_retire_grok")
+}
+
+func TestObservationFinalDelivery(t *testing.T) {
+	for _, model := range []string{"openai", "grok_setup", "grok_commit"} {
+		t.Run(model, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			src := memoryStation(t, guideRef.Source, "guide")
+			grantInstructions(t, src, "dcs", guideRef)
+			r := memoryFixture(t, src)
+			refs := []instructionRef{guideRef}
+			if err := r.designate("dcs", refs); err != nil {
+				t.Fatal(err)
+			}
+			set, err := r.loadInstructions(ctx, "dcs", refs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, remote := instructionSocket(t, ctx)
+			p := &realtimeProvider{conn: client, grok: model != "openai"}
+			action := func(id uint64, text string) providerAction {
+				turnCtx, stop := context.WithCancel(ctx)
+				t.Cleanup(stop)
+				d := &dcsTurn{ctx: turnCtx, cancelCtx: stop, guidance: set, catalog: &publicationTurn{registered: true, observations: true, instructions: text}, relayTools: []object{}}
+				a := providerAction{providerActionID: providerActionID{turn: id, kind: providerCreate}, route: d, dispatch: &providerDispatch{}}
+				if p.grok {
+					a.kind = providerCommit
+				}
+				return a
+			}
+			old := action(1, "old-observation")
+			checks := 0
+			p.afterDeliveryCheck = func() {
+				checks++
+				if model == "grok_commit" && checks == 1 {
+					return
+				}
+				if !old.dispatch.cancel() {
+					t.Error("claimed before verification finished")
+				}
+				old.route.(*dcsTurn).retire()
+			}
+			err = p.writeAction(ctx, old)
+			if err != nil && err != errTurnRetired {
+				t.Fatal(err)
+			}
+			if checks == 0 || old.dispatch.started() || p.expected.Load() != nil {
+				t.Fatal("retired turn reached dispatch", err)
+			}
+			if model == "grok_commit" {
+				// The configuration was already sent. Only the commit must be suppressed.
+				_, frame, e := remote.Read(ctx)
+				if e != nil || !strings.Contains(string(frame), "old-observation") {
+					t.Fatal(e, string(frame))
+				}
+			}
+			p.afterDeliveryCheck = nil
+			next := action(2, "current-observation")
+			if err := p.writeAction(ctx, next); err != nil {
+				t.Fatal(err)
+			}
+			_, frame, err := remote.Read(ctx)
+			if err != nil || !strings.Contains(string(frame), "current-observation") {
+				t.Fatal("stale frame or lost session", err, string(frame))
+			}
+			if p.grok {
+				_, frame, err = remote.Read(ctx)
+				if err != nil || !strings.Contains(string(frame), "input_audio_buffer.commit") {
+					t.Fatal(err, string(frame))
+				}
+			}
+			if next.dispatch.cancel() {
+				t.Fatal("canceled an already dispatched write")
+			}
+		})
+	}
 }

@@ -82,6 +82,7 @@ type realtimeProvider struct {
 	conn                *websocket.Conn
 	grok                bool
 	beforeResultHistory func()
+	afterDeliveryCheck  func()
 	observeReadContexts func(result, response context.Context)
 	contextRevision     uint64
 
@@ -324,9 +325,25 @@ func (a providerAction) memoryValid() bool {
 	return (a.dispatch == nil || a.dispatch.inherited.valid()) && (a.memory == nil || a.memory.scope.valid())
 }
 
+func (a providerAction) hasObservations() bool {
+	turn, ok := a.route.(*dcsTurn)
+	return ok && turn.catalog != nil && turn.catalog.observations
+}
+
 // A preceding transport operation may have waited for a remote receipt.
-func (a providerAction) deliveryValid(ctx context.Context) bool {
-	return a.memoryValid() && a.deliveryInstructions().verify(ctx) && a.memoryValid()
+func (p *realtimeProvider) deliveryValid(ctx context.Context, a providerAction) bool {
+	if !a.memoryValid() || !a.deliveryInstructions().verify(ctx) {
+		return false
+	}
+	if p.afterDeliveryCheck != nil {
+		p.afterDeliveryCheck()
+	}
+	// An instruction check can block on Git while the owner retires a turn.
+	// Already claimed multi-write requests retain their existing settlement.
+	if a.hasObservations() && !a.dispatch.started() && a.route.turnContext().Err() != nil {
+		return false
+	}
+	return a.memoryValid()
 }
 
 // Rejected before socket I/O. The transport is still usable.
@@ -337,7 +354,7 @@ func (p *realtimeProvider) writeTurnMessage(ctx context.Context, a providerActio
 	if err != nil {
 		return err
 	}
-	if !a.deliveryValid(ctx) {
+	if !p.deliveryValid(ctx, a) {
 		return errTurnRetired
 	}
 	return p.conn.Write(ctx, websocket.MessageText, raw)
@@ -664,6 +681,15 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			}
 		}
 	}
+	// For a single remaining observation write, finish blocking checks
+	// before claiming dispatch. Retirement can still prove it was unsent.
+	checked := a.hasObservations() && a.clockResult == nil && a.rioResult == nil
+	if checked && !p.deliveryValid(ctx, a) {
+		if a.route.turnContext().Err() != nil {
+			return nil
+		}
+		return context.Canceled
+	}
 	if !a.announcement {
 		if started, err := claimRealtimeResponse(a, create.followup || create.memoryFollowup); !started {
 			return err
@@ -693,7 +719,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 			return errBaseContinuationRetired
 		}
 	}
-	if !a.deliveryValid(ctx) {
+	if !checked && !p.deliveryValid(ctx, a) {
 		return context.Canceled
 	}
 	switch a.kind {

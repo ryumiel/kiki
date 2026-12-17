@@ -1887,9 +1887,14 @@ Rio keeps the admitted routing context with the input and its corresponding
 provider response. Integration publishes context from its verified Core
 binding. Rio captures the selected publication before committing input to the
 provider. If Core state
-is unavailable, the voice turn can proceed without DCS authority. A verified
-mission or player change preserves the voice operation and conversation. Rio
-marks the flight transition in the conversation so a pilot can refer back to
+is unavailable, the voice turn can proceed without DCS authority. An
+admitted turn with a registered DCS definition keeps its own PTT and
+recipient hints and the instruction to ask when the addressee is unclear,
+even before the first Snapshot or with no mission. These hints alone do
+not depend on a World Model publication.
+
+A verified mission or player change preserves the voice operation and
+conversation. Rio marks the flight transition in the conversation so a pilot can refer back to
 what was said in the previous flight. A current-status question uses the
 current Core binding. A stream outage alone does not establish a new mission.
 

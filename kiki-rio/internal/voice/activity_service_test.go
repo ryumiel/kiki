@@ -562,6 +562,9 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 	pcm := testPCM(12, 9)
 	if observations {
 		sendRadioTurn(t, p, op, publication, definition, pcm, strings.Contains(stage, "before"))
+	} else if stage == "registered_no_mission" {
+		beginRadioTurn(p, op, pcm)
+		endInput(p, op, 7, 1, len(pcm)/2)
 	} else {
 		sendTurn(p, op, 6, 1, pcm)
 	}
@@ -617,6 +620,9 @@ func testClockActivity(t *testing.T, tool string, sample object, readRetirement 
 		tools := response["tools"].([]any)
 		offers := func(name string) bool {
 			return slices.ContainsFunc(tools, func(tool any) bool { return tool.(object)["name"] == name })
+		}
+		if stage == "registered_no_mission" && (!strings.Contains(instructions, "Automatic") || !strings.Contains(instructions, "ask the user") || strings.Contains(instructions, `"candidates":`)) {
+			t.Fatal("lost radio hint or invented roster", instructions)
 		}
 		if strings.Contains(instructions, definition["instructions"].(string)) != (stage == "registered_no_mission") ||
 			offers("read_simulator_clock") || offers("execute_checklist") ||
