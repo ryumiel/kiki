@@ -964,11 +964,14 @@ impl ProtectedFramed {
 
     pub(super) fn prepare_input(&mut self) -> impl FnOnce() -> io::Result<Vec<Value>> + '_ {
         let ready = self.shared_cursor().is_some();
-        let commit = self
-            .core_relay
-            .as_mut()
-            .filter(|_| ready)
-            .map(|relay| relay.prepare_input());
+        let commit = self.core_relay.as_mut().and_then(|relay| {
+            if ready && relay.publishes_selected_core(&self.activities) {
+                Some(relay.prepare_input())
+            } else {
+                relay.retire_input();
+                None
+            }
+        });
         move || commit.map_or_else(|| Ok(Vec::new()), |commit| commit())
     }
 

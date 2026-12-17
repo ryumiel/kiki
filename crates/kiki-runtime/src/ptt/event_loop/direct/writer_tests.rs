@@ -762,24 +762,63 @@ async fn protected_shared_hello_must_be_valid_before_media_ready() {
 #[tokio::test]
 async fn world_model_completion_precedes_end_even_with_a_pending_delta() {
     for old in [251., 252.] {
-        replay_radio_completion(old, false, false).await;
+        replay_radio_completion(old, CompletionCase::Direct).await;
     }
 }
 
 #[tokio::test]
 async fn world_model_completion_drains_blocked_replacement() {
     for old in [251., 252.] {
-        replay_radio_completion(old, true, false).await;
+        replay_radio_completion(old, CompletionCase::Blocked).await;
     }
 }
 
 #[tokio::test]
 async fn world_model_completion_rechecks_withdrawn_radio_after_backpressure() {
-    replay_radio_completion(251., true, true).await;
-    replay_radio_completion(252., true, true).await;
+    replay_radio_completion(251., CompletionCase::Withdraw).await;
+    replay_radio_completion(252., CompletionCase::Retire).await;
 }
 
-async fn replay_radio_completion(old: f64, tick: bool, withdraw: bool) {
+#[tokio::test]
+async fn world_model_completion_preserves_cut_across_busy_radio() {
+    replay_radio_completion(251., CompletionCase::Busy).await;
+}
+
+#[tokio::test]
+async fn world_model_completion_releases_split_after_remote_abort() {
+    replay_radio_completion(251., CompletionCase::RemoteAbort).await;
+}
+
+#[tokio::test]
+async fn world_model_completion_skips_unrelated_publication() {
+    replay_radio_completion(251., CompletionCase::Foreign).await;
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum CompletionCase {
+    Direct,
+    Blocked,
+    Withdraw,
+    Retire,
+    Busy,
+    RemoteAbort,
+    Foreign,
+}
+
+const LOCAL_CORE: &str = "123456789abcdef0123456789abcdef0";
+const OTHER_CORE: &str = "223456789abcdef0123456789abcdef0";
+
+fn select_completion_core(socket: &mut ProtectedFramed, selected: &str) {
+    socket.accept_shared(&json!({"type":"activity_state","conversation_id":OPERATION,
+        "activity_revision":"1","state_revision":"1",
+        "selection":{"activity":"dcs","core_ref":selected,"availability":"available"},
+        "cores":[{"activity":"dcs","core_ref":LOCAL_CORE,"name":"Local","availability":"available"},
+                 {"activity":"dcs","core_ref":OTHER_CORE,"name":"Other","availability":"available"}]})).unwrap();
+}
+
+async fn replay_radio_completion(old: f64, case: CompletionCase) {
+    use CompletionCase::*;
+    let tick = matches!(case, Blocked | Withdraw | Retire | RemoteAbort);
     use crate::protected_rio_transport::verified_core_relay::{
         input_relay_fixture, ACTIVITY_FEATURE, FEATURE, NOTICE_FEATURE, RECORDS_FEATURE,
         WORLD_FEATURE,
@@ -834,8 +873,10 @@ async fn replay_radio_completion(old: f64, tick: bool, withdraw: bool) {
     socket.bind_local_core(Arc::new(move || {
         input_relay_fixture(source.clone(), tick, &observed, &active)
     }));
-    socket.confirm_core_relay(&json!({"optional_features":[FEATURE, ACTIVITY_FEATURE,
-        kiki_desktop_contracts::activity::MODULE_FEATURE, NOTICE_FEATURE, RECORDS_FEATURE, WORLD_FEATURE]})).unwrap();
+    let hello = json!({"optional_features":[FEATURE, ACTIVITY_FEATURE, kiki_desktop_contracts::activity::FEATURE,
+        kiki_desktop_contracts::activity::MODULE_FEATURE, NOTICE_FEATURE, RECORDS_FEATURE, WORLD_FEATURE]});
+    socket.negotiate_capabilities(&hello);
+    socket.confirm_core_relay(&hello).unwrap();
     socket.accept_shared(&json!({"type":"status"})).unwrap();
     for kind in ["conversation_snapshot", "conversation_ready"] {
         socket
@@ -867,9 +908,17 @@ async fn replay_radio_completion(old: f64, tick: bool, withdraw: bool) {
         .unwrap()
         .receive_core_relay(
             &json!({"type":"core_relay_publish_reply","request_id":publication["request_id"],
-            "result":"ok","provider_id":"core","publication_id":"1"}),
+            "result":"ok","provider_id":"core","publication_id":"1","core_ref":LOCAL_CORE}),
         )
         .unwrap();
+    select_completion_core(
+        fixture.peer.socket.protected().unwrap(),
+        if case == Foreign {
+            OTHER_CORE
+        } else {
+            LOCAL_CORE
+        },
+    );
     fixture.peer.refresh_core_relay(&fixture.admission).unwrap();
     assert_eq!(drain(&mut fixture)[0]["type"], "world_snapshot");
 
@@ -922,13 +971,75 @@ async fn replay_radio_completion(old: f64, tick: bool, withdraw: bool) {
     );
     // The first attempt to queue the completion Delta makes no progress.
     state.lock().queue_would_block = true;
-    if withdraw {
+    if case == Foreign {
+        let frames = drain(&mut fixture);
+        assert_eq!(
+            frames
+                .iter()
+                .map(|f| f["type"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["input_audio", "utterance_end"]
+        );
+        // Ordinary publication remains active on the unselected connection.
+        tokio::time::sleep(Duration::from_millis(101)).await;
+        fixture.peer.refresh_core_relay(&fixture.admission).unwrap();
+        let ordinary = drain(&mut fixture);
+        assert_eq!(ordinary.len(), 1);
+        assert_eq!(ordinary[0]["type"], "world_delta");
+        assert_eq!(ordinary[0]["base"], prefix[0]["version"]);
+        return;
+    }
+    if case == RemoteAbort {
+        for _ in 0..2048 {
+            fixture
+                .peer
+                .write_one(&fixture.handler, &fixture.admission)
+                .unwrap();
+            if fixture.peer.attachment.outgoing_front().unwrap()["type"] == "utterance_end" {
+                break;
+            }
+        }
+        assert!(fixture.peer.socket.protected().unwrap().completion_tail());
+        fixture
+            .peer
+            .apply_message(
+                &fixture.handler,
+                &json!({"type":"input_aborted","operation_id":OPERATION,
+            "utterance_id":prefix[1]["utterance_id"],"reason":"provider_input_failed"}),
+            )
+            .unwrap();
+        assert!(fixture.peer.attachment.outgoing_front().is_none());
+        assert!(fixture.peer.lease.is_none());
+        let socket = fixture.peer.socket.protected().unwrap();
+        assert!(!socket.completion_tail());
+        // The next completion must capture the updated value before any periodic tick.
+        observe("Next", 252., true);
+        samples.lock().wow.value = Some(false);
+        let next = socket.prepare_input()().unwrap();
+        assert!(!socket.completion_tail());
+        assert!(next
+            .iter()
+            .filter(|f| f["type"] == "world_delta")
+            .all(|f| f["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r[0] != "wow" || r[2] != true)));
+        assert!(next.iter().any(|f| f["type"] == "world_delta"
+            && f["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row[0] == "radio.recipients" && row[2] == json!([["Next", "Jester"]]))));
+        return;
+    }
+    if matches!(case, Withdraw | Retire) {
         fixture
             .peer
             .write_one(&fixture.handler, &fixture.admission)
             .unwrap();
         world.try_write().unwrap().withdraw_context(false);
-        if old == 252. {
+        if case == Retire {
             // Retirement may also arrive in the event loop before the writer
             // resumes. A subsequent input must not inherit the frozen batch.
             assert!(fixture.peer.socket.protected().unwrap().completion_tail());
@@ -942,7 +1053,26 @@ async fn replay_radio_completion(old: f64, tick: bool, withdraw: bool) {
     }
     // A contended completion must drain the verified cut already captured
     // by the blocked refresh, including both halves of a large replacement.
-    let _busy = tick.then(|| world.try_write().unwrap());
+    let _busy = if case == Busy {
+        let commit = fixture.peer.socket.protected().unwrap().prepare_input();
+        let writing = world.try_write().unwrap();
+        let held = writing.context.dispatch_fence.try_lock().unwrap();
+        let result = publish_voice_write(
+            &fixture.handler,
+            &fixture.admission,
+            fixture.peer.lease.as_ref(),
+            commit,
+        )
+        .unwrap();
+        assert_eq!(
+            result.unwrap().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(held);
+        Some(writing)
+    } else {
+        tick.then(|| world.try_write().unwrap())
+    };
     let frames = drain(&mut fixture);
     let types: Vec<_> = frames.iter().map(|f| f["type"].as_str().unwrap()).collect();
     let delta = if tick {

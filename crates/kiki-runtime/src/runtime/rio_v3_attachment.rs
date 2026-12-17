@@ -823,7 +823,7 @@ impl Attachment {
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
-    fn awaiting_completion(&self) -> bool {
+    pub(crate) fn awaiting_completion(&self) -> bool {
         self.outgoing.iter().any(|f| self.needs_completion(f))
     }
 

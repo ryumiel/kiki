@@ -2919,6 +2919,19 @@ impl Peer {
     }
 
     fn apply_message(&mut self, handler: &PttHandler, message: &Value) -> io::Result<()> {
+        self.receive_message(handler, message)?;
+        // Remote abort, demotion or restart can remove the end independently
+        // of the local lease. Leave queued world frames intact, but let the
+        // next input capture its own cut even if no relay tick intervenes.
+        if let Some(socket) = self.socket.protected() {
+            if socket.completion_tail() && !self.attachment.awaiting_completion() {
+                socket.retire_input();
+            }
+        }
+        Ok(())
+    }
+
+    fn receive_message(&mut self, handler: &PttHandler, message: &Value) -> io::Result<()> {
         if self.accept_device_capability(message)? {
             return Ok(());
         }

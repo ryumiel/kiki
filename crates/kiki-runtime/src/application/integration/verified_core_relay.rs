@@ -179,6 +179,8 @@ enum Phase {
     },
     Active {
         reference: PublicationRef,
+        #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+        core_ref: Option<String>,
         local: VerifiedLocalCore,
         timer_cursor: u64,
         validity_last: Option<Value>,
@@ -190,6 +192,26 @@ enum Phase {
 }
 
 impl VerifiedCoreRelay {
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn publishes_selected_core(
+        &self,
+        activities: &kiki_desktop_contracts::activity::ActivityClient,
+    ) -> bool {
+        use kiki_desktop_contracts::activity::Selection;
+        let Phase::Active {
+            core_ref: Some(published),
+            ..
+        } = &self.phase
+        else {
+            return false;
+        };
+        !activities.awaiting_list()
+            && matches!(
+                activities.snapshot().and_then(|s| s.selection.as_ref()),
+                Some(Selection::Module { core_ref, .. }) if core_ref == published
+            )
+    }
+
     pub(crate) fn select_supervised_activity(
         &self,
         activities: &kiki_desktop_contracts::activity::ActivityClient,
@@ -394,15 +416,31 @@ impl VerifiedCoreRelay {
     ))]
     pub(crate) fn prepare_input(&mut self) -> impl FnOnce() -> io::Result<Vec<Value>> + '_ {
         // mission_ref reads the same dispatch fence as a committed radio.
-        // Observe before entering that fence. Only commit the verified cut
-        // after the writer has rechecked admission and radio authority.
-        let observed = match &self.phase {
-            Phase::Active { local, .. } if self.world.is_some() => (self.local)()
+        // Stage the verified rows before trying that fence. Busy can drop
+        // the commit closure, but a cache-only retry must retain this cut.
+        let ready = match (&mut self.phase, &mut self.world) {
+            (Phase::Active { local, .. }, Some(model)) => (self.local)()
                 .filter(|current| current.unchanged(local))
-                .map(|current| current.observation),
-            _ => None,
+                .is_some_and(|current| {
+                    let current = current.observation;
+                    if current.mission.binding().is_none() {
+                        return false;
+                    }
+                    if current.freshly_verified && !model.completion_tail {
+                        model.capture_observation(&current);
+                        local.observation.validity = current.validity;
+                    }
+                    true
+                }),
+            _ => false,
         };
-        move || self.commit_input(observed)
+        move || {
+            if ready {
+                self.commit_input()
+            } else {
+                Ok(Vec::new())
+            }
+        }
     }
 
     #[cfg(test)]
@@ -414,7 +452,7 @@ impl VerifiedCoreRelay {
         test,
         all(any(windows, target_os = "macos"), feature = "audio-hardware")
     ))]
-    fn commit_input(&mut self, observed: Option<Observation>) -> io::Result<Vec<Value>> {
+    fn commit_input(&mut self) -> io::Result<Vec<Value>> {
         let mut frames = Vec::new();
         let Phase::Active {
             reference,
@@ -428,16 +466,6 @@ impl VerifiedCoreRelay {
         let Some(model) = self.world.as_mut() else {
             return Ok(frames);
         };
-        let Some(current) = observed else {
-            return Ok(frames);
-        };
-        if current.mission.binding().is_none() {
-            return Ok(frames);
-        }
-        if current.freshly_verified && !model.completion_tail {
-            model.capture_observation(&current);
-            local.observation.validity = current.validity;
-        }
         // A blocked refresh can already have staged a verified cut. A cache
         // hit preserves that cut without attesting any new observations.
         if validity_last.as_ref() != Some(&local.observation.validity) {
@@ -520,6 +548,7 @@ impl VerifiedCoreRelay {
                 local,
                 timer_cursor,
                 validity_last,
+                ..
             } => match (self.local)() {
                 Some(current) if current.unchanged(local) => {
                     let current = current.observation;
@@ -753,6 +782,8 @@ impl VerifiedCoreRelay {
                 }
                 self.phase = Phase::Active {
                     reference,
+                    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+                    core_ref: message["core_ref"].as_str().map(str::to_owned),
                     local: local.clone(),
                     // Only non-record clients receive the legacy completion stream.
                     timer_cursor: 0,
