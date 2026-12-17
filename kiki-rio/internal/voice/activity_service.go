@@ -156,7 +156,7 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 		}
 		relay := selected.coreRelay
 
-		set, err := s.memory.loadInstructions(s.ctx, id, relay.definition.refs)
+		set, err := loadInstructions(s.memory, s.ctx, id, relay.definition.refs)
 		if err != nil {
 			log.Printf("cannot start %s: %v", id, err)
 			return "unavailable"

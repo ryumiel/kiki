@@ -10,6 +10,7 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/general"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
 
 type settingsListener struct {
@@ -265,10 +266,17 @@ func TestGeneralPairedReaderWithoutDevice(t *testing.T) {
 		for _, name := range []string{"workspace_status", "memory_search"} {
 			t.Run(adapter+"/"+name, func(t *testing.T) {
 				grok := adapter == "Grok"
+				var configure func(*serviceConfig)
 				args := "{}"
 				if name == "memory_search" {
-					r := memoryFixture(t, memoryStation(t, "green", "green clock"))
-					t.Setenv("KIKI_RIO_MEMORY_SOURCES", r.Path())
+					g := newGitRequests(t)
+					src := stationFiles(t, "green", "green clock")
+					gitDirectory(t, src)
+					pin := strings.Repeat("a", 40)
+					r := g.openSources(memoryConfig(t, src), map[string]string{src.ID: pin})
+					g.Expect(src.Root, 2, "commit\n", "cat-file", "-t", pin)
+					g.enumerate(src.Root, pin, true, gitDocument{"guide.md", strings.Repeat("1", 40), "# Station\n\n## Lobby\ngreen clock\n"})
+					configure = func(c *serviceConfig) { c.fixtureMemory = r }
 					args = `{"query":"clock"}`
 				}
 				wrap := func(ln net.Listener) net.Listener {
@@ -276,9 +284,9 @@ func TestGeneralPairedReaderWithoutDevice(t *testing.T) {
 				}
 				var f *realtimeFixture
 				if grok {
-					f = newGrokFixtureWithListener(t, nil, nil, wrap, nil)
+					f = newGrokFixtureWithListener(t, configure, nil, wrap, nil)
 				} else {
-					f = newRealtimeFixture(t, wrap)
+					f = newRealtimeFixtureWithConfig(t, wrap, nil, configure)
 				}
 				p, snap := joinShared(t, f.ln, object{"type": "hello", "request_id": 1, "version": 3})
 				expectSharedFrame(p, "conversation_ready", snap, "0")
@@ -342,9 +350,10 @@ func TestGeneralFeedbackOffer(t *testing.T) {
 	}}
 	route := &dcsTurn{base: base}
 	snapshot := general.Snapshot{Settings: general.Settings{Profile: "profile-A", Persona: "persona-A", Detail: "brief"}}
-	r, _ := changeFixture(t)
-	m := r.lookup("")
-	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m, change: m.changeJob("op", "1")}
+	ref := maintenancePin(t)
+	r := ref.Source().Registry()
+	m := r.LookupAt("", memory.Snapshot{ref.Source(): ref})
+	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m, change: m.ChangeJob("op", "1")}
 	action := s.providerInteraction(&voiceOperation{}, providerAction{general: &snapshot, route: route, memory: turn, memoryEnabled: true})
 	create := realtimeCreate{route: route, dcsFirst: true}
 	d := create.definition(action)

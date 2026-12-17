@@ -212,7 +212,7 @@ flowchart TD
   and answer. The device receives media from the publisher and reports playback
   to Rio. Without a ready subscription, the response stays Voice Only.
 - **[Memory](rio-boundary.md#rio-memory-boundary)** supplies passages only
-  from eligible sources. In General and shared DCS, [Rio lookup](../../kiki-rio/internal/voice/memory_lookup.go)
+  from eligible sources. In General and shared DCS, [Rio lookup](../../kiki-rio/internal/memory/lookup.go)
   can search the same registered [Primary Memory](../specs/rio-memory-sources.md#primary-recall).
   Secondary sources remain scoped to their registered Activity. Prior answers
   retain their original access limits.

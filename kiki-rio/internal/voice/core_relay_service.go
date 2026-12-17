@@ -315,7 +315,7 @@ func (s *voiceService) handleCoreRelay(p *voiceAttachment, c command) error {
 				relay.definition.id = relay.payload.DefaultActivity
 			} else {
 				relay.definition, _ = decodeDefinition(definition, 8192)
-				if err := s.memory.designateFor(p.designationOwner(), relay.definition.id, relay.definition.refs); err != nil {
+				if err := s.memory.DesignateFor(p.designationOwner(), relay.definition.id, relay.definition.refs); err != nil {
 					return err
 				}
 			}

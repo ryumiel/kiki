@@ -1,6 +1,6 @@
 //go:build !unix && !windows
 
-package voice
+package memory
 
 import "os"
 

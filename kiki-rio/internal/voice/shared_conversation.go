@@ -8,6 +8,8 @@ import (
 	"net"
 	"slices"
 	"strconv"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
 
 func (r *sharedRecovery) write(conn net.Conn) error {
@@ -197,14 +199,14 @@ func (s *voiceService) workingHistory(op *voiceOperation) workingHistory {
 		return cmp.Compare(exchangePhase(a), exchangePhase(b))
 	})
 	var lines []json.RawMessage
-	var references []memoryReference
+	var references []memory.Reference
 	var documents []instructionKey
-	var targets *[]memoryHit
+	var targets *[]memory.Hit
 	remaining := (16 << 10) - 1 // Include the enclosing JSON array and separators.
 	for i := len(events) - 1; i >= 0; i-- {
 		e := events[i]
 		if pins == nil && e.memory != nil {
-			pins = e.memory.registry.snapshot(context.Background(), "")
+			pins = e.memory.registry.Snapshot(context.Background(), "")
 		}
 		if e.workingTurn == 0 || e.id != op.sharedID || !e.memory.reusable(pins) || e.memory != nil && e.memory.activity != "" {
 			continue

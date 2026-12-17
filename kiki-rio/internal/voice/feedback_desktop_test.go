@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
 
 // Only the first connection uses the real Integration TLS adapter. Other
@@ -121,7 +123,7 @@ func TestFeedbackDesktopPeers(t *testing.T) {
 				f.provider(responseCreated("first-1", response["metadata"].(object)["turn"].(string)))
 				f.provider(dcsToolTerminal("1", "memory_change", `{"action":"add","category":"feedback","text":"the panel went blank."}`))
 				item := f.wsCommand("conversation.item.create")["item"].(object)
-				if !strings.Contains(item["output"].(string), changeCommitted) {
+				if !strings.Contains(item["output"].(string), memory.Committed) {
 					t.Fatal(item)
 				}
 				next := f.wsCommand("response.create")["response"].(object)

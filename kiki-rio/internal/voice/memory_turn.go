@@ -11,6 +11,7 @@ import (
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
+	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 )
 
@@ -19,18 +20,18 @@ import (
 type memoryScope struct {
 	guidance   *instructionSet
 	documents  atomic.Pointer[[]instructionKey]
-	registry   *memoryRegistry
+	registry   *memory.Registry
 	activity   string
 	audience   map[*voiceAttachment]bool
 	expired    atomic.Bool
-	references atomic.Pointer[[]memoryReference]
-	targets    atomic.Pointer[[]memoryHit]
+	references atomic.Pointer[[]memory.Reference]
+	targets    atomic.Pointer[[]memory.Hit]
 }
 
 // Only citations verified for delivery can identify a later edit. Keep
 // metadata from the latest Primary lookup, never the text or a write grant.
-func (m *memoryScope) rememberTargets(hits []memoryHit) {
-	var targets []memoryHit
+func (m *memoryScope) rememberTargets(hits []memory.Hit) {
+	var targets []memory.Hit
 	for _, h := range hits {
 		if h.Target != "" {
 			targets = append(targets, h)
@@ -43,8 +44,8 @@ func (m *memoryScope) rememberTargets(hits []memoryHit) {
 
 // The voice owner extends dependencies. Readers see
 // immutable snapshots, including when an Activity retains the same scope.
-func (m *memoryScope) retainReference(s memoryReference) {
-	var refs []memoryReference
+func (m *memoryScope) retainReference(s memory.Reference) {
+	var refs []memory.Reference
 	if prior := m.references.Load(); prior != nil {
 		if slices.Contains(*prior, s) {
 			return
@@ -56,14 +57,14 @@ func (m *memoryScope) retainReference(s memoryReference) {
 }
 
 func (m *memoryScope) valid() bool {
-	return m.validate(memoryReference.valid)
+	return m.validate(memory.Reference.Valid)
 }
 
-func (m *memoryScope) validate(check func(memoryReference) bool) bool {
+func (m *memoryScope) validate(check func(memory.Reference) bool) bool {
 	if m == nil {
 		return true
 	}
-	if !m.guidance.valid() || m.expired.Load() || !m.registry.current() || !m.documentsVisible() {
+	if !m.guidance.valid() || m.expired.Load() || !m.registry.IsCurrent() || !m.documentsVisible() {
 		return false
 	}
 	if refs := m.references.Load(); refs != nil {
@@ -74,13 +75,13 @@ func (m *memoryScope) validate(check func(memoryReference) bool) bool {
 			}
 		}
 		// A registration may have changed while reading checkout metadata.
-		return m.registry.current() && !m.expired.Load()
+		return m.registry.IsCurrent() && !m.expired.Load()
 	}
 	return true
 }
 
 // Ordinary edits affect reuse, never the preceding turn's queued delivery.
-func (m *memoryScope) reusable(pins memorySnapshot) bool {
+func (m *memoryScope) reusable(pins memory.Snapshot) bool {
 	if m == nil {
 		return true
 	}
@@ -89,7 +90,7 @@ func (m *memoryScope) reusable(pins memorySnapshot) bool {
 	}
 	if refs := m.references.Load(); refs != nil {
 		for _, ref := range *refs {
-			if pins[ref.source] != ref {
+			if pins[ref.Source()] != ref {
 				return false
 			}
 		}
@@ -105,11 +106,11 @@ type memoryTurn struct {
 	editMatch  int
 	editTarget string
 	clarify    string
-	change     *memoryJob
+	change     *memory.Job
 	ctx        context.Context
 	cancel     context.CancelFunc
 	scope      *memoryScope
-	lookup     *memoryLookup
+	lookup     *memory.Lookup
 
 	calls int
 	// Only a completed change with a live context can precede a foreground read.
@@ -160,10 +161,10 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 	}
 	pins := in.memoryPins
 	if pins == nil {
-		pins = s.memory.snapshot(context.Background(), id)
+		pins = s.memory.Snapshot(context.Background(), id)
 	}
-	s.resumeMaintenance(primaryReference(pins))
-	m := s.memory.lookupAt(id, pins)
+	s.resumeMaintenance(memory.PrimaryReference(pins))
+	m := s.memory.LookupAt(id, pins)
 	if m == nil {
 		return nil
 	}
@@ -178,7 +179,7 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 			scope.targets.Store(prior.targets.Load())
 		}
 		turn := s.newMemoryTurn(in, scope, m)
-		if ref := primaryReference(pins); turn.change != nil && ref.source != nil && s.maintenance.conflict == ref {
+		if ref := memory.PrimaryReference(pins); turn.change != nil && ref.Source() != nil && s.maintenance.conflict == ref {
 			turn.clarify = s.maintenance.clarification()
 			if turn.clarify != "" {
 				// The prompt discloses memory even without a tool call.
@@ -212,12 +213,12 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 
 // Each admitted user utterance owns one explicit job. Only the current
 // scope supplies targets. Retired Activity citations never enter General.
-func (s *voiceService) newMemoryTurn(in *inputLease, scope *memoryScope, m *memoryLookup) *memoryTurn {
+func (s *voiceService) newMemoryTurn(in *inputLease, scope *memoryScope, m *memory.Lookup) *memoryTurn {
 	turn := &memoryTurn{scope: scope, lookup: m}
 	if s.operation != nil && in.utterance > 0 && (scope.activity != "" || in.base == nil || in.base.general) {
-		turn.change = m.changeJob(s.operation.state.id, strconv.Itoa(in.utterance))
-		if turn.change != nil {
-			turn.change.targets = turn.scope.targets.Load()
+		turn.change = m.ChangeJob(s.operation.state.id, strconv.Itoa(in.utterance))
+		if hits := scope.targets.Load(); turn.change != nil && hits != nil {
+			turn.change.SetTargets(*hits)
 		}
 	}
 	return turn
@@ -354,22 +355,22 @@ func (t *memoryTurn) trackEdit(name string, result object) {
 	if t.intent == "" {
 		return
 	}
-	if t.lookup != nil && !t.lookup.editBlocked && result["partial"] != true && result["error"] == nil {
+	if t.lookup != nil && !t.lookup.EditBlocked() && result["partial"] != true && result["error"] == nil {
 		switch name {
 		case "memory_list":
 			return
 		case "memory_search":
-			hits, ok := result["matches"].([]memoryHit)
+			hits, ok := result["matches"].([]memory.Hit)
 			if ok && len(hits) == 0 {
 				t.editMatch = 0
 				return
 			}
-			if ok && len(hits) == 1 && hits[0].source == t.change.source && hits[0].Target != "" {
+			if ok && len(hits) == 1 && t.change.OwnsTarget(hits[0]) {
 				t.editMatch = hits[0].Match
 				return
 			}
 		case "memory_read":
-			if h, ok := result["citation"].(memoryHit); ok && h.Match == t.editMatch && h.source == t.change.source && h.Target != "" {
+			if h, ok := result["citation"].(memory.Hit); ok && h.Match == t.editMatch && t.change.OwnsTarget(h) {
 				t.editTarget = h.Target
 				return
 			}
@@ -380,7 +381,7 @@ func (t *memoryTurn) trackEdit(name string, result object) {
 
 func (t *memoryTurn) bindEdit(raw string) bool {
 	e, ok := parseMemoryEdit(raw)
-	if !ok || t.lookup == nil || t.lookup.editBlocked || t.intent == "" || e.Action != t.intent || e.Target == "" || e.Target != t.editTarget {
+	if !ok || t.lookup == nil || t.lookup.EditBlocked() || t.intent == "" || e.Action != t.intent || e.Target == "" || e.Target != t.editTarget {
 		return false
 	}
 	// Only the transport's final verified citation may be used.
@@ -388,13 +389,13 @@ func (t *memoryTurn) bindEdit(raw string) bool {
 	if hits == nil || len(*hits) != 1 || (*hits)[0].Target != e.Target {
 		return false
 	}
-	t.change.targets = hits
+	t.change.SetTargets(*hits)
 	return true
 }
 
 func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 	t := g.memory
-	if t == nil || !t.scope.valid() || !t.lookup.available() || !g.tools.StartMemory(call) {
+	if t == nil || !t.scope.valid() || !t.lookup.Available() || !g.tools.StartMemory(call) {
 		s.lose()
 		return
 	}
@@ -443,7 +444,7 @@ func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 			m.stop()
 			// Preempt automatic work for explicit requests. An addition cannot
 			// withdraw an unrelated question on the same verified snapshot.
-			if e.Action == "add" && ref.source != nil && ref.valid() {
+			if e.Action == "add" && ref.Source() != nil && ref.Valid() {
 				m.conflict, m.seenAt, m.conflicts = ref, ref, questions
 				m.seen = make(map[string]bool)
 			}
@@ -458,29 +459,33 @@ func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 		if call.Name == "memory_change" || call.Name == "memory_sync" {
 			work, cancel := context.WithTimeout(ctx, generationTimeout)
 			defer cancel()
-			if call.Name == "memory_sync" {
-				result = object{"status": t.change.synchronize(work, call.Arguments)}
+			if request := s.config.memoryRequest; request != nil {
+				result = request(t.change, work, call.Name, call.Arguments)
+			} else if call.Name == "memory_sync" {
+				result = object{"status": syncMemory(work, t.change, call.Arguments)}
 			} else {
-				result = t.change.executeChange(work, call.Arguments)
+				job := *t.change
+				result = saveMemory(work, &job, call.Arguments)
 			}
 		} else {
-			result = t.lookup.call(ctx, call.Name, args)
+			result = t.lookup.Read(ctx, memoryQuery(call.Name, args))
 		}
 		s.post(ctx, memoryCompletion{t, g, call, result})
 	})
 }
 
-// The writer retains only verified hits, list entries and completed
-// negative searches. Visiting an unavailable source adds no dependency.
-func (m *memoryLookup) retain(s *memorySource) {
-	if ref, ok := m.refs[s]; ok && m.scope != nil {
-		m.scope.retainReference(ref)
+// Only the provider writer retains dependencies of the verified reply.
+func (t *memoryTurn) verifyReply(ctx context.Context, result object) bool {
+	var evidence memory.Evidence
+	ok := t.lookup.VerifyReply(ctx, result, &evidence)
+	for _, ref := range evidence.References {
+		t.scope.retainReference(ref)
 	}
-}
-
-func (t *memoryTurn) bindSources() bool {
-	t.lookup.scope = t.scope
-	return t.scope.valid()
+	for _, hit := range evidence.Documents {
+		t.scope.retainDocument(hit)
+	}
+	t.scope.rememberTargets(evidence.Targets)
+	return ok
 }
 
 func (s *voiceService) finishMemory(e memoryCompletion) {
@@ -512,7 +517,7 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 		s.loseWithReason("operation_ended")
 		return
 	}
-	if !t.bindSources() {
+	if !t.scope.valid() {
 		if s.settleInstructionTurn(t.scope.guidance, g.token) {
 			return
 		}
@@ -533,7 +538,7 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 	}
 	g.createDispatch = g.newDispatch()
 	a := providerAction{providerActionID: providerActionID{kind: providerCreate, turn: g.token}, dispatch: g.createDispatch,
-		route: g.dcs.providerRoute(), memory: t, memorySequence: seq, memoryEnabled: e.call.Name != "memory_sync" && e.call.Name != "memory_change" && t.lookup.available(),
+		route: g.dcs.providerRoute(), memory: t, memorySequence: seq, memoryEnabled: e.call.Name != "memory_sync" && e.call.Name != "memory_change" && t.lookup.Available(),
 		rioResult: &realtimeToolReply{callID: e.call.Native().Call, output: e.result, memoryID: outputID}}
 	if g.allowsSaveRead() {
 		a.saveSequence = seq
@@ -636,21 +641,21 @@ func (s *voiceService) checkMemoryAudience(p *voiceAttachment) {
 
 // Loading can traverse Git object stores. Keep it off the voice event loop.
 // current() fences old lookups and queued output even before the next tick.
-func (s *voiceService) watchMemory(r *memoryRegistry) {
+func (s *voiceService) watchMemory(r *memory.Registry) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	s.watchMemoryTicks(r, tick.C)
 }
 
-func (s *voiceService) watchMemoryTicks(r *memoryRegistry, ticks <-chan time.Time) {
+func (s *voiceService) watchMemoryTicks(r *memory.Registry, ticks <-chan time.Time) {
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-ticks:
-			if !r.current() {
-				next, err := reloadMemory(s.ctx, r.Path(), r)
-				if next != nil && (err != nil || !next.current()) {
+			if !r.IsCurrent() {
+				next, err := memory.Reload(s.ctx, r.Path(), r, instructionPolicy)
+				if next != nil && (err != nil || !next.IsCurrent()) {
 					// Never install incomplete exclusions. Still report an observed denial
 					// even if a subsequent registry already grants access again.
 					if !s.post(s.ctx, instructionPolicyObserved{next}) {
@@ -665,19 +670,4 @@ func (s *voiceService) watchMemoryTicks(r *memoryRegistry, ticks <-chan time.Tim
 			}
 		}
 	}
-}
-
-func reloadMemory(ctx context.Context, name string, old *memoryRegistry) (*memoryRegistry, error) {
-	r, err := readRegistrations(name)
-	if err != nil {
-		return nil, err
-	}
-	if err := r.bindSources(ctx, true); err != nil {
-		return nil, err
-	}
-	r.initializeBaselines(ctx, old)
-	if err := r.restoreDesignations(); err != nil {
-		return r, err
-	}
-	return r, nil
 }

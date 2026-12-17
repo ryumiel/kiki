@@ -45,7 +45,7 @@ func (s *voiceService) beginTrainingTurn(r *trainingRouter, final string) *train
 	t := &trainingTurn{router: r, generation: g, final: final}
 	t.definition.Instructions = separateTraining
 	m := g.memory
-	enabled := m != nil && m.scope.activity == LegacyTrainingActivity && m.scope.valid() && m.lookup.available()
+	enabled := m != nil && m.scope.activity == LegacyTrainingActivity && m.scope.valid() && m.lookup.Available()
 	memoryOffers(&t.definition, false, enabled, enabled && m.change != nil, false, "")
 	if !enabled {
 		t.definition.Instructions += memoryUnavailable
@@ -84,7 +84,7 @@ func (s *voiceService) resolveTraining(t *trainingTurn, split trainingSplit, ass
 	if c := split.call; c != nil {
 		m := g.memory
 		if _, ok := t.definition.LocalProposals[c.Name]; !ok || !c.Matches(s.operation.state.id, g.token, g.response) ||
-			!m.scope.valid() || !m.lookup.available() || m.calls != 0 ||
+			!m.scope.valid() || !m.lookup.Available() || m.calls != 0 ||
 			!g.tools.Available() || g.tools.Count() != 0 || m.ctx != nil && m.ctx.Err() != nil {
 			return true
 		}

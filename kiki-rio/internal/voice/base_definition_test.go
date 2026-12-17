@@ -593,11 +593,20 @@ func testDefinitionRevisionAcrossRealtimeAdapters(t *testing.T, primitive string
 			if general {
 				wrap = settingsFixture
 			}
+			var configure func(*serviceConfig)
+			if guided {
+				deliveries := 5
+				if grok {
+					deliveries = 3
+				}
+				r := instructionRegistry(t, "", 3, deliveries, false)
+				configure = func(c *serviceConfig) { c.fixtureMemory = r }
+			}
 			var f *realtimeFixture
 			if grok {
-				f = newGrokFixtureWithListener(t, nil, nil, wrap, nil)
+				f = newGrokFixtureWithListener(t, configure, nil, wrap, nil)
 			} else {
-				f = newRealtimeFixture(t, wrap)
+				f = newRealtimeFixtureWithConfig(t, wrap, nil, configure)
 			}
 			var optional []string
 			alias, arguments := "workspace_status", "{}"
