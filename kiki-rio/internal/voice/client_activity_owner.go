@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/runloop"
 )
 
 const (
@@ -28,9 +30,33 @@ type clientActivityMedia struct {
 	stop  context.CancelFunc
 }
 
+// Primary and advisory requests can run concurrently with speech. Neither
+// replaces the active audio admission or the other lane.
 type clientActivityModelLease struct {
-	ctx    context.Context
-	cancel context.CancelFunc
+	ctx      context.Context
+	stop     context.CancelFunc
+	owner    *runloop.Request
+	dispatch providerDispatch
+}
+
+func (m *clientActivityModelLease) cancel() {
+	m.owner.Cancel()
+	m.stop()
+}
+
+func (a *clientActivity) retireModels() {
+	for i, m := range a.modelJobs {
+		if m != nil {
+			m.cancel()
+			a.modelJobs[i] = nil
+		}
+	}
+	a.publicModel, a.publicModelComplete = 0, false
+}
+
+func (s *voiceService) currentModelLease(job clientActivityJob) bool {
+	m := job.modelLease
+	return m != nil && job.activity.modelJobs[job.modelLane] == m && m.owner.Conversation() == s.shared.ID() && m.owner.Live()
 }
 
 type clientActivityJob struct {
@@ -80,12 +106,12 @@ func (s *voiceService) supportsClientActivityOwner() bool {
 }
 
 func (s *voiceService) ownerFact(a *clientActivity, fact object) {
-	if p, err := s.enqueueOwnerFact(a, fact); err != nil {
+	if p, err := s.enqueueOwnerFact(a, fact, nil); err != nil {
 		s.detach(p)
 	}
 }
 
-func (s *voiceService) enqueueOwnerFact(a *clientActivity, fact object) (*voiceAttachment, error) {
+func (s *voiceService) enqueueOwnerFact(a *clientActivity, fact object, position *clientActivityModelAudio) (*voiceAttachment, error) {
 	p := a.definition.publication.peer
 	if _, attached := s.peers[p]; !attached || p.publication != a.definition.publication || !p.clientActivityAccess() {
 		return p, nil
@@ -93,6 +119,9 @@ func (s *voiceService) enqueueOwnerFact(a *clientActivity, fact object) (*voiceA
 	fact["type"] = "client_activity_fact"
 	fact["conversation_id"] = s.shared.ID()
 	fact["incarnation"] = a.incarnation
+	if position != nil {
+		return p, p.enqueue(deliveryItem{message: fact, activityPosition: position})
+	}
 	return p, p.send(fact)
 }
 
@@ -126,8 +155,7 @@ func (s *voiceService) syncClientActivityMedia() {
 		next.ctx, next.stop = context.WithCancel(a.ctx)
 	}
 	a.media, a.ownerTurn, a.ownerCapture = next, 0, false
-	a.modelJobs = [2]*clientActivityModelLease{}
-	a.publicModel, a.publicModelComplete = 0, false
+	a.retireModels()
 	fact := object{"event": "media", "media_epoch": strconv.FormatUint(next.id, 10)}
 	if next.op != nil {
 		fact["operation_id"] = next.op.state.id
@@ -269,7 +297,8 @@ func (s *voiceService) beginClientActivityJob(a *clientActivity, m, reply object
 			return "unavailable"
 		}
 		leaseCtx, cancel := context.WithCancel(media.ctx)
-		job.modelLease = &clientActivityModelLease{ctx: leaseCtx, cancel: cancel}
+		job.modelLease = &clientActivityModelLease{ctx: leaseCtx, stop: cancel, owner: runloop.Start(s.scopeFor(uint64(request), media.peer))}
+		job.modelLease.dispatch.delivery.Bind(job.modelLease.owner)
 		a.modelJobs[job.modelLane] = job.modelLease
 		if m["public_output"] == true {
 			job.publicModel = request
@@ -318,7 +347,7 @@ func (s *voiceService) beginClientActivityJob(a *clientActivity, m, reply object
 func (s *voiceService) reserveClientActivitySpeech(job *clientActivityJob, request int) bool {
 	a, media, turn := job.activity, job.media, job.turn
 	p := media.peer
-	if a.spokenTurn == turn && a.spokenMedia == media.id ||
+	if s.operation != nil && s.operation.awaitingReceipt() || a.spokenTurn == turn && a.spokenMedia == media.id ||
 		s.generation != nil || p.output != 0 || p.input != 0 || s.input != nil || s.admissionBlocked() {
 		return false
 	}
@@ -327,7 +356,7 @@ func (s *voiceService) reserveClientActivitySpeech(job *clientActivityJob, reque
 	g := s.reserveGeneration(s.nextToken, p)
 	job.audioGen = g
 	g.clientTurn = s.clientActivityTurn(p)
-	g.createDispatch = &providerDispatch{}
+	g.createDispatch = g.newDispatch()
 	g.stop()
 	g.deadline, g.stop = s.deadline(32 * time.Second)
 	g.activityOutput = &clientActivityOutput{activity: a, media: media, turn: turn, request: request, role: job.role, modelAudio: job.modelAudio}
@@ -342,6 +371,10 @@ func (s *voiceService) admitClientActivitySpeech(job clientActivityJob) {
 
 func (s *voiceService) launchClientActivitySpeech(job clientActivityJob, text string, slow bool) {
 	ctx, cancel := context.WithTimeout(job.media.ctx, 30*time.Second)
+	// A preview and its tail are distinct synthesis calls.
+	if job.audioGen.createDispatch.started() {
+		job.audioGen.createDispatch = job.audioGen.newDispatch()
+	}
 	job.audioGen.cancelActivitySpeech = cancel
 	s.launch(func() {
 		defer cancel()
@@ -365,7 +398,13 @@ func (s *voiceService) claimClientActivityJob(ctx context.Context, job clientAct
 	e.claimMu.Lock()
 	defer e.claimMu.Unlock()
 	owner := a.definition.publication.peer
-	return ctx.Err() == nil && !e.Load() && owner.capabilityEnrollment.active() && !pairingRevoked(owner.conn)
+	if ctx.Err() != nil || e.Load() || !owner.capabilityEnrollment.active() || pairingRevoked(owner.conn) {
+		return false
+	}
+	if job.modelLease != nil {
+		return job.modelLease.dispatch.start()
+	}
+	return job.audioGen != nil && job.audioGen.createDispatch.start()
 }
 
 func (s *voiceService) currentClientActivityJob(a *clientActivity, m clientActivityMedia, turn uint64, exactTurn bool) bool {
@@ -381,7 +420,7 @@ func (s *voiceService) finishClientActivityJob(job clientActivityJob) {
 		return
 	}
 	a := job.activity
-	modelCurrent := job.modelLease == nil || a.modelJobs[job.modelLane] == job.modelLease
+	modelCurrent := job.modelLease == nil || s.currentModelLease(job)
 	if job.modelLease != nil && modelCurrent {
 		a.modelJobs[job.modelLane] = nil
 		job.modelLease.cancel()

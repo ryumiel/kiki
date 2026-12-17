@@ -15,23 +15,23 @@ func TestScopedInvocationBudgetAndSettlement(t *testing.T) {
 	turn := &dcsTurn{catalog: &publicationTurn{byName: map[string]*publishedTool{"read": read, "action": action}}}
 	var tools toolInvocations
 	first := &calls.Call{Name: "action"}
-	if !tools.admit(first, turn.allowsFollowupRead, true) || !tools.waitingForAudio() || tools.Settle(first) {
+	if !tools.Admit(first, turn.allowsFollowupRead, true) || !tools.WaitingForAudio() || tools.Settle(first) {
 		t.Fatal("action must wait for playback")
 	}
-	call, clock := tools.drainAudio()
+	call, clock, _ := tools.DrainAudio()
 	if call != first || clock != nil || !tools.Settle(first) || tools.Settle(first) {
 		t.Fatal("first action did not settle exactly once")
 	}
-	if tools.admit(first, turn.allowsFollowupRead, false) {
+	if tools.Admit(first, turn.allowsFollowupRead, false) {
 		t.Fatal("follow-up action admitted")
 	}
 	for i := 1; i < maxOwnedReadProposals; i++ {
 		next := &calls.Call{Name: "read"}
-		if !tools.admit(next, turn.allowsFollowupRead, false) || tools.Settle(first) || !tools.Settle(next) {
+		if !tools.Admit(next, turn.allowsFollowupRead, false) || tools.Settle(first) || !tools.Settle(next) {
 			t.Fatalf("read %d lost correlation with its own result", i)
 		}
 	}
-	if tools.admit(&calls.Call{Name: "read"}, turn.allowsFollowupRead, false) {
+	if tools.Admit(&calls.Call{Name: "read"}, turn.allowsFollowupRead, false) {
 		t.Fatal("read admitted beyond budget")
 	}
 }
@@ -45,15 +45,15 @@ func TestRetirementDiscardsDeferredToolsAndPrograms(t *testing.T) {
 			t.Fatal("missing program proposal")
 		}
 		if clock {
-			if !g.tools.queueClock(&calls.Call{CallID: "clock"}) {
+			if !g.tools.QueueClock(&calls.Call{CallID: "clock"}) {
 				t.Fatal("clock admission")
 			}
-		} else if !g.tools.admit(call, nil, true) {
+		} else if !g.tools.Admit(call, nil, true) {
 			t.Fatal("scoped admission")
 		}
 		g.retire()
-		if g.program.pending() || g.tools.waitingForAudio() || g.tools.Settle(call) ||
-			g.tools.admit(call, nil, false) || g.tools.startClock(&calls.Call{CallID: "clock"}) {
+		if g.program.pending() || g.tools.WaitingForAudio() || g.tools.Settle(call) ||
+			g.tools.Admit(call, nil, false) || g.tools.StartClock(&calls.Call{CallID: "clock"}) {
 			t.Fatal("retired generation retained pending work or admitted another call")
 		}
 	}
@@ -62,12 +62,12 @@ func TestRetirementDiscardsDeferredToolsAndPrograms(t *testing.T) {
 func TestPublishedReadRetiredWhileAwaitingPilot(t *testing.T) {
 	var tools toolInvocations
 	call := &calls.Call{CallID: "device"}
-	tools.admit(call, nil, false)
+	tools.Admit(call, nil, false)
 	tools.WaitForPilot()
 	if tools.Settle(call) {
 		t.Fatal("undispatched device read accepted a result")
 	}
-	tools.retire()
+	tools.Retire()
 	if tools.ResumeAfterPilot() != nil || tools.Settle(call) {
 		t.Fatal("retirement left the device read resumable")
 	}
@@ -84,9 +84,13 @@ func TestReplacementSettlesOnlyItsOwnTool(t *testing.T) {
 	if !registry.Register(old.token, "old", oldCall, false) || !registry.Register(current.token, "new", currentCall, false) || oldCall.ID() == currentCall.ID() {
 		t.Fatal("reused native ID did not get distinct Rio calls")
 	}
-	old.tools.admit(oldCall, nil, false)
+	s.startRequest(old)
+	if !old.tools.Admit(oldCall, nil, false) {
+		t.Fatal("old admission")
+	}
+	s.startRequest(current)
 	old.retire()
-	current.tools.admit(currentCall, nil, false)
+	current.tools.Admit(currentCall, nil, false)
 	result := func(g *generation, call *calls.Call) {
 		s.onDCSToolResult(dcsToolResult{operation: op, generation: g, call: call, reserved: true})
 	}
@@ -139,8 +143,8 @@ func TestDeterministicActivityOwnsItsPendingInvocation(t *testing.T) {
 
 func retiredTools(call *calls.Call) toolInvocations {
 	var tools toolInvocations
-	tools.admit(call, nil, false)
-	tools.retire()
+	tools.Admit(call, nil, false)
+	tools.Retire()
 	return tools
 }
 
@@ -150,6 +154,7 @@ func TestProviderCallFromOtherOperationCannotSelectCurrentPublication(t *testing
 	g := &generation{token: 1, response: "response", origin: p, epoch: p.epoch,
 		dcs: &dcsTurn{catalog: &publicationTurn{byName: map[string]*publishedTool{"shared": {descriptor: object{"readOnly": true}}}}}}
 	s := &voiceService{current: p, operation: op, generation: g}
+	s.startRequest(g)
 	call := &calls.Call{CallID: "same", ItemID: "item", Name: "shared", Arguments: "{}"}
 	if !calls.NewRegistry("earlier", 1).Register(g.token, g.response, call, false) {
 		t.Fatal("registration failed")
@@ -403,4 +408,10 @@ func TestGrokSingleBareCandidate(t *testing.T) {
 	if err != nil || call == nil || call.ItemID != "B" || call.Name != "clock_alias" || call.Arguments != "{}" || !registry.Register(2, "current", call, false) || registry.Register(2, "current", call, false) {
 		t.Fatalf("unexpected single call: %v %v", call, err)
 	}
+}
+
+func (s *voiceService) startRequest(g *generation) {
+	g.tools.Owner = s.admitRequest(g.token, g.origin).Request
+	g.tools.Generation = g.token
+	s.activeRequest.epoch = g.epoch
 }

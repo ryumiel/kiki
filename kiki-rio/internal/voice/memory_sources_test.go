@@ -403,7 +403,8 @@ func TestMemoryPendingActivityEnd(t *testing.T) {
 	m := &memoryScope{activity: "tour", registry: r}
 	ordinary := &memoryScope{registry: r}
 	op := &voiceOperation{memoryContext: ordinary, generalMemory: ordinary, cancel: func() {}}
-	g := &generation{memory: &memoryTurn{pending: &calls.Call{}, calls: 1, scope: m}, stop: func() {}}
+	g := &generation{memory: &memoryTurn{calls: 1, scope: m}, stop: func() {}}
+	g.tools.StartMemory(&calls.Call{})
 	s := &voiceService{operation: op, memoryScope: m, generation: g}
 	s.expireMemoryActivity()
 	if s.operation != op || op.memoryContext != ordinary || s.generation != nil {
@@ -483,8 +484,12 @@ func TestMemoryCommitBeforeExpiry(t *testing.T) {
 	p := &voiceAttachment{attachment: &attachment{session: &conversation{}, send: func(object) error { return nil }}, epoch: &deliveryEpoch{}}
 	p.ready = true
 	op := &voiceOperation{ctx: t.Context(), provider: &realtimeProvider{grok: true}, memoryContext: m, generalMemory: ordinary, writes: make(chan providerAction, 2)}
-	in := &inputLease{origin: p, epoch: p.epoch, token: 1, reply: &command{data: object{"request_id": float64(1)}}}
-	s := &voiceService{ctx: t.Context(), operation: op, current: p, input: in, memoryScope: m, config: serviceConfig{respondsOnCommit: true}}
+	s := &voiceService{ctx: t.Context(), operation: op, current: p, memoryScope: m, config: serviceConfig{respondsOnCommit: true}}
+	if !s.admitInput(p, command{data: object{"utterance_id": float64(1)}}) {
+		t.Fatal("input rejected")
+	}
+	in := s.input
+	in.reply = &command{data: object{"request_id": float64(1)}}
 	s.queueTransition(providerCommit)
 	a := <-op.writes
 	if !a.dispatch.start() {
@@ -494,7 +499,10 @@ func TestMemoryCommitBeforeExpiry(t *testing.T) {
 	s.acknowledgeInput(providerFact{kind: factCommitted, action: a.providerActionID, item: "input"})
 	g := s.generation
 	if g == nil || !g.retired || g.memoryContext != m || op.memoryContext != ordinary {
-		t.Fatal("automatic reply reused expired input")
+		t.Fatalf("automatic reply reused expired input: missing=%t retired=%t captured=%t ordinary=%t", g == nil, g != nil && g.retired, g != nil && g.memoryContext == m, op.memoryContext == ordinary)
+	}
+	if g.tools.Owner != in.request.Request || in.request.Live() || len(op.writes) != 0 {
+		t.Fatal("expired automatic reply escaped its original request")
 	}
 	g.stop()
 }
@@ -794,8 +802,10 @@ func TestMemoryInterruptedGeneralBeforeActivity(t *testing.T) {
 		turn := &memoryTurn{lookup: m, scope: s.memoryScope, calls: 1}
 		g := &generation{memory: turn, epoch: &deliveryEpoch{}, stop: func() {}}
 		s.generation = g
-		turn.pending = &calls.Call{CallID: text}
-		completion := memoryCompletion{turn, g, turn.pending, object{"text": text}}
+		call := &calls.Call{CallID: text}
+		s.startRequest(g)
+		g.tools.StartMemory(call)
+		completion := memoryCompletion{turn, g, call, object{"text": text}}
 		s.finishMemory(completion)
 		if a := <-op.writes; a.rioResult == nil || !a.dispatch.start() {
 			t.Fatal("result did not reach provider dispatch")
@@ -862,6 +872,7 @@ func TestMemoryWithdrawalBeforeProviderDispatch(t *testing.T) {
 				s.input = in
 			} else {
 				s.generation = &generation{origin: peer, epoch: peer.epoch, token: 1, memoryContext: scope}
+				s.startRequest(s.generation)
 			}
 			if !s.beginProviderWrite(a) {
 				t.Fatal("expected writer handoff")

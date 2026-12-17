@@ -61,19 +61,25 @@ func (a *openAIActivityAudio) close() {
 	a.conn.CloseNow()
 }
 
-func (a *openAIActivityAudio) send(ctx context.Context, message object) error {
+func (a *openAIActivityAudio) send(ctx context.Context, claim func() bool, message object) error {
 	ctx, cancel := context.WithTimeout(ctx, providerIOTimeout)
 	defer cancel()
 	raw, err := json.Marshal(message)
-	if err != nil || a.conn.Write(ctx, websocket.MessageText, raw) != nil {
+	if err != nil {
+		return errRealtime
+	}
+	if claim != nil && !claim() {
+		return errActivityAudioRetired
+	}
+	if a.conn.Write(ctx, websocket.MessageText, raw) != nil {
 		return errRealtime
 	}
 	return nil
 }
 
-func (a *openAIActivityAudio) generate(ctx context.Context, stop <-chan struct{}, instructions, input string, emit func(providerFact) bool) (providerFact, error) {
+func (a *openAIActivityAudio) generate(ctx context.Context, stop <-chan struct{}, claim func() bool, instructions, input string, emit func(providerFact) bool) (providerFact, error) {
 	request := newConversationID()
-	if err := a.send(ctx, object{"type": "response.create", "event_id": request, "response": object{
+	if err := a.send(ctx, claim, object{"type": "response.create", "event_id": request, "response": object{
 		"metadata":     object{"activity_request": request},
 		"instructions": instructions + "\nCurrent request data (JSON): " + input,
 		"tool_choice":  "none",
@@ -87,7 +93,7 @@ func (a *openAIActivityAudio) generate(ctx context.Context, stop <-chan struct{}
 	for {
 		if stopped && !cancelSent && response != "" {
 			cancelEvent := request + "-cancel"
-			if err := a.send(ctx, object{"type": "response.cancel", "event_id": cancelEvent, "response_id": response}); err != nil {
+			if err := a.send(ctx, nil, object{"type": "response.cancel", "event_id": cancelEvent, "response_id": response}); err != nil {
 				return providerFact{}, err
 			}
 			a.cancelEvent = cancelEvent
@@ -182,7 +188,7 @@ func (a *openAIActivityAudio) settle(ctx context.Context, fact providerFact, sam
 		message["audio_end_ms"] = endMS
 		ack = "conversation.item.truncated"
 	}
-	if err := a.send(ctx, message); err != nil {
+	if err := a.send(ctx, nil, message); err != nil {
 		return err
 	}
 	for {

@@ -85,6 +85,7 @@ func (s *voiceService) dispatchRioConversationTool(g *generation, call *calls.Ca
 // finishGeneration removes the owner's turn.
 func (g *generation) receiptDispatch() *providerDispatch {
 	d := &providerDispatch{inherited: g.memoryContext}
+	d.delivery.Bind(g.tools.Owner)
 	if g.memory != nil && g.memory.scope != nil {
 		d.origin = g.memory.scope.guidance
 	}
@@ -94,12 +95,30 @@ func (g *generation) receiptDispatch() *providerDispatch {
 	return d
 }
 
+type receiptWritten struct {
+	op       *voiceOperation
+	dispatch *providerDispatch
+}
+
+// A reminder can become ready on the loop step that finishes the tool.
+// Give the ordered writer a chance to deliver its receipt before admitting
+// independent speech. Pilot input and explicit retirement still take priority.
+func (op *voiceOperation) receiptFor(g *generation) *providerDispatch {
+	op.pendingReceipt = g.receiptDispatch()
+	return op.pendingReceipt
+}
+
+func (op *voiceOperation) awaitingReceipt() bool {
+	d := op.pendingReceipt
+	return d != nil && !d.started() && d.delivery.Eligible()
+}
+
 func (s *voiceService) finishQuietConversationTool(g *generation, call *calls.Call, result object) bool {
 	if result["quiet"] == true && (result["result"] == "ok" || result["result"] == "pending") {
 		p, op := g.origin, s.operation
 		op.writes <- providerAction{
 			providerActionID: providerActionID{kind: providerProgramReceipt, turn: g.token},
-			dispatch:         g.receiptDispatch(),
+			dispatch:         op.receiptFor(g),
 			rioResult:        &realtimeToolReply{callID: call.Native().Call, output: result},
 		}
 		s.finishGeneration()
@@ -114,7 +133,7 @@ func (s *voiceService) finishQuietConversationTool(g *generation, call *calls.Ca
 func (s *voiceService) replyRioConversationTool(g *generation, call *calls.Call, result object) {
 	op := s.operation
 	g.response = ""
-	g.createDispatch = &providerDispatch{}
+	g.createDispatch = g.newDispatch()
 	reply := providerAction{
 		providerActionID: providerActionID{kind: providerCreate, turn: g.token},
 		dispatch:         g.createDispatch,

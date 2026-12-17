@@ -197,11 +197,11 @@ func TestMemoryEditRetiredPreamble(t *testing.T) {
 	if g.memory.change == nil {
 		t.Fatal("missing write grant before retirement")
 	}
-	g.tools.memoryAfterAudio = &calls.Call{Name: "memory_change", Arguments: addNote}
+	g.tools.QueueMemory(&calls.Call{Name: "memory_change", Arguments: addNote})
 	retire()
 	s.resumeToolAfterAudio(p)
 	s.workers.Wait()
-	if s.generation != nil || g.memory.pending != nil || len(s.events) != 0 {
+	if s.generation != nil || g.tools.MemoryPending() || len(s.events) != 0 {
 		t.Fatal("retired proposal dispatched")
 	}
 }

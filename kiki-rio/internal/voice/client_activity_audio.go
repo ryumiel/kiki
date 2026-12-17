@@ -2,6 +2,7 @@ package voice
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 )
@@ -10,8 +11,10 @@ type activityOutputProfile struct {
 	kind, role string
 }
 
+var errActivityAudioRetired = errors.New("activity audio retired before dispatch")
+
 type activityAudioSession interface {
-	generate(context.Context, <-chan struct{}, string, string, func(providerFact) bool) (providerFact, error)
+	generate(context.Context, <-chan struct{}, func() bool, string, string, func(providerFact) bool) (providerFact, error)
 	settle(context.Context, providerFact, int) error
 	close()
 }
@@ -150,17 +153,22 @@ func (s *voiceService) runClientActivityAudio(lane *clientActivityAudioLane, job
 		lane.session = session
 		context.AfterFunc(job.activity.ctx, session.close)
 	}
-	if !s.claimClientActivityJob(job.media.ctx, job) {
-		return
+	// A General renewal can retire this request while the Activity and
+	// its provider session remain usable. Claim only the initial create.
+	claim := func() bool {
+		select {
+		case <-job.modelAudio.stopped:
+			return false
+		default:
+		}
+		return ctx.Err() == nil && s.claimClientActivityJob(job.media.ctx, job)
 	}
-	select {
-	case <-job.modelAudio.stopped:
-		return
-	default:
-	}
-	fact, err := lane.session.generate(ctx, job.modelAudio.stopped, instructions, input, func(fact providerFact) bool {
+	fact, err := lane.session.generate(ctx, job.modelAudio.stopped, claim, instructions, input, func(fact providerFact) bool {
 		return s.post(ctx, clientActivityAudioEvent{job: job, fact: fact})
 	})
+	if err == errActivityAudioRetired {
+		return
+	}
 	if err != nil {
 		lane.failed, result.err = true, err
 		lane.session.close()

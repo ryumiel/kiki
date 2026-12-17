@@ -177,7 +177,7 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 		for peer := range s.peers {
 			if relay := peer.coreRelay; relay != nil && relay.binding == before.Core {
 				s.retireCoreRelayReadSpeech(relay, relay.state.current.id)
-				relay.retireConversation(s.shared.ID())
+				relay.retireCalls()
 			}
 		}
 	}
@@ -239,6 +239,7 @@ func activityStartStatus(r activityStartResult) string {
 }
 
 func (s *voiceService) activitySelectionChanged() {
+	s.requestScopeChanged()
 	if s.guidance != nil && s.guidance.activity != s.activities.selection.ID {
 		s.replaceInstructions(nil)
 	}
@@ -293,7 +294,7 @@ func (s *voiceService) resetActivities() {
 	for peer := range s.peers {
 		peer.clientActivity = nil
 		if relay := peer.coreRelay; relay != nil {
-			relay.retireConversation(s.shared.ID())
+			relay.retireCalls()
 		}
 	}
 	if stop := s.activities.stopWatching; stop != nil {

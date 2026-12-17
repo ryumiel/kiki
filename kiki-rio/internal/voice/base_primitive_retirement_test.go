@@ -81,7 +81,8 @@ func TestBoundClockRetirementClosesOnlyUnclaimedReads(t *testing.T) {
 			device := &voiceAttachment{capabilityEnrollment: capabilityEnrollment{revoked: make(chan struct{})}}
 			media := &voiceAttachment{epoch: &deliveryEpoch{}}
 			op := &voiceOperation{}
-			g := &generation{origin: media, epoch: media.epoch, base: base, tools: toolInvocations{clockUsed: true}, stop: func() {}}
+			g := &generation{origin: media, epoch: media.epoch, base: base, stop: func() {}}
+			g.tools.StartClock(&calls.Call{CallID: "clock"})
 			timer := time.NewTimer(time.Hour)
 			defer timer.Stop()
 			call := &capabilityCall{id: "fixture-read", timer: timer,

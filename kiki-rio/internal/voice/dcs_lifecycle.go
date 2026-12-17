@@ -230,7 +230,7 @@ func (s *voiceService) applyDCSToolResult(event dcsToolResult) {
 	g, op := event.generation, event.operation
 	defer op.finishApplicationTool(g.applicationCall)
 	published := g.dcs.published(event.call.Name)
-	if s.operation != op || g.dcs.actionAuthorityRevoked() {
+	if s.operation != op || g.dcs.actionAuthorityRevoked() || g.tools.Owner != nil && g.tools.Owner.Conversation() != "" && g.tools.Owner.Conversation() != s.shared.ID() {
 		return
 	}
 	nativeRecords := g.dcs.catalog != nil && g.dcs.catalog.moduleOwnsNotes && published != nil
@@ -244,12 +244,12 @@ func (s *voiceService) applyDCSToolResult(event dcsToolResult) {
 		if baseline := g.dcs.baselineSnapshot(); baseline != nil {
 			s.fenceDCSBinding(op, baseline.Binding)
 		}
-		if s.generation == g && s.current == g.origin && !g.retired {
+		if s.currentRequest(g) {
 			s.withdrawDCSOutput(g.origin)
 		}
 		return
 	}
-	if s.generation == g && !g.retired && s.current == g.origin && g.origin.epoch == g.epoch && g.origin.ready {
+	if s.currentRequest(g) && g.origin.ready {
 		if nativeRecords && g.activityCore != nil && published != nil {
 			id, _ := published.descriptor["id"].(string)
 			_, module := g.activityCore.moduleTools[id]

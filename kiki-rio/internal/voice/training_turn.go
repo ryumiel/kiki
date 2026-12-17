@@ -84,8 +84,8 @@ func (s *voiceService) resolveTraining(t *trainingTurn, split trainingSplit, ass
 	if c := split.call; c != nil {
 		m := g.memory
 		if _, ok := t.definition.LocalProposals[c.Name]; !ok || !c.Matches(s.operation.state.id, g.token, g.response) ||
-			!m.scope.valid() || !m.lookup.Available() || m.pending != nil || m.calls != 0 ||
-			!g.tools.available() || g.tools.Count() != 0 || m.ctx != nil && m.ctx.Err() != nil {
+			!m.scope.valid() || !m.lookup.Available() || m.calls != 0 ||
+			!g.tools.Available() || g.tools.Count() != 0 || m.ctx != nil && m.ctx.Err() != nil {
 			return true
 		}
 	}

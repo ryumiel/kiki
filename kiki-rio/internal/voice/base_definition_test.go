@@ -266,7 +266,7 @@ func TestBaseDefinitionFailedInputReplyRetiresCommittedItem(t *testing.T) {
 	if !dispatch.start() {
 		t.Fatal("fixture failed to claim commit")
 	}
-	s.input = &inputLease{origin: media, epoch: media.epoch, token: 1, base: base,
+	s.input = &inputLease{request: s.admitRequest(1, media), origin: media, epoch: media.epoch, token: 1, base: base,
 		dcs: &dcsTurn{ctx: ctx, cancelCtx: func() {}, base: base, commonOnly: true}, transition: providerCommit,
 		transitionDispatch: dispatch, reply: &command{kind: "utterance_end", data: object{"request_id": float64(2)}}}
 	s.acknowledgeInput(providerFact{kind: factCommitted, item: "unanswered-base-input", action: providerActionID{kind: providerCommit, turn: 1}})
@@ -313,7 +313,14 @@ func TestBaseDefinitionRetirementFencesGrokCommitAfterSetup(t *testing.T) {
 	provider := newRealtimeProvider(ws)
 	provider.grok = true
 	dispatch := &providerDispatch{}
+	// The first grant covers session.update. Hold the subsequent commit
+	// claim until the server has retired the author.
+	configuration := true
 	dispatch.requireAuthorization(func() bool {
+		if configuration {
+			configuration = false
+			return base.author.active()
+		}
 		select {
 		case <-configured:
 			return base.author.active()
