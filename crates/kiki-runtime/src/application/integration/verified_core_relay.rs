@@ -205,11 +205,10 @@ impl VerifiedCoreRelay {
         else {
             return false;
         };
-        !activities.awaiting_list()
-            && matches!(
-                activities.snapshot().and_then(|s| s.selection.as_ref()),
-                Some(Selection::Module { core_ref, .. }) if core_ref == published
-            )
+        matches!(
+            activities.snapshot().and_then(|s| s.selection.as_ref()),
+            Some(Selection::Module { core_ref, .. }) if core_ref == published
+        )
     }
 
     pub(crate) fn select_supervised_activity(

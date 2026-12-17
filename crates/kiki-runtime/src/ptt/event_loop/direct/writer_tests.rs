@@ -794,6 +794,21 @@ async fn world_model_completion_skips_unrelated_publication() {
     replay_radio_completion(251., CompletionCase::Foreign).await;
 }
 
+#[tokio::test]
+async fn world_model_completion_keeps_selection_after_read_only_list_request() {
+    replay_radio_completion(251., CompletionCase::ListFirst).await;
+}
+
+#[tokio::test]
+async fn world_model_completion_keeps_selection_before_read_only_list_request() {
+    replay_radio_completion(251., CompletionCase::List).await;
+}
+
+#[tokio::test]
+async fn world_model_completion_stops_using_ambiguous_selection_during_list() {
+    replay_radio_completion(251., CompletionCase::AmbiguousList).await;
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum CompletionCase {
     Direct,
@@ -803,6 +818,9 @@ enum CompletionCase {
     Busy,
     RemoteAbort,
     Foreign,
+    ListFirst,
+    List,
+    AmbiguousList,
 }
 
 const LOCAL_CORE: &str = "123456789abcdef0123456789abcdef0";
@@ -952,7 +970,69 @@ async fn replay_radio_completion(old: f64, case: CompletionCase) {
     let prefix = drain(&mut fixture);
     assert_eq!(prefix[0]["type"], "world_delta");
     assert_eq!(prefix[1]["type"], "utterance_start");
-    fixture.delivery_reply(&prefix[1], "ok", "input_admitted");
+    if case != ListFirst {
+        fixture.delivery_reply(&prefix[1], "ok", "input_admitted");
+    }
+    if matches!(case, ListFirst | List | AmbiguousList) {
+        let control = ConversationRestart::default();
+        let socket = fixture.peer.socket.protected().unwrap();
+        socket.enable_restart(control.clone());
+        let (epoch, _, _) = control.activity().unwrap();
+        let list = control.change_activity(
+            &epoch,
+            OPERATION,
+            kiki_desktop_contracts::activity::Operation::List,
+        );
+        tokio::pin!(list);
+        let request = tokio::select! {
+            request = control.receive_activity() => request.unwrap(),
+            result = &mut list => panic!("List finished before the writer received it: {result:?}"),
+            _ = tokio::time::sleep(WAIT) => panic!("List request did not reach the writer"),
+        };
+        socket.change_activity(request, &mut fixture.peer.attachment);
+        if case == AmbiguousList {
+            // A contradictory state at the same revision requires recovery.
+            select_completion_core(socket, OTHER_CORE);
+        }
+        if case == ListFirst {
+            fixture.delivery_reply(&prefix[1], "ok", "input_admitted");
+        }
+        let frames = drain(&mut fixture);
+        let types: Vec<_> = frames.iter().map(|f| f["type"].as_str().unwrap()).collect();
+        if case == ListFirst {
+            assert_eq!(
+                types,
+                [
+                    "activity_request",
+                    "input_audio",
+                    "world_delta",
+                    "utterance_end"
+                ]
+            );
+            assert_eq!(frames[2]["base"], prefix[0]["version"]);
+        } else if case == List {
+            assert_eq!(
+                types,
+                [
+                    "input_audio",
+                    "world_delta",
+                    "utterance_end",
+                    "activity_request"
+                ]
+            );
+            assert_eq!(frames[1]["base"], prefix[0]["version"]);
+        } else {
+            assert_eq!(types, ["input_audio", "utterance_end", "activity_request"]);
+        }
+        assert_eq!(
+            frames
+                .iter()
+                .find(|f| f["type"] == "activity_request")
+                .unwrap()["op"],
+            "list"
+        );
+        return;
+    }
     if tick {
         fixture.peer.refresh_core_relay(&fixture.admission).unwrap();
     }
