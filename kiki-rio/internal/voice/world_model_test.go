@@ -88,7 +88,8 @@ func playWorldConnection(t *testing.T, core peer, offer, previousPlayer string, 
 		core.send(reply)
 		return
 	}
-	if pub.world == nil || pub.world.Hz != 10 || pub.world.Fields[key.Field].Unit != "ft" {
+	if pub.world == nil || pub.world.Hz != 10 || pub.world.Fields[key.Field].Unit != "ft" ||
+		!slices.Equal(pub.world.Context, []string{"aircraft", "seat", "power", "wow"}) || pub.world.ChannelRoster != "radio.recipients" {
 		t.Fatal(pub.world)
 	}
 	client.send(pub.data)

@@ -1407,8 +1407,16 @@ is unavailable, a matching alternate confirms membership on that channel.
 Membership on other channels remains unknown. Unknown coverage, a truncated source,
 an invalid label or a list beyond the 256-pair or frame budget invalidates
 the row. Only an observed radio list can prove channel removal. Reconnect
-replaces the baseline. These observations grant no tool access and do not
-change model requests.
+replaces the baseline. These observations grant no tool access.
+
+The optional `world_model.context` array selects unique normalized single
+string, number or boolean leaf IDs. The optional `channel_roster` names a
+targeted roster leaf. Reject unknown or unsuitable references at registration.
+The shared DCS publisher selects `aircraft`, `seat`, `power` and `wow`, with
+`radio.recipients` for radio input. When the tree defines aircraft, Rio
+omits its old display copy even if the observation is missing. An absent
+or empty selection adds no common data. Rio quotes descriptions, units
+and values, keeping field IDs and source proofs private.
 
 In the [shared replay](../../contracts/fixtures/rio-shared-conversation-v1.json),
 `world_delta` replaces channel 1's A and B with B and C while channel 2
@@ -1825,9 +1833,14 @@ late approval immediately.
 
 Either client may include optional channel or recipient context in
 `utterance_start`. Context applies to that utterance alone. Discard it when
-the input is aborted. Integration labels buffered fallback with its recipient
-class. When direct input or a provider reply is active, Rio rejects the
-fallback without interrupting either one.
+the input is aborted. Integration sends buffered fallback with
+`recipient_class`, the press-time `ptt_channel` and the resolved zero-based
+`radio_index`. The TX slot can differ from the physical array position.
+For Radio input from the selected Core's own attachment, add one to that
+index to select the roster target. After a handoff to a different peer,
+keep the PTT hint and omit the roster. The index is local to its publisher.
+A class alone cannot identify the channel. When direct input or a provider
+reply is active, Rio rejects the fallback without interrupting either one.
 
 When an open General conversation can admit a new utterance with interruption
 kind `none`, it accepts direct TX4/`SystemAgent` input and buffered radio
@@ -1842,28 +1855,41 @@ conveys no Core or DCS action authority.
 ### Input completion and scope
 
 For the [Activity defaults](../specs/interaction-model.md#activity-defaults-and-input-specific-observations)
-required by [#1284](https://github.com/ryumiel/kiki/issues/1284), keep the
-transmit route chosen at press, any explicit addressee evidence and any
-already resolved spatial referent. The current [start context](../../kiki-rio/internal/voice/wire.go)
-can carry a single recipient or a class. It cannot prove explicit selection
-from a filled recipient alone. Input needs a route that matches the observation
-and evidence of user designation when present. Never send the roster with
-the utterance.
+keep the transmit route chosen at press and any already resolved spatial
+referent. The [start context](../../kiki-rio/internal/voice/wire.go) carries
+no roster or separate designation. The model interprets the utterance
+and conversation and asks the user if the addressee remains unclear.
+A filled recipient can be automatic. Never use the inference to route
+or authorize a transmission.
 
-On a connection that publishes the selected Core's observations, send pending
-changes before a valid nonempty PTT completion or text submission. Finish
-earlier writes first. Before starting the completion frame, sample the verified
-local model and send any changed validity stamp followed by the accumulated
-Delta, even within 100 ms of the last Delta. When the line limit splits a
-replacement, submit each fragment in order before the input. Each fragment
-uses the preceding submitted version as its base. An unchanged model adds zero
-frames. A retry resumes the same frames. Start the next ordinary interval at
-successful Delta submission. Keep recovery Snapshots on the resync path.
-Never request a Snapshot or a Core read for each input.
+On the connection publishing the selected Core's observations, Integration
+finishes earlier writes and attempts a nonblocking sample before sending a
+valid nonempty PTT release or text submission. Send all valid changes already
+acquired by Integration for that completion before the completion frame,
+even within the ordinary 100 ms interval. Send any changed validity stamp
+first, then the accumulated Delta. Submit every fragment of a split replacement
+in order, based on the preceding submitted version. Preserve pending changes
+through lock contention and resume partial writes on retry. Recheck authority
+before submission. Unchanged values and proofs need no extra frames. Start
+the next ordinary interval at successful Delta submission. Keep recovery
+Snapshots on the resync path.
 
-This order covers changes already observed by Core. It cannot establish
-the state of an unobserved simulator change or order independent device
-connections. Text submission uses a synthetic completion in the replay.
+While the last Delta is waiting for the socket, a relay tick may acquire
+further changes. Keep them ahead of the end. Immediately before the first
+end byte is accepted by TLS, drain those coalesced changes without another
+sample. Finish this final batch without collecting more rows into it.
+While a split has a pending tail or the final batch drains, skip new row
+and validity acquisition for the same binding. Continue checking ownership,
+mission and input authority and sampling independent records. Ordinary ticks
+resume observation and timer delivery once capacity returns.
+A blocked write that accepted zero bytes still permits insertion. Once TLS
+accepts any end bytes, never reorder the frame. A Delta or a retry does not extend the input deadline.
+
+A change in Core's World Model can still be unavailable to Integration.
+For example, a busy lock on the first sample can leave no new Delta to send.
+Do not wait for freshness, issue another query, share an extra capture or
+reconstruct earlier state. Independent device connections have no common
+ordering guarantee. Replay text submission with a synthetic completion.
 
 When Rio processes a nonempty PTT release or text submission, bind that input
 to its Activity and copy the latest valid observations already applied in
@@ -1875,11 +1901,21 @@ through each sequence below, starting with estimated power off and channel
 | Order at Rio | First model request | Subsequent evidence |
 | --- | --- | --- |
 | Apply power on and B,C just before completion, then queue | Estimated on and B,C | An allowed read after power goes off returns the new estimate |
-| Complete on another device, then apply the same changes before recognition or provider commit | Estimated off and A,B, even if the Delta has an earlier observation time | A new input on channel 1 gets estimated on and B,C |
+| Replay completion on the publishing connection, then apply the same changes before recognition or provider commit | Estimated off and A,B, even if the Delta has an earlier observation time | A new input on channel 1 gets estimated on and B,C |
+| Complete on another device before the changes arrive | Estimated off and the device’s own radio hints, without a roster | A later input on that device gets estimated on, still without the publisher’s roster |
 | Apply on, complete, apply off while queued | Estimated on and A,B | A fresh permitted read gives estimated off |
 
 Ordinary updates never rebuild that copy or continuously revise a one-shot
-answer. Use valid evidence at call time for a new read. On mission, seat
+answer. A later input uses the updated view. Before authorizing each
+instruction write, including a tool continuation, omit any selected evidence
+that has since expired, become null, disappeared or lost source continuity.
+Deletion followed by reinsertion also breaks continuity. Do not refill that
+turn from recovery data. A change to an unselected row has no effect.
+Keep unrelated values and press hints. During resync, suspend unavailable
+evidence. A row break alone does not cancel the utterance, retract audio
+or rewrite a submitted request, including a Grok session update.
+
+Use valid evidence at call time for a new read. On mission, seat
 or Activity replacement, or explicit withdrawal, invalidate affected evidence
 and pending output under the owning path's rules. An old turn cannot acquire
 new authority or carry its results into the replacement scope. For example,
@@ -1893,9 +1929,14 @@ Rio keeps the admitted routing context with the input and its corresponding
 provider response. Integration publishes context from its verified Core
 binding. Rio captures the selected publication before committing input to the
 provider. If Core state
-is unavailable, the voice turn can proceed without DCS authority. A verified
-mission or player change preserves the voice operation and conversation. Rio
-marks the flight transition in the conversation so a pilot can refer back to
+is unavailable, the voice turn can proceed without DCS authority. An
+admitted turn with a registered DCS definition keeps its own PTT and
+recipient hints and the instruction to ask when the addressee is unclear,
+even before the first Snapshot or with no mission. These hints alone do
+not depend on a World Model publication.
+
+A verified mission or player change preserves the voice operation and
+conversation. Rio marks the flight transition in the conversation so a pilot can refer back to
 what was said in the previous flight. A current-status question uses the
 current Core binding. A stream outage alone does not establish a new mission.
 

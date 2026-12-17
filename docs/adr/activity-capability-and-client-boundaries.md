@@ -205,8 +205,10 @@ field cannot establish either authority or coverage of a composite read.
 ## Consequences
 
 Rapid inputs with distinct changes can increase publication traffic.
-Independent connections have no common ordering guarantee, and a simulator
-change that Core has yet to observe cannot inform the current input.
+The delivery order covers valid changes Integration has acquired on the
+same connection. Core may already have updated the World Model while
+Integration cannot yet sample it. Independent connections have no common
+ordering guarantee.
 
 Definitions without a guide remain compatible. Deployments that designate
 a guide need peers that can publish and consume the complete definition.

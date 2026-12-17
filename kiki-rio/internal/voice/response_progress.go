@@ -68,8 +68,22 @@ func (d *deliveryState) validFinal(samples int) bool {
 	return samples == d.sent
 }
 
+// A later device read has a separate lifetime from the observations
+// already present in the turn. Either publisher can retire the speech.
+func (g *generation) observationSpeech() coreRelayReadSpeech {
+	if g.dcs != nil && g.dcs.catalog != nil && g.dcs.catalog.observations {
+		c := g.dcs.catalog
+		return coreRelayReadSpeech{relay: c.core, publication: c.publication}
+	}
+	return coreRelayReadSpeech{}
+}
+
 func (g *generation) readSpeechMatches(p *voiceAttachment, key coreRelayReadSpeech) bool {
-	return g != nil && !g.retired && g.origin == p && g.epoch == p.epoch && g.coreRelaySpeech == key
+	return g != nil && !g.retired && g.origin == p && g.epoch == p.epoch && (g.coreRelaySpeech == key || g.observationSpeech() == key)
+}
+
+func (d *deliveryState) readSpeechMatches(key coreRelayReadSpeech) bool {
+	return d != nil && (d.coreRelaySpeech == key || d.observationSpeech == key)
 }
 
 func (p *voiceAttachment) playingDelivery() *deliveryState {

@@ -16,6 +16,12 @@ import (
 
 func clockFixture(t *testing.T) (object, object) {
 	t.Helper()
+	fixtures := sharedWireCases(t)
+	return fixtures["clock_query_definition"], fixtures["clock_query_snapshot"]
+}
+
+func sharedWireCases(t *testing.T) map[string]object {
+	t.Helper()
 	raw, err := os.ReadFile("../../../contracts/fixtures/rio-shared-conversation-v1.json")
 	if err != nil {
 		t.Fatal(err)
@@ -29,19 +35,11 @@ func clockFixture(t *testing.T) (object, object) {
 	if err = json.Unmarshal(raw, &examples); err != nil {
 		t.Fatal(err)
 	}
-	var reg, snap object
+	out := make(map[string]object)
 	for _, c := range examples.Cases {
-		switch c.ID {
-		case "clock_query_definition":
-			reg = c.Message
-		case "clock_query_snapshot":
-			snap = c.Message
-		}
+		out[c.ID] = c.Message
 	}
-	if reg == nil || snap == nil {
-		t.Fatal("missing mapped clock examples")
-	}
-	return reg, snap
+	return out
 }
 
 type clockGrantListener struct {

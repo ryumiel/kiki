@@ -202,6 +202,7 @@ type deliveryState struct {
 	pendingActivityPlayback *activityPlaybackPosition // guarded by frames, consumed by the in-flight writer
 	dcsHistory              *dcsOutputHistory         // service owner only
 	coreRelaySpeech         coreRelayReadSpeech
+	observationSpeech       coreRelayReadSpeech
 	relayProofs             *relayProofNode
 }
 type playbackReceipt struct {
@@ -2595,6 +2596,11 @@ func (s *voiceService) discardStaging(in *inputLease) {
 	if in.request != nil {
 		in.request.Cancel()
 	}
+	// The Grok writer can already be preparing session.update. Retire
+	// captured facts before waiting for the staged audio clear receipt.
+	if in.dcs != nil && in.dcs.catalog != nil && in.dcs.catalog.observations {
+		in.dcs.retire()
+	}
 	in.origin.retiredInput = in.utterance
 	if in.appendDispatch != nil && in.appendDispatch.cancel() {
 		in.startedAppends--
@@ -3199,7 +3205,7 @@ func (s *voiceService) settleDCSWriterFence(peer *voiceAttachment, epoch *delive
 
 func (s *voiceService) prepareDCSExplicitCorrection(c *outputCorrection) {
 	// A protected relay read carries its own publication even in General mode.
-	if (s.config.dcs == nil && c.delivery.coreRelaySpeech.relay == nil) || c.epoch.dcsRetirement != nil {
+	if (s.config.dcs == nil && c.delivery.coreRelaySpeech.relay == nil && c.delivery.observationSpeech.relay == nil) || c.epoch.dcsRetirement != nil {
 		return
 	}
 	history := c.delivery.dcsHistory
@@ -3261,7 +3267,7 @@ func (s *voiceService) correctRetiredDCSHistory(r *dcsOutputRetirement) {
 			s.correctRetiredDCSCorrection(r)
 			return
 		}
-		if r.delivery.complete.Load() && r.delivery.coreRelaySpeech == (coreRelayReadSpeech{}) {
+		if r.delivery.complete.Load() && r.delivery.coreRelaySpeech == (coreRelayReadSpeech{}) && r.delivery.observationSpeech == (coreRelayReadSpeech{}) {
 			return
 		}
 		played = r.delivery.confirmedPlayback(r.reported)
@@ -3959,7 +3965,7 @@ func (s *voiceService) withdrawDCSOutput(p *voiceAttachment) {
 		// it reports completion or receives the original output abort.
 		d := p.delivery
 		retired := d.owner != nil && !d.owner.Live()
-		if p.enqueue(deliveryItem{message: abort, abort: d, abortAfterDone: retired || d.memory != nil || d.coreRelaySpeech != (coreRelayReadSpeech{}) || d.dcsHistory != nil}) != nil {
+		if p.enqueue(deliveryItem{message: abort, abort: d, abortAfterDone: retired || d.memory != nil || d.coreRelaySpeech != (coreRelayReadSpeech{}) || d.observationSpeech != (coreRelayReadSpeech{}) || d.dcsHistory != nil}) != nil {
 			s.detach(p)
 			return
 		}
@@ -3994,7 +4000,7 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 		p.output = s.state.lastOutput
 		_, verified := g.assistantItems[g.progress.part.item]
 		p.delivery = &deliveryState{owner: g.tools.Owner, memory: g.memoryContext, mediaEpoch: g.epoch, token: g.token,
-			response: g.response, part: g.progress.part, itemVerified: verified, coreRelaySpeech: g.coreRelaySpeech, relayProofs: g.relayProofs}
+			response: g.response, part: g.progress.part, itemVerified: verified, coreRelaySpeech: g.coreRelaySpeech, observationSpeech: g.observationSpeech(), relayProofs: g.relayProofs}
 		if g.clientTurn != nil {
 			p.delivery.clientActivity = g.clientTurn.activity
 			p.delivery.activityOutput = g.activityOutput

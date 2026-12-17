@@ -180,13 +180,19 @@ At 350 ms DCS sends immediately. The 5 Hz model waits another 60 ms
 until the next interval ends. Send nothing on idle ticks. Total payload is 1003 bytes at either rate,
 excluding definitions, framing, transport and scheduling overhead.
 
-Repeat at 10 Hz. At 100 ms, process the last change in the batch and
-then a valid input completion. Send 11→14 before completion, 10 ms earlier
+Repeat at 10 Hz. At 100 ms, let Integration acquire the last change
+in the batch and then process a valid input completion. Send 11→14 before completion, 10 ms earlier
 than the ordinary tick. If socket submission succeeds at 105 ms, the next
 ordinary Delta is eligible at 205 ms. A second completion at 120 ms with
 no changes sends zero extra bytes and keeps that deadline. With a new
 change at 115 ms, submit it before the second completion at 120 ms and
 resume ordinary sends at 220 ms. Neither case adds a query round trip.
+
+Repeat with a busy source lock at completion. If Integration already holds
+11→14, submit the same changes before completion even across partial writes.
+If only Core has applied the changes and Integration has acquired none,
+send no Delta. Rio keeps version 11 for that input and uses version 14
+for a later input once it arrives, subject to validity and scope.
 
 In a separate run install a complete recovery Snapshot 15 at 105 ms
 including the latest changes. Discard pending 11→14. No old flush occurs

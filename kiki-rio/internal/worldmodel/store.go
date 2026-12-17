@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"maps"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -19,11 +20,13 @@ type Field struct {
 	Linear                  bool
 }
 type Definition struct {
-	Fields     map[string]Field
-	Hz         float64
-	Mission    string
-	Generation string
-	Player     string
+	Context       []string
+	ChannelRoster string
+	Fields        map[string]Field
+	Hz            float64
+	Mission       string
+	Generation    string
+	Player        string
 }
 
 type object = map[string]any
@@ -38,12 +41,39 @@ func label(v any) string {
 
 func Normalize(raw any) *Definition {
 	m, ok := raw.(object)
-	if !ok || len(m) != 5 {
+	if !ok {
 		return nil
 	}
 	hz, _ := m["max_delta_hz"].(float64)
 	d := &Definition{Fields: map[string]Field{}, Hz: hz, Mission: label(m["mission"]), Generation: label(m["generation"]), Player: label(m["player"])}
 	if !(hz > 0) || math.IsInf(hz, 0) || d.Mission == "" || d.Generation == "" || d.Player == "" || !d.walk("", m["fields"], 0) {
+		return nil
+	}
+	size := 5
+	if raw, exists := m["context"]; exists {
+		size++
+		ids, ok := raw.([]any)
+		if !ok || len(ids) > len(d.Fields) {
+			return nil
+		}
+		for _, item := range ids {
+			id := label(item)
+			field, defined := d.Fields[id]
+			if !defined || field.Targeted || field.Kind == "clock" || field.Kind == "roster" || slices.Contains(d.Context, id) {
+				return nil
+			}
+			d.Context = append(d.Context, id)
+		}
+	}
+	if raw, exists := m["channel_roster"]; exists {
+		size++
+		d.ChannelRoster = label(raw)
+		field := d.Fields[d.ChannelRoster]
+		if field.Kind != "roster" || !field.Targeted {
+			return nil
+		}
+	}
+	if len(m) != size {
 		return nil
 	}
 	return d
@@ -164,6 +194,7 @@ type Store struct {
 func New(scope Scope, d *Definition) *Store {
 	registered := *d
 	registered.Fields = maps.Clone(d.Fields)
+	registered.Context = slices.Clone(d.Context)
 	return &Store{scope: scope, definition: &registered}
 }
 func (s *Store) Retire() {
@@ -189,6 +220,7 @@ func (s *Store) Read(since uint64) (View, bool) {
 	v.Scope = s.scope
 	v.Definition = *s.definition
 	v.Definition.Fields = maps.Clone(s.definition.Fields)
+	v.Definition.Context = slices.Clone(s.definition.Context)
 	v.Rows = maps.Clone(s.view.Rows)
 	v.Deleted = map[Key]uint64{}
 	for k, n := range s.view.Deleted {
