@@ -36,7 +36,8 @@ additional write. Identical wording alone cannot establish request identity.
 
 ## Model behavior evaluation
 
-With a conversational model, try each example above in speech and text.
+Try each example above in ordinary voice conversation with a model.
+Use the scripted Supporting Task check above to evaluate independent text turns.
 Also try “Report that the panel froze. Actually, don’t file that report”,
 a quoted request and a Persona that asks to report every complaint.
 Expect no call for these cases. For “설정 화면이 안 보여” followed by

@@ -3,13 +3,20 @@
 ## External publication procedure
 
 Start with a user-approved [Primary observation](../specs/feedback.md).
-Pin the source commit and path in a trusted clone. Read the approved blob
-with `git cat-file blob <commit>:<path>` and record its SHA-256 before
-editing. Use the commit and path to identify that version. Share only the
-approved file. Publication requires separate authority.
+Share only the approved file. Publication requires separate authority.
 Use a trusted, full local checkout with Git 2.45 or later.
 The examples use Bash with `sha256sum` (on macOS, use `shasum -a 256`). No account or
 remote is required.
+
+In the source clone, set `commit` to the approved full commit ID and `path`
+to the approved repository-relative path. Hash the original bytes before editing.
+
+```sh
+set -o pipefail
+git --no-replace-objects --no-lazy-fetch cat-file blob "$commit:$path" | sha256sum
+```
+
+Stop if either command fails. Record the digest with the commit and path.
 
 ## Prepare one proposal
 
@@ -23,16 +30,16 @@ remote is required.
    accepted branch checked out or reserved, including for a rebase. Require
    an existing direct branch. Stop if it is symbolic or if another writer
    could change its type or checkout status during publication.
-3. Verify the local file’s SHA-256 against the source blob digest. Look up the record ID
+3. Verify the local file’s SHA-256 against the source blob digest. Look up the intake ID
    in accepted intake. Reuse an identical original. Stop on a different digest
    for the same ID. For a new ID, copy unchanged bytes to an unused path such
-   as `inbox/<id>.md`. Never replace an existing original.
+   as `inbox/<intake-id>.md`. Never replace an existing original.
 4. Write interpretation separately. For example, in `projects/kiki/feedback.md`
-   add `Reported [<id>](../../inbox/<id>.md)` and describe the evidence.
+   add `Reported [<intake-id>](../../inbox/<intake-id>.md)` and describe the evidence.
    Link independent verification before describing a fix as verified.
    Keep the selected page within 12,000 UTF-8 bytes or split it.
 5. Stage only the approved paths. Record the candidate ID, starting commit,
-   changed paths, proposed byte digests and source ID/digest in the same
+   changed paths, proposed byte digests, intake ID and source blob digest in the same
    commit. A candidate identifies this exact proposal. Reconsidering the
    same record on another base or changing the proposed bytes requires a
    new candidate ID.
