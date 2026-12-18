@@ -22,7 +22,9 @@ function validateRioLocalLifecycleContract(ajv) {
   const report = { ...startup, state: "complete", results };
   assert.ok(client(startup) && !service(startup));
   assert.ok(service(report) && !client(report));
-  assert.ok(!service({ ...report, results: [{ id: "guide", code: "pulled" }] }));
+  assert.ok(
+    !service({ ...report, results: [{ id: "guide", code: "pulled" }] }),
+  );
   assert.ok(!service({ ...report, state: "pending" }));
   assert.ok(!service({ ...report, state: "more" }));
   assert.ok(
