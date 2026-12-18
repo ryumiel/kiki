@@ -25,9 +25,8 @@ func (s *service) recordMemoryStartup(results map[string]string) {
 	for _, id := range slices.Sorted(maps.Keys(results)) {
 		code := results[id]
 		switch code {
-		case "local_only", "sync_failed", "origin_unavailable", "diverged", "local_ahead",
-			"up_to_date", "pulled", "branch_mismatch", "dirty_checkout", "checkout_blocked",
-			"held", "timeout", "cancelled", "unavailable":
+		case "local_only", "matches", "remote_differs", "remote_missing", "unverified", "timeout", "unavailable",
+			"empty_local_only", "empty_remote_present", "empty_remote_missing", "empty_unverified", "empty_timeout":
 		default:
 			code = "unavailable"
 		}

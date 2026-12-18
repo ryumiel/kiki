@@ -64,18 +64,16 @@
               "code": {
                 "enum": [
                   "local_only",
-                  "sync_failed",
-                  "origin_unavailable",
-                  "diverged",
-                  "local_ahead",
-                  "up_to_date",
-                  "pulled",
-                  "branch_mismatch",
-                  "dirty_checkout",
-                  "checkout_blocked",
-                  "held",
+                  "unverified",
+                  "matches",
+                  "remote_differs",
+                  "remote_missing",
+                  "empty_local_only",
+                  "empty_remote_present",
+                  "empty_remote_missing",
+                  "empty_unverified",
+                  "empty_timeout",
                   "timeout",
-                  "cancelled",
                   "unavailable"
                 ]
               }

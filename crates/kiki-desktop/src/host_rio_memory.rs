@@ -18,18 +18,16 @@ struct Outcome {
 #[serde(rename_all = "snake_case")]
 enum Code {
     LocalOnly,
-    SyncFailed,
-    OriginUnavailable,
-    Diverged,
-    LocalAhead,
-    UpToDate,
-    Pulled,
-    BranchMismatch,
-    DirtyCheckout,
-    CheckoutBlocked,
-    Held,
+    Unverified,
+    Matches,
+    RemoteDiffers,
+    RemoteMissing,
+    EmptyLocalOnly,
+    EmptyRemotePresent,
+    EmptyRemoteMissing,
+    EmptyUnverified,
+    EmptyTimeout,
     Timeout,
-    Cancelled,
     Unavailable,
 }
 
@@ -158,7 +156,7 @@ mod tests {
                     json!({"type":"memorystartup","version":1,"instance":instance})
                 );
                 let mut reply = json!({"type":"memorystartup","version":1,"instance":instance,
-                    "state":"complete","results":[{"id":"guide","code":"sync_failed"},{"id":"notes","code":"unavailable"}]});
+                    "state":"complete","results":[{"id":"guide","code":"remote_differs"},{"id":"notes","code":"unavailable"}]});
                 match trial {
                     "wrong-instance" => {
                         reply["instance"] = json!("00000000000000000000000000000000")

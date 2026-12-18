@@ -553,6 +553,7 @@ func (p Provider) Close() {
 // Transport handles device events and media deadlines for a single Rio run.
 type Transport struct {
 	*voiceService
+	startupCheck                        func(context.Context) map[string]string
 	listener                            net.Listener
 	listenerErr                         error
 	pendingFrontend                     net.Conn
@@ -591,14 +592,21 @@ func (s *Transport) MemoryPolicy() (memory.InstructionPolicy, bool) {
 
 func (s *Transport) BindMemory(registry *memory.Registry) {
 	s.memory, s.memoryConfigured = registry, registry != nil
-	if lifecycle := s.config.lifecycle; lifecycle != nil && lifecycle.MemoryStartup != nil {
-		lifecycle.MemoryStartup(registry.StartupResults())
-	}
+	s.startupCheck = registry.StartupCheck()
 }
 
 func (s *Transport) Start(ctx context.Context) *sync.WaitGroup {
 	s.ctx = ctx
 	cfg, ln := s.config, s.listener
+	if check := s.startupCheck; check != nil {
+		s.startupCheck = nil
+		s.launch(func() {
+			results := check(ctx)
+			if lifecycle := cfg.lifecycle; ctx.Err() == nil && lifecycle != nil && lifecycle.MemoryStartup != nil {
+				lifecycle.MemoryStartup(results)
+			}
+		})
+	}
 	if registry := s.memory; registry != nil {
 		if cfg.memoryLoaded != nil {
 			cfg.memoryLoaded(registry)

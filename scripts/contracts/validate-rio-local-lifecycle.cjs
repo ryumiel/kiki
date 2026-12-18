@@ -16,12 +16,13 @@ function validateRioLocalLifecycleContract(ajv) {
   const query = { type: "status", version: 1 };
   const startup = { type: "memorystartup", version: 1, instance };
   const results = [
-    { id: "guide", code: "sync_failed" },
+    { id: "guide", code: "remote_differs" },
     { id: "notes", code: "unavailable" },
   ];
   const report = { ...startup, state: "complete", results };
   assert.ok(client(startup) && !service(startup));
   assert.ok(service(report) && !client(report));
+  assert.ok(!service({ ...report, results: [{ id: "guide", code: "pulled" }] }));
   assert.ok(!service({ ...report, state: "pending" }));
   assert.ok(!service({ ...report, state: "more" }));
   assert.ok(

@@ -3,18 +3,16 @@ import { invokeCommand } from "../../core/invoke";
 
 const descriptions = {
   local_only: "No remote · using local",
-  sync_failed: "Remote unverified · using local",
-  origin_unavailable: "Remote configuration unavailable · using local",
-  diverged: "Branches diverged · using local",
-  local_ahead: "Local branch ahead · using local",
-  up_to_date: "Up to date",
-  pulled: "Updated from remote",
-  branch_mismatch: "Branch mismatch · using local",
-  dirty_checkout: "Uncommitted changes · using local",
-  checkout_blocked: "Update blocked · using local",
-  held: "Update deferred · using local",
-  timeout: "Remote unverified · using local (timed out)",
-  cancelled: "Check cancelled",
+  unverified: "Remote unverified · using local",
+  matches: "Remote matches the startup revision",
+  remote_differs: "Remote differs · check before syncing",
+  remote_missing: "Remote branch missing · using local",
+  empty_local_only: "No local documents · no remote",
+  empty_remote_present: "No local documents · remote branch exists",
+  empty_remote_missing: "No local documents · remote branch missing",
+  empty_unverified: "No local documents · remote unverified",
+  empty_timeout: "No local documents · remote check timed out",
+  timeout: "Remote check timed out · local availability unconfirmed",
   unavailable: "Unavailable",
 };
 
@@ -59,7 +57,7 @@ export function MemoryStartup() {
           </p>
           {report.results === null ? (
             <p>
-              Startup checks are still running. Request results again later.
+              Background checks are still running. Request results again later.
             </p>
           ) : report.results.length === 0 ? (
             <p>No active Memory sources at startup.</p>

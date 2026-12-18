@@ -56,7 +56,6 @@ type FixtureOriginKey struct{}
 
 type Registry struct {
 	*sources.Registry
-	startup       map[string]string
 	designations  atomic.Pointer[instructionDesignations]
 	allowsRole    func(string, string) bool
 	fixtureOrigin string
@@ -65,20 +64,8 @@ type Registry struct {
 	Overlaps      [][2]string
 }
 
-// Open is the process startup path. Reload and turn snapshots stay local.
+// Open performs local recovery before publishing the initial baselines.
 func Open(ctx context.Context, name string, policy InstructionPolicy) (*Registry, error) {
-	r, err := openLocal(ctx, name, policy)
-	if err != nil || r == nil {
-		return r, err
-	}
-	r.startup = r.checkRemotes(ctx, (*Source).syncRegistration)
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return r, nil
-}
-
-func openLocal(ctx context.Context, name string, policy InstructionPolicy) (*Registry, error) {
 	if name == "" {
 		return nil, nil
 	}

@@ -24,6 +24,10 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 			}
 		}
 		transport.BindMemory(registry)
+		if cfg.fixtureMemory != nil {
+			// Injected snapshots represent an already running session.
+			transport.startupCheck = nil
+		}
 	}
 	return runloop.Run(ctx, transport)
 }

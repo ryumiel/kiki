@@ -422,11 +422,12 @@ Read-only sources can receive fast-forwards. Each source has its own Git
 timeout. Voice resumes its response timer when the results arrive.
 A save requires a writable Primary. Only the worker that created
 the commit can initiate the requested follow-up sync. Recovery never repeats a transfer.
-After local recovery and verification, Memory runs the
-[bounded inbound startup check](../specs/rio-memory-sources.md#process-startup)
-once. All active sources share five seconds. Each verified fast-forward
-updates its own baseline. Other sources retain usable local revisions.
-Registry reload stays local. The management service retains a
+After local recovery and verification, Rio starts serving immediately.
+The session starts one [background check](../specs/rio-memory-sources.md#process-startup)
+with a shared five-second deadline. Memory compares advertised remote tips
+with the initial pins without downloading history or updating local state.
+A slow or different remote leaves conversations and pinned Training lessons
+on their local revisions. Registry reload stays local. The management service retains a
 [read-only startup report](../ipc/rio-local-lifecycle.md#memory-startup-results)
 for desktop settings without sending audio or conversation events.
 During operation Rio handles direct user

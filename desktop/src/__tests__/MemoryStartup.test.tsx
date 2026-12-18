@@ -16,7 +16,10 @@ it("reads one local snapshot on demand and never mixes process results", async (
     .mockResolvedValueOnce({
       instance: "123456789abcdeffedcba98765432100",
       results: [
-        { id: "guide", code: "sync_failed" },
+        { id: "guide", code: "unverified" },
+        { id: "course", code: "remote_differs" },
+        { id: "new", code: "empty_remote_present" },
+        { id: "offline", code: "timeout" },
         { id: "notes", code: "unavailable" },
       ],
     })
@@ -30,8 +33,17 @@ it("reads one local snapshot on demand and never mixes process results", async (
   expect(guide.closest("li")).toHaveTextContent(
     "Remote unverified · using local",
   );
+  expect(screen.getByText("course").closest("li")).toHaveTextContent(
+    "Remote differs · check before syncing",
+  );
   expect(screen.getByText("notes").closest("li")).toHaveTextContent(
     "Unavailable",
+  );
+  expect(screen.getByText("new").closest("li")).toHaveTextContent(
+    "No local documents · remote branch exists",
+  );
+  expect(screen.getByText("offline").closest("li")).toHaveTextContent(
+    "Remote check timed out · local availability unconfirmed",
   );
   expect(invoke).toHaveBeenCalledExactlyOnceWith("host_rio_memory_startup");
   fireEvent.click(button);

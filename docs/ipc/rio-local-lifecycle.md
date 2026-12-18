@@ -51,8 +51,16 @@ On the same local connection as a fresh ready status, send
 `memorystartup` with version 1 and the observed instance. Rio returns
 the [startup outcomes](../specs/rio-memory-sources.md#process-startup)
 for that process and closes the connection. A pending reply carries an
-empty list while initialization runs. A completed empty list means there
+empty list during the background check. A completed empty list means there
 are no results. The desktop requests a new snapshot only on user action.
+
+`matches` and `remote_differs` compare advertised tips with startup pins
+without deciding ancestry. `local_only` means no origin and `remote_missing`
+means no matching branch. `unverified` retains a usable local pin.
+`unavailable` identifies a source without a usable binding. `timeout`
+leaves current availability unconfirmed. For a verified unborn Primary,
+the `empty_` codes report the absence of local documents alongside the
+remote outcome. `empty_remote_present` confirms only branch existence.
 
 Each `more` frame carries 512 rows. The final `complete` frame carries
 up to 512. Source IDs increase in ASCII order across all frames. Reject
@@ -63,7 +71,7 @@ Git operations and grants no access through a paired voice connection.
 
 ```ndjson
 {"type":"memorystartup","version":1,"instance":"123456789abcdeffedcba98765432100"}
-{"type":"memorystartup","version":1,"instance":"123456789abcdeffedcba98765432100","state":"complete","results":[{"id":"guide","code":"sync_failed"},{"id":"notes","code":"unavailable"}]}
+{"type":"memorystartup","version":1,"instance":"123456789abcdeffedcba98765432100","state":"complete","results":[{"id":"guide","code":"unverified"},{"id":"notes","code":"unavailable"}]}
 ```
 
 ## Stop sequence

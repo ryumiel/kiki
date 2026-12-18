@@ -2,113 +2,118 @@ package memory
 
 import (
 	"context"
-	"maps"
 	"time"
 )
 
-type startupGateKey struct{}
-
-// Commit preserves the registration lock's fail-fast behavior for external
-// writers. Sibling startup workers share that lock path. Queue their short
-// publication sections locally, leaving network waits outside the gate.
-func (r *Registry) Commit(ctx context.Context, publish func() error) error {
-	if gate, ok := ctx.Value(startupGateKey{}).(chan struct{}); ok {
-		select {
-		case gate <- struct{}{}:
-			defer func() { <-gate }()
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	return r.Registry.Commit(ctx, publish)
+// StartupCheck captures only the initial pins on the session thread. Run the
+// returned job once in the background, independently of lookups and Sync.
+func (r *Registry) StartupCheck() func(context.Context) map[string]string {
+	return r.startupCheck((*Source).compareRemote)
 }
 
-// StartupResults is the immutable process-start report, independent of live
-// registrations. A service without a configured Memory registry has no rows.
-func (r *Registry) StartupResults() map[string]string {
-	if r == nil {
-		return nil
-	}
-	return maps.Clone(r.startup)
-}
-
-// checkRemotes runs after recovery and local verification. The shared sync
-// implementation owns the grant and deadline checks at each Git effect and
-// checkout update. Only the collector may publish a startup revision.
-func (r *Registry) checkRemotes(parent context.Context, syncSource func(*Source, context.Context, string) string) map[string]string {
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
-	defer cancel()
-	ctx = context.WithValue(ctx, startupGateKey{}, make(chan struct{}, 1))
-	type result struct {
+func (r *Registry) startupCheck(compare func(*Source, context.Context, string) string) func(context.Context) map[string]string {
+	type target struct {
 		source *Source
-		status string
 		pin    *memoryBaseline
 	}
-	// A transport can finish cleanup after the caller has stopped waiting.
-	// Only the collector writes the returned snapshot.
-	done := make(chan result, len(r.Sources))
-	out := make(map[string]string)
-	pending := 0
-	for _, s := range r.Sources {
-		if s.Disabled {
-			continue
-		}
-		if s.unavailable || s.baseline == nil || s.baseline.Load() == nil {
-			out[s.ID] = "unavailable"
-			continue
-		}
-		// An unborn Primary can receive a remote commit or a first save,
-		// but it has no local content to fall back to on timeout.
-		out[s.ID] = "timeout"
-		if s.baseline.Load().commit == "" {
-			out[s.ID] = "unavailable"
-		}
-		pending++
-		go func() {
-			if ctx.Err() != nil {
-				return
-			}
-			got := result{source: s, status: "unavailable"}
-			if s.readable() && ctx.Err() == nil {
-				// Filesystem checks in adopt may outlive the deadline. Share
-				// the registration and checkout, but stage its pin privately.
-				worker := *s
-				b := s.baseline
-				worker.baseline = &memoryBinding{root: b.root, checkout: b.checkout, common: b.common}
-				worker.baseline.Store(b.Load())
-				got.status = syncSource(&worker, ctx, "pull")
-				if pin := worker.baseline.Load(); worker.syncBound() && pin != nil && pin.commit != "" {
-					got.pin = pin
-				} else {
-					got.status = "unavailable"
-				}
-			}
-			if ctx.Err() == nil {
-				done <- got
-			}
-		}()
-	}
-	for pending > 0 {
-		select {
-		case got := <-done:
-			if ctx.Err() != nil {
+	var targets []target
+	if r != nil {
+		for _, s := range r.Sources {
+			if s.Disabled {
 				continue
 			}
-			if got.pin != nil {
-				got.source.baseline.Store(got.pin)
+			t := target{source: s}
+			if !s.unavailable && s.baseline != nil {
+				t.pin = s.baseline.Load()
 			}
-			out[got.source.ID] = got.status
-			pending--
-		case <-ctx.Done():
-			if parent.Err() != nil {
-				for id, status := range out {
-					if status == "timeout" {
-						out[id] = "cancelled"
-					}
-				}
-			}
-			return out
+			targets = append(targets, t)
 		}
 	}
-	return out
+	return func(parent context.Context) map[string]string {
+		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+		defer cancel()
+		type result struct{ id, code string }
+		done := make(chan result, len(targets))
+		out := make(map[string]string, len(targets))
+		pending := 0
+		for _, t := range targets {
+			s := t.source
+			if t.pin == nil || t.pin.commit == "" && s.Kind != "primary" {
+				out[s.ID] = "unavailable"
+				continue
+			}
+			pending++
+			out[s.ID] = "timeout"
+			if t.pin.commit == "" {
+				out[s.ID] = "empty_timeout"
+			}
+			go func() {
+				if ctx.Err() != nil {
+					return
+				}
+				code := compare(s, ctx, t.pin.commit)
+				if t.pin.commit == "" && code != "unavailable" {
+					code = "empty_" + code
+				}
+				if ctx.Err() == nil {
+					done <- result{s.ID, code}
+				}
+			}()
+		}
+		for pending > 0 {
+			select {
+			case got := <-done:
+				if ctx.Err() != nil {
+					return out
+				}
+				out[got.id] = got.code
+				pending--
+			case <-ctx.Done():
+				return out
+			}
+		}
+		return out
+	}
+}
+
+// Compare names and object IDs only. An unequal tip says nothing about
+// ancestry. Never take the checkout lock or adopt a revision here.
+func (s *Source) compareRemote(ctx context.Context, commit string) string {
+	if !s.syncBound() {
+		return "unavailable"
+	}
+	generation, ok := s.recoveryGeneration()
+	if !ok {
+		return "unavailable"
+	}
+	c := syncTransfer{Branch: s.Branch, Commit: commit, Generation: generation}
+	if !c.live(ctx, s) {
+		return "unavailable"
+	}
+	dest, err := s.destination(ctx)
+	if !c.live(ctx, s) {
+		return "unavailable"
+	}
+	if err == errNoOrigin {
+		return "local_only"
+	}
+	if err != nil {
+		return "unverified"
+	}
+	head, err := c.remote(ctx, s, dest)
+	if !c.live(ctx, s) {
+		return "unavailable"
+	}
+	switch {
+	case err != nil:
+		return "unverified"
+	case head == "":
+		return "remote_missing"
+	case commit == "":
+		return "remote_present"
+	case head == commit:
+		return "matches"
+	default:
+		return "remote_differs"
+	}
 }

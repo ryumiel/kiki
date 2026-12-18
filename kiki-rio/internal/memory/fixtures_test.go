@@ -18,7 +18,7 @@ var fixturePolicy = InstructionPolicy{
 }
 
 func loadMemory(ctx context.Context, name string) (*Registry, error) {
-	return openLocal(ctx, name, fixturePolicy)
+	return Open(ctx, name, fixturePolicy)
 }
 
 func reloadMemory(ctx context.Context, name string, prior *Registry) (*Registry, error) {

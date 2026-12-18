@@ -22,18 +22,25 @@ Replace old registrations manually before starting Rio. Check the entire
 repository before granting access. A nested repository qualifies only
 at its own root.
 
-Rio recovers local changes and verifies local commits before it checks
-configured remotes. All active sources share one five-second window for
-parallel checks. Rio can fast-forward a registered branch even with a
-read-only grant. It never pushes at startup. A successful local save or
-explicit sync supplies the next turn. Reloading the same registration,
-switching Activities and reconnecting preserve the selected commit and
-make no new remote request.
+Rio recovers local changes and verifies local commits before serving.
+It checks remote branch tips once in the background. All active sources
+share five seconds. You can talk or start a lesson while the check runs.
+A different tip can indicate an update, a local lead or diverged history.
+Only an explicit sync can bring in remote changes, including on a read-only
+source. A lesson keeps its current version until the next lesson while
+its materials remain accessible. Reloading the same registration, switching
+Activities and reconnecting preserve the selected commit and make no new
+remote request.
 
 In desktop settings choose **Local Rio Memory → Show startup results**.
 The report identifies the local process at the time of the request.
 **Remote unverified · using local** means the first lookup can still use
 the verified local commit. **Unavailable** means Rio excluded that source.
+**No local documents** identifies a valid Primary before its first commit.
+The report shows whether the remote branch exists without importing it.
+**Remote check timed out** means Rio kept the startup revision but could
+not confirm that the checkout was still available. Each lookup checks
+access again and skips inaccessible sources.
 Check its root and branch before retrying. A local lead or divergence
 requires an explicit decision before publishing or reconciling changes.
 Viewing the report never runs Git or plays an announcement or tone.

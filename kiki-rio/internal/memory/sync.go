@@ -35,24 +35,19 @@ func (r *Registry) Sync(ctx context.Context, action, id string) map[string]strin
 		if s.Disabled || id != "" && s.ID != id {
 			continue
 		}
-		results[s.ID] = s.syncRegistration(ctx, action)
+		results[s.ID] = Held
+		if !s.syncBound() {
+			continue
+		}
+		if generation, ok := s.recoveryGeneration(); ok {
+			// Only the caller can cancel the whole request. A stalled origin
+			// consumes its own operation budget and leaves later sources live.
+			work, cancel := context.WithTimeout(ctx, operationTimeout)
+			results[s.ID] = s.synchronize(work, action, "", generation)
+			cancel()
+		}
 	}
 	return results
-}
-
-func (s *Source) syncRegistration(ctx context.Context, action string) string {
-	if !s.syncBound() {
-		return Held
-	}
-	generation, ok := s.recoveryGeneration()
-	if !ok {
-		return Held
-	}
-	// Explicit sync gives each source a separate budget. At startup the
-	// parent's shared deadline always expires first.
-	work, cancel := context.WithTimeout(ctx, operationTimeout)
-	defer cancel()
-	return s.synchronize(work, action, "", generation)
 }
 
 func (s *Source) syncBound() bool {
@@ -119,14 +114,6 @@ func (s *Source) withCheckout(ctx context.Context, base string, check func() boo
 		}
 		if err := s.checkCheckout(ctx, base); err != nil {
 			return err
-		}
-		// Status can take time, and the registered tip alone cannot
-		// distinguish a switch to another branch at the same commit.
-		if issue := s.branchIssue(ctx); issue != "" {
-			return syncBlock(issue)
-		}
-		if ctx.Err() != nil || !s.Active() {
-			return syncBlock(Held)
 		}
 		started = true
 		return run()

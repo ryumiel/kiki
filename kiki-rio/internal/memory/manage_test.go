@@ -1246,6 +1246,14 @@ func TestMemoryRestoreUnbornPrimary(t *testing.T) {
 	if r.lookup("").ChangeJob("operation", "read-only") != nil {
 		t.Fatal("read-only save")
 	}
+	const dest = "https://example.invalid/initial"
+	g.Origin(root, dest, 1)
+	done := g.transfers(r.Sources[0], listOrigin(dest, strings.Repeat("b", 40)))
+	results := r.StartupCheck()(t.Context())
+	done()
+	if results[p.ID] != "empty_remote_present" || r.Sources[0].Baseline() != "" {
+		t.Fatal("unexpected empty Primary report or adoption", results)
+	}
 	sourceCommandContext(t, g.context(), r.Path(), true, "", "permission", "personal", "read_write")
 	g.Bind(root, "main")
 	next, err := reloadMemory(g.context(), r.Path(), r)

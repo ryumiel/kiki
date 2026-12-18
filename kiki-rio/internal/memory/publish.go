@@ -358,7 +358,13 @@ func (c *syncTransfer) remote(ctx context.Context, s *Source, dest string) (stri
 		return "", err
 	}
 	oid, name, ok := strings.Cut(strings.TrimSpace(string(out)), "\t")
-	if !ok || name != ref || len(oid) != len(c.Commit) || strings.Trim(oid, "0123456789abcdef") != "" {
+	// An unborn startup pin has no local object ID to compare. Only
+	// branch presence matters then. Explicit transfers supply a width.
+	width := len(c.Commit)
+	if width == 0 && (len(oid) == 40 || len(oid) == 64) {
+		width = len(oid)
+	}
+	if !ok || name != ref || width == 0 || len(oid) != width || strings.Trim(oid, "0123456789abcdef") != "" {
 		return "", errMemory
 	}
 	return oid, nil
@@ -439,23 +445,6 @@ func (s *Source) checkoutIssue(ctx context.Context) string {
 			return "checkout_blocked"
 		}
 	}
-	if issue := s.branchIssue(ctx); issue != "" {
-		return issue
-	}
-	if !s.registeredWorktree(ctx) {
-		return "checkout_blocked"
-	}
-	out, err := s.git(ctx, 1, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
-	if err == errScanLimit || len(out) > 0 {
-		return "dirty_checkout"
-	}
-	if err != nil || !s.syncBound() || ctx.Err() != nil {
-		return "checkout_blocked"
-	}
-	return ""
-}
-
-func (s *Source) branchIssue(ctx context.Context) string {
 	head, err := s.git(ctx, 1024, "symbolic-ref", "--quiet", "HEAD")
 	if err == errDetachedHead {
 		return "branch_mismatch"
@@ -466,6 +455,19 @@ func (s *Source) branchIssue(ctx context.Context) string {
 	}
 	if branch != "refs/heads/"+s.Branch {
 		return "branch_mismatch"
+	}
+	if !s.registeredWorktree(ctx) {
+		return "checkout_blocked"
+	}
+	out, err := s.git(ctx, 1, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
+	if err == errScanLimit || len(out) > 0 {
+		return "dirty_checkout"
+	}
+	if err != nil {
+		return "checkout_blocked"
+	}
+	if !s.syncBound() || ctx.Err() != nil {
+		return "checkout_blocked"
 	}
 	return ""
 }
@@ -639,9 +641,6 @@ func (s *Source) synchronize(ctx context.Context, action, saved, generation stri
 		}
 		if err := s.advance(ctx, base, head, func() bool { return c.authorized(ctx, s, dest) }); err != nil {
 			return syncFailure(err, "checkout_blocked")
-		}
-		if !c.live(ctx, s) {
-			return "pulled_pin_unavailable"
 		}
 		return s.finishSync(head, "pulled")
 	}
