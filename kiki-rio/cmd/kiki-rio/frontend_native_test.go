@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
+	"github.com/ryumiel/kiki/kiki-rio/internal/rioapp"
 )
 
 const frontendProcessFixture = "KIKI_TEST_FRONTEND_PROCESS_FIXTURE"
@@ -184,12 +184,12 @@ func TestFrontendProcessFixture(t *testing.T) {
 		return
 	case "relay":
 		if err := run(context.Background(), []string{"--provider", "openai", "--integration-supervised-relay"},
-			os.Stdin, os.Stdout, os.Stderr, func(string) string { return "" }, voice.ServeOpenAI, voice.ServeGrok, nil); err != nil {
+			os.Stdin, os.Stdout, os.Stderr, func(string) string { return "" }, rioapp.ServeOpenAI, rioapp.ServeGrok, nil); err != nil {
 			t.Fatal(err)
 		}
 	case "server":
 		if err := run(context.Background(), []string{"--frontend-supervised", "--provider", "openai"},
-			os.Stdin, os.Stdout, os.Stderr, func(string) string { return "" }, voice.ServeOpenAI, voice.ServeGrok, nil); err != nil {
+			os.Stdin, os.Stdout, os.Stderr, func(string) string { return "" }, rioapp.ServeOpenAI, rioapp.ServeGrok, nil); err != nil {
 			t.Fatal(err)
 		}
 	default:

@@ -2,7 +2,6 @@ package voice
 
 import (
 	"context"
-	"net"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/interaction"
 )
@@ -32,7 +31,7 @@ func WithIntegrationPolicy(ctx context.Context, policy IntegrationPolicy) contex
 	return context.WithValue(ctx, integrationPolicyKey{}, policy)
 }
 
-func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
+func configure(ctx context.Context, cfg serviceConfig) serviceConfig {
 	if required, _ := ctx.Value(clientPolicyKey{}).(bool); required {
 		cfg.clientPolicy = true
 	}
@@ -48,5 +47,5 @@ func serveVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) error {
 			}
 		}
 	}
-	return runVoice(ctx, ln, cfg)
+	return cfg
 }

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
+
 	"os"
 	"path/filepath"
 	"regexp"
@@ -119,15 +119,14 @@ func readDCSGrokOptions(root string) (grokOptions, error) {
 	return options, nil
 }
 
-// ServeSupervisedRelayGrok preserves the foreground provider options.
-func ServeSupervisedRelayGrok(ctx context.Context, ln net.Listener, key string, diagnostics bool) error {
+func SupervisedRelayGrok(key string, diagnostics bool) (Provider, error) {
 	options, err := dcsGrokOptions(runtime.GOOS, os.Getenv)
 	if err != nil {
-		return err
+		return Provider{}, err
 	}
-	return serveGrok(ctx, ln, key, options, func(setup grokSetup) serviceConfig {
+	return grokProvider(key, options, func(setup grokSetup) serviceConfig {
 		config := setup.serviceConfig(nil)
 		config.credentialDiagnostics = diagnostics
 		return config
-	})
+	}), nil
 }

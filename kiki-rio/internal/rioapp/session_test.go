@@ -1,0 +1,67 @@
+package rioapp
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"testing"
+	"time"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
+)
+
+func TestSupervisedRelayReconnectAndRetirement(t *testing.T) {
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", "")
+	t.Setenv("KIKI_RIO_DCS_PROFILE_OPTIONS", "")
+	for name, serve := range map[string]func(context.Context, net.Listener, string, bool) error{
+		"openai": ServeSupervisedRelayOpenAI, "grok": ServeSupervisedRelayGrok,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ln, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ln.Close()
+			pipe, launcher := io.Pipe()
+			defer pipe.Close()
+			defer launcher.Close()
+			ctx, retire := voice.WithFrontendLifetime(t.Context(), pipe, func(net.Conn) bool { return true })
+			defer retire()
+			done := make(chan error, 1)
+			go func() { done <- serve(voice.WithSupervisedRelay(ctx), ln, "", false) }()
+			for i := 0; i < 2; i++ {
+				conn, err := net.DialTimeout("tcp4", ln.Addr().String(), time.Second)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.Close()
+				if err := conn.SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.NewEncoder(conn).Encode(map[string]any{"type": "hello", "request_id": 1, "version": 3}); err != nil {
+					t.Fatal(err)
+				}
+				decoder := json.NewDecoder(conn)
+				for _, want := range []string{"hello_reply", "status", "conversation_snapshot"} {
+					var reply struct{ Type string }
+					if err := decoder.Decode(&reply); err != nil || reply.Type != want {
+						t.Fatalf("connection %d: want %s, got %q, %v", i, want, reply.Type, err)
+					}
+				}
+				if i == 0 {
+					conn.Close()
+				}
+			}
+			launcher.Close()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(4 * time.Second):
+				t.Fatal("launcher EOF did not retire the session")
+			}
+		})
+	}
+}

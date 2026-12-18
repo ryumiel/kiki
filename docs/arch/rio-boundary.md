@@ -338,7 +338,8 @@ runs one inference for a text input. Conversational intent stays with
 the voice provider. For [Supporting Tasks](../specs/rio-memory-sources.md#supporting-tasks),
 the conversation model selects grounded evidence. The worker compares
 a batch with relevant pinned Markdown in one request per snapshot.
-This request omits conversation history and tools. The caller
+The comparison omits public conversation history. Its only offered
+function returns a proposal for Memory to validate. The caller
 supplies fixed instructions, up to 16 eligible user or assistant messages
 (including any pending clarification), and the current user message.
 The combined messages fit in 32 KiB. Each text field is limited to 16,000
@@ -464,9 +465,23 @@ go test -count=1 ./internal/voice -run '^Test(ExplicitMemory|Memory|Maintenance|
 
 ### Current entry points
 
-Today `runVoice` in [server.go](../../kiki-rio/internal/voice/server.go)
-creates a `voiceService`. Its event loop orders session changes, including
-completions posted by workers. At admission the loop binds a distinct
+[CLI startup](../../kiki-rio/cmd/kiki-rio/main.go), supervised launch and
+[managed startup](../../kiki-rio/internal/lifecycle/service.go) enter
+[rioapp](../../kiki-rio/internal/rioapp/session.go). It selects one provider,
+opens Memory for General realtime sessions and binds the registry before
+starting [one loop](../../kiki-rio/internal/runloop/session.go). The loop
+orders device events, deadline transitions and worker completions. A step
+accepted during cancellation finishes before shutdown. The loop cancels
+the session, stops the transport and waits for its workers before returning
+managed close errors. Only then does composition release idle connections.
+
+[Voice](../../kiki-rio/internal/voice/server.go) owns the listener, pending
+launcher socket, device attachments, audio buffers and playback fences.
+Losing a device retires its attachment. Existing author and writer departure
+rules still apply to work bound to it. A replacement socket can join the
+same service. Launcher retirement or listener failure ends the session.
+
+At admission the loop binds a distinct
 [request](../../kiki-rio/internal/runloop/request.go) to the operation,
 conversation, Activity and input attachment. A response generation borrows
 that identity. A queued receipt can outlive the generation, and a late
@@ -490,7 +505,7 @@ when it builds context.
 | Voice Memory edit | [admitMemory](../../kiki-rio/internal/voice/memory_turn.go) binds the utterance and change job → the model proposes an edit → `startMemory` checks the call and target → the worker runs [`Job.Save`](../../kiki-rio/internal/memory/publish.go), stages the change and commits locally on success → `memoryCompletion` returns to `finishMemory` for settlement. |
 | CLI source management | [run](../../kiki-rio/cmd/kiki-rio/main.go) selects `sources` before provider startup → [sources.Manage](../../kiki-rio/internal/sources/manage.go) reads and checks registrations → list returns them, registration mutations commit configuration, and [`memory.Storage`](../../kiki-rio/internal/memory/manage.go) checks roots and applies permitted document edits → the CLI returns output or an error. |
 | Synthetic observation | [TestConditionalETAAlertUsesUpdatesAndRespectsCancellation](../../kiki-rio/internal/voice/conditional_alert_test.go) feeds a baseline to `Pilot.ObserveCondition` → the fixture's `handleConditionalAlert` registers a threshold → later samples drive the notice sink → cancellation suppresses further notices. The fixture uses Go `coremodule`. In production, [Rio](../../kiki-rio/internal/voice/conditional_alert.go) evaluates the verified World Model projection. |
-| Independent inference | [Feedback](../../kiki-rio/internal/voice/feedback.go) or [Memory maintenance](../../kiki-rio/internal/voice/memory_maintenance.go) supplies a bounded turn → [runTextTurn](../../kiki-rio/internal/voice/text_turn.go) validates input → `exchange` checks the binding, calls the model, decodes and rechecks → only the caller receives the reply. |
+| Independent inference | [Feedback](../../kiki-rio/internal/voice/feedback.go) or [Memory maintenance](../../kiki-rio/internal/voice/memory_maintenance.go) supplies a bounded turn → [text](../../kiki-rio/internal/text/turn.go) validates input and checks the binding before and after [provider exchange](../../kiki-rio/internal/voice/text_turn.go) → only the caller receives the reply. |
 
 ### Target packages and ownership
 
@@ -512,12 +527,12 @@ without changing IPC.
 | `voice`, `text` | Capture and playback events → input and acknowledgements, or `TextTurn` → private `TextReply` | Voice owns media buffers and interruption. Text validates the caller's bounded input and returns only its result. |
 
 Both [managed startup](../../kiki-rio/internal/lifecycle/service.go) and
-the CLI server paths will use `internal/rioapp` to construct the session,
+the CLI server paths use `internal/rioapp` to construct the session,
 inject feature handlers and attach transports. The CLI source command
-can construct just registration and storage. Only composition imports
-concrete adapters and the loop together. The loop calls narrow interfaces
-using feature-owned value types. Adapters consume common request and call
-values. Features never receive the service, import the loop or reach
+can construct just registration and storage. Composition connects the
+concrete transport to the loop through its handler interface. The loop
+stores no media, model or feature state. Adapters consume common request
+and call values. Features never receive the service, import the loop or reach
 through it to mutate a sibling. Memory imports sources. Observer consumes
 world values. Neither imports media, text or model implementations.
 
@@ -590,7 +605,7 @@ and A6 can run against the existing codecs. A6 transfers the decision
 handlers together, retaining one event loop. Preserve the checks at
 `providerWriteBegin` and after blocking writes in
 [realtime.go](../../kiki-rio/internal/voice/realtime.go). Compare traces
-in tests only. A7 moves the remaining Memory startup binding from Voice into Rio composition.
+in tests only. Rio composition owns the Memory startup binding.
 
 | Unit | Product connection and temporary code to remove | Regression proof |
 | --- | --- | --- |
@@ -610,6 +625,7 @@ loop and composition commands apply when their packages land.
 go list -deps ./internal/observer
 go test ./internal/observer
 go list -deps ./internal/runloop
+go test ./internal/runloop ./internal/rioapp
 go list -deps ./cmd/kiki-rio
 ```
 

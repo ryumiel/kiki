@@ -893,7 +893,7 @@ func TestFeedbackConversationalText(t *testing.T) {
 		observer.send(object{"type": "feedback_submit", "request_id": n, "intent_id": key, "text": text})
 		r := request()
 		input := r.messages
-		if len(r.tools) != 1 || r.tools[0]["name"] != "memory_change" || input[len(input)-1] != (textMessage{"user", text}) || r.instructions != feedbackInstructions {
+		if len(r.tools) != 1 || r.tools[0]["name"] != "memory_change" || input[len(input)-1] != (textMessage{Role: "user", Text: text}) || r.instructions != feedbackInstructions {
 			t.Fatal(r)
 		}
 		if n == 3 {
@@ -904,10 +904,10 @@ func TestFeedbackConversationalText(t *testing.T) {
 			observer.send(object{"type": "feedback_submit", "request_id": 23, "intent_id": key, "text": text})
 			heartbeat(observer)
 		}
-		if n == 3 && (len(input) != 2 || input[0] != (textMessage{"user", "설정 화면이 안 보여."})) {
+		if n == 3 && (len(input) != 2 || input[0] != (textMessage{Role: "user", Text: "설정 화면이 안 보여."})) {
 			t.Fatal("missing prior observation")
 		}
-		if text == "The window is blank." && (len(input) != 3 || input[0] != (textMessage{"user", "Report a problem and sync it."}) || input[1].Role != "assistant") {
+		if text == "The window is blank." && (len(input) != 3 || input[0] != (textMessage{Role: "user", Text: "Report a problem and sync it."}) || input[1].Role != "assistant") {
 			t.Fatal("missing pending clarification")
 		}
 		item := textAnswer()
@@ -996,7 +996,7 @@ func TestFeedbackConversationalText(t *testing.T) {
 	turn("Report a problem.", "{}", "needs_observation")
 	n++
 	observer.send(object{"type": "feedback_submit", "request_id": n, "intent_id": key, "text": "Blank page."})
-	if r := request(); len(r.messages) != 3 || r.messages[0] != (textMessage{"user", "Report a problem."}) || r.messages[1].Role != "assistant" {
+	if r := request(); len(r.messages) != 3 || r.messages[0] != (textMessage{Role: "user", Text: "Report a problem."}) || r.messages[1].Role != "assistant" {
 		t.Fatal("missing clarification")
 	}
 	observer.send(object{"type": "feedback_submit", "request_id": 40, "intent_id": newConversationID(), "title": "Another report", "observation": "No audio."})
@@ -1108,7 +1108,7 @@ func TestFeedbackReplacementClarification(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			primary := clarificationPrimary(t, 1)
 			provider := newSetupFixture(t, setupFixtureOptions{})
-			want := []textMessage{{"user", replacement}, {"assistant", question}, {"user", amendment}, {"assistant", question}, {"user", answer}}
+			want := []textMessage{{Role: "user", Text: replacement}, {Role: "assistant", Text: question}, {Role: "user", Text: amendment}, {Role: "assistant", Text: question}, {Role: "user", Text: answer}}
 			grok := grokTextFixture(func(r *http.Request) (*http.Response, error) {
 				var body object
 				if json.NewDecoder(r.Body).Decode(&body) != nil {
@@ -1117,7 +1117,7 @@ func TestFeedbackReplacementClarification(t *testing.T) {
 				var got []textMessage
 				for _, m := range body["input"].([]any)[1:] {
 					msg := m.(object)
-					got = append(got, textMessage{msg["role"].(string), msg["content"].(string)})
+					got = append(got, textMessage{Role: msg["role"].(string), Text: msg["content"].(string)})
 				}
 				if !slices.Equal(got, want) {
 					t.Error("Grok replacement history", got)
@@ -1164,7 +1164,7 @@ func TestFeedbackReplacementClarification(t *testing.T) {
 				var got []textMessage
 				for _, m := range req["input"].([]any) {
 					msg := m.(object)
-					got = append(got, textMessage{msg["role"].(string), msg["content"].([]any)[0].(object)["text"].(string)})
+					got = append(got, textMessage{Role: msg["role"].(string), Text: msg["content"].([]any)[0].(object)["text"].(string)})
 				}
 				if !slices.Equal(got, want) {
 					t.Error("OpenAI replacement history", got)
@@ -1239,7 +1239,7 @@ func TestFeedbackClarificationScope(t *testing.T) {
 				}
 				select {
 				case got := <-requests:
-					if !slices.Equal(got, append(prior, textMessage{"user", text})) {
+					if !slices.Equal(got, append(prior, textMessage{Role: "user", Text: text})) {
 						t.Fatal(got)
 					}
 				default:
@@ -1247,7 +1247,7 @@ func TestFeedbackClarificationScope(t *testing.T) {
 				}
 			}
 			send(original, "needs_observation")
-			prior := []textMessage{{"user", original}, {"assistant", question}}
+			prior := []textMessage{{Role: "user", Text: original}, {Role: "assistant", Text: question}}
 			if tc.newIntent {
 				key = newConversationID()
 				prior = nil
@@ -1256,19 +1256,19 @@ func TestFeedbackClarificationScope(t *testing.T) {
 				const latest = "Cancel that report. Separately, I opened the home page and then the settings page."
 				send(latest, "ignored", prior...)
 				key = newConversationID()
-				prior = []textMessage{{"user", latest}}
+				prior = []textMessage{{Role: "user", Text: latest}}
 				send(reference, "needs_observation", prior...)
-				prior = append(prior, textMessage{"user", reference}, textMessage{"assistant", question})
+				prior = append(prior, textMessage{Role: "user", Text: reference}, textMessage{Role: "assistant", Text: question})
 			}
 			if tc.name == "new-observation" {
 				const latest = "Cancel that report. Separately, the page is blank."
 				send(latest, "ignored", prior...)
 				key = newConversationID()
-				prior = []textMessage{{"user", latest}}
+				prior = []textMessage{{Role: "user", Text: latest}}
 			}
 			if tc.name == "withdraw-sync" {
 				send("Don't synchronize.", "needs_observation", prior...)
-				prior = append(prior, textMessage{"user", "Don't synchronize."}, textMessage{"assistant", question})
+				prior = append(prior, textMessage{Role: "user", Text: "Don't synchronize."}, textMessage{Role: "assistant", Text: question})
 			}
 			result := "ignored"
 			if tc.save {
@@ -1279,7 +1279,7 @@ func TestFeedbackClarificationScope(t *testing.T) {
 			if tc.save {
 				send("Next turn.", "ignored")
 			} else {
-				send("Next turn.", "ignored", textMessage{"user", tc.answer})
+				send("Next turn.", "ignored", textMessage{Role: "user", Text: tc.answer})
 			}
 		})
 	}
@@ -1989,7 +1989,7 @@ func TestFeedbackOpenAITextWithoutVoice(t *testing.T) {
 		t.Fatal("wrong text exchange")
 	}
 	messages := req["input"].([]any)
-	want := []textMessage{{"user", "Report a problem."}, {"assistant", "What did you observe for your pending problem report?"}, {"user", "Blank page."}}
+	want := []textMessage{{Role: "user", Text: "Report a problem."}, {Role: "assistant", Text: "What did you observe for your pending problem report?"}, {Role: "user", Text: "Blank page."}}
 	if len(messages) != len(want) {
 		t.Fatal(messages)
 	}
