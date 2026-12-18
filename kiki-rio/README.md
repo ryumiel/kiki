@@ -475,7 +475,9 @@ To recall long-term memories, add one entry to `sources` like this one.
 ```
 
 Leave out `activity` on Primary. Use a dedicated clone for writes.
-Rio verifies the registered local branch after startup recovery. A successful
+Rio verifies the registered local branch after startup recovery, then
+[checks remotes once](../docs/tools/kiki-rio-sources.md#registration-policy-and-current-cli).
+A successful
 local save or explicit sync updates the next turn. In-flight replies keep
 their original commit while access remains valid. External commits wait
 for sync or restart. A failed sync leaves the previous revision in use

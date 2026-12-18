@@ -14,6 +14,10 @@ import (
 
 // These helpers support in-process integration tests outside this package.
 // Fixture inputs are attached to individual registries and lookups.
+func FixtureLocal(ctx context.Context, name string, policy InstructionPolicy) (*Registry, error) {
+	return openLocal(ctx, name, policy)
+}
+
 func (r *Registry) Lookup(activity string) *Lookup {
 	return r.LookupAt(activity, r.Snapshot(context.Background(), activity))
 }

@@ -14,6 +14,22 @@ function validateRioLocalLifecycleContract(ajv) {
         message.clients.length);
   const instance = "123456789abcdeffedcba98765432100";
   const query = { type: "status", version: 1 };
+  const startup = { type: "memorystartup", version: 1, instance };
+  const results = [
+    { id: "guide", code: "sync_failed" },
+    { id: "notes", code: "unavailable" },
+  ];
+  const report = { ...startup, state: "complete", results };
+  assert.ok(client(startup) && !service(startup));
+  assert.ok(service(report) && !client(report));
+  assert.ok(!service({ ...report, state: "pending" }));
+  assert.ok(!service({ ...report, state: "more" }));
+  assert.ok(
+    !service({ ...report, results: [{ ...results[0], path: "private" }] }),
+  );
+  assert.ok(
+    !service({ ...report, results: [{ id: "guide", code: "diagnostic" }] }),
+  );
   const preview = {
     type: "status",
     version: 1,

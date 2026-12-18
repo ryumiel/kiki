@@ -664,7 +664,7 @@ nor cross-Activity lookup expands document authorship or maintenance.
 | [#1278](https://github.com/ryumiel/kiki/issues/1278) | `TestSharedMemoryRequests` exercises General and shared DCS. `TestSharedPrimaryScopes` uses a simulated Training selection. |
 | [#1279](https://github.com/ryumiel/kiki/issues/1279) | `TestTrainingMemory` checks lesson attempts and Feedback. `TestTrainingMemoryName` verifies lookup, correction and forgetting of a General preference in the same job. Driven lessons remain on the client until [integration](https://github.com/ryumiel/kiki/issues/1288). |
 | [#1263](https://github.com/ryumiel/kiki/issues/1263) | [Explicit sync tests](../../kiki-rio/internal/voice/memory_sync_test.go) cover targeting, directions, worktree changes and failure isolation. TestRecordAndSyncPrimary checks the [combined request](https://github.com/ryumiel/kiki/issues/1278). |
-| [#1264](https://github.com/ryumiel/kiki/issues/1264) | Apply startup checks in [`Open`](../../kiki-rio/internal/memory/sources.go) and keep [`Reload`](../../kiki-rio/internal/memory/sources.go) local when [Voice reloads registrations](../../kiki-rio/internal/voice/memory_turn.go). Extend TestMemoryReloadBranchPolicy with recovery, parallel deadline, late results and UI cases. |
+| [#1264](https://github.com/ryumiel/kiki/issues/1264) | [`Open`](../../kiki-rio/internal/memory/sources.go) runs the [parallel checks](../../kiki-rio/internal/memory/startup.go) after recovery. Reload stays local. TestMemoryStartupDeadline, TestMemoryStartupBeforeAdvance and TestMemoryStartupManagedReconnect cover timing, late results and reconnects. The [local report](../ipc/rio-local-lifecycle.md#memory-startup-results) feeds desktop settings. |
 
 ### Supporting Task exercises
 

@@ -43,6 +43,7 @@ import { MarkdownInspector } from "./MarkdownInspector";
 import { RioActivityControls } from "./RioActivityControls";
 import { ConversationPromptSettings } from "./settings/ConversationPromptSettings";
 import { HostRioPairing } from "./settings/HostRioPairing";
+import { MemoryStartup } from "./settings/MemoryStartup";
 import { RioCommandConfirmation } from "./settings/RioCommandConfirmation";
 
 type VoiceIntent = {
@@ -670,6 +671,11 @@ export function ClientView({
       }}
       settingsBody={
         <>
+          {desktopFrontend &&
+            settings !== null &&
+            !dismissing &&
+            surfaceVisible &&
+            !restartRequired && <MemoryStartup key={rioSettingsEpoch} />}
           {desktopFrontend && (
             <HostRioPairing
               active={

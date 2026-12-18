@@ -1167,6 +1167,18 @@ func TestMemoryReloadBranchPolicy(t *testing.T) {
 	if err != nil || !next.Sources[0].readable() || next.Sources[1].readable() {
 		t.Fatal("valid offline branch blocked healthy source or acquired access")
 	}
+
+	g.Bind(healthy.Root, "main")
+	g.Tip(healthy.Root, "main", pin, 1)
+	started, err := loadMemory(g.context(), memoryConfig(t, p, healthy))
+	if err != nil || started.Sources[0].readable() {
+		t.Fatal("offline Primary prevented startup or acquired access", err)
+	}
+	g.search(healthy.Root, pin, true, gitDocument{"guide.md", strings.Repeat("1", 40), "available"})
+	first := primarySearch(t, started, "available", 1)
+	if first.lookup.hits[0].Source != healthy.ID {
+		t.Fatal("wrong first result")
+	}
 }
 
 func TestMemoryRestoreRegistration(t *testing.T) {

@@ -109,8 +109,9 @@ type serviceConfig struct {
 
 // Lifecycle coordinates managed attachment admission with the host Stop fence.
 type Lifecycle struct {
-	Admit  func(conn net.Conn, reply func() error) (detach func(), err error)
-	Failed func()
+	MemoryStartup func(map[string]string)
+	Admit         func(conn net.Conn, reply func() error) (detach func(), err error)
+	Failed        func()
 }
 
 func Deterministic(respond Responder, lifecycle *Lifecycle) Provider {
@@ -590,6 +591,9 @@ func (s *Transport) MemoryPolicy() (memory.InstructionPolicy, bool) {
 
 func (s *Transport) BindMemory(registry *memory.Registry) {
 	s.memory, s.memoryConfigured = registry, registry != nil
+	if lifecycle := s.config.lifecycle; lifecycle != nil && lifecycle.MemoryStartup != nil {
+		lifecycle.MemoryStartup(registry.StartupResults())
+	}
 }
 
 func (s *Transport) Start(ctx context.Context) *sync.WaitGroup {

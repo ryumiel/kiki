@@ -616,7 +616,12 @@ func TestMemoryRegistrationRoots(t *testing.T) {
 				sourceCommandContext(t, g.context(), name, false, "", "add", string(raw))
 				config := memoryConfig(t)
 				memoryWrite(t, config, `{"sources":[`+string(raw)+`]}`)
-				if _, err := loadMemory(g.context(), config); err == nil {
+				r, err := loadMemory(g.context(), config)
+				if _, invalidRoot := bad["root"]; invalidRoot {
+					if err != nil || r.Sources[0].readable() || r.Sources[0].writable(false) {
+						t.Fatal("invalid checkout was not isolated", bad, err)
+					}
+				} else if err == nil {
 					t.Fatal("accepted", bad)
 				}
 			}

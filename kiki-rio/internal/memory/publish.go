@@ -636,6 +636,9 @@ func (s *Source) synchronize(ctx context.Context, action, saved, generation stri
 		if err := s.advance(ctx, base, head, func() bool { return c.authorized(ctx, s, dest) }); err != nil {
 			return syncFailure(err, "checkout_blocked")
 		}
+		if !c.live(ctx, s) {
+			return "pulled_pin_unavailable"
+		}
 		return s.finishSync(head, "pulled")
 	}
 	outgoing, err := s.ancestor(ctx, head, base)

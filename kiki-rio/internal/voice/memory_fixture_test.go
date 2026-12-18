@@ -18,7 +18,7 @@ var errMemory = sources.ErrInvalid
 var errScanLimit = memory.ErrScanLimit
 
 func loadMemory(ctx context.Context, name string) (*memory.Registry, error) {
-	return memory.Open(ctx, name, instructionPolicy)
+	return memory.FixtureLocal(ctx, name, instructionPolicy)
 }
 func reloadMemory(ctx context.Context, name string, r *memory.Registry) (*memory.Registry, error) {
 	return memory.Reload(ctx, name, r, instructionPolicy)
