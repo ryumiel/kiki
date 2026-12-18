@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
+
 	"slices"
 	"strconv"
 	"strings"
@@ -33,12 +33,6 @@ var errRealtime = errors.New("invalid realtime provider event")
 var errBaseContinuationRetired = errors.New("base definition author retired before provider continuation")
 
 type realtimeConnect func(context.Context, object) (*websocket.Conn, error)
-
-// The injected connection is already configured. Each Start independently
-// owns its setup time and the resulting socket.
-func serveRealtime(ctx context.Context, ln net.Listener, connect realtimeConnect, deadline func() (<-chan time.Time, func())) error {
-	return serveVoice(ctx, ln, realtimeServiceConfig(connect, deadline))
-}
 
 func realtimeServiceConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func())) serviceConfig {
 	return realtimeConfig(connect, deadline, false, false)
@@ -84,6 +78,7 @@ type realtimeProvider struct {
 	conn                *websocket.Conn
 	grok                bool
 	beforeResultHistory func()
+	afterDeliveryCheck  func()
 	observeReadContexts func(result, response context.Context)
 	contextRevision     uint64
 
@@ -327,12 +322,54 @@ func (a providerAction) memoryValid() bool {
 }
 
 // A preceding transport operation may have waited for a remote receipt.
-func (a providerAction) deliveryValid(ctx context.Context) bool {
-	return a.memoryValid() && a.deliveryInstructions().verify(ctx) && a.memoryValid()
+func (p *realtimeProvider) deliveryValid(ctx context.Context, a providerAction) bool {
+	if !a.memoryValid() || !a.deliveryInstructions().verify(ctx) {
+		return false
+	}
+	if p.afterDeliveryCheck != nil {
+		p.afterDeliveryCheck()
+	}
+	return a.memoryValid()
 }
 
 // Rejected before socket I/O. The transport is still usable.
 var errTurnRetired = fmt.Errorf("turn authorization expired: %w", context.Canceled)
+
+// Observation text is deliberately absent from reusable definitions (including
+// Memory foreground offers). Add it only to the instruction-bearing frame.
+type observationWrite struct {
+	cut *turnObservations
+}
+
+func (w *observationWrite) release() {
+	if w.cut != nil {
+		w.cut.mu.Unlock()
+		w.cut = nil
+	}
+}
+
+func (w *observationWrite) prepare(a providerAction, message object, key string, raw *[]byte) error {
+	dcs, _ := a.route.(*dcsTurn)
+	if dcs == nil || dcs.catalog == nil || dcs.catalog.captured == nil {
+		return nil
+	}
+	body, _ := message[key].(object)
+	base, ok := body["instructions"].(string)
+	if !ok {
+		return nil
+	}
+	w.cut = dcs.catalog.captured
+	w.cut.mu.Lock()
+	if w.cut.text == "" {
+		return nil
+	}
+	body["instructions"] = base + w.cut.text
+	encoded, err := json.Marshal(message)
+	if err == nil {
+		*raw = encoded
+	}
+	return err
+}
 
 func (p *realtimeProvider) writeTurnMessage(ctx context.Context, a providerAction, message object) error {
 	raw, err := json.Marshal(message)
@@ -346,8 +383,10 @@ func (p *realtimeProvider) writeTurnMessage(ctx context.Context, a providerActio
 		dispatch = &providerDispatch{}
 	}
 	conn := p.conn
+	var obs observationWrite
+	defer obs.release()
 	valid := func() bool {
-		if !a.deliveryValid(ctx) || ctx.Err() != nil || !a.baseResultAuthorized() {
+		if !p.deliveryValid(ctx, a) || ctx.Err() != nil || !a.baseResultAuthorized() {
 			return false
 		}
 		if a.route != nil && a.route.turnContext().Err() != nil {
@@ -359,9 +398,13 @@ func (p *realtimeProvider) writeTurnMessage(ctx context.Context, a providerActio
 		if dcs, ok := a.route.(*dcsTurn); ok && a.tool != nil && dcs.actionAuthorityRevoked() {
 			return false
 		}
+		if p.grok && message["type"] == "session.update" {
+			err = obs.prepare(a, message, "session", &raw)
+			return err == nil && ctx.Err() == nil
+		}
 		return true
 	}
-	write := func() error { return conn.Write(ctx, websocket.MessageText, raw) }
+	write := func() error { obs.release(); return conn.Write(ctx, websocket.MessageText, raw) }
 	if a.kind == providerProgramReceipt {
 		ok, err := dispatch.claimChecked(a.cutoff, valid)
 		if errors.Is(err, context.Canceled) {
@@ -373,7 +416,10 @@ func (p *realtimeProvider) writeTurnMessage(ctx context.Context, a providerActio
 		return write()
 	}
 	send := dispatch.delivery.Prepare(valid, write)
-	if err := send(); err != runloop.ErrRevoked {
+	if sendErr := send(); sendErr != runloop.ErrRevoked {
+		return sendErr
+	}
+	if err != nil {
 		return err
 	}
 	return errTurnRetired
@@ -735,7 +781,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	}
 	// Verify after all blocking work, then claim exactly once. Retirement
 	// after this point must wait for the receipt, even during a handoff.
-	if !a.deliveryValid(ctx) || ctx.Err() != nil {
+	if !p.deliveryValid(ctx, a) || ctx.Err() != nil {
 		return context.Canceled
 	}
 	if route != nil && route.turnContext().Err() != nil {
@@ -744,6 +790,16 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	if dcs != nil && a.tool != nil && dcs.actionAuthorityRevoked() {
 		return errTurnRetired
 	}
+	var obs observationWrite
+	if !p.grok && a.kind == providerCreate && !a.announcement {
+		defer obs.release()
+		if err := obs.prepare(a, m, "response", &raw); err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+	}
 	if a.announcement {
 		if started, err := a.dispatch.claimChecked(a.cutoff, a.memoryValid); !started {
 			return err
@@ -751,6 +807,7 @@ func (p *realtimeProvider) writeAction(ctx context.Context, a providerAction) er
 	} else if started, err := claimRealtimeResponse(a, create.followup || create.memoryFollowup); !started {
 		return err
 	}
+	obs.release()
 	if a.kind == providerCreate || p.grok && a.kind == providerCommit {
 		if err := p.expectResponse(&create); err != nil {
 			return err

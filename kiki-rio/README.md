@@ -66,9 +66,6 @@ GitHub Actions cache.
 
 ### Protected deterministic Rio
 
-Before upgrading or issuing a code, [review access to Feedback](../docs/getting-started.md#shared-rio-feedback).
-Every paired client can read all originals, including earlier reports.
-
 On Windows or macOS, start Rio with `kiki-rio start -pairing-profile home-rio`.
 Choose a fixed loopback address with `-listen` if clients will reconnect after
 Rio restarts. Run `kiki-rio pair-code` from the same OS account. The command
@@ -172,8 +169,9 @@ qualification item.
 
 ### Independent text turns
 
-Rio can run a text turn before voice Start or while a voice session is
-active. The internal [text interface](internal/voice/text_turn.go) uses the
+[Rio composition](internal/rioapp/session.go) connects the selected provider to
+[one session loop](internal/runloop/session.go). Rio can run a text turn before voice Start or while a voice session is
+active. The internal [text interface](internal/text/turn.go) uses the
 selected service provider. It has no client command of its own.
 
 - OpenAI uses the personal credential source above where platform support
@@ -193,9 +191,9 @@ return an unavailable error. Each request has a 30-second ceiling and
 honors earlier cancellation. Invalid, ambiguous or stale replies fail closed.
 Rio never retries on another provider.
 
-Run `go test ./internal/voice -run 'Test(GrokReportProblem|OpenAITextTurn|TextTurn)'`
+Run `go test ./internal/voice -run 'Test(GrokTextTurn|OpenAITextTurn|TextTurn)'`
 from this directory. The tests use a synthetic HTTP transport and a local
-WebSocket peer. They exercise a proposed report without submitting one.
+WebSocket peer. They exercise a sample tool call and its continuation.
 Live access, model judgment and answer quality remain unverified.
 
 ### External Markdown memory
@@ -324,6 +322,12 @@ go test ./internal/voice -run '^TestTrainingMeasurement'
 
 ## Read-only Markdown sources
 
+Use a local environment and Git repositories you control. Rio Memory trusts
+them. It cannot protect against malicious repository or filesystem changes
+by another program running with your OS privileges. Restrict access to
+the host account and review the branch and remote before enabling transfers.
+See the [operator trust boundary](../docs/specs/rio-memory-sources.md#operator-trust-boundary).
+
 These examples describe the current implementation. See the
 [registration policy](../docs/tools/kiki-rio-sources.md#registration-policy-and-current-cli)
 before choosing a root or relying on automatic refresh.
@@ -357,8 +361,10 @@ Use unique IDs of 1–64 letters, digits, underscores or hyphens. Omit
 omit it for General or supply an Activity ID to restrict access to that
 selection. Supply a short local branch name for each source. For a checkout, install Git with
 `--no-lazy-fetch` support on the host path. Rio requires that option to
-keep object reads local. Use an independent object store without linked
-directories, linked object files or Git alternates. Rio reads committed Markdown anywhere under the registered root,
+keep object reads local. Local clones can share Git objects through hard
+links or alternates, even across Primary and Secondary. Keep borrowed
+objects available to Git. If a read fails, other sources remain usable.
+Rio reads committed Markdown anywhere under the registered root,
 including subfolders. It ignores uncommitted edits and rejects `prefix`.
 Use a unique ID for each registration and at most one Primary. Rio warns
 once at startup about shared material, including nested roots and aliases.

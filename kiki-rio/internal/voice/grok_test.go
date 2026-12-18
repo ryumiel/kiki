@@ -153,10 +153,14 @@ func TestSavedDCSGrokOptionsReachExplicitStart(t *testing.T) {
 			return serveCoreGrok(ctx, ln, "", &DCSRoute{}, false)
 		}, runtime.GOOS == "windows" || runtime.GOOS == "darwin"},
 		{"marked General", "1", func(ctx context.Context, ln net.Listener) error {
-			return ServeGrok(ctx, ln, "")
+			provider := Grok("", nil)
+			defer provider.Close()
+			return serveVoice(ctx, ln, provider.config)
 		}, false},
 		{"marked managed", "1", func(ctx context.Context, ln net.Listener) error {
-			return ServeManagedGrok(ctx, ln, "", Lifecycle{})
+			provider := Grok("", &Lifecycle{})
+			defer provider.Close()
+			return serveVoice(ctx, ln, provider.config)
 		}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

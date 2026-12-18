@@ -917,6 +917,20 @@
         {
           "type": "object",
           "properties": {
+            "ptt_channel": { "$ref": "#/definitions/PttChannelContext" },
+            "radio_index": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740990
+            },
+            "recipient_class": { "type": "string", "minLength": 1 }
+          },
+          "required": ["ptt_channel", "radio_index"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
             "ptt_channel": {
               "$ref": "#/definitions/PttChannelContext"
             }

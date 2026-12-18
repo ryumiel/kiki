@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/pairing"
+	"github.com/ryumiel/kiki/kiki-rio/internal/rioapp"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
@@ -44,7 +45,7 @@ func Run(ctx context.Context, config Config, detached, child bool, executable st
 		}
 		defer listener.Close()
 		onReady(listener.Addr().String())
-		return voice.Serve(ctx, listener, voice.DeterministicReply)
+		return rioapp.Serve(ctx, listener, voice.DeterministicReply)
 	}
 	if err != nil {
 		return err

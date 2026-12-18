@@ -324,11 +324,6 @@ func (s *voiceService) transitionConversation(reason conversationTransition) {
 	s.generalVersion.retire()
 	s.generalVersion = nil
 	s.retirePrivateTasks(nil)
-	for peer := range s.peers {
-		if peer.feedback != nil {
-			peer.feedback.restart()
-		}
-	}
 	if d := s.baseDefinition; d != nil {
 		s.retireBaseDefinition(d.author)
 	}

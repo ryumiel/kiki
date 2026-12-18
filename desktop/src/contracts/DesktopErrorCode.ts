@@ -74,7 +74,4 @@ export type DesktopErrorCode =
   | "read_env"
   | "deployment_config"
   | "client_unavailable"
-  | "command_unavailable"
-  | "feedback_invalid"
-  | "feedback_conflict"
-  | "feedback_storage";
+  | "command_unavailable";

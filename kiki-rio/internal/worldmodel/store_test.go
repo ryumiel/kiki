@@ -43,6 +43,8 @@ func TestNormalize(t *testing.T) {
 		t.Fatal("missing rate")
 	}
 	raw["max_delta_hz"] = 5.
+	delete(raw, "context")
+	delete(raw, "channel_roster")
 	leaf := object{"name": "altitude", "kind": "number", "unit": "ft", "description": "Planned altitude", "targeted": false}
 	route := object{"name": "route", "children": []any{leaf}}
 	flight := raw["fields"].([]any)[4]

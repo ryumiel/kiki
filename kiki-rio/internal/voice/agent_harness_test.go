@@ -376,7 +376,6 @@ func (h *agentHarness) configure(s *agentSession, cfg serviceConfig) serviceConf
 			}
 		}
 	}
-	cfg.feedbackDir = h.profile
 	cfg.noteStoreDir = h.profile
 	cfg.beforeProviderWrite = func(_ context.Context, id providerActionID) bool {
 		return !(id.kind == providerCreate || cfg.respondsOnCommit && id.kind == providerCommit) || h.charge()

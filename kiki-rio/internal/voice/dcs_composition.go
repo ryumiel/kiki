@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
+
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,6 +26,9 @@ func (s *voiceService) composeVoiceTurn(in *inputLease) *dcsTurn {
 	}
 	if in.origin.shared && in.clientTurn == nil {
 		if turn := s.publicationTurnForFlight(in.origin, in.sharedFlightStart); turn != nil {
+			if in.activityRevision == turn.catalog.revision {
+				turn.catalog.captureObservations(in)
+			}
 			turn.missionVersion = op.dcsMissionVersion
 			turn.missionEpoch = op.dcsMissionEpoch
 			return turn
@@ -116,15 +119,14 @@ func readDCSGrokOptions(root string) (grokOptions, error) {
 	return options, nil
 }
 
-// ServeSupervisedRelayGrok preserves the foreground provider options.
-func ServeSupervisedRelayGrok(ctx context.Context, ln net.Listener, key string, diagnostics bool) error {
+func SupervisedRelayGrok(key string, diagnostics bool) (Provider, error) {
 	options, err := dcsGrokOptions(runtime.GOOS, os.Getenv)
 	if err != nil {
-		return err
+		return Provider{}, err
 	}
-	return serveGrok(ctx, ln, key, options, func(setup grokSetup) serviceConfig {
+	return grokProvider(key, options, func(setup grokSetup) serviceConfig {
 		config := setup.serviceConfig(nil)
 		config.credentialDiagnostics = diagnostics
 		return config
-	})
+	}), nil
 }

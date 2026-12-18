@@ -11,7 +11,7 @@ import (
 )
 
 func TestGrokTextResponseRead(t *testing.T) {
-	proposal, err := json.Marshal(textTerminal(reportCall()))
+	proposal, err := json.Marshal(textTerminal(textToolCall()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestGrokTextResponseRead(t *testing.T) {
 			s := grokTextFixture(func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(tc.body)}, nil
 			})
-			reply, err := s.runTextTurn(t.Context(), feedbackTurn())
+			reply, err := s.config.textModel.runTextTurn(t.Context(), sampleTextTurn())
 			if !errors.Is(err, tc.want) || reply.Call != nil || reply.Text != "" {
 				t.Fatalf("got reply %+v and error %v, want empty reply and %v", reply, err, tc.want)
 			}

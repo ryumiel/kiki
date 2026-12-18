@@ -87,16 +87,3 @@ func (g *gitRequests) unitReport(job *Job, next string, sync bool) {
 	note := gitDocument{"memories/" + job.id + ".md", strings.Repeat("1", 40), feedbackHeader + e.Text + "\n"}
 	g.publication(job, e, gitDocument{}, note, next, "")
 }
-
-func TestFeedbackPushFailure(t *testing.T) {
-	const refspec = "abc:refs/heads/main"
-	push := &memoryPush{feedbackRefspec: refspec}
-	for _, output := range []string{"", "!\tabc:refs/heads/other\t[rejected] (stale info)\n", "!\t" + refspec + "\t[remote failure] (remote failed to report status)\n"} {
-		if push.failure([]byte(output), errMemory) != errPushUnknown {
-			t.Fatal("unconfirmed rejection", output)
-		}
-	}
-	if push.failure([]byte("!\t"+refspec+"\t[rejected] (fetch first)\n"), errMemory) != errMemory {
-		t.Fatal("confirmed rejection")
-	}
-}

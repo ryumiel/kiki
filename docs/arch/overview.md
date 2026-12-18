@@ -194,7 +194,6 @@ flowchart TD
     M[Primary Memory] -->|Eligible passages| R
     S[Secondary Memory] -->|Activity-specific passages| R
     R -->|Explicit conversational reports| M
-    R -->|Dedicated form submissions| F[Private Feedback Outbox]
     D[Frontend voice owner] <-->|Signaling and playback reports| R
     R <-->|Signaling| C[Character service]
     R -->|Response audio and optional transcript| C
@@ -216,16 +215,12 @@ flowchart TD
   can search the same registered [Primary Memory](../specs/rio-memory-sources.md#primary-recall).
   Secondary sources remain scoped to their registered Activity. Prior answers
   retain their original access limits.
-- **[Feedback](rio-boundary.md#feedback-boundary)** follows the submission path.
+- **[Feedback](rio-boundary.md#feedback-boundary)** uses ordinary Memory writes.
   An explicit conversational report creates one local Markdown entry in
   writable Primary under the `feedback` category. Rio synchronizes it only
-  on request. The [dedicated form](../specs/feedback.md#shared-outbox) writes
-  to the shared Outbox outside Memory and its index. The paired Feedback
-  exchange still serves earlier Outbox originals.
+  on request.
 
-Update the form and Outbox paths when
-[Feedback storage](https://github.com/ryumiel/kiki/issues/1280) changes.
-Likewise, show shared World Model delivery and each consumer when its
+Show shared World Model delivery and each consumer when its
 integration ships.
 
 ---

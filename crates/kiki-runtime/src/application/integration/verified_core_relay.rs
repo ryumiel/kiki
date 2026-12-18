@@ -152,10 +152,13 @@ impl VerifiedLocalCore {
     }
 }
 
+type LocalSource =
+    dyn Fn(Option<&activity::MissionObservation>) -> Option<VerifiedLocalCore> + Send;
+
 /// Offers Integration's local Core on a protected connection. Rio's enrollment
 /// grant independently authorizes publication during feature negotiation.
 pub struct VerifiedCoreRelay {
-    local: Box<dyn Fn() -> Option<VerifiedLocalCore> + Send>,
+    local: Box<LocalSource>,
     projector: activity::Projector,
     gate: CoreRelayWriteGate<PinnedWriter>,
     publish_activity_definition: bool,
@@ -315,7 +318,7 @@ impl VerifiedCoreRelay {
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn retire_local(&mut self) {
-        self.local = Box::new(|| None);
+        self.local = Box::new(|_| None);
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
@@ -377,8 +380,8 @@ impl VerifiedCoreRelay {
             }
             crate::core_tools::run_mutation(&world, &mut runtime, &request)
         })));
-        Self::from_source(move || {
-            let observation = observer.observe()?;
+        Self::from_observer(move |frozen| {
+            let observation = observer.observe_unless_frozen(frozen)?;
             Some(VerifiedLocalCore {
                 capabilities: relay_capabilities(observation.mission.binding()),
                 observation,
@@ -387,7 +390,16 @@ impl VerifiedCoreRelay {
         })
     }
 
+    #[cfg(test)]
     fn from_source(local: impl Fn() -> Option<VerifiedLocalCore> + Send + 'static) -> Self {
+        Self::from_observer(move |_| local())
+    }
+
+    fn from_observer(
+        local: impl Fn(Option<&activity::MissionObservation>) -> Option<VerifiedLocalCore>
+            + Send
+            + 'static,
+    ) -> Self {
         Self {
             local: Box::new(local),
             projector: activity::Projector::default(),
@@ -413,38 +425,56 @@ impl VerifiedCoreRelay {
         test,
         all(any(windows, target_os = "macos"), feature = "audio-hardware")
     ))]
-    pub(crate) fn prepare_input(&mut self) -> impl FnOnce() -> io::Result<Vec<Value>> + '_ {
+    pub(crate) fn prepare_input(
+        &mut self,
+        prepared: bool,
+    ) -> impl FnOnce() -> io::Result<Vec<Value>> + '_ {
         // mission_ref reads the same dispatch fence as a committed radio.
         // Stage the verified rows before trying that fence. Busy can drop
         // the commit closure, but a cache-only retry must retain this cut.
+        use world_model::CompletionRefresh;
         let ready = match (&mut self.phase, &mut self.world) {
-            (Phase::Active { local, .. }, Some(model)) => (self.local)()
-                .filter(|current| current.unchanged(local))
-                .is_some_and(|current| {
-                    let current = current.observation;
-                    if current.mission.binding().is_none() {
-                        return false;
-                    }
-                    if current.freshly_verified && !model.completion_tail {
-                        model.capture_observation(&current);
-                        local.observation.validity = current.validity;
-                    }
-                    true
-                }),
+            // An earlier completion batch may have waited on TLS. Consume
+            // only the coalesced refresh acquired in that window.
+            (Phase::Active { .. }, Some(model)) if prepared => {
+                model.completion_refresh == CompletionRefresh::Staged || model.completion_tail
+            }
+            (Phase::Active { local, .. }, Some(model)) => {
+                (self.local)(model.completion_tail.then_some(&local.observation.mission))
+                    .filter(|current| current.unchanged(local))
+                    .is_some_and(|current| {
+                        let current = current.observation;
+                        if current.mission.binding().is_none() {
+                            return false;
+                        }
+                        if current.freshly_verified && !model.completion_tail {
+                            model.capture_observation(&current);
+                            local.observation.validity = current.validity;
+                        }
+                        true
+                    })
+            }
             _ => false,
         };
         move || {
-            if ready {
-                self.commit_input()
-            } else {
-                Ok(Vec::new())
+            if !ready {
+                return Ok(Vec::new());
             }
+            let frames = self.commit_input()?;
+            if let Some(model) = &mut self.world {
+                model.completion_refresh = if prepared && !frames.is_empty() {
+                    CompletionRefresh::Draining
+                } else {
+                    CompletionRefresh::Idle
+                };
+            }
+            Ok(frames)
         }
     }
 
     #[cfg(test)]
     pub(crate) fn complete_input(&mut self) -> io::Result<Vec<Value>> {
-        self.prepare_input()()
+        self.prepare_input(false)()
     }
 
     #[cfg(any(
@@ -494,6 +524,7 @@ impl VerifiedCoreRelay {
         // subsequent input capture its own observations after cancellation.
         if let Some(model) = &mut self.world {
             model.completion_tail = false;
+            model.completion_refresh = world_model::CompletionRefresh::Idle;
         }
     }
 
@@ -539,6 +570,11 @@ impl VerifiedCoreRelay {
         reserve: impl FnOnce() -> Option<u32>,
     ) -> io::Result<Option<Value>> {
         self.gate.set_conversation(conversation.to_owned());
+        let frozen = !observation_capacity
+            && self.world.as_ref().is_some_and(|model| {
+                model.completion_tail
+                    || model.completion_refresh == world_model::CompletionRefresh::Draining
+            });
         let previous = match &mut self.phase {
             Phase::Disabled => return Ok(None),
             Phase::Idle { previous } => previous.clone(),
@@ -548,7 +584,7 @@ impl VerifiedCoreRelay {
                 timer_cursor,
                 validity_last,
                 ..
-            } => match (self.local)() {
+            } => match (self.local)(frozen.then_some(&local.observation.mission)) {
                 Some(current) if current.unchanged(local) => {
                     let current = current.observation;
                     if current.mission.binding().is_none() {
@@ -559,14 +595,21 @@ impl VerifiedCoreRelay {
                         .as_ref()
                         .is_some_and(RecordDelivery::owns_records);
                     if let Some(delivery) = &mut self.record_delivery {
-                        if current.freshly_verified {
+                        if current.freshly_verified || (frozen && !current.record_sample.is_null())
+                        {
                             delivery.observe(reference, &current.record_sample);
                         }
                     }
                     if let Some(model) = self.world.as_mut().filter(|_| current.freshly_verified) {
-                        if model.completion_tail && !observation_capacity {
+                        use world_model::CompletionRefresh;
+                        if frozen {
                             return Ok(None);
                         }
+                        model.completion_refresh = if observation_capacity {
+                            CompletionRefresh::Idle
+                        } else {
+                            CompletionRefresh::Staged
+                        };
                         model.capture_observation(&current);
                         local.observation.validity.clone_from(&current.validity);
                     }
@@ -634,7 +677,8 @@ impl VerifiedCoreRelay {
             }
         };
         // A verified runtime can register before it has a usable context.
-        if let Some(current) = (self.local)().filter(|current| current.observation.freshly_verified)
+        if let Some(current) =
+            (self.local)(None).filter(|current| current.observation.freshly_verified)
         {
             self.publish(current, previous, reserve)
         } else {
@@ -889,7 +933,7 @@ impl VerifiedCoreRelay {
         };
         if invocation_conversation != conversation
             || local.observation.mission.binding().is_none()
-            || !((self.local)().is_some_and(|current| current.unchanged(local)))
+            || !((self.local)(None).is_some_and(|current| current.unchanged(local)))
         {
             return Ok(reply);
         }
@@ -914,7 +958,7 @@ impl VerifiedCoreRelay {
             let Some(delivery) = &mut self.record_delivery else {
                 return Ok(reply);
             };
-            let Some(current) = (self.local)()
+            let Some(current) = (self.local)(None)
                 .filter(|current| current.observation.freshly_verified && current.unchanged(local))
             else {
                 return Ok(reply);
@@ -1078,6 +1122,11 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(2)
 }
 
+#[cfg(all(test, any(windows, target_os = "macos"), feature = "audio-hardware"))]
+pub(crate) fn full_observation_reads() -> u64 {
+    local_core_observation::FULL_READS.with(std::cell::Cell::get)
+}
+
 #[cfg(test)]
 pub(crate) fn relay_fixture(
     instance: &'static str,
@@ -1099,13 +1148,18 @@ pub(crate) fn input_relay_fixture(
     let fence = model.context.dispatch_fence.clone();
     let observed = world.clone();
     let relay = VerifiedCoreRelay::from_local_runtime(instance, world, runtime);
-    VerifiedCoreRelay::from_source(move || {
+    VerifiedCoreRelay::from_observer(move |frozen| {
         // Fail immediately instead of hanging in mission_ref on a recursive lock.
         assert!(
             observed.try_read().is_err() || fence.try_lock().is_ok(),
             "observer under radio dispatch fence"
         );
-        let mut next = (relay.local)()?;
+        let before = full_observation_reads();
+        let mut next = (relay.local)(frozen)?;
+        if frozen == Some(&next.observation.mission) {
+            assert_eq!(before, full_observation_reads());
+            assert!(!next.observation.freshly_verified);
+        }
         if next.observation.freshly_verified {
             next.observation.dcs = samples.lock().clone();
             if large {
@@ -1254,10 +1308,10 @@ mod tests {
         let world = Arc::new(RwLock::new(model));
         let runtime = Arc::new(RwLock::new(runtime));
         let relay = VerifiedCoreRelay::from_local_runtime(instance.clone(), &world, &runtime);
-        let local = (relay.local)().unwrap();
+        let local = (relay.local)(None).unwrap();
         {
             let _busy = world.try_write().unwrap();
-            let cached = (relay.local)().unwrap();
+            let cached = (relay.local)(None).unwrap();
             assert!(local.observation.validity["checklist"].is_string());
             assert_eq!(cached.observation.validity, local.observation.validity);
         }
@@ -1733,6 +1787,62 @@ mod tests {
         );
         assert!(relay.refresh("conversation", || None).unwrap().is_none());
     }
+    #[test]
+    fn world_model_direct_timer_resumes_once_after_final_batch() {
+        use tokio::sync::{broadcast, mpsc, RwLock};
+
+        let (commands, _command_rx) = mpsc::channel(4);
+        let (overlay, _) = broadcast::channel(4);
+        let mut model = kiki_api::world_model::WorldModel::default();
+        model.context.active("mission", Some("player"));
+        let mut core = crate::runtime::CoreRuntime::new(commands, false, overlay, None, None, None);
+        core.context_fence = Some(model.context.dispatch_fence.clone());
+        let instance = model.context.lifecycle.core_instance_id.clone();
+        let world = Arc::new(RwLock::new(model));
+        let runtime = Arc::new(RwLock::new(core));
+        let mut relay = VerifiedCoreRelay::from_local_runtime(instance, &world, &runtime);
+        relay.publish_activity_definition = true;
+        relay.world_enabled = true;
+        relay.refresh("conversation", || Some(1)).unwrap().unwrap();
+
+        relay
+            .receive(
+                "conversation",
+                &json!({"type":"core_relay_publish_reply",
+            "request_id":1,"result":"ok","provider_id":"local","publication_id":"p1"}),
+            )
+            .unwrap();
+        let snapshot = relay.refresh("conversation", || None).unwrap().unwrap();
+        relay.world_submitted(&snapshot);
+        relay.world.as_mut().unwrap().completion_refresh = world_model::CompletionRefresh::Draining;
+        let timer = {
+            let mut model = world.try_write().unwrap();
+            model.observe_mission_clock(Some(0.0), Some(100.0));
+            let timer = model.start_mission_timer(1).unwrap();
+            model.observe_mission_clock(Some(0.0), Some(101.0));
+            timer
+        };
+        let before = local_core_observation::FULL_READS.with(std::cell::Cell::get);
+        assert!(relay
+            .refresh_with_observation_capacity("conversation", false, || None)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            before,
+            local_core_observation::FULL_READS.with(std::cell::Cell::get)
+        );
+        let mut delivered = Vec::new();
+        for _ in 0..4 {
+            if let Some(frame) = relay.refresh("conversation", || None).unwrap() {
+                relay.world_submitted(&frame);
+                if frame["type"] == "core_relay_timer_elapsed" {
+                    delivered.push(frame["timer_id"].clone());
+                }
+            }
+        }
+        assert_eq!(delivered, [json!(timer)]);
+    }
+
     #[test]
     fn timer_completion_follows_the_current_publication_once() {
         let mut local = fixture_runtime("core", Arc::new(std::sync::atomic::AtomicUsize::new(0)));

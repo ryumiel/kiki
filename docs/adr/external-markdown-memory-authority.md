@@ -38,12 +38,10 @@ Human edits integrated into the local branch have the same authority as
 Rio's commits. Reconsider stale proposals against the new revision.
 Corrections supersede earlier text while retaining Git history.
 
-At the [conversation switch](../specs/feedback.md#recording-transition),
-an explicit request to record a problem gives Primary ownership of the
+An [explicit request](../specs/feedback.md) to record a problem gives Primary ownership of the
 observation. Rio's publisher reconciles retries across device handoffs.
 Ordinary recall, editing and maintenance grants apply to the saved entry.
-Automatic collection cannot originate a report. Dedicated form submissions
-stay with the paired Outbox until that route closes.
+Automatic collection cannot originate a report.
 
 ## Rationale
 
@@ -125,8 +123,7 @@ and provider requirements.
 
 ## Consequences
 
-Primary owns conversational Feedback. The dedicated form still uses
-the [Outbox](feedback-outbox-ownership.md).
+Primary owns [conversational Feedback](feedback-outbox-ownership.md).
 
 Rio now requires a whole Git repository for both roles and retains
 revisions across turns. Startup pulls and explicit per-source synchronization
@@ -143,8 +140,8 @@ the next explicit request. Never infer remote acceptance from local success.
 
 Typed preferences, the [private Markdown inspector](../getting-started.md#private-markdown-summaries)
 and [feedback publication](../specs/feedback.md) use distinct grants and
-data flows. A summary grants no write access. A local Outbox receipt
-confirms local storage, while publication requires an accepted Git revision.
+data flows. A summary grants no write access. A local commit does
+not authorize external publication.
 
 Broader reconciliation still needs rules for overlapping corrections, retry
 bounds, restart custody and remote authorization. Local Git fixtures exercise

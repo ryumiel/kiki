@@ -63,10 +63,6 @@ export function HostRioPairing({
   return (
     <section aria-label="Local Rio pairing">
       <h2>Local Rio pairing</h2>
-      <p>
-        Every paired installation can submit feedback and read all past and
-        future reports on this Rio. Review existing pairings before upgrading.
-      </p>
       <button
         type="button"
         disabled={busy}
@@ -166,7 +162,6 @@ export function HostRioPairing({
         </fieldset>
       )}
       <h3>Pair this installation</h3>
-      <p>Pairing grants access to all feedback reports on the selected Rio.</p>
       {hasDesktopRioDiscovery && (
         <RioHostDiscovery
           apple={apple}

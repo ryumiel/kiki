@@ -60,6 +60,14 @@ stage. See [CI and local timing collection](../ci/pipeline-architecture.md#ordin
 
 ## Testing how Rio uses Git
 
+For Memory tests and independent reviews, apply the
+[operator trust boundary](../specs/rio-memory-sources.md#operator-trust-boundary).
+Identify an ordinary operation that can cause the failure. Preserve coverage
+for concurrent edits, branch changes, conflicts, registration scope, permission
+revocation, unintended transfers and overwrites. A case that requires malicious
+same-user manipulation alone does not establish a defect. Leave Git object
+integrity testing to Git.
+
 State the Rio regression the test must catch first. If controlled Git output,
 exit status, and errors can expose it, run **zero Git processes** across setup,
 helpers, and the Rio code under test. Exercise Rio's command construction and

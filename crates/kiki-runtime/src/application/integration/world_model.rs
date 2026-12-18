@@ -23,7 +23,16 @@ struct Sample {
     proof: String,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum CompletionRefresh {
+    #[default]
+    Idle,
+    Staged,
+    Draining,
+}
+
 pub(super) struct Publisher {
+    pub(super) completion_refresh: CompletionRefresh,
     revision: String,
     interval: Duration,
     last_delta: Option<Instant>,
@@ -48,6 +57,7 @@ impl Publisher {
     pub(super) fn register(frame: &mut Value, mission: &MissionRef) -> io::Result<Self> {
         frame["world_model"] = json!({
           "mission":mission.mission,"generation":mission.generation.to_string(),"player":mission.player_revision.to_string(),
+          "context":["aircraft","seat","power","wow"],"channel_roster":dcs::RADIO,
           "max_delta_hz":DCS_HZ,"fields":[{"name":"flight","children":[
             {"name":"altitude","kind":"number","unit":"ft","description":"Current altitude","targeted":false}
           ]},clock::definition(),
@@ -102,6 +112,7 @@ impl Publisher {
             last_delta: None,
             pending_delta: None,
             completion_tail: false,
+            completion_refresh: CompletionRefresh::Idle,
             version: 0,
             snapshot: true,
             current: BTreeMap::new(),

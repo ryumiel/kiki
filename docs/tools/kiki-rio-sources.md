@@ -5,10 +5,15 @@ to maintain your reference collection without starting an Activity.
 
 ## Registration policy and current CLI
 
-Prepare an independent checkout for each source and identify its local
-branch. Review the entire branch history before authorizing outbound
-transfer. A search restriction cannot limit what Git sends. Allow inbound
-updates separately from document writes. See the
+Only register repositories in a local environment you control. Rio relies on
+Git for object integrity and cannot protect the checkout from malicious
+changes by programs running as your OS user. See the
+[operator trust boundary](../specs/rio-memory-sources.md#operator-trust-boundary).
+
+Choose a checkout and local branch for each source. Checkouts can share
+Git objects through hard links or alternates. Review the entire branch
+history before authorizing outbound transfer. A search restriction cannot
+limit what Git sends. Allow inbound updates separately from document writes. See the
 [Git policy and rollout](../specs/rio-memory-sources.md#implementation-checklist).
 
 Both roles require the root of a Git checkout and a short local branch

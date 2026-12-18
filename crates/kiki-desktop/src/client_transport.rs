@@ -17,11 +17,6 @@ mod character;
 pub(crate) mod client_activity_transport;
 #[path = "client_base_definition.rs"]
 pub(crate) mod client_base_definition;
-#[cfg(any(windows, target_os = "macos"))]
-#[path = "client_feedback.rs"]
-mod client_feedback;
-#[cfg(any(windows, target_os = "macos"))]
-pub(crate) use client_feedback::VoiceInbox;
 #[path = "client_input.rs"]
 mod client_input;
 #[path = "client_output.rs"]
@@ -202,13 +197,6 @@ impl OwnedEffects {
 
 pub(crate) enum Command {
     GeneralEditor(tokio::sync::oneshot::Sender<Option<general_settings::Editor>>),
-    #[cfg(any(windows, target_os = "macos"))]
-    Feedback(
-        String,
-        Arc<AtomicBool>,
-        Box<kiki_desktop_contracts::feedback::FeedbackDraft>,
-        OwnedReply<kiki_desktop_contracts::feedback::FeedbackReply>,
-    ),
     OwnedReserve(OwnedEffectKind, OwnedReply<String>),
     OwnedBegin(String, OwnedReply<()>),
     Start(Reply),
@@ -358,9 +346,8 @@ impl ClientTransport {
         path: Endpoint,
         snapshot: Arc<SnapshotSource>,
         loss_notice: tokio::sync::watch::Sender<u64>,
-        inbox: VoiceInbox,
     ) -> std::io::Result<Self> {
-        Self::spawn_with_socket(path, snapshot, None, None, None, Some((loss_notice, inbox)))
+        Self::spawn_with_socket(path, snapshot, None, None, None, Some(loss_notice))
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -390,10 +377,7 @@ impl ClientTransport {
         prompt_source: Option<PromptSource>,
         #[cfg(any(windows, target_os = "macos"))] expected_instance: Option<String>,
         #[cfg(any(windows, target_os = "macos"))] initial_general: Option<ClientStream>,
-        #[cfg(any(windows, target_os = "macos"))] observer: Option<(
-            tokio::sync::watch::Sender<u64>,
-            VoiceInbox,
-        )>,
+        #[cfg(any(windows, target_os = "macos"))] observer: Option<tokio::sync::watch::Sender<u64>>,
         #[cfg(target_os = "ios")] foreground: Option<crate::ios_rio_profile::ForegroundActivity>,
     ) -> std::io::Result<Self> {
         let v3 = path.is_v3();
@@ -432,10 +416,7 @@ impl ClientTransport {
                 #[cfg(any(windows, target_os = "macos"))]
                 {
                     worker.initial_general = initial_general;
-                    if let Some((loss_notice, inbox)) = observer {
-                        worker.training.loss_notice = Some(loss_notice);
-                        worker.feedback.inbox = inbox;
-                    }
+                    worker.training.loss_notice = observer;
                 }
                 #[cfg(target_os = "ios")]
                 {
@@ -783,7 +764,6 @@ impl Pending {
             || self.kind == "activity_request"
             || self.kind == client_activity_transport::REQUEST
             || self.kind == client_base_definition::REQUEST
-            || self.kind.starts_with("feedback_")
             || self.kind == client_private_task::REQUEST
             || self.kind == "capability_publish_v2"
             || confirmation_request(self.kind)
@@ -860,8 +840,6 @@ struct Worker {
     clock_offset: Option<Option<i32>>,
     activities: ActivityClient,
     base_definition: client_base_definition::Client,
-    #[cfg(any(windows, target_os = "macos"))]
-    feedback: client_feedback::Client,
     private_task: client_private_task::Client,
     activity_exchange: Option<ActivityExchange>,
     #[cfg(windows)]
@@ -986,8 +964,6 @@ impl Worker {
             clock_offset: None,
             activities: ActivityClient::default(),
             base_definition: client_base_definition::Client::default(),
-            #[cfg(any(windows, target_os = "macos"))]
-            feedback: client_feedback::Client::default(),
             private_task: client_private_task::Client::default(),
             activity_exchange: None,
             #[cfg(windows)]
@@ -1313,11 +1289,6 @@ impl Worker {
 
     fn attach_socket(&mut self, socket: ClientStream) {
         self.shared_stream = socket.shared_conversation();
-        #[cfg(any(windows, target_os = "macos"))]
-        self.feedback.attach(match &socket {
-            ClientStream::Protected(stream) if self.shared_stream => stream.feedback_identity(),
-            _ => None,
-        });
         self.socket = Some(socket);
         let v3 = self.endpoint.is_v3();
         self.decoder = Decoder::new_stream(Direction::Server, v3, self.shared_stream).ok();
@@ -1370,13 +1341,6 @@ impl Worker {
             .and_then(Value::as_array_mut)
         {
             features.push(json!(device_capabilities::SAVED_CATALOG_REFRESH));
-        }
-        #[cfg(any(windows, target_os = "macos"))]
-        if self.feedback.host.is_some() {
-            fields["optional_features"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!(client_feedback::FEATURE));
         }
         if self.issue("hello", fields, None).is_err() {
             self.disconnect("cannot send hello");
@@ -1463,10 +1427,6 @@ impl Worker {
             }
             Command::ClientActivity(epoch, conversation, operation, reply) => {
                 self.issue_client_activity(&epoch, &conversation, operation, reply);
-            }
-            #[cfg(any(windows, target_os = "macos"))]
-            Command::Feedback(epoch, delivered, action, reply) => {
-                self.issue_feedback(epoch, delivered, *action, reply)
             }
             Command::PrivateTask(epoch, conversation, operation, reply) => {
                 self.issue_private_task(epoch, &conversation, operation, reply);
@@ -2205,8 +2165,6 @@ impl Worker {
                     Duration::from_secs(33)
                 }
                 "end" | client_activity_transport::REQUEST => Duration::from_secs(7),
-                "feedback_submit" => Duration::from_secs(65),
-                "feedback_read" | "feedback_list" | "feedback_status" => Duration::from_secs(10),
                 _ => Duration::from_secs(2),
             };
         if self.queue(value, false).is_err() {
@@ -3373,10 +3331,6 @@ impl Worker {
                     });
                 }
                 self.base_definition.reset();
-                #[cfg(any(windows, target_os = "macos"))]
-                {
-                    self.retire_feedback_text();
-                }
                 self.retire_private_task_request("The Rio conversation restarted");
                 self.pending.retain(|_, request| {
                     !matches!(
@@ -3806,8 +3760,6 @@ impl Worker {
                     self.pending.remove(&(id as i32));
                 }
             }
-            #[cfg(any(windows, target_os = "macos"))]
-            kind if kind.starts_with("feedback_") => self.receive_feedback(value),
             client_private_task::REPLY => self.receive_private_task(value),
             "base_definition_reply" | "base_definition_admission" => {
                 self.receive_base_definition(value)
@@ -4189,15 +4141,6 @@ impl Worker {
                 );
                 return;
             }
-            #[cfg(any(windows, target_os = "macos"))]
-            {
-                self.feedback.available = self.feedback.host.is_some()
-                    && value["optional_features"]
-                        .as_array()
-                        .is_some_and(|features| {
-                            features.iter().any(|id| id == client_feedback::FEATURE)
-                        });
-            }
             self.private_task.available = self.shared_stream
                 && !self.endpoint.observes_training()
                 && value["optional_features"]
@@ -4206,12 +4149,6 @@ impl Worker {
                         features.iter().any(|id| id == client_private_task::FEATURE)
                     });
             self.training.negotiate(self.shared_stream, &value);
-            // A paired Integration observer can use Feedback even when Rio
-            // has no activity model. Still require explicit observer admission.
-            #[cfg(any(windows, target_os = "macos"))]
-            let feedback_observer = self.feedback.available;
-            #[cfg(target_os = "ios")]
-            let feedback_observer = false;
             if self.endpoint.observes_training()
                 && !value["optional_features"]
                     .as_array()
@@ -4219,15 +4156,12 @@ impl Worker {
                         features
                             .iter()
                             .any(|feature| feature == client_training::OBSERVER_FEATURE)
-                            && (feedback_observer
-                                || features
-                                    .iter()
-                                    .any(|feature| feature == client_training::FEATURE))
+                            && features
+                                .iter()
+                                .any(|feature| feature == client_training::FEATURE)
                     })
             {
                 self.stopped.store(true, Ordering::Release);
-                #[cfg(any(windows, target_os = "macos"))]
-                self.snapshot.mark_feedback_unsupported();
                 self.disconnect("Rio does not support the Integration Training observer");
                 return;
             }
@@ -4299,17 +4233,6 @@ impl Worker {
             if result == "ok" && operation != self.operation {
                 self.disconnect("Rio admission reply had the wrong operation");
                 return;
-            }
-            // A rejected press leaves the same utterance number for another owner.
-            #[cfg(any(windows, target_os = "macos"))]
-            if self.feedback.available
-                && result == "ok"
-                && value["reason"] == "input_admitted"
-                && pending.operation_id == operation
-            {
-                if let (Some(op), Some(id)) = (&operation, pending.utterance_id) {
-                    self.feedback.started(op, id);
-                }
             }
             if admission == client_input::Admission::Denied {
                 self.retire_v3_input("Rio declined input", false);
@@ -5997,8 +5920,6 @@ impl Worker {
         self.device_capabilities = DeviceCapabilities::default();
         self.client_activity.disconnected();
         self.base_definition = client_base_definition::Client::default();
-        #[cfg(any(windows, target_os = "macos"))]
-        self.feedback.disconnect();
         self.private_task = client_private_task::Client::default();
         self.training.reset(true);
         self.clock_offset = None;
@@ -6345,11 +6266,13 @@ mod managed_windows_tests {
     const SHARED_CONVERSATION: &str = "0123456789abcdef0123456789abcdef";
     const SHARED_OPERATION: &str = "fedcba9876543210fedcba9876543210";
 
-    mod feedback_tests {
-        include!("client_feedback_tests.rs");
+    fn shared_settings_fixture(operation: Option<&str>) -> Worker {
+        let mut worker = shared_worker();
+        shared_hello(&mut worker, operation);
+        worker
     }
 
-    fn shared_settings_fixture(operation: Option<&str>) -> Worker {
+    fn shared_worker() -> Worker {
         let (_send, commands) = mpsc::sync_channel(1);
         let (_end, ends) = mpsc::sync_channel(1);
         let snapshot =
@@ -6363,8 +6286,40 @@ mod managed_windows_tests {
             Arc::new(AtomicBool::new(false)),
         );
         worker.prepare_media_on_attach = false;
-        shared_hello(&mut worker, operation);
         worker
+    }
+
+    #[test]
+    fn training_observer_requires_both_features_without_gating_conversation() {
+        for (observer, features, accepted) in [
+            (
+                true,
+                vec![client_training::OBSERVER_FEATURE, client_training::FEATURE],
+                true,
+            ),
+            (true, vec![client_training::OBSERVER_FEATURE], false),
+            (true, vec![client_training::FEATURE], false),
+            (true, vec![], false),
+            (false, vec![], true),
+        ] {
+            let mut worker = shared_worker();
+            worker.shared_stream = true;
+            if observer {
+                worker.endpoint = Endpoint::TrainingObserver(
+                    "127.0.0.1:1".parse().unwrap(),
+                    PathBuf::from("observer fixture"),
+                );
+            }
+            worker.send_hello();
+            let hello = frames(&worker, "hello").pop().unwrap();
+            worker.receive(json!({
+                "type": "hello_reply", "request_id": hello["request_id"], "version": 3,
+                "mode": "general", "result": "ok", "reason": "version_accepted",
+                "optional_features": features
+            }));
+            assert_eq!(worker.stopped.load(Ordering::Acquire), !accepted);
+            assert_eq!(worker.hello, accepted);
+        }
     }
 
     fn shared_hello(worker: &mut Worker, operation: Option<&str>) {

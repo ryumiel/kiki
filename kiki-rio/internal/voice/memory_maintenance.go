@@ -643,9 +643,9 @@ func (b *maintenanceBatch) propose(input []byte, instructions string) string {
 		return ""
 	}
 	b.remaining -= cost
-	v := voiceService{config: serviceConfig{textModel: b.model}}
+
 	current := func() bool { return b.ctx.Err() == nil && b.ref.Valid() && b.ref.Source().Maintainable() }
-	reply, err := v.runTextTurn(b.ctx, textTurn{Current: current, Input: string(input), Instructions: instructions, Tool: &proposalTool})
+	reply, err := b.model.runTextTurn(b.ctx, textTurn{Current: current, Input: string(input), Instructions: instructions, Tool: &proposalTool})
 	if err != nil || reply.Call == nil {
 		return ""
 	}

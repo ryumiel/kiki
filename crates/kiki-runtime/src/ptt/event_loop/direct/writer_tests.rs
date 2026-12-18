@@ -829,8 +829,31 @@ async fn world_model_completion_stops_using_ambiguous_selection_during_list() {
     replay_radio_completion(251., CompletionCase::AmbiguousList).await;
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[tokio::test]
+async fn world_model_completion_drains_acquired_refresh_before_unstarted_end() {
+    use CompletionCase::*;
+    for case in [
+        Refresh,
+        SplitRefresh,
+        BlockedEnd,
+        AcceptedEnd,
+        NoDelivery,
+        Resync,
+        Expired,
+    ] {
+        replay_radio_completion(251., case).await;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum CompletionCase {
+    Refresh,
+    SplitRefresh,
+    BlockedEnd,
+    AcceptedEnd,
+    NoDelivery,
+    Resync,
+    Expired,
     Direct,
     Blocked,
     Withdraw,
@@ -860,10 +883,13 @@ fn select_completion_core(socket: &mut ProtectedFramed, selected: &str) {
 
 async fn replay_radio_completion(old: f64, case: CompletionCase) {
     use CompletionCase::*;
-    let tick = matches!(case, Blocked | Withdraw | Retire | RemoteAbort);
+    let tick = matches!(
+        case,
+        Blocked | Withdraw | Retire | RemoteAbort | SplitRefresh
+    );
     use crate::protected_rio_transport::verified_core_relay::{
-        input_relay_fixture, ACTIVITY_FEATURE, FEATURE, NOTICE_FEATURE, RECORDS_FEATURE,
-        WORLD_FEATURE,
+        full_observation_reads, input_relay_fixture, ACTIVITY_FEATURE, FEATURE, NOTICE_FEATURE,
+        RECORDS_FEATURE, WORLD_FEATURE,
     };
     use kiki_api::world_model::{DcsSamples, RadioTxSlot, WorldModel};
     let mut fixture = WriterFixture::connect().await;
@@ -1073,6 +1099,160 @@ async fn replay_radio_completion(old: f64, case: CompletionCase) {
         fixture.peer.attachment.outgoing_front().unwrap()["type"],
         "utterance_end"
     );
+    if matches!(
+        case,
+        Refresh | SplitRefresh | BlockedEnd | AcceptedEnd | NoDelivery | Resync | Expired
+    ) {
+        let step = |f: &mut WriterFixture| f.peer.write_one(&f.handler, &f.admission).unwrap();
+        if case == NoDelivery {
+            fixture.peer.delivery = None;
+        }
+        let wait_end = matches!(case, BlockedEnd | AcceptedEnd | Expired);
+        let mut split_tick = false;
+        let mut split_resume = false;
+        for _ in 0..2048 {
+            let front = fixture.peer.attachment.outgoing_front().unwrap();
+            if wait_end
+                && front["type"] == "utterance_end"
+                && !fixture.peer.attachment.needs_completion(front)
+            {
+                break;
+            }
+            if !wait_end
+                && front["type"] == "world_delta"
+                && !fixture.peer.socket.protected().unwrap().completion_tail()
+            {
+                break;
+            }
+            let delta = front["type"] == "world_delta";
+            let end = front["type"] == "utterance_end";
+            let tail =
+                case == SplitRefresh && fixture.peer.socket.protected().unwrap().completion_tail();
+            if tail && delta && !split_tick {
+                samples.lock().wow.value = Some(false);
+                let before = full_observation_reads();
+                fixture.peer.refresh_core_relay(&fixture.admission).unwrap();
+                assert_eq!(before, full_observation_reads());
+                samples.lock().wow.value = Some(true);
+                split_tick = true;
+            }
+            let before = full_observation_reads();
+            step(&mut fixture);
+            if tail && end {
+                assert_eq!(before, full_observation_reads());
+                split_resume = true;
+            }
+        }
+        if case == SplitRefresh {
+            assert!(split_tick && split_resume);
+        }
+        if wait_end {
+            state.lock().queue_would_block = case != AcceptedEnd;
+            state.lock().next_queue_limit = Some(7);
+            step(&mut fixture);
+            assert_eq!(
+                state.lock().pending.len(),
+                if case == AcceptedEnd { 7 } else { 0 }
+            );
+        } else {
+            assert!(!state.lock().pending.is_empty());
+        }
+        assert!(!fixture.peer.attachment.can_queue_core_observation());
+        samples.lock().wow.value = Some(false);
+        let before = full_observation_reads();
+        fixture.peer.refresh_core_relay(&fixture.admission).unwrap();
+        assert_eq!(before + 1, full_observation_reads());
+        if case == Expired {
+            assert_eq!(
+                fixture
+                    .peer
+                    .delivery_notice(tokio::time::Instant::now() + Duration::from_secs(5)),
+                Some(Notice::Failed)
+            );
+            assert!(drain(&mut fixture)
+                .iter()
+                .all(|x| x["type"] != "utterance_end"));
+            return;
+        }
+        if case == Resync {
+            fixture.peer.socket.protected().unwrap().receive_core_relay(&json!({"type":"world_resync","provider_id":"core","publication_id":"1","definition_revision":prefix[0]["definition_revision"]})).unwrap();
+        }
+        // Do not peek at Core again. A later tick during the final drain
+        // must not extend the batch or replace the first refresh.
+        samples.lock().wow.value = Some(true);
+        let mut ticked = false;
+        for _ in 0..2048 {
+            let Some(front) = fixture.peer.attachment.outgoing_front() else {
+                break;
+            };
+            if front["type"] == "world_delta"
+                && front["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r[0] == "wow" && r[2] == false)
+            {
+                if case == SplitRefresh && !ticked {
+                    samples.lock().power.value = Some(false);
+                    let mut model = world.try_write().unwrap();
+                    model.observe_mission_clock(Some(0.0), Some(100.0));
+                    model.start_mission_timer(1).unwrap();
+                    model.observe_mission_clock(Some(0.0), Some(101.0));
+                }
+                let before = full_observation_reads();
+                fixture.peer.refresh_core_relay(&fixture.admission).unwrap();
+                assert_eq!(before, full_observation_reads());
+                ticked = true;
+            }
+            step(&mut fixture);
+        }
+        let frames = drain(&mut fixture);
+        assert_eq!(frames.last().unwrap()["type"], "utterance_end", "{case:?}");
+        let mut version = prefix[0]["version"].clone();
+        let mut wow = Vec::new();
+        for frame in frames.iter().filter(|x| x["type"] == "world_delta") {
+            assert_eq!(frame["base"], version);
+            version = frame["version"].clone();
+            for row in frame["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r[0] == "wow")
+            {
+                wow.push(row[2].as_bool().unwrap());
+            }
+        }
+        if matches!(case, AcceptedEnd | Resync) {
+            assert_eq!(wow, [true], "{case:?}");
+            if case == Resync {
+                fixture.peer.refresh_core_relay(&fixture.admission).unwrap();
+                assert_eq!(drain(&mut fixture)[0]["type"], "world_snapshot");
+            }
+        } else {
+            assert!(ticked, "{case:?}");
+            assert_eq!(wow, [true, false], "{case:?}");
+        }
+        if case == SplitRefresh {
+            let mut resumed = Vec::new();
+            for _ in 0..5 {
+                tokio::time::sleep(Duration::from_millis(101)).await;
+                fixture.peer.refresh_core_relay(&fixture.admission).unwrap();
+                resumed.extend(drain(&mut fixture));
+            }
+            assert_eq!(resumed[0]["type"], "core_relay_observation_validity");
+            assert!(resumed.iter().any(|f| f["type"] == "world_delta"
+                && f["rows"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r[0] == "wow" && r[2] == true)));
+            // Client-owned records must not duplicate a direct Core timer.
+            assert!(resumed
+                .iter()
+                .all(|f| f["type"] != "core_relay_timer_elapsed"));
+        }
+        return;
+    }
     if matches!(case, Unstarted | Accepted | SubmittedPrefix | Replaced) {
         let sent = state.lock().submitted.len();
         state.lock().queue_would_block = case == Unstarted;
@@ -1178,7 +1358,7 @@ async fn replay_radio_completion(old: f64, case: CompletionCase) {
         // The next completion must capture the updated value before any periodic tick.
         observe("Next", 252., true);
         samples.lock().wow.value = Some(false);
-        let next = socket.prepare_input()().unwrap();
+        let next = socket.prepare_input(false)().unwrap();
         assert!(!socket.completion_tail());
         assert!(next
             .iter()
@@ -1217,7 +1397,12 @@ async fn replay_radio_completion(old: f64, case: CompletionCase) {
     // A contended completion must drain the verified cut already captured
     // by the blocked refresh, including both halves of a large replacement.
     let _busy = if case == Busy {
-        let commit = fixture.peer.socket.protected().unwrap().prepare_input();
+        let commit = fixture
+            .peer
+            .socket
+            .protected()
+            .unwrap()
+            .prepare_input(false);
         let writing = world.try_write().unwrap();
         let held = writing.context.dispatch_fence.try_lock().unwrap();
         let result = publish_voice_write(

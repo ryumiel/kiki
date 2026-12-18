@@ -14,11 +14,13 @@ import (
 )
 
 // The owner builds the catalog before committing input. Provider readers and
-// writers only consult this immutable snapshot, including for Grok's automatic
-// response to a commit.
+// writers consult this immutable catalog. The separate observation set can
+// only lose evidence before an instruction write.
 type publicationTurn struct {
 	generalActivity    bool
 	contextAvailable   bool
+	observations       bool
+	captured           *turnObservations
 	allowConditions    bool
 	moduleOwnsNotes    bool
 	revision           uint64
@@ -78,7 +80,7 @@ func (s *voiceService) publicationTurnForFlight(p *voiceAttachment, admitted *re
 		return nil
 	}
 	catalog := &publicationTurn{generalActivity: !s.activities.selection.HasCore(), revision: s.activities.selection.Revision, byName: make(map[string]*publishedTool), tools: []object{}}
-	used := map[string]bool{reportProblemName: true, endConversationToolName: true, savedProgramToolName: true, deviceClockCapability: true}
+	used := map[string]bool{endConversationToolName: true, savedProgramToolName: true, deviceClockCapability: true}
 	noteNames := make(map[string]bool, len(s.config.integration.Notes))
 	for _, tool := range s.config.integration.Notes {
 		noteNames[tool["name"].(string)] = true

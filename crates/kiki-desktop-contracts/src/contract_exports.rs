@@ -35,9 +35,6 @@ macro_rules! roots {
             $action!(contracts::general_settings::Target);
             $action!(contracts::general_settings::Update);
             $action!(contracts::general_settings::Reply);
-            $action!(contracts::feedback::FeedbackDraft);
-            $action!(contracts::feedback::FeedbackRecord);
-            $action!(contracts::feedback::FeedbackReply);
             $action!(contracts::markdown_inspector::MarkdownInspectorView);
             $action!(contracts::markdown_inspector::MarkdownInspectorAction);
             $action!(contracts::presentation::SettingsPresentationVisibility);

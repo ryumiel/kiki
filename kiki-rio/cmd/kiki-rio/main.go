@@ -16,6 +16,7 @@ import (
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/lifecycle"
 	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
+	"github.com/ryumiel/kiki/kiki-rio/internal/rioapp"
 	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
@@ -142,9 +143,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		diagnostics := lookup("KIKI_RIO_OWNED_DCS") == "1"
 		ctx = voice.WithSupervisedRelay(ctx)
 		if *provider == "grok" {
-			return voice.ServeSupervisedRelayGrok(ctx, ln, credential, diagnostics)
+			return rioapp.ServeSupervisedRelayGrok(ctx, ln, credential, diagnostics)
 		}
-		return voice.ServeSupervisedRelayOpenAI(ctx, ln, credential, diagnostics)
+		return rioapp.ServeSupervisedRelayOpenAI(ctx, ln, credential, diagnostics)
 	})
 }
 
@@ -158,7 +159,7 @@ func serveIsolated(ctx context.Context, address string, output io.Writer) error 
 	if _, err := fmt.Fprintf(output, "Kiki Rio v3 listening on %s\n", listener.Addr()); err != nil {
 		return fmt.Errorf("announce isolated Rio: %w", err)
 	}
-	return voice.Serve(ctx, listener, voice.DeterministicReply)
+	return rioapp.Serve(ctx, listener, voice.DeterministicReply)
 }
 
 func launchStandalone(ctx context.Context, config lifecycle.Config, command string, onReady func(string)) error {
@@ -299,7 +300,7 @@ func readConfirmation(ctx context.Context, input io.Reader) (bool, error) {
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv, voice.ServeOpenAI, voice.ServeGrok, launchStandalone); err != nil {
+	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv, rioapp.ServeOpenAI, rioapp.ServeGrok, launchStandalone); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return
 		}

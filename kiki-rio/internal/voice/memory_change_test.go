@@ -355,7 +355,7 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 	for _, tool := range response["tools"].([]any) {
 		offers[tool.(object)["name"].(string)]++
 	}
-	if offers[reportProblemName] != 0 || dcs && offers["memory_observe"] != 0 {
+	if dcs && offers["memory_observe"] != 0 {
 		t.Fatal(offers)
 	}
 	for _, name := range []string{toolName, "memory_sync"} {

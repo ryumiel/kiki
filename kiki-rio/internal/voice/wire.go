@@ -126,7 +126,16 @@ func route(v any) bool {
 		s, ok := m["recipient_class"].(string)
 		return ok && s != ""
 	}
-	if !fields(m, "ptt_channel", "") {
+	if index, indexed := m["radio_index"]; indexed {
+		if !fields(m, "ptt_channel radio_index", "recipient_class") || !integer(index, 0, 9007199254740990) {
+			return false
+		}
+		if class, exists := m["recipient_class"]; exists {
+			if name, ok := class.(string); !ok || name == "" {
+				return false
+			}
+		}
+	} else if !fields(m, "ptt_channel", "") {
 		return false
 	}
 	ch, ok := m["ptt_channel"].(map[string]any)
@@ -155,7 +164,6 @@ func route(v any) bool {
 type command struct {
 	world                    *worldmodel.Definition
 	memoryPins               memory.Snapshot // Local admission only, never decoded from the wire.
-	feedbackFailure          string
 	kind                     string
 	data                     object
 	pcm                      []byte
@@ -207,12 +215,6 @@ func (d relayPayloadPolicy) decodeShared(line []byte, shared bool) (command, err
 	}
 	if isActivityCommand(kind) {
 		return d.decodeActivityCommand(line, m, kind, shared)
-	}
-	if feedbackRequest(kind) {
-		if !shared || len(line)+1 > maxLine || !uniqueVoiceFields(line) || !realtimeTranscript(line).hasPairedSurrogates() || !validFeedback(m) {
-			return command{}, errWire
-		}
-		return command{kind: kind, data: m}, nil
 	}
 	if kind == privateTaskRequest {
 		if !shared || !uniqueCapabilityFields(line) || !validPrivateTaskRequest(line, m) {
@@ -467,14 +469,6 @@ func publicationRequestID(raw json.RawMessage) (uint64, bool) {
 }
 
 func encode(w io.Writer, m object) error {
-	if strings.HasPrefix(feedbackText(m, "type"), "feedback_") {
-		b, err := feedbackLine(m)
-		if err != nil {
-			return err
-		}
-		_, err = io.Copy(w, bytes.NewReader(b))
-		return err
-	}
 	b, err := json.Marshal(m)
 	if err != nil {
 		return err

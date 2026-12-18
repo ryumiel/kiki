@@ -824,20 +824,23 @@ impl Attachment {
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn awaiting_completion(&self) -> bool {
-        self.outgoing.iter().any(|f| self.needs_completion(f))
+        self.outgoing.iter().any(Self::is_completion)
+    }
+
+    #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
+    pub(crate) fn is_completion(frame: &Value) -> bool {
+        frame["type"] == "utterance_end" && frame["final_samples"].as_u64().is_some_and(|n| n > 0)
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn needs_completion(&self, frame: &Value) -> bool {
-        frame["type"] == "utterance_end"
-            && frame["final_samples"].as_u64().is_some_and(|n| n > 0)
-            && frame["request_id"].as_u64() != self.prepared_end
+        Self::is_completion(frame) && frame["request_id"].as_u64() != self.prepared_end
     }
 
     #[cfg(all(any(windows, target_os = "macos"), feature = "audio-hardware"))]
     pub(crate) fn prepare_completion(&mut self, frames: Vec<Value>, more: bool) {
         let end = &self.outgoing[0];
-        debug_assert!(self.needs_completion(end));
+        debug_assert!(Self::is_completion(end));
         debug_assert!(frames.len() <= 2);
         if !more {
             self.prepared_end = end["request_id"].as_u64();
@@ -1083,6 +1086,7 @@ mod admission_tests {
             );
             assert_eq!(a.pop_outgoing().unwrap()["type"], "world_delta");
             assert!(!a.needs_completion(a.outgoing_front().unwrap()));
+            assert!(!a.can_queue_core_observation());
             assert_eq!(a.pop_outgoing().unwrap()["type"], "utterance_end");
             assert_eq!(a.take_outgoing().len(), 14);
         }

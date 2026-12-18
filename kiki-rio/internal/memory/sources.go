@@ -327,7 +327,7 @@ func (s *Source) runMemoryGit(ctx context.Context, limit int, root, index string
 		result = finish()
 	}
 	if len(result.Output) > limit {
-		return nil, dispatch.failure(nil, errScanLimit)
+		return nil, errScanLimit
 	}
 	// Only show-ref --exists distinguishes a missing ref (2) from a lookup error (1).
 	if result.ExitCode == 2 && result.ReadErr == nil && ctx.Err() == nil &&
@@ -335,7 +335,7 @@ func (s *Source) runMemoryGit(ctx context.Context, limit int, root, index string
 		return nil, errMissingRef
 	}
 	if result.WaitErr != nil || result.ExitCode != 0 || result.ReadErr != nil {
-		return nil, dispatch.failure(result.Output, errMemory)
+		return nil, errMemory
 	}
 	return result.Output, nil
 }
@@ -352,12 +352,6 @@ func (s *Source) repository(ctx context.Context) (string, error) {
 	}
 	common, err := filepath.EvalSymlinks(shared)
 	if err != nil || common == "" {
-		return "", errMemory
-	}
-	// A distinct checkout can still borrow objects from a reserved store.
-	// Require a self-contained object directory at registration and reuse.
-	objects := filepath.Join(common, "objects")
-	if !memoryObjectStore(ctx, objects) {
 		return "", errMemory
 	}
 	top, err := s.git(ctx, 32768, "rev-parse", "--show-toplevel")
@@ -422,7 +416,7 @@ func (s *Source) verifyCommit(ctx context.Context, rev string) error {
 	return nil
 }
 
-func FeedbackRoot() string {
+func privateReportRoot() string {
 	root, err := os.UserConfigDir()
 	if err != nil {
 		return ""
@@ -434,7 +428,7 @@ func insideFeedback(dir string) bool {
 	// The configuration root can move or be unavailable after a restart.
 	// A host ledger still identifies a private store under its original path.
 	var private os.FileInfo
-	if root := FeedbackRoot(); root != "" {
+	if root := privateReportRoot(); root != "" {
 		private, _ = os.Stat(root)
 	}
 	for p := dir; ; p = filepath.Dir(p) {
@@ -532,40 +526,6 @@ func (s *Source) workingDocument(ctx context.Context, path string, limit int) ([
 	sum := sha256.Sum256(b)
 	b, err = s.visibleDocument(ctx, path, b, limit)
 	return b, hex.EncodeToString(sum[:]), err
-}
-
-// Git can follow links below objects even for a regular Markdown tree entry.
-// Inspect metadata only, without following directory links or opening blobs for reading.
-func memoryObjectStore(ctx context.Context, root string) bool {
-	resolved, err := filepath.EvalSymlinks(root)
-	if err != nil || resolved != root {
-		return false
-	}
-	if _, err := os.Lstat(filepath.Join(root, "info", "alternates")); !os.IsNotExist(err) {
-		return false
-	}
-	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || ctx.Err() != nil || entry.Type()&os.ModeSymlink != 0 {
-			return errMemory
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		before, err := entry.Info()
-		if err != nil || !before.Mode().IsRegular() {
-			return errMemory
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return errMemory
-		}
-		defer f.Close()
-		info, err := f.Stat()
-		if err != nil || !os.SameFile(before, info) || !memorySingleLink(f, info) {
-			return errMemory
-		}
-		return nil
-	}) == nil
 }
 
 // Keep only target identity and the revision through temporary loss of access.

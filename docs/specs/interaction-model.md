@@ -121,25 +121,35 @@ can follow later. None of these voice paths establishes a general text UI.
 | Current entry | Automatic evidence and timing | Further questions and missing evidence |
 | --- | --- | --- |
 | [Registered client Activity](../ipc/rio-voice-v3.md#client-provided-activity), selected and started, then voice | At commit, [clientActivityTurn](../../kiki-rio/internal/voice/client_activity.go) captures the active scope revision and quotes nonempty owner detail alongside the definition's instructions. | Use offered owner reads. Empty detail supplies no facts. A retired scope cannot support an answer. |
-| [Integration Core Activity](../../kiki-rio/README.md#configured-dcs-route), supervised or paired relay | Start records routing and a flight binding, including during [pending interruption](../../kiki-rio/internal/voice/interruption.go). At commit [Rio](../../kiki-rio/internal/voice/publication_turn.go) checks the binding and adds [published display data](../../crates/kiki-runtime/src/application/integration/activity.rs), currently aircraft when known. | Use published reads for flight details. Without a verified source, acknowledge the gap and withhold dependent actions. |
+| [Integration Core Activity](../../kiki-rio/README.md#configured-dcs-route), supervised or paired relay | Start records routing and a flight binding, including during [pending interruption](../../kiki-rio/internal/voice/interruption.go). At commit [Rio](../../kiki-rio/internal/voice/publication_turn.go) checks the binding and adds [Activity defaults](#activity-defaults-and-input-specific-observations). Only a tree without an aircraft field or a path without a World Model can supply aircraft through [display data](../../crates/kiki-runtime/src/application/integration/activity.rs). | Use published reads for flight details. Without a verified source, acknowledge the gap and withhold dependent actions. |
 | Separate DCS [test fixture](../../kiki-rio/internal/voice/dcs_core_tools_test.go), former direct Core route | [Composition](../../kiki-rio/internal/voice/dcs_composition.go) passes the start snapshot and current binding to [Core turn admission](../../kiki-rio/internal/coremodule/turn.go) at commit. Instructions include routing and admitted cockpit identity. | Catalog reads require valid evidence. Without it, do not assert cockpit facts. The retired `--connect-core` option is no product entry point. |
 
-On the publishing connection, [send accumulated changes before completion](../ipc/rio-voice-v3.md#input-completion-and-scope)
-even within the ordinary Delta interval. Keep the route selected at press.
-If a retune withdraws that route, discard the affected input. On a fresh
-press at the same radio index, use the newly observed channel candidates.
-For a separate input device or a change Core has yet to observe, use the
-latest valid observations applied in Rio at completion. A later update
-can inform the next input or a permitted read.
+Core collects observations, verifies their sources and validity and computes
+domain values. As [ADR-018](../adr/bios-telemetry-state-ownership.md) and the
+[runtime overview](../arch/overview.md#persistent-runtime-orchestration)
+specify, `kiki-api::WorldModel` owns the single authoritative `snapshot_v2`.
+`CoreRuntime` keeps no copy. [Integration](../arch/rio-boundary.md#world-model-consumers)
+forwards the allowed subset without reconstructing observations or maintaining
+its own World Model. The Activity declares its defaults and channel mapping.
+
+PTT supplies input and the transmit route chosen at press. Local speech
+recognition stays in place. Release signals input completion.
+If a retune withdraws the
+route, discard the affected input. On the publishing connection, Integration
+[sends changes it has acquired before completion](../ipc/rio-voice-v3.md#input-completion-and-scope)
+even within the ordinary Delta interval. Core may have updated the World
+Model without Integration acquiring that update. Rio fixes the first request
+when it processes release or text submission, using the latest valid
+observations already applied in scope. A separate input device keeps its
+own PTT and recipient hints and the selected Core's common observations.
+Omit the roster because radio indexes are local to the publisher.
 
 ### Activity defaults and input-specific observations
 
-The [shared DCS implementation](https://github.com/ryumiel/kiki/issues/1284)
-must supply the following first-request data without a tool round trip.
-The current display projection and single-recipient input cannot establish
-this guarantee. Use real shared PTT and inject synthetic text submission at
-the same completion point for verification. Dedicated Feedback submission
-does not exercise this path.
+The [shared DCS input path](../../kiki-rio/internal/voice/dcs_composition.go)
+copies observations at input completion without a tool round trip. Verify
+real shared PTT and inject synthetic text submission at the same completion
+point.
 
 The Activity owner defines meanings and units in the
 [World Model definition](world-model-observations.md#register-a-definition).
@@ -166,6 +176,13 @@ Repeat with estimated power off and WOW true, then with both sources
 unavailable. Expect the two qualified values, then neither. Adding an
 undefined `flight.speed` instead fails registration before any turn.
 
+Hold a provider instruction write after completion with estimated power on
+and WOW false. Invalidate power, restore it to off and update WOW to true
+without a break. The held write keeps WOW false and omits power. The next
+input gets off and true. Repeat before a tool continuation. Follow the
+[submission rules](../ipc/rio-voice-v3.md#input-completion-and-scope) for
+instructions already sent and for withdrawal of the publication itself.
+
 Other Activities choose their own list. For shared DCS, request altitude,
 fuel, destination ETA, warnings and mission time only through allowed reads.
 Fuel can support both a query and a registered condition without entering
@@ -184,11 +201,21 @@ Keep aircraft, power and WOW fixed. Use a fresh scope for a seat change.
 
 The owner separately maps the transmit route to a complete channel roster.
 Copy callsign and category pairs from that channel alone at completion.
-For channel 1 the fixture gives A (tower) and B (crew). Addressing B adds
-that designation alongside both candidates. Without explicit user evidence,
-omit the designation even for one candidate or a Core-filled recipient.
-Order, previous contact and channel 2's D never select a recipient.
-Candidates grant no transmission rights and cannot change routing.
+For channel 1 the fixture gives A (tower) and B (crew). Addressing B
+leaves both candidates in the request. The model uses the utterance and
+conversation to identify the addressee and asks the user when uncertain.
+A Core-filled recipient, a single candidate or list order cannot establish
+user selection. Channel 2's D stays out. Neither candidate evidence nor
+model inference grants transmission rights or changes routing.
+
+Keep press-time route hints separate from the observed roster. A radio
+index identifies a position, not a frequency across retunes. When a roster
+is present, omit the press frequency from the model request. For example,
+a fresh press on TX1 at 252 MHz can carry an automatic hint for Jester
+while Rio still has only Old for that position. Show Jester as an input
+hint and Old as the sole observed candidate. Do not assign Old to 252 MHz
+or add Jester to the roster. Once Rio applies a replacement with Jester,
+the next input uses that replacement.
 
 | Input evidence | First request |
 | --- | --- |
@@ -198,8 +225,8 @@ Candidates grant no transmission rights and cannot change routing.
 | Canceled input | Discard its copy, keep the World Model roster |
 
 Count serialized UTF-8 bytes including units, qualifications and escaping.
-Check each selection against Rio's context budget. Test exactly at the
-configured maximum and one byte over. Reject an oversized projection
+Check each selection against Rio's 8,192-byte budget for escaped input
+data and guidance. Test exactly at the configured maximum and one byte over. Reject an oversized projection
 as evidence of a complete answer. Replay a roster longer
 than four both within and beyond the applicable limits. Check the complete
 observation frame including LF against the [65,536-byte line limit](../../kiki-rio/internal/voice/wire.go)
