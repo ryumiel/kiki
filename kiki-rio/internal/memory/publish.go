@@ -423,17 +423,20 @@ func (ref *Reference) reconcileSynced(ctx context.Context) {
 // A dedicated checkout has exactly one writer. Preserve any unexpected
 // local edit and leave unfinished operations for the operator.
 func (s *Source) cleanCheckout(ctx context.Context, base string) bool {
-	return s.checkoutIssue(ctx, base) == ""
+	if s.checkoutIssue(ctx) != "" {
+		return false
+	}
+	tip, err := s.localTip(ctx)
+	return err == nil && tip == base
 }
 
-func (s *Source) checkoutIssue(ctx context.Context, base string) string {
+func (s *Source) checkoutIssue(ctx context.Context) string {
 	for _, name := range []string{"MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START", "rebase-apply", "rebase-merge", "sequencer", "index.lock"} {
 		if _, err := os.Lstat(filepath.Join(s.common, name)); !os.IsNotExist(err) {
 			return "checkout_blocked"
 		}
 	}
-	head, err := s.git(ctx, 1024, "symbolic-ref", "--quiet", "HEAD")
-	if err != nil || strings.TrimSpace(string(head)) != "refs/heads/"+s.Branch {
+	if !s.registeredBranch(ctx) {
 		return "branch_mismatch"
 	}
 	out, err := s.git(ctx, 1, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
@@ -443,11 +446,10 @@ func (s *Source) checkoutIssue(ctx context.Context, base string) string {
 	if err != nil {
 		return "checkout_blocked"
 	}
-	tip, err := s.localTip(ctx)
 	if !s.syncBound() || ctx.Err() != nil {
 		return "checkout_blocked"
 	}
-	if !s.registeredWorktree(ctx) || err != nil || tip != base {
+	if !s.registeredWorktree(ctx) {
 		return "checkout_blocked"
 	}
 	return ""
@@ -462,21 +464,22 @@ func (s *Source) registeredWorktree(ctx context.Context) bool {
 	return err == nil && os.SameFile(actual, s.identity)
 }
 
+func (s *Source) registeredBranch(ctx context.Context) bool {
+	head, err := s.git(ctx, 1024, "symbolic-ref", "--quiet", "HEAD")
+	return err == nil && strings.TrimSpace(string(head)) == "refs/heads/"+s.Branch
+}
+
 // Both a prepared single-parent commit and a fetched descendant use Git's
 // fast-forward checkout. Never reset the index or resolve a conflict.
 func (s *Source) advance(ctx context.Context, base, oid string, check func() bool) bool {
 	s.primary.observe("dispatch")
-	if s.registry.Commit(ctx, func() error {
-		if !s.cleanCheckout(ctx, base) || !check() || !s.registeredWorktree(ctx) {
+	return s.registry.Commit(ctx, func() error {
+		if !check() || !s.cleanCheckout(ctx, base) || ctx.Err() != nil {
 			return errMemory
 		}
 		_, err := s.git(ctx, 4096, "--work-tree="+s.Root, "-c", "merge.autoStash=false", "-c", "core.hooksPath="+os.DevNull, "-c", "branch."+s.Branch+".mergeOptions=", "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", "--quiet", oid)
 		return err
-	}) != nil {
-		return false
-	}
-	tip, err := s.localTip(ctx)
-	return err == nil && tip == oid
+	}) == nil
 }
 
 // Only new local jobs can advance the branch. Old remote journal entries
@@ -517,6 +520,10 @@ func (c *memoryCandidate) commitLocalRetry(ctx context.Context, s *Source, db *b
 			return Held
 		}
 		if !s.advance(ctx, c.Base, c.Commit, func() bool { return c.writable(ctx, s, "") }) {
+			return Held
+		}
+		tip, err = s.localTip(ctx)
+		if err != nil || tip != c.Commit {
 			return Held
 		}
 		s.adopt(c.Commit)
@@ -572,7 +579,7 @@ func (s *Source) synchronize(ctx context.Context, action, saved, generation stri
 	if err != nil {
 		return "checkout_blocked"
 	}
-	if issue := s.checkoutIssue(ctx, base); issue != "" {
+	if issue := s.checkoutIssue(ctx); issue != "" {
 		return issue
 	}
 	if action == "push" && !s.writable(false) {
@@ -604,15 +611,15 @@ func (s *Source) synchronize(ctx context.Context, action, saved, generation stri
 		return "sync_failed"
 	}
 	finish := func(commit, result string) string {
-		if !s.cleanCheckout(ctx, commit) || !c.authorized(ctx, s, dest) {
-			return Held
-		}
 		if !s.adopt(commit) {
 			return Held
 		}
 		return result
 	}
 	if head == base {
+		if !c.live(ctx, s) {
+			return Held
+		}
 		return finish(base, "up_to_date")
 	}
 	ref := "refs/heads/" + s.Branch
@@ -630,7 +637,7 @@ func (s *Source) synchronize(ctx context.Context, action, saved, generation stri
 		if action == "push" {
 			return "pull_required"
 		}
-		if !s.advance(ctx, base, head, func() bool { return c.ready(ctx, s, dest) }) {
+		if !s.advance(ctx, base, head, func() bool { return c.authorized(ctx, s, dest) }) {
 			return "checkout_blocked"
 		}
 		return finish(head, "pulled")
@@ -643,6 +650,9 @@ func (s *Source) synchronize(ctx context.Context, action, saved, generation stri
 		return "diverged"
 	}
 	if action == "pull" || !s.writable(false) {
+		if !c.live(ctx, s) {
+			return Held
+		}
 		return finish(base, "local_ahead")
 	}
 	if _, err := c.transport(ctx, s, dest, 2048, "push", "--no-follow-tags", "--recurse-submodules=no", "--", dest, base+":"+ref); err != nil {
@@ -744,9 +754,6 @@ func (c *syncTransfer) transport(ctx context.Context, s *Source, dest string, li
 	env = append(env, "GIT_DIR="+dir, "GIT_OBJECT_DIRECTORY="+filepath.Join(s.common, "objects"))
 	var dispatch *memoryPush
 	if args[0] == "push" {
-		if !s.cleanCheckout(ctx, c.Base) || !c.writable(ctx, s, dest) {
-			return nil, errMemory
-		}
 		// A local receive-pack inherits the sender environment. Restore its
 		// normal Git policy without allowing URL expansion in the sender.
 		if fixture == "" && (filepath.IsAbs(dest) || strings.HasPrefix(dest, "file://") || !strings.Contains(strings.SplitN(dest, "/", 2)[0], ":")) {
@@ -754,17 +761,18 @@ func (c *syncTransfer) transport(ctx context.Context, s *Source, dest string, li
 			args = append([]string{"push", receiver}, args[1:]...)
 		}
 		s.primary.observe("dispatch")
-		if !s.writable(false) || !s.syncBound() || ctx.Err() != nil {
-			return nil, errMemory
-		}
 		dispatch = &memoryPush{}
 		dispatch.start = func(start func() error) error {
 			return s.registry.Commit(ctx, func() error {
-				if !s.cleanCheckout(ctx, c.Base) || !c.writable(ctx, s, dest) {
+				if !s.writable(false) || !c.authorized(ctx, s, dest) || !s.cleanCheckout(ctx, c.Base) || ctx.Err() != nil {
 					return errMemory
 				}
 				return start()
 			})
+		}
+	} else if args[0] == "ls-remote" {
+		if !c.live(ctx, s) {
+			return nil, errMemory
 		}
 	} else if !c.authorized(ctx, s, dest) {
 		return nil, errMemory

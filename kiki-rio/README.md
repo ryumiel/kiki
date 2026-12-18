@@ -485,8 +485,11 @@ including previous versions of forgotten notes. Choose a private remote.
   the Primary where Rio saved the new commit.
 
 Use the exact registration ID for one source. If Rio cannot identify it,
-clarify the ID. If Git points to another working directory, restore the
-registered checkout before retrying that source.
+clarify the ID. Before applying an update Rio checks the selected branch,
+working directory, remote, permissions and unsaved work. Finish edits or
+restore the registered checkout before retrying a blocked source. Git handles
+locking and conflicts. Request another sync to pick up later external changes.
+A slow remote can time out without canceling the remaining sources.
 
 If both sides advanced, merge in your own workspace, publish a descendant
 of both tips and request another pull. You can fetch the Rio branch from

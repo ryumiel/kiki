@@ -24,9 +24,9 @@ func (g *gitRequests) acceptExternal(r *Registry, previous, external string) {
 	root := r.Sources[0].Root
 	const dest = "https://example.invalid/profile"
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", previous)
-	g.Tip(root, "main", external, 3)
-	g.Clean(root, 2)
-	g.Origin(root, dest, 3)
+	g.Tip(root, "main", external, 1)
+	g.Clean(root, 1)
+	g.Origin(root, dest, 1)
 	done := g.transfers(r.Sources[0], listOrigin(dest, external))
 	requestSync(g.t, r, "sync", "up_to_date")
 	done()

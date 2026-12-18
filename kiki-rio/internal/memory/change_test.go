@@ -202,7 +202,7 @@ func TestExplicitMemoryLocalTurn(t *testing.T) {
 	g.search(root, forgotten, false, empty)
 	primarySearch(t, r, "bench", 0)
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", forgotten)
-	g.Tip(root, "main", forgotten, 2)
+	g.Tip(root, "main", forgotten, 1)
 	g.Clean(root, 1)
 	g.Expect(root, 1, "", "remote", "get-url", "--all", "origin").Result.ExitCode = 2
 	requestSync(t, r, "sync", "local_only")
@@ -247,9 +247,9 @@ func TestExplicitMemorySyncDirection(t *testing.T) {
 	root := r.Sources[0].Root
 	const dest = "https://example.invalid/notes"
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
-	g.Tip(root, "main", base, 3)
-	g.Clean(root, 2)
-	g.Origin(root, dest, 3)
+	g.Tip(root, "main", base, 1)
+	g.Clean(root, 1)
+	g.Origin(root, dest, 1)
 	done := g.transfers(r.Sources[0], listOrigin(dest, base))
 	requestSync(t, r, "sync", "up_to_date")
 	done()
@@ -265,9 +265,6 @@ func TestExplicitMemorySyncDirection(t *testing.T) {
 	done = g.fetchOnly(r, dest, local, base, base)
 	g.Expect(root, 1, "", "merge-base", "--is-ancestor", local, base).Result.ExitCode = 1
 	g.Expect(root, 1, "", "merge-base", "--is-ancestor", base, local)
-	g.Tip(root, "main", local, 1)
-	g.Clean(root, 1)
-	g.Origin(root, dest, 1)
 	requestSync(t, r, "pull", "local_ahead")
 	done()
 	g.push(r, "sync", dest, local, local, base)
@@ -522,9 +519,9 @@ func TestExplicitMemoryOfflineGrant(t *testing.T) {
 	g.changeGuide(r, "offline", "forget", base, clean)
 	const dest = "https://example.invalid/offline"
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", clean)
-	g.Tip(root, "main", clean, 2)
+	g.Tip(root, "main", clean, 1)
 	g.Clean(root, 1)
-	g.Origin(root, dest, 2)
+	g.Origin(root, dest, 1)
 	list := listOrigin(dest, "")
 	list.Output, list.ExitCode = "", 128
 	done := g.transfers(r.Sources[0], list)
@@ -561,6 +558,7 @@ func TestExplicitMemoryMovedDuringFetch(t *testing.T) {
 	}
 	done = g.fetchOnly(r, dest, base, moved, moved)
 	g.Expect(root, 1, "", "merge-base", "--is-ancestor", base, moved)
+	g.Origin(root, dest, 1)
 	g.Expect(root, 1, "refs/heads/other\n", "symbolic-ref", "--quiet", "HEAD")
 	requestSync(t, r, "pull", "checkout_blocked")
 	done()
@@ -804,9 +802,9 @@ func TestExplicitMemoryDispatchDestination(t *testing.T) {
 	src := r.Sources[0]
 	root := src.Root
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", local)
-	g.Tip(root, "main", local, 5)
-	g.Clean(root, 2)
-	g.Origin(root, origin, 4)
+	g.Tip(root, "main", local, 1)
+	g.Clean(root, 1)
+	g.Origin(root, origin, 2)
 	g.Expect(root, 1, "", "merge-base", "--is-ancestor", local, remote).Result.ExitCode = 1
 	g.Expect(root, 1, "", "merge-base", "--is-ancestor", remote, local)
 	// The local candidate is ahead. Build the push environment, but
@@ -817,8 +815,6 @@ func TestExplicitMemoryDispatchDestination(t *testing.T) {
 		if step == "dispatch" {
 			g.Check()
 			dispatched = true
-			g.Clean(root, 1)
-			g.Tip(root, "main", local, 2)
 			g.Origin(root, replacement, 1)
 		}
 	}
@@ -930,7 +926,6 @@ func TestExplicitMemoryDispatchTip(t *testing.T) {
 		if step == "dispatch" {
 			g.Check()
 			dispatched = true
-			g.Clean(j.source.Root, 1)
 			g.Tip(j.source.Root, "main", strings.Repeat("c", 40), 1)
 		}
 	}
@@ -1661,7 +1656,7 @@ func TestExplicitMemoryAdoptExternalTip(t *testing.T) {
 	before := primarySearch(t, r, "bench", 1)
 	memoryWrite(t, filepath.Join(root, "guide.md"), changed.text)
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
-	g.Tip(root, "main", external, 2)
+	g.Tip(root, "main", external, 1)
 	g.Clean(root, 1)
 	g.Expect(root, 1, "", "remote", "get-url", "--all", "origin").Result.ExitCode = 2
 	requestSync(t, r, "sync", "local_only")

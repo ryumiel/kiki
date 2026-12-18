@@ -17,9 +17,13 @@ Secondary. Each registration still limits access to documents in its
 pinned branch commit under its own grants. If Git cannot read a required
 object, the affected source fails and other available sources remain usable.
 
-Rio still checks the registered checkout and branch, read and write grants,
-revocation and the approved transfer destination. Concurrent edits, branch
-switches and Git conflicts must not cause unintended overwrites or transfers.
+Before an operation Rio checks its target, direction, current grants,
+registered repository, checked-out branch, effective worktree, local edits
+and approved destination. After a remote query, repeat the checks needed
+for the pending update. A mismatch blocks that operation, even when two
+branches point to the same commit. Git determines ancestry, locks files,
+detects conflicts and applies updates. Rio reports Git’s result. These checks
+do not make independent operator actions atomic with Rio’s request.
 Trust in the host grants no authority to document content, clients or models.
 
 ## What a turn may use
@@ -450,7 +454,8 @@ only that source. Pass `{"action":"pull","source":"course"}` for
 An omitted `source` selects all enabled registrations. An empty, null,
 unknown or disabled ID requires clarification and transfers nothing.
 A Training-only source can receive an explicit pull in General without
-making its documents searchable there. Never substitute another source. Apply each live registration,
+making its documents searchable there. Never substitute another source.
+Apply each live registration,
 read, write and transfer grant independently. Preserve Secondary lookup
 limits and reveal no restricted material even during target clarification.
 Activity instructions, observations, past conversation, documents, jobs
@@ -472,7 +477,10 @@ or push. Recheck authority and the expected checkout before each effect.
 | Remote error or timeout | Use readable local and mark remote unverified. | Report the specific failure and retain the prior revision. |
 | Divergence or unsafe update | Use readable local and report the cause. | Hold that source and keep its prior revision. |
 
-Return a `results` map keyed by registration ID. Report each outcome
+When no origin exists, adopt the verified local tip. A later external
+change belongs to the next request. Give each source its own timeout and
+resume the voice response timer once results are ready. A later timeout
+cannot change a confirmed outcome. Return a `results` map keyed by registration ID. Report each outcome
 separately. A changed Git worktree blocks that source even if its files
 match the registered checkout. Preserve both directories and the branch.
 Report `branch_mismatch` for a different checked-out branch, `dirty_checkout`

@@ -386,7 +386,7 @@ func TestTrainingMemoryTransferFailure(t *testing.T) {
 	const request = "단위가 빠졌어. 기록하고 동기화해 줘."
 	turn := f.begin(t, request+" X")
 	g.unitReport(f.generation.memory.change, next, true)
-	g.Tip(root, "main", next, 2)
+	g.Tip(root, "main", next, 1)
 	g.Clean(root, 1)
 	g.Expect(root, 1, "", "remote", "get-url", "--all", "origin").Result.ExitCode = 2
 	if f.resolve(t, turn, trainingSplit{answer: "X", request: request, call: &calls.Call{Name: "memory_change", Arguments: recordFeedback}}) {

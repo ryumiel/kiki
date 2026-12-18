@@ -42,12 +42,8 @@ func (r *Registry) Sync(ctx context.Context, action, id string) map[string]strin
 			// Only the caller can cancel the whole request. A stalled origin
 			// consumes its own operation budget and leaves later sources live.
 			work, cancel := context.WithTimeout(ctx, operationTimeout)
-			status := s.synchronize(work, action, "", generation)
-			if work.Err() == context.DeadlineExceeded {
-				status = "sync_failed"
-			}
+			results[s.ID] = s.synchronize(work, action, "", generation)
 			cancel()
-			results[s.ID] = status
 		}
 	}
 	return results
@@ -70,19 +66,6 @@ func (c *syncTransfer) live(ctx context.Context, s *Source) bool {
 func (c *syncTransfer) authorized(ctx context.Context, s *Source, dest string) bool {
 	current, err := s.destination(ctx)
 	return err == nil && current == dest && c.Repository == s.repositoryKey(dest) && c.live(ctx, s)
-}
-
-func (c *syncTransfer) ready(ctx context.Context, s *Source, dest string) bool {
-	tip, err := s.localTip(ctx)
-	if err != nil || tip != c.Base || !c.authorized(ctx, s, dest) {
-		return false
-	}
-	tip, err = s.localTip(ctx)
-	return err == nil && tip == c.Base && c.live(ctx, s)
-}
-
-func (c *syncTransfer) writable(ctx context.Context, s *Source, dest string) bool {
-	return s.writable(false) && c.ready(ctx, s, dest) && s.writable(false)
 }
 
 func (s *Source) ancestor(ctx context.Context, a, b string) (bool, error) {

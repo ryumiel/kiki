@@ -67,7 +67,7 @@ func TestRecordAndSyncPartial(t *testing.T) {
 	r := g.primary(base)
 	root := r.Sources[0].Root
 	j := g.feedbackSave(r, "partial", base, local)
-	g.Tip(root, "main", local, 2)
+	g.Tip(root, "main", local, 1)
 	g.Clean(root, 1)
 	g.Expect(root, 1, "", "remote", "get-url", "--all", "origin").Result.ExitCode = 2
 	if got := j.executeChange(t.Context(), recordFeedback); got["status"] != Committed || got["sync_status"] != "local_only" {

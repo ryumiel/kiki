@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
@@ -313,6 +314,8 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 		toolName = "memory_sync"
 	}
 	var requests atomic.Int32
+	var armed, paused atomic.Int32
+	expired := make(chan time.Time, 1)
 	expected := args
 	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
 		if dcs || deviceTime {
@@ -323,6 +326,24 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 		c.fixtureMemory = r
 		if controlled {
 			expectMemoryRequest(t, c, r, &requests, toolName, expected, want)
+			if want == "per_source" {
+				c.deadline = func() (<-chan time.Time, func()) {
+					n := armed.Add(1)
+					if requests.Load() != 0 {
+						return make(chan time.Time), func() { paused.Store(n) }
+					}
+					return expired, func() { paused.Store(n) }
+				}
+				request := c.memoryRequest
+				c.memoryRequest = func(job *memory.Job, ctx context.Context, name, raw string) object {
+					if paused.Load() != armed.Load() || armed.Load() == 0 {
+						t.Error("provider timer still armed during sync")
+					}
+					// Exercise the stale delivery while a source is outstanding.
+					expired <- time.Now()
+					return request(job, ctx, name, raw)
+				}
+			}
 		}
 		if dcs {
 			c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
@@ -471,6 +492,9 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 	}
 	item := f.wsCommand("conversation.item.create")["item"].(object)
 	if want == "per_source" {
+		if armed.Load() <= paused.Load() {
+			t.Fatal("no response deadline after sync")
+		}
 		var result struct{ Results map[string]string }
 		if json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result.Results["slow"] != "sync_failed" || result.Results["offline"] != "local_only" {
 			t.Fatal(item)

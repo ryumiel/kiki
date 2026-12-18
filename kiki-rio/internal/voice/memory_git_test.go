@@ -185,9 +185,9 @@ func (g *gitRequests) push(r *memory.Registry, action, dest, pin, local, remote 
 }
 
 func (g *gitRequests) expectPush(src *memory.Source, dest, local, remote string) func() {
-	g.Tip(src.Root, "main", local, 9)
-	g.Clean(src.Root, 4)
-	g.Origin(src.Root, dest, 6)
+	g.Tip(src.Root, "main", local, 2)
+	g.Clean(src.Root, 2)
+	g.Origin(src.Root, dest, 3)
 	g.Expect(src.Root, 1, "", "merge-base", "--is-ancestor", local, remote).Result.ExitCode = 1
 	g.Expect(src.Root, 1, "", "merge-base", "--is-ancestor", remote, local)
 	return g.transfers(src, listOrigin(dest, remote), fetchOrigin(dest, remote), gitTransfer{Args: []string{"push", "--no-follow-tags", "--recurse-submodules=no", "--", dest, local + ":refs/heads/main"}})

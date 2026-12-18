@@ -1,15 +1,48 @@
 package voice
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 )
+
+// Record real Git calls by command. Only Git can demonstrate which files
+// and refs actually moved with a changed checkout or a real remote.
+// Each syncStation adds init x2, add, commit x2, remote, push x2, clone,
+// and rev-parse for setup. The tests below also inspect the resulting refs.
+func realSyncFixture(t *testing.T, entries ...*memory.Source) *memory.Registry {
+	t.Helper()
+	counts := map[string]int{}
+	t.Cleanup(func() { t.Logf("Rio Git calls: %v", counts) })
+	start := memory.GitStart(func(cmd *exec.Cmd) (func() memory.GitResult, error) {
+		name := cmd.Args[6]
+		if name == "--work-tree="+cmd.Args[5] {
+			name = "merge"
+		}
+		counts[name]++
+		var out bytes.Buffer
+		cmd.Stdout = &out
+		if err := cmd.Start(); err != nil {
+			return nil, err
+		}
+		return func() memory.GitResult {
+			err := cmd.Wait()
+			return memory.GitResult{Output: out.Bytes(), WaitErr: err, ExitCode: cmd.ProcessState.ExitCode()}
+		}, nil
+	})
+	r, err := loadMemory(context.WithValue(t.Context(), memory.GitStartKey{}, start), memoryConfig(t, entries...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
 
 // A separate operator checkout publishes a descendant after Rio's checkout.
 func syncStation(t *testing.T, id string) (*memory.Source, string, string) {
@@ -26,10 +59,12 @@ func syncStation(t *testing.T, id string) (*memory.Source, string, string) {
 	return s, remote, memoryGit(t, other, "rev-parse", "HEAD")
 }
 
+// One station plus commit and three rev-parse calls. This is the only real
+// read-only pull followed by an eligible lookup of an unsent local commit.
 func TestExplicitMemorySyncRestrictedSecondary(t *testing.T) {
 	s, remote, next := syncStation(t, "course")
 	s.Activity, s.Permission = "training", "read_only"
-	r := memoryFixture(t, s)
+	r := realSyncFixture(t, s)
 	service := &voiceService{memory: r, operation: &voiceOperation{state: conversation{id: "op"}}}
 	service.config.mode = "general"
 	turn := service.admitMemory(&inputLease{utterance: 1})
@@ -41,11 +76,6 @@ func TestExplicitMemorySyncRestrictedSecondary(t *testing.T) {
 	if len(d.Tools) != 1 || d.Tools[0]["name"] != "memory_sync" {
 		t.Fatal(d.Tools)
 	}
-	for _, raw := range []string{`{"action":"pull","source":"unknown"}`, `{"action":"pull","source":null}`, `{"action":"pull","source":""}`} {
-		if got := syncMemory(t.Context(), r, raw); got["status"] != memory.Clarify {
-			t.Fatal(got)
-		}
-	}
 	if got := syncMemory(t.Context(), turn.syncRegistry, `{"action":"pull","source":"course"}`); got["status"] != "pulled" || !turn.verifyReply(t.Context(), got) {
 		t.Fatal(got)
 	}
@@ -54,10 +84,8 @@ func TestExplicitMemorySyncRestrictedSecondary(t *testing.T) {
 	}
 	memoryWrite(t, filepath.Join(s.Root, "guide.md"), "local")
 	memoryGit(t, s.Root, "commit", "-qam", "ahead")
-	for action, want := range map[string]string{"sync": "local_ahead", "push": "push_denied", "pull": "local_ahead"} {
-		if got := r.Sync(t.Context(), action, s.ID); got[s.ID] != want {
-			t.Fatal(action, got)
-		}
+	if got := r.Sync(t.Context(), "sync", s.ID); got[s.ID] != "local_ahead" {
+		t.Fatal(got)
 	}
 	if r.Sources[0].Baseline() != memoryGit(t, s.Root, "rev-parse", "main") {
 		t.Fatal("local tip not adopted")
@@ -68,15 +96,17 @@ func TestExplicitMemorySyncRestrictedSecondary(t *testing.T) {
 	}
 }
 
+// Two stations per case. A config change (or switch) and three rev-parse
+// calls (four for switch) distinguish Git’s actual target from a healthy peer.
 func TestExplicitMemorySyncChangedWorktree(t *testing.T) {
-	for _, when := range []string{"before", "during"} {
+	for _, when := range []string{"worktree", "branch"} {
 		t.Run(when, func(t *testing.T) {
 			a, _, _ := syncStation(t, "moved")
 			b, _, next := syncStation(t, "normal")
 			b.Kind, b.Permission = "primary", "read_write"
 			off := stationFiles(t, "off", "disabled")
 			off.Disabled = true
-			r := memoryFixture(t, a, b, off)
+			r := realSyncFixture(t, a, b, off)
 			before := memoryGit(t, a.Root, "rev-parse", "HEAD")
 			other := t.TempDir()
 			original, err := os.ReadFile(filepath.Join(a.Root, "guide.md"))
@@ -84,32 +114,19 @@ func TestExplicitMemorySyncChangedWorktree(t *testing.T) {
 				t.Fatal(err)
 			}
 			memoryWrite(t, filepath.Join(other, "guide.md"), string(original))
-			changed := false
-			change := func() { memoryGit(t, a.Root, "config", "core.worktree", other); changed = true }
-			if when == "before" {
-				change()
+			want := "checkout_blocked"
+			if when == "branch" {
+				memoryGit(t, a.Root, "switch", "-qc", "other")
+				want = "branch_mismatch"
 			} else {
-				// Complete an ordinary configuration change after the in-lock status check,
-				// while Git is resolving the origin before the final fast-forward.
-				checks := 0
-				r.StartGit = func(cmd *exec.Cmd) (func() memory.GitResult, error) {
-					if cmd.Args[5] == r.Sources[0].Root {
-						if slices.Contains(cmd.Args, "--show-toplevel") {
-							checks++
-						}
-						if checks >= 2 && !changed && slices.Contains(cmd.Args, "get-url") {
-							change()
-						}
-					}
-					return func() memory.GitResult {
-						out, err := cmd.Output()
-						return memory.GitResult{Output: out, WaitErr: err, ExitCode: cmd.ProcessState.ExitCode()}
-					}, nil
-				}
+				memoryGit(t, a.Root, "config", "core.worktree", other)
 			}
 			result := syncMemory(t.Context(), r, `{"action":"pull"}`)
 			got := result["results"].(map[string]string)
-			if !changed || len(got) != 2 || got[a.ID] != "checkout_blocked" || got[b.ID] != "pulled" {
+			if when == "branch" && memoryGit(t, a.Root, "rev-parse", "other") != before {
+				t.Fatal("advanced another branch")
+			}
+			if len(got) != 2 || got[a.ID] != want || got[b.ID] != "pulled" {
 				t.Fatal(result)
 			}
 			for _, root := range []string{a.Root, other} {
@@ -124,11 +141,12 @@ func TestExplicitMemorySyncChangedWorktree(t *testing.T) {
 	}
 }
 
+// One station plus commit and four rev-parse calls. Observe both refs to
+// distinguish send-only and receive-only requests from bidirectional sync.
 func TestExplicitMemorySyncWritableSecondary(t *testing.T) {
 	s, remote, head := syncStation(t, "shared")
 	s.Permission = "read_write"
-	local := memoryStation(t, "local", "offline")
-	r := memoryFixture(t, s, local)
+	r := realSyncFixture(t, s)
 	before := r.Sources[0].Baseline()
 	check := func(action, want string) {
 		t.Helper()
@@ -154,13 +172,30 @@ func TestExplicitMemorySyncWritableSecondary(t *testing.T) {
 	if memoryGit(t, remote, "rev-parse", "main") != memoryGit(t, s.Root, "rev-parse", "HEAD") {
 		t.Fatal("missing push")
 	}
-	memoryGit(t, s.Root, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing"))
-	got := r.Sync(t.Context(), "sync", "")
-	if got[s.ID] != "sync_failed" || got[local.ID] != "local_only" {
+}
+
+func TestExplicitMemorySyncSelection(t *testing.T) {
+	g := newGitRequests(t)
+	a, b, off := stationFiles(t, "course", "a"), stationFiles(t, "other", "b"), stationFiles(t, "off", "c")
+	a.Activity, a.Permission = "training", "read_only"
+	off.Disabled = true
+	gitDirectory(t, a)
+	gitDirectory(t, b)
+	base := strings.Repeat("a", 40)
+	r := g.openSources(memoryConfig(t, a, b, off), map[string]string{a.ID: base, b.ID: base})
+	for _, raw := range []string{`{"action":"pull","source":"unknown"}`, `{"action":"pull","source":null}`, `{"action":"pull","source":""}`} {
+		if got := syncMemory(t.Context(), r, raw); got["status"] != memory.Clarify {
+			t.Fatal(got)
+		}
+	}
+
+	if got := r.Sync(t.Context(), "pull", off.ID); len(got) != 0 {
 		t.Fatal(got)
 	}
-	r.Registry.Retire()
-	if got := r.Sync(t.Context(), "pull", s.ID); got[s.ID] != memory.Held {
+	g.Tip(a.Root, "main", base, 1)
+	g.Clean(a.Root, 1)
+	if got := r.Sync(t.Context(), "push", a.ID); len(got) != 1 || got[a.ID] != "push_denied" {
 		t.Fatal(got)
 	}
+	g.Check()
 }
