@@ -6,6 +6,22 @@ handling. The [shared conversation](shared-rio-conversation.md) owns ordinary
 history and catch-up. [Operator setup](../../kiki-rio/README.md#read-only-markdown-sources)
 covers registration and adjustable budgets.
 
+## Operator trust boundary
+
+Rio Memory trusts the local environment and Git repositories managed by
+the operator. It provides no defense against malicious changes to repositories
+or the filesystem by another program with the same OS user privileges.
+Git manages object storage, sharing and integrity. Local clones may share
+objects through hard links or alternates, including between Primary and
+Secondary. Each registration still limits access to documents in its
+pinned branch commit under its own grants. If Git cannot read a required
+object, the affected source fails and other available sources remain usable.
+
+Rio still checks the registered checkout and branch, read and write grants,
+revocation and the approved transfer destination. Concurrent edits, branch
+switches and Git conflicts must not cause unintended overwrites or transfers.
+Trust in the host grants no authority to document content, clients or models.
+
 ## What a turn may use
 
 This specification describes the agreed behavior. See the

@@ -876,27 +876,19 @@ func TestExplicitMemoryReceiverPolicy(t *testing.T) {
 	}
 }
 
-func TestExplicitMemoryObjectStore(t *testing.T) {
+func TestExplicitMemoryReplacedRepository(t *testing.T) {
 	g := newGitRequests(t)
 	base := strings.Repeat("a", 40)
 	r := g.primary(base)
 	g.Expect(r.Sources[0].Root, 1, "commit\n", "cat-file", "-t", base)
 	j := admittedJob(t, r, "store")
 	s := j.source
-	objects := filepath.Join(s.common, "objects")
-	moved := filepath.Join(t.TempDir(), "moved")
-	memoryWrite(t, filepath.Join(objects, "sentinel"), "original")
-	if err := os.Rename(objects, moved); err != nil {
+	if err := os.Rename(s.common, s.common+"-old"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(moved, objects); err != nil {
-		t.Skipf("directory links unavailable: %v", err)
-	}
-	got := j.apply(t.Context(), addNote)
-	entries, err := os.ReadDir(moved)
-	data, readErr := os.ReadFile(filepath.Join(moved, "sentinel"))
-	if got != Held || err != nil || len(entries) != 1 || readErr != nil || string(data) != "original" || s.baseline.Load().commit != j.base {
-		t.Fatalf("object store changed after admission, result %s", got)
+	gitDirectory(t, s)
+	if got := j.apply(t.Context(), addNote); got != Held || s.baseline.Load().commit != j.base {
+		t.Fatalf("repository replaced after admission, result %s", got)
 	}
 }
 

@@ -354,12 +354,6 @@ func (s *Source) repository(ctx context.Context) (string, error) {
 	if err != nil || common == "" {
 		return "", errMemory
 	}
-	// A distinct checkout can still borrow objects from a reserved store.
-	// Require a self-contained object directory at registration and reuse.
-	objects := filepath.Join(common, "objects")
-	if !memoryObjectStore(ctx, objects) {
-		return "", errMemory
-	}
 	top, err := s.git(ctx, 32768, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return "", errMemory
@@ -532,40 +526,6 @@ func (s *Source) workingDocument(ctx context.Context, path string, limit int) ([
 	sum := sha256.Sum256(b)
 	b, err = s.visibleDocument(ctx, path, b, limit)
 	return b, hex.EncodeToString(sum[:]), err
-}
-
-// Git can follow links below objects even for a regular Markdown tree entry.
-// Inspect metadata only, without following directory links or opening blobs for reading.
-func memoryObjectStore(ctx context.Context, root string) bool {
-	resolved, err := filepath.EvalSymlinks(root)
-	if err != nil || resolved != root {
-		return false
-	}
-	if _, err := os.Lstat(filepath.Join(root, "info", "alternates")); !os.IsNotExist(err) {
-		return false
-	}
-	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil || ctx.Err() != nil || entry.Type()&os.ModeSymlink != 0 {
-			return errMemory
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		before, err := entry.Info()
-		if err != nil || !before.Mode().IsRegular() {
-			return errMemory
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return errMemory
-		}
-		defer f.Close()
-		info, err := f.Stat()
-		if err != nil || !os.SameFile(before, info) || !memorySingleLink(f, info) {
-			return errMemory
-		}
-		return nil
-	}) == nil
 }
 
 // Keep only target identity and the revision through temporary loss of access.

@@ -562,7 +562,7 @@ func TestMemoryIncompleteSearch(t *testing.T) {
 
 func TestMemoryIndependentPartialTurn(t *testing.T) {
 	t.Parallel()
-	for _, scenario := range []string{"offline", "store changed"} {
+	for _, scenario := range []string{"offline", "missing commit"} {
 		t.Run(scenario, func(t *testing.T) {
 			g := newGitRequests(t)
 			base, pin := strings.Repeat("a", 40), strings.Repeat("b", 40)
@@ -571,6 +571,16 @@ func TestMemoryIndependentPartialTurn(t *testing.T) {
 			green := stationFiles(t, "green", "green bench")
 			gitDirectory(t, p)
 			gitDirectory(t, green)
+			borrower, lender := p, green
+			if scenario == "offline" {
+				borrower, lender = green, p
+			}
+			info := filepath.Join(borrower.Root, ".git", "objects", "info")
+			if err := os.MkdirAll(info, 0700); err != nil {
+				t.Fatal(err)
+			}
+			objects := filepath.Join(lender.Root, ".git", "objects")
+			memoryWrite(t, filepath.Join(info, "alternates"), filepath.ToSlash(objects)+"\n")
 			r := g.openSources(memoryConfig(t, p, green), map[string]string{p.ID: base, green.ID: pin})
 			r.Limits.Millis = 60000
 			g.search(p.Root, base, false, gitDocument{"guide.md", strings.Repeat("1", 40), initialGuide})
@@ -591,13 +601,8 @@ func TestMemoryIndependentPartialTurn(t *testing.T) {
 					}
 				})
 			} else {
-				common := filepath.Join(p.Root, ".git")
-				info := filepath.Join(common, "objects", "info")
-				if err := os.MkdirAll(info, 0700); err != nil {
-					t.Fatal(err)
-				}
-				memoryWrite(t, filepath.Join(info, "alternates"), "")
-				g.Expect(p.Root, 1, common+"\n"+common+"\n", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+				g.Repository(p.Root, 1)
+				g.Expect(p.Root, 1, "", "cat-file", "-t", base).Result.WaitErr = errors.New("missing commit")
 			}
 			turn := &checkedLookup{scope: &checkedEvidence{registry: r}, lookup: m}
 			if !r.IsCurrent() || !m.VerifyReply(t.Context(), out, &turn.scope.Evidence) || !turn.scope.valid() || out["partial"] != true {

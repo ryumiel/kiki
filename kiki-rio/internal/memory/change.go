@@ -231,8 +231,7 @@ func (j *Job) editPassage(e Edit, search func(Query) object, read func(string) (
 func (j *Job) live(ctx context.Context) bool {
 	s := j.source
 	gen, ok := s.recoveryGeneration()
-	return ok && gen == j.generation && s.writeBound() && !insideFeedback(s.Root) &&
-		memoryObjectStore(ctx, filepath.Join(s.common, "objects")) && s.writeBound()
+	return ctx.Err() == nil && ok && gen == j.generation && s.writeBound() && !insideFeedback(s.Root)
 }
 
 // An empty tip means Git also confirmed the branch is absent by direct lookup.
