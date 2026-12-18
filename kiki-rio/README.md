@@ -473,8 +473,8 @@ for fetch and push. Use noninteractive access. Transport uses an isolated
 Git configuration. Push shares **all committed history** on this branch,
 including previous versions of forgotten notes. Choose a private remote.
 
-- “Pull course” advances only the registered `course` branch when a fast-forward
-  is possible. A read-only Training source can receive this request in General.
+- “Pull course” fast-forwards the branch registered for the `course` source
+  when possible. A read-only Training source can receive this request in General.
   Its documents remain available only in Training, starting next turn.
 - “Push personal” sends committed history only from `personal` if writable.
   A read-only source reports `push_denied`.
@@ -490,6 +490,9 @@ working directory, remote, permissions and unsaved work. Finish edits or
 restore the registered checkout before retrying a blocked source. Git handles
 locking and conflicts. Request another sync to pick up later external changes.
 A slow remote can time out without canceling the remaining sources.
+If Rio reports `pulled_pin_unavailable` or `pushed_pin_unavailable`, Git
+completed the transfer. Check the local checkout and its permissions
+before asking Rio to use the new revision.
 
 If both sides advanced, merge in your own workspace, publish a descendant
 of both tips and request another pull. You can fetch the Rio branch from

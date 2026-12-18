@@ -560,7 +560,7 @@ func TestExplicitMemoryMovedDuringFetch(t *testing.T) {
 	g.Expect(root, 1, "", "merge-base", "--is-ancestor", base, moved)
 	g.Origin(root, dest, 1)
 	g.Expect(root, 1, "refs/heads/other\n", "symbolic-ref", "--quiet", "HEAD")
-	requestSync(t, r, "pull", "checkout_blocked")
+	requestSync(t, r, "pull", "branch_mismatch")
 	done()
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
 	if got := PrimaryReference(r.Snapshot(t.Context(), "")); before != 2 || got.revision != base {
@@ -794,34 +794,61 @@ func TestExplicitMemoryPrune(t *testing.T) {
 }
 
 func TestExplicitMemoryDispatchDestination(t *testing.T) {
-	g := newGitRequests(t)
-	local, remote := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	const origin = "https://example.invalid/registered"
-	const replacement = "https://example.invalid/other"
-	r := g.primary(local)
-	src := r.Sources[0]
-	root := src.Root
-	g.Expect(root, 1, "commit\n", "cat-file", "-t", local)
-	g.Tip(root, "main", local, 1)
-	g.Clean(root, 1)
-	g.Origin(root, origin, 2)
-	g.Expect(root, 1, "", "merge-base", "--is-ancestor", local, remote).Result.ExitCode = 1
-	g.Expect(root, 1, "", "merge-base", "--is-ancestor", remote, local)
-	// The local candidate is ahead. Build the push environment, but
-	// neither destination may receive a push after the origin changes.
-	done := g.transfers(src, listOrigin(origin, remote), fetchOrigin(origin, remote), gitTransfer{})
-	dispatched := false
-	src.primary.checkpoint = func(step string) {
-		if step == "dispatch" {
-			g.Check()
-			dispatched = true
-			g.Origin(root, replacement, 1)
-		}
+	for _, want := range []string{Held, "dirty_checkout", "branch_mismatch"} {
+		t.Run(want, func(t *testing.T) {
+
+			g := newGitRequests(t)
+			local, remote := strings.Repeat("a", 40), strings.Repeat("b", 40)
+			const origin = "https://example.invalid/registered"
+			const replacement = "https://example.invalid/other"
+			r := g.primary(local)
+			src := r.Sources[0]
+			root := src.Root
+			g.Expect(root, 1, "commit\n", "cat-file", "-t", local)
+			g.Tip(root, "main", local, 1)
+			g.Clean(root, 1)
+			g.Origin(root, origin, 2)
+			g.Expect(root, 1, "", "merge-base", "--is-ancestor", local, remote).Result.ExitCode = 1
+			g.Expect(root, 1, "", "merge-base", "--is-ancestor", remote, local)
+			// The local candidate is ahead. Build the push environment, but
+			// the final check must block the push and report the reason.
+			done := g.transfers(src, listOrigin(origin, remote), fetchOrigin(origin, remote), gitTransfer{})
+			dispatched := false
+			src.primary.checkpoint = func(step string) {
+				if step == "dispatch" {
+					g.Check()
+					dispatched = true
+					if want == Held {
+						g.Origin(root, replacement, 1)
+						return
+					}
+					g.Origin(root, origin, 1)
+					if want == "branch_mismatch" {
+						g.Expect(root, 1, "refs/heads/other\n", "symbolic-ref", "--quiet", "HEAD")
+						return
+					}
+					g.Expect(root, 1, "refs/heads/main\n", "symbolic-ref", "--quiet", "HEAD")
+					g.Expect(root, 1, " M guide.md\n", "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
+				}
+			}
+			requestSync(t, r, "push", want)
+			done()
+			if !dispatched || src.baseline.Load().commit != local {
+				t.Fatal("missed destination check")
+			}
+		})
 	}
-	requestSync(t, r, "push", "sync_failed")
-	done()
-	if !dispatched || src.baseline.Load().commit != local {
-		t.Fatal("missed destination check")
+}
+
+func TestExplicitMemoryCompletedTransferWithoutPin(t *testing.T) {
+	g := newGitRequests(t)
+	base := strings.Repeat("a", 40)
+	s := g.primary(base).Sources[0]
+	memoryWrite(t, filepath.Join(s.common, recoveryGenerationName), "")
+	for _, result := range []string{"pushed", "pulled"} {
+		if got := s.finishSync(strings.Repeat("b", 40), result); got != result+"_pin_unavailable" || s.baseline.Load().commit != base {
+			t.Fatal(got)
+		}
 	}
 }
 

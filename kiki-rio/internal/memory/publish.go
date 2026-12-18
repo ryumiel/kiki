@@ -249,7 +249,7 @@ func (j *Job) stage(ctx context.Context, db *bolt.DB, evidence string, p Patch, 
 			}
 		}
 	}
-	if !s.cleanCheckout(ctx, base) {
+	if s.checkCheckout(ctx, base) != nil {
 		return "checkout_blocked"
 	}
 	for _, file := range extra {
@@ -422,12 +422,15 @@ func (ref *Reference) reconcileSynced(ctx context.Context) {
 
 // A dedicated checkout has exactly one writer. Preserve any unexpected
 // local edit and leave unfinished operations for the operator.
-func (s *Source) cleanCheckout(ctx context.Context, base string) bool {
-	if s.checkoutIssue(ctx) != "" {
-		return false
+func (s *Source) checkCheckout(ctx context.Context, base string) error {
+	if issue := s.checkoutIssue(ctx); issue != "" {
+		return syncBlock(issue)
 	}
 	tip, err := s.localTip(ctx)
-	return err == nil && tip == base
+	if err != nil || tip != base {
+		return syncBlock("checkout_blocked")
+	}
+	return nil
 }
 
 func (s *Source) checkoutIssue(ctx context.Context) string {
@@ -471,15 +474,11 @@ func (s *Source) registeredBranch(ctx context.Context) bool {
 
 // Both a prepared single-parent commit and a fetched descendant use Git's
 // fast-forward checkout. Never reset the index or resolve a conflict.
-func (s *Source) advance(ctx context.Context, base, oid string, check func() bool) bool {
-	s.primary.observe("dispatch")
-	return s.registry.Commit(ctx, func() error {
-		if !check() || !s.cleanCheckout(ctx, base) || ctx.Err() != nil {
-			return errMemory
-		}
+func (s *Source) advance(ctx context.Context, base, oid string, check func() bool) error {
+	return s.withCheckout(ctx, base, check, func() error {
 		_, err := s.git(ctx, 4096, "--work-tree="+s.Root, "-c", "merge.autoStash=false", "-c", "core.hooksPath="+os.DevNull, "-c", "branch."+s.Branch+".mergeOptions=", "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", "--quiet", oid)
 		return err
-	}) == nil
+	})
 }
 
 // Only new local jobs can advance the branch. Old remote journal entries
@@ -506,7 +505,7 @@ func (c *memoryCandidate) commitLocalRetry(ctx context.Context, s *Source, db *b
 		}
 	}
 	if tip != c.Commit {
-		if c.Published || c.Maintenance && !c.active || tip != c.Base || c.Grant != s.writeGrant() || !s.cleanCheckout(ctx, c.Base) {
+		if c.Published || c.Maintenance && !c.active || tip != c.Base || c.Grant != s.writeGrant() || s.checkCheckout(ctx, c.Base) != nil {
 			return Held
 		}
 		if c.Withdrawal != nil && s.unblocked() {
@@ -519,7 +518,7 @@ func (c *memoryCandidate) commitLocalRetry(ctx context.Context, s *Source, db *b
 		if c.save(db) != nil {
 			return Held
 		}
-		if !s.advance(ctx, c.Base, c.Commit, func() bool { return c.writable(ctx, s, "") }) {
+		if s.advance(ctx, c.Base, c.Commit, func() bool { return c.writable(ctx, s, "") }) != nil {
 			return Held
 		}
 		tip, err = s.localTip(ctx)
@@ -608,25 +607,19 @@ func (s *Source) synchronize(ctx context.Context, action, saved, generation stri
 	}
 	head, err := c.remote(ctx, s, dest)
 	if err != nil || ctx.Err() != nil {
-		return "sync_failed"
-	}
-	finish := func(commit, result string) string {
-		if !s.adopt(commit) {
-			return Held
-		}
-		return result
+		return syncFailure(err, "sync_failed")
 	}
 	if head == base {
 		if !c.live(ctx, s) {
 			return Held
 		}
-		return finish(base, "up_to_date")
+		return s.finishSync(base, "up_to_date")
 	}
 	ref := "refs/heads/" + s.Branch
 	if head != "" {
 		s.primary.observe("before-fetch")
 		if fetched, err := c.transport(ctx, s, dest, 2048, "fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "--refmap=", "--", dest, ref+":refs/rio/incoming"); err != nil || strings.TrimSpace(string(fetched)) != head {
-			return "sync_failed"
+			return syncFailure(err, "sync_failed")
 		}
 	}
 	incoming, err := s.ancestor(ctx, base, head)
@@ -637,10 +630,10 @@ func (s *Source) synchronize(ctx context.Context, action, saved, generation stri
 		if action == "push" {
 			return "pull_required"
 		}
-		if !s.advance(ctx, base, head, func() bool { return c.authorized(ctx, s, dest) }) {
-			return "checkout_blocked"
+		if err := s.advance(ctx, base, head, func() bool { return c.authorized(ctx, s, dest) }); err != nil {
+			return syncFailure(err, "checkout_blocked")
 		}
-		return finish(head, "pulled")
+		return s.finishSync(head, "pulled")
 	}
 	outgoing, err := s.ancestor(ctx, head, base)
 	if err != nil {
@@ -653,12 +646,12 @@ func (s *Source) synchronize(ctx context.Context, action, saved, generation stri
 		if !c.live(ctx, s) {
 			return Held
 		}
-		return finish(base, "local_ahead")
+		return s.finishSync(base, "local_ahead")
 	}
 	if _, err := c.transport(ctx, s, dest, 2048, "push", "--no-follow-tags", "--recurse-submodules=no", "--", dest, base+":"+ref); err != nil {
-		return "sync_failed"
+		return syncFailure(err, "sync_failed")
 	}
-	return finish(base, "pushed")
+	return s.finishSync(base, "pushed")
 }
 
 // A replaced registry can reconcile existing receipts but cannot send
@@ -760,22 +753,18 @@ func (c *syncTransfer) transport(ctx context.Context, s *Source, dest string, li
 			const receiver = "--receive-pack=env -u GIT_CONFIG_NOSYSTEM -u GIT_CONFIG_GLOBAL git-receive-pack"
 			args = append([]string{"push", receiver}, args[1:]...)
 		}
-		s.primary.observe("dispatch")
 		dispatch = &memoryPush{}
 		dispatch.start = func(start func() error) error {
-			return s.registry.Commit(ctx, func() error {
-				if !s.writable(false) || !c.authorized(ctx, s, dest) || !s.cleanCheckout(ctx, c.Base) || ctx.Err() != nil {
-					return errMemory
-				}
-				return start()
-			})
+			return s.withCheckout(ctx, c.Base, func() bool {
+				return s.writable(false) && c.authorized(ctx, s, dest)
+			}, start)
 		}
 	} else if args[0] == "ls-remote" {
 		if !c.live(ctx, s) {
-			return nil, errMemory
+			return nil, syncBlock(Held)
 		}
 	} else if !c.authorized(ctx, s, dest) {
-		return nil, errMemory
+		return nil, syncBlock(Held)
 	}
 	out, err := s.runMemoryGit(ctx, limit, s.Root, "", nil, env, dispatch, args...)
 	if err == nil && args[0] == "fetch" {

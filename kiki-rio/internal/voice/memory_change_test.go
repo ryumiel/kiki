@@ -504,6 +504,9 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 		t.Fatal(item)
 	}
 	next := f.wsCommand("response.create")["response"].(object)
+	if want == "per_source" && !strings.Contains(next["instructions"].(string), "Never claim a record was saved by sync") {
+		t.Fatal("standalone sync must not imply a save")
+	}
 	if deviceTime {
 		tools, _ := next["tools"].([]any)
 		if len(tools) != 1 || tools[0].(object)["name"] != deviceClockCapability || next["tool_choice"] != "auto" {

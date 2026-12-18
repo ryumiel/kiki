@@ -307,6 +307,9 @@ func (s *Source) runMemoryGit(ctx context.Context, limit int, root, index string
 		if out != nil {
 			out.Close()
 		}
+		if _, ok := err.(syncBlock); ok {
+			return nil, err
+		}
 		return nil, errMemory
 	}
 	var result GitResult

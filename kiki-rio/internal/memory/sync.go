@@ -78,3 +78,47 @@ func (s *Source) ancestor(ctx context.Context, a, b string) (bool, error) {
 	}
 	return err == nil, err
 }
+
+// Keep local refusals distinct from errors returned by Git.
+type syncBlock string
+
+func (b syncBlock) Error() string { return string(b) }
+
+func syncFailure(err error, fallback string) string {
+	if reason, ok := err.(syncBlock); ok {
+		return string(reason)
+	}
+	return fallback
+}
+
+func (s *Source) finishSync(commit, result string) string {
+	if s.adopt(commit) {
+		return result
+	}
+	// A local pin failure cannot undo a completed Git update.
+	if result == "pulled" || result == "pushed" {
+		return result + "_pin_unavailable"
+	}
+	return Held
+}
+
+// Preserve the preflight refusal when the registry lock or policy prevents
+// dispatch. Once Git starts, its own error determines the operation result.
+func (s *Source) withCheckout(ctx context.Context, base string, check func() bool, run func() error) error {
+	s.primary.observe("dispatch")
+	started := false
+	err := s.registry.Commit(ctx, func() error {
+		if !check() {
+			return syncBlock(Held)
+		}
+		if err := s.checkCheckout(ctx, base); err != nil {
+			return err
+		}
+		started = true
+		return run()
+	})
+	if !started {
+		return syncBlock(syncFailure(err, Held))
+	}
+	return err
+}

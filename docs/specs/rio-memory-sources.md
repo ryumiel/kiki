@@ -486,10 +486,12 @@ match the registered checkout. Preserve both directories and the branch.
 Report `branch_mismatch` for a different checked-out branch, `dirty_checkout`
 for local edits, `local_only` for a verified local tip without an origin
 and `sync_failed` for remote or ancestry lookup failures.
-Never claim remote agreement without
-verification. If a retained commit becomes unreadable or access expires,
-stop using that source. Leave dirty files and index intact. Never commit
-working edits, force, merge or rebase automatically. Hold updates on a
+If Git succeeds but Rio cannot retain the revision, report
+`pulled_pin_unavailable` or `pushed_pin_unavailable`. The transfer completed,
+but the new revision is unavailable for lookup through that pin.
+Never claim remote agreement without verification. If a retained commit becomes
+unreadable or access expires, stop using that source. Leave dirty files
+and index intact. Never commit working edits, force, merge or rebase automatically. Hold updates on a
 wrong branch or unfinished Git operation. Users resolve divergence in
 their workspace before another request. No separate refresh is needed.
 
