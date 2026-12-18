@@ -94,12 +94,21 @@ result or changes progression.
 
 ### Revision and permission cases for 12-B and 12-C
 
+Memory owns registration and revision identity. Training follows the
+[common loader](rio-memory-sources.md#loading-and-replacing-instructions)
+when deciding whether a lesson can still use its pin. While the decision
+is pending, hold only work that needs those materials. A superseded
+configuration alone does not end the lesson. Apply a confirmed withdrawal
+immediately, even if a later configuration restores the grant.
+
 | Input | Expected observation |
 | --- | --- |
 | Put the same search term in both role guides and the ordinary material in S. Search as the Instructor and as a learner. | Only authorized material appears in ordinary search, direct reads and citations. Both roles get the explicitly shared guide. Its exclusion remains while either designation exists. |
 | Put an identically named instructor file in Primary and another Secondary. Also register the same file under a different ID. | Only the designated ID and path supply that Instruction. Exclusion covers that pair across versions. Fresh ordinary reads under other IDs follow their own grants, with no reuse of S's handle. |
 | Edit material, guidance and rubric together and sync A to B during a lesson. Retry and finish a delayed assessment for the first answer. | Independent ordinary search on the next turn sees B. Every explanation, attempt and late evaluation in the lesson uses A throughout. Never mix revisions within an assessment. |
 | Start again with B current and unchanged registration, repository, branch, paths and roles. | Revalidate and load all of B together without reapproval or Rio redeployment. Moving the rubric to another path or granting it to the Instructor requires explicit redesignation. |
+| Re-register with unchanged grants while a retry or assessment is pending. | Send nothing from the pending request until the loader confirms A. Resume with A even if ordinary search now uses B. |
+| Change the checkout or branch and grant access to the new target. | If the loader rejects A, block its reuse and pending sends. Never switch the active lesson to the new target. |
 | Instead sync a revision missing `assessment/rubric.md`. | Continue with readable, authorized A. Refuse the next affected Start with a reason. No partial load, skipped assessment or fallback to A. Other lessons and Activities remain available. |
 | Revoke required rubric access or disable S just before send, including while offline. | Notify and end affected lessons immediately. Cancel sends. Late assessment and playback cause zero advances. Restoring access requires a fresh validated Start. |
 

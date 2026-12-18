@@ -161,26 +161,36 @@ func TestTrainingMaterials(t *testing.T) {
 	if _, err := a.input("instructor"); err == nil {
 		t.Fatal("restoring access revived the old lesson")
 	}
-	// Even explicit grants for a different branch cannot transfer the old
-	// lesson, whether that replacement remains current or is superseded.
-	for _, branch := range []string{"second", "third"} {
-		lesson := start()
-		src.Branch = branch
-		src.InstructionTargets = nil
-		grantInstructions(t, src, "training", fallonInstructions()...)
-		if branch == "second" {
-			reload()
-		} else {
-			install(replace)
-		}
-		for _, ref := range fallonInstructions() {
-			if !s.memory.PermitsInstruction("training", ref) {
-				t.Fatal("replacement target lacks its own grant", ref)
-			}
-		}
-		if !errors.Is(context.Cause(lesson.ctx), errInstructionPermission) || s.lessonMaterials != nil {
-			t.Fatal("lesson survived a branch change", branch)
-		}
+	// A lesson that has ended must not release a late assessment.
+	parent, stop := context.WithCancel(ctx)
+	expectLoad()
+	stopped, err := s.startFallon(parent)
+	stop()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in, err := stopped.input("evaluator"); !errors.Is(err, context.Canceled) || in != (trainingInput{}) {
+		t.Fatal("ended lesson released an assessment", err)
+	}
+
+	// The common loader retires a pin Git can no longer read.
+	lost := start()
+	g.Expect(root, 1, "", "cat-file", "-t", pin).Result.ExitCode = 1
+	if in, err := lost.input("instructor"); !errors.Is(err, errInstructionRead) || in != (trainingInput{}) {
+		t.Fatal("unreadable commit supplied instructions", err)
+	}
+	if in, err := lost.input("evaluator"); !errors.Is(err, errInstructionRead) || in != (trainingInput{}) {
+		t.Fatal("unreadable commit allowed delayed evaluation", err)
+	}
+
+	// The new branch has its own grants. Rebinding the old pin must fail.
+	lesson := start()
+	src.Branch = "second"
+	src.InstructionTargets = nil
+	grantInstructions(t, src, "training", fallonInstructions()...)
+	reload()
+	if in, err := lesson.input("evaluator"); !errors.Is(err, errInstructionPermission) || in != (trainingInput{}) || s.lessonMaterials != nil {
+		t.Fatal("lesson survived a branch change", err)
 	}
 	// A process restart must restore the same private designations.
 	s.memory = open()
@@ -245,7 +255,7 @@ func TestTrainingMaterials(t *testing.T) {
 	check(b, second, "common.md", "guidance.md", "instructor.md", "rubric.md", "RevisionBravo")
 	targets := src.InstructionTargets
 	src.InstructionTargets = targets[:len(targets)-1]
-	// A later grant cannot erase an already witnessed revocation.
+	// The common denial remains final even if the grant returns before installation.
 	install(func() {
 		src.InstructionTargets = targets
 		replace()

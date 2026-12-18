@@ -241,7 +241,7 @@ func (s *voiceService) installMemoryRegistry(next *memory.Registry) {
 	if lesson := s.lessonMaterials; lesson != nil {
 		if rebound := s.rebindInstructions(lesson.guidance); rebound != nil {
 			lesson.guidance = rebound
-		} else if !lesson.awaitReplacement(next) {
+		} else if next.IsCurrent() || !permitsVersion(next, lesson.guidance) {
 			lesson.end(errInstructionPermission)
 			s.lessonMaterials = nil
 		}

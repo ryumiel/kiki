@@ -298,11 +298,14 @@ Set `instruction_targets` on that source to the JSON array of approved
 identifiers and `allow_instructions` to `true`. Replace the registry atomically.
 Keep the rubric out of other readable registrations. Revoke use by setting
 `allow_instructions` to `false`. A fresh lesson requires all five grants.
+During registration changes, requests that need lesson materials wait for
+the common loader to confirm the pinned revision. After revocation or
+disablement, restore access and start a new lesson.
 
 From `kiki-rio/`, run `go test -count=1 ./internal/voice -run '^TestTrainingMaterials$'`
 for the [synthetic lesson checks](../docs/specs/radio-training.md#rt-01--self-contained-lesson).
 The native drill above still uses its existing inputs until
-[the Rio transition](https://github.com/ryumiel/kiki/issues/1287).
+[product cutover](../docs/specs/radio-training-transition.md#product-cutover-for-12-e).
 
 ### Measure reply PCM arrival
 
