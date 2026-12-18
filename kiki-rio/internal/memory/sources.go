@@ -327,7 +327,7 @@ func (s *Source) runMemoryGit(ctx context.Context, limit int, root, index string
 		result = finish()
 	}
 	if len(result.Output) > limit {
-		return nil, dispatch.failure(nil, errScanLimit)
+		return nil, errScanLimit
 	}
 	// Only show-ref --exists distinguishes a missing ref (2) from a lookup error (1).
 	if result.ExitCode == 2 && result.ReadErr == nil && ctx.Err() == nil &&
@@ -335,7 +335,7 @@ func (s *Source) runMemoryGit(ctx context.Context, limit int, root, index string
 		return nil, errMissingRef
 	}
 	if result.WaitErr != nil || result.ExitCode != 0 || result.ReadErr != nil {
-		return nil, dispatch.failure(result.Output, errMemory)
+		return nil, errMemory
 	}
 	return result.Output, nil
 }
@@ -422,7 +422,7 @@ func (s *Source) verifyCommit(ctx context.Context, rev string) error {
 	return nil
 }
 
-func FeedbackRoot() string {
+func privateReportRoot() string {
 	root, err := os.UserConfigDir()
 	if err != nil {
 		return ""
@@ -434,7 +434,7 @@ func insideFeedback(dir string) bool {
 	// The configuration root can move or be unavailable after a restart.
 	// A host ledger still identifies a private store under its original path.
 	var private os.FileInfo
-	if root := FeedbackRoot(); root != "" {
+	if root := privateReportRoot(); root != "" {
 		private, _ = os.Stat(root)
 	}
 	for p := dir; ; p = filepath.Dir(p) {

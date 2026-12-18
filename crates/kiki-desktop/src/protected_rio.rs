@@ -780,11 +780,6 @@ impl AuthenticatedStream {
         Some(format!("{:x}", self.peer_key_digest()?))
     }
 
-    #[cfg(any(windows, target_os = "macos"))]
-    pub(super) fn feedback_identity(&self) -> Option<[u8; 32]> {
-        Some(self.peer_key_digest()?.into())
-    }
-
     pub(super) fn shared_conversation(&self) -> bool {
         matches!(
             self.stream().get_ref().conn.alpn_protocol(),

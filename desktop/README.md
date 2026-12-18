@@ -35,13 +35,12 @@ protected profile and set **Rio Host** to `tls+v3://127.0.0.1:7202`. Select **Fl
 - Shared runtime services for desktop and headless live under `crates/kiki-runtime/`.
 - Desktop-to-Rio audio transport is documented in [docs/ipc/desktop-rio-audio.md](../docs/ipc/desktop-rio-audio.md).
 
-## Shared problem reports
+## Recording a problem
 
-Frontend and Integration expose **Report a problem** in the main window.
-The `rio_feedback` command uses the selected protected connection for
-forms, conversational text, status, listing and original Markdown. The
-native worker handles voice results. See [capture and recovery](../docs/specs/feedback.md)
-and the [external Git handoff](../docs/tools/feedback-publication.md).
+Ask Rio to [record an observation](../docs/specs/feedback.md) during a
+conversation. Frontend and Integration use the same Primary repository.
+Action Feedback continues to show command results.
+
 
 ## Local Rio in Windows Integration
 

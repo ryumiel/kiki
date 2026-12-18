@@ -129,7 +129,6 @@ func (s *Source) FixtureReconcile(ctx context.Context, w primaryWithdrawal, conf
 }
 func (s *Source) FixtureHit(h Hit) Hit { h.source = s; return h }
 func (s *Source) FixtureJob() *Job     { return &Job{source: s} }
-func (j *Job) FixturePublished()       { j.noCandidate = false }
 
 func FixtureRegistrations(name string) (*Registry, error) { return readRegistrations(name) }
 
@@ -144,15 +143,6 @@ func (r *Registry) FixtureRebind(original *Source, policy InstructionPolicy) err
 	}
 	r.Sources[0] = &bound
 	return r.restoreDesignations(policy)
-}
-
-func FixtureReceipt(db *bolt.DB, id string) (memoryCandidate, error) { return readCandidate(db, id) }
-func (m *Job) FixtureLocalFeedback(ctx context.Context, e Edit) bool {
-	m.syncReceipt = "unknown"
-	return m.applyEdit(ctx, e) == Committed && m.dispatched != ""
-}
-func (m *Job) FixtureBlockedReceipt(ctx context.Context, db *bolt.DB) (string, string) {
-	return m.syncDirection(ctx, "sync", m.dispatched), m.recordFeedbackSync(db, m.dispatched, "sync_failed")
 }
 
 func (s *Source) Unblocked() bool { return s.unblocked() }

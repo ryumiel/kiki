@@ -18,8 +18,6 @@ import (
 // The event is chosen by Rio before the conversational model sees its tools.
 // A provider call ID may change on replay and is never an idempotency key.
 type Job struct {
-	noCandidate                      bool
-	textDigest, syncReceipt          string
 	dispatched                       string
 	source                           *Source
 	id, base, generation, repository string

@@ -1,27 +1,20 @@
 # Publish a feedback page from an original
 
-For the shared Outbox, select the intended Rio, open the record by
-ID and copy its original manually. Stop here for a personal handoff. No app
-sends it onward. For an authorized Git proposal, save the complete text as
-UTF-8 without BOM, preserving LF and the final newline. Reopen the
-same ID on that Rio and compare the displayed SHA-256, computed before
-copying, with the saved file’s SHA-256. Stop if the clipboard or editor
-changed the text. Use this file
-and digest in place of the local path and receipt below. Never give an
-external tool access to the Rio store.
-
 ## External publication procedure
 
-Use this procedure as an external editor and authorized publisher. Kiki only
-[captures the original](../specs/feedback.md) and observes a selected page.
+Start with a user-approved [Primary observation](../specs/feedback.md).
+Pin the source commit and path in a trusted clone. Read the approved blob
+with `git cat-file blob <commit>:<path>` and record its SHA-256 before
+editing. Use the commit and path to identify that version. Share only the
+approved file. Publication requires separate authority.
 Use a trusted, full local checkout with Git 2.45 or later.
 The examples use Bash with `sha256sum` (on macOS, use `shasum -a 256`). No account or
 remote is required.
 
 ## Prepare one proposal
 
-1. For [older desktop files](../getting-started.md#locate-offline-feedback), use the original directly. Record the approved
-   repository, accepted branch, full starting commit, intake prefix and page.
+1. Record the approved destination repository, branch, starting commit,
+   intake prefix and page. Assign a stable intake ID to the source version.
    Confirm publication authority separately. Keep typed preference files out
    of scope. Handle the file as untrusted user text.
 2. Require a clean index and working tree. In the same checkout the Inspector
@@ -30,7 +23,7 @@ remote is required.
    accepted branch checked out or reserved, including for a rebase. Require
    an existing direct branch. Stop if it is symbolic or if another writer
    could change its type or checkout status during publication.
-3. Verify the local file’s SHA-256 against the receipt. Look up the record ID
+3. Verify the local file’s SHA-256 against the source blob digest. Look up the record ID
    in accepted intake. Reuse an identical original. Stop on a different digest
    for the same ID. For a new ID, copy unchanged bytes to an unused path such
    as `inbox/<id>.md`. Never replace an existing original.

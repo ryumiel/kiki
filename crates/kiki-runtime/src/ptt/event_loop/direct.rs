@@ -2153,9 +2153,6 @@ impl Peer {
                 features.push(voice_handoff::FEATURE);
                 features.push(kiki_desktop_contracts::general_settings::FEATURE);
             }
-            if let Some(protected) = socket.protected() {
-                protected.offer_feedback(standalone, &mut features);
-            }
             features.push(kiki_desktop_contracts::activity::FEATURE);
             if standalone {
                 features.push(device_capabilities::SAVED_PROGRAMS);
@@ -3310,7 +3307,6 @@ impl Peer {
                 if Attachment::is_completion(frame) {
                     socket.retire_input();
                 }
-                socket.feedback_started(frame);
                 self.protected_write = None;
                 self.attachment.acknowledge_write();
                 self.clear_settled_lease();

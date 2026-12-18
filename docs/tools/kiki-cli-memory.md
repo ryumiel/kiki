@@ -17,7 +17,7 @@ ignores `KIKI_RIO_MEMORY_CONFIG`. The old migration test and its
 Keep old repositories, Markdown, configuration, keys, captures, queues and
 transfer bundles in place. Startup does not import, reconcile or delete
 them. If Rio is unavailable, the editor cannot load settings from those
-files. [Shared Feedback](../getting-started.md#shared-rio-feedback) and
+files. [Problem reports](../specs/feedback.md) and
 [private Markdown summaries](../getting-started.md#private-markdown-summaries)
 retain their own storage and access rules.
 

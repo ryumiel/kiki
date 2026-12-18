@@ -14,22 +14,22 @@ import (
 	"github.com/coder/websocket"
 )
 
-func feedbackTurn() textTurn {
+func sampleTextTurn() textTurn {
 	return textTurn{
-		Instructions: "Offer a report only on an explicit request. Otherwise answer normally.",
-		Prior:        []textMessage{{"user", "The panel froze."}, {"assistant", "Should I report that?"}},
-		Input:        "Yes, report it.", Current: func() bool { return true },
-		Tool: &textTool{Name: "report_problem", Description: "Propose a report", Parameters: object{
+		Instructions: "Summarize the note only when asked.",
+		Prior:        []textMessage{{"user", "My desk is blue."}, {"assistant", "Would you like a summary?"}},
+		Input:        "Yes, summarize it.", Current: func() bool { return true },
+		Tool: &textTool{Name: "summarize_note", Description: "Summarize a note", Parameters: object{
 			"type": "object", "properties": object{"summary": object{"type": "string"}}, "required": []string{"summary"}, "additionalProperties": false,
 		}, Validate: func(raw json.RawMessage) bool {
 			var args object
-			return json.Unmarshal(raw, &args) == nil && len(args) == 1 && args["summary"] == "Panel froze"
+			return json.Unmarshal(raw, &args) == nil && len(args) == 1 && args["summary"] == "Blue desk"
 		}},
 	}
 }
 
-func reportCall() object {
-	return object{"type": "function_call", "id": "item", "call_id": "call1", "name": "report_problem", "arguments": `{"summary":"Panel froze"}`}
+func textToolCall() object {
+	return object{"type": "function_call", "id": "item", "call_id": "call1", "name": "summarize_note", "arguments": `{"summary":"Blue desk"}`}
 }
 func textAnswer() object {
 	return object{"type": "message", "id": "item", "role": "assistant", "content": []any{object{"type": "output_text", "text": "Understood."}}}
@@ -54,14 +54,14 @@ func checkTextContinuation(t *testing.T, input []any) {
 	t.Helper()
 	call := input[len(input)-2].(object)
 	result := input[len(input)-1].(object)
-	if call["type"] != "function_call" || call["name"] != "report_problem" || call["call_id"] != "call1" || result["type"] != "function_call_output" || result["call_id"] != "call1" || result["output"] != "accepted" {
+	if call["type"] != "function_call" || call["name"] != "summarize_note" || call["call_id"] != "call1" || result["type"] != "function_call_output" || result["call_id"] != "call1" || result["output"] != "accepted" {
 		t.Fatal("unmatched tool result")
 	}
 }
 
-func TestGrokReportProblem(t *testing.T) {
+func TestGrokTextTurn(t *testing.T) {
 	requests := 0
-	turn := feedbackTurn()
+	turn := sampleTextTurn()
 	s := grokTextFixture(func(r *http.Request) (*http.Response, error) {
 		requests++
 		var body object
@@ -73,20 +73,20 @@ func TestGrokReportProblem(t *testing.T) {
 		item := textAnswer()
 		switch requests {
 		case 1:
-			if len(input) != 2 || input[1].(object)["content"] != "The panel froze." {
+			if len(input) != 2 || input[1].(object)["content"] != "My desk is blue." {
 				t.Fatal("unexpected initial context")
 			}
 		case 2:
 			if len(input) != 4 || input[0].(object)["content"] != turn.Instructions || input[2].(object)["role"] != "assistant" || input[2].(object)["content"] != turn.Prior[1].Text || input[3].(object)["content"] != turn.Input {
 				t.Fatal("lost clarification")
 			}
-			item = reportCall()
+			item = textToolCall()
 		case 3:
 			checkTextContinuation(t, input)
 		default:
 			t.Fatal("unexpected extra inference")
 		}
-		if requests < 3 && (len(tools) != 1 || tools[0].(object)["name"] != "report_problem") || requests == 3 && len(tools) != 0 {
+		if requests < 3 && (len(tools) != 1 || tools[0].(object)["name"] != "summarize_note") || requests == 3 && len(tools) != 0 {
 			t.Fatal("unexpected tools")
 		}
 		raw, _ := json.Marshal(textTerminal(object{"type": "reasoning"}, item))
@@ -94,14 +94,14 @@ func TestGrokReportProblem(t *testing.T) {
 	})
 	initial := turn
 	initial.Prior = nil
-	initial.Input = "The panel froze."
+	initial.Input = "My desk is blue."
 	reply, err := s.runTextTurn(t.Context(), initial)
 	if err != nil || reply.Call != nil || reply.Text != "Understood." {
-		t.Fatal("complaint should receive plain text", err)
+		t.Fatal("initial note should receive plain text", err)
 	}
 	turn.Prior[1].Text = reply.Text
 	reply, err = s.runTextTurn(t.Context(), turn)
-	if err != nil || reply.Call == nil || reply.Call.ID != "call1" || reply.Call.Name != "report_problem" || string(reply.Call.Arguments) != reportCall()["arguments"] || requests != 2 {
+	if err != nil || reply.Call == nil || reply.Call.ID != "call1" || reply.Call.Name != "summarize_note" || string(reply.Call.Arguments) != textToolCall()["arguments"] || requests != 2 {
 		t.Fatal("expected proposal", err)
 	}
 	if _, err := reply.Continue(t.Context(), "other", "accepted"); err != errTextInvalid {
@@ -121,7 +121,7 @@ func TestOpenAITextTurn(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			f := newSetupFixture(t, setupFixtureOptions{})
 			s := &voiceService{config: serviceConfig{textModel: f.setup.openAIText}}
-			turn := feedbackTurn()
+			turn := sampleTextTurn()
 			done := make(chan error, 1)
 			var reply textReply
 			go func() {
@@ -176,7 +176,7 @@ func TestOpenAITextTurn(t *testing.T) {
 				send(object{"type": "response.output_item.added", "response_id": "response", "item": object{"id": "item"}})
 				item := textAnswer()
 				if (mode == "call" || mode == "wrong call" || mode == "wrong argument call") && i == 0 {
-					item = reportCall()
+					item = textToolCall()
 				}
 				if item["type"] == "function_call" {
 					callID := "call1"
@@ -228,42 +228,45 @@ func TestOpenAITextTurn(t *testing.T) {
 }
 
 func TestTextTurnRejectsInvalidResults(t *testing.T) {
-	turn := feedbackTurn()
-	for _, args := range []string{`{"summary":"wrong"}`, `{"summary":"bad","summary":"Panel froze"}`, `{"summary":"\uDC00"}`, "[]", "null", "{"} {
-		call := reportCall()
+	turn := sampleTextTurn()
+	for _, args := range []string{`{"summary":"wrong"}`, `{"summary":"bad","summary":"Blue desk"}`, `{"summary":"\uDC00"}`, "[]", "null", "{"} {
+		call := textToolCall()
 		call["arguments"] = args
 		if _, err := decodeTextReply(textTerminal(call), *turn.Tool); err == nil {
 			t.Fatal("invalid arguments")
 		}
 	}
-	for _, terminal := range []object{textTerminal(reportCall(), reportCall()), textTerminal(textAnswer(), reportCall()), textTerminal(), textTerminal(object{"type": "unknown"}), {"status": "failed", "id": "r", "output": []any{reportCall()}}} {
+	for _, terminal := range []object{textTerminal(textToolCall(), textToolCall()), textTerminal(textAnswer(), textToolCall()), textTerminal(), textTerminal(object{"type": "unknown"}), {"status": "failed", "id": "r", "output": []any{textToolCall()}}} {
 		if _, err := decodeTextReply(terminal, *turn.Tool); err == nil {
 			t.Fatal("ambiguous terminal")
 		}
 	}
-	if _, err := decodeTextReply(textTerminal(reportCall()), textTool{}); err == nil {
+	if _, err := decodeTextReply(textTerminal(textToolCall()), textTool{}); err == nil {
 		t.Fatal("unoffered tool")
 	}
 	turn.Tool.Name = "other"
-	if _, err := decodeTextReply(textTerminal(reportCall()), *turn.Tool); err == nil {
+	if _, err := decodeTextReply(textTerminal(textToolCall()), *turn.Tool); err == nil {
 		t.Fatal("wrong offer")
 	}
 }
 
 func TestTextTurnLifecycle(t *testing.T) {
-	turn := feedbackTurn()
+	turn := sampleTextTurn()
 	if _, err := new(voiceService).runTextTurn(t.Context(), turn); err != errTextUnavailable {
 		t.Fatal("missing provider")
 	}
-	for _, mode := range []string{"revoked", "late", "timeout", "failure", "oversize", "duplicate", "unbound", "invalid role"} {
+	for _, mode := range []string{"cancelled before start", "revoked", "late", "timeout", "failure", "oversize", "duplicate", "unbound", "invalid role"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			current := true
-			turn := feedbackTurn()
+			turn := sampleTextTurn()
 			turn.Current = func() bool { return current }
 			want := errTextInvalid
 			switch mode {
+			case "cancelled before start":
+				cancel()
+				want = context.Canceled
 			case "unbound":
 				current = false
 				want = errTextRevoked
@@ -285,7 +288,7 @@ func TestTextTurnLifecycle(t *testing.T) {
 			s := grokTextFixture(func(r *http.Request) (*http.Response, error) {
 				count++
 				switch mode {
-				case "unbound", "invalid role":
+				case "cancelled before start", "unbound", "invalid role":
 					t.Fatal("ineligible input sent")
 				case "late":
 					cancel()
@@ -300,7 +303,7 @@ func TestTextTurnLifecycle(t *testing.T) {
 				case "duplicate":
 					return peerResponse(200, `{"status":"failed","status":"completed"}`), nil
 				}
-				raw, _ := json.Marshal(textTerminal(reportCall()))
+				raw, _ := json.Marshal(textTerminal(textToolCall()))
 				return peerResponse(200, string(raw)), nil
 			})
 			reply, err := s.runTextTurn(ctx, turn)
@@ -317,12 +320,12 @@ func TestTextContinuationRequiresOriginalAuthority(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			current := true
-			turn := feedbackTurn()
+			turn := sampleTextTurn()
 			turn.Current = func() bool { return current }
 			requests := 0
 			s := grokTextFixture(func(*http.Request) (*http.Response, error) {
 				requests++
-				raw, _ := json.Marshal(textTerminal(reportCall()))
+				raw, _ := json.Marshal(textTerminal(textToolCall()))
 				return peerResponse(200, string(raw)), nil
 			})
 			proposal, err := s.runTextTurn(ctx, turn)
@@ -349,7 +352,7 @@ func TestTextContinuationRequiresOriginalAuthority(t *testing.T) {
 func TestOpenAITextTurnRevokedDuringUpgrade(t *testing.T) {
 	var revoked atomic.Bool
 	f := newSetupFixture(t, setupFixtureOptions{lateUpgrade: func(*http.Response) { revoked.Store(true) }})
-	turn := feedbackTurn()
+	turn := sampleTextTurn()
 	turn.Current = func() bool { return !revoked.Load() }
 	s := &voiceService{config: serviceConfig{textModel: f.setup.openAIText}}
 	done := make(chan error, 1)

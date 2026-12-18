@@ -105,8 +105,8 @@ func TestMemoryGitDispatch(t *testing.T) {
 	g := newGitRequests(t)
 	s.registry = &Registry{StartGit: g.start}
 	const ref = "HEAD:refs/heads/main"
-	args := []string{"push", "--porcelain", "origin", ref}
-	dispatch := &memoryPush{feedbackRefspec: ref, start: func(func() error) error { return errMemory }}
+	args := []string{"push", "origin", ref}
+	dispatch := &memoryPush{start: func(func() error) error { return errMemory }}
 	push := func(want error) {
 		t.Helper()
 		if _, err := s.runMemoryGit(t.Context(), 1024, s.Root, "", nil, nil, dispatch, args...); err != want {
@@ -115,10 +115,10 @@ func TestMemoryGitDispatch(t *testing.T) {
 	}
 	push(errMemory) // A rejected grant must never start the command.
 	dispatch.start = func(start func() error) error { return start() }
-	g.Expect(s.Root, 1, "!\t"+ref+"\t[remote rejected] (hook failed)\n", args...).Result.ExitCode = 1
+	g.Expect(s.Root, 1, "", args...).Result.ExitCode = 1
 	push(errMemory)
-	g.Expect(s.Root, 1, "!\tother\t[rejected]\n", args...).Result.WaitErr = io.ErrUnexpectedEOF
-	push(errPushUnknown)
+	g.Expect(s.Root, 1, "", args...).Result.WaitErr = io.ErrUnexpectedEOF
+	push(errMemory)
 	index := filepath.Join(t.TempDir(), "index")
 	r := g.Expect(s.Root, 1, "blob\n", "hash-object", "-w", "--stdin")
 	r.Input, r.Index = "exact body\n", index

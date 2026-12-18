@@ -13,7 +13,6 @@ export function FrontendShell({
   observation,
   runtimeTools,
   unavailableSettings,
-  feedback,
   initialView,
   onViewChange,
 }: {
@@ -22,19 +21,15 @@ export function FrontendShell({
   observation?: ReactNode;
   runtimeTools?: (visible: boolean) => ReactNode;
   unavailableSettings?: ReactNode;
-  feedback?: ReactNode;
   initialView?: FrontendView;
   onViewChange?: (view: FrontendView) => Promise<void>;
 }) {
-  const [page, setPage] = useState<
-    "observation" | "native" | "runtime" | "feedback"
-  >(
+  const [page, setPage] = useState<"observation" | "native" | "runtime">(
     runtimeTools
       ? "runtime"
       : (initialView ??
           (native.kind === "configured" ? "native" : "observation")),
   );
-  const [openedFeedback, setOpenedFeedback] = useState(false);
   const [nativeSelected, setNativeSelected] = useState(page === "native");
   const [preferenceError, setPreferenceError] = useState<string | null>(null);
   function showView(view: FrontendView) {
@@ -72,24 +67,7 @@ export function FrontendShell({
             Runtime tools
           </button>
         )}
-        {feedback && (
-          <button
-            type="button"
-            aria-current={page === "feedback" ? "page" : undefined}
-            onClick={() => {
-              setOpenedFeedback(true);
-              setPage("feedback");
-            }}
-          >
-            Report a problem
-          </button>
-        )}
       </nav>
-      {openedFeedback && (
-        <div className="frontend-surface" hidden={page !== "feedback"}>
-          {feedback}
-        </div>
-      )}
       {preferenceError && <p role="alert">{preferenceError}</p>}
       {page === "observation" && (
         <main className="frontend-observation">

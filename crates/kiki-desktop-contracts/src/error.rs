@@ -91,7 +91,4 @@ pub enum DesktopErrorCode {
     DeploymentConfig,
     ClientUnavailable,
     CommandUnavailable,
-    FeedbackInvalid,
-    FeedbackConflict,
-    FeedbackStorage,
 }

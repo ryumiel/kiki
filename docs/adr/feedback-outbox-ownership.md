@@ -1,67 +1,35 @@
-# Feedback Outbox ownership
+# Ownership of problem reports
 
 ## Context
 
-A user can start a conversation in Frontend, switch playback to Integration
-and look for a report on another device. If the save reply is lost during
-that handoff, the user needs to know where to check before asking again.
-A conversation or a playback device can disappear while the report is
-still useful.
+A user can ask Rio to record a problem on one device and switch playback
+to another before the reply arrives. The user needs one place to find,
+correct and synchronize that observation.
 
 ## Decision
 
-Each request has one owner, selected by its input route at admission.
-After the [conversation switch](../specs/feedback.md#recording-transition),
-explicit conversational reports become ordinary Primary memories. Rio's Memory
-publisher handles retries, and Primary governs recall, edits and automatic
-maintenance. A complaint alone grants no permission to record it.
-
-After the switch, the Outbox accepts new reports only through the
-dedicated form. Removing the dedicated feature ends that route.
-Explicit pairing grants shared Outbox access, including to directly
-paired modules. Users decide what to share externally. Neither a handoff
-nor a failed save changes the owner.
+[Primary Memory](external-markdown-memory-authority.md) owns the record
+across devices and Activities. The [recording rules](../specs/feedback.md)
+govern consent. Only the Memory publisher confirms the local write.
+Pairing grants no separate report access or publication authority.
 
 ## Rationale
 
-Keeping each original with its receipt gives every connected client the
-same answer about a save, even after the submitting app exits. Rio can
-resolve a retry without asking a model to reconstruct the report. Binding
-access to the paired installation keeps that answer available across media
-handoffs and gives the host one place to revoke access.
-
-Users who ask Rio to remember a problem need to find and correct it later.
-[Primary](external-markdown-memory-authority.md) supports that work and
-keeps the original observation in Git history. A separate form still
-needs a receipt that a paired client can check without a model.
+One repository gives recall, correction and recovery the same history.
+A device change cannot transfer ownership of an in-flight save. Developers
+can inspect an authorized clone without a second reporting service.
 
 ## Rejected alternatives
 
-- **Keep an Outbox copy for recovery.** Two originals would leave a
-  correction in Primary invisible to a client reading the other copy.
-
-- **Write back to the originating app.** Saving near the input works for
-  one device but leaves other clients dependent on that app for recovery.
-- **Keep offline capture and synchronize later.** A disconnected client
-  could record a report immediately, but a pending copy and an uncertain
-  Rio save would leave two places to check. Switching hosts would also
-  require a new decision about where that private copy may go.
-- **Forward reports automatically.** Routing directly to an agent or issue
-  tracker would disclose the observation before the user could inspect
-  the original and choose a recipient.
+- **Keep a separate Outbox.** A second original can diverge from the
+  corrected observation and needs independent permissions and recovery.
+- **Provide a model-free form.** A second admission path would need its
+  own consent, storage and failure rules.
+- **Write on the playback device.** Switching devices would split the
+  history and leave recovery dependent on the original client.
 
 ## Consequences
 
-The conversation switch covers General and shared DCS voice and
-model-mediated panel text.
-Form removal is pending. The following access rules apply to the
-remaining Outbox routes and earlier originals.
-
-The shared Outbox requires a connection to the selected Rio. A paired
-module can see earlier reports, so users must understand that access when
-they pair it. Pairing does not grant general file access.
-
-Rio serves the [negotiated exchange](../ipc/rio-voice-v3.md#feedback-outbox).
-Both desktop apps use the [connected Feedback workflow](../specs/feedback.md#shared-outbox).
-They leave [existing files](../getting-started.md#locate-offline-feedback)
-in place without importing or deleting them.
+Recording requires a model and a writable Primary. A failed save has no
+fallback destination. Existing private archives stay outside Memory lookup
+and maintenance. External sharing requires a separate user decision.
