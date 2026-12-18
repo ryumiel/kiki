@@ -3,6 +3,7 @@ package rioapp
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net"
 	"os"
@@ -14,14 +15,16 @@ import (
 
 func serve(ctx context.Context, ln net.Listener, provider voice.Provider) error {
 	defer provider.Close()
+	// A managed listener may already have LAN workers. Until Run takes
+	// ownership, startup failures must retire them here.
 	transport, err := provider.Transport(ctx, ln)
 	if err != nil {
-		return err
+		return errors.Join(err, ln.Close())
 	}
 	if policy, enabled := transport.MemoryPolicy(); enabled {
 		registry, err := memory.Open(ctx, os.Getenv("KIKI_RIO_MEMORY_SOURCES"), policy)
 		if err != nil {
-			return err
+			return errors.Join(err, ln.Close())
 		}
 		if registry != nil && len(registry.Overlaps) > 0 {
 			log.Printf("warning: memory sources share material %v", registry.Overlaps)
@@ -58,7 +61,7 @@ func ServeManagedGrok(ctx context.Context, ln net.Listener, key string, lifecycl
 func ServeSupervisedRelayGrok(ctx context.Context, ln net.Listener, key string, diagnostics bool) error {
 	provider, err := voice.SupervisedRelayGrok(key, diagnostics)
 	if err != nil {
-		return err
+		return errors.Join(err, ln.Close())
 	}
 	return serve(ctx, ln, provider)
 }

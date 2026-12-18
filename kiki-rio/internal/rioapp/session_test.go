@@ -3,11 +3,13 @@ package rioapp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"testing"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
@@ -61,6 +63,41 @@ func TestSupervisedRelayReconnectAndRetirement(t *testing.T) {
 				}
 			case <-time.After(4 * time.Second):
 				t.Fatal("launcher EOF did not retire the session")
+			}
+		})
+	}
+}
+
+// Like the managed LAN listener, Close retires work started before Accept.
+type startupListener struct {
+	net.Listener
+	stop, done chan struct{}
+	closeErr   error
+}
+
+func (l *startupListener) Close() error {
+	close(l.stop)
+	<-l.done
+	return l.closeErr
+}
+
+func TestManagedStartupFailureRetiresListener(t *testing.T) {
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", t.TempDir())
+	for name, serve := range map[string]func(context.Context, net.Listener, string, voice.Lifecycle) error{
+		"openai": ServeManagedOpenAI, "grok": ServeManagedGrok,
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := &startupListener{stop: make(chan struct{}), done: make(chan struct{}), closeErr: errors.New("listener cleanup")}
+			go func() { <-l.stop; close(l.done) }()
+			err := serve(t.Context(), l, "", voice.Lifecycle{})
+			select {
+			case <-l.done:
+			default:
+				l.Close()
+				t.Fatal("startup returned before listener retirement")
+			}
+			if !errors.Is(err, sources.ErrInvalid) || !errors.Is(err, l.closeErr) {
+				t.Fatalf("lost startup or cleanup cause: %v", err)
 			}
 		})
 	}
