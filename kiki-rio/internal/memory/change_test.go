@@ -265,6 +265,9 @@ func TestExplicitMemorySyncDirection(t *testing.T) {
 	done = g.fetchOnly(r, dest, local, base, base)
 	g.Expect(root, 1, "", "merge-base", "--is-ancestor", local, base).Result.ExitCode = 1
 	g.Expect(root, 1, "", "merge-base", "--is-ancestor", base, local)
+	g.Tip(root, "main", local, 1)
+	g.Clean(root, 1)
+	g.Origin(root, dest, 1)
 	requestSync(t, r, "pull", "local_ahead")
 	done()
 	g.push(r, "sync", dest, local, local, base)

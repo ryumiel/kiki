@@ -3,7 +3,9 @@ package voice
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
@@ -57,38 +59,68 @@ func TestExplicitMemorySyncRestrictedSecondary(t *testing.T) {
 			t.Fatal(action, got)
 		}
 	}
+	if r.Sources[0].Baseline() != memoryGit(t, s.Root, "rev-parse", "main") {
+		t.Fatal("local tip not adopted")
+	}
+	checkedSearch(t, r.Lookup("training"), "local", 1)
 	if memoryGit(t, remote, "rev-parse", "main") != next {
 		t.Fatal("read only source pushed")
 	}
 }
 
 func TestExplicitMemorySyncChangedWorktree(t *testing.T) {
-	a, _, _ := syncStation(t, "moved")
-	b, _, next := syncStation(t, "normal")
-	b.Kind, b.Permission = "primary", "read_write"
-	off := stationFiles(t, "off", "disabled")
-	off.Disabled = true
-	r := memoryFixture(t, a, b, off)
-	before := memoryGit(t, a.Root, "rev-parse", "HEAD")
-	other := t.TempDir()
-	original, err := os.ReadFile(filepath.Join(a.Root, "guide.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	memoryWrite(t, filepath.Join(other, "guide.md"), string(original))
-	memoryGit(t, a.Root, "config", "core.worktree", other)
-	result := syncMemory(t.Context(), r, `{"action":"pull"}`)
-	got := result["results"].(map[string]string)
-	if len(got) != 2 || got[a.ID] != "checkout_blocked" || got[b.ID] != "pulled" {
-		t.Fatal(result)
-	}
-	for _, root := range []string{a.Root, other} {
-		if data, err := os.ReadFile(filepath.Join(root, "guide.md")); err != nil || string(data) != string(original) {
-			t.Fatalf("changed %s: %v", root, err)
-		}
-	}
-	if memoryGit(t, a.Root, "rev-parse", "main") != before || memoryGit(t, b.Root, "rev-parse", "main") != next {
-		t.Fatal("wrong branch moved")
+	for _, when := range []string{"before", "during"} {
+		t.Run(when, func(t *testing.T) {
+			a, _, _ := syncStation(t, "moved")
+			b, _, next := syncStation(t, "normal")
+			b.Kind, b.Permission = "primary", "read_write"
+			off := stationFiles(t, "off", "disabled")
+			off.Disabled = true
+			r := memoryFixture(t, a, b, off)
+			before := memoryGit(t, a.Root, "rev-parse", "HEAD")
+			other := t.TempDir()
+			original, err := os.ReadFile(filepath.Join(a.Root, "guide.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			memoryWrite(t, filepath.Join(other, "guide.md"), string(original))
+			changed := false
+			change := func() { memoryGit(t, a.Root, "config", "core.worktree", other); changed = true }
+			if when == "before" {
+				change()
+			} else {
+				// Complete an ordinary configuration change after the in-lock status check,
+				// while Git is resolving the origin before the final fast-forward.
+				checks := 0
+				r.StartGit = func(cmd *exec.Cmd) (func() memory.GitResult, error) {
+					if cmd.Args[5] == r.Sources[0].Root {
+						if slices.Contains(cmd.Args, "--show-toplevel") {
+							checks++
+						}
+						if checks >= 2 && !changed && slices.Contains(cmd.Args, "get-url") {
+							change()
+						}
+					}
+					return func() memory.GitResult {
+						out, err := cmd.Output()
+						return memory.GitResult{Output: out, WaitErr: err, ExitCode: cmd.ProcessState.ExitCode()}
+					}, nil
+				}
+			}
+			result := syncMemory(t.Context(), r, `{"action":"pull"}`)
+			got := result["results"].(map[string]string)
+			if !changed || len(got) != 2 || got[a.ID] != "checkout_blocked" || got[b.ID] != "pulled" {
+				t.Fatal(result)
+			}
+			for _, root := range []string{a.Root, other} {
+				if data, err := os.ReadFile(filepath.Join(root, "guide.md")); err != nil || string(data) != string(original) {
+					t.Fatalf("changed %s: %v", root, err)
+				}
+			}
+			if memoryGit(t, a.Root, "rev-parse", "main") != before || memoryGit(t, b.Root, "rev-parse", "main") != next {
+				t.Fatal("wrong branch moved")
+			}
+		})
 	}
 }
 

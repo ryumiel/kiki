@@ -39,7 +39,15 @@ func (r *Registry) Sync(ctx context.Context, action, id string) map[string]strin
 			continue
 		}
 		if generation, ok := s.recoveryGeneration(); ok {
-			results[s.ID] = s.synchronize(ctx, action, "", generation)
+			// Only the caller can cancel the whole request. A stalled origin
+			// consumes its own operation budget and leaves later sources live.
+			work, cancel := context.WithTimeout(ctx, operationTimeout)
+			status := s.synchronize(work, action, "", generation)
+			if work.Err() == context.DeadlineExceeded {
+				status = "sync_failed"
+			}
+			cancel()
+			results[s.ID] = status
 		}
 	}
 	return results

@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 	"github.com/ryumiel/kiki/kiki-rio/internal/testgit"
@@ -357,11 +359,44 @@ func (g *gitRequests) fastForward(r *Registry, action, dest, base, head string) 
 	g.Clean(root, 2)
 	g.Origin(root, dest, 2)
 	g.Tip(root, "main", base, 3)
-	g.Expect(root, 1, "", "-c", "merge.autoStash=false", "-c", "core.hooksPath="+os.DevNull, "-c", "branch.main.mergeOptions=", "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", "--quiet", head)
+	g.Expect(root, 1, root+"\n", "rev-parse", "--show-toplevel")
+	g.Expect(root, 1, "", "--work-tree="+root, "-c", "merge.autoStash=false", "-c", "core.hooksPath="+os.DevNull, "-c", "branch.main.mergeOptions=", "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", "--quiet", head)
 	g.Tip(root, "main", head, 2)
 	requestSync(g.t, r, action, "pulled")
 	done()
 	if pin := r.Sources[0].baseline.Load(); pin == nil || pin.commit != head {
 		g.t.Fatal("fast-forward did not adopt the fetched tip")
 	}
+}
+
+func TestExplicitMemorySyncSlowOrigin(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newGitRequests(t)
+		a, b := stationFiles(t, "slow", "one"), stationFiles(t, "offline", "two")
+		gitDirectory(t, a)
+		gitDirectory(t, b)
+		base := strings.Repeat("a", 40)
+		r := g.openSources(memoryConfig(t, a, b), map[string]string{a.ID: base, b.ID: base})
+		const dest = "https://example.invalid/slow"
+		for _, s := range r.Sources {
+			g.Tip(s.Root, "main", base, 2)
+			g.Clean(s.Root, 1)
+		}
+		g.Origin(a.Root, dest, 2)
+		g.Expect(b.Root, 1, "", "remote", "get-url", "--all", "origin").Result.ExitCode = 2
+		done := g.transfers(r.Sources[0], listOrigin(dest, base))
+		start := r.StartGit
+		r.StartGit = func(cmd *exec.Cmd) (func() GitResult, error) {
+			finish, err := start(cmd)
+			if cmd.Args[6] == "ls-remote" {
+				time.Sleep(operationTimeout + time.Second)
+			}
+			return finish, err
+		}
+		results := r.Sync(t.Context(), "sync", "")
+		done()
+		if results[a.ID] != "sync_failed" || results[b.ID] != "local_only" {
+			t.Fatal(results)
+		}
+	})
 }

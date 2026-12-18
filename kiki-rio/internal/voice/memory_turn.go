@@ -467,6 +467,10 @@ func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 		return
 	}
 	if call.Name == "memory_sync" {
+		// Each source has its own Git timeout. Resume the provider response
+		// timer when results arrive. Operation cancellation remains live.
+		g.stop()
+		g.deadline = nil
 		s.maintenance.stop()
 	}
 	if call.Name == "memory_change" {
@@ -489,8 +493,12 @@ func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 		}
 		var result object
 		if call.Name == "memory_change" || call.Name == "memory_sync" {
-			work, cancel := context.WithTimeout(ctx, generationTimeout)
-			defer cancel()
+			work := ctx
+			if call.Name == "memory_change" {
+				var cancel context.CancelFunc
+				work, cancel = context.WithTimeout(ctx, generationTimeout)
+				defer cancel()
+			}
 			if request := s.config.memoryRequest; request != nil {
 				result = request(t.change, work, call.Name, call.Arguments)
 			} else if call.Name == "memory_sync" {
@@ -532,6 +540,9 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 		return
 	}
 
+	if e.call.Name == "memory_sync" {
+		g.deadline, g.stop = s.deadline(generationTimeout)
+	}
 	t.trackEdit(e.call.Name, e.result)
 	if observe := s.config.observeMemoryResult; observe != nil {
 		status, _ := e.result["status"].(string)

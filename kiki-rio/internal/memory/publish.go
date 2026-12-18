@@ -447,15 +447,19 @@ func (s *Source) checkoutIssue(ctx context.Context, base string) string {
 	if !s.syncBound() || ctx.Err() != nil {
 		return "checkout_blocked"
 	}
-	top, topErr := s.git(ctx, 32768, "rev-parse", "--show-toplevel")
-	if topErr != nil || err != nil || tip != base {
-		return "checkout_blocked"
-	}
-	actual, err := os.Stat(strings.TrimRight(string(top), "\r\n"))
-	if err != nil || !os.SameFile(actual, s.identity) {
+	if !s.registeredWorktree(ctx) || err != nil || tip != base {
 		return "checkout_blocked"
 	}
 	return ""
+}
+
+func (s *Source) registeredWorktree(ctx context.Context) bool {
+	top, err := s.git(ctx, 32768, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return false
+	}
+	actual, err := os.Stat(strings.TrimRight(string(top), "\r\n"))
+	return err == nil && os.SameFile(actual, s.identity)
 }
 
 // Both a prepared single-parent commit and a fetched descendant use Git's
@@ -463,10 +467,10 @@ func (s *Source) checkoutIssue(ctx context.Context, base string) string {
 func (s *Source) advance(ctx context.Context, base, oid string, check func() bool) bool {
 	s.primary.observe("dispatch")
 	if s.registry.Commit(ctx, func() error {
-		if !s.cleanCheckout(ctx, base) || !check() {
+		if !s.cleanCheckout(ctx, base) || !check() || !s.registeredWorktree(ctx) {
 			return errMemory
 		}
-		_, err := s.git(ctx, 4096, "-c", "merge.autoStash=false", "-c", "core.hooksPath="+os.DevNull, "-c", "branch."+s.Branch+".mergeOptions=", "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", "--quiet", oid)
+		_, err := s.git(ctx, 4096, "--work-tree="+s.Root, "-c", "merge.autoStash=false", "-c", "core.hooksPath="+os.DevNull, "-c", "branch."+s.Branch+".mergeOptions=", "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", "--quiet", oid)
 		return err
 	}) != nil {
 		return false
@@ -596,7 +600,7 @@ func (s *Source) synchronize(ctx context.Context, action, saved, generation stri
 		}
 	}
 	head, err := c.remote(ctx, s, dest)
-	if err != nil {
+	if err != nil || ctx.Err() != nil {
 		return "sync_failed"
 	}
 	finish := func(commit, result string) string {
@@ -639,7 +643,7 @@ func (s *Source) synchronize(ctx context.Context, action, saved, generation stri
 		return "diverged"
 	}
 	if action == "pull" || !s.writable(false) {
-		return "local_ahead"
+		return finish(base, "local_ahead")
 	}
 	if _, err := c.transport(ctx, s, dest, 2048, "push", "--no-follow-tags", "--recurse-submodules=no", "--", dest, base+":"+ref); err != nil {
 		return "sync_failed"

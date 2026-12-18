@@ -243,6 +243,7 @@ func TestMemoryEditIntentBoundary(t *testing.T) {
 }
 
 func TestExplicitMemorySyncRealtime(t *testing.T) {
+	testChangeRealtime(t, `{"action":"sync"}`, "per_source")
 	testChangeRealtime(t, `{"action":"push"}`, "pushed")
 }
 
@@ -263,6 +264,12 @@ func expectMemoryRequest(t *testing.T, c *serviceConfig, r *memory.Registry, req
 			return object{"status": memory.Held}
 		}
 		reply := object{"status": want}
+		if want == "per_source" {
+			if _, shared := ctx.Deadline(); shared {
+				t.Error("sources still share the provider deadline")
+			}
+			reply["results"] = object{"slow": "sync_failed", "offline": "local_only"}
+		}
 		if expected == recordFeedback {
 			reply["sync_status"] = "pushed"
 			if want == memory.Held {
@@ -278,7 +285,7 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 	deviceTime := !dcs && (args == recordFeedback || blockedEdit)
 	// For edits of a live citation, exercise lookup, delivery and publication
 	// against exact command responses. ExplicitMemoryPrune checks the checkout.
-	controlled := args == recordFeedback || args == addNote || args == correctNote || args == forgetNote || dcs && want == "pushed"
+	controlled := want == "per_source" || args == recordFeedback || args == addNote || args == correctNote || args == forgetNote || dcs && want == "pushed"
 	var r *memory.Registry
 	lookup := args == "correct" || args == "forget"
 	var g *gitRequests
@@ -302,7 +309,7 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 		t.Fatal("unexpected realtime scenario")
 	}
 	toolName := "memory_change"
-	if want == "pushed" {
+	if want == "pushed" || want == "per_source" {
 		toolName = "memory_sync"
 	}
 	var requests atomic.Int32
@@ -463,6 +470,12 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 		return
 	}
 	item := f.wsCommand("conversation.item.create")["item"].(object)
+	if want == "per_source" {
+		var result struct{ Results map[string]string }
+		if json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result.Results["slow"] != "sync_failed" || result.Results["offline"] != "local_only" {
+			t.Fatal(item)
+		}
+	}
 	if !strings.Contains(item["output"].(string), want) {
 		t.Fatal(item)
 	}

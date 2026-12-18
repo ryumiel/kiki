@@ -416,8 +416,11 @@ checks the pinned tip and stages approved edits through the same local
 publisher as explicit changes. See the [Supporting Task rules](../specs/rio-memory-sources.md#supporting-tasks).
 The [publisher](../../kiki-rio/internal/memory/publish.go) serializes
 local commits and restart recovery with Primary withdrawal. Neither operation
-contacts a remote. An explicit transfer uses the same writable Primary checks
-whether requested independently or with a save. Only the worker that created
+contacts a remote. For a standalone request, [Memory](../../kiki-rio/internal/memory/sync.go)
+checks each selected registration independently of Activity lookup.
+Read-only sources can receive fast-forwards. Each source has its own Git
+timeout. Voice resumes its response timer when the results arrive.
+A save requires a writable Primary. Only the worker that created
 the commit can initiate the requested follow-up sync. Recovery never repeats a transfer.
 Startup recovery and registry reload currently use local state.
 [Issue #1264](https://github.com/ryumiel/kiki/issues/1264) tracks the
