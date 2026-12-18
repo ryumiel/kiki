@@ -312,9 +312,10 @@ Use unique IDs of 1–64 letters, digits, underscores or hyphens. Omit
 omit it for General or supply an Activity ID to restrict access to that
 selection. Supply a short local branch name for each source. For a checkout, install Git with
 `--no-lazy-fetch` support on the host path. Rio requires that option to
-keep object reads local. Use an object store without symbolic links or Git
-alternates. Local clones may hard-link Git object files. Rio reads committed
-Markdown anywhere under the registered root,
+keep object reads local. Local clones can share Git objects through hard
+links or alternates, even across Primary and Secondary. Keep borrowed
+objects available to Git. If a read fails, other sources remain usable.
+Rio reads committed Markdown anywhere under the registered root,
 including subfolders. It ignores uncommitted edits and rejects `prefix`.
 Use a unique ID for each registration and at most one Primary. Rio warns
 once at startup about shared material, including nested roots and aliases.

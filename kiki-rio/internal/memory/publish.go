@@ -317,7 +317,7 @@ func (c *memoryCandidate) authorizedCheckout(ctx context.Context, s *Source) boo
 	if c.Withdrawal != nil && !s.unblocked() {
 		w, e := s.pending()
 		gen, ok := s.storeGeneration()
-		return e == nil && w == *c.Withdrawal && ok && gen == c.Generation && s.writeBound() && !insideFeedback(s.Root) && memoryObjectStore(ctx, filepath.Join(s.common, "objects"))
+		return e == nil && w == *c.Withdrawal && ok && gen == c.Generation && s.writeBound() && !insideFeedback(s.Root)
 	}
 	return j.live(ctx)
 }
@@ -713,7 +713,7 @@ func (c *memoryCandidate) transport(ctx context.Context, s *Source, dest string,
 			args = append([]string{"push", receiver}, args[1:]...)
 		}
 		s.primary.observe("dispatch")
-		if !s.writeBound() || !memoryObjectStore(ctx, filepath.Join(s.common, "objects")) {
+		if !s.writeBound() || ctx.Err() != nil {
 			return nil, errMemory
 		}
 		dispatch = &memoryPush{}

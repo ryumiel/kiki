@@ -360,26 +360,6 @@ func TestMemoryPrimary(t *testing.T) {
 	}
 }
 
-func TestMemoryPrimaryObjectStore(t *testing.T) {
-	g := newGitRequests(t)
-	p := stationFiles(t, "primary", "reserved")
-	p.Kind = "primary"
-	secondary := stationFiles(t, "secondary", "reserved")
-	gitDirectory(t, p)
-	gitDirectory(t, secondary)
-	common := filepath.Join(secondary.Root, ".git")
-	info := filepath.Join(common, "objects", "info")
-	if err := os.MkdirAll(info, 0700); err != nil {
-		t.Fatal(err)
-	}
-	memoryWrite(t, filepath.Join(info, "alternates"), filepath.ToSlash(filepath.Join(p.Root, ".git", "objects"))+"\n")
-	g.Bind(p.Root, "main")
-	g.Expect(secondary.Root, 1, common+"\n"+common+"\n", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
-	if _, err := loadMemory(g.context(), memoryConfig(t, p, secondary)); err == nil {
-		t.Fatal("shared Primary object store admitted")
-	}
-}
-
 func TestMemoryVerificationBudget(t *testing.T) {
 	ref := maintenancePin(t)
 	s := ref.source
@@ -414,10 +394,10 @@ func TestMemoryQueuedPartial(t *testing.T) {
 }
 
 func TestMemoryLocalCloneObjects(t *testing.T) {
-	// A local clone can hard-link immutable Git objects without borrowing
-	// another checkout's refs or redirecting repository access.
-	root := gitCheckoutPath(t, t.TempDir())
-	pack := filepath.Join(root, "pack")
+	g := newGitRequests(t)
+	src := stationFiles(t, "blue", "blue bench")
+	gitDirectory(t, src)
+	pack := filepath.Join(src.Root, ".git", "objects", "pack")
 	if err := os.Mkdir(pack, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -426,27 +406,12 @@ func TestMemoryLocalCloneObjects(t *testing.T) {
 	if err := os.Link(original, filepath.Join(pack, "local.pack")); err != nil {
 		t.Fatal(err)
 	}
-	if !memoryObjectStore(t.Context(), root) {
-		t.Fatal("rejected a local clone with hard-linked objects")
-	}
-}
-
-func TestMemoryLinkedObject(t *testing.T) {
-	g := newGitRequests(t)
-	source := stationFiles(t, "blue", "blue bench")
-	gitDirectory(t, source)
-	registered := g.openSources(memoryConfig(t, source), map[string]string{source.ID: strings.Repeat("a", 40)}).Sources[0]
-	// A redirected pack directory can route future writes outside the store.
-	dir := filepath.Join(source.Root, ".git")
-	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "objects", "pack")); err != nil {
-		t.Skipf("directory links unavailable: %v", err)
-	}
-	g.Expect(source.Root, 2, dir+"\n"+dir+"\n", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
-	if _, err := registered.revision(t.Context()); err == nil {
-		t.Fatal("accepted linked object after registration")
-	}
-	if _, err := loadMemory(g.context(), memoryConfig(t, source)); err == nil {
-		t.Fatal("accepted linked object on registration")
+	pin := strings.Repeat("a", 40)
+	r := g.openSources(memoryConfig(t, src), map[string]string{src.ID: pin})
+	g.Repository(src.Root, 1)
+	g.Tip(src.Root, src.Branch, pin, 1)
+	if got, err := r.Sources[0].revision(t.Context()); err != nil || got != pin {
+		t.Fatal(got, err)
 	}
 }
 

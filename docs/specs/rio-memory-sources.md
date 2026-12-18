@@ -11,8 +11,11 @@ covers registration and adjustable budgets.
 Rio Memory trusts the local environment and Git repositories managed by
 the operator. It provides no defense against malicious changes to repositories
 or the filesystem by another program with the same OS user privileges.
-Git owns object integrity. Rio does not independently verify Git internals
-or attempt to defeat deliberately timed changes by such programs.
+Git manages object storage, sharing and integrity. Local clones may share
+objects through hard links or alternates, including between Primary and
+Secondary. Each registration still limits access to documents in its
+pinned branch commit under its own grants. If Git cannot read a required
+object, the affected source fails and other available sources remain usable.
 
 Rio still checks the registered checkout and branch, read and write grants,
 revocation and the approved transfer destination. Concurrent edits, branch
