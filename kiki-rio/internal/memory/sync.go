@@ -120,6 +120,11 @@ func (s *Source) withCheckout(ctx context.Context, base string, check func() boo
 		if err := s.checkCheckout(ctx, base); err != nil {
 			return err
 		}
+		// Status can take time, and the registered tip alone cannot
+		// distinguish a switch to another branch at the same commit.
+		if issue := s.branchIssue(ctx); issue != "" {
+			return syncBlock(issue)
+		}
 		if ctx.Err() != nil || !s.Active() {
 			return syncBlock(Held)
 		}

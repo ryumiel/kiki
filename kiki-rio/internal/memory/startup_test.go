@@ -110,6 +110,28 @@ func TestMemoryStartupKeepsLocalBranch(t *testing.T) {
 	}
 }
 
+func TestMemoryStartupBranchSwitch(t *testing.T) {
+	g := newGitRequests(t)
+	base, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	r := g.primary(base)
+	s := r.Sources[0]
+	const dest = "https://example.invalid/notes"
+	g.Tip(s.Root, "main", base, 2)
+	g.Clean(s.Root, 2)
+	g.Origin(s.Root, dest, 3)
+	g.Expect(s.Root, 1, "", "merge-base", "--is-ancestor", base, head)
+	// Both earlier checks saw main. The registered ref is unchanged,
+	// but the operator switched branches during the final status check.
+	g.Expect(s.Root, 1, "refs/heads/other\n", "symbolic-ref", "--quiet", "HEAD")
+	done := g.transfers(s, listOrigin(dest, head), fetchOrigin(dest, head))
+	got := r.checkRemotes(t.Context(), (*Source).syncRegistration)
+	done()
+	// The recorder admits no branch-changing command.
+	if got[s.ID] != "branch_mismatch" || s.Baseline() != base {
+		t.Fatal(got, s.Baseline())
+	}
+}
+
 func TestMemoryStartupBeforeAdvance(t *testing.T) {
 	for _, trial := range []string{"expired", "revoked", "shutdown"} {
 		t.Run(trial, func(t *testing.T) {
@@ -243,6 +265,38 @@ func TestMemoryStartupDeadline(t *testing.T) {
 	}
 }
 
+func TestMemoryStartupDelayedAdoption(t *testing.T) {
+	base, head := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for _, delay := range []time.Duration{time.Second, 6 * time.Second} {
+		t.Run(delay.String(), func(t *testing.T) {
+			g := newGitRequests(t)
+			s := stationFiles(t, "guide", "original")
+			gitDirectory(t, s)
+			r := g.openSources(memoryConfig(t, s), map[string]string{s.ID: base})
+			code, pin, text := "pulled", head, "updated"
+			if delay > 5*time.Second {
+				code, pin, text = "timeout", base, "original"
+			}
+			synctest.Test(t, func(t *testing.T) {
+				finished := make(chan string, 1)
+				got := r.checkRemotes(t.Context(), func(worker *Source, ctx context.Context, action string) string {
+					// The final live check passed, but local pin preparation
+					// can finish after the collector has stopped waiting.
+					time.Sleep(delay)
+					result := worker.finishSync(head, "pulled")
+					finished <- result
+					return result
+				})
+				if <-finished != "pulled" || got[s.ID] != code || r.Sources[0].Baseline() != pin {
+					t.Fatal(got, r.Sources[0].Baseline())
+				}
+			})
+			g.search(s.Root, pin, true, gitDocument{"guide.md", strings.Repeat("1", 40), text})
+			primarySearch(t, r, text, 1)
+		})
+	}
+}
+
 func TestMemoryStartupConcurrentPublication(t *testing.T) {
 	g := newGitRequests(t)
 	a, b := stationFiles(t, "a", "first"), stationFiles(t, "b", "second")
@@ -273,6 +327,23 @@ func TestMemoryStartupConcurrentPublication(t *testing.T) {
 			t.Fatal(got)
 		}
 	})
+}
+
+func TestMemoryStartupLostCheckout(t *testing.T) {
+	g := newGitRequests(t)
+	r := g.primary(strings.Repeat("a", 40))
+	s := r.Sources[0]
+	if err := os.Rename(s.Root, s.Root+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Rename(s.Root+".offline", s.Root); err != nil {
+			t.Error(err)
+		}
+	}()
+	if got := r.checkRemotes(t.Context(), (*Source).syncRegistration); got[s.ID] != "unavailable" {
+		t.Fatal(got)
+	}
 }
 
 func TestMemoryStartupPartial(t *testing.T) {

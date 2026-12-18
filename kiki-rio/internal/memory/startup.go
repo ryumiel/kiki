@@ -34,12 +34,16 @@ func (r *Registry) StartupResults() map[string]string {
 
 // checkRemotes runs after recovery and local verification. The shared sync
 // implementation owns the grant and deadline checks at each Git effect and
-// baseline publication. Returning an outcome never publishes a revision.
+// checkout update. Only the collector may publish a startup revision.
 func (r *Registry) checkRemotes(parent context.Context, syncSource func(*Source, context.Context, string) string) map[string]string {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	ctx = context.WithValue(ctx, startupGateKey{}, make(chan struct{}, 1))
-	type result struct{ id, status string }
+	type result struct {
+		source *Source
+		status string
+		pin    *memoryBaseline
+	}
 	// A transport can finish cleanup after the caller has stopped waiting.
 	// Only the collector writes the returned snapshot.
 	done := make(chan result, len(r.Sources))
@@ -64,22 +68,36 @@ func (r *Registry) checkRemotes(parent context.Context, syncSource func(*Source,
 			if ctx.Err() != nil {
 				return
 			}
-			status := "unavailable"
+			got := result{source: s, status: "unavailable"}
 			if s.readable() && ctx.Err() == nil {
-				status = syncSource(s, ctx, "pull")
-				if !s.readable() || s.baseline.Load().commit == "" {
-					status = "unavailable"
+				// Filesystem checks in adopt may outlive the deadline. Share
+				// the registration and checkout, but stage its pin privately.
+				worker := *s
+				b := s.baseline
+				worker.baseline = &memoryBinding{root: b.root, checkout: b.checkout, common: b.common}
+				worker.baseline.Store(b.Load())
+				got.status = syncSource(&worker, ctx, "pull")
+				if pin := worker.baseline.Load(); worker.syncBound() && pin != nil && pin.commit != "" {
+					got.pin = pin
+				} else {
+					got.status = "unavailable"
 				}
 			}
 			if ctx.Err() == nil {
-				done <- result{s.ID, status}
+				done <- got
 			}
 		}()
 	}
 	for pending > 0 {
 		select {
 		case got := <-done:
-			out[got.id] = got.status
+			if ctx.Err() != nil {
+				continue
+			}
+			if got.pin != nil {
+				got.source.baseline.Store(got.pin)
+			}
+			out[got.source.ID] = got.status
 			pending--
 		case <-ctx.Done():
 			if parent.Err() != nil {

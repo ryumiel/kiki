@@ -439,6 +439,23 @@ func (s *Source) checkoutIssue(ctx context.Context) string {
 			return "checkout_blocked"
 		}
 	}
+	if issue := s.branchIssue(ctx); issue != "" {
+		return issue
+	}
+	if !s.registeredWorktree(ctx) {
+		return "checkout_blocked"
+	}
+	out, err := s.git(ctx, 1, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
+	if err == errScanLimit || len(out) > 0 {
+		return "dirty_checkout"
+	}
+	if err != nil || !s.syncBound() || ctx.Err() != nil {
+		return "checkout_blocked"
+	}
+	return ""
+}
+
+func (s *Source) branchIssue(ctx context.Context) string {
 	head, err := s.git(ctx, 1024, "symbolic-ref", "--quiet", "HEAD")
 	if err == errDetachedHead {
 		return "branch_mismatch"
@@ -449,19 +466,6 @@ func (s *Source) checkoutIssue(ctx context.Context) string {
 	}
 	if branch != "refs/heads/"+s.Branch {
 		return "branch_mismatch"
-	}
-	if !s.registeredWorktree(ctx) {
-		return "checkout_blocked"
-	}
-	out, err := s.git(ctx, 1, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
-	if err == errScanLimit || len(out) > 0 {
-		return "dirty_checkout"
-	}
-	if err != nil {
-		return "checkout_blocked"
-	}
-	if !s.syncBound() || ctx.Err() != nil {
-		return "checkout_blocked"
 	}
 	return ""
 }
