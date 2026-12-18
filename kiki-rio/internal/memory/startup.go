@@ -92,8 +92,11 @@ func collectStartup(ctx context.Context, done <-chan startupResult, pending int,
 
 // A transfer hold (including a pending document withdrawal) does not
 // necessarily fence unrelated local documents.
-func (s *Source) startupHold() string {
-	if s.syncBound() {
+func (s *Source) startupHold(ctx context.Context) string {
+	if ctx.Err() != nil {
+		return "timeout"
+	}
+	if ref, ok := s.localReference(); ok && s.syncBound() && ref.Valid() {
 		return "unverified"
 	}
 	return "unavailable"
@@ -105,17 +108,17 @@ func (s *Source) compareRemote(ctx context.Context, commit string) string {
 	if !s.syncBound() {
 		return "unavailable"
 	}
-	generation, ok := s.recoveryGeneration()
-	if !ok {
-		return s.startupHold()
+	ref, ok := s.localReference()
+	if !ok || ref.pending != nil && !ref.Valid() {
+		return "unavailable"
 	}
-	c := syncTransfer{Branch: s.Branch, Commit: commit, Generation: generation}
-	if !c.live(ctx, s) {
-		return s.startupHold()
+	c := syncTransfer{Branch: s.Branch, Commit: commit, Generation: ref.generation}
+	if ctx.Err() != nil || !c.live(ctx, s) {
+		return s.startupHold(ctx)
 	}
 	dest, err := s.destination(ctx)
-	if !c.live(ctx, s) {
-		return s.startupHold()
+	if ctx.Err() != nil || !c.live(ctx, s) {
+		return s.startupHold(ctx)
 	}
 	if err == errNoOrigin {
 		return "local_only"
@@ -124,8 +127,8 @@ func (s *Source) compareRemote(ctx context.Context, commit string) string {
 		return "unverified"
 	}
 	head, err := c.remote(ctx, s, dest)
-	if !c.live(ctx, s) {
-		return s.startupHold()
+	if ctx.Err() != nil || !c.live(ctx, s) {
+		return s.startupHold(ctx)
 	}
 	switch {
 	case err != nil:

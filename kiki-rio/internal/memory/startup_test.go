@@ -304,3 +304,46 @@ func TestMemoryStartupDelayedCollection(t *testing.T) {
 		}
 	})
 }
+
+func TestMemoryStartupRecoveryFence(t *testing.T) {
+	for _, trial := range []string{"unreadable", "pending", "changed", "during-transfer"} {
+		t.Run(trial, func(t *testing.T) {
+			g := newGitRequests(t)
+			base := strings.Repeat("a", 40)
+			r := g.primary(base)
+			s := r.Sources[0]
+			file := filepath.Join(s.common, recoveryGenerationName)
+			if trial == "during-transfer" {
+				const dest = "https://example.invalid/notes"
+				g.Origin(s.Root, dest, 1)
+				done := g.transfers(s, listOrigin(dest, base))
+				defer done()
+				start := r.StartGit
+				r.StartGit = func(cmd *exec.Cmd) (func() GitResult, error) {
+					finish, err := start(cmd)
+					if cmd.Args[6] == "ls-remote" {
+						if err := os.WriteFile(file, nil, 0600); err != nil {
+							t.Error(err)
+						}
+					}
+					return finish, err
+				}
+			} else {
+				data := ""
+				if trial == "changed" {
+					data = "changed"
+				}
+				if trial == "pending" {
+					file = filepath.Join(s.common, pendingName)
+					data = "invalid"
+				}
+				memoryWrite(t, file, data)
+			}
+			got := r.StartupCheck()(t.Context())
+			pins := r.Snapshot(t.Context(), "")
+			if got[s.ID] != "unavailable" || len(pins) != 0 || s.Baseline() != base {
+				t.Fatal(got, len(pins), s.Baseline())
+			}
+		})
+	}
+}
