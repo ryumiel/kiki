@@ -338,9 +338,13 @@ runs one inference for a text input. Conversational intent stays with
 the voice provider. For [Supporting Tasks](../specs/rio-memory-sources.md#supporting-tasks),
 the conversation model selects grounded evidence. The worker compares
 a batch with relevant pinned Markdown in one request per snapshot.
-The worker offers only `propose_changes` and omits conversation history. The caller
-supplies fixed instructions, up to 16 eligible user or assistant messages
-(including any pending clarification), and the current user message.
+The worker sends fixed instructions and a JSON input containing the selected
+evidence and pinned documents. It offers only `propose_changes` and omits
+conversation history.
+
+The general text interface accepts instructions, up to 16 eligible prior
+user or assistant messages (including any pending clarification), and the
+current input.
 The combined messages fit in 32 KiB. Each text field is limited to 16,000
 UTF-8 bytes. Private Task and Activity results stay on their own paths.
 

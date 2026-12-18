@@ -21,7 +21,10 @@ const (
 // Journal the proposal and receipt metadata. Git holds the actual bytes. The same
 // common-directory lock serializes publication, withdrawal and reconciliation.
 type memoryCandidate struct {
-	Extra []struct{ Path, Blob string } `json:",omitempty"`
+	// Round-trip existing receipt metadata during recovery. New jobs leave it empty.
+	TextDigest string                        `json:",omitempty"`
+	SyncStatus string                        `json:",omitempty"`
+	Extra      []struct{ Path, Blob string } `json:",omitempty"`
 	// Parent is read only to verify receipts written by older versions.
 	Parent string `json:",omitempty"`
 	// Only the originating live worker may apply automatic changes.
