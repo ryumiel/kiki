@@ -257,28 +257,38 @@ device, or physical qualification.
 
 #### Local Fallon materials
 
-The macOS build seeds `fallon/` beside the executable with a local Git
-Secondary on `main`. It preserves an existing directory on rebuild. To
-stage just the lesson in a fresh directory from the repository root, run
+The macOS build includes six Markdown files in `fallon-materials/` beside
+the executable. This directory is a copy for review. Installation leaves
+existing materials and operator repositories alone. If the bundled files
+have changed, build into a fresh directory. To inspect just the materials,
+run the following from the repository root.
 
 ```sh
 mkdir -p target/lesson-check
 bash kiki-rio/scripts/package-fallon.sh target/lesson-check
-git -C target/lesson-check/fallon ls-tree -r --name-only HEAD
+find target/lesson-check/fallon-materials -type f
 ```
 
-Expect six Markdown files, including the complete lesson card at
-`lessons/intro/material.md`. No content download or manual checkout is
-needed. This package grants no access. For the staged Rio lesson, register
-the absolute repository root in `KIKI_RIO_MEMORY_SOURCES` as follows,
-substituting your local path. Keep Rio stopped during initial setup since
-ordinary read access alone does not reserve private paths.
+Use an existing [operator-managed Secondary](../docs/tools/kiki-rio-sources.md).
+No separate content download or new checkout is required. Stop Rio during
+initial setup. Ordinary read access alone does not reserve private paths.
+
+1. Review all six files, including `lessons/intro/material.md` and the private
+   rubric. Compare them with any existing content before copying them into
+   the Secondary root. Preserve the relative paths and reconcile local edits.
+2. Review and commit the selected files together on the intended local
+   branch using your normal Git workflow. Installation never performs this
+   step or grants access. Rio reads only the approved committed revision.
+3. In the registry named by `KIKI_RIO_MEMORY_SOURCES`, configure the source
+   as shown below. Use the absolute checkout root and actual local branch.
+   Keep other registrations intact. The distribution folder cannot serve
+   as the Git source.
 
 ```json
 {
   "sources": [
     { "id": "fallon", "kind": "git", "activity": "training",
-      "root": "/absolute/path/to/fallon", "branch": "main" }
+      "root": "/absolute/path/to/existing-secondary", "branch": "main" }
   ]
 }
 ```
@@ -299,8 +309,8 @@ identifiers and `allow_instructions` to `true`. Replace the registry atomically.
 Keep the rubric out of other readable registrations. Revoke use by setting
 `allow_instructions` to `false`. A fresh lesson requires all five grants.
 During registration changes, requests that need lesson materials wait for
-the common loader to confirm the pinned revision. After revocation or
-disablement, restore access and start a new lesson.
+the common loader to confirm the pinned revision. If a required source is unavailable,
+disabled or revoked, restore access and start a new lesson.
 
 From `kiki-rio/`, run `go test -count=1 ./internal/voice -run '^TestTrainingMaterials$'`
 for the [synthetic lesson checks](../docs/specs/radio-training.md#rt-01--self-contained-lesson).

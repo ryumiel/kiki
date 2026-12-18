@@ -74,7 +74,10 @@ completion, and visible failure on required service loss.
 
 ## Lesson inputs and review
 
-For 12-B, start with one operator-approved Git Secondary S at revision A.
+For 12-B, distribute the six lesson files as plain Markdown. The operator
+reviews and commits them together in an existing Git Secondary S. Start
+from the approved revision A. Installation never creates or updates a
+repository, changes registration or grants access.
 Apply the [Activity Instruction rules](rio-memory-sources.md#activity-instructions)
 at lesson start. Training declares every designated Instruction required.
 Use these explicit assignments for 12-C's request and output checks.
@@ -99,7 +102,10 @@ Memory owns registration and revision identity. Training follows the
 when deciding whether a lesson can still use its pin. While the decision
 is pending, hold only work that needs those materials. A superseded
 configuration alone does not end the lesson. Apply a confirmed withdrawal
-immediately, even if a later configuration restores the grant.
+immediately, even if a later configuration restores the grant. A required
+source marked unavailable by the loader ends the lesson and cancels
+pending sends. This includes a Git startup failure during branch validation.
+Discard late results and require a fresh validated start after recovery.
 
 | Input | Expected observation |
 | --- | --- |
@@ -155,11 +161,12 @@ sequential speech for the lesson and the Memory announcement.
    in [shared conversation](shared-rio-conversation.md). Keep explicit
    selection, one active Activity, shared End, separate voice selection,
    review after completion and restart into fresh General.
-2. Exercise a clean install with a bundled local Git Secondary for the
+2. Exercise a clean install with the bundled Markdown files for the
    [first lesson](radio-training.md#rt-01--self-contained-lesson). Require
-   no user checkout, content download, Core or DCS. Verify that bundling
-   alone grants no Instruction access. With operator permission and the
-   lesson's explicit role assignments, start and finish the drill.
+   no new checkout, content download, Core or DCS. Verify that reinstalling
+   preserves the operator's commits and edits. After the operator incorporates
+   the files into an existing Secondary and approves the required roles,
+   start and finish the drill.
 3. In both protected standalone and paired operation, route finalized
    input through Rio. Remove Training's native driven registration,
    turn-to-model and speech requests, scene and attempt state, and

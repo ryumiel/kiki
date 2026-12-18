@@ -34,7 +34,9 @@ Changes to the fixed facts require an explicit update to the local materials.
 The [Rio distribution and grant procedure](../../kiki-rio/README.md#local-fallon-materials)
 packages this card as ordinary lesson material alongside the curriculum
 and required [role documents](radio-training-transition.md#lesson-inputs-and-review).
-The staged Rio lesson reads all six files at the same authorized commit.
+Installation supplies files only. The operator incorporates them into an
+existing Secondary. The staged Rio lesson reads all six files at the same
+authorized commit.
 Only the evaluator receives the private rubric. The native drill remains
 the product path until [cutover](radio-training-transition.md#product-cutover-for-12-e).
 

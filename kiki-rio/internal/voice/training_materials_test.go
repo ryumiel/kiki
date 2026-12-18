@@ -161,6 +161,26 @@ func TestTrainingMaterials(t *testing.T) {
 	if _, err := a.input("instructor"); err == nil {
 		t.Fatal("restoring access revived the old lesson")
 	}
+	// A failed registration can produce a current registry with an
+	// unavailable source. This is a final decision for the active lesson.
+	unavailable := start()
+	replace()
+	g.Repository(root, 1)
+	g.Expect(root, 1, "", "check-ref-format", "refs/heads/"+src.Branch).StartErr = errors.New("Git unavailable")
+	partial, err := reloadMemory(ctx, name, s.memory)
+	if err != nil || !partial.IsCurrent() {
+		t.Fatal("expected a current partial registry", err)
+	}
+	s.installMemoryRegistry(partial)
+	if !errors.Is(context.Cause(unavailable.ctx), errInstructionPermission) || s.lessonMaterials != nil {
+		t.Fatal("unavailable source did not cancel pending work")
+	}
+	refuse(errInstructionPermission)
+	reload()
+	if in, err := unavailable.input("evaluator"); !errors.Is(err, errInstructionPermission) || in != (trainingInput{}) {
+		t.Fatal("healthy registration revived the previous assessment", err)
+	}
+
 	// A lesson that has ended must not release a late assessment.
 	parent, stop := context.WithCancel(ctx)
 	expectLoad()
