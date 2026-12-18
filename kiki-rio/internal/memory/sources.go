@@ -534,8 +534,8 @@ func (s *Source) workingDocument(ctx context.Context, path string, limit int) ([
 	return b, hex.EncodeToString(sum[:]), err
 }
 
-// Git can follow links below objects even for a regular Markdown tree entry.
-// Inspect metadata only, without following directory links or opening blobs for reading.
+// Keep object paths inside the registered store. Git owns object integrity.
+// Local clones may share immutable files through hard links.
 func memoryObjectStore(ctx context.Context, root string) bool {
 	resolved, err := filepath.EvalSymlinks(root)
 	if err != nil || resolved != root {
@@ -548,20 +548,7 @@ func memoryObjectStore(ctx context.Context, root string) bool {
 		if err != nil || ctx.Err() != nil || entry.Type()&os.ModeSymlink != 0 {
 			return errMemory
 		}
-		if entry.IsDir() {
-			return nil
-		}
-		before, err := entry.Info()
-		if err != nil || !before.Mode().IsRegular() {
-			return errMemory
-		}
-		f, err := os.Open(path)
-		if err != nil {
-			return errMemory
-		}
-		defer f.Close()
-		info, err := f.Stat()
-		if err != nil || !os.SameFile(before, info) || !memorySingleLink(f, info) {
+		if !entry.IsDir() && !entry.Type().IsRegular() {
 			return errMemory
 		}
 		return nil

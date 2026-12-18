@@ -273,6 +273,12 @@ go test ./internal/voice -run '^TestTrainingMeasurement'
 
 ## Read-only Markdown sources
 
+Use a local environment and Git repositories you control. Rio Memory trusts
+them. It cannot protect against malicious repository or filesystem changes
+by another program running with your OS privileges. Restrict access to
+the host account and review the branch and remote before enabling transfers.
+See the [operator trust boundary](../docs/specs/rio-memory-sources.md#operator-trust-boundary).
+
 These examples describe the current implementation. See the
 [registration policy](../docs/tools/kiki-rio-sources.md#registration-policy-and-current-cli)
 before choosing a root or relying on automatic refresh.
@@ -306,8 +312,9 @@ Use unique IDs of 1–64 letters, digits, underscores or hyphens. Omit
 omit it for General or supply an Activity ID to restrict access to that
 selection. Supply a short local branch name for each source. For a checkout, install Git with
 `--no-lazy-fetch` support on the host path. Rio requires that option to
-keep object reads local. Use an independent object store without linked
-directories, linked object files or Git alternates. Rio reads committed Markdown anywhere under the registered root,
+keep object reads local. Use an object store without symbolic links or Git
+alternates. Local clones may hard-link Git object files. Rio reads committed
+Markdown anywhere under the registered root,
 including subfolders. It ignores uncommitted edits and rejects `prefix`.
 Use a unique ID for each registration and at most one Primary. Rio warns
 once at startup about shared material, including nested roots and aliases.

@@ -5,6 +5,11 @@ to maintain your reference collection without starting an Activity.
 
 ## Registration policy and current CLI
 
+Only register repositories in a local environment you control. Rio relies on
+Git for object integrity and cannot protect the checkout from malicious
+changes by programs running as your OS user. See the
+[operator trust boundary](../specs/rio-memory-sources.md#operator-trust-boundary).
+
 Prepare an independent checkout for each source and identify its local
 branch. Review the entire branch history before authorizing outbound
 transfer. A search restriction cannot limit what Git sends. Allow inbound

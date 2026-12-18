@@ -413,21 +413,35 @@ func TestMemoryQueuedPartial(t *testing.T) {
 	}
 }
 
+func TestMemoryLocalCloneObjects(t *testing.T) {
+	// A local clone can hard-link immutable Git objects without borrowing
+	// another checkout's refs or redirecting repository access.
+	root := gitCheckoutPath(t, t.TempDir())
+	pack := filepath.Join(root, "pack")
+	if err := os.Mkdir(pack, 0700); err != nil {
+		t.Fatal(err)
+	}
+	original := filepath.Join(t.TempDir(), "original.pack")
+	memoryWrite(t, original, "pack")
+	if err := os.Link(original, filepath.Join(pack, "local.pack")); err != nil {
+		t.Fatal(err)
+	}
+	if !memoryObjectStore(t.Context(), root) {
+		t.Fatal("rejected a local clone with hard-linked objects")
+	}
+}
+
 func TestMemoryLinkedObject(t *testing.T) {
 	g := newGitRequests(t)
 	source := stationFiles(t, "blue", "blue bench")
 	gitDirectory(t, source)
 	registered := g.openSources(memoryConfig(t, source), map[string]string{source.ID: strings.Repeat("a", 40)}).Sources[0]
-	alias := filepath.Join(source.Root, ".git", "objects", "pack", "outside.pack")
-	if err := os.MkdirAll(filepath.Dir(alias), 0700); err != nil {
-		t.Fatal(err)
-	}
-	// Registration and reuse both reject the linked object before resolving the checkout.
+	// A redirected pack directory can route future writes outside the store.
 	dir := filepath.Join(source.Root, ".git")
-	g.Expect(source.Root, 2, dir+"\n"+dir+"\n", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
-	if err := os.Link(filepath.Join(source.Root, "guide.md"), alias); err != nil {
-		t.Fatal(err)
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir, "objects", "pack")); err != nil {
+		t.Skipf("directory links unavailable: %v", err)
 	}
+	g.Expect(source.Root, 2, dir+"\n"+dir+"\n", "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
 	if _, err := registered.revision(t.Context()); err == nil {
 		t.Fatal("accepted linked object after registration")
 	}
