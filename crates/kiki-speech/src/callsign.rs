@@ -89,24 +89,23 @@ pub fn consume_spoken_suffix<'a>(
     let lexicon = build_number_lexicon(number_words);
 
     loop {
-        let next_word = remaining.split_whitespace().next().unwrap_or("");
+        let candidate = remaining.trim_start();
+        let (next_word, rest) = candidate
+            .split_once(char::is_whitespace)
+            .unwrap_or((candidate, ""));
         if next_word.is_empty() {
             break;
         }
 
         if next_word.chars().all(|ch| ch.is_ascii_digit()) {
             consumed_segments.push(next_word.to_string());
-            remaining = remaining[next_word.len()..].trim_start();
-            continue;
-        }
-
-        if let Some(digit) = lexicon.get(next_word) {
+        } else if let Some(digit) = lexicon.get(next_word) {
             consumed_segments.push(digit.to_string());
-            remaining = remaining[next_word.len()..].trim_start();
-            continue;
+        } else {
+            break;
         }
 
-        break;
+        remaining = rest.trim_start();
     }
 
     (canonicalize_suffix_digits(&consumed_segments), remaining)
@@ -339,6 +338,30 @@ mod tests {
             consume_spoken_suffix("three nine request refuel", &number_words());
         assert_eq!(suffix_plain.as_deref(), Some("39"));
         assert_eq!(remaining_plain, "request refuel");
+    }
+
+    #[test]
+    fn consume_spoken_suffix_skips_leading_whitespace_on_match() {
+        let words = number_words();
+        for (text, expected, tail) in [
+            ("\u{a0}0", "0", ""),
+            ("\u{a0}one", "1", ""),
+            ("\u{a0}2 one  request refuel", "21", "request refuel"),
+            ("\u{a0}one 2\u{a0}request refuel", "12", "request refuel"),
+            ("  12 request  refuel", "12", "request  refuel"),
+            ("  one request refuel", "1", "request refuel"),
+        ] {
+            let (suffix, remaining) = consume_spoken_suffix(text, &words);
+            assert_eq!(suffix.as_deref(), Some(expected), "{text:?}");
+            assert_eq!(remaining, tail, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn consume_spoken_suffix_preserves_unmatched_input() {
+        for text in ["\u{a0} request one", "  1a", " \u{a0}", ""] {
+            assert_eq!(consume_spoken_suffix(text, &[]), (None, text));
+        }
     }
 
     #[test]
