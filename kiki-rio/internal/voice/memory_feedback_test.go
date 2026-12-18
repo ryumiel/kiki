@@ -178,6 +178,7 @@ func TestRegisteredGeneralSaveClock(t *testing.T) {
 				g.document(root, base, guide)
 				g.Expect(root, 1, guide.entry(), "ls-tree", "-z", base, "--", guide.path)
 				g.Expect(root, 1, "refs/heads/main\n", "symbolic-ref", "--quiet", "HEAD")
+				g.Expect(root, 1, root+"\n", "rev-parse", "--show-toplevel")
 				g.Expect(root, 1, " M guide.md\n", "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
 			} else {
 				r = maintenancePin(t).Source().Registry()

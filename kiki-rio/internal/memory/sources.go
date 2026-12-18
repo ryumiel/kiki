@@ -333,6 +333,9 @@ func (s *Source) runMemoryGit(ctx context.Context, limit int, root, index string
 		return nil, errScanLimit
 	}
 	if result.ReadErr == nil && ctx.Err() == nil {
+		if result.ExitCode == 1 && len(args) == 3 && args[0] == "symbolic-ref" && args[1] == "--quiet" && args[2] == "HEAD" {
+			return nil, errDetachedHead
+		}
 		if result.ExitCode == 1 && len(args) == 4 && args[0] == "merge-base" && args[1] == "--is-ancestor" {
 			return nil, errNotAncestor
 		}

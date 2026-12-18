@@ -377,7 +377,7 @@ func TestTrainingMemoryReadOnly(t *testing.T) {
 	}
 }
 
-func TestTrainingMemoryTransferFailure(t *testing.T) {
+func TestTrainingMemorySaveWithoutOrigin(t *testing.T) {
 	g := newGitRequests(t)
 	base, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	f := trainingWithMemory(t, g.primary(base), "")

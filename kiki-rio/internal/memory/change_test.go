@@ -277,6 +277,34 @@ func TestExplicitMemorySyncDirection(t *testing.T) {
 	primarySearch(t, r, "external", 1)
 }
 
+func TestExplicitMemoryCheckoutIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		exit int
+		want string
+	}{
+		{"unverified branch", 128, "checkout_blocked"},
+		{"detached", 1, "branch_mismatch"},
+		{"different worktree", 0, "checkout_blocked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGitRequests(t)
+			s := g.primary(strings.Repeat("a", 40)).Sources[0]
+			head := ""
+			if tc.exit == 0 {
+				head = "refs/heads/main\n"
+				g.Expect(s.Root, 1, t.TempDir()+"\n", "rev-parse", "--show-toplevel")
+			}
+			g.Expect(s.Root, 1, head, "symbolic-ref", "--quiet", "HEAD").Result.ExitCode = tc.exit
+			// No status query is allowed against an unidentified checkout.
+			if got := s.checkoutIssue(g.context()); got != tc.want {
+				t.Fatalf("got %s, want %s", got, tc.want)
+			}
+			g.Check()
+		})
+	}
+}
+
 func TestExplicitMemoryDirtyCheckout(t *testing.T) {
 	for _, kind := range []string{"dirty", "staged", "merge", "wrong-branch"} {
 		t.Run(kind, func(t *testing.T) {
@@ -298,6 +326,7 @@ func TestExplicitMemoryDirtyCheckout(t *testing.T) {
 					status = "M  guide.md\n"
 				}
 				g.Expect(root, 2, "refs/heads/main\n", "symbolic-ref", "--quiet", "HEAD")
+				g.Expect(root, 2, root+"\n", "rev-parse", "--show-toplevel")
 				g.Expect(root, 2, status, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
 			case "merge":
 				memoryWrite(t, filepath.Join(root, ".git", "MERGE_HEAD"), j.base+"\n")
@@ -828,6 +857,7 @@ func TestExplicitMemoryDispatchDestination(t *testing.T) {
 						return
 					}
 					g.Expect(root, 1, "refs/heads/main\n", "symbolic-ref", "--quiet", "HEAD")
+					g.Expect(root, 1, root+"\n", "rev-parse", "--show-toplevel")
 					g.Expect(root, 1, " M guide.md\n", "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
 				}
 			}

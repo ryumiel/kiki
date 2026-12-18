@@ -439,8 +439,19 @@ func (s *Source) checkoutIssue(ctx context.Context) string {
 			return "checkout_blocked"
 		}
 	}
-	if !s.registeredBranch(ctx) {
+	head, err := s.git(ctx, 1024, "symbolic-ref", "--quiet", "HEAD")
+	if err == errDetachedHead {
 		return "branch_mismatch"
+	}
+	branch := strings.TrimSpace(string(head))
+	if err != nil || branch == "" {
+		return "checkout_blocked"
+	}
+	if branch != "refs/heads/"+s.Branch {
+		return "branch_mismatch"
+	}
+	if !s.registeredWorktree(ctx) {
+		return "checkout_blocked"
 	}
 	out, err := s.git(ctx, 1, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
 	if err == errScanLimit || len(out) > 0 {
@@ -450,9 +461,6 @@ func (s *Source) checkoutIssue(ctx context.Context) string {
 		return "checkout_blocked"
 	}
 	if !s.syncBound() || ctx.Err() != nil {
-		return "checkout_blocked"
-	}
-	if !s.registeredWorktree(ctx) {
 		return "checkout_blocked"
 	}
 	return ""
@@ -465,11 +473,6 @@ func (s *Source) registeredWorktree(ctx context.Context) bool {
 	}
 	actual, err := os.Stat(strings.TrimRight(string(top), "\r\n"))
 	return err == nil && os.SameFile(actual, s.identity)
-}
-
-func (s *Source) registeredBranch(ctx context.Context) bool {
-	head, err := s.git(ctx, 1024, "symbolic-ref", "--quiet", "HEAD")
-	return err == nil && strings.TrimSpace(string(head)) == "refs/heads/"+s.Branch
 }
 
 // Both a prepared single-parent commit and a fetched descendant use Git's

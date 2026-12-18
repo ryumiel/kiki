@@ -6,8 +6,9 @@ import (
 )
 
 var (
-	errNotAncestor = errors.New("not an ancestor")
-	errNoOrigin    = errors.New("no origin configured")
+	errDetachedHead = errors.New("detached HEAD")
+	errNotAncestor  = errors.New("not an ancestor")
+	errNoOrigin     = errors.New("no origin configured")
 )
 
 // Sync targets are registrations, independent of Activity document visibility.
