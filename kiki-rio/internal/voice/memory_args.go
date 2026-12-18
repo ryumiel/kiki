@@ -26,14 +26,27 @@ func parseMemoryEdit(raw string) (memory.Edit, bool) {
 	return e, e.Valid()
 }
 
-func syncMemory(ctx context.Context, job *memory.Job, raw string) string {
+func syncMemory(ctx context.Context, registry *memory.Registry, raw string) object {
 	var req struct {
-		Action string `json:"action"`
+		Action string          `json:"action"`
+		Source json.RawMessage `json:"source"`
 	}
-	if len(raw) > 256 || !sources.Decode([]byte(raw), &req) {
-		return memory.Clarify
+	var id string
+	if len(raw) > 512 || !utf8.ValidString(raw) || !sources.Decode([]byte(raw), &req) ||
+		req.Source != nil && (json.Unmarshal(req.Source, &id) != nil || id == "") {
+		return object{"status": memory.Clarify}
 	}
-	return job.Sync(ctx, req.Action)
+	results := registry.Sync(ctx, req.Action, id)
+	if len(results) == 0 {
+		return object{"status": memory.Clarify}
+	}
+	status := "per_source"
+	if len(results) == 1 {
+		for _, v := range results {
+			status = v
+		}
+	}
+	return object{"status": status, "results": results}
 }
 
 func saveMemory(ctx context.Context, job *memory.Job, raw string) object {

@@ -156,10 +156,9 @@ func (c *realtimeCreate) definition(action providerAction) interaction.Definitio
 		if c.rioResult && !c.memoryFollowup && action.memory.foreground != nil && action.memory.scope.valid() {
 			definition = *action.memory.foreground
 		}
-		initialWrite := action.memory.change != nil && !c.followup && !c.rioResult && !c.clockResult
+		initial := !c.followup && !c.rioResult && !c.clockResult
 		resumeEdit := c.memoryFollowup && action.memory.editTarget != ""
-		c.memoryOffered = memoryOffers(&definition, c.memoryFollowup, action.memoryEnabled && action.memory.scope.valid(),
-			initialWrite || resumeEdit, action.memory.scope.activity == "" && action.memory.lookup.MaintenanceEnabled(), action.memory.intent)
+		c.memoryOffered = action.memory.memoryOffers(&definition, c.memoryFollowup, action.memoryEnabled && action.memory.scope.valid(), initial, resumeEdit)
 		if action.saveSequence != 0 && c.memoryFollowup && action.memory.scope.valid() {
 			// Restore only an originally offered, still eligible read. Do not
 			// reopen application actions or any Memory tool on this continuation.

@@ -88,7 +88,7 @@ func checkInstructionRequest(t *testing.T, request object, tool string) {
 	}
 	for _, v := range tools {
 		switch v.(object)["name"] {
-		case "memory_sync", "memory_change":
+		case "memory_change", "memory_observe":
 			t.Fatal("unexpected mutation authority")
 		}
 	}

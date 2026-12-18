@@ -97,6 +97,9 @@ func (s *Source) destination(ctx context.Context) (string, error) {
 	var dest string
 	for _, args := range [][]string{{"remote", "get-url", "--all", "origin"}, {"remote", "get-url", "--push", "--all", "origin"}} {
 		b, err := s.git(ctx, 8192, args...)
+		if err == errNoOrigin && dest == "" {
+			return "", errNoOrigin
+		}
 		v := strings.TrimSuffix(string(b), "\n")
 		if err != nil || v == "" || strings.ContainsAny(v, "\r\n") || strings.HasPrefix(v, "-") || dest != "" && dest != v {
 			return "", errMemory
@@ -348,7 +351,7 @@ func (c *memoryCandidate) writable(ctx context.Context, s *Source, dest string) 
 
 // Observe the exact live ref. Fetch history only to prove ancestry, without
 // updating the checkout, tracking branches or FETCH_HEAD.
-func (c *memoryCandidate) remote(ctx context.Context, s *Source, dest string) (string, error) {
+func (c *syncTransfer) remote(ctx context.Context, s *Source, dest string) (string, error) {
 	ref := "refs/heads/" + c.Branch
 	out, err := c.transport(ctx, s, dest, 1024, "ls-remote", "--refs", "--", dest, ref)
 	if err != nil || len(out) == 0 {
@@ -420,21 +423,39 @@ func (ref *Reference) reconcileSynced(ctx context.Context) {
 // A dedicated checkout has exactly one writer. Preserve any unexpected
 // local edit and leave unfinished operations for the operator.
 func (s *Source) cleanCheckout(ctx context.Context, base string) bool {
+	return s.checkoutIssue(ctx, base) == ""
+}
+
+func (s *Source) checkoutIssue(ctx context.Context, base string) string {
 	for _, name := range []string{"MERGE_HEAD", "REBASE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_START", "rebase-apply", "rebase-merge", "sequencer", "index.lock"} {
 		if _, err := os.Lstat(filepath.Join(s.common, name)); !os.IsNotExist(err) {
-			return false
+			return "checkout_blocked"
 		}
 	}
 	head, err := s.git(ctx, 1024, "symbolic-ref", "--quiet", "HEAD")
 	if err != nil || strings.TrimSpace(string(head)) != "refs/heads/"+s.Branch {
-		return false
+		return "branch_mismatch"
 	}
 	out, err := s.git(ctx, 1, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
-	if err != nil || len(out) != 0 {
-		return false
+	if err == errScanLimit || len(out) > 0 {
+		return "dirty_checkout"
+	}
+	if err != nil {
+		return "checkout_blocked"
 	}
 	tip, err := s.localTip(ctx)
-	return err == nil && tip == base && s.writeBound() && ctx.Err() == nil
+	if !s.syncBound() || ctx.Err() != nil {
+		return "checkout_blocked"
+	}
+	top, topErr := s.git(ctx, 32768, "rev-parse", "--show-toplevel")
+	if topErr != nil || err != nil || tip != base {
+		return "checkout_blocked"
+	}
+	actual, err := os.Stat(strings.TrimRight(string(top), "\r\n"))
+	if err != nil || !os.SameFile(actual, s.identity) {
+		return "checkout_blocked"
+	}
+	return ""
 }
 
 // Both a prepared single-parent commit and a fetched descendant use Git's
@@ -521,31 +542,49 @@ func (j *Job) Sync(ctx context.Context, action string) string {
 }
 
 func (j *Job) syncDirection(ctx context.Context, action, saved string) string {
-	db, err := j.source.lockRecovery()
+	if !j.live(ctx) || j.repository != j.source.repositoryKey("") {
+		return Held
+	}
+	return j.source.synchronize(ctx, action, saved, j.generation)
+}
+
+func (s *Source) synchronize(ctx context.Context, action, saved, generation string) string {
+	if !s.syncBound() {
+		return Held
+	}
+	db, err := s.lockCheckout()
 	if err != nil {
 		return Held
 	}
 	defer db.Close()
-	return j.syncLocked(ctx, action, saved)
-}
-
-func (j *Job) syncLocked(ctx context.Context, action, saved string) string {
-	s := j.source
-	if !j.live(ctx) || j.repository != s.repositoryKey("") || !s.unblocked() {
+	c := syncTransfer{Branch: s.Branch, Generation: generation}
+	if !c.live(ctx, s) || saved != "" && !s.writeBound() {
 		return Held
 	}
 	base, err := s.localTip(ctx)
 	if saved != "" && base != saved {
 		return Held
 	}
-	if err != nil || !s.cleanCheckout(ctx, base) {
+	if err != nil {
 		return "checkout_blocked"
 	}
+	if issue := s.checkoutIssue(ctx, base); issue != "" {
+		return issue
+	}
+	if action == "push" && !s.writable(false) {
+		return "push_denied"
+	}
 	dest, err := s.destination(ctx)
+	if err == errNoOrigin {
+		if base == "" || !c.live(ctx, s) || !s.adopt(base) {
+			return Held
+		}
+		return "local_only"
+	}
 	if err != nil {
 		return "origin_unavailable"
 	}
-	c := memoryCandidate{Commit: base, Base: base, Branch: s.Branch, Repository: s.repositoryKey(dest), Generation: j.generation, Grant: s.writeGrant()}
+	c.Commit, c.Base, c.Repository = base, base, s.repositoryKey(dest)
 	if c.Commit == "" {
 		format, err := s.git(ctx, 64, "rev-parse", "--show-object-format")
 		if err != nil {
@@ -561,7 +600,7 @@ func (j *Job) syncLocked(ctx context.Context, action, saved string) string {
 		return "sync_failed"
 	}
 	finish := func(commit, result string) string {
-		if !j.live(ctx) || !s.cleanCheckout(ctx, commit) || !c.authorized(ctx, s, dest) {
+		if !s.cleanCheckout(ctx, commit) || !c.authorized(ctx, s, dest) {
 			return Held
 		}
 		if !s.adopt(commit) {
@@ -579,29 +618,27 @@ func (j *Job) syncLocked(ctx context.Context, action, saved string) string {
 			return "sync_failed"
 		}
 	}
-	ancestor := func(a, b string) bool {
-		if a == "" {
-			return true
-		}
-		if b == "" {
-			return false
-		}
-		_, err := s.git(ctx, 128, "merge-base", "--is-ancestor", a, b)
-		return err == nil
+	incoming, err := s.ancestor(ctx, base, head)
+	if err != nil {
+		return "sync_failed"
 	}
-	if ancestor(base, head) {
+	if incoming {
 		if action == "push" {
 			return "pull_required"
 		}
-		if !s.advance(ctx, base, head, func() bool { return c.writable(ctx, s, dest) }) {
+		if !s.advance(ctx, base, head, func() bool { return c.ready(ctx, s, dest) }) {
 			return "checkout_blocked"
 		}
 		return finish(head, "pulled")
 	}
-	if !ancestor(head, base) {
+	outgoing, err := s.ancestor(ctx, head, base)
+	if err != nil {
+		return "sync_failed"
+	}
+	if !outgoing {
 		return "diverged"
 	}
-	if action == "pull" {
+	if action == "pull" || !s.writable(false) {
 		return "local_ahead"
 	}
 	if _, err := c.transport(ctx, s, dest, 2048, "push", "--no-follow-tags", "--recurse-submodules=no", "--", dest, base+":"+ref); err != nil {
@@ -679,7 +716,7 @@ type memoryPush struct {
 
 // Transport gets the exact expanded origin, with no mutable remote names
 // or URL rewrite rules. Only the object directory is shared with the user.
-func (c *memoryCandidate) transport(ctx context.Context, s *Source, dest string, limit int, args ...string) ([]byte, error) {
+func (c *syncTransfer) transport(ctx context.Context, s *Source, dest string, limit int, args ...string) ([]byte, error) {
 	dir, err := os.MkdirTemp(s.common, "rio-transport-")
 	if err != nil {
 		return nil, errMemory
@@ -713,7 +750,7 @@ func (c *memoryCandidate) transport(ctx context.Context, s *Source, dest string,
 			args = append([]string{"push", receiver}, args[1:]...)
 		}
 		s.primary.observe("dispatch")
-		if !s.writeBound() || ctx.Err() != nil {
+		if !s.writable(false) || !s.syncBound() || ctx.Err() != nil {
 			return nil, errMemory
 		}
 		dispatch = &memoryPush{}

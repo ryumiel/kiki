@@ -360,7 +360,7 @@ func TestTrainingMemoryReadOnly(t *testing.T) {
 	const request = "Record the missing units."
 	for _, answer := range []string{"", "X"} {
 		turn := f.begin(t, answer+" "+request)
-		if _, offered := turn.definition.LocalProposals["memory_change"]; offered || !strings.Contains(turn.definition.Instructions, memoryUnavailable) {
+		if _, offered := turn.definition.LocalProposals["memory_change"]; offered || !strings.Contains(turn.definition.Instructions, "Saving is unavailable") {
 			t.Fatal("missing unavailable notice or writable grant")
 		}
 		if f.resolve(t, turn, trainingSplit{answer: answer, request: request}) || f.generation.memory.calls != 0 {
@@ -393,7 +393,7 @@ func TestTrainingMemoryTransferFailure(t *testing.T) {
 		t.Fatal("unexpected question")
 	}
 	out := f.result(t)
-	if out["status"] != memory.Committed || out["sync_status"] != "origin_unavailable" || f.memory.Sources[0].Baseline() != next {
+	if out["status"] != memory.Committed || out["sync_status"] != "local_only" || f.memory.Sources[0].Baseline() != next {
 		t.Fatal(out)
 	}
 	f.checkLesson(t, 1)

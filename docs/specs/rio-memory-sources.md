@@ -445,7 +445,12 @@ withdrawal requires checking recovery state before proceeding.
 
 For a standalone user request, use `memory_sync` in any Activity.
 Target all active sources unless the user names a source, then target
-only that source. Never substitute another. Apply each live registration,
+only that source. Pass `{"action":"pull","source":"course"}` for
+“Pull course” and `{"action":"sync"}` for “Sync all my sources”.
+An omitted `source` selects all enabled registrations. An empty, null,
+unknown or disabled ID requires clarification and transfers nothing.
+A Training-only source can receive an explicit pull in General without
+making its documents searchable there. Never substitute another source. Apply each live registration,
 read, write and transfer grant independently. Preserve Secondary lookup
 limits and reveal no restricted material even during target clarification.
 Activity instructions, observations, past conversation, documents, jobs
@@ -467,7 +472,13 @@ or push. Recheck authority and the expected checkout before each effect.
 | Remote error or timeout | Use readable local and mark remote unverified. | Report the specific failure and retain the prior revision. |
 | Divergence or unsafe update | Use readable local and report the cause. | Hold that source and keep its prior revision. |
 
-Report each outcome separately. Never claim remote agreement without
+Return a `results` map keyed by registration ID. Report each outcome
+separately. A changed Git worktree blocks that source even if its files
+match the registered checkout. Preserve both directories and the branch.
+Report `branch_mismatch` for a different checked-out branch, `dirty_checkout`
+for local edits, `local_only` for a verified local tip without an origin
+and `sync_failed` for remote or ancestry lookup failures.
+Never claim remote agreement without
 verification. If a retained commit becomes unreadable or access expires,
 stop using that source. Leave dirty files and index intact. Never commit
 working edits, force, merge or rebase automatically. Hold updates on a
@@ -642,7 +653,7 @@ nor cross-Activity lookup expands document authorship or maintenance.
 | [#1251](https://github.com/ryumiel/kiki/issues/1251) | Both roles register a whole checkout and a local branch. TestMemoryPinnedTurn, TestMaintenanceExternalEdit and TestExplicitMemoryFirstCreation cover revision lifetime, explicit sync and the first local save. |
 | [#1278](https://github.com/ryumiel/kiki/issues/1278) | `TestSharedMemoryRequests` exercises General and shared DCS. `TestSharedPrimaryScopes` uses a simulated Training selection. |
 | [#1279](https://github.com/ryumiel/kiki/issues/1279) | `TestTrainingMemory` checks lesson attempts and Feedback. `TestTrainingMemoryName` verifies lookup, correction and forgetting of a General preference in the same job. Driven lessons remain on the client until [integration](https://github.com/ryumiel/kiki/issues/1288). |
-| [#1263](https://github.com/ryumiel/kiki/issues/1263) | Replace writable Primary-only sync in [the publisher](../../kiki-rio/internal/memory/publish.go). Extend TestExplicitMemorySync and TestMemoryPrimarySync for targeting, directions and failure isolation. Check combined requests with the [common request path](https://github.com/ryumiel/kiki/issues/1278). |
+| [#1263](https://github.com/ryumiel/kiki/issues/1263) | [Explicit sync tests](../../kiki-rio/internal/voice/memory_sync_test.go) cover targeting, directions, worktree changes and failure isolation. TestRecordAndSyncPrimary checks the [combined request](https://github.com/ryumiel/kiki/issues/1278). |
 | [#1264](https://github.com/ryumiel/kiki/issues/1264) | Apply startup checks in [`Open`](../../kiki-rio/internal/memory/sources.go) and keep [`Reload`](../../kiki-rio/internal/memory/sources.go) local when [Voice reloads registrations](../../kiki-rio/internal/voice/memory_turn.go). Extend TestMemoryReloadBranchPolicy with recovery, parallel deadline, late results and UI cases. |
 
 ### Supporting Task exercises

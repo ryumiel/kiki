@@ -157,7 +157,7 @@ func TestMemoryGitRegistration(t *testing.T) {
 	g.Check()
 
 	const dest = "https://example.invalid/notes"
-	c := memoryCandidate{Branch: "main", Repository: src.repositoryKey(dest), Commit: oid}
+	c := syncTransfer{Branch: "main", Repository: src.repositoryKey(dest), Commit: oid}
 	g.Origin(src.Root, dest, 1)
 	done := g.transfers(src, gitTransfer{Args: []string{"fetch", dest, "refs/heads/main:refs/rio/incoming"}, Incoming: oid})
 	out, err := c.transport(ctx, src, dest, 128, "fetch", dest, "refs/heads/main:refs/rio/incoming")

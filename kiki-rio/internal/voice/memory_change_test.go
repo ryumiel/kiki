@@ -110,7 +110,8 @@ func priorGuideJob(t *testing.T, r *memory.Registry, id string, prior *memoryTur
 
 func requestSync(t *testing.T, r *memory.Registry, action, want string) {
 	t.Helper()
-	if got := syncMemory(t.Context(), admittedJob(t, r, action), `{"action":"`+action+`"}`); got != want {
+	admittedJob(t, r, action)
+	if got := syncMemory(t.Context(), r, `{"action":"`+action+`"}`)["status"]; got != want {
 		t.Fatalf("%s got %s want %s", action, got, want)
 	}
 }
@@ -700,9 +701,9 @@ func TestExplicitMemoryRestoredRead(t *testing.T) {
 
 func TestExplicitMemorySyncArguments(t *testing.T) {
 	// Invalid requests must be rejected before any checkout access.
-	j := &memory.Job{}
+	j := &memory.Registry{}
 	for _, raw := range []string{`{"action":"merge"}`, `{"action":"push","force":true}`, `{"action":"pull","origin":"other"}`, `{"action":"push","action":"pull"}`} {
-		if syncMemory(t.Context(), j, raw) != memory.Clarify {
+		if syncMemory(t.Context(), j, raw)["status"] != memory.Clarify {
 			t.Fatal(raw)
 		}
 	}

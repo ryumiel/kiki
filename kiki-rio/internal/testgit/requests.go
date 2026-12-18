@@ -155,6 +155,7 @@ func (g *Recorder) Origin(root, dest string, n int) {
 }
 
 func (g *Recorder) Clean(root string, n int) {
+	g.Expect(root, n, root+"\n", "rev-parse", "--show-toplevel")
 	g.Expect(root, n, "refs/heads/main\n", "symbolic-ref", "--quiet", "HEAD")
 	g.Expect(root, n, "", "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
 }

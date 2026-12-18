@@ -205,7 +205,7 @@ func TestExplicitMemoryLocalTurn(t *testing.T) {
 	g.Tip(root, "main", forgotten, 2)
 	g.Clean(root, 1)
 	g.Expect(root, 1, "", "remote", "get-url", "--all", "origin").Result.ExitCode = 2
-	requestSync(t, r, "sync", "origin_unavailable")
+	requestSync(t, r, "sync", "local_only")
 	g.Check()
 	g.Bind(root, "main")
 	g.Tip(root, "main", forgotten, 1)
@@ -307,7 +307,7 @@ func TestExplicitMemoryDirtyCheckout(t *testing.T) {
 			if got := j.apply(t.Context(), addNote); got != "checkout_blocked" {
 				t.Fatal(got)
 			}
-			requestSync(t, r, "sync", "checkout_blocked")
+			requestSync(t, r, "sync", map[string]string{"dirty": "dirty_checkout", "staged": "dirty_checkout", "merge": "checkout_blocked", "wrong-branch": "branch_mismatch"}[kind])
 			if data, err := os.ReadFile(filepath.Join(root, "guide.md")); err != nil || string(data) != before || j.source.baseline.Load().commit != base {
 				t.Fatal("changed checkout")
 			}
@@ -595,6 +595,10 @@ func TestExplicitMemoryRemoteConflict(t *testing.T) {
 			t.Fatal("divergence changed the adopted pin")
 		}
 	}
+	done := g.fetchOnly(r, dest, local, remote, remote)
+	g.Expect(root, 1, "", "merge-base", "--is-ancestor", local, remote).Result.ExitCode = 128
+	requestSync(t, r, "sync", "sync_failed")
+	done()
 	// Only a manually resolved descendant may advance the checkout.
 	g.fastForward(r, "pull", dest, local, merged)
 }
@@ -1657,16 +1661,10 @@ func TestExplicitMemoryAdoptExternalTip(t *testing.T) {
 	g.Tip(root, "main", external, 2)
 	g.Clean(root, 1)
 	g.Expect(root, 1, "", "remote", "get-url", "--all", "origin").Result.ExitCode = 2
-	requestSync(t, r, "sync", "origin_unavailable")
-	g.search(root, base, true, original)
-	primarySearch(t, r, "bench", 1)
-	g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
-	g.Tip(root, "main", external, 1)
-	if got := admittedJob(t, r, "stale-write").apply(t.Context(), addNote); got != Held {
-		t.Fatal(got)
+	requestSync(t, r, "sync", "local_only")
+	if r.Sources[0].baseline.Load().commit != external {
+		t.Fatal("local-only sync retained stale tip")
 	}
-	g.Check()
-	g.acceptExternal(r, base, external)
 	g.search(root, external, true, changed)
 	primarySearch(t, r, "external change", 1)
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", external)

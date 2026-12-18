@@ -19,7 +19,14 @@ func TestRecordAndSyncPrimary(t *testing.T) {
 	g := newGitRequests(t)
 	base, local, next := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
 	const dest = "https://example.invalid/feedback"
-	r := g.primary(base)
+	primary := stationFiles(t, "personal", "red bench")
+	primary.Kind, primary.Permission = "primary", "read_write"
+	secondary := stationFiles(t, "course", "guide")
+	secondary.Activity = "training"
+	gitDirectory(t, primary)
+	gitDirectory(t, secondary)
+	// Any additional Git operation on the Secondary after registration fails the recorder.
+	r := g.openSources(memoryConfig(t, primary, secondary), map[string]string{"personal": base, "course": base})
 	root := r.Sources[0].Root
 	ctx := t.Context()
 	first := g.feedbackSave(r, "first", base, local)
@@ -63,7 +70,7 @@ func TestRecordAndSyncPartial(t *testing.T) {
 	g.Tip(root, "main", local, 2)
 	g.Clean(root, 1)
 	g.Expect(root, 1, "", "remote", "get-url", "--all", "origin").Result.ExitCode = 2
-	if got := j.executeChange(t.Context(), recordFeedback); got["status"] != Committed || got["sync_status"] != "origin_unavailable" {
+	if got := j.executeChange(t.Context(), recordFeedback); got["status"] != Committed || got["sync_status"] != "local_only" {
 		t.Fatal(got)
 	}
 	g.Check()
