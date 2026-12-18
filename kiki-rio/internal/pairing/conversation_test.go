@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/rioapp"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
@@ -89,7 +90,7 @@ func serveObservedConversation(t *testing.T, ctx context.Context, host *Host, li
 	listeners := conversationListeners{make(chan struct{}), make(chan net.Conn), newConversationIngress(t, host), claimed}
 	go listeners.watch(listeners.local)
 	done := make(chan error, 1)
-	go func() { done <- voice.ServeManaged(ctx, listeners, voice.DeterministicReply, lifecycle) }()
+	go func() { done <- rioapp.ServeManaged(ctx, listeners, voice.DeterministicReply, lifecycle) }()
 	stopped := false
 	stop := func() {
 		if stopped {

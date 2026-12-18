@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net"
+
 	"slices"
 	"strconv"
 	"strings"
@@ -33,12 +33,6 @@ var errRealtime = errors.New("invalid realtime provider event")
 var errBaseContinuationRetired = errors.New("base definition author retired before provider continuation")
 
 type realtimeConnect func(context.Context, object) (*websocket.Conn, error)
-
-// The injected connection is already configured. Each Start independently
-// owns its setup time and the resulting socket.
-func serveRealtime(ctx context.Context, ln net.Listener, connect realtimeConnect, deadline func() (<-chan time.Time, func())) error {
-	return serveVoice(ctx, ln, realtimeServiceConfig(connect, deadline))
-}
 
 func realtimeServiceConfig(connect realtimeConnect, deadline func() (<-chan time.Time, func())) serviceConfig {
 	return realtimeConfig(connect, deadline, false, false)

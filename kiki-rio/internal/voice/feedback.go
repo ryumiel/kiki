@@ -675,7 +675,7 @@ func (s *voiceService) beginFeedbackText(j feedbackJob, text string) bool {
 			}
 			return ok
 		}}
-		reply, err := s.runTextTurn(ctx, turn)
+		reply, err := s.config.textModel.runTextTurn(ctx, turn)
 		if err == errTextTooLarge {
 			result.failure = "too_large"
 		} else if err != nil && result.failure == "" {
@@ -703,7 +703,7 @@ func (s *voiceService) finishFeedbackText(r feedbackTextResult) {
 	call := r.reply.Call
 	if call == nil {
 		if session.dialogue.Load() == r.dialogue {
-			session.priorText = []textMessage{{"user", feedbackText(j.request, "text")}}
+			session.priorText = []textMessage{{Role: "user", Text: feedbackText(j.request, "text")}}
 		}
 		s.deliverFeedback(j.reply(object{"result": "ignored"}))
 		return
@@ -726,8 +726,8 @@ func (s *voiceService) finishFeedbackText(r feedbackTextResult) {
 		}
 		session.pendingText = j.intent.id
 		session.priorText = append(r.prior,
-			textMessage{"user", feedbackText(j.request, "text")},
-			textMessage{"assistant", "What did you observe for your pending problem report?"})
+			textMessage{Role: "user", Text: feedbackText(j.request, "text")},
+			textMessage{Role: "assistant", Text: "What did you observe for your pending problem report?"})
 		s.deliverFeedback(j.reply(object{"result": "needs_observation"}))
 		return
 	}

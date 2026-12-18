@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/pairing"
+	"github.com/ryumiel/kiki/kiki-rio/internal/rioapp"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
@@ -488,7 +489,7 @@ func managedGeneralVoice(ctx context.Context, config Config) (func(context.Conte
 	switch config.Provider {
 	case "deterministic":
 		return func(ctx context.Context, listener net.Listener, lifecycle voice.Lifecycle) error {
-			return voice.ServeManaged(ctx, listener, voice.DeterministicReply, lifecycle)
+			return rioapp.ServeManaged(ctx, listener, voice.DeterministicReply, lifecycle)
 		}, nil
 	case "openai":
 		// The same-user child inherits the source selector. The startup check
@@ -501,7 +502,7 @@ func managedGeneralVoice(ctx context.Context, config Config) (func(context.Conte
 			return nil, ErrOpenAICredential
 		}
 		return func(ctx context.Context, listener net.Listener, lifecycle voice.Lifecycle) error {
-			return voice.ServeManagedOpenAI(ctx, listener, path, lifecycle)
+			return rioapp.ServeManagedOpenAI(ctx, listener, path, lifecycle)
 		}, nil
 	case "grok":
 		if config.PairingProfile == "" {
@@ -512,7 +513,7 @@ func managedGeneralVoice(ctx context.Context, config Config) (func(context.Conte
 			return nil, errors.New("managed Grok General requires XAI_API_KEY in the host process environment")
 		}
 		return func(ctx context.Context, listener net.Listener, lifecycle voice.Lifecycle) error {
-			return voice.ServeManagedGrok(ctx, listener, key, lifecycle)
+			return rioapp.ServeManagedGrok(ctx, listener, key, lifecycle)
 		}, nil
 	default:
 		return nil, errors.New("unsupported managed General provider")

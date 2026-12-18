@@ -637,7 +637,7 @@ func TestTrainingMemoryText(t *testing.T) {
 			}
 			return textTerminal(object{"type": "function_call", "name": tool.Name, "call_id": "record", "arguments": tc.args}), nil
 		}
-		reply, err := s.runTextTurn(t.Context(), textTurn{Input: tc.input, Tool: tool, Instructions: d.Instructions, Current: turn.scope.valid})
+		reply, err := s.config.textModel.runTextTurn(t.Context(), textTurn{Input: tc.input, Tool: tool, Instructions: d.Instructions, Current: turn.scope.valid})
 		if err != nil {
 			t.Fatal(err)
 		}

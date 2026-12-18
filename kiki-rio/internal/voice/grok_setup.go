@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
+
 	"net/http"
 	"net/url"
 	"strings"
@@ -35,25 +35,16 @@ func defaultGrokOptions() grokOptions {
 	return grokOptions{model: grokModel, voice: grokVoice, reasoning: "high"}
 }
 
-// ServeGrok configures one provider session per admitted Start.
-func ServeGrok(ctx context.Context, ln net.Listener, key string) error {
-	return serveGrokGeneral(ctx, ln, key, nil)
-}
-
-func ServeManagedGrok(ctx context.Context, ln net.Listener, key string, lifecycle Lifecycle) error {
-	return serveGrokGeneral(ctx, ln, key, &lifecycle)
-}
-
-func serveGrokGeneral(ctx context.Context, ln net.Listener, key string, lifecycle *Lifecycle) error {
-	return serveGrok(ctx, ln, key, defaultGrokOptions(), func(setup grokSetup) serviceConfig {
+func Grok(key string, lifecycle *Lifecycle) Provider {
+	return grokProvider(key, defaultGrokOptions(), func(setup grokSetup) serviceConfig {
 		return setup.serviceConfig(lifecycle)
 	})
 }
 
-func serveGrok(ctx context.Context, ln net.Listener, key string, options grokOptions, compose func(grokSetup) serviceConfig) error {
+func grokProvider(key string, options grokOptions, compose func(grokSetup) serviceConfig) Provider {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	defer transport.CloseIdleConnections()
+
 	client := &http.Client{
 		Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -61,7 +52,7 @@ func serveGrok(ctx context.Context, ln net.Listener, key string, options grokOpt
 		},
 	}
 	setup := grokSetup{key: strings.TrimSpace(key), url: grokURL, client: client, options: options}
-	return serveVoice(ctx, ln, compose(setup))
+	return Provider{config: compose(setup), closeIdle: transport.CloseIdleConnections}
 }
 
 func (s grokSetup) serviceConfig(lifecycle *Lifecycle) serviceConfig {

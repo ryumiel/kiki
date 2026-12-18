@@ -172,8 +172,9 @@ qualification item.
 
 ### Independent text turns
 
-Rio can run a text turn before voice Start or while a voice session is
-active. The internal [text interface](internal/voice/text_turn.go) uses the
+[Rio composition](internal/rioapp/session.go) connects the selected provider to
+[one session loop](internal/runloop/session.go). Rio can run a text turn before voice Start or while a voice session is
+active. The internal [text interface](internal/text/turn.go) uses the
 selected service provider. It has no client command of its own.
 
 - OpenAI uses the personal credential source above where platform support

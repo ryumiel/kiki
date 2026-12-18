@@ -29,6 +29,7 @@
 - Where is the architecture bucket index? → [docs/arch/README.md](docs/arch/README.md)
 - What is the overall system architecture? → [docs/arch/overview.md](docs/arch/overview.md)
 - Where is the unified DCS data plane architecture? → [docs/arch/unified-dcs-data-plane.md](docs/arch/unified-dcs-data-plane.md)
+- Where do Rio sessions start? → [Rio execution and module boundaries](docs/arch/rio-boundary.md#rio-execution-and-module-boundaries)
 - Where is the Core vs Rio boundary? → [docs/arch/rio-boundary.md](docs/arch/rio-boundary.md)
 - How do Activities authorize domain capabilities? → [docs/adr/activity-capability-and-client-boundaries.md](docs/adr/activity-capability-and-client-boundaries.md)
 - Where are decision records indexed? → [docs/adr/README.md](docs/adr/README.md)
