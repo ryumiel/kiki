@@ -11,8 +11,9 @@ manual or source-repository checkout. The five-item checklist below is the
 answer key. There is no flight simulation, aircraft action, or second exercise.
 
 These are fixed training facts, not verified current airport instructions.
-The [Radio Training specification](radio-training.md) owns application behavior,
-accepted speech variations, evidence handling, lifecycle, and acceptance tests.
+In the Kiki repository, `docs/specs/radio-training.md` owns application
+behavior, accepted speech variations, evidence handling, lifecycle, and
+acceptance tests.
 This card owns the lesson content. Scripts are Kiki-authored teaching examples;
 word-for-word memorization is unnecessary when all required content is present.
 

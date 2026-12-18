@@ -44,9 +44,10 @@ func decodeInstructionRefs(m object) ([]instructionRef, bool) {
 
 // Only Rio knows how designation owners map to Activities and roles.
 var instructionPolicy = memory.InstructionPolicy{
+	StaticDesignations: map[string][]instructionRef{"training": fallonInstructions()},
 	ActivityForOwner: func(owner string) string {
-		if owner == "" {
-			return ""
+		if owner == "" || owner == "training" {
+			return owner
 		}
 		return "dcs"
 	},
@@ -84,11 +85,12 @@ func (m *memoryScope) documentsVisible() bool {
 }
 
 type instructionSet struct {
-	activity string
-	refs     []instructionRef
-	pins     memory.Snapshot
-	text     map[string]string
-	retired  atomic.Bool
+	remaining int // Result bytes left at admission for required ordinary documents.
+	activity  string
+	refs      []instructionRef
+	pins      memory.Snapshot
+	text      map[string]string
+	retired   atomic.Bool
 }
 
 var errInstructionPermission = errors.New("required Activity instruction is not authorized")
@@ -149,6 +151,7 @@ func loadInstructions(r *memory.Registry, parent context.Context, activity strin
 	if !set.valid() {
 		return nil, errInstructionPermission
 	}
+	set.remaining = remaining
 	return set, nil
 }
 
