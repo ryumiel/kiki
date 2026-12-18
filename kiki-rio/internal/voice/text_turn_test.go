@@ -17,7 +17,7 @@ import (
 func sampleTextTurn() textTurn {
 	return textTurn{
 		Instructions: "Summarize the note only when asked.",
-		Prior:        []textMessage{{"user", "My desk is blue."}, {"assistant", "Would you like a summary?"}},
+		Prior:        []textMessage{{Role: "user", Text: "My desk is blue."}, {Role: "assistant", Text: "Would you like a summary?"}},
 		Input:        "Yes, summarize it.", Current: func() bool { return true },
 		Tool: &textTool{Name: "summarize_note", Description: "Summarize a note", Parameters: object{
 			"type": "object", "properties": object{"summary": object{"type": "string"}}, "required": []string{"summary"}, "additionalProperties": false,
@@ -95,12 +95,12 @@ func TestGrokTextTurn(t *testing.T) {
 	initial := turn
 	initial.Prior = nil
 	initial.Input = "My desk is blue."
-	reply, err := s.runTextTurn(t.Context(), initial)
+	reply, err := s.config.textModel.runTextTurn(t.Context(), initial)
 	if err != nil || reply.Call != nil || reply.Text != "Understood." {
 		t.Fatal("initial note should receive plain text", err)
 	}
 	turn.Prior[1].Text = reply.Text
-	reply, err = s.runTextTurn(t.Context(), turn)
+	reply, err = s.config.textModel.runTextTurn(t.Context(), turn)
 	if err != nil || reply.Call == nil || reply.Call.ID != "call1" || reply.Call.Name != "summarize_note" || string(reply.Call.Arguments) != textToolCall()["arguments"] || requests != 2 {
 		t.Fatal("expected proposal", err)
 	}
@@ -126,7 +126,7 @@ func TestOpenAITextTurn(t *testing.T) {
 			var reply textReply
 			go func() {
 				var err error
-				reply, err = s.runTextTurn(f.ctx, turn)
+				reply, err = s.config.textModel.runTextTurn(f.ctx, turn)
 				if mode == "call" && err == nil && reply.Call != nil {
 					reply, err = reply.Continue(f.ctx, reply.Call.ID, "accepted")
 				}
@@ -252,7 +252,7 @@ func TestTextTurnRejectsInvalidResults(t *testing.T) {
 
 func TestTextTurnLifecycle(t *testing.T) {
 	turn := sampleTextTurn()
-	if _, err := new(voiceService).runTextTurn(t.Context(), turn); err != errTextUnavailable {
+	if _, err := textModel(nil).runTextTurn(t.Context(), turn); err != errTextUnavailable {
 		t.Fatal("missing provider")
 	}
 	for _, mode := range []string{"cancelled before start", "revoked", "late", "timeout", "failure", "oversize", "duplicate", "unbound", "invalid role"} {
@@ -306,7 +306,7 @@ func TestTextTurnLifecycle(t *testing.T) {
 				raw, _ := json.Marshal(textTerminal(textToolCall()))
 				return peerResponse(200, string(raw)), nil
 			})
-			reply, err := s.runTextTurn(ctx, turn)
+			reply, err := s.config.textModel.runTextTurn(ctx, turn)
 			if !errors.Is(err, want) || reply.Call != nil || reply.Text != "" || count > 1 {
 				t.Fatal("unexpected settlement", err, count)
 			}
@@ -328,7 +328,7 @@ func TestTextContinuationRequiresOriginalAuthority(t *testing.T) {
 				raw, _ := json.Marshal(textTerminal(textToolCall()))
 				return peerResponse(200, string(raw)), nil
 			})
-			proposal, err := s.runTextTurn(ctx, turn)
+			proposal, err := s.config.textModel.runTextTurn(ctx, turn)
 			if err != nil || proposal.Call == nil {
 				t.Fatal("expected proposal", err)
 			}
@@ -356,7 +356,7 @@ func TestOpenAITextTurnRevokedDuringUpgrade(t *testing.T) {
 	turn.Current = func() bool { return !revoked.Load() }
 	s := &voiceService{config: serviceConfig{textModel: f.setup.openAIText}}
 	done := make(chan error, 1)
-	go func() { _, err := s.runTextTurn(f.ctx, turn); done <- err }()
+	go func() { _, err := s.config.textModel.runTextTurn(f.ctx, turn); done <- err }()
 	select {
 	case peer := <-f.peers:
 		defer peer.CloseNow()

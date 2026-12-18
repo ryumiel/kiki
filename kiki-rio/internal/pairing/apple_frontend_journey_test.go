@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/rioapp"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
@@ -69,7 +70,7 @@ func TestAppleFrontendVoiceJourney(t *testing.T) {
 	var serverErr error
 	go func() {
 		defer close(stopped)
-		serverErr = voice.Serve(ctx, ln, func(ctx context.Context, pcm []byte) ([]byte, error) {
+		serverErr = rioapp.Serve(ctx, ln, func(ctx context.Context, pcm []byte) ([]byte, error) {
 			select {
 			case committed <- bytes.Equal(pcm, expectedInput):
 			case <-ctx.Done():

@@ -22,6 +22,7 @@ import (
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/lifecycle"
 	"github.com/ryumiel/kiki/kiki-rio/internal/pairing"
+	"github.com/ryumiel/kiki/kiki-rio/internal/rioapp"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 	"golang.org/x/sys/unix"
 )
@@ -144,7 +145,7 @@ func startLoopbackPairingFixture(t *testing.T, root, address string) pairingFixt
 	listener := host.Protect(raw, func(admit func() string) string { return admit() })
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- voice.Serve(ctx, listener, voice.DeterministicReply) }()
+	go func() { done <- rioapp.Serve(ctx, listener, voice.DeterministicReply) }()
 	stopped := false
 	stop := func() {
 		if stopped {

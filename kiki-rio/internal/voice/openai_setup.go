@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
+
 	"net/http"
 	"strings"
 	"time"
@@ -25,12 +25,6 @@ const (
 
 var errPersonalSetup = errors.New("openai personal setup failed")
 
-// ServeOpenAI reads the selected source only for a new operation that the
-// common standalone service owner admits.
-func ServeOpenAI(ctx context.Context, ln net.Listener, authPath string) error {
-	return serveOpenAIGeneral(ctx, ln, authPath, nil)
-}
-
 // Share the slot across managed starts. A native read may outlive its caller.
 var preflightSource = personalSource{read: readPlatformPersonalSource, slot: make(chan struct{}, 1)}
 
@@ -49,10 +43,8 @@ func (source personalSource) checkCredential(ctx context.Context, authPath strin
 	return err
 }
 
-// ServeSupervisedRelayOpenAI uses the same provider transport with the
-// launcher-owned activity and the foreground credential diagnostics.
-func ServeSupervisedRelayOpenAI(ctx context.Context, ln net.Listener, authPath string, diagnostics bool) error {
-	return serveOpenAI(ctx, ln, authPath, func(setup personalSetup) serviceConfig {
+func SupervisedRelayOpenAI(authPath string, diagnostics bool) Provider {
+	return openAIProvider(authPath, func(setup personalSetup) serviceConfig {
 		config := realtimeConfig(setup.connect, nil, false, false)
 		config.generalInstructions = true
 		config.credentialDiagnostics = diagnostics
@@ -60,23 +52,19 @@ func ServeSupervisedRelayOpenAI(ctx context.Context, ln net.Listener, authPath s
 	})
 }
 
-func ServeManagedOpenAI(ctx context.Context, ln net.Listener, authPath string, lifecycle Lifecycle) error {
-	return serveOpenAIGeneral(ctx, ln, authPath, &lifecycle)
-}
-
-func serveOpenAIGeneral(ctx context.Context, ln net.Listener, authPath string, lifecycle *Lifecycle) error {
-	return serveOpenAI(ctx, ln, authPath, func(setup personalSetup) serviceConfig {
+func OpenAI(authPath string, lifecycle *Lifecycle) Provider {
+	return openAIProvider(authPath, func(setup personalSetup) serviceConfig {
 		return setup.serviceConfig(lifecycle)
 	})
 }
 
-func serveOpenAI(ctx context.Context, ln net.Listener, authPath string, compose func(personalSetup) serviceConfig) error {
+func openAIProvider(authPath string, compose func(personalSetup) serviceConfig) Provider {
 	transport := personalHTTPTransport()
-	defer transport.CloseIdleConnections()
+
 	setup := newPersonalSetup(authPath, readPlatformPersonalSource, transport, time.Now)
 	config := compose(setup)
 	setup.installPrivateTaskModel(&config)
-	return serveVoice(ctx, ln, config)
+	return Provider{config: config, closeIdle: transport.CloseIdleConnections}
 }
 
 func (s personalSetup) installPrivateTaskModel(config *serviceConfig) {

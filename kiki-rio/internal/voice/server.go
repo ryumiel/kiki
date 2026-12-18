@@ -9,7 +9,7 @@ import (
 	"io"
 	"log"
 	"net"
-	"os"
+
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -113,23 +113,11 @@ type Lifecycle struct {
 	Failed func()
 }
 
-// Serve keeps the deterministic entry point and uses the same attachment and
-// operation owners as an internally configured streaming provider.
-func Serve(ctx context.Context, ln net.Listener, respond Responder) error {
-	return serveVoice(ctx, ln, serviceConfig{immediate: &responderProvider{respond: respond, slot: make(chan struct{}, 1)}})
-}
-
-// ServeOwnerRequired keeps the legacy listener reachable for status and
-// reports why an unprotected client cannot start an owner-driven operation.
-func ServeOwnerRequired(ctx context.Context, ln net.Listener, mode, requiredActivity string) error {
-	return serveVoice(ctx, ln, serviceConfig{mode: mode, requiredActivity: requiredActivity})
-}
-
-func ServeManaged(ctx context.Context, ln net.Listener, respond Responder, lifecycle Lifecycle) error {
-	return serveVoice(ctx, ln, serviceConfig{
+func Deterministic(respond Responder, lifecycle *Lifecycle) Provider {
+	return Provider{config: serviceConfig{
 		immediate: &responderProvider{respond: respond, slot: make(chan struct{}, 1)},
-		lifecycle: &lifecycle,
-	})
+		lifecycle: lifecycle,
+	}}
 }
 
 type deliveryEpoch struct {
@@ -548,7 +536,30 @@ type voiceService struct {
 	fences   map[*deliveryEpoch]*voiceAttachment
 }
 
-func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result error) {
+// Provider pairs realtime I/O with its bounded text model and transport lifetime.
+type Provider struct {
+	config    serviceConfig
+	closeIdle func()
+}
+
+func (p Provider) Close() {
+	if p.closeIdle != nil {
+		p.closeIdle()
+	}
+}
+
+// Transport handles device events and media deadlines for a single Rio run.
+type Transport struct {
+	*voiceService
+	listener                            net.Listener
+	listenerErr                         error
+	pendingFrontend                     net.Conn
+	pendingDeadline                     <-chan time.Time
+	supervisedRelay, supervisedFrontend bool
+}
+
+func (p Provider) Transport(ctx context.Context, ln net.Listener) (*Transport, error) {
+	cfg := configure(ctx, p.config)
 	if cfg.mode == "" {
 		cfg.mode = "general"
 	}
@@ -562,68 +573,33 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 	supervisedRelay, _ := ctx.Value(supervisedRelayKey{}).(bool)
 	supervisedFrontend, _ := ctx.Value(supervisedFrontendKey{}).(bool)
 	if (supervisedFrontend || supervisedRelay) && cfg.foreground == nil {
-		return errors.New("supervised Rio requires a verified launcher")
+		return nil, errors.New("supervised Rio requires a verified launcher")
 	}
-	var registry *memory.Registry
-	if cfg.mode == "general" && cfg.setup != nil {
-		var err error
-		registry = cfg.fixtureMemory
-		if registry == nil {
-			registry, err = memory.Open(ctx, os.Getenv("KIKI_RIO_MEMORY_SOURCES"), instructionPolicy)
-		}
-		if err != nil {
-			return err
-		}
-		if registry != nil && len(registry.Overlaps) > 0 {
-			log.Printf("warning: memory sources share material %v", registry.Overlaps)
-		}
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	s := &voiceService{memory: registry, memoryConfigured: registry != nil,
-		ctx: ctx, config: cfg, events: make(chan any),
-		baseRequired: cfg.clientPolicy,
-		peers:        make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{}),
-		fences: make(map[*deliveryEpoch]*voiceAttachment),
-	}
-	if registry != nil {
+
+	return &Transport{listener: ln, supervisedRelay: supervisedRelay, supervisedFrontend: supervisedFrontend,
+		voiceService: &voiceService{config: cfg, events: make(chan any),
+			baseRequired: cfg.clientPolicy,
+			peers:        make(map[*voiceAttachment]struct{}), retiring: make(map[*voiceAttachment]struct{}),
+			fences: make(map[*deliveryEpoch]*voiceAttachment)}}, nil
+}
+
+func (s *Transport) MemoryPolicy() (memory.InstructionPolicy, bool) {
+	return instructionPolicy, s.config.mode == "general" && s.config.setup != nil
+}
+
+func (s *Transport) BindMemory(registry *memory.Registry) {
+	s.memory, s.memoryConfigured = registry, registry != nil
+}
+
+func (s *Transport) Start(ctx context.Context) *sync.WaitGroup {
+	s.ctx = ctx
+	cfg, ln := s.config, s.listener
+	if registry := s.memory; registry != nil {
 		if cfg.memoryLoaded != nil {
 			cfg.memoryLoaded(registry)
 		}
 		s.launch(func() { s.watchMemory(registry) })
 	}
-	var pendingFrontend net.Conn
-	var pendingDeadline <-chan time.Time
-	clearPendingFrontend := func() {
-		if pendingFrontend != nil {
-			s.closeConnection(pendingFrontend)
-			pendingFrontend, pendingDeadline = nil, nil
-		}
-	}
-	attach := func(conn net.Conn) {
-		if !cfg.foreground.whileActive(func() {
-			if s.attach(conn) && cfg.foreground != nil {
-				cfg.foreground.connection = conn
-			}
-		}) {
-			s.closeConnection(conn)
-		}
-	}
-	defer func() {
-		clearPendingFrontend()
-		cancel()
-		listenerErr := ln.Close()
-		s.end()
-		for p := range s.peers {
-			s.detach(p)
-		}
-		s.workers.Wait()
-		if cfg.lifecycle != nil {
-			if errors.Is(listenerErr, net.ErrClosed) {
-				listenerErr = nil
-			}
-			result = errors.Join(result, listenerErr, s.connectionCloseErr)
-		}
-	}()
 	s.launch(func() {
 		for {
 			conn, err := ln.Accept()
@@ -638,9 +614,9 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 				s.closeConnection(conn)
 				continue
 			}
-			if supervisedRelay {
+			if s.supervisedRelay {
 				conn = newSupervisedRelayConn(ctx, conn)
-			} else if supervisedFrontend {
+			} else if s.supervisedFrontend {
 				conn = newSupervisedFrontendConn(ctx, conn)
 			}
 			if !s.post(ctx, acceptedPeer{conn}) {
@@ -649,48 +625,131 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 			}
 		}
 	})
-	for {
-		var completedMaintenance string
-		var expired <-chan time.Time
-		if s.generation != nil {
-			expired = s.generation.deadline
+	return &s.workers
+}
+
+func (s *Transport) clearPendingFrontend() {
+	if s.pendingFrontend != nil {
+		s.closeConnection(s.pendingFrontend)
+		s.pendingFrontend, s.pendingDeadline = nil, nil
+	}
+}
+
+func (s *Transport) attachVerified(conn net.Conn) {
+	cfg := s.config
+	if !cfg.foreground.whileActive(func() {
+		if s.attach(conn) && cfg.foreground != nil {
+			cfg.foreground.connection = conn
 		}
-		var inputExpired <-chan time.Time
-		if s.input != nil {
-			inputExpired = s.input.deadline
+	}) {
+		s.closeConnection(conn)
+	}
+}
+
+func (s *Transport) Stop() {
+	s.clearPendingFrontend()
+	s.listenerErr = s.listener.Close()
+	s.end()
+	for p := range s.peers {
+		s.detach(p)
+	}
+}
+
+func (s *Transport) CloseError() error {
+	if s.config.lifecycle == nil {
+		return nil
+	}
+	if errors.Is(s.listenerErr, net.ErrClosed) {
+		s.listenerErr = nil
+	}
+	return errors.Join(s.listenerErr, s.connectionCloseErr)
+}
+
+type deadlineEvent uint8
+
+const (
+	privateElapsed deadlineEvent = iota
+	frontendElapsed
+	inputElapsed
+	correctionElapsed
+	playbackElapsed
+	setupElapsed
+	generationElapsed
+)
+
+func (s *Transport) Next() (any, error) {
+	var expired <-chan time.Time
+	if s.generation != nil {
+		expired = s.generation.deadline
+	}
+	var inputExpired <-chan time.Time
+	if s.input != nil {
+		inputExpired = s.input.deadline
+	}
+	var playbackExpired <-chan time.Time
+	if s.operation != nil {
+		playbackExpired = s.operation.activityPlaybackDeadline
+	}
+	var setupExpired <-chan struct{}
+	var correctionExpired <-chan time.Time
+	if op := s.operation; op != nil && op.setupCtx != nil {
+		setupExpired = op.setupCtx.Done()
+	}
+	if op := s.operation; op != nil && op.interrupt.current != nil {
+		correctionExpired = op.interrupt.current.timer
+	}
+	var privateDeadline <-chan struct{}
+	if job := s.privateTask; job != nil && job.status == "pending" {
+		privateDeadline = job.ctx.Done()
+	}
+
+	select {
+	case <-s.ctx.Done():
+		return nil, nil
+	case <-privateDeadline:
+		return privateElapsed, nil
+	case <-s.pendingDeadline:
+		return frontendElapsed, nil
+	case <-inputExpired:
+		return inputElapsed, nil
+	case <-correctionExpired:
+		return correctionElapsed, nil
+	case <-playbackExpired:
+		return playbackElapsed, nil
+	case <-setupExpired:
+		return setupElapsed, nil
+	case <-expired:
+		return generationElapsed, nil
+	case item := <-s.events:
+		if ended, ok := item.(listenerEnd); ok {
+			if s.ctx.Err() != nil {
+				return nil, nil
+			}
+			return nil, ended.error
 		}
-		var playbackExpired <-chan time.Time
-		if s.operation != nil {
-			playbackExpired = s.operation.activityPlaybackDeadline
-		}
-		var setupExpired <-chan struct{}
-		var correctionExpired <-chan time.Time
-		if op := s.operation; op != nil && op.setupCtx != nil {
-			setupExpired = op.setupCtx.Done()
-		}
-		if op := s.operation; op != nil && op.interrupt.current != nil {
-			correctionExpired = op.interrupt.current.timer
-		}
-		var privateDeadline <-chan struct{}
-		if job := s.privateTask; job != nil && job.status == "pending" {
-			privateDeadline = job.ctx.Done()
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-privateDeadline:
+		return item, nil
+	}
+}
+
+func (s *Transport) Dispatch(item any) {
+	cfg := s.config
+	var completedMaintenance string
+	switch e := item.(type) {
+	case deadlineEvent:
+		switch e {
+		case privateElapsed:
 			s.expirePrivateTask()
-		case <-pendingDeadline:
-			clearPendingFrontend()
-		case <-inputExpired:
+		case frontendElapsed:
+			s.clearPendingFrontend()
+		case inputElapsed:
 			s.expireInput()
-		case <-correctionExpired:
+		case correctionElapsed:
 			s.expireCorrection(s.operation.interrupt.current)
-		case <-playbackExpired:
+		case playbackElapsed:
 			s.loseReason(s.operation.activityPlaybackFailureReason())
-		case <-setupExpired:
+		case setupElapsed:
 			s.setupFailed(s.operation, nil)
-		case <-expired:
+		case generationElapsed:
 			if g := s.generation; g != nil && !g.retired && s.expireSavedProgram(g) {
 				break
 			}
@@ -699,229 +758,225 @@ func runVoice(ctx context.Context, ln net.Listener, cfg serviceConfig) (result e
 			} else {
 				s.lose()
 			}
-		case item := <-s.events:
-			switch e := item.(type) {
-			case acceptedPeer:
-				if cfg.foreground != nil && (len(s.peers) != 0 || len(s.retiring) != 0) {
-					// Recover can finish connecting before the old socket's EOF has
-					// reached the service. Keep only the latest verified attempt and
-					// give its predecessor time to finish without displacing it.
-					clearPendingFrontend()
-					pendingFrontend, pendingDeadline = e.Conn, time.After(helloTimeout)
-				} else {
-					attach(e.Conn)
-				}
-			case listenerEnd:
-				if ctx.Err() != nil {
-					return nil
-				}
-				return e.error
-			case characterEvent:
-				s.characterUpdate(e)
-			case memoryPreparation:
-				// Let the connection reader preserve input order while Git runs
-				// outside the voice owner and provider delivery loops.
-				registry, activity := s.memory, s.activities.selection.ID
-				if registry == nil || e.peer != s.current || !e.peer.hello || s.config.mode != "general" {
-					e.ready <- memory.Snapshot{}
-					continue
-				}
-				if e.ctx.Err() == nil {
-					s.launch(func() { e.ready <- registry.Snapshot(e.ctx, activity) })
-				}
-			case readCommand:
-				s.handleReadCommand(e)
-			case deviceReadExpired:
-				if g := s.generation; g != nil && g == e.generation && g.tools.AfterPilot() == e.call {
-					s.resumeDeviceRead(g)
-				}
-			case *savedCatalogRefresh:
-				s.finishSavedRefresh(e, false)
-			case clientActivityJob:
-				s.finishClientActivityJob(e)
-			case clientActivityAudioEvent:
-				s.receiveClientActivityAudio(e)
-			case clientActivityModelDelta:
-				s.publishClientActivityModelDelta(e)
-			case capabilityExpired:
-				if call := s.capabilityCalls[e.id]; call != nil {
-					s.retireCapability(call, true)
-				}
-			case coreRelayExpired:
-				e.relay.expire(e.call)
-			case coreRelayReceiptWritten:
-				s.finishCoreRelayReceipt(e)
-			case coreRelayRevoked:
-				if e.peer.coreRelay == e.relay {
-					s.detachCoreRelay(e.peer)
-				}
-			case activityEnrollmentRevoked:
-				s.revokeActivityEnrollment(e.enrollment)
-			case privateTaskClaim:
-				s.claimPrivateTask(e)
-			case privateTaskFinished:
-				s.finishPrivateTask(e)
-			case privateTaskRevoked:
-				s.retirePrivateTasks(e.owner)
-			case baseAuthorRevoked:
-				s.retireBaseDefinition(e.author)
-			case readEnd:
-				if _, attached := s.peers[e.peer]; attached {
-					s.detach(e.peer)
-					if !errors.Is(e.err, io.EOF) && !errors.Is(e.err, net.ErrClosed) {
-						log.Print("voice attachment input closed")
-					}
-				}
-			case writerEnd:
-				s.detach(e.peer)
-				delete(s.retiring, e.peer)
-				for epoch, peer := range s.fences {
-					if peer == e.peer {
-						epoch.retiredPlayback = nil
-						s.settleDCSWriterFence(peer, epoch)
-						delete(s.fences, epoch)
-					}
-				}
-				if s.config.writerSettled != nil {
-					s.config.writerSettled(e.peer.conn)
-				}
-				if pendingFrontend != nil && len(s.peers) == 0 && len(s.retiring) == 0 {
-					conn := pendingFrontend
-					pendingFrontend, pendingDeadline = nil, nil
-					attach(conn)
-				}
-			case writerFence:
-				peer := s.fences[e.epoch]
-				delete(s.fences, e.epoch)
-				s.settleDCSWriterFence(peer, e.epoch)
-				s.settlePlaybackPublication(peer, e.epoch)
-
-				s.interruptionFenced(e.epoch)
-			case writerBusySent:
-				if s.current == e.peer && s.operation == e.op && e.peer.retireAfterBusy == e.op {
-					s.detach(e.peer)
-				}
-			case memoryOutputExpired:
-				s.retireMemoryOutput(e)
-			case writerFinal:
-				if s.config.afterWriterFinal != nil {
-					s.config.afterWriterFinal(e.state)
-				}
-				if s.activityPlaybackTimedOut() {
-					s.loseReason(s.operation.activityPlaybackFailureReason())
-					break
-				}
-				if p := s.current; p == e.peer && p.delivery == e.state && p.output != 0 && e.state.drainPending {
-					if !e.state.validFinal(p.outputSamples) {
-						s.detach(p)
-						break
-					}
-					if p.completePlayback() != nil {
-						s.detach(p)
-					}
-				}
-			case setupResult:
-				if !cfg.foreground.whileActive(func() { s.setupFinished(e) }) && e.provider != nil {
-					s.launch(e.provider.close)
-				}
-			case *missionWake:
-				if s.operation != nil {
-					s.operation.acceptMissionWake(e)
-				}
-			case timerExpired:
-				s.onTimerExpired(e)
-			case dcsHealthUpdate:
-				if s.operation == e.operation {
-					s.publishDCSHealth()
-					if observe := s.config.afterCoreProbe; observe != nil {
-						observe()
-					}
-				}
-			case dcsContextUpdate:
-				if !e.onlyIfMissing || e.operation.dcsCurrent == nil {
-					s.updateDCSContext(e.operation, e.current)
-					if s.config.afterDCSContextUpdate != nil {
-						s.config.afterDCSContextUpdate(e.current)
-					}
-				}
-			case dcsWriterWithdrawal:
-				s.retireDCSWriterTurn(e)
-			case *maintenanceBatch:
-				if s.maintenance.pending == e {
-					s.maintenance.pending = nil
-				}
-			case maintenanceResult:
-				s.finishMaintenance(e)
-				completedMaintenance = e.status
-			case instructionPolicyObserved:
-				s.applyInstructionDenials(e.registry)
-			case *memory.Registry:
-				if !e.IsCurrent() {
-					s.applyInstructionDenials(e)
-					continue
-				}
-				s.maintenance.stop()
-				s.installMemoryRegistry(e)
-			case memoryCompletion:
-				s.finishMemory(e)
-			case dcsToolResult:
-				s.onDCSToolResult(e)
-			case providerUpdate:
-				if s.operation == e.operation && !s.acceptProviderFact(e.fact) {
-					continue
-				}
-				if s.operation == e.operation && e.operation.activityAuthorized() {
-					s.onProvider(e.fact)
-					if observe := s.config.afterProviderFact; observe != nil {
-						observe(e.fact)
-					}
-				}
-			case receiptWritten:
-				if s.operation == e.op && e.op.pendingReceipt == e.dispatch {
-					e.op.pendingReceipt = nil
-				}
-			case providerWriteBegin:
-				e.permit <- s.operation == e.op && s.beginProviderWrite(e.action)
-			case providerWriteFailure:
-				if s.operation == e.op {
-					s.providerWriteFailed(e)
-				}
-			case interruptionWriteResult:
-				current := s.operation == e.op
-				if current {
-					s.interruptionWritten(e)
-				}
-				if observe := s.config.afterInterruptionResult; observe != nil {
-					observe(e, current)
-				}
-			case providerFailure:
-				if s.operation == e.operation && (e.token == 0 || (s.generation != nil && s.generation.token == e.token)) {
-					if s.config.immediate != nil && e.token != 0 {
-						origin := s.generation.origin
-						s.finishGeneration()
-						s.detach(origin)
-					} else {
-						s.lose()
-					}
-				}
+		}
+	case acceptedPeer:
+		if cfg.foreground != nil && (len(s.peers) != 0 || len(s.retiring) != 0) {
+			// Recover can finish connecting before the old socket's EOF has
+			// reached the service. Keep only the latest verified attempt and
+			// give its predecessor time to finish without displacing it.
+			s.clearPendingFrontend()
+			s.pendingFrontend, s.pendingDeadline = e.Conn, time.After(helloTimeout)
+		} else {
+			s.attachVerified(e.Conn)
+		}
+	case characterEvent:
+		s.characterUpdate(e)
+	case memoryPreparation:
+		// Let the connection reader preserve input order while Git runs
+		// outside the voice owner and provider delivery loops.
+		registry, activity := s.memory, s.activities.selection.ID
+		if registry == nil || e.peer != s.current || !e.peer.hello || s.config.mode != "general" {
+			e.ready <- memory.Snapshot{}
+			return
+		}
+		if e.ctx.Err() == nil {
+			s.launch(func() { e.ready <- registry.Snapshot(e.ctx, activity) })
+		}
+	case readCommand:
+		s.handleReadCommand(e)
+	case deviceReadExpired:
+		if g := s.generation; g != nil && g == e.generation && g.tools.AfterPilot() == e.call {
+			s.resumeDeviceRead(g)
+		}
+	case *savedCatalogRefresh:
+		s.finishSavedRefresh(e, false)
+	case clientActivityJob:
+		s.finishClientActivityJob(e)
+	case clientActivityAudioEvent:
+		s.receiveClientActivityAudio(e)
+	case clientActivityModelDelta:
+		s.publishClientActivityModelDelta(e)
+	case capabilityExpired:
+		if call := s.capabilityCalls[e.id]; call != nil {
+			s.retireCapability(call, true)
+		}
+	case coreRelayExpired:
+		e.relay.expire(e.call)
+	case coreRelayReceiptWritten:
+		s.finishCoreRelayReceipt(e)
+	case coreRelayRevoked:
+		if e.peer.coreRelay == e.relay {
+			s.detachCoreRelay(e.peer)
+		}
+	case activityEnrollmentRevoked:
+		s.revokeActivityEnrollment(e.enrollment)
+	case privateTaskClaim:
+		s.claimPrivateTask(e)
+	case privateTaskFinished:
+		s.finishPrivateTask(e)
+	case privateTaskRevoked:
+		s.retirePrivateTasks(e.owner)
+	case baseAuthorRevoked:
+		s.retireBaseDefinition(e.author)
+	case readEnd:
+		if _, attached := s.peers[e.peer]; attached {
+			s.detach(e.peer)
+			if !errors.Is(e.err, io.EOF) && !errors.Is(e.err, net.ErrClosed) {
+				log.Print("voice attachment input closed")
 			}
 		}
-		s.advanceInterruption()
+	case writerEnd:
+		s.detach(e.peer)
+		delete(s.retiring, e.peer)
+		for epoch, peer := range s.fences {
+			if peer == e.peer {
+				epoch.retiredPlayback = nil
+				s.settleDCSWriterFence(peer, epoch)
+				delete(s.fences, epoch)
+			}
+		}
+		if s.config.writerSettled != nil {
+			s.config.writerSettled(e.peer.conn)
+		}
+		if s.pendingFrontend != nil && len(s.peers) == 0 && len(s.retiring) == 0 {
+			conn := s.pendingFrontend
+			s.pendingFrontend, s.pendingDeadline = nil, nil
+			s.attachVerified(conn)
+		}
+	case writerFence:
+		peer := s.fences[e.epoch]
+		delete(s.fences, e.epoch)
+		s.settleDCSWriterFence(peer, e.epoch)
+		s.settlePlaybackPublication(peer, e.epoch)
 
-		s.syncCoreRelayNoticeScopes()
-		s.syncConditions()
-		s.syncMissionTimers()
-		s.advanceTimerSpeech()
-		s.syncClientActivityMedia()
-		s.publishSharedState()
-		if observe := s.config.observeVoiceStep; observe != nil {
-			busy := s.input != nil || s.generation != nil || s.pilot != nil && s.pilot.selection != nil ||
-				s.maintenance.running != nil || s.maintenance.pending != nil
-			observe(busy, s.maintenance.awaiting != "", completedMaintenance)
+		s.interruptionFenced(e.epoch)
+	case writerBusySent:
+		if s.current == e.peer && s.operation == e.op && e.peer.retireAfterBusy == e.op {
+			s.detach(e.peer)
 		}
-		if observe := s.config.afterVoiceStep; observe != nil {
-			observe(s.current != nil, s.current != nil && s.current.ready && !s.admissionBlocked())
+	case memoryOutputExpired:
+		s.retireMemoryOutput(e)
+	case writerFinal:
+		if s.config.afterWriterFinal != nil {
+			s.config.afterWriterFinal(e.state)
 		}
+		if s.activityPlaybackTimedOut() {
+			s.loseReason(s.operation.activityPlaybackFailureReason())
+			break
+		}
+		if p := s.current; p == e.peer && p.delivery == e.state && p.output != 0 && e.state.drainPending {
+			if !e.state.validFinal(p.outputSamples) {
+				s.detach(p)
+				break
+			}
+			if p.completePlayback() != nil {
+				s.detach(p)
+			}
+		}
+	case setupResult:
+		if !cfg.foreground.whileActive(func() { s.setupFinished(e) }) && e.provider != nil {
+			s.launch(e.provider.close)
+		}
+	case *missionWake:
+		if s.operation != nil {
+			s.operation.acceptMissionWake(e)
+		}
+	case timerExpired:
+		s.onTimerExpired(e)
+	case dcsHealthUpdate:
+		if s.operation == e.operation {
+			s.publishDCSHealth()
+			if observe := s.config.afterCoreProbe; observe != nil {
+				observe()
+			}
+		}
+	case dcsContextUpdate:
+		if !e.onlyIfMissing || e.operation.dcsCurrent == nil {
+			s.updateDCSContext(e.operation, e.current)
+			if s.config.afterDCSContextUpdate != nil {
+				s.config.afterDCSContextUpdate(e.current)
+			}
+		}
+	case dcsWriterWithdrawal:
+		s.retireDCSWriterTurn(e)
+	case *maintenanceBatch:
+		if s.maintenance.pending == e {
+			s.maintenance.pending = nil
+		}
+	case maintenanceResult:
+		s.finishMaintenance(e)
+		completedMaintenance = e.status
+	case instructionPolicyObserved:
+		s.applyInstructionDenials(e.registry)
+	case *memory.Registry:
+		if !e.IsCurrent() {
+			s.applyInstructionDenials(e)
+			return
+		}
+		s.maintenance.stop()
+		s.installMemoryRegistry(e)
+	case memoryCompletion:
+		s.finishMemory(e)
+	case dcsToolResult:
+		s.onDCSToolResult(e)
+	case providerUpdate:
+		if s.operation == e.operation && !s.acceptProviderFact(e.fact) {
+			return
+		}
+		if s.operation == e.operation && e.operation.activityAuthorized() {
+			s.onProvider(e.fact)
+			if observe := s.config.afterProviderFact; observe != nil {
+				observe(e.fact)
+			}
+		}
+	case receiptWritten:
+		if s.operation == e.op && e.op.pendingReceipt == e.dispatch {
+			e.op.pendingReceipt = nil
+		}
+	case providerWriteBegin:
+		e.permit <- s.operation == e.op && s.beginProviderWrite(e.action)
+	case providerWriteFailure:
+		if s.operation == e.op {
+			s.providerWriteFailed(e)
+		}
+	case interruptionWriteResult:
+		current := s.operation == e.op
+		if current {
+			s.interruptionWritten(e)
+		}
+		if observe := s.config.afterInterruptionResult; observe != nil {
+			observe(e, current)
+		}
+	case providerFailure:
+		if s.operation == e.operation && (e.token == 0 || (s.generation != nil && s.generation.token == e.token)) {
+			if s.config.immediate != nil && e.token != 0 {
+				origin := s.generation.origin
+				s.finishGeneration()
+				s.detach(origin)
+			} else {
+				s.lose()
+			}
+		}
+	}
+	s.advance(completedMaintenance)
+}
+
+func (s *Transport) advance(completedMaintenance string) {
+	s.advanceInterruption()
+
+	s.syncCoreRelayNoticeScopes()
+	s.syncConditions()
+	s.syncMissionTimers()
+	s.advanceTimerSpeech()
+	s.syncClientActivityMedia()
+	s.publishSharedState()
+	if observe := s.config.observeVoiceStep; observe != nil {
+		busy := s.input != nil || s.generation != nil || s.pilot != nil && s.pilot.selection != nil ||
+			s.maintenance.running != nil || s.maintenance.pending != nil
+		observe(busy, s.maintenance.awaiting != "", completedMaintenance)
+	}
+	if observe := s.config.afterVoiceStep; observe != nil {
+		observe(s.current != nil, s.current != nil && s.current.ready && !s.admissionBlocked())
 	}
 }
 

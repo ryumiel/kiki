@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ryumiel/kiki/kiki-rio/internal/rioapp"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
@@ -64,7 +65,7 @@ func TestFrontendFileAudioRio(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- voice.Serve(ctx, protected, func(ctx context.Context, input []byte) ([]byte, error) {
+		done <- rioapp.Serve(ctx, protected, func(ctx context.Context, input []byte) ([]byte, error) {
 			digest := sha256.Sum256(input)
 			err := emit(map[string]any{"event": "rio_commit", "samples": len(input) / 2, "sha256": hex.EncodeToString(digest[:])})
 			if err != nil {

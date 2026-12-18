@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/lifecycle"
+	"github.com/ryumiel/kiki/kiki-rio/internal/rioapp"
 	"github.com/ryumiel/kiki/kiki-rio/internal/voice"
 )
 
@@ -29,7 +30,7 @@ func runTest(ctx context.Context, args []string, stdout, stderr io.Writer, looku
 				return err
 			}
 			onReady(ln.Addr().String())
-			return voice.ServeManaged(ctx, ln, voice.DeterministicReply, voice.Lifecycle{})
+			return rioapp.ServeManaged(ctx, ln, voice.DeterministicReply, voice.Lifecycle{})
 		})
 }
 
@@ -305,9 +306,9 @@ func TestProtectedMemorySources(t *testing.T) {
 				}
 				defer ln.Close()
 				if config.Provider == "openai" {
-					return voice.ServeManagedOpenAI(ctx, ln, "", voice.Lifecycle{})
+					return rioapp.ServeManagedOpenAI(ctx, ln, "", voice.Lifecycle{})
 				}
-				return voice.ServeManagedGrok(ctx, ln, "", voice.Lifecycle{})
+				return rioapp.ServeManagedGrok(ctx, ln, "", voice.Lifecycle{})
 			})
 		cancel()
 		if err == nil || !strings.Contains(err.Error(), "invalid or unavailable Rio memory source") {
