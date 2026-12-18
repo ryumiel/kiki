@@ -1816,115 +1816,6 @@ pub async fn integration_general_fixture(
     }
 }
 
-/// Exercise the paired dial, PTT writer and inbound result without hardware.
-/// Keep the peer connected until the caller has handed voice to another client.
-#[cfg(all(windows, feature = "desktop-lifecycle-test"))]
-pub async fn protected_feedback_fixture(
-    connect: ProtectedRioConnector,
-    samples: &[i16],
-    drop_receipt: bool,
-) -> io::Result<(impl Drop, Value)> {
-    let (_mixer, writer) = crate::audio::AudioMixer::new_test(24_000);
-    let sink = Arc::new(crate::audio::MixerHandle::new(writer));
-    let admission = Arc::new(DesktopAdmission::default());
-    let dial = dial_peer(
-        DialTarget::Protected(connect, admission.clone(), None),
-        sink,
-        1,
-    )
-    .await;
-    let mut peer = dial
-        .peer
-        .ok_or_else(|| io::Error::other(dial.diagnostic.unwrap_or_default()))?;
-    let handler = PttHandler::new();
-    let mut edges = handler
-        .install_direct_admission(Arc::new(Epochs::default()), None)
-        .unwrap();
-    let button = crate::ptt::JoystickButton {
-        device_uuid: Some("fixture-tx4".into()),
-        device_name: "Feedback TX4".into(),
-        button_code: 14,
-    };
-    handler.set_binding(
-        PttTxSlot::TX4,
-        Some(crate::ptt::PttBinding {
-            button: button.clone(),
-            display_name: button.device_name.clone(),
-        }),
-    );
-    let mut started = false;
-    let mut pressed = false;
-    let mut heard_prompt = false;
-    loop {
-        while peer.attachment.outgoing_front().is_some() {
-            peer.socket.writable().await?;
-            peer.write_one(&handler, &admission)?;
-        }
-        let frame = peer.socket.read().await?;
-        let event = &frame["event"];
-        let transcript = frame["type"] == "conversation_event" && event["type"] == "transcript";
-        if transcript && event["speaker"] == "pilot" && event["text"] == "Report the blank panel." {
-            heard_prompt = true;
-        }
-        let receipt = transcript && event["speaker"] == "rio" && event["final"] == true;
-        if receipt {
-            assert!(heard_prompt);
-            assert_eq!(event["text"], "Saved locally in Primary.");
-            if drop_receipt {
-                return Ok((peer, Value::Null));
-            }
-        }
-        peer.apply_message(&handler, &frame)?;
-        if frame["type"] == "output_done" {
-            let (fact, _) = peer
-                .attachment
-                .drain_ticket()
-                .expect("completed fixture audio");
-            assert!(peer.attachment.complete_drain(
-                peer.sink.as_ref(),
-                &fact,
-                frame["final_samples"].as_u64().unwrap(),
-            ));
-        }
-        if receipt {
-            return Ok((peer, frame));
-        }
-        if !started && frame["type"] == "status" {
-            started = peer.attachment.start_with_prompts(None);
-        }
-        if pressed || frame["type"] != "status" {
-            continue;
-        }
-        let Some(operation) = peer.attachment.operation().map(str::to_owned) else {
-            continue;
-        };
-        handler.on_joystick_button_down(&button).unwrap();
-        let edge = edges.recv().await.unwrap();
-        let press = Press {
-            control: edge.control(),
-            edge: edge.id,
-            generation: 1,
-            operation,
-            context: json!({"ptt_channel":{"channel":"TX4","radio_name":null,"frequency_mhz":null,"recipient":null,"recipient_type":"SystemAgent","recipient_category":null}}),
-        };
-        assert!(peer.attachment.press(press.clone()));
-        let (operation, utterance) = peer.attachment.pending_identity().unwrap();
-        peer.lease = Some(Lease {
-            operation,
-            utterance,
-            epochs: vec![edge.id],
-            last_press: press.clone(),
-            radio: None,
-        });
-        peer.attachment.capture(&press, samples);
-        handler.on_joystick_button_up(&button);
-        let release = edges.recv().await.unwrap();
-        assert!(release.release && !release.forced);
-        peer.attachment.release(&press);
-        pressed = true;
-    }
-}
-
 enum SocketStep {
     Read(io::Result<Value>),
     Write(io::Result<()>),
@@ -2152,9 +2043,6 @@ impl Peer {
             if standalone {
                 features.push(voice_handoff::FEATURE);
                 features.push(kiki_desktop_contracts::general_settings::FEATURE);
-            }
-            if let Some(protected) = socket.protected() {
-                protected.offer_feedback(standalone, &mut features);
             }
             features.push(kiki_desktop_contracts::activity::FEATURE);
             if standalone {
@@ -3310,7 +3198,6 @@ impl Peer {
                 if Attachment::is_completion(frame) {
                     socket.retire_input();
                 }
-                socket.feedback_started(frame);
                 self.protected_write = None;
                 self.attachment.acknowledge_write();
                 self.clear_settled_lease();

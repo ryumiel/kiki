@@ -154,22 +154,16 @@ export function ConversationView({
               {connecting ? "Connecting…" : "Connect / Recover"}
             </IonButton>
             {onPair && (
-              <>
-                <span>
-                  Pairing grants access to all feedback reports on the selected
-                  Rio.
-                </span>
-                <IonButton
-                  type="button"
-                  fill="outline"
-                  disabled={
-                    !eligible || connecting || pairing || !endpoint.trim()
-                  }
-                  onClick={onPair}
-                >
-                  {pairing ? "Pairing…" : "Pair with Rio"}
-                </IonButton>
-              </>
+              <IonButton
+                type="button"
+                fill="outline"
+                disabled={
+                  !eligible || connecting || pairing || !endpoint.trim()
+                }
+                onClick={onPair}
+              >
+                {pairing ? "Pairing…" : "Pair with Rio"}
+              </IonButton>
             )}
             {discoverHosts && (
               <RioHostDiscovery

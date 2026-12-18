@@ -284,8 +284,7 @@ requires operator coordination.
   The voice worker reports playback. Simulated TX4 uses the direct voice
   path when enabled. Other simulated slots follow local PTT routing.
 - The [Markdown reader](client_markdown_source.rs) freezes a committed page
-  for a [private task](client_private_task.rs). The [feedback outbox](feedback.rs)
-  uses the [shared worker](client_feedback.rs) to reach paired Rio. Clients never open Rio files.
+  for a [private task](client_private_task.rs).
 - [VR diagnostics](../../../docs/arch/vr-system.md#6-health-diagnostics)
   distinguish publication age from consumer liveness, which protocol v4
   reports as unknown.

@@ -310,7 +310,7 @@ catalog and authority before execution.
 | End conversation and saved programs | Require the current terminal identity or a bound program offer with its required confirmation. See `TestPersonalSetupVoiceEndRetiresOnlyCurrentConversation` and `TestSavedProgramProtectedVoiceConfirmation`. |
 | Local conditions and notes | Apply the operation's domain policy against current observations. See `TestConditionalAlertVoicePath` and `TestFlightNoteQuietAtProviderBoundary`. |
 | Memory search, list and read | Recheck source grants, match version, turn budget and delivery scope. See `TestMemoryRealtime`, `TestMemoryDuplicateCall` and `TestMemoryWithdrawalBeforeProviderDispatch`. |
-| Feedback by voice or text | Bind the change to the admitted request and verified Primary. See `TestSharedMemoryRequests`, `TestRecordAndSyncPrimary` and `TestTextContinuationRequiresOriginalAuthority`. |
+| Conversational Feedback | Bind the change to the admitted request and verified Primary. See `TestSharedMemoryRequests`, `TestRecordAndSyncPrimary` and `TestMixedMemoryFailure`. |
 | Core, Module and device forwarding | Match catalog, publication, target, action permission and observation scope. See `TestOwnedDCSUsesCoreCatalogAndCallsOnce`, `TestSharedRelayForwardsStructuredSelectors`, `TestPublishedDeviceReadAtRealtimeBoundary` and `TestSharedDCSFollowupRejectsUnpublishedToolsAndDeviceReads`. |
 | [Client Activity](../../kiki-rio/internal/voice/client_activity.go) and deterministic adapter | Require a scoped read, current owner, incarnation, arguments and writer claim. See `TestClientActivityRealtimeAdapters`, `TestClientActivityRevocationFencesQueuedCapabilityAtWriter` and `TestDeterministicActivityOwnsItsPendingInvocation`. |
 | Explicit private tasks | Keep owner requests on their own authority path. Bind module reads to the Activity and private model results to the requesting session. See `TestClientActivityPrivateDispatch` and `TestSessionPrivateTaskCancelAtDispatchClaim`. |
@@ -338,10 +338,13 @@ runs one inference for a text input. Conversational intent stays with
 the voice provider. For [Supporting Tasks](../specs/rio-memory-sources.md#supporting-tasks),
 the conversation model selects grounded evidence. The worker compares
 a batch with relevant pinned Markdown in one request per snapshot.
-The comparison omits public conversation history. Its only offered
-function returns a proposal for Memory to validate. The caller
-supplies fixed instructions, up to 16 eligible user or assistant messages
-(including any pending clarification), and the current user message.
+The worker sends fixed instructions and a JSON input containing the selected
+evidence and pinned documents. It offers only `propose_changes` and omits
+conversation history.
+
+The general text interface accepts instructions, up to 16 eligible prior
+user or assistant messages (including any pending clarification), and the
+current input.
 The combined messages fit in 32 KiB. Each text field is limited to 16,000
 UTF-8 bytes. Private Task and Activity results stay on their own paths.
 
@@ -352,20 +355,13 @@ The caller must still check current state, authority, confirmation and
 duplicate execution atomically at dispatch. Only the matching call ID
 can carry one approved result into a tool-free continuation. The caller
 owns settlement and any decision to retain a public exchange. This path
-does not publish events, change playback or authorize Feedback submission.
+does not publish events, change playback or grant Memory writes.
 
 ## Feedback boundary
 
 Under the [Feedback ownership decision](../adr/feedback-outbox-ownership.md),
-Rio owns the [shared Outbox](../specs/feedback.md#shared-outbox)
-for connected form submissions. Conversational reports follow the
+Rio records an explicit request through the
 [Primary change path](../specs/rio-memory-sources.md#explicit-changes-across-activities).
-A failed change cannot fall back to the Outbox. Keep the Outbox directory
-and recovery data outside
-Memory roots, conversation history and Activity state. Exclude them from
-indexing and model retrieval. Only the [paired Feedback exchange](../ipc/rio-voice-v3.md#feedback-outbox)
-serves originals to clients. Core, media ownership, read-only tools and
-Private Task confer no report authority.
 
 ## Rio Memory boundary
 
@@ -422,9 +418,7 @@ The [publisher](../../kiki-rio/internal/memory/publish.go) serializes
 local commits and restart recovery with Primary withdrawal. Neither operation
 contacts a remote. An explicit transfer uses the same writable Primary checks
 whether requested independently or with a save. Only the worker that created
-the commit can initiate the requested follow-up sync. A retry can recover
-a [Feedback receipt](../../kiki-rio/internal/memory/receipt.go) without
-repeating the transfer.
+the commit can initiate the requested follow-up sync. Recovery never repeats a transfer.
 Startup recovery and registry reload currently use local state.
 [Issue #1264](https://github.com/ryumiel/kiki/issues/1264) tracks the
 [bounded inbound startup check](../specs/rio-memory-sources.md#process-startup)
@@ -505,7 +499,7 @@ when it builds context.
 | Voice Memory edit | [admitMemory](../../kiki-rio/internal/voice/memory_turn.go) binds the utterance and change job → the model proposes an edit → `startMemory` checks the call and target → the worker runs [`Job.Save`](../../kiki-rio/internal/memory/publish.go), stages the change and commits locally on success → `memoryCompletion` returns to `finishMemory` for settlement. |
 | CLI source management | [run](../../kiki-rio/cmd/kiki-rio/main.go) selects `sources` before provider startup → [sources.Manage](../../kiki-rio/internal/sources/manage.go) reads and checks registrations → list returns them, registration mutations commit configuration, and [`memory.Storage`](../../kiki-rio/internal/memory/manage.go) checks roots and applies permitted document edits → the CLI returns output or an error. |
 | Synthetic observation | [TestConditionalETAAlertUsesUpdatesAndRespectsCancellation](../../kiki-rio/internal/voice/conditional_alert_test.go) feeds a baseline to `Pilot.ObserveCondition` → the fixture's `handleConditionalAlert` registers a threshold → later samples drive the notice sink → cancellation suppresses further notices. The fixture uses Go `coremodule`. In production, [Rio](../../kiki-rio/internal/voice/conditional_alert.go) evaluates the verified World Model projection. |
-| Independent inference | [Feedback](../../kiki-rio/internal/voice/feedback.go) or [Memory maintenance](../../kiki-rio/internal/voice/memory_maintenance.go) supplies a bounded turn → [text](../../kiki-rio/internal/text/turn.go) validates input and checks the binding before and after [provider exchange](../../kiki-rio/internal/voice/text_turn.go) → only the caller receives the reply. |
+| Independent inference | [Memory maintenance](../../kiki-rio/internal/voice/memory_maintenance.go) supplies a bounded turn → [text](../../kiki-rio/internal/text/turn.go) validates input and checks the binding before and after [provider exchange](../../kiki-rio/internal/voice/text_turn.go) → only the caller receives the reply. |
 
 ### Target packages and ownership
 

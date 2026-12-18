@@ -149,7 +149,7 @@ Omit the roster because radio indexes are local to the publisher.
 The [shared DCS input path](../../kiki-rio/internal/voice/dcs_composition.go)
 copies observations at input completion without a tool round trip. Verify
 real shared PTT and inject synthetic text submission at the same completion
-point. Dedicated Feedback submission does not exercise this path.
+point.
 
 The Activity owner defines meanings and units in the
 [World Model definition](world-model-observations.md#register-a-definition).

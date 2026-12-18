@@ -250,10 +250,6 @@ func (g *Recorder) Transfers(root, common string, requests ...Transfer) (func(*e
 					g.t.Error("wrong transport environment")
 					return sources.ErrInvalid
 				}
-				if slices.Contains(active.Args, "--porcelain") && !slices.Contains(cmd.Env, "LC_ALL=C") {
-					g.t.Error("feedback receipt requires stable push output")
-					return sources.ErrInvalid
-				}
 				if active.Incoming != "" {
 					g.Expect(dir, 1, active.Incoming+"\n", "show-ref", "--verify", "--hash", "refs/rio/incoming")
 				}

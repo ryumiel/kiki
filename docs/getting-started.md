@@ -1005,52 +1005,17 @@ checks that the listener has closed. All state is below the worktree's
 `.ephemeral` directory. The test uses synthetic audio and measures file-sink
 delivery. Physical audio routing requires its usual platform check.
 
-### Locate offline feedback
+### Record a problem
 
-Earlier releases saved originals in separate application directories.
-Follow the path on the old receipt if available. Changing
-`KIKI_DATA_DIR` does not move these originals. See [Feedback](specs/feedback.md)
-for publication and recovery.
+With a conversational model and a writable [Primary repository](../kiki-rio/README.md#read-only-markdown-sources),
+ask Rio, “Record that the panel went blank.” Rio saves the observation
+locally. Ask explicitly to synchronize if you want to transfer the commit.
+If Rio cannot save, check the model and Primary before trying again.
 
-Without a receipt, start at `%LOCALAPPDATA%` on Windows,
-`~/Library/Application Support` on macOS or `$XDG_DATA_HOME` on Linux
-(default `~/.local/share`). Under that root, look in
-`com.kiki.desktop/feedback/` for Frontend and
-`com.kiki.integration/feedback/` for Integration.
-
-Keep each app’s local data directory when upgrading. Open earlier
-`feedback/<record-id>.md` files directly in a text
-editor on the original device. They stay outside the shared list. For new
-reports, pair with the intended Rio, check its name in Feedback and submit
-while connected. Reconnect to that Rio to inspect an uncertain save.
-
-### Shared Rio Feedback
-
-Before pairing or upgrading, review all existing pairings. Every paired
-installation, including an external module, can negotiate access to submit
-and read **all** originals. Revoke unwanted pairings first. Supervision
-alone grants no access. See [Feedback](specs/feedback.md#shared-outbox).
-
-In Frontend or Integration, open **Report a problem** and verify the
-connected address. Use **Submit to Rio** for a form even without a model.
-For conversational requests use voice or **Ask Rio in conversation**.
-For either conversational route, configure a [writable Primary](../kiki-rio/README.md#read-only-markdown-sources).
-Check its Git history if you lose a voice reply. Use **Check submission status**
-for a lost text reply. For a separate development
-computer, explicitly ask Rio to push or synchronize the record. Clone the
-private repository once, then pull to review later changes.
-
-For a lost form reply, use **Check submission status** on the same Rio.
-If the key is gone, choose **Browse reports** and inspect the original. **Copy original
-Markdown** copies only that report. No shared folder is required.
-
-Rio stores the ledger and Markdown together under `Kiki/Rio/Feedback/<host-pin>` in
-the host account’s configuration directory (`%APPDATA%` on Windows,
-`~/Library/Application Support` on macOS or `$XDG_CONFIG_HOME`, default
-`~/.config`, on Linux). Keep that directory private and outside Memory
-sources. Stop Rio before backing up the entire directory. If a save is
-uncertain, reconnect to the same host and check status. Inspect missing
-or changed originals without editing or recreating them.
+On a development PC, clone the configured repository or pull its branch
+after synchronization. Look for `category: feedback` in the committed
+Markdown. A local change stays on the Rio host until transferred.
+See [problem recording](specs/feedback.md) for intent and recovery.
 
 ### Private Markdown summaries
 

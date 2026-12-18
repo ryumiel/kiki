@@ -19,6 +19,67 @@ import (
 
 var primaryStation = stationCopies("personal", "red bench")
 
+func TestRecoveryPreservesJournalMetadata(t *testing.T) {
+	g := newGitRequests(t)
+	tip := strings.Repeat("a", 40)
+	s := g.primary(tip).Sources[0]
+	gen, ok := s.recoveryGeneration()
+	if !ok {
+		t.Fatal("missing recovery generation")
+	}
+	c := memoryCandidate{Job: Digest("pending"), Commit: tip, Attempted: true, Branch: s.Branch, Repository: s.repositoryKey(""), Generation: gen}
+	c.Proposal = c.identity()
+	db, err := s.lockRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.save(db); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a crash after the branch advanced but before settlement.
+	digest := Digest("approved text")
+	err = db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(changesBucket)
+		key := []byte(c.Job)
+		raw := b.Get(key)[64:]
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return err
+		}
+		if fields["TextDigest"] != nil || fields["SyncStatus"] != nil {
+			return errors.New("new candidate emitted legacy metadata")
+		}
+		fields["TextDigest"] = json.RawMessage(`"` + digest + `"`)
+		fields["SyncStatus"] = json.RawMessage(`"unknown"`)
+		record, err := json.Marshal(fields)
+		if err != nil {
+			return err
+		}
+		return b.Put(key, append([]byte(Digest(string(record))), record...))
+	})
+	if closeErr := db.Close(); err != nil || closeErr != nil {
+		t.Fatal(err, closeErr)
+	}
+	g.Tip(s.Root, s.Branch, tip, 1)
+	g.Expect(s.Root, 1, "", "update-ref", "--no-deref", "-d", "refs/rio/pending/"+c.Job, tip)
+	s.recoverChanges(g.context())
+	g.Check()
+	db, err = s.lockRecovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var saved struct {
+		Published              bool
+		TextDigest, SyncStatus string
+	}
+	if err := db.View(func(tx *bolt.Tx) error {
+		return json.Unmarshal(tx.Bucket(changesBucket).Get([]byte(c.Job))[64:], &saved)
+	}); err != nil || !saved.Published || saved.TextDigest != digest || saved.SyncStatus != "unknown" {
+		t.Fatal(saved, err)
+	}
+}
+
 func primaryFixture(t *testing.T) *Source {
 	t.Helper()
 	p := primaryStation(t)

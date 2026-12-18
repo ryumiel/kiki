@@ -345,14 +345,14 @@ cannot reach another host until synchronization.
 
 ## Explicit changes across Activities
 
-For a [conversational problem report](feedback.md#recording-transition),
+For a [conversational problem report](feedback.md#recording-a-problem),
 use the ordinary add path. Set `category` to `feedback` on `memory_change`.
 Rio writes YAML front matter with `category: feedback` between two lines
 of `---`, followed by a blank line and the user's observation. Omit the
 category for ordinary memories.
 Leave out inferred causes, transcripts and automatic diagnostics. A
 complaint alone cannot authorize a report. Keep Feedback requests and
-Outbox data out of [automatic collection](#eligibility-and-execution).
+private report archives out of [automatic collection](#eligibility-and-execution).
 
 Once committed, the document participates in ordinary Primary search,
 citation, correction and forgetting across Activities. Apply the same
@@ -514,7 +514,7 @@ Ground the summary in a supporting excerpt and preserve uncertainty.
 A tentative plan stays tentative. No particular phrase, punctuation,
 literal topic match or complete transcript match is required. Apply the
 whole turn's retention instructions before selection. Exclude Feedback
-requests and Outbox data, private summaries, refusals, guesses, temporary
+requests and private report archives, private summaries, refusals, guesses, temporary
 state and one-off requests or preferences before generating candidates.
 Keep explicit settings and working context separate. Never mine history
 or retain full conversations. Model judgments can be wrong.

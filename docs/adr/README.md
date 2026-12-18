@@ -28,7 +28,7 @@ current registry so that `git log --follow` can recover prior history (AFDS §8.
 | [core-rio-audio-transport.md](core-rio-audio-transport.md) | Separate audio frames to dedicated :7202 WebSocket to eliminate head-of-line blocking on the control connection. |
 | [dcs-source-selection.md](dcs-source-selection.md) | Define the durable semantic source-selection policy across KikiExport, DCS-BIOS, and VAICOM. |
 | [external-markdown-memory-authority.md](external-markdown-memory-authority.md) | Use Rio's dedicated local Git branch as memory authority and synchronize only on explicit request. |
-| [feedback-outbox-ownership.md](feedback-outbox-ownership.md) | Rio owns shared originals and receipts across paired clients. Users control external sharing. |
+| [feedback-outbox-ownership.md](feedback-outbox-ownership.md) | Primary owns problem reports across devices. Users control external sharing. |
 | [gauge-denormalization-tuning.md](gauge-denormalization-tuning.md) | Hot-reload gauge LUTs at runtime with CLI tuning commands and standalone calibration workflow. |
 | [general-configuration-ownership.md](general-configuration-ownership.md) | Rio owns one General configuration across paired clients and binds a revision to each admitted turn. |
 | [headless-core-composition.md](headless-core-composition.md) | Extract runtime services into `kiki-runtime` and add `kiki-headless` without creating a dependency cycle. |

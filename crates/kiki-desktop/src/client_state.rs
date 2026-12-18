@@ -51,8 +51,6 @@ struct Projection {
 type Publisher = watch::Sender<Arc<Projection>>;
 
 struct Source {
-    #[cfg(any(windows, target_os = "macos"))]
-    feedback_unsupported: bool,
     #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
     training_owner: TrainingOwner,
     identity: SourceIdentity,
@@ -100,19 +98,8 @@ pub(crate) struct TrainingOwner {
 }
 
 impl SnapshotSource {
-    #[cfg(any(windows, target_os = "macos"))]
-    pub(crate) fn mark_feedback_unsupported(&self) {
-        self.0.lock().feedback_unsupported = true;
-    }
-    #[cfg(any(windows, target_os = "macos"))]
-    pub(crate) fn feedback_unsupported(&self) -> bool {
-        self.0.lock().feedback_unsupported
-    }
-
     pub(crate) fn new(snapshot: ClientSnapshot) -> Self {
         Self(Mutex::new(Source {
-            #[cfg(any(windows, target_os = "macos"))]
-            feedback_unsupported: false,
             #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
             training_owner: TrainingOwner::default(),
             identity: SourceIdentity {

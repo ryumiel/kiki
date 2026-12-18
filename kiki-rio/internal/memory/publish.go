@@ -3,7 +3,6 @@ package memory
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,6 +21,7 @@ const (
 // Journal the proposal and receipt metadata. Git holds the actual bytes. The same
 // common-directory lock serializes publication, withdrawal and reconciliation.
 type memoryCandidate struct {
+	// Round-trip existing receipt metadata during recovery. New jobs leave it empty.
 	TextDigest string                        `json:",omitempty"`
 	SyncStatus string                        `json:",omitempty"`
 	Extra      []struct{ Path, Blob string } `json:",omitempty"`
@@ -175,18 +175,12 @@ func (j *Job) Save(ctx context.Context, e Edit) ChangeResult {
 		return ChangeResult{Status: Clarify}
 	}
 	j.dispatched = ""
-	if j.textDigest != "" && e.SyncAfterSave {
-		j.syncReceipt = "unknown"
-	}
 	status := j.applyEdit(ctx, e)
 	result := ChangeResult{Status: status}
 	if e.SyncAfterSave {
 		result.SyncStatus = "skipped"
 		if status == Committed && j.dispatched != "" {
 			result.SyncStatus = j.syncDirection(ctx, "sync", j.dispatched)
-		}
-		if j.textDigest != "" && status == Committed {
-			j.source.primary.observe("sync-returned")
 		}
 	}
 	return result
@@ -196,11 +190,6 @@ func (j *Job) applyEdit(ctx context.Context, e Edit) string {
 	s := j.source
 	db, err := s.lockRecovery()
 	if err != nil {
-		// Contention is a known pre-staging exit for a fresh worker.
-		// Other open failures can conceal an unreadable journal.
-		if err != bolt.ErrTimeout {
-			j.noCandidate = false
-		}
 		return Held
 	}
 	defer db.Close()
@@ -215,11 +204,6 @@ func (j *Job) applyEdit(ctx context.Context, e Edit) string {
 		evidence = Digest(evidence, e.Category, strconv.FormatBool(e.SyncAfterSave))
 	}
 	c, err := readCandidate(db, j.id)
-	if err != nil || c.Job != "" {
-		// Existing or unreadable evidence takes precedence over a fresh
-		// host reservation. Never infer rejection from an uncertain retry.
-		j.noCandidate = false
-	}
 	if err != nil {
 		return Held
 	}
@@ -245,7 +229,7 @@ func (j *Job) stage(ctx context.Context, db *bolt.DB, evidence string, p Patch, 
 	if !s.changePath(p.path) || !j.live(ctx) {
 		return Held
 	}
-	c := memoryCandidate{TextDigest: j.textDigest, SyncStatus: j.syncReceipt, Maintenance: maintenance, active: maintenance, Job: j.id, Grant: s.writeGrant(), Evidence: evidence, Repository: j.repository, Branch: s.Branch, Base: base, Generation: j.generation}
+	c := memoryCandidate{Maintenance: maintenance, active: maintenance, Job: j.id, Grant: s.writeGrant(), Evidence: evidence, Repository: j.repository, Branch: s.Branch, Base: base, Generation: j.generation}
 	if c.Grant == "" {
 		return Held
 	}
@@ -282,7 +266,6 @@ func (j *Job) stage(ctx context.Context, db *bolt.DB, evidence string, p Patch, 
 	}
 	// Stage the complete proposal before the withdrawal marker. Recovery
 	// finishes the same transition if interrupted on either side of it.
-	j.noCandidate = false
 	if !maintenance && !c.pin(ctx, s) || c.save(db) != nil || syncPrimaryDirectory(s.common) != nil {
 		return Held
 	}
@@ -538,34 +521,12 @@ func (j *Job) Sync(ctx context.Context, action string) string {
 }
 
 func (j *Job) syncDirection(ctx context.Context, action, saved string) string {
-	typed := j.textDigest != "" && saved != ""
 	db, err := j.source.lockRecovery()
 	if err != nil {
-		if typed {
-			return "unknown"
-		}
 		return Held
 	}
 	defer db.Close()
-	status := j.syncLocked(ctx, action, saved)
-	if !typed || status == "unknown" {
-		return status
-	}
-	return j.recordFeedbackSync(db, saved, status)
-}
-
-// Publish only a durable result. Keep the pre-dispatch unknown receipt
-// if the outcome cannot be recorded under the same checkout lock.
-func (j *Job) recordFeedbackSync(db *bolt.DB, saved, status string) string {
-	c, err := readCandidate(db, j.id)
-	if err != nil || !c.Published || c.Commit != saved || c.TextDigest != j.textDigest || c.SyncStatus != "unknown" {
-		return "unknown"
-	}
-	c.SyncStatus = status
-	if c.save(db) != nil {
-		return "unknown"
-	}
-	return status
+	return j.syncLocked(ctx, action, saved)
 }
 
 func (j *Job) syncLocked(ctx context.Context, action, saved string) string {
@@ -584,7 +545,7 @@ func (j *Job) syncLocked(ctx context.Context, action, saved string) string {
 	if err != nil {
 		return "origin_unavailable"
 	}
-	c := memoryCandidate{Commit: base, Base: base, Branch: s.Branch, Repository: s.repositoryKey(dest), Generation: j.generation, Grant: s.writeGrant(), TextDigest: j.textDigest}
+	c := memoryCandidate{Commit: base, Base: base, Branch: s.Branch, Repository: s.repositoryKey(dest), Generation: j.generation, Grant: s.writeGrant()}
 	if c.Commit == "" {
 		format, err := s.git(ctx, 64, "rev-parse", "--show-object-format")
 		if err != nil {
@@ -644,9 +605,6 @@ func (j *Job) syncLocked(ctx context.Context, action, saved string) string {
 		return "local_ahead"
 	}
 	if _, err := c.transport(ctx, s, dest, 2048, "push", "--no-follow-tags", "--recurse-submodules=no", "--", dest, base+":"+ref); err != nil {
-		if err == errPushUnknown {
-			return "unknown"
-		}
 		return "sync_failed"
 	}
 	return finish(base, "pushed")
@@ -715,31 +673,8 @@ func (c *memoryCandidate) pin(ctx context.Context, s *Source) bool {
 	return err == nil && strings.TrimSpace(string(actual)) == c.Commit
 }
 
-var errPushUnknown = errors.New("unconfirmed feedback push")
-
 type memoryPush struct {
-	start           func(func() error) error
-	feedbackRefspec string
-}
-
-// Only a started typed Feedback push needs a durable transfer receipt.
-// A failed process can follow a successful ref update. Trust an explicit
-// rejection for the requested ref, never the remote's free-form reason.
-func (p *memoryPush) failure(output []byte, fallback error) error {
-	if p == nil || p.feedbackRefspec == "" {
-		return fallback
-	}
-	for line := range strings.SplitSeq(string(output), "\n") {
-		fields := strings.SplitN(line, "\t", 3)
-		if len(fields) != 3 || fields[0] != "!" || fields[1] != p.feedbackRefspec {
-			continue
-		}
-		summary, _, _ := strings.Cut(strings.TrimSuffix(fields[2], "\r"), " (")
-		if summary == "[rejected]" || summary == "[remote rejected]" {
-			return errMemory
-		}
-	}
-	return errPushUnknown
+	start func(func() error) error
 }
 
 // Transport gets the exact expanded origin, with no mutable remote names
@@ -782,11 +717,6 @@ func (c *memoryCandidate) transport(ctx context.Context, s *Source, dest string,
 			return nil, errMemory
 		}
 		dispatch = &memoryPush{}
-		if c.TextDigest != "" {
-			dispatch.feedbackRefspec = args[len(args)-1]
-			args = append([]string{"push", "--porcelain"}, args[1:]...)
-			env = append(env, "LC_ALL=C")
-		}
 		dispatch.start = func(start func() error) error {
 			return s.registry.Commit(ctx, func() error {
 				if !s.cleanCheckout(ctx, c.Base) || !c.writable(ctx, s, dest) {

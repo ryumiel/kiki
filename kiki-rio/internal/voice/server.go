@@ -11,7 +11,6 @@ import (
 	"net"
 
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -39,7 +38,6 @@ type serviceConfig struct {
 	// In-process fixtures can supply a bound registry and observe the save
 	// request independently of repository setup and publication.
 	fixtureMemory             *memory.Registry
-	feedbackCommit            func(feedbackJob, context.Context) object
 	memoryRequest             func(*memory.Job, context.Context, string, string) object
 	maintenanceRun            func(*maintenanceBatch) (string, string)
 	memoryLoaded              func(*memory.Registry)
@@ -63,8 +61,6 @@ type serviceConfig struct {
 	beforeActivityPCM         func()
 
 	turnPolicy               interaction.Policy
-	feedbackDir              string
-	feedbackFault            func(string) error
 	noteStoreDir             string
 	credentialDiagnostics    bool
 	mode                     string
@@ -258,7 +254,6 @@ type voiceAttachment struct {
 	publication              *capabilityPublication
 	clientActivity           *clientActivityDefinition
 	baseSession              bool
-	feedback                 *feedbackSession
 	privateTasks             *privateTaskScope
 	connectionDone           chan struct{}
 	coreRelay                *attachedCoreRelay
@@ -523,10 +518,6 @@ type voiceService struct {
 	refresh                         *savedCatalogRefresh
 	activities                      sharedActivities
 	baseDefinition                  *baseDefinition
-	feedbackHost                    [32]byte
-	feedbackJobs                    chan feedbackJob
-	feedbackTurnActive              bool
-	feedbackCandidates              map[string]*feedbackCandidate
 	privateTask                     *privateTaskJob
 	privateTaskHistory              []privateTaskRecord
 	baseRequired                    bool
@@ -819,10 +810,6 @@ func (s *Transport) Dispatch(item any) {
 		}
 	case activityEnrollmentRevoked:
 		s.revokeActivityEnrollment(e.enrollment)
-	case feedbackTextResult:
-		s.finishFeedbackText(e)
-	case feedbackResult:
-		s.finishFeedbackResult(e)
 	case privateTaskClaim:
 		s.claimPrivateTask(e)
 	case privateTaskFinished:
@@ -1029,7 +1016,6 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 			s.negotiateActivities(p, cmd)
 			s.negotiateBaseDefinition(p, cmd)
 			s.negotiatePrivateTasks(p, cmd)
-			s.negotiateFeedback(p, cmd)
 		}
 	}
 	if p.hello && cmd.rejectedPublicationReply != "" {
@@ -1046,18 +1032,6 @@ func (s *voiceService) handleReadCommand(e readCommand) {
 			} else if p.publication != nil && cmd.data["publication_id"] == p.publication.revision {
 				s.finishSavedRefresh(f, true)
 			}
-		}
-		return
-	}
-	if feedbackRequest(cmd.kind) {
-		if cmd.feedbackFailure != "" {
-			if !p.feedbackActive() || !p.hello {
-				s.detach(p)
-				return
-			}
-			s.deliverFeedback(feedbackJob{peer: p, request: cmd.data}.reply(feedbackError(cmd.feedbackFailure)))
-		} else {
-			s.handleFeedback(p, cmd.data)
 		}
 		return
 	}
@@ -1407,12 +1381,6 @@ func (d relayPayloadPolicy) readVoiceCommands(conn net.Conn, shared, requireShar
 			return err
 		}
 		c, err := d.decodeShared(line, shared)
-		if err != nil && shared && !first {
-			if invalid, ok := invalidFeedbackRequest(line); ok {
-				c = invalid
-				err = nil
-			}
-		}
 		if err != nil {
 			return err
 		}
@@ -1596,17 +1564,6 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 }
 
 func (s *voiceService) writeDeliveryMessage(p *voiceAttachment, message object) error {
-	if strings.HasPrefix(feedbackText(message, "type"), "feedback_") {
-		if !p.feedbackActive() {
-			return net.ErrClosed
-		}
-		select {
-		case <-p.connectionDone:
-			return net.ErrClosed
-		default:
-		}
-
-	}
 	if message["type"] != "hello_reply" || p.managedHello == nil {
 		return writeMessage(p.conn, message, voiceWriteTimeout)
 	}

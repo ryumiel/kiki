@@ -342,7 +342,7 @@ func TestGeneralPairedReaderWithoutDevice(t *testing.T) {
 	}
 }
 
-func TestGeneralFeedbackOffer(t *testing.T) {
+func TestGeneralMemoryOffer(t *testing.T) {
 	s := &voiceService{}
 	base := &baseDefinition{general: true, definition: interaction.Definition{
 		Revision: "registered", Tools: []object{{"name": "workspace_status"}},
@@ -362,8 +362,5 @@ func TestGeneralFeedbackOffer(t *testing.T) {
 		if !slices.ContainsFunc(d.Tools, func(tool object) bool { return tool["name"] == name }) {
 			t.Fatal(name, d.Tools)
 		}
-	}
-	if _, ok := d.LocalProposals[reportProblemName]; ok {
-		t.Fatal("legacy Outbox offer")
 	}
 }

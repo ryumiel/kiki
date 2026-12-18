@@ -66,9 +66,6 @@ GitHub Actions cache.
 
 ### Protected deterministic Rio
 
-Before upgrading or issuing a code, [review access to Feedback](../docs/getting-started.md#shared-rio-feedback).
-Every paired client can read all originals, including earlier reports.
-
 On Windows or macOS, start Rio with `kiki-rio start -pairing-profile home-rio`.
 Choose a fixed loopback address with `-listen` if clients will reconnect after
 Rio restarts. Run `kiki-rio pair-code` from the same OS account. The command
@@ -194,9 +191,9 @@ return an unavailable error. Each request has a 30-second ceiling and
 honors earlier cancellation. Invalid, ambiguous or stale replies fail closed.
 Rio never retries on another provider.
 
-Run `go test ./internal/voice -run 'Test(GrokReportProblem|OpenAITextTurn|TextTurn)'`
+Run `go test ./internal/voice -run 'Test(GrokTextTurn|OpenAITextTurn|TextTurn)'`
 from this directory. The tests use a synthetic HTTP transport and a local
-WebSocket peer. They exercise a proposed report without submitting one.
+WebSocket peer. They exercise a sample tool call and its continuation.
 Live access, model judgment and answer quality remain unverified.
 
 ### External Markdown memory

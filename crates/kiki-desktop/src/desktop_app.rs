@@ -29,7 +29,6 @@ mod desktop_rio_profile;
 mod env_config;
 mod error;
 mod events;
-mod feedback;
 mod frontend_lifecycle;
 mod frontend_preferences;
 #[cfg(any(windows, target_os = "macos"))]
@@ -611,7 +610,6 @@ fn run_product_with_runtime(
         })
         .invoke_handler({
             let runtime_handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
-                feedback::rio_feedback,
                 bootstrap::get_bootstrap,
                 bootstrap::save_deployment_mode,
                 client::get_client_snapshot,

@@ -619,7 +619,7 @@ func TestTrainingMemoryText(t *testing.T) {
 		var tool *textTool
 		for _, o := range d.Tools {
 			switch o["name"] {
-			case "memory_observe", reportProblemName:
+			case "memory_observe":
 				t.Fatal(o)
 			case "memory_change":
 				tool = &textTool{Name: "memory_change", Description: o["description"].(string), Parameters: o["parameters"].(object), Validate: func(raw json.RawMessage) bool { _, ok := parseMemoryEdit(string(raw)); return ok }}
