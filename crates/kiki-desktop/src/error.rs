@@ -409,7 +409,7 @@ mod tests {
 
         assert_eq!(
             expected.len(),
-            77,
+            74,
             "must cover all DesktopErrorCode variants"
         );
 
