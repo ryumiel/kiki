@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
 	"github.com/ryumiel/kiki/kiki-rio/internal/testgit"
@@ -157,7 +159,7 @@ func TestMemoryGitRegistration(t *testing.T) {
 	g.Check()
 
 	const dest = "https://example.invalid/notes"
-	c := memoryCandidate{Branch: "main", Repository: src.repositoryKey(dest), Commit: oid}
+	c := syncTransfer{Branch: "main", Repository: src.repositoryKey(dest), Commit: oid}
 	g.Origin(src.Root, dest, 1)
 	done := g.transfers(src, gitTransfer{Args: []string{"fetch", dest, "refs/heads/main:refs/rio/incoming"}, Incoming: oid})
 	out, err := c.transport(ctx, src, dest, 128, "fetch", dest, "refs/heads/main:refs/rio/incoming")
@@ -317,9 +319,9 @@ func (g *gitRequests) push(r *Registry, action, dest, pin, local, remote string)
 }
 
 func (g *gitRequests) expectPush(src *Source, dest, local, remote string) func() {
-	g.Tip(src.Root, "main", local, 9)
-	g.Clean(src.Root, 4)
-	g.Origin(src.Root, dest, 6)
+	g.Tip(src.Root, "main", local, 2)
+	g.Clean(src.Root, 2)
+	g.Origin(src.Root, dest, 3)
 	g.Expect(src.Root, 1, "", "merge-base", "--is-ancestor", local, remote).Result.ExitCode = 1
 	g.Expect(src.Root, 1, "", "merge-base", "--is-ancestor", remote, local)
 	return g.transfers(src, listOrigin(dest, remote), fetchOrigin(dest, remote), gitTransfer{Args: []string{"push", "--no-follow-tags", "--recurse-submodules=no", "--", dest, local + ":refs/heads/main"}})
@@ -343,9 +345,9 @@ func (g *gitRequests) primary(oid string) *Registry {
 func (g *gitRequests) fetchOnly(r *Registry, dest, base, head, incoming string) func() {
 	s := r.Sources[0]
 	g.Expect(s.Root, 1, "commit\n", "cat-file", "-t", base)
-	g.Tip(s.Root, "main", base, 2)
+	g.Tip(s.Root, "main", base, 1)
 	g.Clean(s.Root, 1)
-	g.Origin(s.Root, dest, 3)
+	g.Origin(s.Root, dest, 2)
 	return g.transfers(s, listOrigin(dest, head), fetchOrigin(dest, incoming))
 }
 
@@ -354,14 +356,61 @@ func (g *gitRequests) fastForward(r *Registry, action, dest, base, head string) 
 	done := g.fetchOnly(r, dest, base, head, head)
 	root := r.Sources[0].Root
 	g.Expect(root, 1, "", "merge-base", "--is-ancestor", base, head)
-	g.Clean(root, 2)
-	g.Origin(root, dest, 2)
-	g.Tip(root, "main", base, 3)
-	g.Expect(root, 1, "", "-c", "merge.autoStash=false", "-c", "core.hooksPath="+os.DevNull, "-c", "branch.main.mergeOptions=", "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", "--quiet", head)
-	g.Tip(root, "main", head, 2)
+	g.Clean(root, 1)
+	g.Origin(root, dest, 1)
+	g.Tip(root, "main", base, 1)
+	g.Expect(root, 1, "", "--work-tree="+root, "-c", "merge.autoStash=false", "-c", "core.hooksPath="+os.DevNull, "-c", "branch.main.mergeOptions=", "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", "--quiet", head)
 	requestSync(g.t, r, action, "pulled")
 	done()
 	if pin := r.Sources[0].baseline.Load(); pin == nil || pin.commit != head {
 		g.t.Fatal("fast-forward did not adopt the fetched tip")
+	}
+}
+
+func TestExplicitMemorySyncSlowOrigin(t *testing.T) {
+	for _, kind := range []string{"timeout", "unreachable"} {
+		t.Run(kind, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := newGitRequests(t)
+				prior := stationFiles(t, "confirmed", "first")
+				gitDirectory(t, prior)
+				a, b := stationFiles(t, "slow", "one"), stationFiles(t, "offline", "two")
+				gitDirectory(t, a)
+				gitDirectory(t, b)
+				base := strings.Repeat("a", 40)
+				r := g.openSources(memoryConfig(t, prior, a, b), map[string]string{prior.ID: base, a.ID: base, b.ID: base})
+				const dest = "https://example.invalid/slow"
+				for _, s := range r.Sources {
+					g.Tip(s.Root, "main", base, 1)
+					g.Clean(s.Root, 1)
+				}
+				g.Origin(a.Root, dest, 1)
+				g.Expect(prior.Root, 1, "", "remote", "get-url", "--all", "origin").Result.ExitCode = 2
+				g.Expect(b.Root, 1, "", "remote", "get-url", "--all", "origin").Result.ExitCode = 2
+				probe := listOrigin(dest, base)
+				if kind == "unreachable" {
+					probe.ExitCode = 128
+					probe.Output = ""
+				}
+				done := g.transfers(r.Sources[1], probe)
+				start := r.StartGit
+				r.StartGit = func(cmd *exec.Cmd) (func() GitResult, error) {
+					finish, err := start(cmd)
+					if cmd.Args[6] == "ls-remote" && kind == "timeout" {
+						time.Sleep(operationTimeout + time.Second)
+					}
+					return finish, err
+				}
+				results := r.Sync(t.Context(), "sync", "")
+				done()
+				if results[prior.ID] != "local_only" || results[a.ID] != "sync_failed" || results[b.ID] != "local_only" {
+					t.Fatal(results)
+				}
+				r.Registry.Retire()
+				if got := r.Sync(t.Context(), "pull", a.ID); got[a.ID] != Held {
+					t.Fatal(got)
+				}
+			})
+		})
 	}
 }

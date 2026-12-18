@@ -155,6 +155,7 @@ func (g *Recorder) Origin(root, dest string, n int) {
 }
 
 func (g *Recorder) Clean(root string, n int) {
+	g.Expect(root, n, root+"\n", "rev-parse", "--show-toplevel")
 	g.Expect(root, n, "refs/heads/main\n", "symbolic-ref", "--quiet", "HEAD")
 	g.Expect(root, n, "", "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
 }
@@ -166,7 +167,7 @@ func (g *Recorder) CheckTree(root, base, clean, tree string) {
 }
 
 func (g *Recorder) MergeCandidate(root, next string, prior *Request) *Request {
-	merge := g.Expect(root, 1, "", "-c", "merge.autoStash=false", "-c", "core.hooksPath="+os.DevNull, "-c", "branch.main.mergeOptions=", "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", "--quiet", next)
+	merge := g.Expect(root, 1, "", "--work-tree="+root, "-c", "merge.autoStash=false", "-c", "core.hooksPath="+os.DevNull, "-c", "branch.main.mergeOptions=", "merge", "--ff-only", "--no-overwrite-ignore", "--no-edit", "--quiet", next)
 	merge.After = prior
 	g.Tip(root, "main", next, 1)
 	return merge

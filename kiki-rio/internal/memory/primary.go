@@ -78,7 +78,7 @@ type primaryStore struct {
 }
 
 func (p *primaryStore) observe(step string) {
-	if p.checkpoint != nil {
+	if p != nil && p.checkpoint != nil {
 		p.checkpoint(step)
 	}
 }

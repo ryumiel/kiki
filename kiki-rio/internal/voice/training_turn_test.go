@@ -360,7 +360,7 @@ func TestTrainingMemoryReadOnly(t *testing.T) {
 	const request = "Record the missing units."
 	for _, answer := range []string{"", "X"} {
 		turn := f.begin(t, answer+" "+request)
-		if _, offered := turn.definition.LocalProposals["memory_change"]; offered || !strings.Contains(turn.definition.Instructions, memoryUnavailable) {
+		if _, offered := turn.definition.LocalProposals["memory_change"]; offered || !strings.Contains(turn.definition.Instructions, "Saving is unavailable") {
 			t.Fatal("missing unavailable notice or writable grant")
 		}
 		if f.resolve(t, turn, trainingSplit{answer: answer, request: request}) || f.generation.memory.calls != 0 {
@@ -377,7 +377,7 @@ func TestTrainingMemoryReadOnly(t *testing.T) {
 	}
 }
 
-func TestTrainingMemoryTransferFailure(t *testing.T) {
+func TestTrainingMemorySaveWithoutOrigin(t *testing.T) {
 	g := newGitRequests(t)
 	base, next := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	f := trainingWithMemory(t, g.primary(base), "")
@@ -386,14 +386,14 @@ func TestTrainingMemoryTransferFailure(t *testing.T) {
 	const request = "단위가 빠졌어. 기록하고 동기화해 줘."
 	turn := f.begin(t, request+" X")
 	g.unitReport(f.generation.memory.change, next, true)
-	g.Tip(root, "main", next, 2)
+	g.Tip(root, "main", next, 1)
 	g.Clean(root, 1)
 	g.Expect(root, 1, "", "remote", "get-url", "--all", "origin").Result.ExitCode = 2
 	if f.resolve(t, turn, trainingSplit{answer: "X", request: request, call: &calls.Call{Name: "memory_change", Arguments: recordFeedback}}) {
 		t.Fatal("unexpected question")
 	}
 	out := f.result(t)
-	if out["status"] != memory.Committed || out["sync_status"] != "origin_unavailable" || f.memory.Sources[0].Baseline() != next {
+	if out["status"] != memory.Committed || out["sync_status"] != "local_only" || f.memory.Sources[0].Baseline() != next {
 		t.Fatal(out)
 	}
 	f.checkLesson(t, 1)

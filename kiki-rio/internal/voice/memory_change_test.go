@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/calls"
 	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
@@ -110,7 +111,8 @@ func priorGuideJob(t *testing.T, r *memory.Registry, id string, prior *memoryTur
 
 func requestSync(t *testing.T, r *memory.Registry, action, want string) {
 	t.Helper()
-	if got := syncMemory(t.Context(), admittedJob(t, r, action), `{"action":"`+action+`"}`); got != want {
+	admittedJob(t, r, action)
+	if got := syncMemory(t.Context(), r, `{"action":"`+action+`"}`)["status"]; got != want {
 		t.Fatalf("%s got %s want %s", action, got, want)
 	}
 }
@@ -242,6 +244,7 @@ func TestMemoryEditIntentBoundary(t *testing.T) {
 }
 
 func TestExplicitMemorySyncRealtime(t *testing.T) {
+	testChangeRealtime(t, `{"action":"sync"}`, "per_source")
 	testChangeRealtime(t, `{"action":"push"}`, "pushed")
 }
 
@@ -262,6 +265,12 @@ func expectMemoryRequest(t *testing.T, c *serviceConfig, r *memory.Registry, req
 			return object{"status": memory.Held}
 		}
 		reply := object{"status": want}
+		if want == "per_source" {
+			if _, shared := ctx.Deadline(); shared {
+				t.Error("sources still share the provider deadline")
+			}
+			reply["results"] = object{"slow": "sync_failed", "offline": "local_only"}
+		}
 		if expected == recordFeedback {
 			reply["sync_status"] = "pushed"
 			if want == memory.Held {
@@ -277,7 +286,7 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 	deviceTime := !dcs && (args == recordFeedback || blockedEdit)
 	// For edits of a live citation, exercise lookup, delivery and publication
 	// against exact command responses. ExplicitMemoryPrune checks the checkout.
-	controlled := args == recordFeedback || args == addNote || args == correctNote || args == forgetNote || dcs && want == "pushed"
+	controlled := want == "per_source" || args == recordFeedback || args == addNote || args == correctNote || args == forgetNote || dcs && want == "pushed"
 	var r *memory.Registry
 	lookup := args == "correct" || args == "forget"
 	var g *gitRequests
@@ -301,10 +310,12 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 		t.Fatal("unexpected realtime scenario")
 	}
 	toolName := "memory_change"
-	if want == "pushed" {
+	if want == "pushed" || want == "per_source" {
 		toolName = "memory_sync"
 	}
 	var requests atomic.Int32
+	var armed, paused atomic.Int32
+	expired := make(chan time.Time, 1)
 	expected := args
 	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
 		if dcs || deviceTime {
@@ -315,6 +326,24 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 		c.fixtureMemory = r
 		if controlled {
 			expectMemoryRequest(t, c, r, &requests, toolName, expected, want)
+			if want == "per_source" {
+				c.deadline = func() (<-chan time.Time, func()) {
+					n := armed.Add(1)
+					if requests.Load() != 0 {
+						return make(chan time.Time), func() { paused.Store(n) }
+					}
+					return expired, func() { paused.Store(n) }
+				}
+				request := c.memoryRequest
+				c.memoryRequest = func(job *memory.Job, ctx context.Context, name, raw string) object {
+					if paused.Load() != armed.Load() || armed.Load() == 0 {
+						t.Error("provider timer still armed during sync")
+					}
+					// Exercise the stale delivery while a source is outstanding.
+					expired <- time.Now()
+					return request(job, ctx, name, raw)
+				}
+			}
 		}
 		if dcs {
 			c.coreRelayGrant = func(e capabilityEnrollment) (coreRelayGrant, bool) {
@@ -428,6 +457,7 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 					g.document(root, base, guide)
 					g.Expect(root, 1, guide.entry(), "ls-tree", "-z", base, "--", guide.path)
 					g.Expect(root, 1, "refs/heads/main\n", "symbolic-ref", "--quiet", "HEAD")
+					g.Expect(root, 1, root+"\n", "rev-parse", "--show-toplevel")
 					g.Expect(root, 1, " M guide.md\n", "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
 				} else {
 					g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
@@ -462,10 +492,22 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 		return
 	}
 	item := f.wsCommand("conversation.item.create")["item"].(object)
+	if want == "per_source" {
+		if armed.Load() <= paused.Load() {
+			t.Fatal("no response deadline after sync")
+		}
+		var result struct{ Results map[string]string }
+		if json.Unmarshal([]byte(item["output"].(string)), &result) != nil || result.Results["slow"] != "sync_failed" || result.Results["offline"] != "local_only" {
+			t.Fatal(item)
+		}
+	}
 	if !strings.Contains(item["output"].(string), want) {
 		t.Fatal(item)
 	}
 	next := f.wsCommand("response.create")["response"].(object)
+	if want == "per_source" && !strings.Contains(next["instructions"].(string), "Never claim a record was saved by sync") {
+		t.Fatal("standalone sync must not imply a save")
+	}
 	if deviceTime {
 		tools, _ := next["tools"].([]any)
 		if len(tools) != 1 || tools[0].(object)["name"] != deviceClockCapability || next["tool_choice"] != "auto" {
@@ -700,9 +742,9 @@ func TestExplicitMemoryRestoredRead(t *testing.T) {
 
 func TestExplicitMemorySyncArguments(t *testing.T) {
 	// Invalid requests must be rejected before any checkout access.
-	j := &memory.Job{}
+	j := &memory.Registry{}
 	for _, raw := range []string{`{"action":"merge"}`, `{"action":"push","force":true}`, `{"action":"pull","origin":"other"}`, `{"action":"push","action":"pull"}`} {
-		if syncMemory(t.Context(), j, raw) != memory.Clarify {
+		if syncMemory(t.Context(), j, raw)["status"] != memory.Clarify {
 			t.Fatal(raw)
 		}
 	}

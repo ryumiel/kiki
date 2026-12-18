@@ -353,7 +353,7 @@ func TestGeneralMemoryOffer(t *testing.T) {
 	ref := maintenancePin(t)
 	r := ref.Source().Registry()
 	m := r.LookupAt("", memory.Snapshot{ref.Source(): ref})
-	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m, change: m.ChangeJob("op", "1")}
+	turn := &memoryTurn{scope: &memoryScope{registry: r}, lookup: m, syncRegistry: r, change: m.ChangeJob("op", "1")}
 	action := s.providerInteraction(&voiceOperation{}, providerAction{general: &snapshot, route: route, memory: turn, memoryEnabled: true})
 	create := realtimeCreate{route: route, dcsFirst: true}
 	d := create.definition(action)

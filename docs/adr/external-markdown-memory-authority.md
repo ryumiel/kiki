@@ -126,8 +126,8 @@ and provider requirements.
 Primary owns [conversational Feedback](feedback-outbox-ownership.md).
 
 Rio now requires a whole Git repository for both roles and retains
-revisions across turns. Startup pulls and explicit per-source synchronization
-across Activities still await
+revisions across turns. Explicit requests can synchronize individual sources
+across Activities. Startup pulls still await
 [implementation](../specs/rio-memory-sources.md#implementation-checklist).
 
 Operators who only want manual writes must opt out of maintenance. A model

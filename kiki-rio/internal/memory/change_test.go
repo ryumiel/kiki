@@ -202,10 +202,10 @@ func TestExplicitMemoryLocalTurn(t *testing.T) {
 	g.search(root, forgotten, false, empty)
 	primarySearch(t, r, "bench", 0)
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", forgotten)
-	g.Tip(root, "main", forgotten, 2)
+	g.Tip(root, "main", forgotten, 1)
 	g.Clean(root, 1)
 	g.Expect(root, 1, "", "remote", "get-url", "--all", "origin").Result.ExitCode = 2
-	requestSync(t, r, "sync", "origin_unavailable")
+	requestSync(t, r, "sync", "local_only")
 	g.Check()
 	g.Bind(root, "main")
 	g.Tip(root, "main", forgotten, 1)
@@ -247,9 +247,9 @@ func TestExplicitMemorySyncDirection(t *testing.T) {
 	root := r.Sources[0].Root
 	const dest = "https://example.invalid/notes"
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
-	g.Tip(root, "main", base, 3)
-	g.Clean(root, 2)
-	g.Origin(root, dest, 3)
+	g.Tip(root, "main", base, 1)
+	g.Clean(root, 1)
+	g.Origin(root, dest, 1)
 	done := g.transfers(r.Sources[0], listOrigin(dest, base))
 	requestSync(t, r, "sync", "up_to_date")
 	done()
@@ -277,6 +277,34 @@ func TestExplicitMemorySyncDirection(t *testing.T) {
 	primarySearch(t, r, "external", 1)
 }
 
+func TestExplicitMemoryCheckoutIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		exit int
+		want string
+	}{
+		{"unverified branch", 128, "checkout_blocked"},
+		{"detached", 1, "branch_mismatch"},
+		{"different worktree", 0, "checkout_blocked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newGitRequests(t)
+			s := g.primary(strings.Repeat("a", 40)).Sources[0]
+			head := ""
+			if tc.exit == 0 {
+				head = "refs/heads/main\n"
+				g.Expect(s.Root, 1, t.TempDir()+"\n", "rev-parse", "--show-toplevel")
+			}
+			g.Expect(s.Root, 1, head, "symbolic-ref", "--quiet", "HEAD").Result.ExitCode = tc.exit
+			// No status query is allowed against an unidentified checkout.
+			if got := s.checkoutIssue(g.context()); got != tc.want {
+				t.Fatalf("got %s, want %s", got, tc.want)
+			}
+			g.Check()
+		})
+	}
+}
+
 func TestExplicitMemoryDirtyCheckout(t *testing.T) {
 	for _, kind := range []string{"dirty", "staged", "merge", "wrong-branch"} {
 		t.Run(kind, func(t *testing.T) {
@@ -298,6 +326,7 @@ func TestExplicitMemoryDirtyCheckout(t *testing.T) {
 					status = "M  guide.md\n"
 				}
 				g.Expect(root, 2, "refs/heads/main\n", "symbolic-ref", "--quiet", "HEAD")
+				g.Expect(root, 2, root+"\n", "rev-parse", "--show-toplevel")
 				g.Expect(root, 2, status, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
 			case "merge":
 				memoryWrite(t, filepath.Join(root, ".git", "MERGE_HEAD"), j.base+"\n")
@@ -307,7 +336,7 @@ func TestExplicitMemoryDirtyCheckout(t *testing.T) {
 			if got := j.apply(t.Context(), addNote); got != "checkout_blocked" {
 				t.Fatal(got)
 			}
-			requestSync(t, r, "sync", "checkout_blocked")
+			requestSync(t, r, "sync", map[string]string{"dirty": "dirty_checkout", "staged": "dirty_checkout", "merge": "checkout_blocked", "wrong-branch": "branch_mismatch"}[kind])
 			if data, err := os.ReadFile(filepath.Join(root, "guide.md")); err != nil || string(data) != before || j.source.baseline.Load().commit != base {
 				t.Fatal("changed checkout")
 			}
@@ -519,9 +548,9 @@ func TestExplicitMemoryOfflineGrant(t *testing.T) {
 	g.changeGuide(r, "offline", "forget", base, clean)
 	const dest = "https://example.invalid/offline"
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", clean)
-	g.Tip(root, "main", clean, 2)
+	g.Tip(root, "main", clean, 1)
 	g.Clean(root, 1)
-	g.Origin(root, dest, 2)
+	g.Origin(root, dest, 1)
 	list := listOrigin(dest, "")
 	list.Output, list.ExitCode = "", 128
 	done := g.transfers(r.Sources[0], list)
@@ -558,8 +587,9 @@ func TestExplicitMemoryMovedDuringFetch(t *testing.T) {
 	}
 	done = g.fetchOnly(r, dest, base, moved, moved)
 	g.Expect(root, 1, "", "merge-base", "--is-ancestor", base, moved)
+	g.Origin(root, dest, 1)
 	g.Expect(root, 1, "refs/heads/other\n", "symbolic-ref", "--quiet", "HEAD")
-	requestSync(t, r, "pull", "checkout_blocked")
+	requestSync(t, r, "pull", "branch_mismatch")
 	done()
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
 	if got := PrimaryReference(r.Snapshot(t.Context(), "")); before != 2 || got.revision != base {
@@ -595,6 +625,10 @@ func TestExplicitMemoryRemoteConflict(t *testing.T) {
 			t.Fatal("divergence changed the adopted pin")
 		}
 	}
+	done := g.fetchOnly(r, dest, local, remote, remote)
+	g.Expect(root, 1, "", "merge-base", "--is-ancestor", local, remote).Result.ExitCode = 128
+	requestSync(t, r, "sync", "sync_failed")
+	done()
 	// Only a manually resolved descendant may advance the checkout.
 	g.fastForward(r, "pull", dest, local, merged)
 }
@@ -789,36 +823,62 @@ func TestExplicitMemoryPrune(t *testing.T) {
 }
 
 func TestExplicitMemoryDispatchDestination(t *testing.T) {
-	g := newGitRequests(t)
-	local, remote := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	const origin = "https://example.invalid/registered"
-	const replacement = "https://example.invalid/other"
-	r := g.primary(local)
-	src := r.Sources[0]
-	root := src.Root
-	g.Expect(root, 1, "commit\n", "cat-file", "-t", local)
-	g.Tip(root, "main", local, 5)
-	g.Clean(root, 2)
-	g.Origin(root, origin, 4)
-	g.Expect(root, 1, "", "merge-base", "--is-ancestor", local, remote).Result.ExitCode = 1
-	g.Expect(root, 1, "", "merge-base", "--is-ancestor", remote, local)
-	// The local candidate is ahead. Build the push environment, but
-	// neither destination may receive a push after the origin changes.
-	done := g.transfers(src, listOrigin(origin, remote), fetchOrigin(origin, remote), gitTransfer{})
-	dispatched := false
-	src.primary.checkpoint = func(step string) {
-		if step == "dispatch" {
-			g.Check()
-			dispatched = true
+	for _, want := range []string{Held, "dirty_checkout", "branch_mismatch"} {
+		t.Run(want, func(t *testing.T) {
+
+			g := newGitRequests(t)
+			local, remote := strings.Repeat("a", 40), strings.Repeat("b", 40)
+			const origin = "https://example.invalid/registered"
+			const replacement = "https://example.invalid/other"
+			r := g.primary(local)
+			src := r.Sources[0]
+			root := src.Root
+			g.Expect(root, 1, "commit\n", "cat-file", "-t", local)
+			g.Tip(root, "main", local, 1)
 			g.Clean(root, 1)
-			g.Tip(root, "main", local, 2)
-			g.Origin(root, replacement, 1)
-		}
+			g.Origin(root, origin, 2)
+			g.Expect(root, 1, "", "merge-base", "--is-ancestor", local, remote).Result.ExitCode = 1
+			g.Expect(root, 1, "", "merge-base", "--is-ancestor", remote, local)
+			// The local candidate is ahead. Build the push environment, but
+			// the final check must block the push and report the reason.
+			done := g.transfers(src, listOrigin(origin, remote), fetchOrigin(origin, remote), gitTransfer{})
+			dispatched := false
+			src.primary.checkpoint = func(step string) {
+				if step == "dispatch" {
+					g.Check()
+					dispatched = true
+					if want == Held {
+						g.Origin(root, replacement, 1)
+						return
+					}
+					g.Origin(root, origin, 1)
+					if want == "branch_mismatch" {
+						g.Expect(root, 1, "refs/heads/other\n", "symbolic-ref", "--quiet", "HEAD")
+						return
+					}
+					g.Expect(root, 1, "refs/heads/main\n", "symbolic-ref", "--quiet", "HEAD")
+					g.Expect(root, 1, root+"\n", "rev-parse", "--show-toplevel")
+					g.Expect(root, 1, " M guide.md\n", "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none")
+				}
+			}
+			requestSync(t, r, "push", want)
+			done()
+			if !dispatched || src.baseline.Load().commit != local {
+				t.Fatal("missed destination check")
+			}
+		})
 	}
-	requestSync(t, r, "push", "sync_failed")
-	done()
-	if !dispatched || src.baseline.Load().commit != local {
-		t.Fatal("missed destination check")
+}
+
+func TestExplicitMemoryCompletedTransferWithoutPin(t *testing.T) {
+	g := newGitRequests(t)
+	base := strings.Repeat("a", 40)
+	s := g.primary(base).Sources[0]
+	memoryWrite(t, filepath.Join(s.common, recoveryGenerationName), "")
+	for _, result := range []string{"pushed", "pulled"} {
+		if got := s.finishSync(strings.Repeat("b", 40), result); got != result+"_pin_unavailable" || s.baseline.Load().commit != base {
+			t.Fatal(got)
+		}
 	}
 }
 
@@ -923,7 +983,6 @@ func TestExplicitMemoryDispatchTip(t *testing.T) {
 		if step == "dispatch" {
 			g.Check()
 			dispatched = true
-			g.Clean(j.source.Root, 1)
 			g.Tip(j.source.Root, "main", strings.Repeat("c", 40), 1)
 		}
 	}
@@ -1654,19 +1713,13 @@ func TestExplicitMemoryAdoptExternalTip(t *testing.T) {
 	before := primarySearch(t, r, "bench", 1)
 	memoryWrite(t, filepath.Join(root, "guide.md"), changed.text)
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
-	g.Tip(root, "main", external, 2)
+	g.Tip(root, "main", external, 1)
 	g.Clean(root, 1)
 	g.Expect(root, 1, "", "remote", "get-url", "--all", "origin").Result.ExitCode = 2
-	requestSync(t, r, "sync", "origin_unavailable")
-	g.search(root, base, true, original)
-	primarySearch(t, r, "bench", 1)
-	g.Expect(root, 1, "commit\n", "cat-file", "-t", base)
-	g.Tip(root, "main", external, 1)
-	if got := admittedJob(t, r, "stale-write").apply(t.Context(), addNote); got != Held {
-		t.Fatal(got)
+	requestSync(t, r, "sync", "local_only")
+	if r.Sources[0].baseline.Load().commit != external {
+		t.Fatal("local-only sync retained stale tip")
 	}
-	g.Check()
-	g.acceptExternal(r, base, external)
 	g.search(root, external, true, changed)
 	primarySearch(t, r, "external change", 1)
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", external)

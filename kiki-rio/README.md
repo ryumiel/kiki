@@ -535,9 +535,26 @@ for fetch and push. Use noninteractive access. Transport uses an isolated
 Git configuration. Push shares **all committed history** on this branch,
 including previous versions of forgotten notes. Choose a private remote.
 
-- “Push my Memory repository” sends commits without forcing an update.
-- “Pull my Memory repository” only fast-forwards. Ask about new facts next turn.
-- “Sync my Memory repository” chooses the direction or reports no change.
+- “Pull course” fast-forwards the branch registered for the `course` source
+  when possible. A read-only Training source can receive this request in General.
+  Its documents remain available only in Training, starting next turn.
+- “Push personal” sends committed history only from `personal` if writable.
+  A read-only source reports `push_denied`.
+- “Sync my Memory repositories” checks all enabled sources. Rio reports each
+  result separately. A local-only source adopts its current commit without
+  contacting a remote. A failed remote check keeps the previous revision.
+- “Remember that I prefer blue boats and sync it” saves locally and syncs only
+  the Primary where Rio saved the new commit.
+
+Use the exact registration ID for one source. If Rio cannot identify it,
+clarify the ID. Before applying an update Rio checks the selected branch,
+working directory, remote, permissions and unsaved work. Finish edits or
+restore the registered checkout before retrying a blocked source. Git handles
+locking and conflicts. Request another sync to pick up later external changes.
+A slow remote can time out without canceling the remaining sources.
+If Rio reports `pulled_pin_unavailable` or `pushed_pin_unavailable`, Git
+completed the transfer. Check the local checkout and its permissions
+before asking Rio to use the new revision.
 
 If both sides advanced, merge in your own workspace, publish a descendant
 of both tips and request another pull. You can fetch the Rio branch from
