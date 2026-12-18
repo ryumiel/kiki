@@ -32,6 +32,11 @@ its materials remain accessible. Reloading the same registration, switching
 Activities and reconnecting preserve the selected commit and make no new
 remote request.
 
+A read-only Memory grant restricts document edits. Git still needs to
+create a temporary transfer directory in the checkout’s common Git
+directory. If it cannot, the remote stays unverified and Rio continues
+using valid local documents.
+
 In desktop settings choose **Local Rio Memory → Show startup results**.
 The report identifies the local process at the time of the request.
 **Remote unverified · using local** means the first lookup can still use

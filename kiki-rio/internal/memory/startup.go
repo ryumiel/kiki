@@ -32,8 +32,7 @@ func (r *Registry) startupCheck(compare func(*Source, context.Context, string) s
 	return func(parent context.Context) map[string]string {
 		ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 		defer cancel()
-		type result struct{ id, code string }
-		done := make(chan result, len(targets))
+		done := make(chan startupResult, len(targets))
 		out := make(map[string]string, len(targets))
 		pending := 0
 		for _, t := range targets {
@@ -56,24 +55,48 @@ func (r *Registry) startupCheck(compare func(*Source, context.Context, string) s
 					code = "empty_" + code
 				}
 				if ctx.Err() == nil {
-					done <- result{s.ID, code}
+					done <- startupResult{s.ID, code, time.Now()}
 				}
 			}()
 		}
-		for pending > 0 {
+		return collectStartup(ctx, done, pending, out)
+	}
+}
+
+type startupResult struct {
+	id, code string
+	finished time.Time
+}
+
+// Workers send at most once into a channel sized for every source. At
+// expiry drain already queued completions without waiting for late workers.
+func collectStartup(ctx context.Context, done <-chan startupResult, pending int, out map[string]string) map[string]string {
+	deadline, _ := ctx.Deadline()
+	for ; pending > 0; pending-- {
+		var got startupResult
+		select {
+		case got = <-done:
+		case <-ctx.Done():
 			select {
-			case got := <-done:
-				if ctx.Err() != nil {
-					return out
-				}
-				out[got.id] = got.code
-				pending--
-			case <-ctx.Done():
+			case got = <-done:
+			default:
 				return out
 			}
 		}
-		return out
+		if got.finished.Before(deadline) {
+			out[got.id] = got.code
+		}
 	}
+	return out
+}
+
+// A transfer hold (including a pending document withdrawal) does not
+// necessarily fence unrelated local documents.
+func (s *Source) startupHold() string {
+	if s.syncBound() {
+		return "unverified"
+	}
+	return "unavailable"
 }
 
 // Compare names and object IDs only. An unequal tip says nothing about
@@ -84,15 +107,15 @@ func (s *Source) compareRemote(ctx context.Context, commit string) string {
 	}
 	generation, ok := s.recoveryGeneration()
 	if !ok {
-		return "unavailable"
+		return s.startupHold()
 	}
 	c := syncTransfer{Branch: s.Branch, Commit: commit, Generation: generation}
 	if !c.live(ctx, s) {
-		return "unavailable"
+		return s.startupHold()
 	}
 	dest, err := s.destination(ctx)
 	if !c.live(ctx, s) {
-		return "unavailable"
+		return s.startupHold()
 	}
 	if err == errNoOrigin {
 		return "local_only"
@@ -102,7 +125,7 @@ func (s *Source) compareRemote(ctx context.Context, commit string) string {
 	}
 	head, err := c.remote(ctx, s, dest)
 	if !c.live(ctx, s) {
-		return "unavailable"
+		return s.startupHold()
 	}
 	switch {
 	case err != nil:

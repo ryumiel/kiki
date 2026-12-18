@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -260,17 +261,23 @@ func TestMemoryStartupPartial(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := r.startupCheck(func(s *Source, ctx context.Context, action string) string {
-		switch s.ID {
-		case local.ID:
-			return "local_only"
-		case offline.ID:
-			return "unverified"
-		default:
-			t.Error("attempted sync with corrupt local data")
-			return "unexpected"
+	g.Expect(local.Root, 1, "", "remote", "get-url", "--all", "origin").Result.ExitCode = 2
+	g.Origin(offline.Root, "https://example.invalid/notes", 1)
+	start := r.StartGit
+	var failed atomic.Int32
+	r.StartGit = func(cmd *exec.Cmd) (func() GitResult, error) {
+		// Fail transport preparation before ls-remote, without changing
+		// the logical read grant or requiring OS-specific permissions.
+		if len(cmd.Args) > 6 && cmd.Args[6] == "init" {
+			failed.Add(1)
+			return nil, os.ErrPermission
 		}
-	})(t.Context())
+		return start(cmd)
+	}
+	got := r.StartupCheck()(t.Context())
+	if failed.Load() != 1 {
+		t.Fatal("expected one transfer preparation")
+	}
 	if got[bad.ID] != "unavailable" || got[local.ID] != "local_only" || got[offline.ID] != "unverified" {
 		t.Fatal(got)
 	}
@@ -278,4 +285,22 @@ func TestMemoryStartupPartial(t *testing.T) {
 		g.search(s.Root, pin, true, gitDocument{"guide.md", strings.Repeat("1", 40), "available"})
 	}
 	primarySearch(t, r, "available", 2)
+}
+
+func TestMemoryStartupDelayedCollection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		done := make(chan startupResult, 3)
+		time.Sleep(time.Second)
+		done <- startupResult{"early", "matches", time.Now()}
+		<-ctx.Done()
+		time.Sleep(time.Millisecond)
+		done <- startupResult{"late", "matches", time.Now()}
+		out := map[string]string{"early": "timeout", "late": "timeout", "stalled": "timeout"}
+		got := collectStartup(ctx, done, 3, out)
+		if got["early"] != "matches" || got["late"] != "timeout" || got["stalled"] != "timeout" {
+			t.Fatal(got)
+		}
+	})
 }
