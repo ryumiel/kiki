@@ -13,8 +13,10 @@ type instructionRef = sources.InstructionRef
 // InstructionPolicy resolves durable designation owners and the roles
 // accepted by the caller. Neither choice grants access to a document.
 type InstructionPolicy struct {
-	ActivityForOwner func(owner string) string
-	AllowsRole       func(activity, role string) bool
+	// StaticDesignations lists caller-defined requirements by owner, independent of grants.
+	StaticDesignations map[string][]sources.InstructionRef
+	ActivityForOwner   func(owner string) string
+	AllowsRole         func(activity, role string) bool
 }
 
 // The operator binds permission to the target, independently of the
@@ -160,7 +162,15 @@ func (r *Registry) restoreDesignations(policy InstructionPolicy) error {
 	} else {
 		r.designations.Store(&next)
 	}
-	return r.designate("", r.GeneralInstructions)
+	if err := r.designate("", r.GeneralInstructions); err != nil {
+		return err
+	}
+	for owner, refs := range policy.StaticDesignations {
+		if err := r.DesignateFor(owner, policy.ActivityForOwner(owner), refs); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *Registry) Excluded(source, path string) bool {

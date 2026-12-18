@@ -31,6 +31,24 @@ no external manual, sibling checkout, or content download is required.
 External sources provide maintainer evidence, not hidden lesson requirements.
 Changes to the fixed facts require an explicit update to the local materials.
 
+The [Rio distribution and grant procedure](../../kiki-rio/README.md#local-fallon-materials)
+packages this card as ordinary lesson material alongside the curriculum
+and required [role documents](radio-training-transition.md#lesson-inputs-and-review).
+Installation supplies files only. The operator incorporates them into an
+existing Secondary. The staged Rio lesson reads all six files at the same
+authorized commit.
+Only the evaluator receives the private rubric. The native drill remains
+the product path until [cutover](radio-training-transition.md#product-cutover-for-12-e).
+
+`TestTrainingMaterials` uses the shipped lesson files, simulated Git responses,
+and synthetic requests. After the common store adopts a revision,
+compare the next ordinary search with retries and delayed evaluation in
+the previous lesson. Check a fresh start against the new revision, then
+remove a requirement and confirm that only the next start fails. Disabling
+the source or withdrawing permission must cancel active work. This check
+starts at local revision adoption and does not exercise remote transfer,
+live playback or the macOS build.
+
 Issue the lesson's complete clearance, including wind and the instruction to
 contact Departure after departure. Require its five checklist items in one
 readback. Wind, controller name, and the word “Departure” are not additional

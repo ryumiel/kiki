@@ -493,6 +493,7 @@ type generation struct {
 }
 
 type voiceService struct {
+	lessonMaterials                 *trainingMaterials
 	activeRequest, selectingRequest *voiceRequest
 	guidance                        *instructionSet
 	generalAdmitted                 bool

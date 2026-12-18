@@ -255,6 +255,68 @@ The [v3 protocol](../docs/ipc/rio-voice-v3.md#training) describes playback and
 interruption. Synthetic tests establish transport behavior, not live semantic,
 device, or physical qualification.
 
+#### Local Fallon materials
+
+The macOS build includes six Markdown files in `fallon-materials/` beside
+the executable. This directory is a copy for review. Installation leaves
+existing materials and operator repositories alone. If the bundled files
+have changed, build into a fresh directory. To inspect just the materials,
+run the following from the repository root.
+
+```sh
+mkdir -p target/lesson-check
+bash kiki-rio/scripts/package-fallon.sh target/lesson-check
+find target/lesson-check/fallon-materials -type f
+```
+
+Use an existing [operator-managed Secondary](../docs/tools/kiki-rio-sources.md).
+No separate content download or new checkout is required. Stop Rio during
+initial setup. Ordinary read access alone does not reserve private paths.
+
+1. Review all six files, including `lessons/intro/material.md` and the private
+   rubric. Compare them with any existing content before copying them into
+   the Secondary root. Preserve the relative paths and reconcile local edits.
+2. Review and commit the selected files together on the intended local
+   branch using your normal Git workflow. Installation never performs this
+   step or grants access. Rio reads only the approved committed revision.
+3. In the registry named by `KIKI_RIO_MEMORY_SOURCES`, configure the source
+   as shown below. Use the absolute checkout root and actual local branch.
+   Keep other registrations intact. The distribution folder cannot serve
+   as the Git source.
+
+```json
+{
+  "sources": [
+    { "id": "fallon", "kind": "git", "activity": "training",
+      "root": "/absolute/path/to/existing-secondary", "branch": "main" }
+  ]
+}
+```
+
+Review the [role assignments](../docs/specs/radio-training-transition.md#lesson-inputs-and-review).
+From the executable directory, print the five target identifiers.
+
+```sh
+./kiki-rio sources instruction-target fallon common.md instructor
+./kiki-rio sources instruction-target fallon instructor.md instructor
+./kiki-rio sources instruction-target fallon lessons/intro/guidance.md instructor
+./kiki-rio sources instruction-target fallon common.md evaluator
+./kiki-rio sources instruction-target fallon assessment/rubric.md evaluator
+```
+
+Set `instruction_targets` on that source to the JSON array of approved
+identifiers and `allow_instructions` to `true`. Replace the registry atomically.
+Keep the rubric out of other readable registrations. Revoke use by setting
+`allow_instructions` to `false`. A fresh lesson requires all five grants.
+During registration changes, requests that need lesson materials wait for
+the common loader to confirm the pinned revision. If a required source is unavailable,
+disabled or revoked, restore access and start a new lesson.
+
+From `kiki-rio/`, run `go test -count=1 ./internal/voice -run '^TestTrainingMaterials$'`
+for the [synthetic lesson checks](../docs/specs/radio-training.md#rt-01--self-contained-lesson).
+The native drill above still uses its existing inputs until
+[product cutover](../docs/specs/radio-training-transition.md#product-cutover-for-12-e).
+
 ### Measure reply PCM arrival
 
 Qualify the current standalone listener with the protected native owner.
