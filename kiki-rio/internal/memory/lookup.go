@@ -104,28 +104,11 @@ func (r *Registry) SnapshotSources(parent context.Context, activity string, sour
 		if !s.readable() || !s.rootBound() || !s.checkoutBound() || s.Activity != "" && s.Activity != activity {
 			continue
 		}
-		gen, ok := s.recoveryGeneration()
-		if !ok {
+		ref, ok := s.localReference()
+		if !ok || ref.revision == "" && !s.Maintainable() {
 			continue
 		}
-		base := s.baseline.Load()
-		if base == nil || base.commit == "" && !s.Maintainable() {
-			continue
-		}
-		store, ok := s.storeGeneration()
-		if !ok {
-			continue
-		}
-		ref := Reference{source: s, generation: gen, revision: base.commit, branch: s.Branch}
-		if store != base.store {
-			// Only the successor uses the pending exception. A failed write
-			// leaves existing references and their Activity scopes unchanged.
-			if base.pending == nil || store != base.next {
-				continue
-			}
-			ref.pending = base.pending
-		}
-		if base.commit != "" && s.verifyCommit(ctx, base.commit) != nil {
+		if ref.revision != "" && s.verifyCommit(ctx, ref.revision) != nil {
 			continue
 		}
 		if s.Maintainable() {
@@ -136,6 +119,33 @@ func (r *Registry) SnapshotSources(parent context.Context, activity string, sour
 		}
 	}
 	return pins
+}
+
+// localReference checks recovery metadata against the pinned revision.
+// Callers own registration, Activity and Git verification.
+func (s *Source) localReference() (Reference, bool) {
+	gen, ok := s.recoveryGeneration()
+	if !ok {
+		return Reference{}, false
+	}
+	base := s.baseline.Load()
+	if base == nil {
+		return Reference{}, false
+	}
+	store, ok := s.storeGeneration()
+	if !ok {
+		return Reference{}, false
+	}
+	ref := Reference{source: s, generation: gen, revision: base.commit, branch: s.Branch}
+	if store != base.store {
+		// Only the successor uses the pending exception. A failed write
+		// leaves existing references and their Activity scopes unchanged.
+		if base.pending == nil || store != base.next {
+			return Reference{}, false
+		}
+		ref.pending = base.pending
+	}
+	return ref, true
 }
 
 func (r *Registry) LookupAt(activity string, pins Snapshot) *Lookup {

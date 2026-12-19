@@ -9,6 +9,7 @@ import { useUiStore } from "../../stores/uiStore";
 import { DeploymentSettings } from "../DeploymentSettings";
 import { ConversationPromptSettings } from "../settings/ConversationPromptSettings";
 import { HostRioPairing } from "../settings/HostRioPairing";
+import { MemoryStartup } from "../settings/MemoryStartup";
 import { IntegrationSettingsHost } from "../settings/SettingsModule";
 import { useSettingsNavigation } from "../settings/SettingsNavigation";
 
@@ -77,7 +78,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {(!settings || settings.section === "Services & startup") && (
         <>
           {/^(Win|Mac)/.test(navigator.platform) && (
-            <HostRioPairing active={active} />
+            <>
+              {active && !restarting && <MemoryStartup />}
+              <HostRioPairing active={active} />
+            </>
           )}
           <button
             type="button"

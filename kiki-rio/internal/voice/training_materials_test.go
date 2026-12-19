@@ -139,11 +139,31 @@ func TestTrainingMaterials(t *testing.T) {
 		t.Error("admitted lesson above the combined byte limit")
 	}
 	s.memory.Limits.Output = total
+	// The loader must use the local lesson while startup observes the
+	// remote, and retain it after learning that the remote tip differs.
+	const dest = "https://example.invalid/training"
+	g.Origin(root, dest, 1)
+	done := g.transfers(s.memory.Sources[0], listOrigin(dest, strings.Repeat("b", 40)))
+	probe, entered, release := stallStartup(t, s.memory.StartGit)
+	s.memory.StartGit = probe
+	report := make(chan map[string]string, 1)
+	checkRemote := s.memory.StartupCheck()
+	go func() { report <- checkRemote(ctx) }()
+	waitForFrontendSignal(t, entered, "no startup observation")
 	a := start()
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
 	director, err := a.input("director")
 	if err != nil || director.instructions != "" || !strings.Contains(director.curriculum, "Radio practice") || !strings.Contains(director.material, "Fallon departure lesson card") {
 		t.Fatal("missing first lesson", err)
+	}
+	close(release)
+	if got := <-report; got[src.ID] != "remote_differs" || s.memory.Sources[0].Baseline() != pin {
+		t.Fatal(got)
+	}
+	done()
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
+	if next, err := a.input("director"); err != nil || next != director || a.ctx.Err() != nil {
+		t.Fatal("remote observation replaced or retired the lesson", err)
 	}
 	reload()
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)

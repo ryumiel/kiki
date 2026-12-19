@@ -21,16 +21,17 @@ func serve(ctx context.Context, ln net.Listener, provider voice.Provider) error 
 	if err != nil {
 		return errors.Join(err, ln.Close())
 	}
+	var registry *memory.Registry
 	if policy, enabled := transport.MemoryPolicy(); enabled {
-		registry, err := memory.Open(ctx, os.Getenv("KIKI_RIO_MEMORY_SOURCES"), policy)
+		registry, err = memory.Open(ctx, os.Getenv("KIKI_RIO_MEMORY_SOURCES"), policy)
 		if err != nil {
 			return errors.Join(err, ln.Close())
 		}
 		if registry != nil && len(registry.Overlaps) > 0 {
 			log.Printf("warning: memory sources share material %v", registry.Overlaps)
 		}
-		transport.BindMemory(registry)
 	}
+	transport.BindMemory(registry)
 	return runloop.Run(ctx, transport)
 }
 

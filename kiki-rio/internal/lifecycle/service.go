@@ -75,6 +75,7 @@ type service struct {
 	requester     stream
 	host          *pairing.Host
 	lan           *lanAccess
+	memoryStartup []memoryOutcome
 }
 
 func (s *service) snapshot() Status {
@@ -243,6 +244,11 @@ func (s *service) handle(c stream) bool {
 				return false
 			}
 			expires = time.Now().Add(confirmationTimeout)
+		case "memorystartup":
+			if len(fields) == 3 && preview.State == "ready" && req.Instance == preview.Instance && time.Now().Before(expires) {
+				s.sendMemoryStartup(c)
+			}
+			return false
 		case "waitroster":
 			if len(fields) != 4 || preview.State != "ready" || req.Instance != preview.Instance || req.Revision != preview.Revision || !time.Now().Before(expires) {
 				return false
@@ -451,7 +457,7 @@ func serveWithListeners(signal context.Context, n native, config Config, onReady
 	onReady(listener.Addr().String())
 	voiceDone := make(chan error, 1)
 	go func() {
-		lifecycle := voice.Lifecycle{Admit: s.join, Failed: s.withdraw}
+		lifecycle := voice.Lifecycle{Admit: s.join, Failed: s.withdraw, MemoryStartup: s.recordMemoryStartup}
 		voiceDone <- runVoice(ctx, listener, lifecycle)
 	}()
 

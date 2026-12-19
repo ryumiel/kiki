@@ -422,10 +422,15 @@ Read-only sources can receive fast-forwards. Each source has its own Git
 timeout. Voice resumes its response timer when the results arrive.
 A save requires a writable Primary. Only the worker that created
 the commit can initiate the requested follow-up sync. Recovery never repeats a transfer.
-Startup recovery and registry reload currently use local state.
-[Issue #1264](https://github.com/ryumiel/kiki/issues/1264) tracks the
-[bounded inbound startup check](../specs/rio-memory-sources.md#process-startup)
-and per-source results for the UI. During operation Rio handles direct user
+After local recovery and verification, Rio starts serving immediately.
+The session starts one [background check](../specs/rio-memory-sources.md#process-startup)
+with a shared five-second deadline. Memory compares advertised remote tips
+with the initial pins without downloading history or updating local state.
+A slow or different remote leaves conversations and pinned Training lessons
+on their local revisions. Registry reload stays local. The management service retains a
+[read-only startup report](../ipc/rio-local-lifecycle.md#memory-startup-results)
+for desktop settings without sending audio or conversation events.
+During operation Rio handles direct user
 requests across Activities for either role. Rio enforces live transfer grants and leaves merges to
 the operator. A change ends the tool sequence. An expired provider cannot
 receive a continuation.

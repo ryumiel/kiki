@@ -81,6 +81,37 @@ func (l *startupListener) Close() error {
 	return l.closeErr
 }
 
+func TestManagedStartupEmptyReport(t *testing.T) {
+	t.Setenv("KIKI_RIO_MEMORY_SOURCES", "")
+	for _, enabled := range []bool{false, true} {
+		ctx, cancel := context.WithCancel(t.Context())
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		calls := 0
+		lifecycle := voice.Lifecycle{MemoryStartup: func(results map[string]string) {
+			calls++
+			if len(results) != 0 {
+				t.Error(results)
+			}
+			cancel()
+		}}
+		timer := time.AfterFunc(3*time.Second, cancel)
+		if enabled {
+			err = ServeManagedOpenAI(ctx, ln, "", lifecycle)
+		} else {
+			err = ServeManaged(ctx, ln, voice.DeterministicReply, lifecycle)
+		}
+		timer.Stop()
+		cancel()
+		if err != nil || calls != 1 {
+			t.Fatal(enabled, err, calls)
+		}
+	}
+}
+
 func TestManagedStartupFailureRetiresListener(t *testing.T) {
 	t.Setenv("KIKI_RIO_MEMORY_SOURCES", t.TempDir())
 	for name, serve := range map[string]func(context.Context, net.Listener, string, voice.Lifecycle) error{

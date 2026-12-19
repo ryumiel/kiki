@@ -22,11 +22,33 @@ Replace old registrations manually before starting Rio. Check the entire
 repository before granting access. A nested repository qualifies only
 at its own root.
 
-Rio validates local commits at startup. For an existing registration,
-starting another conversation or reloading settings keeps the same commit.
-A successful local save or explicit sync supplies the next turn. Sync is
-currently available for a writable Primary in General. Restart Rio to
-adopt an external Secondary commit. Startup does not contact a remote.
+Rio recovers local changes and verifies local commits before serving.
+It checks remote branch tips once in the background. All active sources
+share five seconds. You can talk or start a lesson while the check runs.
+A different tip can indicate an update, a local lead or diverged history.
+Only an explicit sync can bring in remote changes, including on a read-only
+source. A lesson keeps its current version until the next lesson while
+its materials remain accessible. Reloading the same registration, switching
+Activities and reconnecting preserve the selected commit and make no new
+remote request.
+
+A read-only Memory grant restricts document edits. Git still needs to
+create a temporary transfer directory in the checkout’s common Git
+directory. If it cannot, the remote stays unverified and Rio continues
+using valid local documents.
+
+In desktop settings choose **Local Rio Memory → Show startup results**.
+The report identifies the local process at the time of the request.
+**Remote unverified · using local** means the first lookup can still use
+the verified local commit. **Unavailable** means Rio excluded that source.
+**No local documents** identifies a valid Primary before its first commit.
+The report shows whether the remote branch exists without importing it.
+**Remote check timed out** means Rio kept the startup revision but could
+not confirm that the checkout was still available. Each lookup checks
+access again and skips inaccessible sources.
+Check its root and branch before retrying. A local lead or divergence
+requires an explicit decision before publishing or reconciling changes.
+Viewing the report never runs Git or plays an announcement or tone.
 
 Use [Activity Instructions](../../kiki-rio/README.md#activity-instructions)
 to identify a document with `sources instruction-target` and authorize it
@@ -125,10 +147,8 @@ retrying. Register its new path if the old path is no longer valid.
 If a root goes offline, list the stored registrations and disable or remove
 that ID. During a reload, Rio withholds inaccessible sources and reports
 partial coverage for affected lookups. Other healthy sources remain usable.
-Current startup still requires all enabled roots to pass validation.
-The [target startup behavior](../specs/rio-memory-sources.md#process-startup)
-isolates failures by source. Restore the
-mount and run Enable to revalidate that source.
+[Startup](../specs/rio-memory-sources.md#process-startup) also isolates
+unreadable checkouts. Restore the mount and run Enable to revalidate that source.
 
 Rio refuses edits when it cannot preserve the original file access rules.
 Use your local editor to preserve custom permissions. If a revision or hash

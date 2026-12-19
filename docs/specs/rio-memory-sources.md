@@ -308,17 +308,31 @@ unreadable existing commit never qualifies. Recheck the live grants,
 checkout, recovery state and withdrawals before writing. A successful
 first save supplies the next turn's revision without automatic transfer.
 
-Check configured remotes in parallel. Start one five-second deadline
-after local work, when the remote phase begins. Late starts share the
-remaining time. Finish as soon as all checks settle. Cancel outstanding
-work at expiry and fence both branch and revision updates against late
-results. Never push or automatically retry in this process. Local recovery
-and explicit synchronization have separate budgets.
+Allow connections and the first conversation immediately after local
+verification. Once per process, compare registered remote branch tips
+against verified startup commits in parallel in the background.
+Share one five-second deadline across sources. Keep completed results,
+cancel outstanding work at expiry and finish early when all checks settle.
+Never retry on reload, Activity change, reconnect or viewing the report.
 
-Apply the [direction rules](#explicit-git-synchronization) independently.
-Show each source's outcome in the UI. Distinguish “remote unverified,
-using local” from “unavailable”. Keep conversation available with healthy
-sources without automatic announcements or warning tones.
+Read only advertised refs. Never fetch history, advance a branch,
+edit a worktree, replace a pin or push during this check. Different tips
+can indicate a possible update without establishing ancestry or safety.
+For a verified unborn Primary, report whether the remote branch exists
+separately from the absence of local documents. Only
+[explicit synchronization](#explicit-git-synchronization) can apply a
+remote update. A late observation cannot overwrite its outcome.
+
+Training uses the common local loader. A pending check or different tip
+leaves the local access decision and active lesson unchanged. Explicit
+sync can supply new material for the next lesson. The current lesson
+retains its pin subject to live permission, availability and the loader's
+existing rules for unresolved access.
+
+Show the recorded outcomes in local settings on demand, without speech,
+tones or polling. Distinguish an unverified remote with usable local data
+from an unavailable source. A timeout leaves current availability unconfirmed.
+Each lookup still checks live access.
 
 ### Live access
 
@@ -470,12 +484,12 @@ or push. Recheck authority and the expected checkout before each effect.
 
 | Branch state | Startup | Explicit sync |
 | --- | --- | --- |
-| Remote ahead | Fast-forward to the verified descendant. | Same, including a read-only Secondary. |
-| Local ahead | Use local. | Push when authorized. Otherwise use local and report unsent commits. |
-| Equal | Use local. | Adopt the current local tip without transfer. |
-| No remote configured | Verify local only. | Revalidate and adopt local only. |
-| Remote error or timeout | Use readable local and mark remote unverified. | Report the specific failure and retain the prior revision. |
-| Divergence or unsafe update | Use readable local and report the cause. | Hold that source and keep its prior revision. |
+| Remote ahead | Report different tips. | Fast-forward to the verified descendant, including a read-only Secondary. |
+| Local ahead | Report different tips. | Push when authorized. Otherwise use local and report unsent commits. |
+| Equal | Report a match. | Adopt the current local tip without transfer. |
+| No remote configured | Use local only. | Revalidate and adopt local only. |
+| Remote error or timeout | Keep the startup pin and report the check outcome. | Report the specific failure and retain the prior revision. |
+| Divergence or unsafe update | Compare tips only. | Hold that source and keep its prior revision. |
 
 When no origin exists, adopt the verified local tip. A later external
 change belongs to the next request. Give each source its own timeout and
@@ -637,8 +651,8 @@ grant and provenance checks, remote requests and pushes separately.
 | Commit Markdown and a text file. Edit the Markdown and add an untracked note. | Only the committed Markdown version appears in search, reads and citations. |
 | Save a preferred name in General. Ask in DCS and Training, then revoke Primary. | Both cite the same Primary commit before revocation and neither uses it afterward. A DCS-only Secondary stays hidden elsewhere. |
 | Designate one document in an approved Secondary. Sync a new revision. | Only its sibling is searchable. Instruction stays pinned until replacement unless revoked or unreadable. |
-| Use A, stop Rio, advance locally or remotely to B and restart. Repeat with interrupted work or revoked access. | First lookup cites B on safe advance. Recovery and revocation take precedence. Zero pushes. |
-| Primary finishes at 0.5 s and Secondary A at 1 s. Secondary B stalls. Repeat with several stalls. | At 5 s total use both updates and each valid local fallback. If all finish by 1 s, proceed at 1 s. |
+| Use A, stop Rio, advance locally or remotely to B and restart. Repeat with interrupted work or revoked access. | First lookup cites B only for a local advance. A remote-only change leaves A selected. Recovery and revocation take precedence. Zero automatic updates. |
+| Primary finishes at 0.5 s and Secondary A at 1 s. Secondary B stalls. Repeat with several stalls. | Serve local data throughout. Preserve both results at 5 s total. If all finish by 1 s, end the check at 1 s. |
 | Delay recovery beyond 5 s, omit one remote, let B succeed after expiry, speak and reconnect. | Recovery completes first. Local-only source makes zero calls. Late result changes neither branch nor revision. No automatic retry. An explicit sync lasting over 5 s can succeed for the next turn. |
 | Fail one remote and make another local commit unreadable. | UI distinguishes local fallback and unavailable. Other sources work. Zero automatic speech and tones. |
 | Advance externally from A to B. Speak, start a new conversation, reconnect and reload. Then sync with both tips at B. | Keep A through ordinary use. Next turn after sync cites B and cannot reproduce deleted material from provider history. |
@@ -664,7 +678,7 @@ nor cross-Activity lookup expands document authorship or maintenance.
 | [#1278](https://github.com/ryumiel/kiki/issues/1278) | `TestSharedMemoryRequests` exercises General and shared DCS. `TestSharedPrimaryScopes` uses a simulated Training selection. |
 | [#1279](https://github.com/ryumiel/kiki/issues/1279) | `TestTrainingMemory` checks lesson attempts and Feedback. `TestTrainingMemoryName` verifies lookup, correction and forgetting of a General preference in the same job. Driven lessons remain on the client until [integration](https://github.com/ryumiel/kiki/issues/1288). |
 | [#1263](https://github.com/ryumiel/kiki/issues/1263) | [Explicit sync tests](../../kiki-rio/internal/voice/memory_sync_test.go) cover targeting, directions, worktree changes and failure isolation. TestRecordAndSyncPrimary checks the [combined request](https://github.com/ryumiel/kiki/issues/1278). |
-| [#1264](https://github.com/ryumiel/kiki/issues/1264) | Apply startup checks in [`Open`](../../kiki-rio/internal/memory/sources.go) and keep [`Reload`](../../kiki-rio/internal/memory/sources.go) local when [Voice reloads registrations](../../kiki-rio/internal/voice/memory_turn.go). Extend TestMemoryReloadBranchPolicy with recovery, parallel deadline, late results and UI cases. |
+| [#1264](https://github.com/ryumiel/kiki/issues/1264) | [Open](../../kiki-rio/internal/memory/sources.go) recovers local pins before [parallel checks](../../kiki-rio/internal/memory/startup.go) start in the background. TestMemoryStartupDeadline, TestMemoryStartupConcurrentSync, TestMemoryStartupManagedReconnect and TestTrainingMaterials cover timing, late results, reconnects and the lesson pin. The [local report](../ipc/rio-local-lifecycle.md#memory-startup-results) feeds desktop settings. |
 
 ### Supporting Task exercises
 

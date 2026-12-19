@@ -33,6 +33,65 @@
         }
       }
     },
+    "memory-startup-request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "instance"],
+      "properties": {
+        "type": { "const": "memorystartup" },
+        "version": { "const": 1 },
+        "instance": { "$ref": "#/$defs/instance" }
+      }
+    },
+    "memory-startup-reply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "version", "instance", "state", "results"],
+      "properties": {
+        "type": { "const": "memorystartup" },
+        "version": { "const": 1 },
+        "instance": { "$ref": "#/$defs/instance" },
+        "state": { "enum": ["pending", "more", "complete"] },
+        "results": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "code"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+              "code": {
+                "enum": [
+                  "local_only",
+                  "unverified",
+                  "matches",
+                  "remote_differs",
+                  "remote_missing",
+                  "empty_local_only",
+                  "empty_remote_present",
+                  "empty_remote_missing",
+                  "empty_unverified",
+                  "empty_timeout",
+                  "timeout",
+                  "unavailable"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "state": { "const": "pending" } } },
+          "then": { "properties": { "results": { "maxItems": 0 } } }
+        },
+        {
+          "if": { "properties": { "state": { "const": "more" } } },
+          "then": { "properties": { "results": { "minItems": 512 } } }
+        }
+      ]
+    },
     "wait-roster-request": {
       "type": "object",
       "additionalProperties": false,
@@ -447,6 +506,7 @@
         {
           "$ref": "#/$defs/pair-code-request"
         },
+        { "$ref": "#/$defs/memory-startup-request" },
         { "$ref": "#/$defs/command-confirmation-get" },
         { "$ref": "#/$defs/command-confirmation-set" },
         { "$ref": "#/$defs/pair-list-request" },
@@ -469,6 +529,7 @@
         {
           "$ref": "#/$defs/pair-code-reply"
         },
+        { "$ref": "#/$defs/memory-startup-reply" },
         { "$ref": "#/$defs/command-confirmation-readback" },
         { "$ref": "#/$defs/command-confirmation-unavailable" },
         { "$ref": "#/$defs/pair-list-reply" },

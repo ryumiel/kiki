@@ -358,7 +358,13 @@ func (c *syncTransfer) remote(ctx context.Context, s *Source, dest string) (stri
 		return "", err
 	}
 	oid, name, ok := strings.Cut(strings.TrimSpace(string(out)), "\t")
-	if !ok || name != ref || len(oid) != len(c.Commit) || strings.Trim(oid, "0123456789abcdef") != "" {
+	// An unborn startup pin has no local object ID to compare. Only
+	// branch presence matters then. Explicit transfers supply a width.
+	width := len(c.Commit)
+	if width == 0 && (len(oid) == 40 || len(oid) == 64) {
+		width = len(oid)
+	}
+	if !ok || name != ref || width == 0 || len(oid) != width || strings.Trim(oid, "0123456789abcdef") != "" {
 		return "", errMemory
 	}
 	return oid, nil

@@ -34,6 +34,8 @@ mod frontend_preferences;
 #[cfg(any(windows, target_os = "macos"))]
 mod frontend_rio;
 #[cfg(any(windows, target_os = "macos"))]
+mod host_rio_memory;
+#[cfg(any(windows, target_os = "macos"))]
 mod host_rio_pairing;
 #[cfg(windows)]
 mod integration_cli;
@@ -715,6 +717,7 @@ fn run_product_with_runtime(
             let pairing_handler: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
                 host_rio_pairing::host_rio_pair_code,
                 host_rio_pairing::host_rio_pair_list,
+                host_rio_memory::host_rio_memory_startup,
                 host_rio_pairing::host_rio_pair_revoke,
                 desktop_rio_profile::desktop_pair_protected_rio,
                 rio_discovery::discover_rio_hosts,
@@ -733,6 +736,7 @@ fn run_product_with_runtime(
                     command,
                     "host_rio_pair_code"
                         | "host_rio_pair_list"
+                        | "host_rio_memory_startup"
                         | "host_rio_pair_revoke"
                         | "desktop_pair_protected_rio"
                         | "discover_rio_hosts"

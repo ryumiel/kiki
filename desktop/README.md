@@ -174,6 +174,12 @@ using the saved pairing. Integration can pair and verify the saved credential
 from Settings. [Rio local lifecycle](../docs/ipc/rio-local-lifecycle.md#issue-a-pairing-code)
 describes host authority and listener behavior.
 
+In Windows and macOS settings, **Local Rio Memory** calls
+`host_rio_memory_startup` on demand. It shows the
+[startup report](../docs/ipc/rio-local-lifecycle.md#memory-startup-results)
+from the same-account local service, even when the voice client uses a
+different host. A new request clears the previous snapshot.
+
 On macOS, the legacy local Rio socket and a configured numeric `tcp://`
 endpoint select v2. A Frontend with no readable preferences using the legacy
 socket waits for **Connect / Recover** before preparing native conversation

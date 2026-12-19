@@ -1576,6 +1576,14 @@ func TestMemoryWithdrawalAcrossBranches(t *testing.T) {
 			if r.Sources[0].unblocked() == alias {
 				t.Fatal("unexpected recovery state")
 			}
+			if alias {
+				// A pending withdrawal holds transport for both registrations.
+				// The lookup above still reads park.md from the Secondary.
+				results := r.StartupCheck()(t.Context())
+				if results[r.Sources[1].ID] != "unverified" {
+					t.Fatal("usable local source hidden by transfer hold", results)
+				}
+			}
 			// The external advance is observable at the next startup only.
 			// No branch lookup is permitted in the still-pinned conversation.
 			check()

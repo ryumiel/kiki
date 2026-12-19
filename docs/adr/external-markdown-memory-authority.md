@@ -21,10 +21,11 @@ registered local branch supplies committed Markdown at a revision Rio
 retains across turns. Primary recall follows the user across Activities
 on that Rio. Secondary retains its configured scope.
 
-Remote synchronization is optional. At process startup Rio may check
-configured remotes and safely fast-forward even a read-only source.
-Only an explicit current user request permits subsequent synchronization
-or any push. Publishing requires write and transfer grants. Users edit
+After local recovery Rio serves the verified local revision immediately.
+A bounded background check compares each configured remote branch tip
+with that revision once per process. Only an explicit current user request
+can synchronize a branch, including a read-only source. Publishing requires
+write and transfer grants. Users edit
 in a separate checkout and resolve divergence there. See
 [Git synchronization](../specs/rio-memory-sources.md#explicit-git-synchronization).
 
@@ -52,7 +53,9 @@ the operator in control of when committed history reaches another host.
 
 A whole repository makes the registration boundary match the branch
 history that Git can transfer. Search still excludes non-Markdown files.
-Bounded startup checks bring in work completed while Rio was stopped.
+A slow remote must not delay the first conversation or choose new lesson
+material. Comparing tips can signal a possible update without fetching
+history. Only explicit synchronization checks ancestry for a safe advance.
 Retaining revisions keeps branch discovery and network delays out of
 ordinary turns and makes repeated citations stable.
 
@@ -126,9 +129,9 @@ and provider requirements.
 Primary owns [conversational Feedback](feedback-outbox-ownership.md).
 
 Rio now requires a whole Git repository for both roles and retains
-revisions across turns. Explicit requests can synchronize individual sources
-across Activities. Startup pulls still await
-[implementation](../specs/rio-memory-sources.md#implementation-checklist).
+revisions across turns. A remote change made while Rio was stopped stays
+outside the local revision until the operator updates it. Explicit requests
+can synchronize individual sources across Activities.
 
 Operators who only want manual writes must opt out of maintenance. A model
 can misinterpret intent, so edits remain inspectable and correctable in Git.

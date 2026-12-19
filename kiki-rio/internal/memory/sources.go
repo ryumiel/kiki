@@ -73,7 +73,9 @@ func Open(ctx context.Context, name string, policy InstructionPolicy) (*Registry
 	if err != nil {
 		return nil, err
 	}
-	if err := r.bindSources(ctx, false); err != nil {
+	// A valid registration can point to a missing or damaged checkout.
+	// Isolate it just as Reload does, before recovery or publication.
+	if err := r.bindSources(ctx, true); err != nil {
 		return nil, err
 	}
 	for _, s := range r.Sources {
