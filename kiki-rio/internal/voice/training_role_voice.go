@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -28,6 +29,19 @@ const maxRolePCM = 2_880_000
 const trainingRoleDrainTimeout = 30 * time.Second
 
 var errTrainingVoice = errors.New("training voice unavailable")
+
+// Check the selected synthesizer's structural limits before retaining a
+// decision for replay. Temporary rendering failures still retain that decision.
+func trainingSpeechFits(platform, text string) bool {
+	switch platform {
+	case "windows":
+		// Match trainingcuda.voicePipeline.synthesize after whitespace trimming.
+		return len(strings.TrimSpace(text)) <= 4096
+	case "darwin":
+		return strings.TrimSpace(swiftSpeechDelimiters.Replace(text)) != ""
+	}
+	return true
+}
 
 func openTrainingRoleVoice(ctx context.Context) (trainingRoleVoice, error) {
 	if runtime.GOOS == "windows" {

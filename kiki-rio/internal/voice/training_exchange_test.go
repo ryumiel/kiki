@@ -473,6 +473,8 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 					switch data.Utterance {
 					case "wrong stage":
 						return lessonResult("clear", sampleClearance), nil
+					case "nul speech":
+						return lessonResult("brief", "Begin\x00 now."), nil
 					case "empty speech":
 						return lessonResult("brief", "   "), nil
 					case "Tower, ready for departure.":
@@ -776,19 +778,19 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"], "state": "complete", "played_samples": done["final_samples"]})
 	}
 	if intent == "pending" {
-		for i, text := range []string{"wrong stage", "empty speech", "Tower, ready for departure."} {
+		for i, text := range []string{"wrong stage", "empty speech", "nul speech", "Tower, ready for departure."} {
 			send(i+1, text)
 			p.untilWithout("status", object{"reason": "activity_playback_unavailable"}, "output_audio")
 		}
 		for i, text := range []string{"How do I call the tower?", "Retry the briefing.", "call", "What was the heading?", "Explain my call.", "Repeat the full clearance.", "Repeat the full clearance.", "Repeat the full clearance.", "readback"} {
-			send(i+4, text)
+			send(i+5, text)
 			if text == "call" || i == 5 {
 				p.untilWithout("status", object{"reason": "activity_playback_unavailable"}, "output_audio")
 				continue
 			}
 			play()
 		}
-		if deliveries.Load() != 10 || replayDecisions.Load() != 12 {
+		if deliveries.Load() != 10 || replayDecisions.Load() != 13 {
 			t.Fatal("unexpected output or decision count", deliveries.Load(), replayDecisions.Load())
 		}
 		return

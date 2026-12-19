@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"runtime"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -200,7 +201,7 @@ func (s *voiceService) respondTraining(g *generation, answer string, decision ob
 		d.Slow = action == "repeat_slowly"
 		reply.slow = d.Slow
 	}
-	if !j.Final(r, d) {
+	if !trainingSpeechFits(runtime.GOOS, text) || !j.Final(r, d) {
 		s.failActivityReply(reply)
 		return true
 	}

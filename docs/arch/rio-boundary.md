@@ -571,7 +571,7 @@ still validate the target immediately before mutation.
 | Cancel while guidance audio is playing | The loop retires pending execution. A later playback acknowledgement cannot start it. |
 | Cancel after dispatch or switch conversations, then deliver a late result | Only the expected provider on the original authenticated connection with valid result authority can settle a still-pending call once. The loop attributes it solely to the original request, with no replay or new response. |
 | Replace or revoke the original connection and re-register the owner with the same IDs | Retire pending result authority. Reject late results from both the retired connection and its replacement for the old call. Neither can settle it or trigger a retry. |
-| Restore history, deliver a live record or reuse provider context after access narrows | Conversation checks current evidence and audience separately at each boundary. Keep order, omit inaccessible records and invalidate unsafe model context before reuse. |
+| Restore history, deliver a live record or reuse provider context after access narrows | Keep published text in order for authorized devices in the same conversation. Recheck current evidence and audience for unpublished results, pending audio and model reuse. Invalidate unsafe model context before reuse. |
 | Hand playback to another device and interrupt it | Voice preserves the confirmed offset, retires old buffers and stops the affected output. The loop rejects stale acknowledgements. A media change alone preserves conversation and Activity. |
 
 The [Activity authority decision](../adr/activity-capability-and-client-boundaries.md#provider-authority)

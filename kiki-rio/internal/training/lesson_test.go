@@ -128,6 +128,22 @@ func TestRetireOffline(t *testing.T) {
 	}
 }
 
+func TestMalformedInstructionRetry(t *testing.T) {
+	for _, bad := range []string{"Runway\x00 Left", "\x00"} {
+		j, id := start(t)
+		for i, d := range []Decision{brief, clearance, finish} {
+			r := input(t, j, id, uint64(2*i+1))
+			malformed := d
+			malformed.Line = bad
+			if j.Final(r, malformed) || j.Pending(id) || !j.Interrupt(r) {
+				t.Errorf("invalid instruction retained at stage %v, bytes %d", r.Stage, len(bad))
+				break
+			}
+			hear(t, j, input(t, j, id, r.Turn+1), d, Stage(i+1))
+		}
+	}
+}
+
 func TestClarificationLimit(t *testing.T) {
 	j, id := start(t)
 	r := input(t, j, id, 1)

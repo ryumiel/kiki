@@ -171,7 +171,7 @@ type Decision struct {
 const maxDecisionRunes = 1600
 
 func (l *lesson) allows(d Decision) bool {
-	if strings.TrimSpace(d.Line) == "" || !utf8.ValidString(d.Line) || utf8.RuneCountInString(d.Line) > maxDecisionRunes {
+	if strings.TrimSpace(d.Line) == "" || strings.ContainsRune(d.Line, 0) || !utf8.ValidString(d.Line) || utf8.RuneCountInString(d.Line) > maxDecisionRunes {
 		return false
 	}
 	switch d.Action {

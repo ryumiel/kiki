@@ -82,7 +82,9 @@ record failure does not resubmit it. The model proposes a final action
 and line for the current stage. Training validates the complete decision
 before speech. The model generates the words of the clearance and
 completion from the pinned lesson. Rio checks the stage, request and
-nonempty bounded speech. It never fills in the words or compares them to
+nonempty bounded speech. Reject embedded NUL before retaining a decision.
+Windows accepts up to 4096 UTF-8 bytes after trimming. On macOS the line
+must contain speech after removing square bracket delimiters. Rio never fills in the words or compares them to
 a reference sentence. When repeating a pending instruction, preserve the
 accepted content, speaker, speed and original attempt. A clarification cannot advance the lesson. Verified full playback applies
 only to the corresponding reservation.
@@ -177,7 +179,7 @@ requires a fresh selection and briefing.
    or drift into General chat. To repeat, End the drill, select and Start
    Training again, Start voice and request the brief.
 
-Help can repeat the brief, clearance, or expected line. Review describes the
+Help can explain an instruction or repeat an individual value. A request for the entire instruction follows the replay rule below. Review describes the
 latest attempt using only supported feedback and relevant expected values. An unclear attempt is “not evaluated,” never an earlier result reused
 as the current one. Before any attempt, explain that none has been evaluated yet. Help,
 review, and lesson-information requests are not graded and do not advance the
@@ -378,7 +380,7 @@ tests. Each named scenario starts fresh or at the stated stage.
 | Correction and retry | Independently omit or change each required item. Correct missing/wrong content and require a full retry; a retry still missing another item cannot pass. Explicit within-turn corrections use the corrected value. |
 | Uncertainty | Ambiguous/conflicting evidence and unsupported possibly equivalent wording receive clarification, never partial grading. Repeated uncertainty leads to a slow stage-appropriate repeat. Equivalent wording the reference checker misses can be accepted by the coach. |
 | Acknowledgements and courtesy | Check acknowledgement alone, alongside full content, and after completion. Acknowledgement wording alone never blocks progress; required-content and uncertainty rules still apply. A clear “good morning” gets exactly one advisory on requested review, without blocking completion. |
-| Help and review | No-attempt review is explicit. Later review describes only the latest attempt, including pending, unavailable or not-evaluated uncertainty. Help repeats the requested brief, clearance, or expected line; lesson information names the Fallon exercise and its training-only status. Unsupported requests remind the learner to continue or End. These requests do not grade, advance, or consume pending prompts. |
+| Help and review | No-attempt review is explicit. Later review describes only the latest attempt, including pending, unavailable or not-evaluated uncertainty. Help can repeat individual values or explain the expected call. A full replay follows RT-04 and earns credit only for verified playback of a pending instruction. Lesson information names the Fallon exercise and its training-only status. Unsupported requests remind the learner to continue or End. Help, review and lesson information do not grade, advance or consume pending prompts. |
 | Audible prompts | Text/tool-only completion or incomplete audio cannot enable grading. Without complete measured playback within 60 seconds of delivery authorization, fail visibly and allow retry; no learner error. |
 | Interruptions | Interrupted brief/clearance must be repeated before grading. Review can precede that repeat. Interrupted corrections allow retries; completion requires the full validated response and measured playback before completing the scene. Retired output never resumes. |
 | End and loss | End discards the drill. Reconnect after voice loss and repeat in the same lesson. Verify that a new Rio job starts empty. |

@@ -107,8 +107,10 @@ If you notice a mistake within your own transmission, explicitly correct it:
 “heading zero five zero, correction, heading zero four zero.” Two conflicting
 headings without a correction need clarification.
 
-Ask for help to hear the brief, clearance, or expected line again. Help is
-not an evaluated attempt. Before an attempt, review says “No attempt evaluated yet.” Ask for review
+Ask to hear the whole instruction again to replay an unfinished brief or
+clearance. Listen to the end before continuing. If nothing is unfinished,
+you receive a general reminder. Ask for help to hear just one value or an
+explanation without advancing. Neither request counts as a new attempt. Before an attempt, review says “No attempt evaluated yet.” Ask for review
 after an attempt to hear its matched,
 missing, or incorrect items; unclear attempts are identified as not evaluated.
 Completion leaves room for review or End. To repeat the same lesson, End and

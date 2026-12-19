@@ -186,6 +186,21 @@ func (f *lessonFixture) brief() {
 	f.stage(training.InitialCall)
 }
 
+func TestRioTrainingSpeechBounds(t *testing.T) {
+	limit := strings.Repeat("界", 1365) + "A"
+	if !trainingSpeechFits("windows", "  "+limit+" ") || trainingSpeechFits("windows", limit+"B") || !trainingSpeechFits("darwin", limit+"B") {
+		t.Fatal("CUDA byte limit must apply to trimmed Windows input only")
+	}
+	if trainingSpeechFits("darwin", " [ ]\t[]") || !trainingSpeechFits("windows", "[ ]") {
+		t.Fatal("empty Swift input after removing delimiters")
+	}
+	for _, platform := range []string{"windows", "darwin"} {
+		if !trainingSpeechFits(platform, "[Tower] Runway Three One Left.") {
+			t.Fatal(platform)
+		}
+	}
+}
+
 func TestRioTrainingProgress(t *testing.T) {
 	f := newLessonFixture(t)
 	f.brief()
