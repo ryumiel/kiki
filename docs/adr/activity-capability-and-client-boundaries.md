@@ -20,7 +20,7 @@ provider. Voice ownership and the process that started Rio confer neither.
 General Conversation and Flight Training operate independently of Core and have
 no DCS execution authority. The
 [Training state ownership decision](standalone-training-state-ownership.md)
-defines the authoring attachment, generic task execution, and playback credit.
+defines Rio’s ownership of the lesson and how playback earns progress.
 
 A client-provided read-only activity has a client-owned definition, context
 and executor. Rio owns the shared selection and each started incarnation.

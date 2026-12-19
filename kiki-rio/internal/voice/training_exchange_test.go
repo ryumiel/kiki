@@ -261,7 +261,7 @@ func exerciseTrainingProduct(t *testing.T, standalone, alternate, legacy bool) {
 
 func TestTrainingProductMemory(t *testing.T) {
 	for _, mode := range []string{"standalone", "paired"} {
-		cases := []string{"empty", "partial", "pending", "open-rebind", "open-withdraw", "open-timeout", "open-cancel", "lookup", "correct", "forget", "invalid", "fallon", "withdraw", "unpublished", "mixed-worker", "mixed-worker-required", "mixed-worker-cancel", "mixed-success", "mixed-split", "mixed-required", "mixed-cancel", "mixed-invalid", "mixed-oversize", "mixed-unknown", "mixed-missing"}
+		cases := []string{"empty", "partial", "pending", "open-rebind", "open-withdraw", "open-timeout", "open-expired", "open-backend", "open-synthesis", "open-unavailable", "open-cancel", "lookup", "correct", "forget", "invalid", "fallon", "withdraw", "unpublished", "mixed-worker", "mixed-worker-required", "mixed-worker-cancel", "mixed-success", "mixed-split", "mixed-required", "mixed-cancel", "mixed-invalid", "mixed-oversize", "mixed-unknown", "mixed-missing"}
 		if mode == "paired" {
 			cases = append(cases, "limit-low", "limit-high", "slow", "prior-normal", "prior-withdraw", "prior-current", "prior-target")
 			cases = append(cases, "handoff", "mixed-early", "compare", "forget-during-setup", "mixed-read", "mixed-correct", "mixed-forget")
@@ -303,10 +303,16 @@ func saveGeneralNickname(t *testing.T, primary *memory.Source) {
 	}
 }
 
-type rejectedReplayVoice struct{ t *testing.T }
+type replayTestVoice struct {
+	t      *testing.T
+	expire bool
+}
 
-func (v rejectedReplayVoice) Close() {}
-func (v rejectedReplayVoice) Synthesize(context.Context, string, bool) ([]byte, error) {
+func (v replayTestVoice) Close() {}
+func (v replayTestVoice) Synthesize(context.Context, string, bool) ([]byte, error) {
+	if v.expire {
+		return nil, context.DeadlineExceeded
+	}
 	v.t.Error("speech admitted after source or request expired")
 	return nil, errTrainingVoice
 }
@@ -338,6 +344,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		reg.Limits.Hits = 2
 	}
 	opening := strings.HasPrefix(intent, "open-")
+	fresh := intent == "open-backend" || intent == "open-synthesis" || intent == "open-unavailable"
 	prior := strings.HasPrefix(intent, "prior-")
 	worker := strings.HasPrefix(intent, "mixed-worker")
 	duringSplit := intent == "mixed-split" || intent == "mixed-required" || intent == "mixed-cancel"
@@ -422,11 +429,15 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		cfg.activitySpeech = func(ctx context.Context, line string, slow bool) ([]byte, error) {
 			if opening {
 				n := deliveries.Add(1)
-				if n >= 2 && n <= 4 && (line != sampleClearance || instructorVoice(ctx) || slow) {
+				want := sampleClearance
+				if n == 4 && fresh {
+					want = freshClearance
+				}
+				if n >= 2 && n <= 4 && (line != want || instructorVoice(ctx) || slow) {
 					t.Errorf("lost Tower clearance on delivery %d: %q", n, line)
 				}
 				if n == 3 {
-					if intent == "open-timeout" {
+					if intent == "open-timeout" || intent == "open-expired" {
 						var cancel context.CancelFunc
 						ctx, cancel = context.WithDeadline(ctx, time.Now().Add(-time.Second))
 						defer cancel()
@@ -437,7 +448,15 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 						case <-release:
 						case <-ctx.Done():
 						}
-						return rejectedReplayVoice{t}, nil
+						switch intent {
+						case "open-expired":
+							return nil, ctx.Err()
+						case "open-backend":
+							return nil, context.DeadlineExceeded
+						case "open-unavailable":
+							return nil, errTrainingVoice
+						}
+						return replayTestVoice{t, intent == "open-synthesis"}, nil
 					})
 				}
 			}
@@ -849,14 +868,20 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			return
 		}
 		p.untilWithout("status", object{"reason": "activity_playback_unavailable"}, "output_audio")
-		send(4, "Repeat the full clearance.")
+		wantCalls := int32(2)
+		if fresh {
+			send(4, "fresh call")
+			wantCalls = 1
+		} else {
+			send(4, "Repeat the full clearance.")
+		}
 		play()
-		if lessonCalls.Load() != 2 {
-			t.Fatal("original clearance did not replay")
+		if lessonCalls.Load() != wantCalls {
+			t.Fatal("incorrect original clearance replay count")
 		}
 		send(5, "readback")
 		play()
-		if deliveries.Load() != 5 || replayDecisions.Load() != 5 || lessonCalls.Load() != 2 {
+		if deliveries.Load() != 5 || replayDecisions.Load() != 5 || lessonCalls.Load() != wantCalls {
 			t.Fatal("unexpected calls", deliveries.Load(), replayDecisions.Load(), lessonCalls.Load())
 		}
 		return
