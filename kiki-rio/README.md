@@ -874,17 +874,18 @@ Toolchain component (`xcodebuild -downloadComponent MetalToolchain`). The
 package pins mlx-audio-swift v0.2.1. The script verifies SHA-256 digests for
 the model, voice and English pronunciation resources. It reuses matching
 files from the destination or Hugging Face cache and downloads missing files
-from pinned revisions. The local tower synthesizer runs without a Python
+from pinned revisions. The local Training synthesizer runs without a Python
 installation or a model server.
 
 Install the output directory as a unit. Rio locates the native library and
 resources next to its executable. To use a separately built Rio, including
 `go run`, set `RIO_TRAINING_SWIFT_DIR` to the absolute path of that directory.
-If Start reports `training_voice_unavailable`, check the diagnostic in the
-terminal running Rio.
+Rio opens the selected voice when it synthesizes a reply. If you receive
+`activity_playback_unavailable`, check the diagnostic in the Rio terminal.
 
 - For missing model, voice or English pronunciation (G2P) data, restore the
-  affected files from the matching distribution and select Start again.
+  affected files from the matching distribution. Retry with PTT if voice
+  remains active. If voice ended, start voice again before retrying.
 - If Rio has already loaded an incompatible `libKikiKokoro.dylib`, the library
   stays loaded for the lifetime of the process. End any active Training session,
   then press Ctrl+C in Rio’s terminal. Install the Rio executable, library and

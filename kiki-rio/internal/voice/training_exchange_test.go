@@ -82,6 +82,10 @@ func exerciseTrainingProduct(t *testing.T, standalone, alternate, legacy bool) {
 		completionLine = "That readback was right. Drill complete."
 	}
 
+	readback := "Roger. " + sampleClearance
+	if alternate {
+		readback = "Good morning. " + sampleClearance
+	}
 	primary, _ := changeRepositories(t)
 	r := memoryFixture(t, src, primary)
 	var saves, public, clarifications, clearances, completions atomic.Int32
@@ -158,14 +162,18 @@ func exerciseTrainingProduct(t *testing.T, standalone, alternate, legacy bool) {
 					t.Error("lost prior attempt before replay", input)
 				}
 				return lessonResult("coach", "Heading zero four zero."), nil
-			case "readback":
+			case readback:
 				if review["answer"] != nil || review["feedback"] != "correct" {
 					t.Error("mixed attempt lost or contaminated", input)
 				}
 				result := lessonResult("finish", completionLine)
-				result["assessment"] = object{"status": "correct", "items": []any{"heading"}, "tool": "memory_change", "arguments": recordFeedback, "reason": "private reason"}
+				result["assessment"] = object{"status": "correct", "brevity": alternate, "items": []any{"heading"}, "tool": "memory_change", "arguments": recordFeedback, "reason": "private reason"}
 				return result, nil
 			case "review":
+				advisory, _ := review["brevity"].(bool)
+				if advisory != alternate || strings.Contains(input, "Good morning") {
+					t.Error("incorrect courtesy advisory", review)
+				}
 				if review["stage"] != "readback" || strings.Contains(input, "private reason") || review["answer"] != nil || review["feedback"] != "correct" {
 					t.Error("review", input)
 				}
@@ -201,7 +209,7 @@ func exerciseTrainingProduct(t *testing.T, standalone, alternate, legacy bool) {
 		done := p.until("output_done", nil)
 		p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"], "state": "complete", "played_samples": done["final_samples"]})
 	}
-	for i, text := range []string{"brief", "help", "save feedback", "ambiguous", "call then save feedback", "save feedback then call", "call / save feedback", "replay", "readback", "review"} {
+	for i, text := range []string{"brief", "help", "save feedback", "ambiguous", "call then save feedback", "save feedback then call", "call / save feedback", "replay", readback, "review"} {
 		id := i + 1
 		p.send(object{"type": "utterance_start", "request_id": 102 + i*2, "operation_id": op, "utterance_id": id, "interruption": object{"kind": "none"}})
 		p.until("reply", object{"request_id": float64(102 + i*2), "result": "ok"})
@@ -344,7 +352,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 	if compare {
 		adapter = newSetupFixture(t, setupFixtureOptions{})
 	}
-	var lessonCalls, assessments, deliveries atomic.Int32
+	var lessonCalls, assessments, deliveries, replayDecisions atomic.Int32
 	before := memoryGit(t, primary.Root, "rev-parse", "HEAD")
 	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
 		if standalone {
@@ -404,11 +412,15 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		cfg.activitySpeech = func(ctx context.Context, line string, slow bool) ([]byte, error) {
 			if intent == "pending" {
 				n := int(deliveries.Add(1))
-				want := []string{"The full brief.", "Here is help.", "The full brief.", sampleClearance}
+				want := []string{"The full brief.", "Here is help.", "The full brief.", sampleClearance, "Heading zero four zero.", "You called correctly.", sampleClearance, sampleClearance, "General reminder.", sampleCompletion}
+				tower := n == 4 || n == 7 || n == 8
+				if instructorVoice(ctx) == tower || slow {
+					t.Error("wrong replay speaker", n)
+				}
 				if n > len(want) || line != want[n-1] {
 					t.Errorf("delivery %d: %q", n, line)
 				}
-				if n == 1 {
+				if n == 1 || n == 4 || n == 7 {
 					return nil, errTrainingVoice
 				}
 			}
@@ -450,8 +462,12 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				t.Error("Realtime instructions on Activity request")
 			}
 			if intent == "pending" {
-				if data.Review.Feedback != "" {
-					t.Error("unplayed prompt or help counted as attempt")
+				replayDecisions.Add(1)
+				if strings.Contains(input, "pending") || strings.Contains(input, sampleClearance) {
+					t.Error("playback state in decision")
+				}
+				if deliveries.Load() < 4 && data.Review.Feedback != "" || deliveries.Load() >= 4 && data.Review.Feedback != "correct" {
+					t.Error("wrong original attempt", data.Review.Feedback)
 				}
 				if data.Stage == "briefing" {
 					switch data.Utterance {
@@ -464,10 +480,25 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 					case "How do I call the tower?":
 						return lessonResult("coach", "Here is help."), nil
 					case "Retry the briefing.":
-						return lessonResult("brief", "A different brief."), nil
+						return lessonResult("replay", "A different brief."), nil
 					}
-				} else if data.Stage == "initial_call" && data.Utterance == "call" {
-					return lessonResult("clear", sampleClearance), nil
+				} else if data.Stage == "initial_call" {
+					switch data.Utterance {
+					case "call":
+						result := lessonResult("clear", sampleClearance)
+						result["assessment"] = object{"status": "correct"}
+						return result, nil
+					case "What was the heading?":
+						return lessonResult("coach", "Heading zero four zero."), nil
+					case "Explain my call.":
+						return lessonResult("coach", "You called correctly."), nil
+					case "Repeat the full clearance.":
+						return lessonResult("replay", "Replacement clearance."), nil
+					}
+				} else if data.Stage == "readback" && data.Utterance == "Repeat the full clearance." {
+					return lessonResult("replay", "General reminder."), nil
+				} else if data.Stage == "readback" && data.Utterance == "readback" {
+					return lessonResult("finish", sampleCompletion), nil
 				}
 				t.Error("unexpected stage on retry", data.Stage, data.Utterance)
 				return nil, errTrainingVoice
@@ -749,12 +780,16 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			send(i+1, text)
 			p.untilWithout("status", object{"reason": "activity_playback_unavailable"}, "output_audio")
 		}
-		for i, text := range []string{"How do I call the tower?", "Retry the briefing.", "call"} {
+		for i, text := range []string{"How do I call the tower?", "Retry the briefing.", "call", "What was the heading?", "Explain my call.", "Repeat the full clearance.", "Repeat the full clearance.", "Repeat the full clearance.", "readback"} {
 			send(i+4, text)
+			if text == "call" || i == 5 {
+				p.untilWithout("status", object{"reason": "activity_playback_unavailable"}, "output_audio")
+				continue
+			}
 			play()
 		}
-		if deliveries.Load() != 4 {
-			t.Fatal("unexpected repeated output")
+		if deliveries.Load() != 10 || replayDecisions.Load() != 12 {
+			t.Fatal("unexpected output or decision count", deliveries.Load(), replayDecisions.Load())
 		}
 		return
 	}

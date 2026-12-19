@@ -264,13 +264,27 @@ func checkLessonHandoff(t *testing.T, f *lessonFixture) {
 		t.Fatal("voice handoff", err)
 	}
 	next.ready = true
-	f.turn("repeat", nil, false)
+	f.turn("Repeat the entire clearance", object{"action": "replay", "line": "A different reminder."}, false)
 	f.audio()
+	if f.spoken[len(f.spoken)-1] != sampleClearance {
+		t.Fatal("lost original clearance")
+	}
+	replay := f.current.output
 	if f.receipt(old, 2, "complete") == nil {
 		t.Fatal("old output")
 	}
 	f.stage(training.InitialCall)
 	f.heard()
+	if f.receipt(replay, 2, "complete") == nil {
+		t.Fatal("duplicate replay receipt")
+	}
+	f.stage(training.Readback)
+	f.turn("Repeat it again", object{"action": "replay", "line": "General reminder."}, false)
+	f.audio()
+	f.heard()
+	if f.spoken[len(f.spoken)-1] != "General reminder." {
+		t.Fatal("missing reminder")
+	}
 	f.stage(training.Readback)
 	if a, _ := f.router.job.Review(f.router.lesson); a.Attempt != 1 || a.Assessment != "correct" {
 		t.Fatal("repeat grading", a)
@@ -434,6 +448,9 @@ func TestRioTrainingAssessment(t *testing.T) {
 		want   string
 	}{
 		{"correct", object{"status": "correct"}, "correct"},
+		{"courtesy", object{"status": "correct", "brevity": true}, "correct brevity"},
+		{"malformed advisory", object{"status": "correct", "brevity": "yes"}, "correct"},
+		{"uncertain greeting", object{"status": "unclear", "brevity": true}, "not_evaluated"},
 		{"no details", object{"status": "needs_practice"}, "needs_practice"},
 		{"bad details", object{"status": "needs_practice", "items": "heading"}, "needs_practice"},
 		{"single", object{"status": "needs_practice", "items": []any{"frequency"}}, "needs_practice frequency"},
@@ -456,7 +473,7 @@ func TestRioTrainingUncertainty(t *testing.T) {
 		t.Run(tc.want, func(t *testing.T) {
 			f := newLessonFixture(t)
 			f.brief()
-			f.turn("conflicting callsigns", object{"action": "clarify", "line": "Please repeat.", "assessment": object{"status": tc.status}}, false)
+			f.turn("conflicting callsigns", object{"action": "clarify", "line": "Please repeat.", "assessment": object{"status": tc.status, "brevity": true}}, false)
 			f.audio()
 			f.heard()
 			f.turn("review", object{"line": "Try again."}, true)
@@ -466,7 +483,7 @@ func TestRioTrainingUncertainty(t *testing.T) {
 			for len(f.publicInput) > 0 {
 				review = <-f.publicInput
 			}
-			if !strings.Contains(review, tc.want) {
+			if !strings.Contains(review, tc.want) || strings.Contains(review, "brevity") {
 				t.Fatalf("expected %s in %s", tc.want, review)
 			}
 			f.stage(training.InitialCall)

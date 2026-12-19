@@ -77,7 +77,12 @@ Training has no second reservation, timer, model worker or device selection.
 3. Fail the model, fail synthesis and expire playback separately. Report
    the failure, keep the stage and retry successfully. A service failure
    contributes no learner error. Repeat an interrupted required instruction
-   without regrading. End the Activity during replay and expect no revival.
+   without regrading. Test an ordinary retry and explicit full replay. Interrupt
+   again and verify that the original words, speaker, speed and attempt survive.
+   Partial questions and review leave the instruction pending. After full
+   playback a new replay request uses the prepared reminder without progress.
+   Check one decision per turn and no pending flag in model input. Ignore late
+   and duplicate receipts. End the Activity during replay and expect no revival.
 
 ## Lesson inputs and review
 

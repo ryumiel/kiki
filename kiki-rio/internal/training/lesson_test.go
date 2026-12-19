@@ -86,8 +86,9 @@ func TestLessonRetryAndReview(t *testing.T) {
 func TestRepeatAfterInterruption(t *testing.T) {
 	j, id := start(t)
 	for i, d := range []Decision{brief, clearance, finish} {
+		d.Slow = true
 		r := input(t, j, id, uint64(i*2+1))
-		if !j.Final(r, d) || !j.Interrupt(r) || j.Played(r) {
+		if j.Pending(id) || !j.Final(r, d) || !j.Interrupt(r) || j.Played(r) || !j.Pending(id) || j.Pending(LessonID{}) {
 			t.Fatal("stale credit")
 		}
 		retry := input(t, j, id, r.Turn+1)
@@ -95,6 +96,9 @@ func TestRepeatAfterInterruption(t *testing.T) {
 			t.Fatal("repeat lost original attempt")
 		}
 		hear(t, j, retry, d, Stage(i+1))
+		if j.Pending(id) {
+			t.Fatal("completed instruction still pending")
+		}
 	}
 }
 
@@ -118,7 +122,7 @@ func TestRetireOffline(t *testing.T) {
 			t.Fatal("replayed start")
 		}
 		next, ok := j.Start(Scope{"two", 1}, material)
-		if ok != (end != "close") || next == id || j.Played(r) || j.Assess(r, "late") {
+		if ok != (end != "close") || next == id || j.Pending(id) || j.Pending(next) || j.Played(r) || j.Assess(r, "late") {
 			t.Fatal("restored old lesson")
 		}
 	}

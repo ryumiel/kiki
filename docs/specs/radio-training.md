@@ -72,7 +72,7 @@ Use the following responsibilities for one active drill:
 | --- | --- |
 | Training model | Choose one action and its speaker, write the final line, identify any explicit Memory request and assess the new answer in one response. |
 | Tower | Speak clearances and in-character retries with Kokoro `am_adam`. |
-| Instructor | Speak briefings, help, replays, requested review and completion with Kokoro `af_heart`. |
+| Instructor | Speak briefings, help, general reminders, requested review and completion with Kokoro `af_heart`. |
 | Rio Training Activity | Own fixed lesson facts, the scene, attempts and validated progression. |
 | Rio Runtime | Own turn identity, task admission, output arbitration, cancellation and measured playback. |
 
@@ -84,8 +84,7 @@ before speech. The model generates the words of the clearance and
 completion from the pinned lesson. Rio checks the stage, request and
 nonempty bounded speech. It never fills in the words or compares them to
 a reference sentence. When repeating a pending instruction, preserve the
-accepted content and its original attempt. A
-clarification cannot advance the lesson. Verified full playback applies
+accepted content, speaker, speed and original attempt. A clarification cannot advance the lesson. Verified full playback applies
 only to the corresponding reservation.
 
 Use one Training decision for each finalized turn that needs a model.
@@ -112,7 +111,9 @@ scene or overwrite a newer attempt. Requested review distinguishes
 pending or unavailable assessment from an assessed result.
 Retain the associated transcript and original stage with the latest attempt
 in the lesson job. When that attempt exists, send only its original stage,
-stored status and supported improvement labels alongside each new utterance.
+stored status, supported improvement labels and any nonblocking brevity
+advisory alongside each new utterance. A correct readback may carry the
+advisory separately from errors. It never affects status or progression.
 The model uses this summary only for requested review. Never send the
 previous transcript as part of a new decision or claim to quote it. Judge
 a new answer from the current utterance and stage. Explain all supported
@@ -288,7 +289,15 @@ operation. Preserve the stage for retry without assigning a learner error.
 - Interrupting an unfinished brief or clearance leaves that prompt pending.
   The next ordinary PTT turn requests its complete repeat and is not graded.
   Help/review instead receives its requested response and leaves the prompt
-  pending; help may explicitly request the repeat. Retired audio never resumes.
+  pending. Retired audio never resumes.
+- The single model decision uses `replay` for a request to hear the whole
+  instruction again and prepares a general reminder in the same response.
+  Use `coach` for help, individual values, explanations and review. The model
+  receives no playback state. At execution Rio checks the current lesson
+  with `Job.Pending`. With an unfinished instruction, bind its original
+  decision to this request through `Input` and `Repeat`. Only verified full
+  playback advances once. Otherwise speak the reminder without an attempt,
+  assessment or progress. Neither path needs a second model call.
 - Interrupting a correction permits a fresh full retry with the same facts.
   Completion speech must finish full validation and measured playback
   before committing completion. Interruption before that leaves readback active;

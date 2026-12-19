@@ -187,6 +187,13 @@ func (l *lesson) allows(d Decision) bool {
 	return false
 }
 
+// Pending reports whether the current lesson still needs full playback of
+// an accepted instruction. Only Input and Repeat bind it to a new request.
+func (j *Job) Pending(id LessonID) bool {
+	l := j.active
+	return l != nil && l.id == id && l.pending.Action != 0
+}
+
 // Repeat returns the instruction that was interrupted. Replaying it never
 // creates another assessment, even when voice moves to another device.
 func (j *Job) Repeat(r Response) (Decision, bool) {

@@ -3,6 +3,8 @@ package voice
 import (
 	"slices"
 	"strings"
+
+	"github.com/ryumiel/kiki/kiki-rio/internal/training"
 )
 
 // One finalized utterance owns the split and any Memory continuations.
@@ -10,7 +12,6 @@ import (
 type trainingExchange struct {
 	*activityMemory
 	answer   string
-	coaching bool
 	decision object
 }
 
@@ -52,10 +53,10 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 	direction, choices := lessonDirection(stage, l.router.uncertain)
 	l.router.addReview(data)
 	direction += "\n" + lessonCoaching + "\n" + lessonAssessment
-	choices = append(choices, "coach", "memory", "separate")
+	choices = append(choices, "coach", "replay", "memory", "separate")
 	fields := object{
-		"action":  object{"type": "string", "enum": choices, "description": "Use separate if unsure whether to save or repeat. Use coach for help, review, or asking to hear something again without submitting an answer. Use radio actions only for actual attempts."},
-		"line":    object{"type": "string", "description": "Speak a concise line for every lesson action, including coach and retries. Empty only for memory or separate.", "maxLength": 1600},
+		"action":  object{"type": "string", "enum": choices, "description": "Use separate if unsure whether to save or repeat. Use replay to hear a whole instruction again. Use coach for help, review, explanations or individual values. Use radio actions only for actual attempts."},
+		"line":    object{"type": "string", "description": "Speak a concise line for every lesson action, including replay, coach and retries. Empty only for memory or separate.", "maxLength": 1600},
 		"answer":  object{"type": "string", "description": "Verbatim lesson excerpt only for mixed lesson and Memory tasks. Otherwise empty."},
 		"request": object{"type": "string", "description": "Explicit Memory task only. Empty for lesson help, review and replay."},
 		"tool":    stringField(), "arguments": stringField(),
@@ -64,10 +65,14 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 	// Omit assessment on non-attempts. The proposal envelope and its
 	// required fields remain independent of the optional advisory.
 	if items := assessmentItems(stage); len(items) > 0 {
-		fields["assessment"] = object{"type": "object", "additionalProperties": false, "required": []string{"status"}, "properties": object{
+		assessmentFields := object{
 			"status": object{"type": "string", "enum": []string{"correct", "needs_practice", "unclear"}},
 			"items":  object{"type": "array", "items": object{"type": "string", "enum": items}},
-		}}
+		}
+		if stage == training.Readback {
+			assessmentFields["brevity"] = object{"type": "boolean"}
+		}
+		fields["assessment"] = object{"type": "object", "additionalProperties": false, "required": []string{"status"}, "properties": assessmentFields}
 	}
 	reply.continueModel = func(result object) {
 		assessment, _ := result["assessment"].(object)
@@ -100,7 +105,6 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 			s.failActivityReply(reply)
 			return
 		}
-		x.coaching = action == "coach"
 		x.decision = object{"action": action, "line": line, "assessment": assessment}
 		x.request = request
 		ask := s.resolveTraining(t, trainingSplit{answer: answer, request: request, call: call}, func(text string) {
@@ -133,7 +137,7 @@ func (x *trainingExchange) respond(s *voiceService) {
 		return
 	}
 	r.request.activityReply = nil
-	if !s.respondTraining(r.generation, x.answer, x.coaching, x.decision) && s.currentRequest(r.generation) {
+	if !s.respondTraining(r.generation, x.answer, x.decision) && s.currentRequest(r.generation) {
 		// A lookup worker can finish during registry replacement. If the
 		// required input check failed before submission, keep only this
 		// admission until the existing lesson binding is confirmed.
