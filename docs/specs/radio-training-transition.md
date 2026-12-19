@@ -151,8 +151,9 @@ Discard late results and require a fresh validated start after recovery.
 ## Separating an answer from a Memory request
 
 On both product paths count model requests and actual Memory operations.
-One decision supplies the spoken role, line and any assessment for ordinary
-lesson turns. No previous attempt summary enters this decision. For explicit
+One decision supplies the action, line and any assessment for ordinary
+lesson turns. Rio assigns the speaker from the action and stage.
+No previous attempt summary enters this decision. For explicit
 review only, validate the lesson tool proposal, read the current attempt and
 request one explanation from the same model with no tools. Never issue
 additional classification, grading or Instructor delegation calls. Briefing,

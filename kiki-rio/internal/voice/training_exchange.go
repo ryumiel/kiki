@@ -59,7 +59,7 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 	direction += "\n" + lessonCoaching + "\n" + lessonAssessment
 	choices = append(choices, "coach", "replay", "review", "memory", "separate")
 	fields := object{
-		"action":  object{"type": "string", "enum": choices, "description": "Choose separate before any lesson action if the intended Memory task or its boundary is ambiguous. Use replay to hear a whole instruction again. Use review with training_review for feedback on the last attempt. Use coach for help, explanations or individual values. Use radio actions only for actual attempts."},
+		"action":  object{"type": "string", "enum": choices, "description": "Choose separate before any lesson action if the intended Memory task or its boundary is ambiguous. Use replay to hear a whole instruction again. Use review with training_review for feedback on the last attempt. Use coach for refusals, help, explanations or individual values. Use radio actions only for actual attempts."},
 		"line":    object{"type": "string", "description": "Leave empty for review, memory or separate. Otherwise speak a concise line, including replay, coach and retries.", "maxLength": 1600},
 		"answer":  object{"type": "string", "description": "Verbatim lesson excerpt only for mixed lesson and Memory tasks. Otherwise empty."},
 		"request": object{"type": "string", "description": "Explicit Memory task only. Empty for lesson help, review and replay."},

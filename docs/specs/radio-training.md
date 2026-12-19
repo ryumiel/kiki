@@ -70,10 +70,10 @@ Use the following responsibilities for one active drill:
 
 | Component | Responsibility |
 | --- | --- |
-| Training model | Choose one action and its speaker, write the final line, identify any explicit Memory request and assess the new answer in one response. |
+| Training model | Choose one action, write the final line, identify any explicit Memory request and assess the new answer in one response. |
 | Tower | Speak clearances and in-character retries with Kokoro `am_adam`. |
 | Instructor | Speak briefings, help, general reminders, requested review and completion with Kokoro `af_heart`. |
-| Rio Training Activity | Own fixed lesson facts, the scene, attempts and validated progression. |
+| Rio Training Activity | Select the speaker from the action and stage. Own fixed lesson facts, the scene, attempts and validated progression. |
 | Rio Runtime | Own turn identity, task admission, output arbitration, cancellation and measured playback. |
 
 Rio separates the current finalized transcript into lesson input and any
