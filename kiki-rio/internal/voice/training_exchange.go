@@ -1,6 +1,7 @@
 package voice
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -49,14 +50,15 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 		}
 		return
 	}
-	data := object{"stage": trainingStages[stage], "utterance": t.final, "tools": t.definition.Tools}
+	// This lesson-local read is never registered as a Memory operation.
+	reviewTool := object{"type": "function", "name": "training_review", "description": "Explain the last attempt only when explicitly asked for its feedback.", "parameters": object{"type": "object", "properties": object{}, "additionalProperties": false, "required": []string{}}}
+	data := object{"stage": trainingStages[stage], "utterance": t.final, "tools": append(slices.Clone(t.definition.Tools), reviewTool)}
 	direction, choices := lessonDirection(stage, l.router.uncertain)
-	l.router.addReview(data)
 	direction += "\n" + lessonCoaching + "\n" + lessonAssessment
-	choices = append(choices, "coach", "replay", "memory", "separate")
+	choices = append(choices, "coach", "replay", "review", "memory", "separate")
 	fields := object{
-		"action":  object{"type": "string", "enum": choices, "description": "Use separate if unsure whether to save or repeat. Use replay to hear a whole instruction again. Use coach for help, review, explanations or individual values. Use radio actions only for actual attempts."},
-		"line":    object{"type": "string", "description": "Speak a concise line for every lesson action, including replay, coach and retries. Empty only for memory or separate.", "maxLength": 1600},
+		"action":  object{"type": "string", "enum": choices, "description": "Use separate if unsure whether to save or repeat. Use replay to hear a whole instruction again. Use review with training_review for feedback on the last attempt. Use coach for help, explanations or individual values. Use radio actions only for actual attempts."},
+		"line":    object{"type": "string", "description": "Leave empty for review, memory or separate. Otherwise speak a concise line, including replay, coach and retries.", "maxLength": 1600},
 		"answer":  object{"type": "string", "description": "Verbatim lesson excerpt only for mixed lesson and Memory tasks. Otherwise empty."},
 		"request": object{"type": "string", "description": "Explicit Memory task only. Empty for lesson help, review and replay."},
 		"tool":    stringField(), "arguments": stringField(),
@@ -83,6 +85,17 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 		request, d := result["request"].(string)
 		if !a || !b || !c || !d || len(result) != 6 || !slices.Contains(choices, action) {
 			s.failActivityReply(reply)
+			return
+		}
+		if action == "review" || result["tool"] == "training_review" {
+			raw, _ := result["arguments"].(string)
+			var args object
+			if action != "review" || result["tool"] != "training_review" || line != "" || answer != "" || request != "" ||
+				json.Unmarshal([]byte(raw), &args) != nil || args == nil || len(args) != 0 {
+				s.failActivityReply(reply)
+				return
+			}
+			x.explainReview(s, l, t, in, stage)
 			return
 		}
 		// A single task must account for the entire utterance. Do not
@@ -125,6 +138,30 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 		}
 	}
 	s.activityModelRequest(reply, prompt)
+}
+
+// The shared Activity lease validates the request and its sources on both
+// model results. The explanation can supply speech only, never another action.
+func (x *trainingExchange) explainReview(s *voiceService, l *trainingMaterials, t *trainingTurn, in trainingInput, stage training.Stage) {
+	r := x.reply
+	if s.lessonMaterials != l || !s.liveTraining(r.generation) || l.router != t.router || t.router.last != r.generation.token {
+		s.failActivityReply(r)
+		return
+	}
+	in.instructions = l.guidance.Load().compose("instructor", "")
+	data := object{"training_review": t.router.reviewResult(), "utterance": t.final, "stage": trainingStages[stage]}
+	prompt := trainingPrompt(in, reviewExplanation, data, object{"line": stringField()})
+	r.continueModel = func(result object) {
+		line, ok := result["line"].(string)
+		if !ok || len(result) != 1 || strings.ContainsRune(line, 0) {
+			s.failActivityReply(r)
+			return
+		}
+		x.answer = t.final
+		x.decision = object{"action": "coach", "line": line}
+		x.respond(s)
+	}
+	s.activityModelRequest(r, prompt)
 }
 
 func (x *trainingExchange) respond(s *voiceService) {

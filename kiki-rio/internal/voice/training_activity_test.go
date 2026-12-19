@@ -61,10 +61,19 @@ func newLessonFixture(t *testing.T) *lessonFixture {
 		if delta != nil || !strings.Contains(instructions, "Fallon departure lesson card") {
 			t.Error("missing pinned lesson or unexpected preview")
 		}
+		f.publicInput <- input
+		if strings.Contains(input, `"training_review":`) {
+			if strings.Contains(instructions, "RUBRIC_SECRET") || lane != 0 || strings.Contains(input, "prior transcript marker") {
+				t.Error("review scope")
+			}
+			return object{"line": f.result["line"]}, nil
+		}
+		if f.result["action"] == "review" {
+			return lessonReview(), nil
+		}
 		if lane != 0 || !strings.Contains(instructions, "RUBRIC_SECRET") && !strings.Contains(instructions, "Private attempt assessment") && !strings.Contains(instructions, "rubric.md") || strings.Contains(input, "private reasoning") {
 			t.Error("unexpected decision context")
 		}
-		f.publicInput <- input
 		if f.result == nil {
 			return nil, errors.New("model unavailable")
 		}
@@ -103,7 +112,7 @@ func (f *lessonFixture) decide(g *generation, answer string, result object, revi
 	}
 	if result != nil {
 		if review {
-			result["action"] = "coach"
+			result["action"] = "review"
 		}
 		for _, k := range []string{"tool", "arguments", "answer", "request"} {
 			result[k] = ""
@@ -448,6 +457,117 @@ func TestRioTrainingCanceledBrief(t *testing.T) {
 	f.stage(training.InitialCall)
 }
 
+func TestRioTrainingMalformedReview(t *testing.T) {
+	for _, bad := range []object{{"tool": "memory_change"}, {"arguments": "null"}, {"arguments": `{"id":1}`}, {"request": "save this"}, {"action": "clear"}, {"line": "Clear."}} {
+		f := newLessonFixture(t)
+		f.brief()
+		f.config.activityModel = func(_ context.Context, _ int, _ string, input string, _ object, _ func(string) bool) (object, error) {
+			if strings.Contains(input, `"training_review":`) {
+				t.Error("malformed proposal exposed prior attempt")
+			}
+			proposal := lessonReview()
+			for k, v := range bad {
+				proposal[k] = v
+			}
+			return proposal, nil
+		}
+		f.turn("review", nil, false)
+		f.event()
+		if f.generation != nil || len(f.activities.localModels) != 0 || f.current.output != 0 {
+			t.Fatal("malformed review accepted", bad)
+		}
+		f.stage(training.InitialCall)
+	}
+}
+
+func TestRioTrainingPendingReview(t *testing.T) {
+	f := newLessonFixture(t)
+	f.brief()
+	j := f.router.job
+	r, fresh := j.Input(training.Request{Lesson: f.router.lesson, Turn: 99, ID: 99}, "unassessed")
+	if !fresh {
+		t.Fatal("attempt")
+	}
+	f.turn("review", object{"line": "Not ready yet."}, true)
+	f.audio()
+	f.heard()
+	<-f.publicInput
+	<-f.publicInput
+	if input := <-f.publicInput; !strings.Contains(input, `"feedback":"pending"`) || strings.Contains(input, "unassessed") || !j.Assess(r, "correct") {
+		t.Fatal("pending review consumed or exposed the attempt")
+	}
+	f.stage(training.InitialCall)
+}
+
+func TestRioTrainingReviewLifetime(t *testing.T) {
+	for _, mode := range []string{"cancel", "end", "withdraw", "replace", "invalid-result", "failed"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newLessonFixture(t)
+			f.brief()
+			f.turn("answer", object{"action": "correct_error", "line": "Retry."}, false)
+			f.audio()
+			f.heard()
+			before, _ := f.router.job.Review(f.router.lesson)
+			f.config.activityModel = func(_ context.Context, _ int, _ string, input string, _ object, _ func(string) bool) (object, error) {
+				if !strings.Contains(input, `"training_review":`) {
+					return lessonReview(), nil
+				}
+				if mode == "invalid-result" {
+					return object{"line": "Invalid", "tool": "memory_change", "assessment": object{"status": "correct"}}, nil
+				}
+				if mode == "failed" {
+					return nil, errPrivateTextTask
+				}
+				return object{"line": "Stale."}, nil
+			}
+			f.turn("review", nil, false)
+			f.event()
+			var ev any
+			select {
+			case ev = <-f.events:
+			case <-time.After(5 * time.Second):
+				t.Fatal("no review result")
+			}
+			switch mode {
+			case "cancel":
+				f.cancelRequest()
+				f.finishGeneration()
+			case "end", "replace":
+				if f.applyActivity(nil, object{"op": "end", "activity": LegacyTrainingActivity}) != "ok" {
+					t.Fatal("end")
+				}
+				if mode == "replace" {
+					f.activities.selection.Start(LegacyTrainingActivity, activityCoreBinding{})
+					ctx, cancel := context.WithCancelCause(f.ctx)
+					defer cancel(context.Canceled)
+					l := &trainingMaterials{ctx: ctx, cancel: cancel, snapshot: training.Snapshot{Revision: "B"}}
+					l.guidance.Store(&instructionSet{})
+					f.lessonMaterials = l
+					if !f.beginFallonActivity() {
+						t.Fatal("replacement")
+					}
+					f.router = l.router
+				}
+			case "withdraw":
+				f.withdrawLesson(f.lessonMaterials, errInstructionPermission)
+			}
+			(&Transport{voiceService: f.voiceService}).Dispatch(ev)
+			if f.current.output != 0 || len(f.activities.localModels) != 0 || len(f.spoken) != 2 {
+				t.Fatal("late or invalid review escaped")
+			}
+			after, ok := f.router.job.Review(f.router.lesson)
+			if mode == "cancel" || mode == "invalid-result" || mode == "failed" {
+				if !ok || after != before {
+					t.Fatal("review changed attempt")
+				}
+				f.stage(training.InitialCall)
+			} else if ok {
+				t.Fatal("review crossed lesson")
+			}
+		})
+	}
+}
+
 func TestRioTrainingPrivateReview(t *testing.T) {
 	f := newLessonFixture(t)
 	f.brief()
@@ -561,17 +681,29 @@ func TestRioTrainingCurrentUtterance(t *testing.T) {
 				if tc.action == "clear" {
 					line = sampleClearance
 				}
-				f.turn(tc.text, object{"action": tc.action, "line": line}, tc.action == "coach")
+				f.turn(tc.text, object{"action": tc.action, "line": line}, tc.name == "review")
 				f.audio()
 				input := <-f.publicInput
+				if strings.Contains(input, `"training_review":`) || strings.Contains(input, "review_only") || strings.Contains(input, `"feedback":`) || strings.Contains(input, "prior transcript marker") {
+					t.Fatal("prior evidence in first decision")
+				}
+				if tc.name == "review" {
+					if len(f.publicInput) != 1 {
+						t.Fatal("missing review continuation")
+					}
+					input = <-f.publicInput
+					if prior == "none" {
+						expected = "no_attempt"
+					}
+				}
 				var data struct {
 					Stage, Utterance string
-					Review           *struct{ Stage, Feedback string } `json:"review_only"`
+					Review           *struct{ Stage, Feedback string } `json:"training_review"`
 				}
 				if json.Unmarshal([]byte(input), &data) != nil || data.Stage != "initial_call" || data.Utterance != tc.text || strings.Contains(input, "prior transcript marker") || len(f.publicInput) != 0 {
 					t.Fatal(input)
 				}
-				if prior == "none" && data.Review != nil || prior != "none" && (data.Review == nil || data.Review.Stage != "initial_call" || data.Review.Feedback != expected) {
+				if tc.name != "review" && data.Review != nil || tc.name == "review" && (data.Review == nil || prior != "none" && data.Review.Stage != "initial_call" || data.Review.Feedback != expected) {
 					t.Fatal(input)
 				}
 				f.stage(training.InitialCall)

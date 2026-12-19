@@ -315,7 +315,9 @@ existing card with example dialogue or a card containing just the scene,
 facts and teaching criteria. No sentence labels or exact wording are required.
 The Training model receives the approved instructions together. It supplies
 the response and any assessment in one decision. No separate grading or
-Instructor call is needed. Review explains the stored result.
+Instructor handoff is needed. Initial requests omit past attempts. Only explicit
+review reads the last result from the current lesson for a single explanation
+by the same model. This lookup needs no Memory registration of its own.
 During registration changes, requests that need lesson materials wait for
 the common loader to confirm the pinned revision. If a required source is unavailable,
 disabled or revoked, restore access and start a new lesson.

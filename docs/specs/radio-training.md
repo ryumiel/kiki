@@ -91,8 +91,7 @@ only to the corresponding reservation.
 
 Use one Training decision for each finalized turn that needs a model.
 No preliminary classifier, keyword filter, separate grader or Instructor
-handoff is needed. Only an explicit Memory operation can require additional
-tool continuations. Training owns the pinned lesson, role context,
+handoff is needed. Only explicit review and Memory requests use tool continuations. Training owns the pinned lesson, role context,
 attempt and private assessment. Rio's [Memory path](rio-memory-sources.md) owns lookup,
 citation verification, edit targets, saves, synchronization and permissions.
 When the answer and a separate lookup are clear, process the answer once
@@ -112,12 +111,18 @@ missing, invalid or disagreeing assessment cannot block public speech, change th
 scene or overwrite a newer attempt. Requested review distinguishes
 pending or unavailable assessment from an assessed result.
 Retain the associated transcript and original stage with the latest attempt
-in the lesson job. When that attempt exists, send only its original stage,
-stored status, supported improvement labels and any nonblocking brevity
-advisory alongside each new utterance. A correct readback may carry the
-advisory separately from errors. It never affects status or progression.
-The model uses this summary only for requested review. Never send the
-previous transcript as part of a new decision or claim to quote it. Judge
+in the lesson job. Every first decision excludes previous transcripts and
+assessment summaries, including the decision immediately after review.
+For an explicit request for feedback on the last attempt, the model selects
+the read-only `training_review` tool with no arguments. Rio reads the latest
+attempt in the current lesson once. Only the same model's explanation request
+receives the original stage, stored status, supported improvements and any
+brevity advice. The advice never affects status or progression. Distinguish
+no attempt, unclear speech, a pending assessment and an unavailable result.
+Return only spoken guidance. Never quote or reassess the original answer.
+The explanation offers no tools and cannot authorize Memory, create an attempt
+or change progress. Reject invalid proposals and stale results under the
+original request and lesson lifetime. Judge
 a new answer from the current utterance and stage. Explain all supported
 improvements using the fixed lesson values. A status without items cannot
 justify a specific correction.
@@ -299,7 +304,7 @@ operation. Preserve the stage for retry without assigning a learner error.
   pending. Retired audio never resumes.
 - The single model decision uses `replay` for a request to hear the whole
   instruction again and prepares a general reminder in the same response.
-  Use `coach` for help, individual values, explanations and review. The model
+  Use `coach` for help, individual values and explanations. The model
   receives no playback state. At execution Rio checks the current lesson
   with `Job.Pending`. With an unfinished instruction, bind its original
   decision to this request through `Input` and `Repeat`. Only verified full
@@ -442,6 +447,17 @@ For the Frontend v3 cutover, exercise representative exchanges through the
 desktop release handler and the actual output path. A test input may trigger
 release. Measure until the output callback first hands non-silent samples from
 that reply to the device. Record the measurements and investigate slow responses.
+Verify in both products that ordinary calls, retries, help and replay do
+not read the prior attempt. Compare a call after review with the same call
+after an error. Verify one lookup and one explanation on explicit review,
+including no prior attempt. Exercise malformed proposals, cancellation,
+End and replacement during explanation. Check that later model inputs
+carry no review result. On Windows compare the same 16, 15 and 14 recordings
+with the previous summary-bearing build and repeat the fixed-transcript
+controls. Count tools and model requests separately for review and ordinary
+speech. Include wrong stages and failures in accuracy and state which
+successful pairs match in stage, recognition and meaning for latency.
+
 For Windows comparisons, reuse the same PCM, lesson stage, material,
 model settings and output device. At a fixed stage and final transcript, compare the same turn with no prior
 attempt, a correct one and one needing practice. Include review, replay,

@@ -701,6 +701,7 @@ required instruction for the next turn.
 | Event in Training | Result |
 | --- | --- |
 | Start and finalized answer | Pin one lesson per selection. Retain the original answer and stage per attempt. A fresh retry gets a new attempt. |
+| Explicit feedback on the last attempt | Only this request may read the current lesson’s last result. One explanation from the same model has no tools or playback credit. Keep prior results out of later decisions. |
 | Final decision and complete measured playback | Award credit once for the matching response. Completion leaves the lesson available for review. Private assessment updates only its own attempt. |
 | A leaves while B has voice | Continue on B. Losing B retires its delivery and holds the lesson without a reconnect deadline. Selecting voice again allows an explicit repeat with a fresh reservation. |
 | End or required Instruction revocation | End the affected lesson even offline. Reject outstanding work and release lesson state. |

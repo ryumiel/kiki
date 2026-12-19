@@ -81,7 +81,8 @@ Training has no second reservation, timer, model worker or device selection.
    again and verify that the original words, speaker, speed and attempt survive.
    Partial questions and review leave the instruction pending. After full
    playback a new replay request uses the prepared reminder without progress.
-   Check one decision per turn and no pending flag in model input. Ignore late
+   Check one decision per turn and no pending flag in model input.
+   Only explicit review adds a read-only lesson lookup and explanation here. Ignore late
    and duplicate receipts. End the Activity during replay and expect no revival.
 
 ## Lesson inputs and review
@@ -150,8 +151,11 @@ Discard late results and require a fresh validated start after recovery.
 ## Separating an answer from a Memory request
 
 On both product paths count model requests and actual Memory operations.
-A single decision supplies the spoken role, line and any assessment.
-Require zero additional classification, grading and coaching calls. Briefing,
+One decision supplies the spoken role, line and any assessment for ordinary
+lesson turns. No previous attempt summary enters this decision. For explicit
+review only, validate the lesson tool proposal, read the current attempt and
+request one explanation from the same model with no tools. Never issue
+additional classification, grading or Instructor delegation calls. Briefing,
 help, review, replay and ordinary answers use zero Memory operations. Discard
 a partial single-task quote and ask for clarification before taking action.
 Only the answer belongs in the attempt. Route only the explicit operation
