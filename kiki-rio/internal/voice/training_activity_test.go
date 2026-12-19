@@ -186,21 +186,6 @@ func (f *lessonFixture) brief() {
 	f.stage(training.InitialCall)
 }
 
-func TestRioTrainingSpeechBounds(t *testing.T) {
-	limit := strings.Repeat("界", 1365) + "A"
-	if !trainingSpeechFits("windows", "  "+limit+" ") || trainingSpeechFits("windows", limit+"B") || !trainingSpeechFits("darwin", limit+"B") {
-		t.Fatal("CUDA byte limit must apply to trimmed Windows input only")
-	}
-	if trainingSpeechFits("darwin", " [ ]\t[]") || !trainingSpeechFits("windows", "[ ]") {
-		t.Fatal("empty Swift input after removing delimiters")
-	}
-	for _, platform := range []string{"windows", "darwin"} {
-		if !trainingSpeechFits(platform, "[Tower] Runway Three One Left.") {
-			t.Fatal(platform)
-		}
-	}
-}
-
 func TestRioTrainingProgress(t *testing.T) {
 	f := newLessonFixture(t)
 	f.brief()
@@ -243,11 +228,19 @@ func TestRioTrainingRetry(t *testing.T) {
 	f.failSpeech = true
 	f.turn("begin", object{"action": "brief", "line": "begin"}, false)
 	f.event()
+	failed := f.activeRequest.activityReply
 	f.event()
+	failed.settle(true)
 	f.stage(training.Briefing)
+	if f.router.job.Pending(f.router.lesson) {
+		t.Fatal("failed synthesis became pending")
+	}
 	f.failSpeech = false
 	f.turn("repeat", nil, false)
 	f.audio()
+	if f.spoken[len(f.spoken)-1] != "Again." {
+		t.Fatal("failed line replayed")
+	}
 	f.heard()
 	f.stage(training.InitialCall)
 	checkLessonHandoff(t, f)
@@ -403,6 +396,35 @@ func TestRioTrainingDispatchRetirement(t *testing.T) {
 				t.Fatal("new assessment", a)
 			}
 		})
+	}
+}
+
+func TestRioTrainingLateSynthesisFailure(t *testing.T) {
+	f := newLessonFixture(t)
+	f.brief()
+	f.failSpeech = true
+	f.turn("call", object{"action": "clear", "line": sampleClearance}, false)
+	f.event()
+	var late any
+	select {
+	case late = <-f.events:
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing speech result")
+	}
+	f.cancelRequest()
+	f.finishGeneration()
+	f.failSpeech = false
+	f.turn("repeat the clearance", object{"action": "replay", "line": "Reminder."}, false)
+	(&Transport{voiceService: f.voiceService}).Dispatch(late)
+	f.audio()
+	if f.spoken[len(f.spoken)-1] != sampleClearance {
+		t.Fatal("stale failure discarded the interrupted clearance")
+	}
+	f.stage(training.InitialCall)
+	f.heard()
+	f.stage(training.Readback)
+	if a, _ := f.router.job.Review(f.router.lesson); a.Attempt != 1 || a.Answer != "call" {
+		t.Fatal("duplicate attempt", a)
 	}
 }
 

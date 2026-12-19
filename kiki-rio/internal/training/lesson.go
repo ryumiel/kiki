@@ -212,10 +212,9 @@ func (j *Job) Final(r Response, d Decision) bool {
 		(l.pending.Action != 0 && l.pending != d) {
 		return false
 	}
-	l.final = d
-	if d.Action != Clarify {
-		l.pending, l.original = d, r.Attempt
-	}
+	// Transfer an interrupted decision to this response. Only an
+	// interruption can put it back. Failed synthesis has no playback.
+	l.final, l.pending, l.original = d, Decision{}, 0
 	return true
 }
 
@@ -224,6 +223,9 @@ func (j *Job) Interrupt(r Response) bool {
 	l := j.active
 	if l == nil || r.Lesson != l.id || r != l.current {
 		return false
+	}
+	if l.final.Action != 0 && l.final.Action != Clarify {
+		l.pending, l.original = l.final, r.Attempt
 	}
 	l.current, l.final = Response{}, Decision{}
 	return true

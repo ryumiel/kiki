@@ -100,7 +100,14 @@ source or expose a designated document to ordinary search.
 
 With each product connection, contrast an ordinary first transmission
 with explicit help. Fail briefing synthesis, request help, then retry the
-briefing and confirm only the original prompt earns playback credit.
+briefing with a different valid line. Only the new output can earn credit.
+Interrupt a synthesized clearance and fail a partial-help response. Repeat
+the original clearance, interrupt again, then fail synthesis of its replay.
+A new explicit call can now receive a different clearance at the same stage.
+Verify no automatic requests, duplicate assessment or fallback speaker.
+Ignore late results after cancellation, device handoff, End and withdrawal.
+Use common output failure handling and keep native safety checks in each
+synthesizer.
 Compare complete, empty, invalid and partial Memory searches under the
 structured Activity reply format. Realtime continues to issue separate
 function calls. Neither format grants a different source permission.

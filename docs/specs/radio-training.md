@@ -83,8 +83,8 @@ and line for the current stage. Training validates the complete decision
 before speech. The model generates the words of the clearance and
 completion from the pinned lesson. Rio checks the stage, request and
 nonempty bounded speech. Reject embedded NUL before retaining a decision.
-Windows accepts up to 4096 UTF-8 bytes after trimming. On macOS the line
-must contain speech after removing square bracket delimiters. Rio never fills in the words or compares them to
+Each synthesizer enforces its own input limits. Training does no platform
+preflight. Rio never fills in the words or compares them to
 a reference sentence. When repeating a pending instruction, preserve the
 accepted content, speaker, speed and original attempt. A clarification cannot advance the lesson. Verified full playback applies
 only to the corresponding reservation.
@@ -231,8 +231,8 @@ tools, change progression or delay the public response.
 Evaluate uncertainty before missing or wrong content. For an unclear current
 attempt, ask naturally for clarification, record no learner error, and retain
 the stage. Repeated uncertainty should lead to a slow repeat of the brief or
-clearance appropriate to the stage. The coach uses recent conversation and the
-latest assessment to choose useful help; there is no deterministic retry counter.
+clearance appropriate to the stage. The coach uses the current utterance and
+stage for help. The previous attempt summary is only for requested review.
 
 For clear attempts, identify missing or wrong items and choose a concise,
 useful correction. The coach may explain the reason, ask a guiding question,
@@ -288,7 +288,14 @@ learner transmission can be graded. Each authorized delivery or repeat has a
 satisfy it. Missing or incomplete audio at the deadline visibly fails the
 operation. Preserve the stage for retry without assigning a learner error.
 
-- Interrupting an unfinished brief or clearance leaves that prompt pending.
+- The common Rio speech path reports synthesis failure before playback.
+  A failed initial or repeated line earns no playback credit and does not
+  remain pending. Keep the stage and existing assessment. A new explicit
+  request may generate a different response at that stage. Do not call the
+  model again automatically, reassess the failed output or switch speakers.
+  Help and review failures leave other pending instructions intact. Cancellation,
+  device changes, withdrawal, End and stale results retain their own handling.
+- Interrupting playback of a synthesized brief or clearance leaves it pending.
   The next ordinary PTT turn requests its complete repeat and is not graded.
   Help/review instead receives its requested response and leaves the prompt
   pending. Retired audio never resumes.
@@ -381,6 +388,7 @@ tests. Each named scenario starts fresh or at the stated stage.
 | Uncertainty | Ambiguous/conflicting evidence and unsupported possibly equivalent wording receive clarification, never partial grading. Repeated uncertainty leads to a slow stage-appropriate repeat. Equivalent wording the reference checker misses can be accepted by the coach. |
 | Acknowledgements and courtesy | Check acknowledgement alone, alongside full content, and after completion. Acknowledgement wording alone never blocks progress; required-content and uncertainty rules still apply. A clear “good morning” gets exactly one advisory on requested review, without blocking completion. |
 | Help and review | No-attempt review is explicit. Later review describes only the latest attempt, including pending, unavailable or not-evaluated uncertainty. Help can repeat individual values or explain the expected call. A full replay follows RT-04 and earns credit only for verified playback of a pending instruction. Lesson information names the Fallon exercise and its training-only status. Unsupported requests remind the learner to continue or End. Help, review and lesson information do not grade, advance or consume pending prompts. |
+| Synthesis failure | Fail initial synthesis and replay synthesis in each product mode. Require a visible failure and a fresh response on the next explicit request at the same stage. Reject late receipts and advance only once after full verified playback. Contrast interruption of playable speech. |
 | Audible prompts | Text/tool-only completion or incomplete audio cannot enable grading. Without complete measured playback within 60 seconds of delivery authorization, fail visibly and allow retry; no learner error. |
 | Interruptions | Interrupted brief/clearance must be repeated before grading. Review can precede that repeat. Interrupted corrections allow retries; completion requires the full validated response and measured playback before completing the scene. Retired output never resumes. |
 | End and loss | End discards the drill. Reconnect after voice loss and repeat in the same lesson. Verify that a new Rio job starts empty. |

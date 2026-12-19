@@ -352,6 +352,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 	if compare {
 		adapter = newSetupFixture(t, setupFixtureOptions{})
 	}
+	const freshClearance = "Gunfighter eleven, Navy Fallon Tower. Wind three zero zero at eight knots. Runway three one left, cleared for takeoff. After departure fly heading zero four zero and contact Departure on three six zero decimal two."
 	var lessonCalls, assessments, deliveries, replayDecisions atomic.Int32
 	before := memoryGit(t, primary.Root, "rev-parse", "HEAD")
 	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
@@ -412,15 +413,15 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		cfg.activitySpeech = func(ctx context.Context, line string, slow bool) ([]byte, error) {
 			if intent == "pending" {
 				n := int(deliveries.Add(1))
-				want := []string{"The full brief.", "Here is help.", "The full brief.", sampleClearance, "Heading zero four zero.", "You called correctly.", sampleClearance, sampleClearance, "General reminder.", sampleCompletion}
-				tower := n == 4 || n == 7 || n == 8
+				want := []string{"The full brief.", "Here is help.", "A different brief.", sampleClearance, "Heading zero four zero.", "You called correctly.", sampleClearance, sampleClearance, freshClearance, "General reminder.", sampleCompletion}
+				tower := n == 4 || n == 7 || n == 8 || n == 9
 				if instructorVoice(ctx) == tower || slow {
 					t.Error("wrong replay speaker", n)
 				}
 				if n > len(want) || line != want[n-1] {
 					t.Errorf("delivery %d: %q", n, line)
 				}
-				if n == 1 || n == 4 || n == 7 {
+				if n == 1 || n == 5 || n == 8 {
 					return nil, errTrainingVoice
 				}
 			}
@@ -482,12 +483,16 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 					case "How do I call the tower?":
 						return lessonResult("coach", "Here is help."), nil
 					case "Retry the briefing.":
-						return lessonResult("replay", "A different brief."), nil
+						return lessonResult("brief", "A different brief."), nil
 					}
 				} else if data.Stage == "initial_call" {
 					switch data.Utterance {
 					case "call":
 						result := lessonResult("clear", sampleClearance)
+						result["assessment"] = object{"status": "correct"}
+						return result, nil
+					case "fresh call":
+						result := lessonResult("clear", freshClearance)
 						result["assessment"] = object{"status": "correct"}
 						return result, nil
 					case "What was the heading?":
@@ -748,10 +753,12 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 	if err := p.c.SetDeadline(time.Now().Add(25 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
+	stop := noStopReport()
 	send := func(id int, text string) {
 		t.Helper()
 		request := 102 + id*2
-		p.send(object{"type": "utterance_start", "request_id": request, "operation_id": op, "utterance_id": id, "interruption": object{"kind": "none"}})
+		stopAndStart(p.peer, op, request, id, stop)
+		stop = noStopReport()
 		if got := p.until("reply", object{"request_id": float64(request)}); got["result"] != "ok" {
 			t.Fatal(got)
 		}
@@ -782,15 +789,31 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			send(i+1, text)
 			p.untilWithout("status", object{"reason": "activity_playback_unavailable"}, "output_audio")
 		}
-		for i, text := range []string{"How do I call the tower?", "Retry the briefing.", "call", "What was the heading?", "Explain my call.", "Repeat the full clearance.", "Repeat the full clearance.", "Repeat the full clearance.", "readback"} {
-			send(i+5, text)
-			if text == "call" || i == 5 {
+		for i, turn := range []struct{ text, outcome string }{
+			{"How do I call the tower?", "play"},
+			{"Retry the briefing.", "play"},
+			{"call", "interrupt"},
+			{"What was the heading?", "fail"},
+			{"Explain my call.", "play"},
+			{"Repeat the full clearance.", "interrupt"},
+			{"Repeat the full clearance.", "fail"},
+			{"fresh call", "play"},
+			{"Repeat the full clearance.", "play"},
+			{"readback", "play"},
+		} {
+			send(i+5, turn.text)
+			switch turn.outcome {
+			case "fail":
 				p.untilWithout("status", object{"reason": "activity_playback_unavailable"}, "output_audio")
-				continue
+			case "interrupt":
+				p.until("output_audio", nil)
+				done := p.until("output_done", nil)
+				stop = estimatedStop(done["output_id"], 1)
+			case "play":
+				play()
 			}
-			play()
 		}
-		if deliveries.Load() != 10 || replayDecisions.Load() != 13 {
+		if deliveries.Load() != 11 || replayDecisions.Load() != 14 {
 			t.Fatal("unexpected output or decision count", deliveries.Load(), replayDecisions.Load())
 		}
 		return

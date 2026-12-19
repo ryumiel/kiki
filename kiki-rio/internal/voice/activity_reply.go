@@ -3,6 +3,7 @@ package voice
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sync/atomic"
 )
 
@@ -172,6 +173,12 @@ func (s *voiceService) finishActivityReply(job clientActivityJob) {
 		return
 	}
 	if job.err != nil || !validClientActivityOutput(job) {
+		// A failed synthesis never supplied playback to interrupt. Retire
+		// its receipt callback before the common failure path cancels the
+		// request. A revoked or unclaimed dispatch still follows cancellation.
+		if job.audioGen.createDispatch.started() && !errors.Is(job.err, context.Canceled) {
+			r.playback = nil
+		}
 		s.failActivityReply(r)
 		return
 	}
