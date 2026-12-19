@@ -121,8 +121,8 @@ func (l *trainingMaterials) input(role string) (trainingInput, error) {
 		if !l.guidance.Load().retired.Load() {
 			return trainingInput{}, errInstructionPermission
 		}
-		l.end(errInstructionRead)
-		return trainingInput{}, context.Cause(l.ctx)
+		// The caller must still see the active router to end the selection.
+		return trainingInput{}, errInstructionRead
 	}
 	in := trainingInput{material: l.material}
 	switch role {
@@ -145,9 +145,9 @@ func (s *voiceService) endFallonActivity() {
 
 // Confirmed withdrawal goes through ordinary Activity End, including
 // retirement of media whose generation finished before the final write.
-func (s *voiceService) withdrawLesson(l *trainingMaterials) {
+func (s *voiceService) withdrawLesson(l *trainingMaterials, cause error) {
 	active := l.router != nil
-	l.end(errInstructionPermission)
+	l.end(cause)
 	s.lessonMaterials = nil
 	if active && s.activities.selection.ID == LegacyTrainingActivity && s.activities.client == nil {
 		s.applyActivity(nil, object{"op": "end", "activity": LegacyTrainingActivity})

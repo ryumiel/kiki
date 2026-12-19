@@ -91,6 +91,12 @@ func (s *voiceService) activityModelRequest(r *activityReply, prompt activityPro
 		job.modelLane = 1
 	}
 	s.leaseActivityModel(&job, r.ctx, g.token)
+	// Several original assessments can outlive their public turns. The
+	// service loop retires all outstanding leases on conversation renewal.
+	if s.activities.localModels == nil {
+		s.activities.localModels = make(map[*clientActivityModelLease]struct{})
+	}
+	s.activities.localModels[job.modelLease] = struct{}{}
 	if r.request != nil {
 		g.cancelActivitySpeech = job.modelLease.cancel
 	}
@@ -99,6 +105,7 @@ func (s *voiceService) activityModelRequest(r *activityReply, prompt activityPro
 
 func (s *voiceService) finishActivityReply(job clientActivityJob) {
 	r := job.local
+	delete(s.activities.localModels, job.modelLease)
 	if r.holdUntilRebound(func() { s.finishActivityReply(job) }) {
 		return
 	}

@@ -231,12 +231,27 @@ func TestRioTrainingRetry(t *testing.T) {
 	f.audio()
 	f.heard()
 	f.stage(training.InitialCall)
+	checkLessonHandoff(t, f, false)
+}
+
+func TestRioTrainingCompletedGradeHandoff(t *testing.T) {
+	f := newLessonFixture(t)
+	f.brief()
+	checkLessonHandoff(t, f, true)
+}
+
+func checkLessonHandoff(t *testing.T, f *lessonFixture, completed bool) {
+	t.Helper()
 	f.turn("call", object{"action": "clear", "line": f.lessonMaterials.snapshot.Clearance}, false)
 	f.audio()
 	select {
 	case <-f.started:
 	case <-time.After(5 * time.Second):
 		t.Fatal("private model not started")
+	}
+	if completed {
+		f.private <- object{"status": "correct", "item": "none"}
+		f.event()
 	}
 	p := f.current
 	old := p.output
@@ -268,9 +283,13 @@ func TestRioTrainingRetry(t *testing.T) {
 	f.stage(training.InitialCall)
 	f.heard()
 	f.stage(training.Readback)
-	f.private <- object{"status": "correct", "item": "none"}
-	f.event()
-	if a, _ := f.router.job.Review(f.router.lesson); a.Attempt != 1 || a.Assessment == "correct" || f.grades.Load() != 1 {
+	want := "correct"
+	if !completed {
+		f.private <- object{"status": "correct", "item": "none"}
+		f.event()
+		want = "unavailable"
+	}
+	if a, _ := f.router.job.Review(f.router.lesson); a.Attempt != 1 || a.Assessment != want || f.grades.Load() != 1 {
 		t.Fatal("repeat grading", a)
 	}
 }
@@ -336,6 +355,50 @@ func TestRioTrainingEnd(t *testing.T) {
 			}
 			if _, ok := f.router.job.Review(f.router.lesson); ok {
 				t.Fatal("late grade")
+			}
+		})
+	}
+}
+
+func TestRioTrainingDispatchRetirement(t *testing.T) {
+	for _, mode := range []string{"public", "renew"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newLessonFixture(t)
+			f.brief()
+			ready, release := make(chan struct{}, 2), make(chan struct{})
+			f.config.beforeActivityDispatch = func() {
+				ready <- struct{}{}
+				select {
+				case <-release:
+				case <-t.Context().Done():
+				}
+			}
+			f.turn("first", object{"action": "clarify", "line": "Again."}, false)
+			waitForFrontendSignal(t, ready, "first model")
+			waitForFrontendSignal(t, ready, "second model")
+			f.config.beforeActivityDispatch = nil
+			want, calls := "correct", int32(1)
+			if mode == "renew" {
+				f.transitionConversation(renewConversation)
+				want, calls = "unavailable", 0
+			} else {
+				f.cancelRequest()
+				f.private <- object{"status": "correct", "item": "none"}
+			}
+			close(release)
+			f.event()
+			f.event()
+			if a, _ := f.router.job.Review(f.router.lesson); a.Attempt != 1 || a.Assessment != want ||
+				len(f.publicInput) != 1 || f.grades.Load() != calls || len(f.activities.localModels) != 0 {
+				t.Fatal("retired model or lost assessment", a, f.grades.Load())
+			}
+			f.turn("fresh", object{"action": "clear", "line": f.lessonMaterials.snapshot.Clearance}, false)
+			f.audio()
+			f.heard()
+			f.private <- object{"status": "correct", "item": "none"}
+			f.event()
+			if a, _ := f.router.job.Review(f.router.lesson); a.Attempt != 2 || a.Assessment != "correct" || f.grades.Load() != calls+1 {
+				t.Fatal("new assessment", a)
 			}
 		})
 	}

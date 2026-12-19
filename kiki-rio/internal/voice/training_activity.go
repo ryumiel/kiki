@@ -106,6 +106,9 @@ func (s *voiceService) respondTraining(g *generation, answer string, coaching bo
 	}
 	in, err := l.input(role)
 	if err != nil {
+		if err == errInstructionRead {
+			s.withdrawLesson(l, err)
+		}
 		return false
 	}
 	router.last = g.token

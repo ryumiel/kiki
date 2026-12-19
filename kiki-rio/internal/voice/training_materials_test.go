@@ -370,9 +370,21 @@ func TestTrainingMaterials(t *testing.T) {
 
 	// The common loader retires a pin Git can no longer read.
 	lost := start()
+	active := newLessonFixture(t)
+	active.endFallonActivity()
+	active.memory, active.lessonMaterials = s.memory, lost
+	if !active.beginFallonActivity() {
+		t.Fatal("cannot activate pinned lesson")
+	}
+	active.nextToken++
+	gen := active.reserveGeneration(active.nextToken, active.current)
 	g.Expect(root, 1, "", "cat-file", "-t", pin).Result.ExitCode = 1
-	if in, err := lost.input("instructor"); !errors.Is(err, errInstructionRead) || in != (trainingInput{}) {
-		t.Fatal("unreadable commit supplied instructions", err)
+	if active.respondTraining(gen, "begin", false) || !errors.Is(context.Cause(lost.ctx), errInstructionRead) ||
+		active.activities.selection.ID != "" || active.activeRequest != nil || active.lessonMaterials != nil {
+		t.Fatal("unreadable commit left the Activity or request active")
+	}
+	if active.applyActivity(active.current, object{"op": "start", "activity": "dcs"}) == "already_selected" {
+		t.Fatal("lost lesson blocked the next Start")
 	}
 	if in, err := lost.input("evaluator"); !errors.Is(err, errInstructionRead) || in != (trainingInput{}) {
 		t.Fatal("unreadable commit allowed delayed evaluation", err)

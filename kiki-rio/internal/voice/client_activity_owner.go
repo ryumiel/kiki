@@ -427,6 +427,11 @@ func (job clientActivityJob) tryClaim(ctx context.Context) (bool, <-chan struct{
 		}
 	}
 	if job.modelLease != nil {
+		if r := job.local; r != nil && r.request != nil {
+			// The lease has its own owner. Order only the short transition
+			// against cancellation of the original public admission too.
+			return r.request.Claim(job.modelLease.dispatch.start), nil
+		}
 		return job.modelLease.dispatch.start(), nil
 	}
 	return job.audioGen != nil && job.audioGen.createDispatch.start(), nil

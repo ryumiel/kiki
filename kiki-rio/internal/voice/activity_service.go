@@ -11,6 +11,7 @@ import (
 
 type sharedActivities struct {
 	client                     *clientActivity
+	localModels                map[*clientActivityModelLease]struct{}
 	unavailableClient          string
 	selection                  activitySelection
 	broadcastSelectionRevision uint64
