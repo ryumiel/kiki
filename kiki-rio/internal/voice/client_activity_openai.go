@@ -78,6 +78,9 @@ func synthesizeClientActivity(ctx context.Context, text string, slow bool) ([]by
 		return nil, err
 	}
 	defer voice.Close()
+	if !activitySourcesValid(ctx) {
+		return nil, errTrainingVoice
+	}
 	return voice.Synthesize(ctx, text, slow)
 }
 

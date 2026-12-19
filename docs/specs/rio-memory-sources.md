@@ -639,7 +639,7 @@ Start without Primary.
 | Sync direct edits and a deletion. Switch provider, start a new conversation and reconnect a clean clone. | Only current Markdown qualifies. Unpublished content stays out. |
 | Search two documents with the same phrase, then correct the cited passage while an unrelated document is unreadable. | Only the selected passage changes. Without enough context, ask before editing. |
 | Correct, forget and search offline in one running conversation. | Both local commits succeed. The final search omits the forgotten passage. The remote remains unchanged. |
-| Correct or forget offline, restart and retry stale work. | Withhold the old text and derived history through failed sync. Reject a remaining alias. Preserve Git history. |
+| Correct or forget offline, restart and retry stale work. | Exclude old text from new model input and withhold unpublished results even after failed sync. Keep published text until conversation restart or eviction. Reject a remaining alias. Preserve Git history. |
 | Disable or downgrade a writable Primary while a change is pending. | No retry can publish under the old grant. A writable Secondary never takes over. |
 
 ### Git policy acceptance cases

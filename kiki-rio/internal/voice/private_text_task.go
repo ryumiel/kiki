@@ -50,7 +50,7 @@ func exchangeTextTask(ctx context.Context, conn *websocket.Conn, raw []byte, req
 		return "", errPrivateTextTask
 	}
 	conn.SetReadLimit(maxLine)
-	if conn.Write(ctx, websocket.MessageText, raw) != nil {
+	if !activitySourcesValid(ctx) || conn.Write(ctx, websocket.MessageText, raw) != nil {
 		return "", errPrivateTextTask
 	}
 	response, completedItem, previewItem := "", "", ""

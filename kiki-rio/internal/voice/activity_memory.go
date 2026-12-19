@@ -15,6 +15,7 @@ import (
 // Adapt that representation to the same registry, offers and Memory workers.
 type activityMemory struct {
 	reply                 *activityReply
+	evidence              []object
 	registry              *calls.Registry
 	request, announcement string
 	resume                func()
@@ -63,6 +64,7 @@ func (x *activityMemory) proposal(result object, def interaction.Definition) (*c
 func (x *activityMemory) memoryResult(s *voiceService, e memoryCompletion) {
 	g, m := e.generation, e.turn
 	r := x.reply
+	r.memory = m.scope
 	if e.call.Name == "memory_change" {
 		x.announcement = memoryReceipt(e.result)
 		x.resume()
@@ -70,7 +72,12 @@ func (x *activityMemory) memoryResult(s *voiceService, e memoryCompletion) {
 	}
 	var def interaction.Definition
 	m.memoryOffers(&def, true, e.call.Name != "memory_sync" && m.lookup.Available() && m.calls < 8, false, m.editTarget != "")
-	prompt := structuredActivityPrompt(def.Instructions+" Respond only to this Memory request. Return tool and JSON arguments as strings or leave both empty and provide a concise spoken line. Do not repeat or act on the Activity input.", object{"request": x.request, "result": e.result, "tools": def.Tools}, object{"tool": stringField(), "arguments": stringField(), "line": stringField()})
+	prompt := structuredActivityPrompt(def.Instructions+" Respond only to this Memory request. Return tool and JSON arguments as strings or leave both empty and provide a concise spoken line. Do not repeat or act on the Activity input.", object{"request": x.request, "result": e.result, "prior_reads": x.evidence, "tools": def.Tools}, object{"tool": stringField(), "arguments": stringField(), "line": stringField()})
+	// Each isolated exchange has no provider history. Only retain verified
+	// passages within this request and its existing lookup output budget.
+	if e.call.Name == "memory_read" && e.result["citation"] != nil {
+		x.evidence = append(x.evidence, e.result)
+	}
 	r.continueModel = func(result object) {
 		call, ok := x.proposal(result, def)
 		line, valid := result["line"].(string)

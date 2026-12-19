@@ -105,7 +105,7 @@ func (s *voiceService) respondTraining(g *generation, answer string, coaching bo
 	reply := &activityReply{ctx: l.ctx, guidance: &l.guidance, generation: g, request: s.activeRequest}
 	s.activeRequest.activityReply = reply
 	if x := g.localMemory; x != nil && x.announcement != "" {
-		reply.afterPlayback = func() { s.speakActivityReply(reply, x.announcement, "instructor") }
+		reply.afterPlayback = func() { s.speakActivityReply(x.reply, x.announcement, "instructor") }
 	}
 	data := object{"stage": trainingStages[stage], "input": answer}
 	line := object{"type": "string", "minLength": 1, "maxLength": 1600}

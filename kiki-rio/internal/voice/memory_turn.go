@@ -594,11 +594,11 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 		s.lose()
 		return
 	}
-	g.memoryContext = t.scope
 	if x := g.localMemory; x != nil {
 		x.memoryResult(s, e)
 		return
 	}
+	g.memoryContext = t.scope
 	s.operation.memoryContext = t.scope
 	seq := uint8(t.calls + 1)
 	if e.call.Name == "memory_change" {

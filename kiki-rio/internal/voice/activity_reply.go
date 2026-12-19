@@ -59,6 +59,7 @@ func (s *voiceService) acceptActivityResult(r *activityReply, resume func()) boo
 type activityReply struct {
 	ctx           context.Context
 	guidance      *activityInstructions
+	memory        *memoryScope
 	request       *voiceRequest // advisory work has no public output
 	generation    *generation
 	model         func(object) (string, string, bool)
@@ -108,7 +109,7 @@ type activityPrompt struct {
 
 func (s *voiceService) activityModelRequest(r *activityReply, prompt activityPrompt) {
 	g := r.generation
-	job := clientActivityJob{local: r, memory: g.memoryContext, turn: g.token, media: clientActivityMedia{peer: g.origin, epoch: g.epoch, op: s.operation, ctx: r.ctx}}
+	job := clientActivityJob{local: r, memory: r.memory, turn: g.token, media: clientActivityMedia{peer: g.origin, epoch: g.epoch, op: s.operation, ctx: r.ctx}}
 	if r.request == nil {
 		job.modelLane = 1
 	}
@@ -199,7 +200,7 @@ func (s *voiceService) finishActivityReply(job clientActivityJob) {
 
 func (s *voiceService) speakActivityReply(r *activityReply, text, role string) {
 	g := r.generation
-	job := clientActivityJob{local: r, memory: g.memoryContext, turn: g.token, role: role, text: text, media: clientActivityMedia{peer: g.origin, epoch: g.epoch, op: s.operation, ctx: r.ctx}}
+	job := clientActivityJob{local: r, memory: r.memory, turn: g.token, role: role, text: text, media: clientActivityMedia{peer: g.origin, epoch: g.epoch, op: s.operation, ctx: r.ctx}}
 	s.finishGeneration()
 	if !s.reserveClientActivitySpeech(&job, 0) {
 		s.failActivityReply(r)

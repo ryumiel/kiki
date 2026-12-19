@@ -416,6 +416,21 @@ func (s *voiceService) admitClientActivitySpeech(job clientActivityJob) {
 		"operation_id": job.media.op.state.id, "turn": strconv.FormatUint(job.turn, 10), "request_id": job.audioGen.activityOutput.request})
 }
 
+// Keep the original source checks available to the adapter after setup
+// or a synthesis queue wait. Only local Activity jobs carry this binding.
+type activitySourceKey struct{}
+
+func (job clientActivityJob) sourceContext(ctx context.Context) context.Context {
+	if job.local == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, activitySourceKey{}, job.local)
+}
+func activitySourcesValid(ctx context.Context) bool {
+	r, _ := ctx.Value(activitySourceKey{}).(*activityReply)
+	return r == nil || r.live() && r.memory.valid()
+}
+
 func (s *voiceService) launchClientActivitySpeech(job clientActivityJob, text string, slow bool) {
 	ctx, cancel := context.WithTimeout(job.media.ctx, 30*time.Second)
 	// A preview and its tail are distinct synthesis calls.
@@ -426,7 +441,7 @@ func (s *voiceService) launchClientActivitySpeech(job clientActivityJob, text st
 	s.launch(func() {
 		defer cancel()
 		if s.claimClientActivityJob(ctx, job) {
-			job.audio, job.err = s.config.activitySpeech(ctx, text, slow)
+			job.audio, job.err = s.config.activitySpeech(job.sourceContext(ctx), text, slow)
 		}
 		s.post(s.ctx, job)
 	})
@@ -635,7 +650,7 @@ func (s *voiceService) launchActivityModel(job clientActivityJob, instructions, 
 					return ctx.Err() == nil && s.post(ctx, clientActivityModelDelta{identity, delta})
 				}
 			}
-			job.result, job.err = s.config.activityModel(ctx, job.modelLane, instructions, input, schema, publish)
+			job.result, job.err = s.config.activityModel(job.sourceContext(ctx), job.modelLane, instructions, input, schema, publish)
 		}
 		if job.local != nil && ctx.Err() != nil {
 			job.err = ctx.Err()
