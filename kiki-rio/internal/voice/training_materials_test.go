@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -187,9 +188,47 @@ func TestTrainingMaterials(t *testing.T) {
 	clock := newInterruptionClock()
 	s.config.activityPlaybackNow = clock.now
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
-	f.brief()
+	// Freeze both adapters just before claiming their leases. Replace the
+	// registration, then let the workers observe the unresolved binding.
+	ready, resume := make(chan struct{}, 2), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(resume) })
+	defer unblock()
+	s.config.beforeActivityDispatch = func() {
+		ready <- struct{}{}
+		<-resume
+	}
+	awaitBinding := func() {
+		t.Helper()
+		// A wake without replacement must still leave the claim pending.
+		select {
+		case a.guidance.current.Load().changed <- struct{}{}:
+		case <-s.events:
+			t.Fatal("dispatch finished before registry decision")
+		case <-time.After(5 * time.Second):
+			t.Fatal("dispatch did not wait for the loader")
+		}
+	}
+	f.turn("begin", object{"action": "brief", "line": "Call the tower."}, false)
+	waitForFrontendSignal(t, ready, "missing briefing")
+	resume <- struct{}{}
+	f.event()
+	waitForFrontendSignal(t, ready, "missing synthesis")
+	replace()
+	resume <- struct{}{}
+	awaitBinding()
+	reload()
+	f.audio()
+	f.heard()
+	f.stage(training.InitialCall)
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
 	f.turn("call", object{"action": "clear", "line": a.snapshot.Clearance}, false)
+	waitForFrontendSignal(t, ready, "missing first model")
+	waitForFrontendSignal(t, ready, "missing second model")
+	replace()
+	unblock()
+	awaitBinding()
+	s.config.beforeActivityDispatch = nil
+	reload()
 	f.audio()
 	reload()
 	f.heard()
@@ -198,7 +237,7 @@ func TestTrainingMaterials(t *testing.T) {
 	}
 	f.private <- object{"status": "correct", "item": "none"}
 	f.event()
-	if attempt, _ := a.router.job.Review(a.router.lesson); attempt.Assessment != "correct" || attempt.Attempt != 1 {
+	if attempt, _ := a.router.job.Review(a.router.lesson); attempt.Assessment != "correct" || attempt.Attempt != 1 || f.grades.Load() != 1 || len(f.publicInput) != 2 || len(f.spoken) != 2 {
 		t.Error("assessment left pending after rebind")
 	}
 	clock.nanos.Add(int64(61 * time.Second))
@@ -234,8 +273,42 @@ func TestTrainingMaterials(t *testing.T) {
 	f.publishPCM()
 	p := f.current
 	output := p.output
+	// Claims blocked on this same loader must not survive cancellation,
+	// an expired adapter context or actual withdrawal.
+	replace()
+	blocked := func() (*clientActivityModelLease, <-chan bool) {
+		t.Helper()
+		job := clientActivityJob{local: &activityReply{ctx: a.ctx, guidance: &a.guidance}, media: clientActivityMedia{peer: p, epoch: p.epoch}}
+		s.leaseActivityModel(&job, a.ctx, f.nextToken)
+		result := make(chan bool, 1)
+		go func() { result <- s.claimClientActivityJob(job.modelLease.ctx, job) }()
+		awaitBinding()
+		return job.modelLease, result
+	}
+	noClaim := func(lease *clientActivityModelLease, result <-chan bool) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		if awaitTestValue(t, ctx, result) || lease.dispatch.started() {
+			t.Fatal("retired work reached the adapter")
+		}
+	}
+	canceled, canceledClaim := blocked()
+	canceled.cancel()
+	noClaim(canceled, canceledClaim)
+	expired, cancel := context.WithDeadline(a.ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	job := clientActivityJob{local: &activityReply{ctx: a.ctx, guidance: &a.guidance}, media: clientActivityMedia{peer: p, epoch: p.epoch}}
+	s.leaseActivityModel(&job, a.ctx, f.nextToken)
+	defer job.modelLease.cancel()
+	if s.claimClientActivityJob(expired, job) || job.modelLease.dispatch.started() {
+		t.Fatal("expired adapter claimed")
+	}
+	withdrawn, withdrawnClaim := blocked()
 	src.Disabled = true
 	reload()
+	noClaim(withdrawn, withdrawnClaim)
+	withdrawn.cancel()
 	if p.output != 0 || s.operation.activityPlaybackDeadline != nil {
 		t.Error("withdrawal left published output and timer active")
 	}

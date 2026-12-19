@@ -387,6 +387,22 @@ func (s *voiceService) claimClientActivityJob(ctx context.Context, job clientAct
 	if before := s.config.beforeActivityDispatch; before != nil {
 		before()
 	}
+	for {
+		claimed, changed := job.tryClaim(ctx)
+		if changed == nil {
+			return claimed
+		}
+		// Only this worker waits. Drop all claim locks and keep the
+		// original job's deadline and cancellation while the loader runs.
+		select {
+		case <-ctx.Done():
+			return false
+		case <-changed:
+		}
+	}
+}
+
+func (job clientActivityJob) tryClaim(ctx context.Context) (bool, <-chan struct{}) {
 	a := job.activity
 	if a != nil {
 		a.mu.Lock()
@@ -395,13 +411,25 @@ func (s *voiceService) claimClientActivityJob(ctx context.Context, job clientAct
 	e := &job.media.epoch.revoked
 	e.claimMu.Lock()
 	defer e.claimMu.Unlock()
-	if ctx.Err() != nil || e.Load() || job.local != nil && !job.local.live() || a != nil && !a.ownerAuthorized() {
-		return false
+	if ctx.Err() != nil || e.Load() || a != nil && !a.ownerAuthorized() {
+		return false, nil
+	}
+	if r := job.local; r != nil {
+		b := r.guidance.current.Load()
+		if !b.valid() {
+			if b.pending() || b != r.guidance.current.Load() {
+				return false, b.changed
+			}
+			return false, nil
+		}
+		if ctx.Err() != nil || !r.admitted() {
+			return false, nil
+		}
 	}
 	if job.modelLease != nil {
-		return job.modelLease.dispatch.start()
+		return job.modelLease.dispatch.start(), nil
 	}
-	return job.audioGen != nil && job.audioGen.createDispatch.start()
+	return job.audioGen != nil && job.audioGen.createDispatch.start(), nil
 }
 
 func (s *voiceService) currentClientActivityJob(a *clientActivity, m clientActivityMedia, turn uint64, exactTurn bool) bool {

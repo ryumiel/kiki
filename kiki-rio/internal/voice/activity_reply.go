@@ -10,8 +10,21 @@ import (
 // Writers read the current immutable set. Only the actor holds completed
 // facts while the loader is deciding whether this binding survives.
 type activityInstructions struct {
-	atomic.Pointer[instructionSet]
-	held []func()
+	current atomic.Pointer[activityBinding]
+	held    []func()
+}
+
+type activityBinding struct {
+	*instructionSet
+	changed chan struct{}
+}
+
+func (a *activityInstructions) Load() *instructionSet { return a.current.Load().instructionSet }
+
+func (a *activityInstructions) Store(set *instructionSet) {
+	if old := a.current.Swap(&activityBinding{set, make(chan struct{})}); old != nil {
+		close(old.changed)
+	}
 }
 
 func (a *activityInstructions) rebind(set *instructionSet) {
@@ -23,17 +36,21 @@ func (a *activityInstructions) rebind(set *instructionSet) {
 	}
 }
 
-func (r *activityReply) holdUntilRebound(resume func()) bool {
-	if r.ctx.Err() != nil {
-		return false
-	}
-	for _, pin := range r.guidance.Load().pins {
+func (b *activityBinding) pending() bool {
+	for _, pin := range b.pins {
 		if !pin.Current() {
-			r.guidance.held = append(r.guidance.held, resume)
 			return true
 		}
 	}
 	return false
+}
+
+func (r *activityReply) holdUntilRebound(resume func()) bool {
+	if r.ctx.Err() != nil || !r.guidance.current.Load().pending() {
+		return false
+	}
+	r.guidance.held = append(r.guidance.held, resume)
+	return true
 }
 
 // An in-process Activity consumes the same model, synthesis and measured
@@ -47,8 +64,12 @@ type activityReply struct {
 	playback   func(bool)
 }
 
+func (r *activityReply) admitted() bool {
+	return r.ctx.Err() == nil && (r.request == nil || r.request.Live())
+}
+
 func (r *activityReply) live() bool {
-	return r.ctx.Err() == nil && r.guidance.Load().valid() && (r.request == nil || r.request.Live())
+	return r.admitted() && r.guidance.Load().valid()
 }
 
 func (r *activityReply) settle(played bool) {
