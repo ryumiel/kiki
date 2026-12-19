@@ -28,7 +28,10 @@ func fallonSnapshot(revision, card string) training.Snapshot {
 }
 
 func (s *voiceService) beginFallonActivity() bool {
-	l := s.lessonMaterials
+	return s.bindFallonActivity(s.lessonMaterials)
+}
+
+func (s *voiceService) bindFallonActivity(l *trainingMaterials) bool {
 	if l == nil || l.ctx.Err() != nil || l.router != nil || s.activities.selection.ID != LegacyTrainingActivity || s.activities.client != nil {
 		return false
 	}

@@ -88,13 +88,57 @@ type clientActivityOutput struct {
 	transcript object
 }
 
-// The actor cancels the activity context when its publication retires.
-// Enrollment can also be revoked externally before the actor sees the closure.
-func (o *clientActivityOutput) authorized() bool {
-	if o.local != nil {
-		return o.local.live()
+// The writer can lose a required binding after the service has queued
+// its final frame. Report only that observation, never an ordinary stop.
+type activityOutputLost struct {
+	state   *deliveryState
+	binding *activityBinding
+}
+
+func (*activityOutputLost) Error() string { return errInstructionRead.Error() }
+
+func (d *deliveryState) authorizeActivityWrite() (bool, *activityOutputLost) {
+	o := d.activityOutput
+	if o == nil {
+		return true, nil
 	}
-	return o.activity.ownerAuthorized()
+	r := o.local
+	if r == nil {
+		return o.activity.ownerAuthorized(), nil
+	}
+	if !r.admitted() {
+		return false, nil
+	}
+	b := r.guidance.current.Load()
+	if b.valid() {
+		return true, nil
+	}
+	if b.requiredFailure(r.ctx) == errInstructionRead {
+		return false, &activityOutputLost{d, b}
+	}
+	return false, nil
+}
+
+func (s *voiceService) allowActivityCompletion(d *deliveryState) bool {
+	ok, lost := d.authorizeActivityWrite()
+	if lost != nil {
+		s.post(s.ctx, lost)
+	}
+	return ok
+}
+
+func (s *voiceService) retireLostActivityOutput(lost *activityOutputLost) {
+	d := lost.state
+	o := d.activityOutput
+	p, r := o.media.peer, o.local
+	if s.current != p || p.delivery != d || p.output == 0 || p.epoch != d.mediaEpoch ||
+		d.activityInterrupted || d.activityPlayed || !s.ownsAdmission(r.request, p) ||
+		r.guidance.current.Load() != lost.binding {
+		return
+	}
+	if l := s.lessonMaterials; l != nil && &l.guidance == r.guidance {
+		s.withdrawLesson(l, errInstructionRead)
+	}
 }
 
 func (a *clientActivity) ownerAuthorized() bool {

@@ -509,6 +509,96 @@ func TestTrainingMaterials(t *testing.T) {
 		active.endFallonActivity()
 	}
 
+	// The writer can be the first observer of lost materials. Move the
+	// checkout after the first frame and dispatch the observation only
+	// after restoring it. A retired output cannot end another admission.
+	for _, phase := range []string{"completion", "pcm", "canceled", "replaced", "new", "pending"} {
+		lesson := start()
+		active := newLessonFixture(t)
+		active.endFallonActivity()
+		active.memory, active.lessonMaterials = s.memory, lesson
+		if !active.beginFallonActivity() {
+			t.Fatal(phase)
+		}
+		active.router = lesson.router
+		if phase == "pcm" {
+			active.config.activitySpeech = func(context.Context, string, bool) ([]byte, error) {
+				return append([]byte{1, 2}, make([]byte, 2*maxFrame)...), nil
+			}
+		}
+		g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
+		active.turn("begin", object{"action": "brief", "line": "Begin."}, false)
+		active.event()
+		active.event()
+		p := active.current
+		d := p.delivery
+		original := filepath.Join(t.TempDir(), "original")
+		conn := &memoryTranscriptConn{Conn: p.conn, onWrite: func() {
+			if phase == "pending" {
+				replace()
+			} else if err := os.Rename(root, original); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		p.conn = conn
+		if phase == "pcm" {
+			// Withhold output_done so only the second PCM frame can
+			// report the loss after the first frame is written.
+			audio, done := <-p.out, <-p.out
+			if audio.pcm == nil || done.completed != d {
+				t.Fatal("missing two-frame speech or completion")
+			}
+			p.out <- audio
+		}
+		close(p.out)
+		if err := active.writeDelivery(p); err != nil {
+			t.Fatal(err)
+		}
+		p.out = make(chan deliveryItem, 16)
+		if !d.published.Load() || strings.Contains(conn.written.String(), "output_done") || strings.Count(conn.written.String(), "output_audio") != 1 {
+			t.Fatal("unexpected frame sequence", phase)
+		}
+		if phase == "pending" {
+			if len(active.events) != 0 {
+				t.Fatal("pending registration reported loss")
+			}
+			reload()
+			active.endFallonActivity()
+			continue
+		}
+		if err := os.Rename(original, root); err != nil {
+			t.Fatal(err)
+		}
+		if len(active.events) != 1 {
+			t.Fatal("expected one writer observation", phase, len(active.events))
+		}
+		switch phase {
+		case "canceled":
+			active.cancelRequest()
+		case "replaced":
+			active.withdrawDCSOutput(p)
+		case "new":
+			active.applyActivity(nil, object{"op": "end", "activity": LegacyTrainingActivity})
+			lesson = start()
+			active.lessonMaterials = lesson
+			if !active.activities.selection.Start(LegacyTrainingActivity, activityCoreBinding{}) || !active.beginFallonActivity() {
+				t.Fatal("new lesson")
+			}
+		}
+		for len(active.events) > 0 {
+			active.event()
+		}
+		if phase == "completion" || phase == "pcm" {
+			if !errors.Is(context.Cause(lesson.ctx), errInstructionRead) || active.activities.selection.ID != "" ||
+				active.activeRequest != nil || p.output != 0 || active.operation != nil && active.operation.activityPlaybackDeadline != nil {
+				t.Fatal("writer did not retire lost output", phase)
+			}
+		} else if lesson.ctx.Err() != nil || active.lessonMaterials != lesson {
+			t.Fatal("retired output canceled a live lesson", phase)
+		}
+		active.endFallonActivity()
+	}
+
 	// The new branch has its own grants. Rebinding the old pin must fail.
 	lesson := start()
 	src.Branch = "second"
@@ -579,8 +669,40 @@ func TestTrainingMaterials(t *testing.T) {
 	if a.snapshot.Revision != first || a.snapshot.Completion != "Readback correct. Drill complete." {
 		t.Fatal("A changed")
 	}
+	// A failed replacement must leave a graded attempt in A intact.
+	owner := newLessonFixture(t)
+	owner.endFallonActivity()
+	owner.memory, owner.lessonMaterials, owner.router = s.memory, a, a.router
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", first)
+	owner.brief()
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", first)
+	owner.turn("call", object{"action": "clear", "line": a.snapshot.Clearance}, false)
+	owner.audio()
+	owner.heard()
+	owner.private <- object{"status": "correct", "item": "none"}
+	owner.event()
+	history := owner.shared.Snapshot()
+	if len(history) != 2 || history[0].payload["text"] != "Call the tower." || history[1].payload["text"] != a.snapshot.Clearance {
+		t.Fatal("unexpected public history during replacement")
+	}
+	card := docs[material]
+	for _, text := range []string{"No progression lines.", card.text + card.text} {
+		bad := card
+		bad.text = text
+		docs[material] = bad
+		expectLoad()
+		refuse(errInstructionRead)
+		if s.lessonMaterials != a || a.ctx.Err() != nil || a.snapshot.Revision != first {
+			t.Fatal("failed Start displaced A")
+		}
+		owner.stage(training.Readback)
+		if attempt, ok := a.router.job.Review(a.router.lesson); !ok || attempt.Attempt != 1 || attempt.Assessment != "correct" {
+			t.Fatal("failed Start lost review", attempt)
+		}
+	}
+	docs[material] = card
 	b := start()
-	if !s.beginFallonActivity() || b.snapshot.Revision != second || b.snapshot.Completion != "Readback correct. Drill B complete." {
+	if b.router == nil || b.snapshot.Revision != second || b.snapshot.Completion != "Readback correct. Drill B complete." {
 		t.Fatal("B not selected", b.snapshot)
 	}
 	if a.ctx.Err() == nil {

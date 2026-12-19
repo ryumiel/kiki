@@ -86,13 +86,19 @@ func (s *voiceService) startFallon(parent context.Context) (*trainingMaterials, 
 	if ctx.Err() != nil || !set.valid() {
 		return nil, errInstructionRead
 	}
-	if s.lessonMaterials != nil {
-		s.lessonMaterials.end(context.Canceled)
-	}
 	lesson := &trainingMaterials{curriculum: curriculum, material: material}
 	lesson.guidance.Store(set)
 	lesson.snapshot = fallonSnapshot(pin.Revision(), material)
 	lesson.ctx, lesson.cancel = context.WithCancelCause(parent)
+	if old := s.lessonMaterials; old != nil {
+		// Replacing an active lesson must commit the new Start before
+		// releasing the current attempt, review and pinned materials.
+		if old.router != nil && !s.bindFallonActivity(lesson) {
+			lesson.end(errInstructionRead)
+			return nil, errInstructionRead
+		}
+		old.end(context.Canceled)
+	}
 	s.lessonMaterials = lesson
 	return lesson, nil
 }
