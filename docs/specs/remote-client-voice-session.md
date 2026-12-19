@@ -78,7 +78,8 @@ resolve constraints affecting an exchange before implementing that exchange.
   playback. Reconnect obtains fresh authority and rejects stale/replayed input.
 - **Mac voice verification:** real microphone capture and audible playback use
   the remote path for General and one already-qualified Host-owned drill.
-  Disconnect abandons the drill; explicit Start begins a fresh drill. Existing
+  In the recorded v2 configuration, disconnect abandoned the drill and Start
+  began a fresh drill. Existing
   native-path qualification does not substitute for this evidence.
 - **Physical iOS qualification:** a real Mac Host and iOS device over LAN must
   qualify General and that Host-owned drill, device permissions and audio

@@ -195,7 +195,7 @@ func exerciseTrainingProduct(t *testing.T, standalone bool) {
 
 func TestTrainingProductMemory(t *testing.T) {
 	for _, mode := range []string{"standalone", "paired"} {
-		cases := []string{"lookup", "correct", "forget", "invalid", "fallon", "withdraw", "unpublished", "mixed-success", "mixed-split", "mixed-required", "mixed-cancel", "mixed-invalid", "mixed-oversize", "mixed-unknown", "mixed-missing"}
+		cases := []string{"lookup", "correct", "forget", "invalid", "fallon", "withdraw", "unpublished", "mixed-worker", "mixed-worker-required", "mixed-worker-cancel", "mixed-success", "mixed-split", "mixed-required", "mixed-cancel", "mixed-invalid", "mixed-oversize", "mixed-unknown", "mixed-missing"}
 		if mode == "paired" {
 			cases = append(cases, "limit-low", "limit-high", "slow", "prior-normal", "prior-withdraw", "prior-current", "prior-target")
 			cases = append(cases, "handoff", "partial", "mixed-early", "compare", "forget-during-setup", "mixed-read", "mixed-correct", "mixed-forget")
@@ -264,6 +264,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		reg.Limits.Hits = 2
 	}
 	prior := strings.HasPrefix(intent, "prior-")
+	worker := strings.HasPrefix(intent, "mixed-worker")
 	duringSplit := intent == "mixed-split" || intent == "mixed-required" || intent == "mixed-cancel"
 	invalidQuery := map[string]string{
 		"mixed-invalid":  `{"query":"Indigo","intent":"bad"}`,
@@ -311,6 +312,17 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				}
 			}
 		}
+		if worker {
+			cfg.observeMemoryResult = func(name, status string) {
+				if name == "memory_search" {
+					queued <- struct{}{}
+					select {
+					case <-release:
+					case <-t.Context().Done():
+					}
+				}
+			}
+		}
 		if intent == "unpublished" {
 			var pending atomic.Bool
 			cfg.observeMemoryResult = func(name, status string) {
@@ -341,7 +353,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			if intent == "partial" && line != "Partial results include A and B." {
 				t.Error("unqualified comparison", line)
 			}
-			if (intent == "mixed-early" || duringSplit) && strings.Contains(line, "Indigo") {
+			if (intent == "mixed-early" || worker || duringSplit) && strings.Contains(line, "Indigo") {
 				t.Error("withdrawn announcement")
 			}
 			return speak(ctx, line, slow)
@@ -474,7 +486,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				return object{"action": "clear", "line": snap.Clearance}, nil
 			}
 			action := strings.TrimPrefix(intent, "mixed-")
-			if intent == "mixed-success" || duringSplit || prior || compare || action == "read" || action == "early" {
+			if worker || intent == "mixed-success" || duringSplit || prior || compare || action == "read" || action == "early" {
 				action = "lookup"
 			}
 			if intent == "unpublished" || intent == "withdraw" || intent == "handoff" {
@@ -615,7 +627,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			f.wsCommand("input_audio_buffer.append")
 		}
 		endInput(p.peer, op, request+1, id, len(pcm)/2)
-		if intent == "mixed-split" && id == 3 || intent == "slow" && id == 9 {
+		if (intent == "mixed-worker" || intent == "mixed-split") && id == 3 || intent == "slow" && id == 9 {
 			for prior := 1; prior < id; prior++ {
 				ackTrainingDelete(t, f, "pilot-"+strconv.Itoa(prior))
 			}
@@ -694,7 +706,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		play()
 		return
 	}
-	if duringSplit || intent == "mixed-read" || intent == "mixed-early" {
+	if worker || duringSplit || intent == "mixed-read" || intent == "mixed-early" {
 		select {
 		case <-queued:
 		case <-time.After(10 * time.Second):
@@ -709,9 +721,9 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			}
 			return
 		}
-		if duringSplit {
+		if duringSplit || worker {
 			sources := []*memory.Source{src}
-			if intent == "mixed-required" {
+			if intent == "mixed-required" || intent == "mixed-worker-required" {
 				sources = []*memory.Source{primary}
 			}
 			raw, _ := json.Marshal(object{"sources": sources})
@@ -723,7 +735,15 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			t.Fatal(result)
 		}
 		close(release)
-		if intent == "mixed-required" {
+		if intent == "mixed-worker-cancel" {
+			p.send(object{"type": activityRequest, "request_id": 120, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
+			p.untilWithout("activity_reply", object{"result": "ok"}, "output_audio")
+			if lessonCalls.Load() != 0 || assessments.Load() != 0 {
+				t.Fatal("cancelled answer submitted")
+			}
+			return
+		}
+		if intent == "mixed-required" || intent == "mixed-worker-required" {
 			p.untilWithout("activity_state", object{"selection": nil, "activity_revision": "2"}, "output_audio")
 			if lessonCalls.Load() != 0 || assessments.Load() != 0 {
 				t.Fatal("withdrawn lesson processed")
@@ -731,7 +751,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			return
 		}
 	}
-	if duringSplit || intent == "mixed-read" || intent == "mixed-early" || invalidQuery != "" || intent == "mixed-success" {
+	if worker || duringSplit || intent == "mixed-read" || intent == "mixed-early" || invalidQuery != "" || intent == "mixed-success" {
 		play()
 		if invalidQuery != "" || intent == "mixed-success" {
 			play()
@@ -916,10 +936,16 @@ func ackTrainingDelete(t *testing.T, f *realtimeFixture, id string) {
 }
 
 func TestTrainingProductReturnToGeneral(t *testing.T) {
-	for _, mode := range []string{"standalone", "paired", "missing-ack"} {
+	for _, mode := range []string{"standalone", "paired", "missing-ack", "prior-general", "prior-unchanged"} {
 		t.Run(mode, func(t *testing.T) {
 			src, _ := fallonSource(t)
+			prior := strings.HasPrefix(mode, "prior-")
 			reg := memoryFixture(t, src)
+			if prior {
+				primary, _ := changeRepositories(t)
+				saveGeneralNickname(t, primary)
+				reg = memoryFixture(t, src, primary)
+			}
 			f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
 				if mode == "standalone" {
 					return lessonFrontendListener{ln, t.Context()}
@@ -928,7 +954,15 @@ func TestTrainingProductReturnToGeneral(t *testing.T) {
 			}, nil, func(cfg *serviceConfig) {
 				cfg.fixtureMemory = reg
 				cfg.clientPolicy = true
-				cfg.activitySpeech = activityOwnerFixtureConfig().activitySpeech
+				speak := activityOwnerFixtureConfig().activitySpeech
+				cfg.activitySpeech = func(ctx context.Context, text string, slow bool) ([]byte, error) {
+					if mode == "prior-general" {
+						if result := saveMemory(ctx, admittedJob(t, reg, "withdraw-prior"), `{"action":"forget","original":"Call me Indigo","text":""}`); result["status"] != memory.Committed {
+							t.Error(result)
+						}
+					}
+					return speak(ctx, text, slow)
+				}
 				cfg.activityModel = func(_ context.Context, _ int, instructions, input string, _ object, _ func(string) bool) (object, error) {
 					if strings.Contains(instructions, separateTraining) {
 						return object{"answer": "brief", "request": "", "clarify": false, "coaching": false, "tool": "", "arguments": ""}, nil
@@ -959,6 +993,22 @@ func TestTrainingProductReturnToGeneral(t *testing.T) {
 				}
 				if id == 2 {
 					selectLesson("end", 1)
+					if mode == "prior-general" {
+						p.send(object{"type": "utterance_start", "request_id": 180, "operation_id": op, "utterance_id": 3, "interruption": object{"kind": "none"}})
+						p.until("reply", object{"request_id": float64(180), "reason": "operation_ended"})
+						f.commands = make(chan object, 32)
+						p.send(object{"type": "start", "request_id": 181})
+						op = p.until("reply", object{"request_id": float64(181), "result": "ok"})["operation_id"]
+						f.watch(f.peers)
+						restored := f.wsCommand("conversation.item.create")["item"].(object)
+						body, _ := json.Marshal(restored)
+						if restored["id"] != "rio-general-restore" || !strings.Contains(string(body), "First General") || strings.Contains(string(body), "Indigo") || strings.Contains(string(body), "brief") {
+							t.Fatal("wrong restored General context", string(body))
+						}
+					}
+				}
+				if id == 3 && prior {
+					break
 				}
 				if id == 3 {
 					selectLesson("start", 2)
@@ -987,7 +1037,7 @@ func TestTrainingProductReturnToGeneral(t *testing.T) {
 					}
 					return
 				}
-				if id == 2 {
+				if id == 2 && mode != "prior-general" {
 					ackTrainingDelete(t, f, "pilot-1")
 				}
 				if id%2 == 0 {
@@ -1003,7 +1053,10 @@ func TestTrainingProductReturnToGeneral(t *testing.T) {
 						t.Fatal("lost default General history")
 					}
 					key := "general-" + strconv.Itoa(id)
-					f.provider(responseCreated(key, response["metadata"].(object)["turn"].(string)))
+					if prior && id == 0 {
+						response = readGeneralNickname(t, f, response)
+					}
+					f.provider(object{"type": "response.created", "response": object{"id": key, "metadata": response["metadata"]}})
 					f.provider(responsePCM(key, testPCM(1440, 2)))
 					f.provider(responsePartDone(key))
 					f.provider(responseTerminal(key))
@@ -1017,4 +1070,19 @@ func TestTrainingProductReturnToGeneral(t *testing.T) {
 			}
 		})
 	}
+}
+
+func readGeneralNickname(t *testing.T, f *realtimeFixture, response object) object {
+	t.Helper()
+	for i, name := range []string{"memory_search", "memory_read"} {
+		raw := []string{`{"query":"Indigo","intent":"lookup"}`, `{"match":1}`}[i]
+		f.provider(object{"type": "response.created", "response": object{"id": name, "metadata": response["metadata"]}})
+		f.provider(object{"type": "response.done", "response": object{"id": name, "status": "completed", "output": []object{{"id": "item-" + name, "type": "function_call", "status": "completed", "call_id": "call-" + name, "name": name, "arguments": raw}}}})
+		result := f.wsCommand("conversation.item.create")["item"].(object)
+		if i == 1 && !strings.Contains(result["output"].(string), "Indigo") {
+			t.Fatal(result)
+		}
+		response = f.wsCommand("response.create")["response"].(object)
+	}
+	return response
 }

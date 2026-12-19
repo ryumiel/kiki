@@ -393,10 +393,9 @@ func (s *voiceService) reserveClientActivitySpeech(job *clientActivityJob, reque
 		g = s.newGeneration(job.local.request, s.nextToken)
 		// Local synthesis creates no item in the realtime provider.
 		g.outsideConversation = true
-		// Preserve the original request scope across separate speech reservations.
-		if job.memory != nil {
-			g.memoryContext = job.memory
-		}
+		// An isolated reply may have no lookup dependencies, even when
+		// the Realtime conversation retains an earlier General result.
+		g.memoryContext = job.memory
 	} else {
 		a.spokenTurn, a.spokenMedia = turn, media.id
 		g = s.reserveGeneration(s.nextToken, p)

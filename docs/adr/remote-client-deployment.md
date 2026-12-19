@@ -104,8 +104,8 @@ real-device loopback voice evidence in the
 26+ client implementation reuses that worker and protocol. The guide records
 scoped physical LAN and Bluetooth route-recovery results with their limits.
 The [remote-client spec](../specs/remote-client-voice-session.md) owns
-behavior and physical qualification, including Rio Training and explicit
-fresh-drill recovery. The [Activity/Capability decision](activity-capability-and-client-boundaries.md)
+behavior and physical qualification, including explicit voice reselection
+for a retained Rio lesson. The [Activity/Capability decision](activity-capability-and-client-boundaries.md)
 owns domain authorization and training truth; network connectivity grants no
 additional authority.
 

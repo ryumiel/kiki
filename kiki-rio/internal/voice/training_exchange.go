@@ -72,7 +72,7 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 
 func (x *trainingExchange) respond(s *voiceService) {
 	r := x.reply
-	if !s.currentRequest(r.generation) {
+	if !s.currentRequest(r.generation) || r.request.activityReply != r {
 		return
 	}
 	if x.answer == "" {
@@ -81,6 +81,15 @@ func (x *trainingExchange) respond(s *voiceService) {
 	}
 	r.request.activityReply = nil
 	if !s.respondTraining(r.generation, x.answer, x.coaching) && s.currentRequest(r.generation) {
+		// A lookup worker can finish during registry replacement. If the
+		// required input check failed before submission, keep only this
+		// admission until the existing lesson binding is confirmed.
+		if r.ctx.Err() == nil && r.guidance.Load().pending() {
+			r.request.activityReply = r
+			if !s.acceptActivityResult(r, func() { x.respond(s) }) {
+				return
+			}
+		}
 		s.failActivityReply(r)
 	}
 }

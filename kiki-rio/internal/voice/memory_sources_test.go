@@ -222,6 +222,7 @@ func memoryRealtime(t *testing.T, git bool) {
 	}
 	for i, name := range []string{"memory_search", "memory_read", "memory_list", "memory_list", "memory_list", "memory_list"} {
 		checkMemoryInstructions(t, response)
+		checkSearchIntent(t, response, false)
 		id := fmt.Sprintf("mem-%d", i)
 		args := "{}"
 		if i == 0 {
@@ -921,6 +922,27 @@ func TestMemoryWithdrawalBeforeProviderDispatch(t *testing.T) {
 			}
 		})
 	}
+}
+
+func checkSearchIntent(t *testing.T, response object, writableInitial bool) {
+	t.Helper()
+	instructions, _ := response["instructions"].(string)
+	for _, raw := range response["tools"].([]any) {
+		tool := raw.(object)
+		if tool["name"] != "memory_search" {
+			continue
+		}
+		params := tool["parameters"].(object)
+		_, offered := params["properties"].(object)["intent"]
+		required := slices.Contains(params["required"].([]any), any("intent"))
+		for _, text := range []string{instructions, tool["description"].(string)} {
+			if strings.Contains(text, "Never set intent for ordinary recall") || strings.Contains(text, "ordinary recall set intent to lookup") != writableInitial || offered != writableInitial || required != writableInitial {
+				t.Fatal("ordinary recall instructions and search schema disagree", writableInitial, tool)
+			}
+		}
+		return
+	}
+	t.Fatal("missing search offer")
 }
 
 func checkMemoryInstructions(t *testing.T, body object) {

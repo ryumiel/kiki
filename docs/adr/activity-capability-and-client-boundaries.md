@@ -136,7 +136,7 @@ The first standalone General delivery uses the smallest explicit configuration
 seam. The [General spec](../specs/general-voice-chat.md) owns
 selection, default, readiness, and lifecycle behavior. The
 [training spec](../specs/radio-training.md) owns the limited drill state lifetime
-and fresh-drill recovery behavior.
+and resumption after voice-device loss.
 
 ## Rationale
 
