@@ -78,36 +78,6 @@ impl SelectedAttachment {
     }
 }
 
-#[cfg(any(windows, target_os = "macos", target_os = "ios"))]
-pub(crate) fn requested_training_change(
-    owner: crate::client_state::TrainingOwner,
-    operation: &kiki_desktop_contracts::activity::Operation,
-) -> Option<(ClientActivityOperation, &str)> {
-    use kiki_desktop_contracts::activity::{Activity, Operation};
-    match operation {
-        Operation::Start {
-            activity: Activity::FlightTraining,
-            target: None,
-            activity_revision,
-        } if owner.ready => Some((
-            ClientActivityOperation::TrainingStart {
-                expected_revision: Some(activity_revision.clone()),
-            },
-            activity_revision,
-        )),
-        Operation::End {
-            activity: Activity::FlightTraining,
-            activity_revision,
-        } if owner.active => Some((
-            ClientActivityOperation::TrainingEnd {
-                expected_revision: Some(activity_revision.clone()),
-            },
-            activity_revision,
-        )),
-        _ => None,
-    }
-}
-
 impl ClientState {
     #[cfg(any(windows, target_os = "macos"))]
     pub(crate) async fn general_editor(
@@ -278,52 +248,6 @@ impl ClientState {
             .shared_conversation_id
             .ok_or_else(|| denied("Connect to a shared Rio conversation"))?;
         Ok((transport, epoch, conversation))
-    }
-
-    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
-    pub(crate) fn training_owner(&self) -> crate::client_state::TrainingOwner {
-        self.inner.training_owner()
-    }
-
-    #[cfg(any(windows, target_os = "macos", target_os = "ios"))]
-    async fn change_owned_training(
-        &self,
-        epoch: String,
-        conversation: String,
-        operation: ClientActivityOperation,
-        revision: &str,
-    ) -> Result<kiki_desktop_contracts::activity::Snapshot, DesktopCommandError> {
-        let snapshot = self.snapshot();
-        if !self.inner.owns_authorized_attachment(&epoch)
-            || snapshot.shared_conversation_id.as_deref() != Some(conversation.as_str())
-            || !snapshot
-                .shared_activity
-                .as_ref()
-                .is_some_and(|activity| activity.activity_revision.to_string() == revision)
-        {
-            return Err(denied("The displayed Rio activity changed"));
-        }
-        self.module_activity_for(epoch, conversation, operation)
-            .await?;
-        self.snapshot()
-            .shared_activity
-            .ok_or_else(|| denied("Rio did not confirm the Training activity"))
-    }
-
-    #[cfg(any(windows, target_os = "macos"))]
-    pub(crate) fn training_observer(
-        address: std::net::SocketAddr,
-        folder: PathBuf,
-    ) -> Result<(Self, tokio::sync::watch::Receiver<u64>), DesktopCommandError> {
-        let endpoint = Endpoint::TrainingObserver(address, folder);
-        let state = Self::with_inventory(endpoint.label(), vec![], vec![]);
-        state.inner.set_target(state.target_id(&endpoint));
-        let (notice, losses) = tokio::sync::watch::channel(0);
-        let transport =
-            ClientTransport::spawn_training_observer(endpoint, Arc::clone(&state.inner), notice)
-                .map_err(|_| denied("Cannot start the Integration Training client"))?;
-        *state.transport.lock() = Some(Arc::new(transport));
-        Ok((state, losses))
     }
 
     /// Submit a module operation on the currently attached native client.
@@ -1744,29 +1668,6 @@ pub async fn client_activity<R: tauri::Runtime>(
         if let Some(control) =
             window.try_state::<kiki_runtime::protected_rio_transport::ConversationRestart>()
         {
-            if let Some(owner) = window.try_state::<ClientState>() {
-                if let Some((change, revision)) =
-                    requested_training_change(owner.training_owner(), &operation)
-                {
-                    if !control.activity().is_some_and(
-                        |(display_epoch, display_conversation, view)| {
-                            display_epoch == epoch
-                                && display_conversation == conversation_id
-                                && view.activity_revision.to_string() == revision
-                        },
-                    ) {
-                        return Err(denied("The displayed Rio activity changed"));
-                    }
-                    return owner
-                        .change_owned_training(
-                            owner.inner.attachment_epoch(),
-                            conversation_id,
-                            change,
-                            revision,
-                        )
-                        .await;
-                }
-            }
             return control
                 .change_activity(&epoch, &conversation_id, operation)
                 .await
@@ -1779,13 +1680,6 @@ pub async fn client_activity<R: tauri::Runtime>(
         let Some(state) = window.try_state::<ClientState>() else {
             return Err(denied("Connect to a shared Rio conversation"));
         };
-        if let Some((change, revision)) =
-            requested_training_change(state.training_owner(), &operation)
-        {
-            return state
-                .change_owned_training(epoch, conversation_id, change, revision)
-                .await;
-        }
         let transport = state.transport.lock().clone();
         if let Some(transport) = transport {
             let (send, receive) = tokio::sync::oneshot::channel();

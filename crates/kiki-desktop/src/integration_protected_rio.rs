@@ -28,46 +28,41 @@ pub(super) const TRAINING_START: &str = "integration-start-client-training";
 pub(super) const TRAINING_END: &str = "integration-end-client-training";
 
 pub(super) fn training_from_menu(app: &tauri::AppHandle, start: bool) {
-    use crate::client::{ClientActivityOperation, ClientState};
+    use kiki_desktop_contracts::activity::{Activity, Operation};
     use tauri::Manager;
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let Some(client) = app.try_state::<ClientState>() else { return; };
-        let owner = client.training_owner();
-        let expected_revision = client.snapshot().shared_activity.as_ref()
-            .map(|view| view.activity_revision.to_string());
-        let (available, operation) = if start {
-            (owner.ready, ClientActivityOperation::TrainingStart { expected_revision: expected_revision.clone() })
-        } else {
-            (owner.active, ClientActivityOperation::TrainingEnd { expected_revision: expected_revision.clone() })
-        };
-        if !available || expected_revision.is_none() {
-            let message = "The connected Rio has no available client-owned Training activity".to_owned();
-            #[cfg(windows)]
-            super::integration_rio::restart_notice(&app, message).await;
-            #[cfg(target_os = "macos")]
-            super::frontend_rio::restart_notice(&app, message).await;
+        let Some(control) =
+            app.try_state::<kiki_runtime::protected_rio_transport::ConversationRestart>()
+        else {
             return;
-        }
-        let result = client.client_module_activity(operation).await;
+        };
+        let result = if let Some((epoch, conversation, view)) = control.activity() {
+            let activity_revision = view.activity_revision.to_string();
+            let activity = Activity::FlightTraining;
+            let operation = if start {
+                Operation::Start {
+                    activity,
+                    activity_revision,
+                    target: None,
+                }
+            } else {
+                Operation::End {
+                    activity,
+                    activity_revision,
+                }
+            };
+            control
+                .change_activity(&epoch, &conversation, operation)
+                .await
+        } else {
+            Err(io::Error::other("Connect to a shared Rio conversation"))
+        };
         if let Err(error) = result {
             #[cfg(windows)]
             super::integration_rio::restart_notice(&app, error.to_string()).await;
             #[cfg(target_os = "macos")]
             super::frontend_rio::restart_notice(&app, error.to_string()).await;
-        }
-    });
-}
-
-pub(super) fn observe_training_loss(app: &tauri::AppHandle, mut losses: tokio::sync::watch::Receiver<u64>) {
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        while losses.changed().await.is_ok() {
-            let message = "Training became unavailable. Start a new drill from the Integration menu.".to_owned();
-            #[cfg(windows)]
-            super::integration_rio::restart_notice(&app, message).await;
-            #[cfg(target_os = "macos")]
-            super::frontend_rio::restart_notice(&app, message).await;
         }
     });
 }
@@ -176,8 +171,7 @@ pub(super) fn profile_connector(
                     .await
                     .map_err(|error| ProtectedRioConnectError::Transport(io::Error::other(error)))?
                     .map_err(connect_error)?;
-            IntegrationRioTls::paired(authenticated)
-                .map_err(ProtectedRioConnectError::Transport)
+            IntegrationRioTls::paired(authenticated).map_err(ProtectedRioConnectError::Transport)
         })
     })
 }
@@ -203,9 +197,7 @@ pub(super) struct IntegrationRioTls {
 }
 
 impl IntegrationRioTls {
-    pub(super) fn paired(
-        authenticated: AuthenticatedStream,
-    ) -> io::Result<ProtectedRioStream> {
+    pub(super) fn paired(authenticated: AuthenticatedStream) -> io::Result<ProtectedRioStream> {
         Ok(Box::new(Self::from_authenticated(authenticated)?))
     }
 

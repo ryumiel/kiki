@@ -441,7 +441,7 @@ func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 			return
 		}
 	}
-	if t.scope.activity != "" {
+	if t.scope.activity != "" && g.training == nil {
 		s.operation.memoryItems = append(s.operation.memoryItems, call.ItemID)
 	}
 	args := call.Arguments
@@ -568,6 +568,11 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 			return
 		}
 		s.lose()
+		return
+	}
+	if x := g.training; x != nil {
+		g.memoryContext = t.scope
+		x.memoryResult(s, e)
 		return
 	}
 	seq := uint8(t.calls + 1)

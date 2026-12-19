@@ -57,12 +57,14 @@ func (s *voiceService) acceptActivityResult(r *activityReply, resume func()) boo
 // An in-process Activity consumes the same model, synthesis and measured
 // playback events as a driven owner. Only the service loop calls the callbacks.
 type activityReply struct {
-	ctx        context.Context
-	guidance   *activityInstructions
-	request    *voiceRequest // advisory work has no public output
-	generation *generation
-	model      func(object) (string, string, bool)
-	playback   func(bool)
+	ctx           context.Context
+	guidance      *activityInstructions
+	request       *voiceRequest // advisory work has no public output
+	generation    *generation
+	model         func(object) (string, string, bool)
+	continueModel func(object)
+	afterPlayback func()
+	playback      func(bool)
 }
 
 func (r *activityReply) admitted() bool {
@@ -163,6 +165,11 @@ func (s *voiceService) finishActivityReply(job clientActivityJob) {
 		}
 		if r.request == nil {
 			r.model(job.result)
+			return
+		}
+		if next := r.continueModel; next != nil {
+			r.continueModel = nil
+			next(job.result)
 			return
 		}
 		text, role, ok := r.model(job.result)

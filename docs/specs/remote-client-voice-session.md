@@ -52,12 +52,9 @@ credential ownership and rejection of invalid or stale inputs. Do not add
 seamless device handoff, multi-user hosting, or background/lock-screen operation
 unless the bounded iOS design identifies it as necessary for initial use.
 
-On the protected path, the [native Training owner](../adr/standalone-training-state-ownership.md)
-holds the active scene, expected response and drill progress. A voice-only
-attachment carries media and playback receipts without replicating the scene.
-A media handoff can preserve the drill while its owner remains attached.
-Owner loss requires fresh selection and Start. Do not replay pending speech
-or restore progress from a previous owner.
+The [Rio Training Activity](../adr/standalone-training-state-ownership.md)
+retains the lesson across media handoff. Clients send playback receipts.
+After voice loss select a device and request a repeat. End discards progress.
 
 ## Qualification boundaries
 
@@ -120,7 +117,7 @@ network connections.
 
 Acceptance examples must cover connection, Start/PTT/playback, interruption,
 End, unavailable Host, version mismatch, and disconnect followed by explicit
-recovery. Include a Training drill and fresh-drill recovery after owner loss. Define
+recovery. Include a Training drill and resumption after voice loss. Define
 what requires Mac protocol conformance, Mac voice verification, simulator tests,
 and physical Mac/iOS qualification as defined above.
 The retained v2 TCP transport is plaintext. Use protected v3 for paired

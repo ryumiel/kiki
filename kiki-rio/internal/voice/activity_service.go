@@ -135,42 +135,52 @@ func (s *voiceService) applyActivity(p *voiceAttachment, request object) string 
 		if selection.ID != "" {
 			return "already_selected"
 		}
-		var binding activityCoreBinding
-		if id != LegacyTrainingActivity {
-			var result activityStartResult
-			binding, result = s.resolveActivityCore(p, request)
+		if id == LegacyTrainingActivity {
+			if s.config.mode != "general" || !s.supportsClientActivityOwner() || s.memory == nil {
+				return "unavailable"
+			}
+			lesson, err := s.startFallon(s.ctx)
+			if err != nil {
+				return "unavailable"
+			}
+			if !selection.Start(id, activityCoreBinding{}) || !s.beginFallonActivity() {
+				*selection = before
+				s.closeLesson(lesson, errInstructionRead)
+				s.lessonMaterials = nil
+				return "unavailable"
+			}
+		} else {
+			binding, result := s.resolveActivityCore(p, request)
 			if result != activityStarted {
 				return activityStartStatus(result)
 			}
-		} else {
-			return "unavailable"
-		}
-		var selected *voiceAttachment
-		for peer := range s.peers {
-			if relay := peer.coreRelay; relay != nil && relay.binding == binding && peer.corePublicationReady() {
-				selected = peer
-				break
+			var selected *voiceAttachment
+			for peer := range s.peers {
+				if relay := peer.coreRelay; relay != nil && relay.binding == binding && peer.corePublicationReady() {
+					selected = peer
+					break
+				}
 			}
-		}
-		if selected == nil {
-			return "unavailable"
-		}
-		relay := selected.coreRelay
+			if selected == nil {
+				return "unavailable"
+			}
+			relay := selected.coreRelay
 
-		set, err := loadInstructions(s.memory, s.ctx, id, relay.definition.refs)
-		if err != nil {
-			log.Printf("cannot start %s: %v", id, err)
-			return "unavailable"
+			set, err := loadInstructions(s.memory, s.ctx, id, relay.definition.refs)
+			if err != nil {
+				log.Printf("cannot start %s: %v", id, err)
+				return "unavailable"
+			}
+			if !selected.corePublicationReady() || !set.valid() {
+				set.retire()
+				return "unavailable"
+			}
+			if !selection.Start(id, binding) {
+				set.retire()
+				return "already_selected"
+			}
+			s.replaceInstructions(set)
 		}
-		if !selected.corePublicationReady() || !set.valid() {
-			set.retire()
-			return "unavailable"
-		}
-		if !selection.Start(id, binding) {
-			set.retire()
-			return "already_selected"
-		}
-		s.replaceInstructions(set)
 	}
 	s.activities.unavailableClient = ""
 	s.activitySelectionChanged()
@@ -240,7 +250,9 @@ func activityStartStatus(r activityStartResult) string {
 }
 
 func (s *voiceService) activitySelectionChanged() {
-	s.endFallonActivity()
+	if s.activities.selection.ID != LegacyTrainingActivity {
+		s.endFallonActivity()
+	}
 	s.requestScopeChanged()
 	if s.guidance != nil && s.guidance.activity != s.activities.selection.ID {
 		s.replaceInstructions(nil)
@@ -361,7 +373,7 @@ func (s *voiceService) activityView() object {
 		if selection.HasCore() {
 			selected = object{"activity": selection.ID, "core_ref": selection.Core.logicalID,
 				"availability": activityAvailability(coreAvailability(selection, candidates))}
-		} else if a := s.activities.client; selection.ID == LegacyTrainingActivity && a != nil && a.definition.driven && a.incarnation != "" {
+		} else if selection.ID == LegacyTrainingActivity && s.activities.client == nil {
 			selected = object{"activity": selection.ID}
 		}
 	}

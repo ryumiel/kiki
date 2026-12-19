@@ -449,6 +449,7 @@ type generation struct {
 	spatialOperation       string
 	generalExchange        uint64
 	memory                 *memoryTurn
+	training               *trainingExchange
 	memoryContext          *memoryScope
 	base                   *baseDefinition
 	cancelActivitySpeech   context.CancelFunc
@@ -1283,7 +1284,7 @@ func (s *voiceService) attach(conn net.Conn) bool {
 			s.programReadBackDrained(p)
 			s.resumeToolAfterAudio(p)
 		},
-		afterDrain:    s.refreshSavedProgramIfChanged,
+		afterDrain:    func() { s.refreshSavedProgramIfChanged(); s.resumeActivityOutput(p) },
 		validateDrain: func(n int) bool { return p.delivery.validDrain(n) },
 		deferDrain:    func() bool { return p.delivery.deferDrain() },
 		revoke:        func(ending bool) error { return s.revoke(p, ending) },
@@ -1937,7 +1938,7 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		return p.replyAndStatus(c, "not_ready", "activity_owner_required")
 	}
 	if required := s.config.requiredActivity; required != "" &&
-		(!p.shared || activityOwner == nil || activityOwner.definition.id != required) {
+		(!p.shared || !(required == LegacyTrainingActivity && s.trainingActive()) && (activityOwner == nil || activityOwner.definition.id != required)) {
 		return p.replyAndStatus(c, "not_ready", "activity_owner_required")
 	}
 	if p.shared && (s.config.mode == "general" || s.config.mode == "dcs") {
@@ -2326,7 +2327,14 @@ func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
 	if base == nil {
 		g.clientTurn = s.clientActivityTurn(p)
 	}
-	if g.clientTurn != nil {
+	if s.trainingActive() {
+		if err := p.reply(c, "ok", "response_completed"); err != nil {
+			return err
+		}
+		g.reply = nil
+		g.memory = s.admitMemory(&inputLease{utterance: int(g.token)})
+		s.routeTraining(g, s.config.activityFixtureTranscript(pcm))
+	} else if g.clientTurn != nil {
 		s.submitDeterministicActivity(op, g, pcm)
 	} else {
 		s.submitDeterministicReply(op, g, pcm)
@@ -2472,7 +2480,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 
 func (s *voiceService) requiresActivityCaptureEvidence() bool {
 	a := s.activities.client
-	return a != nil && a.definition.driven && a.incarnation != ""
+	return s.trainingActive() || a != nil && a.definition.driven && a.incarnation != ""
 }
 
 func (s *voiceService) stageInput(pcm []byte) {
@@ -3154,7 +3162,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		s.generation != g || g.retired || s.pilot != pilot || g.createDispatch == nil {
 		return
 	}
-	if g.clientTurn != nil && g.clientTurn.activity.definition.driven {
+	if s.trainingActive() || g.clientTurn != nil && g.clientTurn.activity.definition.driven {
 		return // The owner handles the committed turn after the final transcript.
 	}
 	if in.programReply != nil {
@@ -3394,6 +3402,10 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	}
 	if g := s.generation; g != nil && g.program.pending() {
 		s.settleSavedProgramProposal(g)
+		return
+	}
+	if s.trainingActive() {
+		s.routeTraining(s.generation, f.text)
 		return
 	}
 	if s.ownerTurnFinal(s.generation, f.text) {

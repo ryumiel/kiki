@@ -8,7 +8,6 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/training"
 )
 
-// Staged for Rio-owned lessons. The driven client keeps its own input path.
 // One router lives with one lesson on the service event loop.
 type trainingRouter struct {
 	job    *training.Job
@@ -67,7 +66,7 @@ func separateExcerpts(final, answer, request string) bool {
 
 // Resolve once, even for clarification and Memory-only requests. Subsequent
 // tool results and follow-up reads belong to the ordinary Memory lifecycle.
-func (s *voiceService) resolveTraining(t *trainingTurn, split trainingSplit, assess func(training.Attempt)) (clarify bool) {
+func (s *voiceService) resolveTraining(t *trainingTurn, split trainingSplit, accept func(string)) (clarify bool) {
 	g := t.generation
 	if !s.liveTraining(g) || t.router.last != g.token {
 		return false
@@ -90,15 +89,7 @@ func (s *voiceService) resolveTraining(t *trainingTurn, split trainingSplit, ass
 		}
 	}
 	if answer != "" {
-		r := t.router
-		response, fresh := r.job.Input(training.Request{Lesson: r.lesson, Turn: g.token, ID: g.token}, answer)
-		if !fresh {
-			return false
-		}
-		// A resumed clearance can refer to an earlier attempt.
-		if a, ok := r.job.Review(r.lesson); ok && a.Response == response {
-			assess(a)
-		}
+		accept(answer)
 	}
 	if split.call != nil {
 		// Keep the common preamble drain, cancellation and worker ownership.

@@ -240,16 +240,14 @@ target/macos-training/kiki-rio -provider openai -pairing-profile training -liste
 
 Issue `kiki-rio pair-code` from a second terminal and enroll a
 [Training-capable Frontend](#protected-deterministic-rio). Select Flight
-Training in that client and start the drill. The native client owns the scene
-and Rio owns provider and playback lifetimes. Ask for the briefing after
-voice Start. Private assessment runs separately from the public response.
-End, required service loss, or owner detach retires the drill. Reconnection
-requires a new Training Start.
+Training after configuring the [local materials](#local-fallon-materials).
+Start voice and ask for the briefing. Rio keeps the scene across device
+changes. Select voice again after all devices disconnect and request a
+repeat. End the Activity to release the lesson. A temporary speech failure
+allows retry at the same stage.
 
-The Training-enabled executable checks the private credential source when
-starting the protected service. Native Frontend owns the drill and can select
-it after pairing. Voice requires the configured provider and platform role
-synthesis.
+The executable checks the private credential source at startup. Voice
+requires the configured provider and platform role synthesis.
 
 The [v3 protocol](../docs/ipc/rio-voice-v3.md#training) describes playback and
 interruption. Synthetic tests establish transport behavior, not live semantic,
@@ -314,17 +312,27 @@ disabled or revoked, restore access and start a new lesson.
 
 From `kiki-rio/`, run `go test -count=1 ./internal/voice -run '^TestTrainingMaterials$'`
 for the [synthetic lesson checks](../docs/specs/radio-training.md#rt-01--self-contained-lesson).
-The native drill above still uses its existing inputs until
-[product cutover](../docs/specs/radio-training-transition.md#product-cutover-for-12-e).
+Run `go test -count=1 ./internal/voice -run '^TestTrainingProduct$'`
+for both attachment paths with a local Git source and simulated provider.
 
 ### Measure reply PCM arrival
 
-Qualify the current standalone listener with the protected native owner.
+Qualify the current standalone listener with a protected Frontend.
 Measure from the admitted `utterance_end` write to the first associated reply
 PCM on the client clock. Record the candidate, cases and observations.
 Measure device handoff and audible playback separately. The desktop RT-06 cohort
 is for formal qualification or regression investigation. See
 [Radio Training](../docs/specs/radio-training.md#rt-06--desktop-radio-response-latency).
+
+On macOS, the ignored [live desktop driver](../crates/kiki-desktop/src/client_transport_live_training_driver.rs)
+uses an enrolled Frontend profile directory in `KIKI_NATIVE_ENDPOINT` and
+`tls+v3://IP:PORT` in `KIKI_RIO_CLIENT_ENDPOINT`. Select a real output in
+`KIKI_TEST_OUTPUT_ID` and a directory of prepared mono PCM16LE inputs in
+`KIKI_TEST_PCM_ROOT`. Use the `training-start` command before voice `start`,
+then send `turn` commands with a case ID and absolute PCM path. Record
+`wire_first_pcm_ms` from the final utterance write and `handoff_ms` from
+release to the first non-silent output callback. Record `first_pcm_ms` as
+the separate release-to-PCM interval. End the activity with `training-end`.
 
 The legacy standalone measurement fixture still checks protocol correlation
 against a synthetic peer:
@@ -632,12 +640,12 @@ cargo test --locked -p kiki-runtime --no-default-features --features audio-hardw
 go -C kiki-rio test -mod=readonly -count=1 -v ./internal/voice -run '^TestIntegration(ConditionNotice|TimerNotice|FlightNotePagination)NativeReplay$'
 ```
 
-For the Training owner check, use a Training-enabled product and set
+For the Training selection check, use a Training-enabled product and set
 `KIKI_TEST_CLIENT_ACTIVITY_FRONTEND` to the desktop test executable. Set
 `KIKI_TEST_RIO_TRAINING_AUTH` to an absolute, private synthetic credential file
 containing exactly `{"tokens":{"access_token":"kiki-inert-qualification"}}`.
 Run the protected pairing test with no base-definition fixture selected. The
-Training case checks selection, owner disconnect, and fresh owner admission
+Training case checks selection, client disconnect, and End after reconnect
 without a model call or media device.
 
 ### Verify with the native Core fixture

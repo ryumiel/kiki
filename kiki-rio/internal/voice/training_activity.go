@@ -90,7 +90,6 @@ func trainingFinding(stage training.Stage, result object) string {
 }
 
 // Called only with an already separated answer or a request for coaching.
-// Product input routing stays on the native owner until the joint cutover.
 func (s *voiceService) respondTraining(g *generation, answer string, coaching bool) bool {
 	l := s.lessonMaterials
 	if l == nil || l.router == nil || !s.liveTraining(g) || !s.currentRequest(g) || s.activeRequest.activityReply != nil ||
@@ -100,7 +99,7 @@ func (s *voiceService) respondTraining(g *generation, answer string, coaching bo
 	router := l.router
 	j := router.job
 	stage, ok := j.Scene(router.lesson)
-	if !ok || g.token <= router.last || stage == training.Complete && !coaching {
+	if !ok || g.token < router.last || g.token == router.last && g.training == nil || stage == training.Complete && !coaching {
 		return false
 	}
 	role := "director"
@@ -117,6 +116,9 @@ func (s *voiceService) respondTraining(g *generation, answer string, coaching bo
 	router.last = g.token
 	reply := &activityReply{ctx: l.ctx, guidance: &l.guidance, generation: g, request: s.activeRequest}
 	s.activeRequest.activityReply = reply
+	if x := g.training; x != nil && x.announcement != "" {
+		reply.afterPlayback = func() { s.speakActivityReply(reply, x.announcement, "instructor") }
+	}
 	data := object{"stage": trainingStages[stage], "input": answer}
 	line := object{"type": "string", "minLength": 1, "maxLength": 1600}
 	if coaching {
@@ -164,6 +166,9 @@ func (s *voiceService) respondTraining(g *generation, answer string, coaching bo
 		action, _ := result["action"].(string)
 		text, _ := result["line"].(string)
 		d := training.Decision{Action: actions[action], Line: text}
+		if d.Action == training.Clarify {
+			speaker = "tower"
+		}
 		return text, speaker, len(result) == 2 && j.Final(r, d)
 	}
 	instruction := "Direct this stage only. Clarify an incomplete answer. For a correct initial call clear with the exact Tower clearance. For a correct readback finish with the exact Coach line."

@@ -165,9 +165,8 @@ original instance prevents a replacement Core from inheriting earlier actions.
 One Rio-authoritative activity selection keeps the clients in agreement. The
 standalone General delivery can establish its boundary with process-scoped
 selection before shared conversations add live transitions.
-Keeping drill state in the native Training owner ties progression to the
-client that observes playback. Rio coordinates task execution and delivery.
-A new owner starts a fresh drill so delayed results cannot advance a new scene.
+Rio retains drill state across voice handoff. Its Training Activity correlates
+final instructions with measured playback before changing the scene.
 
 A common result lets the caller use the same evidence rules while avoiding
 a round trip for a qualified observation. Matching a name or finding one
@@ -198,7 +197,7 @@ field cannot establish either authority or coverage of a composite read.
 - Configure client and Host Activity independently: permits misleading mode and
   readiness presentation.
 - Treat arbitrary dialogue or client progress as training state: bypasses the
-  native owner’s lifecycle and structured decision boundary.
+  Rio lesson’s lifecycle and structured decision boundary.
 - Make deterministic matching authoritative for semantic grading: limits natural
   coaching and acceptance of equivalent wording to the checker's patterns.
 

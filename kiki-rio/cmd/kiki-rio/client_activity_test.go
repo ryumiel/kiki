@@ -315,14 +315,18 @@ func runNativeConversationJourney(t *testing.T, frontend string, invitation life
 		t.Log("built Rio and Rust Frontend exercised empty definition, protected registration, capture across replacement, playback, and retirement")
 		return ""
 	}
-	var incarnation string
+	var activityRevision string
 	if trainingProfile != "" {
-		result := request("workspace training-start", "workspace")["result"].(map[string]any)
-		incarnation, _ = result["incarnation"].(string)
-		if incarnation == "" {
-			t.Fatal("native Training Start omitted its incarnation")
+		op := "training-start"
+		if invitation.Code == "" {
+			op = "training-end"
 		}
-		t.Log("authenticated native Training owner admitted a drill")
+		result := request("workspace "+op, "workspace")["result"].(map[string]any)
+		state := result["snapshot"].(map[string]any)
+		activityRevision, _ = state["activity_revision"].(string)
+		if activityRevision == "" || (state["selection"] != nil) != (op == "training-start") {
+			t.Fatal("unexpected Training selection", state)
+		}
 	}
 	activities := []string{"workspace-native-a", "workspace-native-b"}
 	if trainingProfile != "" {
@@ -368,7 +372,7 @@ func runNativeConversationJourney(t *testing.T, frontend string, invitation life
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("Native Frontend fixture exit: %v", err)
 	}
-	return incarnation
+	return activityRevision
 }
 
 func activityInputWAV() []byte {

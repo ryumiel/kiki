@@ -42,7 +42,7 @@ current registry so that `git log --follow` can recover prior history (AFDS §8.
 | [realtime-provider-transport.md](realtime-provider-transport.md) | Rio-owned direct WebSocket for the first OpenAI adapter; native WebRTC remains evidence-driven. |
 | [remote-client-deployment.md](remote-client-deployment.md) | iOS remains client-only on a user-managed LAN, independently of remote capability transport, with one supported remote protocol version. |
 | [rio-protected-pairing.md](rio-protected-pairing.md) | Establish Rio identity from a host-issued invitation and preserve installation authorization across restarts. |
-| [standalone-training-state-ownership.md](standalone-training-state-ownership.md) | Keep the paired Training scene on one native authoring attachment and require a fresh drill after owner loss. |
+| [standalone-training-state-ownership.md](standalone-training-state-ownership.md) | Keep Training in the Rio job across device changes and discard progress on End. |
 | [vr-overlay-shared-memory-protocol.md](vr-overlay-shared-memory-protocol.md) | Replace the VR overlay SPSC SHM transport with a coherent multi-reader frame publication protocol for OpenXR and preview. |
 | [wire-format-naming-convention.md](wire-format-naming-convention.md) | Unify wire-format field naming to `snake_case` (Rust serde default). |
 | [workspace-logging-convention.md](workspace-logging-convention.md) | Establish `log` as the workspace logging facade with `tracing` forwarding policy and documented exemptions. |

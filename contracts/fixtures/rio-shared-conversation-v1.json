@@ -1603,7 +1603,7 @@
         "type": "client_activity_request",
         "request_id": 39,
         "conversation_id": "00000000000000000000000000000001",
-        "activity_id": "flight_training",
+        "activity_id": "synthetic_drill",
         "definition_revision": "747261696e696e670000000000000001",
         "op": "register",
         "publication_id": "00000000000000000000000000000002",
@@ -1620,7 +1620,7 @@
         "type": "client_activity_request",
         "request_id": 40,
         "conversation_id": "00000000000000000000000000000001",
-        "activity_id": "flight_training",
+        "activity_id": "synthetic_drill",
         "definition_revision": "747261696e696e670000000000000001",
         "incarnation": "00000000000000000000000000000003",
         "operation_id": "00000000000000000000000000000004",
@@ -1644,7 +1644,7 @@
         "type": "client_activity_request",
         "request_id": 40,
         "conversation_id": "00000000000000000000000000000001",
-        "activity_id": "flight_training",
+        "activity_id": "synthetic_drill",
         "definition_revision": "747261696e696e670000000000000001",
         "incarnation": "00000000000000000000000000000003",
         "operation_id": "00000000000000000000000000000004",
@@ -1667,7 +1667,7 @@
         "type": "client_activity_request",
         "request_id": 41,
         "conversation_id": "00000000000000000000000000000001",
-        "activity_id": "flight_training",
+        "activity_id": "synthetic_drill",
         "definition_revision": "747261696e696e670000000000000001",
         "incarnation": "00000000000000000000000000000003",
         "operation_id": "00000000000000000000000000000004",
@@ -1686,7 +1686,7 @@
         "type": "client_activity_request",
         "request_id": 41,
         "conversation_id": "00000000000000000000000000000001",
-        "activity_id": "flight_training",
+        "activity_id": "synthetic_drill",
         "definition_revision": "747261696e696e670000000000000001",
         "incarnation": "00000000000000000000000000000003",
         "operation_id": "00000000000000000000000000000004",
@@ -1809,7 +1809,7 @@
         "activity_revision": "5",
         "state_revision": "5",
         "selection": null,
-        "unavailable_client_activity": "flight_training",
+        "unavailable_client_activity": "synthetic_drill",
         "cores": []
       }
     },
@@ -2507,6 +2507,32 @@
       }
     },
     {
+      "id": "rio_training_start",
+      "direction": "client",
+      "valid": true,
+      "message": {
+        "type": "activity_request",
+        "request_id": 20,
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "op": "start",
+        "activity": "flight_training",
+        "activity_revision": "0"
+      }
+    },
+    {
+      "id": "rio_training_selected",
+      "direction": "server",
+      "valid": true,
+      "message": {
+        "type": "activity_state",
+        "conversation_id": "0123456789abcdef0123456789abcdef",
+        "activity_revision": "1",
+        "state_revision": "1",
+        "selection": { "activity": "flight_training" },
+        "cores": []
+      }
+    },
+    {
       "id": "activity_start",
       "direction": "client",
       "valid": true,
@@ -2627,7 +2653,7 @@
         "request_id": 21,
         "capabilities": [],
         "activity_definition": {
-          "activity_id": "flight_training",
+          "activity_id": "synthetic_drill",
           "definition_revision": "00000000000000000000000000000001",
           "instructions": "Fixture guidance.",
           "execution_profile": "invalid"

@@ -35,7 +35,7 @@ On Windows, Integration and headless use the same [live feedback and VR worker](
 The iOS entry in `kiki-desktop` initializes only Rio client commands and shared
 presentation. The Rust worker connects to the Host over TCP. Native Swift owns
 iOS permissions and foreground audio. Rio manages provider sessions, and the
-protected native Training module owns the drill on its authoring attachment.
+Rio Training Activity owns the drill across device changes.
 Integration connects to Core and publishes scoped capabilities to Rio.
 When both peers negotiate the [World Model exchange](../ipc/rio-voice-v3.md#world-model-exchange),
 Integration verifies and forwards Core observations to Rio in snapshots and deltas.
@@ -245,7 +245,7 @@ The local lane handles the following tasks.
 
 **Conversation lane** (Rio) handles conversation turns, provider media and tool admission.
 Integration interprets simulator context and forwards eligible calls to Core.
-Core validates and executes them. The native Training owner advances its drill
+Core validates and executes them. The Rio Training Activity advances its drill
 from accepted results and playback receipts independently of Core.
 
 ## Persistent Runtime Orchestration
