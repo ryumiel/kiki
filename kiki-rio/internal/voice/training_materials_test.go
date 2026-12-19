@@ -709,6 +709,103 @@ func TestTrainingMaterials(t *testing.T) {
 		t.Fatal("old lesson active")
 	}
 	check(b, second, "common.md", "guidance.md", "instructor.md", "rubric.md", "RevisionBravo")
+	// Replace on the same service while A still owns the common voice
+	// lane. A rejected B must leave even a queued completion intact.
+	for _, phase := range []string{"speech", "pcm", "done", "invalid", "unchanged", "unrelated"} {
+		f := newLessonFixture(t)
+		f.memory = s.memory
+		clock := newInterruptionClock()
+		f.config.activityPlaybackNow = clock.now
+		p, op, old := f.current, f.operation, f.lessonMaterials
+		revision := f.activities.selection.Revision
+		if phase == "unrelated" {
+			f.nextToken++
+			gen := f.reserveGeneration(f.nextToken, p)
+			expectLoad()
+			if _, err := f.startFallon(ctx); err != nil || !f.currentRequest(gen) {
+				t.Fatal("unrelated request retired", err)
+			}
+			continue
+		}
+		f.turn("begin", object{"action": "brief", "line": "Start A."}, false)
+		switch phase {
+		case "speech":
+			f.event() // synthesis result has not reached the service loop
+		case "done":
+			f.audio()
+		default:
+			f.publishPCM()
+		}
+		oldID := p.output
+		if phase != "unchanged" {
+			if phase == "invalid" {
+				bad := card
+				bad.text = "No progression lines."
+				docs[material] = bad
+			}
+			expectLoad()
+			next, err := f.startFallon(ctx)
+			docs[material] = card
+			if phase == "invalid" {
+				if !errors.Is(err, errInstructionRead) || next != nil || f.lessonMaterials != old || old.ctx.Err() != nil {
+					t.Fatal("failed replacement disturbed A")
+				}
+			} else {
+				if err != nil || next.router == nil || next.snapshot.Revision != second || old.ctx.Err() == nil {
+					t.Fatal("failed to replace A", err)
+				}
+				f.router = next.router
+			}
+		}
+		if phase == "speech" {
+			f.event() // late A synthesis
+		}
+		conn := &memoryTranscriptConn{Conn: p.conn}
+		p.conn = conn
+		close(p.out)
+		if err := f.writeDelivery(p); err != nil {
+			t.Fatal(err)
+		}
+		p.out = make(chan deliveryItem, 16)
+		for len(f.events) > 0 {
+			f.event()
+		}
+		wire := conn.written.String()
+		if phase == "invalid" || phase == "unchanged" {
+			if !strings.Contains(wire, "output_done") || strings.Contains(wire, "output_abort") {
+				t.Fatal("lost A completion", phase, wire)
+			}
+			f.heard()
+			f.stage(training.InitialCall)
+			continue
+		}
+		wantAbort := 0
+		if oldID != 0 {
+			wantAbort = 1
+		}
+		if strings.Contains(wire, "output_done") || strings.Count(wire, "output_abort") != wantAbort {
+			t.Fatal("unexpected A retirement", phase, wire)
+		}
+		clock.nanos.Add(int64(61 * time.Second))
+		if f.operation != op || f.current != p || f.activities.selection.Revision != revision || f.activeRequest != nil ||
+			f.voiceSelectionBlock() != "" || op.activityPlaybackDeadline != nil || f.activityPlaybackTimedOut() {
+			t.Fatal("A blocked B", phase)
+		}
+		f.stage(training.Briefing)
+		g.Expect(root, 1, "commit\n", "cat-file", "-t", second)
+		f.turn("begin", object{"action": "brief", "line": "Start B."}, false)
+		f.audio()
+		id := p.output
+		if oldID != 0 && f.receipt(oldID, 2, "complete") == nil {
+			t.Fatal("late A receipt accepted")
+		}
+		f.stage(training.Briefing)
+		f.heard()
+		if f.receipt(id, 2, "complete") == nil {
+			t.Fatal("duplicate B receipt accepted")
+		}
+		f.stage(training.InitialCall)
+	}
 	delete(docs, rubric)
 	publish(strings.Repeat("c", 40))
 	expectLoad()

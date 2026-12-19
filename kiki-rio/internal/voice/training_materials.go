@@ -93,9 +93,12 @@ func (s *voiceService) startFallon(parent context.Context) (*trainingMaterials, 
 	if old := s.lessonMaterials; old != nil {
 		// Replacing an active lesson must commit the new Start before
 		// releasing the current attempt, review and pinned materials.
-		if old.router != nil && !s.bindFallonActivity(lesson) {
-			lesson.end(errInstructionRead)
-			return nil, errInstructionRead
+		if old.router != nil {
+			if !s.bindFallonActivity(lesson) {
+				lesson.end(errInstructionRead)
+				return nil, errInstructionRead
+			}
+			s.retireActivityReply(&old.guidance)
 		}
 		old.end(context.Canceled)
 	}

@@ -80,6 +80,25 @@ func (r *activityReply) settle(played bool) {
 	}
 }
 
+// A local replacement keeps the Activity revision and connection. Retire
+// only the outgoing reply, including playback after its generation ended.
+func (s *voiceService) retireActivityReply(previous *activityInstructions) {
+	r, p := s.activeRequest, s.current
+	if p == nil || !s.ownsAdmission(r, p) || r.activityReply == nil || r.activityReply.guidance != previous {
+		return
+	}
+	g := s.generation
+	if g != nil && !s.currentRequest(g) {
+		return
+	}
+	s.cancelRequest()
+	if g != nil {
+		s.rejectRetiredResponse(g, "media_not_ready")
+	} else if p.output != 0 && p.delivery != nil && p.delivery.owner == r.Request {
+		s.withdrawDCSOutput(p)
+	}
+}
+
 type activityPrompt struct {
 	instructions, input string
 	schema              object
