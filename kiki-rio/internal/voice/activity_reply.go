@@ -36,12 +36,22 @@ func (a *activityInstructions) rebind(set *instructionSet) {
 	}
 }
 
-func (r *activityReply) holdUntilRebound(resume func()) bool {
-	if r.ctx.Err() != nil || !r.guidance.current.Load().pending() {
+// Only the service loop settles a current result. Its caller checks the
+// admission or advisory lease before interpreting a failed binding check.
+func (s *voiceService) acceptActivityResult(r *activityReply, resume func()) bool {
+	if r.ctx.Err() != nil {
 		return false
 	}
-	r.guidance.held = append(r.guidance.held, resume)
-	return true
+	set := r.guidance.Load()
+	if set.valid() {
+		return true
+	}
+	if err := set.requiredFailure(r.ctx); err == errInstructionPermission {
+		r.guidance.held = append(r.guidance.held, resume)
+	} else if l := s.lessonMaterials; l != nil && &l.guidance == r.guidance {
+		s.withdrawLesson(l, err)
+	}
+	return false
 }
 
 // An in-process Activity consumes the same model, synthesis and measured
@@ -97,13 +107,11 @@ func (s *voiceService) activityModelRequest(r *activityReply, prompt activityPro
 func (s *voiceService) finishActivityReply(job clientActivityJob) {
 	r := job.local
 	delete(s.activities.localModels, job.modelLease)
-	if r.holdUntilRebound(func() { s.finishActivityReply(job) }) {
-		return
-	}
+	resume := func() { s.finishActivityReply(job) }
 	if lease := job.modelLease; lease != nil {
 		current := lease.owner.Live() && lease.owner.Conversation() == s.shared.ID() && lease.ctx.Err() == nil
-		lease.cancel()
-		if !current || !r.live() {
+		if !current || !r.admitted() || job.media.epoch.revoked.Load() {
+			lease.cancel()
 			if r.request == nil && r.ctx.Err() == nil {
 				r.model(nil)
 			} else if r.request != nil && s.currentRequest(r.generation) {
@@ -111,15 +119,20 @@ func (s *voiceService) finishActivityReply(job clientActivityJob) {
 			}
 			return
 		}
+		if r.request != nil && !s.currentRequest(r.generation) {
+			lease.cancel()
+			return
+		}
+		if !s.acceptActivityResult(r, resume) {
+			return
+		}
+		lease.cancel()
 		raw, err := json.Marshal(job.result)
-		if job.err != nil || err != nil || len(raw) > maxActivityResultBytes || job.media.epoch.revoked.Load() {
+		if job.err != nil || err != nil || len(raw) > maxActivityResultBytes {
 			job.result = nil
 		}
 		if r.request == nil {
 			r.model(job.result)
-			return
-		}
-		if !s.currentRequest(r.generation) {
 			return
 		}
 		text, role, ok := r.model(job.result)
@@ -137,7 +150,10 @@ func (s *voiceService) finishActivityReply(job clientActivityJob) {
 		s.loseReason(s.operation.activityPlaybackFailureReason())
 		return
 	}
-	if !r.live() || job.err != nil || !validClientActivityOutput(job) {
+	if !s.acceptActivityResult(r, resume) {
+		return
+	}
+	if job.err != nil || !validClientActivityOutput(job) {
 		s.failActivityReply(r)
 		return
 	}
@@ -171,8 +187,11 @@ func (s *voiceService) failActivityReply(r *activityReply) {
 // The transport has already consumed this receipt and stopped its timer.
 // Recheck the original admission before applying a deferred outcome.
 func (s *voiceService) settleActivityReply(r *activityReply) {
-	if r.holdUntilRebound(func() { s.settleActivityReply(r) }) {
+	if !s.ownsAdmission(r.request, r.request.origin) {
+		r.settle(false)
 		return
 	}
-	r.settle(r.live() && s.ownsAdmission(r.request, r.request.origin))
+	if s.acceptActivityResult(r, func() { s.settleActivityReply(r) }) {
+		r.settle(true)
+	}
 }

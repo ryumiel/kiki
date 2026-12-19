@@ -211,6 +211,10 @@ func (set *instructionSet) verifyRequired(ctx context.Context) error {
 	if set.verify(ctx) {
 		return nil
 	}
+	return set.requiredFailure(ctx)
+}
+
+func (set *instructionSet) requiredFailure(ctx context.Context) error {
 	if !set.retired.Load() && (set.pending() || ctx.Err() != nil) {
 		return errInstructionPermission
 	}

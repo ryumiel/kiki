@@ -426,6 +426,89 @@ func TestTrainingMaterials(t *testing.T) {
 		active.endFallonActivity()
 	}
 
+	// Observe checkout loss after dispatch, on the service loop. A stale
+	// result has no authority to end a lesson, even when the pin is gone.
+	for _, phase := range []string{"model", "speech", "played", "assessment", "canceled", "previous", "restored"} {
+		active := newLessonFixture(t)
+		active.endFallonActivity()
+		lesson := start()
+		active.memory, active.lessonMaterials = s.memory, lesson
+		if !active.beginFallonActivity() {
+			t.Fatal("cannot start", phase)
+		}
+		active.router = lesson.router
+		g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
+		if phase == "assessment" {
+			active.brief()
+			g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
+			active.turn("call", object{"action": "clear", "line": lesson.snapshot.Clearance}, false)
+			active.audio()
+			active.heard()
+			active.private <- object{"status": "correct", "item": "none"}
+		} else {
+			active.turn("begin", object{"action": "brief", "line": "Begin."}, false)
+		}
+		var result any
+		if phase == "played" {
+			active.audio()
+		} else {
+			if phase == "speech" {
+				active.event()
+			}
+			wait, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			result = awaitTestValue(t, wait, active.events)
+			cancel()
+		}
+		switch phase {
+		case "canceled":
+			active.cancelRequest()
+		case "previous":
+			active.applyActivity(nil, object{"op": "end", "activity": LegacyTrainingActivity})
+			lesson = start()
+			active.lessonMaterials = lesson
+			if !active.activities.selection.Start(LegacyTrainingActivity, activityCoreBinding{}) || !active.beginFallonActivity() {
+				t.Fatal("replacement lesson")
+			}
+			active.router = lesson.router
+		}
+		original := filepath.Join(t.TempDir(), "original")
+		if err := os.Rename(root, original); err != nil {
+			t.Fatal(err)
+		}
+		restore := func() {
+			t.Helper()
+			if err := os.Rename(original, root); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if phase == "restored" {
+			restore()
+		}
+		if phase == "played" {
+			active.heard()
+		} else {
+			(&Transport{voiceService: active.voiceService}).Dispatch(result)
+		}
+		if phase != "restored" {
+			restore()
+		}
+		switch phase {
+		case "canceled", "previous":
+			g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
+			active.brief()
+		case "restored":
+			active.audio()
+			active.heard()
+			active.stage(training.InitialCall)
+		default:
+			if !errors.Is(context.Cause(lesson.ctx), errInstructionRead) || active.activities.selection.ID != "" ||
+				active.lessonMaterials != nil || active.activeRequest != nil || active.current.output != 0 {
+				t.Fatal("observed source loss did not retire the lesson", phase)
+			}
+		}
+		active.endFallonActivity()
+	}
+
 	// The new branch has its own grants. Rebinding the old pin must fail.
 	lesson := start()
 	src.Branch = "second"
