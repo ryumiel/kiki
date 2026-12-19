@@ -223,9 +223,8 @@ func permitsVersion(r *memory.Registry, set *instructionSet) bool {
 }
 
 func (s *voiceService) applyInstructionDenials(r *memory.Registry) {
-	if lesson := s.lessonMaterials; lesson != nil && !permitsVersion(r, lesson.guidance) {
-		lesson.end(errInstructionPermission)
-		s.lessonMaterials = nil
+	if lesson := s.lessonMaterials; lesson != nil && !permitsVersion(r, lesson.guidance.Load()) {
+		s.withdrawLesson(lesson)
 	}
 	if !permitsVersion(r, s.guidance) {
 		s.withdrawInstructions()
@@ -239,11 +238,10 @@ func (s *voiceService) installMemoryRegistry(next *memory.Registry) {
 	previous := s.memory
 	s.memory = next
 	if lesson := s.lessonMaterials; lesson != nil {
-		if rebound := s.rebindInstructions(lesson.guidance); rebound != nil {
-			lesson.guidance = rebound
-		} else if next.IsCurrent() || !permitsVersion(next, lesson.guidance) {
-			lesson.end(errInstructionPermission)
-			s.lessonMaterials = nil
+		if rebound := s.rebindInstructions(lesson.guidance.Load()); rebound != nil {
+			lesson.guidance.rebind(rebound)
+		} else if next.IsCurrent() || !permitsVersion(next, lesson.guidance.Load()) {
+			s.withdrawLesson(lesson)
 		}
 	}
 	if s.memoryScope != nil && s.memoryScope.guidance != nil {

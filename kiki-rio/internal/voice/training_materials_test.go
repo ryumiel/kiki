@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
 	"github.com/ryumiel/kiki/kiki-rio/internal/sources"
+	"github.com/ryumiel/kiki/kiki-rio/internal/training"
 )
 
 func TestTrainingMaterials(t *testing.T) {
@@ -174,8 +176,84 @@ func TestTrainingMaterials(t *testing.T) {
 	if _, err := a.input("instructor"); err != nil {
 		t.Fatal("unchanged grants lost the lesson", err)
 	}
+	// Reload the actual registration while the common media and assessment
+	// callbacks still refer to the lesson admitted during remote discovery.
+	f := newLessonFixture(t)
+	oldService := s
+	s = f.voiceService
+	s.endFallonActivity()
+	s.memory, s.lessonMaterials = oldService.memory, a
+	f.router = a.router
+	clock := newInterruptionClock()
+	s.config.activityPlaybackNow = clock.now
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
+	f.brief()
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
+	f.turn("call", object{"action": "clear", "line": a.snapshot.Clearance}, false)
+	f.audio()
+	reload()
+	f.heard()
+	if stage, _ := a.router.job.Scene(a.router.lesson); stage != training.Readback || s.operation.activityPlaybackDeadline != nil {
+		t.Error("valid playback lost or deadline left active after rebind")
+	}
+	f.private <- object{"status": "correct", "item": "none"}
+	f.event()
+	if attempt, _ := a.router.job.Review(a.router.lesson); attempt.Assessment != "correct" || attempt.Attempt != 1 {
+		t.Error("assessment left pending after rebind")
+	}
+	clock.nanos.Add(int64(61 * time.Second))
+	if s.activityPlaybackTimedOut() {
+		t.Fatal("completed clearance can still time out")
+	}
+	// This time both outcomes arrive before the replacement is installed.
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
+	f.turn("readback", object{"action": "finish", "line": a.snapshot.Completion}, false)
+	f.audio()
+	for range 2 {
+		select {
+		case <-f.started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("missing evaluation")
+		}
+	}
+	replace()
+	f.heard()
+	f.private <- object{"status": "correct", "item": "none"}
+	f.event()
+	f.stage(training.Readback)
+	if attempt, _ := f.router.job.Review(f.router.lesson); attempt.Assessment != "" {
+		t.Fatal("released assessment during replacement")
+	}
+	reload()
+	f.stage(training.Complete)
+	if attempt, _ := f.router.job.Review(f.router.lesson); attempt.Attempt != 2 || attempt.Assessment != "correct" {
+		t.Fatal("lost deferred assessment")
+	}
+	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
+	f.turn("help", object{"line": "Try again."}, true)
+	f.publishPCM()
+	p := f.current
+	output := p.output
 	src.Disabled = true
 	reload()
+	if p.output != 0 || s.operation.activityPlaybackDeadline != nil {
+		t.Error("withdrawal left published output and timer active")
+	}
+	aborted := false
+	for len(p.out) > 0 {
+		item := <-p.out
+		if item.message["type"] == "output_abort" && item.message["output_id"] == output {
+			aborted = true
+		}
+	}
+	if !aborted {
+		t.Error("no abort after withdrawal")
+	}
+	if f.receipt(output, 2, "complete") == nil {
+		t.Error("accepted withdrawn receipt")
+	}
+	oldService.memory, oldService.lessonMaterials = s.memory, s.lessonMaterials
+	s = oldService
 	if !errors.Is(context.Cause(a.ctx), errInstructionPermission) {
 		t.Fatal("disabled source did not cancel pending work")
 	}

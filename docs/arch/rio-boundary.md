@@ -720,7 +720,7 @@ required instruction for the next turn.
 | A leaves while B has voice | Continue on B. Losing B retires its delivery and holds the lesson without a reconnect deadline. Selecting voice again allows an explicit repeat with a fresh reservation. |
 | End or required Instruction revocation | End the affected lesson even offline. Reject outstanding work and release lesson state. |
 | Conversation restart, job end or Rio restart | Discard the lesson. A new job starts empty. |
-| Required service failure or expired playback deadline | Fail the drill visibly. Recovery requires a fresh Start. |
+| Temporary model or speech failure, or playback timeout | Report the failure and keep the stage. Retry or repeat in the same Rio lesson. The client-driven product still requires a fresh Start. |
 
 The [remote guide](../ipc/remote-client.md#verification-and-qualification)
 records scoped Mac and iOS results. The iOS client uses native Swift media

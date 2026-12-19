@@ -49,7 +49,8 @@ func newLessonFixture(t *testing.T) *lessonFixture {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancelCause(s.ctx)
-	l := &trainingMaterials{ctx: ctx, cancel: cancel, guidance: &instructionSet{text: map[string]string{"evaluator": "RUBRIC_SECRET", "instructor": "COACH_GUIDE"}}, curriculum: "CURRICULUM", material: string(card), snapshot: fallonSnapshot("A", string(card))}
+	l := &trainingMaterials{ctx: ctx, cancel: cancel, curriculum: "CURRICULUM", material: string(card), snapshot: fallonSnapshot("A", string(card))}
+	l.guidance.Store(&instructionSet{text: map[string]string{"evaluator": "RUBRIC_SECRET", "instructor": "COACH_GUIDE"}})
 	s.lessonMaterials = l
 	if !s.beginFallonActivity() || s.beginFallonActivity() {
 		t.Fatal("start")
@@ -60,7 +61,7 @@ func newLessonFixture(t *testing.T) *lessonFixture {
 			t.Error("missing pinned lesson or unexpected preview")
 		}
 		if lane == 1 {
-			if !strings.Contains(instructions, "RUBRIC_SECRET") || strings.Contains(instructions, "COACH_GUIDE") {
+			if !strings.Contains(instructions, "RUBRIC_SECRET") && !strings.Contains(instructions, "Private attempt assessment") || strings.Contains(instructions, "COACH_GUIDE") {
 				t.Error("private context")
 			}
 			f.grades.Add(1)
@@ -120,6 +121,16 @@ func (f *lessonFixture) event() {
 
 func (f *lessonFixture) audio() {
 	f.t.Helper()
+	f.publishPCM()
+	p := f.current
+	if done := <-p.out; done.completed != p.delivery || !p.delivery.validFinal(p.outputSamples) {
+		f.t.Fatal("completion")
+	}
+	p.delivery.complete.Store(true)
+}
+
+func (f *lessonFixture) publishPCM() {
+	f.t.Helper()
 	for f.generation != nil {
 		f.event()
 	}
@@ -138,10 +149,7 @@ func (f *lessonFixture) audio() {
 	if err := writeAudio(c, item.epoch, item.pcm); err != nil || p.delivery.sent != 2 {
 		f.t.Fatal("write", err)
 	}
-	if done := <-p.out; done.completed != p.delivery || !p.delivery.validFinal(p.outputSamples) {
-		f.t.Fatal("completion")
-	}
-	p.delivery.complete.Store(true)
+
 }
 
 func (f *lessonFixture) receipt(output, n int, state string) error {
@@ -389,5 +397,34 @@ func TestRioTrainingPrivateReview(t *testing.T) {
 	}
 	if trainingFinding(training.InitialCall, object{"status": "needs_practice", "item": "heading"}) != "unavailable" || trainingFinding(training.InitialCall, object{"status": "needs_practice", "item": "holding_short"}) != "holding_short" {
 		t.Fatal("stage mismatch")
+	}
+}
+
+func TestRioTrainingUncertainty(t *testing.T) {
+	for _, tc := range []struct{ status, want string }{{"unclear", "not_evaluated"}, {"", "unavailable"}} {
+		t.Run(tc.want, func(t *testing.T) {
+			f := newLessonFixture(t)
+			f.brief()
+			f.turn("conflicting callsigns", object{"action": "clarify", "line": "Please repeat."}, false)
+			f.audio()
+			f.heard()
+			if tc.status == "" {
+				f.private <- nil
+			} else {
+				f.private <- object{"status": tc.status, "item": "none"}
+			}
+			f.event()
+			f.turn("review", object{"line": "Try again."}, true)
+			f.audio()
+			f.heard()
+			var review string
+			for len(f.publicInput) > 0 {
+				review = <-f.publicInput
+			}
+			if !strings.Contains(review, tc.want) {
+				t.Fatalf("expected %s in %s", tc.want, review)
+			}
+			f.stage(training.InitialCall)
+		})
 	}
 }

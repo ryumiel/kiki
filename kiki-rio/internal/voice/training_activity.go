@@ -63,6 +63,9 @@ func trainingFinding(stage training.Stage, result object) string {
 	}
 	status, _ := result["status"].(string)
 	item, _ := result["item"].(string)
+	if status == "unclear" && item == "none" {
+		return "not_evaluated"
+	}
 	if status == "correct" && item == "none" {
 		return "correct"
 	}
@@ -106,7 +109,7 @@ func (s *voiceService) respondTraining(g *generation, answer string, coaching bo
 		return false
 	}
 	router.last = g.token
-	reply := &activityReply{ctx: l.ctx, guidance: l.guidance, generation: g, request: s.activeRequest}
+	reply := &activityReply{ctx: l.ctx, guidance: &l.guidance, generation: g, request: s.activeRequest}
 	s.activeRequest.activityReply = reply
 	data := object{"stage": trainingStages[stage], "input": answer}
 	line := object{"type": "string", "minLength": 1, "maxLength": 1600}
@@ -123,7 +126,7 @@ func (s *voiceService) respondTraining(g *generation, answer string, coaching bo
 			text, _ := result["line"].(string)
 			return text, "instructor", len(result) == 1 && strings.TrimSpace(text) != "" && utf8.ValidString(text) && utf8.RuneCountInString(text) <= 1600
 		}
-		s.activityModelRequest(reply, trainingPrompt(in, "Explain the current scene or requested feedback. Report pending or unavailable feedback honestly.", data, object{"line": line}))
+		s.activityModelRequest(reply, trainingPrompt(in, "Explain the current scene or requested feedback. For not_evaluated explain that the attempt was unclear. Distinguish this from a pending or unavailable assessment.", data, object{"line": line}))
 		return true
 	}
 	r, fresh := j.Input(training.Request{Lesson: router.lesson, Turn: g.token, ID: g.token}, answer)
@@ -166,14 +169,14 @@ func (s *voiceService) respondTraining(g *generation, answer string, coaching bo
 	if r.Attempt != 0 {
 		// The same validated snapshot supplies both roles. Only the private
 		// request receives the rubric. No model prose crosses into review.
-		private := &activityReply{ctx: l.ctx, guidance: l.guidance, generation: g}
+		private := &activityReply{ctx: l.ctx, guidance: &l.guidance, generation: g}
 		private.model = func(result object) (string, string, bool) {
 			j.Assess(r, trainingFinding(r.Stage, result))
 			return "", "", false
 		}
-		evaluator := trainingInput{material: l.material, instructions: l.guidance.compose("evaluator", "")}
-		fields := object{"status": object{"type": "string", "enum": []string{"correct", "needs_practice"}}, "item": object{"type": "string", "enum": []string{"none", "callsign", "recipient", "holding_short", "runway", "readiness", "clearance", "heading", "frequency"}}}
-		s.activityModelRequest(private, trainingPrompt(evaluator, "Assess only this attempt. Use none only for a correct answer.", data, fields))
+		evaluator := trainingInput{material: l.material, instructions: l.guidance.Load().compose("evaluator", "")}
+		fields := object{"status": object{"type": "string", "enum": []string{"correct", "needs_practice", "unclear"}}, "item": object{"type": "string", "enum": []string{"none", "callsign", "recipient", "holding_short", "runway", "readiness", "clearance", "heading", "frequency"}}}
+		s.activityModelRequest(private, trainingPrompt(evaluator, "Assess only this attempt. For ambiguous or conflicting evidence return unclear without assigning learner error. Use none for correct or unclear.", data, fields))
 	}
 	return true
 }

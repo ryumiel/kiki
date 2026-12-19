@@ -492,7 +492,7 @@ func (s *voiceService) clientActivityDrained(p *voiceAttachment) {
 	}
 	o := d.activityOutput
 	if o.local != nil {
-		if !s.ownsAdmission(o.local.request, p) || !o.local.live() || d.activityInterrupted {
+		if !s.ownsAdmission(o.local.request, p) || d.activityInterrupted {
 			return
 		}
 	} else if !s.currentClientActivityJob(o.activity, o.media, o.turn, true) {
@@ -512,7 +512,7 @@ func (s *voiceService) clientActivityDrained(p *voiceAttachment) {
 	p.rememberEndedPlayback()
 	o.media.op.interrupt.rememberRetiredPlayback(p.output)
 	if o.local != nil {
-		o.local.settle(true)
+		s.settleActivityReply(o.local)
 		return
 	}
 	s.ownerFact(o.activity, object{

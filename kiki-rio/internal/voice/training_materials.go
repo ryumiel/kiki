@@ -29,7 +29,7 @@ type trainingMaterials struct {
 	snapshot             training.Snapshot
 	ctx                  context.Context
 	cancel               context.CancelCauseFunc
-	guidance             *instructionSet
+	guidance             activityInstructions
 	curriculum, material string
 }
 
@@ -89,7 +89,8 @@ func (s *voiceService) startFallon(parent context.Context) (*trainingMaterials, 
 	if s.lessonMaterials != nil {
 		s.lessonMaterials.end(context.Canceled)
 	}
-	lesson := &trainingMaterials{guidance: set, curriculum: curriculum, material: material}
+	lesson := &trainingMaterials{curriculum: curriculum, material: material}
+	lesson.guidance.Store(set)
 	lesson.snapshot = fallonSnapshot(pin.Revision(), material)
 	lesson.ctx, lesson.cancel = context.WithCancelCause(parent)
 	s.lessonMaterials = lesson
@@ -101,7 +102,8 @@ func (l *trainingMaterials) end(reason error) {
 		l.router.job.Close()
 		l.router = nil
 	}
-	l.guidance.retire()
+	l.guidance.held = nil
+	l.guidance.Load().retire()
 	l.cancel(reason)
 }
 
@@ -113,10 +115,10 @@ func (l *trainingMaterials) input(role string) (trainingInput, error) {
 	}
 	ctx, cancel := context.WithTimeout(l.ctx, generationTimeout)
 	defer cancel()
-	if !l.guidance.verify(ctx) {
+	if !l.guidance.Load().verify(ctx) {
 		// Withhold this request while the loader cannot confirm the pin.
 		// Only a retired set makes this failure final.
-		if !l.guidance.retired.Load() {
+		if !l.guidance.Load().retired.Load() {
 			return trainingInput{}, errInstructionPermission
 		}
 		l.end(errInstructionRead)
@@ -127,7 +129,7 @@ func (l *trainingMaterials) input(role string) (trainingInput, error) {
 	case "director":
 		in.curriculum = l.curriculum
 	case "instructor", "evaluator":
-		in.instructions = l.guidance.compose(role, "")
+		in.instructions = l.guidance.Load().compose(role, "")
 	default:
 		return trainingInput{}, errInstructionPermission
 	}
@@ -138,5 +140,16 @@ func (s *voiceService) endFallonActivity() {
 	if l := s.lessonMaterials; l != nil && l.router != nil {
 		l.end(context.Canceled)
 		s.lessonMaterials = nil
+	}
+}
+
+// Confirmed withdrawal goes through ordinary Activity End, including
+// retirement of media whose generation finished before the final write.
+func (s *voiceService) withdrawLesson(l *trainingMaterials) {
+	active := l.router != nil
+	l.end(errInstructionPermission)
+	s.lessonMaterials = nil
+	if active && s.activities.selection.ID == LegacyTrainingActivity && s.activities.client == nil {
+		s.applyActivity(nil, object{"op": "end", "activity": LegacyTrainingActivity})
 	}
 }
