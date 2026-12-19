@@ -336,6 +336,10 @@ func (s *voiceService) transitionConversation(reason conversationTransition) {
 		if a := s.activities.client; a != nil {
 			a.retireModels()
 		}
+		for lease := range s.activities.localModels {
+			lease.cancel()
+		}
+		clear(s.activities.localModels)
 		event := s.shared.restart()
 		s.requestScopeChanged()
 		for peer := range s.peers {

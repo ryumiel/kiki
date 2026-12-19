@@ -54,14 +54,10 @@ func trainingWithMemory(t *testing.T, r *memory.Registry, remote string) *traini
 	s.config.mode = "general"
 	t.Cleanup(s.workers.Wait)
 	j := new(training.Job)
-	id, _ := j.Start(training.Scope{Conversation: 1, Generation: 1}, training.Snapshot{Revision: "one", Clearance: "approved", Completion: "done"})
-	j.SelectVoice("speaker", 1)
+	id, _ := j.Start(training.Scope{Conversation: s.shared.ID(), Generation: 1}, training.Snapshot{Revision: "one", Clearance: "approved", Completion: "done"})
 	response, ok := j.Input(training.Request{Lesson: id, Turn: 1, ID: 1}, "begin")
 	d := training.Decision{Action: training.Brief, Line: "briefing"}
-	p1 := training.Playback{Response: response, Reservation: 1, Operation: 1, Epoch: 1, Output: 1}
-	now := time.Now()
-	if !ok || !j.AdmitFinal(p1, training.DirectorResult{Response: response, Decision: d, Success: true}, now) ||
-		j.Apply(p1, training.Terminal, d, now) != training.Waiting || j.Apply(p1, training.FullPlayback, training.Decision{}, now) != training.Heard {
+	if !ok || !j.Final(response, d) || !j.Played(response) {
 		t.Fatal("briefing")
 	}
 	f := &trainingFixture{voiceService: s, router: trainingRouter{job: j, lesson: id, last: 1}, registry: calls.NewRegistry("job", 100), remote: remote}
@@ -228,15 +224,10 @@ func TestTrainingMemory(t *testing.T) {
 			j := f.router.job
 			if want == 1 {
 				a := f.assessed[0]
-				p := training.Playback{Response: a.Response, Reservation: 2, Operation: 1, Epoch: 1, Output: 2}
 				d := training.Decision{Action: training.Clear, Line: "approved"}
-				now := time.Now()
-				if !j.AdmitFinal(p, training.DirectorResult{Response: a.Response, Decision: d, Success: true}, now) {
-					t.Fatal("clearance")
-				}
-				announcement := p
-				announcement.Output++
-				if j.Apply(announcement, training.FullPlayback, training.Decision{}, now) != training.Ignored || j.Apply(p, training.Terminal, d, now) != training.Waiting || j.Apply(p, training.FullPlayback, training.Decision{}, now) != training.Heard {
+				announcement := a.Response
+				announcement.ID++
+				if !j.Final(a.Response, d) || j.Played(announcement) || !j.Played(a.Response) {
 					t.Fatal("playback credit")
 				}
 			}

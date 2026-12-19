@@ -35,8 +35,8 @@ no wire fields.
 | Start accepted | Within the live Rio job, Conversation and selected Activity generation, allocate a fresh lesson identity with B's complete snapshot. Replaying that Start creates no second lesson. A new run of the same lesson has a distinct identity. |
 | Final input | Bind the request and turn to the active lesson. Only an eligible answer creates an attempt. Keep its identity, original stage, answer and snapshot together. Duplicate delivery reuses that attempt. A learner retry on a fresh turn creates a new one even for identical words. |
 | Role result | Match the originating request, lesson and stage, plus attempt when applicable. Training validates the Director's final action. A private result can annotate only its own retained attempt. Discard obsolete results. |
-| Speech admitted | Bind the intended stage transition to its reservation, operation, media epoch, turn and output within this lesson. Include the attempt for answer responses. A briefing can precede any attempt. |
-| Played or interrupted | Require both a valid final decision and exact complete measured playback of the current Training reservation. Consume credit once. Interruption retires that delivery. A repeat gets a new reservation. |
+| Final instruction | Training checks the complete line against the stage and pinned lesson. Rio binds that response to its scheduled output. A briefing can precede any attempt. |
+| Played or interrupted | Rio checks operation, epoch, output and sample counts. Only verified full playback of the accepted instruction advances the lesson, once. Interruption discards that response. Replay the pending instruction on a fresh turn with its original attempt. |
 | End | Invalidate the lesson before accepting further completions. Cancel outstanding work and queued speech, discard pins and attempts and reject late results even after a new Start. |
 
 ### Device and lifetime cases for 12-A and 12-C
@@ -50,8 +50,7 @@ no wire fields.
    Reconnecting alone neither takes voice nor starts speech.
 3. Explicitly select voice on C in the same job. Verify the same attempt,
    completed assessment, stage and materials. Request the pending prompt
-   again under [RT-04](radio-training.md#rt-04--interruption-and-recovery).
-   Each authorized delivery retains its own playback deadline. Inject B's
+   again. Rio applies the common playback deadline. Inject B's
    late receipt before and after C's valid receipt, then duplicate C's
    receipt. Expect one change in total, no repeat grading and zero credit
    toward the next stage.
@@ -62,15 +61,24 @@ no wire fields.
    Activity end alone leaves the Rio job alive. Preserve the
    [separate lifetimes of watches and timers](../arch/rio-boundary.md#activity-instruction-ownership).
 
-Port the bound-playback assertions from
-[`negotiated_owner_runs_a_fresh_drill_and_consumes_only_bound_playback`](../../crates/kiki-desktop/src/client_training.rs)
-to A's state cases. In C, use the channel ordering in
-[`TestTrainingOwnerTiming`](../../kiki-rio/internal/voice/client_training_timing_test.go)
-to stall the terminal or synthesis. Neither onset, a partial or complete
-preview phrase, nor a failed terminal or synthesis earns credit. Release a
-matching successful terminal and full playback as the positive control.
-Preserve early clarification checks, full-line approval for clearance and
-completion, and visible failure on required service loss.
+### Comparing the two execution paths
+
+Keep [client-driven retirement tests](../../kiki-rio/internal/voice/client_activity_owner_test.go)
+for the existing owner. For 12-C, supply separated answers and fake models
+to Rio. Exercise the same delivery and playback handling as other Activities.
+Training has no second reservation, timer, model worker or device selection.
+
+1. Withhold the final instruction, then withhold full playback in a separate
+   run. Reject malformed decisions and mismatched clearance or completion
+   lines. Onset, partial playback and unrelated receipts earn zero credit.
+   Deliver the matching pair twice and count one transition.
+2. Cancel while the briefing is pending and start another turn. Supply
+   the old result. Only the current response can produce an instruction.
+   No early clarification exception is required.
+3. Fail the model, fail synthesis and expire playback separately. Report
+   the failure, keep the stage and retry successfully. A service failure
+   contributes no learner error. Repeat an interrupted required instruction
+   without regrading. End the Activity during replay and expect no revival.
 
 ## Lesson inputs and review
 
@@ -93,9 +101,14 @@ review, explain a missed item or report pending or unavailable assessment.
 Check instructor input, public speech, citations and live and restored shared
 history for zero rubric markers or private reasoning. Delay the advisory
 through a retry. It neither blocks public dialogue nor replaces the newer
-result or changes progression.
+result or changes progression. Accept only findings applicable to the
+original stage. An invalid or failed evaluation is unavailable for review.
 
 ### Revision and permission cases for 12-B and 12-C
+
+Stall remote discovery and start with local A. Discover B, then install B
+by explicit sync. Check all roles against A after each event and start
+the next lesson with B. Training never queries the remote itself.
 
 Memory owns registration and revision identity. Training follows the
 [common loader](rio-memory-sources.md#loading-and-replacing-instructions)

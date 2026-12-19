@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
+	"github.com/ryumiel/kiki/kiki-rio/internal/training"
 )
 
 // The first lesson uses one registered Secondary. These declarations select
@@ -24,9 +25,11 @@ func fallonInstructions() []instructionRef {
 // The service loop owns the lesson. Pending consumers inherit its context,
 // never the registry or another recipient's instructions.
 type trainingMaterials struct {
+	router               *trainingRouter
+	snapshot             training.Snapshot
 	ctx                  context.Context
 	cancel               context.CancelCauseFunc
-	guidance             *instructionSet
+	guidance             activityInstructions
 	curriculum, material string
 }
 
@@ -83,17 +86,34 @@ func (s *voiceService) startFallon(parent context.Context) (*trainingMaterials, 
 	if ctx.Err() != nil || !set.valid() {
 		return nil, errInstructionRead
 	}
-	if s.lessonMaterials != nil {
-		s.lessonMaterials.end(context.Canceled)
-	}
-	lesson := &trainingMaterials{guidance: set, curriculum: curriculum, material: material}
+	lesson := &trainingMaterials{curriculum: curriculum, material: material}
+	lesson.guidance.Store(set)
+	lesson.snapshot = fallonSnapshot(pin.Revision(), material)
 	lesson.ctx, lesson.cancel = context.WithCancelCause(parent)
+	if old := s.lessonMaterials; old != nil {
+		// Replacing an active lesson must commit the new Start before
+		// releasing the current attempt, review and pinned materials.
+		if old.router != nil {
+			if !s.bindFallonActivity(lesson) {
+				s.closeLesson(lesson, errInstructionRead)
+				return nil, errInstructionRead
+			}
+			s.retireActivityReply(&old.guidance)
+		}
+		s.closeLesson(old, context.Canceled)
+	}
 	s.lessonMaterials = lesson
 	return lesson, nil
 }
 
-func (l *trainingMaterials) end(reason error) {
-	l.guidance.retire()
+func (s *voiceService) closeLesson(l *trainingMaterials, reason error) {
+	s.retireActivityModels(&l.guidance)
+	if l.router != nil {
+		l.router.job.Close()
+		l.router = nil
+	}
+	l.guidance.held = nil
+	l.guidance.Load().retire()
 	l.cancel(reason)
 }
 
@@ -105,23 +125,35 @@ func (l *trainingMaterials) input(role string) (trainingInput, error) {
 	}
 	ctx, cancel := context.WithTimeout(l.ctx, generationTimeout)
 	defer cancel()
-	if !l.guidance.verify(ctx) {
-		// Withhold this request while the loader cannot confirm the pin.
-		// Only a retired set makes this failure final.
-		if !l.guidance.retired.Load() {
-			return trainingInput{}, errInstructionPermission
-		}
-		l.end(errInstructionRead)
-		return trainingInput{}, context.Cause(l.ctx)
+	if err := l.guidance.Load().verifyRequired(ctx); err != nil {
+		return trainingInput{}, err
 	}
 	in := trainingInput{material: l.material}
 	switch role {
 	case "director":
 		in.curriculum = l.curriculum
 	case "instructor", "evaluator":
-		in.instructions = l.guidance.compose(role, "")
+		in.instructions = l.guidance.Load().compose(role, "")
 	default:
 		return trainingInput{}, errInstructionPermission
 	}
 	return in, nil
+}
+
+func (s *voiceService) endFallonActivity() {
+	if l := s.lessonMaterials; l != nil && l.router != nil {
+		s.closeLesson(l, context.Canceled)
+		s.lessonMaterials = nil
+	}
+}
+
+// Confirmed withdrawal goes through ordinary Activity End, including
+// retirement of media whose generation finished before the final write.
+func (s *voiceService) withdrawLesson(l *trainingMaterials, cause error) {
+	active := l.router != nil
+	s.closeLesson(l, cause)
+	s.lessonMaterials = nil
+	if active && s.activities.selection.ID == LegacyTrainingActivity && s.activities.client == nil {
+		s.applyActivity(nil, object{"op": "end", "activity": LegacyTrainingActivity})
+	}
 }

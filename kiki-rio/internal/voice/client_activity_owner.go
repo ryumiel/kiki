@@ -60,6 +60,7 @@ func (s *voiceService) currentModelLease(job clientActivityJob) bool {
 }
 
 type clientActivityJob struct {
+	local       *activityReply
 	activity    *clientActivity
 	media       clientActivityMedia
 	turn        uint64
@@ -77,6 +78,7 @@ type clientActivityJob struct {
 }
 
 type clientActivityOutput struct {
+	local      *activityReply
 	activity   *clientActivity
 	media      clientActivityMedia
 	turn       uint64
@@ -86,10 +88,57 @@ type clientActivityOutput struct {
 	transcript object
 }
 
-// The actor cancels the activity context when its publication retires.
-// Enrollment can also be revoked externally before the actor sees the closure.
-func (o *clientActivityOutput) authorized() bool {
-	return o.activity.ownerAuthorized()
+// The writer can lose a required binding after the service has queued
+// its final frame. Report only that observation, never an ordinary stop.
+type activityOutputLost struct {
+	state   *deliveryState
+	binding *activityBinding
+}
+
+func (*activityOutputLost) Error() string { return errInstructionRead.Error() }
+
+func (d *deliveryState) authorizeActivityWrite() (bool, *activityOutputLost) {
+	o := d.activityOutput
+	if o == nil {
+		return true, nil
+	}
+	r := o.local
+	if r == nil {
+		return o.activity.ownerAuthorized(), nil
+	}
+	if !r.admitted() {
+		return false, nil
+	}
+	b := r.guidance.current.Load()
+	if b.valid() {
+		return true, nil
+	}
+	if b.requiredFailure(r.ctx) == errInstructionRead {
+		return false, &activityOutputLost{d, b}
+	}
+	return false, nil
+}
+
+func (s *voiceService) allowActivityCompletion(d *deliveryState) bool {
+	ok, lost := d.authorizeActivityWrite()
+	if lost != nil {
+		s.post(s.ctx, lost)
+	}
+	return ok
+}
+
+func (s *voiceService) retireLostActivityOutput(lost *activityOutputLost) {
+	d := lost.state
+	o := d.activityOutput
+	p, r := o.media.peer, o.local
+	if s.current != p || p.delivery != d || p.output == 0 || p.epoch != d.mediaEpoch ||
+		d.activityInterrupted || d.activityPlayed || !s.ownsAdmission(r.request, p) ||
+		r.guidance.current.Load() != lost.binding {
+		return
+	}
+	if l := s.lessonMaterials; l != nil && &l.guidance == r.guidance {
+		s.withdrawLesson(l, errInstructionRead)
+	}
 }
 
 func (a *clientActivity) ownerAuthorized() bool {
@@ -296,31 +345,14 @@ func (s *voiceService) beginClientActivityJob(a *clientActivity, m, reply object
 		if turn == 0 || a.modelJobs[job.modelLane] != nil {
 			return "unavailable"
 		}
-		leaseCtx, cancel := context.WithCancel(media.ctx)
-		job.modelLease = &clientActivityModelLease{ctx: leaseCtx, stop: cancel, owner: runloop.Start(s.scopeFor(uint64(request), media.peer))}
-		job.modelLease.dispatch.delivery.Bind(job.modelLease.owner)
+		s.leaseActivityModel(&job, media.ctx, uint64(request))
 		a.modelJobs[job.modelLane] = job.modelLease
 		if m["public_output"] == true {
 			job.publicModel = request
 			a.publicModel, a.publicModelComplete = request, false
 		}
 		input, instructions, schema := m["input"].(string), m["instructions"].(string), m["schema"].(object)
-		s.launch(func() {
-			ctx, cancel := context.WithTimeout(job.modelLease.ctx, 30*time.Second)
-			defer cancel()
-			if s.claimClientActivityJob(ctx, job) {
-				var publish func(string) bool
-				if job.publicModel != 0 {
-					// Keep the callback independent of the mutable result fields.
-					identity := job
-					publish = func(delta string) bool {
-						return ctx.Err() == nil && s.post(ctx, clientActivityModelDelta{identity, delta})
-					}
-				}
-				job.result, job.err = s.config.activityModel(ctx, job.modelLane, instructions, input, schema, publish)
-			}
-			s.post(s.ctx, job)
-		})
+		s.launchActivityModel(job, instructions, input, schema)
 	case "speak", "preview":
 		if m["op"] == "preview" && a.publicModel != int(m["model_request_id"].(float64)) {
 			return "stale"
@@ -347,19 +379,27 @@ func (s *voiceService) beginClientActivityJob(a *clientActivity, m, reply object
 func (s *voiceService) reserveClientActivitySpeech(job *clientActivityJob, request int) bool {
 	a, media, turn := job.activity, job.media, job.turn
 	p := media.peer
-	if s.operation != nil && s.operation.awaitingReceipt() || a.spokenTurn == turn && a.spokenMedia == media.id ||
+	if s.operation != nil && s.operation.awaitingReceipt() || a != nil && a.spokenTurn == turn && a.spokenMedia == media.id ||
 		s.generation != nil || p.output != 0 || p.input != 0 || s.input != nil || s.admissionBlocked() {
 		return false
 	}
-	a.spokenTurn, a.spokenMedia = turn, media.id
 	s.nextToken++
-	g := s.reserveGeneration(s.nextToken, p)
+	var g *generation
+	if job.local != nil {
+		if !s.ownsAdmission(job.local.request, p) || !job.local.live() {
+			return false
+		}
+		g = s.newGeneration(job.local.request, s.nextToken)
+	} else {
+		a.spokenTurn, a.spokenMedia = turn, media.id
+		g = s.reserveGeneration(s.nextToken, p)
+	}
 	job.audioGen = g
 	g.clientTurn = s.clientActivityTurn(p)
 	g.createDispatch = g.newDispatch()
 	g.stop()
 	g.deadline, g.stop = s.deadline(32 * time.Second)
-	g.activityOutput = &clientActivityOutput{activity: a, media: media, turn: turn, request: request, role: job.role, modelAudio: job.modelAudio}
+	g.activityOutput = &clientActivityOutput{local: job.local, activity: a, media: media, turn: turn, request: request, role: job.role, modelAudio: job.modelAudio}
 	s.startActivityPlaybackDeadline(media.op)
 	return true
 }
@@ -391,20 +431,54 @@ func (s *voiceService) claimClientActivityJob(ctx context.Context, job clientAct
 	if before := s.config.beforeActivityDispatch; before != nil {
 		before()
 	}
+	for {
+		claimed, changed := job.tryClaim(ctx)
+		if changed == nil {
+			return claimed
+		}
+		// Only this worker waits. Drop all claim locks and keep the
+		// original job's deadline and cancellation while the loader runs.
+		select {
+		case <-ctx.Done():
+			return false
+		case <-changed:
+		}
+	}
+}
+
+func (job clientActivityJob) tryClaim(ctx context.Context) (bool, <-chan struct{}) {
 	a := job.activity
-	a.mu.Lock()
-	defer a.mu.Unlock()
+	if a != nil {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+	}
 	e := &job.media.epoch.revoked
 	e.claimMu.Lock()
 	defer e.claimMu.Unlock()
-	owner := a.definition.publication.peer
-	if ctx.Err() != nil || e.Load() || !owner.capabilityEnrollment.active() || pairingRevoked(owner.conn) {
-		return false
+	if ctx.Err() != nil || e.Load() || a != nil && !a.ownerAuthorized() {
+		return false, nil
+	}
+	if r := job.local; r != nil {
+		b := r.guidance.current.Load()
+		if !b.valid() {
+			if b.pending() || b != r.guidance.current.Load() {
+				return false, b.changed
+			}
+			return false, nil
+		}
+		if ctx.Err() != nil || !r.admitted() {
+			return false, nil
+		}
 	}
 	if job.modelLease != nil {
-		return job.modelLease.dispatch.start()
+		if r := job.local; r != nil && r.request != nil {
+			// The lease has its own owner. Order only the short transition
+			// against cancellation of the original public admission too.
+			return r.request.Claim(job.modelLease.dispatch.start), nil
+		}
+		return job.modelLease.dispatch.start(), nil
 	}
-	return job.audioGen != nil && job.audioGen.createDispatch.start()
+	return job.audioGen != nil && job.audioGen.createDispatch.start(), nil
 }
 
 func (s *voiceService) currentClientActivityJob(a *clientActivity, m clientActivityMedia, turn uint64, exactTurn bool) bool {
@@ -415,6 +489,10 @@ func (s *voiceService) currentClientActivityJob(a *clientActivity, m clientActiv
 }
 
 func (s *voiceService) finishClientActivityJob(job clientActivityJob) {
+	if job.local != nil {
+		s.finishActivityReply(job)
+		return
+	}
 	if job.reply == nil {
 		s.finishClientActivityPreview(job)
 		return
@@ -455,20 +533,7 @@ func (s *voiceService) finishClientActivityJob(job clientActivityJob) {
 			if s.activityPlaybackTimedOut() {
 				s.loseReason(s.operation.activityPlaybackFailureReason())
 			} else if job.err == nil && validClientActivityOutput(job) {
-				g := job.audioGen
-				part := clientActivityPart
-				if g.activityPreview == nil {
-					s.onProvider(providerFact{kind: factCreated, token: g.token, response: part.item})
-				}
-				if len(job.audio) != 0 {
-					s.onProvider(providerFact{kind: factPCM, token: g.token, response: part.item, part: part, pcm: job.audio})
-				}
-				if s.generation == g {
-					output := job.media.peer.output
-					s.onProvider(providerFact{kind: factPartDone, token: g.token, response: part.item, part: part})
-					s.onProvider(providerFact{kind: factTerminal, token: g.token, response: part.item, part: part, text: job.text})
-					reply["result"], reply["output"] = "executed", object{"output_id": output}
-				}
+				s.deliverActivitySpeech(job)
 			} else {
 				s.finishGeneration()
 				failedSpeech = true
@@ -503,7 +568,11 @@ func (s *voiceService) clientActivityDrained(p *voiceAttachment) {
 		return
 	}
 	o := d.activityOutput
-	if !s.currentClientActivityJob(o.activity, o.media, o.turn, true) {
+	if o.local != nil {
+		if !s.ownsAdmission(o.local.request, p) || d.activityInterrupted {
+			return
+		}
+	} else if !s.currentClientActivityJob(o.activity, o.media, o.turn, true) {
 		return
 	}
 	d.frames.Lock()
@@ -519,6 +588,10 @@ func (s *voiceService) clientActivityDrained(p *voiceAttachment) {
 	s.stopActivityPlaybackTimer(o.media.op)
 	p.rememberEndedPlayback()
 	o.media.op.interrupt.rememberRetiredPlayback(p.output)
+	if o.local != nil {
+		s.settleActivityReply(o.local)
+		return
+	}
 	s.ownerFact(o.activity, object{
 		"event": "played", "media_epoch": strconv.FormatUint(o.media.id, 10),
 		"operation_id": o.media.op.state.id, "turn": strconv.FormatUint(o.turn, 10),
@@ -527,5 +600,53 @@ func (s *voiceService) clientActivityDrained(p *voiceAttachment) {
 	if o.transcript != nil {
 		// Playback confirms delivery, not permission to reuse a live briefing.
 		s.publishMemoryRecord(o.transcript, o.media.op.memoryContext)
+	}
+}
+
+func (s *voiceService) leaseActivityModel(job *clientActivityJob, parent context.Context, request uint64) {
+	leaseCtx, cancel := context.WithCancel(parent)
+	job.modelLease = &clientActivityModelLease{ctx: leaseCtx, stop: cancel, owner: runloop.Start(s.scopeFor(request, job.media.peer))}
+	job.modelLease.dispatch.delivery.Bind(job.modelLease.owner)
+
+}
+
+func (s *voiceService) launchActivityModel(job clientActivityJob, instructions, input string, schema object) {
+	s.launch(func() {
+		ctx, cancel := context.WithTimeout(job.modelLease.ctx, 30*time.Second)
+		defer cancel()
+		if s.claimClientActivityJob(ctx, job) {
+			var publish func(string) bool
+			if job.publicModel != 0 {
+				// Keep the callback independent of the mutable result fields.
+				identity := job
+				publish = func(delta string) bool {
+					return ctx.Err() == nil && s.post(ctx, clientActivityModelDelta{identity, delta})
+				}
+			}
+			job.result, job.err = s.config.activityModel(ctx, job.modelLane, instructions, input, schema, publish)
+		}
+		if job.local != nil && ctx.Err() != nil {
+			job.err = ctx.Err()
+		}
+		s.post(s.ctx, job)
+	})
+}
+
+func (s *voiceService) deliverActivitySpeech(job clientActivityJob) {
+	g := job.audioGen
+	part := clientActivityPart
+	if g.activityPreview == nil {
+		s.onProvider(providerFact{kind: factCreated, token: g.token, response: part.item})
+	}
+	if len(job.audio) != 0 {
+		s.onProvider(providerFact{kind: factPCM, token: g.token, response: part.item, part: part, pcm: job.audio})
+	}
+	if s.generation == g {
+		output := job.media.peer.output
+		s.onProvider(providerFact{kind: factPartDone, token: g.token, response: part.item, part: part})
+		s.onProvider(providerFact{kind: factTerminal, token: g.token, response: part.item, part: part, text: job.text})
+		if job.reply != nil {
+			job.reply["result"], job.reply["output"] = "executed", object{"output_id": output}
+		}
 	}
 }

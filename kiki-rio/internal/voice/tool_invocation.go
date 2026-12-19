@@ -9,6 +9,7 @@ type toolInvocations = runloop.Tools
 // The event loop owns the admission independently of provider generations.
 // A queued writer retains only its original runloop request.
 type voiceRequest struct {
+	activityReply *activityReply
 	*runloop.Request
 	operation *voiceOperation
 	origin    *voiceAttachment
@@ -52,6 +53,9 @@ func (s *voiceService) cancelRequest() {
 			s.programRequest = nil
 		}
 		old.Cancel()
+		if reply := old.activityReply; reply != nil {
+			reply.settle(false)
+		}
 	}
 }
 

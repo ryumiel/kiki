@@ -195,6 +195,32 @@ func (set *instructionSet) verify(ctx context.Context) bool {
 	return set.valid()
 }
 
+func (set *instructionSet) pending() bool {
+	for _, pin := range set.pins {
+		if !pin.Current() {
+			return true
+		}
+	}
+	return false
+}
+
+// A required binding can fail before Git is consulted or during the
+// final validity check. A superseded registry or expired inspection
+// cannot establish loss, but neither can undo an explicit retirement.
+func (set *instructionSet) verifyRequired(ctx context.Context) error {
+	if set.verify(ctx) {
+		return nil
+	}
+	return set.requiredFailure(ctx)
+}
+
+func (set *instructionSet) requiredFailure(ctx context.Context) error {
+	if !set.retired.Load() && (set.pending() || ctx.Err() != nil) {
+		return errInstructionPermission
+	}
+	return errInstructionRead
+}
+
 func (set *instructionSet) retire() {
 	if set != nil {
 		set.retired.Store(true)

@@ -660,6 +660,7 @@ func (s *Transport) attachVerified(conn net.Conn) {
 }
 
 func (s *Transport) Stop() {
+	s.endFallonActivity()
 	s.clearPendingFrontend()
 	s.listenerErr = s.listener.Close()
 	s.end()
@@ -869,6 +870,8 @@ func (s *Transport) Dispatch(item any) {
 		}
 	case memoryOutputExpired:
 		s.retireMemoryOutput(e)
+	case *activityOutputLost:
+		s.retireLostActivityOutput(e)
 	case writerFinal:
 		if s.config.afterWriterFinal != nil {
 			s.config.afterWriterFinal(e.state)
@@ -1491,7 +1494,7 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 		if item.abort != nil && (!item.abort.published.Load() || item.abort.complete.Load() && !item.abortAfterDone) {
 			continue
 		}
-		if d := item.completed; d != nil && d.activityOutput != nil && !d.activityOutput.authorized() {
+		if d := item.completed; d != nil && !s.allowActivityCompletion(d) {
 			continue
 		}
 		if item.transcript != nil {
@@ -1513,7 +1516,7 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 				}
 				continue
 			}
-			if d := item.completed; d != nil && d.activityOutput != nil && !d.activityOutput.authorized() {
+			if d := item.completed; d != nil && !s.allowActivityCompletion(d) {
 				continue
 			}
 		}
@@ -1525,6 +1528,10 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 				before()
 			}
 			if err := writeAudio(p.conn, item.epoch, item.pcm); err != nil {
+				if lost, ok := err.(*activityOutputLost); ok {
+					s.post(s.ctx, lost)
+					continue
+				}
 				return err
 			}
 		} else {
@@ -1697,8 +1704,15 @@ func (s *voiceService) detachMedia(p *voiceAttachment) {
 func writeAudio(conn net.Conn, epoch *deliveryEpoch, audio *deliveryPCM) error {
 	for offset := 0; offset < len(audio.pcm); offset += maxFrame * 2 {
 		audio.state.frames.Lock()
-		if !audio.state.memory.valid() || epoch.revoked.Load() || audio.state.activityOutput != nil && !audio.state.activityOutput.authorized() || !audio.state.owner.Live() {
+		if !audio.state.memory.valid() || epoch.revoked.Load() {
 			audio.state.frames.Unlock()
+			return nil
+		}
+		if ok, lost := audio.state.authorizeActivityWrite(); !ok || !audio.state.owner.Live() {
+			audio.state.frames.Unlock()
+			if lost != nil {
+				return lost
+			}
 			return nil
 		}
 		frame := audio.pcm[offset:min(offset+maxFrame*2, len(audio.pcm))]
@@ -1841,6 +1855,9 @@ func (s *voiceService) retireActivityDelivery(p *voiceAttachment) {
 		// The delivery can outlive its generation while awaiting playback.
 		s.stopActivityPlaybackTimer(op)
 		delivery.settleActivityPlayback(p.played, p.played)
+		if r := delivery.activityOutput.local; r != nil {
+			r.settle(false)
+		}
 	}
 }
 
@@ -4028,8 +4045,8 @@ func (s *voiceService) outputPCM(p *voiceAttachment, g *generation, pcm []byte) 
 			response: g.response, part: g.progress.part, itemVerified: verified, coreRelaySpeech: g.coreRelaySpeech, observationSpeech: g.observationSpeech(), relayProofs: g.relayProofs}
 		if g.clientTurn != nil {
 			p.delivery.clientActivity = g.clientTurn.activity
-			p.delivery.activityOutput = g.activityOutput
 		}
+		p.delivery.activityOutput = g.activityOutput
 		if c := p.epoch.character; c != nil && c.phase == "ready" && g.characterEligible() {
 			p.delivery.character = c
 			c.phase = "busy"
