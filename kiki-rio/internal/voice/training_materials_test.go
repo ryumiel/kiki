@@ -231,7 +231,32 @@ func TestTrainingMaterials(t *testing.T) {
 	reload()
 	f.audio()
 	reload()
+	// Both the clearance and its receipt are final before the next PTT.
+	// A pending registry decision must not turn that receipt into a retry.
+	peer := f.current
+	admit, busy, interrupt := peer.admit, peer.busy, peer.interrupt
+	peer.admit = func(c command) bool { return s.admitInput(peer, c) }
+	peer.busy = s.admissionBlocked
+	peer.interrupt = func(c command) (bool, error) { return s.handleInterruption(peer, c) }
+	clearance, delivery, original := peer.output, peer.delivery, s.activeRequest
+	replace()
 	f.heard()
+	if !delivery.activityPlayed || peer.output != 0 || s.operation.activityPlaybackDeadline != nil {
+		t.Fatal("clearance did not drain")
+	}
+	f.stage(training.InitialCall)
+	if err := peer.handle(command{kind: "utterance_start", data: object{
+		"operation_id": peer.id(), "request_id": float64(35), "utterance_id": float64(2),
+		"interruption": object{"kind": "none"},
+	}}); err != nil || s.input == nil || original.Live() {
+		t.Fatal("next capture not admitted", err)
+	}
+	f.stage(training.InitialCall)
+	reload()
+	if err := f.receipt(clearance, 2, "complete"); err != nil {
+		t.Fatal("retired receipt should be ignored", err)
+	}
+	peer.admit, peer.busy, peer.interrupt = admit, busy, interrupt
 	if stage, _ := a.router.job.Scene(a.router.lesson); stage != training.Readback || s.operation.activityPlaybackDeadline != nil {
 		t.Error("valid playback lost or deadline left active after rebind")
 	}
@@ -246,7 +271,13 @@ func TestTrainingMaterials(t *testing.T) {
 	}
 	// This time both outcomes arrive before the replacement is installed.
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)
-	f.turn("readback", object{"action": "finish", "line": a.snapshot.Completion}, false)
+	// Supply the already separated answer on that same input admission.
+	readback := s.generationFor(s.input.request)
+	s.input, peer.input = nil, 0
+	f.result = object{"action": "finish", "line": a.snapshot.Completion}
+	if !s.respondTraining(readback, "confirmed readback", false) || s.respondTraining(readback, "confirmed readback", false) {
+		t.Fatal("readback admission")
+	}
 	f.audio()
 	for range 2 {
 		select {
@@ -265,7 +296,8 @@ func TestTrainingMaterials(t *testing.T) {
 	}
 	reload()
 	f.stage(training.Complete)
-	if attempt, _ := f.router.job.Review(f.router.lesson); attempt.Attempt != 2 || attempt.Assessment != "correct" {
+	if attempt, _ := f.router.job.Review(f.router.lesson); attempt.Attempt != 2 || attempt.Answer != "confirmed readback" ||
+		attempt.Assessment != "correct" || f.grades.Load() != 2 || len(f.spoken) != 3 || f.spoken[2] != a.snapshot.Completion {
 		t.Fatal("lost deferred assessment")
 	}
 	g.Expect(root, 1, "commit\n", "cat-file", "-t", pin)

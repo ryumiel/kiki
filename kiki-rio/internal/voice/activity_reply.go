@@ -214,14 +214,21 @@ func (s *voiceService) failActivityReply(r *activityReply) {
 	}
 }
 
-// The transport has already consumed this receipt and stopped its timer.
-// Recheck the original admission before applying a deferred outcome.
+// The transport verified the full receipt while this admission was live.
+// A later capture can cancel the request, but cannot undo that playback.
 func (s *voiceService) settleActivityReply(r *activityReply) {
 	if !s.ownsAdmission(r.request, r.request.origin) {
 		r.settle(false)
 		return
 	}
-	if s.acceptActivityResult(r, func() { s.settleActivityReply(r) }) {
-		r.settle(true)
+	if notify := r.playback; notify != nil {
+		r.playback = nil
+		s.applyVerifiedPlayback(r, notify)
+	}
+}
+
+func (s *voiceService) applyVerifiedPlayback(r *activityReply, notify func(bool)) {
+	if s.acceptActivityResult(r, func() { s.applyVerifiedPlayback(r, notify) }) {
+		notify(true)
 	}
 }
