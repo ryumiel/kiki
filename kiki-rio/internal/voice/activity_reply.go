@@ -60,6 +60,7 @@ type activityReply struct {
 	ctx           context.Context
 	guidance      *activityInstructions
 	memory        *memoryScope
+	slow          bool
 	request       *voiceRequest // advisory work has no public output
 	generation    *generation
 	model         func(object) (string, string, bool)
@@ -206,7 +207,7 @@ func (s *voiceService) speakActivityReply(r *activityReply, text, role string) {
 		s.failActivityReply(r)
 		return
 	}
-	s.launchClientActivitySpeech(job, text, false)
+	s.launchClientActivitySpeech(job, text, r.slow)
 }
 
 func (s *voiceService) failActivityReply(r *activityReply) {

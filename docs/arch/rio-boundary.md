@@ -12,7 +12,7 @@ for [Grok Realtime Voice](../../kiki-rio/README.md#grok-realtime-voice) and the
 [OpenAI personal route](../../kiki-rio/README.md#openai-personal-route).
 On a [paired Rio host](../ipc/remote-client.md#dcs-and-fallon-on-a-paired-rio-host),
 the client selects an activity on the protected connection. Integration
-publishes its verified Core. The native client provides the Fallon activity.
+publishes its verified Core. Rio owns the Fallon lesson across voice device changes.
 
 For [Character playback](../ipc/rio-voice-v3.md#character-audio-and-video),
 Rio authorizes the selected voice client and connects to an operator-configured

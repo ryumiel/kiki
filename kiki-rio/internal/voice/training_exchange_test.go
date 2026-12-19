@@ -193,6 +193,7 @@ func TestTrainingProductMemory(t *testing.T) {
 	for _, mode := range []string{"standalone", "paired"} {
 		cases := []string{"lookup", "correct", "forget", "invalid", "fallon", "withdraw", "unpublished"}
 		if mode == "paired" {
+			cases = append(cases, "limit-low", "limit-high", "slow", "prior-normal", "prior-withdraw", "prior-current", "prior-target", "mixed-split", "mixed-required", "mixed-invalid")
 			cases = append(cases, "handoff", "partial", "mixed-early", "compare", "forget-during-setup", "mixed-read", "mixed-correct", "mixed-forget")
 		}
 		for _, intent := range cases {
@@ -258,6 +259,15 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 	if intent == "partial" {
 		reg.Limits.Hits = 2
 	}
+	prior := strings.HasPrefix(intent, "prior-")
+	duringSplit := intent == "mixed-split" || intent == "mixed-required" || intent == "mixed-invalid"
+	limit := map[string]int{"limit-low": 2, "limit-high": 10}[intent]
+	if limit != 0 {
+		reg.Limits.Calls = limit
+		reg.Limits.Millis = 30000
+	}
+	var lookups atomic.Int32
+	var oldTarget atomic.Value
 	compare := intent == "compare" || intent == "forget-during-setup"
 	mixed := strings.HasPrefix(intent, "mixed-")
 	var adapter *setupFixture
@@ -310,19 +320,26 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		cfg.fixtureMemory = reg
 		cfg.clientPolicy = true
 		speak := activityOwnerFixtureConfig().activitySpeech
-		cfg.activitySpeech = func(ctx context.Context, line string, final bool) ([]byte, error) {
+		cfg.activitySpeech = func(ctx context.Context, line string, slow bool) ([]byte, error) {
+			if intent == "slow" && slow != (line == "Repeat slowly.") {
+				t.Error("wrong synthesis speed", line, slow)
+			}
+			if intent == "mixed-invalid" && line != "Call the tower." && !strings.Contains(line, "Please separate") {
+				t.Error("invalid split accepted", line)
+			}
 			if intent == "partial" && line != "Partial results include A and B." {
 				t.Error("unqualified comparison", line)
 			}
-			if intent == "mixed-early" && strings.Contains(line, "Indigo") {
+			if (intent == "mixed-early" || duringSplit) && strings.Contains(line, "Indigo") {
 				t.Error("withdrawn announcement")
 			}
-			return speak(ctx, line, final)
+			return speak(ctx, line, slow)
 		}
 		cfg.activityModel = func(ctx context.Context, lane int, instructions, input string, schema object, _ func(string) bool) (object, error) {
 			var data struct {
-				Utterance, Stage, Request string
-				Result                    struct {
+				Utterance, Stage, Request, Input string
+				Tools                            []struct{ Name string }
+				Result                           struct {
 					Matches  []memory.Hit
 					Citation memory.Hit
 					Text     string
@@ -331,13 +348,80 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 			if err := json.Unmarshal([]byte(input), &data); err != nil {
 				t.Error(err)
 			}
+			if limit != 0 {
+				if data.Utterance != "" {
+					return object{"answer": "", "request": "nickname", "clarify": false, "coaching": false, "tool": "memory_list", "arguments": "{}"}, nil
+				}
+				offered := false
+				for _, tool := range data.Tools {
+					if tool.Name == "memory_list" {
+						offered = true
+					}
+				}
+				n := int(lookups.Add(1))
+				if offered && n < limit {
+					return object{"tool": "memory_list", "arguments": "{}", "line": ""}, nil
+				}
+				if offered || n != limit {
+					t.Error("lookup budget", n, limit, offered)
+				}
+				return object{"tool": "", "arguments": "", "line": "Done."}, nil
+			}
+			if intent == "slow" {
+				if data.Utterance != "" {
+					return object{"answer": data.Utterance, "request": "", "clarify": false, "coaching": false, "tool": "", "arguments": ""}, nil
+				}
+				if lane == 1 {
+					return object{"status": "unclear", "item": "none"}, nil
+				}
+				switch data.Input {
+				case "brief":
+					return object{"action": "brief", "line": "Call tower."}, nil
+				case "call":
+					return object{"action": "clear", "line": snap.Clearance}, nil
+				case "again":
+					raw, _ := json.Marshal(schema)
+					if !strings.Contains(string(raw), "repeat_slowly") {
+						t.Error("missing slow choice")
+					}
+					return object{"action": "repeat_slowly", "line": "Repeat slowly."}, nil
+				default:
+					return object{"action": "clarify", "line": "Say again."}, nil
+				}
+			}
 			if data.Utterance == "again" {
+				if intent == "prior-current" {
+					return object{"answer": "", "request": "again", "clarify": false, "coaching": false, "tool": "memory_search", "arguments": `{"query":"Indigo","intent":"lookup"}`}, nil
+				}
+				if intent == "prior-target" {
+					raw, _ := json.Marshal(object{"action": "forget", "target": oldTarget.Load(), "original": "Call me Indigo", "text": ""})
+					return object{"answer": "", "request": "again", "clarify": false, "coaching": false, "tool": "memory_change", "arguments": string(raw)}, nil
+				}
 				if strings.Contains(input, "Indigo") {
 					t.Error("prior result in next split")
 				}
 				return object{"answer": "", "request": "again", "clarify": false, "coaching": false, "tool": "memory_search", "arguments": `{"source":"fallon","query":"ordinary","intent":"lookup"}`}, nil
 			}
 			if data.Request == "again" {
+				if prior {
+					if len(data.Result.Matches) == 1 {
+						return object{"tool": "memory_read", "arguments": `{"match":1}`, "line": ""}, nil
+					}
+					if intent == "prior-current" {
+						if data.Result.Text != "Call me Indigo" {
+							t.Error("missing current dependency")
+						}
+					} else if !strings.Contains(data.Result.Text, "ordinary") || strings.Contains(input, "Indigo") || strings.Contains(input, "memories/") || strings.Contains(instructions, "Indigo") {
+						t.Error("wrong second input", input)
+					}
+					queued <- struct{}{}
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+					return object{"tool": "", "arguments": "", "line": "Second result."}, nil
+				}
 				if strings.Contains(input, "Indigo") || strings.Contains(input, "memories/") {
 					t.Error("prior read entered new request")
 				}
@@ -370,11 +454,14 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				return object{"action": "clear", "line": snap.Clearance}, nil
 			}
 			action := strings.TrimPrefix(intent, "mixed-")
-			if compare || action == "read" || action == "early" {
+			if duringSplit || prior || compare || action == "read" || action == "early" {
 				action = "lookup"
 			}
 			if intent == "unpublished" || intent == "withdraw" || intent == "handoff" {
 				action = "lookup"
+			}
+			if intent == "mixed-invalid" {
+				action = "invalid-intent"
 			}
 			if action == "invalid" {
 				action = "forget"
@@ -389,6 +476,14 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				answer := ""
 				if mixed {
 					answer = "call"
+					if duringSplit {
+						queued <- struct{}{}
+						select {
+						case <-release:
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						}
+					}
 				}
 				return object{"answer": answer, "request": "nickname", "clarify": false, "coaching": false, "tool": "memory_search", "arguments": `{"query":"Indigo","intent":"` + action + `"}`}, nil
 			}
@@ -443,6 +538,9 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				return nil, nil
 			}
 			if action == "lookup" {
+				if prior {
+					oldTarget.Store(data.Result.Citation.Target)
+				}
 				if intent == "mixed-early" {
 					queued <- struct{}{}
 					select {
@@ -500,12 +598,55 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		done := p.until("output_done", nil)
 		p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"], "state": "complete", "played_samples": done["final_samples"]})
 	}
+	if intent == "slow" {
+		for i, text := range []string{"brief", "unclear", "again", "clear error", "call", "unclear", "again"} {
+			send(i+1, text)
+			play()
+		}
+		for i, action := range []string{"end", "start"} {
+			p.send(object{"type": activityRequest, "request_id": 120 + i, "op": action, "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": strconv.Itoa(1 + i)})
+			p.until("activity_reply", object{"result": "ok"})
+		}
+		send(8, "brief")
+		play()
+		send(9, "unclear")
+		play()
+		return
+	}
 	if mixed {
 		send(1, "brief")
 		play()
 		send(2, "call nickname")
 	} else {
 		send(1, "nickname")
+	}
+	if prior {
+		play()
+		send(2, "again")
+		if intent == "prior-target" {
+			play()
+			if memoryGit(t, primary.Root, "rev-parse", "HEAD") != before {
+				t.Fatal("citation carried into new request")
+			}
+			return
+		}
+		select {
+		case <-queued:
+		case <-time.After(10 * time.Second):
+			t.Fatal("no second read")
+		}
+		if intent != "prior-normal" {
+			if result := saveMemory(t.Context(), admittedJob(t, reg, "withdraw-old"), `{"action":"forget","original":"Call me Indigo","text":""}`); result["status"] != memory.Committed || !reg.IsCurrent() {
+				t.Fatal(result)
+			}
+		}
+		close(release)
+		if intent == "prior-current" {
+			p.untilWithout("status", object{"reason": "activity_playback_unavailable"}, "output_audio")
+			return
+		}
+		play()
+		return
 	}
 	if compare {
 		checkMemoryAdapter(t, adapter, reg, intent == "forget-during-setup")
@@ -516,26 +657,44 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		}
 		return
 	}
-	if intent == "partial" {
+	if intent == "partial" || limit != 0 {
 		play()
 		return
 	}
-	if intent == "mixed-read" || intent == "mixed-early" {
+	if duringSplit || intent == "mixed-read" || intent == "mixed-early" {
 		select {
 		case <-queued:
 		case <-time.After(10 * time.Second):
 			t.Fatal("missing withdrawal point")
 		}
-		if intent == "mixed-early" && (lessonCalls.Load() != 0 || assessments.Load() != 0) {
-			t.Fatal("lesson submitted before lookup finished")
-		}
-		if result := saveMemory(t.Context(), admittedJob(t, reg, "withdraw-after-split"), `{"action":"forget","original":"Call me Indigo","text":""}`); result["status"] != memory.Committed {
+		if duringSplit {
+			sources := []*memory.Source{src}
+			if intent == "mixed-required" {
+				sources = []*memory.Source{primary}
+			}
+			raw, _ := json.Marshal(object{"sources": sources})
+			memoryWrite(t, reg.Path(), string(raw))
+			if reg.IsCurrent() {
+				t.Fatal("registry unchanged")
+			}
+		} else if result := saveMemory(t.Context(), admittedJob(t, reg, "withdraw-after-split"), `{"action":"forget","original":"Call me Indigo","text":""}`); result["status"] != memory.Committed {
 			t.Fatal(result)
 		}
 		close(release)
-		p.until("output_audio", nil)
-		done := p.until("output_done", nil)
-		p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"], "state": "complete", "played_samples": done["final_samples"]})
+		if intent == "mixed-required" {
+			p.untilWithout("activity_state", object{"selection": nil, "activity_revision": "2"}, "output_audio")
+			if lessonCalls.Load() != 0 || assessments.Load() != 0 {
+				t.Fatal("withdrawn lesson processed")
+			}
+			return
+		}
+		play()
+		if intent == "mixed-invalid" {
+			if lessonCalls.Load() != 0 || assessments.Load() != 0 {
+				t.Fatal("invalid lookup admitted")
+			}
+			return
+		}
 		if intent == "mixed-read" {
 			p.untilWithout("status", object{"reason": "activity_playback_unavailable"}, "output_audio")
 		}

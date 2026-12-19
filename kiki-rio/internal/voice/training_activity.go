@@ -130,9 +130,12 @@ func (s *voiceService) respondTraining(g *generation, answer string, coaching bo
 		s.activeRequest.activityReply = nil
 		return false
 	}
+	var clarification bool
 	reply.playback = func(played bool) {
 		if played {
-			j.Played(r)
+			if j.Played(r) {
+				router.clarified = clarification
+			}
 		} else {
 			j.Interrupt(r)
 		}
@@ -146,6 +149,7 @@ func (s *voiceService) respondTraining(g *generation, answer string, coaching bo
 			s.failActivityReply(reply)
 			return false
 		}
+		reply.slow = d.Slow
 		s.speakActivityReply(reply, d.Line, speaker)
 		return true
 	}
@@ -156,14 +160,25 @@ func (s *voiceService) respondTraining(g *generation, answer string, coaching bo
 		d := training.Decision{Action: actions[action], Line: text}
 		if d.Action == training.Clarify {
 			speaker = "tower"
+			clarification = true
+			d.Slow = action == "repeat_slowly"
+			reply.slow = d.Slow
 		}
 		return text, speaker, len(result) == 2 && j.Final(r, d)
 	}
 	instruction := "Direct this stage only. Clarify an incomplete answer. For a correct initial call clear with the exact Tower clearance. For a correct readback finish with the exact Coach line."
+	choices := []string{"brief", "clarify", "clear", "finish"}
+	if router.clarified {
+		// Only a heard clarification belongs to the next decision. The
+		// Director distinguishes continued uncertainty from a clear error.
+		actions["repeat_slowly"] = training.Clarify
+		choices = append(choices, "repeat_slowly")
+		instruction += " The learner heard a clarification at this stage. If still uncertain, use repeat_slowly to repeat the current brief or clearance. Use clarify for a clear error."
+	}
 	if stage == training.Briefing {
 		instruction = "Brief the lesson. Use action brief."
 	}
-	fields := object{"action": object{"type": "string", "enum": []string{"brief", "clarify", "clear", "finish"}}, "line": line}
+	fields := object{"action": object{"type": "string", "enum": choices}, "line": line}
 	s.activityModelRequest(reply, trainingPrompt(in, instruction, data, fields))
 	if r.Attempt != 0 {
 		// The same validated snapshot supplies both roles. Only the private

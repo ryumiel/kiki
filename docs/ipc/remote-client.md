@@ -154,9 +154,8 @@ and the host's role voice provider. The Go guide covers
 Keep the host in General mode. In Frontend, select **Flight Training**.
 In Integration, use the shared activity controls or the native menu.
 Select the voice device and ask for the briefing when voice is ready.
-The selected device can change during an active drill. The native client
-that started Training keeps the scene for the lifetime of its authoring
-attachment. If that attachment is lost, start a fresh drill.
+Rio keeps the lesson when the starting client disconnects. To continue,
+select voice on an authorized device in the same conversation.
 See the [shared activity behavior](../specs/shared-rio-conversation.md).
 
 ### Passive audio status

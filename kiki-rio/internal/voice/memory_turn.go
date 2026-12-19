@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -18,6 +19,9 @@ import (
 // A scope travels with provider items, retained events and queued media.
 // Provider item IDs belong to the individual operation.
 type memoryScope struct {
+	// Isolated exchanges share the Activity lifetime and listeners, but
+	// their provider has no history of documents or earlier edit targets.
+	lifetime   *memoryScope
 	guidance   *instructionSet
 	documents  atomic.Pointer[[]instructionKey]
 	registry   *memory.Registry
@@ -64,7 +68,7 @@ func (m *memoryScope) validate(check func(memory.Reference) bool) bool {
 	if m == nil {
 		return true
 	}
-	if !m.guidance.valid() || m.expired.Load() || !m.registry.IsCurrent() || !m.documentsVisible() {
+	if !m.guidance.valid() || m.expired.Load() || m.lifetime != nil && m.lifetime.expired.Load() || !m.registry.IsCurrent() || !m.documentsVisible() {
 		return false
 	}
 	if refs := m.references.Load(); refs != nil {
@@ -199,6 +203,7 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 		}
 		return turn
 	}
+	isolated := s.trainingActive()
 	// A replacement provider may resume the same Activity after a hold.
 	// Keep old queued output on its expired scope.
 	if s.memoryScope != nil && !s.memoryScope.reusable(pins) {
@@ -206,7 +211,7 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 	}
 	if s.memoryScope == nil || s.memoryScope.activity != id {
 		s.memoryScope = &memoryScope{registry: s.memory, guidance: s.guidance, activity: id, audience: make(map[*voiceAttachment]bool)}
-		if s.operation != nil && s.operation.generalMemory != nil {
+		if !isolated && s.operation != nil && s.operation.generalMemory != nil {
 			prior := s.operation.generalMemory
 			s.memoryScope.documents.Store(prior.documents.Load())
 			s.memoryScope.references.Store(prior.references.Load())
@@ -217,7 +222,11 @@ func (s *voiceService) admitMemory(in *inputLease) *memoryTurn {
 			}
 		}
 	}
-	return s.newMemoryTurn(in, s.memoryScope, m)
+	scope := s.memoryScope
+	if isolated {
+		scope = &memoryScope{lifetime: scope, registry: scope.registry, guidance: scope.guidance, activity: scope.activity, audience: scope.audience}
+	}
+	return s.newMemoryTurn(in, scope, m)
 }
 
 func (s *voiceService) explicitMemoryInput(in *inputLease, activity string) bool {
@@ -383,6 +392,17 @@ func (t *memoryTurn) searchArgs(raw string) string {
 	return string(data)
 }
 
+// A withdrawn optional lookup must not turn a clear split into a
+// clarification. Only a valid initial read can be dropped independently.
+func (t *memoryTurn) optionalLookup(c *calls.Call) bool {
+	args := c.Arguments
+	if c.Name == "memory_search" {
+		args = t.searchArgs(args)
+	}
+	q := memoryQuery(c.Name, args)
+	return t.intent == "" && (q.Operation == memory.ListSources || q.Operation == memory.SearchDocuments && strings.TrimSpace(q.Text) != "")
+}
+
 func (t *memoryTurn) trackEdit(name string, result object) {
 	t.editTarget = ""
 	if t.intent == "" {
@@ -435,7 +455,14 @@ func (t *memoryTurn) canCall(name string) bool {
 
 func (s *voiceService) startMemory(g *generation, call *calls.Call) {
 	t := g.memory
-	if t == nil || !t.scope.valid() || !t.canCall(call.Name) || !g.tools.StartMemory(call) {
+	if t != nil && !t.scope.valid() {
+		if g.localMemory.resumeIndependent(call.Name) {
+			return
+		}
+		s.lose()
+		return
+	}
+	if t == nil || !t.canCall(call.Name) || !g.tools.StartMemory(call) {
 		s.lose()
 		return
 	}
@@ -642,7 +669,8 @@ func (s *voiceService) expireMemoryActivity() {
 		return
 	}
 	g := s.generation
-	active := g != nil && (g.memoryContext == scope || g.memory != nil && g.memory.scope == scope && g.memory.calls > 0)
+	belongs := func(m *memoryScope) bool { return m == scope || m != nil && m.lifetime == scope }
+	active := g != nil && (belongs(g.memoryContext) || g.memory != nil && belongs(g.memory.scope) && g.memory.calls > 0)
 	if active {
 		s.retainUnsentReminder(g.token)
 		g.memory.stopLookup()
@@ -652,10 +680,10 @@ func (s *voiceService) expireMemoryActivity() {
 		s.finishGeneration()
 		active = false
 	}
-	if p := s.current; p != nil && (active || p.output != 0 && p.delivery != nil && p.delivery.memory == scope) {
+	if p := s.current; p != nil && (active || p.output != 0 && p.delivery != nil && belongs(p.delivery.memory)) {
 		s.withdrawDCSOutput(p)
 	}
-	if op.memoryContext == scope {
+	if belongs(op.memoryContext) {
 		op.memoryContext = op.generalMemory
 	}
 	if p, ok := op.provider.(*realtimeProvider); ok {

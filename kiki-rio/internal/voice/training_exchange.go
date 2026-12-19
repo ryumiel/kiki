@@ -50,15 +50,15 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 		}
 		x.coaching = coaching || stage == training.Complete
 		x.request = request
-		ask := s.resolveTraining(t, trainingSplit{answer: answer, request: request, clarify: clarify, call: call}, func(text string) { x.answer = text })
+		ask := s.resolveTraining(t, trainingSplit{answer: answer, request: request, clarify: clarify, call: call}, func(text string) {
+			x.answer = text
+			if call != nil {
+				x.independent = x.resume
+			}
+		})
 		if ask {
 			s.speakActivityReply(reply, "Please separate your lesson answer from your Memory request.", "instructor")
 			return
-		}
-		// Only a separately accepted answer can proceed without lookup output.
-		// respondTraining still requires the current request and lesson materials.
-		if x.answer != "" && call != nil {
-			x.independent = x.resume
 		}
 		if call == nil {
 			if strings.TrimSpace(request) != "" {
