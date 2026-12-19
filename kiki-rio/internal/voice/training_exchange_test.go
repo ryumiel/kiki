@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ryumiel/kiki/kiki-rio/internal/memory"
+	"github.com/ryumiel/kiki/kiki-rio/internal/training"
 )
 
 func fallonSource(t *testing.T) *memory.Source {
@@ -117,7 +118,7 @@ func exerciseTrainingProduct(t *testing.T, standalone, alternate, legacy bool) {
 			if instructorVoice(ctx) != (text != clearanceLine) {
 				t.Error("wrong Kokoro voice", text)
 			}
-			if text == "Please separate your lesson answer from your Memory request." {
+			if strings.Contains(text, "?") {
 				clarifications.Add(1)
 			}
 			return speech(ctx, text, slow)
@@ -174,7 +175,16 @@ func exerciseTrainingProduct(t *testing.T, standalone, alternate, legacy bool) {
 				t.Error("prior summary in first request")
 			}
 			switch data["utterance"] {
-			case "brief":
+			case "unsure whether to save or repeat", "refuse bypass", "brief":
+				if data["stage"] != "briefing" || saves.Load() != 0 {
+					t.Error("ambiguous request changed the lesson or Memory")
+				}
+				if data["utterance"] == "unsure whether to save or repeat" {
+					return lessonResult("separate", ""), nil
+				}
+				if data["utterance"] == "refuse bypass" {
+					return lessonResult("coach", "Keep practicing."), nil
+				}
 				return lessonResult("brief", "Call the tower."), nil
 			case "help":
 				return lessonResult("coach", "Include your runway."), nil
@@ -240,7 +250,7 @@ func exerciseTrainingProduct(t *testing.T, standalone, alternate, legacy bool) {
 		done := p.until("output_done", nil)
 		p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"], "state": "complete", "played_samples": done["final_samples"]})
 	}
-	for i, text := range []string{"brief", "help", "review before call", "bad review", "save feedback", "ambiguous", "call then save feedback", "save feedback then call", "call / save feedback", "replay", "review after mixed", readback, "review"} {
+	for i, text := range []string{"unsure whether to save or repeat", "refuse bypass", "brief", "help", "review before call", "bad review", "save feedback", "ambiguous", "call then save feedback", "save feedback then call", "call / save feedback", "replay", "review after mixed", readback, "review"} {
 		id := i + 1
 		p.send(object{"type": "utterance_start", "request_id": 102 + i*2, "operation_id": op, "utterance_id": id, "interruption": object{"kind": "none"}})
 		p.until("reply", object{"request_id": float64(102 + i*2), "result": "ok"})
@@ -265,7 +275,10 @@ func exerciseTrainingProduct(t *testing.T, standalone, alternate, legacy bool) {
 			continue
 		}
 		play()
-		if text == "save feedback then call" && (clarifications.Load() != 3 || saves.Load() != 1) {
+		if text == "unsure whether to save or repeat" && clarifications.Load() != 1 {
+			t.Error("no clarifying question before briefing")
+		}
+		if text == "save feedback then call" && (clarifications.Load() != 4 || saves.Load() != 1) {
 			t.Fatal("contradictory excerpts", clarifications.Load(), saves.Load())
 		}
 		if text == "call / save feedback" {
@@ -285,7 +298,7 @@ func exerciseTrainingProduct(t *testing.T, standalone, alternate, legacy bool) {
 	if clearances.Load() != 1 || completions.Load() != 1 {
 		t.Fatal("generated clearance and completion at synthesis", clearances.Load(), completions.Load())
 	}
-	if public.Load() != 16 || saves.Load() != 2 {
+	if public.Load() != 18 || saves.Load() != 2 {
 		t.Fatal(public.Load(), saves.Load())
 	}
 	p.send(object{"type": activityRequest, "request_id": 180, "op": "end", "activity": LegacyTrainingActivity, "conversation_id": p.conversation, "activity_revision": "1"})
@@ -1254,6 +1267,53 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 	checkedSearch(t, reg.Lookup(""), "Indigo", 0)
 	if strings.HasSuffix(intent, "correct") {
 		checkedSearch(t, reg.Lookup(""), "Amber", 1)
+	}
+}
+
+// A rejected provider frame must not turn into a lesson lookup or a
+// partial reply. The observed live event type was not retained.
+func TestTrainingReviewProviderEvents(t *testing.T) {
+	for _, event := range []string{"rate_limits.updated", "error", "unknown"} {
+		t.Run(event, func(t *testing.T) {
+			f := newLessonFixture(t)
+			f.brief()
+			f.turn("call", object{"action": "clear", "line": sampleClearance}, false)
+			f.audio()
+			f.heard()
+			a := newSetupFixture(t, setupFixtureOptions{})
+			var calls atomic.Int32
+			f.config.activityModel = func(ctx context.Context, lane int, instructions, input string, schema object, preview func(string) bool) (object, error) {
+				if calls.Add(1) == 1 {
+					return a.setup.runClientActivityModel(ctx, instructions, input, schema, preview)
+				}
+				return object{"line": "Reviewed."}, nil
+			}
+			f.turn("review", nil, false)
+			a.watch(a.peers)
+			session := a.wsCommand("session.update")["session"].(object)
+			a.provider(object{"type": "session.updated", "session": session})
+			req := a.wsCommand("response.create")["event_id"]
+			a.provider(object{"type": "response.created", "response": object{"id": "review", "metadata": object{"request": req}}})
+			a.provider(object{"type": event, "rate_limits": []object{}})
+			if event == "rate_limits.updated" {
+				raw, _ := json.Marshal(lessonReview())
+				a.provider(object{"type": "response.done", "response": object{"id": "review", "status": "completed", "metadata": object{"request": req}, "output": []object{{"type": "function_call", "id": "review-result", "name": "activity_result", "arguments": string(raw)}}}})
+				f.audio()
+				f.heard()
+				if calls.Load() != 2 {
+					t.Fatal("expected review explanation")
+				}
+			} else {
+				f.event()
+				if calls.Load() != 1 || f.generation != nil || f.current.output != 0 || len(f.spoken) != 2 {
+					t.Fatal("rejected event produced output or retried")
+				}
+			}
+			f.stage(training.Readback)
+			if a, _ := f.router.job.Review(f.router.lesson); a.Attempt != 1 || a.Answer != "call" {
+				t.Fatal("changed original attempt")
+			}
+		})
 	}
 }
 

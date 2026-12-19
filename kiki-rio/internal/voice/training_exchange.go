@@ -8,6 +8,8 @@ import (
 	"github.com/ryumiel/kiki/kiki-rio/internal/training"
 )
 
+const clarifyTrainingRequest = "What would you like me to do first? Please ask for one thing at a time, such as saving a note, looking something up, or repeating an instruction."
+
 // One finalized utterance owns the split and any Memory continuations.
 // Only the first result can supply lesson input.
 type trainingExchange struct {
@@ -57,7 +59,7 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 	direction += "\n" + lessonCoaching + "\n" + lessonAssessment
 	choices = append(choices, "coach", "replay", "review", "memory", "separate")
 	fields := object{
-		"action":  object{"type": "string", "enum": choices, "description": "Use separate if unsure whether to save or repeat. Use replay to hear a whole instruction again. Use review with training_review for feedback on the last attempt. Use coach for help, explanations or individual values. Use radio actions only for actual attempts."},
+		"action":  object{"type": "string", "enum": choices, "description": "Choose separate before any lesson action if the intended Memory task or its boundary is ambiguous. Use replay to hear a whole instruction again. Use review with training_review for feedback on the last attempt. Use coach for help, explanations or individual values. Use radio actions only for actual attempts."},
 		"line":    object{"type": "string", "description": "Leave empty for review, memory or separate. Otherwise speak a concise line, including replay, coach and retries.", "maxLength": 1600},
 		"answer":  object{"type": "string", "description": "Verbatim lesson excerpt only for mixed lesson and Memory tasks. Otherwise empty."},
 		"request": object{"type": "string", "description": "Explicit Memory task only. Empty for lesson help, review and replay."},
@@ -107,7 +109,7 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 			!memoryOnly && request != "" && answer == "" ||
 			request == "" && answer != "" && answer != final
 		if action == "separate" || incomplete {
-			s.speakActivityReply(reply, "Please separate your lesson answer from your Memory request.", "instructor")
+			s.speakActivityReply(reply, clarifyTrainingRequest, "instructor")
 			return
 		}
 		if request == "" {
@@ -127,7 +129,7 @@ func (s *voiceService) routeTraining(g *generation, final string) {
 			}
 		})
 		if ask {
-			s.speakActivityReply(reply, "Please separate your lesson answer from your Memory request.", "instructor")
+			s.speakActivityReply(reply, clarifyTrainingRequest, "instructor")
 			return
 		}
 		if call == nil {

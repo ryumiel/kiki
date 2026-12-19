@@ -480,6 +480,42 @@ func TestRioTrainingMalformedReview(t *testing.T) {
 	}
 }
 
+func TestRioTrainingRecipientFeedback(t *testing.T) {
+	for _, tc := range []struct {
+		name, call string
+		items      []any
+		want       string
+	}{
+		{"addressed", "Navy Fallon Tower, Gunfighter eleven, requesting departure.", []any{"holding_short", "runway", "readiness"}, "needs_practice holding_short runway readiness"},
+		{"missing", "Gunfighter eleven, holding short of Runway 31 Left, ready for departure.", []any{"recipient"}, "needs_practice recipient"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLessonFixture(t)
+			f.brief()
+			f.turn(tc.call, object{"action": "correct_error", "line": "Try again.", "assessment": object{"status": "needs_practice", "items": tc.items}}, false)
+			f.audio()
+			f.heard()
+			a, _ := f.router.job.Review(f.router.lesson)
+			if a.Assessment != tc.want || a.Answer != tc.call {
+				t.Fatal("assessment attribution")
+			}
+			f.turn("review", object{"line": "Feedback."}, true)
+			f.audio()
+			f.heard()
+			<-f.publicInput
+			<-f.publicInput
+			<-f.publicInput
+			var data struct {
+				Review struct{ Feedback string } `json:"training_review"`
+			}
+			if len(f.publicInput) != 1 || json.Unmarshal([]byte(<-f.publicInput), &data) != nil || data.Review.Feedback != tc.want {
+				t.Fatal("review changed supported improvements")
+			}
+			f.stage(training.InitialCall)
+		})
+	}
+}
+
 func TestRioTrainingPendingReview(t *testing.T) {
 	f := newLessonFixture(t)
 	f.brief()
