@@ -193,7 +193,7 @@ func TestTrainingProductMemory(t *testing.T) {
 	for _, mode := range []string{"standalone", "paired"} {
 		cases := []string{"lookup", "correct", "forget", "invalid", "fallon", "withdraw", "unpublished"}
 		if mode == "paired" {
-			cases = append(cases, "handoff", "compare", "forget-during-setup", "mixed-read", "mixed-correct", "mixed-forget")
+			cases = append(cases, "handoff", "partial", "mixed-early", "compare", "forget-during-setup", "mixed-read", "mixed-correct", "mixed-forget")
 		}
 		for _, intent := range cases {
 			t.Run(mode+"/"+intent, func(t *testing.T) {
@@ -247,7 +247,17 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 	snap := fallonSnapshot("a", card)
 	primary, _ := changeRepositories(t)
 	saveGeneralNickname(t, primary)
+	if intent == "partial" {
+		for _, name := range []string{"a.md", "b.md", "c.md"} {
+			memoryWrite(t, filepath.Join(src.Root, name), "checkpoint "+name)
+		}
+		memoryGit(t, src.Root, "add", ".")
+		memoryGit(t, src.Root, "commit", "-qm", "comparison")
+	}
 	reg := memoryFixture(t, src, primary)
+	if intent == "partial" {
+		reg.Limits.Hits = 2
+	}
 	compare := intent == "compare" || intent == "forget-during-setup"
 	mixed := strings.HasPrefix(intent, "mixed-")
 	var adapter *setupFixture
@@ -299,7 +309,16 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		}
 		cfg.fixtureMemory = reg
 		cfg.clientPolicy = true
-		cfg.activitySpeech = activityOwnerFixtureConfig().activitySpeech
+		speak := activityOwnerFixtureConfig().activitySpeech
+		cfg.activitySpeech = func(ctx context.Context, line string, final bool) ([]byte, error) {
+			if intent == "partial" && line != "Partial results include A and B." {
+				t.Error("unqualified comparison", line)
+			}
+			if intent == "mixed-early" && strings.Contains(line, "Indigo") {
+				t.Error("withdrawn announcement")
+			}
+			return speak(ctx, line, final)
+		}
 		cfg.activityModel = func(ctx context.Context, lane int, instructions, input string, schema object, _ func(string) bool) (object, error) {
 			var data struct {
 				Utterance, Stage, Request string
@@ -351,7 +370,7 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				return object{"action": "clear", "line": snap.Clearance}, nil
 			}
 			action := strings.TrimPrefix(intent, "mixed-")
-			if compare || action == "read" {
+			if compare || action == "read" || action == "early" {
 				action = "lookup"
 			}
 			if intent == "unpublished" || intent == "withdraw" || intent == "handoff" {
@@ -361,6 +380,9 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				action = "forget"
 			}
 			if strings.Contains(instructions, separateTraining) {
+				if intent == "partial" {
+					return object{"answer": "", "request": "nickname", "clarify": false, "coaching": false, "tool": "memory_search", "arguments": `{"source":"fallon","query":"checkpoint","intent":"lookup"}`}, nil
+				}
 				if intent == "fallon" {
 					return object{"answer": "", "request": "nickname", "clarify": false, "coaching": false, "tool": "memory_search", "arguments": `{"source":"fallon","query":"ordinary","intent":"lookup"}`}, nil
 				}
@@ -369,6 +391,23 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 					answer = "call"
 				}
 				return object{"answer": answer, "request": "nickname", "clarify": false, "coaching": false, "tool": "memory_search", "arguments": `{"query":"Indigo","intent":"` + action + `"}`}, nil
+			}
+			if intent == "partial" {
+				switch {
+				case len(data.Result.Matches) == 2:
+					return object{"tool": "memory_read", "arguments": `{"match":1}`, "line": ""}, nil
+				case strings.Contains(data.Result.Text, "checkpoint a.md"):
+					if !strings.Contains(input, `"partial":true`) || !strings.Contains(input, `"b.md"`) || !strings.Contains(input, `"match":2`) {
+						t.Error("cannot qualify incomplete search or select second match")
+						return object{"tool": "", "arguments": "", "line": "Only A."}, nil
+					}
+					return object{"tool": "memory_read", "arguments": `{"match":2}`, "line": ""}, nil
+				case strings.Contains(data.Result.Text, "checkpoint b.md") && strings.Contains(input, "checkpoint a.md") && strings.Contains(input, `"partial":true`):
+					return object{"tool": "", "arguments": "", "line": "Partial results include A and B."}, nil
+				default:
+					t.Error("unexpected lookup", input)
+					return nil, nil
+				}
 			}
 			if intent == "fallon" {
 				if len(data.Result.Matches) != 1 || data.Result.Matches[0].Path != "guide.md" {
@@ -404,6 +443,14 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 				return nil, nil
 			}
 			if action == "lookup" {
+				if intent == "mixed-early" {
+					queued <- struct{}{}
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
 				return object{"tool": "", "arguments": "", "line": "Your nickname is Indigo."}, nil
 			}
 			target := data.Result.Citation.Target
@@ -469,11 +516,18 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		}
 		return
 	}
-	if intent == "mixed-read" {
+	if intent == "partial" {
+		play()
+		return
+	}
+	if intent == "mixed-read" || intent == "mixed-early" {
 		select {
 		case <-queued:
 		case <-time.After(10 * time.Second):
-			t.Fatal("missing lesson speech")
+			t.Fatal("missing withdrawal point")
+		}
+		if intent == "mixed-early" && (lessonCalls.Load() != 0 || assessments.Load() != 0) {
+			t.Fatal("lesson submitted before lookup finished")
 		}
 		if result := saveMemory(t.Context(), admittedJob(t, reg, "withdraw-after-split"), `{"action":"forget","original":"Call me Indigo","text":""}`); result["status"] != memory.Committed {
 			t.Fatal(result)
@@ -482,9 +536,14 @@ func exerciseTrainingMemory(t *testing.T, standalone bool, intent string) {
 		p.until("output_audio", nil)
 		done := p.until("output_done", nil)
 		p.send(object{"type": "playback", "operation_id": op, "output_id": done["output_id"], "state": "complete", "played_samples": done["final_samples"]})
-		p.untilWithout("status", object{"reason": "activity_playback_unavailable"}, "output_audio")
+		if intent == "mixed-read" {
+			p.untilWithout("status", object{"reason": "activity_playback_unavailable"}, "output_audio")
+		}
 		send(3, "readback")
 		play()
+		if lessonCalls.Load() != 1 || assessments.Load() != 1 {
+			t.Fatal("attempt or assessment count", lessonCalls.Load(), assessments.Load())
+		}
 		return
 	}
 	if intent == "unpublished" {

@@ -18,7 +18,7 @@ type activityMemory struct {
 	evidence              []object
 	registry              *calls.Registry
 	request, announcement string
-	resume                func()
+	resume, independent   func()
 }
 
 func newActivityMemory(s *voiceService, r *activityReply) *activityMemory {
@@ -61,6 +61,17 @@ func (x *activityMemory) proposal(result object, def interaction.Definition) (*c
 	return call, x.registry.Register(g.token, id, call, false)
 }
 
+// A failed lookup may discard its own output without cancelling an
+// independent part of the same request. Mutations retain their normal
+// receipt and operation lifetime.
+func (x *activityMemory) resumeIndependent(name string) bool {
+	if x == nil || x.independent == nil || !memoryRead(name) {
+		return false
+	}
+	x.independent()
+	return true
+}
+
 func (x *activityMemory) memoryResult(s *voiceService, e memoryCompletion) {
 	g, m := e.generation, e.turn
 	r := x.reply
@@ -72,16 +83,23 @@ func (x *activityMemory) memoryResult(s *voiceService, e memoryCompletion) {
 	}
 	var def interaction.Definition
 	m.memoryOffers(&def, true, e.call.Name != "memory_sync" && m.lookup.Available() && m.calls < 8, false, m.editTarget != "")
-	prompt := structuredActivityPrompt(def.Instructions+" Respond only to this Memory request. Return tool and JSON arguments as strings or leave both empty and provide a concise spoken line. Do not repeat or act on the Activity input.", object{"request": x.request, "result": e.result, "prior_reads": x.evidence, "tools": def.Tools}, object{"tool": stringField(), "arguments": stringField(), "line": stringField()})
+	prompt := structuredActivityPrompt(def.Instructions+" Respond only to this Memory request. Return tool and JSON arguments as strings or leave both empty and provide a concise spoken line. Do not repeat or act on the Activity input.", object{"request": x.request, "result": e.result, "prior_results": x.evidence, "tools": def.Tools}, object{"tool": stringField(), "arguments": stringField(), "line": stringField()})
 	// Each isolated exchange has no provider history. Only retain verified
-	// passages within this request and its existing lookup output budget.
-	if e.call.Name == "memory_read" && e.result["citation"] != nil {
+	// lookup results (including coverage and match IDs) within this turn's
+	// existing output budget. Never carry tool results into a later request.
+	if memoryRead(e.call.Name) {
 		x.evidence = append(x.evidence, e.result)
 	}
 	r.continueModel = func(result object) {
+		if !m.scope.valid() {
+			if !x.resumeIndependent(e.call.Name) {
+				s.failActivityReply(r)
+			}
+			return
+		}
 		call, ok := x.proposal(result, def)
 		line, valid := result["line"].(string)
-		if !valid || !ok || len(result) != 3 || !m.scope.valid() {
+		if !valid || !ok || len(result) != 3 {
 			s.failActivityReply(r)
 			return
 		}

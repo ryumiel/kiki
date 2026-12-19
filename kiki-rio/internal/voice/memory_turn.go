@@ -567,7 +567,9 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 		g.deadline, g.stop = s.deadline(generationTimeout)
 	}
 	if e.result == nil {
-		s.lose()
+		if !g.localMemory.resumeIndependent(e.call.Name) {
+			s.lose()
+		}
 		return
 	}
 	t.trackEdit(e.call.Name, e.result)
@@ -588,6 +590,9 @@ func (s *voiceService) finishMemory(e memoryCompletion) {
 		return
 	}
 	if !t.scope.valid() {
+		if g.localMemory.resumeIndependent(e.call.Name) {
+			return
+		}
 		if s.settleInstructionTurn(t.scope.guidance, g.token) {
 			return
 		}

@@ -26,6 +26,8 @@ func TestNativeSessionPrivateTaskDuringPublicPlayback(t *testing.T) {
 		t.Fatal("native worker must be an absolute build artifact")
 	}
 	host := incrementalFixtureHost(t)
+	src, _ := fallonSource(t)
+	registry := memoryFixture(t, src)
 	events := newPrivateTaskEvents()
 	started := make(chan string, 4)
 	retired := make(chan struct{})
@@ -43,6 +45,7 @@ func TestNativeSessionPrivateTaskDuringPublicPlayback(t *testing.T) {
 	f := newRealtimeTransportFixture(t, func(ln net.Listener) net.Listener {
 		return host.Protect(ln, func(admit func() string) string { return admit() })
 	}, nil, func(cfg *serviceConfig) {
+		cfg.fixtureMemory = registry
 		events.manualDeadline(cfg, 200*time.Millisecond)
 		cfg.beforePrivateTaskClaim = func(ctx context.Context) {
 			if holdClaim.Load() {
@@ -324,7 +327,7 @@ publicInput:
 	request("workspace training-start")
 	selected := request("snapshot")["snapshot"].(object)["shared_activity"].(object)
 	if selected["selection"] == nil {
-		t.Fatal("native Training was not selected")
+		t.Fatal("Rio Training was not selected")
 	}
 	summarize("Training inventory")
 	if got := request("snapshot")["snapshot"].(object)["shared_activity"]; !reflect.DeepEqual(got, selected) {
