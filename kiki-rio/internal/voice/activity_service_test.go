@@ -60,13 +60,14 @@ func (l supervisedRelayFixtureListener) Accept() (net.Conn, error) {
 	return newSupervisedRelayConn(l.ctx, conn), nil
 }
 
-func TestDrivenSelectionSnapshotOnlyProjectsTrainingWithoutCore(t *testing.T) {
+func TestSelectionSnapshotOnlyProjectsRioTrainingWithoutCore(t *testing.T) {
 	s := &voiceService{}
 	s.activities.client = &clientActivity{definition: &clientActivityDefinition{driven: true}, incarnation: "active"}
 	s.activities.selection.ID = "synthetic"
 	if s.activityView()["selection"] != nil {
 		t.Fatal("bare generic selection is not a native snapshot")
 	}
+	s.activities.client = nil
 	s.activities.selection.ID = LegacyTrainingActivity
 	if s.activityView()["selection"].(object)["activity"] != LegacyTrainingActivity {
 		t.Fatal("missing Training selection")

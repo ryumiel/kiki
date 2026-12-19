@@ -216,7 +216,7 @@ func testIncrementalTrainingTiming(t *testing.T, mode string) {
 		p.answer(wait, "unavailable")
 		close(synthesisDone)
 		p.answer(finalID, "unavailable")
-		p.untilWithout("activity_state", object{"unavailable_client_activity": "flight_training"}, "output_audio", "output_done")
+		p.untilWithout("activity_state", object{"unavailable_client_activity": "synthetic_drill"}, "output_audio", "output_done")
 		p.admission()
 		return
 	}

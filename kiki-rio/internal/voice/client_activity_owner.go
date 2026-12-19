@@ -60,6 +60,7 @@ func (s *voiceService) currentModelLease(job clientActivityJob) bool {
 }
 
 type clientActivityJob struct {
+	memory      *memoryScope
 	local       *activityReply
 	activity    *clientActivity
 	media       clientActivityMedia
@@ -390,6 +391,11 @@ func (s *voiceService) reserveClientActivitySpeech(job *clientActivityJob, reque
 			return false
 		}
 		g = s.newGeneration(job.local.request, s.nextToken)
+		// Local synthesis creates no item in the realtime provider.
+		g.outsideConversation = true
+		// An isolated reply may have no lookup dependencies, even when
+		// the Realtime conversation retains an earlier General result.
+		g.memoryContext = job.memory
 	} else {
 		a.spokenTurn, a.spokenMedia = turn, media.id
 		g = s.reserveGeneration(s.nextToken, p)
@@ -409,6 +415,21 @@ func (s *voiceService) admitClientActivitySpeech(job clientActivityJob) {
 		"operation_id": job.media.op.state.id, "turn": strconv.FormatUint(job.turn, 10), "request_id": job.audioGen.activityOutput.request})
 }
 
+// Keep the original source checks available to the adapter after setup
+// or a synthesis queue wait. Only local Activity jobs carry this binding.
+type activitySourceKey struct{}
+
+func (job clientActivityJob) sourceContext(ctx context.Context) context.Context {
+	if job.local == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, activitySourceKey{}, job.local)
+}
+func activitySourcesValid(ctx context.Context) bool {
+	r, _ := ctx.Value(activitySourceKey{}).(*activityReply)
+	return r == nil || r.live() && r.memory.valid()
+}
+
 func (s *voiceService) launchClientActivitySpeech(job clientActivityJob, text string, slow bool) {
 	ctx, cancel := context.WithTimeout(job.media.ctx, 30*time.Second)
 	// A preview and its tail are distinct synthesis calls.
@@ -419,7 +440,7 @@ func (s *voiceService) launchClientActivitySpeech(job clientActivityJob, text st
 	s.launch(func() {
 		defer cancel()
 		if s.claimClientActivityJob(ctx, job) {
-			job.audio, job.err = s.config.activitySpeech(ctx, text, slow)
+			job.audio, job.err = s.config.activitySpeech(job.sourceContext(ctx), text, slow)
 		}
 		s.post(s.ctx, job)
 	})
@@ -432,6 +453,11 @@ func (s *voiceService) claimClientActivityJob(ctx context.Context, job clientAct
 		before()
 	}
 	for {
+		// A local model or speech job can wait behind another request or
+		// a lesson reload. Recheck its source immediately before dispatch.
+		if !job.memory.valid() {
+			return false
+		}
 		claimed, changed := job.tryClaim(ctx)
 		if changed == nil {
 			return claimed
@@ -623,7 +649,7 @@ func (s *voiceService) launchActivityModel(job clientActivityJob, instructions, 
 					return ctx.Err() == nil && s.post(ctx, clientActivityModelDelta{identity, delta})
 				}
 			}
-			job.result, job.err = s.config.activityModel(ctx, job.modelLane, instructions, input, schema, publish)
+			job.result, job.err = s.config.activityModel(job.sourceContext(ctx), job.modelLane, instructions, input, schema, publish)
 		}
 		if job.local != nil && ctx.Err() != nil {
 			job.err = ctx.Err()

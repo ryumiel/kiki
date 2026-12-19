@@ -759,10 +759,7 @@ Other clients can still act as the selected media device. This path uses the
 same register, select, Start and End admission as a read-only module. An owner
 that only hosts the activity can also negotiate `client-activity-observer/1`.
 An authenticated observer is ineligible to acquire the media slot even when
-private model or speech adapters are unavailable. Integration requires both
-Training and observer support for this connection. If either is missing,
-only the observer stops. The separate PTT connection remains independent.
-Its empty publication binds
+private model or speech adapters are unavailable. Its empty publication binds
 only the activity owner and can coexist with the same enrollment's device
 publication. Reconnecting either role leaves the other role's authority intact.
 
@@ -1715,16 +1712,15 @@ continues to own local recognition and cockpit fast-path handling.
 
 ## Training
 
-Standalone Training uses the protected
-[activity owner protocol](#activity-owner-tasks-and-playback-facts). A
-client without an admitted owner receives `not_ready` with the reason
-`activity_owner_required` on voice Start. The native owner selects and
-starts the drill before voice Start and uses the fixed Fallon lesson.
-It receives playback facts for its current reservation, retains an
-interrupted prompt for repetition, and applies exact completed playback once.
-Owner detachment retires the old incarnation and reconnecting requires a new
-Training Start. See the
-[Training setup and verification](../../kiki-rio/README.md#fallon-training).
+Standalone and paired clients send an `activity_request` with `op` set to
+`start`, `activity` set to `flight_training`, the current conversation and
+Activity revision, and no Core target. Rio returns the selected Activity
+after loading the [local lesson](../../kiki-rio/README.md#local-fallon-materials).
+A driven registration for this identifier returns `unavailable`. Voice Start
+remains separate. A profile requiring Training rejects voice Start until
+the lesson exists. The selected device sends normal input and playback
+frames. A device switch retires delivery and preserves the lesson.
+Send `end` for the current Activity revision to discard progress.
 
 ## Provider and client migration requirements
 

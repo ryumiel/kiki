@@ -134,7 +134,7 @@ func (s *voiceService) handleClientActivity(p *voiceAttachment, m object) error 
 
 func (s *voiceService) changeClientActivity(p *voiceAttachment, m, reply object) string {
 	id, _ := m["activity_id"].(string)
-	if !s.allowsActivity(id) {
+	if id == LegacyTrainingActivity || !s.allowsActivity(id) {
 		return "unavailable"
 	}
 	if m["op"] == "register" {

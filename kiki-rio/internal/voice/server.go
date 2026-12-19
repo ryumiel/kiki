@@ -147,7 +147,6 @@ type deliveryItem struct {
 	activityPosition *clientActivityModelAudio
 	refresh          *savedCatalogRefresh
 	characterDone    object
-	sharedMemory     *memoryScope
 	memory           *memoryScope
 	message          object
 	privateTask      *privateTaskScope
@@ -345,6 +344,7 @@ type providerWriteFailure struct {
 }
 
 type inputLease struct {
+	isolatedActivity bool
 	request          *voiceRequest
 	memoryPins       memory.Snapshot
 	general          *general.Snapshot
@@ -449,6 +449,7 @@ type generation struct {
 	spatialOperation       string
 	generalExchange        uint64
 	memory                 *memoryTurn
+	localMemory            *activityMemory
 	memoryContext          *memoryScope
 	base                   *baseDefinition
 	cancelActivitySpeech   context.CancelFunc
@@ -788,7 +789,7 @@ func (s *Transport) Dispatch(item any) {
 	case memoryPreparation:
 		// Let the connection reader preserve input order while Git runs
 		// outside the voice owner and provider delivery loops.
-		registry, activity := s.memory, s.activities.selection.ID
+		registry, activity := s.memory, memoryActivity(s.activities.selection.ID)
 		if registry == nil || e.peer != s.current || !e.peer.hello || s.config.mode != "general" {
 			e.ready <- memory.Snapshot{}
 			return
@@ -1283,7 +1284,7 @@ func (s *voiceService) attach(conn net.Conn) bool {
 			s.programReadBackDrained(p)
 			s.resumeToolAfterAudio(p)
 		},
-		afterDrain:    s.refreshSavedProgramIfChanged,
+		afterDrain:    func() { s.refreshSavedProgramIfChanged(); s.resumeActivityOutput(p) },
 		validateDrain: func(n int) bool { return p.delivery.validDrain(n) },
 		deferDrain:    func() bool { return p.delivery.deferDrain() },
 		revoke:        func(ending bool) error { return s.revoke(p, ending) },
@@ -1538,9 +1539,6 @@ func (s *voiceService) writeDelivery(p *voiceAttachment) error {
 			if scope := item.privateTask; scope != nil &&
 				(scope.retired.Load() || !p.capabilityEnrollment.active() || pairingRevoked(p.conn) || s.ctx.Err() != nil) {
 				continue
-			}
-			if !item.sharedMemory.valid() {
-				item.message["event"] = expiredMemoryTranscript(item.message["event"].(object))
 			}
 			if before := s.config.beforeWriterFinal; item.completed != nil && before != nil {
 				before()
@@ -1937,7 +1935,7 @@ func (s *voiceService) beginVoiceOperation(p *voiceAttachment, c command, state 
 		return p.replyAndStatus(c, "not_ready", "activity_owner_required")
 	}
 	if required := s.config.requiredActivity; required != "" &&
-		(!p.shared || activityOwner == nil || activityOwner.definition.id != required) {
+		(!p.shared || !(required == LegacyTrainingActivity && s.trainingActive()) && (activityOwner == nil || activityOwner.definition.id != required)) {
 		return p.replyAndStatus(c, "not_ready", "activity_owner_required")
 	}
 	if p.shared && (s.config.mode == "general" || s.config.mode == "dcs") {
@@ -2326,7 +2324,14 @@ func (s *voiceService) submit(p *voiceAttachment, c command, pcm []byte) error {
 	if base == nil {
 		g.clientTurn = s.clientActivityTurn(p)
 	}
-	if g.clientTurn != nil {
+	if s.trainingActive() {
+		if err := p.reply(c, "ok", "response_completed"); err != nil {
+			return err
+		}
+		g.reply = nil
+		g.memory = s.admitMemory(&inputLease{utterance: int(g.token), isolatedActivity: true})
+		s.routeTraining(g, s.config.activityFixtureTranscript(pcm))
+	} else if g.clientTurn != nil {
 		s.submitDeterministicActivity(op, g, pcm)
 	} else {
 		s.submitDeterministicReply(op, g, pcm)
@@ -2436,7 +2441,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 		reply = &next
 	}
 	s.input = &inputLease{request: s.admitRequest(s.nextToken, p), token: s.nextToken, utterance: c.num("utterance_id"), origin: p, epoch: p.epoch,
-		memoryPins: c.memoryPins, general: captured, routing: routing, base: base, activityRevision: s.activities.selection.Revision}
+		memoryPins: c.memoryPins, general: captured, routing: routing, base: base, activityRevision: s.activities.selection.Revision, isolatedActivity: s.trainingActive()}
 	if base != nil && base.general && p.capabilityAccess() {
 		s.input.clock = p.deviceClock()
 	}
@@ -2472,7 +2477,7 @@ func (s *voiceService) admitInput(p *voiceAttachment, c command) bool {
 
 func (s *voiceService) requiresActivityCaptureEvidence() bool {
 	a := s.activities.client
-	return a != nil && a.definition.driven && a.incarnation != ""
+	return s.trainingActive() || a != nil && a.definition.driven && a.incarnation != ""
 }
 
 func (s *voiceService) stageInput(pcm []byte) {
@@ -3020,6 +3025,15 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		s.finishDiscard(in)
 		return
 	}
+	// Transcription still commits input to the provider conversation. Keep
+	// the item on the original Activity lifetime even if End races its ACK.
+	if in.isolatedActivity {
+		if in.memory != nil && in.memory.scope.lifetime != nil && in.memory.scope.lifetime == s.memoryScope {
+			s.rememberScopedItem(in.memory.scope.lifetime, f.item)
+		} else {
+			s.discardRejectedItem(f.item)
+		}
+	}
 	// A matching commit receipt retires the input deadline. A superseded
 	// commit can still produce a reply, but cannot authorize delivery.
 	if in.request == nil {
@@ -3154,7 +3168,7 @@ func (s *voiceService) acknowledgeInput(f providerFact) {
 		s.generation != g || g.retired || s.pilot != pilot || g.createDispatch == nil {
 		return
 	}
-	if g.clientTurn != nil && g.clientTurn.activity.definition.driven {
+	if s.trainingActive() || g.clientTurn != nil && g.clientTurn.activity.definition.driven {
 		return // The owner handles the committed turn after the final transcript.
 	}
 	if in.programReply != nil {
@@ -3394,6 +3408,10 @@ func (s *voiceService) receivePilotFinal(f providerFact) {
 	}
 	if g := s.generation; g != nil && g.program.pending() {
 		s.settleSavedProgramProposal(g)
+		return
+	}
+	if s.trainingActive() {
+		s.routeTraining(s.generation, f.text)
 		return
 	}
 	if s.ownerTurnFinal(s.generation, f.text) {

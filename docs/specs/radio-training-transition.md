@@ -1,10 +1,8 @@
 # Moving Radio Training into Rio
 
-**Status:** Proposed transition and acceptance cases for
-[#1253](https://github.com/ryumiel/kiki/issues/1253).
-The [native owner decision](../adr/standalone-training-state-ownership.md)
-and current [Radio Training requirements](radio-training.md) remain in force.
-Only the final integration below would switch either product path.
+**Status:** Standalone and paired clients use the
+[Rio ownership decision](../adr/standalone-training-state-ownership.md).
+The following cases define transition and regression coverage.
 
 ## Who proves each change
 
@@ -64,7 +62,7 @@ no wire fields.
 ### Comparing the two execution paths
 
 Keep [client-driven retirement tests](../../kiki-rio/internal/voice/client_activity_owner_test.go)
-for the existing owner. For 12-C, supply separated answers and fake models
+for generic driven Activities. For 12-C, supply separated answers and fake models
 to Rio. Exercise the same delivery and playback handling as other Activities.
 Training has no second reservation, timer, model worker or device selection.
 
@@ -147,12 +145,21 @@ verdicts and playback credit stay in the lesson.
 | “My answer is X. Record that the explanation missed the units.” | 1 | 1 | Assess X alone. Report each outcome separately once, with one speaker at a time. |
 | “Record that answer” with unclear answer and record boundaries | 0 | 0 | Ask for clarification before saving, grading or advancing. |
 
+On both product paths, compare an authorized lookup with missing search
+arguments, an over-budget query, an unregistered source and withdrawn
+permission. Only the authorized lookup supplies data. A clearly separated
+lesson answer still receives one attempt and assessment. Cancel the lesson
+or withdraw its required materials during separation and verify no revival.
+After End, verify acknowledged cleanup of the provider's lesson inputs
+before a General request, preserving eligible General context and public
+conversation history.
+
 Run the mixed case with a successful save and a failed save. Compare the
 same verdict and progression prerequisites. A receipt for the Memory
 announcement alone advances nothing. Retry only the failed save and
 expect zero additional assessments, attempts or transitions.
 
-The staged [Rio turn](../../kiki-rio/internal/voice/training_turn.go)
+The [Rio turn](../../kiki-rio/internal/voice/training_turn.go)
 accepts one conversation model decision per generation. The answer and
 request must be separate excerpts of the final input, in either order.
 Rio associates the answer with a fresh lesson attempt. Only the Memory
@@ -165,15 +172,23 @@ the next attempt after playback and inspect the local and remote Primary.
 In 12-E repeat with live model routing and real role consumers, including
 sequential speech for the lesson and the Memory announcement.
 
+In both product configurations, save a nickname in General. Recall it
+in Training, correct and forget it using verified citations, and confirm
+a stale citation leaves the Primary unchanged. Check that selecting
+`flight_training` permits ordinary lookup in the `training` Secondary
+while private instructions and assessment evidence stay private.
+
+Compare normal playback with withdrawal before delivery and a handoff
+during queued audio. Verify the [common history rules](shared-rio-conversation.md#conversation-voice-and-activities)
+on late join and reconnect, including after End and source withdrawal.
+Check the original order and text, zero repeated audio or attempts and
+a fresh history after restart. Independently trace the common Memory
+and voice calls. Assert product outcomes across Training, General and DCS.
+
 ## Product cutover for 12-E
 
-1. Obtain approval for the ownership and interface changes before switching.
-   Reconcile the [ownership decision](../adr/standalone-training-state-ownership.md),
-   [Rio topology](../arch/rio-boundary.md), RT-02 and RT-04 with the single
-   Rio writer. Replace starter-attachment loss with the job lifetime above
-   in [shared conversation](shared-rio-conversation.md). Keep explicit
-   selection, one active Activity, shared End, separate voice selection,
-   review after completion and restart into fresh General.
+1. Verify the [ownership decision](../adr/standalone-training-state-ownership.md)
+   against shared selection, voice handoff, review and End.
 2. Exercise a clean install with the bundled Markdown files for the
    [first lesson](radio-training.md#rt-01--self-contained-lesson). Require
    no new checkout, content download, Core or DCS. Verify that reinstalling
@@ -183,8 +198,7 @@ sequential speech for the lesson and the Memory announcement.
 3. In both protected standalone and paired operation, route finalized
    input through Rio. Remove Training's native driven registration,
    turn-to-model and speech requests, scene and attempt state, and
-   receipt-driven advancement in the [native owner](../../crates/kiki-desktop/src/client_training.rs)
-   and [scene logic](../../crates/kiki-desktop/src/client_training_scene.rs).
+   receipt-driven advancement from both clients.
    Update the [owner protocol examples](../ipc/rio-voice-v3.md#activity-owner-tasks-and-playback-facts).
    Retain generic registration, owner and observer negotiation, private
    tasks and playback facts for other consumers. Verify a synthetic driven

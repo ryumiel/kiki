@@ -170,13 +170,6 @@ pub(crate) fn connect_frontend(
     connect(folder, AppProfile::Frontend, address)
 }
 
-pub(crate) fn connect_training_observer(
-    folder: &Path,
-    address: SocketAddr,
-) -> Result<AuthenticatedStream, PairingError> {
-    connect(folder, AppProfile::Integration, address)
-}
-
 const INTEGRATION_PROFILE_LOCK_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Default)]

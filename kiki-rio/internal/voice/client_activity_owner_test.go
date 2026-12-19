@@ -37,7 +37,7 @@ func attachActivityFixture(t *testing.T, ln net.Listener, observer, tasks bool, 
 	if err := conn.SetDeadline(time.Now().Add(6 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	p := &ownerFixturePeer{peer: peer{t, conn, bufio.NewReaderSize(conn, maxLine)}, next: 3, activityID: LegacyTrainingActivity}
+	p := &ownerFixturePeer{peer: peer{t, conn, bufio.NewReaderSize(conn, maxLine)}, next: 3, activityID: "synthetic_drill"}
 	features := []string{capabilityFeature, voiceHandoffFeature, activityFeature, clientActivityFeature, clientActivityOwnerFeature, clientActivityOutputFeature}
 	features = append(features, extraFeatures...)
 	if observer {
@@ -268,7 +268,7 @@ func TestClientActivityOwnerWireReceiptsAndReplacement(t *testing.T) {
 	late = nil
 	owner.c.Close()
 	mediaPeer.until("activity_state", object{"selection": nil,
-		"activity_revision": "6", "unavailable_client_activity": "flight_training"})
+		"activity_revision": "6", "unavailable_client_activity": "synthetic_drill"})
 	next := mediaPeer.admission()
 	if next["incarnation"] == restarted["incarnation"] {
 		t.Fatal("replacement inherited the old drill")
@@ -311,7 +311,7 @@ func TestClientActivityOwnerGuardedRegistrationAndRemoteEnd(t *testing.T) {
 		owner.answer(request, check.result)
 	}
 	media.send(object{"type": activityRequest, "request_id": 91, "op": "end",
-		"conversation_id": media.conversation, "activity_revision": start["activity_revision"], "activity": "flight_training"})
+		"conversation_id": media.conversation, "activity_revision": start["activity_revision"], "activity": "synthetic_drill"})
 	media.until("activity_reply", object{"request_id": float64(91), "result": "ok"})
 	owner.until("activity_state", object{"selection": nil, "activity_revision": "3"})
 	fresh := owner.admission()
@@ -322,7 +322,7 @@ func TestClientActivityOwnerGuardedRegistrationAndRemoteEnd(t *testing.T) {
 
 func TestClientActivityOwnerRequiredForVoiceStart(t *testing.T) {
 	config := activityOwnerFixtureConfig()
-	config.requiredActivity = "flight_training"
+	config.requiredActivity = "synthetic_drill"
 	listener := startActivityOwnerFixture(t, config)
 	voice := attachOwnerFixture(t, listener, false)
 	owner := attachOwnerFixture(t, listener, true)
@@ -346,7 +346,7 @@ func TestClientActivityOwnerRequiredForVoiceStart(t *testing.T) {
 	if err := owner.c.Close(); err != nil {
 		t.Fatal(err)
 	}
-	voice.until("activity_state", object{"selection": nil, "unavailable_client_activity": "flight_training"})
+	voice.until("activity_state", object{"selection": nil, "unavailable_client_activity": "synthetic_drill"})
 	assertDenied(32)
 
 	replacement := attachOwnerFixture(t, listener, true)
@@ -800,7 +800,7 @@ func TestClientActivityOwnerReportedFaultRetiresMatchingTurn(t *testing.T) {
 	p.answer(p.request("fault", fault), "stale")
 	fault["turn"] = "0"
 	id := p.request("fault", fault)
-	p.untilWithout("activity_state", object{"selection": nil, "unavailable_client_activity": "flight_training"}, "output_audio", "output_done")
+	p.untilWithout("activity_state", object{"selection": nil, "unavailable_client_activity": "synthetic_drill"}, "output_audio", "output_done")
 	p.answer(id, "ok")
 	p.admission()
 }
@@ -815,7 +815,7 @@ func TestClientActivityOwnerFailedSpeechRetiresDrill(t *testing.T) {
 	p.startVoice()
 	media := p.until("client_activity_fact", object{"event": "media"})
 	p.answer(p.request("speak", ownerMediaTask(media, "0", "fixture")), "unavailable")
-	p.untilWithout("activity_state", object{"selection": nil, "unavailable_client_activity": "flight_training"}, "output_audio", "output_done")
+	p.untilWithout("activity_state", object{"selection": nil, "unavailable_client_activity": "synthetic_drill"}, "output_audio", "output_done")
 	fresh := p.admission()
 	if initial["incarnation"] == fresh["incarnation"] {
 		t.Fatal("a new Start inherited the failed drill")
@@ -824,7 +824,7 @@ func TestClientActivityOwnerFailedSpeechRetiresDrill(t *testing.T) {
 
 func TestClientActivityOwnerPlaybackDeadlineRetiresIncompleteOutput(t *testing.T) {
 	for _, tc := range []struct{ activity, reason string }{
-		{LegacyTrainingActivity, "activity_playback_unavailable"},
+		{"synthetic_drill", "activity_playback_unavailable"},
 		{"workspace-playback", "activity_playback_unavailable"},
 	} {
 		t.Run(tc.activity, func(t *testing.T) {
@@ -885,7 +885,7 @@ func TestClientActivityOwnerRequiredVoiceLossRequiresFreshStart(t *testing.T) {
 	if err := f.wire.CloseNow(); err != nil {
 		t.Fatal(err)
 	}
-	p.until("activity_state", object{"selection": nil, "unavailable_client_activity": "flight_training"})
+	p.until("activity_state", object{"selection": nil, "unavailable_client_activity": "synthetic_drill"})
 	if p.admission()["incarnation"] == initial["incarnation"] {
 		t.Fatal("fresh Start reused the retired drill")
 	}

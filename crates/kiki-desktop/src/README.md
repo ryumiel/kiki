@@ -280,7 +280,7 @@ requires operator coordination.
 - [Environment commands](env_config.rs) require `set_env_value(key, value, expected_revision)`.
   Read a fresh revision after a conflict. Secret values are absent from both
   single and bulk reads. The configuration owner exposes credential status.
-- [Native Training](../../../docs/specs/radio-training.md) owns drill progression.
+- [Rio Training](../../../docs/specs/radio-training.md) owns drill progression.
   The voice worker reports playback. Simulated TX4 uses the direct voice
   path when enabled. Other simulated slots follow local PTT routing.
 - The [Markdown reader](client_markdown_source.rs) freezes a committed page

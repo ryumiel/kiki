@@ -220,7 +220,7 @@ dependency is identified.
 
 - **Status:** `Active`
 - **Current baseline:** Desktop apps use the Go v3 service with protected
-  sessions, native Training and Integration-owned Core publication.
+  sessions, Rio Training and Integration-owned Core publication.
 - **Remaining delivery:** Verify live providers, physical audio, GPU failure
   behavior and handoff on supported platform combinations.
 - **Roadmap doc:** [Kiki Rio delivery](kiki-rio.md)

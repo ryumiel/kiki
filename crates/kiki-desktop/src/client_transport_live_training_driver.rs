@@ -83,11 +83,19 @@ fn live_desktop_training_driver() {
     let pcm_root = pcm_root.canonicalize().expect("canonical PCM root");
     let path = PathBuf::from(&endpoint);
     assert!(path.is_absolute(), "absolute private endpoint");
-    let selected = Endpoint::select(
-        path,
-        std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
-    )
-    .expect("valid explicit test endpoint");
+    let configured = std::env::var("KIKI_RIO_CLIENT_ENDPOINT").unwrap_or_default();
+    let selected = if let Some(address) = configured.strip_prefix("tls+v3://") {
+        Endpoint::ProtectedV3(
+            Endpoint::protected_address(address).expect("protected address"),
+            path,
+        )
+    } else {
+        Endpoint::select(
+            path,
+            std::env::var_os("KIKI_RIO_CLIENT_ENDPOINT").as_deref(),
+        )
+        .expect("valid explicit test endpoint")
+    };
     let snapshot = Arc::new(SnapshotSource::new(ClientSnapshot {
         endpoint: selected.label(),
         service_ready: false,
@@ -132,6 +140,43 @@ fn live_desktop_training_driver() {
         let command: Value = serde_json::from_str(&line).expect("live JSON command");
         let op = command["op"].as_str().expect("command op");
         match op {
+            "training-start" | "training-end" => {
+                let (conversation, activity_revision) = {
+                    let state = snapshot.lock();
+                    (
+                        state.shared_conversation_id.clone().expect("conversation"),
+                        state
+                            .shared_activity
+                            .as_ref()
+                            .expect("activity")
+                            .activity_revision
+                            .to_string(),
+                    )
+                };
+                let activity = activity::Activity::FlightTraining;
+                let action = if op == "training-start" {
+                    activity::Operation::Start {
+                        activity,
+                        activity_revision,
+                        target: None,
+                    }
+                } else {
+                    activity::Operation::End {
+                        activity,
+                        activity_revision,
+                    }
+                };
+                let (tx, rx) = oneshot::channel();
+                worker
+                    .send(Command::Activity(
+                        snapshot.attachment_epoch(),
+                        conversation,
+                        action,
+                        tx,
+                    ))
+                    .expect("activity transport");
+                emit(json!({"event":op,"activity":wait_reply(rx).expect("activity response")}));
+            }
             "start" | "press" | "release" | "end" => {
                 action(&worker, op);
                 emit(json!({"event":op,"snapshot":snapshot.lock().clone(),"media":media(&worker)}));
@@ -206,6 +251,7 @@ fn live_desktop_training_driver() {
                             "event":"handoff", "id":id,
                             "handoff_ms":observed["live"]["first_non_silent_handoff_ms"],
                             "first_pcm_ms":observed["live"]["first_pcm_ms"],
+                            "wire_first_pcm_ms": observed["live"]["wire_first_pcm_ms"],
                         }));
                         reported_handoff = true;
                     }

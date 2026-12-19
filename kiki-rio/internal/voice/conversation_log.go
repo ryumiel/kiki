@@ -40,9 +40,7 @@ type sharedEvent struct {
 }
 
 func (e sharedEvent) wire(kind string) object {
-	if !e.memory.valid() || e.memory != nil && e.memory.activity != "" && kind == "conversation_history" {
-		e.payload = expiredMemoryTranscript(e.payload)
-	}
+	// Publication is final. Only model reuse and pending media depend on the source.
 	return object{"type": kind, "conversation_id": e.id, "seq": strconv.FormatUint(e.seq, 10), "event": e.payload}
 }
 

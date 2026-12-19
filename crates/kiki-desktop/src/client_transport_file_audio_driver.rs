@@ -473,9 +473,21 @@ fn workspace_request(
                         activity_revision: revision,
                     }
                 };
-                crate::client::requested_training_change(snapshot.training_owner(), &action)
-                    .expect("negotiated native Training route")
-                    .0
+                let conversation = snapshot
+                    .lock()
+                    .shared_conversation_id
+                    .clone()
+                    .expect("shared conversation");
+                let (reply, receive) = oneshot::channel();
+                worker.send(Command::Activity(
+                    snapshot.attachment_epoch(),
+                    conversation,
+                    action,
+                    reply,
+                ))?;
+                return bounded(deadline.saturating_duration_since(Instant::now()), receive)
+                    .expect("Activity command closed")
+                    .map(|view| json!({"result":"ok","snapshot":view}));
             }
             _ => Operation::Install(module.take().expect("valid workspace command")),
         };
@@ -493,13 +505,7 @@ fn workspace_request(
         ))?;
         let reply = bounded(deadline.saturating_duration_since(Instant::now()), receive)
             .expect("Frontend workspace command closed");
-        let awaiting_publication = operation == "training-start"
-            && reply.as_ref().is_err_and(|error| {
-                error.message == "Rio has not confirmed this client's publication"
-            });
-        if !(Instant::now() < deadline
-            && (awaiting_publication || (operation == "register" && reply.is_err())))
-        {
+        if !(Instant::now() < deadline && operation == "register" && reply.is_err()) {
             return reply;
         }
         bounded(

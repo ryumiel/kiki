@@ -380,6 +380,9 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 	f.commit(pcm)
 	f.provider(f.committed("pilot-1"))
 	response := f.wsCommand("response.create")["response"].(object)
+	if lookup {
+		checkSearchIntent(t, response, true)
+	}
 	offers := make(map[string]int)
 	for _, tool := range response["tools"].([]any) {
 		offers[tool.(object)["name"].(string)]++
@@ -423,6 +426,7 @@ func runChangeRealtime(t *testing.T, args, want string, dcs bool) {
 			f.provider(object{"type": "response.done", "response": object{"id": name, "status": "completed", "output": []object{{"id": "item-" + name, "type": "function_call", "status": "completed", "call_id": "call-" + name, "name": name, "arguments": arg}}}})
 			item := f.wsCommand("conversation.item.create")["item"].(object)
 			response = f.wsCommand("response.create")["response"].(object)
+			checkSearchIntent(t, response, false)
 			edit := false
 			for _, tool := range response["tools"].([]any) {
 				n := tool.(object)["name"].(string)

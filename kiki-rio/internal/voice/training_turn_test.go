@@ -91,7 +91,13 @@ func (f *trainingFixture) resolve(t *testing.T, turn *trainingTurn, split traini
 			t.Fatal("call registration")
 		}
 	}
-	assess := func(a training.Attempt) {
+	assess := func(answer string) {
+		r := &f.router
+		response, fresh := r.job.Input(training.Request{Lesson: r.lesson, Turn: f.generation.token, ID: f.generation.token}, answer)
+		a, ok := r.job.Review(r.lesson)
+		if !fresh || !ok || a.Response != response {
+			return
+		}
 		f.assessed = append(f.assessed, a)
 		if !f.router.job.Assess(a.Response, "accepted") {
 			t.Fatal("assessment")

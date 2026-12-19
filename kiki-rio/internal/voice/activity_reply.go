@@ -57,12 +57,16 @@ func (s *voiceService) acceptActivityResult(r *activityReply, resume func()) boo
 // An in-process Activity consumes the same model, synthesis and measured
 // playback events as a driven owner. Only the service loop calls the callbacks.
 type activityReply struct {
-	ctx        context.Context
-	guidance   *activityInstructions
-	request    *voiceRequest // advisory work has no public output
-	generation *generation
-	model      func(object) (string, string, bool)
-	playback   func(bool)
+	ctx           context.Context
+	guidance      *activityInstructions
+	memory        *memoryScope
+	slow          bool
+	request       *voiceRequest // advisory work has no public output
+	generation    *generation
+	model         func(object) (string, string, bool)
+	continueModel func(object)
+	afterPlayback func()
+	playback      func(bool)
 }
 
 func (r *activityReply) admitted() bool {
@@ -106,7 +110,7 @@ type activityPrompt struct {
 
 func (s *voiceService) activityModelRequest(r *activityReply, prompt activityPrompt) {
 	g := r.generation
-	job := clientActivityJob{local: r, turn: g.token, media: clientActivityMedia{peer: g.origin, epoch: g.epoch, op: s.operation, ctx: r.ctx}}
+	job := clientActivityJob{local: r, memory: r.memory, turn: g.token, media: clientActivityMedia{peer: g.origin, epoch: g.epoch, op: s.operation, ctx: r.ctx}}
 	if r.request == nil {
 		job.modelLane = 1
 	}
@@ -165,6 +169,11 @@ func (s *voiceService) finishActivityReply(job clientActivityJob) {
 			r.model(job.result)
 			return
 		}
+		if next := r.continueModel; next != nil {
+			r.continueModel = nil
+			next(job.result)
+			return
+		}
 		text, role, ok := r.model(job.result)
 		if !ok {
 			s.failActivityReply(r)
@@ -192,13 +201,13 @@ func (s *voiceService) finishActivityReply(job clientActivityJob) {
 
 func (s *voiceService) speakActivityReply(r *activityReply, text, role string) {
 	g := r.generation
-	job := clientActivityJob{local: r, turn: g.token, role: role, text: text, media: clientActivityMedia{peer: g.origin, epoch: g.epoch, op: s.operation, ctx: r.ctx}}
+	job := clientActivityJob{local: r, memory: r.memory, turn: g.token, role: role, text: text, media: clientActivityMedia{peer: g.origin, epoch: g.epoch, op: s.operation, ctx: r.ctx}}
 	s.finishGeneration()
 	if !s.reserveClientActivitySpeech(&job, 0) {
 		s.failActivityReply(r)
 		return
 	}
-	s.launchClientActivitySpeech(job, text, false)
+	s.launchClientActivitySpeech(job, text, r.slow)
 }
 
 func (s *voiceService) failActivityReply(r *activityReply) {
