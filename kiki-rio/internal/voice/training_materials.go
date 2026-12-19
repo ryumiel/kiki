@@ -95,18 +95,19 @@ func (s *voiceService) startFallon(parent context.Context) (*trainingMaterials, 
 		// releasing the current attempt, review and pinned materials.
 		if old.router != nil {
 			if !s.bindFallonActivity(lesson) {
-				lesson.end(errInstructionRead)
+				s.closeLesson(lesson, errInstructionRead)
 				return nil, errInstructionRead
 			}
 			s.retireActivityReply(&old.guidance)
 		}
-		old.end(context.Canceled)
+		s.closeLesson(old, context.Canceled)
 	}
 	s.lessonMaterials = lesson
 	return lesson, nil
 }
 
-func (l *trainingMaterials) end(reason error) {
+func (s *voiceService) closeLesson(l *trainingMaterials, reason error) {
+	s.retireActivityModels(&l.guidance)
 	if l.router != nil {
 		l.router.job.Close()
 		l.router = nil
@@ -141,7 +142,7 @@ func (l *trainingMaterials) input(role string) (trainingInput, error) {
 
 func (s *voiceService) endFallonActivity() {
 	if l := s.lessonMaterials; l != nil && l.router != nil {
-		l.end(context.Canceled)
+		s.closeLesson(l, context.Canceled)
 		s.lessonMaterials = nil
 	}
 }
@@ -150,7 +151,7 @@ func (s *voiceService) endFallonActivity() {
 // retirement of media whose generation finished before the final write.
 func (s *voiceService) withdrawLesson(l *trainingMaterials, cause error) {
 	active := l.router != nil
-	l.end(cause)
+	s.closeLesson(l, cause)
 	s.lessonMaterials = nil
 	if active && s.activities.selection.ID == LegacyTrainingActivity && s.activities.client == nil {
 		s.applyActivity(nil, object{"op": "end", "activity": LegacyTrainingActivity})

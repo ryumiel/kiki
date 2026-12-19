@@ -806,6 +806,90 @@ func TestTrainingMaterials(t *testing.T) {
 		}
 		f.stage(training.InitialCall)
 	}
+	// A worker can be between its last context check and dispatch.start.
+	// The lease owner must already reject that claim when retirement returns.
+	for _, phase := range []string{"replace", "end", "withdraw", "reject"} {
+		f := newLessonFixture(t)
+		f.memory = s.memory
+		f.brief()
+		ready, release := make(chan struct{}, 2), make(chan struct{})
+		f.config.beforeActivityDispatch = func() {
+			ready <- struct{}{}
+			select {
+			case <-release:
+			case <-t.Context().Done():
+			}
+		}
+		f.turn("call", object{"action": "clear", "line": f.lessonMaterials.snapshot.Clearance}, false)
+		waitForFrontendSignal(t, ready, "public or private model")
+		waitForFrontendSignal(t, ready, "other model")
+		f.config.beforeActivityDispatch = nil
+		var pending []*clientActivityModelLease
+		for lease := range f.activities.localModels {
+			pending = append(pending, lease)
+		}
+		if len(pending) != 2 {
+			t.Fatal("missing public or private lease")
+		}
+		other := clientActivityJob{media: clientActivityMedia{peer: f.current}}
+		f.leaseActivityModel(&other, f.ctx, f.nextToken)
+		f.activities.localModels[other.modelLease] = new(activityInstructions)
+		switch phase {
+		case "end":
+			if f.applyActivity(nil, object{"op": "end", "activity": LegacyTrainingActivity}) != "ok" {
+				t.Fatal("End")
+			}
+		case "withdraw":
+			f.withdrawLesson(f.lessonMaterials, errInstructionPermission)
+		case "replace":
+			expectLoad()
+			next, err := f.startFallon(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.router = next.router
+		case "reject":
+			bad := card
+			bad.text = "No progression lines."
+			docs[material] = bad
+			expectLoad()
+			if _, err := f.startFallon(ctx); !errors.Is(err, errInstructionRead) {
+				t.Fatal("accepted bad B")
+			}
+			docs[material] = card
+		}
+		if !other.modelLease.dispatch.start() {
+			t.Fatal("unrelated lease retired", phase)
+		}
+		other.modelLease.cancel()
+		delete(f.activities.localModels, other.modelLease)
+		if phase != "reject" {
+			for _, lease := range pending {
+				if lease.dispatch.start() || lease.owner.Live() || lease.ctx.Err() == nil {
+					t.Fatal("late claim after", phase)
+				}
+			}
+		}
+		close(release)
+		if phase == "reject" {
+			f.audio()
+			f.heard()
+			f.private <- object{"status": "correct", "item": "none"}
+			f.event()
+			if a, ok := f.router.job.Review(f.router.lesson); !ok || a.Attempt != 1 || a.Assessment != "correct" || f.grades.Load() != 1 {
+				t.Fatal("lost original assessment", a)
+			}
+			continue
+		}
+		f.event()
+		f.event()
+		if len(f.activities.localModels) != 0 || f.grades.Load() != 0 || len(f.publicInput) != 1 {
+			t.Fatal("retired model entered adapter", phase)
+		}
+		if phase == "replace" {
+			f.stage(training.Briefing)
+		}
+	}
 	delete(docs, rubric)
 	publish(strings.Repeat("c", 40))
 	expectLoad()

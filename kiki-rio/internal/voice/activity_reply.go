@@ -114,13 +114,24 @@ func (s *voiceService) activityModelRequest(r *activityReply, prompt activityPro
 	// Several original assessments can outlive their public turns. The
 	// service loop retires all outstanding leases on conversation renewal.
 	if s.activities.localModels == nil {
-		s.activities.localModels = make(map[*clientActivityModelLease]struct{})
+		s.activities.localModels = make(map[*clientActivityModelLease]*activityInstructions)
 	}
-	s.activities.localModels[job.modelLease] = struct{}{}
+	s.activities.localModels[job.modelLease] = r.guidance
 	if r.request != nil {
 		g.cancelActivitySpeech = job.modelLease.cancel
 	}
 	s.launchActivityModel(job, prompt.instructions, prompt.input, prompt.schema)
+}
+
+// Advisory work outlives the public turn. Retire its dispatch owner only
+// when the originating Activity binding ends, even after a registry refresh.
+func (s *voiceService) retireActivityModels(binding *activityInstructions) {
+	for lease, owner := range s.activities.localModels {
+		if owner == binding {
+			lease.cancel()
+			delete(s.activities.localModels, lease)
+		}
+	}
 }
 
 func (s *voiceService) finishActivityReply(job clientActivityJob) {

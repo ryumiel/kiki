@@ -344,7 +344,7 @@ func TestRioTrainingEnd(t *testing.T) {
 			case "restart":
 				f.resetActivities()
 			case "withdraw":
-				f.lessonMaterials.end(errInstructionPermission)
+				f.withdrawLesson(f.lessonMaterials, errInstructionPermission)
 			}
 			f.private <- object{"status": "correct", "item": "none"}
 			f.event()
